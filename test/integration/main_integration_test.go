@@ -1,0 +1,71 @@
+//go:build integration
+
+// Package integration tests the adapters against real peers in containers:
+// object storage on MinIO.
+package integration
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/wait"
+)
+
+const (
+	documentBucket = "documents"
+	intakeBucket   = "intake"
+)
+
+var s3Client *s3.Client
+
+func TestMain(m *testing.M) {
+	os.Exit(run(m))
+}
+
+func run(m *testing.M) int {
+	ctx := context.Background()
+	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: testcontainers.ContainerRequest{
+			Image: "pgsty/minio:latest", Cmd: []string{"server", "/data"}, ExposedPorts: []string{"9000/tcp"},
+			Env:        map[string]string{"MINIO_ROOT_USER": "minioadmin", "MINIO_ROOT_PASSWORD": "minioadmin"},
+			WaitingFor: wait.ForHTTP("/minio/health/ready").WithPort("9000/tcp").WithStartupTimeout(time.Minute),
+		},
+		Started: true,
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "minio:", err)
+		return 1
+	}
+	defer func() { _ = c.Terminate(ctx) }()
+	endpoint, err := c.PortEndpoint(ctx, "9000/tcp", "http")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "minio endpoint:", err)
+		return 1
+	}
+	s3Client = s3.New(s3.Options{
+		Region: "ap-south-1", BaseEndpoint: aws.String(endpoint), UsePathStyle: true,
+		Credentials: credentials.NewStaticCredentialsProvider("minioadmin", "minioadmin", ""),
+	})
+	for _, b := range []string{documentBucket, intakeBucket} {
+		if _, err := s3Client.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(b)}); err != nil {
+			fmt.Fprintln(os.Stderr, "bucket:", err)
+			return 1
+		}
+	}
+	_, err = s3Client.PutBucketVersioning(ctx, &s3.PutBucketVersioningInput{
+		Bucket: aws.String(documentBucket), VersioningConfiguration: &types.VersioningConfiguration{Status: types.BucketVersioningStatusEnabled},
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "versioning:", err)
+		return 1
+	}
+	return m.Run()
+}

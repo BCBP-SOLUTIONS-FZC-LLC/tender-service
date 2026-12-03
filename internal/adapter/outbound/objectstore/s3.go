@@ -1,0 +1,190 @@
+// Package objectstore is the document bucket on S3 (LLD §16.15).
+package objectstore
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+)
+
+type Config struct {
+	DocumentBucket string
+	IntakeBucket   string
+	CallTimeout    time.Duration // HEAD, DELETE and each part (§16.15)
+	CopyTimeout    time.Duration
+}
+
+type Store struct {
+	client  *s3.Client
+	presign *s3.PresignClient
+	cfg     Config
+}
+
+func New(client *s3.Client, cfg Config) *Store {
+	return &Store{client: client, presign: s3.NewPresignClient(client), cfg: cfg}
+}
+
+func (s *Store) PresignPut(ctx context.Context, key, sha256Base64 string, size int64, ttl time.Duration) (port.PresignedPut, error) {
+	req, err := s.presign.PresignPutObject(ctx, &s3.PutObjectInput{
+		Bucket: &s.cfg.DocumentBucket, Key: &key, ChecksumSHA256: &sha256Base64, ContentLength: &size,
+	}, s3.WithPresignExpires(ttl))
+	if err != nil {
+		return port.PresignedPut{}, unavailable(err)
+	}
+	headers := map[string]string{}
+	for k, v := range req.SignedHeader {
+		if k != "Host" && len(v) > 0 {
+			headers[k] = v[0]
+		}
+	}
+	return port.PresignedPut{URL: req.URL, Headers: headers}, nil
+}
+
+func (s *Store) Head(ctx context.Context, key string) (port.ObjectInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
+	defer cancel()
+	out, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: &s.cfg.DocumentBucket, Key: &key, ChecksumMode: types.ChecksumModeEnabled,
+	})
+	if err != nil {
+		return port.ObjectInfo{}, classify(err)
+	}
+	return port.ObjectInfo{
+		Size: aws.ToInt64(out.ContentLength), SHA256: aws.ToString(out.ChecksumSHA256), VersionID: aws.ToString(out.VersionId),
+	}, nil
+}
+
+func (s *Store) Get(ctx context.Context, key, versionID string) (io.ReadCloser, error) {
+	in := &s3.GetObjectInput{Bucket: &s.cfg.DocumentBucket, Key: &key}
+	if versionID != "" {
+		in.VersionId = &versionID
+	}
+	out, err := s.client.GetObject(ctx, in)
+	if err != nil {
+		return nil, classify(err)
+	}
+	return out.Body, nil
+}
+
+func (s *Store) CopyFromIntake(ctx context.Context, intakeKey, key string) (port.ObjectInfo, error) {
+	return s.copy(ctx, s.cfg.IntakeBucket+"/"+intakeKey, key)
+}
+
+func (s *Store) Copy(ctx context.Context, srcKey, srcVersionID, key string) (port.ObjectInfo, error) {
+	src := s.cfg.DocumentBucket + "/" + srcKey
+	if srcVersionID != "" {
+		src += "?versionId=" + srcVersionID
+	}
+	return s.copy(ctx, src, key)
+}
+
+func (s *Store) copy(ctx context.Context, src, key string) (port.ObjectInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.CopyTimeout)
+	defer cancel()
+	out, err := s.client.CopyObject(ctx, &s3.CopyObjectInput{
+		Bucket: &s.cfg.DocumentBucket, Key: &key, CopySource: &src, MetadataDirective: types.MetadataDirectiveCopy,
+	})
+	if err != nil {
+		return port.ObjectInfo{}, classify(err)
+	}
+	return port.ObjectInfo{VersionID: aws.ToString(out.VersionId)}, nil
+}
+
+// Delete removes one object version. A version already gone counts as deleted (§7.2.9 step 4).
+func (s *Store) Delete(ctx context.Context, key, versionID string) error {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
+	defer cancel()
+	in := &s3.DeleteObjectInput{Bucket: &s.cfg.DocumentBucket, Key: &key}
+	if versionID != "" {
+		in.VersionId = &versionID
+	}
+	_, err := s.client.DeleteObject(ctx, in)
+	if err := classify(err); err != nil && !errors.Is(err, port.ErrObjectMissing) {
+		return err
+	}
+	return nil
+}
+
+func (s *Store) StartUpload(ctx context.Context, key string, metadata map[string]string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
+	defer cancel()
+	out, err := s.client.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
+		Bucket: &s.cfg.DocumentBucket, Key: &key, Metadata: metadata,
+	})
+	if err != nil {
+		return "", classify(err)
+	}
+	return aws.ToString(out.UploadId), nil
+}
+
+func (s *Store) UploadPart(ctx context.Context, key, uploadID string, part int32, body []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
+	defer cancel()
+	_, err := s.client.UploadPart(ctx, &s3.UploadPartInput{
+		Bucket: &s.cfg.DocumentBucket, Key: &key, UploadId: &uploadID, PartNumber: &part, Body: bytes.NewReader(body),
+	})
+	return classify(err)
+}
+
+// CompleteUpload lists the parts already uploaded, so an upload resumed by a
+// later pass completes with every part (§7.2.19 step 4).
+func (s *Store) CompleteUpload(ctx context.Context, key, uploadID string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
+	defer cancel()
+	var parts []types.CompletedPart
+	pager := s3.NewListPartsPaginator(s.client, &s3.ListPartsInput{Bucket: &s.cfg.DocumentBucket, Key: &key, UploadId: &uploadID})
+	for pager.HasMorePages() {
+		page, err := pager.NextPage(ctx)
+		if err != nil {
+			return "", classify(err)
+		}
+		for _, p := range page.Parts {
+			parts = append(parts, types.CompletedPart{ETag: p.ETag, PartNumber: p.PartNumber})
+		}
+	}
+	sort.Slice(parts, func(i, j int) bool { return aws.ToInt32(parts[i].PartNumber) < aws.ToInt32(parts[j].PartNumber) })
+	out, err := s.client.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
+		Bucket: &s.cfg.DocumentBucket, Key: &key, UploadId: &uploadID, MultipartUpload: &types.CompletedMultipartUpload{Parts: parts},
+	})
+	if err != nil {
+		return "", classify(err)
+	}
+	return aws.ToString(out.VersionId), nil
+}
+
+func classify(err error) error {
+	if err == nil {
+		return nil
+	}
+	var nf *types.NotFound
+	var nk *types.NoSuchKey
+	var api smithy.APIError
+	if errors.As(err, &nf) || errors.As(err, &nk) {
+		return port.ErrObjectMissing
+	}
+	if errors.As(err, &api) && (api.ErrorCode() == "NoSuchVersion" || api.ErrorCode() == "NotFound") {
+		return port.ErrObjectMissing
+	}
+	var re interface{ HTTPStatusCode() int }
+	if errors.As(err, &re) && re.HTTPStatusCode() == http.StatusNotFound {
+		return port.ErrObjectMissing
+	}
+	return unavailable(err)
+}
+
+func unavailable(err error) error {
+	return errcode.Wrap(errcode.ObjectStoreUnavailable, "", fmt.Errorf("object store: %w", err))
+}
