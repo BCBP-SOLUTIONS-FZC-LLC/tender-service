@@ -1,0 +1,74 @@
+package orgmembership
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+)
+
+func mapCache(t *testing.T) *mocks.MockCache {
+	t.Helper()
+	store := map[string][]byte{}
+	c := mocks.NewMockCache(gomock.NewController(t))
+	c.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, k string) ([]byte, bool) {
+		v, ok := store[k]
+		return v, ok
+	}).AnyTimes()
+	c.EXPECT().Set(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Do(func(_ context.Context, k string, v []byte, _ time.Duration) {
+		store[k] = v
+	}).AnyTimes()
+	return c
+}
+
+func TestDepartments(t *testing.T) {
+	tenant, roads, old := uuid.New(), uuid.New(), uuid.New()
+	var calls atomic.Int32
+	var down atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		assert.Equal(t, "/api/v1/internal/tenants/"+tenant.String()+"/departments", r.URL.Path)
+		assert.Equal(t, "iam-system", r.Header.Get("x-user-id"))
+		if down.Load() {
+			w.WriteHeader(http.StatusNotImplemented)
+			return
+		}
+		_, _ = w.Write([]byte(`{"items":[{"department_id":"` + roads.String() + `","name":"Roads","is_active":true},` +
+			`{"department_id":"` + old.String() + `","name":"Old","is_active":false}]}`))
+	}))
+	defer srv.Close()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	d := NewDepartments(peer.New("org_membership", srv.URL, nil), mapCache(t), time.Second)
+	d.now = func() time.Time { return now }
+	ctx := context.Background()
+
+	active, err := d.Active(ctx, tenant)
+	require.NoError(t, err)
+	assert.Equal(t, map[uuid.UUID]string{roads: "Roads"}, active, "an inactive department is not active")
+
+	assert.Equal(t, "Roads", d.Names(ctx, tenant)[roads])
+	d.Names(ctx, tenant)
+	assert.Equal(t, int32(2), calls.Load(), "names are cached for 60 seconds; the share check reads fresh")
+
+	down.Store(true)
+	_, err = d.Active(ctx, tenant)
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.DepartmentsUnavailable, e.Code, "a 501 counts as unavailable (§16.4 rule 1)")
+
+	now = now.Add(5 * time.Minute)
+	assert.Equal(t, "Roads", d.Names(ctx, tenant)[roads], "the last good map serves after a failed read")
+	now = now.Add(10 * time.Minute)
+	assert.Empty(t, d.Names(ctx, tenant), "after 10 minutes the names are unknown")
+}

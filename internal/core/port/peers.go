@@ -21,3 +21,9 @@ type Grants interface {
 type SystemDepartments interface {
 	Resolve(ctx context.Context, tenantID uuid.UUID) (access.SystemDepartments, error)
 }
+
+// DepartmentDirectory is the tenant's department list from Org & Membership (§16.4).
+type DepartmentDirectory interface {
+	Active(ctx context.Context, tenantID uuid.UUID) (map[uuid.UUID]string, error)
+	Names(ctx context.Context, tenantID uuid.UUID) map[uuid.UUID]string
+}

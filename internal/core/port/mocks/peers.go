@@ -111,3 +111,56 @@ func (mr *MockSystemDepartmentsMockRecorder) Resolve(ctx, tenantID any) *gomock.
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Resolve", reflect.TypeOf((*MockSystemDepartments)(nil).Resolve), ctx, tenantID)
 }
+
+// MockDepartmentDirectory is a mock of DepartmentDirectory interface.
+type MockDepartmentDirectory struct {
+	ctrl     *gomock.Controller
+	recorder *MockDepartmentDirectoryMockRecorder
+	isgomock struct{}
+}
+
+// MockDepartmentDirectoryMockRecorder is the mock recorder for MockDepartmentDirectory.
+type MockDepartmentDirectoryMockRecorder struct {
+	mock *MockDepartmentDirectory
+}
+
+// NewMockDepartmentDirectory creates a new mock instance.
+func NewMockDepartmentDirectory(ctrl *gomock.Controller) *MockDepartmentDirectory {
+	mock := &MockDepartmentDirectory{ctrl: ctrl}
+	mock.recorder = &MockDepartmentDirectoryMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockDepartmentDirectory) EXPECT() *MockDepartmentDirectoryMockRecorder {
+	return m.recorder
+}
+
+// Active mocks base method.
+func (m *MockDepartmentDirectory) Active(ctx context.Context, tenantID uuid.UUID) (map[uuid.UUID]string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Active", ctx, tenantID)
+	ret0, _ := ret[0].(map[uuid.UUID]string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Active indicates an expected call of Active.
+func (mr *MockDepartmentDirectoryMockRecorder) Active(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Active", reflect.TypeOf((*MockDepartmentDirectory)(nil).Active), ctx, tenantID)
+}
+
+// Names mocks base method.
+func (m *MockDepartmentDirectory) Names(ctx context.Context, tenantID uuid.UUID) map[uuid.UUID]string {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Names", ctx, tenantID)
+	ret0, _ := ret[0].(map[uuid.UUID]string)
+	return ret0
+}
+
+// Names indicates an expected call of Names.
+func (mr *MockDepartmentDirectoryMockRecorder) Names(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Names", reflect.TypeOf((*MockDepartmentDirectory)(nil).Names), ctx, tenantID)
+}

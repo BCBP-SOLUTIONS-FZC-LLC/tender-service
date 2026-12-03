@@ -9,6 +9,7 @@ import (
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	lifecyclehttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/catalog"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/orgmembership"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
@@ -26,6 +27,7 @@ import (
 func routes(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, logger port.Logger) httpadapter.Routes {
 	acl := cfg.Peers["TENDER_ACL"]
 	cat := cfg.Peers["CATALOG"]
+	org := cfg.Peers["ORG_MEMBERSHIP"]
 	grants := tenderacl.New(peer.New("tender_acl", acl.BaseURL, nil), acl.Timeout("CHECK"))
 	depts := catalog.NewDepartments(peer.New("catalog", cat.BaseURL, nil), cache, cat.Timeout(""))
 
@@ -46,6 +48,7 @@ func routes(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, logger po
 			WithEngine(engine.StageRetry(cfg, pool, logger)),
 		Bindings: svclc.NewBindings(tx, store, definition, log),
 		Failures: svclc.NewFailures(access, store, writes, log, crypto),
+		Sharing:  svclc.NewSharing(access, tx, store, orgmembership.NewDepartments(peer.New("org_membership", org.BaseURL, nil), cache, org.Timeout("")), log, postgres.NewOutbox(), cache),
 	}
 	return httpadapter.Routes{User: lifecyclehttp.Routes(lifecycle)}
 }

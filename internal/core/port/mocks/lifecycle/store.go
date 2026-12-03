@@ -266,6 +266,22 @@ func (mr *MockStoreMockRecorder) SetStagesWanted(ctx, tenantID, tenderID, postur
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetStagesWanted", reflect.TypeOf((*MockStore)(nil).SetStagesWanted), ctx, tenantID, tenderID, posture)
 }
 
+// ShareDepartment mocks base method.
+func (m *MockStore) ShareDepartment(ctx context.Context, tenantID, tenderID, departmentID uuid.UUID) (lifecycle.Tender, bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ShareDepartment", ctx, tenantID, tenderID, departmentID)
+	ret0, _ := ret[0].(lifecycle.Tender)
+	ret1, _ := ret[1].(bool)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// ShareDepartment indicates an expected call of ShareDepartment.
+func (mr *MockStoreMockRecorder) ShareDepartment(ctx, tenantID, tenderID, departmentID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ShareDepartment", reflect.TypeOf((*MockStore)(nil).ShareDepartment), ctx, tenantID, tenderID, departmentID)
+}
+
 // Stage mocks base method.
 func (m *MockStore) Stage(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (lifecycle.Stage, error) {
 	m.ctrl.T.Helper()
@@ -309,6 +325,22 @@ func (m *MockStore) Stages(ctx context.Context, tenantID, tenderID uuid.UUID, li
 func (mr *MockStoreMockRecorder) Stages(ctx, tenantID, tenderID, liveOnly, after, limit any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Stages", reflect.TypeOf((*MockStore)(nil).Stages), ctx, tenantID, tenderID, liveOnly, after, limit)
+}
+
+// UnshareDepartment mocks base method.
+func (m *MockStore) UnshareDepartment(ctx context.Context, tenantID, tenderID, departmentID uuid.UUID) (lifecycle.Tender, bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UnshareDepartment", ctx, tenantID, tenderID, departmentID)
+	ret0, _ := ret[0].(lifecycle.Tender)
+	ret1, _ := ret[1].(bool)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// UnshareDepartment indicates an expected call of UnshareDepartment.
+func (mr *MockStoreMockRecorder) UnshareDepartment(ctx, tenantID, tenderID, departmentID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnshareDepartment", reflect.TypeOf((*MockStore)(nil).UnshareDepartment), ctx, tenantID, tenderID, departmentID)
 }
 
 // UpdateBidCost mocks base method.

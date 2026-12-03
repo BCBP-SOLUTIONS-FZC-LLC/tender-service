@@ -18,6 +18,8 @@ const (
 	EntryFailureRecord  = "TerminalFailureRecorded"
 	EntryBindingChanged = "StageBindingChanged"
 	EntryFailureResolve = "TerminalFailureResolved"
+	EntryShared         = "DepartmentsShared"
+	EntryUnshared       = "DepartmentsUnshared"
 )
 
 const (
@@ -41,6 +43,8 @@ func init() {
 	evidence.RegisterShape(EntryStageMoved, "stage_id", "tender_id", "stage_type", "from_state", "to_state", "cause")
 	evidence.RegisterShape(EntryStageCancelled, "stage_id", "tender_id", "stage_type", "from_state", "cause", "text_sha256")
 	evidence.RegisterShape(EntryStartRefused, "stage_id", "tender_id", "stage_type", "error_code", "attempts")
+	evidence.RegisterShape(EntryShared, "tender_id", "department_id", "departments_version")
+	evidence.RegisterShape(EntryUnshared, "tender_id", "department_id", "departments_version")
 	evidence.RegisterShape(EntryFailureResolve, "failure_id", "operation", "subject_id", "resolution", "text_sha256")
 	evidence.RegisterShape(EntryBindingChanged, "workflow_id", "stage_type", "per_package", "removed")
 	evidence.RegisterShape(EntryFailureRecord, "failure_id", "operation", "subject_id", "error_code", "attempts")
