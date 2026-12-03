@@ -63,6 +63,17 @@ components:
   outbound:
     in: internal/adapter/outbound/**
 
+  # The shared PostgreSQL package: pools, migrations and the transaction runner.
+  pg:
+    in: internal/adapter/outbound/postgres
+
+  # One component per module adapter, holding its own sqlcgen package. An
+  # adapter reaches only its own generated queries (LLD §1.3).
+  pg_evidence:
+    in: internal/adapter/outbound/postgres/evidence/**
+  pg_idempotency:
+    in: internal/adapter/outbound/postgres/idempotency/**
+
   # Embedded SQL migrations (db/migrations), applied by cmd/migrate.
   migrations:
     in: db/migrations/**
@@ -108,6 +119,24 @@ deps:
       - domain
       - config
 
+  pg:
+    mayDependOn:
+      - port
+      - domain
+      - config
+
+  pg_evidence:
+    mayDependOn:
+      - pg
+      - pg_evidence
+      - domain
+
+  pg_idempotency:
+    mayDependOn:
+      - pg
+      - pg_idempotency
+      - domain
+
   migrations:
     anyVendorDeps: true
 
@@ -120,6 +149,9 @@ deps:
       - apispec
       - inbound
       - outbound
+      - pg
+      - pg_evidence
+      - pg_idempotency
       - migrations
 
   cmd:
@@ -133,3 +165,6 @@ deps:
       - apispec
       - inbound
       - outbound
+      - pg
+      - pg_evidence
+      - pg_idempotency

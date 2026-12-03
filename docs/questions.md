@@ -126,6 +126,33 @@ Each entry has a status:
 - **Malformed tenant setting:** §3.2 says a malformed `app.tenant_id` yields no rows. The policies cast it to `uuid`, which raises 22P02 instead. Both fail closed. Ask: reword §3.2, or guard the cast.
 - **Duplicate indexes:** §3.5 lists both `deliverable_tender_id_idx` and `deliverable_tender_idx` on `(tenant_id, tender_id, id)`. §3.3 lists `terminal_failure_open_idx` and `terminal_failure_open_all_idx` with the same predicate, which differ now that the second leads with `created_at`. Ask: drop `deliverable_tender_idx`.
 
+### TS-Q14. Value form of the evidence hash input
+
+- **Status:** Open.
+- **LLD:** §3.9 lists the hash input fields and RFC 8785. It does not give the JSON form of each field.
+- **Build:**
+  - The hash input is one JSON object with the members `tenant_id`, `chain_key`, `seq`, `occurred_at`, `entry_type`, `actor`, `payload`, `caused_by_entry_id` and `prev_hash`.
+  - `actor` is `{"kind", "subject_id"}`, and `caused_by_entry_id` is `null` when absent.
+  - Identifiers are lowercase hyphenated UUID strings.
+  - `occurred_at` is UTC with microseconds, `2006-01-02T15:04:05.000000Z`, the precision PostgreSQL stores.
+  - A payload holds strings, booleans, null, integers up to 2^53 and arrays and objects of these. A fraction is refused.
+  - A scheduled job's entry has actor kind `system`, the nil UUID as subject, and the marker `tender-service/<job>` of §7.3.27 in `actor_sub_at_time`, which is outside the hash.
+- **Ask:** state the form in §3.9, so that the export verifier of §18.9 and any second writer compute the same hash. Name the column that holds a job's marker.
+
+### TS-Q15. Payload shapes of most entry types
+
+- **Status:** Open.
+- **LLD:** §3.9 requires a closed payload shape per entry type. §7.3.27 lists the fields of 17 authoring types. The other 70 types of the vocabulary have no field list.
+- **Build:** each module registers the shapes of the entry types it writes, taken from the columns its §3 tables and §7 logic name. An entry type with no registered shape is refused before the append.
+- **Ask:** list the payload fields of every entry type, as §7.3.27 does for authoring.
+
+### TS-Q16. Grants on new evidence partitions
+
+- **Status:** Open.
+- **LLD:** §3.9 Partitions says the schema owner sets default privileges, so each new partition gets every role's rights.
+- **Build:** no default privileges are set, and partitions carry no grant to a service role (TS-Q12). A partition read directly skips the parent's row-level security, and a read through `evidence_log` checks only the parent's grants.
+- **Ask:** replace the sentence in §3.9 with the rule that partitions are reached only through `evidence_log`.
+
 ## B. Build gaps
 
 ### TS-G1. Database credential rotation

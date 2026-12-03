@@ -1,0 +1,249 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"encoding/json"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence/sqlcgen"
+	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
+)
+
+func gapDraft(tenant, chain uuid.UUID) evidence.Draft {
+	actor := uuid.New()
+	return evidence.Draft{
+		ID: uuid.Must(uuid.NewV7()), TenantID: tenant, ChainKey: chain, OccurredAt: time.Now(),
+		EntryType: "GapMoved", Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: actor},
+		Payload: map[string]any{"gap_id": uuid.New(), "from_state": "open", "to_state": "answered", "actor_id": actor},
+	}
+}
+
+func TestEvidenceTenderChainAppendsAndVerifies(t *testing.T) {
+	pool := tenantPool(t, postgres.RoleApp)
+	tx := postgres.NewTransactor(pool)
+	log := pgevidence.NewLog()
+	tenant, tender := uuid.New(), uuid.New()
+	ctx := asTenant(tenant)
+
+	var entries []evidence.Entry
+	require.NoError(t, tx.RunInTx(ctx, func(ctx context.Context) error {
+		require.NoError(t, insertTenderTx(ctx, tender, tenant))
+		require.NoError(t, log.CreateTenderChain(ctx, tenant, tender))
+		for range 3 {
+			e, err := log.Append(ctx, gapDraft(tenant, tender))
+			require.NoError(t, err)
+			entries = append(entries, e)
+		}
+		return nil
+	}))
+	assert.Equal(t, []int64{1, 2, 3}, []int64{entries[0].Seq, entries[1].Seq, entries[2].Seq})
+	assert.Equal(t, evidence.ZeroHash, entries[0].PrevHash)
+	assert.Equal(t, entries[1].Hash, entries[2].PrevHash)
+
+	// Recomputing every hash from the stored rows reproduces the chain (§3.9 Verification).
+	var rows []sqlcgen.ListChainEntriesRow
+	require.NoError(t, pgcommon.RunInTx(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, dbtx pgx.Tx) error {
+		var err error
+		rows, err = sqlcgen.New(dbtx).ListChainEntries(ctx, sqlcgen.ListChainEntriesParams{TenantID: tenant, ChainKey: tender, AfterSeq: 0, PageSize: 10})
+		return err
+	}))
+	require.Len(t, rows, 3)
+	for i, r := range rows {
+		var payload map[string]any
+		require.NoError(t, json.Unmarshal(r.Payload, &payload))
+		e := evidence.Entry{Draft: evidence.Draft{
+			TenantID: tenant, ChainKey: tender, OccurredAt: r.OccurredAt, EntryType: r.EntryType,
+			Actor: evidence.Actor{Kind: evidence.ActorKind(r.ActorKind), SubjectID: r.ActorSubjectID}, Payload: payload,
+		}, Seq: r.Seq, PrevHash: r.PrevHash}
+		h, err := e.ComputeHash()
+		require.NoError(t, err)
+		assert.Equal(t, entries[i].Hash, h, "entry %d verifies from its stored row", r.Seq)
+	}
+}
+
+func TestEvidenceTenantChainStartsOnFirstAppendAndKeepsText(t *testing.T) {
+	pool := tenantPool(t, postgres.RoleApp)
+	tx := postgres.NewTransactor(pool)
+	log := pgevidence.NewLog()
+	tenant := uuid.New()
+	ctx := asTenant(tenant)
+
+	d := gapDraft(tenant, tenant)
+	d.Text = &evidence.Text{AuthorSubjectID: d.Actor.SubjectID, SHA256: evidence.HashText("why"), Protected: "vault:v1:cipher"}
+	var e evidence.Entry
+	require.NoError(t, tx.RunInTx(ctx, func(ctx context.Context) error {
+		var err error
+		e, err = log.Append(ctx, d)
+		return err
+	}))
+	assert.Equal(t, int64(1), e.Seq, "the chain trigger inserted the tenant chain's head (§10.5 rule 3)")
+
+	var sha string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT text_sha256 FROM evidence_entry_text WHERE entry_id = $1`, e.ID).Scan(&sha))
+	assert.Equal(t, evidence.HashText("why"), sha)
+}
+
+func TestEvidenceConcurrentFirstAppendsBothLand(t *testing.T) {
+	pool := tenantPool(t, postgres.RoleApp)
+	tx := postgres.NewTransactor(pool)
+	log := pgevidence.NewLog()
+	tenant := uuid.New()
+	ctx := asTenant(tenant)
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = tx.RunInTx(ctx, func(ctx context.Context) error {
+				_, err := log.Append(ctx, gapDraft(tenant, tenant))
+				return err
+			})
+		}()
+	}
+	wg.Wait()
+	require.NoError(t, errs[0])
+	require.NoError(t, errs[1], "the loser of the first-append race runs once more (§10.5 rule 8)")
+
+	var last int64
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT last_seq FROM chain_head WHERE chain_key = $1`, tenant).Scan(&last))
+	assert.Equal(t, int64(2), last)
+}
+
+func TestEvidenceRefusedAppendIsAFault(t *testing.T) {
+	pool := tenantPool(t, postgres.RoleApp)
+	tx := postgres.NewTransactor(pool)
+	log := pgevidence.NewLog()
+	tenant := uuid.New()
+	ctx := asTenant(tenant)
+	require.NoError(t, tx.RunInTx(ctx, func(ctx context.Context) error {
+		_, err := log.Append(ctx, gapDraft(tenant, tenant))
+		return err
+	}))
+
+	// An entry sealed against a stale head repeats seq 1, a fork.
+	err := tx.RunInTx(ctx, func(ctx context.Context) error {
+		e, err := evidence.Seal(gapDraft(tenant, tenant), evidence.Head{LastSeq: 1, LastHash: evidence.ZeroHash})
+		require.NoError(t, err)
+		dbtx, _ := postgres.TxFrom(ctx)
+		return sqlcgen.New(dbtx).InsertEvidenceEntry(ctx, sqlcgen.InsertEvidenceEntryParams{
+			ID: e.ID, TenantID: tenant, OccurredAt: e.OccurredAt, ChainKey: tenant, Seq: e.Seq,
+			EntryType: e.EntryType, ActorKind: sqlcgen.ActorKindPerson, ActorSubjectID: e.Actor.SubjectID,
+			Payload: []byte(`{}`), PrevHash: e.PrevHash, Hash: e.Hash,
+		})
+	})
+	require.Error(t, err, "the chain trigger refuses an entry that does not follow the head")
+	assert.Equal(t, "P0001", pgcommon.SQLState(err))
+}
+
+func TestEvidenceAppendNeedsATransaction(t *testing.T) {
+	_, err := pgevidence.NewLog().Append(context.Background(), gapDraft(uuid.New(), uuid.New()))
+	assert.ErrorIs(t, err, postgres.ErrNoTx)
+	assert.ErrorIs(t, pgevidence.NewLog().CreateTenderChain(context.Background(), uuid.New(), uuid.New()), postgres.ErrNoTx)
+}
+
+func TestIdempotencyKeyLifecycle(t *testing.T) {
+	pool := tenantPool(t, postgres.RoleApp)
+	tx := postgres.NewTransactor(pool)
+	store := pgidem.NewStore()
+	tenant := uuid.New()
+	ctx := asTenant(tenant)
+	lease := time.Now().Add(time.Minute)
+
+	claim := func(fp string) *idempotency.Record {
+		var rec *idempotency.Record
+		require.NoError(t, tx.RunInTx(ctx, func(ctx context.Context) error {
+			var err error
+			rec, err = store.Claim(ctx, tenant, "key-1", fp, &lease)
+			return err
+		}))
+		return rec
+	}
+	assert.Nil(t, claim("fp"), "a new key is inserted")
+
+	rec := claim("fp")
+	require.NotNil(t, rec)
+	assert.Equal(t, idempotency.InFlight, idempotency.Decide(*rec, "fp", time.Now()))
+	assert.Equal(t, idempotency.Reused, idempotency.Decide(*rec, "other", time.Now()))
+
+	later := time.Now().Add(2 * time.Minute)
+	result := idempotency.Result{Status: 201, Type: "tender", ID: uuid.New()}
+	require.NoError(t, tx.RunInTx(ctx, func(ctx context.Context) error {
+		require.NoError(t, store.TakeOver(ctx, tenant, "key-1", later))
+		return store.Complete(ctx, tenant, "key-1", result)
+	}))
+
+	rec = claim("fp")
+	require.NotNil(t, rec)
+	assert.Equal(t, &result, rec.Result)
+	assert.Nil(t, rec.LeaseUntil, "completion clears the lease")
+	assert.Equal(t, idempotency.Replay, idempotency.Decide(*rec, "fp", time.Now()))
+
+	err := tx.RunInTx(ctx, func(ctx context.Context) error {
+		return store.Complete(ctx, tenant, "key-1", result)
+	})
+	assert.ErrorIs(t, err, pgidem.ErrNotInFlight)
+
+	other := uuid.New()
+	var seen *idempotency.Record
+	require.NoError(t, tx.RunInTx(asTenant(other), func(ctx context.Context) error {
+		var err error
+		seen, err = store.Claim(ctx, other, "key-1", "fp", nil)
+		return err
+	}))
+	assert.Nil(t, seen, "a key is unique per tenant (§10.3 rule 2)")
+
+	_, err = store.Claim(context.Background(), tenant, "k", "fp", nil)
+	assert.ErrorIs(t, err, postgres.ErrNoTx)
+}
+
+func TestTransactorAnswersALockTimeoutAsUnavailable(t *testing.T) {
+	pool := tenantPool(t, postgres.RoleApp)
+	tx := postgres.NewTransactor(pool)
+	tenant, tender := uuid.New(), uuid.New()
+	ctx := asTenant(tenant)
+	require.NoError(t, tx.RunInTx(ctx, func(ctx context.Context) error { return insertTenderTx(ctx, tender, tenant) }))
+
+	holder, err := pgx.Connect(context.Background(), suite.adminDSN)
+	require.NoError(t, err)
+	defer func() { _ = holder.Close(context.Background()) }()
+	hold, err := holder.Begin(context.Background())
+	require.NoError(t, err)
+	defer func() { _ = hold.Rollback(context.Background()) }()
+	_, err = hold.Exec(context.Background(), `SELECT 1 FROM tender WHERE id = $1 FOR UPDATE`, tender)
+	require.NoError(t, err)
+
+	err = tx.RunInTx(ctx, func(ctx context.Context) error {
+		dbtx, _ := postgres.TxFrom(ctx)
+		if _, err := dbtx.Exec(ctx, `SET LOCAL lock_timeout = '100ms'`); err != nil {
+			return err
+		}
+		_, err := dbtx.Exec(ctx, `UPDATE tender SET title = 'x' WHERE id = $1`, tender)
+		return err
+	})
+	e, ok := errcode.As(err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, errcode.TenderUnavailable, e.Code, "§8.3 rule 6")
+}
+
+func insertTenderTx(ctx context.Context, id, tenant uuid.UUID) error {
+	dbtx, _ := postgres.TxFrom(ctx)
+	_, err := dbtx.Exec(ctx, `INSERT INTO tender (id, tenant_id, title, received_at) VALUES ($1, $2, 'Bridge works', now())`, id, tenant)
+	return err
+}

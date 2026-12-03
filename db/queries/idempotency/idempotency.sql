@@ -1,0 +1,32 @@
+-- Idempotency keys (LLD §3.9, §10.3). Row-level security supplies the tenant; every query still
+-- filters by tenant_id.
+
+-- name: InsertIdempotencyKey :one
+-- A concurrent duplicate waits on the primary key, then inserts nothing and reads the committed row.
+INSERT INTO idempotency_key (tenant_id, idempotency_key, fingerprint, lease_until, expires_at)
+VALUES (
+  sqlc.arg(tenant_id), sqlc.arg(idempotency_key), sqlc.arg(fingerprint), sqlc.narg(lease_until),
+  sqlc.arg(expires_at)
+)
+ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
+RETURNING idempotency_key;
+
+-- name: GetIdempotencyKeyForUpdate :one
+SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version
+FROM idempotency_key
+WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key)
+FOR UPDATE;
+
+-- name: TakeOverIdempotencyKey :exec
+-- A duplicate that arrives after the lease passed takes the request over (§10.3 rule 7).
+UPDATE idempotency_key SET lease_until = sqlc.arg(lease_until)
+WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key)
+  AND response_status IS NULL;
+
+-- name: CompleteIdempotencyKey :execrows
+-- The effect transaction stores the result, so a replay re-reads it (§10.3 rules 4, 5, 8 and 9).
+UPDATE idempotency_key
+SET response_status = sqlc.arg(response_status), result_type = sqlc.narg(result_type),
+    result_id = sqlc.narg(result_id), lease_until = NULL, pending_protected = NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key)
+  AND response_status IS NULL;

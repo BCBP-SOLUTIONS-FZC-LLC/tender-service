@@ -17,6 +17,29 @@ overrides:
         go_type: encoding/json.RawMessage
 
 sql:
+  # Shared by every module: the evidence log and the idempotency keys (LLD §3.9).
+  - name: evidence
+    engine: postgresql
+    schema: db/migrations
+    queries: db/queries/evidence
+    gen:
+      go:
+        package: sqlcgen
+        out: internal/adapter/outbound/postgres/evidence/sqlcgen
+        sql_package: pgx/v5
+        emit_db_tags: true
+        emit_empty_slices: true
+  - name: idempotency
+    engine: postgresql
+    schema: db/migrations
+    queries: db/queries/idempotency
+    gen:
+      go:
+        package: sqlcgen
+        out: internal/adapter/outbound/postgres/idempotency/sqlcgen
+        sql_package: pgx/v5
+        emit_db_tags: true
+        emit_empty_slices: true
   - name: lifecycle
     engine: postgresql
     schema: db/migrations
