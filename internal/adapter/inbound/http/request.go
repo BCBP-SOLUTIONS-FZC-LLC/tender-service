@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -114,7 +115,18 @@ func IdempotencyKey(c *gin.Context, body []byte) (*write.Key, error) {
 	if id.System {
 		user = identity.SystemUser
 	}
-	return &write.Key{Value: key, Fingerprint: idempotency.Fingerprint(c.Request.Method, c.FullPath(), user, body)}, nil
+	return &write.Key{Value: key, Fingerprint: idempotency.Fingerprint(c.Request.Method, routeIdentity(c), user, body)}, nil
+}
+
+// routeIdentity adds the path parameters to the route template, so a key reused on another resource conflicts (§10.3 rule 3).
+func routeIdentity(c *gin.Context) string {
+	params := slices.SortedFunc(slices.Values(c.Params), func(a, b gin.Param) int { return strings.Compare(a.Key, b.Key) })
+	var b strings.Builder
+	b.WriteString(c.FullPath())
+	for _, p := range params {
+		b.WriteString("|" + p.Key + "=" + p.Value)
+	}
+	return b.String()
 }
 
 func Caller(c *gin.Context) identity.Identity {

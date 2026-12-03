@@ -31,7 +31,7 @@ func TestStageListAndCancel(t *testing.T) {
 	d, _, err := svc.Create(ctx, id, &write.Key{Value: "create", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
 	require.NoError(t, err)
 	tid := d.ID
-	_, _, err = svc.Accept(ctx, id, &write.Key{Value: "accept", Fingerprint: "a"}, tid)
+	_, _, err = svc.Accept(ctx, id, &write.Key{Value: "accept", Fingerprint: "a"}, tid, nil)
 	require.NoError(t, err)
 	first := insertStage(t, id.TenantID, tid, "bid_preparation", true)
 	second := insertStage(t, id.TenantID, tid, "expression_of_interest", false)

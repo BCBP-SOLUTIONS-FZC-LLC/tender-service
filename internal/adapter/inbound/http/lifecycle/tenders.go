@@ -261,7 +261,7 @@ func (h *tenderHandlers) accept(c *gin.Context) {
 			return
 		}
 	}
-	d, _, err := h.Tenders.Accept(c.Request.Context(), web.Caller(c), key, tid)
+	d, _, err := h.Tenders.Accept(c.Request.Context(), web.Caller(c), key, tid, req.Note)
 	if err != nil {
 		web.AbortWithError(c, err)
 		return

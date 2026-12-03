@@ -143,7 +143,7 @@ func TestIdempotencyKey(t *testing.T) {
 	assert.Equal(t, "VALIDATION_FAILED", codeOf(t, errs[1]))
 	require.NoError(t, errs[2])
 	assert.Equal(t, "k1", got[2].Value)
-	assert.Equal(t, got[2].Fingerprint, got[3].Fingerprint, "the route template, not the path, is fingerprinted")
+	assert.NotEqual(t, got[2].Fingerprint, got[3].Fingerprint, "a key reused on another Tender is a different request (§10.3 rule 3)")
 }
 
 func TestCursorRoundTrip(t *testing.T) {

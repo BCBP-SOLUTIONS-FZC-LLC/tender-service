@@ -194,7 +194,7 @@ func (s *Tenders) Edit(ctx context.Context, id identity.Identity, tenderID uuid.
 		}
 		t, err := s.store.UpdateMetadata(ctx, id.TenantID, tenderID, p)
 		if err != nil {
-			return idempotency.Result{}, versioned(err)
+			return idempotency.Result{}, versioned(err, cur.RecordVersion)
 		}
 		changed := p.Changed()
 		seq, err := s.appendFact(ctx, id, t.ID, lifecycle.EntryTenderUpdated, lifecycle.UpdatedFacts(t, changed))
@@ -227,12 +227,16 @@ func (s *Tenders) SetBidCost(ctx context.Context, id identity.Identity, tenderID
 	}
 	var out lifecycle.Tender
 	_, _, err := s.writes.Local(ctx, id.TenantID, nil, func(ctx context.Context) (idempotency.Result, error) {
-		if _, err := s.lock(ctx, id.TenantID, tenderID); err != nil {
+		cur, err := s.lock(ctx, id.TenantID, tenderID)
+		if err != nil {
 			return idempotency.Result{}, err
+		}
+		if cur.State.Closed() {
+			return idempotency.Result{}, errcode.New(errcode.TenderClosed, "")
 		}
 		t, err := s.store.UpdateBidCost(ctx, id.TenantID, tenderID, b)
 		if err != nil {
-			return idempotency.Result{}, versioned(err)
+			return idempotency.Result{}, versioned(err, cur.RecordVersion)
 		}
 		if _, err := s.appendFact(ctx, id, t.ID, lifecycle.EntryTenderUpdated, lifecycle.UpdatedFacts(t, []string{"bid_cost"})); err != nil {
 			return idempotency.Result{}, err
@@ -246,11 +250,20 @@ func (s *Tenders) SetBidCost(ctx context.Context, id identity.Identity, tenderID
 	return s.detail(ctx, out)
 }
 
-func (s *Tenders) Accept(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID) (Detail, bool, error) {
+func (s *Tenders) Accept(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID, note *string) (Detail, bool, error) {
 	if err := s.access.RequireTenderAdmin(id); err != nil {
 		return Detail{}, false, err
 	}
 	if _, err := s.load(ctx, id, tenderID, access.LevelEdit, true); err != nil {
+		return Detail{}, false, err
+	}
+	entryID := s.newID()
+	var fields map[string]string
+	if note != nil {
+		fields = map[string]string{"note": *note}
+	}
+	text, err := encryptText(ctx, s.crypto, id, entryID, fields)
+	if err != nil {
 		return Detail{}, false, err
 	}
 	_, replayed, err := s.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
@@ -266,11 +279,17 @@ func (s *Tenders) Accept(ctx context.Context, id identity.Identity, key *write.K
 			return idempotency.Result{}, err
 		}
 		facts := lifecycle.MovedFacts(t.ID, lifecycle.StateReceived, lifecycle.StateAssessing, lifecycle.CauseAcceptance)
-		seq, err := s.appendFact(ctx, id, t.ID, lifecycle.EntryTenderMoved, facts)
+		if text != nil {
+			facts["text_sha256"] = text.SHA256
+		}
+		e, err := s.evidence.Append(ctx, evidence.Draft{
+			ID: entryID, TenantID: id.TenantID, ChainKey: t.ID, OccurredAt: s.now(), EntryType: lifecycle.EntryTenderMoved,
+			Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, Payload: facts, TraceID: id.RequestID, Text: text,
+		})
 		if err != nil {
 			return idempotency.Result{}, err
 		}
-		if err := s.enqueue(ctx, t, "TenderAccepted", lifecycle.LifecycleEvent(t, seq, nil)); err != nil {
+		if err := s.enqueue(ctx, t, "TenderAccepted", lifecycle.LifecycleEvent(t, e.Seq, nil)); err != nil {
 			return idempotency.Result{}, err
 		}
 		return idempotency.Result{Status: 200, Type: resultTender, ID: t.ID}, nil
@@ -307,8 +326,11 @@ func (s *Tenders) lock(ctx context.Context, tenantID, tenderID uuid.UUID) (lifec
 func (s *Tenders) detail(ctx context.Context, t lifecycle.Tender) (Detail, error) {
 	if t.ClientID != nil && t.ClientName == nil {
 		c, err := s.store.Client(ctx, t.TenantID, *t.ClientID)
-		if err == nil {
+		switch {
+		case err == nil:
 			t.ClientName = &c.Name
+		case !errors.Is(err, lifecycle.ErrNotFound):
+			return Detail{}, err
 		}
 	}
 	live, err := s.store.LiveStages(ctx, t.TenantID, []uuid.UUID{t.ID})
@@ -359,9 +381,10 @@ func (s *Tenders) enqueue(ctx context.Context, t lifecycle.Tender, eventType str
 	})
 }
 
-func versioned(err error) error {
+// versioned carries the current version on a lost lock (§10.1 rule 2).
+func versioned(err error, current int64) error {
 	if errors.Is(err, lifecycle.ErrVersionConflict) {
-		return errcode.New(errcode.OptimisticLockConflict, "")
+		return errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", current)
 	}
 	return err
 }

@@ -290,6 +290,37 @@ func TestEdit(t *testing.T) {
 	}
 }
 
+func TestEditConflictCarriesVersion(t *testing.T) {
+	id := admin()
+	tid := uuid.New()
+	f := newFixture(t)
+	cur := lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateAssessing, RecordVersion: 7}
+	f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(cur, nil)
+	f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(cur, nil)
+	f.store.EXPECT().UpdateMetadata(gomock.Any(), id.TenantID, tid, gomock.Any()).Return(lifecycle.Tender{}, lifecycle.ErrVersionConflict)
+	_, err := f.svc.Edit(context.Background(), id, tid, lifecycle.Patch{RecordVersion: 1, Title: ptr("New")})
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.OptimisticLockConflict, e.Code)
+	assert.Equal(t, int64(7), e.Extensions["current_record_version"], "§10.1 rule 2")
+}
+
+func TestDetailClientRead(t *testing.T) {
+	id := admin()
+	tid, cid := uuid.New(), uuid.New()
+	tender := lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateAssessing, ClientID: &cid}
+	f := newFixture(t)
+	f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(tender, nil).Times(2)
+	f.store.EXPECT().Client(gomock.Any(), id.TenantID, cid).Return(portlc.Client{}, lifecycle.ErrNotFound)
+	d, err := f.svc.Get(context.Background(), id, tid)
+	require.NoError(t, err)
+	assert.Nil(t, d.ClientName, "a missing Client leaves the name empty")
+
+	f.store.EXPECT().Client(gomock.Any(), id.TenantID, cid).Return(portlc.Client{}, assert.AnError)
+	_, err = f.svc.Get(context.Background(), id, tid)
+	assert.ErrorIs(t, err, assert.AnError)
+}
+
 func TestSetBidCost(t *testing.T) {
 	f := newFixture(t)
 	id := admin()
@@ -304,6 +335,12 @@ func TestSetBidCost(t *testing.T) {
 
 	_, err = newFixture(t).svc.SetBidCost(context.Background(), id, tid, lifecycle.BidCost{Amount: ptr("1")})
 	assert.Equal(t, errcode.ValidationFailed, codeOf(t, err))
+
+	f = newFixture(t)
+	f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(tender, nil)
+	f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{ID: tid, State: lifecycle.StateLost}, nil)
+	_, err = f.svc.SetBidCost(context.Background(), id, tid, lifecycle.BidCost{RecordVersion: 1, Hours: ptr("10")})
+	assert.Equal(t, errcode.TenderClosed, codeOf(t, err), "§7.1.2 step 2")
 }
 
 func TestAccept(t *testing.T) {
@@ -322,7 +359,26 @@ func TestAccept(t *testing.T) {
 		f.appends(lifecycle.EntryTenderMoved, 2)
 		f.enqueues(t, "TenderAccepted")
 		f.keys.EXPECT().Complete(gomock.Any(), id.TenantID, "k", gomock.Any()).Return(nil)
-		_, _, err := f.svc.Accept(ctx, id, key, tid)
+		_, _, err := f.svc.Accept(ctx, id, key, tid, nil)
+		require.NoError(t, err)
+	})
+
+	t.Run("the note is sealed into the entry text (§7.1.5 step 4)", func(t *testing.T) {
+		f := newFixture(t)
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(received, nil).Times(2)
+		f.crypto.EXPECT().Encrypt(gomock.Any(), id.TenantID, "evidence_entry_text", gomock.Any(), []byte(`{"note":"go ahead"}`)).Return("vault:v1:x", nil)
+		f.keys.EXPECT().Claim(gomock.Any(), id.TenantID, "k", "fp", nil).Return(nil, nil)
+		f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(received, nil)
+		f.store.EXPECT().Move(gomock.Any(), id.TenantID, tid, lifecycle.StateReceived, lifecycle.StateAssessing).Return(lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateAssessing}, nil)
+		f.log.EXPECT().Append(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, d evidence.Draft) (evidence.Entry, error) {
+			require.NotNil(t, d.Text)
+			assert.Equal(t, "vault:v1:x", d.Text.Protected)
+			assert.Equal(t, d.Text.SHA256, d.Payload["text_sha256"])
+			return evidence.Entry{Draft: d, Seq: 2}, nil
+		})
+		f.enqueues(t, "TenderAccepted")
+		f.keys.EXPECT().Complete(gomock.Any(), id.TenantID, "k", gomock.Any()).Return(nil)
+		_, _, err := f.svc.Accept(ctx, id, key, tid, ptr("go ahead"))
 		require.NoError(t, err)
 	})
 
@@ -331,12 +387,12 @@ func TestAccept(t *testing.T) {
 		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(received, nil)
 		f.keys.EXPECT().Claim(gomock.Any(), id.TenantID, "k", "fp", nil).Return(nil, nil)
 		f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{ID: tid, State: lifecycle.StateAssessing}, nil)
-		_, _, err := f.svc.Accept(ctx, id, key, tid)
+		_, _, err := f.svc.Accept(ctx, id, key, tid, nil)
 		assert.Equal(t, errcode.AcceptanceNotReceived, codeOf(t, err))
 	})
 
 	t.Run("only a Tender Admin", func(t *testing.T) {
-		_, _, err := newFixture(t).svc.Accept(ctx, identity.Identity{TenantID: uuid.New()}, key, tid)
+		_, _, err := newFixture(t).svc.Accept(ctx, identity.Identity{TenantID: uuid.New()}, key, tid, nil)
 		assert.Equal(t, errcode.RoleInsufficient, codeOf(t, err))
 	})
 }
