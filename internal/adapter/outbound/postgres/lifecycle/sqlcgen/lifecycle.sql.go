@@ -1963,6 +1963,36 @@ func (q *Queries) ListReopenableHandovers(ctx context.Context, arg ListReopenabl
 	return items, nil
 }
 
+const listRestrictedTenderIds = `-- name: ListRestrictedTenderIds :many
+SELECT id FROM tender
+WHERE tenant_id = $1 AND id = ANY($2::text[]::uuid[]) AND restricted
+`
+
+type ListRestrictedTenderIdsParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	Ids      []string  `db:"ids"`
+}
+
+func (q *Queries) ListRestrictedTenderIds(ctx context.Context, arg ListRestrictedTenderIdsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listRestrictedTenderIds, arg.TenantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listStagesByInstanceIds = `-- name: ListStagesByInstanceIds :many
 SELECT id, tender_id, stage_type, state, workflow_instance_id FROM stage
 WHERE tenant_id = $1 AND workflow_instance_id = ANY($2::text[]::uuid[])
@@ -2911,16 +2941,17 @@ func (q *Queries) ReopenHandover(ctx context.Context, arg ReopenHandoverParams) 
 }
 
 const resolveTerminalFailure = `-- name: ResolveTerminalFailure :one
-UPDATE terminal_failure SET resolved_at = now(), resolution = $1, resolved_by_subject_id = $2
+UPDATE terminal_failure SET resolved_at = now(), resolution = $1::failure_resolution,
+  resolved_by_subject_id = $2::uuid, record_version = record_version + 1, updated_at = now()
 WHERE tenant_id = $3 AND id = $4 AND resolved_at IS NULL
 RETURNING id, tenant_id, tender_id, operation, subject_id, inputs, attempts, error_code, last_attempt_at, resolved_at, resolution, resolved_by_subject_id, job_lease_until, protected, record_version, created_at, updated_at
 `
 
 type ResolveTerminalFailureParams struct {
-	Resolution NullFailureResolution `db:"resolution"`
-	SubjectID  pgtype.UUID           `db:"subject_id"`
-	TenantID   uuid.UUID             `db:"tenant_id"`
-	ID         uuid.UUID             `db:"id"`
+	Resolution FailureResolution `db:"resolution"`
+	SubjectID  uuid.UUID         `db:"subject_id"`
+	TenantID   uuid.UUID         `db:"tenant_id"`
+	ID         uuid.UUID         `db:"id"`
 }
 
 func (q *Queries) ResolveTerminalFailure(ctx context.Context, arg ResolveTerminalFailureParams) (TerminalFailure, error) {

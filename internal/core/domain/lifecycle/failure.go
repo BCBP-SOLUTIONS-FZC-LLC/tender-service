@@ -1,0 +1,47 @@
+package lifecycle
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
+
+const (
+	ResolutionReplayed  = "replayed"
+	ResolutionDismissed = "dismissed"
+)
+
+type Failure struct {
+	ID                  uuid.UUID
+	TenantID            uuid.UUID
+	TenderID            *uuid.UUID
+	Operation           string
+	SubjectID           *uuid.UUID
+	Inputs              []byte
+	Attempts            int
+	ErrorCode           string
+	Protected           *string
+	LastAttemptAt       time.Time
+	ResolvedAt          *time.Time
+	Resolution          *string
+	ResolvedBySubjectID *uuid.UUID
+	CreatedAt           time.Time
+	RecordVersion       int64
+}
+
+type FailureFilter struct {
+	IncludeResolved bool
+	TenderID        *uuid.UUID
+	Operation       *string
+	After           *StageCursor
+	Limit           int
+}
+
+// StageOperation reports whether a failure is a Stage call that replay re-arms (§7.1.30 step 4).
+func StageOperation(op string) bool {
+	switch op {
+	case "stage_start", "stage_pause", "stage_resume", "stage_cancel", "stage_base_date":
+		return true
+	}
+	return false
+}

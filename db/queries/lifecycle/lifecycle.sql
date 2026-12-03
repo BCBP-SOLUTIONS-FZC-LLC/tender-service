@@ -470,9 +470,14 @@ SELECT * FROM terminal_failure WHERE tenant_id = sqlc.arg(tenant_id) AND id = sq
 SELECT * FROM terminal_failure WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) FOR UPDATE;
 
 -- name: ResolveTerminalFailure :one
-UPDATE terminal_failure SET resolved_at = now(), resolution = sqlc.arg(resolution), resolved_by_subject_id = sqlc.arg(subject_id)
+UPDATE terminal_failure SET resolved_at = now(), resolution = sqlc.arg(resolution)::failure_resolution,
+  resolved_by_subject_id = sqlc.arg(subject_id)::uuid, record_version = record_version + 1, updated_at = now()
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND resolved_at IS NULL
 RETURNING *;
+
+-- name: ListRestrictedTenderIds :many
+SELECT id FROM tender
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::text[]::uuid[]) AND restricted;
 
 -- name: CountOpenTerminalFailures :one
 -- Failed-operations gauge source. Cross-tenant aggregate under the system role.

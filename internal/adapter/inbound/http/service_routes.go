@@ -3,19 +3,26 @@ package http
 type Handlers struct {
 	Tenders  *TenderHandlers
 	Bindings *BindingHandlers
+	Failures *FailureHandlers
 }
 
 func ServiceRoutes(h *Handlers) Routes {
 	if h == nil {
 		h = &Handlers{}
 	}
-	tenders, bindings := h.Tenders, h.Bindings
+	tenders, bindings, failures := h.Tenders, h.Bindings, h.Failures
 	if tenders == nil {
 		tenders = &TenderHandlers{}
 	}
 	if bindings == nil {
 		bindings = &BindingHandlers{}
 	}
-	user := append(append(tenders.routes(), tenders.moveRoutes()...), tenders.stageRoutes()...)
-	return Routes{User: append(user, bindings.routes()...)}
+	if failures == nil {
+		failures = &FailureHandlers{}
+	}
+	var user []Route
+	for _, rs := range [][]Route{tenders.routes(), tenders.moveRoutes(), tenders.stageRoutes(), bindings.routes(), failures.routes()} {
+		user = append(user, rs...)
+	}
+	return Routes{User: user}
 }

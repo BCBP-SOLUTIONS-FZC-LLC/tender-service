@@ -34,7 +34,8 @@ func handlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, log por
 	})
 	store := pglc.NewStore(pool)
 	writes := write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore())
-	tenders := svclc.NewTenders(svclc.NewAccess(depts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), writes, crypto).
+	access := svclc.NewAccess(depts, grants, store)
+	tenders := svclc.NewTenders(access, store, pgevidence.NewLog(), postgres.NewOutbox(), writes, crypto).
 		WithEngine(engine.StageRetry(cfg, pool, log))
 
 	def := cfg.Peers["WORKFLOW_DEFINITION"]
@@ -44,5 +45,6 @@ func handlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, log por
 	return &httpadapter.Handlers{
 		Tenders:  &httpadapter.TenderHandlers{Tenders: tenders},
 		Bindings: &httpadapter.BindingHandlers{Bindings: bindings},
+		Failures: &httpadapter.FailureHandlers{Failures: svclc.NewFailures(access, store, writes, pgevidence.NewLog(), crypto)},
 	}
 }
