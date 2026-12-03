@@ -116,14 +116,15 @@ Each entry has a status:
   - **`submission_package_live_uq`:** it lacked the `NULLS NOT DISTINCT` and `WHERE state IN ('assembling','assembled')` of §3.6.
   - **`create_evidence_partitions`:** month bounds depended on the session time zone. The function now runs in UTC.
   - **`decision_freeze`:** it named two columns that `decision_record` does not have.
-- **Ask:** carry these fixes into the LLD generator (`tender.sql`, `triggers.sql`, `roles.sql`), so that the next rebuild does not reintroduce them.
+  - **Index parser:** the generator dropped `INCLUDE (...)`, `NULLS NOT DISTINCT` and the predicate that followed them, for four indexes (`submission_package_live_uq`, `deliverable_tender_live_idx`, `section_tender_current_version_idx`, `clarification_item_tender_open_idx`). It also put `tenant_id` first on eight indexes that claims and gauges read across tenants, where §3 lists the due column first.
+- **Generator:** the same fixes were made in the LLD generator on 2026-12-03 (`roles.sql`, `triggers.sql`, and the index parser and cross-tenant index list in `modular.py`). Its SQL loads into PostgreSQL 18 and passes its probes, and the LLD text is unchanged. The repository migration and the generator output now agree index for index.
 
 ### TS-Q13. Points from the schema review that need the LLD
 
 - **Status:** Open.
 - **`chain_head` updates:** §3.2 gives the application role DML on source tables, which includes `chain_head`. The application role can therefore rewrite `last_hash` directly, outside the chain trigger. Ask: should only the security-definer chain trigger update `chain_head`?
 - **Malformed tenant setting:** §3.2 says a malformed `app.tenant_id` yields no rows. The policies cast it to `uuid`, which raises 22P02 instead. Both fail closed. Ask: reword §3.2, or guard the cast.
-- **Indexes for cross-tenant claims:** eight indexes start with `tenant_id` where the LLD lists the due column first (the LLD lines for `document_version`, `automation_run`, `submission_package`, `terminal_failure` and three commercial tables). The claim functions that order by the due column across tenants then read and sort the whole index. Four indexes duplicate or prefix others. Ask: none; this is a generator defect, to be checked line by line against §3 and fixed in both places.
+- **Duplicate indexes:** §3.5 lists both `deliverable_tender_id_idx` and `deliverable_tender_idx` on `(tenant_id, tender_id, id)`. §3.3 lists `terminal_failure_open_idx` and `terminal_failure_open_all_idx` with the same predicate, which differ now that the second leads with `created_at`. Ask: drop `deliverable_tender_idx`.
 
 ## B. Build gaps
 

@@ -1206,7 +1206,7 @@ CREATE UNIQUE INDEX stage_live_package_uq ON stage (tenant_id, tender_id, packag
 CREATE INDEX stage_engine_pending_idx ON stage (engine_next_attempt_at) WHERE (engine_applied IS DISTINCT FROM engine_wanted OR base_date IS DISTINCT FROM base_date_applied) AND engine_ended_at IS NULL;
 CREATE UNIQUE INDEX stage_instance_uq ON stage (tenant_id, workflow_instance_id);
 CREATE INDEX terminal_failure_tender_idx ON terminal_failure (tenant_id, tender_id, created_at DESC, id DESC) WHERE tender_id IS NOT NULL;
-CREATE INDEX terminal_failure_open_all_idx ON terminal_failure (tenant_id, created_at) WHERE resolved_at IS NULL;
+CREATE INDEX terminal_failure_open_all_idx ON terminal_failure (created_at) WHERE resolved_at IS NULL;
 CREATE INDEX terminal_failure_open_idx ON terminal_failure (tenant_id, created_at) WHERE resolved_at IS NULL;
 CREATE INDEX document_deleted_idx ON document_version (tenant_id, tender_id, purge_due_at, id) WHERE deleted_at IS NOT NULL AND purged_at IS NULL;
 CREATE INDEX document_addendum_pending_idx ON document_version (tenant_id, tender_id) WHERE addendum_reasons IS NOT NULL AND addendum_material IS NULL AND deleted_at IS NULL;
@@ -1225,14 +1225,14 @@ CREATE INDEX document_tenant_unnamed_idx ON document_version (tenant_id, receive
 CREATE INDEX document_handover_idx ON document_version (tenant_id, handover_id) WHERE handover_id IS NOT NULL;
 CREATE INDEX document_version_package_id_idx ON document_version (tenant_id, package_id) WHERE package_id IS NOT NULL;
 CREATE INDEX document_version_vendor_id_idx ON document_version (tenant_id, vendor_id) WHERE vendor_id IS NOT NULL;
-CREATE INDEX deliverable_tender_live_idx ON deliverable (tenant_id, tender_id);
+CREATE INDEX deliverable_tender_live_idx ON deliverable (tenant_id, tender_id) INCLUDE (owning_department_id, contributing_department_ids) WHERE state <> 'abandoned';
 CREATE INDEX deliverable_tender_id_idx ON deliverable (tenant_id, tender_id, id);
 CREATE INDEX deliverable_department_open_idx ON deliverable (tenant_id, owning_department_id, id) WHERE state IN ('in_preparation', 'in_review', 'awaiting_approval');
 CREATE INDEX deliverable_tender_idx ON deliverable (tenant_id, tender_id, id);
 CREATE INDEX deliverable_tender_id_state_idx ON deliverable (tenant_id, tender_id, state);
 CREATE INDEX deliverable_stage_idx ON deliverable (tenant_id, stage_id);
 CREATE INDEX deliverable_owning_department_id_state_idx ON deliverable (tenant_id, owning_department_id, state) WHERE state NOT IN ('approved', 'abandoned');
-CREATE INDEX section_tender_current_version_idx ON section (tenant_id, tender_id);
+CREATE INDEX section_tender_current_version_idx ON section (tenant_id, tender_id) INCLUDE (current_content_version_id, deliverable_id) WHERE state <> 'abandoned' AND current_content_version_id IS NOT NULL;
 CREATE INDEX section_deliverable_idx ON section (tenant_id, deliverable_id);
 CREATE INDEX section_tender_id_state_idx ON section (tenant_id, tender_id, state) WHERE state IN ('drafting', 'in_review');
 CREATE INDEX section_deliverable_state_idx ON section (tenant_id, deliverable_id, state);
@@ -1251,7 +1251,7 @@ CREATE INDEX comment_parent_comment_id_idx ON comment (tenant_id, parent_comment
 CREATE INDEX comment_review_outcome_id_idx ON comment (tenant_id, review_outcome_id) WHERE review_outcome_id IS NOT NULL;
 CREATE INDEX comment_content_version_id_idx ON comment (tenant_id, content_version_id);
 CREATE INDEX clarification_item_tender_id_idx ON clarification_item (tenant_id, tender_id, id);
-CREATE INDEX clarification_item_tender_open_idx ON clarification_item (tenant_id, tender_id);
+CREATE INDEX clarification_item_tender_open_idx ON clarification_item (tenant_id, tender_id) INCLUDE (state, package_id) WHERE state IN ('drafted', 'issued', 'responded');
 CREATE INDEX clarification_item_tender_id_state_idx ON clarification_item (tenant_id, tender_id, state);
 CREATE INDEX clarification_item_package_idx ON clarification_item (tenant_id, package_id) WHERE package_id IS NOT NULL;
 CREATE INDEX clarification_item_parent_item_id_idx ON clarification_item (tenant_id, parent_item_id);
@@ -1261,9 +1261,9 @@ CREATE UNIQUE INDEX gap_one_open_per_subject_idx ON gap (tenant_id, tender_id, s
 CREATE UNIQUE INDEX gap_one_per_item_idx ON gap (tenant_id, clarification_item_id) WHERE clarification_item_id IS NOT NULL;
 CREATE UNIQUE INDEX automation_run_one_live_idx ON automation_run (tenant_id, deliverable_id) WHERE ended_at IS NULL;
 CREATE INDEX automation_run_deliverable_idx ON automation_run (tenant_id, deliverable_id);
-CREATE INDEX automation_run_live_idx ON automation_run (tenant_id, created_at) WHERE ended_at IS NULL;
+CREATE INDEX automation_run_live_idx ON automation_run (created_at) WHERE ended_at IS NULL;
 CREATE INDEX participation_question_tender_idx ON participation_question (tenant_id, tender_id, id);
-CREATE INDEX participation_question_step_due_idx ON participation_question (tenant_id, answered_at) WHERE state <> 'open' AND step_completed_at IS NULL;
+CREATE INDEX participation_question_step_due_idx ON participation_question (answered_at) WHERE state <> 'open' AND step_completed_at IS NULL;
 CREATE INDEX artifact_deliverable_idx ON artifact (tenant_id, deliverable_id, id DESC);
 CREATE INDEX artifact_deliverable_sealed_idx ON artifact (tenant_id, deliverable_id, sealed_at DESC) WHERE state = 'sealed';
 CREATE INDEX artifact_sealed_walk_idx ON artifact (tenant_id, id) WHERE state IN ('sealed', 'unattached');
@@ -1274,15 +1274,15 @@ CREATE INDEX submission_record_vendor_package_idx ON submission_record (tenant_i
 CREATE INDEX submission_record_tender_id_kind_sent_at_idx ON submission_record (tenant_id, tender_id, kind, sent_at);
 CREATE INDEX submission_record_package_id_about_document_version_id_idx ON submission_record (tenant_id, package_id, about_document_version_id) WHERE kind = 'vendor_package';
 CREATE INDEX submission_package_tender_idx ON submission_package (tenant_id, tender_id, created_at DESC, id DESC);
-CREATE UNIQUE INDEX submission_package_live_uq ON submission_package (tender_id, kind, envelope) NULLS NOT DISTINCT WHERE state IN ('assembling', 'assembled');
-CREATE INDEX submission_package_due_idx ON submission_package (tenant_id, next_attempt_at) WHERE state = 'assembling';
+CREATE UNIQUE INDEX submission_package_live_uq ON submission_package (tenant_id, tender_id, kind, envelope) NULLS NOT DISTINCT WHERE state IN ('assembling', 'assembled');
+CREATE INDEX submission_package_due_idx ON submission_package (next_attempt_at) WHERE state = 'assembling';
 CREATE INDEX decision_record_tender_taken_idx ON decision_record (tenant_id, tender_id, taken_at DESC, id DESC);
 CREATE INDEX decision_record_step_retry_idx ON decision_record (tenant_id, sealed_at, id) WHERE state = 'sealed' AND step_completed_at IS NULL AND stage_id IS NOT NULL;
 CREATE INDEX decision_record_price_idx ON decision_record (tenant_id, tender_id, deliverable_id, offer_round, sealed_at DESC) WHERE kind = 'price' AND state = 'sealed';
 CREATE INDEX decision_record_revised_offer_idx ON decision_record (tenant_id, tender_id) WHERE kind = 'revised_offer' AND state = 'sealed';
 CREATE INDEX decision_record_tender_id_kind_taken_at_idx ON decision_record (tenant_id, tender_id, kind, taken_at);
 CREATE INDEX decision_record_awaiting_idx ON decision_record (tenant_id, tender_id) WHERE state = 'awaiting_approval';
-CREATE INDEX decision_record_step_completed_at_idx ON decision_record (tenant_id, step_completed_at) WHERE state = 'sealed' AND step_completed_at IS NULL AND stage_id IS NOT NULL;
+CREATE INDEX decision_record_step_completed_at_idx ON decision_record (step_completed_at) WHERE state = 'sealed' AND step_completed_at IS NULL AND stage_id IS NOT NULL;
 CREATE INDEX decision_approval_open_role_idx ON decision_approval (tenant_id, approver_role, decision_id) WHERE approved_at IS NULL AND approver_role IS NOT NULL;
 CREATE INDEX decision_approval_open_department_idx ON decision_approval (tenant_id, department_id, role_level, decision_id) WHERE approved_at IS NULL AND department_id IS NOT NULL;
 CREATE INDEX decision_approval_decision_idx ON decision_approval (tenant_id, decision_id);
@@ -1293,7 +1293,7 @@ CREATE INDEX counterparty_response_kind_idx ON counterparty_response (tenant_id,
 CREATE INDEX risk_profile_tender_version_idx ON risk_profile (tenant_id, tender_id, version_no DESC);
 CREATE INDEX package_open_idx ON package (tenant_id, tender_id) WHERE state IN ('drafting', 'issued', 'offers_received', 'under_evaluation');
 CREATE INDEX package_tender_state_idx ON package (tenant_id, tender_id, state);
-CREATE INDEX package_issued_due_idx ON package (tenant_id, offer_due_at) WHERE state = 'issued';
+CREATE INDEX package_issued_due_idx ON package (offer_due_at) WHERE state = 'issued';
 CREATE INDEX post_bid_item_tender_idx ON post_bid_item (tenant_id, tender_id, recorded_at);
 CREATE INDEX post_bid_item_submission_idx ON post_bid_item (tenant_id, submission_id) WHERE submission_id IS NOT NULL;
 CREATE INDEX client_copy_name_prefix_idx ON client_copy (tenant_id, lower(name) text_pattern_ops, id);
@@ -1302,7 +1302,7 @@ CREATE INDEX invitation_package_round_status_idx ON invitation (tenant_id, packa
 CREATE INDEX security_record_tender_idx ON security_record (tenant_id, tender_id, id);
 CREATE INDEX security_record_bid_bond_idx ON security_record (tenant_id, tender_id) WHERE kind = 'bid_bond' AND status NOT IN ('released', 'expired', 'cancelled');
 CREATE INDEX security_record_tender_id_kind_idx ON security_record (tenant_id, tender_id, kind);
-CREATE INDEX security_record_open_validity_idx ON security_record (tenant_id, valid_until) WHERE valid_until IS NOT NULL AND status NOT IN ('released', 'expired', 'cancelled');
+CREATE INDEX security_record_open_validity_idx ON security_record (valid_until) WHERE valid_until IS NOT NULL AND status NOT IN ('released', 'expired', 'cancelled');
 CREATE INDEX security_record_requested_idx ON security_record (tenant_id, tender_id) WHERE status = 'requested';
 CREATE INDEX pricing_handoff_tender_sent_idx ON pricing_handoff (tenant_id, tender_id, sent_at DESC);
 CREATE INDEX library_item_copy_item_version_idx ON library_item_copy (tenant_id, item_id, version_no DESC);
@@ -1310,7 +1310,7 @@ CREATE INDEX compliance_item_tender_idx ON compliance_item (tenant_id, tender_id
 CREATE INDEX compliance_item_live_deviation_idx ON compliance_item (tenant_id, tender_id) WHERE (from_contract_review OR statement = 'deviates') AND withdrawn_at IS NULL;
 CREATE INDEX compliance_item_live_idx ON compliance_item (tenant_id, tender_id, statement) WHERE withdrawn_at IS NULL;
 CREATE INDEX tender_outcome_client_idx ON tender_outcome (tenant_id, client_id, closed_on);
-CREATE INDEX company_copy_state_due_idx ON company_copy_state (tenant_id, resync_next_attempt_at) WHERE resync_next_attempt_at IS NOT NULL;
+CREATE INDEX company_copy_state_due_idx ON company_copy_state (resync_next_attempt_at) WHERE resync_next_attempt_at IS NOT NULL;
 ALTER TABLE privacy_request ADD FOREIGN KEY (tender_id) REFERENCES tender(id) ON DELETE RESTRICT;
 ALTER TABLE privacy_request ADD FOREIGN KEY (document_version_id) REFERENCES document_version(id) ON DELETE RESTRICT;
 ALTER TABLE tender ADD FOREIGN KEY (client_id) REFERENCES client_copy(id) ON DELETE RESTRICT;
@@ -2134,12 +2134,21 @@ GRANT SELECT ON state_transition TO tender_app, tender_loop, tender_system, tend
 GRANT SELECT, INSERT, UPDATE ON tenant_departure TO tender_app, tender_loop, tender_purge;
 GRANT SELECT, INSERT, UPDATE ON key_destruction TO tender_purge;
 GRANT SELECT ON tenant_departure, key_destruction TO tender_system;
--- The events library's tables: a request or loop enqueues into the outbox in its own transaction, and the
--- worker's inbox records and prunes processed events. The platform grants the outbox relay's role.
-GRANT SELECT, INSERT ON outbox_events TO tender_app, tender_loop;
-GRANT SELECT, INSERT, DELETE ON processed_events TO tender_app, tender_loop;
-GRANT SELECT ON outbox_events, outbox_dead_letters, processed_events TO tender_system;
-GRANT SELECT, INSERT, UPDATE, DELETE ON outbox_events, outbox_dead_letters, processed_events TO tender_purge;
+-- The events library's tables, when its migrations ran first (§3.12): a request or loop enqueues into the
+-- outbox in its own transaction, and the worker's inbox records and prunes processed events. The platform
+-- grants the outbox relay's role.
+DO $$ BEGIN
+  IF to_regclass('outbox_events') IS NOT NULL THEN
+    GRANT SELECT, INSERT ON outbox_events TO tender_app, tender_loop;
+    GRANT SELECT ON outbox_events, outbox_dead_letters TO tender_system;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON outbox_events, outbox_dead_letters TO tender_purge;
+  END IF;
+  IF to_regclass('processed_events') IS NOT NULL THEN
+    GRANT SELECT, INSERT, DELETE ON processed_events TO tender_app, tender_loop;
+    GRANT SELECT ON processed_events TO tender_system;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON processed_events TO tender_purge;
+  END IF;
+END $$;
 GRANT EXECUTE ON FUNCTION create_evidence_partitions(int) TO tender_loop;
 
 -- 000005_claim_functions: generated from the verified SQL of Tender Service LLD 0.3 (claim_functions_g1.sql, claim_functions_g2.sql, claim_functions_g3.sql).

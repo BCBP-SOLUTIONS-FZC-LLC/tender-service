@@ -316,8 +316,20 @@ func TestOneLivePackagePerKindAndEnvelope(t *testing.T) {
 	var def string
 	require.NoError(t, admin(t).QueryRow(context.Background(),
 		`SELECT pg_get_indexdef('submission_package_live_uq'::regclass)`).Scan(&def))
-	assert.Contains(t, def, "(tender_id, kind, envelope) NULLS NOT DISTINCT")
+	assert.Contains(t, def, "(tenant_id, tender_id, kind, envelope) NULLS NOT DISTINCT")
 	assert.Contains(t, def, "WHERE (state = ANY", "only an assembling or assembled package is live (§3.6)")
+}
+
+func TestIndexesKeepTheirLLDShape(t *testing.T) {
+	def := func(name string) string {
+		var s string
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT pg_get_indexdef($1::regclass)`, name).Scan(&s))
+		return s
+	}
+	assert.Contains(t, def("submission_package_due_idx"), "(next_attempt_at) WHERE",
+		"a claim across tenants reads its index in due order, so the due column leads (§10.9)")
+	assert.Contains(t, def("deliverable_tender_live_idx"), "INCLUDE (owning_department_id, contributing_department_ids) WHERE",
+		"the covering columns and the predicate of §3.5 are kept")
 }
 
 func TestTenderInsertIsAMoveFromNone(t *testing.T) {
