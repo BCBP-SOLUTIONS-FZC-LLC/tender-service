@@ -12,28 +12,17 @@ func TestEmbeddedContractsArePresent(t *testing.T) {
 	assert.Contains(t, string(AsyncAPI), "asyncapi:")
 }
 
-func TestPhasesCoverEveryOperationOnce(t *testing.T) {
-	ops, err := Phases()
+func TestOperations(t *testing.T) {
+	ops, err := Operations()
 	require.NoError(t, err)
-
-	perPhase := map[int]int{}
-	seen := map[string]bool{}
-	for _, op := range ops {
-		assert.False(t, seen[op.Op], "operation %s listed twice", op.Op)
-		seen[op.Op] = true
-		assert.NotEmpty(t, op.ID, op.Op)
-		assert.NotEmpty(t, op.Section, op.Op)
-		perPhase[op.Phase]++
-	}
-	// LLD §1.3: phase 1 is the pilot core, phase 2 general availability,
-	// phase 3 the routes that wait on other teams.
-	assert.Equal(t, map[int]int{1: 138, 2: 55, 3: 6}, perPhase)
+	assert.Len(t, ops, 199, "the OpenAPI file of LLD 0.3 holds 199 operations")
+	assert.True(t, ops["GET /api/v1/tenders"])
 }
 
-func TestPhasesRejectsMalformedYAML(t *testing.T) {
-	saved := phasesYAML
-	t.Cleanup(func() { phasesYAML = saved })
-	phasesYAML = []byte("operations: [")
-	_, err := Phases()
-	assert.ErrorContains(t, err, "api/phases.yaml")
+func TestOperationsIgnoresPathLevelKeysAndRejectsMalformedYAML(t *testing.T) {
+	ops, err := operations([]byte("paths:\n  /x:\n    parameters: []\n    get: {}\n"))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]bool{"GET /x": true}, ops)
+	_, err = operations([]byte("paths: ["))
+	assert.ErrorContains(t, err, "api/openapi.yaml")
 }

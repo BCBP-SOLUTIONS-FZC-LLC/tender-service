@@ -4,9 +4,8 @@ package http
 // set here as its routes are built.
 type Handlers struct{}
 
-// ServiceRoutes is the route table of every module. A route is added here in
-// the same change that marks its operation built in api/phases.yaml; the
-// parity test fails when the two differ.
+// ServiceRoutes is the route table of every module. Each route names its
+// release phase (LLD §1.3); a route above the deployed phase is not registered.
 func ServiceRoutes(_ *Handlers) Routes {
 	return Routes{}
 }

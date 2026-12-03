@@ -132,53 +132,48 @@ func (b beat) LastTick() time.Time { return b.last }
 
 func TestRegisterSkipsLaterPhaseAndRefusesUnknownRoute(t *testing.T) {
 	ok := func(c *gin.Context) { c.Status(http.StatusNoContent) }
-	routes := Routes{User: []Route{
-		{Method: http.MethodGet, Path: "/tenders", Handlers: []gin.HandlerFunc{ok}},
-		{Method: http.MethodGet, Path: "/packages", Handlers: []gin.HandlerFunc{ok}},
-	}}
-	idx, err := phaseIndex()
-	require.NoError(t, err)
-	_, isSpec := idx["GET /api/v1/packages"]
-	if isSpec {
-		t.Fatal("test assumes GET /api/v1/packages is not an operation")
+	build := func(deployed int, routes ...Route) (*gin.Engine, error) {
+		return NewRouter(Config{Gin: ginConfig(), AppEnv: "dev", DeployedPhase: deployed, DB: okPing(), Routes: Routes{User: routes}})
 	}
-	_, err = NewRouter(Config{Gin: ginConfig(), AppEnv: "dev", DeployedPhase: 1, DB: okPing(), Routes: routes})
+	tenders := Route{Method: http.MethodGet, Path: "/tenders", Phase: 1, Handlers: []gin.HandlerFunc{ok}}
+
+	_, err := build(1, tenders, Route{Method: http.MethodGet, Path: "/packages", Phase: 1, Handlers: []gin.HandlerFunc{ok}})
 	require.ErrorContains(t, err, "GET /api/v1/packages is not an operation")
 
-	var phase2 apispec.Operation
-	for _, op := range mustPhases(t) {
-		if op.Phase == 2 && strings.HasPrefix(op.Op, "GET /api/v1/") && !strings.HasPrefix(op.Op, "GET /api/v1/internal") {
-			phase2 = op
-			break
-		}
-	}
-	require.NotEmpty(t, phase2.Op)
-	path := ginPathOf(phase2.Op)
-	routes = Routes{User: []Route{{Method: http.MethodGet, Path: strings.TrimPrefix(path, userPrefix), Handlers: []gin.HandlerFunc{ok}}}}
-	r, err := NewRouter(Config{Gin: ginConfig(), AppEnv: "dev", DeployedPhase: 1, DB: okPing(), Routes: routes})
+	noPhase := tenders
+	noPhase.Phase = 0
+	_, err = build(1, noPhase)
+	require.ErrorContains(t, err, "names no release phase")
+
+	later := tenders
+	later.Phase = 2
+	r, err := build(1, later)
 	require.NoError(t, err)
 	assert.Empty(t, appRoutes(r), "a phase 2 route is absent from a phase 1 build")
 
-	r, err = NewRouter(Config{Gin: ginConfig(), AppEnv: "dev", DeployedPhase: 2, DB: okPing(), Routes: routes})
+	r, err = build(2, later)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"GET " + path}, appRoutes(r))
+	assert.Equal(t, []string{"GET /api/v1/tenders"}, appRoutes(r))
 }
 
-// specOpWith returns the first phase 1 operation under prefix whose OpenAPI
-// operation passes keep.
+// specOpWith returns the first operation under prefix whose OpenAPI operation
+// passes keep, in path order.
 func specOpWith(t *testing.T, prefix string, keep func(*openapi3.Operation) bool) (method, ginPath string) {
 	t.Helper()
 	doc := specDoc(t)
-	for _, op := range mustPhases(t) {
-		m, p, _ := strings.Cut(op.Op, " ")
-		if op.Phase != 1 || !strings.HasPrefix(p, prefix) {
+	paths := doc.Paths.InMatchingOrder()
+	sort.Strings(paths)
+	for _, p := range paths {
+		if !strings.HasPrefix(p, prefix) {
 			continue
 		}
-		if keep(doc.Paths.Find(p).GetOperation(m)) {
-			return m, ginPathOf(op.Op)
+		for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+			if op := doc.Paths.Find(p).GetOperation(m); op != nil && keep(op) {
+				return m, ginPathOf(m + " " + p)
+			}
 		}
 	}
-	t.Fatalf("no phase 1 operation under %s matches", prefix)
+	t.Fatalf("no operation under %s matches", prefix)
 	return "", ""
 }
 
@@ -197,8 +192,8 @@ func TestRouteChainsApplyIdentityChecks(t *testing.T) {
 		Gin: ginConfig(), AppEnv: "dev", DeployedPhase: 1, DB: okPing(),
 		FreshAuthMaxAge: 15 * time.Minute, Now: func() time.Time { return now },
 		Routes: Routes{
-			User:     []Route{{Method: fm, Path: strings.TrimPrefix(fresh, userPrefix), FreshAuth: true, Handlers: []gin.HandlerFunc{ok}}},
-			Internal: []Route{{Method: im, Path: strings.TrimPrefix(internal, internalPrefix), Callers: []string{principal}, Handlers: []gin.HandlerFunc{ok}}},
+			User:     []Route{{Method: fm, Path: strings.TrimPrefix(fresh, userPrefix), Phase: 1, FreshAuth: true, Handlers: []gin.HandlerFunc{ok}}},
+			Internal: []Route{{Method: im, Path: strings.TrimPrefix(internal, internalPrefix), Phase: 1, Callers: []string{principal}, Handlers: []gin.HandlerFunc{ok}}},
 		},
 	})
 	require.NoError(t, err)
@@ -264,13 +259,6 @@ func TestJoinPath(t *testing.T) {
 
 // --- Contract parity (LLD §17.5 rule 4) ---
 
-func mustPhases(t *testing.T) []apispec.Operation {
-	t.Helper()
-	ops, err := apispec.Phases()
-	require.NoError(t, err)
-	return ops
-}
-
 func ginPathOf(op string) string {
 	_, path, _ := strings.Cut(op, " ")
 	return strings.NewReplacer("{", ":", "}", "").Replace(path)
@@ -294,43 +282,32 @@ func specDoc(t *testing.T) *openapi3.T {
 	return doc
 }
 
-func TestPhaseMapListsEveryOperationOnce(t *testing.T) {
-	var spec []string
-	for p, item := range specDoc(t).Paths.Map() {
-		for m := range item.Operations() {
-			spec = append(spec, m+" "+p)
-		}
-	}
-	var listed []string
-	for _, op := range mustPhases(t) {
-		listed = append(listed, op.Op)
-		assert.Contains(t, []int{1, 2, 3}, op.Phase, op.Op)
-		assert.NotEmpty(t, op.Section, op.Op)
-	}
-	sort.Strings(spec)
-	sort.Strings(listed)
-	assert.Equal(t, spec, listed, "api/phases.yaml must list exactly the operations of api/openapi.yaml")
-}
-
-// TestRoutesMatchDeployedOperations registers the service's real route table
-// and compares it with the operations of the deployed phases that are built.
-func TestRoutesMatchDeployedOperations(t *testing.T) {
-	r := newTestRouter(t, okPing(), ServiceRoutes(nil), nil)
+// TestServiceRoutesAreDeployedOperations registers the service's real route
+// table: every route is an OpenAPI operation with a phase, and exactly the
+// routes of the deployed phases are served.
+func TestServiceRoutesAreDeployedOperations(t *testing.T) {
+	table := ServiceRoutes(nil)
 	var want []string
-	for _, op := range mustPhases(t) {
-		if op.Phase <= config.DeployedPhase && op.Built {
-			want = append(want, strings.SplitN(op.Op, " ", 2)[0]+" "+ginPathOf(op.Op))
+	for _, g := range []struct {
+		prefix string
+		routes []Route
+	}{{userPrefix, table.User}, {internalPrefix, table.Internal}} {
+		for _, rt := range g.routes {
+			assert.Contains(t, []int{1, 2, 3}, rt.Phase, "%s %s", rt.Method, rt.Path)
+			if rt.Phase <= config.DeployedPhase {
+				want = append(want, rt.Method+" "+joinPath(g.prefix, rt.Path))
+			}
 		}
 	}
 	sort.Strings(want)
-	got := appRoutes(r)
+	got := appRoutes(newTestRouter(t, okPing(), table, nil))
 	if want == nil {
 		want = []string{}
 	}
 	if got == nil {
 		got = []string{}
 	}
-	assert.Equal(t, want, got, "registered routes must equal the built operations of the deployed phases")
+	assert.Equal(t, want, got)
 }
 
 func TestSpecErrorCodesAreAppendixACodes(t *testing.T) {

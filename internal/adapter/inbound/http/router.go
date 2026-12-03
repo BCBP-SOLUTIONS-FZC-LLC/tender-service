@@ -7,9 +7,10 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/gin-gonic/gin"
 
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
+	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/api"
 )
 
 const (
@@ -65,7 +66,7 @@ func NewRouter(cfg Config) (*gin.Engine, error) {
 	r.GET("/readyz", ready)
 	r.HEAD("/readyz", ready)
 
-	idx, err := phaseIndex()
+	ops, err := apispec.Operations()
 	if err != nil {
 		return nil, err
 	}
@@ -90,10 +91,10 @@ func NewRouter(cfg Config) (*gin.Engine, error) {
 		}
 		return append(chain, rt.Handlers...)
 	}
-	if err := register(r.Group(internalPrefix), idx, cfg.DeployedPhase, cfg.Routes.Internal, internalChain); err != nil {
+	if err := register(r.Group(internalPrefix), ops, cfg.DeployedPhase, cfg.Routes.Internal, internalChain); err != nil {
 		return nil, err
 	}
-	if err := register(r.Group(userPrefix), idx, cfg.DeployedPhase, cfg.Routes.User, userChain); err != nil {
+	if err := register(r.Group(userPrefix), ops, cfg.DeployedPhase, cfg.Routes.User, userChain); err != nil {
 		return nil, err
 	}
 	return r, nil

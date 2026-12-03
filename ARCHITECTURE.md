@@ -47,9 +47,9 @@ Their boundaries:
 
 `config.DeployedPhase` is the release phase this build serves.
 
-The database is always complete: the initial migration creates all 47 tables (see `docs/questions.md`, TS-Q4). Each phase decides only which of the following run:
+The initial migration creates all 47 tables in every phase. Each phase decides which of the following run:
 
-- routes (`api/phases.yaml`);
+- routes, each of which names its phase in the route table (`internal/adapter/inbound/http/service_routes.go`);
 - reconciler jobs;
 - inbound queues;
 - peers;

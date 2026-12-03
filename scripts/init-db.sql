@@ -10,7 +10,7 @@
 --   tender_loop    worker loops and inbox, loop jobs    NOBYPASSRLS
 --   tender_system  worker gauges, destruction job       BYPASSRLS
 --   tender_purge   purge, erasure and departure jobs    BYPASSRLS
---   tender_relay   outbox relay (role unnamed in the LLD; local name)  BYPASSRLS
+--   tender_relay   outbox relay                                       BYPASSRLS
 --
 -- No role is a superuser: a superuser bypasses row-level security, so a pool
 -- connected as one would never exercise the tenant policies, and the service

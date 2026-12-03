@@ -153,12 +153,11 @@ jobs:
           key: helm-check-tools-${{ runner.os }}-helm3.16.3-kubeconform0.6.7
 
       # helm lint and kubeconform of the rendered chart for every
-      # environment's values (LLD §17.5 rule 6), and the chart's alert rules
-      # copy against docs/lld/tender_alerts.yaml.
+      # environment's values (LLD §17.5 rule 6).
       - name: Helm lint + template + kubeconform
         run: make helm-check
 
-      # docs/lld and the api contract files must equal the design repository.
+      # The LLD, the API contracts and the alert rules must equal the design repository.
       - name: Check out the design repository
         uses: actions/checkout@v7.0.1
         with:

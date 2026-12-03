@@ -23,10 +23,10 @@ func reader(info RoleInfo, err error) RoleReader {
 func TestCheckRole(t *testing.T) {
 	ctx := context.Background()
 	app := PoolSpec{Name: "app", Role: RoleApp, TenantScoped: true}
-	relay := PoolSpec{Name: "relay"}
+	relay := PoolSpec{Name: "relay", Role: RoleRelay}
 
 	require.NoError(t, CheckRole(ctx, reader(RoleInfo{Name: RoleApp}, nil), app))
-	require.NoError(t, CheckRole(ctx, reader(RoleInfo{Name: "outbox_relay", BypassesRLS: true}, nil), relay))
+	require.NoError(t, CheckRole(ctx, reader(RoleInfo{Name: RoleRelay, BypassesRLS: true}, nil), relay))
 
 	err := CheckRole(ctx, reader(RoleInfo{Name: RoleLoop}, nil), app)
 	require.ErrorIs(t, err, ErrWrongRole)
@@ -36,6 +36,9 @@ func TestCheckRole(t *testing.T) {
 	require.ErrorIs(t, err, ErrWrongRole, "a tenant-scoped pool must stay under row-level security")
 
 	err = CheckRole(ctx, reader(RoleInfo{Name: RoleApp}, nil), relay)
+	require.ErrorIs(t, err, ErrWrongRole, "the relay connects as tender_relay")
+
+	err = CheckRole(ctx, reader(RoleInfo{Name: RoleRelay}, nil), relay)
 	require.ErrorIs(t, err, ErrWrongRole, "the relay sees no outbox rows under row-level security")
 
 	err = CheckRole(ctx, reader(RoleInfo{}, errors.New("conn refused")), app)

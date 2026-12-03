@@ -1228,7 +1228,6 @@ CREATE INDEX document_version_vendor_id_idx ON document_version (tenant_id, vend
 CREATE INDEX deliverable_tender_live_idx ON deliverable (tenant_id, tender_id) INCLUDE (owning_department_id, contributing_department_ids) WHERE state <> 'abandoned';
 CREATE INDEX deliverable_tender_id_idx ON deliverable (tenant_id, tender_id, id);
 CREATE INDEX deliverable_department_open_idx ON deliverable (tenant_id, owning_department_id, id) WHERE state IN ('in_preparation', 'in_review', 'awaiting_approval');
-CREATE INDEX deliverable_tender_idx ON deliverable (tenant_id, tender_id, id);
 CREATE INDEX deliverable_tender_id_state_idx ON deliverable (tenant_id, tender_id, state);
 CREATE INDEX deliverable_stage_idx ON deliverable (tenant_id, stage_id);
 CREATE INDEX deliverable_owning_department_id_state_idx ON deliverable (tenant_id, owning_department_id, state) WHERE state NOT IN ('approved', 'abandoned');

@@ -27,8 +27,10 @@ ALL_TEST_TAGS := integration,e2e
 COVER_PKG_LIST := $(shell $(GO) list ./internal/... 2>/dev/null | grep -v -e /sqlcgen -e /port/mocks | tr '\n' ',' | sed 's/,$$//')
 COVERAGE_THRESHOLD ?= 95
 
-# The LLD folder of the design repository; docs/lld and api must equal it.
+# The LLD folder of the design repository; the LLD, contracts and alert rules must equal it.
 DESIGN_DIR ?= ../../tender-hld-docs/LLD/tender_service
+# The alert rules of LLD §13.3 and their promtool tests, shipped by the chart.
+ALERTS_DIR := deploy/helm/tender-service/files
 
 SCHEMA_GOV_IMAGE    ?= ghcr.io/bcbp-solutions-fzc-llc/platform-schemagov:0.4
 SCHEMA_GOV_PLATFORM ?= linux/amd64
@@ -53,7 +55,7 @@ help:
 	@echo "make helm-check        helm lint, render and kubeconform"
 	@echo "make schema-validate   validate the AsyncAPI file and event schemas"
 	@echo "make schema-verify     check each produced schema is registered (AWS)"
-	@echo "make design-sync-check compare docs/lld and api with DESIGN_DIR"
+	@echo "make design-sync-check compare the LLD, contracts and alerts with DESIGN_DIR"
 	@echo "make vuln-check        govulncheck"
 	@echo "make build             build server, worker, reconciler and migrate"
 	@echo "make docker-up | down  start | stop the local stack"
@@ -181,12 +183,12 @@ _test-integration-ci: | .coverage
 .PHONY: test-ci
 test-ci: | .coverage
 	$(MAKE) --no-print-directory -j3 _test-unit-ci _test-postgres-ci _test-integration-ci
-	python3 scripts/merge_coverage.py .coverage/*.out > coverage.out
+	python3 .github/scripts/merge_coverage.py .coverage/*.out > coverage.out
 
 .PHONY: cover-check-pkg
 cover-check-pkg:
 	@test -f coverage.out || { echo "coverage.out is missing: run make test-ci"; exit 1; }
-	python3 scripts/cover_check_pkg.py coverage.out $(COVERAGE_THRESHOLD)
+	python3 .github/scripts/cover_check_pkg.py coverage.out $(COVERAGE_THRESHOLD)
 
 .PHONY: cover
 cover: test-ci
@@ -196,8 +198,8 @@ cover: test-ci
 
 .PHONY: alerts-check
 alerts-check:
-	promtool check rules docs/lld/tender_alerts.yaml
-	promtool test rules docs/lld/tender_alerts_test.yaml
+	promtool check rules $(ALERTS_DIR)/tender_alerts.yaml
+	promtool test rules $(ALERTS_DIR)/tender_alerts_test.yaml
 
 .PHONY: metrics-lint
 metrics-lint:
@@ -209,7 +211,7 @@ helm-check:
 
 .PHONY: design-sync-check
 design-sync-check:
-	bash scripts/design_sync_check.sh "$(DESIGN_DIR)"
+	bash .github/scripts/design-sync-check.sh "$(DESIGN_DIR)"
 
 .PHONY: schema-pull
 schema-pull:

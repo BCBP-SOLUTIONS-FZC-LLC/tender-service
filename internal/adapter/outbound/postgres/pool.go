@@ -23,6 +23,9 @@ const (
 	RoleLoop   = "tender_loop"
 	RoleSystem = "tender_system"
 	RolePurge  = "tender_purge"
+	// RoleRelay is the outbox relay's login. It bypasses row-level security
+	// and holds the platform's outbox grants (TS-Q5).
+	RoleRelay = "tender_relay"
 )
 
 // PoolSpec describes one pool of a workload (§17.6).
@@ -32,8 +35,7 @@ type PoolSpec struct {
 	// URLFile holds the connection URL as a mounted secret.
 	URLFile  config.SecretFile
 	MaxConns int32
-	// Role is the login the pool must connect as. Empty means the pool's role
-	// is unnamed and must bypass row-level security instead (the outbox relay).
+	// Role is the login the pool must connect as.
 	Role string
 	// Tenant scoped pools set app.tenant_id and the other identity settings
 	// in every transaction from the context (§17.1.2 rule 2).
@@ -115,10 +117,10 @@ func CheckRole(ctx context.Context, read RoleReader, spec PoolSpec) error {
 		return fmt.Errorf("%s pool: read the connected role: %w", spec.Name, err)
 	}
 	switch {
-	case spec.Role == "" && !info.BypassesRLS:
-		return fmt.Errorf("%w: %s pool connected as %s, which does not bypass row-level security", ErrWrongRole, spec.Name, info.Name)
-	case spec.Role != "" && info.Name != spec.Role:
+	case info.Name != spec.Role:
 		return fmt.Errorf("%w: %s pool connected as %s, expected %s", ErrWrongRole, spec.Name, info.Name, spec.Role)
+	case spec.Role == RoleRelay && !info.BypassesRLS:
+		return fmt.Errorf("%w: %s pool role %s does not bypass row-level security", ErrWrongRole, spec.Name, info.Name)
 	case spec.TenantScoped && info.BypassesRLS:
 		return fmt.Errorf("%w: %s pool role %s bypasses row-level security", ErrWrongRole, spec.Name, info.Name)
 	}

@@ -2,8 +2,6 @@
 # Helm check (LLD §17.5 rule 6): helm lint, then helm template and kubeconform
 # validation of the rendered chart for every environment's values:
 #   base | base+dev | base+staging | base+prod | base+prod+phase2
-# It also fails when the chart's copy of the alert rules differs from
-# docs/lld/tender_alerts.yaml (the PrometheusRule ships that file verbatim).
 #
 # Invoked by validate-quality.yml and by `make helm-check`; both use this
 # script, so a local run is what CI runs.
@@ -31,16 +29,6 @@ SHARED_SETS=(
 )
 
 FAILED=0
-
-# ── Alert rules copy ──────────────────────────────────────────────────────
-echo "::group::alert rules copy"
-if ! cmp -s "${CHART_DIR}/files/tender_alerts.yaml" docs/lld/tender_alerts.yaml; then
-  echo "::error file=${CHART_DIR}/files/tender_alerts.yaml,title=Alert rules drift::${CHART_DIR}/files/tender_alerts.yaml differs from docs/lld/tender_alerts.yaml; copy the LLD file over it."
-  FAILED=1
-else
-  echo "  ✔  ${CHART_DIR}/files/tender_alerts.yaml equals docs/lld/tender_alerts.yaml"
-fi
-echo "::endgroup::"
 
 # ── Tools ─────────────────────────────────────────────────────────────────
 echo "::group::Tool setup"

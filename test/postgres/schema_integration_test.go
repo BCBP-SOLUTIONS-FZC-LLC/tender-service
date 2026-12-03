@@ -242,11 +242,11 @@ func TestPoolsRefuseTheWrongRole(t *testing.T) {
 	_, err = postgres.Open(ctx, postgres.PoolSpec{Name: "app", URLFile: write("loop", roleDSN(postgres.RoleLoop, "tender")), MaxConns: 2, Role: postgres.RoleApp, TenantScoped: true}, db, nopLog{})
 	require.ErrorIs(t, err, postgres.ErrWrongRole)
 
-	relay, err := postgres.Open(ctx, postgres.PoolSpec{Name: "relay", URLFile: write("relay", roleDSN("tender_relay", "tender")), MaxConns: 2}, db, nopLog{})
+	relay, err := postgres.Open(ctx, postgres.PoolSpec{Name: "relay", URLFile: write("relay", roleDSN(postgres.RoleRelay, "tender")), MaxConns: 2, Role: postgres.RoleRelay}, db, nopLog{})
 	require.NoError(t, err)
 	relay.Close()
 
-	_, err = postgres.Open(ctx, postgres.PoolSpec{Name: "relay", URLFile: write("relay2", roleDSN(postgres.RoleApp, "tender")), MaxConns: 2}, db, nopLog{})
+	_, err = postgres.Open(ctx, postgres.PoolSpec{Name: "relay", URLFile: write("relay2", roleDSN(postgres.RoleApp, "tender")), MaxConns: 2, Role: postgres.RoleRelay}, db, nopLog{})
 	require.ErrorIs(t, err, postgres.ErrWrongRole, "a relay that cannot bypass row-level security publishes nothing")
 }
 

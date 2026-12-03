@@ -28,7 +28,7 @@ func TestPoolSpecsFollowTheRoles(t *testing.T) {
 		roles[s.Name] = s.Role
 		scoped[s.Name] = s.TenantScoped
 	}
-	assert.Equal(t, map[string]string{"loop": postgres.RoleLoop, "inbox": postgres.RoleLoop, "system": postgres.RoleSystem, "relay": ""}, roles)
+	assert.Equal(t, map[string]string{"loop": postgres.RoleLoop, "inbox": postgres.RoleLoop, "system": postgres.RoleSystem, "relay": postgres.RoleRelay}, roles)
 	assert.Equal(t, map[string]bool{"loop": true, "inbox": true, "system": false, "relay": false}, scoped)
 }
 

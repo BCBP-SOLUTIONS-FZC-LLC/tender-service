@@ -49,7 +49,7 @@ func poolSpecs(cfg *config.Config) []postgres.PoolSpec {
 		{Name: "loop", URLFile: db.LoopURLFile, MaxConns: db.LoopMaxConns, Role: postgres.RoleLoop, TenantScoped: true},
 		{Name: "inbox", URLFile: db.LoopURLFile, MaxConns: db.InboxMaxConns, Role: postgres.RoleLoop, TenantScoped: true},
 		{Name: "system", URLFile: db.SystemURLFile, MaxConns: db.SystemMaxConns, Role: postgres.RoleSystem},
-		{Name: "relay", URLFile: db.RelayURLFile, MaxConns: relayMaxConns},
+		{Name: "relay", URLFile: db.RelayURLFile, MaxConns: relayMaxConns, Role: postgres.RoleRelay},
 	}
 }
 
