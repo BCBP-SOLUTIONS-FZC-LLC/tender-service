@@ -46,12 +46,14 @@ func TestStart(t *testing.T) {
 	assert.Equal(t, portlc.Instance{ID: inst, Status: lifecycle.InstanceRunning, RecordVersion: 1}, got)
 }
 
-func TestFindByBusinessKeyPages(t *testing.T) {
+func TestFindByBusinessKey(t *testing.T) {
 	tender, stage, inst := uuid.New(), uuid.New(), uuid.New()
 	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/internal/instances", r.URL.Path)
 		assert.Equal(t, tender.String(), r.URL.Query().Get("subject_id"))
-		if r.URL.Query().Get("cursor") == "" {
-			_, _ = w.Write([]byte(`{"items":[{"id":"` + uuid.NewString() + `","business_key":"other"}],"next_cursor":"c2"}`))
+		assert.Equal(t, "iam-system", r.Header.Get("x-user-id"))
+		if r.URL.Query().Get("business_key") != stage.String() {
+			_, _ = w.Write([]byte(`{"items":[]}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"items":[{"id":"` + inst.String() + `","business_key":"` + stage.String() + `","status":"PAUSED","record_version":4}]}`))
@@ -82,7 +84,7 @@ func TestSignals(t *testing.T) {
 	require.NoError(t, e.Resume(ctx, tenant, inst))
 	require.NoError(t, e.Cancel(ctx, tenant, inst))
 	require.NoError(t, e.MoveBaseDate(ctx, tenant, inst, time.Now()))
-	p := "/api/v1/instances/" + inst.ID.String()
+	p := "/api/v1/internal/instances/" + inst.ID.String()
 	assert.Equal(t, []string{p + "/pause", p + "/resume", p + "/cancel", p + "/base-date"}, seen)
 }
 

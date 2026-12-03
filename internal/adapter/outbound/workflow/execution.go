@@ -65,7 +65,7 @@ func (e *Execution) Start(ctx context.Context, tenantID uuid.UUID, req portlc.St
 func (e *Execution) Instance(ctx context.Context, tenantID, instanceID uuid.UUID) (portlc.Instance, error) {
 	var out instanceJSON
 	err := e.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: "/api/v1/instances/" + instanceID.String(), Tenant: tenantID, Caller: peer.System,
+		Method: http.MethodGet, Path: "/api/v1/internal/instances/" + instanceID.String(), Tenant: tenantID, Caller: peer.System,
 		Timeout: e.read, Retries: 1, Response: &out,
 	})
 	if err != nil {
@@ -74,35 +74,25 @@ func (e *Execution) Instance(ctx context.Context, tenantID, instanceID uuid.UUID
 	return out.instance(), nil
 }
 
-// FindByBusinessKey reads the instances of the Tender and picks the Stage's (§7.1.20 step 8).
+// FindByBusinessKey reads the instance started for the Stage (§7.1.20 step 8).
 func (e *Execution) FindByBusinessKey(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (portlc.Instance, bool, error) {
-	cursor := ""
-	for {
-		q := url.Values{"subject_id": {tenderID.String()}}
-		if cursor != "" {
-			q.Set("cursor", cursor)
-		}
-		var page struct {
-			Items      []instanceJSON `json:"items"`
-			NextCursor *string        `json:"next_cursor"`
-		}
-		err := e.peer.Do(ctx, peer.Call{
-			Method: http.MethodGet, Path: "/api/v1/instances?" + q.Encode(), Tenant: tenantID, Caller: peer.System,
-			Timeout: e.read, Retries: 1, Response: &page,
-		})
-		if err != nil {
-			return portlc.Instance{}, false, classify(err)
-		}
-		for _, it := range page.Items {
-			if it.BusinessKey == stageID.String() {
-				return it.instance(), true, nil
-			}
-		}
-		if page.NextCursor == nil || *page.NextCursor == "" {
-			return portlc.Instance{}, false, nil
-		}
-		cursor = *page.NextCursor
+	q := url.Values{"subject_id": {tenderID.String()}, "business_key": {stageID.String()}}
+	var page struct {
+		Items []instanceJSON `json:"items"`
 	}
+	err := e.peer.Do(ctx, peer.Call{
+		Method: http.MethodGet, Path: "/api/v1/internal/instances?" + q.Encode(), Tenant: tenantID, Caller: peer.System,
+		Timeout: e.read, Retries: 1, Response: &page,
+	})
+	if err != nil {
+		return portlc.Instance{}, false, classify(err)
+	}
+	for _, it := range page.Items {
+		if it.BusinessKey == stageID.String() {
+			return it.instance(), true, nil
+		}
+	}
+	return portlc.Instance{}, false, nil
 }
 
 func (e *Execution) Pause(ctx context.Context, tenantID uuid.UUID, inst portlc.Instance) error {
@@ -123,7 +113,7 @@ func (e *Execution) MoveBaseDate(ctx context.Context, tenantID uuid.UUID, inst p
 
 func (e *Execution) signal(ctx context.Context, tenantID uuid.UUID, inst portlc.Instance, action string, body map[string]any) error {
 	err := e.peer.Do(ctx, peer.Call{
-		Method: http.MethodPost, Path: fmt.Sprintf("/api/v1/instances/%s/%s", inst.ID, action), Tenant: tenantID,
+		Method: http.MethodPost, Path: fmt.Sprintf("/api/v1/internal/instances/%s/%s", inst.ID, action), Tenant: tenantID,
 		Caller: peer.System, Body: body, Timeout: e.writes,
 		Header: key(fmt.Sprintf("stage-%s-%s-%d", action, inst.ID, inst.RecordVersion)),
 	})
