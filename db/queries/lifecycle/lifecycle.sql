@@ -28,7 +28,7 @@ WHERE t.tenant_id = sqlc.arg(tenant_id)
   AND (sqlc.narg(states)::text[]::tender_state[] IS NULL OR t.state = ANY(sqlc.narg(states)::text[]::tender_state[]))
   AND (sqlc.narg(client_id)::uuid IS NULL OR t.client_id = sqlc.narg(client_id))
   AND (sqlc.narg(bd_owner_user_id)::uuid IS NULL OR t.bd_owner_user_id = sqlc.narg(bd_owner_user_id))
-  AND (sqlc.narg(title_contains)::text IS NULL OR t.title ILIKE '%' || sqlc.narg(title_contains)::text || '%')
+  AND (sqlc.narg(title_contains)::text IS NULL OR t.title ILIKE '%' || sqlc.narg(title_contains)::text || '%' ESCAPE '\')
   AND (
         t.restricted
         OR sqlc.arg(has_broad_standing)::boolean
@@ -261,10 +261,11 @@ ORDER BY id
 FOR UPDATE;
 
 -- name: CancelInstancesOfEndedStages :many
--- Closed-state effects. A Stage that has ended keeps its state, but a live instance of it is cancelled. Re-arms the call.
+-- Closed-state effects. A Stage that has ended keeps its state, but its instance, or a start still pending, is
+-- cancelled (§7.1.13 steps 3 and 7). Re-arms the call.
 UPDATE stage SET engine_wanted = 'cancelled', engine_attempts = 0, engine_next_attempt_at = now()
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
-  AND ended_at IS NOT NULL AND workflow_instance_id IS NOT NULL AND engine_ended_at IS NULL
+  AND ended_at IS NOT NULL AND engine_ended_at IS NULL
   AND engine_wanted <> 'cancelled'
 RETURNING id;
 
@@ -530,11 +531,12 @@ SELECT count(*) AS pending FROM stage
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
   AND engine_ended_at IS NULL AND engine_wanted IS DISTINCT FROM engine_applied;
 
--- name: ListPendingInstanceStages :many
-SELECT id FROM stage
+-- name: ClaimTenderEngineCalls :many
+-- Inline calls after a hold or resume claim the Tender's due Stages with the lease, as the Stage retry job does.
+UPDATE stage SET engine_next_attempt_at = now() + make_interval(secs => sqlc.arg(lease_seconds)::int)
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND workflow_instance_id IS NOT NULL
-  AND engine_ended_at IS NULL AND engine_wanted IS DISTINCT FROM engine_applied
-ORDER BY id;
+  AND engine_ended_at IS NULL AND engine_wanted IS DISTINCT FROM engine_applied AND engine_next_attempt_at <= now()
+RETURNING id;
 
 -- name: IsLiveDocumentVersionOfTender :one
 SELECT EXISTS (SELECT 1 FROM document_version

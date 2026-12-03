@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
@@ -84,7 +85,7 @@ func (s *Store) List(ctx context.Context, f portlc.ListFilter) ([]lifecycle.Tend
 		var e error
 		rows, e = q.ListTenders(ctx, sqlcgen.ListTendersParams{
 			TenantID: f.TenantID, States: states, ClientID: pg.UUID(f.ClientID), BdOwnerUserID: pg.UUID(f.BDOwnerUserID),
-			TitleContains: pg.Text(f.TitleContains), HasBroadStanding: f.BroadStanding, CallerDepartmentIds: pg.UUIDs(f.CallerDepartment),
+			TitleContains: pg.Text(likeLiteral(f.TitleContains)), HasBroadStanding: f.BroadStanding, CallerDepartmentIds: pg.UUIDs(f.CallerDepartment),
 			AfterReceivedAt: pg.Timestamp(f.AfterReceivedAt), AfterID: pg.UUID(f.AfterID), PageLimit: int32(f.Limit), //nolint:gosec // limit is 1..101
 		})
 		return e
@@ -340,4 +341,13 @@ func (s *Store) IsLiveDocumentVersion(ctx context.Context, tenantID, tenderID, v
 		return e
 	})
 	return live, err
+}
+
+// likeLiteral escapes the wildcards of a text matched with ILIKE ... ESCAPE '\'.
+func likeLiteral(s *string) *string {
+	if s == nil {
+		return nil
+	}
+	v := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(*s)
+	return &v
 }

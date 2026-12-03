@@ -52,28 +52,35 @@ func (s *Failures) List(ctx context.Context, id identity.Identity, f lifecycle.F
 	if err := s.access.RequireTenderAdmin(id); err != nil {
 		return FailurePage{}, err
 	}
-	limit := f.Limit
-	f.Limit++
-	rows, err := s.store.Failures(ctx, id.TenantID, f)
-	if err != nil {
-		return FailurePage{}, err
-	}
+	want := f.Limit
+	f.Limit = want + 1
 	var page FailurePage
-	if len(rows) > limit {
-		rows = rows[:limit]
-		last := rows[limit-1]
-		page.Next = &lifecycle.Cursor{At: last.CreatedAt, ID: last.ID}
-	}
-	hidden, err := s.hidden(ctx, id, rows)
-	if err != nil {
-		return FailurePage{}, err
-	}
-	for _, r := range rows {
-		if r.TenderID == nil || !hidden[*r.TenderID] {
+	for {
+		rows, err := s.store.Failures(ctx, id.TenantID, f)
+		if err != nil {
+			return FailurePage{}, err
+		}
+		hidden, err := s.hidden(ctx, id, rows)
+		if err != nil {
+			return FailurePage{}, err
+		}
+		for _, r := range rows {
+			if r.TenderID != nil && hidden[*r.TenderID] {
+				continue
+			}
+			if len(page.Items) == want {
+				last := page.Items[want-1]
+				page.Next = &lifecycle.Cursor{At: last.CreatedAt, ID: last.ID}
+				return page, nil
+			}
 			page.Items = append(page.Items, r)
 		}
+		if len(rows) < f.Limit {
+			return page, nil
+		}
+		last := rows[len(rows)-1]
+		f.After = &lifecycle.Cursor{At: last.CreatedAt, ID: last.ID}
 	}
-	return page, nil
 }
 
 func (s *Failures) Get(ctx context.Context, id identity.Identity, failureID uuid.UUID) (FailureDetail, error) {
@@ -118,10 +125,7 @@ func (s *Failures) resolve(ctx context.Context, id identity.Identity, key *write
 		return FailureDetail{}, false, err
 	}
 	_, replayed, err := s.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
-		f, err := s.store.LockFailure(ctx, id.TenantID, failureID)
-		if errors.Is(err, lifecycle.ErrNotFound) {
-			return idempotency.Result{}, errcode.New(errcode.TerminalFailureNotFound, "")
-		}
+		f, err := s.lockFailure(ctx, id.TenantID, failureID)
 		if err != nil {
 			return idempotency.Result{}, err
 		}
@@ -158,6 +162,21 @@ func (s *Failures) resolve(ctx context.Context, id identity.Identity, key *write
 	}
 	d, err := s.Get(ctx, id, failureID)
 	return d, replayed, err
+}
+
+// lockFailure locks the failure's Tender, then the failure (§10.2 rules 1 and 2).
+func (s *Failures) lockFailure(ctx context.Context, tenantID, failureID uuid.UUID) (lifecycle.Failure, error) {
+	f, err := s.store.Failure(ctx, tenantID, failureID)
+	if err == nil && f.TenderID != nil {
+		err = lockTender(ctx, s.access.store, tenantID, *f.TenderID)
+	}
+	if err == nil {
+		f, err = s.store.LockFailure(ctx, tenantID, failureID)
+	}
+	if errors.Is(err, lifecycle.ErrNotFound) {
+		return f, errcode.New(errcode.TerminalFailureNotFound, "")
+	}
+	return f, err
 }
 
 // replay re-arms the Stage call of a Stage operation (§7.1.30 step 4). The

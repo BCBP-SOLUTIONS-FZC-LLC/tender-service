@@ -22,6 +22,7 @@ import (
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 // fakeEngine answers the starts of the Stages a test names and leaves every
@@ -197,4 +198,36 @@ func TestStageRetryRefusedStartCancelsTheStage(t *testing.T) {
 	require.NoError(t, admin(t).QueryRow(ctx,
 		`SELECT count(*) FROM outbox_events WHERE event_type = 'TenderStageStartFailed' AND ordering_key = $1`, tender.String()).Scan(&events))
 	assert.Equal(t, 1, events)
+}
+
+func TestStageRetryClaimsOnlyStagesWithWork(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	idle := insertStage(t, tenant, tender, "bid_preparation", false)
+	_, err := admin(t).Exec(context.Background(), `UPDATE stage SET base_date = now() + interval '9 days',
+		engine_wanted = 'cancelled', engine_applied = 'cancelled', state = 'cancelled' WHERE id = $1`, idle)
+	require.NoError(t, err)
+
+	engine := &fakeEngine{starts: map[uuid.UUID]error{}, started: map[uuid.UUID]uuid.UUID{}}
+	_, err = stageRetry(t, engine).RunOnce(context.Background())
+	require.NoError(t, err)
+	var next time.Time
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT engine_next_attempt_at FROM stage WHERE id = $1`, idle).Scan(&next))
+	assert.True(t, next.Before(time.Now()), "a Stage with no instance is not claimed for its base date (§7.1.20 step 19)")
+}
+
+func TestClosingTenderCancelsAPendingStart(t *testing.T) {
+	svc := tenderService(t)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := svc.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	_, _, err = svc.Accept(ctx, id, &write.Key{Value: "a", Fingerprint: "a"}, d.ID, nil)
+	require.NoError(t, err)
+	pending := insertStage(t, id.TenantID, d.ID, "bid_preparation", false)
+
+	_, _, err = svc.CounterpartyWithdrawal(ctx, id, &write.Key{Value: "w", Fingerprint: "w"}, d.ID, svclc.Withdrawal{Party: "Client", Reason: "x"})
+	require.NoError(t, err)
+	var wanted string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT engine_wanted::text FROM stage WHERE id = $1`, pending).Scan(&wanted))
+	assert.Equal(t, "cancelled", wanted, "a start still pending is cancelled with the closing Tender (§7.1.13)")
 }

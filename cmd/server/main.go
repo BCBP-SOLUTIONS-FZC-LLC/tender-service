@@ -65,6 +65,7 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		Info:            []httpadapter.Dependency{{Name: "cache", Ping: httpadapter.PingFunc(cache.Ping)}},
 		Routes:          routes(cfg, pool, cache, log),
 		FreshAuthMaxAge: cfg.Rules.FreshAuthMaxAge,
+		Log:             log,
 	})
 	if err != nil {
 		pool.Close()

@@ -115,8 +115,7 @@ deps:
     anyVendorDeps: true
 
   port_shared:
-    mayDependOn:
-      - domain_lifecycle
+    anyVendorDeps: true
 
   port_lifecycle:
     mayDependOn:
@@ -136,6 +135,7 @@ deps:
 
   http:
     mayDependOn:
+      - port_shared
       - service_shared
       - config
       - apispec

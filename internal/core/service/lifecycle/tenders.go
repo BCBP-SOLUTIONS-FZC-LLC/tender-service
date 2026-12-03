@@ -129,43 +129,66 @@ func (s *Tenders) List(ctx context.Context, id identity.Identity, f portlc.ListF
 	for dep := range id.Departments {
 		f.CallerDepartment = append(f.CallerDepartment, dep)
 	}
-	want := f.Limit
-	f.Limit = want + 1
-	rows, err := s.store.List(ctx, f)
+	shown, more, err := s.visiblePage(ctx, id, f)
 	if err != nil {
 		return Page{}, err
 	}
 	var page Page
-	if len(rows) > want {
-		rows = rows[:want]
-		last := rows[len(rows)-1]
+	if more {
+		last := shown[len(shown)-1]
 		page.Next = &lifecycle.Cursor{At: last.ReceivedAt, ID: last.ID}
 	}
-	var restricted []uuid.UUID
-	for _, t := range rows {
-		if t.Restricted {
-			restricted = append(restricted, t.ID)
-		}
-	}
-	visible, err := s.access.VisibleRestricted(ctx, id, restricted)
-	if err != nil {
-		return Page{}, err
-	}
-	ids := make([]uuid.UUID, 0, len(rows))
-	for _, t := range rows {
+	ids := make([]uuid.UUID, 0, len(shown))
+	for _, t := range shown {
 		ids = append(ids, t.ID)
 	}
 	live, err := s.store.LiveStages(ctx, id.TenantID, ids)
 	if err != nil {
 		return Page{}, err
 	}
-	for _, t := range rows {
-		if t.Restricted && !visible[t.ID] {
-			continue
-		}
+	for _, t := range shown {
 		page.Items = append(page.Items, Detail{Tender: t, LiveStages: live[t.ID]})
 	}
 	return page, nil
+}
+
+// visiblePage reads until it holds a page of Tenders the caller may see or the
+// rows run out. The next cursor is built from a shown Tender only, so a
+// restricted Tender without a grant never shapes the answer (§4.1.5 rule 2).
+func (s *Tenders) visiblePage(ctx context.Context, id identity.Identity, f portlc.ListFilter) ([]lifecycle.Tender, bool, error) {
+	want := f.Limit
+	f.Limit = want + 1
+	var shown []lifecycle.Tender
+	for {
+		rows, err := s.store.List(ctx, f)
+		if err != nil {
+			return nil, false, err
+		}
+		var restricted []uuid.UUID
+		for _, t := range rows {
+			if t.Restricted {
+				restricted = append(restricted, t.ID)
+			}
+		}
+		visible, err := s.access.VisibleRestricted(ctx, id, restricted)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, t := range rows {
+			if t.Restricted && !visible[t.ID] {
+				continue
+			}
+			if len(shown) == want {
+				return shown, true, nil
+			}
+			shown = append(shown, t)
+		}
+		if len(rows) < f.Limit {
+			return shown, false, nil
+		}
+		last := rows[len(rows)-1]
+		f.AfterReceivedAt, f.AfterID = &last.ReceivedAt, &last.ID
+	}
 }
 
 func (s *Tenders) Edit(ctx context.Context, id identity.Identity, tenderID uuid.UUID, p lifecycle.Patch) (Detail, error) {
@@ -302,6 +325,9 @@ func (s *Tenders) Accept(ctx context.Context, id identity.Identity, key *write.K
 }
 
 func (s *Tenders) load(ctx context.Context, id identity.Identity, tenderID uuid.UUID, need access.Level, strong bool) (lifecycle.Tender, error) {
+	if err := s.access.Prepare(ctx, id); err != nil {
+		return lifecycle.Tender{}, err
+	}
 	t, err := s.store.Get(ctx, id.TenantID, tenderID)
 	if errors.Is(err, lifecycle.ErrNotFound) {
 		return lifecycle.Tender{}, notFound()

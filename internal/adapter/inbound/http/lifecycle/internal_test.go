@@ -14,6 +14,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
@@ -73,6 +74,7 @@ func TestRestrictionRepublish(t *testing.T) {
 	store, out, h := internalAPI(t)
 	tenant := uuid.New()
 	store.EXPECT().RestrictedForRepublish(gomock.Any(), tenant).Return(map[uuid.UUID]int64{uuid.New(): 4, uuid.New(): 9}, nil)
+	store.EXPECT().GetForUpdate(gomock.Any(), tenant, gomock.Any()).Return(lifecycle.Tender{}, nil).Times(2)
 	out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, evs ...port.Event) error {
 		assert.Len(t, evs, 2)
 		assert.Equal(t, "TenderRestricted", evs[0].Type)

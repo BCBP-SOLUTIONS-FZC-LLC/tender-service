@@ -1621,7 +1621,7 @@ CREATE FUNCTION chain_append() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = public, pg_temp AS $$
 DECLARE h chain_head%ROWTYPE;
 BEGIN
-  SELECT * INTO h FROM chain_head WHERE chain_key = NEW.chain_key FOR UPDATE;
+  SELECT * INTO h FROM chain_head WHERE chain_key = NEW.chain_key AND tenant_id = NEW.tenant_id FOR UPDATE;
   IF NOT FOUND THEN
     IF NEW.seq <> 1 OR NEW.prev_hash <> repeat('0', 64) THEN
       RAISE EXCEPTION 'a chain starts at seq 1 with a zero prev_hash';
@@ -2180,7 +2180,8 @@ LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
                                 THEN COALESCE(s.engine_start_sent_at, now()) ELSE s.engine_start_sent_at END
   WHERE s.id IN (
     SELECT id FROM stage
-    WHERE (engine_applied IS DISTINCT FROM engine_wanted OR base_date IS DISTINCT FROM base_date_applied)
+    WHERE (engine_applied IS DISTINCT FROM engine_wanted
+           OR (workflow_instance_id IS NOT NULL AND base_date IS DISTINCT FROM base_date_applied))
       AND engine_ended_at IS NULL AND engine_next_attempt_at <= now()
       AND NOT (workflow_instance_id IS NULL AND engine_wanted = 'paused' AND engine_start_sent_at IS NULL)
     ORDER BY engine_next_attempt_at

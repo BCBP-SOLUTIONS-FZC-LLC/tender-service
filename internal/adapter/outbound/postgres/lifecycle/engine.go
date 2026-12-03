@@ -37,11 +37,13 @@ func (s *Store) ClaimEngineCalls(ctx context.Context, batch int, lease time.Dura
 	return out, nil
 }
 
-func (s *Store) PendingInstanceStages(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error) {
+func (s *Store) ClaimTenderEngineCalls(ctx context.Context, tenantID, tenderID uuid.UUID, lease time.Duration) ([]uuid.UUID, error) {
 	var ids []uuid.UUID
 	err := s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {
 		var e error
-		ids, e = q.ListPendingInstanceStages(ctx, sqlcgen.ListPendingInstanceStagesParams{TenantID: tenantID, TenderID: tenderID})
+		ids, e = q.ClaimTenderEngineCalls(ctx, sqlcgen.ClaimTenderEngineCallsParams{
+			LeaseSeconds: int32(lease.Seconds()), TenantID: tenantID, TenderID: tenderID, //nolint:gosec // a small configured lease
+		})
 		return e
 	})
 	return ids, err
@@ -144,7 +146,7 @@ func engineStage(r sqlcgen.Stage, err error) (lifecycle.EngineStage, error) {
 		return lifecycle.EngineStage{}, fmt.Errorf("stage: %w", err)
 	}
 	s := lifecycle.EngineStage{
-		ID: r.ID, TenantID: r.TenantID, TenderID: r.TenderID, Type: string(r.StageType), State: string(r.State),
+		ID: r.ID, TenantID: r.TenantID, TenderID: r.TenderID, Type: string(r.StageType), State: string(r.State), Ended: r.EndedAt.Valid,
 		WorkflowVersionID: r.WorkflowVersionID, InstanceID: pg.FromUUID(r.WorkflowInstanceID),
 		Wanted: lifecycle.Posture(r.EngineWanted), StartSent: r.EngineStartSentAt.Valid,
 		BaseDate: pg.FromTimestamp(r.BaseDate), BaseDateApplied: pg.FromTimestamp(r.BaseDateApplied),

@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/api"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
 const (
@@ -34,6 +35,7 @@ type Config struct {
 	Routes          Routes
 	FreshAuthMaxAge time.Duration
 	Now             func() time.Time
+	Log             port.Logger
 }
 
 func NewRouter(cfg Config) (*gin.Engine, error) {
@@ -70,7 +72,7 @@ func NewRouter(cfg Config) (*gin.Engine, error) {
 	// codes of §12.4; the platform's protected chain then builds its request
 	// context for logging and propagation.
 	internalChain := func(rt Route) []gin.HandlerFunc {
-		chain := []gin.HandlerFunc{SystemIdentity(rt.Callers...), PathTenant("tenant_id")}
+		chain := []gin.HandlerFunc{SystemIdentity(rt.Callers...), PathTenant("tenant_id", cfg.Log)}
 		chain = append(chain, protected...)
 		return append(chain, rt.Handlers...)
 	}

@@ -122,6 +122,7 @@ func TestRemote(t *testing.T) {
 		steps = nil
 		r, keys := runner(t)
 		keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Not(gomock.Nil())).Return(nil, nil)
+		keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(&idempotency.Record{Fingerprint: "fp"}, nil)
 		keys.EXPECT().Complete(gomock.Any(), tenant, "k", done).Return(nil)
 		res, replayed, err := r.Remote(ctx, tenant, key, op)
 		require.NoError(t, err)
@@ -136,6 +137,7 @@ func TestRemote(t *testing.T) {
 		past := time.Now().Add(-time.Minute)
 		keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(&idempotency.Record{Fingerprint: "fp", LeaseUntil: &past}, nil)
 		keys.EXPECT().TakeOver(gomock.Any(), tenant, "k", gomock.Any()).Return(nil)
+		keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(&idempotency.Record{Fingerprint: "fp"}, nil)
 		keys.EXPECT().Complete(gomock.Any(), tenant, "k", done).Return(nil)
 		_, _, err := r.Remote(ctx, tenant, key, op)
 		require.NoError(t, err)
@@ -158,6 +160,18 @@ func TestRemote(t *testing.T) {
 		assert.True(t, replayed)
 		assert.Equal(t, done, res)
 		assert.Empty(t, steps)
+	})
+
+	t.Run("a row completed meanwhile by a takeover is replayed, not written twice", func(t *testing.T) {
+		steps = nil
+		r, keys := runner(t)
+		keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(nil, nil)
+		keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(&idempotency.Record{Fingerprint: "fp", Result: &done}, nil)
+		res, replayed, err := r.Remote(ctx, tenant, key, op)
+		require.NoError(t, err)
+		assert.True(t, replayed)
+		assert.Equal(t, done, res)
+		assert.Equal(t, []string{"claimed", "call"}, steps, "the effect does not run again")
 	})
 
 	t.Run("a failed call leaves the row to its lease", func(t *testing.T) {

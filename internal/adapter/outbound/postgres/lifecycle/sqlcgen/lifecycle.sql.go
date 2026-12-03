@@ -127,7 +127,7 @@ func (q *Queries) AttachHandover(ctx context.Context, arg AttachHandoverParams) 
 const cancelInstancesOfEndedStages = `-- name: CancelInstancesOfEndedStages :many
 UPDATE stage SET engine_wanted = 'cancelled', engine_attempts = 0, engine_next_attempt_at = now()
 WHERE tenant_id = $1 AND tender_id = $2
-  AND ended_at IS NOT NULL AND workflow_instance_id IS NOT NULL AND engine_ended_at IS NULL
+  AND ended_at IS NOT NULL AND engine_ended_at IS NULL
   AND engine_wanted <> 'cancelled'
 RETURNING id
 `
@@ -137,7 +137,8 @@ type CancelInstancesOfEndedStagesParams struct {
 	TenderID uuid.UUID `db:"tender_id"`
 }
 
-// Closed-state effects. A Stage that has ended keeps its state, but a live instance of it is cancelled. Re-arms the call.
+// Closed-state effects. A Stage that has ended keeps its state, but its instance, or a start still pending, is
+// cancelled (§7.1.13 steps 3 and 7). Re-arms the call.
 func (q *Queries) CancelInstancesOfEndedStages(ctx context.Context, arg CancelInstancesOfEndedStagesParams) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, cancelInstancesOfEndedStages, arg.TenantID, arg.TenderID)
 	if err != nil {
@@ -186,6 +187,40 @@ func (q *Queries) ClaimStageEngineCalls(ctx context.Context, arg ClaimStageEngin
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const claimTenderEngineCalls = `-- name: ClaimTenderEngineCalls :many
+UPDATE stage SET engine_next_attempt_at = now() + make_interval(secs => $1::int)
+WHERE tenant_id = $2 AND tender_id = $3 AND workflow_instance_id IS NOT NULL
+  AND engine_ended_at IS NULL AND engine_wanted IS DISTINCT FROM engine_applied AND engine_next_attempt_at <= now()
+RETURNING id
+`
+
+type ClaimTenderEngineCallsParams struct {
+	LeaseSeconds int32     `db:"lease_seconds"`
+	TenantID     uuid.UUID `db:"tenant_id"`
+	TenderID     uuid.UUID `db:"tender_id"`
+}
+
+// Inline calls after a hold or resume claim the Tender's due Stages with the lease, as the Stage retry job does.
+func (q *Queries) ClaimTenderEngineCalls(ctx context.Context, arg ClaimTenderEngineCallsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, claimTenderEngineCalls, arg.LeaseSeconds, arg.TenantID, arg.TenderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1872,38 +1907,6 @@ func (q *Queries) ListPackageRowsOfStageType(ctx context.Context, arg ListPackag
 	return items, nil
 }
 
-const listPendingInstanceStages = `-- name: ListPendingInstanceStages :many
-SELECT id FROM stage
-WHERE tenant_id = $1 AND tender_id = $2 AND workflow_instance_id IS NOT NULL
-  AND engine_ended_at IS NULL AND engine_wanted IS DISTINCT FROM engine_applied
-ORDER BY id
-`
-
-type ListPendingInstanceStagesParams struct {
-	TenantID uuid.UUID `db:"tenant_id"`
-	TenderID uuid.UUID `db:"tender_id"`
-}
-
-func (q *Queries) ListPendingInstanceStages(ctx context.Context, arg ListPendingInstanceStagesParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, listPendingInstanceStages, arg.TenantID, arg.TenderID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []uuid.UUID{}
-	for rows.Next() {
-		var id uuid.UUID
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listReopenableHandovers = `-- name: ListReopenableHandovers :many
 SELECT id, message_ref, received_at, decided_at, matched_tender_id, record_version
 FROM handover
@@ -2194,7 +2197,7 @@ WHERE t.tenant_id = $1
   AND ($2::text[]::tender_state[] IS NULL OR t.state = ANY($2::text[]::tender_state[]))
   AND ($3::uuid IS NULL OR t.client_id = $3)
   AND ($4::uuid IS NULL OR t.bd_owner_user_id = $4)
-  AND ($5::text IS NULL OR t.title ILIKE '%' || $5::text || '%')
+  AND ($5::text IS NULL OR t.title ILIKE '%' || $5::text || '%' ESCAPE '\')
   AND (
         t.restricted
         OR $6::boolean

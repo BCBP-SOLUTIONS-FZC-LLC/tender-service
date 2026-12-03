@@ -150,6 +150,9 @@ func (s *Sharing) list(ctx context.Context, t lifecycle.Tender) (DepartmentList,
 }
 
 func (s *Sharing) load(ctx context.Context, id identity.Identity, tenderID uuid.UUID, need access.Level) (lifecycle.Tender, error) {
+	if err := s.access.Prepare(ctx, id); err != nil {
+		return lifecycle.Tender{}, err
+	}
 	t, err := s.store.Get(ctx, id.TenantID, tenderID)
 	if errors.Is(err, lifecycle.ErrNotFound) {
 		return t, notFound()

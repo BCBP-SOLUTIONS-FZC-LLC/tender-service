@@ -77,7 +77,7 @@ func TestAccessGrantAndRevoke(t *testing.T) {
 	crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("vault:v1:reason", nil).AnyTimes()
 	svc := svclc.NewGrants(svclc.GrantDeps{
 		Store: pglc.NewStore(pool), ACL: acl, Engine: engine, Writes: write.NewRunner(tx, pgidem.NewStore()), Tx: tx,
-		Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Cache: cache, Crypto: crypto, Log: mocks.NewMockLogger(ctrl),
+		Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Cache: cache, Crypto: crypto, Log: mocks.NewMockLogger(ctrl), Lease: 30 * time.Second,
 	})
 	id := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
 	ctx := asTenant(tenant)

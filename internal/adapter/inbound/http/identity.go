@@ -15,6 +15,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
 const (
@@ -77,12 +78,19 @@ func SystemIdentity(admitted ...string) gin.HandlerFunc {
 	}
 }
 
-func PathTenant(param string) gin.HandlerFunc {
+// PathTenant refuses a path tenant that differs from x-tenant-id and logs the
+// security event, which stays out of the answer (§12.9 rule 4).
+func PathTenant(param string, log port.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id, ok := identity.From(c.Request.Context())
 		path, err := uuid.Parse(c.Param(param))
 		if !ok || err != nil || path != id.TenantID {
-			AbortWithError(c, errcode.New(errcode.TenantPathMismatch, "").With("security_event", "tenancy_violation"))
+			if log != nil {
+				log.Warn("tenant path mismatch", map[string]any{
+					"security_event": "tenancy_violation", "tenant_id": id.TenantID.String(), "path_tenant": c.Param(param),
+				})
+			}
+			AbortWithError(c, errcode.New(errcode.TenantPathMismatch, ""))
 			return
 		}
 		c.Next()
@@ -142,12 +150,15 @@ func attach(c *gin.Context, id identity.Identity) {
 	c.Next()
 }
 
+// callerAdmitted reads the URI of the last element of x-forwarded-client-cert,
+// the hop nearest the service. Quoted values may hold ',' ';' and '=', so the
+// header is split outside quotes only.
 func callerAdmitted(xfcc string, admitted []string) bool {
 	if xfcc == "" {
 		return false
 	}
-	elements := strings.Split(xfcc, ",")
-	for _, field := range strings.Split(elements[len(elements)-1], ";") {
+	elements := splitOutsideQuotes(xfcc, ',')
+	for _, field := range splitOutsideQuotes(elements[len(elements)-1], ';') {
 		key, value, ok := strings.Cut(strings.TrimSpace(field), "=")
 		if !ok || !strings.EqualFold(key, "URI") {
 			continue
@@ -156,6 +167,25 @@ func callerAdmitted(xfcc string, admitted []string) bool {
 		return principal != "" && slices.Contains(admitted, principal)
 	}
 	return false
+}
+
+func splitOutsideQuotes(s string, sep rune) []string {
+	var out []string
+	quoted, escaped, start := false, false, 0
+	for i, r := range s {
+		switch {
+		case escaped:
+			escaped = false
+		case r == '\\':
+			escaped = true
+		case r == '"':
+			quoted = !quoted
+		case r == sep && !quoted:
+			out = append(out, s[start:i])
+			start = i + 1
+		}
+	}
+	return append(out, s[start:])
 }
 
 func safeMethod(m string) bool {

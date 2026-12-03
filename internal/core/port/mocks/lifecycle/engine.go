@@ -231,6 +231,21 @@ func (mr *MockEngineStoreMockRecorder) ClaimEngineCalls(ctx, batch, lease any) *
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimEngineCalls", reflect.TypeOf((*MockEngineStore)(nil).ClaimEngineCalls), ctx, batch, lease)
 }
 
+// ClaimTenderEngineCalls mocks base method.
+func (m *MockEngineStore) ClaimTenderEngineCalls(ctx context.Context, tenantID, tenderID uuid.UUID, lease time.Duration) ([]uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClaimTenderEngineCalls", ctx, tenantID, tenderID, lease)
+	ret0, _ := ret[0].([]uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClaimTenderEngineCalls indicates an expected call of ClaimTenderEngineCalls.
+func (mr *MockEngineStoreMockRecorder) ClaimTenderEngineCalls(ctx, tenantID, tenderID, lease any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimTenderEngineCalls", reflect.TypeOf((*MockEngineStore)(nil).ClaimTenderEngineCalls), ctx, tenantID, tenderID, lease)
+}
+
 // EngineStage mocks base method.
 func (m *MockEngineStore) EngineStage(ctx context.Context, tenantID, stageID uuid.UUID) (lifecycle.EngineStage, error) {
 	m.ctrl.T.Helper()
@@ -287,21 +302,6 @@ func (m *MockEngineStore) Park(ctx context.Context, tenantID, stageID uuid.UUID)
 func (mr *MockEngineStoreMockRecorder) Park(ctx, tenantID, stageID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Park", reflect.TypeOf((*MockEngineStore)(nil).Park), ctx, tenantID, stageID)
-}
-
-// PendingInstanceStages mocks base method.
-func (m *MockEngineStore) PendingInstanceStages(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "PendingInstanceStages", ctx, tenantID, tenderID)
-	ret0, _ := ret[0].([]uuid.UUID)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// PendingInstanceStages indicates an expected call of PendingInstanceStages.
-func (mr *MockEngineStoreMockRecorder) PendingInstanceStages(ctx, tenantID, tenderID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PendingInstanceStages", reflect.TypeOf((*MockEngineStore)(nil).PendingInstanceStages), ctx, tenantID, tenderID)
 }
 
 // RecordApplied mocks base method.

@@ -22,7 +22,11 @@ import (
 
 var ErrUnavailable = errors.New("peer unavailable")
 
-const maxErrorBody = 64 << 10
+const (
+	maxErrorBody = 64 << 10
+	// maxBody bounds a peer's answer; the largest is a page of 500 grant entries.
+	maxBody = 4 << 20
+)
 
 type StatusError struct {
 	Peer   string
@@ -102,7 +106,7 @@ func (c *Client) once(ctx context.Context, call Call) error {
 	if call.Response == nil || resp.StatusCode == http.StatusNoContent {
 		return nil
 	}
-	if err := json.NewDecoder(resp.Body).Decode(call.Response); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(call.Response); err != nil {
 		return fmt.Errorf("%s: decode answer: %w", c.name, err)
 	}
 	return nil

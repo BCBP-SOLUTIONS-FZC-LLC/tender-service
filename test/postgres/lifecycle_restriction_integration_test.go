@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -63,7 +64,7 @@ func TestRestriction(t *testing.T) {
 	tenders := svclc.NewTenders(standing, store, log, postgres.NewOutbox(), writes, crypto)
 	grantSvc := svclc.NewGrants(svclc.GrantDeps{
 		Store: store, ACL: acl, Engine: engine, Writes: writes, Tx: tx, Evidence: log, Outbox: postgres.NewOutbox(),
-		Cache: cache, Crypto: crypto, Log: mocks.NewMockLogger(ctrl),
+		Cache: cache, Crypto: crypto, Log: mocks.NewMockLogger(ctrl), Lease: 30 * time.Second,
 	})
 	sharing := svclc.NewSharing(standing, tx, store, directory{}, log, postgres.NewOutbox(), cache)
 	svc := svclc.NewRestriction(tenders, grantSvc, sharing, standing, keys)

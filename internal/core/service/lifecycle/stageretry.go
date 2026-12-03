@@ -80,7 +80,7 @@ func (r *StageRetry) RunOnce(ctx context.Context) (int, error) {
 // in parallel, each within its own timeout and all within the budget. A call
 // not finished stays for the job (§7.1.8 step 7, §7.1.9 step 7).
 func (r *StageRetry) Settle(ctx context.Context, tenantID, tenderID uuid.UUID, each, budget time.Duration) {
-	ids, err := r.store.PendingInstanceStages(ctx, tenantID, tenderID)
+	ids, err := r.store.ClaimTenderEngineCalls(ctx, tenantID, tenderID, r.cfg.Lease)
 	if err != nil {
 		r.log.Warn("inline engine calls skipped", map[string]any{"tender_id": tenderID.String(), "error": err.Error()})
 		return
@@ -219,19 +219,12 @@ func (r *StageRetry) failed(ctx context.Context, st lifecycle.EngineStage, op st
 // cancelled with no call.
 func (r *StageRetry) endStart(ctx context.Context, st lifecycle.EngineStage, code string) error {
 	attempts := st.Attempts + 1
-	return r.result(ctx, st, func(ctx context.Context) error {
-		if err := r.store.CancelStage(ctx, st.TenantID, st.ID, st.State); err != nil {
-			return err
-		}
-		for _, h := range r.hooks {
-			if err := h.OnStageCancelled(ctx, st.TenantID, st.TenderID, st.ID); err != nil {
+	return r.lockedResult(ctx, st, func(ctx context.Context, locked lifecycle.EngineStage) error {
+		facts := map[string]any{"stage_id": st.ID, "tender_id": st.TenderID, "stage_type": st.Type}
+		if !locked.Ended {
+			if err := r.cancelRefused(ctx, locked, facts); err != nil {
 				return err
 			}
-		}
-		facts := map[string]any{"stage_id": st.ID, "tender_id": st.TenderID, "stage_type": st.Type}
-		cancelled := map[string]any{"from_state": st.State, "cause": lifecycle.CauseStartRefused}
-		if err := r.append(ctx, st, lifecycle.EntryStageCancelled, merge(facts, cancelled)); err != nil {
-			return err
 		}
 		refused := map[string]any{"error_code": code, "attempts": attempts}
 		if err := r.append(ctx, st, lifecycle.EntryStartRefused, merge(facts, refused)); err != nil {
@@ -242,6 +235,21 @@ func (r *StageRetry) endStart(ctx context.Context, st lifecycle.EngineStage, cod
 		}
 		return r.store.RecordApplied(ctx, st.TenantID, st.ID, lifecycle.PostureCancelled)
 	})
+}
+
+// cancelRefused cancels a Stage whose start was refused by §7.1.23 steps 4 to
+// 6. A Stage that ended meanwhile, by a closing Tender, keeps its state.
+func (r *StageRetry) cancelRefused(ctx context.Context, locked lifecycle.EngineStage, facts map[string]any) error {
+	if err := r.store.CancelStage(ctx, locked.TenantID, locked.ID, locked.State); err != nil {
+		return err
+	}
+	for _, h := range r.hooks {
+		if err := h.OnStageCancelled(ctx, locked.TenantID, locked.TenderID, locked.ID); err != nil {
+			return err
+		}
+	}
+	cancelled := map[string]any{"from_state": locked.State, "cause": lifecycle.CauseStartRefused}
+	return r.append(ctx, locked, lifecycle.EntryStageCancelled, merge(facts, cancelled))
 }
 
 // recordFailure writes the terminal-failure record of §7.1.0: the row, its
@@ -284,11 +292,20 @@ func (r *StageRetry) append(ctx context.Context, st lifecycle.EngineStage, entry
 // result writes in a new transaction with the Stage's tenant set, after
 // locking the Tender row and then the Stage (§7.1.20 step 3, §10.2).
 func (r *StageRetry) result(ctx context.Context, st lifecycle.EngineStage, fn func(ctx context.Context) error) error {
+	return r.lockedResult(ctx, st, func(ctx context.Context, _ lifecycle.EngineStage) error { return fn(ctx) })
+}
+
+// lockedResult hands the callback the Stage as locked, which may have moved
+// since it was read before the engine call.
+func (r *StageRetry) lockedResult(ctx context.Context, st lifecycle.EngineStage,
+	fn func(ctx context.Context, locked lifecycle.EngineStage) error,
+) error {
 	return r.tx.RunInTenantTx(ctx, st.TenantID, func(ctx context.Context) error {
-		if _, err := r.store.LockEngineStage(ctx, st.TenantID, st.TenderID, st.ID); err != nil {
+		locked, err := r.store.LockEngineStage(ctx, st.TenantID, st.TenderID, st.ID)
+		if err != nil {
 			return err
 		}
-		return fn(ctx)
+		return fn(ctx, locked)
 	})
 }
 

@@ -68,6 +68,13 @@ func (a *Access) broad(ctx context.Context, id identity.Identity) (bool, error) 
 	return sys.IsTenderBD(id), nil
 }
 
+// Prepare resolves the caller's broad standing before a Tender is read, so an
+// outage of the department catalogue answers the same for every Tender id.
+func (a *Access) Prepare(ctx context.Context, id identity.Identity) error {
+	_, err := a.broad(ctx, id)
+	return err
+}
+
 func (a *Access) Standing(ctx context.Context, id identity.Identity, t lifecycle.Tender, need access.Level, strong bool) error {
 	if t.Restricted {
 		return a.grant(ctx, id, t.ID, need, strong)
@@ -76,7 +83,8 @@ func (a *Access) Standing(ctx context.Context, id identity.Identity, t lifecycle
 	if err != nil || broad {
 		return err
 	}
-	if overlaps(id, t.SharedDepartmentIDs) {
+	// A shared department may read and act on nothing (§12.5).
+	if need == access.LevelView && overlaps(id, t.SharedDepartmentIDs) {
 		return nil
 	}
 	working, err := a.store.WorkingDepartments(ctx, id.TenantID, t.ID)
@@ -86,9 +94,9 @@ func (a *Access) Standing(ctx context.Context, id identity.Identity, t lifecycle
 	if overlaps(id, working) {
 		return nil
 	}
-	held, err := a.holdsStepOf(ctx, id, []uuid.UUID{t.ID})
-	if err != nil || held[t.ID] {
-		return err
+	// A failed step read fails closed, with the answer a missing Tender gets.
+	if held, err := a.holdsStepOf(ctx, id, []uuid.UUID{t.ID}); err == nil && held[t.ID] {
+		return nil
 	}
 	return notFound()
 }
@@ -211,6 +219,13 @@ func setSecurityEpoch(ctx context.Context, cache port.Cache, now time.Time, tena
 
 func epochKey(tenantID, tenderID uuid.UUID) string {
 	return "tnd:dashx:" + tenantID.String() + ":" + tenderID.String()
+}
+
+// lockTender takes the Tender row lock that orders every transaction writing
+// the Tender's evidence or its ordered events (§10.2 rule 1).
+func lockTender(ctx context.Context, store portlc.Store, tenantID, tenderID uuid.UUID) error {
+	_, err := store.GetForUpdate(ctx, tenantID, tenderID)
+	return err
 }
 
 func dashboardKey(tenantID, userID uuid.UUID) string {

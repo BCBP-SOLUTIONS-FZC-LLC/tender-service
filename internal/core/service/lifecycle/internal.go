@@ -2,6 +2,8 @@ package lifecycle
 
 import (
 	"context"
+	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 
@@ -34,8 +36,17 @@ func (s *Internal) Republish(ctx context.Context, id identity.Identity) (int, er
 		if err != nil {
 			return err
 		}
-		events := make([]port.Event, 0, len(tenders))
-		for tid, seq := range tenders {
+		ids := make([]uuid.UUID, 0, len(tenders))
+		for tid := range tenders {
+			ids = append(ids, tid)
+		}
+		slices.SortFunc(ids, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+		events := make([]port.Event, 0, len(ids))
+		for _, tid := range ids {
+			if err := lockTender(ctx, s.store, id.TenantID, tid); err != nil {
+				return err
+			}
+			seq := tenders[tid]
 			events = append(events, port.Event{
 				Type: "TenderRestricted", TenantID: id.TenantID, OrderingKey: tid, Subject: tid.String(),
 				Payload: map[string]any{"tender_id": tid, "chain_seq": seq},

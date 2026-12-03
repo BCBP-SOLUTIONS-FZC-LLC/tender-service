@@ -117,6 +117,17 @@ func (r *Runner) Remote(ctx context.Context, tenantID uuid.UUID, key *Key, op Re
 		return res, false, err
 	}
 	err = r.tx.RunInTx(ctx, func(ctx context.Context) error {
+		replayed = false
+		// A request that outlived its lease may find the row completed by the one that took it over.
+		lease := r.now().Add(op.Lease)
+		rec, err := r.keys.Claim(ctx, tenantID, key.Value, key.Fingerprint, &lease)
+		if err != nil {
+			return err
+		}
+		if rec != nil && rec.Result != nil {
+			res, replayed = *rec.Result, true
+			return nil
+		}
 		out, err := op.Effect(ctx)
 		if err != nil {
 			return err
@@ -124,5 +135,5 @@ func (r *Runner) Remote(ctx context.Context, tenantID uuid.UUID, key *Key, op Re
 		res = out
 		return r.keys.Complete(ctx, tenantID, key.Value, out)
 	})
-	return res, false, err
+	return res, replayed, err
 }

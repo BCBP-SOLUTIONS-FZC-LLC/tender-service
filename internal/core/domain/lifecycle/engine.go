@@ -30,6 +30,7 @@ type EngineStage struct {
 	TenderID           uuid.UUID
 	Type               string
 	State              string
+	Ended              bool
 	WorkflowVersionID  uuid.UUID
 	InstanceID         *uuid.UUID
 	Wanted             Posture

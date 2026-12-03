@@ -295,7 +295,7 @@ func TestStageRetrySettlesATendersStagesInline(t *testing.T) {
 	f := newRetryFixture(t)
 	f.stage.Wanted = lifecycle.PosturePaused
 	inst := f.withInstance(lifecycle.InstanceRunning)
-	f.store.EXPECT().PendingInstanceStages(gomock.Any(), f.stage.TenantID, f.stage.TenderID).Return([]uuid.UUID{f.stage.ID}, nil)
+	f.store.EXPECT().ClaimTenderEngineCalls(gomock.Any(), f.stage.TenantID, f.stage.TenderID, 2*time.Minute).Return([]uuid.UUID{f.stage.ID}, nil)
 	f.store.EXPECT().EngineStage(gomock.Any(), f.stage.TenantID, f.stage.ID).Return(f.stage, nil)
 	f.store.EXPECT().LockEngineStage(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(f.stage, nil)
 	f.engine.EXPECT().Pause(gomock.Any(), f.stage.TenantID, inst).DoAndReturn(func(ctx context.Context, _ uuid.UUID, _ portlc.Instance) error {
@@ -310,12 +310,29 @@ func TestStageRetrySettlesATendersStagesInline(t *testing.T) {
 
 func TestStageRetrySettleLeavesFailuresToTheJob(t *testing.T) {
 	f := newRetryFixture(t)
-	f.store.EXPECT().PendingInstanceStages(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, assert.AnError)
+	f.store.EXPECT().ClaimTenderEngineCalls(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, assert.AnError)
 	f.logger.EXPECT().Warn("inline engine calls skipped", gomock.Any())
 	f.job.Settle(context.Background(), f.stage.TenantID, f.stage.TenderID, time.Second, time.Second)
 
-	f.store.EXPECT().PendingInstanceStages(gomock.Any(), gomock.Any(), gomock.Any()).Return([]uuid.UUID{f.stage.ID}, nil)
+	f.store.EXPECT().ClaimTenderEngineCalls(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return([]uuid.UUID{f.stage.ID}, nil)
 	f.store.EXPECT().EngineStage(gomock.Any(), gomock.Any(), gomock.Any()).Return(lifecycle.EngineStage{}, assert.AnError)
 	f.logger.EXPECT().Warn("inline engine call left to the job", gomock.Any())
 	f.job.Settle(context.Background(), f.stage.TenantID, f.stage.TenderID, time.Second, time.Second)
+}
+
+func TestStageRetryRefusedStartOfAnEndedStageKeepsItsState(t *testing.T) {
+	f := newRetryFixture(t)
+	f.store.EXPECT().ClaimEngineCalls(gomock.Any(), 10, 2*time.Minute).
+		Return([]portlc.StageRef{{TenantID: f.stage.TenantID, StageID: f.stage.ID}}, nil)
+	f.store.EXPECT().EngineStage(gomock.Any(), f.stage.TenantID, f.stage.ID).Return(f.stage, nil)
+	ended := f.stage
+	ended.State, ended.Ended = "lapsed", true
+	f.store.EXPECT().LockEngineStage(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(ended, nil)
+	f.engine.EXPECT().Start(gomock.Any(), gomock.Any(), gomock.Any()).Return(portlc.Instance{}, engineErr(portlc.EngineRefused, "VERSION_NOT_PUBLISHED"))
+	f.store.EXPECT().CancelStage(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+	f.entries(t, lifecycle.EntryStartRefused, lifecycle.EntryFailureRecord)
+	f.store.EXPECT().InsertTerminalFailure(gomock.Any(), gomock.Any()).Return(nil)
+	f.out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(nil)
+	f.store.EXPECT().RecordApplied(gomock.Any(), f.stage.TenantID, f.stage.ID, lifecycle.PostureCancelled).Return(nil)
+	f.run(t)
 }

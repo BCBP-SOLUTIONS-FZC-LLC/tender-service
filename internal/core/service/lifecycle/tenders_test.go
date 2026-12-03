@@ -214,17 +214,26 @@ func TestStanding(t *testing.T) {
 func TestList(t *testing.T) {
 	f := newFixture(t)
 	id := admin()
-	ordinary := lifecycle.Tender{ID: uuid.New(), ReceivedAt: time.Now()}
-	hidden := lifecycle.Tender{ID: uuid.New(), Restricted: true, ReceivedAt: time.Now()}
-	shown := lifecycle.Tender{ID: uuid.New(), Restricted: true, ReceivedAt: time.Now()}
-	extra := lifecycle.Tender{ID: uuid.New(), ReceivedAt: time.Now()}
-	f.store.EXPECT().List(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, lf portlc.ListFilter) ([]lifecycle.Tender, error) {
-		assert.Equal(t, 4, lf.Limit, "one more row than the page tells whether a next page exists")
-		assert.True(t, lf.BroadStanding)
-		return []lifecycle.Tender{ordinary, hidden, shown, extra}, nil
-	})
-	f.grants.EXPECT().BatchCheck(gomock.Any(), id.TenantID, gomock.Len(2)).Return([]access.Grant{{}, {Level: access.LevelView}}, nil)
-	page, err := f.svc.List(context.Background(), id, portlc.ListFilter{Limit: 3})
+	at := time.Now()
+	ordinary := lifecycle.Tender{ID: uuid.New(), ReceivedAt: at}
+	hidden := lifecycle.Tender{ID: uuid.New(), Restricted: true, ReceivedAt: at}
+	shown := lifecycle.Tender{ID: uuid.New(), Restricted: true, ReceivedAt: at}
+	later := lifecycle.Tender{ID: uuid.New(), Restricted: true, ReceivedAt: at}
+	last := lifecycle.Tender{ID: uuid.New(), ReceivedAt: at}
+	gomock.InOrder(
+		f.store.EXPECT().List(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, lf portlc.ListFilter) ([]lifecycle.Tender, error) {
+			assert.Equal(t, 3, lf.Limit, "one more row than the page tells whether a next page exists")
+			assert.True(t, lf.BroadStanding)
+			return []lifecycle.Tender{ordinary, hidden, later}, nil
+		}),
+		f.store.EXPECT().List(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, lf portlc.ListFilter) ([]lifecycle.Tender, error) {
+			assert.Equal(t, later.ID, *lf.AfterID, "a page short of shown Tenders reads on")
+			return []lifecycle.Tender{shown, last}, nil
+		}),
+	)
+	f.grants.EXPECT().BatchCheck(gomock.Any(), id.TenantID, gomock.Any()).Return([]access.Grant{{}, {}}, nil)
+	f.grants.EXPECT().BatchCheck(gomock.Any(), id.TenantID, gomock.Len(1)).Return([]access.Grant{{Level: access.LevelView}}, nil)
+	page, err := f.svc.List(context.Background(), id, portlc.ListFilter{Limit: 2})
 	require.NoError(t, err)
 	var got []uuid.UUID
 	for _, d := range page.Items {
@@ -232,7 +241,24 @@ func TestList(t *testing.T) {
 	}
 	assert.Equal(t, []uuid.UUID{ordinary.ID, shown.ID}, got, "a restricted Tender shows only with a view grant")
 	require.NotNil(t, page.Next)
-	assert.Equal(t, shown.ID, page.Next.ID, "the cursor follows the last row read, shown or not")
+	assert.Equal(t, shown.ID, page.Next.ID, "the cursor is built from a shown Tender, never a hidden one")
+}
+
+func TestListEndsWithoutACursorAfterHiddenRows(t *testing.T) {
+	f := newFixture(t)
+	id := admin()
+	shown := lifecycle.Tender{ID: uuid.New(), ReceivedAt: time.Now()}
+	hidden := lifecycle.Tender{ID: uuid.New(), Restricted: true, ReceivedAt: time.Now()}
+	gomock.InOrder(
+		f.store.EXPECT().List(gomock.Any(), gomock.Any()).Return([]lifecycle.Tender{shown, hidden}, nil),
+		f.store.EXPECT().List(gomock.Any(), gomock.Any()).Return(nil, nil),
+	)
+	f.grants.EXPECT().BatchCheck(gomock.Any(), id.TenantID, gomock.Len(1)).Return([]access.Grant{{}}, nil)
+	f.grants.EXPECT().BatchCheck(gomock.Any(), id.TenantID, gomock.Len(0)).Return(nil, nil).AnyTimes()
+	page, err := f.svc.List(context.Background(), id, portlc.ListFilter{Limit: 1})
+	require.NoError(t, err)
+	assert.Len(t, page.Items, 1)
+	assert.Nil(t, page.Next, "hidden rows after the last shown Tender leave no trace")
 }
 
 func TestEdit(t *testing.T) {

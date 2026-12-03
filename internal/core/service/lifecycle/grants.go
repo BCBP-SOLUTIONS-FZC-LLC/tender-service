@@ -20,7 +20,6 @@ import (
 const (
 	resultGrant  = "access_grant"
 	resultRevoke = "access_revoke"
-	grantLease   = 30 * time.Second
 	grantPage    = 500
 )
 
@@ -41,6 +40,7 @@ type Grants struct {
 	cache    port.Cache
 	crypto   port.Encrypter
 	log      port.Logger
+	lease    time.Duration
 	now      func() time.Time
 	newID    func() uuid.UUID
 }
@@ -56,10 +56,12 @@ type GrantDeps struct {
 	Cache    port.Cache
 	Crypto   port.Encrypter
 	Log      port.Logger
+	// Lease is the request deadline, the lease of a key row whose request calls a peer (§10.3 rule 5).
+	Lease time.Duration
 }
 
 func NewGrants(d GrantDeps) *Grants {
-	return &Grants{
+	return &Grants{lease: d.Lease,
 		store: d.Store, acl: d.ACL, engine: d.Engine, writes: d.Writes, tx: d.Tx, evidence: d.Evidence, outbox: d.Outbox,
 		cache: d.Cache, crypto: d.Crypto, log: d.Log, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) },
 	}
@@ -98,8 +100,11 @@ func (s *Grants) Grant(ctx context.Context, id identity.Identity, key *write.Key
 	}
 	var minted lifecycle.AccessGrant
 	_, replayed, err := s.writes.Remote(ctx, id.TenantID, key, write.Remote{
-		Lease: grantLease,
+		Lease: s.lease,
 		Claimed: func(ctx context.Context) error {
+			if err := lockTender(ctx, s.store, id.TenantID, tenderID); err != nil {
+				return err
+			}
 			return s.appendGrantRequested(ctx, id, entryID, tenderID, g, text)
 		},
 		Call: func(ctx context.Context, _ bool) error {
@@ -108,6 +113,9 @@ func (s *Grants) Grant(ctx context.Context, id identity.Identity, key *write.Key
 			return err
 		},
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
+			if err := lockTender(ctx, s.store, id.TenantID, tenderID); err != nil {
+				return idempotency.Result{}, err
+			}
 			return idempotency.Result{Status: 201, Type: resultGrant, ID: g.UserID}, s.enqueueGranted(ctx, id, tenderID, minted)
 		},
 	})
@@ -121,25 +129,37 @@ func (s *Grants) Grant(ctx context.Context, id identity.Identity, key *write.Key
 	return minted, replayed, err
 }
 
-// Revoke removes a grant, then announces each open step its holder can no
-// longer open (§7.1.29 steps 8 and 9).
+// Revoke removes a grant and, in the same transaction as its entry, announces
+// each open step its holder can no longer open (§7.1.29 steps 8 and 9). The
+// steps are read before the revoke, so a failed read changes nothing.
 func (s *Grants) Revoke(ctx context.Context, id identity.Identity, key *write.Key, tenderID, userID uuid.UUID) (bool, error) {
 	if _, err := s.restricted(ctx, id, tenderID, true); err != nil {
 		return false, err
 	}
+	steps, err := s.engine.OpenSteps(ctx, id, nil, &userID)
+	if err != nil {
+		return false, err
+	}
 	_, replayed, err := s.writes.Remote(ctx, id.TenantID, key, write.Remote{
-		Lease: grantLease,
+		Lease: s.lease,
 		Call:  func(ctx context.Context, repeat bool) error { return s.revoke(ctx, id, tenderID, userID, repeat) },
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
+			if err := lockTender(ctx, s.store, id.TenantID, tenderID); err != nil {
+				return idempotency.Result{}, err
+			}
 			if _, err := s.append(ctx, id, s.newID(), tenderID, lifecycle.EntryGrantRevoked,
 				map[string]any{"tender_id": tenderID, "user_id": userID}, nil); err != nil {
 				return idempotency.Result{}, err
 			}
-			err := s.outbox.Enqueue(ctx, port.Event{
+			events, err := grantRequiredEvents(ctx, s.store, id.TenantID, tenderID, steps, map[uuid.UUID]bool{userID: true}, "grant_revoked")
+			if err != nil {
+				return idempotency.Result{}, err
+			}
+			events = append(events, port.Event{
 				Type: "TenderAccessRevoked", TenantID: id.TenantID, OrderingKey: tenderID, Subject: tenderID.String(),
 				Payload: map[string]any{"tender_id": tenderID, "user_id": userID, "revoked_by": id.UserID},
 			})
-			return idempotency.Result{Status: 204, Type: resultRevoke, ID: userID}, err
+			return idempotency.Result{Status: 204, Type: resultRevoke, ID: userID}, s.outbox.Enqueue(ctx, events...)
 		},
 	})
 	if err != nil || replayed {
@@ -147,9 +167,6 @@ func (s *Grants) Revoke(ctx context.Context, id identity.Identity, key *write.Ke
 	}
 	setSecurityEpoch(ctx, s.cache, s.now(), id.TenantID, tenderID)
 	s.cache.Delete(ctx, dashboardKey(id.TenantID, userID))
-	if err := s.grantRequired(ctx, id, tenderID, userID, "grant_revoked"); err != nil {
-		s.log.Warn("grant required not announced", map[string]any{"tender_id": tenderID.String(), "error": err.Error()})
-	}
 	return false, nil
 }
 
@@ -211,26 +228,18 @@ func (s *Grants) find(ctx context.Context, tenantID, tenderID, userID uuid.UUID)
 	}
 }
 
-// grantRequired publishes TenderGrantRequired for each open step of the Tender
-// that the user holds.
-func (s *Grants) grantRequired(ctx context.Context, id identity.Identity, tenderID, userID uuid.UUID, reason string) error {
-	steps, err := s.engine.OpenSteps(ctx, id, nil, &userID)
-	if err != nil {
-		return err
-	}
-	return announceGrantRequired(ctx, s.tx, s.store, s.outbox, id.TenantID, tenderID, steps, map[uuid.UUID]bool{userID: true}, reason)
-}
-
-func announceGrantRequired(ctx context.Context, tx port.Transactor, store portlc.Store, out port.Outbox, tenantID, tenderID uuid.UUID,
-	steps []portlc.Step, without map[uuid.UUID]bool, reason string,
-) error {
+// grantRequiredEvents builds TenderGrantRequired for each open step of the
+// Tender held by one of the users without a grant.
+func grantRequiredEvents(ctx context.Context, store portlc.Store, tenantID, tenderID uuid.UUID, steps []portlc.Step,
+	without map[uuid.UUID]bool, reason string,
+) ([]port.Event, error) {
 	instances := make([]uuid.UUID, 0, len(steps))
 	for _, st := range steps {
 		instances = append(instances, st.InstanceID)
 	}
 	stages, err := store.StagesOfInstances(ctx, tenantID, instances)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var events []port.Event
 	for _, st := range steps {
@@ -247,10 +256,7 @@ func announceGrantRequired(ctx context.Context, tx port.Transactor, store portlc
 			}
 		}
 	}
-	if len(events) == 0 {
-		return nil
-	}
-	return tx.RunInTx(ctx, func(ctx context.Context) error { return out.Enqueue(ctx, events...) })
+	return events, nil
 }
 
 func (s *Grants) appendGrantRequested(ctx context.Context, id identity.Identity, entryID, tenderID uuid.UUID,

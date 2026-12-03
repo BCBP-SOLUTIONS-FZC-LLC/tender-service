@@ -37,3 +37,19 @@ func TestStandingByStepHolding(t *testing.T) {
 	err := a.Standing(context.Background(), id, lifecycle.Tender{ID: other}, access.LevelView, false)
 	assert.Equal(t, errcode.TenderNotFound, codeOf(t, err))
 }
+
+func TestSharedDepartmentGivesViewOnly(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store := lifecyclemocks.NewMockStore(ctrl)
+	depts := mocks.NewMockSystemDepartments(ctrl)
+	depts.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(access.SystemDepartments{}, nil).AnyTimes()
+	a := NewAccess(depts, mocks.NewMockGrants(ctrl), store)
+	dept := uuid.New()
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{dept: identity.LevelApprover}}
+	tender := lifecycle.Tender{ID: uuid.New(), SharedDepartmentIDs: []uuid.UUID{dept}}
+
+	require.NoError(t, a.Standing(context.Background(), id, tender, access.LevelView, false))
+	store.EXPECT().WorkingDepartments(gomock.Any(), id.TenantID, tender.ID).Return(nil, nil)
+	err := a.Standing(context.Background(), id, tender, access.LevelEdit, false)
+	assert.Equal(t, errcode.TenderNotFound, codeOf(t, err), "a shared department may read and act on nothing (§12.5)")
+}

@@ -113,11 +113,11 @@ func (r *Restriction) Restrict(ctx context.Context, id identity.Identity, key *w
 	}
 	var applied bool
 	_, replayed, err := r.grants.writes.Remote(ctx, id.TenantID, key, write.Remote{
-		Lease: grantLease,
+		Lease: r.grants.lease,
 		Call:  func(context.Context, bool) error { return nil },
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
 			var err error
-			applied, err = r.apply(ctx, id, key, tenderID, retained, entryIDs, texts)
+			applied, err = r.apply(ctx, id, key, tenderID, retained, entryIDs, texts, steps)
 			return idempotency.Result{Status: 200, Type: resultTender, ID: tenderID}, err
 		},
 	})
@@ -133,7 +133,11 @@ func (r *Restriction) Restrict(ctx context.Context, id identity.Identity, key *w
 	}
 	res.HoldersWithoutGrant = r.withoutGrant(steps, res.Grants)
 	if applied {
-		r.announce(ctx, id, tenderID, steps, res.HoldersWithoutGrant)
+		for _, st := range steps {
+			for _, h := range st.Holders {
+				r.grants.cache.Delete(ctx, dashboardKey(id.TenantID, h))
+			}
+		}
 	}
 	after, err := r.tenders.store.Get(ctx, id.TenantID, tenderID)
 	if err != nil {
@@ -146,7 +150,7 @@ func (r *Restriction) Restrict(ctx context.Context, id identity.Identity, key *w
 // apply is the restricting transaction (§7.1.27 steps 4 to 8). A Tender
 // already restricted matches no row and mints no grant.
 func (r *Restriction) apply(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID,
-	retained []lifecycle.AccessGrant, entryIDs []uuid.UUID, texts []*evidence.Text,
+	retained []lifecycle.AccessGrant, entryIDs []uuid.UUID, texts []*evidence.Text, steps []portlc.Step,
 ) (bool, error) {
 	g := r.grants
 	before, err := r.tenders.lock(ctx, id.TenantID, tenderID)
@@ -168,7 +172,7 @@ func (r *Restriction) apply(ctx context.Context, id identity.Identity, key *writ
 			return false, err
 		}
 	}
-	lease := g.now().Add(grantLease)
+	lease := g.now().Add(g.lease)
 	for i, grant := range retained {
 		if err := g.appendGrantRequested(ctx, id, entryIDs[i], tenderID, grant, texts[i]); err != nil {
 			return false, err
@@ -186,12 +190,26 @@ func (r *Restriction) apply(ctx context.Context, id identity.Identity, key *writ
 	if err != nil {
 		return false, err
 	}
-	return true, g.outbox.Enqueue(ctx,
-		port.Event{Type: "TenderRestricted", TenantID: id.TenantID, OrderingKey: tenderID, Subject: tenderID.String(),
+	kept := map[uuid.UUID]bool{}
+	for _, grant := range retained {
+		kept[grant.UserID] = true
+	}
+	without := map[uuid.UUID]bool{}
+	for _, st := range steps {
+		for _, h := range st.Holders {
+			without[h] = !kept[h]
+		}
+	}
+	required, err := grantRequiredEvents(ctx, g.store, id.TenantID, tenderID, steps, without, "restricted_without_grant")
+	if err != nil {
+		return false, err
+	}
+	return true, g.outbox.Enqueue(ctx, append([]port.Event{
+		{Type: "TenderRestricted", TenantID: id.TenantID, OrderingKey: tenderID, Subject: tenderID.String(),
 			Payload: map[string]any{"tender_id": tenderID, "chain_seq": e.Seq}},
-		port.Event{Type: "TenderDepartmentsChanged", TenantID: id.TenantID, OrderingKey: tenderID, Subject: tenderID.String(),
+		{Type: "TenderDepartmentsChanged", TenantID: id.TenantID, OrderingKey: tenderID, Subject: tenderID.String(),
 			Payload: lifecycle.DepartmentsEvent(after, working, e.Seq)},
-	)
+	}, required...)...)
 }
 
 // mintAll mints the retained grants after the commit, at most five at a time.
@@ -221,6 +239,9 @@ func (r *Restriction) mintOne(ctx context.Context, id identity.Identity, key *wr
 	minted, err := g.mint(ctx, id, tenderID, grant)
 	if err == nil {
 		err = g.tx.RunInTx(ctx, func(ctx context.Context) error {
+			if err := lockTender(ctx, g.store, id.TenantID, tenderID); err != nil {
+				return err
+			}
 			if err := g.enqueueGranted(ctx, id, tenderID, minted); err != nil {
 				return err
 			}
@@ -247,7 +268,10 @@ func (r *Restriction) outcomesFromList(ctx context.Context, id identity.Identity
 		_, err := r.grants.find(ctx, id.TenantID, tenderID, grant.UserID)
 		out[i] = GrantOutcome{UserID: grant.UserID, Granted: err == nil}
 		if err != nil {
-			out[i].ErrorCode = errcode.GrantNotFound.Name()
+			out[i].ErrorCode = errcode.InternalError.Name()
+			if e, ok := errcode.As(err); ok {
+				out[i].ErrorCode = e.Code.Name()
+			}
 		}
 	}
 	return out
@@ -271,24 +295,6 @@ func (r *Restriction) withoutGrant(steps []portlc.Step, outcomes []GrantOutcome)
 		}
 	}
 	return out
-}
-
-// announce publishes TenderGrantRequired for the holders left without a grant
-// and drops every holder's dashboard items (§7.1.27 steps 11 and 13).
-func (r *Restriction) announce(ctx context.Context, id identity.Identity, tenderID uuid.UUID, steps []portlc.Step, without []uuid.UUID) {
-	g := r.grants
-	set := map[uuid.UUID]bool{}
-	for _, u := range without {
-		set[u] = true
-	}
-	if err := announceGrantRequired(ctx, g.tx, g.store, g.outbox, id.TenantID, tenderID, steps, set, "restricted_without_grant"); err != nil {
-		g.log.Warn("grant required not announced", map[string]any{"tender_id": tenderID.String(), "error": err.Error()})
-	}
-	for _, st := range steps {
-		for _, h := range st.Holders {
-			g.cache.Delete(ctx, dashboardKey(id.TenantID, h))
-		}
-	}
 }
 
 // openSteps reads the open steps of every live Stage with an instance. A

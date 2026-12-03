@@ -49,6 +49,7 @@ func routes(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, logger po
 	grantSvc := svclc.NewGrants(svclc.GrantDeps{
 		Store: store, ACL: grants, Engine: client, Writes: writes, Tx: tx, Evidence: log,
 		Outbox: postgres.NewOutbox(), Cache: cache, Crypto: crypto, Log: logger,
+		Lease: cfg.Process.RequestDeadline,
 	})
 	departments := orgmembership.NewDepartments(peer.New("org_membership", org.BaseURL, nil), cache, org.Timeout(""))
 	sharing := svclc.NewSharing(access, tx, store, departments, log, postgres.NewOutbox(), cache)

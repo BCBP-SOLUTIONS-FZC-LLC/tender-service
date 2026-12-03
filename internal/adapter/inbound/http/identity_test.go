@@ -13,8 +13,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
 func identityEngine(mw ...gin.HandlerFunc) *gin.Engine {
@@ -81,7 +83,7 @@ func TestSystemIdentity(t *testing.T) {
 	tenant := uuid.New().String()
 	const principal = "cluster.local/ns/delegation/sa/delegation"
 	cert := `By=spiffe://cluster.local/ns/tender-app/sa/tender-service;Hash=ab;URI=spiffe://` + principal
-	r := identityEngine(SystemIdentity(principal), PathTenant("tenant_id"))
+	r := identityEngine(SystemIdentity(principal), PathTenant("tenant_id", nil))
 	system := func(extra map[string]string) map[string]string {
 		h := map[string]string{headerTenantID: tenant, headerUserID: "iam-system", headerTenantRoles: "iam-system", headerClientCert: cert}
 		for k, v := range extra {
@@ -149,10 +151,18 @@ func TestCallerAdmitted(t *testing.T) {
 	require.True(t, callerAdmitted(`URI="spiffe://a/b"`, []string{"a/b"}))
 	require.False(t, callerAdmitted(`Hash=x`, []string{"a/b"}))
 	require.False(t, callerAdmitted(`URI=`, []string{""}))
+	forged := `By=spiffe://cluster.local/ns/tender/sa/tender;Subject="CN=a,O=b;URI=spiffe://a/b";URI=spiffe://c/d`
+	require.False(t, callerAdmitted(forged, []string{"a/b"}), "a URI inside a quoted subject is not the caller")
+	require.True(t, callerAdmitted(forged, []string{"c/d"}))
 }
 
 func TestPathTenantNeedsAnIdentity(t *testing.T) {
-	status, body := call(identityEngine(PathTenant("tenant_id")), http.MethodGet, "/t/"+uuid.NewString(), nil)
+	log := mocks.NewMockLogger(gomock.NewController(t))
+	log.EXPECT().Warn("tenant path mismatch", gomock.Any()).Do(func(_ string, f map[string]any) {
+		assert.Equal(t, "tenancy_violation", f["security_event"])
+	})
+	status, body := call(identityEngine(PathTenant("tenant_id", log)), http.MethodGet, "/t/"+uuid.NewString(), nil)
 	assert.Equal(t, 403, status)
 	assert.Equal(t, "TENANT_PATH_MISMATCH", body["errorCode"])
+	assert.NotContains(t, body, "security_event", "the internal label stays in the log")
 }

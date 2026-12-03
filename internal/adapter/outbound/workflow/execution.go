@@ -115,7 +115,11 @@ func (j taskJSON) step() portlc.Step {
 	return portlc.Step{ID: j.ID, InstanceID: j.InstanceID, NodeKey: j.NodeKey, Status: j.Status, DueAt: j.DueAt}
 }
 
-const dashboardPage = 100
+const (
+	dashboardPage = 100
+	// maxTaskPages bounds the open-step read at 2,000 tasks.
+	maxTaskPages = 20
+)
 
 func (e *Execution) MyOpenSteps(ctx context.Context, caller identity.Identity) ([]portlc.Step, bool, error) {
 	ctx = identity.With(ctx, caller)
@@ -167,7 +171,7 @@ func (e *Execution) OpenSteps(ctx context.Context, caller identity.Identity, ins
 		q.Set("assignee_user_id", assignee.String())
 	}
 	var out []portlc.Step
-	for {
+	for range maxTaskPages {
 		var page struct {
 			Items      []taskJSON `json:"items"`
 			NextCursor string     `json:"next_cursor"`
@@ -196,6 +200,7 @@ func (e *Execution) OpenSteps(ctx context.Context, caller identity.Identity, ins
 		}
 		q.Set("cursor", page.NextCursor)
 	}
+	return nil, &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "TOO_MANY_TASKS"}
 }
 
 func (e *Execution) holders(ctx context.Context, tenantID, taskID uuid.UUID) ([]uuid.UUID, error) {
