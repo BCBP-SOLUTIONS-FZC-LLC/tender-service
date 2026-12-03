@@ -80,11 +80,10 @@ Each entry has a status:
 
 ### TS-Q8. Error code raised by the Tender move check
 
-- **Status:** Open.
-- **LLD:** the move function raises a plain exception, `illegal Tender move <from> to <to>`, with the default SQLSTATE P0001.
-- **Effect on the build:** P0001 is shared by every plain `RAISE`. To tell an illegal move from any other plain error, the adapter has to match the message text.
-- **Ask:** give the exception its own SQLSTATE, for example a class 23 code or a custom code. The adapter would then match on the code.
-- **Until then:** the database test asserts P0001 together with the message.
+- **Status:** Decided on 2026-12-03.
+- **LLD:** the verified move function raises a plain exception, `illegal Tender move <from> to <to>`, with the default SQLSTATE P0001. Every other machine's move check raises 23514.
+- **Build:** every refusal in the Tender move function now raises 23514 (check violation), as the other machines do. A Tender insert is checked as a move from `(none)`, so a Tender can only start in Received.
+- **Ask:** carry both changes into the LLD generator's `triggers.sql`.
 
 ### TS-Q9. Row-level security on the events library's tables
 
@@ -107,6 +106,25 @@ Each entry has a status:
 - **Build:** the chart sets `JOB_INTERVAL_SECONDS` and `JOB_STALE_AFTER_SECONDS` on each CronJob. The job name is passed only as the `--job` argument.
 - **Ask:** name the two variables in §17.7.
 
+### TS-Q12. Defects in the verified schema, fixed in this repository
+
+- **Status:** Decided on 2026-12-03. The fixes are in `db/migrations/000001_initial.up.sql`, each with a database test.
+- **Found by:** the migration review of the initial schema.
+- **Fixed here:**
+  - **Grants:** the verified SQL granted full DML on every table to the application, loop and purge roles, and default privileges on future tables. Grants now follow the §3.2 role table per table class. The application and loop roles get INSERT and SELECT on the 7 log and immutable tables, SELECT on `state_transition`, and no DELETE on `tenant_departure`. The application role gets no rights on `key_destruction`.
+  - **Evidence partitions:** they inherited the grants but not the parent's row-level security, so any role could read every tenant's evidence through a partition. Partitions now carry no grant to a service role.
+  - **`submission_package_live_uq`:** it lacked the `NULLS NOT DISTINCT` and `WHERE state IN ('assembling','assembled')` of §3.6.
+  - **`create_evidence_partitions`:** month bounds depended on the session time zone. The function now runs in UTC.
+  - **`decision_freeze`:** it named two columns that `decision_record` does not have.
+- **Ask:** carry these fixes into the LLD generator (`tender.sql`, `triggers.sql`, `roles.sql`), so that the next rebuild does not reintroduce them.
+
+### TS-Q13. Points from the schema review that need the LLD
+
+- **Status:** Open.
+- **`chain_head` updates:** §3.2 gives the application role DML on source tables, which includes `chain_head`. The application role can therefore rewrite `last_hash` directly, outside the chain trigger. Ask: should only the security-definer chain trigger update `chain_head`?
+- **Malformed tenant setting:** §3.2 says a malformed `app.tenant_id` yields no rows. The policies cast it to `uuid`, which raises 22P02 instead. Both fail closed. Ask: reword §3.2, or guard the cast.
+- **Indexes for cross-tenant claims:** eight indexes start with `tenant_id` where the LLD lists the due column first (the LLD lines for `document_version`, `automation_run`, `submission_package`, `terminal_failure` and three commercial tables). The claim functions that order by the due column across tenants then read and sort the whole index. Four indexes duplicate or prefix others. Ask: none; this is a generator defect, to be checked line by line against §3 and fixed in both places.
+
 ## B. Build gaps
 
 ### TS-G1. Database credential rotation
@@ -119,3 +137,13 @@ Each entry has a status:
 
 - **What happens today:** the verified query set has 374 queries in `db/queries/<module>/`. It leaves out the shared primitives its header assigns to the evidence group: the evidence-log append, the lock on the head of a chain, and the idempotency-key claim.
 - **Plan:** write these queries in the evidence-log work item (M4), with their database tests.
+
+### TS-G3. Move checks without a trigger
+
+- **What happens today:** `state_transition` holds rows for about a dozen machines that no trigger reads, among them `document_lifecycle`, `addendum_assessment`, `tender_restriction`, `terminal_failure`, and `document_version.role_source` (§3.3, §3.4). A row can change state outside its legal moves, for example a resolved terminal failure can be reopened.
+- **Plan:** each module's work item adds the trigger for its machines, with a move-table test.
+
+### TS-G4. Rollback of the initial migration
+
+- **What happens today:** the up migration revokes EXECUTE from PUBLIC on every function in the schema, including those of `pgcrypto`, `btree_gin` and the events library. The down migration does not restore those grants and leaves both extensions installed.
+- **Plan:** no change. A rollback past the initial migration only happens in tests, which recreate the database.

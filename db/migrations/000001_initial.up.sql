@@ -1274,7 +1274,7 @@ CREATE INDEX submission_record_vendor_package_idx ON submission_record (tenant_i
 CREATE INDEX submission_record_tender_id_kind_sent_at_idx ON submission_record (tenant_id, tender_id, kind, sent_at);
 CREATE INDEX submission_record_package_id_about_document_version_id_idx ON submission_record (tenant_id, package_id, about_document_version_id) WHERE kind = 'vendor_package';
 CREATE INDEX submission_package_tender_idx ON submission_package (tenant_id, tender_id, created_at DESC, id DESC);
-CREATE UNIQUE INDEX submission_package_live_uq ON submission_package (tenant_id, tender_id, kind, envelope);
+CREATE UNIQUE INDEX submission_package_live_uq ON submission_package (tender_id, kind, envelope) NULLS NOT DISTINCT WHERE state IN ('assembling', 'assembled');
 CREATE INDEX submission_package_due_idx ON submission_package (tenant_id, next_attempt_at) WHERE state = 'assembling';
 CREATE INDEX decision_record_tender_taken_idx ON decision_record (tenant_id, tender_id, taken_at DESC, id DESC);
 CREATE INDEX decision_record_step_retry_idx ON decision_record (tenant_id, sealed_at, id) WHERE state = 'sealed' AND step_completed_at IS NULL AND stage_id IS NOT NULL;
@@ -1559,33 +1559,41 @@ CREATE TRIGGER tenant_settings_touch BEFORE UPDATE ON tenant_settings FOR EACH R
 -- Hand-written triggers that the generic generator does not produce.
 CREATE FUNCTION tender_move() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  -- An insert is a move from (none); every refusal is a check violation, as in enforce_move.
+  IF TG_OP = 'INSERT' THEN
+    IF NOT EXISTS (SELECT 1 FROM state_transition WHERE machine = 'tender'
+                   AND from_state = '(none)' AND to_state = NEW.state::text) THEN
+      RAISE EXCEPTION 'illegal Tender move (none) to %', NEW.state USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+  END IF;
   IF OLD.restricted AND NOT NEW.restricted THEN
-    RAISE EXCEPTION 'a restricted Tender stays restricted';
+    RAISE EXCEPTION 'a restricted Tender stays restricted' USING ERRCODE = '23514';
   END IF;
   IF NEW.departments_version < OLD.departments_version THEN
-    RAISE EXCEPTION 'departments_version never decreases';
+    RAISE EXCEPTION 'departments_version never decreases' USING ERRCODE = '23514';
   END IF;
   IF NEW.state = OLD.state THEN RETURN NEW; END IF;
   NEW.state_changed_at := now();
   IF NEW.state IN ('rejected','declined','contracted','lost','lapsed','withdrawn') THEN NEW.terminal_at := now(); END IF;
   IF OLD.state = 'on_hold' THEN
     IF NEW.state NOT IN (OLD.held_from_state, 'withdrawn') THEN
-      RAISE EXCEPTION 'a held Tender resumes to % or is withdrawn', OLD.held_from_state;
+      RAISE EXCEPTION 'a held Tender resumes to % or is withdrawn', OLD.held_from_state USING ERRCODE = '23514';
     END IF;
     NEW.held_from_state := NULL;
   ELSIF NEW.state = 'on_hold' THEN
     IF NOT EXISTS (SELECT 1 FROM state_transition WHERE machine = 'tender'
                    AND from_state = OLD.state::text AND to_state = 'on_hold') THEN
-      RAISE EXCEPTION 'cannot hold from %', OLD.state;
+      RAISE EXCEPTION 'cannot hold from %', OLD.state USING ERRCODE = '23514';
     END IF;
     NEW.held_from_state := OLD.state;
   ELSIF NOT EXISTS (SELECT 1 FROM state_transition WHERE machine = 'tender'
                     AND from_state = OLD.state::text AND to_state = NEW.state::text) THEN
-    RAISE EXCEPTION 'illegal Tender move % to %', OLD.state, NEW.state;
+    RAISE EXCEPTION 'illegal Tender move % to %', OLD.state, NEW.state USING ERRCODE = '23514';
   END IF;
   RETURN NEW;
 END $$;
-CREATE TRIGGER tender_move BEFORE UPDATE ON tender FOR EACH ROW EXECUTE FUNCTION tender_move();
+CREATE TRIGGER tender_move BEFORE INSERT OR UPDATE ON tender FOR EACH ROW EXECUTE FUNCTION tender_move();
 
 CREATE FUNCTION stage_move() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
@@ -1696,8 +1704,8 @@ BEGIN
     -- A sealed decision waiting for its step completion changes only its step columns: the decision
     -- step job's lease and attempts, and the completion time (LLD §7.4.9).
     IF OLD.state = 'sealed' AND OLD.step_completed_at IS NULL
-       AND (to_jsonb(NEW) - ARRAY['step_completed_at','step_lease_until','step_attempts','step_next_attempt_at','updated_at','record_version'])
-           = (to_jsonb(OLD) - ARRAY['step_completed_at','step_lease_until','step_attempts','step_next_attempt_at','updated_at','record_version']) THEN
+       AND (to_jsonb(NEW) - ARRAY['step_completed_at','step_lease_until','updated_at','record_version'])
+           = (to_jsonb(OLD) - ARRAY['step_completed_at','step_lease_until','updated_at','record_version']) THEN
       RETURN NEW;
     END IF;
     RAISE EXCEPTION 'a % decision never changes', OLD.state;
@@ -1728,7 +1736,7 @@ CREATE CONSTRAINT TRIGGER decision_record_awaiting_needs_slot AFTER INSERT OR UP
 -- function to create the current and the next months' partitions.
 CREATE TABLE evidence_log_default PARTITION OF evidence_log DEFAULT;
 CREATE FUNCTION create_evidence_partitions(months int) RETURNS int LANGUAGE plpgsql SECURITY DEFINER
-SET search_path = public, pg_temp AS $$
+SET search_path = public, pg_temp SET TimeZone = 'UTC' AS $$
 DECLARE m date := date_trunc('month', now())::date; i int; made int := 0; name text;
 BEGIN
   FOR i IN 0..months LOOP
@@ -2089,16 +2097,50 @@ DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tender_purge') THEN CREATE ROLE tender_purge NOSUPERUSER BYPASSRLS LOGIN; END IF;
 END $$;
 
--- Application role (request handlers) and loop role (jobs and loops): DML under row-level security.
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO tender_app, tender_loop;
--- System role: owns the claim functions; reads every table and updates only the lease columns.
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO tender_system;
--- Retention purge role: purge, erasure and departure, including the departure tables.
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO tender_purge;
+-- Grants per table class (LLD §3.2). Every table is named: a grant on ALL TABLES would also reach the
+-- evidence partitions, and a partition read directly skips the parent's row-level security. Partitions
+-- and the migration tracking tables carry no grant to a service role, and no default privileges are set.
+-- Source tables (37): DML for the application, loop and purge roles; read for the system role, which
+-- updates only the lease and bookkeeping columns granted below.
+GRANT SELECT, INSERT, UPDATE, DELETE ON
+  artifact, automation_run, chain_head, clarification_item, client_copy, comment, company_copy_state,
+  compliance_item, decision_approval, decision_record, deliverable, document_version, drafting_preference,
+  evidence_entry_text, gap, generation_citation, handover, idempotency_key, invitation, kti_version,
+  library_item_copy, package, participation_question, post_bid_item, pricing_handoff, privacy_request,
+  section, section_draft, security_record, stage, stage_workflow_binding, submission_package, tenant_settings,
+  tender, tender_outcome, terminal_failure, vendor_copy
+TO tender_app, tender_loop, tender_purge;
+GRANT SELECT ON
+  artifact, automation_run, chain_head, clarification_item, client_copy, comment, company_copy_state,
+  compliance_item, decision_approval, decision_record, deliverable, document_version, drafting_preference,
+  evidence_entry_text, gap, generation_citation, handover, idempotency_key, invitation, kti_version,
+  library_item_copy, package, participation_question, post_bid_item, pricing_handoff, privacy_request,
+  section, section_draft, security_record, stage, stage_workflow_binding, submission_package, tenant_settings,
+  tender, tender_outcome, terminal_failure, vendor_copy
+TO tender_system;
+-- Log and immutable tables (7): INSERT and SELECT; only the purge role changes or deletes a row.
+GRANT SELECT, INSERT ON
+  content_version, counterparty_response, evidence_log, integrity_check, review_outcome, risk_profile, submission_record
+TO tender_app, tender_loop;
+GRANT SELECT ON
+  content_version, counterparty_response, evidence_log, integrity_check, review_outcome, risk_profile, submission_record
+TO tender_system;
+GRANT SELECT, INSERT, UPDATE, DELETE ON
+  content_version, counterparty_response, evidence_log, integrity_check, review_outcome, risk_profile, submission_record
+TO tender_purge;
+-- The move table is reference data that the move triggers read as the caller.
+GRANT SELECT ON state_transition TO tender_app, tender_loop, tender_system, tender_purge;
+-- Departure rows outlive the tenant's deletion, so no role deletes them.
+GRANT SELECT, INSERT, UPDATE ON tenant_departure TO tender_app, tender_loop, tender_purge;
+GRANT SELECT, INSERT, UPDATE ON key_destruction TO tender_purge;
+GRANT SELECT ON tenant_departure, key_destruction TO tender_system;
+-- The events library's tables: a request or loop enqueues into the outbox in its own transaction, and the
+-- worker's inbox records and prunes processed events. The platform grants the outbox relay's role.
+GRANT SELECT, INSERT ON outbox_events TO tender_app, tender_loop;
+GRANT SELECT, INSERT, DELETE ON processed_events TO tender_app, tender_loop;
+GRANT SELECT ON outbox_events, outbox_dead_letters, processed_events TO tender_system;
+GRANT SELECT, INSERT, UPDATE, DELETE ON outbox_events, outbox_dead_letters, processed_events TO tender_purge;
 GRANT EXECUTE ON FUNCTION create_evidence_partitions(int) TO tender_loop;
--- Tables created later (evidence partitions, created by the schema owner's function) get the same rights.
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO tender_app, tender_loop, tender_purge;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO tender_system;
 
 -- 000005_claim_functions: generated from the verified SQL of Tender Service LLD 0.3 (claim_functions_g1.sql, claim_functions_g2.sql, claim_functions_g3.sql).
 -- The schema is changed in the LLD generator and regenerated, never edited here.

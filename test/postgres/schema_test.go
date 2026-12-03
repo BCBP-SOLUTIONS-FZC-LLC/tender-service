@@ -160,7 +160,7 @@ func TestMoveTableRefusesAnIllegalMove(t *testing.T) {
 	require.Error(t, err, "Received to Active has no row in the move table (LLD §2.1.1)")
 	var pgErr *pgconn.PgError
 	require.True(t, errors.As(err, &pgErr))
-	assert.Equal(t, "P0001", pgErr.Code)
+	assert.Equal(t, "23514", pgErr.Code, "a refused move is a check violation, as for every other machine")
 	assert.Contains(t, pgErr.Message, "illegal Tender move received to active")
 
 	require.NoError(t, move("assessing"))
@@ -248,4 +248,87 @@ func TestPoolsRefuseTheWrongRole(t *testing.T) {
 
 	_, err = postgres.Open(ctx, postgres.PoolSpec{Name: "relay", URLFile: write("relay2", roleDSN(postgres.RoleApp, "tender")), MaxConns: 2}, db, nopLog{})
 	require.ErrorIs(t, err, postgres.ErrWrongRole, "a relay that cannot bypass row-level security publishes nothing")
+}
+
+// privileges reports which of SELECT, INSERT, UPDATE and DELETE role holds on table.
+func privileges(t *testing.T, role, table string) string {
+	t.Helper()
+	var s string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT
+		concat_ws(',',
+		  CASE WHEN has_table_privilege($1, $2, 'SELECT') THEN 'S' END,
+		  CASE WHEN has_table_privilege($1, $2, 'INSERT') THEN 'I' END,
+		  CASE WHEN has_table_privilege($1, $2, 'UPDATE') THEN 'U' END,
+		  CASE WHEN has_table_privilege($1, $2, 'DELETE') THEN 'D' END)`, role, table).Scan(&s))
+	return s
+}
+
+func TestRoleGrantsFollowTheTableClasses(t *testing.T) {
+	type grant struct{ role, table, want, why string }
+	cases := []grant{
+		{postgres.RoleApp, "tender", "S,I,U,D", "DML on source tables (§3.2)"},
+		{postgres.RoleApp, "state_transition", "S", "the move table is reference data the move triggers read"},
+		{postgres.RoleApp, "tenant_departure", "S,I,U", "INSERT, SELECT and UPDATE on tenant_departure (§3.2)"},
+		{postgres.RoleApp, "key_destruction", "", "no rights on key_destruction (§3.2)"},
+		{postgres.RoleSystem, "tender", "S", "the system role inserts and deletes nothing (§3.2)"},
+		{postgres.RolePurge, "evidence_log", "S,I,U,D", "the purge role deletes under retention (§3.11)"},
+		{postgres.RolePurge, "tenant_departure", "S,I,U", "departure rows outlive the tenant's deletion (§3.2)"},
+		{postgres.RolePurge, "key_destruction", "S,I,U", "departure rows outlive the tenant's deletion (§3.2)"},
+		{postgres.RolePurge, "state_transition", "S", "the move table is reference data"},
+	}
+	for _, table := range []string{"content_version", "counterparty_response", "evidence_log", "integrity_check", "review_outcome", "risk_profile", "submission_record"} {
+		cases = append(cases, grant{postgres.RoleApp, table, "S,I", "INSERT and SELECT on log and immutable tables (§3.2)"})
+	}
+	for _, c := range cases {
+		assert.Equal(t, c.want, privileges(t, c.role, c.table), "%s on %s: %s", c.role, c.table, c.why)
+		if c.role == postgres.RoleApp {
+			assert.Equal(t, c.want, privileges(t, postgres.RoleLoop, c.table), "the loop role holds the application role's rights on %s (§3.2)", c.table)
+		}
+	}
+}
+
+func TestEvidencePartitionsAreReachableOnlyThroughTheParent(t *testing.T) {
+	ctx := context.Background()
+	// A later run of partition_maintenance creates partitions after the migration.
+	_, err := admin(t).Exec(ctx, `SELECT create_evidence_partitions(6)`)
+	require.NoError(t, err)
+
+	rows, err := admin(t).Query(ctx, `SELECT inhrelid::regclass::text FROM pg_inherits WHERE inhparent = 'evidence_log'::regclass`)
+	require.NoError(t, err)
+	parts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	require.NoError(t, err)
+	require.NotEmpty(t, parts)
+	for _, p := range parts {
+		for _, role := range []string{postgres.RoleApp, postgres.RoleLoop, postgres.RoleSystem, postgres.RolePurge} {
+			assert.Empty(t, privileges(t, role, p), "%s on partition %s: a partition bypasses the parent's row-level security", role, p)
+		}
+	}
+}
+
+func TestEvidencePartitionBoundsIgnoreTheSessionTimeZone(t *testing.T) {
+	var settings []string
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT coalesce(proconfig, '{}') FROM pg_proc WHERE proname = 'create_evidence_partitions'`).Scan(&settings))
+	assert.Contains(t, settings, "TimeZone=UTC", "month bounds are UTC whatever the caller's time zone (§3.2)")
+}
+
+func TestOneLivePackagePerKindAndEnvelope(t *testing.T) {
+	var def string
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT pg_get_indexdef('submission_package_live_uq'::regclass)`).Scan(&def))
+	assert.Contains(t, def, "(tender_id, kind, envelope) NULLS NOT DISTINCT")
+	assert.Contains(t, def, "WHERE (state = ANY", "only an assembling or assembled package is live (§3.6)")
+}
+
+func TestTenderInsertIsAMoveFromNone(t *testing.T) {
+	pool := tenantPool(t, postgres.RoleApp)
+	tenant := uuid.New()
+	err := pgcommon.RunInTx(asTenant(tenant), pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO tender (id, tenant_id, title, received_at, state) VALUES ($1, $2, 'Bridge works', now(), 'won')`, uuid.New(), tenant)
+		return err
+	})
+	require.Error(t, err, "a Tender starts in Received: the only move from (none) (§2.1.1)")
+	var pgErr *pgconn.PgError
+	require.True(t, errors.As(err, &pgErr))
+	assert.Equal(t, "23514", pgErr.Code)
 }
