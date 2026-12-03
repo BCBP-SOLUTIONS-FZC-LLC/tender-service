@@ -18,34 +18,24 @@ const (
 	internalPrefix = "/api/v1/internal"
 )
 
-// Routes are the routes of every module, split by caller class.
 type Routes struct {
-	// User routes sit under /api/v1 and are reached through the gateway.
-	User []Route
-	// Internal routes sit under /api/v1/internal and are reached over the mesh.
+	User     []Route
 	Internal []Route
 }
 
-// Config builds the API router.
 type Config struct {
 	Gin             gincommon.Config
 	AppEnv          string
 	DeployedPhase   int
 	RequestDeadline time.Duration
-	// DB is the workload's first pool; it alone gates readiness.
-	DB           Pinger
-	Info         []Dependency
-	ShuttingDown func() bool
-	Routes       Routes
-	// FreshAuthMaxAge is FRESH_AUTH_MAX_AGE_SECONDS (§12.8 rule 5).
+	DB              Pinger
+	Info            []Dependency
+	ShuttingDown    func() bool
+	Routes          Routes
 	FreshAuthMaxAge time.Duration
-	// Now is the clock of the freshness check; nil means time.Now.
-	Now func() time.Time
+	Now             func() time.Time
 }
 
-// NewRouter returns the API router: the observability chain on every route,
-// the probes outside the protected chain, and the protected chain on every
-// user and internal route under /api (§17.1.1 rule 2).
 func NewRouter(cfg Config) (*gin.Engine, error) {
 	if cfg.AppEnv != "dev" {
 		gin.SetMode(gin.ReleaseMode)
@@ -100,9 +90,6 @@ func NewRouter(cfg Config) (*gin.Engine, error) {
 	return r, nil
 }
 
-// NewWorkerRouter serves the worker's health on its metrics port: liveness
-// with the loop heartbeats, readiness on the loop pool, and /metrics. The
-// worker serves no user or internal route (§17.6).
 func NewWorkerRouter(cfg Config, beats []Heartbeat, maxAge time.Duration) *gin.Engine {
 	if cfg.AppEnv != "dev" {
 		gin.SetMode(gin.ReleaseMode)
@@ -117,7 +104,6 @@ func NewWorkerRouter(cfg Config, beats []Heartbeat, maxAge time.Duration) *gin.E
 	return r
 }
 
-// MetricsHandler serves /metrics on the API's metrics port (§17.6).
 func MetricsHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", gincommon.MetricsHandler())

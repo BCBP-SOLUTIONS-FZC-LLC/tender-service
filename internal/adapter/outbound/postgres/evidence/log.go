@@ -18,13 +18,10 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 )
 
-// Log implements port.EvidenceLog.
 type Log struct{}
 
-// NewLog returns the evidence log.
 func NewLog() *Log { return &Log{} }
 
-// CreateTenderChain inserts the head of a new Tender's chain (§10.5 rule 2).
 func (l *Log) CreateTenderChain(ctx context.Context, tenantID, tenderID uuid.UUID) error {
 	tx, ok := postgres.TxFrom(ctx)
 	if !ok {
@@ -37,11 +34,6 @@ func (l *Log) CreateTenderChain(ctx context.Context, tenantID, tenderID uuid.UUI
 	return nil
 }
 
-// Append locks the chain head, seals the draft after it and inserts the entry
-// and its text row in the caller's transaction (§10.5 rule 4). The tenant
-// chain's head does not exist before its first append; the chain trigger then
-// inserts it, and a lost race surfaces as a serialization failure that the
-// transactor re-runs (§10.5 rules 3 and 8).
 func (l *Log) Append(ctx context.Context, d evidence.Draft) (evidence.Entry, error) {
 	tx, ok := postgres.TxFrom(ctx)
 	if !ok {
@@ -96,8 +88,6 @@ func insert(ctx context.Context, q *sqlcgen.Queries, e evidence.Entry) error {
 	return nil
 }
 
-// refused maps the chain trigger's refusal of a fork or gap to the fault of
-// §10.5 rule 7. A serialization failure passes unchanged, so the transactor re-runs it.
 func refused(err error, e evidence.Entry) error {
 	if pgcommon.SQLState(err) == "P0001" {
 		return errcode.Wrap(errcode.InternalError, "", err).

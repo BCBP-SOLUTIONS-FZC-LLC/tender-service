@@ -17,35 +17,23 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
-// Database roles of LLD §3.2 and §12.13.
 const (
 	RoleApp    = "tender_app"
 	RoleLoop   = "tender_loop"
 	RoleSystem = "tender_system"
 	RolePurge  = "tender_purge"
-	// RoleRelay is the outbox relay's login. It bypasses row-level security
-	// and holds the platform's outbox grants (TS-Q5).
-	RoleRelay = "tender_relay"
+	RoleRelay  = "tender_relay"
 )
 
-// PoolSpec describes one pool of a workload (§17.6).
 type PoolSpec struct {
-	// Name is the pool label on the library's metrics.
-	Name string
-	// URLFile holds the connection URL as a mounted secret.
-	URLFile  config.SecretFile
-	MaxConns int32
-	// Role is the login the pool must connect as.
-	Role string
-	// Tenant scoped pools set app.tenant_id and the other identity settings
-	// in every transaction from the context (§17.1.2 rule 2).
-	TenantScoped bool
-	// StatementTimeout overrides the configured statement timeout when set.
+	Name             string
+	URLFile          config.SecretFile
+	MaxConns         int32
+	Role             string
+	TenantScoped     bool
 	StatementTimeout time.Duration
 }
 
-// Open opens the pool of spec through the platform library and refuses it
-// when its connected role is not the one it expects (§17.2 rule 3).
 func Open(ctx context.Context, spec PoolSpec, db config.Database, log port.Logger) (*pgcommon.Pool, error) {
 	dsn, err := spec.URLFile.Read()
 	if err != nil {
@@ -83,13 +71,11 @@ func poolConfig(spec PoolSpec, db config.Database, dsn string, log port.Logger) 
 	return cfg
 }
 
-// RoleInfo is the connected role and whether it bypasses row-level security.
 type RoleInfo struct {
 	Name        string
 	BypassesRLS bool
 }
 
-// RoleReader reads the role of a pool's connection.
 type RoleReader func(ctx context.Context) (RoleInfo, error)
 
 const roleSQL = `SELECT current_user, rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user`
@@ -104,13 +90,8 @@ func roleReader(pool *pgcommon.Pool) RoleReader {
 	}
 }
 
-// ErrWrongRole is returned when a pool connects as a role it does not expect.
 var ErrWrongRole = errors.New("pool connected as an unexpected role")
 
-// CheckRole compares the connected role with the role spec expects. A pool
-// with a named role must connect as exactly that role, and a tenant-scoped
-// pool's role must not bypass row-level security. A pool without a named
-// role must bypass it.
 func CheckRole(ctx context.Context, read RoleReader, spec PoolSpec) error {
 	info, err := read(ctx)
 	if err != nil {
@@ -129,7 +110,6 @@ func CheckRole(ctx context.Context, read RoleReader, spec PoolSpec) error {
 
 type logAdapter struct{ log port.Logger }
 
-// NewLogger adapts the service logger to the database library's logger.
 func NewLogger(log port.Logger) pgdomain.Logger { return logAdapter{log: log} }
 
 func (a logAdapter) Debug(msg string, f ...pgdomain.Field) { a.log.Debug(msg, fields(f)) }

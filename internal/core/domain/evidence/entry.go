@@ -12,14 +12,10 @@ import (
 	"github.com/google/uuid"
 )
 
-// ZeroHash is the prev_hash of a chain's first entry and the last_hash of a new head.
 var ZeroHash = strings.Repeat("0", 64)
 
-// OccurredAtLayout is the form of occurred_at in the hash input: UTC with the
-// microsecond precision PostgreSQL stores.
 const OccurredAtLayout = "2006-01-02T15:04:05.000000Z"
 
-// Sentinel errors of the append.
 var (
 	ErrUnknownEntryType = errors.New("unknown evidence entry type")
 	ErrShapeUndefined   = errors.New("evidence entry type has no payload shape")
@@ -27,38 +23,29 @@ var (
 	ErrInvalidEntry     = errors.New("invalid evidence entry")
 )
 
-// ActorKind is the kind of actor that wrote an entry.
 type ActorKind string
 
-// Actor kinds.
 const (
 	ActorPerson ActorKind = "person"
 	ActorSystem ActorKind = "system"
 )
 
-// Actor is who wrote an entry. SubAtTime holds the automation principal's
-// subject, or the marker tender-service/<job> of a scheduled job (§7.3.27).
-// It is stored but outside the hash input.
 type Actor struct {
 	Kind      ActorKind
 	SubjectID uuid.UUID
 	SubAtTime string
 }
 
-// JobActor is the actor of an entry a scheduled job writes.
 func JobActor(job string) Actor {
 	return Actor{Kind: ActorSystem, SubAtTime: "tender-service/" + job}
 }
 
-// Text is the free text a person wrote with an entry, already encrypted
-// under the tenant's erasure key (§3.9 Entry text).
 type Text struct {
 	AuthorSubjectID uuid.UUID
 	SHA256          string
 	Protected       string
 }
 
-// Draft is an entry before it is placed on its chain.
 type Draft struct {
 	ID         uuid.UUID
 	TenantID   uuid.UUID
@@ -72,13 +59,11 @@ type Draft struct {
 	Text       *Text
 }
 
-// Head is the tip of a chain.
 type Head struct {
 	LastSeq  int64
 	LastHash string
 }
 
-// Entry is a draft placed on its chain.
 type Entry struct {
 	Draft
 	Seq      int64
@@ -86,7 +71,6 @@ type Entry struct {
 	Hash     string
 }
 
-// Seal validates d against its entry type and places it after head.
 func Seal(d Draft, head Head) (Entry, error) {
 	if err := Validate(d); err != nil {
 		return Entry{}, err
@@ -101,7 +85,6 @@ func Seal(d Draft, head Head) (Entry, error) {
 	return e, nil
 }
 
-// Validate checks the identifiers, the entry type and the closed payload shape.
 func Validate(d Draft) error {
 	if d.ID == uuid.Nil || d.TenantID == uuid.Nil || d.ChainKey == uuid.Nil || d.OccurredAt.IsZero() {
 		return fmt.Errorf("%w: id, tenant, chain key and time are required", ErrInvalidEntry)
@@ -115,8 +98,6 @@ func Validate(d Draft) error {
 	return checkShape(d.EntryType, d.Payload)
 }
 
-// ComputeHash returns the SHA-256 over the RFC 8785 serialization of the
-// hash input of §3.9.
 func (e Entry) ComputeHash() (string, error) {
 	in := map[string]any{
 		"tenant_id":          e.TenantID.String(),
@@ -140,8 +121,6 @@ func (e Entry) ComputeHash() (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-// normalise turns the Go values a payload is built from into the JSON value
-// space, so a payload hashes the same before and after a database round trip.
 func normalise(v any) any {
 	switch t := v.(type) {
 	case map[string]any:
@@ -182,7 +161,6 @@ func normalise(v any) any {
 	}
 }
 
-// HashText returns the SHA-256 of a text, the value its entry's payload carries.
 func HashText(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])

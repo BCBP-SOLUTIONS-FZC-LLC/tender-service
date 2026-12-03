@@ -17,16 +17,11 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
-// Job is one workload of §15.2 run by this binary.
 type Job struct {
-	// Phase is the release phase whose feature the job serves (LLD §1.3).
 	Phase int
-	// Run does one run of the job. Nil means the job's logic is not built yet.
-	Run func(ctx context.Context, cfg *config.Config, log port.Logger) error
+	Run   func(ctx context.Context, cfg *config.Config, log port.Logger) error
 }
 
-// jobs are the CronJobs and one-off Jobs of §15.2. The loops of §15.4 run in
-// the worker, not here.
 var jobs = map[string]Job{
 	"approval_reconciler":       {Phase: 1},
 	"decision_step":             {Phase: 1},
@@ -56,22 +51,18 @@ var jobs = map[string]Job{
 	"packaging":                 {Phase: 2},
 }
 
-// Exit codes.
 const (
 	exitOK     = 0
 	exitFailed = 1
 	exitUsage  = 2
 )
 
-// ErrNotBuilt is returned for a job of a deployed phase whose logic is not in
-// this build.
 var ErrNotBuilt = errors.New("job is not built")
 
 func main() {
 	os.Exit(run(os.Args[1:], config.OSSource(), os.Stderr))
 }
 
-// deployedJobs are the job names of the deployed phases, sorted.
 func deployedJobs() []string {
 	var out []string
 	for name, j := range jobs {

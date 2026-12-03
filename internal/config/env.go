@@ -10,11 +10,8 @@ import (
 	"time"
 )
 
-// Source reads one environment variable. The process uses os.LookupEnv; tests
-// pass a map.
 type Source func(name string) (string, bool)
 
-// MapSource is a Source over a fixed map, for tests and tools.
 func MapSource(m map[string]string) Source {
 	return func(name string) (string, bool) {
 		v, ok := m[name]
@@ -22,11 +19,8 @@ func MapSource(m map[string]string) Source {
 	}
 }
 
-// OSSource reads the process environment.
 func OSSource() Source { return os.LookupEnv }
 
-// reader collects every problem with the environment, so a start that fails
-// names every missing or malformed variable at once (§17.7).
 type reader struct {
 	src      Source
 	missing  []string
@@ -135,6 +129,4 @@ func (r *reader) err() error {
 	return fmt.Errorf("%w: %s", ErrInvalid, strings.Join(parts, "; "))
 }
 
-// ErrInvalid wraps every configuration error, so the process can tell a bad
-// environment from any other start failure.
 var ErrInvalid = errors.New("configuration")

@@ -18,7 +18,6 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
-// mapCache is an in-memory port.Cache built on the generated mock.
 func mapCache(t *testing.T) *mocks.MockCache {
 	t.Helper()
 	store := map[string][]byte{}

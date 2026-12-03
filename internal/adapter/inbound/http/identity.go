@@ -17,7 +17,6 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 )
 
-// Identity headers of LLD §5.1.1.
 const (
 	headerTenantID      = "x-tenant-id"
 	headerUserID        = "x-user-id"
@@ -28,11 +27,9 @@ const (
 	headerResidency     = "x-residency-mode"
 	headerAuthTime      = "x-auth-time"
 	headerCorrelationID = "x-correlation-id"
-	// headerClientCert carries the caller's mesh identity (TS-Q17).
-	headerClientCert = "x-forwarded-client-cert"
+	headerClientCert    = "x-forwarded-client-cert"
 )
 
-// Header bounds of §12.10.
 const (
 	maxRoles           = 64
 	maxRolesBytes      = 4096
@@ -40,10 +37,6 @@ const (
 	maxDepartmentBytes = 16 << 10
 )
 
-// UserIdentity reads the gateway's identity headers of a user route (§12.4
-// step 1). A missing, repeated or non-UUID tenant or user, or a role or
-// department header over its bound, answers 401 IDENTITY_MISSING (§12.10). A
-// write on a read-only tenant answers 403 TENANT_READ_ONLY (§5.1.1).
 func UserIdentity() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		tenant, errT := single(c, headerTenantID)
@@ -62,9 +55,6 @@ func UserIdentity() gin.HandlerFunc {
 	}
 }
 
-// SystemIdentity reads the headers of an internal route (§12.9). The caller's
-// mesh principal must be one of admitted, x-user-id must be iam-system, and
-// x-tenant-roles must hold iam-system.
 func SystemIdentity(admitted ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		tenant, err := single(c, headerTenantID)
@@ -87,8 +77,6 @@ func SystemIdentity(admitted ...string) gin.HandlerFunc {
 	}
 }
 
-// PathTenant refuses an internal request whose x-tenant-id differs from the
-// tenant in the path (§12.9 rule 4).
 func PathTenant(param string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id, ok := identity.From(c.Request.Context())
@@ -101,8 +89,6 @@ func PathTenant(param string) gin.HandlerFunc {
 	}
 }
 
-// FreshAuthentication refuses a call whose x-auth-time is missing, older than
-// maxAge or more than 60 s ahead (§12.8 rules 4 and 5).
 func FreshAuthentication(maxAge time.Duration, now func() time.Time) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id, ok := identity.From(c.Request.Context())
@@ -116,7 +102,6 @@ func FreshAuthentication(maxAge time.Duration, now func() time.Time) gin.Handler
 
 var errIdentityHeader = errors.New("identity header is not one UUID")
 
-// single returns the header's one value as a UUID.
 func single(c *gin.Context, name string) (uuid.UUID, error) {
 	values := c.Request.Header.Values(name)
 	if len(values) != 1 {
@@ -150,8 +135,6 @@ func readIdentity(c *gin.Context, tenant uuid.UUID) identity.Identity {
 	}
 }
 
-// attach puts the identity and the tenant setting on the request context, so
-// every pooled connection sets app.tenant_id from it (§3.2, §17.1.2).
 func attach(c *gin.Context, id identity.Identity) {
 	ctx := identity.With(c.Request.Context(), id)
 	ctx = pgcommon.WithGUCSet(ctx, pgdomain.GUCSet{TenantID: id.TenantID.String()})
@@ -159,8 +142,6 @@ func attach(c *gin.Context, id identity.Identity) {
 	c.Next()
 }
 
-// callerAdmitted compares the URI of the last element of the forwarded client
-// certificate, the immediate caller, with the admitted principals.
 func callerAdmitted(xfcc string, admitted []string) bool {
 	if xfcc == "" {
 		return false

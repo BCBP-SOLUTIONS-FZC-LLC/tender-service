@@ -16,16 +16,13 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
-// MaxBatch is the most pairs one batch check carries.
 const MaxBatch = 50
 
-// Client implements port.Grants.
 type Client struct {
 	peer  *peer.Client
 	check time.Duration
 }
 
-// New returns the client. check is TENDER_ACL_CHECK_TIMEOUT (§16.1.2).
 func New(p *peer.Client, check time.Duration) *Client {
 	return &Client{peer: p, check: check}
 }
@@ -43,7 +40,6 @@ func (a answer) grant() access.Grant {
 	return access.Grant{Level: access.ParseLevel(a.AccessLevel), ExpiresAt: a.ExpiresAt}
 }
 
-// Check is the single-user grant check, with system-caller headers.
 func (c *Client) Check(ctx context.Context, tenantID, tenderID, userID uuid.UUID, strong bool) (access.Grant, error) {
 	path := fmt.Sprintf("/internal/tenants/%s/tenders/%s/acl/%s", tenantID, tenderID, userID)
 	if strong {
@@ -60,7 +56,6 @@ func (c *Client) Check(ctx context.Context, tenantID, tenderID, userID uuid.UUID
 	return a.grant(), nil
 }
 
-// BatchCheck answers up to MaxBatch pairs in request order.
 func (c *Client) BatchCheck(ctx context.Context, tenantID uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
 	if len(pairs) == 0 {
 		return nil, nil
@@ -98,8 +93,6 @@ func (c *Client) BatchCheck(ctx context.Context, tenantID uuid.UUID, pairs []por
 	return out, nil
 }
 
-// mapError follows the answer table of §16.3: unavailability is 503
-// TENDER_ACL_UNAVAILABLE, and a refused batch request is our fault, 500.
 func mapError(err error) error {
 	var se *peer.StatusError
 	if errors.As(err, &se) {

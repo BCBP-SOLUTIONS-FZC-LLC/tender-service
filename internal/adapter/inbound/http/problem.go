@@ -14,11 +14,8 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 )
 
-// problemDomain is the type URI segment of every Tender problem type:
-// https://errors.company.com/tender/<code in lower case with - for _> (§17.1.1 rule 5).
 const problemDomain = "tender"
 
-// problemTypes holds one problem type per Appendix A code, built once at start.
 var problemTypes = buildProblemTypes()
 
 func buildProblemTypes() map[string]problem.Type {
@@ -29,22 +26,17 @@ func buildProblemTypes() map[string]problem.Type {
 	return out
 }
 
-// typeName is the code in lower case with - for _.
 func typeName(code string) string {
 	return strings.ReplaceAll(strings.ToLower(code), "_", "-")
 }
 
-// title is the fixed title of a code: its words in sentence case (§9.1 rule 4).
 func title(code string) string {
 	words := strings.ToLower(strings.ReplaceAll(code, "_", " "))
 	return strings.ToUpper(words[:1]) + words[1:]
 }
 
-// ProblemType returns the problem type of a code.
 func ProblemType(c errcode.Code) problem.Type { return problemTypes[c.Name()] }
 
-// toProblem converts a domain error into the platform problem error. A 500
-// carries neither detail nor extension members (§9.1 rule 6, §17.1.1 rule 7).
 func toProblem(e *errcode.Error) *problem.Error {
 	p := problem.NewError(ProblemType(e.Code), e.Detail)
 	p.Err = e
@@ -64,10 +56,6 @@ func toProblem(e *errcode.Error) *problem.Error {
 	return p
 }
 
-// AbortWithError renders err as a problem and stops the chain. A domain error
-// becomes its own problem type; any other error is classified by the platform
-// library, which answers an unclassified error with a bare 500. Retry-After is
-// set on a 429 or 503 that carries an interval (§9.1 rule 9).
 func AbortWithError(c *gin.Context, err error) {
 	e, ok := errcode.As(err)
 	if !ok {

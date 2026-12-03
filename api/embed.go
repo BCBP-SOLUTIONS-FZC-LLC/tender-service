@@ -20,8 +20,6 @@ var methods = map[string]bool{
 	"get": true, "put": true, "post": true, "delete": true, "patch": true, "head": true, "options": true,
 }
 
-// Operations returns every operation of the OpenAPI file as "METHOD /path",
-// with the path in OpenAPI {param} syntax.
 func Operations() (map[string]bool, error) {
 	return operations(OpenAPI)
 }

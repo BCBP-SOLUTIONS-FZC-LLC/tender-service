@@ -20,14 +20,10 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 )
 
-// ErrUnavailable marks a timeout, a transport error or a 5xx answer (§16.1.2 rule 4).
 var ErrUnavailable = errors.New("peer unavailable")
 
-// maxErrorBody bounds how much of a peer's error answer is read.
 const maxErrorBody = 64 << 10
 
-// StatusError is a 4xx answer of a peer, with the peer's error code when its
-// body is a problem document. The peer's text is never shown to a user (§12.1).
 type StatusError struct {
 	Peer   string
 	Status int
@@ -38,20 +34,14 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("%s answered %d %s", e.Peer, e.Status, e.Code)
 }
 
-// Caller selects the identity headers of a call (§16.1.1).
 type Caller int
 
-// Identity header sets.
 const (
-	// System sends x-user-id and x-tenant-roles iam-system with the call's tenant.
 	System Caller = iota
-	// Person forwards the acting person's x-user-id, x-tenant-id and x-tenant-roles.
 	Person
-	// PersonWithDepartments adds x-departments, for Workflow Engine user routes.
 	PersonWithDepartments
 )
 
-// Call is one outbound request.
 type Call struct {
 	Method   string
 	Path     string
@@ -64,14 +54,12 @@ type Call struct {
 	Response any
 }
 
-// Client calls one peer.
 type Client struct {
 	name string
 	base string
 	http *http.Client
 }
 
-// New returns a client of the peer named name at baseURL.
 func New(name, baseURL string, transport http.RoundTripper) *Client {
 	if transport == nil {
 		transport = http.DefaultTransport
@@ -79,8 +67,6 @@ func New(name, baseURL string, transport http.RoundTripper) *Client {
 	return &Client{name: name, base: strings.TrimRight(baseURL, "/"), http: &http.Client{Transport: transport}}
 }
 
-// Do runs the call, retrying a failed attempt as often as call.Retries allows.
-// Only unavailability is retried; a 4xx answer is returned at once.
 func (c *Client) Do(ctx context.Context, call Call) error {
 	var err error
 	for attempt := 0; attempt <= call.Retries; attempt++ {

@@ -13,39 +13,26 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
-// DrainDelay is how long a pod keeps answering after it fails readiness, so
-// the load balancer drops it before it stops accepting connections.
 const DrainDelay = 5 * time.Second
 
-// Server is one listener of the workload.
 type Server struct {
 	Name string
 	HTTP *http.Server
 }
 
-// Process holds a workload's servers, background tasks and closers.
 type Process struct {
-	Log     port.Logger
-	Servers []Server
-	// Background runs until its context is cancelled: loops, consumers and the
-	// outbox relay. Each returns when it has finished the items in hand.
+	Log        port.Logger
+	Servers    []Server
 	Background []func(context.Context) error
-	// Closers run last, in order, such as draining the pools.
-	Closers []func(context.Context) error
-	// Grace bounds the drain (SHUTDOWN_GRACE).
-	Grace time.Duration
-	// DrainDelay overrides DrainDelay; tests set it to zero.
+	Closers    []func(context.Context) error
+	Grace      time.Duration
 	DrainDelay *time.Duration
 
 	draining atomic.Bool
 }
 
-// Draining reports whether the process has begun to stop; readiness fails
-// from that moment.
 func (p *Process) Draining() bool { return p.draining.Load() }
 
-// Run starts every server and background task and blocks until stop is
-// closed or one of them fails, then drains.
 func (p *Process) Run(stop <-chan struct{}) error {
 	bgCtx, cancelBG := context.WithCancel(context.Background())
 	defer cancelBG()

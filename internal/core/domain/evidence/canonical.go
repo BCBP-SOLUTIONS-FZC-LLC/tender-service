@@ -10,18 +10,10 @@ import (
 	"unicode/utf16"
 )
 
-// ErrNotCanonicalizable is returned for a value outside the closed payload
-// grammar: a payload carries identifiers, enumerated values, hashes, booleans
-// and integers only (LLD §3.9).
 var ErrNotCanonicalizable = errors.New("value cannot be canonicalized")
 
-// maxSafeInteger is the largest integer an RFC 8785 number keeps exactly.
 const maxSafeInteger = 1<<53 - 1
 
-// Canonical returns the RFC 8785 serialization of a JSON value decoded with
-// UseNumber: objects with members sorted by their UTF-16 code units, no
-// insignificant whitespace, minimal string escaping. Fractional numbers are
-// refused, because no payload field carries one.
 func Canonical(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := writeCanonical(&buf, v); err != nil {
@@ -30,7 +22,6 @@ func Canonical(v any) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// CanonicalJSON decodes raw and returns its canonical form.
 func CanonicalJSON(raw []byte) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -112,12 +103,11 @@ func writeObject(buf *bytes.Buffer, obj map[string]any) error {
 	return nil
 }
 
-// compareUTF16 orders member names by their UTF-16 code units (RFC 8785 §3.2.3).
+// RFC 8785 §3.2.3 orders member names by UTF-16 code units.
 func compareUTF16(a, b string) int {
 	return slices.Compare(utf16.Encode([]rune(a)), utf16.Encode([]rune(b)))
 }
 
-// writeString escapes only what RFC 8785 §3.2.2.2 requires.
 func writeString(buf *bytes.Buffer, s string) {
 	buf.WriteByte('"')
 	for _, r := range s {

@@ -19,15 +19,10 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
-// BuildVersion is set at link time.
 var BuildVersion = "dev"
 
-// newLogger is replaced in tests.
 var newLogger = func(env string) (port.Logger, error) { return logger.NewLogger(env) }
 
-// Start loads the workload's configuration and its logger, and logs the
-// configuration warnings. A failure is written to stderr, naming every
-// variable at fault (§17.7).
 func Start(w config.Workload, src config.Source, stderr io.Writer) (*config.Config, port.Logger, bool) {
 	cfg, err := config.Load(w, src)
 	if err != nil {
@@ -45,7 +40,6 @@ func Start(w config.Workload, src config.Source, stderr io.Writer) (*config.Conf
 	return cfg, log, true
 }
 
-// GinConfig is the platform HTTP library's configuration (§17.1.1 rule 3).
 func GinConfig(cfg *config.Config, log port.Logger) gincommon.Config {
 	ratio := cfg.Process.TraceSampleRatio
 	return gincommon.Config{
@@ -58,7 +52,6 @@ func GinConfig(cfg *config.Config, log port.Logger) gincommon.Config {
 	}
 }
 
-// NewServer is an HTTP server on port.
 func NewServer(port int, h http.Handler) *http.Server {
 	return &http.Server{
 		Addr:              ":" + strconv.Itoa(port),
@@ -67,7 +60,6 @@ func NewServer(port int, h http.Handler) *http.Server {
 	}
 }
 
-// SignalStop closes the returned channel on SIGINT or SIGTERM.
 func SignalStop() <-chan struct{} {
 	stop := make(chan struct{})
 	sig := make(chan os.Signal, 1)

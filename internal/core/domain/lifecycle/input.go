@@ -17,7 +17,6 @@ var (
 	currency = regexp.MustCompile(`^[A-Z]{3}$`)
 )
 
-// NewTender is the input of Tender creation (§5.2.1.1.2).
 type NewTender struct {
 	Title                  string
 	ClientID               *uuid.UUID
@@ -32,8 +31,6 @@ type NewTender struct {
 	Region                 *string
 }
 
-// Validate trims the title and checks every field against its bound (§7.1.1
-// step 2, §12.10). The answer lists each failed field.
 func (n *NewTender) Validate() error {
 	n.Title = strings.TrimSpace(n.Title)
 	v := &validator{}
@@ -47,8 +44,6 @@ func (n *NewTender) Validate() error {
 	return v.err()
 }
 
-// Patch is a Tender edit (§5.2.1.1.4). A field with Set false is left as it
-// is; Set with a nil value clears it.
 type Patch struct {
 	RecordVersion          int64
 	Title                  *string
@@ -63,13 +58,11 @@ type Patch struct {
 	Region                 Field[string]
 }
 
-// Field is a patch field that may be absent, set or cleared.
 type Field[T any] struct {
 	Set   bool
 	Value *T
 }
 
-// Changed lists the names of the fields the patch sets, for TenderUpdated.
 func (p *Patch) Changed() []string {
 	var out []string
 	add := func(name string, set bool) {
@@ -89,8 +82,6 @@ func (p *Patch) Changed() []string {
 	return out
 }
 
-// Validate checks the patch's fields. The value and its currency are set or
-// cleared together.
 func (p *Patch) Validate() error {
 	v := &validator{}
 	if p.Title != nil {
@@ -114,7 +105,6 @@ func (p *Patch) Validate() error {
 	return v.err()
 }
 
-// BidCost is the effort and cost spent on the bid (§5.2.1.1.5).
 type BidCost struct {
 	RecordVersion int64
 	Hours         *string
@@ -122,7 +112,6 @@ type BidCost struct {
 	Currency      *string
 }
 
-// Validate checks the bid cost. Amount and currency are set together or both null.
 func (b *BidCost) Validate() error {
 	v := &validator{}
 	if b.Hours != nil && !money.MatchString(*b.Hours) {

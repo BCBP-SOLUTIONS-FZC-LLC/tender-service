@@ -13,18 +13,12 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
-// Source is the envelope source of every Tender event (§6.1).
 const Source = "tender-service"
 
-// Outbox implements port.Outbox on the platform events library.
 type Outbox struct{}
 
-// NewOutbox returns the outbox.
 func NewOutbox() *Outbox { return &Outbox{} }
 
-// Enqueue writes each event to outbox_events in the caller's transaction. An
-// event with an ordering key is enqueued ordered by it, after the caller has
-// locked that Tender's row (§7.1.0 step 5).
 func (o *Outbox) Enqueue(ctx context.Context, evs ...port.Event) error {
 	tx, ok := TxFrom(ctx)
 	if !ok {

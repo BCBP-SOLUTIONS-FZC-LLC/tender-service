@@ -19,17 +19,12 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 )
 
-// maxJSONBody is the JSON body bound of §12.10.
 const maxJSONBody = 1 << 20
 
-// headerIdempotencyKey carries the client's key (§10.3).
 const headerIdempotencyKey = "Idempotency-Key"
 
-// maxIdempotencyKey bounds the key's length (TS-Q17).
 const maxIdempotencyKey = 255
 
-// ReadBody returns the request body as JSON bytes: application/json, at most
-// 1 MB (§12.10). The bytes feed both the decoder and the idempotency fingerprint.
 func ReadBody(c *gin.Context) ([]byte, error) {
 	media, _, err := mime.ParseMediaType(c.GetHeader("Content-Type"))
 	if err != nil || media != "application/json" {
@@ -46,8 +41,6 @@ func ReadBody(c *gin.Context) ([]byte, error) {
 	return body, nil
 }
 
-// DecodeJSON decodes body into dst, refusing an unknown field, a second value
-// and a malformed document with 400 VALIDATION_FAILED (§12.10).
 func DecodeJSON(body []byte, dst any) error {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
@@ -71,9 +64,6 @@ func jsonField(err error) string {
 	return ""
 }
 
-// CheckText refuses text that is not valid UTF-8, holds a NUL or a control
-// character other than tab, line feed and carriage return, or is longer than
-// maxRunes (§12.10). An empty text passes; a required field checks presence itself.
 func CheckText(field, s string, maxRunes int) *errcode.FieldError {
 	if !utf8.ValidString(s) {
 		return &errcode.FieldError{Field: field, Message: "is not valid UTF-8"}
@@ -89,7 +79,6 @@ func CheckText(field, s string, maxRunes int) *errcode.FieldError {
 	return nil
 }
 
-// Fields returns 400 VALIDATION_FAILED carrying the failed fields, or nil when none failed.
 func Fields(failed ...*errcode.FieldError) error {
 	var out []errcode.FieldError
 	for _, f := range failed {
@@ -107,15 +96,11 @@ func validation(field, msg string) error {
 	return errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: field, Message: msg})
 }
 
-// Key is a request's Idempotency-Key with its fingerprint.
 type Key struct {
 	Value       string
 	Fingerprint string
 }
 
-// IdempotencyKey reads the request's key, refusing a missing one with 400
-// IDEMPOTENCY_KEY_REQUIRED (§10.3 rule 1), and fingerprints the method, the
-// route template, the acting user and body (§10.3 rule 2).
 func IdempotencyKey(c *gin.Context, body []byte) (Key, error) {
 	key := c.GetHeader(headerIdempotencyKey)
 	if key == "" {

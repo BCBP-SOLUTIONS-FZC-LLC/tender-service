@@ -20,7 +20,6 @@ func main() {
 	os.Exit(run(config.OSSource(), os.Stderr, boot.SignalStop()))
 }
 
-// run starts the API and returns the process exit code.
 func run(src config.Source, stderr io.Writer, stop <-chan struct{}) int {
 	cfg, log, ok := boot.Start(config.API, src, stderr)
 	if !ok {
@@ -37,8 +36,6 @@ func run(src config.Source, stderr io.Writer, stop <-chan struct{}) int {
 	return 0
 }
 
-// build opens the application-role pool, refuses a wrong role (§17.2 rule 3)
-// and assembles the API's servers.
 func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle.Process, error) {
 	pool, err := postgres.Open(ctx, postgres.PoolSpec{
 		Name:         "app",

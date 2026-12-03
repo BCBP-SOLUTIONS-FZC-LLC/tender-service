@@ -19,7 +19,6 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
-// TenderHandlers serves the Tender routes of §5.2.1.1 and §5.2.1.4.1.
 type TenderHandlers struct {
 	Tenders *svclc.Tenders
 }
@@ -115,8 +114,6 @@ func (h *TenderHandlers) list(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": items, "next_cursor": next})
 }
 
-// listFilter reads the list query: cursor, limit 1 to 100 (default 50), state
-// (repeatable), client_id, bd_owner_user_id and q of 2 to 100 characters (§5.2.1.1.1, §12.10).
 func listFilter(c *gin.Context) (portlc.ListFilter, error) {
 	f := portlc.ListFilter{Limit: 50}
 	var bad []*errcode.FieldError
@@ -154,8 +151,6 @@ func listFilter(c *gin.Context) (portlc.ListFilter, error) {
 	return f, nil
 }
 
-// edit reads the patch body field by field, so that a field set to null
-// clears it and an absent field is left as it is (§5.2.1.1.4).
 func (h *TenderHandlers) edit(c *gin.Context) {
 	tid, ok := tenderID(c)
 	if !ok {
@@ -298,8 +293,6 @@ func caller(c *gin.Context) identity.Identity {
 	return id
 }
 
-// tenderID reads the path's Tender id. A malformed id cannot name a Tender,
-// so it answers the same 404 as a missing one.
 func tenderID(c *gin.Context) (uuid.UUID, bool) {
 	id, err := uuid.Parse(c.Param("tender_id"))
 	if err != nil {

@@ -16,22 +16,16 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 )
 
-// ErrNotInFlight is returned when a completion or takeover finds no in-flight row.
 var ErrNotInFlight = errors.New("idempotency key is not in flight")
 
-// Store implements port.IdempotencyStore. Every call joins the caller's transaction.
 type Store struct {
 	now func() time.Time
 }
 
-// NewStore returns the store.
 func NewStore() *Store {
 	return &Store{now: time.Now}
 }
 
-// Claim inserts the key, or returns the existing row locked for update. A
-// concurrent duplicate waits on the primary key until the first request commits
-// (§10.3 rule 4).
 func (s *Store) Claim(ctx context.Context, tenantID uuid.UUID, key, fingerprint string, leaseUntil *time.Time) (*idempotency.Record, error) {
 	tx, ok := postgres.TxFrom(ctx)
 	if !ok {
@@ -66,7 +60,6 @@ func (s *Store) Claim(ctx context.Context, tenantID uuid.UUID, key, fingerprint 
 	return rec, nil
 }
 
-// TakeOver sets a new lease on an in-flight key whose lease passed (§10.3 rule 7).
 func (s *Store) TakeOver(ctx context.Context, tenantID uuid.UUID, key string, leaseUntil time.Time) error {
 	tx, ok := postgres.TxFrom(ctx)
 	if !ok {
@@ -81,7 +74,6 @@ func (s *Store) TakeOver(ctx context.Context, tenantID uuid.UUID, key string, le
 	return nil
 }
 
-// Complete stores the result of the request in its effect transaction.
 func (s *Store) Complete(ctx context.Context, tenantID uuid.UUID, key string, r idempotency.Result) error {
 	tx, ok := postgres.TxFrom(ctx)
 	if !ok {

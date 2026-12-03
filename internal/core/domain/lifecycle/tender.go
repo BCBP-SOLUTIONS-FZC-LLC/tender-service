@@ -9,17 +9,14 @@ import (
 	"github.com/google/uuid"
 )
 
-// Sentinel errors of the lifecycle store.
 var (
 	ErrNotFound        = errors.New("not found")
 	ErrVersionConflict = errors.New("record version conflict")
 	ErrStateChanged    = errors.New("state changed since it was read")
 )
 
-// State is a Tender state (§2.1.1).
 type State string
 
-// Tender states.
 const (
 	StateReceived   State = "received"
 	StateAssessing  State = "assessing"
@@ -35,7 +32,6 @@ const (
 	StateOnHold     State = "on_hold"
 )
 
-// Closed reports whether the state is terminal (§2.1.2).
 func (s State) Closed() bool {
 	switch s {
 	case StateRejected, StateDeclined, StateContracted, StateLost, StateLapsed, StateWithdrawn:
@@ -46,7 +42,6 @@ func (s State) Closed() bool {
 	return false
 }
 
-// Tender is one Tender row.
 type Tender struct {
 	ID                     uuid.UUID
 	TenantID               uuid.UUID
@@ -84,7 +79,6 @@ type Tender struct {
 	UpdatedAt              time.Time
 }
 
-// LiveStage is a Stage that has not ended, as the headline and the detail show it.
 type LiveStage struct {
 	ID            uuid.UUID
 	TenderID      uuid.UUID
@@ -106,8 +100,6 @@ var stageNames = map[string]string{
 	"generic":                   "Workflow",
 }
 
-// Headline composes the displayed status from the Tender's state and its live
-// Stages, each Stage type named once in the order first seen (§2.1.3).
 func Headline(state State, live []LiveStage) string {
 	head := displayState(state)
 	var names []string

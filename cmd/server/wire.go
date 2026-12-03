@@ -17,8 +17,6 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
-// handlers assembles each module's use cases over the application pool and
-// the peers, and returns their HTTP handlers.
 func handlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache) *httpadapter.Handlers {
 	acl := cfg.Peers["TENDER_ACL"]
 	cat := cfg.Peers["CATALOG"]

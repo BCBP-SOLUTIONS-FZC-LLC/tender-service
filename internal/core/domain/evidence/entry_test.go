@@ -33,8 +33,6 @@ func goldenDraft() Draft {
 	}
 }
 
-// The expected hash was computed outside Go, from the RFC 8785 form of the
-// hash input, so it pins the canonicalisation as well as the field set (§18.9 rule 1).
 func TestGoldenVector(t *testing.T) {
 	e, err := Seal(goldenDraft(), Head{LastSeq: 0, LastHash: ZeroHash})
 	require.NoError(t, err)

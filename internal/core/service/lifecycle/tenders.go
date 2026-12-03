@@ -19,34 +19,27 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
-// Result type of a Tender in an Idempotency-Key row.
 const resultTender = "tender"
 
-// reportingFields are the edits that enqueue TenderDetailsChanged (§7.1.0 Reporting details).
 var reportingFields = []string{"client_id", "sector", "region", "estimated_value", "bd_owner_user_id"}
 
-// Detail is a Tender with what its detail shows: the client name and the live Stages.
 type Detail struct {
 	lifecycle.Tender
 	LiveStages []lifecycle.LiveStage
 }
 
-// Headline is the displayed status (§2.1.3).
 func (d Detail) Headline() string { return lifecycle.Headline(d.State, d.LiveStages) }
 
-// Cursor is the keyset position after the last row of a page.
 type Cursor struct {
 	ReceivedAt time.Time
 	ID         uuid.UUID
 }
 
-// Page is one page of the Tender list. Next is nil on the last page.
 type Page struct {
 	Items []Detail
 	Next  *Cursor
 }
 
-// Tenders holds the Tender record use cases (§7.1.1 to §7.1.3, §7.1.5).
 type Tenders struct {
 	access   *Access
 	store    portlc.Store
@@ -57,14 +50,11 @@ type Tenders struct {
 	newID    func() uuid.UUID
 }
 
-// NewTenders returns the use cases.
 func NewTenders(a *Access, store portlc.Store, log port.EvidenceLog, out port.Outbox, writes *write.Runner) *Tenders {
 	return &Tenders{access: a, store: store, evidence: log, outbox: out, writes: writes, now: time.Now,
 		newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
 }
 
-// Create records a Tender by hand (§7.1.1). A replayed key re-reads the Tender
-// through the normal read path (§10.3 rule 8).
 func (s *Tenders) Create(ctx context.Context, id identity.Identity, key *write.Key, in lifecycle.NewTender) (Detail, bool, error) {
 	if err := s.access.RequireTenderBDOrAdmin(ctx, id); err != nil {
 		return Detail{}, false, err
@@ -106,7 +96,6 @@ func (s *Tenders) Create(ctx context.Context, id identity.Identity, key *write.K
 	return d, replayed, err
 }
 
-// Get reads a Tender the caller has standing on (§5.2.1.1.3).
 func (s *Tenders) Get(ctx context.Context, id identity.Identity, tenderID uuid.UUID) (Detail, error) {
 	t, err := s.load(ctx, id, tenderID, access.LevelView, false)
 	if err != nil {
@@ -115,8 +104,6 @@ func (s *Tenders) Get(ctx context.Context, id identity.Identity, tenderID uuid.U
 	return s.detail(ctx, t)
 }
 
-// List reads one page of the Tender list (§5.2.1.1.1). Ordinary Tenders are
-// filtered by standing in the query; restricted ones by the batch grant check.
 func (s *Tenders) List(ctx context.Context, id identity.Identity, f portlc.ListFilter) (Page, error) {
 	broad, err := s.access.broad(ctx, id)
 	if err != nil {
@@ -165,7 +152,6 @@ func (s *Tenders) List(ctx context.Context, id identity.Identity, f portlc.ListF
 	return page, nil
 }
 
-// Edit applies a Tender edit (§7.1.2).
 func (s *Tenders) Edit(ctx context.Context, id identity.Identity, tenderID uuid.UUID, p lifecycle.Patch) (Detail, error) {
 	if err := s.access.RequireTenderBDOrAdmin(ctx, id); err != nil {
 		return Detail{}, err
@@ -213,7 +199,6 @@ func (s *Tenders) Edit(ctx context.Context, id identity.Identity, tenderID uuid.
 	return s.detail(ctx, out)
 }
 
-// SetBidCost sets or clears the effort and cost spent on the bid (§7.1.3).
 func (s *Tenders) SetBidCost(ctx context.Context, id identity.Identity, tenderID uuid.UUID, b lifecycle.BidCost) (Detail, error) {
 	if err := s.access.RequireTenderBDOrAdmin(ctx, id); err != nil {
 		return Detail{}, err
@@ -245,7 +230,6 @@ func (s *Tenders) SetBidCost(ctx context.Context, id identity.Identity, tenderID
 	return s.detail(ctx, out)
 }
 
-// Accept moves a Received enquiry to Assessing (§7.1.5).
 func (s *Tenders) Accept(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID) (Detail, bool, error) {
 	if err := s.access.RequireTenderAdmin(id); err != nil {
 		return Detail{}, false, err
@@ -282,7 +266,6 @@ func (s *Tenders) Accept(ctx context.Context, id identity.Identity, key *write.K
 	return d, replayed, err
 }
 
-// load reads the Tender and checks the caller's standing at need.
 func (s *Tenders) load(ctx context.Context, id identity.Identity, tenderID uuid.UUID, need access.Level, strong bool) (lifecycle.Tender, error) {
 	t, err := s.store.Get(ctx, id.TenantID, tenderID)
 	if errors.Is(err, lifecycle.ErrNotFound) {
@@ -297,7 +280,6 @@ func (s *Tenders) load(ctx context.Context, id identity.Identity, tenderID uuid.
 	return t, nil
 }
 
-// lock locks the Tender row before any other row (§7.1.0 step 5).
 func (s *Tenders) lock(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle.Tender, error) {
 	t, err := s.store.GetForUpdate(ctx, tenantID, tenderID)
 	if errors.Is(err, lifecycle.ErrNotFound) {
@@ -336,8 +318,6 @@ func (s *Tenders) checkClient(ctx context.Context, tenantID uuid.UUID, clientID 
 	return nil
 }
 
-// checkReissued requires that the reissued Tender exists and that the caller
-// has standing on it (§7.1.1 step 4).
 func (s *Tenders) checkReissued(ctx context.Context, id identity.Identity, tenderID *uuid.UUID) error {
 	if tenderID == nil {
 		return nil

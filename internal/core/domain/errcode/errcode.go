@@ -10,20 +10,16 @@ import (
 	"time"
 )
 
-// Code is one errorCode of Appendix A with its HTTP status and retry class.
 type Code struct {
 	name      string
 	status    int
 	retryable bool
 }
 
-// Name is the UPPER_SNAKE errorCode a caller branches on.
 func (c Code) Name() string { return c.name }
 
-// Status is the HTTP status Appendix A fixes for the code.
 func (c Code) Status() int { return c.status }
 
-// Retryable reports whether Appendix A marks the code retryable in any form.
 func (c Code) Retryable() bool { return c.retryable }
 
 var registry = map[string]Code{}
@@ -37,7 +33,6 @@ func register(name string, status int, retryable bool) Code {
 	return c
 }
 
-// All returns every code, sorted by name.
 func All() []Code {
 	out := make([]Code, 0, len(registry))
 	for _, c := range registry {
@@ -47,22 +42,16 @@ func All() []Code {
 	return out
 }
 
-// Lookup returns the code with the given name.
 func Lookup(name string) (Code, bool) {
 	c, ok := registry[name]
 	return c, ok
 }
 
-// FieldError is one refused field: its JSON path and a fixed reason token
-// such as too_long or not_a_uuid. It never carries the refused value (§9.1 rule 7).
 type FieldError struct {
 	Field   string
 	Message string
 }
 
-// Error is a domain error with one code. Detail is the fixed sentence the
-// service writes for the code and reason; it never holds protected text,
-// names, file names or a peer's message (§9.1 rule 5).
 type Error struct {
 	Code       Code
 	Detail     string
@@ -72,19 +61,14 @@ type Error struct {
 	Cause      error
 }
 
-// New returns an Error of code with the given detail sentence.
 func New(code Code, detail string) *Error {
 	return &Error{Code: code, Detail: detail}
 }
 
-// Wrap returns an Error of code that keeps cause for logs and errors.Is.
-// The cause never reaches the caller.
 func Wrap(code Code, detail string, cause error) *Error {
 	return &Error{Code: code, Detail: detail, Cause: cause}
 }
 
-// With adds an extension member (§9.1 rule 8). Values are strings, numbers or
-// arrays of strings only (§17.1.1 rule 7).
 func (e *Error) With(name string, value any) *Error {
 	if e.Extensions == nil {
 		e.Extensions = map[string]any{}
@@ -93,13 +77,11 @@ func (e *Error) With(name string, value any) *Error {
 	return e
 }
 
-// WithRetryAfter sets the interval sent as Retry-After on a 429 or 503.
 func (e *Error) WithRetryAfter(d time.Duration) *Error {
 	e.RetryAfter = d
 	return e
 }
 
-// WithFields sets the validationErrors entries.
 func (e *Error) WithFields(fields ...FieldError) *Error {
 	e.Fields = append(e.Fields, fields...)
 	return e
@@ -114,7 +96,6 @@ func (e *Error) Error() string {
 
 func (e *Error) Unwrap() error { return e.Cause }
 
-// Is reports whether target is an *Error of the same code.
 func (e *Error) Is(target error) bool {
 	var t *Error
 	if errors.As(target, &t) {
@@ -123,7 +104,6 @@ func (e *Error) Is(target error) bool {
 	return false
 }
 
-// As returns the *Error in err's chain, if any.
 func As(err error) (*Error, bool) {
 	var e *Error
 	if errors.As(err, &e) {

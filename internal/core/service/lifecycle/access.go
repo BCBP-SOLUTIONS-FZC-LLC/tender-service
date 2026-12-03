@@ -16,7 +16,6 @@ import (
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 )
 
-// Access answers the role, standing and grant questions of §7.1.0 and §12.4.
 type Access struct {
 	depts  port.SystemDepartments
 	grants port.Grants
@@ -24,12 +23,10 @@ type Access struct {
 	now    func() time.Time
 }
 
-// NewAccess returns the access checks.
 func NewAccess(depts port.SystemDepartments, grants port.Grants, store portlc.Store) *Access {
 	return &Access{depts: depts, grants: grants, store: store, now: time.Now}
 }
 
-// RequireTenderAdmin refuses a caller without tender_admin (§12.4 step 3).
 func (a *Access) RequireTenderAdmin(id identity.Identity) error {
 	if !id.HasRole(identity.RoleTenderAdmin) {
 		return errcode.New(errcode.RoleInsufficient, "")
@@ -37,8 +34,6 @@ func (a *Access) RequireTenderAdmin(id identity.Identity) error {
 	return nil
 }
 
-// RequireTenderBDOrAdmin refuses a caller who is neither a Tender/BD user nor
-// a Tender Admin (§5.2.1.1.2).
 func (a *Access) RequireTenderBDOrAdmin(ctx context.Context, id identity.Identity) error {
 	if id.HasRole(identity.RoleTenderAdmin) {
 		return nil
@@ -53,8 +48,6 @@ func (a *Access) RequireTenderBDOrAdmin(ctx context.Context, id identity.Identit
 	return nil
 }
 
-// broad reports standing that needs no Tender row: Tender Admin, Tenant Admin
-// or Tender/BD user (§7.1.0 Standing item 1).
 func (a *Access) broad(ctx context.Context, id identity.Identity) (bool, error) {
 	if id.HasRole(identity.RoleTenderAdmin) || id.IsTenantAdmin() {
 		return true, nil
@@ -66,10 +59,6 @@ func (a *Access) broad(ctx context.Context, id identity.Identity) (bool, error) 
 	return sys.IsTenderBD(id), nil
 }
 
-// Standing checks the caller's standing on t and, on a restricted Tender, a
-// grant at need (§12.4 steps 4 and 5). Strong asks for the uncached grant read
-// of a write (§12.7). A caller without standing gets 404 TENDER_NOT_FOUND, the
-// same answer as a missing Tender.
 func (a *Access) Standing(ctx context.Context, id identity.Identity, t lifecycle.Tender, need access.Level, strong bool) error {
 	if t.Restricted {
 		return a.grant(ctx, id, t.ID, need, strong)
@@ -108,8 +97,6 @@ func (a *Access) grant(ctx context.Context, id identity.Identity, tenderID uuid.
 	return nil
 }
 
-// VisibleRestricted keeps the restricted Tenders the caller holds a grant on
-// at view level, checked in batches of 50 (§5.2.1.1.1).
 func (a *Access) VisibleRestricted(ctx context.Context, id identity.Identity, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
 	out := map[uuid.UUID]bool{}
 	now := a.now()

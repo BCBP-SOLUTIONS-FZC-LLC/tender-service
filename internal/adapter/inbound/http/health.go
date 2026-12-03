@@ -9,32 +9,21 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// Pinger answers whether a dependency is reachable.
 type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
-// PingFunc adapts a function to Pinger.
 type PingFunc func(ctx context.Context) error
 
-// Ping calls f.
 func (f PingFunc) Ping(ctx context.Context) error { return f(ctx) }
 
-// Dependency is a peer reported on /readyz for information only (§17.2 rule 5).
 type Dependency struct {
 	Name string
 	Ping Pinger
 }
 
-// readyTimeout bounds every readiness check (§17.2 rule 4).
 const readyTimeout = time.Second
 
-// readyz reports ready when the workload's first pool answers SELECT 1 within
-// one second. The cache and every peer are reported as information and never
-// gate readiness, so an outage of one does not remove every pod (§17.2 rules
-// 4 and 5). A draining pod fails readiness first (§17.2 rule 8). The restore
-// hold leaves readiness true, so callers get 503 SERVICE_RESTORING from the
-// service rather than a connection failure (§17.2 rule 7).
 func readyz(db Pinger, info []Dependency, shuttingDown func() bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if shuttingDown != nil && shuttingDown() {
@@ -83,14 +72,11 @@ func status(err error) string {
 	return "ok"
 }
 
-// Heartbeat reports the age of a background loop's last tick.
 type Heartbeat interface {
 	Name() string
 	LastTick() time.Time
 }
 
-// healthz is liveness only and checks no dependency (§17.2 rule 1). On the
-// worker it also fails when a loop's last tick is older than maxAge (rule 2).
 func healthz(beats []Heartbeat, maxAge time.Duration, now func() time.Time) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		stale := []string{}

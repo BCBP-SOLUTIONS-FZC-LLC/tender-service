@@ -8,15 +8,12 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 )
 
-// Evidence entry types of the Tender written by this module (§3.9). The
-// payload shapes are the service's own until the LLD lists them (TS-Q15).
 const (
 	EntryTenderRecorded = "TenderRecorded"
 	EntryTenderUpdated  = "TenderUpdated"
 	EntryTenderMoved    = "TenderMoved"
 )
 
-// Causes of TenderMoved.
 const (
 	CauseAcceptance = "acceptance"
 )
@@ -28,8 +25,6 @@ func init() {
 	evidence.RegisterShape(EntryTenderMoved, "tender_id", "from_state", "to_state", "cause", "reason_sha256")
 }
 
-// RecordedFacts is the payload of TenderRecorded. Free text is carried only
-// as its SHA-256 (§7.1.0 Evidence payloads).
 func RecordedFacts(t Tender, origin string) map[string]any {
 	p := map[string]any{
 		"tender_id": t.ID, "origin": origin, "title_sha256": evidence.HashText(t.Title),
@@ -42,19 +37,14 @@ func RecordedFacts(t Tender, origin string) map[string]any {
 	return p
 }
 
-// UpdatedFacts is the payload of TenderUpdated.
 func UpdatedFacts(t Tender, fields []string) map[string]any {
 	return map[string]any{"tender_id": t.ID, "fields": fields, "record_version": t.RecordVersion}
 }
 
-// MovedFacts is the payload of TenderMoved.
 func MovedFacts(tenderID uuid.UUID, from, to State, cause string) map[string]any {
 	return map[string]any{"tender_id": tenderID, "from_state": string(from), "to_state": string(to), "cause": cause}
 }
 
-// LifecycleEvent is the payload every lifecycle event carries: the Tender's
-// state and the fields the reports group by, with chain_seq (§6.1, §7.1.0
-// Reporting details). extra adds the event's own fields.
 func LifecycleEvent(t Tender, chainSeq int64, extra map[string]any) map[string]any {
 	p := map[string]any{
 		"tender_id": t.ID, "state": string(t.State), "restricted": t.Restricted, "chain_seq": chainSeq,
@@ -82,8 +72,6 @@ func LifecycleEvent(t Tender, chainSeq int64, extra map[string]any) map[string]a
 	return p
 }
 
-// DetailsEvent is the payload of TenderDetailsChanged (§6.2.1.35): the
-// reporting fields without the state.
 func DetailsEvent(t Tender, chainSeq int64) map[string]any {
 	p := LifecycleEvent(t, chainSeq, nil)
 	delete(p, "state")

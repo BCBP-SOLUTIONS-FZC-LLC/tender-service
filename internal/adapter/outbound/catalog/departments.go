@@ -16,15 +16,11 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
-// Cache windows of §11.11.
 const (
 	Fresh = 600 * time.Second
 	Stale = 24 * time.Hour
 )
 
-// Departments implements port.SystemDepartments: read through the cache key
-// tnd:sysdept:{tenant}, fresh for 600 s, then served stale for 24 hours while
-// the Catalog read fails.
 type Departments struct {
 	peer    *peer.Client
 	cache   port.Cache
@@ -32,7 +28,6 @@ type Departments struct {
 	now     func() time.Time
 }
 
-// NewDepartments returns the resolver. timeout is CATALOG_TIMEOUT.
 func NewDepartments(p *peer.Client, cache port.Cache, timeout time.Duration) *Departments {
 	return &Departments{peer: p, cache: cache, timeout: timeout, now: time.Now}
 }
@@ -44,7 +39,6 @@ type entry struct {
 
 func key(tenant uuid.UUID) string { return "tnd:sysdept:" + tenant.String() }
 
-// Resolve returns the system department ids of the tenant's environment.
 func (d *Departments) Resolve(ctx context.Context, tenantID uuid.UUID) (access.SystemDepartments, error) {
 	var cached *entry
 	if raw, ok := d.cache.Get(ctx, key(tenantID)); ok {

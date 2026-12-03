@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// Workload is the process kind, which decides the required variables (§17.6).
 type Workload string
 
 const (
@@ -18,19 +17,14 @@ const (
 	Migrate    Workload = "migrate"
 )
 
-// Environments accepted in APP_ENV.
 const (
 	EnvDev     = "dev"
 	EnvStaging = "staging"
 	EnvProd    = "prod"
 )
 
-// DeployedPhase is the release phase this build serves (LLD §1.3). A route,
-// queue or peer of a later phase is absent from the build, and its variables
-// are not required.
 const DeployedPhase = 1
 
-// Config is every setting of §17.7.
 type Config struct {
 	Workload Workload
 	Process  Process
@@ -42,11 +36,9 @@ type Config struct {
 	Rules    Rules
 	Limits   RateLimits
 	Callers  Callers
-	// Warnings are settings that are allowed but worth logging at start.
 	Warnings []string
 }
 
-// Process holds process and telemetry settings.
 type Process struct {
 	ServiceName            string
 	ObservabilityDomain    string
@@ -63,10 +55,8 @@ type Process struct {
 	RestoreHold            bool
 }
 
-// IsDev reports whether the process runs in development.
 func (p Process) IsDev() bool { return p.AppEnv == EnvDev }
 
-// Database holds the pool credentials (as secret files) and pool settings.
 type Database struct {
 	URLFile           SecretFile
 	LoopURLFile       SecretFile
@@ -89,14 +79,12 @@ type Database struct {
 	TxRetryMax        time.Duration
 }
 
-// Cache holds the Valkey settings.
 type Cache struct {
 	Addr         string
 	PasswordFile SecretFile
 	Timeout      time.Duration
 }
 
-// Events holds the topic, the inbound queues and the inbox and outbox settings.
 type Events struct {
 	TopicARN           string
 	SchemaRegistryName string
@@ -109,14 +97,11 @@ type Events struct {
 	OutboxMaxAttempts  int64
 }
 
-// Peer is one outbound peer: its base URL and a timeout per call class
-// (§16.1.2). A peer with one call class keeps it under the empty class.
 type Peer struct {
 	BaseURL  string
 	Timeouts map[string]time.Duration
 }
 
-// Timeout returns the timeout of a call class, or of the peer's single class.
 func (p Peer) Timeout(class string) time.Duration {
 	if d, ok := p.Timeouts[class]; ok {
 		return d
@@ -124,7 +109,6 @@ func (p Peer) Timeout(class string) time.Duration {
 	return p.Timeouts[""]
 }
 
-// Storage holds object storage, transit engine and timestamp settings.
 type Storage struct {
 	AWSRegion           string
 	DocumentBucket      string
@@ -143,7 +127,6 @@ type Storage struct {
 	TSATrustBundleFile  SecretFile
 }
 
-// Rules holds the domain rules and bounds.
 type Rules struct {
 	FreshAuthMaxAge           time.Duration
 	DocumentMaxBytes          int64
@@ -180,13 +163,11 @@ type Rules struct {
 	PackageConversionTimeout  time.Duration
 }
 
-// Limit is one limiter's thresholds per minute (§14.5).
 type Limit struct {
 	PerUser   int64
 	PerTenant int64
 }
 
-// RateLimits holds the limiters of §14.5.
 type RateLimits struct {
 	Generation              Limit
 	Extraction              Limit
@@ -195,7 +176,6 @@ type RateLimits struct {
 	ExportDownloadPerExport int64
 }
 
-// Callers holds the mesh principal each internal route admits (§12.9 rule 2).
 type Callers struct {
 	Gateway         string
 	Delegation      string
@@ -206,9 +186,6 @@ type Callers struct {
 	TenderReporting string
 }
 
-// Load reads the configuration of workload from src. It fails, naming every
-// variable at fault, when a required variable is missing or a value is
-// malformed (§17.7).
 func Load(workload Workload, src Source) (*Config, error) {
 	switch workload {
 	case API, Worker, Reconciler, Migrate:
@@ -319,8 +296,6 @@ func loadCache(r *reader, w Workload) Cache {
 	}
 }
 
-// inboundQueues maps each inbound queue variable (§6.3) to the phase that
-// first consumes it.
 var inboundQueues = map[string]int{
 	"QUEUE_URL_WF_WORKFLOW":    1,
 	"QUEUE_URL_MEMBERSHIP":     1,
@@ -352,8 +327,6 @@ func loadEvents(r *reader, w Workload) Events {
 	return e
 }
 
-// peerTimeouts holds each peer's call classes and default timeouts (§16.1.2).
-// The empty class names the single-class variable <PEER>_TIMEOUT.
 var peerTimeouts = map[string]map[string]time.Duration{
 	"WORKFLOW_EXECUTION":  {"READ": 2 * time.Second, "WRITE": 2 * time.Second, "DASHBOARD_READ": 300 * time.Millisecond},
 	"WORKFLOW_DEFINITION": {"": 2 * time.Second},
@@ -371,8 +344,6 @@ var peerTimeouts = map[string]map[string]time.Duration{
 	"AUDIT_LOG":           {"": 5 * time.Second},
 }
 
-// peerPhase is the phase a peer is first called in; earlier phases do not
-// require its base URL.
 var peerPhase = map[string]int{"COMPANY_RECORDS": 2, "TENDER_REPORTING": 2}
 
 func loadPeers(r *reader, w Workload) map[string]Peer {

@@ -7,7 +7,6 @@ import (
 	"sync"
 )
 
-// Vocabulary is the closed set of entry types of LLD §3.9, across both kinds of chain.
 var Vocabulary = setOf(
 	// Lifecycle.
 	"TenderRecorded", "TenderUpdated", "TenderMoved", "StageStarted", "StageMoved", "StageCancelled",
@@ -46,9 +45,6 @@ var (
 	shapes   = map[string]map[string]bool{}
 )
 
-// RegisterShape sets the closed payload shape of an entry type. A module
-// registers the shapes of the entry types it writes. Registering a type twice
-// with another field set panics, because two writers of one fact must agree.
 func RegisterShape(entryType string, fields ...string) {
 	if !Vocabulary[entryType] {
 		panic(fmt.Sprintf("evidence: %s is not in the vocabulary", entryType))
@@ -62,7 +58,6 @@ func RegisterShape(entryType string, fields ...string) {
 	shapes[entryType] = want
 }
 
-// Shape returns the registered fields of an entry type, sorted.
 func Shape(entryType string) ([]string, bool) {
 	shapesMu.RLock()
 	defer shapesMu.RUnlock()
@@ -96,8 +91,6 @@ func setOf(items ...string) map[string]bool {
 	return out
 }
 
-// Shapes of §7.3.27 that list their fields. ContentSubmitted and ReviewRecorded
-// carry every column of their row and are registered by the authoring module.
 func init() {
 	RegisterShape("DeliverableMoved", "deliverable_id", "from_state", "to_state", "cause", "section_ids", "reason_hash")
 	RegisterShape("DeliverableProfileMoved", "deliverable_id", "from_profile_version", "to_profile_version", "moves", "reason_hash")

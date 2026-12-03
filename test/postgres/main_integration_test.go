@@ -22,12 +22,10 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 )
 
-// Image is the PostgreSQL major version the service runs on (LLD §17.1 rule 4).
 const image = "postgres:18-alpine"
 
 const rolePassword = "test-only"
 
-// suite holds the container shared by every test of the package.
 var suite struct {
 	container *tcpostgres.PostgresContainer
 	adminDSN  string
@@ -72,8 +70,6 @@ func runMain(m *testing.M) int {
 	return m.Run()
 }
 
-// setPasswords lets the tests log in as each service role, and adds a relay
-// login that bypasses row-level security, as the platform provisions it.
 func setPasswords(ctx context.Context) error {
 	conn, err := pgx.Connect(ctx, suite.adminDSN)
 	if err != nil {
@@ -89,12 +85,10 @@ func setPasswords(ctx context.Context) error {
 	return err
 }
 
-// roleDSN is a direct connection string for role on database db.
 func roleDSN(role, db string) string {
 	return fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=disable", role, rolePassword, suite.host, suite.port, db)
 }
 
-// admin opens a superuser connection to the suite database.
 func admin(t *testing.T) *pgx.Conn {
 	t.Helper()
 	conn, err := pgx.Connect(context.Background(), suite.adminDSN)

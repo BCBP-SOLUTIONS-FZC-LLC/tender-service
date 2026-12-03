@@ -8,8 +8,6 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// An unreachable server is a miss on every call, never an error to the
-// caller (§11.1 rule 3); only the readiness ping reports it.
 func TestUnreachableServerIsAMiss(t *testing.T) {
 	c := New(Dial("127.0.0.1:1", ""), 50*time.Millisecond)
 	ctx := context.Background()

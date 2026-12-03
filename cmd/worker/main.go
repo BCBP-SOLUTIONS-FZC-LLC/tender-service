@@ -19,7 +19,6 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
-// relayMaxConns is the size of the outbox relay pool (§17.1.2 rule 5).
 const relayMaxConns = 2
 
 func main() {
@@ -42,7 +41,6 @@ func run(src config.Source, stderr io.Writer, stop <-chan struct{}) int {
 	return 0
 }
 
-// poolSpecs are the worker's pools (§12.13 rule 4, §17.6 rule 2).
 func poolSpecs(cfg *config.Config) []postgres.PoolSpec {
 	db := cfg.Database
 	return []postgres.PoolSpec{
@@ -53,8 +51,6 @@ func poolSpecs(cfg *config.Config) []postgres.PoolSpec {
 	}
 }
 
-// build opens every pool, refusing a wrong role (§17.2 rule 3), and serves
-// health with the loop heartbeats (§17.2 rule 2).
 func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle.Process, error) {
 	pools := make([]*pgcommon.Pool, 0, 4)
 	closeAll := func() {

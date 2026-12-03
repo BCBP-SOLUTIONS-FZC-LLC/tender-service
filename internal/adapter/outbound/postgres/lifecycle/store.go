@@ -17,20 +17,16 @@ import (
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 )
 
-// Store implements portlc.Store. A call joins the transaction ctx carries, or
-// takes a pooled connection for a read outside one.
 type Store struct {
 	pool *pgcommon.Pool
 }
 
-// NewStore returns the store.
 func NewStore(pool *pgcommon.Pool) *Store { return &Store{pool: pool} }
 
 func (s *Store) q(ctx context.Context, fn func(*sqlcgen.Queries) error) error {
 	return pg.Exec(ctx, s.pool, func(db pg.DBTX) error { return fn(sqlcgen.New(db)) })
 }
 
-// Insert inserts a Tender in state received (§7.1.1 step 5).
 func (s *Store) Insert(ctx context.Context, id, tenantID uuid.UUID, in lifecycle.NewTender, receivedAt time.Time) (lifecycle.Tender, error) {
 	value, err := pg.Numeric(in.EstimatedValue)
 	if err != nil {
@@ -58,7 +54,6 @@ func (s *Store) Insert(ctx context.Context, id, tenantID uuid.UUID, in lifecycle
 	return tender(row), nil
 }
 
-// Get reads one Tender.
 func (s *Store) Get(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.Tender, error) {
 	var row sqlcgen.Tender
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
@@ -69,7 +64,6 @@ func (s *Store) Get(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.Tend
 	return result(row, err, lifecycle.ErrNotFound)
 }
 
-// GetForUpdate reads and locks one Tender in the caller's transaction.
 func (s *Store) GetForUpdate(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.Tender, error) {
 	var row sqlcgen.Tender
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
@@ -80,7 +74,6 @@ func (s *Store) GetForUpdate(ctx context.Context, tenantID, id uuid.UUID) (lifec
 	return result(row, err, lifecycle.ErrNotFound)
 }
 
-// List reads one page of the Tender list.
 func (s *Store) List(ctx context.Context, f portlc.ListFilter) ([]lifecycle.Tender, error) {
 	var states []string
 	for _, st := range f.States {
@@ -114,7 +107,6 @@ func (s *Store) List(ctx context.Context, f portlc.ListFilter) ([]lifecycle.Tend
 	return out, nil
 }
 
-// UpdateMetadata applies a Tender edit, refused with ErrVersionConflict on a stale record_version.
 func (s *Store) UpdateMetadata(ctx context.Context, tenantID, id uuid.UUID, p lifecycle.Patch) (lifecycle.Tender, error) {
 	value, err := pg.Numeric(p.EstimatedValue.Value)
 	if err != nil {
@@ -144,7 +136,6 @@ func (s *Store) UpdateMetadata(ctx context.Context, tenantID, id uuid.UUID, p li
 	return result(row, err, lifecycle.ErrVersionConflict)
 }
 
-// UpdateBidCost sets the bid cost, refused with ErrVersionConflict on a stale record_version.
 func (s *Store) UpdateBidCost(ctx context.Context, tenantID, id uuid.UUID, b lifecycle.BidCost) (lifecycle.Tender, error) {
 	hours, err := pg.Numeric(b.Hours)
 	if err != nil {
@@ -166,8 +157,6 @@ func (s *Store) UpdateBidCost(ctx context.Context, tenantID, id uuid.UUID, b lif
 	return result(row, err, lifecycle.ErrVersionConflict)
 }
 
-// Move changes the state of a Tender still in from. The move trigger checks the
-// move against state_transition.
 func (s *Store) Move(ctx context.Context, tenantID, id uuid.UUID, from, to lifecycle.State) (lifecycle.Tender, error) {
 	var row sqlcgen.Tender
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
@@ -180,7 +169,6 @@ func (s *Store) Move(ctx context.Context, tenantID, id uuid.UUID, from, to lifec
 	return result(row, err, lifecycle.ErrStateChanged)
 }
 
-// Client reads the client copy a Tender names.
 func (s *Store) Client(ctx context.Context, tenantID, clientID uuid.UUID) (portlc.Client, error) {
 	var row sqlcgen.GetClientForTenderRow
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
@@ -197,8 +185,6 @@ func (s *Store) Client(ctx context.Context, tenantID, clientID uuid.UUID) (portl
 	return portlc.Client{ID: row.ID, Name: row.Name, Archived: row.ArchivedAt.Valid}, nil
 }
 
-// WorkingDepartments lists the owning and contributing departments of the
-// Tender's Deliverables that are not abandoned.
 func (s *Store) WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error) {
 	var out []uuid.UUID
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
@@ -212,7 +198,6 @@ func (s *Store) WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.
 	return out, nil
 }
 
-// LiveStages reads the Stages that have not ended, by Tender.
 func (s *Store) LiveStages(ctx context.Context, tenantID uuid.UUID, tenderIDs []uuid.UUID) (map[uuid.UUID][]lifecycle.LiveStage, error) {
 	out := map[uuid.UUID][]lifecycle.LiveStage{}
 	if len(tenderIDs) == 0 {

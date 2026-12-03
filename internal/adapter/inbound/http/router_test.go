@@ -156,8 +156,6 @@ func TestRegisterSkipsLaterPhaseAndRefusesUnknownRoute(t *testing.T) {
 	assert.Equal(t, []string{"GET /api/v1/tenders"}, appRoutes(r))
 }
 
-// specOpWith returns the first operation under prefix whose OpenAPI operation
-// passes keep, in path order.
 func specOpWith(t *testing.T, prefix string, keep func(*openapi3.Operation) bool) (method, ginPath string) {
 	t.Helper()
 	doc := specDoc(t)
@@ -229,8 +227,6 @@ func TestRouteChainsApplyIdentityChecks(t *testing.T) {
 	}
 }
 
-// TestFreshAuthRoutesMatchSpec keeps each built route's FreshAuth equal to its
-// operation's x-fresh-auth (§12.8 rule 7).
 func TestFreshAuthRoutesMatchSpec(t *testing.T) {
 	doc := specDoc(t)
 	for _, rt := range ServiceRoutes(nil).User {
@@ -282,9 +278,6 @@ func specDoc(t *testing.T) *openapi3.T {
 	return doc
 }
 
-// TestServiceRoutesAreDeployedOperations registers the service's real route
-// table: every route is an OpenAPI operation with a phase, and exactly the
-// routes of the deployed phases are served.
 func TestServiceRoutesAreDeployedOperations(t *testing.T) {
 	table := ServiceRoutes(nil)
 	var want []string

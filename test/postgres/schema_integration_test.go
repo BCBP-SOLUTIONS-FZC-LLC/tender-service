@@ -26,8 +26,6 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 )
 
-// unscoped are the tables without row-level security: the move table, which
-// holds no tenant data, and the departure tables the purge role works on.
 var unscoped = []string{"key_destruction", "state_transition", "tenant_departure"}
 
 func TestMigrationsCreateTheVerifiedSchema(t *testing.T) {
@@ -97,8 +95,6 @@ func TestRolesHaveTheirAttributes(t *testing.T) {
 	}
 }
 
-// tenantPool opens a pool of role that sets the tenant from the context, as
-// the service's pools do (§17.1.2 rule 2).
 func tenantPool(t *testing.T, role string) *pgcommon.Pool {
 	t.Helper()
 	pool, err := pgcommon.NewPool(context.Background(), pgcommon.Config{
@@ -250,7 +246,6 @@ func TestPoolsRefuseTheWrongRole(t *testing.T) {
 	require.ErrorIs(t, err, postgres.ErrWrongRole, "a relay that cannot bypass row-level security publishes nothing")
 }
 
-// privileges reports which of SELECT, INSERT, UPDATE and DELETE role holds on table.
 func privileges(t *testing.T, role, table string) string {
 	t.Helper()
 	var s string
