@@ -153,6 +153,16 @@ Each entry has a status:
 - **Build:** no default privileges are set, and partitions carry no grant to a service role (TS-Q12). A partition read directly skips the parent's row-level security, and a read through `evidence_log` checks only the parent's grants.
 - **Ask:** replace the sentence in §3.9 with the rule that partitions are reached only through `evidence_log`.
 
+### TS-Q17. Caller identity header and the Idempotency-Key bound
+
+- **Status:** Open.
+- **LLD:** §12.9 rule 2 compares "the caller principal in the forwarded client certificate" with the route's allow list. It does not name the header or the principal's form. §10.3 sets no bound on the `Idempotency-Key` value.
+- **Build:**
+  - The caller is read from `x-forwarded-client-cert`, the header the mesh sidecar sets. The `URI` of its last element is the immediate caller.
+  - Its SPIFFE id, without `spiffe://`, is compared with the `CALLER_*` values, for example `cluster.local/ns/<namespace>/sa/<account>`.
+  - A key longer than 255 bytes or holding a control character answers `400 VALIDATION_FAILED`.
+- **Ask:** name the header and the principal form in §12.9, and state the key's bound in §12.10.
+
 ## B. Build gaps
 
 ### TS-G1. Database credential rotation

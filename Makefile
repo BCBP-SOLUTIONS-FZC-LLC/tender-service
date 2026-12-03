@@ -24,7 +24,7 @@ TEST_E2E_PKGS      := ./test/e2e/...
 TEST_POSTGRES_PARALLEL ?= 4
 ALL_TEST_TAGS := integration,e2e
 
-COVER_PKG_LIST := $(shell $(GO) list ./internal/... 2>/dev/null | grep -v /sqlcgen | tr '\n' ',' | sed 's/,$$//')
+COVER_PKG_LIST := $(shell $(GO) list ./internal/... 2>/dev/null | grep -v -e /sqlcgen -e /port/mocks | tr '\n' ',' | sed 's/,$$//')
 COVERAGE_THRESHOLD ?= 95
 
 # The LLD folder of the design repository; docs/lld and api must equal it.
@@ -40,6 +40,7 @@ help:
 	@echo "make vet | lint        go vet | golangci-lint, each with and without the test tags"
 	@echo "make arch-lint         enforce .go-arch-lint.yml (layering and module boundaries)"
 	@echo "make sqlc | sqlc-check generate the query code | fail when it is stale"
+	@echo "make mocks | generate  generate the port mocks | sqlc and mocks together"
 	@echo "make test              unit, postgres and integration tiers"
 	@echo "make test-unit         unit tests only (no Docker)"
 	@echo "make test-postgres     schema, row-level security, trigger and repository tests (Docker)"
@@ -83,7 +84,7 @@ tidy:
 
 .PHONY: fmt
 fmt:
-	@gofmt -l -w $$(git ls-files '*.go' 2>/dev/null || find . -name '*.go' -not -path './vendor/*')
+	@gofmt -l -w $$(find . -name '*.go' -not -path './vendor/*')
 
 .PHONY: fmt-check
 fmt-check:
@@ -122,6 +123,23 @@ sqlc:
 .PHONY: sqlc-check
 sqlc-check:
 	sqlc diff
+
+# Port mocks: one generated file per port file, never written by hand.
+PORT_FILES := $(wildcard internal/core/port/*.go)
+
+.PHONY: mocks
+mocks:
+	@rm -rf internal/core/port/mocks
+	@for f in $(PORT_FILES); do \
+		$(GO) tool mockgen -source=$$f -destination=internal/core/port/mocks/$$(basename $$f) -package=mocks || exit 1; \
+	done
+
+.PHONY: generate
+generate: sqlc mocks
+
+.PHONY: mocks-check
+mocks-check: mocks
+	@git diff --exit-code --stat -- internal/core/port/mocks || (echo "port mocks are stale: run make mocks and commit" && exit 1)
 
 # ---------------------------------------------------------------- tests
 

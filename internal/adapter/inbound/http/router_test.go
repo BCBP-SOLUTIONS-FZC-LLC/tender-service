@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 
 	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/api"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
@@ -162,6 +162,96 @@ func TestRegisterSkipsLaterPhaseAndRefusesUnknownRoute(t *testing.T) {
 	r, err = NewRouter(Config{Gin: ginConfig(), AppEnv: "dev", DeployedPhase: 2, DB: okPing(), Routes: routes})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"GET " + path}, appRoutes(r))
+}
+
+// specOpWith returns the first phase 1 operation under prefix whose OpenAPI
+// operation passes keep.
+func specOpWith(t *testing.T, prefix string, keep func(*openapi3.Operation) bool) (method, ginPath string) {
+	t.Helper()
+	doc := specDoc(t)
+	for _, op := range mustPhases(t) {
+		m, p, _ := strings.Cut(op.Op, " ")
+		if op.Phase != 1 || !strings.HasPrefix(p, prefix) {
+			continue
+		}
+		if keep(doc.Paths.Find(p).GetOperation(m)) {
+			return m, ginPathOf(op.Op)
+		}
+	}
+	t.Fatalf("no phase 1 operation under %s matches", prefix)
+	return "", ""
+}
+
+func freshAuth(op *openapi3.Operation) bool {
+	v, _ := op.Extensions["x-fresh-auth"].(bool)
+	return v
+}
+
+func TestRouteChainsApplyIdentityChecks(t *testing.T) {
+	ok := func(c *gin.Context) { c.Status(http.StatusNoContent) }
+	fm, fresh := specOpWith(t, userPrefix+"/", freshAuth)
+	im, internal := specOpWith(t, internalPrefix+"/tenants/{tenant_id}", func(*openapi3.Operation) bool { return true })
+	const principal = "cluster.local/ns/delegation/sa/delegation"
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	r, err := NewRouter(Config{
+		Gin: ginConfig(), AppEnv: "dev", DeployedPhase: 1, DB: okPing(),
+		FreshAuthMaxAge: 15 * time.Minute, Now: func() time.Time { return now },
+		Routes: Routes{
+			User:     []Route{{Method: fm, Path: strings.TrimPrefix(fresh, userPrefix), FreshAuth: true, Handlers: []gin.HandlerFunc{ok}}},
+			Internal: []Route{{Method: im, Path: strings.TrimPrefix(internal, internalPrefix), Callers: []string{principal}, Handlers: []gin.HandlerFunc{ok}}},
+		},
+	})
+	require.NoError(t, err)
+
+	tenant, user := uuid.NewString(), uuid.NewString()
+	freshPath := strings.NewReplacer(":tender_id", uuid.NewString(), ":deliverable_id", uuid.NewString(), ":decision_id", uuid.NewString(), ":slot_id", uuid.NewString()).Replace(fresh)
+	internalPath := strings.NewReplacer(":tenant_id", tenant, ":tender_id", uuid.NewString(), ":export_id", uuid.NewString(), ":version_id", uuid.NewString()).Replace(internal)
+	tests := []struct {
+		name, method, path string
+		headers            map[string]string
+		status             int
+		code               string
+	}{
+		{name: "user route without identity", method: fm, path: freshPath, status: 401, code: "IDENTITY_MISSING"},
+		{name: "fresh route without x-auth-time", method: fm, path: freshPath, headers: map[string]string{headerTenantID: tenant, headerUserID: user}, status: 401, code: "FRESH_AUTHENTICATION_REQUIRED"},
+		{name: "fresh route with a recent x-auth-time", method: fm, path: freshPath, headers: map[string]string{headerTenantID: tenant, headerUserID: user, headerAuthTime: "2026-12-03T11:59:00Z"}, status: 204},
+		{name: "internal route from another caller", method: im, path: internalPath, headers: map[string]string{headerTenantID: tenant, headerUserID: "iam-system", headerTenantRoles: "iam-system", headerClientCert: "URI=spiffe://x/y"}, status: 403, code: "CALLER_NOT_ADMITTED"},
+		{name: "internal route from its caller", method: im, path: internalPath, headers: map[string]string{headerTenantID: tenant, headerUserID: "iam-system", headerTenantRoles: "iam-system", headerClientCert: "URI=spiffe://" + principal}, status: 204},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(tt.method, tt.path, nil)
+			for k, v := range tt.headers {
+				req.Header.Set(k, v)
+			}
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			assert.Equal(t, tt.status, w.Code, w.Body.String())
+			if tt.code != "" {
+				assert.Contains(t, w.Body.String(), `"errorCode":"`+tt.code+`"`)
+			}
+		})
+	}
+}
+
+// TestFreshAuthRoutesMatchSpec keeps each built route's FreshAuth equal to its
+// operation's x-fresh-auth (§12.8 rule 7).
+func TestFreshAuthRoutesMatchSpec(t *testing.T) {
+	doc := specDoc(t)
+	for _, rt := range ServiceRoutes(nil).User {
+		_, specPath, _ := strings.Cut(specOp(rt.Method, joinPath(userPrefix, rt.Path)), " ")
+		op := doc.Paths.Find(specPath).GetOperation(rt.Method)
+		assert.Equal(t, freshAuth(op), rt.FreshAuth, "%s %s", rt.Method, specPath)
+	}
+	marked := 0
+	for _, item := range doc.Paths.Map() {
+		for _, op := range item.Operations() {
+			if freshAuth(op) {
+				marked++
+			}
+		}
+	}
+	assert.Equal(t, 6, marked, "six routes need fresh authentication (§12.8 rule 1)")
 }
 
 func TestJoinPath(t *testing.T) {

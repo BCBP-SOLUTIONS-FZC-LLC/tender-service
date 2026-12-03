@@ -58,6 +58,7 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		DB:              pool,
 		ShuttingDown:    proc.Draining,
 		Routes:          httpadapter.ServiceRoutes(&httpadapter.Handlers{}),
+		FreshAuthMaxAge: cfg.Rules.FreshAuthMaxAge,
 	})
 	if err != nil {
 		pool.Close()
