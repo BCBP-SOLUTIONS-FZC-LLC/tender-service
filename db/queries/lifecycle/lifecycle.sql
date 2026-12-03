@@ -1,0 +1,509 @@
+-- Queries of the lifecycle module (LLD section 4). 76 queries.
+-- Row-level security supplies the tenant; every tenant-scoped query still filters by tenant_id.
+
+-- name: GetTender :one
+SELECT * FROM tender WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: GetTenderForUpdate :one
+-- Every transaction that moves a Tender or enqueues an ordered event locks the Tender row first.
+SELECT * FROM tender WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) FOR UPDATE;
+
+-- name: GetTendersForUpdateOrdered :many
+-- Move of a document version between two Tenders: both rows are locked in id order.
+SELECT * FROM tender
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::uuid[])
+ORDER BY id
+FOR UPDATE;
+
+-- name: ListTenders :many
+-- Tender list. Newest received first. The caller's standing is applied here for ordinary Tenders.
+-- Restricted Tenders come back flagged and the service removes the ones without a grant (batch grant check).
+SELECT t.id, t.state, t.held_from_state, t.title, t.client_id, c.name AS client_name, t.client_reference,
+       t.restricted, t.submission_deadline, t.offer_valid_until, t.estimated_value,
+       t.estimated_value_currency, t.bd_owner_user_id, t.win_probability_pct, t.received_at,
+       t.state_changed_at, t.record_version, t.updated_at
+FROM tender t
+LEFT JOIN client_copy c ON c.tenant_id = t.tenant_id AND c.id = t.client_id
+WHERE t.tenant_id = sqlc.arg(tenant_id)
+  AND (sqlc.narg(states)::tender_state[] IS NULL OR t.state = ANY(sqlc.narg(states)::tender_state[]))
+  AND (sqlc.narg(client_id)::uuid IS NULL OR t.client_id = sqlc.narg(client_id))
+  AND (sqlc.narg(bd_owner_user_id)::uuid IS NULL OR t.bd_owner_user_id = sqlc.narg(bd_owner_user_id))
+  AND (sqlc.narg(title_contains)::text IS NULL OR t.title ILIKE '%' || sqlc.narg(title_contains)::text || '%')
+  AND (
+        t.restricted
+        OR sqlc.arg(has_broad_standing)::boolean
+        OR t.shared_department_ids && sqlc.arg(caller_department_ids)::uuid[]
+        OR EXISTS (SELECT 1 FROM deliverable d
+                   WHERE d.tenant_id = t.tenant_id AND d.tender_id = t.id AND d.state <> 'abandoned'
+                     AND (d.owning_department_id = ANY(sqlc.arg(caller_department_ids)::uuid[])
+                          OR d.contributing_department_ids && sqlc.arg(caller_department_ids)::uuid[]))
+      )
+  AND (sqlc.narg(after_received_at)::timestamptz IS NULL
+       OR (t.received_at, t.id) < (sqlc.narg(after_received_at)::timestamptz, sqlc.narg(after_id)::uuid))
+ORDER BY t.received_at DESC, t.id DESC
+LIMIT sqlc.arg(page_limit);
+
+-- name: ListTendersByIds :many
+-- Dashboard batch read and the notification context. At most 50 ids.
+SELECT t.id, t.state, t.held_from_state, t.title, t.client_id, c.name AS client_name, t.restricted,
+       t.shared_department_ids, t.submission_deadline, t.offer_valid_until, t.record_version, t.updated_at
+FROM tender t
+LEFT JOIN client_copy c ON c.tenant_id = t.tenant_id AND c.id = t.client_id
+WHERE t.tenant_id = sqlc.arg(tenant_id) AND t.id = ANY(sqlc.arg(ids)::uuid[]);
+
+-- name: ListTenderIdsWithDepartmentStanding :many
+-- Of the given Tenders, the ones where the caller's departments work on the Tender or hold a share.
+SELECT t.id
+FROM tender t
+WHERE t.tenant_id = sqlc.arg(tenant_id) AND t.id = ANY(sqlc.arg(ids)::uuid[])
+  AND (t.shared_department_ids && sqlc.arg(caller_department_ids)::uuid[]
+       OR EXISTS (SELECT 1 FROM deliverable d
+                  WHERE d.tenant_id = t.tenant_id AND d.tender_id = t.id AND d.state <> 'abandoned'
+                    AND (d.owning_department_id = ANY(sqlc.arg(caller_department_ids)::uuid[])
+                         OR d.contributing_department_ids && sqlc.arg(caller_department_ids)::uuid[])));
+
+-- name: InsertTender :one
+INSERT INTO tender (id, tenant_id, state, title, client_id, client_reference, reissues_tender_id,
+                    expected_issue_date, estimated_value, estimated_value_currency, bd_owner_user_id,
+                    win_probability_pct, sector, region, received_at)
+VALUES (sqlc.arg(id), sqlc.arg(tenant_id), 'received', sqlc.arg(title), sqlc.narg(client_id), sqlc.narg(client_reference),
+        sqlc.narg(reissues_tender_id), sqlc.narg(expected_issue_date), sqlc.narg(estimated_value),
+        sqlc.narg(estimated_value_currency), sqlc.narg(bd_owner_user_id), sqlc.narg(win_probability_pct),
+        sqlc.narg(sector), sqlc.narg(region), sqlc.arg(received_at))
+RETURNING *;
+
+-- name: UpdateTenderMetadata :one
+-- Each nullable field has a set flag so that a request can clear it. A write that matches no row is a version conflict.
+UPDATE tender SET
+  title = COALESCE(sqlc.narg(title)::text, title),
+  client_id = CASE WHEN sqlc.arg(set_client_id)::boolean THEN sqlc.narg(client_id)::uuid ELSE client_id END,
+  client_reference = CASE WHEN sqlc.arg(set_client_reference)::boolean THEN sqlc.narg(client_reference)::text ELSE client_reference END,
+  sector = CASE WHEN sqlc.arg(set_sector)::boolean THEN sqlc.narg(sector)::text ELSE sector END,
+  region = CASE WHEN sqlc.arg(set_region)::boolean THEN sqlc.narg(region)::text ELSE region END,
+  expected_issue_date = CASE WHEN sqlc.arg(set_expected_issue_date)::boolean THEN sqlc.narg(expected_issue_date)::date ELSE expected_issue_date END,
+  estimated_value = CASE WHEN sqlc.arg(set_estimated_value)::boolean THEN sqlc.narg(estimated_value)::numeric ELSE estimated_value END,
+  estimated_value_currency = CASE WHEN sqlc.arg(set_estimated_value)::boolean THEN sqlc.narg(estimated_value_currency)::char(3) ELSE estimated_value_currency END,
+  bd_owner_user_id = CASE WHEN sqlc.arg(set_bd_owner_user_id)::boolean THEN sqlc.narg(bd_owner_user_id)::uuid ELSE bd_owner_user_id END,
+  win_probability_pct = CASE WHEN sqlc.arg(set_win_probability_pct)::boolean THEN sqlc.narg(win_probability_pct)::smallint ELSE win_probability_pct END
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND record_version = sqlc.arg(record_version)
+RETURNING *;
+
+-- name: UpdateTenderBidCost :one
+UPDATE tender SET bid_cost_hours = sqlc.narg(bid_cost_hours), bid_cost_amount = sqlc.narg(bid_cost_amount),
+                  bid_cost_currency = sqlc.narg(bid_cost_currency)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND record_version = sqlc.arg(record_version)
+RETURNING *;
+
+-- name: MoveTender :one
+-- The move trigger checks the move against state_transition and sets held_from_state, state_changed_at and terminal_at.
+UPDATE tender SET state = sqlc.arg(to_state), contract_executed_on = COALESCE(sqlc.narg(contract_executed_on), contract_executed_on)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = sqlc.arg(from_state)
+RETURNING *;
+
+-- name: SetTenderClassification :one
+-- Regime and Structure are set by a person only.
+UPDATE tender SET
+  regime = CASE WHEN sqlc.arg(set_regime)::boolean THEN sqlc.narg(regime)::text ELSE regime END,
+  structure = CASE WHEN sqlc.arg(set_structure)::boolean THEN sqlc.narg(structure)::text ELSE structure END
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
+RETURNING *;
+
+-- name: SetTenderKeyDates :one
+-- Copy of the Key Tender Information dates onto the Tender.
+UPDATE tender SET
+  submission_deadline = sqlc.narg(submission_deadline),
+  offer_valid_until = sqlc.narg(offer_valid_until),
+  clarification_deadline = sqlc.narg(clarification_deadline)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
+RETURNING *;
+
+-- name: SetTenderCollection :exec
+UPDATE tender SET collection_id = sqlc.arg(collection_id)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND collection_id IS NULL;
+
+-- name: RestrictTender :one
+-- Sets the flag and clears the shares in one statement. The department-list version grows by one.
+UPDATE tender SET restricted = true, shared_department_ids = '{}', departments_version = departments_version + 1
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND NOT restricted
+RETURNING *;
+
+-- name: AddSharedDepartment :one
+UPDATE tender SET shared_department_ids = array_append(shared_department_ids, sqlc.arg(department_id)::uuid),
+                  departments_version = departments_version + 1
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND NOT restricted
+  AND NOT (sqlc.arg(department_id)::uuid = ANY(shared_department_ids))
+RETURNING *;
+
+-- name: RemoveSharedDepartment :one
+UPDATE tender SET shared_department_ids = array_remove(shared_department_ids, sqlc.arg(department_id)::uuid),
+                  departments_version = departments_version + 1
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
+  AND sqlc.arg(department_id)::uuid = ANY(shared_department_ids)
+RETURNING *;
+
+-- name: ListWorkingDepartments :many
+-- Owning and contributing departments of the Deliverables that are not abandoned.
+SELECT DISTINCT dep AS department_id FROM (
+  SELECT d.owning_department_id AS dep FROM deliverable d
+  WHERE d.tenant_id = sqlc.arg(tenant_id) AND d.tender_id = sqlc.arg(tender_id) AND d.state <> 'abandoned'
+  UNION ALL
+  SELECT unnest(d.contributing_department_ids) FROM deliverable d
+  WHERE d.tenant_id = sqlc.arg(tenant_id) AND d.tender_id = sqlc.arg(tender_id) AND d.state <> 'abandoned'
+) w;
+
+-- name: CountTendersTowardLimit :one
+-- Concurrent-Tender count. Runs in the SERIALIZABLE transaction that seals a bid decision.
+-- The sealing group compares the result with the limit and moves the Tender to Active in the same transaction.
+-- The service retries the whole transaction on a serialization failure.
+SELECT count(*) AS active_count FROM tender
+WHERE tenant_id = sqlc.arg(tenant_id) AND counts_toward_limit;
+
+-- name: FindTendersByMailThread :many
+-- Handover matching, first signal. Live Tenders that an earlier handover on the same mail thread created or joined.
+SELECT DISTINCT t.id, t.received_at, t.state
+FROM handover h
+JOIN tender t ON t.tenant_id = h.tenant_id AND t.id = h.tender_id
+WHERE h.tenant_id = sqlc.arg(tenant_id) AND h.mail_thread_id = sqlc.arg(mail_thread_id)
+  AND t.state IN ('received','assessing','active','submitted','won','on_hold')
+ORDER BY t.received_at DESC, t.id DESC;
+
+-- name: FindLiveTendersByClientReference :many
+-- Handover matching, second signal.
+SELECT t.id, t.received_at, t.state, t.client_id
+FROM tender t
+WHERE t.tenant_id = sqlc.arg(tenant_id) AND t.client_reference = sqlc.arg(client_reference)
+  AND t.state IN ('received','assessing','active','submitted','won','on_hold')
+ORDER BY t.received_at DESC, t.id DESC;
+
+-- name: GetTenderExists :one
+-- Tender-exists read for Delegation. One primary-key read.
+SELECT id, state FROM tender WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: MarkLapseProposed :exec
+-- Daily deadline job, after the lapse proposal is enqueued in the same transaction. A proposal is pending while
+-- lapse_proposed_at is not earlier than state_changed_at.
+UPDATE tender SET lapse_proposed_at = now()
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: GetTenantSettings :one
+SELECT * FROM tenant_settings WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: GetClientForTender :one
+SELECT id, name, archived_at FROM client_copy WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: GetStage :one
+SELECT * FROM stage WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(id);
+
+-- name: GetStageForEngineCall :one
+-- Stage retry loop, one claimed Stage, read outside any transaction before the engine call.
+SELECT * FROM stage WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: GetStageForUpdate :one
+SELECT * FROM stage WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) FOR UPDATE;
+
+-- name: GetStageByInstance :one
+SELECT * FROM stage WHERE tenant_id = sqlc.arg(tenant_id) AND workflow_instance_id = sqlc.arg(workflow_instance_id);
+
+-- name: ListStagesByInstanceIds :many
+-- Joins the engine's task list to Tenders. Items from the engine carry the instance id only.
+SELECT id, tender_id, stage_type, state, workflow_instance_id FROM stage
+WHERE tenant_id = sqlc.arg(tenant_id) AND workflow_instance_id = ANY(sqlc.arg(instance_ids)::uuid[]);
+
+-- name: ListStagesForTender :many
+-- Workflows list. Live Stages first, then ended Stages, newest first.
+SELECT * FROM stage
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
+  AND (sqlc.narg(live_only)::boolean IS NOT TRUE OR ended_at IS NULL)
+  AND (sqlc.narg(after_created_at)::timestamptz IS NULL
+       OR (created_at, id) < (sqlc.narg(after_created_at)::timestamptz, sqlc.narg(after_id)::uuid))
+ORDER BY created_at DESC, id DESC
+LIMIT sqlc.arg(page_limit);
+
+-- name: ListLiveStagesForTenders :many
+-- Displayed status and dashboard items. A package workflow row is grouped by type in the service.
+SELECT id, tender_id, stage_type, state, package_id, engine_ended_at FROM stage
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = ANY(sqlc.arg(tender_ids)::uuid[]) AND ended_at IS NULL
+ORDER BY tender_id, created_at;
+
+-- name: CountLiveStageLevelRows :one
+-- At most one live Stage row without a package per type, except the generic type.
+SELECT count(*) AS live_rows FROM stage
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
+  AND stage_type = sqlc.arg(stage_type) AND package_id IS NULL AND ended_at IS NULL;
+
+-- name: InsertStage :one
+-- The base date is the Tender's submission deadline as the locked Tender row holds it. A Stage the service starts on a
+-- Tender that is On hold is inserted with wanted posture paused, and the resume sets it running.
+INSERT INTO stage (id, tenant_id, tender_id, package_id, stage_type, workflow_id, workflow_version_id,
+                   assignee_overrides, started_by_subject_id, base_date, engine_wanted)
+SELECT sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.narg(package_id), sqlc.arg(stage_type),
+       sqlc.arg(workflow_id), sqlc.arg(workflow_version_id), sqlc.arg(assignee_overrides), sqlc.arg(started_by_subject_id),
+       t.submission_deadline,
+       CASE WHEN t.state = 'on_hold' THEN 'paused'::engine_posture ELSE 'running'::engine_posture END
+FROM tender t WHERE t.tenant_id = sqlc.arg(tenant_id) AND t.id = sqlc.arg(tender_id)
+RETURNING *;
+
+-- name: MoveStage :one
+-- The Stage trigger checks the move against the machine named by stage_type, sets ended_at and, for cancelled, engine_wanted.
+UPDATE stage SET state = sqlc.arg(to_state)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = sqlc.arg(from_state) AND ended_at IS NULL
+RETURNING *;
+
+-- name: ListLiveStagesForClosing :many
+-- Closed-state effect: every live Stage of the Tender, locked in id order.
+SELECT id, stage_type, state, package_id FROM stage
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND ended_at IS NULL
+ORDER BY id
+FOR UPDATE;
+
+-- name: CancelInstancesOfEndedStages :many
+-- Closed-state effects. A Stage that has ended keeps its state, but a live instance of it is cancelled. Re-arms the call.
+UPDATE stage SET engine_wanted = 'cancelled', engine_attempts = 0, engine_next_attempt_at = now()
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
+  AND ended_at IS NOT NULL AND workflow_instance_id IS NOT NULL AND engine_ended_at IS NULL
+  AND engine_wanted <> 'cancelled'
+RETURNING id;
+
+-- name: SetWantedPaused :many
+-- Hold. Every instance that has not ended, whether or not its Stage has ended.
+UPDATE stage SET engine_wanted = 'paused', engine_attempts = 0, engine_next_attempt_at = now()
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
+  AND engine_ended_at IS NULL AND engine_wanted = 'running'
+RETURNING id;
+
+-- name: SetWantedRunning :many
+-- Resume. Only instances that this Tender paused: the applied posture is paused, or the pause is still pending.
+UPDATE stage SET engine_wanted = 'running', engine_attempts = 0, engine_next_attempt_at = now()
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
+  AND engine_ended_at IS NULL AND engine_wanted = 'paused'
+RETURNING id;
+
+-- name: RecordEngineStartAccepted :exec
+-- base_date_applied is the base date the start sent, which a move confirmed meanwhile may have overtaken.
+UPDATE stage SET workflow_instance_id = sqlc.arg(workflow_instance_id), engine_applied = 'running',
+                 base_date_applied = sqlc.narg(base_date_sent), started_at = now(), engine_attempts = 0
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND workflow_instance_id IS NULL;
+
+-- name: RecordEngineBaseDateApplied :exec
+-- The engine accepted a base-date move. A later confirmed move leaves base_date different, so the job sends again.
+UPDATE stage SET base_date_applied = sqlc.arg(base_date_sent), engine_attempts = 0, engine_next_attempt_at = now()
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: SetLiveStageBaseDates :exec
+-- A confirmed deadline move, or the first submission deadline of the Tender. Every live Stage whose instance has not ended.
+UPDATE stage SET base_date = sqlc.arg(base_date), engine_attempts = 0, engine_next_attempt_at = now()
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
+  AND ended_at IS NULL AND engine_ended_at IS NULL AND base_date IS DISTINCT FROM sqlc.arg(base_date);
+
+-- name: RecordEngineApplied :exec
+UPDATE stage SET engine_applied = sqlc.arg(posture), engine_attempts = 0, engine_next_attempt_at = now()
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: RecordEngineAttemptFailed :one
+UPDATE stage SET engine_attempts = engine_attempts + 1, engine_next_attempt_at = sqlc.arg(next_attempt_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
+RETURNING engine_attempts;
+
+-- name: ParkEngineCall :exec
+-- Sets the next attempt to infinity. Used after a terminal failure and when the engine reports a pause held by someone else.
+UPDATE stage SET engine_next_attempt_at = 'infinity'
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: RearmEngineCall :exec
+-- Replay of a terminal failure, and a resume event from the engine for an instance whose pause the Tender still wants.
+UPDATE stage SET engine_attempts = 0, engine_next_attempt_at = now(),
+                 engine_applied = COALESCE(sqlc.narg(engine_applied)::engine_posture, engine_applied)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND engine_ended_at IS NULL;
+
+-- name: RecordEngineEnded :one
+-- The engine reports that an instance ended on its own. engine_applied follows engine_wanted.
+UPDATE stage SET engine_ended_at = now(), engine_applied = engine_wanted
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND workflow_instance_id IS NOT NULL AND engine_ended_at IS NULL
+RETURNING *;
+
+-- name: SetStageAssigneeOverrides :exec
+UPDATE stage SET assignee_overrides = assignee_overrides || sqlc.arg(overrides)::jsonb
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: ListPackageRowsOfStageType :many
+-- Stage-level completion of Subcontractor Procurement and Vendor Bid Evaluation.
+SELECT id, state, ended_at FROM stage
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
+  AND stage_type = sqlc.arg(stage_type) AND package_id IS NOT NULL;
+
+-- name: GetBinding :one
+SELECT * FROM stage_workflow_binding WHERE tenant_id = sqlc.arg(tenant_id) AND workflow_id = sqlc.arg(workflow_id);
+
+-- name: ListBindings :many
+SELECT * FROM stage_workflow_binding WHERE tenant_id = sqlc.arg(tenant_id) ORDER BY stage_type, workflow_id;
+
+-- name: UpsertBinding :one
+INSERT INTO stage_workflow_binding (id, tenant_id, workflow_id, stage_type, per_package)
+VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(workflow_id), sqlc.arg(stage_type), sqlc.arg(per_package))
+ON CONFLICT (tenant_id, workflow_id) DO UPDATE SET stage_type = EXCLUDED.stage_type, per_package = EXCLUDED.per_package
+RETURNING *;
+
+-- name: DeleteBinding :execrows
+DELETE FROM stage_workflow_binding WHERE tenant_id = sqlc.arg(tenant_id) AND workflow_id = sqlc.arg(workflow_id);
+
+-- name: ListGenericBindings :many
+SELECT workflow_id FROM stage_workflow_binding
+WHERE tenant_id = sqlc.arg(tenant_id) AND stage_type = 'generic' ORDER BY workflow_id;
+
+-- name: InsertHandover :one
+-- A repeated delivery inserts nothing.
+INSERT INTO handover (id, tenant_id, message_ref, state, received_at, hold_expires_at, decided_at, decided_by_subject_id,
+                      mail_thread_id, client_reference, matched_tender_id, tender_id, protected)
+VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(message_ref), sqlc.arg(state), sqlc.arg(received_at),
+        sqlc.arg(hold_expires_at), sqlc.narg(decided_at), NULL, sqlc.narg(mail_thread_id), sqlc.narg(client_reference),
+        sqlc.narg(matched_tender_id), sqlc.narg(tender_id), sqlc.arg(protected))
+ON CONFLICT (tenant_id, message_ref) DO NOTHING
+RETURNING *;
+
+-- name: GetHandoverByMessageRef :one
+SELECT * FROM handover WHERE tenant_id = sqlc.arg(tenant_id) AND message_ref = sqlc.arg(message_ref);
+
+-- name: GetHandover :one
+SELECT * FROM handover WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: GetHandoverForUpdate :one
+SELECT * FROM handover WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) FOR UPDATE;
+
+-- name: ListHeldHandovers :many
+-- Held list. Newest first. The service decrypts the page in one batch call.
+SELECT id, message_ref, received_at, hold_expires_at, mail_thread_id, client_reference, matched_tender_id, protected, record_version
+FROM handover
+WHERE tenant_id = sqlc.arg(tenant_id) AND state = 'held'
+  AND (sqlc.narg(after_received_at)::timestamptz IS NULL
+       OR (received_at, id) < (sqlc.narg(after_received_at)::timestamptz, sqlc.narg(after_id)::uuid))
+ORDER BY received_at DESC, id DESC
+LIMIT sqlc.arg(page_limit);
+
+-- name: ListReopenableHandovers :many
+-- Handovers closed by expiry whose documents are not purged.
+SELECT id, message_ref, received_at, decided_at, matched_tender_id, record_version
+FROM handover
+WHERE tenant_id = sqlc.arg(tenant_id) AND state = 'rejected' AND rejection_reason = 'expired' AND purged_at IS NULL
+  AND (sqlc.narg(after_decided_at)::timestamptz IS NULL
+       OR (decided_at, id) < (sqlc.narg(after_decided_at)::timestamptz, sqlc.narg(after_id)::uuid))
+ORDER BY decided_at DESC, id DESC
+LIMIT sqlc.arg(page_limit);
+
+-- name: AttachHandover :one
+UPDATE handover SET state = 'attached', tender_id = sqlc.arg(tender_id), decided_at = now(), decided_by_subject_id = sqlc.arg(subject_id)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = 'held'
+RETURNING *;
+
+-- name: RecordHandoverAsNewTender :one
+UPDATE handover SET state = 'new_tender', tender_id = sqlc.arg(tender_id), decided_at = now(), decided_by_subject_id = sqlc.arg(subject_id)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = 'held'
+RETURNING *;
+
+-- name: RejectHandover :one
+UPDATE handover SET state = 'rejected', rejection_reason = 'declined', decided_at = now(), decided_by_subject_id = sqlc.arg(subject_id)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = 'held'
+RETURNING *;
+
+-- name: ExpireHandover :one
+-- Deadline job, one claimed handover per transaction with the tenant set. Matches only a held row after the hold time.
+UPDATE handover SET state = 'rejected', rejection_reason = 'expired', decided_at = now()
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = 'held' AND hold_expires_at <= now()
+RETURNING *;
+
+-- name: ReopenHandover :one
+-- One statement moves the handover back to held and restores its documents, because the document trigger allows the
+-- restore of an expired handover's versions only in the statement that reopens it.
+WITH h AS (
+  UPDATE handover SET state = 'held', rejection_reason = NULL, decided_at = NULL, decided_by_subject_id = NULL,
+                      hold_expires_at = sqlc.arg(new_hold_expires_at)
+  WHERE handover.tenant_id = sqlc.arg(tenant_id) AND handover.id = sqlc.arg(id) AND handover.state = 'rejected'
+    AND handover.rejection_reason = 'expired'
+  RETURNING handover.id
+), d AS (
+  UPDATE document_version v SET deleted_at = NULL, deleted_reason = NULL, purge_due_at = NULL
+  FROM h
+  WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.handover_id = h.id AND v.deleted_reason = 'handover_expired'
+    AND v.purged_at IS NULL
+  RETURNING v.id
+)
+SELECT (SELECT count(*) FROM h) AS handovers_reopened, (SELECT count(*) FROM d) AS versions_restored;
+
+-- name: ListHandoversReadyToClear :many
+-- Retention purge role. A handover whose versions are all purged has its message text cleared.
+SELECT h.id, h.tenant_id FROM handover h
+WHERE h.purged_at IS NULL AND h.state IN ('rejected','attached','new_tender')
+  AND EXISTS (SELECT 1 FROM document_version v WHERE v.handover_id = h.id)
+  AND NOT EXISTS (SELECT 1 FROM document_version v WHERE v.handover_id = h.id AND v.purged_at IS NULL)
+LIMIT sqlc.arg(batch_limit);
+
+-- name: ClearHandoverText :exec
+UPDATE handover SET purged_at = now(), protected = NULL WHERE id = sqlc.arg(id) AND purged_at IS NULL;
+
+-- name: InsertTerminalFailure :one
+INSERT INTO terminal_failure (id, tenant_id, tender_id, operation, subject_id, inputs, attempts, error_code, last_attempt_at, protected)
+VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.narg(tender_id), sqlc.arg(operation), sqlc.narg(subject_id), sqlc.arg(inputs),
+        sqlc.arg(attempts), sqlc.arg(error_code), sqlc.arg(last_attempt_at), sqlc.narg(protected))
+RETURNING *;
+
+-- name: ListTerminalFailures :many
+-- Open failures first by default. Newest first.
+SELECT id, tender_id, operation, subject_id, attempts, error_code, last_attempt_at, resolved_at, resolution, created_at, record_version
+FROM terminal_failure
+WHERE tenant_id = sqlc.arg(tenant_id)
+  AND (sqlc.arg(include_resolved)::boolean OR resolved_at IS NULL)
+  AND (sqlc.narg(tender_id)::uuid IS NULL OR tender_id = sqlc.narg(tender_id))
+  AND (sqlc.narg(operation)::text IS NULL OR operation = sqlc.narg(operation))
+  AND (sqlc.narg(after_created_at)::timestamptz IS NULL
+       OR (created_at, id) < (sqlc.narg(after_created_at)::timestamptz, sqlc.narg(after_id)::uuid))
+ORDER BY created_at DESC, id DESC
+LIMIT sqlc.arg(page_limit);
+
+-- name: GetTerminalFailure :one
+SELECT * FROM terminal_failure WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: GetTerminalFailureForUpdate :one
+SELECT * FROM terminal_failure WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) FOR UPDATE;
+
+-- name: ResolveTerminalFailure :one
+UPDATE terminal_failure SET resolved_at = now(), resolution = sqlc.arg(resolution), resolved_by_subject_id = sqlc.arg(subject_id)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND resolved_at IS NULL
+RETURNING *;
+
+-- name: CountOpenTerminalFailures :one
+-- Failed-operations gauge source. Cross-tenant aggregate under the system role.
+SELECT count(*) AS open_failures FROM terminal_failure WHERE resolved_at IS NULL;
+
+-- name: ExportTenders :many
+-- Reporting export, Tenders: the fields of the TenderMoved payload with the last sequence of the Tender's chain.
+SELECT t.id, t.state, t.held_from_state, t.client_id, t.sector, t.region, t.restricted, t.estimated_value, t.estimated_value_currency,
+       t.received_at, t.submission_deadline, t.state_changed_at, t.terminal_at, t.bd_owner_user_id, t.shared_department_ids,
+       t.departments_version, h.last_seq AS chain_seq
+FROM tender t
+JOIN chain_head h ON h.tenant_id = t.tenant_id AND h.chain_key = t.id
+WHERE t.tenant_id = sqlc.arg(tenant_id)
+  AND (sqlc.narg(cursor_id)::uuid IS NULL OR t.id > sqlc.narg(cursor_id)::uuid)
+ORDER BY t.id
+LIMIT sqlc.arg(page_size);
+
+-- name: MarkDocumentVersionsCited :exec
+-- Sets cited on the named versions. Called in the transaction of the citing record, and by the Company Records consumer
+-- for the documents of a library item version or a vendor's prequalification.
+UPDATE document_version SET cited = true
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::uuid[]) AND NOT cited;
+
+-- name: InsertTenantDocumentVersion :one
+-- A tenant-level version, uploaded for a library item or a vendor's prequalification. The id is the upload id.
+INSERT INTO document_version (id, tenant_id, tenant_level, tenant_purpose, document_id, version_no, object_key, object_version_id,
+                              content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, name,
+                              duplicate_of_id)
+VALUES (sqlc.arg(id), sqlc.arg(tenant_id), true, sqlc.arg(tenant_purpose), sqlc.arg(document_id), 1, sqlc.arg(object_key),
+        sqlc.arg(object_version_id), sqlc.arg(content_hash), sqlc.arg(size_bytes), sqlc.arg(media_type), sqlc.arg(received_at),
+        sqlc.arg(document_role), sqlc.arg(role_source), sqlc.arg(role_confidence), sqlc.arg(name), sqlc.narg(duplicate_of_id))
+ON CONFLICT (id) DO NOTHING
+RETURNING *;
+
+-- name: GetTenantDocumentVersion :one
+-- The mesh-only read of the Company Records Service. Only a tenant-level version that is not purged.
+SELECT id, tenant_purpose, name, media_type, size_bytes, content_hash, ingest_state, (deleted_at IS NOT NULL) AS deleted, received_at
+FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND tenant_level AND purged_at IS NULL;

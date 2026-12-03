@@ -1,0 +1,135 @@
+version: 3
+workdir: .
+
+allow:
+  depOnAnyVendor: true
+  # Deep scan follows method calls through the composition root and flags
+  # every wire (cmd passing an outbound adapter to a service constructor) as a
+  # cross-layer dependency. Import-level checks only.
+  deepScan: false
+
+# Tests, dev scripts and deploy manifests are not part of the runtime
+# architecture.
+exclude:
+  - test
+  - scripts
+  - deploy
+  - docs
+
+excludeFiles:
+  - '.*_test\.go$'
+
+# Module boundaries (LLD §2): each module (lifecycle, documents, authoring,
+# sealing, procurement, commercial) gets its own component per layer as it is
+# built, for example:
+#
+#   domain_lifecycle:   { in: internal/core/domain/lifecycle/** }
+#   port_lifecycle:     { in: internal/core/port/lifecycle/** }
+#   service_lifecycle:  { in: internal/core/service/lifecycle/** }
+#
+# with the rule that a module reaches another module only through that
+# module's port: service_documents may depend on port_lifecycle, never on
+# service_lifecycle or domain_lifecycle beyond the types the port exposes.
+# Until a module exists, the layer components below hold its packages.
+
+components:
+  # Pure value types and rules. No project imports.
+  domain:
+    in: internal/core/domain/**
+
+  # Interfaces the services call and the adapters implement.
+  port:
+    in: internal/core/port/**
+
+  # Use cases. Commented out until internal/core/service exists: go-arch-lint
+  # refuses a component whose directory is absent. Uncomment it, its deps
+  # entry and the service lines of inbound and cmd with the first service.
+  # service:
+  #   in: internal/core/service/**
+
+  # Configuration of LLD §17.7 and secret file locations. No project imports.
+  config:
+    in: internal/config
+
+  # Embedded OpenAPI and AsyncAPI files (api/embed.go).
+  apispec:
+    in: api
+
+  # HTTP handlers, middleware and event consumers.
+  inbound:
+    in: internal/adapter/inbound/**
+
+  # Database, cache, events, object storage, transit, timestamp and peer clients.
+  outbound:
+    in: internal/adapter/outbound/**
+
+  # Embedded SQL migrations (db/migrations), applied by cmd/migrate.
+  migrations:
+    in: db/migrations/**
+
+  # Start-up and shutdown code shared by the composition roots.
+  boot:
+    in: cmd/internal/**
+
+  # Composition roots: server, worker, reconciler and migrate.
+  cmd:
+    in: cmd/**
+
+deps:
+  domain:
+    anyVendorDeps: true
+
+  port:
+    mayDependOn:
+      - domain
+
+  # service:
+  #   mayDependOn:
+  #     - domain
+  #     - port
+
+  config:
+    anyVendorDeps: true
+
+  apispec:
+    anyVendorDeps: true
+
+  inbound:
+    mayDependOn:
+      # - service
+      - port
+      - domain
+      - config
+      - apispec
+
+  outbound:
+    mayDependOn:
+      - port
+      - domain
+      - config
+
+  migrations:
+    anyVendorDeps: true
+
+  boot:
+    mayDependOn:
+      - domain
+      - port
+      # - service
+      - config
+      - apispec
+      - inbound
+      - outbound
+      - migrations
+
+  cmd:
+    mayDependOn:
+      - boot
+      - migrations
+      - domain
+      - port
+      # - service
+      - config
+      - apispec
+      - inbound
+      - outbound

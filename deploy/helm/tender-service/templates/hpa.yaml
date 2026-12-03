@@ -1,0 +1,70 @@
+{{- /*
+API autoscaler: CPU and memory only; request rate is not a scaling input
+(LLD §17.3 rule 3). Rendered when api.replicas.max > api.replicas.min.
+*/ -}}
+{{- if gt (int .Values.api.replicas.max) (int .Values.api.replicas.min) }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: tender-service
+  labels:
+    {{- include "tender.commonLabels" . | nindent 4 }}
+    {{- include "tender.apiSelector" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: tender-service
+  minReplicas: {{ .Values.api.replicas.min }}
+  maxReplicas: {{ .Values.api.replicas.max }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.api.hpa.cpu }}
+    - type: Resource
+      resource:
+        name: memory
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.api.hpa.memory }}
+{{- end }}
+{{- /*
+Worker autoscaler: depth of the inbound queues and the loop backlog, through
+the platform's external-metrics adapter (§17.3 rule 3; open item B7 settles
+the adapter and its metric names).
+*/ -}}
+{{- if gt (int .Values.worker.replicas.max) (int .Values.worker.replicas.min) }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: tender-worker
+  labels:
+    {{- include "tender.commonLabels" . | nindent 4 }}
+    {{- include "tender.workerSelector" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: tender-worker
+  minReplicas: {{ .Values.worker.replicas.min }}
+  maxReplicas: {{ .Values.worker.replicas.max }}
+  metrics:
+    - type: External
+      external:
+        metric:
+          name: {{ .Values.worker.scale.queueDepthMetric }}
+        target:
+          type: AverageValue
+          averageValue: {{ .Values.worker.scale.queueDepth | quote }}
+    - type: External
+      external:
+        metric:
+          name: {{ .Values.worker.scale.backlogMetric }}
+        target:
+          type: AverageValue
+          averageValue: {{ .Values.worker.scale.backlog | quote }}
+{{- end }}

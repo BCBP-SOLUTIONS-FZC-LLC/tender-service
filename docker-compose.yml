@@ -1,0 +1,179 @@
+# Local dependencies of the Tender Service (LLD §18.14). The service itself
+# runs on the host: `make docker-up`, `bash scripts/dev-secrets.sh`, then
+# `make run` with .env copied from .env-example. The full stack with peers
+# and Hurl scenarios is the `tender` profile of the workflow-local-stack
+# repository; this file is the service's own inner loop.
+#
+# Host ports are offset from the defaults so the IAM services' stacks can run
+# beside this one.
+
+services:
+  postgres:
+    # PostgreSQL 18 (LLD §17.1 rule 4). The official image ships the contrib
+    # extensions, among them btree_gin and pgcrypto.
+    image: postgres:18
+    environment:
+      # The superuser is the local migration role; scripts/init-db.sql creates
+      # the four service roles and the outbox relay role. A superuser bypasses
+      # row-level security, so the service's pools never use it.
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: devpassword
+      POSTGRES_DB: tender
+    ports:
+      - "5442:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      - ./scripts/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d tender"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  pgbouncer:
+    # Transaction-mode pooler in front of PostgreSQL, as in every environment
+    # (LLD §17.1.2 rule 1). Every pool but the migration one connects here.
+    image: edoburu/pgbouncer:latest
+    ports:
+      - "6442:6432"
+    volumes:
+      - ./scripts/pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./scripts/pgbouncer/userlist.txt:/etc/pgbouncer/userlist.txt:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -p 6432 -U tender_app || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    command: ["valkey-server", "--requirepass", "devpassword"]
+    ports:
+      - "6382:6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "-a", "devpassword", "--no-auth-warning", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  floci:
+    # Floci: open-source AWS emulator for SNS, SQS and the Glue schema
+    # registry. scripts/init-floci.sh provisions tender-events, the seven
+    # phase-1 inbound queues with their dead-letter queues, and the
+    # tender-events registry with the schemas under
+    # internal/adapter/outbound/eventbus/schemas (when that directory exists).
+    image: floci/floci:2.1.0-compat
+    ports:
+      - "4568:4566"
+    environment:
+      FLOCI_DEFAULT_REGION: ap-south-1
+      FLOCI_DEFAULT_ACCOUNT_ID: "000000000000"
+      FLOCI_HOSTNAME: floci
+      FLOCI_INIT_HOOKS_TIMEOUT_SECONDS: "90"
+    volumes:
+      - floci_data:/app/data
+      - ./scripts/init-floci.sh:/etc/floci/init/ready.d/init-floci.sh:ro
+      - ./:/workspace:ro
+    healthcheck:
+      # Waits for the sentinel queue init-floci.sh creates last, so a
+      # dependent never starts before the registry and its schemas exist.
+      test: ["CMD", "aws", "--region", "ap-south-1", "sqs", "get-queue-url", "--queue-name", "floci-init-done"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  minio:
+    # Object storage with versioning and object lock (LLD §16.15). MinIO no
+    # longer publishes images; pgsty/minio is the maintained community build.
+    image: pgsty/minio:latest
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9002:9000"
+      - "9003:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  minio-init:
+    # Buckets of §16.15: documents (versioned), artifacts (versioned, object
+    # lock in compliance mode) and intake staging.
+    image: pgsty/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        mc alias set local http://minio:9000 minioadmin minioadmin
+        mc mb --ignore-existing local/tender-documents
+        mc version enable local/tender-documents
+        mc mb --ignore-existing --with-lock local/tender-artifacts
+        mc retention set --default COMPLIANCE 1d local/tender-artifacts
+        mc mb --ignore-existing local/tender-intake-staging
+        echo "minio buckets ready"
+    restart: "no"
+
+  openbao:
+    # OpenBao dev server (in memory, root token dev-root-token). openbao-init
+    # mounts transit and creates the keys of the local test tenant.
+    image: openbao/openbao:2.4.1
+    command: ["server", "-dev", "-dev-root-token-id=dev-root-token", "-dev-listen-address=0.0.0.0:8200"]
+    cap_add:
+      - IPC_LOCK
+    ports:
+      - "8202:8200"
+    healthcheck:
+      test: ["CMD", "bao", "status", "-address=http://127.0.0.1:8200"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  openbao-init:
+    image: openbao/openbao:2.4.1
+    depends_on:
+      openbao:
+        condition: service_healthy
+    environment:
+      BAO_ADDR: http://openbao:8200
+      BAO_TOKEN: dev-root-token
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        bao secrets enable -path=transit transit || true
+        tenant=00000000-0000-0000-0000-000000000001
+        bao write -f transit/keys/tender-erasure-$$tenant type=aes256-gcm96 derived=true
+        bao write -f transit/keys/tender-sealing-$$tenant type=ecdsa-p256
+        echo "openbao transit ready for tenant $$tenant"
+    restart: "no"
+
+  tsa:
+    # RFC 3161 timestamp authority (sigstore timestamp-authority) with an
+    # in-memory signer. Its certificate chain changes on each start:
+    # scripts/dev-secrets.sh writes it to .secrets/tsa-trust-bundle.pem.
+    image: ghcr.io/sigstore/timestamp-server:v1.2.8
+    command: ["serve", "--host", "0.0.0.0", "--port", "3000", "--timestamp-signer", "memory"]
+    ports:
+      - "3004:3000"
+
+  pushgateway:
+    # Receives the CronJob run metrics (LLD §15.5).
+    image: prom/pushgateway:v1.11.1
+    ports:
+      - "9092:9091"
+
+volumes:
+  postgres_data:
+  floci_data:
+  minio_data:

@@ -1,0 +1,91 @@
+{{- /*
+API Deployment tender-service (LLD §17.6): user and internal routes on 8080,
+metrics on 9090. Holds the application-role credential only (§12.13 rule 3).
+*/ -}}
+{{- $credentials := list "database" "valkeyPassword" "tsaTrustBundle" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tender-service
+  labels:
+    {{- include "tender.commonLabels" . | nindent 4 }}
+    {{- include "tender.apiSelector" . | nindent 4 }}
+spec:
+  {{- if le (int .Values.api.replicas.max) (int .Values.api.replicas.min) }}
+  replicas: {{ .Values.api.replicas.min }}
+  {{- end }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "tender.apiSelector" . | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        {{- include "tender.commonLabels" . | nindent 8 }}
+        {{- include "tender.apiSelector" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ .Values.serviceAccounts.api.name }}
+      terminationGracePeriodSeconds: {{ include "tender.terminationGrace" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "tender.podSecurityContext" . | nindent 8 }}
+      {{- include "tender.topologySpread" (dict "root" . "selector" (include "tender.apiSelector" .)) | nindent 6 }}
+      containers:
+        - name: api
+          image: {{ include "tender.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/server"]
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: metrics
+              containerPort: 9090
+              protocol: TCP
+          securityContext:
+            {{- include "tender.containerSecurityContext" . | nindent 12 }}
+          env:
+            {{- include "tender.env" . | nindent 12 }}
+            {{- include "tender.secretEnv" (dict "root" . "credentials" $credentials) | nindent 12 }}
+          # Probes of §17.2 on the application port; the mesh sidecar rewrites them.
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 2
+            failureThreshold: 30
+            timeoutSeconds: 1
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+            timeoutSeconds: 1
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            failureThreshold: 2
+            timeoutSeconds: 2
+          resources:
+            {{- toYaml .Values.resources.api | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- include "tender.secretVolumeMounts" (dict "root" . "credentials" $credentials) | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- include "tender.secretVolumes" (dict "root" . "credentials" $credentials) | nindent 8 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

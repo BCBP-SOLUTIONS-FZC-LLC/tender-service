@@ -1,0 +1,67 @@
+# Architecture
+
+The Tender Service is one Go module with four binaries. Its design is the Tender Service LLD, version 0.3 (`docs/lld/tender_service.md`).
+
+## Binaries
+
+| Binary | Runs as | Does |
+| :--- | :--- | :--- |
+| `cmd/server` | `tender-service` Deployment | The HTTP API: user routes under `/api/v1`, service-to-service routes under `/api/v1/internal`, probes, and metrics on a separate port |
+| `cmd/worker` | `tender-worker` Deployment | Event consumers, the outbox relay and the loops. It serves probes and metrics only |
+| `cmd/reconciler` | One CronJob per job | Runs one named job and exits. The job list and phases are in `cmd/reconciler/main.go` |
+| `cmd/migrate` | The pre-upgrade Job | Applies the events library's outbox and inbox migrations, then the service migration |
+
+## Modules
+
+The six modules of LLD §1.3 each follow the same hexagonal layout:
+
+```
+internal/core/domain/<module>/                 entities, states, legal moves, domain errors
+internal/core/port/<module>/                   the module's repository, peer and publisher interfaces
+internal/core/service/<module>/                use cases
+internal/adapter/inbound/http/<module>/        handlers
+internal/adapter/outbound/postgres/<module>/   repositories, with sqlc output in sqlcgen/
+```
+
+The modules are `lifecycle` (including the evidence log), `documents`, `authoring`, `sealing`, `procurement` and `commercial`.
+
+Their boundaries:
+
+- A module reaches another module only through that module's `port` package.
+- A module's adapter imports only its own `sqlcgen` package.
+- A read that joins another module's table stays in the reading module's own queries, as LLD §1.3 allows.
+
+`.go-arch-lint.yml` enforces these boundaries.
+
+## Shared packages
+
+| Package | Holds |
+| :--- | :--- |
+| `internal/config` | Every variable of LLD §17.7, loaded per workload. Secrets are read from mounted files (§17.8) |
+| `internal/core/domain/errcode` | The error catalogue of LLD Appendix A. A test checks it against the LLD |
+| `internal/adapter/inbound/http` | The router, problem responses (RFC 9457), probes, and route registration by phase |
+| `internal/adapter/outbound/postgres` | The pools, with the start-up check of each pool's role (§17.4), and the migrations |
+| `cmd/internal/{boot,lifecycle}` | Start-up and the drain-then-stop shutdown |
+
+## Phases
+
+`config.DeployedPhase` is the release phase this build serves.
+
+The database is always complete: the initial migration creates all 47 tables (see `docs/questions.md`, TS-Q4). Each phase decides only which of the following run:
+
+- routes (`api/phases.yaml`);
+- reconciler jobs;
+- inbound queues;
+- peers;
+- callers.
+
+## Tests
+
+| Tier | Make target | Needs |
+| :--- | :--- | :--- |
+| Unit | `make test-unit` | Nothing |
+| Database | `make test-postgres` | Docker. Starts PostgreSQL 18 through testcontainers |
+| Integration | `make test-integration` | Docker |
+| End to end | `make test-e2e` | `docker compose up` |
+
+`make ci` runs the full gate, including 95% coverage per package.

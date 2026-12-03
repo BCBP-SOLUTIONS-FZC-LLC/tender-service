@@ -1,0 +1,198 @@
+// Tender Service schema: Evidence and Integrity
+// Generated from the same definition as the LLD column tables. Every id is an
+// application-generated UUIDv7. Tenant id, record_version, created_at and updated_at are
+// listed on each table. Foreign keys to tables of other modules appear as comments.
+
+Enum integrity_kind {
+  chain_verification
+  tenant_checkpoint
+}
+
+Enum verification_result {
+  intact
+  broken
+}
+
+Enum actor_kind {
+  person
+  system
+}
+
+Enum privacy_request_kind {
+  erasure
+  subject_access
+}
+
+Enum privacy_request_state {
+  pending
+  completed
+  expired
+}
+
+Enum privacy_subject_kind {
+  user
+  contact
+  document_version
+}
+
+Enum privacy_contact_owner {
+  tender_partner
+  handover_sender
+}
+
+Enum erasure_basis {
+  data_subject_request
+  legal_instruction
+}
+
+Enum tenant_departure_state {
+  window_open
+  export_ready
+  closed
+  destroying
+  destroyed
+}
+
+Table evidence_log {
+  id uuid [not null, note: "UUIDv7."]
+  tenant_id uuid [not null, note: "RLS boundary."]
+  occurred_at timestamptz [not null, note: "Partition key."]
+  chain_key uuid [not null, note: "The Tender id, or the tenant id for a tenant-level fact. No foreign key, so the log outlives its subject."]
+  seq bigint [not null, note: "Position in the chain. CHECK > 0."]
+  entry_type text [not null, note: "Closed vocabulary validated by the service."]
+  actor_kind actor_kind [not null]
+  actor_subject_id uuid [not null, note: "Opaque subject id. The automation principal for system actors."]
+  actor_sub_at_time text [note: "The automation principal's subject as IAM issued it when the entry was written. Set only when the actor is the automation principal. Kept for reference and outside the hash input."]
+  trace_id text [note: "The trace id of the request or job run that wrote the entry. Outside the hash input."]
+  payload jsonb [not null, note: "Structured facts. Closed shape per entry type."]
+  caused_by_entry_id uuid
+  prev_hash text [not null]
+  hash text [not null]
+  recorded_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (id, occurred_at) [pk]
+  }
+}
+
+Table evidence_entry_text {
+  tenant_id uuid [not null, note: "RLS boundary."]
+  entry_id uuid [pk, note: "The evidence entry the text belongs to. No foreign key, because the log is partitioned."]
+  chain_key uuid [not null, note: "The chain of the entry."]
+  author_subject_id uuid [not null, note: "The person who wrote the text. Read by the erasure job."]
+  text_sha256 text [not null, note: "SHA-256 of the plain text. Equal to the hash in the entry's payload."]
+  erased_at timestamptz [note: "Set when an erasure replaced the text with a tombstone."]
+  protected text [not null, note: "Transit ciphertext holding the text a person wrote with the entry, or the erasure tombstone."]
+  record_version bigint [not null, default: 1, note: "Optimistic-lock token, bumped by trigger."]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`, note: "Bumped by trigger."]
+}
+
+Table chain_head {
+  tenant_id uuid [not null, note: "RLS boundary."]
+  chain_key uuid [pk, note: "The Tender id, or the tenant id for the tenant's own chain."]
+  last_seq bigint [not null]
+  last_hash text [not null]
+  record_version bigint [not null, default: 1, note: "Optimistic-lock token, bumped by trigger."]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`, note: "Bumped by trigger."]
+}
+
+Table integrity_check {
+  id uuid [pk]
+  tenant_id uuid [not null, note: "RLS boundary."]
+  kind integrity_kind [not null]
+  chain_key uuid [note: "Set for a single-chain verification. NULL for a checkpoint."]
+  started_at timestamptz [not null]
+  finished_at timestamptz [not null]
+  result verification_result [note: "Set for a verification."]
+  first_bad_seq bigint [note: "Set when the result is broken."]
+  heads_hash text [note: "Set for a checkpoint: hash of every (chain_key, last_seq, last_hash) in chain_key order."]
+  chain_count int [note: "Set for a checkpoint: the number of chains hashed."]
+  anchor_ref text [note: "Set for a checkpoint: serial number of the RFC 3161 timestamp token over heads_hash."]
+  anchor_token bytea [note: "Set for a checkpoint: the DER-encoded RFC 3161 timestamp token over heads_hash, from the timestamp service of §16.17."]
+  created_at timestamptz [not null, default: `now()`]
+}
+
+Table idempotency_key {
+  tenant_id uuid [not null, note: "RLS boundary."]
+  idempotency_key text [not null, note: "The client's key."]
+  fingerprint text [not null, note: "SHA-256 over method, route, acting user and body. A reuse with another fingerprint is refused."]
+  response_status smallint [note: "NULL while the request is in flight."]
+  lease_until timestamptz [note: "Set while a request with an external side effect is in flight. After this time a retry with the same key may take the request over."]
+  attempts int [not null, default: 0, note: "Retries of a call-then-commit row by a job, such as the connector Submission record, bounded by its job (§8.5). A change of this alone raises no record_version."]
+  result_type text [note: "The kind of resource the request produced, so a replay re-reads it."]
+  result_id uuid
+  pending_protected text [note: "Transit ciphertext under the tenant's erasure key of the fields of a connector Submission record waiting to be sealed: its recipients and attachment hashes, which are personal data; or of a library promotion's request: its title, owning department, dates and approver. Set only for result types connector_submission and library_promotion, and cleared in the transaction that commits the result."]
+  expires_at timestamptz [not null, note: "Creation time plus 24 hours."]
+  record_version bigint [not null, default: 1, note: "Optimistic-lock token, bumped by trigger."]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`, note: "Bumped by trigger."]
+
+  indexes {
+    (tenant_id, idempotency_key) [pk]
+  }
+}
+
+Table key_destruction {
+  id uuid [pk]
+  departed_tenant_id uuid [not null, note: "The departed tenant. No foreign key and no row-level security, so the row outlives the tenant's rows."]
+  key_name text [not null, note: "The transit key name of the tenant's erasure key."]
+  reason text [not null, note: "Closed vocabulary validated by the service: tenant_departure."]
+  recorded_at timestamptz [not null, default: `now()`, note: "Written before the destruction."]
+  destroyed_at timestamptz [note: "Set when the transit engine confirmed the deletion. NULL while the destruction is pending."]
+  audit_event_id uuid [not null, note: "Envelope id of the TenderTenantKeyDestroyed event enqueued with the row."]
+  record_version bigint [not null, default: 1, note: "Optimistic-lock token, bumped by trigger."]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`, note: "Bumped by trigger."]
+
+  indexes {
+    (departed_tenant_id, key_name) [unique]
+  }
+}
+
+Table privacy_request {
+  id uuid [pk, note: "Application-generated UUIDv7. The request id of the routes."]
+  tenant_id uuid [not null, note: "RLS boundary."]
+  kind privacy_request_kind [not null]
+  state privacy_request_state [not null, default: 'pending', note: "Moves only along the state_transition rows of machine 'privacy_request'."]
+  subject_kind privacy_subject_kind [not null, note: "user for every subject access request."]
+  subject_user_id uuid [note: "The person. Set when subject_kind is user."]
+  contact_owner_kind privacy_contact_owner [note: "Set when subject_kind is contact."]
+  contact_owner_id uuid [note: "The Tender or handover that holds the contact entry. Set with contact_owner_kind. No foreign key."]
+  contact_entry_id uuid [note: "The contact entry inside the owner's protected object. Set with contact_owner_kind."]
+  tender_id uuid [note: "Set when subject_kind is document_version. RESTRICT."]
+  document_version_id uuid [note: "Set when subject_kind is document_version. RESTRICT."]
+  legal_determination_ref text [note: "External reference of the legal determination, at most 100 characters, naming no person. Set when subject_kind is document_version."]
+  basis erasure_basis [note: "Set for an erasure request."]
+  reference text [not null, note: "External ticket reference, at most 100 characters, naming no person."]
+  requested_by_subject_id uuid [not null, note: "The Tenant Admin who filed the request."]
+  row_counts jsonb [note: "Rows changed per table, set when an erasure completes."]
+  export_object_key text [note: "Key of the subject access export, tenants/{tenant}/privacy/{request}/export.json. Set when a subject access request completes."]
+  export_expires_at timestamptz [note: "Completion time plus SUBJECT_ACCESS_EXPORT_DAYS. Set with export_object_key."]
+  completed_at timestamptz [note: "Set when the state becomes completed."]
+  job_lease_until timestamptz [note: "Claim lease of the erasure or subject access job. Kept until the lease ends. A change of this alone raises no record_version."]
+  record_version bigint [not null, default: 1, note: "Optimistic-lock token, bumped by trigger."]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`, note: "Bumped by trigger."]
+}
+
+Table tenant_departure {
+  departing_tenant_id uuid [pk, note: "The tenant. No foreign key."]
+  state tenant_departure_state [not null, note: "Moves only along the state_transition rows of machine 'tenant_departure'."]
+  last_state_changed_at timestamptz [note: "The changed_at of the last TenantStateChanged applied. An older one is ignored. NULL for a row opened by TenantMembershipsPurged."]
+  window_opened_at timestamptz [note: "When the departure window opened. NULL for a destruction with no window."]
+  export_id uuid [note: "The tenant export. Set when the export build starts."]
+  export_ready_at timestamptz [note: "When the export was built and verified."]
+  export_token_sha256 text [note: "SHA-256 of the 256-bit token of the emailed download link. NULL until Notification fetches the link. Refused after destruction."]
+  destruction_step smallint [not null, default: 0, note: "The last destruction step of section 19.6 that completed, 0 to 8. A run resumes at the next step."]
+  destruction_started_at timestamptz [note: "Set when TenantMembershipsPurged arrives."]
+  destroyed_at timestamptz [note: "Set when step 8 completes."]
+  protected text [note: "Transit ciphertext holding the Tenant Owner's contact address. NULL when no window was opened."]
+  record_version bigint [not null, default: 1, note: "Optimistic-lock token, bumped by trigger."]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`, note: "Bumped by trigger."]
+}
+
+// Ref: privacy_request.tender_id > tender.id
+// Ref: privacy_request.document_version_id > document_version.id

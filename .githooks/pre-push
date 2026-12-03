@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Local push gates: unit tests (no Docker) and the architecture lint.
+# Skip once with `git push --no-verify`. A push that only deletes remote refs
+# (git push origin --delete <branch>) uploads nothing and is skipped.
+set -euo pipefail
+
+pushes_commits=0
+while read -r _local_ref local_oid _remote_ref _remote_oid; do
+  case "$local_oid" in
+    *[!0]*) pushes_commits=1 ;;
+  esac
+done
+if [ "$pushes_commits" = "0" ]; then
+  echo "[pre-push] only deleting remote refs — skipping"
+  exit 0
+fi
+
+echo "[pre-push] running test-unit..."
+make test-unit
+
+echo "[pre-push] running arch-lint..."
+make arch-lint

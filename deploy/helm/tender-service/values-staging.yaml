@@ -1,0 +1,92 @@
+# Staging overlay. Merge after values.yaml:
+#   helm upgrade --install tender-service deploy/helm/tender-service -n tender-app \
+#     -f values.yaml -f values-staging.yaml --set image.digest=sha256:...
+# One replica of each Deployment and no disruption budget (deployment notes,
+# Environment values rule 7). Values marked "confirm" are placeholders until
+# the environment's owners supply them.
+
+api:
+  replicas:
+    min: 1
+    max: 1
+worker:
+  replicas:
+    min: 1
+    max: 1
+  pdb:
+    minAvailable: 0
+pdb:
+  minAvailable: 0
+
+env:
+  APP_ENV: staging
+  LOG_LEVEL: info
+  OTEL_TRACES_SAMPLER_ARG: "0.1"
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.observability.svc.cluster.local:4317
+  PROMETHEUS_PUSHGATEWAY_URL: http://prometheus-pushgateway.monitoring.svc.cluster.local:9091
+  AWS_REGION: ap-south-1
+  VALKEY_ADDR: tender-valkey.tender-app.svc.cluster.local:6379                 # confirm
+  TENDER_EVENTS_TOPIC_ARN: arn:aws:sns:ap-south-1:000000000000:tender-events    # confirm account
+  QUEUE_URL_WF_WORKFLOW: https://sqs.ap-south-1.amazonaws.com/000000000000/wf-workflow-tender-q
+  QUEUE_URL_MEMBERSHIP: https://sqs.ap-south-1.amazonaws.com/000000000000/membership-tender-q
+  QUEUE_URL_LLM_DOCUMENT: https://sqs.ap-south-1.amazonaws.com/000000000000/llm-document-tender-q
+  QUEUE_URL_LLM_GENERATION: https://sqs.ap-south-1.amazonaws.com/000000000000/llm-generation-tender-q
+  QUEUE_URL_ENTITLEMENTS: https://sqs.ap-south-1.amazonaws.com/000000000000/entitlements-tender-q
+  QUEUE_URL_SERVICEACCOUNT: https://sqs.ap-south-1.amazonaws.com/000000000000/serviceaccount-tender-q
+  QUEUE_URL_DOMAINPROFILE: https://sqs.ap-south-1.amazonaws.com/000000000000/domainprofile-tender-q
+  WORKFLOW_EXECUTION_BASE_URL: http://workflow-execution.workflow-app.svc.cluster.local:8080
+  WORKFLOW_DEFINITION_BASE_URL: http://workflow-definition.workflow-app.svc.cluster.local:8080
+  TENDER_ACL_BASE_URL: http://iam-tender-acl.iam.svc.cluster.local:8080
+  CATALOG_BASE_URL: http://iam-catalog-admin.iam.svc.cluster.local:8080
+  ORG_MEMBERSHIP_BASE_URL: http://iam-org-membership.iam.svc.cluster.local:8080
+  USER_PROFILE_BASE_URL: http://iam-user-profile.iam.svc.cluster.local:8080
+  TOKEN_SERVICE_BASE_URL: http://iam-token-service.iam.svc.cluster.local:8080
+  ENTITLEMENTS_BASE_URL: http://commercial-entitlements.commercial.svc.cluster.local:8080
+  LLM_GENERATION_BASE_URL: http://llm-retrieval-generation.tender-app.svc.cluster.local:8080
+  INGESTION_BASE_URL: http://llm-ingestion.tender-app.svc.cluster.local:8080
+  DOMAIN_PROFILE_BASE_URL: http://domain-profile.tender-app.svc.cluster.local:8080
+  AUDIT_LOG_BASE_URL: http://iam-audit-log.iam.svc.cluster.local:8080
+  DOCUMENT_BUCKET: tender-documents-staging
+  ARTIFACT_BUCKET: tender-artifacts-staging
+  INTAKE_STAGING_BUCKET: tender-intake-staging-staging
+  OBJECT_STORE_SIGNATURE_HOST: user-profile-signatures-staging.s3.ap-south-1.amazonaws.com   # confirm
+  OPENBAO_ADDR: http://openbao.openbao.svc.cluster.local:8200
+  TRANSIT_MOUNT: transit
+  TRANSIT_ERASURE_KEY_TEMPLATE: tender-erasure-{tenant_id}
+  TRANSIT_SEALING_KEY_TEMPLATE: tender-sealing-{tenant_id}
+  TSA_URL: https://tsa.example.invalid/tsr       # confirm: the Platform's timestamp provider
+
+secrets:
+  database: { storePath: tender/staging/db/app }
+  loopDatabase: { storePath: tender/staging/db/loop }
+  systemDatabase: { storePath: tender/staging/db/system }
+  relayDatabase: { storePath: tender/staging/db/relay }
+  purgeDatabase: { storePath: tender/staging/db/purge }
+  migrationDatabase: { storePath: tender/staging/db/migration }
+  valkeyPassword: { storePath: tender/staging/valkey }
+  tsaTrustBundle: { storePath: tender/staging/tsa-trust-bundle }
+
+serviceAccounts:
+  api: { roleArn: "arn:aws:iam::000000000000:role/tender-service-staging" }        # confirm account
+  worker: { roleArn: "arn:aws:iam::000000000000:role/tender-worker-staging" }
+  departure: { roleArn: "arn:aws:iam::000000000000:role/tender-departure-staging" }
+
+mesh:
+  callers:
+    gateway: gateway/envoy-gateway                 # confirm
+    delegation: iam/iam-delegation                 # confirm
+    notification: notification/notification        # confirm
+    operator: tender-ops/tender-operator           # confirm
+    metricsScraper: monitoring/prometheus          # confirm
+
+network:
+  egressCidrs:
+    database: ["10.10.0.0/24"]       # confirm: pooler subnet
+    cache: ["10.10.1.0/24"]          # confirm: cache subnet
+    awsEndpoints: ["10.10.2.0/24"]   # confirm: VPC endpoints of S3, SNS, SQS, STS
+  callerPodLabels:
+    gateway: { app.kubernetes.io/name: envoy }
+    delegation: { app.kubernetes.io/name: iam-delegation }
+    notification: { app.kubernetes.io/name: notification }
+    operator: { app.kubernetes.io/name: tender-operator }
+    metricsScraper: { app.kubernetes.io/name: prometheus }

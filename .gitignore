@@ -32,3 +32,19 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Build and test outputs
+bin/
+.coverage/
+coverage.out
+
+# Local secrets and tooling
+.secrets/
+.go_private_token
+.devflow.json
+.claude/settings.local.json
+CLAUDE.local.md
+.tmp/
+
+# macOS
+.DS_Store

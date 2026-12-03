@@ -1,0 +1,42 @@
+{{- /*
+One CronJob per enabled job of LLD §15.2 (§15.1 rules 1 to 4, §17.6 rule 5):
+named tender-service-<name> with hyphens, concurrencyPolicy Forbid,
+restartPolicy Never, backoffLimit 0, startingDeadlineSeconds equal to the
+interval, schedules in UTC. A failed run is followed by the next scheduled
+run. Entries without a schedule (restore_reconciliation) are one-off Jobs
+(restore-job.yaml).
+*/ -}}
+{{- range $name := keys .Values.cronjobs | sortAlpha }}
+{{- $cj := index $.Values.cronjobs $name }}
+{{- if and $cj.enabled $cj.schedule }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: tender-service-{{ include "tender.jobKebab" $name }}
+  labels:
+    {{- include "tender.commonLabels" $ | nindent 4 }}
+    app.kubernetes.io/name: {{ include "tender.jobAppName" $name }}
+    app.kubernetes.io/component: job
+    tender.bcbp-solutions.com/job: {{ include "tender.jobKebab" $name }}
+spec:
+  schedule: {{ $cj.schedule | quote }}
+  timeZone: Etc/UTC
+  suspend: {{ $cj.suspend | default false }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: {{ $cj.intervalSeconds }}
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "tender.jobAppName" $name }}
+        app.kubernetes.io/component: job
+        tender.bcbp-solutions.com/job: {{ include "tender.jobKebab" $name }}
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: {{ $cj.activeDeadlineSeconds }}
+      template:
+        {{- include "tender.jobPodTemplate" (dict "root" $ "name" $name "cj" $cj) | nindent 8 }}
+{{- end }}
+{{- end }}

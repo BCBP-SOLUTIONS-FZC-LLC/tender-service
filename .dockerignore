@@ -1,0 +1,42 @@
+# Version control
+.git
+.gitignore
+
+# Environment files and local secrets: never bake secrets into the image
+.env
+.env.*
+*.env
+.secrets/
+.go_private_token
+
+# Development tooling and docs (the build embeds api/ and db/, not docs/)
+.claude/
+.github/
+.githooks/
+docs/
+deploy/
+scripts/
+*.md
+
+# Local compose (host-only)
+docker-compose.yml
+
+# Test artefacts
+test/
+coverage.out
+coverage.html
+*.coverprofile
+**/*_test.go
+
+# Build artefacts already compiled outside Docker
+bin/
+.coverage/
+
+# IDE and OS noise
+.idea/
+.vscode/
+*.DS_Store
+*.swp
+*.swo
+
+vendor/

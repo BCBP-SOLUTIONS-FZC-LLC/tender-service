@@ -1,0 +1,224 @@
+package config
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func apiEnv() map[string]string {
+	env := map[string]string{
+		"APP_ENV":                      "dev",
+		"OTEL_EXPORTER_OTLP_ENDPOINT":  "otel:4317",
+		"DATABASE_URL_FILE":            "/secrets/db",
+		"VALKEY_ADDR":                  "valkey:6379",
+		"VALKEY_PASSWORD_FILE":         "/secrets/valkey",
+		"AWS_REGION":                   "eu-west-1",
+		"DOCUMENT_BUCKET":              "docs",
+		"ARTIFACT_BUCKET":              "artifacts",
+		"INTAKE_STAGING_BUCKET":        "intake",
+		"OBJECT_STORE_SIGNATURE_HOST":  "sig.example",
+		"OPENBAO_ADDR":                 "http://openbao:8200",
+		"TRANSIT_MOUNT":                "transit",
+		"TRANSIT_ERASURE_KEY_TEMPLATE": "tender-erasure-{tenant}",
+		"TRANSIT_SEALING_KEY_TEMPLATE": "tender-sealing-{tenant}",
+		"TSA_URL":                      "http://tsa",
+		"TSA_TRUST_BUNDLE_FILE":        "/secrets/tsa",
+		"CALLER_GATEWAY":               "gateway/gw",
+		"CALLER_DELEGATION":            "iam/delegation",
+		"CALLER_NOTIFICATION":          "notify/notification",
+		"CALLER_OPERATOR":              "ops/operator",
+	}
+	for name, classes := range peerTimeouts {
+		_ = classes
+		if peerPhase[name] <= DeployedPhase {
+			env[name+"_BASE_URL"] = "http://" + name
+		}
+	}
+	return env
+}
+
+func workerEnv() map[string]string {
+	env := apiEnv()
+	delete(env, "DATABASE_URL_FILE")
+	env["LOOP_DATABASE_URL_FILE"] = "/secrets/loop"
+	env["SYSTEM_DATABASE_URL_FILE"] = "/secrets/system"
+	env["OUTBOX_RELAY_DATABASE_URL_FILE"] = "/secrets/relay"
+	env["TENDER_EVENTS_TOPIC_ARN"] = "arn:aws:sns:eu-west-1:1:tender-events"
+	for q, phase := range inboundQueues {
+		if phase <= DeployedPhase {
+			env[q] = "https://sqs/" + q
+		}
+	}
+	return env
+}
+
+func TestLoadAPIDefaults(t *testing.T) {
+	cfg, err := Load(API, MapSource(apiEnv()))
+	require.NoError(t, err)
+
+	assert.Equal(t, "tender-service", cfg.Process.ServiceName)
+	assert.Equal(t, "tender_management", cfg.Process.ObservabilityDomain)
+	assert.Equal(t, 8080, cfg.Process.HTTPPort)
+	assert.Equal(t, 9090, cfg.Process.MetricsPort)
+	assert.Equal(t, 30*time.Second, cfg.Process.RequestDeadline)
+	assert.Equal(t, 10*time.Second, cfg.Process.SealingRequestDeadline)
+	assert.Equal(t, 25*time.Second, cfg.Process.ShutdownGrace)
+	assert.InDelta(t, 1.0, cfg.Process.TraceSampleRatio, 0, "development samples every root")
+	assert.True(t, cfg.Process.IsDev())
+	assert.Equal(t, int32(20), cfg.Database.MaxConns)
+	assert.True(t, cfg.Database.PGBouncerMode)
+	assert.Equal(t, 50*time.Millisecond, cfg.Cache.Timeout)
+	assert.Equal(t, 250*time.Millisecond, cfg.Peers["TENDER_ACL"].Timeout("CHECK"))
+	assert.Equal(t, 3*time.Second, cfg.Peers["ENTITLEMENTS"].Timeout(""))
+	assert.Equal(t, 3*time.Second, cfg.Peers["ENTITLEMENTS"].Timeout("ANY"), "a single-class peer answers every class")
+	assert.Equal(t, Limit{PerUser: 10, PerTenant: 120}, cfg.Limits.Generation)
+	assert.Equal(t, int64(10), cfg.Limits.ExportDownloadPerExport)
+	assert.Equal(t, 15*time.Minute, cfg.Rules.FreshAuthMaxAge)
+	assert.Equal(t, int64(24), cfg.Rules.EngineRetryMaxAttempts)
+	assert.Empty(t, cfg.Warnings)
+}
+
+func TestLoadNamesEveryMissingVariable(t *testing.T) {
+	_, err := Load(API, MapSource(map[string]string{}))
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, ErrInvalid))
+	for _, name := range []string{"APP_ENV", "DATABASE_URL_FILE", "VALKEY_ADDR", "TSA_URL", "CALLER_GATEWAY", "WORKFLOW_EXECUTION_BASE_URL"} {
+		assert.Contains(t, err.Error(), name)
+	}
+}
+
+func TestLoadRequiresPerWorkload(t *testing.T) {
+	_, err := Load(Worker, MapSource(apiEnv()))
+	require.Error(t, err)
+	for _, name := range []string{"LOOP_DATABASE_URL_FILE", "SYSTEM_DATABASE_URL_FILE", "OUTBOX_RELAY_DATABASE_URL_FILE", "TENDER_EVENTS_TOPIC_ARN", "QUEUE_URL_WF_WORKFLOW"} {
+		assert.Contains(t, err.Error(), name)
+	}
+	assert.NotRegexp(t, `[ :]DATABASE_URL_FILE(,|$)`, err.Error(), "the worker holds no application-role credential")
+
+	cfg, err := Load(Worker, MapSource(workerEnv()))
+	require.NoError(t, err)
+	assert.Len(t, cfg.Events.Queues, 7)
+
+	_, err = Load(Migrate, MapSource(map[string]string{"APP_ENV": "dev"}))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "MIGRATION_DATABASE_URL_FILE")
+	assert.NotContains(t, err.Error(), "OTEL_EXPORTER_OTLP_ENDPOINT")
+
+	cfg, err = Load(Migrate, MapSource(map[string]string{"APP_ENV": "dev", "MIGRATION_DATABASE_URL_FILE": "/m"}))
+	require.NoError(t, err)
+	assert.Equal(t, SecretFile("/m"), cfg.Database.MigrationURLFile)
+}
+
+func TestLaterPhaseSettingsAreNotRequired(t *testing.T) {
+	env := workerEnv()
+	cfg, err := Load(Worker, MapSource(env))
+	require.NoError(t, err)
+	assert.Empty(t, cfg.Peers["COMPANY_RECORDS"].BaseURL)
+	_, has := cfg.Events.Queues["QUEUE_URL_COMPANYRECORDS"]
+	assert.False(t, has)
+	assert.Empty(t, cfg.Callers.MailIntake)
+}
+
+func TestLoadRefusals(t *testing.T) {
+	cases := map[string]struct {
+		set  map[string]string
+		want string
+	}{
+		"debug in production": {map[string]string{"APP_ENV": "prod", "LOG_LEVEL": "debug"}, "debug is refused"},
+		"unknown env":         {map[string]string{"APP_ENV": "production"}, "APP_ENV (dev, staging or prod)"},
+		"bad level":           {map[string]string{"LOG_LEVEL": "trace"}, "LOG_LEVEL (debug"},
+		"bad duration":        {map[string]string{"REQUEST_DEADLINE": "soon"}, "REQUEST_DEADLINE"},
+		"negative duration":   {map[string]string{"CACHE_TIMEOUT": "-1s"}, "CACHE_TIMEOUT"},
+		"bad integer":         {map[string]string{"DB_MAX_CONNS": "many"}, "DB_MAX_CONNS"},
+		"bad bool":            {map[string]string{"RESTORE_HOLD": "maybe"}, "RESTORE_HOLD"},
+		"bad float":           {map[string]string{"ENGINE_RETRY_JITTER": "x"}, "ENGINE_RETRY_JITTER"},
+		"ratio above one":     {map[string]string{"OTEL_TRACES_SAMPLER_ARG": "2"}, "OTEL_TRACES_SAMPLER_ARG"},
+		"bad port":            {map[string]string{"HTTP_PORT": "70000"}, "HTTP_PORT"},
+		"grace too short":     {map[string]string{"SHUTDOWN_GRACE": "5s"}, "SHUTDOWN_GRACE"},
+		"retry inverted":      {map[string]string{"TX_RETRY_MIN": "1s", "TX_RETRY_MAX": "10ms"}, "TX_RETRY_MIN"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			env := apiEnv()
+			for k, v := range tc.set {
+				env[k] = v
+			}
+			_, err := Load(API, MapSource(env))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
+}
+
+func TestLoadUnknownWorkload(t *testing.T) {
+	_, err := Load(Workload("cron"), MapSource(apiEnv()))
+	require.ErrorIs(t, err, ErrInvalid)
+}
+
+func TestProductionSamplingAndOverrides(t *testing.T) {
+	env := apiEnv()
+	env["APP_ENV"] = "prod"
+	env["TENDER_ACL_CHECK_TIMEOUT"] = "400ms"
+	env["WORKFLOW_DEFINITION_TIMEOUT"] = "3s"
+	env["RATE_LIMIT_RENDER_PER_USER"] = "3"
+	env["APP_ENV"] = " prod "
+	cfg, err := Load(API, MapSource(env))
+	require.NoError(t, err)
+	assert.InDelta(t, 0.1, cfg.Process.TraceSampleRatio, 0)
+	assert.False(t, cfg.Process.IsDev())
+	assert.Equal(t, 400*time.Millisecond, cfg.Peers["TENDER_ACL"].Timeout("CHECK"))
+	assert.Equal(t, 3*time.Second, cfg.Peers["WORKFLOW_DEFINITION"].Timeout(""))
+	assert.Equal(t, int64(3), cfg.Limits.Render.PerUser)
+}
+
+func TestReconcilerWarnsWithoutPushgateway(t *testing.T) {
+	env := apiEnv()
+	env["APP_ENV"] = "staging"
+	cfg, err := Load(Reconciler, MapSource(env))
+	require.NoError(t, err)
+	assert.Equal(t, int32(10), cfg.Database.MaxConns)
+	require.Len(t, cfg.Warnings, 1)
+	assert.Contains(t, cfg.Warnings[0], "PROMETHEUS_PUSHGATEWAY_URL")
+}
+
+func TestSecretFileReadsCurrentContent(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "db")
+	require.NoError(t, os.WriteFile(path, []byte("postgres://a\n"), 0o600))
+	s := SecretFile(path)
+	assert.True(t, s.Set())
+	v, err := s.Read()
+	require.NoError(t, err)
+	assert.Equal(t, "postgres://a", v)
+
+	require.NoError(t, os.WriteFile(path, []byte("postgres://b"), 0o600))
+	v, err = s.Read()
+	require.NoError(t, err)
+	assert.Equal(t, "postgres://b", v, "a rotated secret is read without a restart")
+
+	require.NoError(t, os.WriteFile(path, []byte("  \n"), 0o600))
+	_, err = s.Read()
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "postgres")
+
+	_, err = SecretFile(filepath.Join(dir, "absent")).Read()
+	require.Error(t, err)
+
+	var unset SecretFile
+	assert.False(t, unset.Set())
+	_, err = unset.Read()
+	require.ErrorIs(t, err, ErrSecretUnset)
+}
+
+func TestOSSource(t *testing.T) {
+	t.Setenv("TENDER_CONFIG_PROBE", "x")
+	v, ok := OSSource()("TENDER_CONFIG_PROBE")
+	assert.True(t, ok)
+	assert.Equal(t, "x", v)
+}

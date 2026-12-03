@@ -1,0 +1,209 @@
+# Registers the Tender Service's produced event schemas in the tender-events
+# Glue schema registry (LLD §6.1, §17.1.4).
+#
+# Source of truth: api/asyncapi.yaml → schema-gov extract →
+# internal/adapter/outbound/eventbus/schemas/*.json. The produced subset is
+# staged under its Glue (message) name by
+# .github/scripts/stage-produced-event-schemas.sh.
+#
+# Triggers:
+#   pull_request → main (schemas changed)   → pr-check   (validate only)
+#   push → main  (schemas changed)          → staging    (validate, usage, lifecycle, diff, register)
+#   release published                       → production
+#   workflow_dispatch                       → chosen environment
+#
+# Rules of §17.1.4: the tool does not create the registry (infrastructure
+# provisions it); the usage check runs before the lifecycle check, which needs
+# its report; the tool pushes its run metrics to the platform Pushgateway.
+#
+# Environment secrets: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, PUSHGATEWAY_URL
+# (optional). Environment variables: AWS_REGION (the switch: unset skips the
+# AWS jobs), PROMETHEUS_URL (optional usage source), SCHEMA_FREEZE.
+name: Glue Schema Registry
+
+"on":
+  pull_request:
+    branches: [main]
+    paths:
+      - 'internal/adapter/outbound/eventbus/schemas/*.json'
+      - 'api/asyncapi.yaml'
+  push:
+    branches: [main]
+    paths:
+      - 'internal/adapter/outbound/eventbus/schemas/*.json'
+      - 'api/asyncapi.yaml'
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        type: choice
+        options: [staging, production]
+        default: staging
+      force:
+        description: 'Force registration even if SCHEMA_FREEZE is set'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  REGISTRY_NAME: tender-events
+  SCHEMA_DIR: internal/adapter/outbound/eventbus/schemas
+
+jobs:
+  pr-check:
+    name: Validate schemas (PR)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
+
+      - name: Set up Python (schema-gov)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      # Installed from source: the GHCR image's Actions-access allow-list may
+      # not include this repository. GO_PRIVATE_TOKEN authorizes the clone.
+      - name: Install schema-gov (platform-schemagov v0.4.0)
+        run: pip install --no-cache-dir "git+https://x-access-token:${{ secrets.GO_PRIVATE_TOKEN }}@github.com/BCBP-SOLUTIONS-FZC-LLC/platform-schemagov.git@v0.4.0"
+
+      - name: Validate schemas
+        run: schema-gov validate --asyncapi api/asyncapi.yaml --schema-dir "$SCHEMA_DIR"
+
+      - name: Stage produced schemas
+        run: bash .github/scripts/stage-produced-event-schemas.sh .tmp/glue-schemas
+
+  register:
+    name: Register schemas → ${{ github.event_name == 'release' && 'production' || inputs.environment || 'staging' }}
+    runs-on: ubuntu-latest
+    if: |
+      vars.AWS_REGION != '' && (
+        github.event_name == 'push' ||
+        github.event_name == 'release' ||
+        github.event_name == 'workflow_dispatch')
+    environment: ${{ github.event_name == 'release' && 'production' || inputs.environment || 'staging' }}
+    env:
+      TARGET_ENV: ${{ github.event_name == 'release' && 'production' || inputs.environment || 'staging' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.release.tag_name || github.ref }}
+          fetch-depth: 2
+          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
+
+      - name: Set up Python (schema-gov)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Install schema-gov (platform-schemagov v0.4.0)
+        run: pip install --no-cache-dir "git+https://x-access-token:${{ secrets.GO_PRIVATE_TOKEN }}@github.com/BCBP-SOLUTIONS-FZC-LLC/platform-schemagov.git@v0.4.0"
+
+      - name: Validate schemas
+        run: schema-gov validate --asyncapi api/asyncapi.yaml --schema-dir "$SCHEMA_DIR"
+
+      - name: Check schema freeze
+        env:
+          SCHEMA_FREEZE: ${{ vars.SCHEMA_FREEZE }}
+          FORCE_REGISTRATION: ${{ inputs.force }}
+        run: |
+          if [ "${SCHEMA_FREEZE:-}" = "true" ] && [ "${FORCE_REGISTRATION}" != "true" ]; then
+            echo "::error title=Schema Registry Frozen::Registration is frozen for ${TARGET_ENV}. Lift the freeze or re-trigger with force=true."
+            exit 1
+          fi
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6.2.3
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      # schema-gov takes a schema's name from its file stem, so the produced
+      # schemas are staged under their Glue names first.
+      - name: Stage produced schemas
+        run: |
+          rm -rf .tmp/glue-schemas
+          bash .github/scripts/stage-produced-event-schemas.sh .tmp/glue-schemas
+
+      # The registry is provisioned by infrastructure; fail clearly if absent.
+      - name: Registry exists
+        run: aws glue get-registry --registry-id "RegistryName=${REGISTRY_NAME}" >/dev/null
+
+      # Usage first: the lifecycle check reads its report (§17.1.4 rule 3).
+      - name: Assess event usage
+        env:
+          PROMETHEUS_URL: ${{ vars.PROMETHEUS_URL }}
+        run: |
+          if [ -n "${PROMETHEUS_URL}" ]; then
+            source_flags=(--source prometheus --prometheus-url "${PROMETHEUS_URL}")
+          else
+            source_flags=(--source disabled)
+          fi
+          AWS_REGION="${{ vars.AWS_REGION }}" schema-gov usage-check \
+            --schema-dir .tmp/glue-schemas \
+            "${source_flags[@]}" \
+            --lookback 30 --cold 7 \
+            --output "${{ runner.temp }}/schema-usage-metrics.json"
+
+      - name: Enforce usage → lifecycle
+        run: |
+          schema-gov enforce-lifecycle \
+            --usage-file "${{ runner.temp }}/schema-usage-metrics.json" \
+            --asyncapi api/asyncapi.yaml
+
+      # Compatibility of each changed schema against its registered version.
+      - name: Diff schemas against registry
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          breaking=0
+          for file in .tmp/glue-schemas/*.json; do
+            name=$(basename "$file" .json)
+            ver=$(aws glue get-schema --schema-id "RegistryName=${REGISTRY_NAME},SchemaName=${name}" \
+                    --query 'LatestSchemaVersion' --output text 2>/dev/null || echo "")
+            if [ -z "$ver" ] || [ "$ver" = "None" ]; then
+              echo "  ·  ${name}: not in registry — first registration"
+              continue
+            fi
+            aws glue get-schema-version --schema-id "RegistryName=${REGISTRY_NAME},SchemaName=${name}" \
+              --schema-version-number "VersionNumber=${ver}" \
+              --query 'SchemaDefinition' --output text > "${{ runner.temp }}/${name}.current.json"
+            if ! schema-gov diff --current "${{ runner.temp }}/${name}.current.json" --proposed "$file" --schema-name "$name"; then
+              echo "::error title=Breaking schema change::${name}: publish a new versioned type instead (api/asyncapi.yaml)."
+              breaking=$((breaking + 1))
+            fi
+          done
+          [ "$breaking" -eq 0 ]
+
+      - name: Register schemas
+        run: |
+          FORCE_FLAG=""
+          [ "${{ inputs.force }}" = "true" ] && FORCE_FLAG="--force"
+          AWS_REGION="${{ vars.AWS_REGION }}" schema-gov register \
+            --registry "${REGISTRY_NAME}" \
+            --schema-dir .tmp/glue-schemas \
+            --output "${{ runner.temp }}/schema-versions.json" \
+            $FORCE_FLAG
+
+      # The tool pushes its run metrics to the platform Pushgateway (§17.1.4 rule 4).
+      - name: Emit metrics
+        if: always()
+        run: |
+          AWS_REGION="${{ vars.AWS_REGION }}" schema-gov metrics \
+            --registry        "${REGISTRY_NAME}" \
+            --env             "${TARGET_ENV}" \
+            --job-status      "${{ job.status }}" \
+            --pushgateway-url "${{ secrets.PUSHGATEWAY_URL }}" \
+            --metrics-dir     /tmp

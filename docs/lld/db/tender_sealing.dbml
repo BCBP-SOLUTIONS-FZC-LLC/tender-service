@@ -1,0 +1,266 @@
+// Tender Service schema: Sealing and Decisions
+// Generated from the same definition as the LLD column tables. Every id is an
+// application-generated UUIDv7. Tenant id, record_version, created_at and updated_at are
+// listed on each table. Foreign keys to tables of other modules appear as comments.
+
+Enum artifact_state {
+  rendered
+  sealed
+  voided
+  unattached
+}
+
+Enum decision_kind {
+  reject
+  bid
+  no_bid
+  withdraw
+  eoi_response
+  prequalification_pursuit
+  strategy_approval
+  vendor_selection
+  price
+  validity_extension
+  revised_offer
+  contract_acceptance
+}
+
+Enum decision_state {
+  awaiting_approval
+  sealed
+  cancelled
+}
+
+Enum submission_kind {
+  main_offer
+  revised_offer
+  expression_of_interest
+  prequalification
+  clarification
+  vendor_package
+  client_letter
+}
+
+Enum submission_channel {
+  portal
+  physical_delivery
+  email
+}
+
+Enum response_kind {
+  eoi_reply
+  qualification_result
+  client_verdict
+  award
+  validity_extension_request
+  revised_offer_request
+}
+
+Enum award_kind {
+  letter_of_intent
+  conditional_award
+  letter_of_award
+}
+
+Enum submission_package_state {
+  assembling
+  assembled
+  failed
+  superseded
+}
+
+Table artifact {
+  id uuid [pk]
+  tenant_id uuid [not null, note: "RLS boundary."]
+  deliverable_id uuid [not null, note: "deliverable. RESTRICT."]
+  rendering_template text [not null, note: "Identity and version of the rendering template the artifact was rendered with."]
+  state artifact_state [not null, default: 'rendered', note: "rendered, then sealed, voided or unattached. unattached is sealed but not attached: the seal was made and the workflow step had already moved. A sealed, voided or unattached row never changes again."]
+  source_versions jsonb [not null, note: "The Section content versions, or the native file version, the render was built from. A change to any of them voids the artifact."]
+  rendered_object_key text [not null]
+  rendered_hash text [not null]
+  sealed_object_key text [note: "Set when sealed or unattached. Derived from the row id, so a repair job can find the stored object."]
+  sealed_hash text
+  embedded_file_hash text [note: "SHA-256 of the native file carried inside the sealed wrapper. NULL for a Section document."]
+  approver_subject_id uuid [note: "Identity subsystem user id of the signer."]
+  approver_department_id uuid [note: "The department the signer approved in. No foreign key."]
+  signature_image_hash text [note: "SHA-256 of the signature image fetched from the User Profile service and verified before sealing."]
+  auth_time timestamptz [note: "Authentication time from x-auth-time. Set when the artifact is sealed or unattached."]
+  sealing_key_version int [note: "Version of the tenant sealing key that signed."]
+  sealed_at timestamptz
+  protected text [note: "Transit ciphertext holding the citations and groundedness frozen at approval. NULL until sealed."]
+  record_version bigint [not null, default: 1, note: "Optimistic-lock token, bumped by trigger."]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`, note: "Bumped by trigger."]
+}
+
+Table submission_record {
+  id uuid [pk]
+  tenant_id uuid [not null, note: "RLS boundary."]
+  tender_id uuid [not null, note: "tender. RESTRICT."]
+  kind submission_kind [not null]
+  channel submission_channel [not null]
+  sent_at timestamptz [not null, note: "The time the issue was sent, as entered by the issuer."]
+  issued_by_subject_id uuid [not null]
+  envelope text [note: "technical or commercial for one record of a two-envelope submission. NULL otherwise."]
+  submission_group_id uuid [note: "Shared by the two records of a two-envelope submission. NULL otherwise."]
+  revises_submission_id uuid [note: "The submission a revised offer replaces. RESTRICT."]
+  corrects_submission_id uuid [note: "The record this one corrects. NULL for an original record. The correcting record has the same Tender, kind, package, envelope and submission group. RESTRICT."]
+  package_id uuid [note: "Set for a vendor package. RESTRICT."]
+  about_document_version_id uuid [note: "The client addendum or clarification a vendor package passes on. RESTRICT."]
+  proof_document_version_id uuid [note: "The uploaded proof of delivery. Required for a main or revised offer. RESTRICT."]
+  included_artifact_ids uuid[] [not null, default: '{}', note: "The sealed artifacts included."]
+  submission_package_id uuid [note: "The assembled submission package a main or revised offer was uploaded as. RESTRICT."]
+  submission_package_hash text [note: "SHA-256 of the package archive. Set with submission_package_id and covered by the sealed record."]
+  sealed_object_key text [not null, note: "The sealed record: artifact hashes, externally produced inputs, open gaps and clarifications, recipients and attachment hashes, partners of a joint bid. Artifact bucket, tenants/{tenant}/submissions/{record}/record.json, written by a conditional put and locked until ARTIFACT_LOCK_YEARS after sent_at."]
+  sealed_hash text [not null]
+  seal_key_version int [not null, note: "Version of the tenant sealing key that signed the record."]
+  sealed_at timestamptz [not null, note: "When the record was signed and timestamped."]
+  source text [not null, default: 'manual', note: "manual for a record a person entered, connector_step for a record of a connector send step that the decision step job sealed."]
+  created_at timestamptz [not null, default: `now()`]
+}
+
+Table submission_package {
+  id uuid [pk]
+  tenant_id uuid [not null, note: "RLS boundary."]
+  tender_id uuid [not null, note: "tender. RESTRICT."]
+  kind submission_kind [not null, note: "main_offer or revised_offer."]
+  envelope text [note: "technical or commercial in two-envelope mode. NULL otherwise."]
+  state submission_package_state [not null, default: 'assembling', note: "Moves are checked against state_transition, machine submission_package."]
+  requested_by_subject_id uuid [not null]
+  artifact_ids uuid[] [not null, note: "The sealed artifacts included."]
+  native_file_version_ids uuid[] [not null, default: '{}', note: "The content versions of approved native-file Deliverables included."]
+  rules jsonb [not null, note: "The rule set in force at the request, copied whole."]
+  rules_source text [not null, note: "tender, client or none."]
+  rules_hash text [not null, note: "SHA-256 of the canonical rule set."]
+  manifest jsonb [note: "One entry per file: path in the package, source kind and id, source hash, format, converted object key and hash when converted, and size. Set when assembled."]
+  checks jsonb [note: "One result per rule and file: rule kind, file path, passed, and the reason of a failure. Set when assembled."]
+  failed_check_count int [note: "Set when assembled."]
+  object_key text [note: "Artifact bucket, tenants/{tenant}/packages/{package}/package.zip, encrypted under the tenant's erasure key. Set when assembled."]
+  package_hash text [note: "SHA-256 of the archive as stored. Set when assembled."]
+  size_bytes bigint [note: "Set when assembled."]
+  attempts int [not null, default: 0, note: "Failed assembly attempts."]
+  next_attempt_at timestamptz [not null, default: `now()`]
+  failure_reason text [note: "converter_unavailable, object_store_unavailable, limit_exceeded or source_unreadable. Set when failed."]
+  assembled_at timestamptz
+  record_version bigint [not null, default: 1, note: "Optimistic-lock token, bumped by trigger."]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`, note: "Bumped by trigger."]
+
+  indexes {
+    (id, tender_id) [unique]
+  }
+}
+
+Table decision_record {
+  id uuid [pk]
+  tenant_id uuid [not null, note: "RLS boundary."]
+  tender_id uuid [not null, note: "tender. RESTRICT."]
+  kind decision_kind [not null]
+  outcome text [not null, note: "The outcome the workflow step receives. Legal pairs with kind are fixed by a CHECK."]
+  state decision_state [not null, note: "awaiting_approval when the profile's approval entry or an approval limit names further approvers, otherwise sealed at creation. An awaiting decision has at least one approval slot, enforced by a deferred constraint trigger at commit. An awaiting decision ends sealed or cancelled."]
+  stage_id uuid [note: "stage. The Stage whose step the decision completes. RESTRICT."]
+  step_key text [note: "The workflow step the decision completes. NULL when it completes none."]
+  deliverable_id uuid [note: "deliverable. The compiled offer a price decision covers, or the contract review a contract acceptance follows. RESTRICT."]
+  offer_round int [note: "For a price decision: 1 plus the number of revised offers decided before it. The price decision covers only that round."]
+  package_id uuid [note: "package. Set for a vendor selection. RESTRICT."]
+  invitation_id uuid [note: "invitation. The selected offer of a vendor selection. RESTRICT."]
+  risk_profile_id uuid [note: "The Risk Profile version a bid or no-bid was taken on. RESTRICT."]
+  accountable_subject_id uuid [not null, note: "The person who took the decision."]
+  taken_at timestamptz [not null]
+  auth_time timestamptz [not null, note: "Authentication time from x-auth-time of the deciding call. The decisions route and the rejection route need fresh authentication and refuse a call without the header."]
+  inputs jsonb [not null, note: "References to the inputs, the Tender value and risk score read at decision time, and the profile approval entry and limit rows that produced the approval slots."]
+  rationale_hash text [not null, note: "SHA-256 of the rationale text. Covered by the seal."]
+  canonical_hash text [note: "Hash of the canonical serialisation. Set when sealed."]
+  seal bytea [note: "Signature over canonical_hash. Set when sealed."]
+  seal_key_version int [note: "Version of the tenant sealing key. Set when sealed."]
+  timestamp_token bytea [note: "Trusted timestamp over the seal. Set when sealed."]
+  sealed_at timestamptz
+  step_lease_until timestamptz [note: "Claim lease of the decision step job. Set by the claim and cleared when the attempt ends. The freeze trigger allows this column on a sealed decision."]
+  step_completed_at timestamptz [note: "When the Workflow Engine accepted the step completion. NULL while it has not."]
+  cancelled_at timestamptz [note: "Set when state is cancelled. NULL otherwise."]
+  cancelled_by_subject_id uuid [note: "The Tender Admin who cancelled it. NULL when the system cancelled it because the Tender reached a closed state."]
+  cancel_reason text [note: "tender_closed or withdrawn_by_author. Set when state is cancelled."]
+  protected text [not null, note: "Transit ciphertext holding the rationale text."]
+  record_version bigint [not null, default: 1, note: "Optimistic-lock token, bumped by trigger."]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`, note: "Bumped by trigger."]
+}
+
+Table decision_approval {
+  id uuid [pk]
+  tenant_id uuid [not null, note: "RLS boundary."]
+  decision_id uuid [not null, note: "decision_record. RESTRICT."]
+  approver_role text [note: "A tenant role code. Set when the slot names a role."]
+  department_id uuid [note: "IAM department id. Set when the slot names a department and level. No foreign key."]
+  role_level text [note: "preparator, reviewer or approver. Set with department_id."]
+  approved_by_subject_id uuid [note: "NULL until the slot is filled."]
+  approved_at timestamptz
+  auth_time timestamptz [note: "Authentication time from x-auth-time of the approving call. Set with approved_by_subject_id. The approvals route refuses a call without the header."]
+  warnings text[] [not null, default: '{}', note: "Set when the slot is filled. same_person_multiple_slots when the person filled another slot of the decision, approver_is_decider when the person took the decision."]
+  record_version bigint [not null, default: 1, note: "Optimistic-lock token, bumped by trigger."]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`, note: "Bumped by trigger."]
+}
+
+Table counterparty_response {
+  id uuid [pk]
+  tenant_id uuid [not null, note: "RLS boundary."]
+  tender_id uuid [not null, note: "tender. RESTRICT."]
+  kind response_kind [not null]
+  submission_id uuid [note: "The submission the response answers. RESTRICT."]
+  document_version_id uuid [note: "The document that carries the response. RESTRICT."]
+  received_at timestamptz [not null, note: "When the counterparty's response reached the company."]
+  recorded_by_subject_id uuid [not null]
+  favourable boolean [note: "For a qualification result: qualified. For an award: awarded. NULL for other kinds."]
+  award_kind award_kind [note: "Set for a favourable award only."]
+  awarded_on date [note: "The counterparty's award date. Set for an award."]
+  contract_value numeric(18,2) [note: "Set for a favourable award where the value is known."]
+  currency char(3) [note: "ISO 4217. Set with contract_value."]
+  reason_category text [note: "A Domain-defined category of the counterparty's stated reason."]
+  competitors jsonb [not null, default: '[]', note: "Competitors and their prices where the client disclosed them: a list of name, price, currency and rank. Organisation names only."]
+  requested_valid_until date [note: "The new validity end a validity extension request asks for."]
+  supersedes_response_id uuid [note: "The response this one corrects. It has the same Tender, kind and favourable value. RESTRICT."]
+  protected text [note: "Transit ciphertext holding the counterparty's stated reason and the recorder's notes. NULL when there are none."]
+  created_at timestamptz [not null, default: `now()`]
+}
+
+Table risk_profile {
+  id uuid [pk]
+  tenant_id uuid [not null, note: "RLS boundary."]
+  tender_id uuid [not null, note: "tender. RESTRICT."]
+  version_no int [not null, note: "CHECK > 0. Increases on each recomputation."]
+  kti_version_id uuid [not null, note: "kti_version the score was computed from. RESTRICT."]
+  rule_version text [not null, note: "The rule set that produced the score and recommendation."]
+  score numeric(5,2) [not null, note: "0 to 100. Compared with the risk thresholds of approval limits."]
+  factors jsonb [not null, note: "One entry per factor: key, score, weight and the Key Tender Information field keys and deviation ids that drove it."]
+  recommend_bid boolean [not null, note: "The recommendation. Advisory."]
+  inputs jsonb [not null, note: "What the computation read: the company position set, the deviations and the past outcomes consulted."]
+  created_at timestamptz [not null, default: `now()`]
+
+  indexes {
+    (tender_id, version_no) [unique]
+  }
+}
+
+// Ref: artifact.deliverable_id > deliverable.id
+// Ref: submission_record.tender_id > tender.id
+Ref: submission_record.revises_submission_id > submission_record.id
+Ref: submission_record.corrects_submission_id > submission_record.id
+// Ref: submission_record.package_id > package.id
+// Ref: submission_record.about_document_version_id > document_version.id
+// Ref: submission_record.proof_document_version_id > document_version.id
+Ref: submission_record.submission_package_id > submission_package.id
+// Ref: submission_package.tender_id > tender.id
+// Ref: decision_record.tender_id > tender.id
+// Ref: decision_record.stage_id > stage.id
+// Ref: decision_record.deliverable_id > deliverable.id
+// Ref: decision_record.package_id > package.id
+// Ref: decision_record.invitation_id > invitation.id
+Ref: decision_record.risk_profile_id > risk_profile.id
+Ref: decision_approval.decision_id > decision_record.id
+// Ref: counterparty_response.tender_id > tender.id
+Ref: counterparty_response.submission_id > submission_record.id
+// Ref: counterparty_response.document_version_id > document_version.id
+Ref: counterparty_response.supersedes_response_id > counterparty_response.id
+// Ref: risk_profile.tender_id > tender.id
+// Ref: risk_profile.kti_version_id > kti_version.id

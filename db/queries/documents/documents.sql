@@ -1,0 +1,267 @@
+-- Queries of the documents module (LLD section 4). 36 queries.
+-- Row-level security supplies the tenant; every tenant-scoped query still filters by tenant_id.
+
+-- name: InsertDocumentVersion :one
+-- The id is the upload id minted with the upload URL. A repeated confirm inserts nothing.
+INSERT INTO document_version (id, tenant_id, tender_id, handover_id, tenant_level, document_id, version_no, archive_version_id,
+                              package_id, partner_id, vendor_id, object_key, object_version_id, content_hash, size_bytes, media_type,
+                              received_at, ingest_stage, document_role, role_source, role_confidence, name, folder_path, duplicate_of_id)
+VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.narg(tender_id), sqlc.narg(handover_id), false, sqlc.arg(document_id),
+        sqlc.arg(version_no), sqlc.narg(archive_version_id), sqlc.narg(package_id), sqlc.narg(partner_id), sqlc.narg(vendor_id),
+        sqlc.arg(object_key), sqlc.arg(object_version_id), sqlc.arg(content_hash), sqlc.arg(size_bytes), sqlc.arg(media_type),
+        sqlc.arg(received_at), sqlc.narg(ingest_stage), sqlc.arg(document_role), sqlc.arg(role_source), sqlc.arg(role_confidence),
+        sqlc.arg(name), sqlc.narg(folder_path), sqlc.narg(duplicate_of_id))
+ON CONFLICT (id) DO NOTHING
+RETURNING *;
+
+-- name: GetDocumentVersion :one
+SELECT * FROM document_version WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: GetDocumentVersionForUpdate :one
+SELECT * FROM document_version WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) FOR UPDATE;
+
+-- name: NextVersionNumber :one
+-- Version number of a replacement. The Tender row is locked first, so two replacements of one Document serialize.
+SELECT COALESCE(max(version_no), 0) + 1 AS next_version_no, count(*) AS existing
+FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND document_id = sqlc.arg(document_id) AND tender_id = sqlc.arg(tender_id);
+
+-- name: FindLiveOriginalByHash :one
+-- Duplicate arrival test within one Tender.
+SELECT id, document_id, object_key, object_version_id FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND content_hash = sqlc.arg(content_hash)
+  AND deleted_at IS NULL AND duplicate_of_id IS NULL;
+
+-- name: ListDocuments :many
+-- Document list: the latest live version of each Document. Sorted by receipt time, newest first.
+SELECT v.id, v.document_id, v.version_no, v.name, v.folder_path, v.media_type, v.size_bytes, v.received_at, v.ingest_state,
+       v.ingest_stage, v.ingest_failure_count, v.quarantine_reason, v.document_role, v.role_source, v.role_confidence,
+       v.role_version, v.duplicate_of_id, v.handover_id, v.addendum_reasons, v.addendum_material, v.record_version
+FROM document_version v
+WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.tender_id = sqlc.arg(tender_id) AND v.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM document_version n
+                  WHERE n.document_id = v.document_id AND n.version_no > v.version_no AND n.deleted_at IS NULL)
+  AND (sqlc.narg(ingest_state)::ingest_state IS NULL OR v.ingest_state = sqlc.narg(ingest_state))
+  AND (sqlc.narg(document_role)::text IS NULL OR v.document_role = sqlc.narg(document_role))
+  AND (sqlc.narg(addendum_pending)::boolean IS NOT TRUE OR (v.addendum_reasons IS NOT NULL AND v.addendum_material IS NULL))
+  AND (sqlc.narg(after_received_at)::timestamptz IS NULL
+       OR (v.received_at, v.id) < (sqlc.narg(after_received_at)::timestamptz, sqlc.narg(after_id)::uuid))
+ORDER BY v.received_at DESC, v.id DESC
+LIMIT sqlc.arg(page_limit);
+
+-- name: SearchDocumentsByName :many
+-- Search by file name inside one Tender, over live versions that are not purged. Sorted by lower-cased name.
+-- A Tender holds about 30 documents and rarely more than a few hundred, so the filter runs over the Tender's own index.
+SELECT v.id, v.document_id, v.version_no, v.name, v.folder_path, v.media_type, v.size_bytes, v.received_at, v.ingest_state,
+       v.document_role, v.duplicate_of_id, v.record_version
+FROM document_version v
+WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.tender_id = sqlc.arg(tender_id) AND v.deleted_at IS NULL
+  AND (lower(v.name) LIKE '%' || lower(sqlc.arg(name_contains)::text) || '%'
+       OR lower(v.folder_path) LIKE '%' || lower(sqlc.arg(name_contains)::text) || '%')
+  AND (sqlc.narg(after_name)::text IS NULL OR (lower(v.name), v.id) > (sqlc.narg(after_name)::text, sqlc.narg(after_id)::uuid))
+ORDER BY lower(v.name), v.id
+LIMIT sqlc.arg(page_limit);
+
+-- name: ListDocumentVersions :many
+-- All versions of one Document, newest version first, deleted ones included.
+SELECT * FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND document_id = sqlc.arg(document_id)
+  AND (sqlc.narg(after_version_no)::int IS NULL OR version_no < sqlc.narg(after_version_no))
+ORDER BY version_no DESC
+LIMIT sqlc.arg(page_limit);
+
+-- name: ListDeletedVersions :many
+-- Restore screen. Deleted versions that are not purged, soonest purge first.
+SELECT id, document_id, version_no, name, deleted_at, deleted_reason, purge_due_at, cited, record_version
+FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND deleted_at IS NOT NULL AND purged_at IS NULL
+  AND (sqlc.narg(after_purge_due_at)::timestamptz IS NULL
+       OR (purge_due_at, id) > (sqlc.narg(after_purge_due_at)::timestamptz, sqlc.narg(after_id)::uuid))
+ORDER BY purge_due_at, id
+LIMIT sqlc.arg(page_limit);
+
+-- name: ListQuarantinedVersions :many
+SELECT id, document_id, version_no, name, quarantine_reason, ingest_stage, ingest_failure_count, received_at
+FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND ingest_state = 'quarantined' AND deleted_at IS NULL
+ORDER BY received_at DESC, id DESC;
+
+-- name: SoftDeleteVersion :one
+UPDATE document_version SET deleted_at = now(), deleted_reason = sqlc.arg(reason), purge_due_at = sqlc.arg(purge_due_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND deleted_at IS NULL
+RETURNING *;
+
+-- name: RestoreVersion :one
+-- The document trigger refuses the restore after purge_due_at, for the reasons moved, foreign_purge and handover_rejected,
+-- and sets duplicate_of_id when a live original of the same bytes exists.
+UPDATE document_version SET deleted_at = NULL, deleted_reason = NULL, purge_due_at = NULL,
+                            duplicate_of_id = COALESCE(sqlc.narg(duplicate_of_id), duplicate_of_id)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND deleted_at IS NOT NULL AND purged_at IS NULL
+  AND purge_due_at > now() AND deleted_reason = 'person'
+RETURNING *;
+
+-- name: SoftDeleteHandoverVersions :many
+-- Handover rejected or expired. The deleted reason is handover_rejected or handover_expired.
+UPDATE document_version SET deleted_at = now(), deleted_reason = sqlc.arg(reason), purge_due_at = sqlc.arg(purge_due_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND handover_id = sqlc.arg(handover_id) AND deleted_at IS NULL
+RETURNING id;
+
+-- name: FileHandoverVersions :many
+-- Attach or record as new. Sets the Tender once on every version of the handover. A version whose bytes equal a live
+-- original of the target Tender becomes a duplicate of it in the same statement.
+UPDATE document_version v SET tender_id = sqlc.arg(tender_id),
+  duplicate_of_id = (SELECT o.id FROM document_version o
+                     WHERE o.tenant_id = v.tenant_id AND o.tender_id = sqlc.arg(tender_id) AND o.content_hash = v.content_hash
+                       AND o.deleted_at IS NULL AND o.duplicate_of_id IS NULL AND o.id <> v.id
+                     LIMIT 1)
+WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.handover_id = sqlc.arg(handover_id) AND v.tender_id IS NULL
+  AND v.deleted_at IS NULL
+RETURNING v.id, v.document_id, v.version_no, v.duplicate_of_id;
+
+-- name: ListHandoverVersions :many
+SELECT id, document_id, version_no, name, media_type, size_bytes, document_role, role_source, role_confidence, deleted_at, purged_at
+FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND handover_id = sqlc.arg(handover_id)
+ORDER BY received_at, id;
+
+-- name: MarkVersionPurgedImmediate :one
+-- Tenant Admin purge of a version that belongs to no Tender. The deleted state and the purge happen in one transaction.
+UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND tender_id IS NULL AND deleted_at IS NOT NULL AND purged_at IS NULL
+RETURNING *;
+
+-- name: ListVersionsDueForPurge :many
+-- Purge job. Retention purge role. Deleted, not purged, not cited, purge time reached.
+SELECT id, tenant_id, tender_id, handover_id, object_key, object_version_id, duplicate_of_id
+FROM document_version
+WHERE purge_due_at <= now() AND purged_at IS NULL AND NOT cited AND deleted_at IS NOT NULL
+ORDER BY purge_due_at
+LIMIT sqlc.arg(batch_limit)
+FOR UPDATE SKIP LOCKED;
+
+-- name: DeleteUnnamedTenantVersions :many
+-- Purge job, retention purge role. A tenant-level version that no company record names once the tenant's
+-- deleted_document_retention_days have passed since it was received is deleted for an immediate purge.
+UPDATE document_version v
+SET deleted_at = now(), deleted_reason = 'unnamed', purge_due_at = now()
+FROM (SELECT d.tenant_id, d.id FROM document_version d
+      LEFT JOIN tenant_settings s ON s.tenant_id = d.tenant_id
+      WHERE d.tenant_level AND NOT d.cited AND d.deleted_at IS NULL AND d.purged_at IS NULL
+        AND d.received_at < now() - make_interval(days => COALESCE(s.deleted_document_retention_days, 30))
+      ORDER BY d.received_at
+      LIMIT sqlc.arg(batch_limit)
+      FOR UPDATE OF d SKIP LOCKED) due
+WHERE v.tenant_id = due.tenant_id AND v.id = due.id
+RETURNING v.id, v.tenant_id;
+
+-- name: PurgeVersion :one
+UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL
+WHERE id = sqlc.arg(id) AND purged_at IS NULL AND deleted_at IS NOT NULL AND NOT cited
+RETURNING id, tenant_id, tender_id, document_id, version_no;
+
+-- name: CountObjectSharers :one
+-- The stored object is deleted only when no other unpurged row shares it.
+SELECT count(*) AS sharers FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND object_key = sqlc.arg(object_key) AND id <> sqlc.arg(id) AND purged_at IS NULL;
+
+-- name: SetRoleByPerson :one
+-- Correction of a document role. The role number grows in the same statement. A stale role number matches no row.
+UPDATE document_version SET document_role = sqlc.arg(document_role), role_source = 'person', role_confidence = 1,
+                            role_version = role_version + 1
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND role_version = sqlc.arg(expected_role_version)
+  AND deleted_at IS NULL
+RETURNING *;
+
+-- name: SetRoleByProposal :one
+-- Reconciliation of an ingestion proposal. A role set by a person is never replaced.
+UPDATE document_version SET document_role = sqlc.arg(document_role), role_source = 'proposal',
+                            role_confidence = sqlc.arg(role_confidence), role_version = role_version + 1,
+                            ingest_state = CASE WHEN ingest_state = 'received' THEN 'classified'::ingest_state ELSE ingest_state END
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND role_source <> 'person'
+RETURNING *;
+
+-- name: SetIngestState :one
+-- An ingestion event. The move trigger checks the move. The failure count only grows.
+UPDATE document_version SET ingest_state = sqlc.arg(to_state), ingest_stage = COALESCE(sqlc.narg(ingest_stage), ingest_stage),
+                            ingest_failure_count = GREATEST(ingest_failure_count, COALESCE(sqlc.narg(failure_count)::int, 0)),
+                            quarantine_reason = sqlc.narg(quarantine_reason)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND ingest_state = sqlc.arg(from_state)
+RETURNING *;
+
+-- name: RetryQuarantinedVersion :one
+-- Clears the reason, keeps the failure count.
+UPDATE document_version SET ingest_state = 'received', quarantine_reason = NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND ingest_state = 'quarantined' AND deleted_at IS NULL
+RETURNING *;
+
+-- name: FlagAddendum :one
+-- Flags a version as a possibly material addendum. Refused once a decision exists.
+UPDATE document_version SET addendum_reasons = (
+  SELECT array_agg(DISTINCT r) FROM unnest(COALESCE(addendum_reasons, '{}'::addendum_reason[]) || sqlc.arg(reasons)::addendum_reason[]) r
+)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND addendum_decided_at IS NULL AND deleted_at IS NULL
+RETURNING *;
+
+-- name: DecideAddendum :one
+UPDATE document_version SET addendum_material = sqlc.arg(material), addendum_decided_at = now(),
+                            addendum_decided_by_subject_id = sqlc.arg(subject_id), addendum_stage_id = sqlc.narg(stage_id)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND tender_id = sqlc.arg(tender_id)
+  AND addendum_reasons IS NOT NULL AND addendum_decided_at IS NULL AND deleted_at IS NULL
+RETURNING *;
+
+-- name: SetCollectionFromAcknowledgement :exec
+UPDATE tender SET collection_id = sqlc.arg(collection_id)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND collection_id IS NULL;
+
+-- name: GetLatestArrivedVersion :one
+-- Used by the Regime and Structure change flag: the live versions received since the Tender left received.
+SELECT id, received_at FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND deleted_at IS NULL
+  AND received_at >= sqlc.arg(received_since)::timestamptz AND archive_version_id IS NULL
+ORDER BY received_at DESC, id DESC
+LIMIT 1;
+
+-- name: SetArchiveExpansion :exec
+UPDATE document_version SET archive_expansion = sqlc.arg(state)::archive_expansion_state
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: QuarantineArchive :exec
+UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = sqlc.arg(reason), archive_expansion = 'failed',
+                            ingest_failure_count = ingest_failure_count + 1
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND ingest_state = 'received';
+
+-- name: ExpandedEntryExists :one
+SELECT EXISTS (SELECT 1 FROM document_version
+               WHERE tenant_id = sqlc.arg(tenant_id) AND archive_version_id = sqlc.arg(archive_version_id)
+                 AND folder_path IS NOT DISTINCT FROM sqlc.narg(folder_path)::text AND name = sqlc.arg(name)) AS present;
+
+-- name: InsertKtiVersion :one
+-- The version number is the next one of the Tender. The unique extraction_ref makes a repeated completion insert nothing.
+INSERT INTO kti_version (id, tenant_id, tender_id, version_no, source_document_version_id, extraction_ref, profile_version, protected)
+SELECT sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id),
+       COALESCE((SELECT max(k.version_no) FROM kti_version k WHERE k.tenant_id = sqlc.arg(tenant_id) AND k.tender_id = sqlc.arg(tender_id)), 0) + 1,
+       sqlc.narg(source_document_version_id), sqlc.arg(extraction_ref), sqlc.arg(profile_version), sqlc.arg(protected)
+ON CONFLICT (tenant_id, extraction_ref) DO NOTHING
+RETURNING *;
+
+-- name: GetLatestKtiVersion :one
+SELECT * FROM kti_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
+ORDER BY version_no DESC LIMIT 1;
+
+-- name: GetKtiVersionByNumber :one
+SELECT * FROM kti_version WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND version_no = sqlc.arg(version_no);
+
+-- name: ListKtiVersions :many
+-- Version list without the encrypted object.
+SELECT id, version_no, source_document_version_id, profile_version, created_at, record_version FROM kti_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
+  AND (sqlc.narg(before_version_no)::int IS NULL OR version_no < sqlc.narg(before_version_no))
+ORDER BY version_no DESC
+LIMIT sqlc.arg(page_limit);
+
+-- name: UpdateKtiProtected :one
+-- A change to one field writes the whole object with the record version that was read.
+UPDATE kti_version SET protected = sqlc.arg(protected)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND record_version = sqlc.arg(record_version)
+RETURNING id, version_no, record_version, updated_at;

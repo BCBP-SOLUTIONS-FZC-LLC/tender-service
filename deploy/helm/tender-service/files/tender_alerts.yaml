@@ -1,0 +1,770 @@
+# Tender Service alert and recording rules (LLD section 13.3).
+# Severity page pages the on-call engineer; severity ticket opens a ticket.
+# Latency objectives are p99 targets: at most 1 percent of requests may exceed the threshold,
+# so the error budget is 0.01. Availability is 99.9 percent, so its budget is 0.001.
+# Burn-rate thresholds follow the platform reference: 14.4x over 1h and 5m pages,
+# 6x over 6h and 30m opens a ticket.
+groups:
+  - name: tender-sli
+    rules:
+      - record: tender:availability_error_ratio:rate5m
+        expr: |
+          sum by (domain, service, environment) (rate(platform_http_requests_total{service="tender-service",status_class="5xx",route!~"/healthz|/readyz|/metrics|/swagger/.*"}[5m]))
+          / sum by (domain, service, environment) (rate(platform_http_requests_total{service="tender-service",route!~"/healthz|/readyz|/metrics|/swagger/.*"}[5m]))
+      - record: tender:availability_error_ratio:rate30m
+        expr: |
+          sum by (domain, service, environment) (rate(platform_http_requests_total{service="tender-service",status_class="5xx",route!~"/healthz|/readyz|/metrics|/swagger/.*"}[30m]))
+          / sum by (domain, service, environment) (rate(platform_http_requests_total{service="tender-service",route!~"/healthz|/readyz|/metrics|/swagger/.*"}[30m]))
+      - record: tender:availability_error_ratio:rate1h
+        expr: |
+          sum by (domain, service, environment) (rate(platform_http_requests_total{service="tender-service",status_class="5xx",route!~"/healthz|/readyz|/metrics|/swagger/.*"}[1h]))
+          / sum by (domain, service, environment) (rate(platform_http_requests_total{service="tender-service",route!~"/healthz|/readyz|/metrics|/swagger/.*"}[1h]))
+      - record: tender:availability_error_ratio:rate6h
+        expr: |
+          sum by (domain, service, environment) (rate(platform_http_requests_total{service="tender-service",status_class="5xx",route!~"/healthz|/readyz|/metrics|/swagger/.*"}[6h]))
+          / sum by (domain, service, environment) (rate(platform_http_requests_total{service="tender-service",route!~"/healthz|/readyz|/metrics|/swagger/.*"}[6h]))
+      - record: tender:read_slow_ratio:rate5m
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",method="GET",status_class!="5xx",route!~"/healthz|/readyz|/metrics|/swagger/.*|/api/v1/tenders:batch|/api/v1/internal/tenants/:tenant_id/tenders/:tender_id/exists",le=~"0.3"}[5m]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",method="GET",status_class!="5xx",route!~"/healthz|/readyz|/metrics|/swagger/.*|/api/v1/tenders:batch|/api/v1/internal/tenants/:tenant_id/tenders/:tender_id/exists"}[5m]))
+          )
+      - record: tender:read_slow_ratio:rate30m
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",method="GET",status_class!="5xx",route!~"/healthz|/readyz|/metrics|/swagger/.*|/api/v1/tenders:batch|/api/v1/internal/tenants/:tenant_id/tenders/:tender_id/exists",le=~"0.3"}[30m]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",method="GET",status_class!="5xx",route!~"/healthz|/readyz|/metrics|/swagger/.*|/api/v1/tenders:batch|/api/v1/internal/tenants/:tenant_id/tenders/:tender_id/exists"}[30m]))
+          )
+      - record: tender:read_slow_ratio:rate1h
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",method="GET",status_class!="5xx",route!~"/healthz|/readyz|/metrics|/swagger/.*|/api/v1/tenders:batch|/api/v1/internal/tenants/:tenant_id/tenders/:tender_id/exists",le=~"0.3"}[1h]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",method="GET",status_class!="5xx",route!~"/healthz|/readyz|/metrics|/swagger/.*|/api/v1/tenders:batch|/api/v1/internal/tenants/:tenant_id/tenders/:tender_id/exists"}[1h]))
+          )
+      - record: tender:read_slow_ratio:rate6h
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",method="GET",status_class!="5xx",route!~"/healthz|/readyz|/metrics|/swagger/.*|/api/v1/tenders:batch|/api/v1/internal/tenants/:tenant_id/tenders/:tender_id/exists",le=~"0.3"}[6h]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",method="GET",status_class!="5xx",route!~"/healthz|/readyz|/metrics|/swagger/.*|/api/v1/tenders:batch|/api/v1/internal/tenants/:tenant_id/tenders/:tender_id/exists"}[6h]))
+          )
+      - record: tender:command_slow_ratio:rate5m
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",method=~"POST|PUT|PATCH|DELETE",status_class!="5xx",route!~"/api/v1/tenders/:tender_id/(rejection|decisions|decisions/:decision_id/approvals|deliverables/:deliverable_id/approval|submissions|submissions/:submission_id/correction)|/api/v1/tenders/:tender_id/sections/:section_id/generations|/api/v1/tenders/:tender_id/deliverables/:deliverable_id/artifacts|/api/v1/internal/tenants/:tenant_id/document-handovers",le=~"0.5"}[5m]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",method=~"POST|PUT|PATCH|DELETE",status_class!="5xx",route!~"/api/v1/tenders/:tender_id/(rejection|decisions|decisions/:decision_id/approvals|deliverables/:deliverable_id/approval|submissions|submissions/:submission_id/correction)|/api/v1/tenders/:tender_id/sections/:section_id/generations|/api/v1/tenders/:tender_id/deliverables/:deliverable_id/artifacts|/api/v1/internal/tenants/:tenant_id/document-handovers"}[5m]))
+          )
+      - record: tender:command_slow_ratio:rate30m
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",method=~"POST|PUT|PATCH|DELETE",status_class!="5xx",route!~"/api/v1/tenders/:tender_id/(rejection|decisions|decisions/:decision_id/approvals|deliverables/:deliverable_id/approval|submissions|submissions/:submission_id/correction)|/api/v1/tenders/:tender_id/sections/:section_id/generations|/api/v1/tenders/:tender_id/deliverables/:deliverable_id/artifacts|/api/v1/internal/tenants/:tenant_id/document-handovers",le=~"0.5"}[30m]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",method=~"POST|PUT|PATCH|DELETE",status_class!="5xx",route!~"/api/v1/tenders/:tender_id/(rejection|decisions|decisions/:decision_id/approvals|deliverables/:deliverable_id/approval|submissions|submissions/:submission_id/correction)|/api/v1/tenders/:tender_id/sections/:section_id/generations|/api/v1/tenders/:tender_id/deliverables/:deliverable_id/artifacts|/api/v1/internal/tenants/:tenant_id/document-handovers"}[30m]))
+          )
+      - record: tender:command_slow_ratio:rate1h
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",method=~"POST|PUT|PATCH|DELETE",status_class!="5xx",route!~"/api/v1/tenders/:tender_id/(rejection|decisions|decisions/:decision_id/approvals|deliverables/:deliverable_id/approval|submissions|submissions/:submission_id/correction)|/api/v1/tenders/:tender_id/sections/:section_id/generations|/api/v1/tenders/:tender_id/deliverables/:deliverable_id/artifacts|/api/v1/internal/tenants/:tenant_id/document-handovers",le=~"0.5"}[1h]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",method=~"POST|PUT|PATCH|DELETE",status_class!="5xx",route!~"/api/v1/tenders/:tender_id/(rejection|decisions|decisions/:decision_id/approvals|deliverables/:deliverable_id/approval|submissions|submissions/:submission_id/correction)|/api/v1/tenders/:tender_id/sections/:section_id/generations|/api/v1/tenders/:tender_id/deliverables/:deliverable_id/artifacts|/api/v1/internal/tenants/:tenant_id/document-handovers"}[1h]))
+          )
+      - record: tender:command_slow_ratio:rate6h
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",method=~"POST|PUT|PATCH|DELETE",status_class!="5xx",route!~"/api/v1/tenders/:tender_id/(rejection|decisions|decisions/:decision_id/approvals|deliverables/:deliverable_id/approval|submissions|submissions/:submission_id/correction)|/api/v1/tenders/:tender_id/sections/:section_id/generations|/api/v1/tenders/:tender_id/deliverables/:deliverable_id/artifacts|/api/v1/internal/tenants/:tenant_id/document-handovers",le=~"0.5"}[6h]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",method=~"POST|PUT|PATCH|DELETE",status_class!="5xx",route!~"/api/v1/tenders/:tender_id/(rejection|decisions|decisions/:decision_id/approvals|deliverables/:deliverable_id/approval|submissions|submissions/:submission_id/correction)|/api/v1/tenders/:tender_id/sections/:section_id/generations|/api/v1/tenders/:tender_id/deliverables/:deliverable_id/artifacts|/api/v1/internal/tenants/:tenant_id/document-handovers"}[6h]))
+          )
+      - record: tender:dashboard_slow_ratio:rate5m
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",route="/api/v1/tenders:batch",status_class!="5xx",le=~"0.5"}[5m]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",route="/api/v1/tenders:batch",status_class!="5xx"}[5m]))
+          )
+      - record: tender:dashboard_slow_ratio:rate30m
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",route="/api/v1/tenders:batch",status_class!="5xx",le=~"0.5"}[30m]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",route="/api/v1/tenders:batch",status_class!="5xx"}[30m]))
+          )
+      - record: tender:dashboard_slow_ratio:rate1h
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",route="/api/v1/tenders:batch",status_class!="5xx",le=~"0.5"}[1h]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",route="/api/v1/tenders:batch",status_class!="5xx"}[1h]))
+          )
+      - record: tender:dashboard_slow_ratio:rate6h
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",route="/api/v1/tenders:batch",status_class!="5xx",le=~"0.5"}[6h]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",route="/api/v1/tenders:batch",status_class!="5xx"}[6h]))
+          )
+      - record: tender:sealing_slow_ratio:rate5m
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",method="POST",route=~"/api/v1/tenders/:tender_id/(rejection|decisions|decisions/:decision_id/approvals|deliverables/:deliverable_id/approval|submissions|submissions/:submission_id/correction)",status_class!="5xx",le=~"10(\\.0)?"}[5m]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",method="POST",route=~"/api/v1/tenders/:tender_id/(rejection|decisions|decisions/:decision_id/approvals|deliverables/:deliverable_id/approval|submissions|submissions/:submission_id/correction)",status_class!="5xx"}[5m]))
+          )
+      - record: tender:sealing_slow_ratio:rate30m
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",method="POST",route=~"/api/v1/tenders/:tender_id/(rejection|decisions|decisions/:decision_id/approvals|deliverables/:deliverable_id/approval|submissions|submissions/:submission_id/correction)",status_class!="5xx",le=~"10(\\.0)?"}[30m]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",method="POST",route=~"/api/v1/tenders/:tender_id/(rejection|decisions|decisions/:decision_id/approvals|deliverables/:deliverable_id/approval|submissions|submissions/:submission_id/correction)",status_class!="5xx"}[30m]))
+          )
+      - record: tender:sealing_slow_ratio:rate1h
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",method="POST",route=~"/api/v1/tenders/:tender_id/(rejection|decisions|decisions/:decision_id/approvals|deliverables/:deliverable_id/approval|submissions|submissions/:submission_id/correction)",status_class!="5xx",le=~"10(\\.0)?"}[1h]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",method="POST",route=~"/api/v1/tenders/:tender_id/(rejection|decisions|decisions/:decision_id/approvals|deliverables/:deliverable_id/approval|submissions|submissions/:submission_id/correction)",status_class!="5xx"}[1h]))
+          )
+      - record: tender:sealing_slow_ratio:rate6h
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",method="POST",route=~"/api/v1/tenders/:tender_id/(rejection|decisions|decisions/:decision_id/approvals|deliverables/:deliverable_id/approval|submissions|submissions/:submission_id/correction)",status_class!="5xx",le=~"10(\\.0)?"}[6h]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",method="POST",route=~"/api/v1/tenders/:tender_id/(rejection|decisions|decisions/:decision_id/approvals|deliverables/:deliverable_id/approval|submissions|submissions/:submission_id/correction)",status_class!="5xx"}[6h]))
+          )
+      - record: tender:sealing_requests:increase1h
+        expr: sum by (domain, service, environment) (increase(platform_http_request_duration_seconds_count{service="tender-service",method="POST",route=~"/api/v1/tenders/:tender_id/(rejection|decisions|decisions/:decision_id/approvals|deliverables/:deliverable_id/approval|submissions|submissions/:submission_id/correction)",status_class!="5xx"}[1h]))
+      - record: tender:sealing_requests:increase6h
+        expr: sum by (domain, service, environment) (increase(platform_http_request_duration_seconds_count{service="tender-service",method="POST",route=~"/api/v1/tenders/:tender_id/(rejection|decisions|decisions/:decision_id/approvals|deliverables/:deliverable_id/approval|submissions|submissions/:submission_id/correction)",status_class!="5xx"}[6h]))
+      - record: tender:exists_slow_ratio:rate5m
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",route="/api/v1/internal/tenants/:tenant_id/tenders/:tender_id/exists",status_class!="5xx",le=~"0.05"}[5m]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",route="/api/v1/internal/tenants/:tenant_id/tenders/:tender_id/exists",status_class!="5xx"}[5m]))
+          )
+      - record: tender:exists_slow_ratio:rate30m
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",route="/api/v1/internal/tenants/:tenant_id/tenders/:tender_id/exists",status_class!="5xx",le=~"0.05"}[30m]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",route="/api/v1/internal/tenants/:tenant_id/tenders/:tender_id/exists",status_class!="5xx"}[30m]))
+          )
+      - record: tender:exists_slow_ratio:rate1h
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",route="/api/v1/internal/tenants/:tenant_id/tenders/:tender_id/exists",status_class!="5xx",le=~"0.05"}[1h]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",route="/api/v1/internal/tenants/:tenant_id/tenders/:tender_id/exists",status_class!="5xx"}[1h]))
+          )
+      - record: tender:exists_slow_ratio:rate6h
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",route="/api/v1/internal/tenants/:tenant_id/tenders/:tender_id/exists",status_class!="5xx",le=~"0.05"}[6h]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",route="/api/v1/internal/tenants/:tenant_id/tenders/:tender_id/exists",status_class!="5xx"}[6h]))
+          )
+      - record: tender:exists_requests:increase1h
+        expr: sum by (domain, service, environment) (increase(platform_http_request_duration_seconds_count{service="tender-service",route="/api/v1/internal/tenants/:tenant_id/tenders/:tender_id/exists",status_class!="5xx"}[1h]))
+      - record: tender:exists_requests:increase6h
+        expr: sum by (domain, service, environment) (increase(platform_http_request_duration_seconds_count{service="tender-service",route="/api/v1/internal/tenants/:tenant_id/tenders/:tender_id/exists",status_class!="5xx"}[6h]))
+      - record: tender:render_slow_ratio:rate5m
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",method="POST",route="/api/v1/tenders/:tender_id/deliverables/:deliverable_id/artifacts",status_class!="5xx",le=~"10(\\.0)?"}[5m]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",method="POST",route="/api/v1/tenders/:tender_id/deliverables/:deliverable_id/artifacts",status_class!="5xx"}[5m]))
+          )
+      - record: tender:render_slow_ratio:rate30m
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",method="POST",route="/api/v1/tenders/:tender_id/deliverables/:deliverable_id/artifacts",status_class!="5xx",le=~"10(\\.0)?"}[30m]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",method="POST",route="/api/v1/tenders/:tender_id/deliverables/:deliverable_id/artifacts",status_class!="5xx"}[30m]))
+          )
+      - record: tender:render_slow_ratio:rate1h
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",method="POST",route="/api/v1/tenders/:tender_id/deliverables/:deliverable_id/artifacts",status_class!="5xx",le=~"10(\\.0)?"}[1h]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",method="POST",route="/api/v1/tenders/:tender_id/deliverables/:deliverable_id/artifacts",status_class!="5xx"}[1h]))
+          )
+      - record: tender:render_slow_ratio:rate6h
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_bucket{service="tender-service",method="POST",route="/api/v1/tenders/:tender_id/deliverables/:deliverable_id/artifacts",status_class!="5xx",le=~"10(\\.0)?"}[6h]))
+            / sum by (domain, service, environment) (rate(platform_http_request_duration_seconds_count{service="tender-service",method="POST",route="/api/v1/tenders/:tender_id/deliverables/:deliverable_id/artifacts",status_class!="5xx"}[6h]))
+          )
+      - record: tender:render_requests:increase1h
+        expr: sum by (domain, service, environment) (increase(platform_http_request_duration_seconds_count{service="tender-service",method="POST",route="/api/v1/tenders/:tender_id/deliverables/:deliverable_id/artifacts",status_class!="5xx"}[1h]))
+      - record: tender:render_requests:increase6h
+        expr: sum by (domain, service, environment) (increase(platform_http_request_duration_seconds_count{service="tender-service",method="POST",route="/api/v1/tenders/:tender_id/deliverables/:deliverable_id/artifacts",status_class!="5xx"}[6h]))
+      - record: tender:document_recorded_slow_ratio:rate5m
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(tender_management_tender_service_document_recorded_seconds_bucket{service="tender-service",le=~"120(\\.0)?"}[5m]))
+            / sum by (domain, service, environment) (rate(tender_management_tender_service_document_recorded_seconds_count{service="tender-service"}[5m]))
+          )
+      - record: tender:document_recorded_slow_ratio:rate30m
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(tender_management_tender_service_document_recorded_seconds_bucket{service="tender-service",le=~"120(\\.0)?"}[30m]))
+            / sum by (domain, service, environment) (rate(tender_management_tender_service_document_recorded_seconds_count{service="tender-service"}[30m]))
+          )
+      - record: tender:document_recorded_slow_ratio:rate1h
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(tender_management_tender_service_document_recorded_seconds_bucket{service="tender-service",le=~"120(\\.0)?"}[1h]))
+            / sum by (domain, service, environment) (rate(tender_management_tender_service_document_recorded_seconds_count{service="tender-service"}[1h]))
+          )
+      - record: tender:document_recorded_slow_ratio:rate6h
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(tender_management_tender_service_document_recorded_seconds_bucket{service="tender-service",le=~"120(\\.0)?"}[6h]))
+            / sum by (domain, service, environment) (rate(tender_management_tender_service_document_recorded_seconds_count{service="tender-service"}[6h]))
+          )
+      - record: tender:deadline_warning_slow_ratio:rate5m
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(tender_management_tender_service_deadline_warning_lag_seconds_bucket{service="tender-service",le=~"900(\\.0)?"}[5m]))
+            / sum by (domain, service, environment) (rate(tender_management_tender_service_deadline_warning_lag_seconds_count{service="tender-service"}[5m]))
+          )
+      - record: tender:deadline_warning_slow_ratio:rate30m
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(tender_management_tender_service_deadline_warning_lag_seconds_bucket{service="tender-service",le=~"900(\\.0)?"}[30m]))
+            / sum by (domain, service, environment) (rate(tender_management_tender_service_deadline_warning_lag_seconds_count{service="tender-service"}[30m]))
+          )
+      - record: tender:deadline_warning_slow_ratio:rate1h
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(tender_management_tender_service_deadline_warning_lag_seconds_bucket{service="tender-service",le=~"900(\\.0)?"}[1h]))
+            / sum by (domain, service, environment) (rate(tender_management_tender_service_deadline_warning_lag_seconds_count{service="tender-service"}[1h]))
+          )
+      - record: tender:deadline_warning_slow_ratio:rate6h
+        expr: |
+          1 - (
+            sum by (domain, service, environment) (rate(tender_management_tender_service_deadline_warning_lag_seconds_bucket{service="tender-service",le=~"900(\\.0)?"}[6h]))
+            / sum by (domain, service, environment) (rate(tender_management_tender_service_deadline_warning_lag_seconds_count{service="tender-service"}[6h]))
+          )
+      - record: tender:event_propagation_slow_ratio:rate5m
+        expr: |
+          1 - (
+            sum by (environment) (rate(platform_event_propagation_seconds_bucket{queue=~"tender-.+-q",le=~"5(\\.0)?"}[5m]))
+            / sum by (environment) (rate(platform_event_propagation_seconds_count{queue=~"tender-.+-q"}[5m]))
+          )
+      - record: tender:event_propagation_slow_ratio:rate30m
+        expr: |
+          1 - (
+            sum by (environment) (rate(platform_event_propagation_seconds_bucket{queue=~"tender-.+-q",le=~"5(\\.0)?"}[30m]))
+            / sum by (environment) (rate(platform_event_propagation_seconds_count{queue=~"tender-.+-q"}[30m]))
+          )
+      - record: tender:event_propagation_slow_ratio:rate1h
+        expr: |
+          1 - (
+            sum by (environment) (rate(platform_event_propagation_seconds_bucket{queue=~"tender-.+-q",le=~"5(\\.0)?"}[1h]))
+            / sum by (environment) (rate(platform_event_propagation_seconds_count{queue=~"tender-.+-q"}[1h]))
+          )
+      - record: tender:event_propagation_slow_ratio:rate6h
+        expr: |
+          1 - (
+            sum by (environment) (rate(platform_event_propagation_seconds_bucket{queue=~"tender-.+-q",le=~"5(\\.0)?"}[6h]))
+            / sum by (environment) (rate(platform_event_propagation_seconds_count{queue=~"tender-.+-q"}[6h]))
+          )
+      - record: tender:dependency_error_ratio:rate10m
+        expr: |
+          sum by (domain, service, environment, dependency) (rate(platform_dependency_request_seconds_count{service="tender-service",outcome="error"}[10m]))
+          / sum by (domain, service, environment, dependency) (rate(platform_dependency_request_seconds_count{service="tender-service"}[10m]))
+      - record: tender:dependency_calls:increase10m
+        expr: sum by (domain, service, environment, dependency) (increase(platform_dependency_request_seconds_count{service="tender-service"}[10m]))
+      - record: tender:approval_total_seconds:p99_30m
+        expr: |
+          histogram_quantile(0.99,
+            sum by (le, domain, service, environment) (rate(tender_management_tender_service_approval_stage_duration_seconds_bucket{service="tender-service",stage="total"}[30m])))
+  - name: tender-slo
+    rules:
+      - alert: TenderAvailabilityFastBurn
+        expr: |
+          tender:availability_error_ratio:rate1h > (14.4 * 0.001)
+          and tender:availability_error_ratio:rate5m > (14.4 * 0.001)
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Tender Service Availability objective is burning its error budget 14.4x too fast ({{ $labels.environment }})"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#slo-availability
+      - alert: TenderAvailabilitySlowBurn
+        expr: |
+          tender:availability_error_ratio:rate6h > (6 * 0.001)
+          and tender:availability_error_ratio:rate30m > (6 * 0.001)
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Tender Service Availability objective is burning its error budget 6x too fast ({{ $labels.environment }})"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#slo-availability
+      - alert: TenderReadLatencyFastBurn
+        expr: |
+          tender:read_slow_ratio:rate1h > (14.4 * 0.01)
+          and tender:read_slow_ratio:rate5m > (14.4 * 0.01)
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Tender Service ReadLatency objective is burning its error budget 14.4x too fast ({{ $labels.environment }})"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#slo-latency
+      - alert: TenderReadLatencySlowBurn
+        expr: |
+          tender:read_slow_ratio:rate6h > (6 * 0.01)
+          and tender:read_slow_ratio:rate30m > (6 * 0.01)
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Tender Service ReadLatency objective is burning its error budget 6x too fast ({{ $labels.environment }})"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#slo-latency
+      - alert: TenderCommandLatencyFastBurn
+        expr: |
+          tender:command_slow_ratio:rate1h > (14.4 * 0.01)
+          and tender:command_slow_ratio:rate5m > (14.4 * 0.01)
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Tender Service CommandLatency objective is burning its error budget 14.4x too fast ({{ $labels.environment }})"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#slo-latency
+      - alert: TenderCommandLatencySlowBurn
+        expr: |
+          tender:command_slow_ratio:rate6h > (6 * 0.01)
+          and tender:command_slow_ratio:rate30m > (6 * 0.01)
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Tender Service CommandLatency objective is burning its error budget 6x too fast ({{ $labels.environment }})"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#slo-latency
+      - alert: TenderDashboardLatencyFastBurn
+        expr: |
+          tender:dashboard_slow_ratio:rate1h > (14.4 * 0.01)
+          and tender:dashboard_slow_ratio:rate5m > (14.4 * 0.01)
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Tender Service DashboardLatency objective is burning its error budget 14.4x too fast ({{ $labels.environment }})"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#slo-latency
+      - alert: TenderDashboardLatencySlowBurn
+        expr: |
+          tender:dashboard_slow_ratio:rate6h > (6 * 0.01)
+          and tender:dashboard_slow_ratio:rate30m > (6 * 0.01)
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Tender Service DashboardLatency objective is burning its error budget 6x too fast ({{ $labels.environment }})"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#slo-latency
+      - alert: TenderApprovalLatencyFastBurn
+        expr: |
+          tender:sealing_slow_ratio:rate1h > (14.4 * 0.01)
+          and tender:sealing_slow_ratio:rate5m > (14.4 * 0.01)
+          and tender:sealing_requests:increase1h >= 20
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Tender Service ApprovalLatency objective is burning its error budget 14.4x too fast ({{ $labels.environment }})"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#approval-latency
+      - alert: TenderApprovalLatencySlowBurn
+        expr: |
+          tender:sealing_slow_ratio:rate6h > (6 * 0.01)
+          and tender:sealing_slow_ratio:rate30m > (6 * 0.01)
+          and tender:sealing_requests:increase6h >= 20
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Tender Service ApprovalLatency objective is burning its error budget 6x too fast ({{ $labels.environment }})"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#approval-latency
+      - alert: TenderExistsLatencyFastBurn
+        expr: |
+          tender:exists_slow_ratio:rate1h > (14.4 * 0.01)
+          and tender:exists_slow_ratio:rate5m > (14.4 * 0.01)
+          and tender:exists_requests:increase1h >= 20
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Tender Service ExistsLatency objective is burning its error budget 14.4x too fast ({{ $labels.environment }})"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#slo-latency
+      - alert: TenderExistsLatencySlowBurn
+        expr: |
+          tender:exists_slow_ratio:rate6h > (6 * 0.01)
+          and tender:exists_slow_ratio:rate30m > (6 * 0.01)
+          and tender:exists_requests:increase6h >= 20
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Tender Service ExistsLatency objective is burning its error budget 6x too fast ({{ $labels.environment }})"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#slo-latency
+      - alert: TenderRenderLatencyFastBurn
+        expr: |
+          tender:render_slow_ratio:rate1h > (14.4 * 0.01)
+          and tender:render_slow_ratio:rate5m > (14.4 * 0.01)
+          and tender:render_requests:increase1h >= 20
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Tender Service RenderLatency objective is burning its error budget 14.4x too fast ({{ $labels.environment }})"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#slo-latency
+      - alert: TenderRenderLatencySlowBurn
+        expr: |
+          tender:render_slow_ratio:rate6h > (6 * 0.01)
+          and tender:render_slow_ratio:rate30m > (6 * 0.01)
+          and tender:render_requests:increase6h >= 20
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Tender Service RenderLatency objective is burning its error budget 6x too fast ({{ $labels.environment }})"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#slo-latency
+      - alert: TenderDocumentRecordingFastBurn
+        expr: |
+          tender:document_recorded_slow_ratio:rate1h > (14.4 * 0.01)
+          and tender:document_recorded_slow_ratio:rate5m > (14.4 * 0.01)
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Tender Service DocumentRecording objective is burning its error budget 14.4x too fast ({{ $labels.environment }})"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#document-recording
+      - alert: TenderDocumentRecordingSlowBurn
+        expr: |
+          tender:document_recorded_slow_ratio:rate6h > (6 * 0.01)
+          and tender:document_recorded_slow_ratio:rate30m > (6 * 0.01)
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Tender Service DocumentRecording objective is burning its error budget 6x too fast ({{ $labels.environment }})"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#document-recording
+      - alert: TenderDeadlineWarningLagFastBurn
+        expr: |
+          tender:deadline_warning_slow_ratio:rate1h > (14.4 * 0.01)
+          and tender:deadline_warning_slow_ratio:rate5m > (14.4 * 0.01)
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Tender Service DeadlineWarningLag objective is burning its error budget 14.4x too fast ({{ $labels.environment }})"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#deadline-job
+      - alert: TenderDeadlineWarningLagSlowBurn
+        expr: |
+          tender:deadline_warning_slow_ratio:rate6h > (6 * 0.01)
+          and tender:deadline_warning_slow_ratio:rate30m > (6 * 0.01)
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Tender Service DeadlineWarningLag objective is burning its error budget 6x too fast ({{ $labels.environment }})"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#deadline-job
+      - alert: TenderEventPropagationFastBurn
+        expr: |
+          tender:event_propagation_slow_ratio:rate1h > (14.4 * 0.01)
+          and tender:event_propagation_slow_ratio:rate5m > (14.4 * 0.01)
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Tender Service EventPropagation objective is burning its error budget 14.4x too fast ({{ $labels.environment }})"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#outbox-stuck
+      - alert: TenderEventPropagationSlowBurn
+        expr: |
+          tender:event_propagation_slow_ratio:rate6h > (6 * 0.01)
+          and tender:event_propagation_slow_ratio:rate30m > (6 * 0.01)
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Tender Service EventPropagation objective is burning its error budget 6x too fast ({{ $labels.environment }})"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#outbox-stuck
+  - name: tender-integrity
+    rules:
+      - alert: TenderEvidenceChainBroken
+        expr: |
+          max by (domain, service, environment) (max_over_time(tender_management_tender_service_chain_verification_broken{service="tender-service"}[25h])) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: "Evidence-chain verification found a broken chain"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#chain-break-triage
+      - alert: TenderChainAppendRefused
+        expr: |
+          sum by (domain, service, environment) (increase(tender_management_tender_service_chain_append_refusals_total{service="tender-service"}[15m])) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The database refused an evidence append; the request answered 500"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#chain-break-triage
+      - alert: TenderEvidenceDefaultPartitionUsed
+        expr: |
+          max by (domain, service, environment) (tender_management_tender_service_evidence_default_partition_rows{service="tender-service"}) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: "Rows sit in the default partition of evidence_log; a monthly partition is missing"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#evidence-default-partition
+      - alert: TenderArtifactDurabilityMismatch
+        expr: |
+          max by (domain, service, environment, check) (max_over_time(tender_management_tender_service_durability_mismatches{service="tender-service"}[25h])) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: "A sealed object failed the durability check {{ $labels.check }}"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#artifact-durability
+      - alert: TenderCrossTenantViolation
+        expr: |
+          sum by (domain, service, environment) (increase(tender_management_tender_service_security_events_total{service="tender-service",event="tenancy_violation"}[5m])) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: "A cross-tenant access was refused by row-level security or the tenant checks"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#cross-tenant-violation
+      - alert: TenderKeyStoreUnavailable
+        expr: |
+          tender:dependency_error_ratio:rate10m{dependency="openbao"} > 0.5
+          and tender:dependency_calls:increase10m{dependency="openbao"} >= 10
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "More than half of the calls to the transit engine fail"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#key-store-restore-and-custody
+      - alert: TenderErasureKeyMissing
+        expr: |
+          sum by (domain, service, environment) (increase(tender_management_tender_service_decrypt_failures_total{service="tender-service",reason="key_missing"}[10m])) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: "A tenant erasure key is missing from the transit engine"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#key-store-restore-and-custody
+      - alert: TenderErasureKeyFoundAfterDestruction
+        expr: |
+          sum by (domain, service, environment) (increase(tender_management_tender_service_destroyed_keys_found_total{service="tender-service"}[26h])) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: "The destruction reconciler found a destroyed erasure key present again"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#key-store-restore-and-custody
+      - alert: TenderApprovalOrphanSealedObjects
+        expr: |
+          max by (domain, service, environment) (max_over_time(tender_management_tender_service_approval_orphan_sealed_objects{service="tender-service"}[25h])) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The durability reconciler found sealed objects older than 24 hours with no evidence entry"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#signing-failure
+  - name: tender-jobs
+    rules:
+      - alert: TenderDeadlineJobStale
+        expr: |
+          (time() - max by (domain, service, environment, cronjob) (tender_management_tender_service_job_last_success_timestamp_seconds{service="tender-service",cronjob=~"deadline|deadline_daily"}))
+          > on (domain, service, environment, cronjob) max by (domain, service, environment, cronjob) (tender_management_tender_service_job_stale_after_seconds{service="tender-service",cronjob=~"deadline|deadline_daily"})
+        labels:
+          severity: page
+        annotations:
+          summary: "The deadline CronJob {{ $labels.cronjob }} has not succeeded within its interval"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#deadline-job
+      - alert: TenderEvidenceVerificationStale
+        expr: |
+          (time() - max by (domain, service, environment, cronjob) (tender_management_tender_service_job_last_success_timestamp_seconds{service="tender-service",cronjob=~"chain_verification|chain_verification_full|tenant_checkpoint"}))
+          > on (domain, service, environment, cronjob) max by (domain, service, environment, cronjob) (tender_management_tender_service_job_stale_after_seconds{service="tender-service",cronjob=~"chain_verification|chain_verification_full|tenant_checkpoint"})
+        labels:
+          severity: page
+        annotations:
+          summary: "The integrity CronJob {{ $labels.cronjob }} has not succeeded within its interval"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#chain-break-triage
+      - alert: TenderJobStale
+        expr: |
+          (time() - max by (domain, service, environment, cronjob) (tender_management_tender_service_job_last_success_timestamp_seconds{service="tender-service",cronjob!="",cronjob!~"deadline|deadline_daily|chain_verification|chain_verification_full|tenant_checkpoint"}))
+          > on (domain, service, environment, cronjob) max by (domain, service, environment, cronjob) (tender_management_tender_service_job_stale_after_seconds{service="tender-service",cronjob!="",cronjob!~"deadline|deadline_daily|chain_verification|chain_verification_full|tenant_checkpoint"})
+          or
+          (time() - max by (domain, service, environment, workload) (tender_management_tender_service_job_last_success_timestamp_seconds{service="tender-service",workload!=""}))
+          > on (domain, service, environment, workload) max by (domain, service, environment, workload) (tender_management_tender_service_job_stale_after_seconds{service="tender-service",workload!=""})
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The CronJob or loop {{ $labels.cronjob }}{{ $labels.workload }} has not succeeded within its interval"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#job-stale
+      - alert: TenderCronJobRunFailed
+        expr: |
+          max by (namespace, job_name) (kube_job_status_failed{namespace="tender-app",job_name=~"tender-service-.+"}) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Kubernetes reports the failed Job {{ $labels.job_name }} of a Tender CronJob, the second signal beside the pushed last-success time"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#job-stale
+      - alert: TenderLoopStalled
+        expr: |
+          (time() - min by (domain, service, environment, workload) (tender_management_tender_service_loop_last_tick_timestamp_seconds{service="tender-service"})) > 45
+        for: 30s
+        labels:
+          severity: ticket
+        annotations:
+          summary: "A 15-second loop ({{ $labels.workload }}) has not ticked for 45 seconds on at least one API pod"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#job-stale
+      - alert: TenderJobNeverSucceeded
+        expr: |
+          (
+            time() - min by (domain, service, environment, cronjob) (min_over_time(timestamp(tender_management_tender_service_job_interval_seconds{service="tender-service",cronjob!=""})[15d:15m]))
+            > on (domain, service, environment, cronjob) 2 * max by (domain, service, environment, cronjob) (tender_management_tender_service_job_interval_seconds{service="tender-service",cronjob!=""})
+          )
+          unless on (domain, service, environment, cronjob)
+          max by (domain, service, environment, cronjob) (tender_management_tender_service_job_last_success_timestamp_seconds{service="tender-service",cronjob!=""})
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The CronJob {{ $labels.cronjob }} has pushed run metrics for more than twice its interval and has never succeeded"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#job-stale
+      - alert: TenderLoopLagging
+        expr: |
+          max by (domain, service, environment, workload) (tender_management_tender_service_loop_backlog{service="tender-service"}) > 0
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The loop {{ $labels.workload }} has ended its passes with due items left for 15 minutes"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#loop-lagging
+      - alert: TenderShardStale
+        expr: |
+          (time() - max by (domain, service, environment, cronjob, shard) (tender_management_tender_service_shard_last_success_timestamp_seconds{service="tender-service",cronjob="durability_reconciler"})) > 93600
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Shard {{ $labels.shard }} of {{ $labels.cronjob }} has not succeeded for 26 hours"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#job-stale
+      - alert: TenderPodRestarting
+        expr: |
+          sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace="tender-app",container=~"tender-service|tender-worker"}[30m])) > 3
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The Tender Service API or worker pod {{ $labels.pod }} restarted its container more than 3 times in 30 minutes"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#pod-restarting
+      - alert: TenderTerminalFailuresOpen
+        expr: |
+          max by (domain, service, environment, operation) (tender_management_tender_service_terminal_failure_oldest_age_seconds{service="tender-service"}) > 900
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Terminal-failure records of {{ $labels.operation }} have been open for more than 15 minutes"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#terminal-failure-replay
+      - alert: TenderRestoreHoldOn
+        expr: |
+          max by (domain, service, environment) (tender_management_tender_service_restore_hold{service="tender-service"}) == 1
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The service runs with RESTORE_HOLD set; user routes answer 503"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#restore-and-reconciliation
+  - name: tender-messaging
+    rules:
+      - alert: TenderOutboxStuck
+        expr: |
+          max by (domain, service, environment) (platform_outbox_oldest_pending_age_seconds{service="tender-service"}) > 300
+        for: 1m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The oldest unpublished Tender event is older than 5 minutes"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#outbox-stuck
+      - alert: TenderDeadLetters
+        expr: |
+          max by (domain, service, environment, queue) (platform_dlq_depth{service="tender-service"}) > 0
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Messages wait in the dead-letter queue of {{ $labels.queue }}"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#dlq-drain
+      - alert: TenderDeadLetterAging
+        expr: |
+          max by (domain, service, environment, queue) (tender_management_tender_service_dlq_oldest_age_seconds{service="tender-service"}) > 172800
+        labels:
+          severity: page
+        annotations:
+          summary: "The oldest dead-letter message of {{ $labels.queue }} is older than 2 days; the queue keeps messages 4 days"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#dlq-drain
+      - alert: TenderInboundBacklog
+        expr: |
+          max by (domain, service, environment, queue) (platform_queue_depth{service="tender-service"}) > 1000
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "More than 1,000 messages wait on {{ $labels.queue }}"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#dlq-drain
+  - name: tender-peers
+    rules:
+      - alert: TenderPeerDegraded
+        expr: |
+          tender:dependency_error_ratio:rate10m{dependency!="openbao"} > 0.5
+          and tender:dependency_calls:increase10m{dependency!="openbao"} >= 20
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "More than half of the calls to {{ $labels.dependency }} fail"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#peer-outage
+      - alert: TenderPeerIdentityRefused
+        expr: |
+          sum by (domain, service, environment, dependency, code) (increase(tender_management_tender_service_peer_unmapped_errors_total{service="tender-service"}[10m])) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $labels.dependency }} answered an unmapped code {{ $labels.code }}; the service may be sending the wrong identity"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#peer-identity
+      - alert: TenderDomainProfileDegraded
+        expr: |
+          sum by (domain, service, environment) (increase(tender_management_tender_service_cache_requests_total{service="tender-service",family="profile",result="stale"}[15m])) > 0
+          or tender:dependency_error_ratio:rate10m{dependency="domain-profile"} > 0.2
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The Domain Profile is served past its soft expiry or resolution is failing"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#domain-profile-degraded
+      - alert: TenderApprovalStagesOverBudget
+        expr: |
+          tender:approval_total_seconds:p99_30m > 8
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The p99 of the approval call is above 8 seconds of its 10 second budget"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#approval-latency
+      - alert: TenderGenerationSilent
+        expr: |
+          max by (domain, service, environment) (tender_management_tender_service_automation_runs_quiet{service="tender-service"}) > 0
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Automation runs have had no generation event past their expected bound"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#generation-silent
+      - alert: TenderGatewayMarkingMissing
+        expr: |
+          sum by (domain, service, environment) (increase(tender_management_tender_service_security_events_total{service="tender-service",event=~"fresh_auth_refused|caller_not_admitted"}[1h])) > 5
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Fresh-authentication or caller-admission refusals suggest a gateway or mesh configuration fault"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#peer-identity
+  - name: tender-privacy
+    rules:
+      - alert: TenderErasureRequestStuck
+        expr: |
+          max by (domain, service, environment) (tender_management_tender_service_erasure_oldest_pending_age_seconds{service="tender-service"}) > 86400
+        labels:
+          severity: ticket
+        annotations:
+          summary: "An erasure request has been pending for more than 24 hours"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#erasure-request
+      - alert: TenderDepartureStuck
+        expr: |
+          max by (domain, service, environment, step) (tender_management_tender_service_departure_step_age_seconds{service="tender-service"}) > 86400
+        labels:
+          severity: ticket
+        annotations:
+          summary: "A tenant departure's {{ $labels.step }} has not finished within 24 hours"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#tenant-departure
+      - alert: TenderPurgeBacklog
+        expr: |
+          max by (domain, service, environment) (tender_management_tender_service_purge_oldest_due_age_seconds{service="tender-service"}) > 604800
+        labels:
+          severity: ticket
+        annotations:
+          summary: "A Tender has been due for purge for more than 7 days"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#purge-backlog

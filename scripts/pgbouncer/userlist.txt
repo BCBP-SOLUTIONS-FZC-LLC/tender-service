@@ -1,0 +1,6 @@
+"tender_app" "devpassword"
+"tender_loop" "devpassword"
+"tender_system" "devpassword"
+"tender_purge" "devpassword"
+"tender_relay" "devpassword"
+"postgres" "devpassword"

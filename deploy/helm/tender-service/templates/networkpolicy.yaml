@@ -1,0 +1,225 @@
+{{- /*
+NetworkPolicies of LLD §17.11: a default deny for every pod labelled
+tender-service, tender-worker or tender-departure, then one allow policy per
+workload. Ingress: the API from its callers and the metrics scraper, the
+worker from the metrics scraper only, the jobs and the migration Job from
+nothing. Egress follows the §17.11 table through mesh.peers[].workloads.
+*/ -}}
+{{- define "tender.np.peer" -}}
+- namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: {{ .namespace }}
+  podSelector:
+    matchLabels:
+      {{- toYaml .podLabels | nindent 6 }}
+{{- end }}
+
+{{- define "tender.np.cidrs" -}}
+{{- range . }}
+- ipBlock:
+    cidr: {{ . }}
+{{- end }}
+{{- end }}
+
+{{- /* Egress every workload needs: DNS, istiod, the pooler, the cache, the
+AWS VPC endpoints and the trace collector. Takes (dict "root" $ "cache" bool). */ -}}
+{{- define "tender.np.commonEgress" -}}
+{{- $n := .root.Values.network }}
+- to:
+    {{- include "tender.np.peer" $n.dns | nindent 4 }}
+  ports:
+    - { port: 53, protocol: UDP }
+    - { port: 53, protocol: TCP }
+- to:
+    {{- include "tender.np.peer" $n.istiod | nindent 4 }}
+  ports:
+    - { port: 15012, protocol: TCP }
+{{- with $n.egressCidrs.database }}
+- to:
+    {{- include "tender.np.cidrs" . | nindent 4 }}
+  ports:
+    - { port: 6432, protocol: TCP }
+{{- end }}
+{{- if .cache }}
+{{- with $n.egressCidrs.cache }}
+- to:
+    {{- include "tender.np.cidrs" . | nindent 4 }}
+  ports:
+    - { port: 6379, protocol: TCP }
+{{- end }}
+{{- end }}
+{{- with $n.egressCidrs.awsEndpoints }}
+- to:
+    {{- include "tender.np.cidrs" . | nindent 4 }}
+  ports:
+    - { port: 443, protocol: TCP }
+{{- end }}
+- to:
+    {{- include "tender.np.peer" $n.traceCollector | nindent 4 }}
+  ports:
+    - { port: 4317, protocol: TCP }
+{{- end }}
+
+{{- /* Egress to the mesh peers a workload calls, and to the timestamp
+service through the egress gateway. Takes (dict "root" $ "workload" w "isJob" bool "timestamp" bool). */ -}}
+{{- define "tender.np.peerEgress" -}}
+{{- $ctx := . }}
+{{- range .root.Values.mesh.peers }}
+{{- if include "tender.peerServes" (dict "peer" . "workload" $ctx.workload "isJob" $ctx.isJob) }}
+- to:
+    {{- include "tender.np.peer" (dict "namespace" .namespace "podLabels" (dict "app.kubernetes.io/name" .podLabel)) | nindent 4 }}
+  ports:
+    - { port: {{ .port }}, protocol: TCP }
+{{- end }}
+{{- end }}
+{{- if .timestamp }}
+- to:
+    {{- include "tender.np.peer" .root.Values.network.egressGateway | nindent 4 }}
+  ports:
+    - { port: 443, protocol: TCP }
+{{- end }}
+{{- end }}
+
+{{- /* Ingress from one caller principal "<namespace>/<sa>" with its pod labels. */ -}}
+{{- define "tender.np.caller" -}}
+{{- $ns := index (splitList "/" .principal) 0 }}
+- namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: {{ $ns }}
+  {{- with .podLabels }}
+  podSelector:
+    matchLabels:
+      {{- toYaml . | nindent 6 }}
+  {{- end }}
+{{- end }}
+
+{{- $callers := .Values.mesh.callers }}
+{{- $callerPods := .Values.network.callerPodLabels }}
+{{- /* Workloads that reach the timestamp service (§17.11). */ -}}
+{{- $timestampJobs := list "decision_step" "tenant_checkpoint" "departure" }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tender-default-deny
+  labels:
+    {{- include "tender.commonLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [tender-service, tender-worker, tender-departure]
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tender-service-api
+  labels:
+    {{- include "tender.commonLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "tender.apiSelector" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    {{- $apiCallers := list }}
+    {{- range $key := list "gateway" "delegation" "notification" "mailIntake" "operator" "companyRecords" "tenderReporting" }}
+    {{- if index $callers $key }}
+    {{- $apiCallers = append $apiCallers $key }}
+    {{- end }}
+    {{- end }}
+    {{- if $apiCallers }}
+    - from:
+        {{- range $apiCallers }}
+        {{- include "tender.np.caller" (dict "principal" (index $callers .) "podLabels" (index $callerPods .)) | nindent 8 }}
+        {{- end }}
+      ports:
+        - { port: 8080, protocol: TCP }
+    {{- end }}
+    {{- if $callers.metricsScraper }}
+    - from:
+        {{- include "tender.np.caller" (dict "principal" $callers.metricsScraper "podLabels" $callerPods.metricsScraper) | nindent 8 }}
+      ports:
+        - { port: 9090, protocol: TCP }
+    {{- end }}
+  egress:
+    {{- include "tender.np.commonEgress" (dict "root" . "cache" true) | nindent 4 }}
+    {{- include "tender.np.peerEgress" (dict "root" . "workload" "api" "isJob" false "timestamp" true) | nindent 4 }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tender-worker
+  labels:
+    {{- include "tender.commonLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "tender.workerSelector" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    {{- if $callers.metricsScraper }}
+    - from:
+        {{- include "tender.np.caller" (dict "principal" $callers.metricsScraper "podLabels" $callerPods.metricsScraper) | nindent 8 }}
+      ports:
+        - { port: 9090, protocol: TCP }
+    {{- end }}
+  egress:
+    {{- include "tender.np.commonEgress" (dict "root" . "cache" true) | nindent 4 }}
+    {{- include "tender.np.peerEgress" (dict "root" . "workload" "worker" "isJob" false "timestamp" false) | nindent 4 }}
+{{- range $name := keys .Values.cronjobs | sortAlpha }}
+{{- $cj := index $.Values.cronjobs $name }}
+{{- if $cj.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tender-job-{{ include "tender.jobKebab" $name }}
+  labels:
+    {{- include "tender.commonLabels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: job
+      tender.bcbp-solutions.com/job: {{ include "tender.jobKebab" $name }}
+  policyTypes: [Ingress, Egress]
+  egress:
+    {{- include "tender.np.commonEgress" (dict "root" $ "cache" true) | nindent 4 }}
+    {{- include "tender.np.peerEgress" (dict "root" $ "workload" $name "isJob" true "timestamp" (has $name $timestampJobs)) | nindent 4 }}
+    - to:
+        {{- include "tender.np.peer" $.Values.network.pushgateway | nindent 8 }}
+      ports:
+        - { port: {{ $.Values.network.pushgateway.port }}, protocol: TCP }
+{{- end }}
+{{- end }}
+---
+# The migration Job connects to PostgreSQL directly on 5432 (§17.4 rule 2).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tender-migrate
+  labels:
+    {{- include "tender.commonLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: tender-service
+      app.kubernetes.io/component: migrate
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        {{- include "tender.np.peer" .Values.network.dns | nindent 8 }}
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+    - to:
+        {{- include "tender.np.peer" .Values.network.istiod | nindent 8 }}
+      ports:
+        - { port: 15012, protocol: TCP }
+    {{- with .Values.network.egressCidrs.database }}
+    - to:
+        {{- include "tender.np.cidrs" . | nindent 8 }}
+      ports:
+        - { port: 5432, protocol: TCP }
+    {{- end }}

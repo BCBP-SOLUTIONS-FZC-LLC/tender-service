@@ -1,0 +1,17 @@
+# Changelog
+
+All notable changes are listed here, newest first. Versions follow `VERSIONING.md`.
+
+## Unreleased
+
+### Added
+
+- Service skeleton:
+  - four binaries: server, worker, reconciler and migrate;
+  - configuration per LLD §17.7, with secrets read from mounted files;
+  - probes and RFC 9457 problem responses;
+  - the error catalogue of LLD Appendix A;
+  - route registration by phase, with parity tests against the OpenAPI file;
+  - Makefile, CI workflows, Helm chart and local Docker Compose stack.
+- Initial schema: one migration with all 47 tables, triggers, the legal-move table, roles, forced row-level security and the claim functions. The events library's outbox and inbox tables are created before it. Includes a database test suite on PostgreSQL 18.
+- sqlc query packages for each of the six modules, generated from the 374 verified LLD queries.

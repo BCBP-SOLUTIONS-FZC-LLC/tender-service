@@ -1,0 +1,51 @@
+{{- /*
+One VirtualService and one DestinationRule per peer host, exported only to
+this namespace (LLD §17.10 rule 3, §16.1.3 rule 12, §16.1.4). The mesh never
+retries Tender's outbound calls (retries.attempts 0): a retry happens only
+where §16.1.3 allows it, in the service. Outlier detection and the connection
+pool break the circuit per upstream; the service keeps no breaker of its own.
+*/ -}}
+{{- if .Values.mesh.enabled }}
+{{- $o := .Values.mesh.outlier }}
+{{- $p := .Values.mesh.connectionPool }}
+{{- range .Values.mesh.peers }}
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: tender-peer-{{ .name }}
+  labels:
+    {{- include "tender.commonLabels" $ | nindent 4 }}
+spec:
+  hosts: [{{ .host | quote }}]
+  exportTo: ["."]
+  http:
+    - route:
+        - destination:
+            host: {{ .host | quote }}
+            port:
+              number: {{ .port }}
+      retries:
+        attempts: 0
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: tender-peer-{{ .name }}
+  labels:
+    {{- include "tender.commonLabels" $ | nindent 4 }}
+spec:
+  host: {{ .host | quote }}
+  exportTo: ["."]
+  trafficPolicy:
+    connectionPool:
+      http:
+        http2MaxRequests: {{ $p.maxConcurrentRequests }}
+        http1MaxPendingRequests: {{ $p.maxPendingRequests }}
+    outlierDetection:
+      consecutive5xxErrors: {{ $o.consecutive5xxErrors }}
+      interval: {{ $o.interval }}
+      baseEjectionTime: {{ $o.baseEjectionTime }}
+      maxEjectionPercent: {{ $o.maxEjectionPercent }}
+{{- end }}
+{{- end }}

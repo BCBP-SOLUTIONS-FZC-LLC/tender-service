@@ -1,0 +1,279 @@
+// Tender Service schema: Commercial Records
+// Generated from the same definition as the LLD column tables. Every id is an
+// application-generated UUIDv7. Tenant id, record_version, created_at and updated_at are
+// listed on each table. Foreign keys to tables of other modules appear as comments.
+
+Enum tender_state {
+  received
+  assessing
+  rejected
+  declined
+  active
+  submitted
+  won
+  contracted
+  lost
+  lapsed
+  withdrawn
+  on_hold
+}
+
+Enum invitation_status {
+  invited
+  acknowledged
+  declined
+  offer_received
+  late
+  no_response
+  withdrawn
+}
+
+Enum security_kind {
+  bid_bond
+  performance_bond
+  advance_payment_guarantee
+  retention_bond
+  insurance_certificate
+}
+
+Enum security_status {
+  requested
+  received
+  submitted
+  extension_requested
+  extended
+  released
+  expired
+  cancelled
+}
+
+Enum library_kind {
+  cv
+  certificate
+  financial_statement
+  project_sheet
+  policy
+  standing_qualification
+  approved_answer
+}
+
+Enum compliance_statement {
+  complies
+  deviates
+  clarifies
+}
+
+Table client_copy {
+  id uuid [pk, note: "The client's id in the Company Records Service."]
+  tenant_id uuid [not null, note: "RLS boundary."]
+  name text [not null]
+  kind text [not null, note: "owner or consultant."]
+  packaging_rules jsonb [note: "The client's Client Packaging rule set: file names, folder hierarchy, file-size limits, required formats and required client forms (§2.13.9). NULL when the client has none."]
+  archived_at timestamptz [note: "Set while the client is archived. A copy row is never deleted while the tenant is active."]
+  source_version bigint [not null, note: "The record version in the Company Records Service. A change applies only when it is higher than the stored value within one restore epoch."]
+  restore_epoch int [not null, note: "The Company Records Service restore epoch the row was written under. A higher epoch replaces the whole copy from the mesh-only records read (§6.3.3)."]
+  record_version bigint [not null, default: 1, note: "Optimistic-lock token, bumped by trigger."]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`, note: "Bumped by trigger."]
+}
+
+Table vendor_copy {
+  id uuid [pk, note: "The vendor's id in the Company Records Service."]
+  tenant_id uuid [not null, note: "RLS boundary."]
+  name text [not null]
+  client_approvals jsonb [not null, default: '{}', note: "Client id to approved, not_approved or pending_prequalification."]
+  prequalified_until date [note: "End of the vendor's own prequalification. NULL when none."]
+  prequalification_document_ids uuid[] [not null, default: '{}', note: "The tenant-level document versions that support the prequalification."]
+  archived_at timestamptz [note: "Set while the vendor is archived. A copy row is never deleted while the tenant is active."]
+  source_version bigint [not null, note: "The record version in the Company Records Service. A change applies only when it is higher than the stored value within one restore epoch."]
+  restore_epoch int [not null, note: "The Company Records Service restore epoch the row was written under. A higher epoch replaces the whole copy from the mesh-only records read (§6.3.3)."]
+  record_version bigint [not null, default: 1, note: "Optimistic-lock token, bumped by trigger."]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`, note: "Bumped by trigger."]
+}
+
+Table invitation {
+  id uuid [pk]
+  tenant_id uuid [not null, note: "RLS boundary."]
+  package_id uuid [not null, note: "package. RESTRICT."]
+  vendor_id uuid [not null, note: "vendor_copy. RESTRICT."]
+  round int [not null, note: "The package round the invitation belongs to. CHECK > 0."]
+  status invitation_status [not null, default: 'invited', note: "withdrawn when the company withdraws the invitation, the vendor withdraws its offer or the Package is abandoned."]
+  withdrawn_reason text [note: "company_withdrew, vendor_withdrew or package_abandoned. Set when status is withdrawn."]
+  issued_submission_id uuid [note: "The vendor-package submission that issued it. RESTRICT."]
+  offer_amount numeric(18,2) [note: "The vendor's offer, entered by Procurement."]
+  offer_currency char(3) [note: "ISO 4217. Set with offer_amount."]
+  selected_at timestamptz [note: "Set when the vendor is selected for the package round."]
+  record_version bigint [not null, default: 1, note: "Optimistic-lock token, bumped by trigger."]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`, note: "Bumped by trigger."]
+
+  indexes {
+    (package_id, vendor_id, round) [unique]
+  }
+}
+
+Table security_record {
+  id uuid [pk]
+  tenant_id uuid [not null, note: "RLS boundary."]
+  tender_id uuid [not null, note: "tender. RESTRICT."]
+  kind security_kind [not null]
+  status security_status [not null, default: 'requested', note: "cancelled when a request is no longer needed or was entered in error. Only a requested record can be cancelled."]
+  amount numeric(18,2)
+  currency char(3) [note: "ISO 4217. Set with amount."]
+  beneficiary text [note: "The organisation the instrument protects."]
+  issuer text [note: "The issuing bank or insurer."]
+  required_form text [note: "The form the client requires."]
+  valid_until date [note: "The instrument's validity end. Moves only when the issuer's amendment is filed."]
+  required_until date [note: "The date the instrument must cover. NULL for a bid security, which covers the offer's validity end."]
+  due_on date [note: "The date a post-award instrument is due."]
+  returnable_key text [note: "The Key Tender Information returnable a bid bond answers."]
+  document_version_id uuid [note: "The filed instrument. RESTRICT."]
+  release_due boolean [not null, default: false, note: "Set when a loss, lapse, withdrawal or letter of award marks a bid bond for release."]
+  job_lease_until timestamptz [note: "Claim lease of the deadline job's expiry pass. Set by the expiry claim, cleared by the expiry transaction. The warning and coverage-gap passes read without a lease. A lease-only change raises no record_version."]
+  record_version bigint [not null, default: 1, note: "Optimistic-lock token, bumped by trigger."]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`, note: "Bumped by trigger."]
+}
+
+Table pricing_handoff {
+  id uuid [pk]
+  tenant_id uuid [not null, note: "RLS boundary."]
+  tender_id uuid [not null, note: "tender. RESTRICT."]
+  sent_at timestamptz [not null]
+  sent_by_subject_id uuid [not null]
+  kti_version_id uuid [not null, note: "kti_version whose commercial terms were sent. RESTRICT."]
+  vendor_prices jsonb [not null, default: '[]', note: "The selected vendor price per package at send time: package id, amount, currency."]
+  bundle_object_key text [not null, note: "The stored pricing package."]
+  bundle_hash text [not null]
+  returned_at timestamptz [note: "When the priced result was uploaded. NULL until then."]
+  priced_deliverable_id uuid [note: "deliverable. The priced bill of quantities Deliverable that received the result. RESTRICT."]
+  direct_cost numeric(18,2)
+  indirect_cost numeric(18,2)
+  risk_cost numeric(18,2)
+  currency char(3) [note: "ISO 4217. Set with the costs."]
+  record_version bigint [not null, default: 1, note: "Optimistic-lock token, bumped by trigger."]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`, note: "Bumped by trigger."]
+}
+
+Table library_item_copy {
+  id uuid [pk, note: "The library item version's id in the Company Records Service. Citations hold it."]
+  tenant_id uuid [not null, note: "RLS boundary."]
+  item_id uuid [not null, note: "Identity of the item. Every version shares it."]
+  version_no int [not null, note: "CHECK > 0."]
+  kind library_kind [not null]
+  client_id uuid [note: "The client of a standing qualification. No foreign key: copies arrive in any order."]
+  valid_until date [note: "The validity end, where one applies."]
+  review_by date [note: "The review date set when there is no validity end."]
+  document_version_ids uuid[] [not null, default: '{}', note: "The tenant-level document versions behind the version."]
+  retired boolean [not null, default: false, note: "True on a version that retires the item. The item is retired when its highest version that is not withdrawn has true."]
+  withdrawn_at timestamptz [note: "Set when a resynchronisation after a Company Records restore no longer returns the version. A withdrawn version cannot be cited, and the current version of an item is its highest version that is not withdrawn. Cleared when a later epoch returns it."]
+  restore_epoch int [not null, note: "The Company Records Service restore epoch the row was written under. A higher epoch replaces the whole copy from the mesh-only records read (§6.3.3)."]
+  record_version bigint [not null, default: 1, note: "Optimistic-lock token, bumped by trigger."]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`, note: "Bumped by trigger."]
+
+  indexes {
+    (item_id, version_no) [unique]
+  }
+}
+
+Table compliance_item {
+  id uuid [pk]
+  tenant_id uuid [not null, note: "RLS boundary."]
+  tender_id uuid [not null, note: "tender. RESTRICT."]
+  from_contract_review boolean [not null, default: false, note: "True for a clause deviation recorded in the contract review."]
+  field_key text [note: "The Key Tender Information field the item relates to."]
+  package_id uuid [note: "package. RESTRICT."]
+  statement compliance_statement [not null]
+  position_result text [note: "For a contract-review item: within_accepted, within_fallback or beyond, against the company's standard position."]
+  handling text [note: "For a deviation: accept, qualify or clarify."]
+  section_id uuid [note: "section. Where the offer answers the item. RESTRICT."]
+  clarification_item_id uuid [note: "clarification_item. Set when the handling is clarify. RESTRICT."]
+  recorded_by_subject_id uuid [not null]
+  withdrawn_at timestamptz [note: "Set when the item is removed from the matrix or the contract review. Cleared when the withdrawal is undone."]
+  withdrawn_by_subject_id uuid [note: "Set with withdrawn_at."]
+  protected text [not null, note: "Transit ciphertext holding the requirement, the company's statement and any qualification wording."]
+  record_version bigint [not null, default: 1, note: "Optimistic-lock token, bumped by trigger."]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`, note: "Bumped by trigger."]
+}
+
+Table tender_outcome {
+  id uuid [pk]
+  tenant_id uuid [not null, note: "RLS boundary."]
+  tender_id uuid [not null, note: "Names the Tender. No foreign key, so the row outlives it."]
+  chain_seq bigint [not null, note: "Sequence of the Tender chain's last entry appended in the transaction that last wrote the row. The Tender Reporting Service orders the record by it."]
+  client_id uuid [note: "client_copy. RESTRICT."]
+  sector text
+  region text
+  final_state tender_state [not null, note: "won or a terminal state. Moves from won to contracted or to withdrawn."]
+  submitted_at timestamptz [note: "The first main offer's sent time. NULL when nothing was submitted."]
+  closed_on date [not null, note: "The award date, or the date of the terminal move."]
+  reason_category text [note: "The Domain-defined category of the loss, decline or award reason."]
+  estimated_value numeric(18,2)
+  awarded_value numeric(18,2)
+  currency char(3) [note: "ISO 4217. Set with either value."]
+  bid_cost_hours numeric(9,2)
+  bid_cost_amount numeric(18,2)
+  competitors jsonb [not null, default: '[]', note: "Copied from the award response: name, price, currency, rank."]
+  restricted boolean [not null, default: false, note: "Copied from the Tender's restricted flag when the record is written, and set by the restriction transaction when the Tender is restricted later. Reports leave a restricted row out for a reader without a grant on its Tender. The Risk Profile leaves it out entirely."]
+  record_version bigint [not null, default: 1, note: "Optimistic-lock token, bumped by trigger."]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`, note: "Bumped by trigger."]
+
+  indexes {
+    (tender_id) [unique]
+  }
+}
+
+Table company_copy_state {
+  tenant_id uuid [not null, note: "RLS boundary."]
+  restore_epoch int [not null, default: 0, note: "The epoch the copy holds after its last completed resynchronisation, or the epoch of the first event the consumer applied."]
+  wanted_epoch int [not null, default: 0, note: "The highest restore epoch an event has carried. A resynchronisation is due while it is above restore_epoch."]
+  resync_requested_at timestamptz [note: "Set by the restore reconciliation after a restore of this service's database, so the copy is read again at the same epoch (§20.6)."]
+  resync_attempts int [not null, default: 0, note: "Failed reads of the current resynchronisation."]
+  resync_next_attempt_at timestamptz [note: "When the resynchronisation job may next try. NULL when none is due."]
+  job_lease_until timestamptz [note: "Lease of the resynchronisation job."]
+  record_version bigint [not null, default: 1, note: "Optimistic-lock token, bumped by trigger."]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`, note: "Bumped by trigger."]
+
+  indexes {
+    (tenant_id) [pk]
+  }
+}
+
+Table tenant_settings {
+  tenant_id uuid [not null, note: "RLS boundary."]
+  two_person_rule boolean [not null, default: true, note: "When true, the person acting at a review tier differs from everyone who acted at an earlier tier on the Section."]
+  approval_limits jsonb [not null, default: '[]', note: "A list of limits. Each names a decision kind, a minimum contract value or risk score and one approver, by tenant role or by department and role level."]
+  contract_positions jsonb [not null, default: '[]', note: "A list of positions. Each names a Key Tender Information field key, an accepted bound and an optional fallback bound."]
+  handover_hold_days int [not null, default: 14, note: "Days a mail handover waits in held before the deadline job closes it as expired. The handover copies the value into its hold_expires_at when it is recorded."]
+  deleted_document_retention_days int [not null, default: 30, note: "Days a soft-deleted document version stays restorable. It sets purge_due_at when the version is deleted."]
+  record_retention_years int [not null, default: 7, note: "Years a closed Tender's rows, evidence chain, signed artifacts, Submission records and decision records are kept after terminal_at. The retention purge reads the current value on every run."]
+  won_review_days int [not null, default: 90, note: "Days a Tender may stay Won before the deadline job proposes Contracted or Withdrawn to a Tender Admin."]
+  deadline_warning_days int[] [not null, default: '{7,3,1}', note: "Days before a date at which the 5-minute deadline job warns: the submission deadline, the offer validity end, the clarification deadline and a security's validity end. One to five distinct values, each between 1 and 90."]
+  record_version bigint [not null, default: 1, note: "Optimistic-lock token, bumped by trigger."]
+  created_at timestamptz [not null, default: `now()`]
+  updated_at timestamptz [not null, default: `now()`, note: "Bumped by trigger."]
+
+  indexes {
+    (tenant_id) [pk]
+  }
+}
+
+// Ref: invitation.package_id > package.id
+Ref: invitation.vendor_id > vendor_copy.id
+// Ref: invitation.issued_submission_id > submission_record.id
+// Ref: security_record.tender_id > tender.id
+// Ref: security_record.document_version_id > document_version.id
+// Ref: pricing_handoff.tender_id > tender.id
+// Ref: pricing_handoff.kti_version_id > kti_version.id
+// Ref: pricing_handoff.priced_deliverable_id > deliverable.id
+// Ref: compliance_item.tender_id > tender.id
+// Ref: compliance_item.package_id > package.id
+// Ref: compliance_item.section_id > section.id
+// Ref: compliance_item.clarification_item_id > clarification_item.id
+Ref: tender_outcome.client_id > client_copy.id

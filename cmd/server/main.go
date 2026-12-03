@@ -1,0 +1,72 @@
+// Command server is the API Deployment tender-service (LLD §17.6): the user
+// and internal routes on HTTP_PORT and /metrics on METRICS_PORT.
+package main
+
+import (
+	"context"
+	"io"
+	"os"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/boot"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/lifecycle"
+	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+)
+
+func main() {
+	os.Exit(run(config.OSSource(), os.Stderr, boot.SignalStop()))
+}
+
+// run starts the API and returns the process exit code.
+func run(src config.Source, stderr io.Writer, stop <-chan struct{}) int {
+	cfg, log, ok := boot.Start(config.API, src, stderr)
+	if !ok {
+		return 1
+	}
+	proc, err := build(context.Background(), cfg, log)
+	if err != nil {
+		log.Error("start failed", map[string]any{"error": err.Error()})
+		return 1
+	}
+	if err := proc.Run(stop); err != nil {
+		return 1
+	}
+	return 0
+}
+
+// build opens the application-role pool, refuses a wrong role (§17.2 rule 3)
+// and assembles the API's servers.
+func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle.Process, error) {
+	pool, err := postgres.Open(ctx, postgres.PoolSpec{
+		Name:         "app",
+		URLFile:      cfg.Database.URLFile,
+		MaxConns:     cfg.Database.MaxConns,
+		Role:         postgres.RoleApp,
+		TenantScoped: true,
+	}, cfg.Database, log)
+	if err != nil {
+		return nil, err
+	}
+	proc := &lifecycle.Process{Log: log, Grace: cfg.Process.ShutdownGrace}
+	router, err := httpadapter.NewRouter(httpadapter.Config{
+		Gin:             boot.GinConfig(cfg, log),
+		AppEnv:          cfg.Process.AppEnv,
+		DeployedPhase:   config.DeployedPhase,
+		RequestDeadline: cfg.Process.RequestDeadline,
+		DB:              pool,
+		ShuttingDown:    proc.Draining,
+		Routes:          httpadapter.ServiceRoutes(&httpadapter.Handlers{}),
+	})
+	if err != nil {
+		pool.Close()
+		return nil, err
+	}
+	proc.Servers = []lifecycle.Server{
+		{Name: "http", HTTP: boot.NewServer(cfg.Process.HTTPPort, router)},
+		{Name: "metrics", HTTP: boot.NewServer(cfg.Process.MetricsPort, httpadapter.MetricsHandler())},
+	}
+	proc.Closers = []func(context.Context) error{pool.DrainAndClose}
+	return proc, nil
+}

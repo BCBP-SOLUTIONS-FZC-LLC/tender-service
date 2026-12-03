@@ -1,0 +1,38 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: tender-service
+  labels:
+    {{- include "tender.commonLabels" . | nindent 4 }}
+    {{- include "tender.apiSelector" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "tender.apiSelector" . | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+    - name: metrics
+      port: 9090
+      targetPort: metrics
+      protocol: TCP
+---
+# The worker serves no route; this Service exists for the metrics scrape only.
+apiVersion: v1
+kind: Service
+metadata:
+  name: tender-worker
+  labels:
+    {{- include "tender.commonLabels" . | nindent 4 }}
+    {{- include "tender.workerSelector" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "tender.workerSelector" . | nindent 4 }}
+  ports:
+    - name: metrics
+      port: 9090
+      targetPort: metrics
+      protocol: TCP

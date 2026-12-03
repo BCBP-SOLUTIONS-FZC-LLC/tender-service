@@ -1,0 +1,373 @@
+# Unit tests of tender_alerts.yaml, generated from the alert rules and the LLD.
+# Run: promtool test rules tender_alerts_test.yaml
+rule_files:
+- tender_alerts.yaml
+evaluation_interval: 1m
+tests:
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_chain_verification_broken{domain="tender_management", service="tender-service",
+      environment="prod", run="daily"}
+    values: 0 1 0 0 0
+  alert_rule_test:
+  - eval_time: 4m
+    alertname: TenderEvidenceChainBroken
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        severity: page
+      exp_annotations:
+        summary: Evidence-chain verification found a broken chain
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#chain-break-triage
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_chain_verification_broken{domain="tender_management", service="tender-service",
+      environment="prod", run="daily"}
+    values: '0x4'
+  alert_rule_test:
+  - eval_time: 4m
+    alertname: TenderEvidenceChainBroken
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_chain_append_refusals_total{domain="tender_management", service="tender-service",
+      environment="prod"}
+    values: 0 0 1 1
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: TenderChainAppendRefused
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        severity: ticket
+      exp_annotations:
+        summary: The database refused an evidence append; the request answered 500
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#chain-break-triage
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_durability_mismatches{domain="tender_management", service="tender-service", environment="prod",
+      check="checksum", shard="7"}
+    values: 0 1 0
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: TenderArtifactDurabilityMismatch
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        check: checksum
+        severity: page
+      exp_annotations:
+        summary: A sealed object failed the durability check checksum
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#artifact-durability
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_security_events_total{domain="tender_management", service="tender-service", environment="prod",
+      event="tenancy_violation"}
+    values: 0 1 1
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: TenderCrossTenantViolation
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        severity: page
+      exp_annotations:
+        summary: A cross-tenant access was refused by row-level security or the tenant checks
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#cross-tenant-violation
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_security_events_total{domain="tender_management", service="tender-service", environment="prod",
+      event="fresh_auth_refused"}
+    values: 0 5 9
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: TenderCrossTenantViolation
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_decrypt_failures_total{domain="tender_management", service="tender-service",
+      environment="prod", reason="key_missing"}
+    values: 0 1 1
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: TenderErasureKeyMissing
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        severity: page
+      exp_annotations:
+        summary: A tenant erasure key is missing from the transit engine
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#key-store-restore-and-custody
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_decrypt_failures_total{domain="tender_management", service="tender-service",
+      environment="prod", reason="context_mismatch"}
+    values: 0 1 2
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: TenderErasureKeyMissing
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_destroyed_keys_found_total{domain="tender_management", service="tender-service",
+      environment="prod"}
+    values: 0 1 1
+  alert_rule_test:
+  - eval_time: 2m
+    alertname: TenderErasureKeyFoundAfterDestruction
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        severity: page
+      exp_annotations:
+        summary: The destruction reconciler found a destroyed erasure key present again
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#key-store-restore-and-custody
+- interval: 1m
+  input_series:
+  - series: platform_outbox_oldest_pending_age_seconds{domain="tender_management", service="tender-service", environment="prod"}
+    values: 400x5
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: TenderOutboxStuck
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        severity: ticket
+      exp_annotations:
+        summary: The oldest unpublished Tender event is older than 5 minutes
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#outbox-stuck
+- interval: 1m
+  input_series:
+  - series: platform_outbox_oldest_pending_age_seconds{domain="tender_management", service="tender-service", environment="prod"}
+    values: 100x5
+  alert_rule_test:
+  - eval_time: 5m
+    alertname: TenderOutboxStuck
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_restore_hold{domain="tender_management", service="tender-service", environment="prod"}
+    values: 1x10
+  alert_rule_test:
+  - eval_time: 8m
+    alertname: TenderRestoreHoldOn
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        severity: ticket
+      exp_annotations:
+        summary: The service runs with RESTORE_HOLD set; user routes answer 503
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#restore-and-reconciliation
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_restore_hold{domain="tender_management", service="tender-service", environment="prod"}
+    values: 1 1 0 0 0 0 0 0 0 0
+  alert_rule_test:
+  - eval_time: 8m
+    alertname: TenderRestoreHoldOn
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_evidence_default_partition_rows{domain="tender_management", service="tender-service",
+      environment="prod"}
+    values: 0 0 3 3
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: TenderEvidenceDefaultPartitionUsed
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        severity: page
+      exp_annotations:
+        summary: Rows sit in the default partition of evidence_log; a monthly partition is missing
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#evidence-default-partition
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_evidence_default_partition_rows{domain="tender_management", service="tender-service",
+      environment="prod"}
+    values: '0x4'
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: TenderEvidenceDefaultPartitionUsed
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_loop_backlog{domain="tender_management", service="tender-service", environment="prod",
+      workload="stage_retry"}
+    values: 5x30
+  alert_rule_test:
+  - eval_time: 20m
+    alertname: TenderLoopLagging
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        workload: stage_retry
+        severity: ticket
+      exp_annotations:
+        summary: The loop stage_retry has ended its passes with due items left for 15 minutes
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#loop-lagging
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_loop_backlog{domain="tender_management", service="tender-service", environment="prod",
+      workload="stage_retry"}
+    values: 5x5 0x25
+  alert_rule_test:
+  - eval_time: 20m
+    alertname: TenderLoopLagging
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_job_interval_seconds{domain="tender_management", service="tender-service", environment="prod",
+      cronjob="retention_purge"}
+    values: 3600x200
+  alert_rule_test:
+  - eval_time: 180m
+    alertname: TenderJobNeverSucceeded
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        cronjob: retention_purge
+        severity: ticket
+      exp_annotations:
+        summary: The CronJob retention_purge has pushed run metrics for more than twice its interval and has never succeeded
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#job-stale
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_job_interval_seconds{domain="tender_management", service="tender-service", environment="prod",
+      cronjob="retention_purge"}
+    values: 3600x200
+  - series: tender_management_tender_service_job_last_success_timestamp_seconds{domain="tender_management", service="tender-service",
+      environment="prod", cronjob="retention_purge"}
+    values: 1000x200
+  alert_rule_test:
+  - eval_time: 180m
+    alertname: TenderJobNeverSucceeded
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_shard_last_success_timestamp_seconds{domain="tender_management", service="tender-service",
+      environment="prod", cronjob="durability_reconciler", shard="5"}
+    values: '0x1700'
+  alert_rule_test:
+  - eval_time: 1620m
+    alertname: TenderShardStale
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        cronjob: durability_reconciler
+        shard: '5'
+        severity: ticket
+      exp_annotations:
+        summary: Shard 5 of durability_reconciler has not succeeded for 26 hours
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#job-stale
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_shard_last_success_timestamp_seconds{domain="tender_management", service="tender-service",
+      environment="prod", cronjob="durability_reconciler", shard="5"}
+    values: '0x1700'
+  alert_rule_test:
+  - eval_time: 1500m
+    alertname: TenderShardStale
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_dlq_oldest_age_seconds{domain="tender_management", service="tender-service",
+      environment="prod", queue="wf-workflow-tender-q-dlq"}
+    values: 200000x5
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: TenderDeadLetterAging
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        queue: wf-workflow-tender-q-dlq
+        severity: page
+      exp_annotations:
+        summary: The oldest dead-letter message of wf-workflow-tender-q-dlq is older than 2 days; the queue keeps messages
+          4 days
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#dlq-drain
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_dlq_oldest_age_seconds{domain="tender_management", service="tender-service",
+      environment="prod", queue="wf-workflow-tender-q-dlq"}
+    values: 3600x5
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: TenderDeadLetterAging
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_loop_last_tick_timestamp_seconds{domain="tender_management", service="tender-service",
+      environment="prod", workload="stage_retry"}
+    values: '0x10'
+  alert_rule_test:
+  - eval_time: 4m
+    alertname: TenderLoopStalled
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        workload: stage_retry
+        severity: ticket
+      exp_annotations:
+        summary: A 15-second loop (stage_retry) has not ticked for 45 seconds on at least one API pod
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#job-stale
+- interval: 1m
+  input_series:
+  - series: platform_http_requests_total{domain="tender_management", service="tender-service", environment="prod", route="/api/v1/tenders",
+      method="GET", status_class="2xx", error_class=""}
+    values: 0+980x70
+  - series: platform_http_requests_total{domain="tender_management", service="tender-service", environment="prod", route="/api/v1/tenders",
+      method="GET", status_class="5xx", error_class="internal"}
+    values: 0+20x70
+  alert_rule_test:
+  - eval_time: 65m
+    alertname: TenderAvailabilityFastBurn
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        severity: page
+      exp_annotations:
+        summary: Tender Service Availability objective is burning its error budget 14.4x too fast (prod)
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#slo-availability
+- interval: 1m
+  input_series:
+  - series: platform_http_requests_total{domain="tender_management", service="tender-service", environment="prod", route="/api/v1/tenders",
+      method="GET", status_class="2xx", error_class=""}
+    values: 0+999x70
+  - series: platform_http_requests_total{domain="tender_management", service="tender-service", environment="prod", route="/api/v1/tenders",
+      method="GET", status_class="5xx", error_class="internal"}
+    values: 0+1x70
+  alert_rule_test:
+  - eval_time: 65m
+    alertname: TenderAvailabilityFastBurn
+    exp_alerts: []
