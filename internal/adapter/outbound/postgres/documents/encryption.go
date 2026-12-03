@@ -1,0 +1,92 @@
+package documents
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents/sqlcgen"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+)
+
+func (s *Store) tq(ctx context.Context, tenantID uuid.UUID, fn func(*sqlcgen.Queries) error) error {
+	return s.q(pg.WithTenant(ctx, tenantID), fn)
+}
+
+func (s *Store) ClaimEncryptions(ctx context.Context, batch int, lease time.Duration) ([]portdoc.VersionRef, error) {
+	var rows []sqlcgen.ClaimDocumentEncryptionsRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ClaimDocumentEncryptions(ctx, sqlcgen.ClaimDocumentEncryptionsParams{
+			Batch: int32(batch), LeaseSeconds: int32(lease.Seconds()), //nolint:gosec // small configured values
+		})
+		return e
+	})
+	out := make([]portdoc.VersionRef, len(rows))
+	for i, r := range rows {
+		out[i] = portdoc.VersionRef{TenantID: r.TenantID, VersionID: r.DocumentVersionID}
+	}
+	return out, err
+}
+
+func (s *Store) StartEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID, wrappedKey string) error {
+	return s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {
+		return q.StartEncryption(ctx, sqlcgen.StartEncryptionParams{
+			UploadID: pg.Text(&uploadID), WrappedKey: pg.Text(&wrappedKey), TenantID: tenantID, ID: versionID,
+		})
+	})
+}
+
+func (s *Store) AdvanceEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID string, nextPart int) error {
+	return s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {
+		return q.AdvanceEncryptionPart(ctx, sqlcgen.AdvanceEncryptionPartParams{
+			NextPart: pgtype.Int4{Int32: int32(nextPart), Valid: true}, //nolint:gosec // a part number
+			TenantID: tenantID, ID: versionID, UploadID: pg.Text(&uploadID),
+		})
+	})
+}
+
+func (s *Store) CompleteEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID, objectVersionID string, keyVersion int) (documents.Version, []documents.Version, error) {
+	var row sqlcgen.DocumentVersion
+	var dups []sqlcgen.DocumentVersion
+	err := s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.CompleteEncryption(ctx, sqlcgen.CompleteEncryptionParams{
+			ObjectVersionID: pg.Text(&objectVersionID), DataKeyVersion: pgtype.Int4{Int32: int32(keyVersion), Valid: true}, //nolint:gosec // a key version
+			TenantID: tenantID, ID: versionID, UploadID: pg.Text(&uploadID),
+		})
+		if e != nil {
+			return e
+		}
+		dups, e = q.CopyEncryptionToDuplicates(ctx, sqlcgen.CopyEncryptionToDuplicatesParams{TenantID: tenantID, ID: versionID})
+		return e
+	})
+	if err != nil {
+		return documents.Version{}, nil, err
+	}
+	return version(row), many(dups), nil
+}
+
+func (s *Store) FailEncryption(ctx context.Context, tenantID, versionID uuid.UUID, next time.Time) (int, error) {
+	var n int32
+	err := s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {
+		var e error
+		n, e = q.FailEncryption(ctx, sqlcgen.FailEncryptionParams{NextAttemptAt: pg.Timestamp(&next), TenantID: tenantID, ID: versionID})
+		return e
+	})
+	return int(n), err
+}
+
+func (s *Store) QuarantineMismatch(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
+	var row sqlcgen.DocumentVersion
+	err := s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.QuarantineStagingMismatch(ctx, sqlcgen.QuarantineStagingMismatchParams{TenantID: tenantID, ID: versionID})
+		return e
+	})
+	return one(row, err)
+}

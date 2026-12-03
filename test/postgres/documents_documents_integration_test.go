@@ -36,6 +36,7 @@ import (
 type memObjects struct {
 	mu      sync.Mutex
 	objects map[string][]byte
+	uploads map[string]map[int32][]byte
 }
 
 func (m *memObjects) put(key string, b []byte) {
@@ -82,11 +83,6 @@ func (m *memObjects) CopyFromIntake(context.Context, string, string) (port.Objec
 func (m *memObjects) Copy(context.Context, string, string, string) (port.ObjectInfo, error) {
 	return port.ObjectInfo{}, nil
 }
-func (m *memObjects) StartUpload(context.Context, string, map[string]string) (string, error) {
-	return "", nil
-}
-func (m *memObjects) UploadPart(context.Context, string, string, int32, []byte) error { return nil }
-func (m *memObjects) CompleteUpload(context.Context, string, string) (string, error)  { return "", nil }
 
 type fixedProfile struct{ p profile.Profile }
 
@@ -217,4 +213,33 @@ func TestDocumentUploadAndRecording(t *testing.T) {
 	b, _ := io.ReadAll(body)
 	assert.Equal(t, boq, b, "an unencrypted duplicate streams its original's staging object")
 	assert.Equal(t, "copy.pdf", *v.Name)
+}
+
+func (m *memObjects) StartUpload(context.Context, string, map[string]string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id := uuid.NewString()
+	if m.uploads == nil {
+		m.uploads = map[string]map[int32][]byte{}
+	}
+	m.uploads[id] = map[int32][]byte{}
+	return id, nil
+}
+
+func (m *memObjects) UploadPart(_ context.Context, _, uploadID string, part int32, body []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.uploads[uploadID][part] = append([]byte(nil), body...)
+	return nil
+}
+
+func (m *memObjects) CompleteUpload(_ context.Context, key, uploadID string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var all []byte
+	for i := int32(1); i <= int32(len(m.uploads[uploadID])); i++ {
+		all = append(all, m.uploads[uploadID][i]...)
+	}
+	m.objects[key] = all
+	return "v1", nil
 }

@@ -1,16 +1,39 @@
 package main
 
 import (
+	"context"
+
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/engine"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/job"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 )
 
-func loops(cfg *config.Config, pool *pgcommon.Pool, log port.Logger) []*job.Loop {
+func loops(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, log port.Logger) ([]*job.Loop, error) {
 	r := cfg.Rules
 	retry := engine.StageRetry(cfg, pool, log)
-	return []*job.Loop{job.NewLoop("stage_retry", retry.RunOnce, r.LoopInterval, r.LoopPassBudget, log)}
+	objects, err := storage.Objects(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	lcStore := pglc.NewStore(pool)
+	encryption := svcdoc.NewEncryption(svcdoc.EncryptionConfig{
+		Batch: int(r.EncryptionBatch), Lease: r.EncryptionLease,
+		Policy: lifecycle.RetryPolicy{Base: r.EngineRetryBase, Cap: r.EngineRetryCap, Jitter: r.EngineRetryJitter, MaxTries: int(r.EngineRetryMaxAttempts)},
+	}, postgres.NewTransactor(pool), pgdoc.NewStore(pool), svclc.NewLockGate(lcStore), objects, storage.Transit(cfg),
+		postgres.NewOutbox(), svclc.NewRecorder(lcStore, pgevidence.NewLog(), "document_encryption"), log)
+	return []*job.Loop{
+		job.NewLoop("stage_retry", retry.RunOnce, r.LoopInterval, r.LoopPassBudget, log),
+		job.NewLoop("document_encryption", encryption.RunOnce, r.LoopInterval, r.LoopPassBudget, log),
+	}, nil
 }

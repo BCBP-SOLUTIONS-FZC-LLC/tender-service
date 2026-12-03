@@ -374,3 +374,41 @@ func (mr *MockEngineStoreMockRecorder) RecordStartAccepted(ctx, tenantID, stageI
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordStartAccepted", reflect.TypeOf((*MockEngineStore)(nil).RecordStartAccepted), ctx, tenantID, stageID, instanceID, baseDateSent)
 }
+
+// MockFailureRecorder is a mock of FailureRecorder interface.
+type MockFailureRecorder struct {
+	ctrl     *gomock.Controller
+	recorder *MockFailureRecorderMockRecorder
+	isgomock struct{}
+}
+
+// MockFailureRecorderMockRecorder is the mock recorder for MockFailureRecorder.
+type MockFailureRecorderMockRecorder struct {
+	mock *MockFailureRecorder
+}
+
+// NewMockFailureRecorder creates a new mock instance.
+func NewMockFailureRecorder(ctrl *gomock.Controller) *MockFailureRecorder {
+	mock := &MockFailureRecorder{ctrl: ctrl}
+	mock.recorder = &MockFailureRecorderMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockFailureRecorder) EXPECT() *MockFailureRecorderMockRecorder {
+	return m.recorder
+}
+
+// Record mocks base method.
+func (m *MockFailureRecorder) Record(ctx context.Context, f lifecycle0.TerminalFailure) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Record", ctx, f)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Record indicates an expected call of Record.
+func (mr *MockFailureRecorderMockRecorder) Record(ctx, f any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Record", reflect.TypeOf((*MockFailureRecorder)(nil).Record), ctx, f)
+}

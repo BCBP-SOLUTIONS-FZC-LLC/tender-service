@@ -18,6 +18,9 @@ var _ portlc.TenderAccess = Gate{}
 
 func NewGate(t *Tenders) Gate { return Gate{t: t} }
 
+// NewLockGate serves the jobs, which lock Tenders and read departments but load none with a caller.
+func NewLockGate(store portlc.Store) Gate { return Gate{t: &Tenders{store: store}} }
+
 func (g Gate) Load(ctx context.Context, id identity.Identity, tenderID uuid.UUID, need access.Level, strong bool) (lifecycle.Tender, error) {
 	return g.t.load(ctx, id, tenderID, need, strong)
 }

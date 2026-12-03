@@ -1,0 +1,257 @@
+package documents
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+)
+
+const (
+	versionTable  = "document_version"
+	encryptionJob = "document_encryption"
+)
+
+var errHashMismatch = errors.New("staging object differs from the recorded hash")
+
+type EncryptionConfig struct {
+	Batch  int
+	Lease  time.Duration
+	Policy lifecycle.RetryPolicy
+}
+
+// Encryption is the document encryption job (§7.2.19): it moves each version's
+// staging bytes to its final object under a data key of the tenant's erasure key.
+type Encryption struct {
+	cfg      EncryptionConfig
+	tx       port.Transactor
+	store    portdoc.EncryptionStore
+	tenders  portlc.TenderAccess
+	objects  port.ObjectStore
+	keys     port.KeyService
+	outbox   port.Outbox
+	failures portlc.FailureRecorder
+	log      port.Logger
+	now      func() time.Time
+}
+
+func NewEncryption(cfg EncryptionConfig, tx port.Transactor, store portdoc.EncryptionStore, tenders portlc.TenderAccess,
+	objects port.ObjectStore, keys port.KeyService, out port.Outbox, failures portlc.FailureRecorder, log port.Logger,
+) *Encryption {
+	return &Encryption{cfg: cfg, tx: tx, store: store, tenders: tenders, objects: objects, keys: keys, outbox: out,
+		failures: failures, log: log, now: time.Now}
+}
+
+func (e *Encryption) RunOnce(ctx context.Context) (int, error) {
+	refs, err := e.store.ClaimEncryptions(ctx, e.cfg.Batch, e.cfg.Lease)
+	if err != nil {
+		return 0, err
+	}
+	for _, ref := range refs {
+		if err := e.process(ctx, ref); err != nil {
+			e.log.Error("document encryption failed", map[string]any{
+				"job": encryptionJob, "tenant_id": ref.TenantID.String(), "document_version_id": ref.VersionID.String(), "error": err.Error(),
+			})
+		}
+	}
+	return len(refs), nil
+}
+
+func (e *Encryption) process(ctx context.Context, ref portdoc.VersionRef) error {
+	var v documents.Version
+	err := e.tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
+		var err error
+		v, err = e.store.Get(ctx, ref.TenantID, ref.VersionID)
+		return err
+	})
+	if errors.Is(err, documents.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if v.Encrypted() || v.PurgedAt != nil || v.DuplicateOfID != nil {
+		return nil
+	}
+	err = e.encrypt(ctx, v)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, errHashMismatch):
+		return e.quarantine(ctx, v)
+	case ctx.Err() != nil:
+		return nil //nolint:nilerr // the pass budget ran out mid-object; the next pass resumes from the recorded part
+	}
+	return e.fail(ctx, v, err)
+}
+
+func (e *Encryption) encrypt(ctx context.Context, v documents.Version) error {
+	key, wrapped, uploadID, next, err := e.dataKey(ctx, v)
+	if err != nil {
+		return err
+	}
+	staged, err := e.objects.Get(ctx, documents.StagingKey(v.TenantID, v.ID), "")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = staged.Close() }()
+	hash := sha256.New()
+	buf := make([]byte, envelope.PartSize)
+	for part := 1; ; part++ {
+		n, rerr := io.ReadFull(staged, buf)
+		if rerr != nil && !errors.Is(rerr, io.ErrUnexpectedEOF) && !errors.Is(rerr, io.EOF) {
+			return rerr
+		}
+		hash.Write(buf[:n])
+		if n > 0 && part >= next {
+			sealed, err := envelope.SealPart(key, uint64(part), buf[:n]) //nolint:gosec // part numbers start at 1
+			if err != nil {
+				return err
+			}
+			if err := e.objects.UploadPart(ctx, v.ObjectKey, uploadID, int32(part), sealed); err != nil { //nolint:gosec // bounded parts
+				return err
+			}
+			if err := e.store.AdvanceEncryption(ctx, v.TenantID, v.ID, uploadID, part+1); err != nil {
+				return err
+			}
+		}
+		if n < len(buf) {
+			break
+		}
+	}
+	if hex.EncodeToString(hash.Sum(nil)) != v.ContentHash {
+		return errHashMismatch
+	}
+	objectVersion, err := e.objects.CompleteUpload(ctx, v.ObjectKey, uploadID)
+	if err != nil {
+		return err
+	}
+	if err := e.finish(ctx, v, uploadID, objectVersion, keyVersionOf(wrapped)); err != nil {
+		return err
+	}
+	_ = e.objects.Delete(ctx, documents.StagingKey(v.TenantID, v.ID), "")
+	return nil
+}
+
+// dataKey returns the plain data key and the upload to continue: a new key and
+// upload for a version not started, else the pending key unwrapped (§7.2.19 steps 2 and 4).
+func (e *Encryption) dataKey(ctx context.Context, v documents.Version) (key []byte, wrapped, uploadID string, next int, err error) {
+	if v.UploadID != nil && v.PendingKey != nil && v.NextPart != nil {
+		key, err = e.keys.UnwrapDataKey(ctx, v.TenantID, versionTable, v.ID, *v.PendingKey)
+		return key, *v.PendingKey, *v.UploadID, *v.NextPart, err
+	}
+	key, wrapped, keyVersion, err := e.keys.DataKey(ctx, v.TenantID, versionTable, v.ID)
+	if err != nil {
+		return nil, "", "", 0, err
+	}
+	uploadID, err = e.objects.StartUpload(ctx, v.ObjectKey, map[string]string{
+		"wrapped-data-key": wrapped, "data-key-version": strconv.Itoa(keyVersion),
+	})
+	if err != nil {
+		return nil, "", "", 0, err
+	}
+	if err := e.store.StartEncryption(ctx, v.TenantID, v.ID, uploadID, wrapped); err != nil {
+		return nil, "", "", 0, err
+	}
+	return key, wrapped, uploadID, 1, nil
+}
+
+// finish records the final object and announces it, with the duplicates that
+// share it, after locking the Tender (§7.2.19 steps 5 and 6).
+func (e *Encryption) finish(ctx context.Context, v documents.Version, uploadID, objectVersion string, keyVersion int) error {
+	return e.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
+		var t lifecycle.Tender
+		if v.TenderID != nil {
+			var err error
+			if t, err = e.tenders.Lock(ctx, v.TenantID, *v.TenderID); err != nil {
+				return err
+			}
+		}
+		done, dups, err := e.store.CompleteEncryption(ctx, v.TenantID, v.ID, uploadID, objectVersion, keyVersion)
+		if err != nil {
+			return err
+		}
+		var events []port.Event
+		for _, d := range append([]documents.Version{done}, dups...) {
+			if d.TenderID != nil && d.ArchiveExpansion == nil && d.DeletedAt == nil {
+				events = append(events, port.Event{
+					Type: "TenderDocumentVersionReceived", TenantID: d.TenantID, OrderingKey: *d.TenderID, Subject: d.TenderID.String(),
+					Payload: documents.ReceivedEvent(d, t.Restricted),
+				})
+			}
+		}
+		if len(events) == 0 {
+			return nil
+		}
+		return e.outbox.Enqueue(ctx, events...)
+	})
+}
+
+func (e *Encryption) quarantine(ctx context.Context, v documents.Version) error {
+	return e.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
+		if v.TenderID != nil {
+			if _, err := e.tenders.Lock(ctx, v.TenantID, *v.TenderID); err != nil {
+				return err
+			}
+		}
+		q, err := e.store.QuarantineMismatch(ctx, v.TenantID, v.ID)
+		if err != nil || q.TenderID == nil {
+			return err
+		}
+		return e.outbox.Enqueue(ctx, port.Event{
+			Type: "TenderDocumentQuarantined", TenantID: q.TenantID, OrderingKey: *q.TenderID, Subject: q.TenderID.String(),
+			Payload: map[string]any{
+				"tender_id": *q.TenderID, "document_id": q.DocumentID, "document_version_id": q.ID,
+				"reason": "staging_hash_mismatch", "failure_count": q.IngestFailures,
+			},
+		})
+	})
+}
+
+// fail backs the version off and records a terminal failure at its bound (§7.2.19 step 9).
+func (e *Encryption) fail(ctx context.Context, v documents.Version, cause error) error {
+	err := e.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
+		n, err := e.store.FailEncryption(ctx, v.TenantID, v.ID, e.cfg.Policy.NextAttempt(e.now(), v.Attempts))
+		if err != nil || n != e.cfg.Policy.MaxTries {
+			return err
+		}
+		id := v.ID
+		return e.failures.Record(ctx, portlc.TerminalFailure{
+			TenantID: v.TenantID, TenderID: v.TenderID, Operation: encryptionJob, SubjectID: &id,
+			Inputs: map[string]any{"document_version_id": v.ID}, Attempts: n, ErrorCode: codeOf(cause), At: e.now(),
+		})
+	})
+	if err != nil {
+		return err
+	}
+	return cause
+}
+
+// keyVersionOf reads the key version of a transit token, "vault:v<N>:...".
+func keyVersionOf(wrapped string) int {
+	parts := strings.SplitN(wrapped, ":", 3)
+	if len(parts) < 2 {
+		return 0
+	}
+	n, _ := strconv.Atoi(strings.TrimPrefix(parts[1], "v"))
+	return n
+}
+
+func codeOf(err error) string {
+	if e, ok := errcode.As(err); ok {
+		return e.Code.Name()
+	}
+	return "UNAVAILABLE"
+}

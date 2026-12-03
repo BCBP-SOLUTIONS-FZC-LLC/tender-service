@@ -67,6 +67,10 @@ type Version struct {
 	WrappedDataKey   *string
 	DataKeyVersion   *int
 	EncryptedAt      *time.Time
+	UploadID         *string
+	NextPart         *int
+	PendingKey       *string
+	Attempts         int
 	ContentHash      string
 	SizeBytes        int64
 	MediaType        string

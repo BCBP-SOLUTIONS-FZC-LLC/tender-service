@@ -115,3 +115,9 @@ type EngineStore interface {
 	CancelStage(ctx context.Context, tenantID, stageID uuid.UUID, from string) error
 	InsertTerminalFailure(ctx context.Context, f TerminalFailure) error
 }
+
+// FailureRecorder writes a terminal-failure record for any module, inside the
+// caller's transaction (§7.1.0 terminal failure).
+type FailureRecorder interface {
+	Record(ctx context.Context, f TerminalFailure) error
+}

@@ -67,7 +67,11 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		pools = append(pools, p)
 	}
 	proc := &lifecycle.Process{Log: log, Grace: cfg.Process.ShutdownGrace}
-	loops := loops(cfg, pools[0], log)
+	loops, err := loops(ctx, cfg, pools[0], log)
+	if err != nil {
+		closeAll()
+		return nil, err
+	}
 	beats := make([]httpadapter.Heartbeat, len(loops))
 	for i, l := range loops {
 		beats[i] = l

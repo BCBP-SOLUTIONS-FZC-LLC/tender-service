@@ -1,0 +1,26 @@
+package documents
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+)
+
+type VersionRef struct {
+	TenantID  uuid.UUID
+	VersionID uuid.UUID
+}
+
+// EncryptionStore holds the columns of the document encryption job (§7.2.19).
+type EncryptionStore interface {
+	ClaimEncryptions(ctx context.Context, batch int, lease time.Duration) ([]VersionRef, error)
+	Get(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error)
+	StartEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID, wrappedKey string) error
+	AdvanceEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID string, nextPart int) error
+	CompleteEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID, objectVersionID string, keyVersion int) (documents.Version, []documents.Version, error)
+	FailEncryption(ctx context.Context, tenantID, versionID uuid.UUID, next time.Time) (int, error)
+	QuarantineMismatch(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error)
+}

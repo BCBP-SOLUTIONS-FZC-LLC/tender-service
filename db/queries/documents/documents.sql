@@ -265,3 +265,45 @@ LIMIT sqlc.arg(page_limit);
 UPDATE kti_version SET protected = sqlc.arg(protected)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND record_version = sqlc.arg(record_version)
 RETURNING id, version_no, record_version, updated_at;
+
+-- ---------- Document encryption job (§7.2.19) ----------
+
+-- name: ClaimDocumentEncryptions :many
+SELECT tenant_id::uuid AS tenant_id, document_version_id::uuid AS document_version_id
+FROM claim_document_encryptions(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
+
+-- name: StartEncryption :exec
+UPDATE document_version SET encryption_upload_id = sqlc.arg(upload_id), encryption_next_part = 1,
+                            encryption_wrapped_key_pending = sqlc.arg(wrapped_key)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND wrapped_data_key IS NULL;
+
+-- name: AdvanceEncryptionPart :exec
+UPDATE document_version SET encryption_next_part = sqlc.arg(next_part)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND encryption_upload_id = sqlc.arg(upload_id);
+
+-- name: CompleteEncryption :one
+UPDATE document_version SET object_version_id = sqlc.arg(object_version_id), wrapped_data_key = encryption_wrapped_key_pending,
+  data_key_version = sqlc.arg(data_key_version), encrypted_at = now(), encryption_upload_id = NULL, encryption_next_part = NULL,
+  encryption_wrapped_key_pending = NULL, encryption_attempts = 0
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND encryption_upload_id = sqlc.arg(upload_id)
+RETURNING *;
+
+-- name: CopyEncryptionToDuplicates :many
+-- Each duplicate that names the version takes its object and key (§7.2.19 step 5).
+UPDATE document_version d SET object_version_id = o.object_version_id, wrapped_data_key = o.wrapped_data_key,
+  data_key_version = o.data_key_version, encrypted_at = o.encrypted_at
+FROM document_version o
+WHERE o.tenant_id = sqlc.arg(tenant_id) AND o.id = sqlc.arg(id) AND d.tenant_id = o.tenant_id AND d.duplicate_of_id = o.id
+  AND d.wrapped_data_key IS NULL
+RETURNING d.*;
+
+-- name: FailEncryption :one
+UPDATE document_version SET encryption_attempts = encryption_attempts + 1, encryption_next_attempt_at = sqlc.arg(next_attempt_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
+RETURNING encryption_attempts;
+
+-- name: QuarantineStagingMismatch :one
+UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = 'staging_hash_mismatch',
+  encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND wrapped_data_key IS NULL
+RETURNING *;

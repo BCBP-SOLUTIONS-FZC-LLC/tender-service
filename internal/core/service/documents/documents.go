@@ -13,6 +13,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
@@ -44,6 +45,7 @@ type Documents struct {
 	evidence port.EvidenceLog
 	outbox   port.Outbox
 	writes   *write.Runner
+	keys     port.KeyService
 	now      func() time.Time
 	newID    func() uuid.UUID
 }
@@ -53,6 +55,11 @@ func New(cfg Config, tenders portlc.TenderAccess, store portdoc.Store, objects p
 ) *Documents {
 	return &Documents{cfg: cfg, tenders: tenders, store: store, objects: objects, profiles: profiles, evidence: log, outbox: out,
 		writes: writes, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
+}
+
+func (s *Documents) WithKeys(k port.KeyService) *Documents {
+	s.keys = k
+	return s
 }
 
 // UploadURLs mints one staging slot per file. It writes no row (§7.2.1).
@@ -357,7 +364,31 @@ func (s *Documents) Content(ctx context.Context, id identity.Identity, tenderID,
 		body, err := s.objects.Get(ctx, documents.StagingKey(id.TenantID, staged), "")
 		return v, body, err
 	}
-	return v, nil, errcode.New(errcode.EncryptionUnavailable, "the encrypted read arrives with the encryption job")
+	keyRow := v.ID
+	if v.DuplicateOfID != nil {
+		keyRow = *v.DuplicateOfID
+	}
+	key, err := s.keys.UnwrapDataKey(ctx, id.TenantID, versionTable, keyRow, *v.WrappedDataKey)
+	if err != nil {
+		return v, nil, err
+	}
+	object, err := s.objects.Get(ctx, v.ObjectKey, deref(v.ObjectVersionID))
+	if err != nil {
+		return v, nil, err
+	}
+	return v, decrypted{Reader: envelope.NewDecryptReader(key, object), Closer: object}, nil
+}
+
+type decrypted struct {
+	io.Reader
+	io.Closer
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }
 
 func receivedFacts(v documents.Version) map[string]any {

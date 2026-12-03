@@ -13,6 +13,239 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const advanceEncryptionPart = `-- name: AdvanceEncryptionPart :exec
+UPDATE document_version SET encryption_next_part = $1
+WHERE tenant_id = $2 AND id = $3 AND encryption_upload_id = $4
+`
+
+type AdvanceEncryptionPartParams struct {
+	NextPart pgtype.Int4 `db:"next_part"`
+	TenantID uuid.UUID   `db:"tenant_id"`
+	ID       uuid.UUID   `db:"id"`
+	UploadID pgtype.Text `db:"upload_id"`
+}
+
+func (q *Queries) AdvanceEncryptionPart(ctx context.Context, arg AdvanceEncryptionPartParams) error {
+	_, err := q.db.Exec(ctx, advanceEncryptionPart,
+		arg.NextPart,
+		arg.TenantID,
+		arg.ID,
+		arg.UploadID,
+	)
+	return err
+}
+
+const claimDocumentEncryptions = `-- name: ClaimDocumentEncryptions :many
+
+SELECT tenant_id::uuid AS tenant_id, document_version_id::uuid AS document_version_id
+FROM claim_document_encryptions($1::int, make_interval(secs => $2::int))
+`
+
+type ClaimDocumentEncryptionsParams struct {
+	Batch        int32 `db:"batch"`
+	LeaseSeconds int32 `db:"lease_seconds"`
+}
+
+type ClaimDocumentEncryptionsRow struct {
+	TenantID          uuid.UUID `db:"tenant_id"`
+	DocumentVersionID uuid.UUID `db:"document_version_id"`
+}
+
+// ---------- Document encryption job (§7.2.19) ----------
+func (q *Queries) ClaimDocumentEncryptions(ctx context.Context, arg ClaimDocumentEncryptionsParams) ([]ClaimDocumentEncryptionsRow, error) {
+	rows, err := q.db.Query(ctx, claimDocumentEncryptions, arg.Batch, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimDocumentEncryptionsRow{}
+	for rows.Next() {
+		var i ClaimDocumentEncryptionsRow
+		if err := rows.Scan(&i.TenantID, &i.DocumentVersionID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const completeEncryption = `-- name: CompleteEncryption :one
+UPDATE document_version SET object_version_id = $1, wrapped_data_key = encryption_wrapped_key_pending,
+  data_key_version = $2, encrypted_at = now(), encryption_upload_id = NULL, encryption_next_part = NULL,
+  encryption_wrapped_key_pending = NULL, encryption_attempts = 0
+WHERE tenant_id = $3 AND id = $4 AND encryption_upload_id = $5
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, content_hash, malware_scan_verdict, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, duplicate_of_id, record_version, created_at, updated_at
+`
+
+type CompleteEncryptionParams struct {
+	ObjectVersionID pgtype.Text `db:"object_version_id"`
+	DataKeyVersion  pgtype.Int4 `db:"data_key_version"`
+	TenantID        uuid.UUID   `db:"tenant_id"`
+	ID              uuid.UUID   `db:"id"`
+	UploadID        pgtype.Text `db:"upload_id"`
+}
+
+func (q *Queries) CompleteEncryption(ctx context.Context, arg CompleteEncryptionParams) (DocumentVersion, error) {
+	row := q.db.QueryRow(ctx, completeEncryption,
+		arg.ObjectVersionID,
+		arg.DataKeyVersion,
+		arg.TenantID,
+		arg.ID,
+		arg.UploadID,
+	)
+	var i DocumentVersion
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.HandoverID,
+		&i.TenantLevel,
+		&i.TenantPurpose,
+		&i.AddendumReasons,
+		&i.AddendumMaterial,
+		&i.AddendumDecidedBySubjectID,
+		&i.AddendumDecidedAt,
+		&i.AddendumStageID,
+		&i.DocumentID,
+		&i.VersionNo,
+		&i.ArchiveVersionID,
+		&i.PackageID,
+		&i.PartnerID,
+		&i.VendorID,
+		&i.ObjectKey,
+		&i.ObjectVersionID,
+		&i.WrappedDataKey,
+		&i.DataKeyVersion,
+		&i.EncryptedAt,
+		&i.EncryptionAttempts,
+		&i.EncryptionNextAttemptAt,
+		&i.EncryptionUploadID,
+		&i.EncryptionNextPart,
+		&i.EncryptionWrappedKeyPending,
+		&i.ContentHash,
+		&i.MalwareScanVerdict,
+		&i.SizeBytes,
+		&i.MediaType,
+		&i.ReceivedAt,
+		&i.IngestState,
+		&i.IngestStage,
+		&i.IngestFailureCount,
+		&i.QuarantineReason,
+		&i.DocumentRole,
+		&i.RoleSource,
+		&i.RoleConfidence,
+		&i.RoleVersion,
+		&i.RoleReindexedVersion,
+		&i.DeletedAt,
+		&i.DeletedReason,
+		&i.PurgeDueAt,
+		&i.PurgedAt,
+		&i.Cited,
+		&i.Name,
+		&i.FolderPath,
+		&i.ArchiveExpansion,
+		&i.ArchiveClaimedUntil,
+		&i.DuplicateOfID,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const copyEncryptionToDuplicates = `-- name: CopyEncryptionToDuplicates :many
+UPDATE document_version d SET object_version_id = o.object_version_id, wrapped_data_key = o.wrapped_data_key,
+  data_key_version = o.data_key_version, encrypted_at = o.encrypted_at
+FROM document_version o
+WHERE o.tenant_id = $1 AND o.id = $2 AND d.tenant_id = o.tenant_id AND d.duplicate_of_id = o.id
+  AND d.wrapped_data_key IS NULL
+RETURNING d.id, d.tenant_id, d.tender_id, d.handover_id, d.tenant_level, d.tenant_purpose, d.addendum_reasons, d.addendum_material, d.addendum_decided_by_subject_id, d.addendum_decided_at, d.addendum_stage_id, d.document_id, d.version_no, d.archive_version_id, d.package_id, d.partner_id, d.vendor_id, d.object_key, d.object_version_id, d.wrapped_data_key, d.data_key_version, d.encrypted_at, d.encryption_attempts, d.encryption_next_attempt_at, d.encryption_upload_id, d.encryption_next_part, d.encryption_wrapped_key_pending, d.content_hash, d.malware_scan_verdict, d.size_bytes, d.media_type, d.received_at, d.ingest_state, d.ingest_stage, d.ingest_failure_count, d.quarantine_reason, d.document_role, d.role_source, d.role_confidence, d.role_version, d.role_reindexed_version, d.deleted_at, d.deleted_reason, d.purge_due_at, d.purged_at, d.cited, d.name, d.folder_path, d.archive_expansion, d.archive_claimed_until, d.duplicate_of_id, d.record_version, d.created_at, d.updated_at
+`
+
+type CopyEncryptionToDuplicatesParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+// Each duplicate that names the version takes its object and key (§7.2.19 step 5).
+func (q *Queries) CopyEncryptionToDuplicates(ctx context.Context, arg CopyEncryptionToDuplicatesParams) ([]DocumentVersion, error) {
+	rows, err := q.db.Query(ctx, copyEncryptionToDuplicates, arg.TenantID, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DocumentVersion{}
+	for rows.Next() {
+		var i DocumentVersion
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.TenderID,
+			&i.HandoverID,
+			&i.TenantLevel,
+			&i.TenantPurpose,
+			&i.AddendumReasons,
+			&i.AddendumMaterial,
+			&i.AddendumDecidedBySubjectID,
+			&i.AddendumDecidedAt,
+			&i.AddendumStageID,
+			&i.DocumentID,
+			&i.VersionNo,
+			&i.ArchiveVersionID,
+			&i.PackageID,
+			&i.PartnerID,
+			&i.VendorID,
+			&i.ObjectKey,
+			&i.ObjectVersionID,
+			&i.WrappedDataKey,
+			&i.DataKeyVersion,
+			&i.EncryptedAt,
+			&i.EncryptionAttempts,
+			&i.EncryptionNextAttemptAt,
+			&i.EncryptionUploadID,
+			&i.EncryptionNextPart,
+			&i.EncryptionWrappedKeyPending,
+			&i.ContentHash,
+			&i.MalwareScanVerdict,
+			&i.SizeBytes,
+			&i.MediaType,
+			&i.ReceivedAt,
+			&i.IngestState,
+			&i.IngestStage,
+			&i.IngestFailureCount,
+			&i.QuarantineReason,
+			&i.DocumentRole,
+			&i.RoleSource,
+			&i.RoleConfidence,
+			&i.RoleVersion,
+			&i.RoleReindexedVersion,
+			&i.DeletedAt,
+			&i.DeletedReason,
+			&i.PurgeDueAt,
+			&i.PurgedAt,
+			&i.Cited,
+			&i.Name,
+			&i.FolderPath,
+			&i.ArchiveExpansion,
+			&i.ArchiveClaimedUntil,
+			&i.DuplicateOfID,
+			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countObjectSharers = `-- name: CountObjectSharers :one
 SELECT count(*) AS sharers FROM document_version
 WHERE tenant_id = $1 AND object_key = $2 AND id <> $3 AND purged_at IS NULL
@@ -182,6 +415,25 @@ func (q *Queries) ExpandedEntryExists(ctx context.Context, arg ExpandedEntryExis
 	var present bool
 	err := row.Scan(&present)
 	return present, err
+}
+
+const failEncryption = `-- name: FailEncryption :one
+UPDATE document_version SET encryption_attempts = encryption_attempts + 1, encryption_next_attempt_at = $1
+WHERE tenant_id = $2 AND id = $3
+RETURNING encryption_attempts
+`
+
+type FailEncryptionParams struct {
+	NextAttemptAt pgtype.Timestamptz `db:"next_attempt_at"`
+	TenantID      uuid.UUID          `db:"tenant_id"`
+	ID            uuid.UUID          `db:"id"`
+}
+
+func (q *Queries) FailEncryption(ctx context.Context, arg FailEncryptionParams) (int32, error) {
+	row := q.db.QueryRow(ctx, failEncryption, arg.NextAttemptAt, arg.TenantID, arg.ID)
+	var encryption_attempts int32
+	err := row.Scan(&encryption_attempts)
+	return encryption_attempts, err
 }
 
 const fileHandoverVersions = `-- name: FileHandoverVersions :many
@@ -1513,6 +1765,80 @@ func (q *Queries) QuarantineArchive(ctx context.Context, arg QuarantineArchivePa
 	return err
 }
 
+const quarantineStagingMismatch = `-- name: QuarantineStagingMismatch :one
+UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = 'staging_hash_mismatch',
+  encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL
+WHERE tenant_id = $1 AND id = $2 AND wrapped_data_key IS NULL
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, content_hash, malware_scan_verdict, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, duplicate_of_id, record_version, created_at, updated_at
+`
+
+type QuarantineStagingMismatchParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+func (q *Queries) QuarantineStagingMismatch(ctx context.Context, arg QuarantineStagingMismatchParams) (DocumentVersion, error) {
+	row := q.db.QueryRow(ctx, quarantineStagingMismatch, arg.TenantID, arg.ID)
+	var i DocumentVersion
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.HandoverID,
+		&i.TenantLevel,
+		&i.TenantPurpose,
+		&i.AddendumReasons,
+		&i.AddendumMaterial,
+		&i.AddendumDecidedBySubjectID,
+		&i.AddendumDecidedAt,
+		&i.AddendumStageID,
+		&i.DocumentID,
+		&i.VersionNo,
+		&i.ArchiveVersionID,
+		&i.PackageID,
+		&i.PartnerID,
+		&i.VendorID,
+		&i.ObjectKey,
+		&i.ObjectVersionID,
+		&i.WrappedDataKey,
+		&i.DataKeyVersion,
+		&i.EncryptedAt,
+		&i.EncryptionAttempts,
+		&i.EncryptionNextAttemptAt,
+		&i.EncryptionUploadID,
+		&i.EncryptionNextPart,
+		&i.EncryptionWrappedKeyPending,
+		&i.ContentHash,
+		&i.MalwareScanVerdict,
+		&i.SizeBytes,
+		&i.MediaType,
+		&i.ReceivedAt,
+		&i.IngestState,
+		&i.IngestStage,
+		&i.IngestFailureCount,
+		&i.QuarantineReason,
+		&i.DocumentRole,
+		&i.RoleSource,
+		&i.RoleConfidence,
+		&i.RoleVersion,
+		&i.RoleReindexedVersion,
+		&i.DeletedAt,
+		&i.DeletedReason,
+		&i.PurgeDueAt,
+		&i.PurgedAt,
+		&i.Cited,
+		&i.Name,
+		&i.FolderPath,
+		&i.ArchiveExpansion,
+		&i.ArchiveClaimedUntil,
+		&i.DuplicateOfID,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const restoreVersion = `-- name: RestoreVersion :one
 UPDATE document_version SET deleted_at = NULL, deleted_reason = NULL, purge_due_at = NULL,
                             duplicate_of_id = COALESCE($1, duplicate_of_id)
@@ -2173,6 +2499,29 @@ func (q *Queries) SoftDeleteVersion(ctx context.Context, arg SoftDeleteVersionPa
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const startEncryption = `-- name: StartEncryption :exec
+UPDATE document_version SET encryption_upload_id = $1, encryption_next_part = 1,
+                            encryption_wrapped_key_pending = $2
+WHERE tenant_id = $3 AND id = $4 AND wrapped_data_key IS NULL
+`
+
+type StartEncryptionParams struct {
+	UploadID   pgtype.Text `db:"upload_id"`
+	WrappedKey pgtype.Text `db:"wrapped_key"`
+	TenantID   uuid.UUID   `db:"tenant_id"`
+	ID         uuid.UUID   `db:"id"`
+}
+
+func (q *Queries) StartEncryption(ctx context.Context, arg StartEncryptionParams) error {
+	_, err := q.db.Exec(ctx, startEncryption,
+		arg.UploadID,
+		arg.WrappedKey,
+		arg.TenantID,
+		arg.ID,
+	)
+	return err
 }
 
 const updateKtiProtected = `-- name: UpdateKtiProtected :one
