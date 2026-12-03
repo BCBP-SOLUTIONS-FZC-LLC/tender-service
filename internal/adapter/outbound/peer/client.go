@@ -22,6 +22,9 @@ import (
 
 var ErrUnavailable = errors.New("peer unavailable")
 
+// ErrNotModified is a 304 answer to a conditional read (LLD §16.12).
+var ErrNotModified = errors.New("peer answered not modified")
+
 const (
 	maxErrorBody = 64 << 10
 	// maxBody bounds a peer's answer; the largest is a page of 500 grant entries.
@@ -97,6 +100,8 @@ func (c *Client) once(ctx context.Context, call Call) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	switch {
+	case resp.StatusCode == http.StatusNotModified:
+		return ErrNotModified
 	case resp.StatusCode >= 500:
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBody))
 		return fmt.Errorf("%w: %s answered %d", ErrUnavailable, c.name, resp.StatusCode)

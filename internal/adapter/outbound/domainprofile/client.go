@@ -1,0 +1,145 @@
+// Package domainprofile reads the tender Domain Profile from the Domain Profile Service
+// and caches it (LLD §11.3, §16.12).
+package domainprofile
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+)
+
+// LLD §11.3.
+const (
+	pinnedTTL = 7 * 24 * time.Hour
+	softTTL   = 10 * time.Minute
+	hardTTL   = 24 * time.Hour
+)
+
+type Client struct {
+	peer    *peer.Client
+	cache   port.Cache
+	timeout time.Duration
+	now     func() time.Time
+}
+
+var _ port.ProfileSource = (*Client)(nil)
+
+func New(p *peer.Client, cache port.Cache, timeout time.Duration) *Client {
+	return &Client{peer: p, cache: cache, timeout: timeout, now: time.Now}
+}
+
+type latest struct {
+	Version   string          `json:"version"`
+	Body      json.RawMessage `json:"body"`
+	FetchedAt time.Time       `json:"fetched_at"`
+}
+
+func pinnedKey(tenant uuid.UUID, version string) string {
+	return "tnd:profile:" + tenant.String() + ":tender:" + version
+}
+
+func latestKey(tenant uuid.UUID) string { return "tnd:profile:" + tenant.String() + ":tender:current" }
+
+// Latest serves the cached latest profile within its soft time to live, asks with
+// held_version after it, and serves the cache through a peer outage until the hard time to live.
+func (c *Client) Latest(ctx context.Context, tenantID uuid.UUID) (profile.Profile, error) {
+	key := latestKey(tenantID)
+	var held *latest
+	if raw, ok := c.cache.Get(ctx, key); ok {
+		var l latest
+		if json.Unmarshal(raw, &l) == nil {
+			held = &l
+		}
+	}
+	now := c.now()
+	if held != nil && now.Sub(held.FetchedAt) < softTTL {
+		return profile.Parse(held.Body)
+	}
+	query := ""
+	if held != nil {
+		query = "?held_version=" + url.QueryEscape(held.Version)
+	}
+	body, err := c.fetch(ctx, tenantID, query)
+	switch {
+	case err == nil:
+		p, perr := profile.Parse(body)
+		if perr != nil {
+			return profile.Profile{}, errcode.Wrap(errcode.InternalError, "", perr)
+		}
+		c.storeLatest(ctx, key, latest{Version: p.Version, Body: body, FetchedAt: now})
+		return p, nil
+	case errors.Is(err, peer.ErrNotModified) && held != nil:
+		held.FetchedAt = now
+		c.storeLatest(ctx, key, *held)
+		return profile.Parse(held.Body)
+	case errors.Is(err, peer.ErrUnavailable) && held != nil && now.Sub(held.FetchedAt) < hardTTL:
+		return profile.Parse(held.Body)
+	}
+	return profile.Profile{}, c.answer(err, false)
+}
+
+// Pinned serves a published version from the cache, which never changes, and renews its time to live.
+func (c *Client) Pinned(ctx context.Context, tenantID uuid.UUID, version string) (profile.Profile, error) {
+	key := pinnedKey(tenantID, version)
+	if raw, ok := c.cache.Get(ctx, key); ok {
+		if p, err := profile.Parse(raw); err == nil {
+			c.cache.Set(ctx, key, raw, pinnedTTL)
+			return p, nil
+		}
+	}
+	body, err := c.fetch(ctx, tenantID, "?version="+url.QueryEscape(version))
+	if err != nil {
+		return profile.Profile{}, c.answer(err, true)
+	}
+	p, err := profile.Parse(body)
+	if err != nil {
+		return profile.Profile{}, errcode.Wrap(errcode.InternalError, "", err)
+	}
+	c.cache.Set(ctx, key, body, pinnedTTL)
+	return p, nil
+}
+
+// Invalidate deletes the latest key of a tenant. An event with no tenant would delete every
+// tenant's key, which port.Cache cannot scan for, so those keys expire by their soft time to live.
+func (c *Client) Invalidate(ctx context.Context, tenantID *uuid.UUID) {
+	if tenantID == nil {
+		return
+	}
+	c.cache.Delete(ctx, latestKey(*tenantID))
+}
+
+func (c *Client) storeLatest(ctx context.Context, key string, l latest) {
+	raw, _ := json.Marshal(l)
+	c.cache.Set(ctx, key, raw, hardTTL)
+}
+
+func (c *Client) fetch(ctx context.Context, tenantID uuid.UUID, query string) (json.RawMessage, error) {
+	var body json.RawMessage
+	err := c.peer.Do(ctx, peer.Call{
+		Method: http.MethodGet, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/domains/tender/profile" + query,
+		Tenant: tenantID, Caller: peer.System, Timeout: c.timeout, Retries: 1, Response: &body,
+	})
+	return body, err
+}
+
+// answer maps a peer failure to the Tender answer of LLD §16.12.
+func (c *Client) answer(err error, pinned bool) error {
+	var se *peer.StatusError
+	switch {
+	case errors.Is(err, peer.ErrUnavailable):
+		return errcode.Wrap(errcode.ProfileUnresolvable, "", err)
+	case pinned && errors.As(err, &se) && se.Status == http.StatusNotFound:
+		return errcode.Wrap(errcode.ProfileVersionNotFound, "", err)
+	}
+	return errcode.Wrap(errcode.InternalError, "", err)
+}

@@ -36,6 +36,7 @@ components:
       - internal/core/domain/evidence
       - internal/core/domain/idempotency
       - internal/core/domain/identity
+      - internal/core/domain/profile
   port_shared:
     in: internal/core/port
   service_shared:

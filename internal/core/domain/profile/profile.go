@@ -1,0 +1,221 @@
+// Package profile holds the resolved Domain Profile of the tender domain (LLD §16.12).
+package profile
+
+import (
+	"encoding/json"
+	"path"
+	"strings"
+)
+
+type Profile struct {
+	Version string
+	body    body
+	raw     json.RawMessage
+}
+
+type body struct {
+	Version  string `json:"version"`
+	Taxonomy struct {
+		DocumentRoles []string `json:"document_roles"`
+	} `json:"taxonomy"`
+	ClassificationRules struct {
+		Regimes    []Regime   `json:"regimes"`
+		Structures []keyed    `json:"structures"`
+		FileRules  []FileRule `json:"file_rules"`
+	} `json:"classification_rules"`
+	ExtractionSchemas map[string]Schema `json:"extraction_schemas"`
+	FactKeys          json.RawMessage   `json:"fact_keys"`
+	IntakeFlow        struct {
+		StageTypes map[string]StageType `json:"stage_types"`
+	} `json:"intake_flow"`
+	OutlineSkeletons map[string]Skeleton   `json:"outline_skeletons"`
+	Approvals        map[string][]Approver `json:"approvals"`
+}
+
+type Regime struct {
+	Key           string   `json:"key"`
+	ExpectedRoles []string `json:"expected_roles"`
+}
+
+type FileRule struct {
+	Pattern   string `json:"pattern"`
+	MediaType string `json:"media_type"`
+	Role      string `json:"role"`
+}
+
+type Schema struct {
+	Fields []SchemaField `json:"fields"`
+}
+
+type SchemaField struct {
+	FieldKey     string `json:"field_key"`
+	Group        string `json:"group"`
+	Conditional  bool   `json:"conditional"`
+	GapOnMissing bool   `json:"gap_on_missing"`
+}
+
+type StageType struct {
+	Deliverables     []Deliverable     `json:"deliverables"`
+	DeliverableRoles map[string]string `json:"deliverable_roles"`
+	Trigger          Trigger           `json:"trigger"`
+	StepOutcomes     []StepOutcome     `json:"step_outcomes"`
+}
+
+type Deliverable struct {
+	Key                     string            `json:"key"`
+	Title                   string            `json:"title"`
+	OwningDepartment        string            `json:"owning_department"`
+	ContributingDepartments []string          `json:"contributing_departments"`
+	Eligibility             json.RawMessage   `json:"eligibility"`
+	Regimes                 []string          `json:"regimes"`
+	Skeletons               map[string]string `json:"skeletons"`
+	AskParticipation        bool              `json:"ask_participation"`
+}
+
+type Trigger struct {
+	Kind      string          `json:"kind"`
+	Value     string          `json:"value"`
+	Condition json.RawMessage `json:"condition"`
+}
+
+type StepOutcome struct {
+	Outcome string `json:"outcome"`
+}
+
+type Skeleton struct {
+	Entries []SkeletonEntry `json:"entries"`
+}
+
+type SkeletonEntry struct {
+	EntryKey     string   `json:"entry_key"`
+	Title        string   `json:"title"`
+	Position     int      `json:"position"`
+	SectionType  string   `json:"section_type"`
+	Tiers        []string `json:"tiers"`
+	Mandatory    bool     `json:"mandatory"`
+	Dependencies []string `json:"dependencies"`
+}
+
+type Approver struct {
+	DepartmentID string `json:"department_id"`
+	RoleLevel    string `json:"role_level"`
+	StageType    string `json:"stage_type"`
+}
+
+// keyed reads a key given as a bare string or as an object with a key field.
+type keyed string
+
+func (k *keyed) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		*k = keyed(s)
+		return nil
+	}
+	var o struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(b, &o); err != nil {
+		return err
+	}
+	*k = keyed(o.Key)
+	return nil
+}
+
+func (r *Regime) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		*r = Regime{Key: s}
+		return nil
+	}
+	type plain Regime
+	return json.Unmarshal(b, (*plain)(r))
+}
+
+// Parse reads the whole body of a profile answer and keeps it whole for fields modelled later.
+func Parse(raw []byte) (Profile, error) {
+	var b body
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return Profile{}, err
+	}
+	return Profile{Version: b.Version, body: b, raw: append(json.RawMessage(nil), raw...)}, nil
+}
+
+// Raw is the whole body, for fields not modelled here.
+func (p Profile) Raw() json.RawMessage { return p.raw }
+
+func (p Profile) DocumentRoles() []string { return p.body.Taxonomy.DocumentRoles }
+
+func (p Profile) Regimes() []Regime { return p.body.ClassificationRules.Regimes }
+
+func (p Profile) FileRules() []FileRule { return p.body.ClassificationRules.FileRules }
+
+func (p Profile) FactKeys() json.RawMessage { return p.body.FactKeys }
+
+func (p Profile) StageType(stageType string) (StageType, bool) {
+	st, ok := p.body.IntakeFlow.StageTypes[stageType]
+	return st, ok
+}
+
+func (p Profile) Skeleton(key string) (Skeleton, bool) {
+	s, ok := p.body.OutlineSkeletons[key]
+	return s, ok
+}
+
+func (p Profile) Approvals(decisionKind string) []Approver { return p.body.Approvals[decisionKind] }
+
+func (p Profile) HasRole(key string) bool {
+	for _, r := range p.body.Taxonomy.DocumentRoles {
+		if r == key {
+			return true
+		}
+	}
+	return false
+}
+
+// RoleFor applies the file rules in order and the first match wins (LLD §16.12). A
+// pattern is a case-insensitive glob on the file name, and an empty media type
+// matches any type.
+func (p Profile) RoleFor(fileName, mediaType string) (string, bool) {
+	name := strings.ToLower(fileName)
+	for _, r := range p.body.ClassificationRules.FileRules {
+		if ok, _ := path.Match(strings.ToLower(r.Pattern), name); !ok {
+			continue
+		}
+		if r.MediaType == "" || strings.EqualFold(r.MediaType, mediaType) {
+			return r.Role, true
+		}
+	}
+	return "", false
+}
+
+func (p Profile) ExpectedRoles(regime string) []string {
+	for _, r := range p.body.ClassificationRules.Regimes {
+		if r.Key == regime {
+			return r.ExpectedRoles
+		}
+	}
+	return nil
+}
+
+func (p Profile) Schema(ref string) (Schema, bool) {
+	s, ok := p.body.ExtractionSchemas[ref]
+	return s, ok
+}
+
+func (p Profile) HasRegime(key string) bool {
+	for _, r := range p.body.ClassificationRules.Regimes {
+		if r.Key == key {
+			return true
+		}
+	}
+	return false
+}
+
+func (p Profile) HasStructure(key string) bool {
+	for _, s := range p.body.ClassificationRules.Structures {
+		if string(s) == key {
+			return true
+		}
+	}
+	return false
+}

@@ -114,3 +114,13 @@ func TestDecodeFailure(t *testing.T) {
 	err := New("p", srv.URL, nil).Do(context.Background(), Call{Method: http.MethodGet, Path: "/", Response: &out, Timeout: time.Second})
 	assert.ErrorContains(t, err, "decode answer")
 }
+
+func TestNotModified(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotModified)
+	}))
+	defer srv.Close()
+	var out map[string]any
+	err := New("profile", srv.URL, nil).Do(context.Background(), Call{Method: http.MethodGet, Path: "/x", Timeout: time.Second, Response: &out})
+	assert.ErrorIs(t, err, ErrNotModified, "a 304 has no body to decode (§16.12)")
+}
