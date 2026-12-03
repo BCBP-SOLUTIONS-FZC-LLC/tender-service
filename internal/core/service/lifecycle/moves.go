@@ -18,7 +18,11 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
-const entryTextTable = "evidence_entry_text"
+const (
+	entryTextTable    = "evidence_entry_text"
+	inlineCallTimeout = 2 * time.Second
+	inlineCallBudget  = 4 * time.Second
+)
 
 var reasonCategory = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
@@ -55,17 +59,18 @@ type ClosedHook interface {
 }
 
 type move struct {
-	cause string
-	text  map[string]string
-	apply func(ctx context.Context, cur lifecycle.Tender) (lifecycle.Tender, map[string]any, error)
-	event func(before, after lifecycle.Tender) (string, map[string]any)
+	settle bool
+	cause  string
+	text   map[string]string
+	apply  func(ctx context.Context, cur lifecycle.Tender) (lifecycle.Tender, map[string]any, error)
+	event  func(before, after lifecycle.Tender) (string, map[string]any)
 }
 
 var holdable = []lifecycle.State{lifecycle.StateReceived, lifecycle.StateAssessing, lifecycle.StateActive, lifecycle.StateSubmitted, lifecycle.StateWon}
 
 func (s *Tenders) Hold(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID, in Hold) (MoveResult, bool, error) {
 	return s.runMove(ctx, id, key, tenderID, move{
-		cause: lifecycle.CauseHold, text: map[string]string{"reason": in.Reason},
+		settle: true, cause: lifecycle.CauseHold, text: map[string]string{"reason": in.Reason},
 		apply: func(ctx context.Context, cur lifecycle.Tender) (lifecycle.Tender, map[string]any, error) {
 			if err := requireState(cur, holdable...); err != nil {
 				return lifecycle.Tender{}, nil, err
@@ -85,7 +90,7 @@ func (s *Tenders) Hold(ctx context.Context, id identity.Identity, key *write.Key
 
 func (s *Tenders) Resume(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID, reason string) (MoveResult, bool, error) {
 	return s.runMove(ctx, id, key, tenderID, move{
-		cause: lifecycle.CauseResume, text: map[string]string{"reason": reason},
+		settle: true, cause: lifecycle.CauseResume, text: map[string]string{"reason": reason},
 		apply: func(ctx context.Context, cur lifecycle.Tender) (lifecycle.Tender, map[string]any, error) {
 			if cur.State != lifecycle.StateOnHold || cur.HeldFromState == nil {
 				return lifecycle.Tender{}, nil, errcode.New(errcode.TenderStateConflict, "")
@@ -232,6 +237,9 @@ func (s *Tenders) runMove(ctx context.Context, id identity.Identity, key *write.
 	})
 	if err != nil {
 		return MoveResult{}, false, err
+	}
+	if m.settle && !replayed && s.engine != nil {
+		s.engine.Settle(ctx, id.TenantID, tenderID, inlineCallTimeout, inlineCallBudget)
 	}
 	d, err := s.Get(ctx, id, tenderID)
 	if err != nil {

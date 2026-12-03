@@ -1872,6 +1872,38 @@ func (q *Queries) ListPackageRowsOfStageType(ctx context.Context, arg ListPackag
 	return items, nil
 }
 
+const listPendingInstanceStages = `-- name: ListPendingInstanceStages :many
+SELECT id FROM stage
+WHERE tenant_id = $1 AND tender_id = $2 AND workflow_instance_id IS NOT NULL
+  AND engine_ended_at IS NULL AND engine_wanted IS DISTINCT FROM engine_applied
+ORDER BY id
+`
+
+type ListPendingInstanceStagesParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+func (q *Queries) ListPendingInstanceStages(ctx context.Context, arg ListPendingInstanceStagesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listPendingInstanceStages, arg.TenantID, arg.TenderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listReopenableHandovers = `-- name: ListReopenableHandovers :many
 SELECT id, message_ref, received_at, decided_at, matched_tender_id, record_version
 FROM handover

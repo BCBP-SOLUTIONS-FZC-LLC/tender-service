@@ -86,6 +86,7 @@ type TerminalFailure struct {
 // its tenant, because a loop item carries no request identity.
 type EngineStore interface {
 	ClaimEngineCalls(ctx context.Context, batch int, lease time.Duration) ([]StageRef, error)
+	PendingInstanceStages(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error)
 	EngineStage(ctx context.Context, tenantID, stageID uuid.UUID) (lifecycle.EngineStage, error)
 	LockEngineStage(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (lifecycle.EngineStage, error)
 	RecordStartAccepted(ctx context.Context, tenantID, stageID, instanceID uuid.UUID, baseDateSent *time.Time) error

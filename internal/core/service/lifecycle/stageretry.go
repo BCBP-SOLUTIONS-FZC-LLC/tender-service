@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -73,6 +74,30 @@ func (r *StageRetry) RunOnce(ctx context.Context) (int, error) {
 		}
 	}
 	return len(refs), nil
+}
+
+// Settle makes the pending calls of a Tender's Stages that have an instance,
+// in parallel, each within its own timeout and all within the budget. A call
+// not finished stays for the job (§7.1.8 step 7, §7.1.9 step 7).
+func (r *StageRetry) Settle(ctx context.Context, tenantID, tenderID uuid.UUID, each, budget time.Duration) {
+	ids, err := r.store.PendingInstanceStages(ctx, tenantID, tenderID)
+	if err != nil {
+		r.log.Warn("inline engine calls skipped", map[string]any{"tender_id": tenderID.String(), "error": err.Error()})
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		wg.Go(func() {
+			cctx, done := context.WithTimeout(ctx, each)
+			defer done()
+			if err := r.process(cctx, portlc.StageRef{TenantID: tenantID, StageID: id}); err != nil {
+				r.log.Warn("inline engine call left to the job", map[string]any{"stage_id": id.String(), "error": err.Error()})
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func (r *StageRetry) process(ctx context.Context, ref portlc.StageRef) error {

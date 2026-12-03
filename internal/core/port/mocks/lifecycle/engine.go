@@ -257,6 +257,21 @@ func (mr *MockEngineStoreMockRecorder) Park(ctx, tenantID, stageID any) *gomock.
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Park", reflect.TypeOf((*MockEngineStore)(nil).Park), ctx, tenantID, stageID)
 }
 
+// PendingInstanceStages mocks base method.
+func (m *MockEngineStore) PendingInstanceStages(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PendingInstanceStages", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].([]uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PendingInstanceStages indicates an expected call of PendingInstanceStages.
+func (mr *MockEngineStoreMockRecorder) PendingInstanceStages(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PendingInstanceStages", reflect.TypeOf((*MockEngineStore)(nil).PendingInstanceStages), ctx, tenantID, tenderID)
+}
+
 // RecordApplied mocks base method.
 func (m *MockEngineStore) RecordApplied(ctx context.Context, tenantID, stageID uuid.UUID, posture lifecycle.Posture) error {
 	m.ctrl.T.Helper()

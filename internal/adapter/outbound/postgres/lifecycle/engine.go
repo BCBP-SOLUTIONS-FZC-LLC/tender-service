@@ -37,6 +37,16 @@ func (s *Store) ClaimEngineCalls(ctx context.Context, batch int, lease time.Dura
 	return out, nil
 }
 
+func (s *Store) PendingInstanceStages(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {
+		var e error
+		ids, e = q.ListPendingInstanceStages(ctx, sqlcgen.ListPendingInstanceStagesParams{TenantID: tenantID, TenderID: tenderID})
+		return e
+	})
+	return ids, err
+}
+
 func (s *Store) EngineStage(ctx context.Context, tenantID, stageID uuid.UUID) (lifecycle.EngineStage, error) {
 	var row sqlcgen.Stage
 	err := s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {

@@ -89,14 +89,25 @@ func (c *moveCase) closes(cancelled ...lifecycle.LiveStage) {
 	c.f.store.EXPECT().CancelInstancesOfEndedStages(gomock.Any(), c.id.TenantID, c.tid).Return(nil)
 }
 
+type settler struct{ tenders []uuid.UUID }
+
+func (s *settler) Settle(_ context.Context, _, tenderID uuid.UUID, each, budget time.Duration) {
+	if each == 2*time.Second && budget == 4*time.Second {
+		s.tenders = append(s.tenders, tenderID)
+	}
+}
+
 func TestHold(t *testing.T) {
 	c := newMoveCase(t, lifecycle.Tender{State: lifecycle.StateActive}, true)
 	ev := c.succeeds(t, lifecycle.StateOnHold, "TenderHeld")
 	c.f.store.EXPECT().SetStagesWanted(gomock.Any(), c.id.TenantID, c.tid, lifecycle.PosturePaused).Return(nil)
+	inline := &settler{}
+	c.f.svc.WithEngine(inline)
 	res, _, err := c.f.svc.Hold(context.Background(), c.id, moveKey, c.tid, Hold{Reason: "client asked", AtCounterpartyRequest: true})
 	require.NoError(t, err)
 	assert.Equal(t, 2, res.EngineCallsPending)
 	assert.Equal(t, "active", ev.Payload.(map[string]any)["held_from_state"])
+	assert.Equal(t, []uuid.UUID{c.tid}, inline.tenders, "pause calls inline after the commit, 2 s each within 4 s (§7.1.8 step 7)")
 }
 
 func TestResume(t *testing.T) {
@@ -104,8 +115,11 @@ func TestResume(t *testing.T) {
 	c := newMoveCase(t, lifecycle.Tender{State: lifecycle.StateOnHold, HeldFromState: &held}, true)
 	ev := c.succeeds(t, lifecycle.StateSubmitted, "TenderResumed")
 	c.f.store.EXPECT().SetStagesWanted(gomock.Any(), c.id.TenantID, c.tid, lifecycle.PostureRunning).Return(nil)
+	inline := &settler{}
+	c.f.svc.WithEngine(inline)
 	_, _, err := c.f.svc.Resume(context.Background(), c.id, moveKey, c.tid, "client back")
 	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{c.tid}, inline.tenders, "resume calls inline after the commit (§7.1.9 step 7)")
 	assert.Equal(t, "submitted", ev.Payload.(map[string]any)["resumed_to_state"], "back to the state the hold left")
 }
 

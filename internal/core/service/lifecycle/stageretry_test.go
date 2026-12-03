@@ -290,3 +290,32 @@ func TestStageRetryMissingStage(t *testing.T) {
 	f.store.EXPECT().EngineStage(gomock.Any(), gomock.Any(), gomock.Any()).Return(lifecycle.EngineStage{}, lifecycle.ErrNotFound)
 	f.run(t)
 }
+
+func TestStageRetrySettlesATendersStagesInline(t *testing.T) {
+	f := newRetryFixture(t)
+	f.stage.Wanted = lifecycle.PosturePaused
+	inst := f.withInstance(lifecycle.InstanceRunning)
+	f.store.EXPECT().PendingInstanceStages(gomock.Any(), f.stage.TenantID, f.stage.TenderID).Return([]uuid.UUID{f.stage.ID}, nil)
+	f.store.EXPECT().EngineStage(gomock.Any(), f.stage.TenantID, f.stage.ID).Return(f.stage, nil)
+	f.store.EXPECT().LockEngineStage(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(f.stage, nil)
+	f.engine.EXPECT().Pause(gomock.Any(), f.stage.TenantID, inst).DoAndReturn(func(ctx context.Context, _ uuid.UUID, _ portlc.Instance) error {
+		deadline, ok := ctx.Deadline()
+		require.True(t, ok)
+		assert.LessOrEqual(t, time.Until(deadline), 2*time.Second, "each call has its own timeout")
+		return nil
+	})
+	f.store.EXPECT().RecordApplied(gomock.Any(), f.stage.TenantID, f.stage.ID, lifecycle.PosturePaused).Return(nil)
+	f.job.Settle(context.Background(), f.stage.TenantID, f.stage.TenderID, 2*time.Second, 4*time.Second)
+}
+
+func TestStageRetrySettleLeavesFailuresToTheJob(t *testing.T) {
+	f := newRetryFixture(t)
+	f.store.EXPECT().PendingInstanceStages(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, assert.AnError)
+	f.logger.EXPECT().Warn("inline engine calls skipped", gomock.Any())
+	f.job.Settle(context.Background(), f.stage.TenantID, f.stage.TenderID, time.Second, time.Second)
+
+	f.store.EXPECT().PendingInstanceStages(gomock.Any(), gomock.Any(), gomock.Any()).Return([]uuid.UUID{f.stage.ID}, nil)
+	f.store.EXPECT().EngineStage(gomock.Any(), gomock.Any(), gomock.Any()).Return(lifecycle.EngineStage{}, assert.AnError)
+	f.logger.EXPECT().Warn("inline engine call left to the job", gomock.Any())
+	f.job.Settle(context.Background(), f.stage.TenantID, f.stage.TenderID, time.Second, time.Second)
+}

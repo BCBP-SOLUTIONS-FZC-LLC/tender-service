@@ -513,6 +513,12 @@ SELECT count(*) AS pending FROM stage
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
   AND engine_ended_at IS NULL AND engine_wanted IS DISTINCT FROM engine_applied;
 
+-- name: ListPendingInstanceStages :many
+SELECT id FROM stage
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND workflow_instance_id IS NOT NULL
+  AND engine_ended_at IS NULL AND engine_wanted IS DISTINCT FROM engine_applied
+ORDER BY id;
+
 -- name: IsLiveDocumentVersionOfTender :one
 SELECT EXISTS (SELECT 1 FROM document_version
                WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)

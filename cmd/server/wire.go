@@ -5,6 +5,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/engine"
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/catalog"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
@@ -20,7 +21,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
-func handlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache) *httpadapter.Handlers {
+func handlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, log port.Logger) *httpadapter.Handlers {
 	acl := cfg.Peers["TENDER_ACL"]
 	cat := cfg.Peers["CATALOG"]
 	grants := tenderacl.New(peer.New("tender_acl", acl.BaseURL, nil), acl.Timeout("CHECK"))
@@ -32,7 +33,8 @@ func handlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache) *httpad
 	})
 	store := pglc.NewStore(pool)
 	writes := write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore())
-	tenders := svclc.NewTenders(svclc.NewAccess(depts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), writes, crypto)
+	tenders := svclc.NewTenders(svclc.NewAccess(depts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), writes, crypto).
+		WithEngine(engine.StageRetry(cfg, pool, log))
 
 	return &httpadapter.Handlers{Tenders: &httpadapter.TenderHandlers{Tenders: tenders}}
 }

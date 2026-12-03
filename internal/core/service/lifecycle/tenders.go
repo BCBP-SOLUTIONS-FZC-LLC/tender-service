@@ -48,6 +48,7 @@ type Tenders struct {
 	writes      *write.Runner
 	crypto      port.Encrypter
 	closedHooks []ClosedHook
+	engine      EngineSettler
 	now         func() time.Time
 	newID       func() uuid.UUID
 }
@@ -57,6 +58,16 @@ func NewTenders(a *Access, store portlc.Store, log port.EvidenceLog, out port.Ou
 ) *Tenders {
 	return &Tenders{access: a, store: store, evidence: log, outbox: out, writes: writes, crypto: crypto, closedHooks: hooks, now: time.Now,
 		newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
+}
+
+// EngineSettler makes a Tender's pending Stage calls inline after a hold or resume.
+type EngineSettler interface {
+	Settle(ctx context.Context, tenantID, tenderID uuid.UUID, each, budget time.Duration)
+}
+
+func (s *Tenders) WithEngine(e EngineSettler) *Tenders {
+	s.engine = e
+	return s
 }
 
 func (s *Tenders) Create(ctx context.Context, id identity.Identity, key *write.Key, in lifecycle.NewTender) (Detail, bool, error) {

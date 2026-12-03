@@ -63,7 +63,7 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		DB:              pool,
 		ShuttingDown:    proc.Draining,
 		Info:            []httpadapter.Dependency{{Name: "cache", Ping: httpadapter.PingFunc(cache.Ping)}},
-		Routes:          httpadapter.ServiceRoutes(handlers(cfg, pool, cache)),
+		Routes:          httpadapter.ServiceRoutes(handlers(cfg, pool, cache, log)),
 		FreshAuthMaxAge: cfg.Rules.FreshAuthMaxAge,
 	})
 	if err != nil {
