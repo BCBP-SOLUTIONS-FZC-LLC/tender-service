@@ -32,6 +32,7 @@ components:
   domain_shared:
     in:
       - internal/core/domain/access
+      - internal/core/domain/envelope
       - internal/core/domain/errcode
       - internal/core/domain/evidence
       - internal/core/domain/idempotency

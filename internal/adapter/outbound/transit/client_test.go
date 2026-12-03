@@ -2,6 +2,7 @@ package transit
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -39,6 +40,19 @@ func fakeTransit(t *testing.T, logins *int) *httptest.Server {
 			_ = json.Unmarshal(body["plaintext"], &pt)
 			_ = json.Unmarshal(body["context"], &ctx)
 			_, _ = w.Write([]byte(`{"data":{"ciphertext":"vault:v1:` + pt + `.` + ctx + `"}}`))
+		case strings.Contains(r.URL.Path, "/datakey/plaintext/"):
+			var ctx string
+			_ = json.Unmarshal(body["context"], &ctx)
+			_, _ = w.Write([]byte(`{"data":{"plaintext":"` + base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")) + `","ciphertext":"vault:v3:wrapped.` + ctx + `"}}`))
+		case strings.Contains(r.URL.Path, "/decrypt/") && body["ciphertext"] != nil:
+			var ct, ctx string
+			_ = json.Unmarshal(body["ciphertext"], &ct)
+			_ = json.Unmarshal(body["context"], &ctx)
+			if !strings.HasSuffix(ct, "."+ctx) {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":{"plaintext":"` + base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")) + `"}}`))
 		case strings.Contains(r.URL.Path, "/decrypt/"):
 			var in []struct{ Ciphertext, Context string }
 			_ = json.Unmarshal(body["batch_input"], &in)
@@ -133,4 +147,53 @@ func codeOf(t *testing.T, err error) errcode.Code {
 	e, ok := errcode.As(err)
 	require.True(t, ok, "%v", err)
 	return e.Code
+}
+
+func TestDataKeyRoundTrip(t *testing.T) {
+	logins := 0
+	srv := fakeTransit(t, &logins)
+	defer srv.Close()
+	c := New(peer.New("transit", srv.URL, nil), Config{Mount: "transit", ErasureKeyTemplate: "erasure-{tenant_id}", Timeout: time.Second})
+	c.login = func(context.Context) (string, time.Duration, error) { return "t", time.Hour, nil }
+
+	tenant, row := uuid.New(), uuid.New()
+	plain, wrapped, version, err := c.DataKey(context.Background(), tenant, "document_version", row)
+	require.NoError(t, err)
+	assert.Equal(t, "0123456789abcdef0123456789abcdef", string(plain))
+	assert.Equal(t, 3, version)
+	assert.True(t, strings.HasPrefix(wrapped, "vault:v3:"))
+
+	got, err := c.UnwrapDataKey(context.Background(), tenant, "document_version", row, wrapped)
+	require.NoError(t, err)
+	assert.Equal(t, plain, got)
+
+	_, err = c.UnwrapDataKey(context.Background(), tenant, "document_version", uuid.New(), wrapped)
+	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err), "a wrapped key opens for its own row only (§16.16 rule 2)")
+}
+
+func TestDataKeyFailures(t *testing.T) {
+	bad := func(body string) *Client {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
+		t.Cleanup(srv.Close)
+		c := New(peer.New("transit", srv.URL, nil), Config{Mount: "transit", ErasureKeyTemplate: "k", Timeout: time.Second})
+		c.login = func(context.Context) (string, time.Duration, error) { return "t", time.Hour, nil }
+		return c
+	}
+	ctx, id := context.Background(), uuid.New()
+
+	_, _, _, err := bad(`{"data":{"plaintext":"!!","ciphertext":"vault:v1:x"}}`).DataKey(ctx, id, "t", id)
+	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err))
+	_, _, _, err = bad(`{"data":{"plaintext":"AAAA","ciphertext":"garbage"}}`).DataKey(ctx, id, "t", id)
+	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err))
+	_, err = bad(`{"data":{"plaintext":"!!"}}`).UnwrapDataKey(ctx, id, "t", id, "vault:v1:x")
+	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err))
+
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	defer down.Close()
+	c := New(peer.New("transit", down.URL, nil), Config{Timeout: time.Second})
+	c.login = func(context.Context) (string, time.Duration, error) { return "t", time.Hour, nil }
+	_, _, _, err = c.DataKey(ctx, id, "t", id)
+	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err))
+	_, err = c.UnwrapDataKey(ctx, id, "t", id, "vault:v1:x")
+	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err))
 }

@@ -104,6 +104,46 @@ func (c *Client) Decrypt(ctx context.Context, tenantID uuid.UUID, items []port.P
 	return out, nil
 }
 
+// The data key is derived under the same context as Encrypt, so a wrapped key opens for its own row only (§7.2.19, §16.16 rule 2).
+func (c *Client) DataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID) ([]byte, string, int, error) {
+	var resp struct {
+		Data struct {
+			Plaintext  string `json:"plaintext"`
+			Ciphertext string `json:"ciphertext"`
+		} `json:"data"`
+	}
+	err := c.call(ctx, "datakey/plaintext", tenantID, map[string]string{"context": derivation(tenantID, table, rowID)}, &resp)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	plain, err := base64.StdEncoding.DecodeString(resp.Data.Plaintext)
+	if err != nil {
+		return nil, "", 0, unavailable(err)
+	}
+	var version int
+	if _, err := fmt.Sscanf(resp.Data.Ciphertext, "vault:v%d:", &version); err != nil {
+		return nil, "", 0, unavailable(fmt.Errorf("transit datakey ciphertext has no key version: %w", err))
+	}
+	return plain, resp.Data.Ciphertext, version, nil
+}
+
+func (c *Client) UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) ([]byte, error) {
+	var resp struct {
+		Data struct {
+			Plaintext string `json:"plaintext"`
+		} `json:"data"`
+	}
+	err := c.call(ctx, "decrypt", tenantID, map[string]string{"ciphertext": wrapped, "context": derivation(tenantID, table, rowID)}, &resp)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := base64.StdEncoding.DecodeString(resp.Data.Plaintext)
+	if err != nil {
+		return nil, unavailable(err)
+	}
+	return plain, nil
+}
+
 func (c *Client) call(ctx context.Context, op string, tenantID uuid.UUID, body, response any) error {
 	token, err := c.currentToken(ctx)
 	if err != nil {
