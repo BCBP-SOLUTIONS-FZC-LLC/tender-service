@@ -1,6 +1,8 @@
 package main
 
 import (
+	"time"
+
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
@@ -11,6 +13,7 @@ import (
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/tenderacl"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/transit"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
@@ -23,9 +26,13 @@ func handlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache) *httpad
 	grants := tenderacl.New(peer.New("tender_acl", acl.BaseURL, nil), acl.Timeout("CHECK"))
 	depts := catalog.NewDepartments(peer.New("catalog", cat.BaseURL, nil), cache, cat.Timeout(""))
 
+	crypto := transit.New(peer.New("transit", cfg.Storage.OpenBaoAddr, nil), transit.Config{
+		Mount: cfg.Storage.TransitMount, ErasureKeyTemplate: cfg.Storage.ErasureKeyTemplate,
+		AuthRole: cfg.Storage.OpenBaoAuthRole, TokenFile: string(cfg.Storage.OpenBaoTokenFile), Timeout: time.Second,
+	})
 	store := pglc.NewStore(pool)
 	writes := write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore())
-	tenders := svclc.NewTenders(svclc.NewAccess(depts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), writes)
+	tenders := svclc.NewTenders(svclc.NewAccess(depts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), writes, crypto)
 
 	return &httpadapter.Handlers{Tenders: &httpadapter.TenderHandlers{Tenders: tenders}}
 }

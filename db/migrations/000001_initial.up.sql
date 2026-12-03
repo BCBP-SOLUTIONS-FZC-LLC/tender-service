@@ -1487,7 +1487,7 @@ CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.updated
 CREATE FUNCTION touch_generated() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF (to_jsonb(NEW) - TG_ARGV) IS NOT DISTINCT FROM (to_jsonb(OLD) - TG_ARGV) THEN RETURN NEW; END IF; NEW.updated_at := now(); NEW.record_version := OLD.record_version + 1; RETURN NEW; END $$;
 CREATE FUNCTION touch_except() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF (to_jsonb(NEW) - TG_ARGV) IS NOT DISTINCT FROM (to_jsonb(OLD) - TG_ARGV) THEN RETURN NEW; END IF; NEW.updated_at := now(); NEW.record_version := OLD.record_version + 1; RETURN NEW; END $$;
 CREATE FUNCTION refuse_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF current_user <> 'tender_purge' THEN RAISE EXCEPTION 'immutable table %', TG_TABLE_NAME; END IF; RETURN COALESCE(OLD, NEW); END $$;
-CREATE FUNCTION enforce_move() RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE col text := TG_ARGV[0]; mach text := TG_ARGV[1]; o text; n text; BEGIN n := coalesce(to_jsonb(NEW) ->> col, '(none)'); o := CASE WHEN TG_OP = 'INSERT' THEN '(none)' ELSE coalesce(to_jsonb(OLD) ->> col, '(none)') END; IF TG_OP = 'UPDATE' AND n IS NOT DISTINCT FROM o THEN RETURN NEW; END IF; IF NOT EXISTS (SELECT 1 FROM state_transition WHERE machine = mach AND from_state = o AND to_state = n) THEN RAISE EXCEPTION 'illegal % move % to % in machine %', col, o, n, mach USING ERRCODE = '23514'; END IF; RETURN NEW; END $$;
+CREATE FUNCTION enforce_move() RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE col text := TG_ARGV[0]; mach text := TG_ARGV[1]; o text; n text; BEGIN IF TG_OP = 'INSERT' AND to_jsonb(NEW) ->> col IS NULL THEN RETURN NEW; END IF; n := coalesce(to_jsonb(NEW) ->> col, '(none)'); o := CASE WHEN TG_OP = 'INSERT' THEN '(none)' ELSE coalesce(to_jsonb(OLD) ->> col, '(none)') END; IF TG_OP = 'UPDATE' AND n IS NOT DISTINCT FROM o THEN RETURN NEW; END IF; IF NOT EXISTS (SELECT 1 FROM state_transition WHERE machine = mach AND from_state = o AND to_state = n) THEN RAISE EXCEPTION 'illegal % move % to % in machine %', col, o, n, mach USING ERRCODE = '23514'; END IF; RETURN NEW; END $$;
 CREATE TRIGGER handover_state_move BEFORE INSERT OR UPDATE ON handover FOR EACH ROW EXECUTE FUNCTION enforce_move('state', 'handover');
 CREATE TRIGGER document_version_ingest_state_move BEFORE INSERT OR UPDATE ON document_version FOR EACH ROW EXECUTE FUNCTION enforce_move('ingest_state', 'document_ingest');
 CREATE TRIGGER deliverable_state_move BEFORE INSERT OR UPDATE ON deliverable FOR EACH ROW EXECUTE FUNCTION enforce_move('state', 'deliverable');
@@ -2139,6 +2139,7 @@ GRANT SELECT ON tenant_departure, key_destruction TO tender_system;
 DO $$ BEGIN
   IF to_regclass('outbox_events') IS NOT NULL THEN
     GRANT SELECT, INSERT ON outbox_events TO tender_app, tender_loop;
+    GRANT USAGE ON SEQUENCE outbox_events_ordering_seq TO tender_app, tender_loop;
     GRANT SELECT ON outbox_events, outbox_dead_letters TO tender_system;
     GRANT SELECT, INSERT, UPDATE, DELETE ON outbox_events, outbox_dead_letters TO tender_purge;
   END IF;

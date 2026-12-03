@@ -38,6 +38,7 @@ func TestCallHeaders(t *testing.T) {
 	}{
 		{name: "system caller (§16.1.1 rule 3)", caller: System, want: map[string]string{"x-user-id": "iam-system", "x-tenant-roles": "iam-system", "x-tenant-id": tenant.String(), "x-departments": ""}},
 		{name: "acting person", caller: Person, want: map[string]string{"x-user-id": user.String(), "x-tenant-roles": "tender_admin", "x-tenant-id": tenant.String(), "x-departments": ""}},
+		{name: "workload identity only", caller: Workload, want: map[string]string{"x-user-id": "", "x-tenant-id": "", "x-tenant-roles": ""}},
 		{name: "acting person with departments", caller: PersonWithDepartments, want: map[string]string{"x-user-id": user.String(), "x-departments": dep.String() + ":reviewer"}},
 	}
 	for _, tt := range tests {

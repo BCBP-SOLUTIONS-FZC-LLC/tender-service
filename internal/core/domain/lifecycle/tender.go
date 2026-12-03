@@ -74,6 +74,7 @@ type Tender struct {
 	ReceivedAt             time.Time
 	StateChangedAt         time.Time
 	TerminalAt             *time.Time
+	LapseProposedAt        *time.Time
 	RecordVersion          int64
 	CreatedAt              time.Time
 	UpdatedAt              time.Time
@@ -131,3 +132,11 @@ func displayState(s State) string {
 	}
 	return strings.ToUpper(str[:1]) + str[1:]
 }
+
+type Posture string
+
+const (
+	PostureRunning   Posture = "running"
+	PosturePaused    Posture = "paused"
+	PostureCancelled Posture = "cancelled"
+)

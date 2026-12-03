@@ -1,0 +1,331 @@
+package lifecycle
+
+import (
+	"context"
+	"encoding/json"
+	"regexp"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+)
+
+const entryTextTable = "evidence_entry_text"
+
+var reasonCategory = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+type MoveResult struct {
+	Detail
+	EngineCallsPending int
+}
+
+type Hold struct {
+	Reason                string
+	AtCounterpartyRequest bool
+}
+
+type Withdrawal struct {
+	Party          string
+	Reason         string
+	ReasonCategory *string
+}
+
+type Lapse struct {
+	Reason         *string
+	ReasonCategory *string
+}
+
+type ContractExecution struct {
+	ExecutedOn        string
+	DocumentVersionID *uuid.UUID
+	Note              *string
+}
+
+// ClosedHook runs another module's closed-state effects in the closing transaction (§7.1.13 step 5).
+type ClosedHook interface {
+	OnTenderClosed(ctx context.Context, t lifecycle.Tender) error
+}
+
+type move struct {
+	cause string
+	text  map[string]string
+	apply func(ctx context.Context, cur lifecycle.Tender) (lifecycle.Tender, map[string]any, error)
+	event func(before, after lifecycle.Tender) (string, map[string]any)
+}
+
+var holdable = []lifecycle.State{lifecycle.StateReceived, lifecycle.StateAssessing, lifecycle.StateActive, lifecycle.StateSubmitted, lifecycle.StateWon}
+
+func (s *Tenders) Hold(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID, in Hold) (MoveResult, bool, error) {
+	return s.runMove(ctx, id, key, tenderID, move{
+		cause: lifecycle.CauseHold, text: map[string]string{"reason": in.Reason},
+		apply: func(ctx context.Context, cur lifecycle.Tender) (lifecycle.Tender, map[string]any, error) {
+			if err := requireState(cur, holdable...); err != nil {
+				return lifecycle.Tender{}, nil, err
+			}
+			t, err := s.store.Move(ctx, id.TenantID, cur.ID, cur.State, lifecycle.StateOnHold)
+			if err != nil {
+				return t, nil, err
+			}
+			return t, map[string]any{"at_counterparty_request": in.AtCounterpartyRequest},
+				s.store.SetStagesWanted(ctx, id.TenantID, cur.ID, lifecycle.PosturePaused)
+		},
+		event: func(before, _ lifecycle.Tender) (string, map[string]any) {
+			return "TenderHeld", map[string]any{"at_counterparty_request": in.AtCounterpartyRequest, "held_from_state": string(before.State)}
+		},
+	})
+}
+
+func (s *Tenders) Resume(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID, reason string) (MoveResult, bool, error) {
+	return s.runMove(ctx, id, key, tenderID, move{
+		cause: lifecycle.CauseResume, text: map[string]string{"reason": reason},
+		apply: func(ctx context.Context, cur lifecycle.Tender) (lifecycle.Tender, map[string]any, error) {
+			if cur.State != lifecycle.StateOnHold || cur.HeldFromState == nil {
+				return lifecycle.Tender{}, nil, errcode.New(errcode.TenderStateConflict, "")
+			}
+			t, err := s.store.Move(ctx, id.TenantID, cur.ID, cur.State, *cur.HeldFromState)
+			if err != nil {
+				return t, nil, err
+			}
+			return t, nil, s.store.SetStagesWanted(ctx, id.TenantID, cur.ID, lifecycle.PostureRunning)
+		},
+		event: func(_, after lifecycle.Tender) (string, map[string]any) {
+			return "TenderResumed", map[string]any{"resumed_to_state": string(after.State)}
+		},
+	})
+}
+
+func (s *Tenders) CounterpartyWithdrawal(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID, in Withdrawal) (MoveResult, bool, error) {
+	if err := checkReasonCategory(in.ReasonCategory); err != nil {
+		return MoveResult{}, false, err
+	}
+	return s.runMove(ctx, id, key, tenderID, move{
+		cause: lifecycle.CauseCounterpartyWithdrawal, text: map[string]string{"party": in.Party, "reason": in.Reason},
+		apply: func(ctx context.Context, cur lifecycle.Tender) (lifecycle.Tender, map[string]any, error) {
+			if err := requireState(cur, append(slices.Clone(holdable), lifecycle.StateOnHold)...); err != nil {
+				return lifecycle.Tender{}, nil, err
+			}
+			return s.close(ctx, id, cur, lifecycle.StateWithdrawn, nil, func(lifecycle.LiveStage) (string, string, bool) {
+				return "cancelled", lifecycle.CauseTenderClosed, true
+			})
+		},
+		event: func(before, _ lifecycle.Tender) (string, map[string]any) {
+			return "TenderWithdrawn", map[string]any{"party_kind": "counterparty", "withdrawn_from_state": string(before.State)}
+		},
+	})
+}
+
+func (s *Tenders) ConfirmLapse(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID, in Lapse) (MoveResult, bool, error) {
+	if err := checkReasonCategory(in.ReasonCategory); err != nil {
+		return MoveResult{}, false, err
+	}
+	var text map[string]string
+	if in.Reason != nil {
+		text = map[string]string{"reason": *in.Reason}
+	}
+	var basis string
+	var due time.Time
+	return s.runMove(ctx, id, key, tenderID, move{
+		cause: lifecycle.CauseLapseConfirmed, text: text,
+		apply: func(ctx context.Context, cur lifecycle.Tender) (lifecycle.Tender, map[string]any, error) {
+			if err := requireState(cur, lifecycle.StateAssessing, lifecycle.StateActive, lifecycle.StateSubmitted); err != nil {
+				return lifecycle.Tender{}, nil, err
+			}
+			var err error
+			if basis, due, err = lapseDue(cur, s.now()); err != nil {
+				return lifecycle.Tender{}, nil, err
+			}
+			return s.close(ctx, id, cur, lifecycle.StateLapsed, nil, func(st lifecycle.LiveStage) (string, string, bool) {
+				if (st.Type == "expression_of_interest" || st.Type == "prequalification") && st.State == "in_progress" {
+					return "lapsed", lifecycle.CauseLapseConfirmed, true
+				}
+				return "cancelled", lifecycle.CauseTenderClosed, true
+			})
+		},
+		event: func(_, _ lifecycle.Tender) (string, map[string]any) {
+			return "TenderLapsed", map[string]any{"basis": basis, "due_at": due.UTC().Format(time.RFC3339Nano)}
+		},
+	})
+}
+
+func (s *Tenders) RecordContractExecution(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID, in ContractExecution) (MoveResult, bool, error) {
+	var text map[string]string
+	if in.Note != nil {
+		text = map[string]string{"note": *in.Note}
+	}
+	return s.runMove(ctx, id, key, tenderID, move{
+		cause: lifecycle.CauseContractExecuted, text: text,
+		apply: func(ctx context.Context, cur lifecycle.Tender) (lifecycle.Tender, map[string]any, error) {
+			if cur.State != lifecycle.StateWon {
+				return lifecycle.Tender{}, nil, errcode.New(errcode.TenderStateConflict, "")
+			}
+			if in.DocumentVersionID != nil {
+				live, err := s.store.IsLiveDocumentVersion(ctx, id.TenantID, cur.ID, *in.DocumentVersionID)
+				if err != nil {
+					return lifecycle.Tender{}, nil, err
+				}
+				if !live {
+					return lifecycle.Tender{}, nil, errcode.New(errcode.DocumentVersionNotFound, "")
+				}
+			}
+			t, _, err := s.close(ctx, id, cur, lifecycle.StateContracted, &in.ExecutedOn, func(st lifecycle.LiveStage) (string, string, bool) {
+				return "cancelled", lifecycle.CauseTenderClosed, st.Type != "post_bid_award"
+			})
+			return t, map[string]any{"document_version_id": in.DocumentVersionID}, err
+		},
+		event: func(_, _ lifecycle.Tender) (string, map[string]any) {
+			return "TenderContracted", map[string]any{"executed_on": in.ExecutedOn, "document_version_id": in.DocumentVersionID}
+		},
+	})
+}
+
+// runMove is the standard write of a lifecycle move: the entry text is encrypted
+// before the transaction (§8.1 rule 3), the Tender row is locked first, and the
+// move, its entries and its event commit together.
+func (s *Tenders) runMove(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID, m move) (MoveResult, bool, error) {
+	if err := s.access.RequireTenderAdmin(id); err != nil {
+		return MoveResult{}, false, err
+	}
+	if _, err := s.load(ctx, id, tenderID, access.LevelEdit, true); err != nil {
+		return MoveResult{}, false, err
+	}
+	entryID := s.newID()
+	text, err := s.entryText(ctx, id, entryID, m.text)
+	if err != nil {
+		return MoveResult{}, false, err
+	}
+	_, replayed, err := s.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+		cur, err := s.lock(ctx, id.TenantID, tenderID)
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		after, extra, err := m.apply(ctx, cur)
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		facts := lifecycle.MovedFacts(cur.ID, cur.State, after.State, m.cause)
+		for k, v := range extra {
+			facts[k] = v
+		}
+		if text != nil {
+			facts["text_sha256"] = text.SHA256
+		}
+		e, err := s.evidence.Append(ctx, evidence.Draft{
+			ID: entryID, TenantID: id.TenantID, ChainKey: cur.ID, OccurredAt: s.now(), EntryType: lifecycle.EntryTenderMoved,
+			Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, Payload: facts, TraceID: id.RequestID, Text: text,
+		})
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		eventType, eventExtra := m.event(cur, after)
+		if err := s.enqueue(ctx, after, eventType, lifecycle.LifecycleEvent(after, e.Seq, eventExtra)); err != nil {
+			return idempotency.Result{}, err
+		}
+		return idempotency.Result{Status: 200, Type: resultTender, ID: cur.ID}, nil
+	})
+	if err != nil {
+		return MoveResult{}, false, err
+	}
+	d, err := s.Get(ctx, id, tenderID)
+	if err != nil {
+		return MoveResult{}, false, err
+	}
+	pending, err := s.store.PendingEngineCalls(ctx, id.TenantID, tenderID)
+	return MoveResult{Detail: d, EngineCallsPending: pending}, replayed, err
+}
+
+// close moves the Tender to a closed state and runs the closed-state effects of §7.1.13.
+func (s *Tenders) close(ctx context.Context, id identity.Identity, cur lifecycle.Tender, to lifecycle.State,
+	executedOn *string, stageMove func(lifecycle.LiveStage) (state, cause string, move bool),
+) (lifecycle.Tender, map[string]any, error) {
+	var t lifecycle.Tender
+	var err error
+	if executedOn != nil {
+		t, err = s.store.MoveToContracted(ctx, id.TenantID, cur.ID, cur.State, *executedOn)
+	} else {
+		t, err = s.store.Move(ctx, id.TenantID, cur.ID, cur.State, to)
+	}
+	if err != nil {
+		return t, nil, err
+	}
+	live, err := s.store.LockLiveStages(ctx, id.TenantID, cur.ID)
+	if err != nil {
+		return t, nil, err
+	}
+	for _, st := range live {
+		state, cause, ok := stageMove(st)
+		if !ok {
+			continue
+		}
+		if err := s.store.MoveStage(ctx, id.TenantID, st.ID, st.State, state); err != nil {
+			return t, nil, err
+		}
+		if _, err := s.appendFact(ctx, id, cur.ID, lifecycle.EntryStageMoved, lifecycle.StageMovedFacts(st, state, cause)); err != nil {
+			return t, nil, err
+		}
+	}
+	if err := s.store.CancelInstancesOfEndedStages(ctx, id.TenantID, cur.ID); err != nil {
+		return t, nil, err
+	}
+	for _, h := range s.closedHooks {
+		if err := h.OnTenderClosed(ctx, t); err != nil {
+			return t, nil, err
+		}
+	}
+	return t, nil, nil
+}
+
+func (s *Tenders) entryText(ctx context.Context, id identity.Identity, entryID uuid.UUID, fields map[string]string) (*evidence.Text, error) {
+	if len(fields) == 0 {
+		return nil, nil
+	}
+	plain, err := json.Marshal(fields)
+	if err != nil {
+		return nil, err
+	}
+	protected, err := s.crypto.Encrypt(ctx, id.TenantID, entryTextTable, entryID, plain)
+	if err != nil {
+		return nil, err
+	}
+	return &evidence.Text{AuthorSubjectID: id.UserID, SHA256: evidence.HashText(string(plain)), Protected: protected}, nil
+}
+
+func requireState(t lifecycle.Tender, allowed ...lifecycle.State) error {
+	switch {
+	case slices.Contains(allowed, t.State):
+		return nil
+	case t.State.Closed():
+		return errcode.New(errcode.TenderClosed, "")
+	default:
+		return errcode.New(errcode.TenderStateConflict, "")
+	}
+}
+
+// lapseDue requires a lapse proposal made in the current state and a passed date (§7.1.11 steps 3 and 4).
+func lapseDue(t lifecycle.Tender, now time.Time) (string, time.Time, error) {
+	if t.LapseProposedAt == nil || t.LapseProposedAt.Before(t.StateChangedAt) {
+		return "", time.Time{}, errcode.New(errcode.LapseNotProposed, "")
+	}
+	basis, due := "submission_deadline", t.SubmissionDeadline
+	if t.State == lifecycle.StateSubmitted {
+		basis, due = "offer_valid_until", t.OfferValidUntil
+	}
+	if due == nil || due.After(now) {
+		return "", time.Time{}, errcode.New(errcode.LapseNotDue, "")
+	}
+	return basis, *due, nil
+}
+
+func checkReasonCategory(c *string) error {
+	if c != nil && !reasonCategory.MatchString(*c) {
+		return errcode.New(errcode.ReasonCategoryInvalid, "")
+	}
+	return nil
+}

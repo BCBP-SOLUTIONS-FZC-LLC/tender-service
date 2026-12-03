@@ -165,8 +165,11 @@ lint-workflows:
 generate: sqlc mocks
 
 .PHONY: mocks-check
-mocks-check: mocks
-	@git diff --exit-code --stat -- internal/core/port/mocks || (echo "port mocks are stale: run make mocks and commit" && exit 1)
+mocks-check:
+	@rm -rf .mockcheck && cp -R internal/core/port/mocks .mockcheck
+	@$(MAKE) --no-print-directory mocks
+	@diff -r .mockcheck internal/core/port/mocks >/dev/null; s=$$?; rm -rf internal/core/port/mocks; \
+		mv .mockcheck internal/core/port/mocks; [ $$s -eq 0 ] || (echo "port mocks are stale: run make mocks" && exit 1)
 
 # ---------------------------------------------------------------- tests
 

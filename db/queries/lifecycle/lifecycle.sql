@@ -507,3 +507,13 @@ RETURNING *;
 SELECT id, tenant_purpose, name, media_type, size_bytes, content_hash, ingest_state, (deleted_at IS NOT NULL) AS deleted, received_at
 FROM document_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND tenant_level AND purged_at IS NULL;
+
+-- name: CountPendingEngineCalls :one
+SELECT count(*) AS pending FROM stage
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
+  AND engine_ended_at IS NULL AND engine_wanted IS DISTINCT FROM engine_applied;
+
+-- name: IsLiveDocumentVersionOfTender :one
+SELECT EXISTS (SELECT 1 FROM document_version
+               WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
+                 AND tender_id = sqlc.arg(tender_id) AND deleted_at IS NULL) AS live;

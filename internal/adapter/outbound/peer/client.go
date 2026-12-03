@@ -40,6 +40,8 @@ const (
 	System Caller = iota
 	Person
 	PersonWithDepartments
+	// Workload sends no identity header: the transit engine, timestamp service and object storage (§16.1.1).
+	Workload
 )
 
 type Call struct {
@@ -138,6 +140,9 @@ func setIdentity(ctx context.Context, h http.Header, call Call) {
 	}
 	if id.CorrelationID != "" {
 		h.Set("x-correlation-id", id.CorrelationID)
+	}
+	if call.Caller == Workload {
+		return
 	}
 	if call.Caller == System || id.System {
 		h.Set("x-user-id", identity.SystemUser)

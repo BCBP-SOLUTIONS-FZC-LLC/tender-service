@@ -12,17 +12,26 @@ const (
 	EntryTenderRecorded = "TenderRecorded"
 	EntryTenderUpdated  = "TenderUpdated"
 	EntryTenderMoved    = "TenderMoved"
+	EntryStageMoved     = "StageMoved"
 )
 
 const (
-	CauseAcceptance = "acceptance"
+	CauseAcceptance             = "acceptance"
+	CauseHold                   = "hold"
+	CauseResume                 = "resume"
+	CauseCounterpartyWithdrawal = "counterparty_withdrawal"
+	CauseLapseConfirmed         = "lapse_confirmed"
+	CauseContractExecuted       = "contract_executed"
+	CauseTenderClosed           = "tender_closed"
 )
 
 func init() {
 	evidence.RegisterShape(EntryTenderRecorded, "tender_id", "origin", "title_sha256", "client_id",
 		"client_reference_sha256", "reissues_tender_id", "received_at")
 	evidence.RegisterShape(EntryTenderUpdated, "tender_id", "fields", "record_version")
-	evidence.RegisterShape(EntryTenderMoved, "tender_id", "from_state", "to_state", "cause", "reason_sha256")
+	evidence.RegisterShape(EntryTenderMoved, "tender_id", "from_state", "to_state", "cause", "text_sha256",
+		"at_counterparty_request", "document_version_id")
+	evidence.RegisterShape(EntryStageMoved, "stage_id", "tender_id", "stage_type", "from_state", "to_state", "cause")
 }
 
 func RecordedFacts(t Tender, origin string) map[string]any {
@@ -83,5 +92,11 @@ func DetailsEvent(t Tender, chainSeq int64) map[string]any {
 func setOpt(p map[string]any, k string, v *string) {
 	if v != nil {
 		p[k] = *v
+	}
+}
+
+func StageMovedFacts(s LiveStage, to, cause string) map[string]any {
+	return map[string]any{
+		"stage_id": s.ID, "tender_id": s.TenderID, "stage_type": s.Type, "from_state": s.State, "to_state": to, "cause": cause,
 	}
 }

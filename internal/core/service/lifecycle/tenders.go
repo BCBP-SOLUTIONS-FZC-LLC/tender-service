@@ -41,17 +41,21 @@ type Page struct {
 }
 
 type Tenders struct {
-	access   *Access
-	store    portlc.Store
-	evidence port.EvidenceLog
-	outbox   port.Outbox
-	writes   *write.Runner
-	now      func() time.Time
-	newID    func() uuid.UUID
+	access      *Access
+	store       portlc.Store
+	evidence    port.EvidenceLog
+	outbox      port.Outbox
+	writes      *write.Runner
+	crypto      port.Encrypter
+	closedHooks []ClosedHook
+	now         func() time.Time
+	newID       func() uuid.UUID
 }
 
-func NewTenders(a *Access, store portlc.Store, log port.EvidenceLog, out port.Outbox, writes *write.Runner) *Tenders {
-	return &Tenders{access: a, store: store, evidence: log, outbox: out, writes: writes, now: time.Now,
+func NewTenders(a *Access, store portlc.Store, log port.EvidenceLog, out port.Outbox, writes *write.Runner,
+	crypto port.Encrypter, hooks ...ClosedHook,
+) *Tenders {
+	return &Tenders{access: a, store: store, evidence: log, outbox: out, writes: writes, crypto: crypto, closedHooks: hooks, now: time.Now,
 		newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
 }
 

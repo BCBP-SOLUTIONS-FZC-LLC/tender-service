@@ -120,6 +120,7 @@ type Storage struct {
 	ExportPresignGetTTL time.Duration
 	OpenBaoAddr         string
 	OpenBaoAuthRole     string
+	OpenBaoTokenFile    SecretFile
 	TransitMount        string
 	ErasureKeyTemplate  string
 	SealingKeyTemplate  string
@@ -383,6 +384,7 @@ func loadStorage(r *reader, w Workload) Storage {
 		ExportPresignGetTTL: r.duration("EXPORT_PRESIGN_GET_TTL", 15*time.Minute),
 		OpenBaoAddr:         r.required("OPENBAO_ADDR", need),
 		OpenBaoAuthRole:     r.str("OPENBAO_AUTH_ROLE", "tender-service"),
+		OpenBaoTokenFile:    SecretFile(r.str("OPENBAO_TOKEN_FILE", "")),
 		TransitMount:        r.required("TRANSIT_MOUNT", need),
 		ErasureKeyTemplate:  r.required("TRANSIT_ERASURE_KEY_TEMPLATE", need),
 		SealingKeyTemplate:  r.required("TRANSIT_SEALING_KEY_TEMPLATE", need),

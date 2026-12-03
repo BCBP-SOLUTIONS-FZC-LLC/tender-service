@@ -30,6 +30,7 @@ type fixture struct {
 	log    *mocks.MockEvidenceLog
 	out    *mocks.MockOutbox
 	keys   *mocks.MockIdempotencyStore
+	crypto *mocks.MockEncrypter
 	bd     uuid.UUID
 }
 
@@ -38,7 +39,7 @@ func newFixture(t *testing.T) *fixture {
 	ctrl := gomock.NewController(t)
 	f := &fixture{
 		store: lifecyclemocks.NewMockStore(ctrl), grants: mocks.NewMockGrants(ctrl), log: mocks.NewMockEvidenceLog(ctrl),
-		out: mocks.NewMockOutbox(ctrl), keys: mocks.NewMockIdempotencyStore(ctrl), bd: uuid.New(),
+		out: mocks.NewMockOutbox(ctrl), keys: mocks.NewMockIdempotencyStore(ctrl), crypto: mocks.NewMockEncrypter(ctrl), bd: uuid.New(),
 	}
 	depts := mocks.NewMockSystemDepartments(ctrl)
 	depts.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(access.SystemDepartments{TenderBD: f.bd}, nil).AnyTimes()
@@ -47,7 +48,7 @@ func newFixture(t *testing.T) *fixture {
 		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
 	f.store.EXPECT().LiveStages(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[uuid.UUID][]lifecycle.LiveStage{}, nil).AnyTimes()
 	a := NewAccess(depts, f.grants, f.store)
-	f.svc = NewTenders(a, f.store, f.log, f.out, write.NewRunner(tx, f.keys))
+	f.svc = NewTenders(a, f.store, f.log, f.out, write.NewRunner(tx, f.keys), f.crypto)
 	return f
 }
 

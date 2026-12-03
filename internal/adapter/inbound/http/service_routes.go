@@ -12,5 +12,5 @@ func ServiceRoutes(h *Handlers) Routes {
 	if tenders == nil {
 		tenders = &TenderHandlers{}
 	}
-	return Routes{User: tenders.routes()}
+	return Routes{User: append(tenders.routes(), tenders.moveRoutes()...)}
 }

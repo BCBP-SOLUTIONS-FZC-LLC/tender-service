@@ -158,11 +158,23 @@ func (s *Store) UpdateBidCost(ctx context.Context, tenantID, id uuid.UUID, b lif
 }
 
 func (s *Store) Move(ctx context.Context, tenantID, id uuid.UUID, from, to lifecycle.State) (lifecycle.Tender, error) {
+	return s.move(ctx, tenantID, id, from, to, nil)
+}
+
+func (s *Store) MoveToContracted(ctx context.Context, tenantID, id uuid.UUID, from lifecycle.State, executedOn string) (lifecycle.Tender, error) {
+	return s.move(ctx, tenantID, id, from, lifecycle.StateContracted, &executedOn)
+}
+
+func (s *Store) move(ctx context.Context, tenantID, id uuid.UUID, from, to lifecycle.State, executedOn *string) (lifecycle.Tender, error) {
+	on, err := pg.Date(executedOn)
+	if err != nil {
+		return lifecycle.Tender{}, err
+	}
 	var row sqlcgen.Tender
-	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+	err = s.q(ctx, func(q *sqlcgen.Queries) error {
 		var e error
 		row, e = q.MoveTender(ctx, sqlcgen.MoveTenderParams{
-			ToState: sqlcgen.TenderState(to), TenantID: tenantID, ID: id, FromState: sqlcgen.TenderState(from),
+			ToState: sqlcgen.TenderState(to), ContractExecutedOn: on, TenantID: tenantID, ID: id, FromState: sqlcgen.TenderState(from),
 		})
 		return e
 	})
@@ -253,7 +265,79 @@ func tender(r sqlcgen.Tender) lifecycle.Tender {
 		EstimatedValue: pg.FromNumeric(r.EstimatedValue), EstimatedValueCurrency: pg.FromText(r.EstimatedValueCurrency),
 		BDOwnerUserID: pg.FromUUID(r.BdOwnerUserID), WinProbabilityPct: pg.FromInt2(r.WinProbabilityPct),
 		Regime: pg.FromText(r.Regime), Structure: pg.FromText(r.Structure),
-		ReceivedAt: r.ReceivedAt, StateChangedAt: r.StateChangedAt, TerminalAt: pg.FromTimestamp(r.TerminalAt),
+		ReceivedAt: r.ReceivedAt, StateChangedAt: r.StateChangedAt, TerminalAt: pg.FromTimestamp(r.TerminalAt), LapseProposedAt: pg.FromTimestamp(r.LapseProposedAt),
 		RecordVersion: r.RecordVersion, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
+}
+
+func (s *Store) SetStagesWanted(ctx context.Context, tenantID, tenderID uuid.UUID, posture lifecycle.Posture) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		var err error
+		switch posture {
+		case lifecycle.PosturePaused:
+			_, err = q.SetWantedPaused(ctx, sqlcgen.SetWantedPausedParams{TenantID: tenantID, TenderID: tenderID})
+		case lifecycle.PostureRunning:
+			_, err = q.SetWantedRunning(ctx, sqlcgen.SetWantedRunningParams{TenantID: tenantID, TenderID: tenderID})
+		case lifecycle.PostureCancelled:
+			err = fmt.Errorf("cancel goes through the Stage move, not the wanted posture")
+		}
+		return err
+	})
+}
+
+func (s *Store) LockLiveStages(ctx context.Context, tenantID, tenderID uuid.UUID) ([]lifecycle.LiveStage, error) {
+	var rows []sqlcgen.ListLiveStagesForClosingRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ListLiveStagesForClosing(ctx, sqlcgen.ListLiveStagesForClosingParams{TenantID: tenantID, TenderID: tenderID})
+		return e
+	})
+	if err != nil {
+		return nil, fmt.Errorf("lock live stages: %w", err)
+	}
+	out := make([]lifecycle.LiveStage, len(rows))
+	for i, r := range rows {
+		out[i] = lifecycle.LiveStage{ID: r.ID, TenderID: tenderID, Type: string(r.StageType), State: string(r.State), PackageID: pg.FromUUID(r.PackageID)}
+	}
+	return out, nil
+}
+
+func (s *Store) MoveStage(ctx context.Context, tenantID, stageID uuid.UUID, from, to string) error {
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		_, e := q.MoveStage(ctx, sqlcgen.MoveStageParams{
+			ToState: sqlcgen.StageState(to), TenantID: tenantID, ID: stageID, FromState: sqlcgen.StageState(from),
+		})
+		return e
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return lifecycle.ErrStateChanged
+	}
+	return err
+}
+
+func (s *Store) CancelInstancesOfEndedStages(ctx context.Context, tenantID, tenderID uuid.UUID) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		_, e := q.CancelInstancesOfEndedStages(ctx, sqlcgen.CancelInstancesOfEndedStagesParams{TenantID: tenantID, TenderID: tenderID})
+		return e
+	})
+}
+
+func (s *Store) PendingEngineCalls(ctx context.Context, tenantID, tenderID uuid.UUID) (int, error) {
+	var n int64
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		n, e = q.CountPendingEngineCalls(ctx, sqlcgen.CountPendingEngineCallsParams{TenantID: tenantID, TenderID: tenderID})
+		return e
+	})
+	return int(n), err
+}
+
+func (s *Store) IsLiveDocumentVersion(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (bool, error) {
+	var live bool
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		live, e = q.IsLiveDocumentVersionOfTender(ctx, sqlcgen.IsLiveDocumentVersionOfTenderParams{TenantID: tenantID, ID: versionID, TenderID: pg.UUID(&tenderID)})
+		return e
+	})
+	return live, err
 }

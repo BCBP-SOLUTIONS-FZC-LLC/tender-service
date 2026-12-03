@@ -199,6 +199,24 @@ func (q *Queries) CountOpenTerminalFailures(ctx context.Context) (int64, error) 
 	return open_failures, err
 }
 
+const countPendingEngineCalls = `-- name: CountPendingEngineCalls :one
+SELECT count(*) AS pending FROM stage
+WHERE tenant_id = $1 AND tender_id = $2
+  AND engine_ended_at IS NULL AND engine_wanted IS DISTINCT FROM engine_applied
+`
+
+type CountPendingEngineCallsParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+func (q *Queries) CountPendingEngineCalls(ctx context.Context, arg CountPendingEngineCallsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countPendingEngineCalls, arg.TenantID, arg.TenderID)
+	var pending int64
+	err := row.Scan(&pending)
+	return pending, err
+}
+
 const countTendersTowardLimit = `-- name: CountTendersTowardLimit :one
 SELECT count(*) AS active_count FROM tender
 WHERE tenant_id = $1 AND counts_toward_limit
@@ -1509,6 +1527,25 @@ func (q *Queries) InsertTerminalFailure(ctx context.Context, arg InsertTerminalF
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const isLiveDocumentVersionOfTender = `-- name: IsLiveDocumentVersionOfTender :one
+SELECT EXISTS (SELECT 1 FROM document_version
+               WHERE tenant_id = $1 AND id = $2
+                 AND tender_id = $3 AND deleted_at IS NULL) AS live
+`
+
+type IsLiveDocumentVersionOfTenderParams struct {
+	TenantID uuid.UUID   `db:"tenant_id"`
+	ID       uuid.UUID   `db:"id"`
+	TenderID pgtype.UUID `db:"tender_id"`
+}
+
+func (q *Queries) IsLiveDocumentVersionOfTender(ctx context.Context, arg IsLiveDocumentVersionOfTenderParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isLiveDocumentVersionOfTender, arg.TenantID, arg.ID, arg.TenderID)
+	var live bool
+	err := row.Scan(&live)
+	return live, err
 }
 
 const listBindings = `-- name: ListBindings :many

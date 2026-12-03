@@ -1,0 +1,136 @@
+package transit
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+)
+
+// fakeTransit "encrypts" by base64-encoding plaintext and context together, so a round trip checks both.
+func fakeTransit(t *testing.T, logins *int) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/auth/kubernetes/login" {
+			*logins++
+			_, _ = w.Write([]byte(`{"auth":{"client_token":"k8s-token","lease_duration":3600}}`))
+			return
+		}
+		assert.NotEmpty(t, r.Header.Get("X-Vault-Token"))
+		assert.Empty(t, r.Header.Get("x-user-id"), "transit gets the workload identity only")
+		var body map[string]json.RawMessage
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/encrypt/erasure-"+tenantFromPath(r.URL.Path)):
+			var pt, ctx string
+			_ = json.Unmarshal(body["plaintext"], &pt)
+			_ = json.Unmarshal(body["context"], &ctx)
+			_, _ = w.Write([]byte(`{"data":{"ciphertext":"vault:v1:` + pt + `.` + ctx + `"}}`))
+		case strings.Contains(r.URL.Path, "/decrypt/"):
+			var in []struct{ Ciphertext, Context string }
+			_ = json.Unmarshal(body["batch_input"], &in)
+			var out []map[string]string
+			for _, it := range in {
+				pt, ctx, _ := strings.Cut(strings.TrimPrefix(it.Ciphertext, "vault:v1:"), ".")
+				if ctx != it.Context {
+					out = append(out, map[string]string{"error": "context mismatch"})
+					continue
+				}
+				out = append(out, map[string]string{"plaintext": pt})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"batch_results": out}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+}
+
+func tenantFromPath(p string) string {
+	i := strings.LastIndex(p, "erasure-")
+	return p[i+len("erasure-"):]
+}
+
+func TestRoundTripWithTokenFile(t *testing.T) {
+	logins := 0
+	srv := fakeTransit(t, &logins)
+	defer srv.Close()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("dev-root-token\n"), 0o600))
+	c := New(peer.New("transit", srv.URL, nil), Config{Mount: "transit", ErasureKeyTemplate: "erasure-{tenant_id}", TokenFile: tokenFile, Timeout: time.Second})
+
+	tenant, row := uuid.New(), uuid.New()
+	ct, err := c.Encrypt(context.Background(), tenant, "evidence_entry_text", row, []byte("the reason"))
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(ct, "vault:v1:"))
+
+	out, err := c.Decrypt(context.Background(), tenant, []port.Protected{{Table: "evidence_entry_text", RowID: row, Ciphertext: ct}})
+	require.NoError(t, err)
+	assert.Equal(t, "the reason", string(out[0]))
+
+	_, err = c.Decrypt(context.Background(), tenant, []port.Protected{{Table: "evidence_entry_text", RowID: uuid.New(), Ciphertext: ct}})
+	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err), "a token bound to another row does not decrypt (§16.16 rule 2)")
+
+	none, err := c.Decrypt(context.Background(), tenant, nil)
+	require.NoError(t, err)
+	assert.Nil(t, none)
+}
+
+func TestKubernetesLoginIsReusedUntilRenewal(t *testing.T) {
+	logins := 0
+	srv := fakeTransit(t, &logins)
+	defer srv.Close()
+	c := New(peer.New("transit", srv.URL, nil), Config{Mount: "transit", ErasureKeyTemplate: "erasure-{tenant_id}", Timeout: time.Second})
+	now := time.Now()
+	c.now = func() time.Time { return now }
+	c.login = func(ctx context.Context) (string, time.Duration, error) {
+		logins++
+		return "k8s-token", time.Hour, nil
+	}
+	for range 3 {
+		_, err := c.Encrypt(context.Background(), uuid.New(), "t", uuid.New(), []byte("x"))
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 1, logins)
+	now = now.Add(41 * time.Minute)
+	_, err := c.Encrypt(context.Background(), uuid.New(), "t", uuid.New(), []byte("x"))
+	require.NoError(t, err)
+	assert.Equal(t, 2, logins, "the token is renewed after two thirds of its lease")
+}
+
+func TestFailures(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	defer srv.Close()
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	require.NoError(t, os.WriteFile(tokenFile, []byte("t"), 0o600))
+	c := New(peer.New("transit", srv.URL, nil), Config{Mount: "transit", ErasureKeyTemplate: "k", TokenFile: tokenFile, Timeout: time.Second})
+	_, err := c.Encrypt(context.Background(), uuid.New(), "t", uuid.New(), []byte("x"))
+	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err), "§16.16 rule 5")
+
+	missing := New(peer.New("transit", srv.URL, nil), Config{TokenFile: filepath.Join(t.TempDir(), "absent"), Timeout: time.Second})
+	_, err = missing.Encrypt(context.Background(), uuid.New(), "t", uuid.New(), []byte("x"))
+	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err))
+
+	k8s := New(peer.New("transit", srv.URL, nil), Config{Timeout: time.Second})
+	_, err = k8s.Encrypt(context.Background(), uuid.New(), "t", uuid.New(), []byte("x"))
+	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err), "no service account token outside a pod")
+}
+
+func codeOf(t *testing.T, err error) errcode.Code {
+	t.Helper()
+	e, ok := errcode.As(err)
+	require.True(t, ok, "%v", err)
+	return e.Code
+}
