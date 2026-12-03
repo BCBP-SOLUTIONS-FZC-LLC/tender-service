@@ -14,7 +14,8 @@ import (
 	reflect "reflect"
 	time "time"
 
-	lifecycle "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	lifecycle "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	lifecycle0 "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -44,7 +45,7 @@ func (m *MockWorkflowEngine) EXPECT() *MockWorkflowEngineMockRecorder {
 }
 
 // Cancel mocks base method.
-func (m *MockWorkflowEngine) Cancel(ctx context.Context, tenantID uuid.UUID, inst lifecycle.Instance) error {
+func (m *MockWorkflowEngine) Cancel(ctx context.Context, tenantID uuid.UUID, inst lifecycle0.Instance) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Cancel", ctx, tenantID, inst)
 	ret0, _ := ret[0].(error)
@@ -58,10 +59,10 @@ func (mr *MockWorkflowEngineMockRecorder) Cancel(ctx, tenantID, inst any) *gomoc
 }
 
 // FindByBusinessKey mocks base method.
-func (m *MockWorkflowEngine) FindByBusinessKey(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (lifecycle.Instance, bool, error) {
+func (m *MockWorkflowEngine) FindByBusinessKey(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (lifecycle0.Instance, bool, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "FindByBusinessKey", ctx, tenantID, tenderID, stageID)
-	ret0, _ := ret[0].(lifecycle.Instance)
+	ret0, _ := ret[0].(lifecycle0.Instance)
 	ret1, _ := ret[1].(bool)
 	ret2, _ := ret[2].(error)
 	return ret0, ret1, ret2
@@ -74,10 +75,10 @@ func (mr *MockWorkflowEngineMockRecorder) FindByBusinessKey(ctx, tenantID, tende
 }
 
 // Instance mocks base method.
-func (m *MockWorkflowEngine) Instance(ctx context.Context, tenantID, instanceID uuid.UUID) (lifecycle.Instance, error) {
+func (m *MockWorkflowEngine) Instance(ctx context.Context, tenantID, instanceID uuid.UUID) (lifecycle0.Instance, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Instance", ctx, tenantID, instanceID)
-	ret0, _ := ret[0].(lifecycle.Instance)
+	ret0, _ := ret[0].(lifecycle0.Instance)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -89,7 +90,7 @@ func (mr *MockWorkflowEngineMockRecorder) Instance(ctx, tenantID, instanceID any
 }
 
 // MoveBaseDate mocks base method.
-func (m *MockWorkflowEngine) MoveBaseDate(ctx context.Context, tenantID uuid.UUID, inst lifecycle.Instance, baseDate time.Time) error {
+func (m *MockWorkflowEngine) MoveBaseDate(ctx context.Context, tenantID uuid.UUID, inst lifecycle0.Instance, baseDate time.Time) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "MoveBaseDate", ctx, tenantID, inst, baseDate)
 	ret0, _ := ret[0].(error)
@@ -103,7 +104,7 @@ func (mr *MockWorkflowEngineMockRecorder) MoveBaseDate(ctx, tenantID, inst, base
 }
 
 // Pause mocks base method.
-func (m *MockWorkflowEngine) Pause(ctx context.Context, tenantID uuid.UUID, inst lifecycle.Instance) error {
+func (m *MockWorkflowEngine) Pause(ctx context.Context, tenantID uuid.UUID, inst lifecycle0.Instance) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Pause", ctx, tenantID, inst)
 	ret0, _ := ret[0].(error)
@@ -117,7 +118,7 @@ func (mr *MockWorkflowEngineMockRecorder) Pause(ctx, tenantID, inst any) *gomock
 }
 
 // Resume mocks base method.
-func (m *MockWorkflowEngine) Resume(ctx context.Context, tenantID uuid.UUID, inst lifecycle.Instance) error {
+func (m *MockWorkflowEngine) Resume(ctx context.Context, tenantID uuid.UUID, inst lifecycle0.Instance) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Resume", ctx, tenantID, inst)
 	ret0, _ := ret[0].(error)
@@ -131,10 +132,10 @@ func (mr *MockWorkflowEngineMockRecorder) Resume(ctx, tenantID, inst any) *gomoc
 }
 
 // Start mocks base method.
-func (m *MockWorkflowEngine) Start(ctx context.Context, tenantID uuid.UUID, req lifecycle.StartRequest) (lifecycle.Instance, error) {
+func (m *MockWorkflowEngine) Start(ctx context.Context, tenantID uuid.UUID, req lifecycle0.StartRequest) (lifecycle0.Instance, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Start", ctx, tenantID, req)
-	ret0, _ := ret[0].(lifecycle.Instance)
+	ret0, _ := ret[0].(lifecycle0.Instance)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
@@ -143,4 +144,186 @@ func (m *MockWorkflowEngine) Start(ctx context.Context, tenantID uuid.UUID, req 
 func (mr *MockWorkflowEngineMockRecorder) Start(ctx, tenantID, req any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Start", reflect.TypeOf((*MockWorkflowEngine)(nil).Start), ctx, tenantID, req)
+}
+
+// MockEngineStore is a mock of EngineStore interface.
+type MockEngineStore struct {
+	ctrl     *gomock.Controller
+	recorder *MockEngineStoreMockRecorder
+	isgomock struct{}
+}
+
+// MockEngineStoreMockRecorder is the mock recorder for MockEngineStore.
+type MockEngineStoreMockRecorder struct {
+	mock *MockEngineStore
+}
+
+// NewMockEngineStore creates a new mock instance.
+func NewMockEngineStore(ctrl *gomock.Controller) *MockEngineStore {
+	mock := &MockEngineStore{ctrl: ctrl}
+	mock.recorder = &MockEngineStoreMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockEngineStore) EXPECT() *MockEngineStoreMockRecorder {
+	return m.recorder
+}
+
+// CancelStage mocks base method.
+func (m *MockEngineStore) CancelStage(ctx context.Context, tenantID, stageID uuid.UUID, from string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CancelStage", ctx, tenantID, stageID, from)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CancelStage indicates an expected call of CancelStage.
+func (mr *MockEngineStoreMockRecorder) CancelStage(ctx, tenantID, stageID, from any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CancelStage", reflect.TypeOf((*MockEngineStore)(nil).CancelStage), ctx, tenantID, stageID, from)
+}
+
+// ClaimEngineCalls mocks base method.
+func (m *MockEngineStore) ClaimEngineCalls(ctx context.Context, batch int, lease time.Duration) ([]lifecycle0.StageRef, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClaimEngineCalls", ctx, batch, lease)
+	ret0, _ := ret[0].([]lifecycle0.StageRef)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClaimEngineCalls indicates an expected call of ClaimEngineCalls.
+func (mr *MockEngineStoreMockRecorder) ClaimEngineCalls(ctx, batch, lease any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimEngineCalls", reflect.TypeOf((*MockEngineStore)(nil).ClaimEngineCalls), ctx, batch, lease)
+}
+
+// EngineStage mocks base method.
+func (m *MockEngineStore) EngineStage(ctx context.Context, tenantID, stageID uuid.UUID) (lifecycle.EngineStage, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "EngineStage", ctx, tenantID, stageID)
+	ret0, _ := ret[0].(lifecycle.EngineStage)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// EngineStage indicates an expected call of EngineStage.
+func (mr *MockEngineStoreMockRecorder) EngineStage(ctx, tenantID, stageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EngineStage", reflect.TypeOf((*MockEngineStore)(nil).EngineStage), ctx, tenantID, stageID)
+}
+
+// InsertTerminalFailure mocks base method.
+func (m *MockEngineStore) InsertTerminalFailure(ctx context.Context, f lifecycle0.TerminalFailure) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InsertTerminalFailure", ctx, f)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// InsertTerminalFailure indicates an expected call of InsertTerminalFailure.
+func (mr *MockEngineStoreMockRecorder) InsertTerminalFailure(ctx, f any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertTerminalFailure", reflect.TypeOf((*MockEngineStore)(nil).InsertTerminalFailure), ctx, f)
+}
+
+// LockEngineStage mocks base method.
+func (m *MockEngineStore) LockEngineStage(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (lifecycle.EngineStage, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LockEngineStage", ctx, tenantID, tenderID, stageID)
+	ret0, _ := ret[0].(lifecycle.EngineStage)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LockEngineStage indicates an expected call of LockEngineStage.
+func (mr *MockEngineStoreMockRecorder) LockEngineStage(ctx, tenantID, tenderID, stageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockEngineStage", reflect.TypeOf((*MockEngineStore)(nil).LockEngineStage), ctx, tenantID, tenderID, stageID)
+}
+
+// Park mocks base method.
+func (m *MockEngineStore) Park(ctx context.Context, tenantID, stageID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Park", ctx, tenantID, stageID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Park indicates an expected call of Park.
+func (mr *MockEngineStoreMockRecorder) Park(ctx, tenantID, stageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Park", reflect.TypeOf((*MockEngineStore)(nil).Park), ctx, tenantID, stageID)
+}
+
+// RecordApplied mocks base method.
+func (m *MockEngineStore) RecordApplied(ctx context.Context, tenantID, stageID uuid.UUID, posture lifecycle.Posture) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RecordApplied", ctx, tenantID, stageID, posture)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RecordApplied indicates an expected call of RecordApplied.
+func (mr *MockEngineStoreMockRecorder) RecordApplied(ctx, tenantID, stageID, posture any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordApplied", reflect.TypeOf((*MockEngineStore)(nil).RecordApplied), ctx, tenantID, stageID, posture)
+}
+
+// RecordAttemptFailed mocks base method.
+func (m *MockEngineStore) RecordAttemptFailed(ctx context.Context, tenantID, stageID uuid.UUID, next time.Time) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RecordAttemptFailed", ctx, tenantID, stageID, next)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RecordAttemptFailed indicates an expected call of RecordAttemptFailed.
+func (mr *MockEngineStoreMockRecorder) RecordAttemptFailed(ctx, tenantID, stageID, next any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordAttemptFailed", reflect.TypeOf((*MockEngineStore)(nil).RecordAttemptFailed), ctx, tenantID, stageID, next)
+}
+
+// RecordBaseDateApplied mocks base method.
+func (m *MockEngineStore) RecordBaseDateApplied(ctx context.Context, tenantID, stageID uuid.UUID, sent time.Time) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RecordBaseDateApplied", ctx, tenantID, stageID, sent)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RecordBaseDateApplied indicates an expected call of RecordBaseDateApplied.
+func (mr *MockEngineStoreMockRecorder) RecordBaseDateApplied(ctx, tenantID, stageID, sent any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordBaseDateApplied", reflect.TypeOf((*MockEngineStore)(nil).RecordBaseDateApplied), ctx, tenantID, stageID, sent)
+}
+
+// RecordEnded mocks base method.
+func (m *MockEngineStore) RecordEnded(ctx context.Context, tenantID, stageID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RecordEnded", ctx, tenantID, stageID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RecordEnded indicates an expected call of RecordEnded.
+func (mr *MockEngineStoreMockRecorder) RecordEnded(ctx, tenantID, stageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordEnded", reflect.TypeOf((*MockEngineStore)(nil).RecordEnded), ctx, tenantID, stageID)
+}
+
+// RecordStartAccepted mocks base method.
+func (m *MockEngineStore) RecordStartAccepted(ctx context.Context, tenantID, stageID, instanceID uuid.UUID, baseDateSent *time.Time) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RecordStartAccepted", ctx, tenantID, stageID, instanceID, baseDateSent)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RecordStartAccepted indicates an expected call of RecordStartAccepted.
+func (mr *MockEngineStoreMockRecorder) RecordStartAccepted(ctx, tenantID, stageID, instanceID, baseDateSent any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordStartAccepted", reflect.TypeOf((*MockEngineStore)(nil).RecordStartAccepted), ctx, tenantID, stageID, instanceID, baseDateSent)
 }

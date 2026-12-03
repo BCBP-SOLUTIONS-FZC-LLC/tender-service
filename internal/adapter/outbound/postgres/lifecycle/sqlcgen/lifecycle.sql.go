@@ -158,6 +158,41 @@ func (q *Queries) CancelInstancesOfEndedStages(ctx context.Context, arg CancelIn
 	return items, nil
 }
 
+const claimStageEngineCalls = `-- name: ClaimStageEngineCalls :many
+SELECT tenant_id::uuid AS tenant_id, stage_id::uuid AS stage_id
+FROM claim_stage_engine_calls($1::int, make_interval(secs => $2::int))
+`
+
+type ClaimStageEngineCallsParams struct {
+	Batch        int32 `db:"batch"`
+	LeaseSeconds int32 `db:"lease_seconds"`
+}
+
+type ClaimStageEngineCallsRow struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	StageID  uuid.UUID `db:"stage_id"`
+}
+
+func (q *Queries) ClaimStageEngineCalls(ctx context.Context, arg ClaimStageEngineCallsParams) ([]ClaimStageEngineCallsRow, error) {
+	rows, err := q.db.Query(ctx, claimStageEngineCalls, arg.Batch, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimStageEngineCallsRow{}
+	for rows.Next() {
+		var i ClaimStageEngineCallsRow
+		if err := rows.Scan(&i.TenantID, &i.StageID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const clearHandoverText = `-- name: ClearHandoverText :exec
 UPDATE handover SET purged_at = now(), protected = NULL WHERE id = $1 AND purged_at IS NULL
 `
@@ -2537,14 +2572,14 @@ func (q *Queries) RearmEngineCall(ctx context.Context, arg RearmEngineCallParams
 }
 
 const recordEngineApplied = `-- name: RecordEngineApplied :exec
-UPDATE stage SET engine_applied = $1, engine_attempts = 0, engine_next_attempt_at = now()
+UPDATE stage SET engine_applied = $1::engine_posture, engine_attempts = 0, engine_next_attempt_at = now()
 WHERE tenant_id = $2 AND id = $3
 `
 
 type RecordEngineAppliedParams struct {
-	Posture  NullEnginePosture `db:"posture"`
-	TenantID uuid.UUID         `db:"tenant_id"`
-	ID       uuid.UUID         `db:"id"`
+	Posture  EnginePosture `db:"posture"`
+	TenantID uuid.UUID     `db:"tenant_id"`
+	ID       uuid.UUID     `db:"id"`
 }
 
 func (q *Queries) RecordEngineApplied(ctx context.Context, arg RecordEngineAppliedParams) error {

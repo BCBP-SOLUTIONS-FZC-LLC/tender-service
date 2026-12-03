@@ -1,0 +1,182 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+)
+
+// fakeEngine answers the starts of the Stages a test names and leaves every
+// other claimed Stage unavailable.
+type fakeEngine struct {
+	mu      sync.Mutex
+	starts  map[uuid.UUID]error
+	started map[uuid.UUID]uuid.UUID
+}
+
+func (e *fakeEngine) Start(_ context.Context, _ uuid.UUID, req portlc.StartRequest) (portlc.Instance, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	err, ok := e.starts[req.StageID]
+	if !ok {
+		return portlc.Instance{}, &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+	}
+	if err != nil {
+		return portlc.Instance{}, err
+	}
+	id := uuid.New()
+	e.started[req.StageID] = id
+	return portlc.Instance{ID: id, Status: lifecycle.InstanceRunning}, nil
+}
+
+func (e *fakeEngine) unavailable() error {
+	return &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+}
+
+func (e *fakeEngine) Instance(context.Context, uuid.UUID, uuid.UUID) (portlc.Instance, error) {
+	return portlc.Instance{}, e.unavailable()
+}
+
+func (e *fakeEngine) FindByBusinessKey(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (portlc.Instance, bool, error) {
+	return portlc.Instance{}, false, e.unavailable()
+}
+
+func (e *fakeEngine) Pause(context.Context, uuid.UUID, portlc.Instance) error { return e.unavailable() }
+func (e *fakeEngine) Resume(context.Context, uuid.UUID, portlc.Instance) error {
+	return e.unavailable()
+}
+func (e *fakeEngine) Cancel(context.Context, uuid.UUID, portlc.Instance) error {
+	return e.unavailable()
+}
+func (e *fakeEngine) MoveBaseDate(context.Context, uuid.UUID, portlc.Instance, time.Time) error {
+	return e.unavailable()
+}
+
+func stageRetry(t *testing.T, engine *fakeEngine) *svclc.StageRetry {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleLoop)
+	logger := mocks.NewMockLogger(gomock.NewController(t))
+	logger.EXPECT().Error(gomock.Any(), gomock.Any()).AnyTimes()
+	cfg := svclc.StageRetryConfig{
+		Policy: lifecycle.RetryPolicy{Base: 15 * time.Second, Cap: 15 * time.Minute, Jitter: 0.2, MaxTries: 24},
+		Lease:  2 * time.Minute, Batch: 500,
+	}
+	return svclc.NewStageRetry(cfg, postgres.NewTransactor(pool), pglc.NewStore(pool), engine,
+		pgevidence.NewLog(), postgres.NewOutbox(), logger)
+}
+
+type stageRow struct {
+	state, applied string
+	instance       *uuid.UUID
+	attempts       int
+	parked         bool
+}
+
+func readStage(t *testing.T, id uuid.UUID) stageRow {
+	t.Helper()
+	var r stageRow
+	var applied *string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `
+		SELECT state::text, engine_applied::text, workflow_instance_id, engine_attempts, engine_next_attempt_at = 'infinity'
+		FROM stage WHERE id = $1`, id).Scan(&r.state, &applied, &r.instance, &r.attempts, &r.parked))
+	if applied != nil {
+		r.applied = *applied
+	}
+	return r
+}
+
+func acceptedTender(t *testing.T) (uuid.UUID, uuid.UUID) {
+	t.Helper()
+	tenant, tender := uuid.New(), uuid.New()
+	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = 'assessing' WHERE id = $1`, tender)
+	require.NoError(t, err)
+	return tenant, tender
+}
+
+func TestStageRetryStartsTheStage(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	stage := insertStage(t, tenant, tender, "bid_preparation", false)
+	engine := &fakeEngine{starts: map[uuid.UUID]error{stage: nil}, started: map[uuid.UUID]uuid.UUID{}}
+
+	n, err := stageRetry(t, engine).RunOnce(context.Background())
+	require.NoError(t, err)
+	assert.Positive(t, n)
+
+	row := readStage(t, stage)
+	require.NotNil(t, row.instance)
+	assert.Equal(t, engine.started[stage], *row.instance)
+	assert.Equal(t, "running", row.applied)
+	assert.Zero(t, row.attempts)
+}
+
+func TestStageRetryTransientFailureBacksOff(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	stage := insertStage(t, tenant, tender, "bid_preparation", false)
+	engine := &fakeEngine{starts: map[uuid.UUID]error{}, started: map[uuid.UUID]uuid.UUID{}}
+
+	_, err := stageRetry(t, engine).RunOnce(context.Background())
+	require.NoError(t, err)
+
+	row := readStage(t, stage)
+	assert.Nil(t, row.instance)
+	assert.Equal(t, 1, row.attempts)
+	assert.False(t, row.parked)
+	var started bool
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT engine_start_sent_at IS NOT NULL FROM stage WHERE id = $1`, stage).Scan(&started))
+	assert.True(t, started, "the claim records the first start (§7.1.20 step 1)")
+}
+
+func TestStageRetryRefusedStartCancelsTheStage(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	stage := insertStage(t, tenant, tender, "bid_preparation", false)
+	refused := &portlc.EngineError{Kind: portlc.EngineRefused, Code: "ASSIGNEE_INELIGIBLE"}
+	engine := &fakeEngine{starts: map[uuid.UUID]error{stage: refused}, started: map[uuid.UUID]uuid.UUID{}}
+
+	_, err := stageRetry(t, engine).RunOnce(context.Background())
+	require.NoError(t, err)
+
+	row := readStage(t, stage)
+	assert.Equal(t, "cancelled", row.state)
+	assert.Equal(t, "cancelled", row.applied)
+
+	ctx := context.Background()
+	var op, code string
+	var attempts int
+	require.NoError(t, admin(t).QueryRow(ctx,
+		`SELECT operation, error_code, attempts FROM terminal_failure WHERE subject_id = $1`, stage).Scan(&op, &code, &attempts))
+	assert.Equal(t, []any{"stage_start", "ASSIGNEE_INELIGIBLE", 1}, []any{op, code, attempts})
+
+	rows, err := admin(t).Query(ctx, `SELECT entry_type FROM evidence_log WHERE chain_key = $1 ORDER BY seq`, tender)
+	require.NoError(t, err)
+	var types []string
+	for rows.Next() {
+		var s string
+		require.NoError(t, rows.Scan(&s))
+		types = append(types, s)
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, []string{"StageCancelled", "StageStartRefused", "TerminalFailureRecorded"}, types)
+
+	var events int
+	require.NoError(t, admin(t).QueryRow(ctx,
+		`SELECT count(*) FROM outbox_events WHERE event_type = 'TenderStageStartFailed' AND ordering_key = $1`, tender.String()).Scan(&events))
+	assert.Equal(t, 1, events)
+}

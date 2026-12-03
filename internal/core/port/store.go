@@ -13,6 +13,7 @@ import (
 type Transactor interface {
 	RunInTx(ctx context.Context, fn func(ctx context.Context) error) error
 	RunSerializable(ctx context.Context, fn func(ctx context.Context) error) error
+	RunInTenantTx(ctx context.Context, tenantID uuid.UUID, fn func(ctx context.Context) error) error
 }
 
 type EvidenceLog interface {

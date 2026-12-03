@@ -296,7 +296,7 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
   AND ended_at IS NULL AND engine_ended_at IS NULL AND base_date IS DISTINCT FROM sqlc.arg(base_date);
 
 -- name: RecordEngineApplied :exec
-UPDATE stage SET engine_applied = sqlc.arg(posture), engine_attempts = 0, engine_next_attempt_at = now()
+UPDATE stage SET engine_applied = sqlc.arg(posture)::engine_posture, engine_attempts = 0, engine_next_attempt_at = now()
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 
 -- name: RecordEngineAttemptFailed :one
@@ -517,3 +517,8 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
 SELECT EXISTS (SELECT 1 FROM document_version
                WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
                  AND tender_id = sqlc.arg(tender_id) AND deleted_at IS NULL) AS live;
+
+-- name: ClaimStageEngineCalls :many
+SELECT tenant_id::uuid AS tenant_id, stage_id::uuid AS stage_id
+FROM claim_stage_engine_calls(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
+

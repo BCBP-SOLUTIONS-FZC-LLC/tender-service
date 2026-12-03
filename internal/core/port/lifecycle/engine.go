@@ -64,3 +64,36 @@ type WorkflowEngine interface {
 	Cancel(ctx context.Context, tenantID uuid.UUID, inst Instance) error
 	MoveBaseDate(ctx context.Context, tenantID uuid.UUID, inst Instance, baseDate time.Time) error
 }
+
+type StageRef struct {
+	TenantID uuid.UUID
+	StageID  uuid.UUID
+}
+
+type TerminalFailure struct {
+	ID        uuid.UUID
+	TenantID  uuid.UUID
+	TenderID  *uuid.UUID
+	Operation string
+	SubjectID *uuid.UUID
+	Inputs    map[string]any
+	Attempts  int
+	ErrorCode string
+	At        time.Time
+}
+
+// EngineStore holds the Stage columns of the Stage retry job. Each call names
+// its tenant, because a loop item carries no request identity.
+type EngineStore interface {
+	ClaimEngineCalls(ctx context.Context, batch int, lease time.Duration) ([]StageRef, error)
+	EngineStage(ctx context.Context, tenantID, stageID uuid.UUID) (lifecycle.EngineStage, error)
+	LockEngineStage(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (lifecycle.EngineStage, error)
+	RecordStartAccepted(ctx context.Context, tenantID, stageID, instanceID uuid.UUID, baseDateSent *time.Time) error
+	RecordApplied(ctx context.Context, tenantID, stageID uuid.UUID, posture lifecycle.Posture) error
+	RecordAttemptFailed(ctx context.Context, tenantID, stageID uuid.UUID, next time.Time) (int, error)
+	Park(ctx context.Context, tenantID, stageID uuid.UUID) error
+	RecordEnded(ctx context.Context, tenantID, stageID uuid.UUID) error
+	RecordBaseDateApplied(ctx context.Context, tenantID, stageID uuid.UUID, sent time.Time) error
+	CancelStage(ctx context.Context, tenantID, stageID uuid.UUID, from string) error
+	InsertTerminalFailure(ctx context.Context, f TerminalFailure) error
+}

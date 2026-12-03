@@ -42,7 +42,7 @@ func TestNextEngineAction(t *testing.T) {
 }
 
 func TestNextAttempt(t *testing.T) {
-	p := RetryPolicy{Base: 15 * time.Second, Cap: 15 * time.Minute, MaxTries: 24}
+	p := RetryPolicy{Base: 15 * time.Second, Cap: 15 * time.Minute, Jitter: 0.2, MaxTries: 24}
 	now := time.Now()
 	for attempts, want := range map[int]time.Duration{0: 15 * time.Second, 3: 120 * time.Second, 20: 15 * time.Minute} {
 		got := p.NextAttempt(now, attempts).Sub(now)

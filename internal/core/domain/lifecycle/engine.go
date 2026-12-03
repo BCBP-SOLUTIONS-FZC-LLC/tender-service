@@ -29,6 +29,7 @@ type EngineStage struct {
 	TenantID           uuid.UUID
 	TenderID           uuid.UUID
 	Type               string
+	State              string
 	WorkflowVersionID  uuid.UUID
 	InstanceID         *uuid.UUID
 	Wanted             Posture
@@ -102,14 +103,15 @@ func sameTime(a, b *time.Time) bool {
 type RetryPolicy struct {
 	Base     time.Duration
 	Cap      time.Duration
+	Jitter   float64
 	MaxTries int
 }
 
 // NextAttempt is now plus base times two to the power of attempts, capped,
-// with 20 percent jitter (§7.1.20 step 14).
+// with the jitter as a fraction either way (§7.1.20 step 14).
 func (p RetryPolicy) NextAttempt(now time.Time, attempts int) time.Time {
 	wait := float64(p.Base) * math.Pow(2, float64(attempts))
 	wait = math.Min(wait, float64(p.Cap))
-	wait *= 1 + (rand.Float64()*0.4 - 0.2) //nolint:gosec // jitter needs no cryptographic source
+	wait *= 1 + p.Jitter*(2*rand.Float64()-1) //nolint:gosec // jitter needs no cryptographic source
 	return now.Add(time.Duration(wait))
 }

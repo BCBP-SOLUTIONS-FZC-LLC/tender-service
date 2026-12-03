@@ -44,6 +44,20 @@ func (m *MockTransactor) EXPECT() *MockTransactorMockRecorder {
 	return m.recorder
 }
 
+// RunInTenantTx mocks base method.
+func (m *MockTransactor) RunInTenantTx(ctx context.Context, tenantID uuid.UUID, fn func(context.Context) error) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RunInTenantTx", ctx, tenantID, fn)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RunInTenantTx indicates an expected call of RunInTenantTx.
+func (mr *MockTransactorMockRecorder) RunInTenantTx(ctx, tenantID, fn any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RunInTenantTx", reflect.TypeOf((*MockTransactor)(nil).RunInTenantTx), ctx, tenantID, fn)
+}
+
 // RunInTx mocks base method.
 func (m *MockTransactor) RunInTx(ctx context.Context, fn func(context.Context) error) error {
 	m.ctrl.T.Helper()

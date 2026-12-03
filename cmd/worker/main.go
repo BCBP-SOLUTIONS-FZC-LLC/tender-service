@@ -67,13 +67,19 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		pools = append(pools, p)
 	}
 	proc := &lifecycle.Process{Log: log, Grace: cfg.Process.ShutdownGrace}
+	loops := loops(cfg, pools[0], log)
+	beats := make([]httpadapter.Heartbeat, len(loops))
+	for i, l := range loops {
+		beats[i] = l
+		proc.Background = append(proc.Background, l.Run)
+	}
 	maxAge := 4*cfg.Rules.LoopInterval + cfg.Rules.LoopPassBudget
 	router := httpadapter.NewWorkerRouter(httpadapter.Config{
 		Gin:          boot.GinConfig(cfg, log),
 		AppEnv:       cfg.Process.AppEnv,
 		DB:           pools[0],
 		ShuttingDown: proc.Draining,
-	}, nil, maxAge)
+	}, beats, maxAge)
 	proc.Servers = []lifecycle.Server{{Name: "metrics", HTTP: boot.NewServer(cfg.Process.MetricsPort, router)}}
 	for _, p := range pools {
 		proc.Closers = append(proc.Closers, p.DrainAndClose)

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"time"
 
+	pgdomain "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -90,4 +92,16 @@ func classify(err error, serializable bool) error {
 		return errcode.Wrap(errcode.TenderUnavailable, "", err)
 	}
 	return fmt.Errorf("transaction: %w", err)
+}
+
+// WithTenant sets the tenant of a loop item, whose context carries no request identity.
+func WithTenant(ctx context.Context, tenantID uuid.UUID) context.Context {
+	if g, ok := pgcommon.GUCSetFromContext(ctx); ok && g.TenantID == tenantID.String() {
+		return ctx
+	}
+	return pgcommon.WithGUCSet(ctx, pgdomain.GUCSet{TenantID: tenantID.String()})
+}
+
+func (t *Transactor) RunInTenantTx(ctx context.Context, tenantID uuid.UUID, fn func(ctx context.Context) error) error {
+	return t.RunInTx(WithTenant(ctx, tenantID), fn)
 }

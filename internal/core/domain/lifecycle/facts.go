@@ -13,6 +13,9 @@ const (
 	EntryTenderUpdated  = "TenderUpdated"
 	EntryTenderMoved    = "TenderMoved"
 	EntryStageMoved     = "StageMoved"
+	EntryStageCancelled = "StageCancelled"
+	EntryStartRefused   = "StageStartRefused"
+	EntryFailureRecord  = "TerminalFailureRecorded"
 )
 
 const (
@@ -23,6 +26,7 @@ const (
 	CauseLapseConfirmed         = "lapse_confirmed"
 	CauseContractExecuted       = "contract_executed"
 	CauseTenderClosed           = "tender_closed"
+	CauseStartRefused           = "start_refused"
 )
 
 func init() {
@@ -32,6 +36,9 @@ func init() {
 	evidence.RegisterShape(EntryTenderMoved, "tender_id", "from_state", "to_state", "cause", "text_sha256",
 		"at_counterparty_request", "document_version_id")
 	evidence.RegisterShape(EntryStageMoved, "stage_id", "tender_id", "stage_type", "from_state", "to_state", "cause")
+	evidence.RegisterShape(EntryStageCancelled, "stage_id", "tender_id", "stage_type", "from_state", "cause", "text_sha256")
+	evidence.RegisterShape(EntryStartRefused, "stage_id", "tender_id", "stage_type", "error_code", "attempts")
+	evidence.RegisterShape(EntryFailureRecord, "failure_id", "operation", "subject_id", "error_code", "attempts")
 }
 
 func RecordedFacts(t Tender, origin string) map[string]any {
