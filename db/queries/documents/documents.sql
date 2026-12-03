@@ -132,8 +132,7 @@ RETURNING *;
 
 -- name: ListVersionsDueForPurge :many
 -- Purge job. Retention purge role. Deleted, not purged, not cited, purge time reached.
-SELECT id, tenant_id, tender_id, handover_id, object_key, object_version_id, duplicate_of_id
-FROM document_version
+SELECT * FROM document_version
 WHERE purge_due_at <= now() AND purged_at IS NULL AND NOT cited AND deleted_at IS NOT NULL
 ORDER BY purge_due_at
 LIMIT sqlc.arg(batch_limit)
@@ -152,12 +151,13 @@ FROM (SELECT d.tenant_id, d.id FROM document_version d
       LIMIT sqlc.arg(batch_limit)
       FOR UPDATE OF d SKIP LOCKED) due
 WHERE v.tenant_id = due.tenant_id AND v.id = due.id
-RETURNING v.id, v.tenant_id;
+RETURNING v.*;
 
 -- name: PurgeVersion :one
 UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL
-WHERE id = sqlc.arg(id) AND purged_at IS NULL AND deleted_at IS NOT NULL AND NOT cited
-RETURNING id, tenant_id, tender_id, document_id, version_no;
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND purged_at IS NULL AND deleted_at IS NOT NULL AND NOT cited
+  AND purge_due_at <= now()
+RETURNING *;
 
 -- name: CountObjectSharers :one
 -- The stored object is deleted only when no other unpurged row shares it.

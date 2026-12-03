@@ -384,7 +384,7 @@ func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.K
 	if err := purgeable(v); err != nil {
 		return v, false, err
 	}
-	if err := s.deleteObject(ctx, v); err != nil {
+	if err := removeObject(ctx, s.objects, s.writer.ObjectSharers, v); err != nil {
 		return v, false, err
 	}
 	res, replayed, err := s.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
@@ -429,9 +429,12 @@ func purgeable(v documents.Version) error {
 	return nil
 }
 
-// deleteObject removes the stored object version when no other row shares it (§7.2.8 step 3).
-func (s *Versions) deleteObject(ctx context.Context, v documents.Version) error {
-	n, err := s.writer.ObjectSharers(ctx, v.TenantID, v.ID, v.ObjectKey)
+type sharersFunc func(ctx context.Context, tenantID, versionID uuid.UUID, objectKey string) (int, error)
+
+// removeObject deletes the stored object version when no other unpurged row shares it. A missing object
+// counts as deleted (§7.2.8 step 3, §7.2.9 step 4).
+func removeObject(ctx context.Context, objects port.ObjectStore, sharers sharersFunc, v documents.Version) error {
+	n, err := sharers(ctx, v.TenantID, v.ID, v.ObjectKey)
 	if err != nil || n > 0 {
 		return err
 	}
@@ -442,7 +445,7 @@ func (s *Versions) deleteObject(ctx context.Context, v documents.Version) error 
 	case v.DuplicateOfID != nil:
 		return nil
 	}
-	if err := s.objects.Delete(ctx, key, versionID); err != nil && !errors.Is(err, port.ErrObjectMissing) {
+	if err := objects.Delete(ctx, key, versionID); err != nil && !errors.Is(err, port.ErrObjectMissing) {
 		return err
 	}
 	return nil

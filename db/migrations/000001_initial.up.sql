@@ -2139,7 +2139,7 @@ GRANT SELECT ON tenant_departure, key_destruction TO tender_system;
 DO $$ BEGIN
   IF to_regclass('outbox_events') IS NOT NULL THEN
     GRANT SELECT, INSERT ON outbox_events TO tender_app, tender_loop;
-    GRANT USAGE ON SEQUENCE outbox_events_ordering_seq TO tender_app, tender_loop;
+    GRANT USAGE ON SEQUENCE outbox_events_ordering_seq TO tender_app, tender_loop, tender_purge;
     GRANT SELECT ON outbox_events, outbox_dead_letters TO tender_system;
     GRANT SELECT, INSERT, UPDATE, DELETE ON outbox_events, outbox_dead_letters TO tender_purge;
   END IF;

@@ -18,6 +18,7 @@ const (
 	ReasonPerson       = "person"
 	ReasonMoved        = "moved"
 	ReasonForeignPurge = "foreign_purge"
+	ReasonUnnamed      = "unnamed"
 )
 
 func init() {
@@ -59,6 +60,13 @@ func MovedFacts(source, target Version) map[string]any {
 
 func PurgedFacts(v Version) map[string]any {
 	return map[string]any{"document_version_id": v.ID, "document_id": v.DocumentID, "version_no": v.VersionNo}
+}
+
+// PurgedEvent is the TenderDocumentPurged payload of a version with a Tender (§6.2.2.6).
+func PurgedEvent(v Version) map[string]any {
+	return map[string]any{
+		"tender_id": *v.TenderID, "document_id": v.DocumentID, "document_version_id": v.ID, "version_number": v.VersionNo,
+	}
 }
 
 // DeletedEvent is the TenderDocumentDeleted payload (§6.2.2.4).
