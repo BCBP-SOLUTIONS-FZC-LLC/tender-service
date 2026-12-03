@@ -73,6 +73,22 @@ func (mr *MockStoreMockRecorder) Client(ctx, tenantID, clientID any) *gomock.Cal
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Client", reflect.TypeOf((*MockStore)(nil).Client), ctx, tenantID, clientID)
 }
 
+// Exists mocks base method.
+func (m *MockStore) Exists(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Exists", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(bool)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// Exists indicates an expected call of Exists.
+func (mr *MockStoreMockRecorder) Exists(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Exists", reflect.TypeOf((*MockStore)(nil).Exists), ctx, tenantID, tenderID)
+}
+
 // Get mocks base method.
 func (m *MockStore) Get(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.Tender, error) {
 	m.ctrl.T.Helper()
@@ -266,6 +282,21 @@ func (m *MockStore) Restrict(ctx context.Context, tenantID, tenderID uuid.UUID) 
 func (mr *MockStoreMockRecorder) Restrict(ctx, tenantID, tenderID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Restrict", reflect.TypeOf((*MockStore)(nil).Restrict), ctx, tenantID, tenderID)
+}
+
+// RestrictedForRepublish mocks base method.
+func (m *MockStore) RestrictedForRepublish(ctx context.Context, tenantID uuid.UUID) (map[uuid.UUID]int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RestrictedForRepublish", ctx, tenantID)
+	ret0, _ := ret[0].(map[uuid.UUID]int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RestrictedForRepublish indicates an expected call of RestrictedForRepublish.
+func (mr *MockStoreMockRecorder) RestrictedForRepublish(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RestrictedForRepublish", reflect.TypeOf((*MockStore)(nil).RestrictedForRepublish), ctx, tenantID)
 }
 
 // SetStagesWanted mocks base method.

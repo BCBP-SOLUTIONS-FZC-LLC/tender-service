@@ -51,7 +51,7 @@ func newTenderAPI(t *testing.T) *tenderAPI {
 	r, err := web.NewRouter(web.Config{
 		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
 		AppEnv: "dev", DeployedPhase: 1, DB: web.PingFunc(func(context.Context) error { return nil }),
-		Routes: web.Routes{User: Routes(Services{Tenders: tenders})},
+		Routes: Routes(Services{Tenders: tenders}),
 	})
 	require.NoError(t, err)
 	a.router = r

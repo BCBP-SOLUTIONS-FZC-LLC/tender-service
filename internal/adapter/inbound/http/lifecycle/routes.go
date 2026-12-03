@@ -16,17 +16,23 @@ type Services struct {
 	Sharing     *svclc.Sharing
 	Grants      *svclc.Grants
 	Restriction *svclc.Restriction
+	Internal    *svclc.Internal
+	Callers     Callers
 }
 
 // Routes lists the module's routes. Nil services still list them, for the spec checks.
-func Routes(s Services) []web.Route {
+func Routes(s Services) web.Routes {
 	t := &tenderHandlers{Tenders: s.Tenders}
 	b := &bindingHandlers{Bindings: s.Bindings}
 	f := &failureHandlers{Failures: s.Failures}
 	d := &departmentHandlers{Sharing: s.Sharing}
 	g := &grantHandlers{Grants: s.Grants}
 	r := &restrictionHandlers{Restriction: s.Restriction}
-	return slices.Concat(t.routes(), t.moveRoutes(), t.stageRoutes(), b.routes(), f.routes(), d.routes(), g.routes(), r.routes())
+	i := &internalHandlers{Internal: s.Internal}
+	return web.Routes{
+		User:     slices.Concat(t.routes(), t.moveRoutes(), t.stageRoutes(), b.routes(), f.routes(), d.routes(), g.routes(), r.routes()),
+		Internal: i.routes(s.Callers),
+	}
 }
 
 func cursor(c *web.Cursor) *lifecycle.Cursor {

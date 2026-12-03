@@ -183,7 +183,7 @@ func freshAuth(op *openapi3.Operation) bool {
 func TestRouteChainsApplyIdentityChecks(t *testing.T) {
 	ok := func(c *gin.Context) { c.Status(http.StatusNoContent) }
 	fm, fresh := specOpWith(t, UserPrefix+"/", freshAuth)
-	im, internal := specOpWith(t, internalPrefix+"/tenants/{tenant_id}", func(*openapi3.Operation) bool { return true })
+	im, internal := specOpWith(t, InternalPrefix+"/tenants/{tenant_id}", func(*openapi3.Operation) bool { return true })
 	const principal = "cluster.local/ns/delegation/sa/delegation"
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	r, err := NewRouter(Config{
@@ -191,7 +191,7 @@ func TestRouteChainsApplyIdentityChecks(t *testing.T) {
 		FreshAuthMaxAge: 15 * time.Minute, Now: func() time.Time { return now },
 		Routes: Routes{
 			User:     []Route{{Method: fm, Path: strings.TrimPrefix(fresh, UserPrefix), Phase: 1, FreshAuth: true, Handlers: []gin.HandlerFunc{ok}}},
-			Internal: []Route{{Method: im, Path: strings.TrimPrefix(internal, internalPrefix), Phase: 1, Callers: []string{principal}, Handlers: []gin.HandlerFunc{ok}}},
+			Internal: []Route{{Method: im, Path: strings.TrimPrefix(internal, InternalPrefix), Phase: 1, Callers: []string{principal}, Handlers: []gin.HandlerFunc{ok}}},
 		},
 	})
 	require.NoError(t, err)

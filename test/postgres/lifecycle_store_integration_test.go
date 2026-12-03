@@ -126,3 +126,26 @@ func TestLifecycleStoreListAppliesStanding(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, live[ordinary])
 }
+
+func TestTenderExistsAndRepublishReads(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	ctx := asTenant(tenant)
+
+	exists, live, err := store.Exists(ctx, tenant, tender)
+	require.NoError(t, err)
+	assert.True(t, exists)
+	assert.True(t, live)
+	exists, _, err = store.Exists(asTenant(uuid.New()), uuid.New(), tender)
+	require.NoError(t, err)
+	assert.False(t, exists, "a Tender of another tenant does not exist")
+
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, tender)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO chain_head (tenant_id, chain_key, last_seq, last_hash)
+		VALUES ($1, $2, 3, 'x') ON CONFLICT (chain_key) DO UPDATE SET last_seq = 3`, tenant, tender)
+	require.NoError(t, err)
+	got, err := store.RestrictedForRepublish(ctx, tenant)
+	require.NoError(t, err)
+	assert.Equal(t, map[uuid.UUID]int64{tender: 3}, got)
+}

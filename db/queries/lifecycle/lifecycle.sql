@@ -479,6 +479,13 @@ RETURNING *;
 SELECT id FROM tender
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::text[]::uuid[]) AND restricted;
 
+-- name: ListRestrictedTendersForRepublish :many
+-- Restriction republish: every restricted Tender of the tenant with the sequence of its chain.
+SELECT t.id, h.last_seq AS chain_seq FROM tender t
+JOIN chain_head h ON h.tenant_id = t.tenant_id AND h.chain_key = t.id
+WHERE t.tenant_id = sqlc.arg(tenant_id) AND t.restricted
+ORDER BY t.id;
+
 -- name: CountOpenTerminalFailures :one
 -- Failed-operations gauge source. Cross-tenant aggregate under the system role.
 SELECT count(*) AS open_failures FROM terminal_failure WHERE resolved_at IS NULL;

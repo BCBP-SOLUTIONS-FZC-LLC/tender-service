@@ -3,6 +3,7 @@ package http
 import (
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -20,8 +21,10 @@ type chainFunc func(Route) []gin.HandlerFunc
 
 var ginParam = regexp.MustCompile(`/:([A-Za-z_]+)`)
 
+// specOp maps a gin path to its OpenAPI operation. A custom method such as
+// tenders:batch is written with an escaped colon in gin: `tenders\:batch`.
 func specOp(method, ginPath string) string {
-	return method + " " + ginParam.ReplaceAllString(ginPath, "/{$1}")
+	return method + " " + strings.ReplaceAll(ginParam.ReplaceAllString(ginPath, "/{$1}"), `\:`, ":")
 }
 
 func register(g gin.IRoutes, ops map[string]bool, deployed int, routes []Route, chain chainFunc) error {

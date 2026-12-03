@@ -58,6 +58,8 @@ func routes(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, logger po
 		Sharing:     sharing,
 		Grants:      grantSvc,
 		Restriction: svclc.NewRestriction(tenders, grantSvc, sharing, access, keys),
+		Internal:    svclc.NewInternal(tx, store, postgres.NewOutbox()),
+		Callers:     lifecyclehttp.Callers{Delegation: cfg.Callers.Delegation, Operator: cfg.Callers.Operator},
 	}
-	return httpadapter.Routes{User: lifecyclehttp.Routes(lifecycle)}
+	return lifecyclehttp.Routes(lifecycle)
 }

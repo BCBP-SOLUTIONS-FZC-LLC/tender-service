@@ -1993,6 +1993,39 @@ func (q *Queries) ListRestrictedTenderIds(ctx context.Context, arg ListRestricte
 	return items, nil
 }
 
+const listRestrictedTendersForRepublish = `-- name: ListRestrictedTendersForRepublish :many
+SELECT t.id, h.last_seq AS chain_seq FROM tender t
+JOIN chain_head h ON h.tenant_id = t.tenant_id AND h.chain_key = t.id
+WHERE t.tenant_id = $1 AND t.restricted
+ORDER BY t.id
+`
+
+type ListRestrictedTendersForRepublishRow struct {
+	ID       uuid.UUID `db:"id"`
+	ChainSeq int64     `db:"chain_seq"`
+}
+
+// Restriction republish: every restricted Tender of the tenant with the sequence of its chain.
+func (q *Queries) ListRestrictedTendersForRepublish(ctx context.Context, tenantID uuid.UUID) ([]ListRestrictedTendersForRepublishRow, error) {
+	rows, err := q.db.Query(ctx, listRestrictedTendersForRepublish, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRestrictedTendersForRepublishRow{}
+	for rows.Next() {
+		var i ListRestrictedTendersForRepublishRow
+		if err := rows.Scan(&i.ID, &i.ChainSeq); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listStagesByInstanceIds = `-- name: ListStagesByInstanceIds :many
 SELECT id, tender_id, stage_type, state, workflow_instance_id FROM stage
 WHERE tenant_id = $1 AND workflow_instance_id = ANY($2::text[]::uuid[])
