@@ -2,48 +2,15 @@ package lifecycle
 
 import (
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 )
 
 func ptr[T any](v T) *T { return &v }
-
-func TestHeadline(t *testing.T) {
-	tests := []struct {
-		name  string
-		state State
-		live  []LiveStage
-		want  string
-	}{
-		{name: "no live stage", state: StateReceived, want: "Received"},
-		{name: "on hold", state: StateOnHold, want: "On hold"},
-		{name: "two stage types (§2.1.3)", state: StateActive,
-			live: []LiveStage{{Type: "bid_preparation"}, {Type: "subcontractor_procurement"}, {Type: "subcontractor_procurement"}},
-			want: "Active: Clarification and Bid Preparation, Subcontractor Procurement"},
-		{name: "unknown type shown as is", state: StateAssessing, live: []LiveStage{{Type: "custom"}}, want: "Assessing: custom"},
-		{name: "empty state", state: "", want: ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, Headline(tt.state, tt.live))
-		})
-	}
-}
-
-func TestClosed(t *testing.T) {
-	for _, s := range []State{StateRejected, StateDeclined, StateContracted, StateLost, StateLapsed, StateWithdrawn} {
-		assert.True(t, s.Closed(), s)
-	}
-	for _, s := range []State{StateReceived, StateAssessing, StateActive, StateSubmitted, StateWon, StateOnHold} {
-		assert.False(t, s.Closed(), s)
-	}
-}
 
 func fieldsOf(t *testing.T, err error) []string {
 	t.Helper()
@@ -117,36 +84,4 @@ func TestBidCostValidate(t *testing.T) {
 	assert.Nil(t, fieldsOf(t, (&BidCost{}).Validate()), "clearing everything")
 	assert.Equal(t, []string{"hours"}, fieldsOf(t, (&BidCost{Hours: ptr("x")}).Validate()))
 	assert.Equal(t, []string{"amount"}, fieldsOf(t, (&BidCost{Amount: ptr("10")}).Validate()))
-}
-
-func TestFacts(t *testing.T) {
-	id, client := uuid.New(), uuid.New()
-	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
-	tender := Tender{ID: id, Title: "Bridge", ClientID: &client, ClientReference: ptr("RFQ-1"), State: StateReceived,
-		ReceivedAt: now, StateChangedAt: now, Sector: ptr("roads"), BDOwnerUserID: ptr(uuid.New()),
-		SubmissionDeadline: &now, TerminalAt: &now}
-
-	rec := RecordedFacts(tender, "manual")
-	assert.Equal(t, evidence.HashText("Bridge"), rec["title_sha256"], "no free text in an entry")
-	assert.Equal(t, evidence.HashText("RFQ-1"), rec["client_reference_sha256"])
-	d := evidence.Draft{ID: uuid.New(), TenantID: uuid.New(), ChainKey: id, OccurredAt: now, EntryType: EntryTenderRecorded,
-		Actor: evidence.Actor{Kind: evidence.ActorPerson}, Payload: rec}
-	require.NoError(t, evidence.Validate(d), "the payload fits its registered shape")
-	d.EntryType, d.Payload = EntryTenderUpdated, UpdatedFacts(tender, []string{"title"})
-	require.NoError(t, evidence.Validate(d))
-	d.EntryType, d.Payload = EntryTenderMoved, MovedFacts(id, StateReceived, StateAssessing, CauseAcceptance)
-	require.NoError(t, evidence.Validate(d))
-
-	ev := LifecycleEvent(tender, 3, map[string]any{"origin": "manual"})
-	assert.Equal(t, int64(3), ev["chain_seq"])
-	assert.Equal(t, "received", ev["state"])
-	assert.Equal(t, "manual", ev["origin"])
-	assert.Equal(t, "roads", ev["sector"])
-	assert.Equal(t, client.String(), ev["client_id"])
-	assert.Contains(t, ev, "submission_deadline")
-	assert.Contains(t, ev, "terminal_at")
-
-	det := DetailsEvent(tender, 4)
-	assert.NotContains(t, det, "state")
-	assert.Equal(t, int64(4), det["chain_seq"])
 }

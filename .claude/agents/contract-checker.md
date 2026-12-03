@@ -9,7 +9,7 @@ You check that a change to the Tender Service keeps every contract in step with 
 Ground truth:
 - `api/openapi.yaml`: routes, schemas, status codes, the problem schema and its `errorCode` values
 - `api/asyncapi.yaml`: produced events (the `tender/events` channel), consumed events and their payloads
-- `internal/adapter/inbound/http/routes.go` and `service_routes.go`: the route table, each route's phase, fresh-authentication flag and admitted callers
+- `internal/adapter/inbound/http/routes.go` and each module's `internal/adapter/inbound/http/<module>/`: the route lists, each route's phase, fresh-authentication flag and admitted callers
 - `internal/core/domain/errcode/`: the error catalogue of LLD Appendix A
 - `internal/config/`, `.env-example`, `deploy/helm/tender-service/values*.yaml`
 - `VERSIONING.md`, and `docs/lld/tender_service.md` §5 (API), §6 (events), §9 (errors), §17.7 (variables) and Appendix A

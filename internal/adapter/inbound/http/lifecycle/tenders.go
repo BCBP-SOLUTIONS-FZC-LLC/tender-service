@@ -1,30 +1,26 @@
-package http
+package lifecycle
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
-	"strconv"
-	"time"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
-type TenderHandlers struct {
+type tenderHandlers struct {
 	Tenders *svclc.Tenders
 }
 
-func (h *TenderHandlers) routes() []Route {
-	return []Route{
+func (h *tenderHandlers) routes() []web.Route {
+	return []web.Route{
 		{Method: http.MethodGet, Path: "/tenders", Phase: 1, Handlers: []gin.HandlerFunc{h.list}},
 		{Method: http.MethodPost, Path: "/tenders", Phase: 1, Handlers: []gin.HandlerFunc{h.create}},
 		{Method: http.MethodGet, Path: "/tenders/:tender_id", Phase: 1, Handlers: []gin.HandlerFunc{h.get}},
@@ -48,39 +44,39 @@ type tenderCreateRequest struct {
 	Region                 *string    `json:"region"`
 }
 
-func (h *TenderHandlers) create(c *gin.Context) {
-	body, err := ReadBody(c)
+func (h *tenderHandlers) create(c *gin.Context) {
+	body, err := web.ReadBody(c)
 	if err != nil {
-		AbortWithError(c, err)
+		web.AbortWithError(c, err)
 		return
 	}
-	key, err := IdempotencyKey(c, body)
+	key, err := web.IdempotencyKey(c, body)
 	if err != nil {
-		AbortWithError(c, err)
+		web.AbortWithError(c, err)
 		return
 	}
 	var req tenderCreateRequest
-	if err := DecodeJSON(body, &req); err != nil {
-		AbortWithError(c, err)
+	if err := web.DecodeJSON(body, &req); err != nil {
+		web.AbortWithError(c, err)
 		return
 	}
-	d, _, err := h.Tenders.Create(c.Request.Context(), caller(c), &write.Key{Value: key.Value, Fingerprint: key.Fingerprint}, lifecycle.NewTender(req))
+	d, _, err := h.Tenders.Create(c.Request.Context(), web.Caller(c), key, lifecycle.NewTender(req))
 	if err != nil {
-		AbortWithError(c, err)
+		web.AbortWithError(c, err)
 		return
 	}
 	c.Header("Location", "/api/v1/tenders/"+d.ID.String())
 	c.JSON(http.StatusCreated, detailJSON(d))
 }
 
-func (h *TenderHandlers) get(c *gin.Context) {
+func (h *tenderHandlers) get(c *gin.Context) {
 	tid, ok := tenderID(c)
 	if !ok {
 		return
 	}
-	d, err := h.Tenders.Get(c.Request.Context(), caller(c), tid)
+	d, err := h.Tenders.Get(c.Request.Context(), web.Caller(c), tid)
 	if err != nil {
-		AbortWithError(c, err)
+		web.AbortWithError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, detailJSON(d))
@@ -91,84 +87,69 @@ var tenderStates = map[string]bool{
 	"won": true, "contracted": true, "lost": true, "lapsed": true, "withdrawn": true, "on_hold": true,
 }
 
-func (h *TenderHandlers) list(c *gin.Context) {
+func (h *tenderHandlers) list(c *gin.Context) {
 	f, err := listFilter(c)
 	if err != nil {
-		AbortWithError(c, err)
+		web.AbortWithError(c, err)
 		return
 	}
-	page, err := h.Tenders.List(c.Request.Context(), caller(c), f)
+	page, err := h.Tenders.List(c.Request.Context(), web.Caller(c), f)
 	if err != nil {
-		AbortWithError(c, err)
+		web.AbortWithError(c, err)
 		return
 	}
 	items := make([]map[string]any, 0, len(page.Items))
 	for _, d := range page.Items {
 		items = append(items, summaryJSON(d))
 	}
-	var next *string
-	if page.Next != nil {
-		s := encodeCursor(page.Next.ReceivedAt, page.Next.ID)
-		next = &s
-	}
-	c.JSON(http.StatusOK, gin.H{"items": items, "next_cursor": next})
+	c.JSON(http.StatusOK, gin.H{"items": items, "next_cursor": nextCursor(page.Next)})
 }
 
 func listFilter(c *gin.Context) (portlc.ListFilter, error) {
-	f := portlc.ListFilter{Limit: 50}
 	var bad []*errcode.FieldError
-	if raw := c.Query("limit"); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 || n > 100 {
-			bad = append(bad, &errcode.FieldError{Field: "limit", Message: "is not between 1 and 100"})
-		}
-		f.Limit = n
-	}
+	f := portlc.ListFilter{Limit: web.ParseLimit(c, &bad)}
 	for _, s := range c.QueryArray("state") {
 		if !tenderStates[s] {
 			bad = append(bad, &errcode.FieldError{Field: "state", Message: "is not a Tender state"})
 		}
 		f.States = append(f.States, lifecycle.State(s))
 	}
-	f.ClientID = queryUUID(c, "client_id", &bad)
-	f.BDOwnerUserID = queryUUID(c, "bd_owner_user_id", &bad)
+	f.ClientID = web.QueryUUID(c, "client_id", &bad)
+	f.BDOwnerUserID = web.QueryUUID(c, "bd_owner_user_id", &bad)
 	if q, ok := c.GetQuery("q"); ok {
-		if n := utf8.RuneCountInString(q); n < 2 || n > 100 || CheckText("q", q, 100) != nil {
+		if n := utf8.RuneCountInString(q); n < 2 || n > 100 || web.CheckText("q", q, 100) != nil {
 			bad = append(bad, &errcode.FieldError{Field: "q", Message: "is not 2 to 100 characters of text"})
 		}
 		f.TitleContains = &q
 	}
-	if err := Fields(bad...); err != nil {
+	if err := web.Fields(bad...); err != nil {
 		return f, err
 	}
-	if raw := c.Query("cursor"); raw != "" {
-		at, id, ok := decodeCursor(raw)
-		if !ok {
-			return f, errcode.New(errcode.InvalidCursor, "")
-		}
-		f.AfterReceivedAt, f.AfterID = &at, &id
+	cur, err := web.DecodeCursor(c)
+	if cur != nil {
+		f.AfterReceivedAt, f.AfterID = &cur.At, &cur.ID
 	}
-	return f, nil
+	return f, err
 }
 
-func (h *TenderHandlers) edit(c *gin.Context) {
+func (h *tenderHandlers) edit(c *gin.Context) {
 	tid, ok := tenderID(c)
 	if !ok {
 		return
 	}
-	body, err := ReadBody(c)
+	body, err := web.ReadBody(c)
 	if err != nil {
-		AbortWithError(c, err)
+		web.AbortWithError(c, err)
 		return
 	}
 	p, err := decodePatch(body)
 	if err != nil {
-		AbortWithError(c, err)
+		web.AbortWithError(c, err)
 		return
 	}
-	d, err := h.Tenders.Edit(c.Request.Context(), caller(c), tid, p)
+	d, err := h.Tenders.Edit(c.Request.Context(), web.Caller(c), tid, p)
 	if err != nil {
-		AbortWithError(c, err)
+		web.AbortWithError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, detailJSON(d))
@@ -176,7 +157,7 @@ func (h *TenderHandlers) edit(c *gin.Context) {
 
 func decodePatch(body []byte) (lifecycle.Patch, error) {
 	var raw map[string]json.RawMessage
-	if err := DecodeJSON(body, &raw); err != nil {
+	if err := web.DecodeJSON(body, &raw); err != nil {
 		return lifecycle.Patch{}, err
 	}
 	var p lifecycle.Patch
@@ -211,7 +192,7 @@ func decodePatch(body []byte) (lifecycle.Patch, error) {
 	for name := range raw {
 		bad = append(bad, &errcode.FieldError{Field: name, Message: "is not a field of the request"})
 	}
-	return p, Fields(bad...)
+	return p, web.Fields(bad...)
 }
 
 type bidCostRequest struct {
@@ -221,30 +202,30 @@ type bidCostRequest struct {
 	Currency      *string `json:"currency"`
 }
 
-func (h *TenderHandlers) bidCost(c *gin.Context) {
+func (h *tenderHandlers) bidCost(c *gin.Context) {
 	tid, ok := tenderID(c)
 	if !ok {
 		return
 	}
-	body, err := ReadBody(c)
+	body, err := web.ReadBody(c)
 	if err != nil {
-		AbortWithError(c, err)
+		web.AbortWithError(c, err)
 		return
 	}
 	var req bidCostRequest
-	if err := DecodeJSON(body, &req); err != nil {
-		AbortWithError(c, err)
+	if err := web.DecodeJSON(body, &req); err != nil {
+		web.AbortWithError(c, err)
 		return
 	}
 	if req.RecordVersion == nil {
-		AbortWithError(c, Fields(&errcode.FieldError{Field: "record_version", Message: "is required"}))
+		web.AbortWithError(c, web.Fields(&errcode.FieldError{Field: "record_version", Message: "is required"}))
 		return
 	}
-	d, err := h.Tenders.SetBidCost(c.Request.Context(), caller(c), tid, lifecycle.BidCost{
+	d, err := h.Tenders.SetBidCost(c.Request.Context(), web.Caller(c), tid, lifecycle.BidCost{
 		RecordVersion: *req.RecordVersion, Hours: req.Hours, Amount: req.Amount, Currency: req.Currency,
 	})
 	if err != nil {
-		AbortWithError(c, err)
+		web.AbortWithError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, detailJSON(d))
@@ -254,87 +235,47 @@ type noteRequest struct {
 	Note *string `json:"note"`
 }
 
-func (h *TenderHandlers) accept(c *gin.Context) {
+func (h *tenderHandlers) accept(c *gin.Context) {
 	tid, ok := tenderID(c)
 	if !ok {
 		return
 	}
-	body, err := ReadBody(c)
+	body, err := web.ReadBody(c)
 	if err != nil {
-		AbortWithError(c, err)
+		web.AbortWithError(c, err)
 		return
 	}
-	key, err := IdempotencyKey(c, body)
+	key, err := web.IdempotencyKey(c, body)
 	if err != nil {
-		AbortWithError(c, err)
+		web.AbortWithError(c, err)
 		return
 	}
 	var req noteRequest
-	if err := DecodeJSON(body, &req); err != nil {
-		AbortWithError(c, err)
+	if err := web.DecodeJSON(body, &req); err != nil {
+		web.AbortWithError(c, err)
 		return
 	}
 	if req.Note != nil {
-		if err := Fields(CheckText("note", *req.Note, 2000)); err != nil {
-			AbortWithError(c, err)
+		if err := web.Fields(web.CheckText("note", *req.Note, 2000)); err != nil {
+			web.AbortWithError(c, err)
 			return
 		}
 	}
-	d, _, err := h.Tenders.Accept(c.Request.Context(), caller(c), &write.Key{Value: key.Value, Fingerprint: key.Fingerprint}, tid)
+	d, _, err := h.Tenders.Accept(c.Request.Context(), web.Caller(c), key, tid)
 	if err != nil {
-		AbortWithError(c, err)
+		web.AbortWithError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, detailJSON(d))
 }
 
-func caller(c *gin.Context) identity.Identity {
-	id, _ := identity.From(c.Request.Context())
-	return id
-}
-
 func tenderID(c *gin.Context) (uuid.UUID, bool) {
 	id, err := uuid.Parse(c.Param("tender_id"))
 	if err != nil {
-		AbortWithError(c, errcode.New(errcode.TenderNotFound, ""))
+		web.AbortWithError(c, errcode.New(errcode.TenderNotFound, ""))
 		return uuid.Nil, false
 	}
 	return id, true
-}
-
-func queryUUID(c *gin.Context, name string, bad *[]*errcode.FieldError) *uuid.UUID {
-	raw, ok := c.GetQuery(name)
-	if !ok {
-		return nil
-	}
-	id, err := uuid.Parse(raw)
-	if err != nil {
-		*bad = append(*bad, &errcode.FieldError{Field: name, Message: "is not a UUID"})
-		return nil
-	}
-	return &id
-}
-
-type cursorJSON struct {
-	ReceivedAt time.Time `json:"r"`
-	ID         uuid.UUID `json:"i"`
-}
-
-func encodeCursor(at time.Time, id uuid.UUID) string {
-	raw, _ := json.Marshal(cursorJSON{ReceivedAt: at, ID: id})
-	return base64.RawURLEncoding.EncodeToString(raw)
-}
-
-func decodeCursor(s string) (time.Time, uuid.UUID, bool) {
-	raw, err := base64.RawURLEncoding.DecodeString(s)
-	if err != nil {
-		return time.Time{}, uuid.Nil, false
-	}
-	var cur cursorJSON
-	if json.Unmarshal(raw, &cur) != nil || cur.ID == uuid.Nil || cur.ReceivedAt.IsZero() {
-		return time.Time{}, uuid.Nil, false
-	}
-	return cur.ReceivedAt, cur.ID, true
 }
 
 func summaryJSON(d svclc.Detail) map[string]any {

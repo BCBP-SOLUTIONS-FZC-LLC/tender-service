@@ -12,13 +12,13 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 )
 
-func (s *Store) Stages(ctx context.Context, tenantID, tenderID uuid.UUID, liveOnly bool, after *lifecycle.StageCursor, limit int) ([]lifecycle.Stage, error) {
+func (s *Store) Stages(ctx context.Context, tenantID, tenderID uuid.UUID, liveOnly bool, after *lifecycle.Cursor, limit int) ([]lifecycle.Stage, error) {
 	p := sqlcgen.ListStagesForTenderParams{TenantID: tenantID, TenderID: tenderID, PageLimit: int32(limit)} //nolint:gosec // bounded by the route
 	if liveOnly {
 		p.LiveOnly.Bool, p.LiveOnly.Valid = true, true
 	}
 	if after != nil {
-		p.AfterCreatedAt = pg.Timestamp(&after.CreatedAt)
+		p.AfterCreatedAt = pg.Timestamp(&after.At)
 		p.AfterID = pg.UUID(&after.ID)
 	}
 	var rows []sqlcgen.Stage

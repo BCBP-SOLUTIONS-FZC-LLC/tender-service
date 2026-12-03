@@ -8,8 +8,8 @@ The files that carry the critical logic of `tender-service`. [ARCHITECTURE.md](.
 - **`cmd/migrate/main.go`**: the migration Job. It applies the service migrations and the events library's outbox and inbox migrations.
 - **`cmd/internal/boot/boot.go`**: configuration load, the logger and the HTTP library's configuration. **`cmd/internal/lifecycle/`**: start and graceful stop.
 - **`internal/config/`**: every variable of LLD §17.7 per workload (`config.go`), secret files (`secret.go`), and `DeployedPhase`.
-- **`internal/adapter/inbound/http/router.go`**: the observability and protected chains, probes, and route registration by phase. **`routes.go`**: the route type and the check that each route is an OpenAPI operation. **`service_routes.go`**: the route table each module fills.
-- **`internal/adapter/inbound/http/identity.go`**: the user and system-caller identity checks, fresh authentication and the tenant setting bound to the request context. **`request.go`**: body decoding and field validation. **`problem.go`**: problem responses.
+- **`internal/adapter/inbound/http/router.go`**: the observability and protected chains, probes, and route registration by phase. **`routes.go`**: the route type and the check that each route is an OpenAPI operation. **`<module>/routes.go`**: each module's `Routes`, joined in `cmd/server/wire.go`.
+- **`internal/adapter/inbound/http/identity.go`**: the user and system-caller identity checks, fresh authentication and the tenant setting bound to the request context. **`request.go`**: body decoding, field validation, the `Idempotency-Key`, paging limits and cursors. **`problem.go`**: problem responses.
 - **`internal/core/domain/errcode/`**: the error catalogue of LLD Appendix A (`codes_gen.go`) and its check against the LLD.
 - **`internal/core/domain/evidence/`**, **`idempotency/`**, **`identity/`**: the evidence entry and its canonical form, the idempotency record, the verified caller.
 - **`internal/core/port/`**: the shared interfaces. `store.go` holds `Transactor`, `EvidenceLog` and `IdempotencyStore`; `events.go` holds `Outbox`, the enqueue in the caller's transaction. `mocks/` is `make mocks` output.

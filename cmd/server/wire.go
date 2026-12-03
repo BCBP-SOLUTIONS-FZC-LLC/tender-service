@@ -7,6 +7,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/engine"
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
+	lifecyclehttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/catalog"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
@@ -22,7 +23,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
-func handlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, log port.Logger) *httpadapter.Handlers {
+func routes(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, logger port.Logger) httpadapter.Routes {
 	acl := cfg.Peers["TENDER_ACL"]
 	cat := cfg.Peers["CATALOG"]
 	grants := tenderacl.New(peer.New("tender_acl", acl.BaseURL, nil), acl.Timeout("CHECK"))
@@ -32,19 +33,19 @@ func handlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, log por
 		Mount: cfg.Storage.TransitMount, ErasureKeyTemplate: cfg.Storage.ErasureKeyTemplate,
 		AuthRole: cfg.Storage.OpenBaoAuthRole, TokenFile: string(cfg.Storage.OpenBaoTokenFile), Timeout: time.Second,
 	})
-	store := pglc.NewStore(pool)
-	writes := write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore())
-	access := svclc.NewAccess(depts, grants, store)
-	tenders := svclc.NewTenders(access, store, pgevidence.NewLog(), postgres.NewOutbox(), writes, crypto).
-		WithEngine(engine.StageRetry(cfg, pool, log))
-
 	def := cfg.Peers["WORKFLOW_DEFINITION"]
-	catalog := workflow.NewDefinition(peer.New("workflow_definition", def.BaseURL, nil), def.Timeout(""))
-	bindings := svclc.NewBindings(postgres.NewTransactor(pool), store, catalog, pgevidence.NewLog())
+	definition := workflow.NewDefinition(peer.New("workflow_definition", def.BaseURL, nil), def.Timeout(""))
 
-	return &httpadapter.Handlers{
-		Tenders:  &httpadapter.TenderHandlers{Tenders: tenders},
-		Bindings: &httpadapter.BindingHandlers{Bindings: bindings},
-		Failures: &httpadapter.FailureHandlers{Failures: svclc.NewFailures(access, store, writes, pgevidence.NewLog(), crypto)},
+	tx := postgres.NewTransactor(pool)
+	log := pgevidence.NewLog()
+	store := pglc.NewStore(pool)
+	writes := write.NewRunner(tx, pgidem.NewStore())
+	access := svclc.NewAccess(depts, grants, store)
+	lifecycle := lifecyclehttp.Services{
+		Tenders: svclc.NewTenders(access, store, log, postgres.NewOutbox(), writes, crypto).
+			WithEngine(engine.StageRetry(cfg, pool, logger)),
+		Bindings: svclc.NewBindings(tx, store, definition, log),
+		Failures: svclc.NewFailures(access, store, writes, log, crypto),
 	}
+	return httpadapter.Routes{User: lifecyclehttp.Routes(lifecycle)}
 }

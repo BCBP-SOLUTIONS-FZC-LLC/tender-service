@@ -1,0 +1,39 @@
+// Package lifecycle holds the HTTP handlers of the Lifecycle module (LLD §5.2.1).
+package lifecycle
+
+import (
+	"slices"
+
+	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+)
+
+type Services struct {
+	Tenders  *svclc.Tenders
+	Bindings *svclc.Bindings
+	Failures *svclc.Failures
+}
+
+// Routes lists the module's routes. Nil services still list them, for the spec checks.
+func Routes(s Services) []web.Route {
+	t := &tenderHandlers{Tenders: s.Tenders}
+	b := &bindingHandlers{Bindings: s.Bindings}
+	f := &failureHandlers{Failures: s.Failures}
+	return slices.Concat(t.routes(), t.moveRoutes(), t.stageRoutes(), b.routes(), f.routes())
+}
+
+func cursor(c *web.Cursor) *lifecycle.Cursor {
+	if c == nil {
+		return nil
+	}
+	return &lifecycle.Cursor{At: c.At, ID: c.ID}
+}
+
+func nextCursor(c *lifecycle.Cursor) *string {
+	if c == nil {
+		return nil
+	}
+	s := web.EncodeCursor(c.At, c.ID)
+	return &s
+}

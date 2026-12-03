@@ -49,7 +49,7 @@ Their boundaries:
 
 The initial migration creates all 47 tables in every phase. Each phase decides which of the following run:
 
-- routes, each of which names its phase in the route table (`internal/adapter/inbound/http/service_routes.go`);
+- routes, each of which names its phase in its module's route list (`internal/adapter/inbound/http/<module>/routes.go`);
 - reconciler jobs;
 - inbound queues;
 - peers;

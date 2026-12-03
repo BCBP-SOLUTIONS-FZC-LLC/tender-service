@@ -15,6 +15,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -202,7 +203,7 @@ func (s *Tenders) runMove(ctx context.Context, id identity.Identity, key *write.
 		return MoveResult{}, false, err
 	}
 	entryID := s.newID()
-	text, err := s.entryText(ctx, id, entryID, m.text)
+	text, err := encryptText(ctx, s.crypto, id, entryID, m.text)
 	if err != nil {
 		return MoveResult{}, false, err
 	}
@@ -290,7 +291,10 @@ func (s *Tenders) close(ctx context.Context, id identity.Identity, cur lifecycle
 	return t, nil, nil
 }
 
-func (s *Tenders) entryText(ctx context.Context, id identity.Identity, entryID uuid.UUID, fields map[string]string) (*evidence.Text, error) {
+// encryptText seals the free text of an entry before its transaction (§8.1 rule 3).
+func encryptText(ctx context.Context, crypto port.Encrypter, id identity.Identity, entryID uuid.UUID,
+	fields map[string]string,
+) (*evidence.Text, error) {
 	if len(fields) == 0 {
 		return nil, nil
 	}
@@ -298,7 +302,7 @@ func (s *Tenders) entryText(ctx context.Context, id identity.Identity, entryID u
 	if err != nil {
 		return nil, err
 	}
-	protected, err := s.crypto.Encrypt(ctx, id.TenantID, entryTextTable, entryID, plain)
+	protected, err := crypto.Encrypt(ctx, id.TenantID, entryTextTable, entryID, plain)
 	if err != nil {
 		return nil, err
 	}

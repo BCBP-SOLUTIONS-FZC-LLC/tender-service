@@ -297,7 +297,7 @@ func (mr *MockStoreMockRecorder) StageMoveAllowed(ctx, stageType, from, to any) 
 }
 
 // Stages mocks base method.
-func (m *MockStore) Stages(ctx context.Context, tenantID, tenderID uuid.UUID, liveOnly bool, after *lifecycle.StageCursor, limit int) ([]lifecycle.Stage, error) {
+func (m *MockStore) Stages(ctx context.Context, tenantID, tenderID uuid.UUID, liveOnly bool, after *lifecycle.Cursor, limit int) ([]lifecycle.Stage, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Stages", ctx, tenantID, tenderID, liveOnly, after, limit)
 	ret0, _ := ret[0].([]lifecycle.Stage)

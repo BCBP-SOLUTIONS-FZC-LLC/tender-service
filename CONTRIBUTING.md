@@ -37,9 +37,9 @@ Every change implements a section of the LLD ([docs/lld/tender_service.md](docs/
 ### A route
 
 1. Find the operation in `api/openapi.yaml`, with its method, path, schemas, statuses and `x-fresh-auth` marking.
-2. Write the handler in `internal/adapter/inbound/http/`, decoding the body with `ReadBody` and `DecodeJSON` and checking text with `CheckText`.
+2. Write the handler in the module's package, `internal/adapter/inbound/http/<module>/`, with the shared helpers of `internal/adapter/inbound/http` (`ReadBody`, `DecodeJSON`, `CheckText`, `IdempotencyKey`, `ParseLimit`, `DecodeCursor`).
 3. Write the use case in `internal/core/service/<module>/`. A command runs in one `port.Transactor` call that writes the change, appends the evidence entry and enqueues the event, and honours `Idempotency-Key`.
-4. Add the route to the module's table in `service_routes.go` with its phase, its fresh-authentication flag and, for an internal route, its callers. The router refuses a route that is not an OpenAPI operation.
+4. Add the route to the module's `Routes` with its phase, its fresh-authentication flag and, for an internal route, its callers. The router refuses a route that is not an OpenAPI operation, and the module's `routes_test.go` checks the phase and fresh-authentication flags against the spec.
 
 ### An error code
 
@@ -79,6 +79,8 @@ A CronJob is a row of the job table in `cmd/reconciler/main.go`, with its phase,
 
 - Tests come first.
 - Unit tests sit beside the code and need no Docker (`make test-unit`).
+- A test file is named after the one source file it tests, in the same package: `stages.go` → `stages_test.go`. No names from work items or tickets, no `_internal_test` split, and no test file without a matching source file. A test too large for its file means the source file should be split.
+- A database test file is named after the source file it exercises: `test/postgres/<module>_<source>_integration_test.go`.
 - Database behaviour, row-level security and triggers are tested in `test/postgres` with the `integration` tag against PostgreSQL 18 (`make test-postgres`).
 - Every package under `internal/` holds 95% coverage, generated code and mocks excepted. `make test-ci` then `make cover-check-pkg` checks it. The threshold is not lowered.
 - A test runs clean under the race detector.

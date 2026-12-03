@@ -92,7 +92,7 @@ cmd/migrate/       the migration Job
 cmd/internal/      start-up and shutdown shared by the binaries
 internal/config/   every variable of LLD §17.7
 internal/core/     domain, ports and services, per module
-internal/adapter/  inbound HTTP; outbound PostgreSQL, cache and peer clients
+internal/adapter/  inbound HTTP per module and worker loops; outbound PostgreSQL per module, cache and peer clients
 api/               openapi.yaml and asyncapi.yaml
 db/                migrations and sqlc queries per module
 deploy/helm/       the chart, with the alert rules in files/
@@ -123,7 +123,7 @@ The service is one module with four binaries and six modules: Lifecycle (with th
 - Each route names its release phase. A route of a later phase than the build's is absent.
 - A CronJob whose logic is not built yet exits with `job is not built` ([cmd/reconciler/main.go](cmd/reconciler/main.go)).
 - Six routes require a recent sign-in through `x-auth-time` (LLD §12.8).
-- Module routes are registered in [service_routes.go](internal/adapter/inbound/http/service_routes.go) as each module is built. The probes and the metrics endpoint are built; most business routes are not built yet.
+- Each module lists its routes in `internal/adapter/inbound/http/<module>/`, and [cmd/server/wire.go](cmd/server/wire.go) joins the lists. The Lifecycle routes of Tenders, moves, Stages, bindings and terminal failures are built.
 
 ## Input validation
 

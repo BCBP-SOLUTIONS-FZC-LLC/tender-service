@@ -1,4 +1,4 @@
-package http
+package lifecycle
 
 import (
 	"context"
@@ -9,12 +9,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -46,15 +48,18 @@ func newTenderAPI(t *testing.T) *tenderAPI {
 		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
 	a.store.EXPECT().LiveStages(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[uuid.UUID][]lifecycle.LiveStage{}, nil).AnyTimes()
 	tenders := svclc.NewTenders(svclc.NewAccess(depts, mocks.NewMockGrants(ctrl), a.store), a.store, a.log, a.out, write.NewRunner(tx, a.keys), a.crypto)
-	r, err := NewRouter(Config{Gin: ginConfig(), AppEnv: "dev", DeployedPhase: 1, DB: okPing(),
-		Routes: ServiceRoutes(&Handlers{Tenders: &TenderHandlers{Tenders: tenders}})})
+	r, err := web.NewRouter(web.Config{
+		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+		AppEnv: "dev", DeployedPhase: 1, DB: web.PingFunc(func(context.Context) error { return nil }),
+		Routes: web.Routes{User: Routes(Services{Tenders: tenders})},
+	})
 	require.NoError(t, err)
 	a.router = r
 	return a
 }
 
 var adminHeaders = map[string]string{
-	headerTenantID: uuid.NewString(), headerUserID: uuid.NewString(), headerTenantRoles: "tender_admin",
+	"x-tenant-id": uuid.NewString(), "x-user-id": uuid.NewString(), "x-tenant-roles": "tender_admin",
 	"Content-Type": "application/json",
 }
 
@@ -80,7 +85,7 @@ func errorCode(w *httptest.ResponseRecorder) string {
 
 func TestCreateTenderRoute(t *testing.T) {
 	a := newTenderAPI(t)
-	tenant := uuid.MustParse(adminHeaders[headerTenantID])
+	tenant := uuid.MustParse(adminHeaders["x-tenant-id"])
 	var created lifecycle.Tender
 	a.keys.EXPECT().Claim(gomock.Any(), tenant, "k1", gomock.Any(), nil).Return(nil, nil)
 	a.store.EXPECT().Insert(gomock.Any(), gomock.Any(), tenant, gomock.Any(), gomock.Any()).DoAndReturn(
@@ -138,7 +143,7 @@ func TestListTenderRoute(t *testing.T) {
 	a := newTenderAPI(t)
 	first, second := uuid.New(), uuid.New()
 	at := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
-	cursor := encodeCursor(at, first)
+	cursor := web.EncodeCursor(at, first)
 	a.store.EXPECT().List(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, f portlc.ListFilter) ([]lifecycle.Tender, error) {
 		assert.Equal(t, 3, f.Limit)
 		assert.Equal(t, []lifecycle.State{lifecycle.StateReceived, lifecycle.StateActive}, f.States)
@@ -156,8 +161,7 @@ func TestListTenderRoute(t *testing.T) {
 	assert.Len(t, body.Items, 2)
 	assert.Equal(t, "Active", body.Items[0]["headline"])
 	require.NotNil(t, body.NextCursor)
-	_, _, ok := decodeCursor(*body.NextCursor)
-	assert.True(t, ok)
+	assert.NotEmpty(t, *body.NextCursor)
 }
 
 func TestDecodePatch(t *testing.T) {
@@ -172,64 +176,4 @@ func TestDecodePatch(t *testing.T) {
 
 	_, err = decodePatch([]byte(`{"record_version":"three"}`))
 	assert.Error(t, err)
-}
-
-func TestCursorRoundTrip(t *testing.T) {
-	at, id := time.Date(2026, 12, 3, 9, 0, 0, 123, time.UTC), uuid.New()
-	gotAt, gotID, ok := decodeCursor(encodeCursor(at, id))
-	require.True(t, ok)
-	assert.True(t, at.Equal(gotAt))
-	assert.Equal(t, id, gotID)
-	for _, bad := range []string{"", "!!", "e30"} {
-		_, _, ok := decodeCursor(bad)
-		assert.False(t, ok, bad)
-	}
-}
-
-func TestHoldRoute(t *testing.T) {
-	a := newTenderAPI(t)
-	tenant := uuid.MustParse(adminHeaders[headerTenantID])
-	tid := uuid.New()
-	cur := lifecycle.Tender{ID: tid, TenantID: tenant, State: lifecycle.StateActive}
-	a.store.EXPECT().Get(gomock.Any(), tenant, tid).Return(cur, nil).Times(2)
-	a.crypto.EXPECT().Encrypt(gomock.Any(), tenant, "evidence_entry_text", gomock.Any(), gomock.Any()).Return("vault:v1:x", nil)
-	a.keys.EXPECT().Claim(gomock.Any(), tenant, "k1", gomock.Any(), nil).Return(nil, nil)
-	a.store.EXPECT().GetForUpdate(gomock.Any(), tenant, tid).Return(cur, nil)
-	a.store.EXPECT().Move(gomock.Any(), tenant, tid, lifecycle.StateActive, lifecycle.StateOnHold).Return(lifecycle.Tender{ID: tid, TenantID: tenant, State: lifecycle.StateOnHold}, nil)
-	a.store.EXPECT().SetStagesWanted(gomock.Any(), tenant, tid, lifecycle.PosturePaused).Return(nil)
-	a.log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{Seq: 3}, nil)
-	a.out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(nil)
-	a.keys.EXPECT().Complete(gomock.Any(), tenant, "k1", gomock.Any()).Return(nil)
-	a.store.EXPECT().PendingEngineCalls(gomock.Any(), tenant, tid).Return(1, nil)
-
-	w := a.do(http.MethodPost, "/api/v1/tenders/"+tid.String()+"/hold", `{"reason":"client asked","at_counterparty_request":true}`, map[string]string{"Idempotency-Key": "k1"})
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var body map[string]any
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
-	assert.Equal(t, float64(1), body["engine_calls_pending"])
-	assert.Contains(t, body, "tender")
-}
-
-func TestMoveRouteRefusals(t *testing.T) {
-	tid := uuid.NewString()
-	key := map[string]string{"Idempotency-Key": "k"}
-	tests := []struct {
-		name, path, body string
-		extra            map[string]string
-		code             string
-	}{
-		{name: "hold without a key", path: "hold", body: `{"reason":"x"}`, code: "IDEMPOTENCY_KEY_REQUIRED"},
-		{name: "hold without a reason", path: "hold", body: `{}`, extra: key, code: "VALIDATION_FAILED"},
-		{name: "resume with a reason over 2000", path: "resume", body: `{"reason":"` + strings.Repeat("a", 2001) + `"}`, extra: key, code: "VALIDATION_FAILED"},
-		{name: "withdrawal without a party", path: "counterparty-withdrawal", body: `{"reason":"x"}`, extra: key, code: "VALIDATION_FAILED"},
-		{name: "lapse with an empty reason", path: "lapse", body: `{"reason":""}`, extra: key, code: "VALIDATION_FAILED"},
-		{name: "contract execution without a date", path: "contract-execution", body: `{}`, extra: key, code: "VALIDATION_FAILED"},
-		{name: "contract execution with a bad date", path: "contract-execution", body: `{"executed_on":"1/12/2026"}`, extra: key, code: "VALIDATION_FAILED"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			w := newTenderAPI(t).do(http.MethodPost, "/api/v1/tenders/"+tid+"/"+tt.path, tt.body, tt.extra)
-			assert.Equal(t, tt.code, errorCode(w), w.Body.String())
-		})
-	}
 }

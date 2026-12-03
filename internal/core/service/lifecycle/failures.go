@@ -2,7 +2,6 @@ package lifecycle
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -25,7 +24,7 @@ const (
 
 type FailurePage struct {
 	Items []lifecycle.Failure
-	Next  *lifecycle.StageCursor
+	Next  *lifecycle.Cursor
 }
 
 type FailureDetail struct {
@@ -63,7 +62,7 @@ func (s *Failures) List(ctx context.Context, id identity.Identity, f lifecycle.F
 	if len(rows) > limit {
 		rows = rows[:limit]
 		last := rows[limit-1]
-		page.Next = &lifecycle.StageCursor{CreatedAt: last.CreatedAt, ID: last.ID}
+		page.Next = &lifecycle.Cursor{At: last.CreatedAt, ID: last.ID}
 	}
 	hidden, err := s.hidden(ctx, id, rows)
 	if err != nil {
@@ -110,7 +109,11 @@ func (s *Failures) resolve(ctx context.Context, id identity.Identity, key *write
 		return FailureDetail{}, false, err
 	}
 	entryID := s.newID()
-	text, err := s.note(ctx, id, entryID, note)
+	var fields map[string]string
+	if note != nil {
+		fields = map[string]string{"note": *note}
+	}
+	text, err := encryptText(ctx, s.crypto, id, entryID, fields)
 	if err != nil {
 		return FailureDetail{}, false, err
 	}
@@ -213,19 +216,4 @@ func (s *Failures) hidden(ctx context.Context, id identity.Identity, rows []life
 		}
 	}
 	return out, nil
-}
-
-func (s *Failures) note(ctx context.Context, id identity.Identity, entryID uuid.UUID, note *string) (*evidence.Text, error) {
-	if note == nil {
-		return nil, nil
-	}
-	plain, err := json.Marshal(map[string]string{"note": *note})
-	if err != nil {
-		return nil, err
-	}
-	protected, err := s.crypto.Encrypt(ctx, id.TenantID, entryTextTable, entryID, plain)
-	if err != nil {
-		return nil, err
-	}
-	return &evidence.Text{AuthorSubjectID: id.UserID, SHA256: evidence.HashText(string(plain)), Protected: protected}, nil
 }

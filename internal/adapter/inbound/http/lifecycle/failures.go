@@ -1,15 +1,15 @@
-package http
+package lifecycle
 
 import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -17,12 +17,12 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
-type FailureHandlers struct {
+type failureHandlers struct {
 	Failures *svclc.Failures
 }
 
-func (h *FailureHandlers) routes() []Route {
-	return []Route{
+func (h *failureHandlers) routes() []web.Route {
+	return []web.Route{
 		{Method: http.MethodGet, Path: "/terminal-failures", Phase: 1, Handlers: []gin.HandlerFunc{h.list}},
 		{Method: http.MethodGet, Path: "/terminal-failures/:failure_id", Phase: 1, Handlers: []gin.HandlerFunc{h.get}},
 		{Method: http.MethodPost, Path: "/terminal-failures/:failure_id/replay", Phase: 1, Handlers: []gin.HandlerFunc{h.replay}},
@@ -30,16 +30,9 @@ func (h *FailureHandlers) routes() []Route {
 	}
 }
 
-func (h *FailureHandlers) list(c *gin.Context) {
-	f := lifecycle.FailureFilter{Limit: 50}
+func (h *failureHandlers) list(c *gin.Context) {
 	var bad []*errcode.FieldError
-	if raw := c.Query("limit"); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 || n > 100 {
-			bad = append(bad, &errcode.FieldError{Field: "limit", Message: "is not between 1 and 100"})
-		}
-		f.Limit = n
-	}
+	f := lifecycle.FailureFilter{Limit: web.ParseLimit(c, &bad)}
 	switch c.DefaultQuery("state", "open") {
 	case "open":
 	case "all":
@@ -47,90 +40,82 @@ func (h *FailureHandlers) list(c *gin.Context) {
 	default:
 		bad = append(bad, &errcode.FieldError{Field: "state", Message: "is not open or all"})
 	}
-	f.TenderID = queryUUID(c, "tender_id", &bad)
+	f.TenderID = web.QueryUUID(c, "tender_id", &bad)
 	if op, ok := c.GetQuery("operation"); ok {
-		if fe := CheckText("operation", op, 64); fe != nil {
+		if fe := web.CheckText("operation", op, 64); fe != nil {
 			bad = append(bad, fe)
 		}
 		f.Operation = &op
 	}
-	if err := Fields(bad...); err != nil {
-		AbortWithError(c, err)
+	after, err := web.DecodeCursor(c)
+	if err == nil {
+		err = web.Fields(bad...)
+	}
+	if err != nil {
+		web.AbortWithError(c, err)
 		return
 	}
-	if raw := c.Query("cursor"); raw != "" {
-		at, id, ok := decodeCursor(raw)
-		if !ok {
-			AbortWithError(c, errcode.New(errcode.InvalidCursor, ""))
-			return
-		}
-		f.After = &lifecycle.StageCursor{CreatedAt: at, ID: id}
-	}
-	page, err := h.Failures.List(c.Request.Context(), caller(c), f)
+	f.After = cursor(after)
+	page, err := h.Failures.List(c.Request.Context(), web.Caller(c), f)
 	if err != nil {
-		AbortWithError(c, err)
+		web.AbortWithError(c, err)
 		return
 	}
 	items := make([]gin.H, len(page.Items))
 	for i, r := range page.Items {
 		items[i] = failureJSON(svclc.FailureDetail{Failure: r})
 	}
-	var next *string
-	if page.Next != nil {
-		s := encodeCursor(page.Next.CreatedAt, page.Next.ID)
-		next = &s
-	}
-	c.JSON(http.StatusOK, gin.H{"items": items, "next_cursor": next})
+	c.JSON(http.StatusOK, gin.H{"items": items, "next_cursor": nextCursor(page.Next)})
 }
 
-func (h *FailureHandlers) get(c *gin.Context) {
+func (h *failureHandlers) get(c *gin.Context) {
 	fid, ok := failureID(c)
 	if !ok {
 		return
 	}
-	d, err := h.Failures.Get(c.Request.Context(), caller(c), fid)
+	d, err := h.Failures.Get(c.Request.Context(), web.Caller(c), fid)
 	if err != nil {
-		AbortWithError(c, err)
+		web.AbortWithError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, failureJSON(d))
 }
 
-func (h *FailureHandlers) replay(c *gin.Context) { h.resolve(c, h.Failures.Replay) }
+func (h *failureHandlers) replay(c *gin.Context) { h.resolve(c, h.Failures.Replay) }
 
-func (h *FailureHandlers) dismiss(c *gin.Context) { h.resolve(c, h.Failures.Dismiss) }
+func (h *failureHandlers) dismiss(c *gin.Context) { h.resolve(c, h.Failures.Dismiss) }
 
 type resolveFn func(ctx context.Context, id identity.Identity, key *write.Key, failureID uuid.UUID, note *string) (svclc.FailureDetail, bool, error)
 
-func (h *FailureHandlers) resolve(c *gin.Context, fn resolveFn) {
+func (h *failureHandlers) resolve(c *gin.Context, fn resolveFn) {
 	fid, ok := failureID(c)
 	if !ok {
 		return
 	}
-	body, err := ReadBody(c)
+	body, err := web.ReadBody(c)
 	if err != nil {
-		AbortWithError(c, err)
+		web.AbortWithError(c, err)
 		return
 	}
-	key, err := IdempotencyKey(c, body)
+	key, err := web.IdempotencyKey(c, body)
 	if err != nil {
-		AbortWithError(c, err)
+		web.AbortWithError(c, err)
 		return
 	}
 	var req struct {
 		Note *string `json:"note"`
 	}
-	if err := DecodeJSON(body, &req); err != nil {
-		AbortWithError(c, err)
+	if err := web.DecodeJSON(body, &req); err != nil {
+		web.AbortWithError(c, err)
 		return
 	}
-	if err := Fields(optional("note", req.Note, 2000)); err != nil {
-		AbortWithError(c, err)
+	if err := web.Fields(web.Optional("note", req.Note, 2000)); err != nil {
+		web.AbortWithError(c, err)
 		return
 	}
-	d, _, err := fn(c.Request.Context(), caller(c), &write.Key{Value: key.Value, Fingerprint: key.Fingerprint}, fid, req.Note)
+	d, _, err := fn(c.Request.Context(), web.Caller(c), key, fid, req.Note)
 	if err != nil {
-		AbortWithError(c, err)
+		web.AbortWithError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, failureJSON(d))
@@ -139,24 +124,17 @@ func (h *FailureHandlers) resolve(c *gin.Context, fn resolveFn) {
 func failureID(c *gin.Context) (uuid.UUID, bool) {
 	id, err := uuid.Parse(c.Param("failure_id"))
 	if err != nil {
-		AbortWithError(c, errcode.New(errcode.TerminalFailureNotFound, ""))
+		web.AbortWithError(c, errcode.New(errcode.TerminalFailureNotFound, ""))
 		return uuid.Nil, false
 	}
 	return id, true
 }
 
 func failureJSON(d svclc.FailureDetail) gin.H {
-	ts := func(t *time.Time) *string {
-		if t == nil {
-			return nil
-		}
-		v := t.UTC().Format(time.RFC3339Nano)
-		return &v
-	}
 	out := gin.H{
 		"id": d.ID, "tender_id": d.TenderID, "operation": d.Operation, "subject_id": d.SubjectID, "attempts": d.Attempts,
 		"error_code": d.ErrorCode, "last_attempt_at": d.LastAttemptAt.UTC().Format(time.RFC3339Nano),
-		"resolved_at": ts(d.ResolvedAt), "resolution": d.Resolution, "resolved_by_subject_id": d.ResolvedBySubjectID,
+		"resolved_at": web.Time(d.ResolvedAt), "resolution": d.Resolution, "resolved_by_subject_id": d.ResolvedBySubjectID,
 		"created_at": d.CreatedAt.UTC().Format(time.RFC3339Nano), "record_version": d.RecordVersion,
 	}
 	if len(d.Inputs) > 0 {

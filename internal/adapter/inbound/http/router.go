@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	userPrefix     = "/api/v1"
+	UserPrefix     = "/api/v1"
 	internalPrefix = "/api/v1/internal"
 )
 
@@ -84,7 +84,7 @@ func NewRouter(cfg Config) (*gin.Engine, error) {
 	if err := register(r.Group(internalPrefix), ops, cfg.DeployedPhase, cfg.Routes.Internal, internalChain); err != nil {
 		return nil, err
 	}
-	if err := register(r.Group(userPrefix), ops, cfg.DeployedPhase, cfg.Routes.User, userChain); err != nil {
+	if err := register(r.Group(UserPrefix), ops, cfg.DeployedPhase, cfg.Routes.User, userChain); err != nil {
 		return nil, err
 	}
 	return r, nil

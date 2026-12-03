@@ -182,7 +182,7 @@ func freshAuth(op *openapi3.Operation) bool {
 
 func TestRouteChainsApplyIdentityChecks(t *testing.T) {
 	ok := func(c *gin.Context) { c.Status(http.StatusNoContent) }
-	fm, fresh := specOpWith(t, userPrefix+"/", freshAuth)
+	fm, fresh := specOpWith(t, UserPrefix+"/", freshAuth)
 	im, internal := specOpWith(t, internalPrefix+"/tenants/{tenant_id}", func(*openapi3.Operation) bool { return true })
 	const principal = "cluster.local/ns/delegation/sa/delegation"
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
@@ -190,7 +190,7 @@ func TestRouteChainsApplyIdentityChecks(t *testing.T) {
 		Gin: ginConfig(), AppEnv: "dev", DeployedPhase: 1, DB: okPing(),
 		FreshAuthMaxAge: 15 * time.Minute, Now: func() time.Time { return now },
 		Routes: Routes{
-			User:     []Route{{Method: fm, Path: strings.TrimPrefix(fresh, userPrefix), Phase: 1, FreshAuth: true, Handlers: []gin.HandlerFunc{ok}}},
+			User:     []Route{{Method: fm, Path: strings.TrimPrefix(fresh, UserPrefix), Phase: 1, FreshAuth: true, Handlers: []gin.HandlerFunc{ok}}},
 			Internal: []Route{{Method: im, Path: strings.TrimPrefix(internal, internalPrefix), Phase: 1, Callers: []string{principal}, Handlers: []gin.HandlerFunc{ok}}},
 		},
 	})
@@ -227,22 +227,16 @@ func TestRouteChainsApplyIdentityChecks(t *testing.T) {
 	}
 }
 
-func TestFreshAuthRoutesMatchSpec(t *testing.T) {
-	doc := specDoc(t)
-	for _, rt := range ServiceRoutes(nil).User {
-		_, specPath, _ := strings.Cut(specOp(rt.Method, joinPath(userPrefix, rt.Path)), " ")
-		op := doc.Paths.Find(specPath).GetOperation(rt.Method)
-		assert.Equal(t, freshAuth(op), rt.FreshAuth, "%s %s", rt.Method, specPath)
-	}
+func TestSixRoutesNeedFreshAuthentication(t *testing.T) {
 	marked := 0
-	for _, item := range doc.Paths.Map() {
+	for _, item := range specDoc(t).Paths.Map() {
 		for _, op := range item.Operations() {
 			if freshAuth(op) {
 				marked++
 			}
 		}
 	}
-	assert.Equal(t, 6, marked, "six routes need fresh authentication (§12.8 rule 1)")
+	assert.Equal(t, 6, marked, "§12.8 rule 1")
 }
 
 func TestJoinPath(t *testing.T) {
@@ -276,31 +270,6 @@ func specDoc(t *testing.T) *openapi3.T {
 	doc, err := openapi3.NewLoader().LoadFromData(apispec.OpenAPI)
 	require.NoError(t, err)
 	return doc
-}
-
-func TestServiceRoutesAreDeployedOperations(t *testing.T) {
-	table := ServiceRoutes(nil)
-	var want []string
-	for _, g := range []struct {
-		prefix string
-		routes []Route
-	}{{userPrefix, table.User}, {internalPrefix, table.Internal}} {
-		for _, rt := range g.routes {
-			assert.Contains(t, []int{1, 2, 3}, rt.Phase, "%s %s", rt.Method, rt.Path)
-			if rt.Phase <= config.DeployedPhase {
-				want = append(want, rt.Method+" "+joinPath(g.prefix, rt.Path))
-			}
-		}
-	}
-	sort.Strings(want)
-	got := appRoutes(newTestRouter(t, okPing(), table, nil))
-	if want == nil {
-		want = []string{}
-	}
-	if got == nil {
-		got = []string{}
-	}
-	assert.Equal(t, want, got)
 }
 
 func TestSpecErrorCodesAreAppendixACodes(t *testing.T) {

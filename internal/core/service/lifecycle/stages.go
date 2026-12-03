@@ -19,11 +19,11 @@ const resultStage = "stage"
 
 type StagePage struct {
 	Items []lifecycle.Stage
-	Next  *lifecycle.StageCursor
+	Next  *lifecycle.Cursor
 }
 
 func (s *Tenders) Stages(ctx context.Context, id identity.Identity, tenderID uuid.UUID, liveOnly bool,
-	after *lifecycle.StageCursor, limit int,
+	after *lifecycle.Cursor, limit int,
 ) (StagePage, error) {
 	if _, err := s.load(ctx, id, tenderID, access.LevelView, false); err != nil {
 		return StagePage{}, err
@@ -36,7 +36,7 @@ func (s *Tenders) Stages(ctx context.Context, id identity.Identity, tenderID uui
 	if len(rows) > limit {
 		page.Items = rows[:limit]
 		last := page.Items[limit-1]
-		page.Next = &lifecycle.StageCursor{CreatedAt: last.CreatedAt, ID: last.ID}
+		page.Next = &lifecycle.Cursor{At: last.CreatedAt, ID: last.ID}
 	}
 	return page, nil
 }
@@ -60,7 +60,7 @@ func (s *Tenders) CancelStage(ctx context.Context, id identity.Identity, key *wr
 		return lifecycle.Stage{}, false, err
 	}
 	entryID := s.newID()
-	text, err := s.entryText(ctx, id, entryID, map[string]string{"reason": reason})
+	text, err := encryptText(ctx, s.crypto, id, entryID, map[string]string{"reason": reason})
 	if err != nil {
 		return lifecycle.Stage{}, false, err
 	}

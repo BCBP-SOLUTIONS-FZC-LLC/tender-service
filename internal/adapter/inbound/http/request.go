@@ -2,21 +2,26 @@ package http
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 const maxJSONBody = 1 << 20
@@ -45,10 +50,10 @@ func DecodeJSON(body []byte, dst any) error {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		return validation(jsonField(err), "the body is not a valid request")
+		return Validation(jsonField(err), "the body is not a valid request")
 	}
 	if dec.More() {
-		return validation("", "the body holds more than one JSON value")
+		return Validation("", "the body holds more than one JSON value")
 	}
 	return nil
 }
@@ -92,27 +97,100 @@ func Fields(failed ...*errcode.FieldError) error {
 	return errcode.New(errcode.ValidationFailed, "").WithFields(out...)
 }
 
-func validation(field, msg string) error {
+func Validation(field, msg string) error {
 	return errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: field, Message: msg})
 }
 
-type Key struct {
-	Value       string
-	Fingerprint string
-}
-
-func IdempotencyKey(c *gin.Context, body []byte) (Key, error) {
+func IdempotencyKey(c *gin.Context, body []byte) (*write.Key, error) {
 	key := c.GetHeader(headerIdempotencyKey)
 	if key == "" {
-		return Key{}, errcode.New(errcode.IdempotencyKeyRequired, "")
+		return nil, errcode.New(errcode.IdempotencyKeyRequired, "")
 	}
 	if len(key) > maxIdempotencyKey || CheckText(headerIdempotencyKey, key, maxIdempotencyKey) != nil {
-		return Key{}, validation(headerIdempotencyKey, "is not a valid key")
+		return nil, Validation(headerIdempotencyKey, "is not a valid key")
 	}
 	id, _ := identity.From(c.Request.Context())
 	user := id.UserID.String()
 	if id.System {
 		user = identity.SystemUser
 	}
-	return Key{Value: key, Fingerprint: idempotency.Fingerprint(c.Request.Method, c.FullPath(), user, body)}, nil
+	return &write.Key{Value: key, Fingerprint: idempotency.Fingerprint(c.Request.Method, c.FullPath(), user, body)}, nil
+}
+
+func Caller(c *gin.Context) identity.Identity {
+	id, _ := identity.From(c.Request.Context())
+	return id
+}
+
+func Required(field string, s *string, maxRunes int) *errcode.FieldError {
+	if s == nil || *s == "" {
+		return &errcode.FieldError{Field: field, Message: "is required"}
+	}
+	return CheckText(field, *s, maxRunes)
+}
+
+func Optional(field string, s *string, maxRunes int) *errcode.FieldError {
+	if s == nil {
+		return nil
+	}
+	return Required(field, s, maxRunes)
+}
+
+func QueryUUID(c *gin.Context, name string, bad *[]*errcode.FieldError) *uuid.UUID {
+	raw, ok := c.GetQuery(name)
+	if !ok {
+		return nil
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil {
+		*bad = append(*bad, &errcode.FieldError{Field: name, Message: "is not a UUID"})
+		return nil
+	}
+	return &id
+}
+
+// ParseLimit reads the page size: 50 by default, 1 to 100 when given.
+func ParseLimit(c *gin.Context, bad *[]*errcode.FieldError) int {
+	raw := c.Query("limit")
+	if raw == "" {
+		return 50
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > 100 {
+		*bad = append(*bad, &errcode.FieldError{Field: "limit", Message: "is not between 1 and 100"})
+	}
+	return n
+}
+
+type Cursor struct {
+	At time.Time `json:"r"`
+	ID uuid.UUID `json:"i"`
+}
+
+func EncodeCursor(at time.Time, id uuid.UUID) string {
+	raw, _ := json.Marshal(Cursor{At: at, ID: id})
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// DecodeCursor reads the cursor query parameter. A missing cursor is nil; a
+// malformed one answers INVALID_CURSOR.
+func DecodeCursor(c *gin.Context) (*Cursor, error) {
+	s := c.Query("cursor")
+	if s == "" {
+		return nil, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(s)
+	var cur Cursor
+	if err != nil || json.Unmarshal(raw, &cur) != nil || cur.ID == uuid.Nil || cur.At.IsZero() {
+		return nil, errcode.New(errcode.InvalidCursor, "")
+	}
+	return &cur, nil
+}
+
+func Time(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	s := t.UTC().Format(time.RFC3339Nano)
+	return &s
 }

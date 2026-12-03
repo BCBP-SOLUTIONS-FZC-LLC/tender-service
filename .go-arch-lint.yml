@@ -19,35 +19,43 @@ exclude:
 excludeFiles:
   - '.*_test\.go$'
 
-# Module boundaries (LLD §2): each module (lifecycle, documents, authoring,
-# sealing, procurement, commercial) gets its own component per layer as it is
-# built, for example:
-#
-#   domain_lifecycle:   { in: internal/core/domain/lifecycle/** }
-#   port_lifecycle:     { in: internal/core/port/lifecycle/** }
-#   service_lifecycle:  { in: internal/core/service/lifecycle/** }
-#
-# with the rule that a module reaches another module only through that
-# module's port: service_documents may depend on port_lifecycle, never on
-# service_lifecycle or domain_lifecycle beyond the types the port exposes.
-# Until a module exists, the layer components below hold its packages.
+# Modules (LLD §1.3): lifecycle, documents, authoring, sealing, procurement and
+# commercial. Each module has one component per layer: domain_<m>, port_<m>,
+# service_<m>, http_<m> and pg_<m>. A module reaches another only through that
+# module's port: service_documents may depend on port_lifecycle and
+# domain_lifecycle, never on service_lifecycle or pg_lifecycle. The shared
+# kernel (identity, errors, evidence, idempotency, the write runner and the
+# shared ports) serves every module.
 
 components:
-  # Pure value types and rules. No project imports.
-  domain:
-    in: internal/core/domain/**
+  # Shared kernel.
+  domain_shared:
+    in:
+      - internal/core/domain/access
+      - internal/core/domain/errcode
+      - internal/core/domain/evidence
+      - internal/core/domain/idempotency
+      - internal/core/domain/identity
+  port_shared:
+    in: internal/core/port
+  service_shared:
+    in: internal/core/service/write
 
-  # Interfaces the services call and the adapters implement.
-  port:
-    in: internal/core/port/**
+  # Lifecycle module.
+  domain_lifecycle:
+    in: internal/core/domain/lifecycle/**
+  port_lifecycle:
+    in: internal/core/port/lifecycle/**
+  service_lifecycle:
+    in: internal/core/service/lifecycle/**
+  http_lifecycle:
+    in: internal/adapter/inbound/http/lifecycle/**
+  pg_lifecycle:
+    in: internal/adapter/outbound/postgres/lifecycle/**
 
   # Generated port mocks, for tests only (make mocks).
   mocks:
     in: internal/core/port/mocks/**
-
-  # Use cases.
-  service:
-    in: internal/core/service/**
 
   # Configuration of LLD §17.7 and secret file locations. No project imports.
   config:
@@ -57,11 +65,16 @@ components:
   apispec:
     in: api
 
-  # HTTP handlers, middleware and event consumers.
+  # The router, identity checks, error answers and request helpers every
+  # module's handlers use.
+  http:
+    in: internal/adapter/inbound/http
+
+  # Worker loops and, later, event consumers.
   inbound:
     in: internal/adapter/inbound/**
 
-  # Database, cache, events, object storage, transit, timestamp and peer clients.
+  # Cache, events, object storage, transit, timestamp and peer clients.
   outbound:
     in: internal/adapter/outbound/**
 
@@ -73,14 +86,11 @@ components:
   pg:
     in: internal/adapter/outbound/postgres
 
-  # One component per module adapter, holding its own sqlcgen package. An
-  # adapter reaches only its own generated queries (LLD §1.3).
+  # Shared-kernel adapters, each with its own sqlcgen package (LLD §1.3).
   pg_evidence:
     in: internal/adapter/outbound/postgres/evidence/**
   pg_idempotency:
     in: internal/adapter/outbound/postgres/idempotency/**
-  pg_lifecycle:
-    in: internal/adapter/outbound/postgres/lifecycle/**
 
   # Embedded SQL migrations (db/migrations), applied by cmd/migrate.
   migrations:
@@ -94,31 +104,56 @@ components:
   cmd:
     in: cmd/**
 
+commonComponents:
+  - domain_shared
+
 deps:
-  domain:
+  domain_shared:
     anyVendorDeps: true
+
+  domain_lifecycle:
+    anyVendorDeps: true
+
+  port_shared:
     mayDependOn:
-      - domain
+      - domain_lifecycle
+
+  port_lifecycle:
+    mayDependOn:
+      - domain_lifecycle
+
+  service_shared:
+    mayDependOn:
+      - port_shared
+
+  service_lifecycle:
+    mayDependOn:
+      - service_lifecycle
+      - service_shared
+      - domain_lifecycle
+      - port_shared
+      - port_lifecycle
+
+  http:
+    mayDependOn:
+      - service_shared
+      - config
+      - apispec
+
+  http_lifecycle:
+    mayDependOn:
+      - http
+      - service_lifecycle
+      - service_shared
+      - domain_lifecycle
+      - port_lifecycle
 
   mocks:
     anyVendorDeps: true
     mayDependOn:
-      - port
-      - domain
-
-  peer:
-    mayDependOn:
-      - domain
-
-  port:
-    mayDependOn:
-      - domain
-
-  service:
-    mayDependOn:
-      - service
-      - domain
-      - port
+      - port_shared
+      - port_lifecycle
+      - domain_lifecycle
 
   config:
     anyVendorDeps: true
@@ -128,54 +163,53 @@ deps:
 
   inbound:
     mayDependOn:
-      - service
-      - port
-      - domain
-      - config
-      - apispec
+      - port_shared
+
+  peer:
+    anyVendorDeps: true
 
   outbound:
     mayDependOn:
       - peer
-      - port
-      - domain
+      - port_shared
+      - port_lifecycle
+      - domain_lifecycle
       - config
 
   pg:
     mayDependOn:
-      - port
-      - domain
+      - port_shared
       - config
 
   pg_evidence:
     mayDependOn:
       - pg
       - pg_evidence
-      - domain
 
   pg_idempotency:
     mayDependOn:
       - pg
       - pg_idempotency
-      - domain
 
   pg_lifecycle:
     mayDependOn:
       - pg
       - pg_lifecycle
-      - port
-      - domain
+      - port_lifecycle
+      - domain_lifecycle
 
   migrations:
     anyVendorDeps: true
 
   boot:
     mayDependOn:
-      - domain
-      - port
-      - service
+      - port_shared
+      - service_shared
+      - service_lifecycle
+      - domain_lifecycle
       - config
       - apispec
+      - http
       - inbound
       - outbound
       - peer
@@ -189,11 +223,14 @@ deps:
     mayDependOn:
       - boot
       - migrations
-      - domain
-      - port
-      - service
+      - port_shared
+      - service_shared
+      - service_lifecycle
+      - domain_lifecycle
       - config
       - apispec
+      - http
+      - http_lifecycle
       - inbound
       - outbound
       - peer

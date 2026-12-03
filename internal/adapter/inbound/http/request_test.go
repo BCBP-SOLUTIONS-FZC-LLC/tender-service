@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 func codeOf(t *testing.T, err error) string {
@@ -117,7 +119,7 @@ func TestCheckText(t *testing.T) {
 func TestIdempotencyKey(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	user := uuid.New()
-	var got []Key
+	var got []*write.Key
 	var errs []error
 	r := gin.New()
 	r.POST("/tenders/:tender_id", func(c *gin.Context) {
@@ -142,4 +144,24 @@ func TestIdempotencyKey(t *testing.T) {
 	require.NoError(t, errs[2])
 	assert.Equal(t, "k1", got[2].Value)
 	assert.Equal(t, got[2].Fingerprint, got[3].Fingerprint, "the route template, not the path, is fingerprinted")
+}
+
+func TestCursorRoundTrip(t *testing.T) {
+	at, id := time.Date(2026, 12, 3, 9, 0, 0, 123, time.UTC), uuid.New()
+	read := func(raw string) (*Cursor, error) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, "/?cursor="+raw, nil)
+		return DecodeCursor(c)
+	}
+	got, err := read(EncodeCursor(at, id))
+	require.NoError(t, err)
+	assert.True(t, at.Equal(got.At))
+	assert.Equal(t, id, got.ID)
+	none, err := read("")
+	assert.NoError(t, err)
+	assert.Nil(t, none)
+	for _, bad := range []string{"!!", "e30"} {
+		_, err := read(bad)
+		assert.Equal(t, "INVALID_CURSOR", codeOf(t, err), bad)
+	}
 }

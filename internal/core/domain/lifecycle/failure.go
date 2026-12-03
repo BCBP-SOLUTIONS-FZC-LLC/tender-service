@@ -33,7 +33,7 @@ type FailureFilter struct {
 	IncludeResolved bool
 	TenderID        *uuid.UUID
 	Operation       *string
-	After           *StageCursor
+	After           *Cursor
 	Limit           int
 }
 

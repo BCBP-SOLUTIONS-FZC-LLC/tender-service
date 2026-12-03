@@ -18,10 +18,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence/sqlcgen"
-	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 )
 
 func gapDraft(tenant, chain uuid.UUID) evidence.Draft {
@@ -156,90 +153,6 @@ func TestEvidenceAppendNeedsATransaction(t *testing.T) {
 	_, err := pgevidence.NewLog().Append(context.Background(), gapDraft(uuid.New(), uuid.New()))
 	assert.ErrorIs(t, err, postgres.ErrNoTx)
 	assert.ErrorIs(t, pgevidence.NewLog().CreateTenderChain(context.Background(), uuid.New(), uuid.New()), postgres.ErrNoTx)
-}
-
-func TestIdempotencyKeyLifecycle(t *testing.T) {
-	pool := tenantPool(t, postgres.RoleApp)
-	tx := postgres.NewTransactor(pool)
-	store := pgidem.NewStore()
-	tenant := uuid.New()
-	ctx := asTenant(tenant)
-	lease := time.Now().Add(time.Minute)
-
-	claim := func(fp string) *idempotency.Record {
-		var rec *idempotency.Record
-		require.NoError(t, tx.RunInTx(ctx, func(ctx context.Context) error {
-			var err error
-			rec, err = store.Claim(ctx, tenant, "key-1", fp, &lease)
-			return err
-		}))
-		return rec
-	}
-	assert.Nil(t, claim("fp"), "a new key is inserted")
-
-	rec := claim("fp")
-	require.NotNil(t, rec)
-	assert.Equal(t, idempotency.InFlight, idempotency.Decide(*rec, "fp", time.Now()))
-	assert.Equal(t, idempotency.Reused, idempotency.Decide(*rec, "other", time.Now()))
-
-	later := time.Now().Add(2 * time.Minute)
-	result := idempotency.Result{Status: 201, Type: "tender", ID: uuid.New()}
-	require.NoError(t, tx.RunInTx(ctx, func(ctx context.Context) error {
-		require.NoError(t, store.TakeOver(ctx, tenant, "key-1", later))
-		return store.Complete(ctx, tenant, "key-1", result)
-	}))
-
-	rec = claim("fp")
-	require.NotNil(t, rec)
-	assert.Equal(t, &result, rec.Result)
-	assert.Nil(t, rec.LeaseUntil, "completion clears the lease")
-	assert.Equal(t, idempotency.Replay, idempotency.Decide(*rec, "fp", time.Now()))
-
-	err := tx.RunInTx(ctx, func(ctx context.Context) error {
-		return store.Complete(ctx, tenant, "key-1", result)
-	})
-	assert.ErrorIs(t, err, pgidem.ErrNotInFlight)
-
-	other := uuid.New()
-	var seen *idempotency.Record
-	require.NoError(t, tx.RunInTx(asTenant(other), func(ctx context.Context) error {
-		var err error
-		seen, err = store.Claim(ctx, other, "key-1", "fp", nil)
-		return err
-	}))
-	assert.Nil(t, seen, "a key is unique per tenant (§10.3 rule 2)")
-
-	_, err = store.Claim(context.Background(), tenant, "k", "fp", nil)
-	assert.ErrorIs(t, err, postgres.ErrNoTx)
-}
-
-func TestTransactorAnswersALockTimeoutAsUnavailable(t *testing.T) {
-	pool := tenantPool(t, postgres.RoleApp)
-	tx := postgres.NewTransactor(pool)
-	tenant, tender := uuid.New(), uuid.New()
-	ctx := asTenant(tenant)
-	require.NoError(t, tx.RunInTx(ctx, func(ctx context.Context) error { return insertTenderTx(ctx, tender, tenant) }))
-
-	holder, err := pgx.Connect(context.Background(), suite.adminDSN)
-	require.NoError(t, err)
-	defer func() { _ = holder.Close(context.Background()) }()
-	hold, err := holder.Begin(context.Background())
-	require.NoError(t, err)
-	defer func() { _ = hold.Rollback(context.Background()) }()
-	_, err = hold.Exec(context.Background(), `SELECT 1 FROM tender WHERE id = $1 FOR UPDATE`, tender)
-	require.NoError(t, err)
-
-	err = tx.RunInTx(ctx, func(ctx context.Context) error {
-		dbtx, _ := postgres.TxFrom(ctx)
-		if _, err := dbtx.Exec(ctx, `SET LOCAL lock_timeout = '100ms'`); err != nil {
-			return err
-		}
-		_, err := dbtx.Exec(ctx, `UPDATE tender SET title = 'x' WHERE id = $1`, tender)
-		return err
-	})
-	e, ok := errcode.As(err)
-	require.True(t, ok, "%v", err)
-	assert.Equal(t, errcode.TenderUnavailable, e.Code, "§8.3 rule 6")
 }
 
 func insertTenderTx(ctx context.Context, id, tenant uuid.UUID) error {

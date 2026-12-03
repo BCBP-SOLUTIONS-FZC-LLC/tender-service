@@ -18,7 +18,7 @@ func (s *Store) Failures(ctx context.Context, tenantID uuid.UUID, f lifecycle.Fa
 		PageLimit: int32(f.Limit), //nolint:gosec // bounded by the route
 	}
 	if f.After != nil {
-		p.AfterCreatedAt = pg.Timestamp(&f.After.CreatedAt)
+		p.AfterCreatedAt = pg.Timestamp(&f.After.At)
 		p.AfterID = pg.UUID(&f.After.ID)
 	}
 	var rows []sqlcgen.ListTerminalFailuresRow

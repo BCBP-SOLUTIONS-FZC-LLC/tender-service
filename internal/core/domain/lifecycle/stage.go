@@ -29,7 +29,7 @@ type Stage struct {
 	RecordVersion      int64
 }
 
-type StageCursor struct {
-	CreatedAt time.Time
-	ID        uuid.UUID
+type Cursor struct {
+	At time.Time
+	ID uuid.UUID
 }

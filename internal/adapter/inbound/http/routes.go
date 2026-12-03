@@ -60,3 +60,8 @@ func joinPath(base, rel string) string {
 		return base + rel
 	}
 }
+
+// SpecOperation is the OpenAPI operation of a route under a prefix, as "GET /api/v1/tenders/{tender_id}".
+func SpecOperation(prefix string, r Route) string {
+	return specOp(r.Method, joinPath(prefix, r.Path))
+}

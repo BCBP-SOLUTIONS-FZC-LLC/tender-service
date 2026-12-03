@@ -50,7 +50,12 @@ Dependencies point inward: an adapter depends on ports and the domain, a service
 - A module's adapter imports only its own `sqlcgen` package.
 - A read query may join another module's table. The Tender list and the dashboard batch read join `client_copy`, and the reporting export joins `chain_head`.
 
-[.go-arch-lint.yml](../../.go-arch-lint.yml) enforces the layers and the boundaries (`make arch-lint`). Today it holds components for the evidence and idempotency adapters. Each module gains its own components as it is built.
+[.go-arch-lint.yml](../../.go-arch-lint.yml) enforces the layers and the boundaries (`make arch-lint`).
+
+- Each module has one component per layer: `domain_<module>`, `port_<module>`, `service_<module>`, `http_<module>` and `pg_<module>`.
+- A module's service may depend on another module's port and domain, never on its service or adapters.
+- The shared kernel serves every module: `domain/{access,errcode,evidence,idempotency,identity}`, the interfaces directly in `internal/core/port`, and `service/write`. The evidence tables belong to Lifecycle, and the other modules append through the `EvidenceLog` port.
+- A module's HTTP package exports `Routes(Services)`. `cmd/server/wire.go` builds each module's services and joins the route lists.
 
 ## Release phases
 
@@ -71,6 +76,6 @@ Dependencies point inward: an adapter depends on ports and the domain, a service
 | :--- | :--- |
 | `internal/config` | Every variable of LLD §17.7, loaded per workload; secrets read from mounted files |
 | `internal/core/domain/errcode` | The error catalogue of LLD Appendix A |
-| `internal/adapter/inbound/http` | The router, the identity checks, problem responses (RFC 9457), probes and route registration by phase |
+| `internal/adapter/inbound/http` | The router, the identity checks, problem responses (RFC 9457), probes, route registration by phase, and the request helpers every module's handlers use |
 | `internal/adapter/outbound/postgres` | The pools with their role check, the transaction runner and the migrations |
 | `cmd/internal/boot`, `cmd/internal/lifecycle` | Start-up and the drain-then-stop shutdown |

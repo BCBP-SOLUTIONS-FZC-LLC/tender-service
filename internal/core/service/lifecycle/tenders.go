@@ -30,14 +30,9 @@ type Detail struct {
 
 func (d Detail) Headline() string { return lifecycle.Headline(d.State, d.LiveStages) }
 
-type Cursor struct {
-	ReceivedAt time.Time
-	ID         uuid.UUID
-}
-
 type Page struct {
 	Items []Detail
-	Next  *Cursor
+	Next  *lifecycle.Cursor
 }
 
 type Tenders struct {
@@ -144,7 +139,7 @@ func (s *Tenders) List(ctx context.Context, id identity.Identity, f portlc.ListF
 	if len(rows) > want {
 		rows = rows[:want]
 		last := rows[len(rows)-1]
-		page.Next = &Cursor{ReceivedAt: last.ReceivedAt, ID: last.ID}
+		page.Next = &lifecycle.Cursor{At: last.ReceivedAt, ID: last.ID}
 	}
 	var restricted []uuid.UUID
 	for _, t := range rows {
