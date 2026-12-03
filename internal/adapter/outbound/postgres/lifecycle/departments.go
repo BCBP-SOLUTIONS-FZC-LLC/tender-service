@@ -37,6 +37,18 @@ func (s *Store) UnshareDepartment(ctx context.Context, tenantID, tenderID, depar
 	return changed(row, err)
 }
 
+// Restrict marks the Tender restricted and clears its shares in one statement.
+// A Tender already restricted matches no row (§7.1.27 step 4).
+func (s *Store) Restrict(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle.Tender, bool, error) {
+	var row sqlcgen.Tender
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.RestrictTender(ctx, sqlcgen.RestrictTenderParams{TenantID: tenantID, ID: tenderID})
+		return e
+	})
+	return changed(row, err)
+}
+
 func changed(row sqlcgen.Tender, err error) (lifecycle.Tender, bool, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return lifecycle.Tender{}, false, nil

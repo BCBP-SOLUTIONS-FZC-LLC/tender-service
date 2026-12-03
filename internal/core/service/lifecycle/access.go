@@ -98,6 +98,27 @@ func (a *Access) grant(ctx context.Context, id identity.Identity, tenderID uuid.
 	return nil
 }
 
+// grantsOf reports which users hold a live grant at view level on one Tender.
+func (a *Access) grantsOf(ctx context.Context, tenantID, tenderID uuid.UUID, users []uuid.UUID) (map[uuid.UUID]bool, error) {
+	out := map[uuid.UUID]bool{}
+	now := a.now()
+	for start := 0; start < len(users); start += 50 {
+		chunk := users[start:min(start+50, len(users))]
+		pairs := make([]port.GrantPair, len(chunk))
+		for i, u := range chunk {
+			pairs[i] = port.GrantPair{TenderID: tenderID, UserID: u}
+		}
+		grants, err := a.grants.BatchCheck(ctx, tenantID, pairs)
+		if err != nil {
+			return nil, err
+		}
+		for i, g := range grants {
+			out[chunk[i]] = g.Allows(access.LevelView, now)
+		}
+	}
+	return out, nil
+}
+
 func (a *Access) VisibleRestricted(ctx context.Context, id identity.Identity, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
 	out := map[uuid.UUID]bool{}
 	now := a.now()

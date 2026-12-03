@@ -41,18 +41,23 @@ func routes(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, logger po
 	tx := postgres.NewTransactor(pool)
 	log := pgevidence.NewLog()
 	store := pglc.NewStore(pool)
-	writes := write.NewRunner(tx, pgidem.NewStore())
+	keys := pgidem.NewStore()
+	writes := write.NewRunner(tx, keys)
 	access := svclc.NewAccess(depts, grants, store)
+	tenders := svclc.NewTenders(access, store, log, postgres.NewOutbox(), writes, crypto).WithEngine(engine.StageRetry(cfg, pool, logger))
+	grantSvc := svclc.NewGrants(svclc.GrantDeps{
+		Store: store, ACL: grants, Engine: engine.Client(cfg), Writes: writes, Tx: tx, Evidence: log,
+		Outbox: postgres.NewOutbox(), Cache: cache, Crypto: crypto, Log: logger,
+	})
+	departments := orgmembership.NewDepartments(peer.New("org_membership", org.BaseURL, nil), cache, org.Timeout(""))
+	sharing := svclc.NewSharing(access, tx, store, departments, log, postgres.NewOutbox(), cache)
 	lifecycle := lifecyclehttp.Services{
-		Tenders: svclc.NewTenders(access, store, log, postgres.NewOutbox(), writes, crypto).
-			WithEngine(engine.StageRetry(cfg, pool, logger)),
-		Bindings: svclc.NewBindings(tx, store, definition, log),
-		Failures: svclc.NewFailures(access, store, writes, log, crypto),
-		Grants: svclc.NewGrants(svclc.GrantDeps{
-			Store: store, ACL: grants, Engine: engine.Client(cfg), Writes: writes, Tx: tx, Evidence: log,
-			Outbox: postgres.NewOutbox(), Cache: cache, Crypto: crypto, Log: logger,
-		}),
-		Sharing: svclc.NewSharing(access, tx, store, orgmembership.NewDepartments(peer.New("org_membership", org.BaseURL, nil), cache, org.Timeout("")), log, postgres.NewOutbox(), cache),
+		Tenders:     tenders,
+		Bindings:    svclc.NewBindings(tx, store, definition, log),
+		Failures:    svclc.NewFailures(access, store, writes, log, crypto),
+		Sharing:     sharing,
+		Grants:      grantSvc,
+		Restriction: svclc.NewRestriction(tenders, grantSvc, sharing, access, keys),
 	}
 	return httpadapter.Routes{User: lifecyclehttp.Routes(lifecycle)}
 }

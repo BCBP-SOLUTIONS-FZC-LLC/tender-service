@@ -22,6 +22,7 @@ const (
 	EntryUnshared       = "DepartmentsUnshared"
 	EntryGrantRequested = "GrantRequested"
 	EntryGrantRevoked   = "GrantRevoked"
+	EntryRestricted     = "RestrictionApplied"
 )
 
 const (
@@ -47,6 +48,7 @@ func init() {
 	evidence.RegisterShape(EntryStartRefused, "stage_id", "tender_id", "stage_type", "error_code", "attempts")
 	evidence.RegisterShape(EntryGrantRequested, "tender_id", "user_id", "access_level", "expires_at", "text_sha256")
 	evidence.RegisterShape(EntryGrantRevoked, "tender_id", "user_id")
+	evidence.RegisterShape(EntryRestricted, "tender_id", "departments_version", "retained_count")
 	evidence.RegisterShape(EntryShared, "tender_id", "department_id", "departments_version")
 	evidence.RegisterShape(EntryUnshared, "tender_id", "department_id", "departments_version")
 	evidence.RegisterShape(EntryFailureResolve, "failure_id", "operation", "subject_id", "resolution", "text_sha256")

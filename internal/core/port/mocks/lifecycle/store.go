@@ -252,6 +252,22 @@ func (mr *MockStoreMockRecorder) PendingEngineCalls(ctx, tenantID, tenderID any)
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PendingEngineCalls", reflect.TypeOf((*MockStore)(nil).PendingEngineCalls), ctx, tenantID, tenderID)
 }
 
+// Restrict mocks base method.
+func (m *MockStore) Restrict(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle.Tender, bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Restrict", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].(lifecycle.Tender)
+	ret1, _ := ret[1].(bool)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// Restrict indicates an expected call of Restrict.
+func (mr *MockStoreMockRecorder) Restrict(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Restrict", reflect.TypeOf((*MockStore)(nil).Restrict), ctx, tenantID, tenderID)
+}
+
 // SetStagesWanted mocks base method.
 func (m *MockStore) SetStagesWanted(ctx context.Context, tenantID, tenderID uuid.UUID, posture lifecycle.Posture) error {
 	m.ctrl.T.Helper()
