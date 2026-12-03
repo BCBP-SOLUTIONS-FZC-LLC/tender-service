@@ -639,6 +639,20 @@ func (q *Queries) FlagAddendum(ctx context.Context, arg FlagAddendumParams) (Doc
 	return i, err
 }
 
+const getDeletedDocumentRetentionDays = `-- name: GetDeletedDocumentRetentionDays :one
+
+SELECT deleted_document_retention_days FROM tenant_settings WHERE tenant_id = $1
+`
+
+// ---------- Deletion, restore, move and immediate purge (§7.2.5 to §7.2.8) ----------
+// Read across modules (LLD section 1.3): the tenant setting that sets the purge time of a deleted version.
+func (q *Queries) GetDeletedDocumentRetentionDays(ctx context.Context, tenantID uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, getDeletedDocumentRetentionDays, tenantID)
+	var deleted_document_retention_days int32
+	err := row.Scan(&deleted_document_retention_days)
+	return deleted_document_retention_days, err
+}
+
 const getDocumentVersion = `-- name: GetDocumentVersion :one
 SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, content_hash, malware_scan_verdict, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, duplicate_of_id, record_version, created_at, updated_at FROM document_version WHERE tenant_id = $1 AND id = $2
 `
@@ -2517,6 +2531,81 @@ func (q *Queries) SoftDeleteVersion(ctx context.Context, arg SoftDeleteVersionPa
 		arg.TenantID,
 		arg.ID,
 	)
+	var i DocumentVersion
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.HandoverID,
+		&i.TenantLevel,
+		&i.TenantPurpose,
+		&i.AddendumReasons,
+		&i.AddendumMaterial,
+		&i.AddendumDecidedBySubjectID,
+		&i.AddendumDecidedAt,
+		&i.AddendumStageID,
+		&i.DocumentID,
+		&i.VersionNo,
+		&i.ArchiveVersionID,
+		&i.PackageID,
+		&i.PartnerID,
+		&i.VendorID,
+		&i.ObjectKey,
+		&i.ObjectVersionID,
+		&i.WrappedDataKey,
+		&i.DataKeyVersion,
+		&i.EncryptedAt,
+		&i.EncryptionAttempts,
+		&i.EncryptionNextAttemptAt,
+		&i.EncryptionUploadID,
+		&i.EncryptionNextPart,
+		&i.EncryptionWrappedKeyPending,
+		&i.ContentHash,
+		&i.MalwareScanVerdict,
+		&i.SizeBytes,
+		&i.MediaType,
+		&i.ReceivedAt,
+		&i.IngestState,
+		&i.IngestStage,
+		&i.IngestFailureCount,
+		&i.QuarantineReason,
+		&i.DocumentRole,
+		&i.RoleSource,
+		&i.RoleConfidence,
+		&i.RoleVersion,
+		&i.RoleReindexedVersion,
+		&i.DeletedAt,
+		&i.DeletedReason,
+		&i.PurgeDueAt,
+		&i.PurgedAt,
+		&i.Cited,
+		&i.Name,
+		&i.FolderPath,
+		&i.ArchiveExpansion,
+		&i.ArchiveClaimedUntil,
+		&i.DuplicateOfID,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const softDeleteVersionAtOnce = `-- name: SoftDeleteVersionAtOnce :one
+UPDATE document_version SET deleted_at = now(), deleted_reason = $1, purge_due_at = now()
+WHERE tenant_id = $2 AND id = $3 AND deleted_at IS NULL
+RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, content_hash, malware_scan_verdict, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, duplicate_of_id, record_version, created_at, updated_at
+`
+
+type SoftDeleteVersionAtOnceParams struct {
+	Reason   NullDocumentDeletedReason `db:"reason"`
+	TenantID uuid.UUID                 `db:"tenant_id"`
+	ID       uuid.UUID                 `db:"id"`
+}
+
+// Immediate purge: the purge time equals the deletion time.
+func (q *Queries) SoftDeleteVersionAtOnce(ctx context.Context, arg SoftDeleteVersionAtOnceParams) (DocumentVersion, error) {
+	row := q.db.QueryRow(ctx, softDeleteVersionAtOnce, arg.Reason, arg.TenantID, arg.ID)
 	var i DocumentVersion
 	err := row.Scan(
 		&i.ID,

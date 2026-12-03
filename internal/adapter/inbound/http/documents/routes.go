@@ -26,6 +26,7 @@ import (
 type Services struct {
 	Documents *svcdoc.Documents
 	Roles     *svcdoc.Roles
+	Versions  *svcdoc.Versions
 }
 
 type handlers struct {
@@ -37,14 +38,14 @@ func Routes(s Services) web.Routes {
 	h := &handlers{docs: s.Documents}
 	base := "/tenders/:tender_id/documents"
 	version := base + "/:document_id/versions/:version_id"
-	return web.Routes{User: []web.Route{
+	return web.Routes{User: append(versionRoutes(s), []web.Route{
 		{Method: http.MethodPost, Path: base + "/upload-urls", Phase: 1, Handlers: []gin.HandlerFunc{h.uploadURLs}},
 		{Method: http.MethodPost, Path: base + "/archive-upload-urls", Phase: 1, Handlers: []gin.HandlerFunc{h.archiveURL}},
 		{Method: http.MethodPost, Path: base, Phase: 1, Handlers: []gin.HandlerFunc{h.record}},
 		{Method: http.MethodGet, Path: base, Phase: 1, Handlers: []gin.HandlerFunc{h.list}},
 		{Method: http.MethodGet, Path: base + "/:document_id/versions", Phase: 1, Handlers: []gin.HandlerFunc{h.versions}},
 		{Method: http.MethodGet, Path: version + "/content", Phase: 1, Handlers: []gin.HandlerFunc{h.content}},
-	}}.Plus((&roleHandlers{roles: s.Roles}).routes())
+	}...)}.Plus((&roleHandlers{roles: s.Roles}).routes())
 }
 
 type uploadJSON struct {

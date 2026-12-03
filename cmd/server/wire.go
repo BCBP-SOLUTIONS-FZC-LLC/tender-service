@@ -73,11 +73,14 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	}
 	dp, ing := cfg.Peers["DOMAIN_PROFILE"], cfg.Peers["INGESTION"]
 	profiles := domainprofile.New(peer.New("domain_profile", dp.BaseURL, nil), cache, dp.Timeout("READ"))
-	docs := documentshttp.Services{Documents: svcdoc.New(
-		svcdoc.Config{DocumentMaxBytes: cfg.Rules.DocumentMaxBytes, ArchiveMaxBytes: cfg.Rules.ArchiveMaxBytes},
-		svclc.NewGate(tenders), pgdoc.NewStore(pool), objects, profiles, log, postgres.NewOutbox(), writes,
-	).WithKeys(crypto),
-		Roles: svcdoc.NewRoles(tx, svclc.NewGate(tenders), pgdoc.NewStore(pool), profiles,
+	docStore := pgdoc.NewStore(pool)
+	docs := documentshttp.Services{
+		Documents: svcdoc.New(
+			svcdoc.Config{DocumentMaxBytes: cfg.Rules.DocumentMaxBytes, ArchiveMaxBytes: cfg.Rules.ArchiveMaxBytes},
+			svclc.NewGate(tenders), docStore, objects, profiles, log, postgres.NewOutbox(), writes,
+		).WithKeys(crypto),
+		Versions: svcdoc.NewVersions(svclc.NewGate(tenders), docStore, docStore, objects, log, postgres.NewOutbox(), writes, cfg.Process.RequestDeadline),
+		Roles: svcdoc.NewRoles(tx, svclc.NewGate(tenders), docStore, profiles,
 			ingestion.New(peer.New("ingestion", ing.BaseURL, nil), ing.Timeout("")), log, postgres.NewOutbox(), writes,
 			cfg.Process.RequestDeadline),
 	}

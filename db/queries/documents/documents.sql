@@ -315,3 +315,15 @@ RETURNING *;
 UPDATE document_version SET ingest_state = 'received', quarantine_reason = NULL, archive_expansion = 'pending'
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND ingest_state = 'quarantined' AND deleted_at IS NULL
 RETURNING *;
+
+-- ---------- Deletion, restore, move and immediate purge (§7.2.5 to §7.2.8) ----------
+
+-- name: GetDeletedDocumentRetentionDays :one
+-- Read across modules (LLD section 1.3): the tenant setting that sets the purge time of a deleted version.
+SELECT deleted_document_retention_days FROM tenant_settings WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: SoftDeleteVersionAtOnce :one
+-- Immediate purge: the purge time equals the deletion time.
+UPDATE document_version SET deleted_at = now(), deleted_reason = sqlc.arg(reason), purge_due_at = now()
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND deleted_at IS NULL
+RETURNING *;

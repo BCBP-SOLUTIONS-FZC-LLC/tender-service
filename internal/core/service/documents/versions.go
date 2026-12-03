@@ -1,0 +1,416 @@
+package documents
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+)
+
+const (
+	resultDeleted  = "document_version_deleted"
+	resultRestored = "document_version_restored"
+	resultMoved    = "document_version_moved"
+	resultPurged   = "document_version_purged"
+)
+
+// Versions deletes, restores, moves and purges document versions (§7.2.5 to §7.2.8).
+type Versions struct {
+	tenders  portlc.TenderAccess
+	store    portdoc.Store
+	writer   portdoc.VersionWriter
+	objects  port.ObjectStore
+	evidence port.EvidenceLog
+	outbox   port.Outbox
+	writes   *write.Runner
+	lease    time.Duration
+	now      func() time.Time
+}
+
+func NewVersions(tenders portlc.TenderAccess, store portdoc.Store, writer portdoc.VersionWriter, objects port.ObjectStore,
+	log port.EvidenceLog, out port.Outbox, writes *write.Runner, lease time.Duration,
+) *Versions {
+	return &Versions{tenders: tenders, store: store, writer: writer, objects: objects, evidence: log, outbox: out, writes: writes,
+		lease: lease, now: time.Now}
+}
+
+func (s *Versions) newID() uuid.UUID { return uuid.Must(uuid.NewV7()) }
+
+// authorize requires a Tender Admin with edit level on the Tender (§7.2.5 step 1).
+func (s *Versions) authorize(ctx context.Context, id identity.Identity, tenderID uuid.UUID) (lifecycle.Tender, error) {
+	if !id.HasRole(identity.RoleTenderAdmin) {
+		return lifecycle.Tender{}, errcode.New(errcode.RoleInsufficient, "")
+	}
+	return s.tenders.Load(ctx, id, tenderID, access.LevelEdit, false)
+}
+
+// lockVersion locks the Tender, then the version (§7.2.5 step 2).
+func (s *Versions) lockVersion(ctx context.Context, tenantID, tenderID, documentID, versionID uuid.UUID) (lifecycle.Tender, documents.Version, error) {
+	t, err := s.tenders.Lock(ctx, tenantID, tenderID)
+	if err != nil {
+		return t, documents.Version{}, err
+	}
+	v, err := s.writer.GetForUpdate(ctx, tenantID, versionID)
+	return t, v, belongs(v, err, tenderID, documentID)
+}
+
+func belongs(v documents.Version, err error, tenderID, documentID uuid.UUID) error {
+	if errors.Is(err, documents.ErrNotFound) || (err == nil && (v.TenderID == nil || *v.TenderID != tenderID || v.DocumentID != documentID)) {
+		return errcode.New(errcode.DocumentVersionNotFound, "")
+	}
+	return err
+}
+
+func (s *Versions) append(ctx context.Context, id identity.Identity, chain uuid.UUID, entry string, facts map[string]any) error {
+	_, err := s.evidence.Append(ctx, evidence.Draft{
+		ID: s.newID(), TenantID: id.TenantID, ChainKey: chain, OccurredAt: s.now(), EntryType: entry,
+		Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, Payload: facts, TraceID: id.RequestID,
+	})
+	return err
+}
+
+func (s *Versions) read(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
+	return s.store.Get(ctx, tenantID, versionID)
+}
+
+// Delete soft-deletes a version with reason person (§7.2.5).
+func (s *Versions) Delete(ctx context.Context, id identity.Identity, key *write.Key, tenderID, documentID, versionID uuid.UUID, reason string) (documents.Version, bool, error) {
+	if _, err := s.authorize(ctx, id, tenderID); err != nil {
+		return documents.Version{}, false, err
+	}
+	res, replayed, err := s.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+		t, v, err := s.lockVersion(ctx, id.TenantID, tenderID, documentID, versionID)
+		switch {
+		case err != nil:
+			return idempotency.Result{}, err
+		case v.PurgedAt != nil:
+			return idempotency.Result{}, errcode.New(errcode.DocumentPurged, "")
+		case v.DeletedAt != nil:
+			return idempotency.Result{}, errcode.New(errcode.DocumentAlreadyDeleted, "")
+		case t.State.Closed():
+			return idempotency.Result{}, errcode.New(errcode.TenderClosed, "")
+		}
+		days, err := s.writer.RetentionDays(ctx, id.TenantID)
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		deleted, err := s.writer.SoftDelete(ctx, id.TenantID, versionID, documents.ReasonPerson, s.now().AddDate(0, 0, days))
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		if err := s.append(ctx, id, tenderID, documents.EntryDeleted, documents.DeletedFacts(deleted, reason)); err != nil {
+			return idempotency.Result{}, err
+		}
+		if err := s.outbox.Enqueue(ctx, deletedEvent(t, deleted)); err != nil {
+			return idempotency.Result{}, err
+		}
+		return idempotency.Result{Status: 200, Type: resultDeleted, ID: versionID}, nil
+	})
+	if err != nil {
+		return documents.Version{}, false, err
+	}
+	v, err := s.read(ctx, id.TenantID, res.ID)
+	return v, replayed, err
+}
+
+func deletedEvent(t lifecycle.Tender, v documents.Version) port.Event {
+	return port.Event{Type: "TenderDocumentDeleted", TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(), Payload: documents.DeletedEvent(v)}
+}
+
+// Restore restores a version a person deleted, before its purge time (§7.2.6).
+func (s *Versions) Restore(ctx context.Context, id identity.Identity, key *write.Key, tenderID, documentID, versionID uuid.UUID) (documents.Version, bool, error) {
+	if _, err := s.authorize(ctx, id, tenderID); err != nil {
+		return documents.Version{}, false, err
+	}
+	res, replayed, err := s.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+		t, v, err := s.lockVersion(ctx, id.TenantID, tenderID, documentID, versionID)
+		switch {
+		case err != nil:
+			return idempotency.Result{}, err
+		case v.PurgedAt != nil:
+			return idempotency.Result{}, errcode.New(errcode.DocumentPurged, "")
+		case v.DeletedAt == nil:
+			return idempotency.Result{}, errcode.New(errcode.DocumentNotDeleted, "")
+		case documents.RestoreRefused(v, s.now()):
+			return idempotency.Result{}, errcode.New(errcode.RestoreRefused, "")
+		case t.State.Closed():
+			return idempotency.Result{}, errcode.New(errcode.TenderClosed, "")
+		}
+		var duplicateOf *uuid.UUID
+		switch orig, err := s.store.LiveOriginal(ctx, id.TenantID, tenderID, v.ContentHash); {
+		case err == nil:
+			duplicateOf = &orig.ID
+		case !errors.Is(err, documents.ErrNotFound):
+			return idempotency.Result{}, err
+		}
+		restored, err := s.writer.Restore(ctx, id.TenantID, versionID, duplicateOf)
+		if errors.Is(err, documents.ErrNotFound) {
+			return idempotency.Result{}, errcode.New(errcode.RestoreRefused, "")
+		}
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		if err := s.append(ctx, id, tenderID, documents.EntryRestored, documents.RestoredFacts(restored)); err != nil {
+			return idempotency.Result{}, err
+		}
+		ev := port.Event{Type: "TenderDocumentRestored", TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(), Payload: documents.RestoredEvent(restored)}
+		if err := s.outbox.Enqueue(ctx, ev); err != nil {
+			return idempotency.Result{}, err
+		}
+		return idempotency.Result{Status: 200, Type: resultRestored, ID: versionID}, nil
+	})
+	if err != nil {
+		return documents.Version{}, false, err
+	}
+	v, err := s.read(ctx, id.TenantID, res.ID)
+	return v, replayed, err
+}
+
+// Moved is the source and the target version of a move.
+type Moved struct {
+	Source documents.Version
+	Target documents.Version
+}
+
+// Move stores a new version in the target Tender and deletes the source with reason moved (§7.2.7).
+func (s *Versions) Move(ctx context.Context, id identity.Identity, key *write.Key, tenderID, documentID, versionID, targetID uuid.UUID, reason string) (Moved, bool, error) {
+	if key == nil {
+		return Moved{}, false, errcode.New(errcode.IdempotencyKeyRequired, "")
+	}
+	if targetID == tenderID {
+		return Moved{}, false, errcode.New(errcode.MoveTargetInvalid, "")
+	}
+	src, err := s.authorize(ctx, id, tenderID)
+	if err != nil {
+		return Moved{}, false, err
+	}
+	if src.State.Closed() {
+		return Moved{}, false, errcode.New(errcode.TenderClosed, "")
+	}
+	tgt, err := s.authorize(ctx, id, targetID)
+	if err != nil {
+		return Moved{}, false, err
+	}
+	if tgt.State.Closed() {
+		return Moved{}, false, errcode.New(errcode.MoveTargetInvalid, "")
+	}
+	// The new ids follow from the key, so a repeated call after a lease takeover copies to the same object key.
+	newID := uuid.NewSHA1(versionID, []byte(key.Value+targetID.String()))
+	newDocID := uuid.NewSHA1(newID, []byte("document"))
+	var draft documents.Version
+	res, replayed, err := s.writes.Remote(ctx, id.TenantID, key, write.Remote{
+		Lease: s.lease,
+		Call: func(ctx context.Context, _ bool) error {
+			var err error
+			draft, err = s.copyToTarget(ctx, id.TenantID, tenderID, documentID, versionID, targetID, newID, newDocID)
+			return err
+		},
+		Effect: func(ctx context.Context) (idempotency.Result, error) {
+			return s.applyMove(ctx, id, tenderID, documentID, versionID, targetID, draft, reason)
+		},
+	})
+	if err != nil {
+		return Moved{}, false, err
+	}
+	out := Moved{}
+	if out.Source, err = s.read(ctx, id.TenantID, versionID); err != nil {
+		return out, replayed, err
+	}
+	out.Target, err = s.read(ctx, id.TenantID, res.ID)
+	return out, replayed, err
+}
+
+// copyToTarget reads the live source and, unless the target holds a live original of the same bytes, copies its
+// object into the target Tender (§7.2.7 step 3). It returns the new version, not yet inserted.
+func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documentID, versionID, targetID, newID, newDocID uuid.UUID) (documents.Version, error) {
+	v, err := s.store.Get(ctx, tenantID, versionID)
+	if err = belongs(v, err, tenderID, documentID); err != nil {
+		return v, err
+	}
+	switch {
+	case v.PurgedAt != nil:
+		return v, errcode.New(errcode.DocumentPurged, "")
+	case v.DeletedAt != nil:
+		return v, errcode.New(errcode.DocumentAlreadyDeleted, "")
+	}
+	nv := documents.Version{
+		ID: newID, TenantID: tenantID, TenderID: &targetID, DocumentID: newDocID, VersionNo: 1, ObjectKey: documents.ObjectKey(tenantID, targetID, newID),
+		ContentHash: v.ContentHash, SizeBytes: v.SizeBytes, MediaType: v.MediaType, Role: v.Role, RoleSource: v.RoleSource,
+		RoleConfidence: v.RoleConfidence, Name: v.Name, FolderPath: v.FolderPath,
+	}
+	switch orig, err := s.store.LiveOriginal(ctx, tenantID, targetID, v.ContentHash); {
+	case err == nil:
+		nv.DuplicateOfID, nv.ObjectKey, nv.ObjectVersionID = &orig.ID, orig.ObjectKey, orig.ObjectVersionID
+		nv.WrappedDataKey, nv.DataKeyVersion, nv.EncryptedAt = orig.WrappedDataKey, orig.DataKeyVersion, orig.EncryptedAt
+		return nv, nil
+	case !errors.Is(err, documents.ErrNotFound):
+		return nv, err
+	}
+	if v.Encrypted() {
+		info, err := s.objects.Copy(ctx, v.ObjectKey, *v.ObjectVersionID, nv.ObjectKey)
+		if err != nil {
+			return nv, err
+		}
+		nv.ObjectVersionID, nv.WrappedDataKey, nv.DataKeyVersion, nv.EncryptedAt = &info.VersionID, v.WrappedDataKey, v.DataKeyVersion, v.EncryptedAt
+		return nv, nil
+	}
+	staged := v.ID
+	if v.DuplicateOfID != nil {
+		staged = *v.DuplicateOfID
+	}
+	_, err = s.objects.Copy(ctx, documents.StagingKey(tenantID, staged), "", documents.StagingKey(tenantID, newID))
+	return nv, err
+}
+
+func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID, documentID, versionID, targetID uuid.UUID, draft documents.Version, reason string) (idempotency.Result, error) {
+	ids := []uuid.UUID{tenderID, targetID}
+	slices.SortFunc(ids, func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) })
+	locked := map[uuid.UUID]lifecycle.Tender{}
+	for _, tid := range ids {
+		t, err := s.tenders.Lock(ctx, id.TenantID, tid)
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		locked[tid] = t
+	}
+	src, tgt := locked[tenderID], locked[targetID]
+	v, err := s.writer.GetForUpdate(ctx, id.TenantID, versionID)
+	switch err = belongs(v, err, tenderID, documentID); {
+	case err != nil:
+		return idempotency.Result{}, err
+	case v.DeletedAt != nil:
+		return idempotency.Result{}, errcode.New(errcode.DocumentAlreadyDeleted, "")
+	case src.State.Closed():
+		return idempotency.Result{}, errcode.New(errcode.TenderClosed, "")
+	case tgt.State.Closed():
+		return idempotency.Result{}, errcode.New(errcode.MoveTargetInvalid, "")
+	}
+	draft.ReceivedAt = s.now()
+	target, _, err := s.store.Insert(ctx, draft)
+	if err != nil {
+		return idempotency.Result{}, err
+	}
+	days, err := s.writer.RetentionDays(ctx, id.TenantID)
+	if err != nil {
+		return idempotency.Result{}, err
+	}
+	deleted, err := s.writer.SoftDelete(ctx, id.TenantID, versionID, documents.ReasonMoved, s.now().AddDate(0, 0, days))
+	if err != nil {
+		return idempotency.Result{}, err
+	}
+	facts := documents.MovedFacts(deleted, target, reason)
+	if err := s.append(ctx, id, tenderID, documents.EntryMoved, facts); err != nil {
+		return idempotency.Result{}, err
+	}
+	if err := s.append(ctx, id, targetID, documents.EntryMoved, facts); err != nil {
+		return idempotency.Result{}, err
+	}
+	events := []port.Event{deletedEvent(src, deleted)}
+	// An unencrypted target is announced by the encryption job (§7.2.19).
+	if target.Encrypted() {
+		events = append(events, port.Event{
+			Type: "TenderDocumentVersionReceived", TenantID: tgt.TenantID, OrderingKey: tgt.ID, Subject: tgt.ID.String(),
+			Payload: documents.ReceivedEvent(target, tgt.Restricted),
+		})
+	}
+	if err := s.outbox.Enqueue(ctx, events...); err != nil {
+		return idempotency.Result{}, err
+	}
+	return idempotency.Result{Status: 200, Type: resultMoved, ID: target.ID}, nil
+}
+
+// Purge deletes and purges at once a version that belongs to no Tender (§7.2.8).
+func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.Key, documentID, versionID uuid.UUID) (documents.Version, bool, error) {
+	if !id.IsTenantAdmin() {
+		return documents.Version{}, false, errcode.New(errcode.RoleInsufficient, "")
+	}
+	v, err := s.store.Get(ctx, id.TenantID, versionID)
+	if err == nil && v.DocumentID != documentID {
+		err = documents.ErrNotFound
+	}
+	if errors.Is(err, documents.ErrNotFound) {
+		return v, false, errcode.New(errcode.DocumentVersionNotFound, "")
+	}
+	if err != nil {
+		return v, false, err
+	}
+	if err := purgeable(v); err != nil {
+		return v, false, err
+	}
+	if err := s.deleteObject(ctx, v); err != nil {
+		return v, false, err
+	}
+	res, replayed, err := s.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+		locked, err := s.writer.GetForUpdate(ctx, id.TenantID, versionID)
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		if err := purgeable(locked); err != nil {
+			return idempotency.Result{}, err
+		}
+		if _, err := s.writer.SoftDeleteAtOnce(ctx, id.TenantID, versionID, documents.ReasonForeignPurge); err != nil {
+			return idempotency.Result{}, err
+		}
+		purged, err := s.writer.MarkPurged(ctx, id.TenantID, versionID)
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		// A tenant-level library_item version handed to ingestion also enqueues TenderDocumentPurged (§7.2.8 step 5).
+		// Tenant-level documents arrive in release phase 2.
+		if err := s.append(ctx, id, id.TenantID, documents.EntryDeleted, documents.DeletedFacts(purged, "")); err != nil {
+			return idempotency.Result{}, err
+		}
+		if err := s.append(ctx, id, id.TenantID, documents.EntryPurged, documents.PurgedFacts(purged)); err != nil {
+			return idempotency.Result{}, err
+		}
+		return idempotency.Result{Status: 200, Type: resultPurged, ID: versionID}, nil
+	})
+	if err != nil {
+		return documents.Version{}, false, err
+	}
+	out, err := s.read(ctx, id.TenantID, res.ID)
+	return out, replayed, err
+}
+
+func purgeable(v documents.Version) error {
+	switch {
+	case v.TenderID != nil:
+		return errcode.New(errcode.PurgeNotAllowed, "")
+	case v.PurgedAt != nil:
+		return errcode.New(errcode.DocumentPurged, "")
+	}
+	return nil
+}
+
+// deleteObject removes the stored object version when no other row shares it (§7.2.8 step 3).
+func (s *Versions) deleteObject(ctx context.Context, v documents.Version) error {
+	n, err := s.writer.ObjectSharers(ctx, v.TenantID, v.ID, v.ObjectKey)
+	if err != nil || n > 0 {
+		return err
+	}
+	key, versionID := documents.StagingKey(v.TenantID, v.ID), ""
+	switch {
+	case v.Encrypted():
+		key, versionID = v.ObjectKey, *v.ObjectVersionID
+	case v.DuplicateOfID != nil:
+		return nil
+	}
+	if err := s.objects.Delete(ctx, key, versionID); err != nil && !errors.Is(err, port.ErrObjectMissing) {
+		return err
+	}
+	return nil
+}
