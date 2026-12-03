@@ -3,7 +3,6 @@ package lifecycle
 import (
 	"context"
 	"errors"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,9 +15,6 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 )
-
-// securityEpochTTL outlives a dashboard item's 120 second freshness (§11.2).
-const securityEpochTTL = 180 * time.Second
 
 type DepartmentList struct {
 	Version int64
@@ -54,7 +50,7 @@ func (s *Sharing) List(ctx context.Context, id identity.Identity, tenderID uuid.
 }
 
 func (s *Sharing) Share(ctx context.Context, id identity.Identity, tenderID, departmentID uuid.UUID) (DepartmentList, error) {
-	if err := s.requireAdmin(id); err != nil {
+	if err := requireAdmin(id); err != nil {
 		return DepartmentList{}, err
 	}
 	t, err := s.load(ctx, id, tenderID, access.LevelEdit)
@@ -75,7 +71,7 @@ func (s *Sharing) Share(ctx context.Context, id identity.Identity, tenderID, dep
 }
 
 func (s *Sharing) Unshare(ctx context.Context, id identity.Identity, tenderID, departmentID uuid.UUID) (DepartmentList, error) {
-	if err := s.requireAdmin(id); err != nil {
+	if err := requireAdmin(id); err != nil {
 		return DepartmentList{}, err
 	}
 	if _, err := s.load(ctx, id, tenderID, access.LevelEdit); err != nil {
@@ -129,7 +125,7 @@ func (s *Sharing) change(ctx context.Context, id identity.Identity, tenderID, de
 		return DepartmentList{}, err
 	}
 	if changed {
-		s.setSecurityEpoch(ctx, id.TenantID, tenderID)
+		setSecurityEpoch(ctx, s.cache, s.now(), id.TenantID, tenderID)
 	}
 	t, err := s.store.Get(ctx, id.TenantID, tenderID)
 	if err != nil {
@@ -151,19 +147,6 @@ func (s *Sharing) list(ctx context.Context, t lifecycle.Tender) (DepartmentList,
 		}
 	}
 	return DepartmentList{Version: t.DepartmentsVersion, Items: items}, nil
-}
-
-// setSecurityEpoch makes dashboard items built before this change stale (§11.2).
-func (s *Sharing) setSecurityEpoch(ctx context.Context, tenantID, tenderID uuid.UUID) {
-	key := "tnd:dashx:" + tenantID.String() + ":" + tenderID.String()
-	s.cache.Set(ctx, key, []byte(strconv.FormatInt(s.now().UnixMilli(), 10)), securityEpochTTL)
-}
-
-func (s *Sharing) requireAdmin(id identity.Identity) error {
-	if !id.HasRole(identity.RoleTenderAdmin) && !id.IsTenantAdmin() {
-		return errcode.New(errcode.RoleInsufficient, "")
-	}
-	return nil
 }
 
 func (s *Sharing) load(ctx context.Context, id identity.Identity, tenderID uuid.UUID, need access.Level) (lifecycle.Tender, error) {

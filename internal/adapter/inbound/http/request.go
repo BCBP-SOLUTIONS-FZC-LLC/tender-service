@@ -194,3 +194,21 @@ func Time(t *time.Time) *string {
 	s := t.UTC().Format(time.RFC3339Nano)
 	return &s
 }
+
+// EncodeOffset is the cursor of a list a peer pages by offset.
+func EncodeOffset(n int) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(n)))
+}
+
+func DecodeOffset(c *gin.Context) (int, error) {
+	s := c.Query("cursor")
+	if s == "" {
+		return 0, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(s)
+	n, convErr := strconv.Atoi(string(raw))
+	if err != nil || convErr != nil || n < 0 {
+		return 0, errcode.New(errcode.InvalidCursor, "")
+	}
+	return n, nil
+}

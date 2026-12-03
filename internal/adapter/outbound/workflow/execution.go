@@ -95,6 +95,83 @@ func (e *Execution) FindByBusinessKey(ctx context.Context, tenantID, tenderID, s
 	return portlc.Instance{}, false, nil
 }
 
+type taskJSON struct {
+	ID          uuid.UUID `json:"id"`
+	InstanceID  uuid.UUID `json:"workflow_instance_id"`
+	NodeKey     string    `json:"node_key"`
+	Status      string    `json:"status"`
+	Assignments []struct {
+		UserID   uuid.UUID `json:"user_id"`
+		IsActive bool      `json:"is_active"`
+	} `json:"assignments"`
+}
+
+func (j taskJSON) open() bool { return j.Status == "READY" || j.Status == "IN_PROGRESS" }
+
+// OpenSteps reads the open tasks. The engine's task list carries no
+// assignments, so an instance's tasks are read one by one for their holders.
+func (e *Execution) OpenSteps(ctx context.Context, caller identity.Identity, instanceID, assignee *uuid.UUID) ([]portlc.Step, error) {
+	ctx = identity.With(ctx, caller)
+	q := url.Values{"limit": {"100"}}
+	if instanceID != nil {
+		q.Set("instance_id", instanceID.String())
+	}
+	if assignee != nil {
+		q.Set("assignee_user_id", assignee.String())
+	}
+	var out []portlc.Step
+	for {
+		var page struct {
+			Items      []taskJSON `json:"items"`
+			NextCursor string     `json:"next_cursor"`
+		}
+		if err := e.get(ctx, caller.TenantID, "/api/v1/tasks?"+q.Encode(), &page); err != nil {
+			return nil, err
+		}
+		for _, it := range page.Items {
+			if !it.open() {
+				continue
+			}
+			step := portlc.Step{ID: it.ID, InstanceID: it.InstanceID, NodeKey: it.NodeKey}
+			if assignee != nil {
+				step.Holders = []uuid.UUID{*assignee}
+			} else {
+				holders, err := e.holders(ctx, caller.TenantID, it.ID)
+				if err != nil {
+					return nil, err
+				}
+				step.Holders = holders
+			}
+			out = append(out, step)
+		}
+		if page.NextCursor == "" {
+			return out, nil
+		}
+		q.Set("cursor", page.NextCursor)
+	}
+}
+
+func (e *Execution) holders(ctx context.Context, tenantID, taskID uuid.UUID) ([]uuid.UUID, error) {
+	var task taskJSON
+	if err := e.get(ctx, tenantID, "/api/v1/tasks/"+taskID.String(), &task); err != nil {
+		return nil, err
+	}
+	var out []uuid.UUID
+	for _, a := range task.Assignments {
+		if a.IsActive {
+			out = append(out, a.UserID)
+		}
+	}
+	return out, nil
+}
+
+func (e *Execution) get(ctx context.Context, tenantID uuid.UUID, path string, out any) error {
+	err := e.peer.Do(ctx, peer.Call{
+		Method: http.MethodGet, Path: path, Tenant: tenantID, Caller: peer.Person, Timeout: e.read, Retries: 1, Response: out,
+	})
+	return classify(err)
+}
+
 func (e *Execution) Pause(ctx context.Context, tenantID uuid.UUID, inst portlc.Instance) error {
 	return e.signal(ctx, tenantID, inst, "pause", map[string]any{"record_version": inst.RecordVersion, "reason": "The Tender is on hold."})
 }

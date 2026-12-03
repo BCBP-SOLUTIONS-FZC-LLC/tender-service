@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
@@ -28,6 +30,17 @@ type fakeEngine struct {
 	mu      sync.Mutex
 	starts  map[uuid.UUID]error
 	started map[uuid.UUID]uuid.UUID
+	steps   []portlc.Step
+}
+
+func (e *fakeEngine) OpenSteps(_ context.Context, _ identity.Identity, instanceID, assignee *uuid.UUID) ([]portlc.Step, error) {
+	var out []portlc.Step
+	for _, st := range e.steps {
+		if (instanceID == nil || st.InstanceID == *instanceID) && (assignee == nil || slices.Contains(st.Holders, *assignee)) {
+			out = append(out, st)
+		}
+	}
+	return out, nil
 }
 
 func (e *fakeEngine) Start(_ context.Context, _ uuid.UUID, req portlc.StartRequest) (portlc.Instance, error) {

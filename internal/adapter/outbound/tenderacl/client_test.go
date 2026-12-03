@@ -23,7 +23,7 @@ func server(t *testing.T, h http.HandlerFunc) *Client {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return New(peer.New("tender_acl", srv.URL, nil), time.Second)
+	return New(peer.New("tender_acl", srv.URL, nil), time.Second, time.Second, time.Second)
 }
 
 func codeOf(t *testing.T, err error) errcode.Code {

@@ -14,6 +14,7 @@ import (
 	reflect "reflect"
 	time "time"
 
+	identity "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	lifecycle "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	lifecycle0 "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	uuid "github.com/google/uuid"
@@ -101,6 +102,21 @@ func (m *MockWorkflowEngine) MoveBaseDate(ctx context.Context, tenantID uuid.UUI
 func (mr *MockWorkflowEngineMockRecorder) MoveBaseDate(ctx, tenantID, inst, baseDate any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MoveBaseDate", reflect.TypeOf((*MockWorkflowEngine)(nil).MoveBaseDate), ctx, tenantID, inst, baseDate)
+}
+
+// OpenSteps mocks base method.
+func (m *MockWorkflowEngine) OpenSteps(ctx context.Context, caller identity.Identity, instanceID, assignee *uuid.UUID) ([]lifecycle0.Step, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "OpenSteps", ctx, caller, instanceID, assignee)
+	ret0, _ := ret[0].([]lifecycle0.Step)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// OpenSteps indicates an expected call of OpenSteps.
+func (mr *MockWorkflowEngineMockRecorder) OpenSteps(ctx, caller, instanceID, assignee any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OpenSteps", reflect.TypeOf((*MockWorkflowEngine)(nil).OpenSteps), ctx, caller, instanceID, assignee)
 }
 
 // Pause mocks base method.

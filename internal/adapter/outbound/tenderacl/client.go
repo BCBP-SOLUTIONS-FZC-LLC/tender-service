@@ -19,12 +19,12 @@ import (
 const MaxBatch = 50
 
 type Client struct {
-	peer  *peer.Client
-	check time.Duration
+	peer                *peer.Client
+	check, list, writes time.Duration
 }
 
-func New(p *peer.Client, check time.Duration) *Client {
-	return &Client{peer: p, check: check}
+func New(p *peer.Client, check, list, writes time.Duration) *Client {
+	return &Client{peer: p, check: check, list: list, writes: writes}
 }
 
 type answer struct {

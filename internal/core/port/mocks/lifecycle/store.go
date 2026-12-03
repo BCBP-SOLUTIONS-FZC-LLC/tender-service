@@ -327,6 +327,21 @@ func (mr *MockStoreMockRecorder) Stages(ctx, tenantID, tenderID, liveOnly, after
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Stages", reflect.TypeOf((*MockStore)(nil).Stages), ctx, tenantID, tenderID, liveOnly, after, limit)
 }
 
+// StagesOfInstances mocks base method.
+func (m *MockStore) StagesOfInstances(ctx context.Context, tenantID uuid.UUID, instanceIDs []uuid.UUID) (map[uuid.UUID]lifecycle.LiveStage, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StagesOfInstances", ctx, tenantID, instanceIDs)
+	ret0, _ := ret[0].(map[uuid.UUID]lifecycle.LiveStage)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// StagesOfInstances indicates an expected call of StagesOfInstances.
+func (mr *MockStoreMockRecorder) StagesOfInstances(ctx, tenantID, instanceIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StagesOfInstances", reflect.TypeOf((*MockStore)(nil).StagesOfInstances), ctx, tenantID, instanceIDs)
+}
+
 // UnshareDepartment mocks base method.
 func (m *MockStore) UnshareDepartment(ctx context.Context, tenantID, tenderID, departmentID uuid.UUID) (lifecycle.Tender, bool, error) {
 	m.ctrl.T.Helper()

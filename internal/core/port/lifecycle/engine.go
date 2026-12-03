@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 )
 
@@ -55,7 +56,18 @@ func EngineErrorKindOf(err error) (EngineErrorKind, bool) {
 	return 0, false
 }
 
+// Step is an open task of an instance with its active holders.
+type Step struct {
+	ID         uuid.UUID
+	InstanceID uuid.UUID
+	NodeKey    string
+	Holders    []uuid.UUID
+}
+
 type WorkflowEngine interface {
+	// OpenSteps reads the READY and IN_PROGRESS tasks with the caller's identity,
+	// of one instance or of one assignee.
+	OpenSteps(ctx context.Context, caller identity.Identity, instanceID, assignee *uuid.UUID) ([]Step, error)
 	Start(ctx context.Context, tenantID uuid.UUID, req StartRequest) (Instance, error)
 	Instance(ctx context.Context, tenantID, instanceID uuid.UUID) (Instance, error)
 	FindByBusinessKey(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (Instance, bool, error)

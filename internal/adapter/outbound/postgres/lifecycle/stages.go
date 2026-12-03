@@ -92,3 +92,22 @@ func stage(r sqlcgen.Stage) lifecycle.Stage {
 	}
 	return s
 }
+
+func (s *Store) StagesOfInstances(ctx context.Context, tenantID uuid.UUID, instanceIDs []uuid.UUID) (map[uuid.UUID]lifecycle.LiveStage, error) {
+	out := map[uuid.UUID]lifecycle.LiveStage{}
+	if len(instanceIDs) == 0 {
+		return out, nil
+	}
+	var rows []sqlcgen.ListStagesByInstanceIdsRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ListStagesByInstanceIds(ctx, sqlcgen.ListStagesByInstanceIdsParams{TenantID: tenantID, InstanceIds: pg.UUIDs(instanceIDs)})
+		return e
+	})
+	for _, r := range rows {
+		if inst := pg.FromUUID(r.WorkflowInstanceID); inst != nil {
+			out[*inst] = lifecycle.LiveStage{ID: r.ID, TenderID: r.TenderID, Type: string(r.StageType), State: string(r.State)}
+		}
+	}
+	return out, err
+}

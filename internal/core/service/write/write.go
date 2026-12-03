@@ -69,3 +69,60 @@ func decide(rec idempotency.Record, fingerprint string, now time.Time) (idempote
 	}
 	return idempotency.Result{}, errcode.New(errcode.IdempotencyKeyInFlight, "")
 }
+
+// Remote is the call-then-commit write (§10.3 rules 5 to 7). The key row is
+// claimed with a lease in its own transaction, together with claimed when the
+// key is new; the peer call runs outside any transaction; effect writes the
+// result and completes the row. A row whose lease passed is taken over and the
+// call runs again with repeat set, so the peer call must tolerate a repeat.
+type Remote struct {
+	Lease   time.Duration
+	Claimed func(ctx context.Context) error
+	Call    func(ctx context.Context, repeat bool) error
+	Effect  func(ctx context.Context) (idempotency.Result, error)
+}
+
+func (r *Runner) Remote(ctx context.Context, tenantID uuid.UUID, key *Key, op Remote) (res idempotency.Result, replayed bool, err error) {
+	repeat := false
+	err = r.tx.RunInTx(ctx, func(ctx context.Context) error {
+		replayed, repeat = false, false
+		lease := r.now().Add(op.Lease)
+		rec, err := r.keys.Claim(ctx, tenantID, key.Value, key.Fingerprint, &lease)
+		if err != nil {
+			return err
+		}
+		if rec == nil {
+			if op.Claimed != nil {
+				return op.Claimed(ctx)
+			}
+			return nil
+		}
+		switch idempotency.Decide(*rec, key.Fingerprint, r.now()) {
+		case idempotency.Replay:
+			res, replayed = *rec.Result, true
+			return nil
+		case idempotency.TakeOver:
+			repeat = true
+			return r.keys.TakeOver(ctx, tenantID, key.Value, lease)
+		case idempotency.Reused:
+			return errcode.New(errcode.IdempotencyKeyReused, "")
+		case idempotency.Proceed, idempotency.InFlight:
+		}
+		return errcode.New(errcode.IdempotencyKeyInFlight, "")
+	})
+	if err != nil || replayed {
+		return res, replayed, err
+	}
+	if err := op.Call(ctx, repeat); err != nil {
+		return res, false, err
+	}
+	err = r.tx.RunInTx(ctx, func(ctx context.Context) error {
+		out, err := op.Effect(ctx)
+		if err != nil {
+			return err
+		}
+		res = out
+		return r.keys.Complete(ctx, tenantID, key.Value, out)
+	})
+	return res, false, err
+}

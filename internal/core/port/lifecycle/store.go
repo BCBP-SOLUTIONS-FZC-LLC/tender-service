@@ -54,4 +54,5 @@ type Store interface {
 	StageMoveAllowed(ctx context.Context, stageType, from, to string) (bool, error)
 	ShareDepartment(ctx context.Context, tenantID, tenderID, departmentID uuid.UUID) (lifecycle.Tender, bool, error)
 	UnshareDepartment(ctx context.Context, tenantID, tenderID, departmentID uuid.UUID) (lifecycle.Tender, bool, error)
+	StagesOfInstances(ctx context.Context, tenantID uuid.UUID, instanceIDs []uuid.UUID) (map[uuid.UUID]lifecycle.LiveStage, error)
 }

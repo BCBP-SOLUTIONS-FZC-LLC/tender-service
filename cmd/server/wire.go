@@ -28,7 +28,7 @@ func routes(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, logger po
 	acl := cfg.Peers["TENDER_ACL"]
 	cat := cfg.Peers["CATALOG"]
 	org := cfg.Peers["ORG_MEMBERSHIP"]
-	grants := tenderacl.New(peer.New("tender_acl", acl.BaseURL, nil), acl.Timeout("CHECK"))
+	grants := tenderacl.New(peer.New("tender_acl", acl.BaseURL, nil), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE"))
 	depts := catalog.NewDepartments(peer.New("catalog", cat.BaseURL, nil), cache, cat.Timeout(""))
 
 	crypto := transit.New(peer.New("transit", cfg.Storage.OpenBaoAddr, nil), transit.Config{
@@ -48,7 +48,11 @@ func routes(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, logger po
 			WithEngine(engine.StageRetry(cfg, pool, logger)),
 		Bindings: svclc.NewBindings(tx, store, definition, log),
 		Failures: svclc.NewFailures(access, store, writes, log, crypto),
-		Sharing:  svclc.NewSharing(access, tx, store, orgmembership.NewDepartments(peer.New("org_membership", org.BaseURL, nil), cache, org.Timeout("")), log, postgres.NewOutbox(), cache),
+		Grants: svclc.NewGrants(svclc.GrantDeps{
+			Store: store, ACL: grants, Engine: engine.Client(cfg), Writes: writes, Tx: tx, Evidence: log,
+			Outbox: postgres.NewOutbox(), Cache: cache, Crypto: crypto, Log: logger,
+		}),
+		Sharing: svclc.NewSharing(access, tx, store, orgmembership.NewDepartments(peer.New("org_membership", org.BaseURL, nil), cache, org.Timeout("")), log, postgres.NewOutbox(), cache),
 	}
 	return httpadapter.Routes{User: lifecyclehttp.Routes(lifecycle)}
 }

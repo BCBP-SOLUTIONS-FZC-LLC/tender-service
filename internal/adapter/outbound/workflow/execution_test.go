@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 )
@@ -129,4 +130,31 @@ func TestAnswerKinds(t *testing.T) {
 	}
 	_, ok := portlc.EngineErrorKindOf(nil)
 	assert.False(t, ok)
+}
+
+func TestOpenSteps(t *testing.T) {
+	inst, open, done, holder := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, caller.UserID.String(), r.Header.Get("x-user-id"), "the caller's identity")
+		switch r.URL.Path {
+		case "/api/v1/tasks":
+			_, _ = w.Write([]byte(`{"items":[` +
+				`{"id":"` + open.String() + `","workflow_instance_id":"` + inst.String() + `","node_key":"prep","status":"IN_PROGRESS"},` +
+				`{"id":"` + done.String() + `","workflow_instance_id":"` + inst.String() + `","node_key":"review","status":"COMPLETED"}]}`))
+		case "/api/v1/tasks/" + open.String():
+			_, _ = w.Write([]byte(`{"id":"` + open.String() + `","assignments":[{"user_id":"` + holder.String() + `","is_active":true},` +
+				`{"user_id":"` + uuid.NewString() + `","is_active":false}]}`))
+		default:
+			t.Errorf("unexpected %s", r.URL.Path)
+		}
+	})
+	steps, err := e.OpenSteps(context.Background(), caller, &inst, nil)
+	require.NoError(t, err)
+	require.Len(t, steps, 1, "completed tasks are left out")
+	assert.Equal(t, []uuid.UUID{holder}, steps[0].Holders, "only active assignments hold the step")
+
+	byUser, err := e.OpenSteps(context.Background(), caller, nil, &holder)
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{holder}, byUser[0].Holders)
 }

@@ -98,3 +98,74 @@ func TestLocal(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestRemote(t *testing.T) {
+	tenant := uuid.New()
+	key := &Key{Value: "k", Fingerprint: "fp"}
+	done := idempotency.Result{Status: 201, Type: "access_grant", ID: uuid.New()}
+	ctx := context.Background()
+	var steps []string
+	op := Remote{
+		Lease:   30 * time.Second,
+		Claimed: func(context.Context) error { steps = append(steps, "claimed"); return nil },
+		Call: func(_ context.Context, repeat bool) error {
+			steps = append(steps, "call"+map[bool]string{true: " again"}[repeat])
+			return nil
+		},
+		Effect: func(context.Context) (idempotency.Result, error) {
+			steps = append(steps, "effect")
+			return done, nil
+		},
+	}
+
+	t.Run("new key claims with a lease, calls, then completes", func(t *testing.T) {
+		steps = nil
+		r, keys := runner(t)
+		keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Not(gomock.Nil())).Return(nil, nil)
+		keys.EXPECT().Complete(gomock.Any(), tenant, "k", done).Return(nil)
+		res, replayed, err := r.Remote(ctx, tenant, key, op)
+		require.NoError(t, err)
+		assert.False(t, replayed)
+		assert.Equal(t, done, res)
+		assert.Equal(t, []string{"claimed", "call", "effect"}, steps)
+	})
+
+	t.Run("a lapsed lease is taken over and the call repeats without the claim step", func(t *testing.T) {
+		steps = nil
+		r, keys := runner(t)
+		past := time.Now().Add(-time.Minute)
+		keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(&idempotency.Record{Fingerprint: "fp", LeaseUntil: &past}, nil)
+		keys.EXPECT().TakeOver(gomock.Any(), tenant, "k", gomock.Any()).Return(nil)
+		keys.EXPECT().Complete(gomock.Any(), tenant, "k", done).Return(nil)
+		_, _, err := r.Remote(ctx, tenant, key, op)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"call again", "effect"}, steps)
+	})
+
+	t.Run("a live lease answers in flight, a completed key replays", func(t *testing.T) {
+		steps = nil
+		r, keys := runner(t)
+		future := time.Now().Add(time.Minute)
+		keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(&idempotency.Record{Fingerprint: "fp", LeaseUntil: &future}, nil)
+		_, _, err := r.Remote(ctx, tenant, key, op)
+		e, ok := errcode.As(err)
+		require.True(t, ok)
+		assert.Equal(t, errcode.IdempotencyKeyInFlight, e.Code)
+
+		keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(&idempotency.Record{Fingerprint: "fp", Result: &done}, nil)
+		res, replayed, err := r.Remote(ctx, tenant, key, op)
+		require.NoError(t, err)
+		assert.True(t, replayed)
+		assert.Equal(t, done, res)
+		assert.Empty(t, steps)
+	})
+
+	t.Run("a failed call leaves the row to its lease", func(t *testing.T) {
+		r, keys := runner(t)
+		keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(nil, nil)
+		failing := op
+		failing.Call = func(context.Context, bool) error { return errors.New("peer down") }
+		_, _, err := r.Remote(ctx, tenant, key, failing)
+		require.Error(t, err)
+	})
+}

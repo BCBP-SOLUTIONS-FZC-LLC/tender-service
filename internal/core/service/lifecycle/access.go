@@ -4,6 +4,7 @@ package lifecycle
 import (
 	"context"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -125,4 +126,27 @@ func overlaps(id identity.Identity, departments []uuid.UUID) bool {
 
 func notFound() error {
 	return errcode.New(errcode.TenderNotFound, "")
+}
+
+// requireAdmin admits a Tender Admin or a Tenant Admin. Restriction, grants and
+// shares need no grant, so the administrators are never locked out (§7.1.27).
+func requireAdmin(id identity.Identity) error {
+	if !id.HasRole(identity.RoleTenderAdmin) && !id.IsTenantAdmin() {
+		return errcode.New(errcode.RoleInsufficient, "")
+	}
+	return nil
+}
+
+// securityEpochTTL outlives a dashboard item's 120 second freshness (§11.2).
+const securityEpochTTL = 180 * time.Second
+
+// setSecurityEpoch makes dashboard items built before a change of who may see
+// the Tender stale (§11.2).
+func setSecurityEpoch(ctx context.Context, cache port.Cache, now time.Time, tenantID, tenderID uuid.UUID) {
+	key := "tnd:dashx:" + tenantID.String() + ":" + tenderID.String()
+	cache.Set(ctx, key, []byte(strconv.FormatInt(now.UnixMilli(), 10)), securityEpochTTL)
+}
+
+func dashboardKey(tenantID, userID uuid.UUID) string {
+	return "tnd:dash:" + tenantID.String() + ":" + userID.String()
 }
