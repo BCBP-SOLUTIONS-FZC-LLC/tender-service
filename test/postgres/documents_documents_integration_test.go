@@ -70,6 +70,16 @@ func (m *memObjects) Get(_ context.Context, key, _ string) (io.ReadCloser, error
 	return io.NopCloser(bytes.NewReader(b)), nil
 }
 
+func (m *memObjects) GetRange(_ context.Context, key, _ string, offset, length int64) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b, ok := m.objects[key]
+	if !ok {
+		return nil, port.ErrObjectMissing
+	}
+	return append([]byte(nil), b[offset:min(offset+length, int64(len(b)))]...), nil
+}
+
 func (m *memObjects) Delete(_ context.Context, key, _ string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -92,17 +102,22 @@ func (f fixedProfile) Pinned(context.Context, uuid.UUID, string) (profile.Profil
 }
 func (f fixedProfile) Invalidate(context.Context, *uuid.UUID) {}
 
+func testProfile(t *testing.T) profile.Profile {
+	t.Helper()
+	prof, err := profile.Parse([]byte(`{"version":"7","taxonomy":{"document_roles":["bill_of_quantities","addendum","drawings","unknown"]},
+		"classification_rules":{"file_rules":[{"pattern":"*boq*","role":"bill_of_quantities"}]}}`))
+	require.NoError(t, err)
+	return prof
+}
+
 func documentsService(t *testing.T) (*svcdoc.Documents, *svclc.Tenders, *memObjects) {
 	t.Helper()
 	pool := tenantPool(t, postgres.RoleApp)
 	tenders := tenderService(t)
-	prof, err := profile.Parse([]byte(`{"version":"7","taxonomy":{"document_roles":["bill_of_quantities","addendum","drawings","unknown"]},
-		"classification_rules":{"file_rules":[{"pattern":"*boq*","role":"bill_of_quantities"}]}}`))
-	require.NoError(t, err)
 	objects := &memObjects{objects: map[string][]byte{}}
 	tx := postgres.NewTransactor(pool)
 	svc := svcdoc.New(svcdoc.Config{DocumentMaxBytes: 1 << 20, ArchiveMaxBytes: 1 << 22}, svclc.NewGate(tenders),
-		pgdoc.NewStore(pool), objects, fixedProfile{prof}, pgevidence.NewLog(), postgres.NewOutbox(), write.NewRunner(tx, pgidem.NewStore()))
+		pgdoc.NewStore(pool), objects, fixedProfile{testProfile(t)}, pgevidence.NewLog(), postgres.NewOutbox(), write.NewRunner(tx, pgidem.NewStore()))
 	return svc, tenders, objects
 }
 

@@ -25,7 +25,7 @@ type Job struct {
 var jobs = map[string]Job{
 	"approval_reconciler":       {Phase: 1},
 	"decision_step":             {Phase: 1},
-	"archive_expansion":         {Phase: 1},
+	"archive_expansion":         {Phase: 1, Run: archiveExpansion},
 	"deadline":                  {Phase: 1},
 	"deadline_daily":            {Phase: 1},
 	"risk_reconciler":           {Phase: 1},

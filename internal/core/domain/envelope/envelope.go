@@ -120,3 +120,54 @@ func (d *decryptReader) fill() {
 	}
 	d.out = plain
 }
+
+// RangeFunc reads length bytes of the sealed object from offset.
+type RangeFunc func(offset, length int64) ([]byte, error)
+
+type readerAt struct {
+	key   []byte
+	size  int64
+	read  RangeFunc
+	part  int64
+	plain []byte
+}
+
+// NewReaderAt reads a sealed object of size plain bytes at any offset, opening one part at a time,
+// so an archive's central directory is read without the whole object.
+func NewReaderAt(key []byte, size int64, read RangeFunc) io.ReaderAt {
+	return &readerAt{key: key, size: size, read: read, part: -1}
+}
+
+func (r *readerAt) ReadAt(p []byte, off int64) (int, error) {
+	n := 0
+	for n < len(p) {
+		if off >= r.size {
+			return n, io.EOF
+		}
+		part := off / PartSize
+		if err := r.load(part); err != nil {
+			return n, err
+		}
+		c := copy(p[n:], r.plain[off-part*PartSize:])
+		n += c
+		off += int64(c)
+	}
+	return n, nil
+}
+
+func (r *readerAt) load(part int64) error {
+	if part == r.part {
+		return nil
+	}
+	plainLen := min(PartSize, r.size-part*PartSize)
+	sealed, err := r.read(part*(PartSize+tagSize), plainLen+tagSize)
+	if err != nil {
+		return err
+	}
+	plain, err := OpenPart(r.key, uint64(part)+1, sealed) //nolint:gosec // part is not negative
+	if err != nil {
+		return err
+	}
+	r.part, r.plain = part, plain
+	return nil
+}

@@ -19,6 +19,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
@@ -110,17 +111,13 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 		if err := s.checkStaged(ctx, id.TenantID, it); err != nil {
 			return nil, false, err
 		}
-		role, source, conf := documents.RoleUnknown, documents.RoleClaim, 0.0
-		switch {
-		case it.Role != nil:
+		role, conf := claimRole(prof, it.Upload.Name, it.Upload.MediaType)
+		source := documents.RoleClaim
+		if it.Role != nil {
 			if !prof.HasRole(*it.Role) {
 				return nil, false, errcode.New(errcode.RoleNotInTaxonomy, "")
 			}
 			role, source, conf = *it.Role, documents.RolePerson, 1
-		default:
-			if r, ok := prof.RoleFor(it.Upload.Name, it.Upload.MediaType); ok {
-				role, conf = r, 0.5
-			}
 		}
 		name := it.Upload.Name
 		drafts[i] = documents.Version{
@@ -145,7 +142,7 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 			return idempotency.Result{}, errcode.New(errcode.TenderClosed, "")
 		}
 		for i, v := range drafts {
-			out, dup, err := s.insert(ctx, id, t, v, items[i].ReplacesDocumentID)
+			out, dup, err := s.insert(ctx, person(id), id.RequestID, t, v, items[i].ReplacesDocumentID)
 			if err != nil {
 				return idempotency.Result{}, err
 			}
@@ -175,11 +172,25 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 	return recorded, replayed, nil
 }
 
+// claimRole is the role the profile's file name and format rules give, or unknown (§7.2.2 step 4).
+func claimRole(prof profile.Profile, name, mediaType string) (string, float64) {
+	if r, ok := prof.RoleFor(name, mediaType); ok {
+		return r, 0.5
+	}
+	return documents.RoleUnknown, 0
+}
+
+func person(id identity.Identity) evidence.Actor {
+	return evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}
+}
+
 // insert writes one version in the recording transaction (§7.2.2 steps 5 to 11).
-func (s *Documents) insert(ctx context.Context, id identity.Identity, t lifecycle.Tender, v documents.Version, replaces *uuid.UUID) (documents.Version, bool, error) {
+func (s *Documents) insert(ctx context.Context, actor evidence.Actor, traceID string, t lifecycle.Tender, v documents.Version,
+	replaces *uuid.UUID,
+) (documents.Version, bool, error) {
 	v.ReceivedAt = s.now()
 	if replaces != nil {
-		next, exists, err := s.store.NextVersionNo(ctx, id.TenantID, t.ID, *replaces)
+		next, exists, err := s.store.NextVersionNo(ctx, t.TenantID, t.ID, *replaces)
 		if err != nil {
 			return v, false, err
 		}
@@ -188,7 +199,7 @@ func (s *Documents) insert(ctx context.Context, id identity.Identity, t lifecycl
 		}
 		v.DocumentID, v.VersionNo = *replaces, next
 	}
-	orig, err := s.store.LiveOriginal(ctx, id.TenantID, t.ID, v.ContentHash)
+	orig, err := s.store.LiveOriginal(ctx, t.TenantID, t.ID, v.ContentHash)
 	dup := err == nil && v.ArchiveExpansion == nil
 	switch {
 	case dup:
@@ -200,7 +211,7 @@ func (s *Documents) insert(ctx context.Context, id identity.Identity, t lifecycl
 	out, inserted, err := s.store.Insert(ctx, v)
 	if err != nil || !inserted {
 		if err == nil {
-			out, err = s.store.Get(ctx, id.TenantID, v.ID)
+			out, err = s.store.Get(ctx, t.TenantID, v.ID)
 		}
 		return out, false, err
 	}
@@ -211,8 +222,8 @@ func (s *Documents) insert(ctx context.Context, id identity.Identity, t lifecycl
 		facts["duplicate_of_id"] = orig.ID
 	}
 	if _, err := s.evidence.Append(ctx, evidence.Draft{
-		ID: s.newID(), TenantID: id.TenantID, ChainKey: t.ID, OccurredAt: s.now(), EntryType: entry,
-		Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, Payload: facts, TraceID: id.RequestID,
+		ID: s.newID(), TenantID: t.TenantID, ChainKey: t.ID, OccurredAt: s.now(), EntryType: entry,
+		Actor: actor, Payload: facts, TraceID: traceID,
 	}); err != nil {
 		return out, false, err
 	}

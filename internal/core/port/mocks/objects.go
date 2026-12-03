@@ -117,6 +117,21 @@ func (mr *MockObjectStoreMockRecorder) Get(ctx, key, versionID any) *gomock.Call
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Get", reflect.TypeOf((*MockObjectStore)(nil).Get), ctx, key, versionID)
 }
 
+// GetRange mocks base method.
+func (m *MockObjectStore) GetRange(ctx context.Context, key, versionID string, offset, length int64) ([]byte, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetRange", ctx, key, versionID, offset, length)
+	ret0, _ := ret[0].([]byte)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetRange indicates an expected call of GetRange.
+func (mr *MockObjectStoreMockRecorder) GetRange(ctx, key, versionID, offset, length any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetRange", reflect.TypeOf((*MockObjectStore)(nil).GetRange), ctx, key, versionID, offset, length)
+}
+
 // Head mocks base method.
 func (m *MockObjectStore) Head(ctx context.Context, key string) (port.ObjectInfo, error) {
 	m.ctrl.T.Helper()

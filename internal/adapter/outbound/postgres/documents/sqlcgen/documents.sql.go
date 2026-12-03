@@ -35,6 +35,41 @@ func (q *Queries) AdvanceEncryptionPart(ctx context.Context, arg AdvanceEncrypti
 	return err
 }
 
+const claimArchiveExpansions = `-- name: ClaimArchiveExpansions :many
+SELECT tenant_id::uuid AS tenant_id, document_version_id::uuid AS document_version_id
+FROM claim_archive_expansions($1::int, make_interval(secs => $2::int))
+`
+
+type ClaimArchiveExpansionsParams struct {
+	Batch        int32 `db:"batch"`
+	LeaseSeconds int32 `db:"lease_seconds"`
+}
+
+type ClaimArchiveExpansionsRow struct {
+	TenantID          uuid.UUID `db:"tenant_id"`
+	DocumentVersionID uuid.UUID `db:"document_version_id"`
+}
+
+func (q *Queries) ClaimArchiveExpansions(ctx context.Context, arg ClaimArchiveExpansionsParams) ([]ClaimArchiveExpansionsRow, error) {
+	rows, err := q.db.Query(ctx, claimArchiveExpansions, arg.Batch, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimArchiveExpansionsRow{}
+	for rows.Next() {
+		var i ClaimArchiveExpansionsRow
+		if err := rows.Scan(&i.TenantID, &i.DocumentVersionID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimDocumentEncryptions = `-- name: ClaimDocumentEncryptions :many
 
 SELECT tenant_id::uuid AS tenant_id, document_version_id::uuid AS document_version_id

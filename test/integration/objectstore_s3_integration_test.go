@@ -83,6 +83,9 @@ func TestMultipartUploadCopyGetAndDelete(t *testing.T) {
 	require.NoError(t, err)
 	_ = r.Close()
 	assert.Equal(t, append(part1, []byte("tail")...), got)
+	span, err := s.GetRange(ctx, key, version, 5<<20-2, 4)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("aata"), span, "a range read crosses the parts")
 
 	moved := key + "-moved"
 	info, err := s.Copy(ctx, key, version, moved)

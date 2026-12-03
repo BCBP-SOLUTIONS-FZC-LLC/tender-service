@@ -79,6 +79,20 @@ func (s *Store) Get(ctx context.Context, key, versionID string) (io.ReadCloser, 
 	return out.Body, nil
 }
 
+func (s *Store) GetRange(ctx context.Context, key, versionID string, offset, length int64) ([]byte, error) {
+	rng := fmt.Sprintf("bytes=%d-%d", offset, offset+length-1)
+	in := &s3.GetObjectInput{Bucket: &s.cfg.DocumentBucket, Key: &key, Range: &rng}
+	if versionID != "" {
+		in.VersionId = &versionID
+	}
+	out, err := s.client.GetObject(ctx, in)
+	if err != nil {
+		return nil, classify(err)
+	}
+	defer func() { _ = out.Body.Close() }()
+	return io.ReadAll(out.Body)
+}
+
 func (s *Store) CopyFromIntake(ctx context.Context, intakeKey, key string) (port.ObjectInfo, error) {
 	return s.copy(ctx, s.cfg.IntakeBucket+"/"+intakeKey, key)
 }

@@ -113,3 +113,45 @@ func TestReaderSmallReads(t *testing.T) {
 	_, err = r.Read(b)
 	assert.Equal(t, io.EOF, err)
 }
+
+func TestReaderAt(t *testing.T) {
+	plain := make([]byte, 2*PartSize+100)
+	_, _ = rand.Read(plain)
+	sealed := sealAll(t, testKey(), plain)
+	reads := 0
+	ra := NewReaderAt(testKey(), int64(len(plain)), func(off, n int64) ([]byte, error) {
+		reads++
+		return sealed[off : off+n], nil
+	})
+	tests := []struct {
+		name     string
+		off, len int64
+	}{
+		{"inside the first part", 10, 100},
+		{"across a part boundary", PartSize - 50, 100},
+		{"the short last part", 2*PartSize + 10, 90},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := make([]byte, tt.len)
+			n, err := ra.ReadAt(got, tt.off)
+			require.NoError(t, err)
+			assert.Equal(t, int(tt.len), n)
+			assert.Equal(t, plain[tt.off:tt.off+tt.len], got)
+		})
+	}
+
+	got := make([]byte, 200)
+	n, err := ra.ReadAt(got, int64(len(plain))-100)
+	assert.ErrorIs(t, err, io.EOF)
+	assert.Equal(t, 100, n, "a read past the end returns what is there")
+
+	before := reads
+	_, err = ra.ReadAt(make([]byte, 10), 2*PartSize+20)
+	require.NoError(t, err)
+	assert.Equal(t, before, reads, "the open part is kept")
+
+	sealed[5] ^= 1
+	_, err = NewReaderAt(testKey(), int64(len(plain)), func(off, n int64) ([]byte, error) { return sealed[off : off+n], nil }).ReadAt(got, 0)
+	assert.ErrorIs(t, err, ErrTampered)
+}

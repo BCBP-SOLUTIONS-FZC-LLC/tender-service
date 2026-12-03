@@ -89,7 +89,7 @@ func (s *Versions) appendText(ctx context.Context, id identity.Identity, entryID
 	}
 	_, err := s.evidence.Append(ctx, evidence.Draft{
 		ID: entryID, TenantID: id.TenantID, ChainKey: chain, OccurredAt: s.now(), EntryType: entry,
-		Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, Payload: facts, TraceID: id.RequestID, Text: text,
+		Actor: person(id), Payload: facts, TraceID: id.RequestID, Text: text,
 	})
 	return err
 }

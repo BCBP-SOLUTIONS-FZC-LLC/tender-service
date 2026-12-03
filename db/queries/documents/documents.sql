@@ -230,6 +230,10 @@ UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = sq
                             ingest_failure_count = ingest_failure_count + 1
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND ingest_state = 'received';
 
+-- name: ClaimArchiveExpansions :many
+SELECT tenant_id::uuid AS tenant_id, document_version_id::uuid AS document_version_id
+FROM claim_archive_expansions(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
+
 -- name: ExpandedEntryExists :one
 SELECT EXISTS (SELECT 1 FROM document_version
                WHERE tenant_id = sqlc.arg(tenant_id) AND archive_version_id = sqlc.arg(archive_version_id)

@@ -152,7 +152,7 @@ func (r *Roles) version(ctx context.Context, id identity.Identity, tenderID, doc
 func (r *Roles) append(ctx context.Context, id identity.Identity, tenderID uuid.UUID, entryType string, facts map[string]any) error {
 	_, err := r.evidence.Append(ctx, evidence.Draft{
 		ID: r.newID(), TenantID: id.TenantID, ChainKey: tenderID, OccurredAt: r.now(), EntryType: entryType,
-		Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, Payload: facts, TraceID: id.RequestID,
+		Actor: person(id), Payload: facts, TraceID: id.RequestID,
 	})
 	return err
 }

@@ -25,6 +25,7 @@ type ObjectStore interface {
 	PresignPut(ctx context.Context, key, sha256Base64 string, size int64, ttl time.Duration) (PresignedPut, error)
 	Head(ctx context.Context, key string) (ObjectInfo, error)
 	Get(ctx context.Context, key, versionID string) (io.ReadCloser, error)
+	GetRange(ctx context.Context, key, versionID string, offset, length int64) ([]byte, error)
 	CopyFromIntake(ctx context.Context, intakeKey, key string) (ObjectInfo, error)
 	Copy(ctx context.Context, srcKey, srcVersionID, key string) (ObjectInfo, error)
 	Delete(ctx context.Context, key, versionID string) error
