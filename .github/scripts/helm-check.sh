@@ -104,6 +104,6 @@ if [ "${FAILED}" -ne 0 ]; then
 fi
 
 echo ""
-echo "  ✔  helm check passed: alert rules copy | lint dev, staging, prod | base | base+dev | base+staging | base+prod | base+prod+phase2"
+echo "  ✔  helm check passed: lint dev, staging, prod | base | base+dev | base+staging | base+prod | base+prod+phase2"
 echo "  ⚠  CRD schema coverage: ServiceMonitor, PrometheusRule, AuthorizationPolicy,"
 echo "     VirtualService, DestinationRule were SKIPPED (-ignore-missing-schemas)."

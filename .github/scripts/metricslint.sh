@@ -8,7 +8,10 @@
 #      METRICS_SCRAPE_PKG and METRICS_SCRAPE_TEST name the test that records
 #      one sample on every collector and writes the scrape to
 #      $METRICS_SCRAPE_OUT, so every label set is validated.
-#   2. refs:  alert rules, recording rules and runbooks under deploy/ and
+#   2. inventory: every service metric of the scrape, with its labels, is
+#      listed in docs/observability/metric-registry.md
+#      (.github/scripts/metrics-inventory.py --check).
+#   3. refs:  alert rules, recording rules and runbooks under deploy/ and
 #      docs/ for legacy or unregistered metric names.
 set -euo pipefail
 
@@ -47,6 +50,12 @@ if [ "$check_rc" -ne 0 ]; then
   exit 1
 fi
 echo "metricslint check passed."
+
+# Every service metric the scrape holds, with its labels, is listed in the registry document.
+gincommon_dir=$(go list -m -f '{{.Dir}}' github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2)
+gincommon_version=$(go list -m -f '{{.Version}}' github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2)
+python3 .github/scripts/metrics-inventory.py "$gincommon_dir/internal/obsregistry/registry.json" \
+  "$work/scrape.txt" "$gincommon_version" --check docs/observability/metric-registry.md
 
 "$work/metricslint" refs deploy docs
 echo "metricslint refs passed."

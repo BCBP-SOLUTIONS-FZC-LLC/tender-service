@@ -1,31 +1,277 @@
 # tender-service
 
-Tendering business service. It covers:
+The Go service at the centre of the Tender subsystem. It holds each Tender from receipt to its final state, the documents and Key Tender Information, the bid's Deliverables and their review, the sealed decisions and artifacts, the procurement registers and the commercial records, with one evidence chain per Tender. Its design is the Tender Service LLD, version 0.3, in [docs/lld/tender_service.md](docs/lld/tender_service.md).
 
-- the Tender lifecycle;
-- document custody;
-- Key Tender Information;
-- Sections, with approval and signing;
-- the workflow orchestration of each bid.
+## Mental model
 
-The design is the Tender Service LLD, version 0.3, in [docs/lld/tender_service.md](docs/lld/tender_service.md). Open questions about it are in [docs/questions.md](docs/questions.md). The code layout is described in [ARCHITECTURE.md](ARCHITECTURE.md).
+- A **Tender** moves through the states of LLD §2.1. Each move is one database transaction that also appends an evidence entry and enqueues an event.
+- A Tender's bid work runs in **Stages**, each bound to a workflow of the Workflow Engine (LLD §2.2).
+- Every write appends to the Tender's **evidence chain**, a hash chain that integrity jobs verify (LLD §2.16, §10.5).
+- **Events** leave through the transactional outbox and reach consumers through the `tender-events` SNS topic. Inbound events arrive on SQS queues and are deduplicated in the inbox (LLD §6).
+- **Tenants** are isolated by row-level security on every tenant-scoped table (LLD §3.2).
+- The service ships in **release phases** (LLD §1.3). A build serves the routes, jobs and peers of its phase and earlier phases.
 
-## Getting started
+## Why this service exists
 
-Needs Go 1.26 or later, Docker, and `sqlc` 1.31.
+A bid passes through many hands and several services. The Tender Service is the one record of what happened to each Tender, who did it and in what order, with sealed artifacts and an evidence chain that a tenant can rely on in a dispute. It keeps the lifecycle, the documents, the authoring and the sealing in one transaction boundary, so a state change and its evidence never diverge (Tender HLD §4.2).
+
+## Contents
+
+- [Private module access](#private-module-access)
+- [Quick start](#quick-start)
+- [Local development](#local-development)
+- [Project layout](#project-layout)
+- [Architecture](#architecture)
+- [API overview](#api-overview)
+- [Input validation](#input-validation)
+- [Errors](#errors)
+- [Integrating with other services](#integrating-with-other-services)
+- [Configuration](#configuration)
+- [Environment variables](#environment-variables)
+- [Cross-service dependencies](#cross-service-dependencies)
+- [Docker](#docker)
+- [Deployment](#deployment)
+- [Observability](#observability)
+- [Security](#security)
+- [Testing](#testing)
+- [CI](#ci)
+- [Versioning and releases](#versioning-and-releases)
+- [Out of scope](#out-of-scope)
+- [Contributing](#contributing)
+- [License / ownership](#license--ownership)
+- [See also](#see-also)
+
+## Private Module Access
+
+The platform libraries (`platform-gincommon`, `platform-pgcommon`, `platform-events`) are private modules of the `BCBP-SOLUTIONS-FZC-LLC` organisation. The Makefile exports `GOPRIVATE` and `GONOSUMDB` for them. Git needs a token with read access to the organisation's repositories:
 
 ```sh
-make setup       # create .env from .env-example and install the git hooks
-make docker-up   # PostgreSQL 18, PgBouncer, Valkey, the AWS emulator, MinIO, OpenBao
-make dev-secrets # write the local secret files .env points at
-make run         # apply the migrations, then start the server
+git config --global url."https://x-access-token:${GO_PRIVATE_TOKEN}@github.com/".insteadOf "https://github.com/"
 ```
 
-## Checks
+The Docker build reads the same token as the build secret `go_private_token`. CI reads it from the `GO_PRIVATE_TOKEN` secret.
+
+## Quick start
+
+Needs Go 1.26 or later, Docker, and `sqlc` 1.31.1 (the version that generated the committed query code).
 
 ```sh
-make check          # format, vet, lint, architecture lint, sqlc drift, unit tests
-make test-postgres  # the database suite on PostgreSQL 18 (Docker)
-make ci             # the full CI gate
-make help           # every target
+make setup       # copy .env-example to .env and install the git hooks
+make docker-up   # PostgreSQL 18, PgBouncer, Valkey, the AWS emulator, MinIO, OpenBao, the timestamp server, the Pushgateway
+make dev-secrets # write the secret files under .secrets/ that .env points at
+make run         # apply the migrations, then start the API on port 8080
 ```
+
+`curl localhost:8080/readyz` answers once the database is reachable.
+
+## Local development
+
+| Task | Command |
+| :--- | :--- |
+| Before a commit | `make check`: format, vet, lint, architecture lint, sqlc drift, unit tests |
+| Database tests | `make test-postgres` (Docker) |
+| Full CI gate | `make ci` |
+| Regenerate query code | `make sqlc` |
+| Regenerate port mocks | `make mocks` |
+| Apply migrations only | `make migrate` |
+| Stop the stack | `make docker-down` |
+| Every target | `make help` |
+
+- The git hooks run `fmt-check`, `vet` and `lint` before a commit, and `test-unit` and `arch-lint` before a push.
+- `.env` is loaded by the Makefile, so no value in it may contain `$`.
+- The worker and the reconciler run with `go run ./cmd/worker` and `go run ./cmd/reconciler --job <name>` after loading `.env`.
+- The full stack with the peer services is the `tender` profile of the `workflow-local-stack` repository.
+
+## Project layout
+
+```
+cmd/server/        the API (Deployment tender-service)
+cmd/worker/        loops, consumers, outbox relay, gauges (Deployment tender-worker)
+cmd/reconciler/    one CronJob run per invocation, --job <name>
+cmd/migrate/       the migration Job
+cmd/internal/      start-up and shutdown shared by the binaries
+internal/config/   every variable of LLD §17.7
+internal/core/     domain, ports and services, per module
+internal/adapter/  inbound HTTP; outbound PostgreSQL, cache and peer clients
+api/               openapi.yaml and asyncapi.yaml
+db/                migrations and sqlc queries per module
+deploy/helm/       the chart, with the alert rules in files/
+docs/lld/          the LLD, a copy of the design repository
+docs/architecture/ workloads, modules and boundaries
+docs/observability/ metric registry and runbooks
+test/postgres/     database tests on PostgreSQL 18
+```
+
+## Architecture
+
+The service is one module with four binaries and six modules: Lifecycle (with the evidence log), Documents, Authoring, Sealing, Procurement and Commercial. Each module follows the same ports-and-adapters layout, and a module reaches another only through its ports. `.go-arch-lint.yml` enforces the boundaries.
+
+- [ARCHITECTURE.md](ARCHITECTURE.md): binaries, layout, shared packages, test tiers
+- [docs/architecture/README.md](docs/architecture/README.md): workloads of LLD §17.6, modules and phases of LLD §1.3
+
+## API overview
+
+`api/openapi.yaml` holds 199 operations on 160 paths.
+
+| Class | Prefix | Caller | Identity |
+| :--- | :--- | :--- | :--- |
+| User routes | `/api/v1` | The gateway, for a person | `x-user-id`, `x-tenant-id`, `x-tenant-roles` and the claims headers of LLD §5.1.1 |
+| Internal routes | `/api/v1/internal` | Other services over the mesh | The system caller (`iam-system`) and an admitted mesh principal (LLD §12.9) |
+| Probes | `/healthz`, `/readyz` | Kubernetes | None |
+| Metrics | `/metrics` on port 9090 | Prometheus | None |
+
+- Each route names its release phase. A route of a later phase than the build's is absent.
+- A CronJob whose logic is not built yet exits with `job is not built` ([cmd/reconciler/main.go](cmd/reconciler/main.go)).
+- Six routes require a recent sign-in through `x-auth-time` (LLD §12.8).
+- Module routes are registered in [service_routes.go](internal/adapter/inbound/http/service_routes.go) as each module is built. The probes and the metrics endpoint are built; most business routes are not built yet.
+
+## Input validation
+
+- A JSON body must be `application/json` and at most 1 MB (LLD §12.10). An unknown field, a second JSON value or trailing data is refused.
+- Text fields must be valid UTF-8 with no NUL or control character, within each field's length.
+- Identity headers are checked before the platform library's protected chain, so a refusal carries the codes of LLD §12.4.
+- An internal route refuses a request whose `x-tenant-id` differs from the tenant in its path.
+- `Idempotency-Key` holds at most 255 characters (LLD §10.3).
+
+The checks are in [request.go](internal/adapter/inbound/http/request.go) and [identity.go](internal/adapter/inbound/http/identity.go).
+
+## Errors
+
+Every error is an RFC 9457 problem built by the platform HTTP library.
+
+- The type URI is `https://errors.company.com/tender/<code>`, with the code in lower case and `-` for `_`.
+- The catalogue holds 253 codes, one per row of LLD Appendix A, in [internal/core/domain/errcode](internal/core/domain/errcode). A test checks the catalogue against the LLD.
+- A validation failure lists each field in `validationErrors`.
+- A `500` carries no detail and no extension member.
+- A `429`, and a `503` that carries a retry interval, set `Retry-After`.
+
+## Integrating with other services
+
+- **Events out.** The service publishes to the `tender-events` SNS topic through the outbox, ordered per Tender. Payloads are in `api/asyncapi.yaml` and are registered in the `tender-events` Glue schema registry. The outbox relay is not built yet.
+- **Events in.** The worker consumes the SQS queues of LLD §6.3.1 (Workflow Engine, Org & Membership, the LLM subsystem, Entitlements, service accounts, Domain Profile, Company Records). Each message is claimed once in the inbox. The consumers are not built yet.
+- **Internal routes.** A service calls `/api/v1/internal` over the mesh as the system caller. Each route names its admitted callers in the route table and in the chart's authorization policy.
+
+## Configuration
+
+Configuration comes from environment variables, read and validated per workload by [internal/config](internal/config). Secrets come from mounted files named by `*_FILE` variables (LLD §17.8). A missing required variable stops the process at start with an error that names it. `config.DeployedPhase` is a build constant.
+
+## Environment variables
+
+[.env-example](.env-example) lists every variable a local run needs, grouped and commented. LLD §17.7 is the full reference with defaults.
+
+| Group | Examples |
+| :--- | :--- |
+| Process and telemetry | `APP_ENV`, `SERVICE_NAME`, `OBSERVABILITY_DOMAIN`, `HTTP_PORT`, `METRICS_PORT`, `LOG_LEVEL`, `OTEL_EXPORTER_OTLP_ENDPOINT` |
+| Database | `DATABASE_URL_FILE`, `LOOP_DATABASE_URL_FILE`, `SYSTEM_DATABASE_URL_FILE`, `OUTBOX_RELAY_DATABASE_URL_FILE`, `MIGRATION_DATABASE_URL_FILE`, `PG_BOUNCER_MODE` |
+| Cache | `VALKEY_ADDR`, `VALKEY_PASSWORD_FILE` |
+| Events | `TENDER_EVENTS_TOPIC_ARN`, `SCHEMA_REGISTRY_NAME`, `QUEUE_URL_*` |
+| Object storage | `DOCUMENT_BUCKET`, `ARTIFACT_BUCKET`, `INTAKE_STAGING_BUCKET` |
+| Keys and timestamps | `OPENBAO_ADDR`, `TRANSIT_MOUNT`, `TSA_URL`, `TSA_TRUST_BUNDLE_FILE` |
+| Peers | `<PEER>_BASE_URL`, such as `WORKFLOW_EXECUTION_BASE_URL` and `TENDER_ACL_BASE_URL` |
+
+## Cross-service dependencies
+
+| Dependency | Used for | LLD |
+| :--- | :--- | :--- |
+| PostgreSQL 18 through PgBouncer | Every table, the outbox and the inbox | §3, §17.1.2 |
+| Valkey | Caches, idempotency hints and rate-limit counters | §11 |
+| SNS, SQS and the Glue schema registry | Events out and in | §6, §17.1.3 |
+| S3 with object lock | Documents and sealed artifacts | §16.15 |
+| OpenBao transit engine | Erasure and sealing keys | §16.16 |
+| RFC 3161 timestamp service | Timestamps on sealed artifacts | §16.17 |
+| Workflow Engine | Stage workflows, tasks and approvals | §16.2 |
+| Tender ACL Service | Grants on restricted Tenders | §16.3 |
+| IAM: Org & Membership, User Profile, Token Service, Catalog, Entitlements, Delegation | Departments, signatures, tokens, plans, delegations | §16.4 to §16.9, §16.18 |
+| LLM subsystem | Retrieval, generation and ingestion | §16.10, §16.11 |
+| Domain Profile Service | The tenant's domain profile | §16.12 |
+| Company Records and Tender Reporting services | Phase 2 copies and the reporting export | §16.19, §16.20 |
+
+Readiness depends on the database only. A peer outage degrades the routes that need that peer (LLD §16.1.5).
+
+## Docker
+
+- [Dockerfile](Dockerfile) builds one image holding `/server`, `/worker`, `/reconciler` and `/migrate`, on a distroless base. Every base image is pinned by digest, tracked in `.docker-digests`.
+- The build needs the secret `go_private_token`: `docker build --secret id=go_private_token,src=<token-file> .`
+- [docker-compose.yml](docker-compose.yml) runs the local dependencies only. The service runs on the host. Host ports are offset so the IAM stacks can run beside it: PostgreSQL 5442, PgBouncer 6442, Valkey 6382, the AWS emulator 4568, MinIO 9002, OpenBao 8202, the timestamp server 3004, the Pushgateway 9092.
+
+## Deployment
+
+- The chart is [deploy/helm/tender-service](deploy/helm/tender-service), with values for `dev`, `staging` and `prod`.
+- It deploys the API and worker Deployments, one CronJob per reconciler job, the migration Job as a pre-install and pre-upgrade hook, the service monitor, the PrometheusRule, network policies and the mesh authorization policies.
+- The chart requires a digest-pinned image.
+- `make helm-check` lints the chart and validates the rendered manifests for every environment.
+- Deployment steps are in the Tender deployment notes in the design repository.
+
+## Observability
+
+- Logs, metrics and traces go through `platform-gincommon`. Metrics are served on port 9090.
+- [docs/observability/README.md](docs/observability/README.md) describes the tiers and the checks.
+- [docs/observability/metric-registry.md](docs/observability/metric-registry.md) lists every metric. The service metrics are not built yet.
+- [docs/runbooks.md](docs/runbooks.md) indexes the runbooks by alert.
+- The alert rules ship in the chart and are tested with `make alerts-check`.
+
+## Security
+
+- Tenant isolation is row-level security on `app.tenant_id`, set transaction-local by the database library from the verified identity.
+- Each pool logs in as its own role and refuses to start when the connected role differs (LLD §17.2 rule 3).
+- Secrets are read from mounted files named by the `*_FILE` variables (LLD §17.8).
+- The image is scanned by Trivy, signed with Cosign, and carries an SBOM and build provenance.
+- Report a vulnerability through [.github/SECURITY.md](.github/SECURITY.md).
+
+## Testing
+
+| Tier | Command | Needs |
+| :--- | :--- | :--- |
+| Unit | `make test-unit` | Nothing |
+| Database | `make test-postgres` | Docker; PostgreSQL 18 through testcontainers |
+| Integration | `make test-integration` | Docker |
+| End to end | `make test-e2e` | Docker |
+| All tiers with race and coverage | `make test-ci` | Docker |
+
+- Unit tests sit beside the code. The database tests are in `test/postgres` with the `integration` tag.
+- The integration and end-to-end suites have no tests yet.
+- Every package under `internal/` must reach 95% coverage, generated code excepted (`make cover-check-pkg`).
+
+## CI
+
+`.github/workflows/ci.yml` runs on every pull request and every push to `main`.
+
+| Job | Runs |
+| :--- | :--- |
+| Validate / Test | Every test tier with the race detector, merged coverage, the per-package and total coverage gates, the end-to-end tier, the architecture lint |
+| Validate / Quality | Format, tidy, vet, lint, the platform guards, actionlint, sqlc drift, `govulncheck`, Dockerfile pins, alert rules, metrics lint, Helm, design sync, event schema validation |
+| Build image | Hadolint, then the image build into the cache |
+| Trivy | The image scan, with SARIF upload |
+| Push | On `main` only: push, sign, SBOM and provenance |
+| PR summary | One comment with each job's result and the total coverage |
+
+Other workflows: `changelog-check.yml` (a code change needs a `CHANGELOG.md` entry), `schema-registry.yml` (registers the event schemas), `schema-prune.yml` (monthly orphan report), `schema-health-quarterly.yml` (lifecycle and version review), `release.yml` (tagged releases).
+
+## Versioning and releases
+
+- The service follows semantic versioning on `api/openapi.yaml` and `api/asyncapi.yaml` ([VERSIONING.md](VERSIONING.md)).
+- A tag `vMAJOR.MINOR.PATCH` runs `release.yml`: both validation workflows, the schema registration check, then the signed image and the GitHub Release.
+- The release notes are the tag's section of [CHANGELOG.md](CHANGELOG.md), and a tag without a section fails.
+- No release has been tagged yet.
+
+## Out of scope
+
+- The Tender HLD and the other Tender services: Company Records, Tender Reporting, Domain Profile.
+- Identity and access, which belong to IAM and the gateway.
+- Workflow execution, which belongs to the Workflow Engine.
+- Mail intake and notifications, which belong to their own services (phase 3).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License / ownership
+
+Private and proprietary to BCBP Solutions, with no `LICENSE` file. Code owners are listed in [.github/CODEOWNERS](.github/CODEOWNERS).
+
+## See also
+
+- [docs/lld/tender_service.md](docs/lld/tender_service.md): the design, a copy of `tender-hld-docs/LLD/tender_service`
+- [ARCHITECTURE.md](ARCHITECTURE.md), [docs/architecture/README.md](docs/architecture/README.md)
+- [docs/observability/README.md](docs/observability/README.md)
+- [CHANGELOG.md](CHANGELOG.md), [VERSIONING.md](VERSIONING.md)

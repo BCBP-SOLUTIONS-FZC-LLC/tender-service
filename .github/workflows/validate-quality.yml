@@ -1,7 +1,8 @@
 # Reusable workflow — quality gate (LLD §17.5).
-# fmt · tidy · vet · lint · sqlc · vuln-check · Dockerfile pins · alert rules
-# (promtool) · metrics lint · Helm (lint + template + kubeconform) · design
-# sync with the design repository · event schema validation.
+# fmt · tidy · vet · lint · platform-library guards · actionlint · sqlc ·
+# vuln-check · Dockerfile pins · alert rules (promtool) · metrics lint · Helm
+# (lint + template + kubeconform) · design sync with the design repository ·
+# event schema validation.
 # Called by ci.yml and release.yml. Gates push and release.
 name: Validate / Quality
 
@@ -21,7 +22,9 @@ permissions:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
   PROMETHEUS_VERSION: '3.7.3'
-  SQLC_VERSION: '1.30.0'
+  # The version that generated the committed sqlcgen code; sqlc diff compares
+  # the version header too.
+  SQLC_VERSION: '1.31.1'
 
 jobs:
   quality:
@@ -101,6 +104,28 @@ jobs:
       - name: Lint
         run: make lint
 
+      # Source scans behind the platform-library rules of LLD §17.1 rule 1.
+      # They complement golangci-lint's depguard and forbidigo rules with plain
+      # scans that survive a linter upgrade. .claude/hooks/guard-invariants.sh
+      # blocks the same violations at edit time.
+      - name: Database access only through platform-pgcommon
+        run: bash .github/scripts/check-database-access.sh
+
+      - name: Events only through platform-events
+        run: bash .github/scripts/check-forbidden-events-bypass.sh
+
+      - name: Events seams in one place
+        run: bash .github/scripts/check-events-platform.sh
+
+      - name: No hand-written outbox writes
+        run: bash .github/scripts/check-outbox-access.sh
+
+      - name: Metric construction and naming
+        run: bash .github/scripts/check-metric-naming.sh
+
+      - name: Lint GitHub Actions workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
       - name: Set up sqlc
         uses: sqlc-dev/setup-sqlc@v4
         with:
@@ -166,6 +191,10 @@ jobs:
           persist-credentials: false
           token: ${{ secrets.CI_REPO_READ_TOKEN || secrets.GO_PRIVATE_TOKEN }}
 
+      - name: Design sync check script tests
+        run: bash .github/scripts/design-sync-check_test.sh
+
+      # The pairs are listed in .github/scripts/design-sync.manifest.
       - name: Design sync check
         run: make design-sync-check DESIGN_DIR="$GITHUB_WORKSPACE/.design/LLD/tender_service"
 

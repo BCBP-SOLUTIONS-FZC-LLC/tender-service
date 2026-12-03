@@ -43,6 +43,8 @@ help:
 	@echo "make arch-lint         enforce .go-arch-lint.yml (layering and module boundaries)"
 	@echo "make sqlc | sqlc-check generate the query code | fail when it is stale"
 	@echo "make mocks | generate  generate the port mocks | sqlc and mocks together"
+	@echo "make platform-guards   the platform-library guard scans CI runs"
+	@echo "make lint-workflows    actionlint over .github/workflows"
 	@echo "make test              unit, postgres and integration tiers"
 	@echo "make test-unit         unit tests only (no Docker)"
 	@echo "make test-postgres     schema, row-level security, trigger and repository tests (Docker)"
@@ -127,7 +129,10 @@ sqlc-check:
 	sqlc diff
 
 # Port mocks: one generated file per port file, never written by hand.
+# Shared ports go to internal/core/port/mocks; a module's ports to
+# internal/core/port/mocks/<module>, package <module>mocks.
 PORT_FILES := $(wildcard internal/core/port/*.go)
+MODULE_PORT_FILES := $(filter-out internal/core/port/mocks/%,$(wildcard internal/core/port/*/*.go))
 
 .PHONY: mocks
 mocks:
@@ -135,6 +140,26 @@ mocks:
 	@for f in $(PORT_FILES); do \
 		$(GO) tool mockgen -source=$$f -destination=internal/core/port/mocks/$$(basename $$f) -package=mocks || exit 1; \
 	done
+	@for f in $(MODULE_PORT_FILES); do \
+		m=$$(basename $$(dirname $$f)); \
+		$(GO) tool mockgen -source=$$f -destination=internal/core/port/mocks/$$m/$$(basename $$f) -package=$${m}mocks || exit 1; \
+	done
+
+.PHONY: platform-guards
+platform-guards:
+	@bash .github/scripts/check-database-access.sh
+	@bash .github/scripts/check-events-platform.sh
+	@bash .github/scripts/check-forbidden-events-bypass.sh
+	@bash .github/scripts/check-outbox-access.sh
+	@bash .github/scripts/check-metric-naming.sh
+
+.PHONY: design-sync-check-test
+design-sync-check-test:
+	@bash .github/scripts/design-sync-check_test.sh
+
+.PHONY: lint-workflows
+lint-workflows:
+	$(GO) run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
 .PHONY: generate
 generate: sqlc mocks
@@ -263,7 +288,7 @@ clean:
 # ---------------------------------------------------------------- gates
 
 .PHONY: check
-check: fmt-check vet lint arch-lint sqlc-check test-unit
+check: fmt-check vet lint arch-lint platform-guards sqlc-check mocks-check test-unit
 
 .PHONY: ci
-ci: tidy fmt-check vet lint arch-lint sqlc-check test-ci cover-check-pkg alerts-check build
+ci: tidy fmt-check vet lint arch-lint platform-guards sqlc-check mocks-check test-ci cover-check-pkg alerts-check build

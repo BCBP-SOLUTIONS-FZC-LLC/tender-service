@@ -42,9 +42,20 @@ coverage.out
 .secrets/
 .go_private_token
 .devflow.json
-.claude/settings.local.json
-CLAUDE.local.md
 .tmp/
+
+# Claude Code project configuration: everything in .claude/ is ignored except
+# the committed Markdown guides, the shared settings, the hooks and the reviewer
+# agents. CLAUDE.local.md holds one developer's machine-specific paths and stays
+# local. settings.local.json stays ignored.
+!.claude/
+.claude/*
+!.claude/*.md
+!.claude/settings.json
+!.claude/hooks/
+!.claude/agents/
+.claude/CLAUDE.local.md
+CLAUDE.local.md
 
 # macOS
 .DS_Store

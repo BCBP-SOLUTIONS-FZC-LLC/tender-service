@@ -1,6 +1,6 @@
 // Command migrate is the Helm pre-install and pre-upgrade hook Job (LLD
-// §17.4): it applies the service's migrations and then the events library's
-// outbox and inbox migrations, over the direct connection of the migration
+// §3.12): it applies the events library's outbox and inbox migrations and
+// then the service's migration, over the direct connection of the migration
 // role read from MIGRATION_DATABASE_URL_FILE.
 package main
 

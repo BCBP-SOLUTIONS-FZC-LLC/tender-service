@@ -220,14 +220,14 @@ jobs:
         with:
           name: sbom-${{ env.RELEASE_TAG }}
 
+      # The CHANGELOG.md section of the tag, then the image digest and how to
+      # verify it. A tag with no CHANGELOG section fails here.
+      - name: Extract release notes
+        env:
+          IMAGE_DIGEST: ${{ needs.docker.outputs.digest }}
+        run: bash .github/scripts/extract-release-notes.sh
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          IMAGE_DIGEST: ${{ needs.docker.outputs.digest }}
-        run: |
-          prerelease=""
-          case "$RELEASE_TAG" in *-*) prerelease="--prerelease" ;; esac
-          # shellcheck disable=SC2016 # backticks are Markdown, not expansions
-          notes=$(printf 'Image: `%s@%s`\n\nVerify with `cosign verify` and `cosign verify-attestation --type cyclonedx` (keyless, GitHub OIDC).\n' "$IMAGE_NAME" "$IMAGE_DIGEST")
-          gh release create "$RELEASE_TAG" sbom.cyclonedx.json \
-            --title "$RELEASE_TAG" --notes "$notes" $prerelease --verify-tag
+        run: bash .github/scripts/create-github-release.sh

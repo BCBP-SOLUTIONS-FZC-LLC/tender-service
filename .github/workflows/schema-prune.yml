@@ -1,0 +1,127 @@
+# Prunes orphaned schemas from the tender-events Glue schema registry: a schema
+# registered in Glue whose event the Tender Service no longer produces.
+#
+# The produced event schemas come from api/asyncapi.yaml (the messages of the
+# tender/events channel), staged under their Glue names by
+# .github/scripts/stage-produced-event-schemas.sh, so schema-gov compares like
+# names. Execute mode archives every version definition under
+# docs/schema-archive/ before it deletes, and commits the archive.
+#
+# Triggers:
+#   schedule (monthly)   → staging, dry run (report only)
+#   workflow_dispatch    → chosen environment, dry run unless dry_run=false
+#
+# Environment secrets: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY. Environment
+# variable AWS_REGION is the switch: unset skips both jobs.
+name: Schema Registry Prune
+
+"on":
+  schedule:
+    - cron: '0 2 1 * *'    # 02:00 UTC on the 1st of each month
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target registry environment'
+        required: true
+        type: choice
+        options: [staging, production]
+        default: staging
+      dry_run:
+        description: 'Dry run: list candidates only, with no deletion and no archive commit'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: schema-prune-${{ inputs.environment || 'staging' }}
+  cancel-in-progress: false
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  REGISTRY_NAME: tender-events
+
+jobs:
+  prune:
+    name: Prune schemas → ${{ inputs.environment || 'staging' }}
+    runs-on: ubuntu-latest
+    if: vars.AWS_REGION != ''
+    environment: ${{ inputs.environment || 'staging' }}
+    timeout-minutes: 20
+    permissions:
+      contents: write    # the archive commit, in execute mode only
+    env:
+      TARGET_ENV: ${{ inputs.environment || 'staging' }}
+      # A scheduled run is always a dry run.
+      EXECUTE: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run == false }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
+
+      - name: Set up Python (schema-gov)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      # Installed from source, as in schema-registry.yml. GO_PRIVATE_TOKEN
+      # authorizes the clone.
+      - name: Install schema-gov (platform-schemagov v0.4.0)
+        env:
+          GO_PRIVATE_TOKEN: ${{ secrets.GO_PRIVATE_TOKEN }}
+        run: pip install --no-cache-dir "git+https://x-access-token:${GO_PRIVATE_TOKEN}@github.com/BCBP-SOLUTIONS-FZC-LLC/platform-schemagov.git@v0.4.0"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6.2.3
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Stage produced schemas
+        run: |
+          rm -rf .tmp/glue-schemas
+          bash .github/scripts/stage-produced-event-schemas.sh .tmp/glue-schemas
+
+      - name: Prune orphaned schemas
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: |
+          execute_flag=()
+          if [ "${EXECUTE}" = "true" ]; then
+            execute_flag=(--execute)
+          fi
+          schema-gov prune \
+            --registry   "${REGISTRY_NAME}" \
+            --env        "${TARGET_ENV}" \
+            --schema-dir .tmp/glue-schemas \
+            --output     "${RUNNER_TEMP}/schema-prune-metrics.json" \
+            "${execute_flag[@]}"
+
+      - name: Commit archived schemas
+        if: env.EXECUTE == 'true'
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add docs/schema-archive/ 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "Nothing to commit: no schema was archived."
+            exit 0
+          fi
+          pruned=$(jq -r '.pruned // 0' "${RUNNER_TEMP}/schema-prune-metrics.json" 2>/dev/null || echo 0)
+          archived=$(jq -r '.archived // 0' "${RUNNER_TEMP}/schema-prune-metrics.json" 2>/dev/null || echo 0)
+          git commit -m "chore(schema-archive): archive ${pruned} retired schema(s), ${archived} version(s) from ${REGISTRY_NAME} (${TARGET_ENV})"
+          for attempt in 1 2 3; do
+            if git push origin HEAD; then
+              echo "Archive committed (attempt ${attempt})."
+              exit 0
+            fi
+            echo "Push rejected (attempt ${attempt}); rebasing on main."
+            git fetch origin main
+            git rebase origin/main || { git rebase --abort; exit 1; }
+          done
+          echo "::error::the archive commit could not be pushed after 3 attempts"
+          exit 1

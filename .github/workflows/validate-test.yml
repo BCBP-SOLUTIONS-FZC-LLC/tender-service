@@ -75,6 +75,10 @@ jobs:
       - name: Coverage gate per package
         run: make cover-check-pkg
 
+      # The total, also reported in the pull request summary.
+      - name: Coverage gate total
+        run: bash .github/scripts/coverage-gate.sh
+
       - name: Upload coverage report
         uses: actions/upload-artifact@v7.0.1
         if: always()

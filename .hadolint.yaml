@@ -1,0 +1,5 @@
+failure-threshold: error
+ignored:
+  - DL3008  # apt-get: pin package versions. The certs stage installs only ca-certificates; the runtime image is distroless
+  - DL3018  # apk: pin package versions. The builder stage installs only git; the runtime image is distroless
+  - DL3059  # multiple RUN instructions. Accepted for layer clarity in the multi-stage build
