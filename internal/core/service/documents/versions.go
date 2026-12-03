@@ -39,13 +39,14 @@ type Versions struct {
 	writes   *write.Runner
 	lease    time.Duration
 	now      func() time.Time
+	crypto   port.Encrypter
 }
 
 func NewVersions(tenders portlc.TenderAccess, store portdoc.Store, writer portdoc.VersionWriter, objects port.ObjectStore,
-	log port.EvidenceLog, out port.Outbox, writes *write.Runner, lease time.Duration,
+	log port.EvidenceLog, out port.Outbox, writes *write.Runner, crypto port.Encrypter, lease time.Duration,
 ) *Versions {
 	return &Versions{tenders: tenders, store: store, writer: writer, objects: objects, evidence: log, outbox: out, writes: writes,
-		lease: lease, now: time.Now}
+		crypto: crypto, lease: lease, now: time.Now}
 }
 
 func (s *Versions) newID() uuid.UUID { return uuid.Must(uuid.NewV7()) }
@@ -76,11 +77,28 @@ func belongs(v documents.Version, err error, tenderID, documentID uuid.UUID) err
 }
 
 func (s *Versions) append(ctx context.Context, id identity.Identity, chain uuid.UUID, entry string, facts map[string]any) error {
+	return s.appendText(ctx, id, s.newID(), chain, entry, facts, nil)
+}
+
+// appendText writes an entry whose free text, the person's reason, sits in the entry-text row (§7.1.0).
+func (s *Versions) appendText(ctx context.Context, id identity.Identity, entryID, chain uuid.UUID, entry string, facts map[string]any,
+	text *evidence.Text,
+) error {
+	if text != nil {
+		facts["text_sha256"] = text.SHA256
+	}
 	_, err := s.evidence.Append(ctx, evidence.Draft{
-		ID: s.newID(), TenantID: id.TenantID, ChainKey: chain, OccurredAt: s.now(), EntryType: entry,
-		Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, Payload: facts, TraceID: id.RequestID,
+		ID: entryID, TenantID: id.TenantID, ChainKey: chain, OccurredAt: s.now(), EntryType: entry,
+		Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, Payload: facts, TraceID: id.RequestID, Text: text,
 	})
 	return err
+}
+
+func (s *Versions) reasonText(ctx context.Context, id identity.Identity, entryID uuid.UUID, reason string) (*evidence.Text, error) {
+	if reason == "" {
+		return nil, nil
+	}
+	return write.EntryText(ctx, s.crypto, id, entryID, map[string]string{"reason": reason})
 }
 
 func (s *Versions) read(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
@@ -90,6 +108,11 @@ func (s *Versions) read(ctx context.Context, tenantID, versionID uuid.UUID) (doc
 // Delete soft-deletes a version with reason person (§7.2.5).
 func (s *Versions) Delete(ctx context.Context, id identity.Identity, key *write.Key, tenderID, documentID, versionID uuid.UUID, reason string) (documents.Version, bool, error) {
 	if _, err := s.authorize(ctx, id, tenderID); err != nil {
+		return documents.Version{}, false, err
+	}
+	entryID := s.newID()
+	text, err := s.reasonText(ctx, id, entryID, reason)
+	if err != nil {
 		return documents.Version{}, false, err
 	}
 	res, replayed, err := s.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
@@ -112,7 +135,7 @@ func (s *Versions) Delete(ctx context.Context, id identity.Identity, key *write.
 		if err != nil {
 			return idempotency.Result{}, err
 		}
-		if err := s.append(ctx, id, tenderID, documents.EntryDeleted, documents.DeletedFacts(deleted, reason)); err != nil {
+		if err := s.appendText(ctx, id, entryID, tenderID, documents.EntryDeleted, documents.DeletedFacts(deleted), text); err != nil {
 			return idempotency.Result{}, err
 		}
 		if err := s.outbox.Enqueue(ctx, deletedEvent(t, deleted)); err != nil {
@@ -211,6 +234,11 @@ func (s *Versions) Move(ctx context.Context, id identity.Identity, key *write.Ke
 	// The new ids follow from the key, so a repeated call after a lease takeover copies to the same object key.
 	newID := uuid.NewSHA1(versionID, []byte(key.Value+targetID.String()))
 	newDocID := uuid.NewSHA1(newID, []byte("document"))
+	entryID := s.newID()
+	text, err := s.reasonText(ctx, id, entryID, reason)
+	if err != nil {
+		return Moved{}, false, err
+	}
 	var draft documents.Version
 	res, replayed, err := s.writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease: s.lease,
@@ -220,7 +248,7 @@ func (s *Versions) Move(ctx context.Context, id identity.Identity, key *write.Ke
 			return err
 		},
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
-			return s.applyMove(ctx, id, tenderID, documentID, versionID, targetID, draft, reason)
+			return s.applyMove(ctx, id, tenderID, documentID, versionID, targetID, draft, entryID, text)
 		},
 	})
 	if err != nil {
@@ -276,7 +304,9 @@ func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documen
 	return nv, err
 }
 
-func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID, documentID, versionID, targetID uuid.UUID, draft documents.Version, reason string) (idempotency.Result, error) {
+func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID, documentID, versionID, targetID uuid.UUID,
+	draft documents.Version, entryID uuid.UUID, text *evidence.Text,
+) (idempotency.Result, error) {
 	ids := []uuid.UUID{tenderID, targetID}
 	slices.SortFunc(ids, func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) })
 	locked := map[uuid.UUID]lifecycle.Tender{}
@@ -312,11 +342,14 @@ func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID
 	if err != nil {
 		return idempotency.Result{}, err
 	}
-	facts := documents.MovedFacts(deleted, target, reason)
-	if err := s.append(ctx, id, tenderID, documents.EntryMoved, facts); err != nil {
+	if err := s.appendText(ctx, id, entryID, tenderID, documents.EntryMoved, documents.MovedFacts(deleted, target), text); err != nil {
 		return idempotency.Result{}, err
 	}
-	if err := s.append(ctx, id, targetID, documents.EntryMoved, facts); err != nil {
+	targetFacts := documents.MovedFacts(deleted, target)
+	if text != nil {
+		targetFacts["text_sha256"] = text.SHA256
+	}
+	if err := s.append(ctx, id, targetID, documents.EntryMoved, targetFacts); err != nil {
 		return idempotency.Result{}, err
 	}
 	events := []port.Event{deletedEvent(src, deleted)}
@@ -371,7 +404,7 @@ func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.K
 		}
 		// A tenant-level library_item version handed to ingestion also enqueues TenderDocumentPurged (§7.2.8 step 5).
 		// Tenant-level documents arrive in release phase 2.
-		if err := s.append(ctx, id, id.TenantID, documents.EntryDeleted, documents.DeletedFacts(purged, "")); err != nil {
+		if err := s.append(ctx, id, id.TenantID, documents.EntryDeleted, documents.DeletedFacts(purged)); err != nil {
 			return idempotency.Result{}, err
 		}
 		if err := s.append(ctx, id, id.TenantID, documents.EntryPurged, documents.PurgedFacts(purged)); err != nil {

@@ -94,7 +94,7 @@ func (s *Grants) Grant(ctx context.Context, id identity.Identity, key *write.Key
 	if g.Reason != nil {
 		fields = map[string]string{"reason": *g.Reason}
 	}
-	text, err := encryptText(ctx, s.crypto, id, entryID, fields)
+	text, err := write.EntryText(ctx, s.crypto, id, entryID, fields)
 	if err != nil {
 		return lifecycle.AccessGrant{}, false, err
 	}

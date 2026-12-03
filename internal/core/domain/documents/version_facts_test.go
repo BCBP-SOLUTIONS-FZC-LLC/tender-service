@@ -42,11 +42,11 @@ func TestVersionFactsFitTheirShapes(t *testing.T) {
 		return evidence.Validate(evidence.Draft{ID: uuid.New(), TenantID: uuid.New(), ChainKey: tender, OccurredAt: due, EntryType: entry,
 			Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: uuid.New()}, Payload: p})
 	}
-	require.NoError(t, draft(EntryDeleted, DeletedFacts(v, "filed in error")))
+	require.NoError(t, draft(EntryDeleted, DeletedFacts(v)))
 	require.NoError(t, draft(EntryRestored, RestoredFacts(v)))
-	require.NoError(t, draft(EntryMoved, MovedFacts(v, moved, "wrong tender")))
+	require.NoError(t, draft(EntryMoved, MovedFacts(v, moved)))
 	require.NoError(t, draft(EntryPurged, PurgedFacts(v)))
-	assert.NotContains(t, DeletedFacts(Version{DeletedReason: &reason, PurgeDueAt: &due}, ""), "tender_id", "a version without a Tender carries no Tender id")
+	assert.NotContains(t, DeletedFacts(Version{DeletedReason: &reason, PurgeDueAt: &due}), "tender_id", "a version without a Tender carries no Tender id")
 	assert.NotContains(t, RestoredFacts(Version{TenderID: &tender}), "duplicate_of_id")
 	assert.Equal(t, tender, DeletedEvent(v)["tender_id"])
 	assert.Equal(t, v.ID, RestoredEvent(v)["document_version_id"])

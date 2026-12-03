@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
@@ -20,6 +21,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
@@ -59,8 +61,10 @@ func newVersionsEnv(t *testing.T) *versionsEnv {
 	pool := tenantPool(t, postgres.RoleApp)
 	bucket := &copyObjects{memObjects: objects}
 	store := pgdoc.NewStore(pool)
+	crypto := mocks.NewMockEncrypter(gomock.NewController(t))
+	crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("vault:v1:test", nil).AnyTimes()
 	vers := svcdoc.NewVersions(svclc.NewGate(tenders), store, store, bucket, pgevidence.NewLog(), postgres.NewOutbox(),
-		write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), time.Minute)
+		write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), crypto, time.Minute)
 	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
 	return &versionsEnv{docs: docs, vers: vers, tenders: tenders, objects: bucket, id: id, ctx: asTenant(id.TenantID)}
 }
@@ -151,6 +155,10 @@ func TestVersionDeleteAndRestore(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, replayed)
 	assert.Equal(t, del.ID, again.ID)
+	var texts int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM evidence_entry_text x JOIN evidence_log l ON l.id = x.entry_id
+		WHERE l.chain_key = $1 AND l.entry_type = $2`, tid, documents.EntryDeleted).Scan(&texts))
+	assert.Equal(t, 1, texts, "the reason is kept once, in the entry text")
 	_, _, err = e.vers.Delete(e.ctx, e.id, e.key(), tid, v.DocumentID, v.ID, "")
 	assert.Equal(t, "DOCUMENT_ALREADY_DELETED", codeName(t, err))
 	assert.Equal(t, []string{"TenderReceived", "TenderDocumentDeleted"}, outboxTypes(t, tid.String())[:2])

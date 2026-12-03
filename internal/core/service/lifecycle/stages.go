@@ -60,7 +60,7 @@ func (s *Tenders) CancelStage(ctx context.Context, id identity.Identity, key *wr
 		return lifecycle.Stage{}, false, err
 	}
 	entryID := s.newID()
-	text, err := encryptText(ctx, s.crypto, id, entryID, map[string]string{"reason": reason})
+	text, err := write.EntryText(ctx, s.crypto, id, entryID, map[string]string{"reason": reason})
 	if err != nil {
 		return lifecycle.Stage{}, false, err
 	}

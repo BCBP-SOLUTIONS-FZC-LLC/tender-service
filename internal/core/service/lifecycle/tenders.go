@@ -285,7 +285,7 @@ func (s *Tenders) Accept(ctx context.Context, id identity.Identity, key *write.K
 	if note != nil {
 		fields = map[string]string{"note": *note}
 	}
-	text, err := encryptText(ctx, s.crypto, id, entryID, fields)
+	text, err := write.EntryText(ctx, s.crypto, id, entryID, fields)
 	if err != nil {
 		return Detail{}, false, err
 	}

@@ -2,7 +2,6 @@ package lifecycle
 
 import (
 	"context"
-	"encoding/json"
 	"regexp"
 	"slices"
 	"time"
@@ -15,12 +14,10 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 const (
-	entryTextTable    = "evidence_entry_text"
 	inlineCallTimeout = 2 * time.Second
 	inlineCallBudget  = 4 * time.Second
 )
@@ -203,7 +200,7 @@ func (s *Tenders) runMove(ctx context.Context, id identity.Identity, key *write.
 		return MoveResult{}, false, err
 	}
 	entryID := s.newID()
-	text, err := encryptText(ctx, s.crypto, id, entryID, m.text)
+	text, err := write.EntryText(ctx, s.crypto, id, entryID, m.text)
 	if err != nil {
 		return MoveResult{}, false, err
 	}
@@ -289,24 +286,6 @@ func (s *Tenders) close(ctx context.Context, id identity.Identity, cur lifecycle
 		}
 	}
 	return t, nil, nil
-}
-
-// encryptText seals the free text of an entry before its transaction (§8.1 rule 3).
-func encryptText(ctx context.Context, crypto port.Encrypter, id identity.Identity, entryID uuid.UUID,
-	fields map[string]string,
-) (*evidence.Text, error) {
-	if len(fields) == 0 {
-		return nil, nil
-	}
-	plain, err := json.Marshal(fields)
-	if err != nil {
-		return nil, err
-	}
-	protected, err := crypto.Encrypt(ctx, id.TenantID, entryTextTable, entryID, plain)
-	if err != nil {
-		return nil, err
-	}
-	return &evidence.Text{AuthorSubjectID: id.UserID, SHA256: evidence.HashText(string(plain)), Protected: protected}, nil
 }
 
 func requireState(t lifecycle.Tender, allowed ...lifecycle.State) error {

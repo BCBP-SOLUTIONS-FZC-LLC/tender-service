@@ -120,7 +120,7 @@ func (s *Failures) resolve(ctx context.Context, id identity.Identity, key *write
 	if note != nil {
 		fields = map[string]string{"note": *note}
 	}
-	text, err := encryptText(ctx, s.crypto, id, entryID, fields)
+	text, err := write.EntryText(ctx, s.crypto, id, entryID, fields)
 	if err != nil {
 		return FailureDetail{}, false, err
 	}

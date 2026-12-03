@@ -22,24 +22,21 @@ const (
 
 func init() {
 	evidence.RegisterShape(EntryDeleted, "document_version_id", "document_id", "tender_id", "version_no", "deleted_reason",
-		"purge_due_at", "reason_sha256")
+		"purge_due_at", "text_sha256")
 	evidence.RegisterShape(EntryRestored, "document_version_id", "document_id", "tender_id", "version_no", "duplicate_of_id")
 	evidence.RegisterShape(EntryMoved, "source_tender_id", "target_tender_id", "source_document_version_id", "source_document_id",
-		"target_document_version_id", "target_document_id", "reason_sha256")
+		"target_document_version_id", "target_document_id", "text_sha256")
 	evidence.RegisterShape(EntryPurged, "document_version_id", "document_id", "version_no")
 }
 
 // DeletedFacts is the DocumentVersionDeleted payload. A version without a Tender carries identifiers only (§7.2.8).
-func DeletedFacts(v Version, reason string) map[string]any {
+func DeletedFacts(v Version) map[string]any {
 	p := map[string]any{
 		"document_version_id": v.ID, "document_id": v.DocumentID, "version_no": v.VersionNo, "deleted_reason": *v.DeletedReason,
 		"purge_due_at": v.PurgeDueAt.UTC().Format(evidence.OccurredAtLayout),
 	}
 	if v.TenderID != nil {
 		p["tender_id"] = *v.TenderID
-	}
-	if reason != "" {
-		p["reason_sha256"] = evidence.HashText(reason)
 	}
 	return p
 }
@@ -52,16 +49,12 @@ func RestoredFacts(v Version) map[string]any {
 	return p
 }
 
-func MovedFacts(source, target Version, reason string) map[string]any {
-	p := map[string]any{
+func MovedFacts(source, target Version) map[string]any {
+	return map[string]any{
 		"source_tender_id": *source.TenderID, "target_tender_id": *target.TenderID,
 		"source_document_version_id": source.ID, "source_document_id": source.DocumentID,
 		"target_document_version_id": target.ID, "target_document_id": target.DocumentID,
 	}
-	if reason != "" {
-		p["reason_sha256"] = evidence.HashText(reason)
-	}
-	return p
 }
 
 func PurgedFacts(v Version) map[string]any {

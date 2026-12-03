@@ -106,7 +106,7 @@ func (r *Restriction) Restrict(ctx context.Context, id identity.Identity, key *w
 	for i, g := range retained {
 		entryIDs[i] = r.grants.newID()
 		if g.Reason != nil {
-			if texts[i], err = encryptText(ctx, r.grants.crypto, id, entryIDs[i], map[string]string{"reason": *g.Reason}); err != nil {
+			if texts[i], err = write.EntryText(ctx, r.grants.crypto, id, entryIDs[i], map[string]string{"reason": *g.Reason}); err != nil {
 				return RestrictionResult{}, false, err
 			}
 		}
