@@ -73,6 +73,46 @@ func (mr *MockCacheMockRecorder) Get(ctx, key any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Get", reflect.TypeOf((*MockCache)(nil).Get), ctx, key)
 }
 
+// GetMany mocks base method.
+func (m *MockCache) GetMany(ctx context.Context, keys []string) map[string][]byte {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetMany", ctx, keys)
+	ret0, _ := ret[0].(map[string][]byte)
+	return ret0
+}
+
+// GetMany indicates an expected call of GetMany.
+func (mr *MockCacheMockRecorder) GetMany(ctx, keys any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetMany", reflect.TypeOf((*MockCache)(nil).GetMany), ctx, keys)
+}
+
+// HashGet mocks base method.
+func (m *MockCache) HashGet(ctx context.Context, key string, fields []string) map[string][]byte {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "HashGet", ctx, key, fields)
+	ret0, _ := ret[0].(map[string][]byte)
+	return ret0
+}
+
+// HashGet indicates an expected call of HashGet.
+func (mr *MockCacheMockRecorder) HashGet(ctx, key, fields any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HashGet", reflect.TypeOf((*MockCache)(nil).HashGet), ctx, key, fields)
+}
+
+// HashSet mocks base method.
+func (m *MockCache) HashSet(ctx context.Context, key string, fields map[string][]byte, ttl time.Duration) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "HashSet", ctx, key, fields, ttl)
+}
+
+// HashSet indicates an expected call of HashSet.
+func (mr *MockCacheMockRecorder) HashSet(ctx, key, fields, ttl any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HashSet", reflect.TypeOf((*MockCache)(nil).HashSet), ctx, key, fields, ttl)
+}
+
 // Set mocks base method.
 func (m *MockCache) Set(ctx context.Context, key string, value []byte, ttl time.Duration) {
 	m.ctrl.T.Helper()

@@ -21,7 +21,15 @@ type Access struct {
 	depts  port.SystemDepartments
 	grants port.Grants
 	store  portlc.Store
+	steps  portlc.WorkflowEngine
 	now    func() time.Time
+}
+
+// WithSteps makes the holder of an open step of a Tender's workflow a member
+// with standing (§7.1.0 standing item 3).
+func (a *Access) WithSteps(engine portlc.WorkflowEngine) *Access {
+	a.steps = engine
+	return a
 }
 
 func NewAccess(depts port.SystemDepartments, grants port.Grants, store portlc.Store) *Access {
@@ -78,9 +86,43 @@ func (a *Access) Standing(ctx context.Context, id identity.Identity, t lifecycle
 	if overlaps(id, working) {
 		return nil
 	}
-	// Step holding on a workflow of the Tender gives standing too (§7.1.0 item 3).
-	// It is read from the Workflow Engine, built with the Stage slice.
+	held, err := a.holdsStepOf(ctx, id, []uuid.UUID{t.ID})
+	if err != nil || held[t.ID] {
+		return err
+	}
 	return notFound()
+}
+
+// holdsStepOf reports, of the given Tenders, those on which the caller holds
+// an open step.
+func (a *Access) holdsStepOf(ctx context.Context, id identity.Identity, tenderIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
+	out := map[uuid.UUID]bool{}
+	if a.steps == nil || len(tenderIDs) == 0 {
+		return out, nil
+	}
+	steps, err := a.steps.OpenSteps(ctx, id, nil, &id.UserID)
+	if err != nil {
+		return nil, err
+	}
+	return a.stepTenders(ctx, id.TenantID, steps, tenderIDs)
+}
+
+func (a *Access) stepTenders(ctx context.Context, tenantID uuid.UUID, steps []portlc.Step, tenderIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
+	out := map[uuid.UUID]bool{}
+	instances := make([]uuid.UUID, 0, len(steps))
+	for _, s := range steps {
+		instances = append(instances, s.InstanceID)
+	}
+	stages, err := a.store.StagesOfInstances(ctx, tenantID, instances)
+	if err != nil {
+		return nil, err
+	}
+	for _, st := range stages {
+		if slices.Contains(tenderIDs, st.TenderID) {
+			out[st.TenderID] = true
+		}
+	}
+	return out, nil
 }
 
 func (a *Access) grant(ctx context.Context, id identity.Identity, tenderID uuid.UUID, need access.Level, strong bool) error {
@@ -164,8 +206,11 @@ const securityEpochTTL = 180 * time.Second
 // setSecurityEpoch makes dashboard items built before a change of who may see
 // the Tender stale (§11.2).
 func setSecurityEpoch(ctx context.Context, cache port.Cache, now time.Time, tenantID, tenderID uuid.UUID) {
-	key := "tnd:dashx:" + tenantID.String() + ":" + tenderID.String()
-	cache.Set(ctx, key, []byte(strconv.FormatInt(now.UnixMilli(), 10)), securityEpochTTL)
+	cache.Set(ctx, epochKey(tenantID, tenderID), []byte(strconv.FormatInt(now.UnixMilli(), 10)), securityEpochTTL)
+}
+
+func epochKey(tenantID, tenderID uuid.UUID) string {
+	return "tnd:dashx:" + tenantID.String() + ":" + tenderID.String()
 }
 
 func dashboardKey(tenantID, userID uuid.UUID) string {

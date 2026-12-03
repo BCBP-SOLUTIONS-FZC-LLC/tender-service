@@ -1,0 +1,146 @@
+package lifecycle
+
+import (
+	"context"
+	"encoding/json"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+)
+
+type dashFixture struct {
+	svc    *Dashboard
+	store  *lifecyclemocks.MockStore
+	engine *lifecyclemocks.MockWorkflowEngine
+	grants *mocks.MockGrants
+	hash   map[string][]byte
+	epochs map[string][]byte
+	id     identity.Identity
+	now    time.Time
+}
+
+func newDashFixture(t *testing.T, broad bool) *dashFixture {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	f := &dashFixture{
+		store: lifecyclemocks.NewMockStore(ctrl), engine: lifecyclemocks.NewMockWorkflowEngine(ctrl), grants: mocks.NewMockGrants(ctrl),
+		hash: map[string][]byte{}, epochs: map[string][]byte{}, now: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC),
+		id: identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{uuid.New(): identity.LevelReviewer}},
+	}
+	if broad {
+		f.id.Roles = []string{identity.RoleTenderAdmin}
+	}
+	depts := mocks.NewMockSystemDepartments(ctrl)
+	depts.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(access.SystemDepartments{}, nil).AnyTimes()
+	cache := mocks.NewMockCache(ctrl)
+	cache.EXPECT().HashGet(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, _ string, fields []string) map[string][]byte {
+		out := map[string][]byte{}
+		for _, k := range fields {
+			if v, ok := f.hash[k]; ok {
+				out[k] = v
+			}
+		}
+		return out
+	}).AnyTimes()
+	cache.EXPECT().HashSet(gomock.Any(), "tnd:dash:"+f.id.TenantID.String()+":"+f.id.UserID.String(), gomock.Any(), 180*time.Second).
+		Do(func(_ context.Context, _ string, fields map[string][]byte, _ time.Duration) {
+			for k, v := range fields {
+				f.hash[k] = v
+			}
+		}).AnyTimes()
+	cache.EXPECT().GetMany(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, keys []string) map[string][]byte {
+		out := map[string][]byte{}
+		for _, k := range keys {
+			if v, ok := f.epochs[k]; ok {
+				out[k] = v
+			}
+		}
+		return out
+	}).AnyTimes()
+	f.store.EXPECT().LiveStages(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[uuid.UUID][]lifecycle.LiveStage{}, nil).AnyTimes()
+	f.store.EXPECT().StagesOfInstances(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[uuid.UUID]lifecycle.LiveStage{}, nil).AnyTimes()
+	a := NewAccess(depts, f.grants, f.store)
+	a.now = func() time.Time { return f.now }
+	f.svc = NewDashboard(a, f.store, f.engine, cache)
+	f.svc.now = func() time.Time { return f.now }
+	return f
+}
+
+func TestDashboardVisibility(t *testing.T) {
+	f := newDashFixture(t, false)
+	worked, other, granted, denied := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	f.store.EXPECT().TendersByIDs(gomock.Any(), f.id.TenantID, gomock.Any()).Return([]lifecycle.Tender{
+		{ID: worked, State: lifecycle.StateActive}, {ID: other, State: lifecycle.StateActive},
+		{ID: granted, Restricted: true, State: lifecycle.StateActive}, {ID: denied, Restricted: true, State: lifecycle.StateActive},
+	}, nil)
+	f.engine.EXPECT().MyOpenSteps(gomock.Any(), f.id).Return(nil, false, assert.AnError)
+	f.grants.EXPECT().BatchCheck(gomock.Any(), f.id.TenantID, gomock.Len(2)).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+			out := make([]access.Grant, len(pairs))
+			for i, p := range pairs {
+				if p.TenderID == granted {
+					out[i] = access.Grant{Level: access.LevelView}
+				}
+			}
+			return out, nil
+		})
+	f.store.EXPECT().WithDepartmentStanding(gomock.Any(), f.id.TenantID, gomock.Any(), gomock.Any()).Return([]uuid.UUID{worked}, nil)
+
+	page, err := f.svc.Read(context.Background(), f.id, []uuid.UUID{worked, other, granted, denied})
+	require.NoError(t, err)
+	var shown []uuid.UUID
+	for _, it := range page.Items {
+		shown = append(shown, it.TenderID)
+		assert.False(t, it.StepsComplete, "a failed engine read still answers, marked incomplete")
+	}
+	assert.Equal(t, []uuid.UUID{worked, granted}, shown, "Tenders without standing are left out without a trace")
+	assert.Len(t, f.hash, 2, "the built items are cached")
+}
+
+func TestDashboardServesFreshItemsAndRebuildsStaleOnes(t *testing.T) {
+	f := newDashFixture(t, true)
+	fresh, old, secured := uuid.New(), uuid.New(), uuid.New()
+	put := func(tid uuid.UUID, age time.Duration) {
+		b, _ := json.Marshal(DashboardItem{TenderID: tid, BuiltAt: f.now.Add(-age)})
+		f.hash[tid.String()] = b
+	}
+	put(fresh, 100*time.Second)
+	put(old, 121*time.Second)
+	put(secured, 30*time.Second)
+	f.epochs[epochKey(f.id.TenantID, secured)] = []byte(strconv.FormatInt(f.now.Add(-10*time.Second).UnixMilli(), 10))
+
+	f.store.EXPECT().TendersByIDs(gomock.Any(), f.id.TenantID, []uuid.UUID{old, secured}).Return([]lifecycle.Tender{
+		{ID: old, State: lifecycle.StateActive}, {ID: secured, State: lifecycle.StateActive},
+	}, nil)
+	f.engine.EXPECT().MyOpenSteps(gomock.Any(), f.id).Return([]portlc.Step{}, true, nil)
+	f.grants.EXPECT().BatchCheck(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
+
+	page, err := f.svc.Read(context.Background(), f.id, []uuid.UUID{fresh, old, secured})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 3)
+	assert.Equal(t, f.now.Add(-100*time.Second), page.AsOf, "as_of is the oldest build time served")
+}
+
+func TestDashboardGrantCheckFailureFailsTheRead(t *testing.T) {
+	f := newDashFixture(t, true)
+	tid := uuid.New()
+	f.store.EXPECT().TendersByIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return([]lifecycle.Tender{{ID: tid, Restricted: true}}, nil)
+	f.engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return(nil, true, nil)
+	f.grants.EXPECT().BatchCheck(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, errcode.New(errcode.TenderAclUnavailable, ""))
+	_, err := f.svc.Read(context.Background(), f.id, []uuid.UUID{tid})
+	assert.Equal(t, errcode.TenderAclUnavailable, codeOf(t, err))
+}

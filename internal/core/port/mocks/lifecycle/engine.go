@@ -104,6 +104,22 @@ func (mr *MockWorkflowEngineMockRecorder) MoveBaseDate(ctx, tenantID, inst, base
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MoveBaseDate", reflect.TypeOf((*MockWorkflowEngine)(nil).MoveBaseDate), ctx, tenantID, inst, baseDate)
 }
 
+// MyOpenSteps mocks base method.
+func (m *MockWorkflowEngine) MyOpenSteps(ctx context.Context, caller identity.Identity) ([]lifecycle0.Step, bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MyOpenSteps", ctx, caller)
+	ret0, _ := ret[0].([]lifecycle0.Step)
+	ret1, _ := ret[1].(bool)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// MyOpenSteps indicates an expected call of MyOpenSteps.
+func (mr *MockWorkflowEngineMockRecorder) MyOpenSteps(ctx, caller any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MyOpenSteps", reflect.TypeOf((*MockWorkflowEngine)(nil).MyOpenSteps), ctx, caller)
+}
+
 // OpenSteps mocks base method.
 func (m *MockWorkflowEngine) OpenSteps(ctx context.Context, caller identity.Identity, instanceID, assignee *uuid.UUID) ([]lifecycle0.Step, error) {
 	m.ctrl.T.Helper()

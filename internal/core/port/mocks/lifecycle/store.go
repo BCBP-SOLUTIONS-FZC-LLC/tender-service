@@ -389,6 +389,21 @@ func (mr *MockStoreMockRecorder) StagesOfInstances(ctx, tenantID, instanceIDs an
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StagesOfInstances", reflect.TypeOf((*MockStore)(nil).StagesOfInstances), ctx, tenantID, instanceIDs)
 }
 
+// TendersByIDs mocks base method.
+func (m *MockStore) TendersByIDs(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]lifecycle.Tender, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TendersByIDs", ctx, tenantID, ids)
+	ret0, _ := ret[0].([]lifecycle.Tender)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// TendersByIDs indicates an expected call of TendersByIDs.
+func (mr *MockStoreMockRecorder) TendersByIDs(ctx, tenantID, ids any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TendersByIDs", reflect.TypeOf((*MockStore)(nil).TendersByIDs), ctx, tenantID, ids)
+}
+
 // UnshareDepartment mocks base method.
 func (m *MockStore) UnshareDepartment(ctx context.Context, tenantID, tenderID, departmentID uuid.UUID) (lifecycle.Tender, bool, error) {
 	m.ctrl.T.Helper()
@@ -433,6 +448,21 @@ func (m *MockStore) UpdateMetadata(ctx context.Context, tenantID, id uuid.UUID, 
 func (mr *MockStoreMockRecorder) UpdateMetadata(ctx, tenantID, id, p any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateMetadata", reflect.TypeOf((*MockStore)(nil).UpdateMetadata), ctx, tenantID, id, p)
+}
+
+// WithDepartmentStanding mocks base method.
+func (m *MockStore) WithDepartmentStanding(ctx context.Context, tenantID uuid.UUID, ids, departments []uuid.UUID) ([]uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WithDepartmentStanding", ctx, tenantID, ids, departments)
+	ret0, _ := ret[0].([]uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// WithDepartmentStanding indicates an expected call of WithDepartmentStanding.
+func (mr *MockStoreMockRecorder) WithDepartmentStanding(ctx, tenantID, ids, departments any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WithDepartmentStanding", reflect.TypeOf((*MockStore)(nil).WithDepartmentStanding), ctx, tenantID, ids, departments)
 }
 
 // WorkingDepartments mocks base method.

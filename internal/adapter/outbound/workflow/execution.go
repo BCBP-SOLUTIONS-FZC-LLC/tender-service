@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,12 +21,12 @@ import (
 const cancelReason = "The Tender cancelled this Stage."
 
 type Execution struct {
-	peer         *peer.Client
-	read, writes time.Duration
+	peer                    *peer.Client
+	read, writes, dashboard time.Duration
 }
 
-func NewExecution(p *peer.Client, read, write time.Duration) *Execution {
-	return &Execution{peer: p, read: read, writes: write}
+func NewExecution(p *peer.Client, read, write, dashboard time.Duration) *Execution {
+	return &Execution{peer: p, read: read, writes: write, dashboard: dashboard}
 }
 
 type instanceJSON struct {
@@ -96,10 +98,11 @@ func (e *Execution) FindByBusinessKey(ctx context.Context, tenantID, tenderID, s
 }
 
 type taskJSON struct {
-	ID          uuid.UUID `json:"id"`
-	InstanceID  uuid.UUID `json:"workflow_instance_id"`
-	NodeKey     string    `json:"node_key"`
-	Status      string    `json:"status"`
+	ID          uuid.UUID  `json:"id"`
+	InstanceID  uuid.UUID  `json:"workflow_instance_id"`
+	NodeKey     string     `json:"node_key"`
+	Status      string     `json:"status"`
+	DueAt       *time.Time `json:"due_at"`
 	Assignments []struct {
 		UserID   uuid.UUID `json:"user_id"`
 		IsActive bool      `json:"is_active"`
@@ -107,6 +110,50 @@ type taskJSON struct {
 }
 
 func (j taskJSON) open() bool { return j.Status == "READY" || j.Status == "IN_PROGRESS" }
+
+func (j taskJSON) step() portlc.Step {
+	return portlc.Step{ID: j.ID, InstanceID: j.InstanceID, NodeKey: j.NodeKey, Status: j.Status, DueAt: j.DueAt}
+}
+
+const dashboardPage = 100
+
+func (e *Execution) MyOpenSteps(ctx context.Context, caller identity.Identity) ([]portlc.Step, bool, error) {
+	ctx = identity.With(ctx, caller)
+	statuses := []string{"READY", "IN_PROGRESS"}
+	pages := make([][]taskJSON, len(statuses))
+	errs := make([]error, len(statuses))
+	var wg sync.WaitGroup
+	for i, status := range statuses {
+		wg.Go(func() {
+			q := url.Values{"assignee_user_id": {caller.UserID.String()}, "status": {status}, "limit": {strconv.Itoa(dashboardPage)}}
+			var page struct {
+				Items []taskJSON `json:"items"`
+			}
+			errs[i] = classify(e.peer.Do(ctx, peer.Call{
+				Method: http.MethodGet, Path: "/api/v1/tasks?" + q.Encode(), Tenant: caller.TenantID, Caller: peer.Person,
+				Timeout: e.dashboard, Response: &page,
+			}))
+			pages[i] = page.Items
+		})
+	}
+	wg.Wait()
+	var out []portlc.Step
+	complete := true
+	for i := range statuses {
+		if errs[i] != nil {
+			return nil, false, errs[i]
+		}
+		if len(pages[i]) >= dashboardPage {
+			complete = false
+		}
+		for _, it := range pages[i] {
+			s := it.step()
+			s.Holders = []uuid.UUID{caller.UserID}
+			out = append(out, s)
+		}
+	}
+	return out, complete, nil
+}
 
 // OpenSteps reads the open tasks. The engine's task list carries no
 // assignments, so an instance's tasks are read one by one for their holders.
@@ -132,7 +179,7 @@ func (e *Execution) OpenSteps(ctx context.Context, caller identity.Identity, ins
 			if !it.open() {
 				continue
 			}
-			step := portlc.Step{ID: it.ID, InstanceID: it.InstanceID, NodeKey: it.NodeKey}
+			step := it.step()
 			if assignee != nil {
 				step.Holders = []uuid.UUID{*assignee}
 			} else {

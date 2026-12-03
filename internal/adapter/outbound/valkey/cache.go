@@ -55,3 +55,60 @@ func (c *Cache) Ping(ctx context.Context) error {
 	}
 	return nil
 }
+
+// HashGet reads the fields of a hash. A missing field or a failed read is left out.
+func (c *Cache) HashGet(ctx context.Context, key string, fields []string) map[string][]byte {
+	out := map[string][]byte{}
+	if len(fields) == 0 {
+		return out
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	vals, err := c.rdb.HMGet(ctx, key, fields...).Result()
+	if err != nil {
+		return out
+	}
+	for i, v := range vals {
+		if s, ok := v.(string); ok {
+			out[fields[i]] = []byte(s)
+		}
+	}
+	return out
+}
+
+// HashSet writes fields of a hash and renews the key's time to live.
+func (c *Cache) HashSet(ctx context.Context, key string, fields map[string][]byte, ttl time.Duration) {
+	if len(fields) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	vals := make([]any, 0, 2*len(fields))
+	for f, v := range fields {
+		vals = append(vals, f, v)
+	}
+	pipe := c.rdb.TxPipeline()
+	pipe.HSet(ctx, key, vals...)
+	pipe.Expire(ctx, key, ttl)
+	_, _ = pipe.Exec(ctx)
+}
+
+// GetMany reads several keys. A missing key or a failed read is left out.
+func (c *Cache) GetMany(ctx context.Context, keys []string) map[string][]byte {
+	out := map[string][]byte{}
+	if len(keys) == 0 {
+		return out
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	vals, err := c.rdb.MGet(ctx, keys...).Result()
+	if err != nil {
+		return out
+	}
+	for i, v := range vals {
+		if s, ok := v.(string); ok {
+			out[keys[i]] = []byte(s)
+		}
+	}
+	return out
+}

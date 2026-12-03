@@ -58,4 +58,6 @@ type Store interface {
 	Restrict(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle.Tender, bool, error)
 	Exists(ctx context.Context, tenantID, tenderID uuid.UUID) (exists, live bool, err error)
 	RestrictedForRepublish(ctx context.Context, tenantID uuid.UUID) (map[uuid.UUID]int64, error)
+	TendersByIDs(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]lifecycle.Tender, error)
+	WithDepartmentStanding(ctx context.Context, tenantID uuid.UUID, ids, departments []uuid.UUID) ([]uuid.UUID, error)
 }

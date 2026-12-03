@@ -17,7 +17,7 @@ import (
 
 func Client(cfg *config.Config) *workflow.Execution {
 	wf := cfg.Peers["WORKFLOW_EXECUTION"]
-	return workflow.NewExecution(peer.New("workflow_execution", wf.BaseURL, nil), wf.Timeout("READ"), wf.Timeout("WRITE"))
+	return workflow.NewExecution(peer.New("workflow_execution", wf.BaseURL, nil), wf.Timeout("READ"), wf.Timeout("WRITE"), wf.Timeout("DASHBOARD_READ"))
 }
 
 func StageRetry(cfg *config.Config, pool *pgcommon.Pool, log port.Logger) *svclc.StageRetry {

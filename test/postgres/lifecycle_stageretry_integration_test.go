@@ -58,6 +58,11 @@ func (e *fakeEngine) Start(_ context.Context, _ uuid.UUID, req portlc.StartReque
 	return portlc.Instance{ID: id, Status: lifecycle.InstanceRunning}, nil
 }
 
+func (e *fakeEngine) MyOpenSteps(ctx context.Context, caller identity.Identity) ([]portlc.Step, bool, error) {
+	steps, err := e.OpenSteps(ctx, caller, nil, &caller.UserID)
+	return steps, true, err
+}
+
 func (e *fakeEngine) unavailable() error {
 	return &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
 }

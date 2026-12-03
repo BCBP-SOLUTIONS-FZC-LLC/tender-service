@@ -18,6 +18,10 @@ func TestUnreachableServerIsAMiss(t *testing.T) {
 	c.Set(ctx, "tnd:x", []byte("v"), time.Minute)
 	c.Delete(ctx, "tnd:x")
 	c.Delete(ctx)
+	assert.Empty(t, c.GetMany(ctx, []string{"tnd:a", "tnd:b"}))
+	assert.Empty(t, c.HashGet(ctx, "tnd:h", []string{"f"}))
+	c.HashSet(ctx, "tnd:h", map[string][]byte{"f": []byte("v")}, time.Minute)
+	assert.Empty(t, c.GetMany(ctx, nil))
 	assert.Error(t, c.Ping(ctx))
 	assert.Less(t, time.Since(start), 2*time.Second, "each call is bounded by the cache timeout")
 }

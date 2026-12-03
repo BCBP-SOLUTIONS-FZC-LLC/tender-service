@@ -61,6 +61,8 @@ type Step struct {
 	ID         uuid.UUID
 	InstanceID uuid.UUID
 	NodeKey    string
+	Status     string
+	DueAt      *time.Time
 	Holders    []uuid.UUID
 }
 
@@ -68,6 +70,9 @@ type WorkflowEngine interface {
 	// OpenSteps reads the READY and IN_PROGRESS tasks with the caller's identity,
 	// of one instance or of one assignee.
 	OpenSteps(ctx context.Context, caller identity.Identity, instanceID, assignee *uuid.UUID) ([]Step, error)
+	// MyOpenSteps reads the caller's READY and IN_PROGRESS tasks, at most 100 of
+	// each, on the dashboard timeout. complete is false when a page was full (§7.1.4 step 7).
+	MyOpenSteps(ctx context.Context, caller identity.Identity) (steps []Step, complete bool, err error)
 	Start(ctx context.Context, tenantID uuid.UUID, req StartRequest) (Instance, error)
 	Instance(ctx context.Context, tenantID, instanceID uuid.UUID) (Instance, error)
 	FindByBusinessKey(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (Instance, bool, error)

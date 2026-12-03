@@ -17,6 +17,7 @@ type Services struct {
 	Grants      *svclc.Grants
 	Restriction *svclc.Restriction
 	Internal    *svclc.Internal
+	Dashboard   *svclc.Dashboard
 	Callers     Callers
 }
 
@@ -29,8 +30,10 @@ func Routes(s Services) web.Routes {
 	g := &grantHandlers{Grants: s.Grants}
 	r := &restrictionHandlers{Restriction: s.Restriction}
 	i := &internalHandlers{Internal: s.Internal}
+	db := &dashboardHandlers{Dashboard: s.Dashboard}
 	return web.Routes{
-		User:     slices.Concat(t.routes(), t.moveRoutes(), t.stageRoutes(), b.routes(), f.routes(), d.routes(), g.routes(), r.routes()),
+		User: slices.Concat(db.routes(), t.routes(), t.moveRoutes(), t.stageRoutes(), b.routes(), f.routes(), d.routes(), g.routes(),
+			r.routes()),
 		Internal: i.routes(s.Callers),
 	}
 }

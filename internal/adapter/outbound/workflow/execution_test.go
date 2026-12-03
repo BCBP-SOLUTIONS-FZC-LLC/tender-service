@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ func engine(t *testing.T, h http.HandlerFunc) *Execution {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return NewExecution(peer.New("workflow_execution", srv.URL, nil), time.Second, time.Second)
+	return NewExecution(peer.New("workflow_execution", srv.URL, nil), time.Second, time.Second, time.Second)
 }
 
 func TestStart(t *testing.T) {
@@ -157,4 +158,22 @@ func TestOpenSteps(t *testing.T) {
 	byUser, err := e.OpenSteps(context.Background(), caller, nil, &holder)
 	require.NoError(t, err)
 	assert.Equal(t, []uuid.UUID{holder}, byUser[0].Holders)
+}
+
+func TestMyOpenSteps(t *testing.T) {
+	caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	full := strings.Repeat(`{"id":"`+uuid.NewString()+`","status":"READY"},`, 99) + `{"id":"` + uuid.NewString() + `","status":"READY"}`
+	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, caller.UserID.String(), r.URL.Query().Get("assignee_user_id"))
+		assert.Equal(t, "100", r.URL.Query().Get("limit"))
+		if r.URL.Query().Get("status") == "READY" {
+			_, _ = w.Write([]byte(`{"items":[` + full + `]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"items":[{"id":"` + uuid.NewString() + `","status":"IN_PROGRESS"}]}`))
+	})
+	steps, complete, err := e.MyOpenSteps(context.Background(), caller)
+	require.NoError(t, err)
+	assert.Len(t, steps, 101)
+	assert.False(t, complete, "a full page marks the list incomplete (§7.1.4 step 8)")
 }

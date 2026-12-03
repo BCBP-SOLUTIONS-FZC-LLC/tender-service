@@ -43,10 +43,11 @@ func routes(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, logger po
 	store := pglc.NewStore(pool)
 	keys := pgidem.NewStore()
 	writes := write.NewRunner(tx, keys)
-	access := svclc.NewAccess(depts, grants, store)
+	client := engine.Client(cfg)
+	access := svclc.NewAccess(depts, grants, store).WithSteps(client)
 	tenders := svclc.NewTenders(access, store, log, postgres.NewOutbox(), writes, crypto).WithEngine(engine.StageRetry(cfg, pool, logger))
 	grantSvc := svclc.NewGrants(svclc.GrantDeps{
-		Store: store, ACL: grants, Engine: engine.Client(cfg), Writes: writes, Tx: tx, Evidence: log,
+		Store: store, ACL: grants, Engine: client, Writes: writes, Tx: tx, Evidence: log,
 		Outbox: postgres.NewOutbox(), Cache: cache, Crypto: crypto, Log: logger,
 	})
 	departments := orgmembership.NewDepartments(peer.New("org_membership", org.BaseURL, nil), cache, org.Timeout(""))
@@ -59,6 +60,7 @@ func routes(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, logger po
 		Grants:      grantSvc,
 		Restriction: svclc.NewRestriction(tenders, grantSvc, sharing, access, keys),
 		Internal:    svclc.NewInternal(tx, store, postgres.NewOutbox()),
+		Dashboard:   svclc.NewDashboard(access, store, client, cache),
 		Callers:     lifecyclehttp.Callers{Delegation: cfg.Callers.Delegation, Operator: cfg.Callers.Operator},
 	}
 	return lifecyclehttp.Routes(lifecycle)
