@@ -178,6 +178,21 @@ func (mr *MockStoreMockRecorder) LockLiveStages(ctx, tenantID, tenderID any) *go
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockLiveStages", reflect.TypeOf((*MockStore)(nil).LockLiveStages), ctx, tenantID, tenderID)
 }
 
+// LockStage mocks base method.
+func (m *MockStore) LockStage(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (lifecycle.Stage, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LockStage", ctx, tenantID, tenderID, stageID)
+	ret0, _ := ret[0].(lifecycle.Stage)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LockStage indicates an expected call of LockStage.
+func (mr *MockStoreMockRecorder) LockStage(ctx, tenantID, tenderID, stageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockStage", reflect.TypeOf((*MockStore)(nil).LockStage), ctx, tenantID, tenderID, stageID)
+}
+
 // Move mocks base method.
 func (m *MockStore) Move(ctx context.Context, tenantID, id uuid.UUID, from, to lifecycle.State) (lifecycle.Tender, error) {
 	m.ctrl.T.Helper()
@@ -249,6 +264,51 @@ func (m *MockStore) SetStagesWanted(ctx context.Context, tenantID, tenderID uuid
 func (mr *MockStoreMockRecorder) SetStagesWanted(ctx, tenantID, tenderID, posture any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetStagesWanted", reflect.TypeOf((*MockStore)(nil).SetStagesWanted), ctx, tenantID, tenderID, posture)
+}
+
+// Stage mocks base method.
+func (m *MockStore) Stage(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (lifecycle.Stage, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Stage", ctx, tenantID, tenderID, stageID)
+	ret0, _ := ret[0].(lifecycle.Stage)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Stage indicates an expected call of Stage.
+func (mr *MockStoreMockRecorder) Stage(ctx, tenantID, tenderID, stageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Stage", reflect.TypeOf((*MockStore)(nil).Stage), ctx, tenantID, tenderID, stageID)
+}
+
+// StageMoveAllowed mocks base method.
+func (m *MockStore) StageMoveAllowed(ctx context.Context, stageType, from, to string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StageMoveAllowed", ctx, stageType, from, to)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// StageMoveAllowed indicates an expected call of StageMoveAllowed.
+func (mr *MockStoreMockRecorder) StageMoveAllowed(ctx, stageType, from, to any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StageMoveAllowed", reflect.TypeOf((*MockStore)(nil).StageMoveAllowed), ctx, stageType, from, to)
+}
+
+// Stages mocks base method.
+func (m *MockStore) Stages(ctx context.Context, tenantID, tenderID uuid.UUID, liveOnly bool, after *lifecycle.StageCursor, limit int) ([]lifecycle.Stage, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Stages", ctx, tenantID, tenderID, liveOnly, after, limit)
+	ret0, _ := ret[0].([]lifecycle.Stage)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Stages indicates an expected call of Stages.
+func (mr *MockStoreMockRecorder) Stages(ctx, tenantID, tenderID, liveOnly, after, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Stages", reflect.TypeOf((*MockStore)(nil).Stages), ctx, tenantID, tenderID, liveOnly, after, limit)
 }
 
 // UpdateBidCost mocks base method.

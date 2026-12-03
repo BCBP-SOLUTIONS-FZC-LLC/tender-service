@@ -204,6 +204,10 @@ SELECT * FROM stage WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) 
 -- name: GetStageByInstance :one
 SELECT * FROM stage WHERE tenant_id = sqlc.arg(tenant_id) AND workflow_instance_id = sqlc.arg(workflow_instance_id);
 
+-- name: StageMoveAllowed :one
+SELECT EXISTS (SELECT 1 FROM state_transition WHERE machine = sqlc.arg(stage_type)::text
+               AND from_state = sqlc.arg(from_state)::text AND to_state = sqlc.arg(to_state)::text) AS allowed;
+
 -- name: ListStagesByInstanceIds :many
 -- Joins the engine's task list to Tenders. Items from the engine carry the instance id only.
 SELECT id, tender_id, stage_type, state, workflow_instance_id FROM stage
@@ -340,7 +344,8 @@ SELECT * FROM stage_workflow_binding WHERE tenant_id = sqlc.arg(tenant_id) ORDER
 -- name: UpsertBinding :one
 INSERT INTO stage_workflow_binding (id, tenant_id, workflow_id, stage_type, per_package)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(workflow_id), sqlc.arg(stage_type), sqlc.arg(per_package))
-ON CONFLICT (tenant_id, workflow_id) DO UPDATE SET stage_type = EXCLUDED.stage_type, per_package = EXCLUDED.per_package
+ON CONFLICT (tenant_id, workflow_id) DO UPDATE SET stage_type = EXCLUDED.stage_type, per_package = EXCLUDED.per_package,
+  record_version = stage_workflow_binding.record_version + 1, updated_at = now()
 RETURNING *;
 
 -- name: DeleteBinding :execrows

@@ -3286,6 +3286,24 @@ func (q *Queries) SetWantedRunning(ctx context.Context, arg SetWantedRunningPara
 	return items, nil
 }
 
+const stageMoveAllowed = `-- name: StageMoveAllowed :one
+SELECT EXISTS (SELECT 1 FROM state_transition WHERE machine = $1::text
+               AND from_state = $2::text AND to_state = $3::text) AS allowed
+`
+
+type StageMoveAllowedParams struct {
+	StageType string `db:"stage_type"`
+	FromState string `db:"from_state"`
+	ToState   string `db:"to_state"`
+}
+
+func (q *Queries) StageMoveAllowed(ctx context.Context, arg StageMoveAllowedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, stageMoveAllowed, arg.StageType, arg.FromState, arg.ToState)
+	var allowed bool
+	err := row.Scan(&allowed)
+	return allowed, err
+}
+
 const updateTenderBidCost = `-- name: UpdateTenderBidCost :one
 UPDATE tender SET bid_cost_hours = $1, bid_cost_amount = $2,
                   bid_cost_currency = $3
@@ -3479,7 +3497,8 @@ func (q *Queries) UpdateTenderMetadata(ctx context.Context, arg UpdateTenderMeta
 const upsertBinding = `-- name: UpsertBinding :one
 INSERT INTO stage_workflow_binding (id, tenant_id, workflow_id, stage_type, per_package)
 VALUES ($1, $2, $3, $4, $5)
-ON CONFLICT (tenant_id, workflow_id) DO UPDATE SET stage_type = EXCLUDED.stage_type, per_package = EXCLUDED.per_package
+ON CONFLICT (tenant_id, workflow_id) DO UPDATE SET stage_type = EXCLUDED.stage_type, per_package = EXCLUDED.per_package,
+  record_version = stage_workflow_binding.record_version + 1, updated_at = now()
 RETURNING id, tenant_id, workflow_id, stage_type, per_package, record_version, created_at, updated_at
 `
 

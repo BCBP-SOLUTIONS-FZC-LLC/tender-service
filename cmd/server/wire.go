@@ -15,6 +15,7 @@ import (
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/tenderacl"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/transit"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/workflow"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
@@ -36,5 +37,12 @@ func handlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, log por
 	tenders := svclc.NewTenders(svclc.NewAccess(depts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), writes, crypto).
 		WithEngine(engine.StageRetry(cfg, pool, log))
 
-	return &httpadapter.Handlers{Tenders: &httpadapter.TenderHandlers{Tenders: tenders}}
+	def := cfg.Peers["WORKFLOW_DEFINITION"]
+	catalog := workflow.NewDefinition(peer.New("workflow_definition", def.BaseURL, nil), def.Timeout(""))
+	bindings := svclc.NewBindings(postgres.NewTransactor(pool), store, catalog, pgevidence.NewLog())
+
+	return &httpadapter.Handlers{
+		Tenders:  &httpadapter.TenderHandlers{Tenders: tenders},
+		Bindings: &httpadapter.BindingHandlers{Bindings: bindings},
+	}
 }

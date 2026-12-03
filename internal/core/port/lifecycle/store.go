@@ -48,4 +48,8 @@ type Store interface {
 	PendingEngineCalls(ctx context.Context, tenantID, tenderID uuid.UUID) (int, error)
 	IsLiveDocumentVersion(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (bool, error)
 	MoveToContracted(ctx context.Context, tenantID, id uuid.UUID, from lifecycle.State, executedOn string) (lifecycle.Tender, error)
+	Stages(ctx context.Context, tenantID, tenderID uuid.UUID, liveOnly bool, after *lifecycle.StageCursor, limit int) ([]lifecycle.Stage, error)
+	Stage(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (lifecycle.Stage, error)
+	LockStage(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (lifecycle.Stage, error)
+	StageMoveAllowed(ctx context.Context, stageType, from, to string) (bool, error)
 }

@@ -1,16 +1,21 @@
 package http
 
 type Handlers struct {
-	Tenders *TenderHandlers
+	Tenders  *TenderHandlers
+	Bindings *BindingHandlers
 }
 
 func ServiceRoutes(h *Handlers) Routes {
 	if h == nil {
 		h = &Handlers{}
 	}
-	tenders := h.Tenders
+	tenders, bindings := h.Tenders, h.Bindings
 	if tenders == nil {
 		tenders = &TenderHandlers{}
 	}
-	return Routes{User: append(tenders.routes(), tenders.moveRoutes()...)}
+	if bindings == nil {
+		bindings = &BindingHandlers{}
+	}
+	user := append(append(tenders.routes(), tenders.moveRoutes()...), tenders.stageRoutes()...)
+	return Routes{User: append(user, bindings.routes()...)}
 }

@@ -49,6 +49,7 @@ type Tenders struct {
 	crypto      port.Encrypter
 	closedHooks []ClosedHook
 	engine      EngineSettler
+	stageHooks  []StageCancelledHook
 	now         func() time.Time
 	newID       func() uuid.UUID
 }
@@ -67,6 +68,11 @@ type EngineSettler interface {
 
 func (s *Tenders) WithEngine(e EngineSettler) *Tenders {
 	s.engine = e
+	return s
+}
+
+func (s *Tenders) WithStageHooks(hooks ...StageCancelledHook) *Tenders {
+	s.stageHooks = hooks
 	return s
 }
 
