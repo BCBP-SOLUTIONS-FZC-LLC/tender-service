@@ -1,0 +1,130 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+)
+
+func engine(t *testing.T, h http.HandlerFunc) *Execution {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	return NewExecution(peer.New("workflow_execution", srv.URL, nil), time.Second, time.Second)
+}
+
+func TestStart(t *testing.T) {
+	tenant, tender, stage, starter := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	inst := uuid.New()
+	base := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/instances", r.URL.Path)
+		assert.Equal(t, starter.String(), r.Header.Get("x-user-id"), "the person who started the Stage")
+		assert.Equal(t, "stage-start-"+stage.String(), r.Header.Get("Idempotency-Key"))
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		assert.Equal(t, tender.String(), body["subject_id"])
+		assert.Equal(t, stage.String(), body["business_key"])
+		assert.Equal(t, "2026-12-20T09:00:00Z", body["base_date"])
+		assert.NotContains(t, body, "override_map")
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"` + inst.String() + `","status":"RUNNING","record_version":1}`))
+	})
+	got, err := e.Start(context.Background(), tenant, portlc.StartRequest{TenderID: tender, StageID: stage, StartedBy: starter, BaseDate: &base, OverrideMap: json.RawMessage(`{}`)})
+	require.NoError(t, err)
+	assert.Equal(t, portlc.Instance{ID: inst, Status: lifecycle.InstanceRunning, RecordVersion: 1}, got)
+}
+
+func TestFindByBusinessKeyPages(t *testing.T) {
+	tender, stage, inst := uuid.New(), uuid.New(), uuid.New()
+	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, tender.String(), r.URL.Query().Get("subject_id"))
+		if r.URL.Query().Get("cursor") == "" {
+			_, _ = w.Write([]byte(`{"items":[{"id":"` + uuid.NewString() + `","business_key":"other"}],"next_cursor":"c2"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"items":[{"id":"` + inst.String() + `","business_key":"` + stage.String() + `","status":"PAUSED","record_version":4}]}`))
+	})
+	got, ok, err := e.FindByBusinessKey(context.Background(), uuid.New(), tender, stage)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, inst, got.ID)
+
+	_, ok, err = e.FindByBusinessKey(context.Background(), uuid.New(), tender, uuid.New())
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
+func TestSignals(t *testing.T) {
+	inst := portlc.Instance{ID: uuid.New(), RecordVersion: 7}
+	var seen []string
+	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		assert.Equal(t, float64(7), body["record_version"])
+		assert.Equal(t, "iam-system", r.Header.Get("x-user-id"))
+		seen = append(seen, r.URL.Path)
+		w.WriteHeader(http.StatusAccepted)
+	})
+	ctx, tenant := context.Background(), uuid.New()
+	require.NoError(t, e.Pause(ctx, tenant, inst))
+	require.NoError(t, e.Resume(ctx, tenant, inst))
+	require.NoError(t, e.Cancel(ctx, tenant, inst))
+	require.NoError(t, e.MoveBaseDate(ctx, tenant, inst, time.Now()))
+	p := "/api/v1/instances/" + inst.ID.String()
+	assert.Equal(t, []string{p + "/pause", p + "/resume", p + "/cancel", p + "/base-date"}, seen)
+}
+
+func TestInstanceRead(t *testing.T) {
+	id := uuid.New()
+	e := engine(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"` + id.String() + `","status":"COMPLETED","record_version":9}`))
+	})
+	got, err := e.Instance(context.Background(), uuid.New(), id)
+	require.NoError(t, err)
+	assert.True(t, got.Status.Ended())
+}
+
+func TestAnswerKinds(t *testing.T) {
+	tests := []struct {
+		status int
+		code   string
+		want   portlc.EngineErrorKind
+	}{
+		{status: 503, code: "", want: portlc.EngineUnavailable},
+		{status: 409, code: "TENANT_NOT_ACTIVE", want: portlc.EngineUnavailable},
+		{status: 409, code: "DUPLICATE_BUSINESS_KEY", want: portlc.EngineDuplicate},
+		{status: 409, code: "INSTANCE_ALREADY_TERMINAL", want: portlc.EngineAlreadyTerminal},
+		{status: 409, code: "INVALID_INSTANCE_STATE", want: portlc.EngineInvalidState},
+		{status: 422, code: "ASSIGNEE_INELIGIBLE", want: portlc.EngineRefused},
+		{status: 409, code: "VERSION_NOT_PUBLISHED", want: portlc.EngineRefused},
+		{status: 403, code: "FORBIDDEN", want: portlc.EngineForbidden},
+		{status: 401, code: "", want: portlc.EngineForbidden},
+	}
+	for _, tt := range tests {
+		t.Run(tt.code, func(t *testing.T) {
+			e := engine(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(`{"errorCode":"` + tt.code + `"}`))
+			})
+			err := e.Cancel(context.Background(), uuid.New(), portlc.Instance{ID: uuid.New(), RecordVersion: 1})
+			kind, ok := portlc.EngineErrorKindOf(err)
+			require.True(t, ok)
+			assert.Equal(t, tt.want, kind)
+			assert.Contains(t, err.Error(), "workflow engine")
+		})
+	}
+	_, ok := portlc.EngineErrorKindOf(nil)
+	assert.False(t, ok)
+}

@@ -1,0 +1,165 @@
+package workflow
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+)
+
+const cancelReason = "The Tender cancelled this Stage."
+
+type Execution struct {
+	peer         *peer.Client
+	read, writes time.Duration
+}
+
+func NewExecution(p *peer.Client, read, write time.Duration) *Execution {
+	return &Execution{peer: p, read: read, writes: write}
+}
+
+type instanceJSON struct {
+	ID            uuid.UUID `json:"id"`
+	BusinessKey   string    `json:"business_key"`
+	Status        string    `json:"status"`
+	RecordVersion int64     `json:"record_version"`
+}
+
+func (j instanceJSON) instance() portlc.Instance {
+	return portlc.Instance{ID: j.ID, BusinessKey: j.BusinessKey, Status: lifecycle.InstanceStatus(j.Status), RecordVersion: j.RecordVersion}
+}
+
+// Start sends the start as the person who started the Stage, the same caller on every retry (§7.1.0 Peer identity item 2).
+func (e *Execution) Start(ctx context.Context, tenantID uuid.UUID, req portlc.StartRequest) (portlc.Instance, error) {
+	ctx = identity.With(ctx, identity.Identity{TenantID: tenantID, UserID: req.StartedBy})
+	body := map[string]any{
+		"workflow_version_id": req.WorkflowVersionID, "subject_id": req.TenderID.String(),
+		"business_key": req.StageID.String(), "context_json": map[string]any{},
+	}
+	if len(req.OverrideMap) > 0 && string(req.OverrideMap) != "{}" {
+		body["override_map"] = req.OverrideMap
+	}
+	if req.BaseDate != nil {
+		body["base_date"] = req.BaseDate.UTC().Format(time.RFC3339)
+	}
+	var out instanceJSON
+	err := e.peer.Do(ctx, peer.Call{
+		Method: http.MethodPost, Path: "/api/v1/instances", Tenant: tenantID, Caller: peer.Person, Body: body,
+		Header: key("stage-start-" + req.StageID.String()), Timeout: e.writes, Response: &out,
+	})
+	if err != nil {
+		return portlc.Instance{}, classify(err)
+	}
+	return out.instance(), nil
+}
+
+func (e *Execution) Instance(ctx context.Context, tenantID, instanceID uuid.UUID) (portlc.Instance, error) {
+	var out instanceJSON
+	err := e.peer.Do(ctx, peer.Call{
+		Method: http.MethodGet, Path: "/api/v1/instances/" + instanceID.String(), Tenant: tenantID, Caller: peer.System,
+		Timeout: e.read, Retries: 1, Response: &out,
+	})
+	if err != nil {
+		return portlc.Instance{}, classify(err)
+	}
+	return out.instance(), nil
+}
+
+// FindByBusinessKey reads the instances of the Tender and picks the Stage's (§7.1.20 step 8).
+func (e *Execution) FindByBusinessKey(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (portlc.Instance, bool, error) {
+	cursor := ""
+	for {
+		q := url.Values{"subject_id": {tenderID.String()}}
+		if cursor != "" {
+			q.Set("cursor", cursor)
+		}
+		var page struct {
+			Items      []instanceJSON `json:"items"`
+			NextCursor *string        `json:"next_cursor"`
+		}
+		err := e.peer.Do(ctx, peer.Call{
+			Method: http.MethodGet, Path: "/api/v1/instances?" + q.Encode(), Tenant: tenantID, Caller: peer.System,
+			Timeout: e.read, Retries: 1, Response: &page,
+		})
+		if err != nil {
+			return portlc.Instance{}, false, classify(err)
+		}
+		for _, it := range page.Items {
+			if it.BusinessKey == stageID.String() {
+				return it.instance(), true, nil
+			}
+		}
+		if page.NextCursor == nil || *page.NextCursor == "" {
+			return portlc.Instance{}, false, nil
+		}
+		cursor = *page.NextCursor
+	}
+}
+
+func (e *Execution) Pause(ctx context.Context, tenantID uuid.UUID, inst portlc.Instance) error {
+	return e.signal(ctx, tenantID, inst, "pause", map[string]any{"record_version": inst.RecordVersion, "reason": "The Tender is on hold."})
+}
+
+func (e *Execution) Resume(ctx context.Context, tenantID uuid.UUID, inst portlc.Instance) error {
+	return e.signal(ctx, tenantID, inst, "resume", map[string]any{"record_version": inst.RecordVersion})
+}
+
+func (e *Execution) Cancel(ctx context.Context, tenantID uuid.UUID, inst portlc.Instance) error {
+	return e.signal(ctx, tenantID, inst, "cancel", map[string]any{"record_version": inst.RecordVersion, "reason": cancelReason})
+}
+
+func (e *Execution) MoveBaseDate(ctx context.Context, tenantID uuid.UUID, inst portlc.Instance, baseDate time.Time) error {
+	return e.signal(ctx, tenantID, inst, "base-date", map[string]any{"record_version": inst.RecordVersion, "base_date": baseDate.UTC().Format(time.RFC3339)})
+}
+
+func (e *Execution) signal(ctx context.Context, tenantID uuid.UUID, inst portlc.Instance, action string, body map[string]any) error {
+	err := e.peer.Do(ctx, peer.Call{
+		Method: http.MethodPost, Path: fmt.Sprintf("/api/v1/instances/%s/%s", inst.ID, action), Tenant: tenantID,
+		Caller: peer.System, Body: body, Timeout: e.writes,
+		Header: key(fmt.Sprintf("stage-%s-%s-%d", action, inst.ID, inst.RecordVersion)),
+	})
+	return classify(err)
+}
+
+func key(k string) http.Header {
+	return http.Header{"Idempotency-Key": {k}}
+}
+
+var refusals = map[string]bool{
+	"ASSIGNEE_INELIGIBLE": true, "OVERRIDE_MAP_INVALID": true, "VERSION_NOT_FOUND": true,
+	"VERSION_NOT_PUBLISHED": true, "VERSION_INVALID": true,
+}
+
+// classify maps the engine's answers to the kinds of §16.2.1.
+func classify(err error) error {
+	if err == nil {
+		return nil
+	}
+	var se *peer.StatusError
+	if !errors.As(err, &se) {
+		return &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE", Err: err}
+	}
+	kind := portlc.EngineUnavailable
+	switch {
+	case se.Status == http.StatusUnauthorized || se.Status == http.StatusForbidden:
+		kind = portlc.EngineForbidden
+	case se.Code == "DUPLICATE_BUSINESS_KEY":
+		kind = portlc.EngineDuplicate
+	case se.Code == "INSTANCE_ALREADY_TERMINAL":
+		kind = portlc.EngineAlreadyTerminal
+	case se.Code == "INVALID_INSTANCE_STATE":
+		kind = portlc.EngineInvalidState
+	case refusals[se.Code]:
+		kind = portlc.EngineRefused
+	}
+	return &portlc.EngineError{Kind: kind, Code: se.Code, Err: err}
+}
