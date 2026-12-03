@@ -1,0 +1,136 @@
+// Package documents holds the Documents module's domain (LLD §2.7).
+package documents
+
+import (
+	"errors"
+	"regexp"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+var ErrNotFound = errors.New("not found")
+
+type IngestState string
+
+const (
+	IngestReceived    IngestState = "received"
+	IngestClassified  IngestState = "classified"
+	IngestIndexed     IngestState = "indexed"
+	IngestQuarantined IngestState = "quarantined"
+)
+
+type RoleSource string
+
+const (
+	RoleClaim    RoleSource = "claim"
+	RoleProposal RoleSource = "proposal"
+	RolePerson   RoleSource = "person"
+)
+
+const (
+	RoleUnknown  = "unknown"
+	RoleAddendum = "addendum"
+)
+
+// MaxBatch is the number of files of one upload or recording call (§7.2.1 step 3).
+const MaxBatch = 20
+
+var (
+	sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	mediaType = regexp.MustCompile(`^[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+$`)
+)
+
+func ValidHash(s string) bool      { return sha256Hex.MatchString(s) }
+func ValidMediaType(s string) bool { return len(s) <= 255 && mediaType.MatchString(s) }
+
+func StagingKey(tenantID, versionID uuid.UUID) string {
+	return "staging/tenants/" + tenantID.String() + "/" + versionID.String()
+}
+
+func ObjectKey(tenantID, tenderID, versionID uuid.UUID) string {
+	return "tenants/" + tenantID.String() + "/tenders/" + tenderID.String() + "/documents/" + versionID.String()
+}
+
+type Version struct {
+	ID               uuid.UUID
+	TenantID         uuid.UUID
+	TenderID         *uuid.UUID
+	HandoverID       *uuid.UUID
+	DocumentID       uuid.UUID
+	VersionNo        int
+	ArchiveVersionID *uuid.UUID
+	PackageID        *uuid.UUID
+	VendorID         *uuid.UUID
+	ObjectKey        string
+	ObjectVersionID  *string
+	WrappedDataKey   *string
+	DataKeyVersion   *int
+	EncryptedAt      *time.Time
+	ContentHash      string
+	SizeBytes        int64
+	MediaType        string
+	ReceivedAt       time.Time
+	IngestState      IngestState
+	IngestStage      *string
+	IngestFailures   int
+	QuarantineReason *string
+	Role             string
+	RoleSource       RoleSource
+	RoleConfidence   float64
+	RoleVersion      int
+	AddendumReasons  []string
+	AddendumMaterial *bool
+	DeletedAt        *time.Time
+	DeletedReason    *string
+	PurgeDueAt       *time.Time
+	PurgedAt         *time.Time
+	Name             *string
+	FolderPath       *string
+	ArchiveExpansion *string
+	DuplicateOfID    *uuid.UUID
+	RecordVersion    int64
+}
+
+func (v Version) Searchable() bool { return v.IngestState == IngestIndexed && v.DeletedAt == nil }
+
+func (v Version) AddendumPending() bool {
+	return len(v.AddendumReasons) > 0 && v.AddendumMaterial == nil
+}
+
+func (v Version) Encrypted() bool { return v.WrappedDataKey != nil }
+
+// Upload is one file of an upload-URL request, or of a recording.
+type Upload struct {
+	ClientFileID string
+	Name         string
+	SizeBytes    int64
+	MediaType    string
+	SHA256       string
+}
+
+type Slot struct {
+	ClientFileID  string
+	UploadID      uuid.UUID
+	URL           string
+	Headers       map[string]string
+	ExpiresAt     time.Time
+	DuplicateOfID *uuid.UUID
+}
+
+// Recording is one item of a recording request (§7.2.2).
+type Recording struct {
+	UploadID           uuid.UUID
+	Archive            bool
+	Upload             Upload
+	Role               *string
+	ReplacesDocumentID *uuid.UUID
+}
+
+type ListView string
+
+const (
+	ViewCurrent     ListView = "current"
+	ViewDeleted     ListView = "deleted"
+	ViewQuarantined ListView = "quarantined"
+)

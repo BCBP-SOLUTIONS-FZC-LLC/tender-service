@@ -55,6 +55,11 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 	rdb := valkey.Dial(cfg.Cache.Addr, password)
 	cache := valkey.New(rdb, cfg.Cache.Timeout)
 	proc := &lifecycle.Process{Log: log, Grace: cfg.Process.ShutdownGrace}
+	table, err := routes(ctx, cfg, pool, cache, log)
+	if err != nil {
+		pool.Close()
+		return nil, err
+	}
 	router, err := httpadapter.NewRouter(httpadapter.Config{
 		Gin:             boot.GinConfig(cfg, log),
 		AppEnv:          cfg.Process.AppEnv,
@@ -63,7 +68,7 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		DB:              pool,
 		ShuttingDown:    proc.Draining,
 		Info:            []httpadapter.Dependency{{Name: "cache", Ping: httpadapter.PingFunc(cache.Ping)}},
-		Routes:          routes(cfg, pool, cache, log),
+		Routes:          table,
 		FreshAuthMaxAge: cfg.Rules.FreshAuthMaxAge,
 		Log:             log,
 	})

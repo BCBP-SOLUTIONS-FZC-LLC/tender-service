@@ -64,6 +64,16 @@ func joinPath(base, rel string) string {
 	}
 }
 
+// Join puts several modules' route lists together.
+func Join(lists ...Routes) Routes {
+	var out Routes
+	for _, l := range lists {
+		out.User = append(out.User, l.User...)
+		out.Internal = append(out.Internal, l.Internal...)
+	}
+	return out
+}
+
 // SpecOperation is the OpenAPI operation of a route under a prefix, as "GET /api/v1/tenders/{tender_id}".
 func SpecOperation(prefix string, r Route) string {
 	return specOp(r.Method, joinPath(prefix, r.Path))

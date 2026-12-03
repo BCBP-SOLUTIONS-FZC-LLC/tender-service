@@ -5,12 +5,14 @@
 -- The id is the upload id minted with the upload URL. A repeated confirm inserts nothing.
 INSERT INTO document_version (id, tenant_id, tender_id, handover_id, tenant_level, document_id, version_no, archive_version_id,
                               package_id, partner_id, vendor_id, object_key, object_version_id, content_hash, size_bytes, media_type,
-                              received_at, ingest_stage, document_role, role_source, role_confidence, name, folder_path, duplicate_of_id)
+                              received_at, ingest_stage, document_role, role_source, role_confidence, name, folder_path, duplicate_of_id,
+                              wrapped_data_key, data_key_version, encrypted_at, archive_expansion)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.narg(tender_id), sqlc.narg(handover_id), false, sqlc.arg(document_id),
         sqlc.arg(version_no), sqlc.narg(archive_version_id), sqlc.narg(package_id), sqlc.narg(partner_id), sqlc.narg(vendor_id),
         sqlc.arg(object_key), sqlc.arg(object_version_id), sqlc.arg(content_hash), sqlc.arg(size_bytes), sqlc.arg(media_type),
         sqlc.arg(received_at), sqlc.narg(ingest_stage), sqlc.arg(document_role), sqlc.arg(role_source), sqlc.arg(role_confidence),
-        sqlc.arg(name), sqlc.narg(folder_path), sqlc.narg(duplicate_of_id))
+        sqlc.arg(name), sqlc.narg(folder_path), sqlc.narg(duplicate_of_id), sqlc.narg(wrapped_data_key),
+        sqlc.narg(data_key_version), sqlc.narg(encrypted_at), sqlc.narg(archive_expansion)::archive_expansion_state)
 ON CONFLICT (id) DO NOTHING
 RETURNING *;
 
@@ -28,15 +30,13 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND document_id = sqlc.arg(document_id) AN
 
 -- name: FindLiveOriginalByHash :one
 -- Duplicate arrival test within one Tender.
-SELECT id, document_id, object_key, object_version_id FROM document_version
+SELECT * FROM document_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND content_hash = sqlc.arg(content_hash)
   AND deleted_at IS NULL AND duplicate_of_id IS NULL;
 
 -- name: ListDocuments :many
 -- Document list: the latest live version of each Document. Sorted by receipt time, newest first.
-SELECT v.id, v.document_id, v.version_no, v.name, v.folder_path, v.media_type, v.size_bytes, v.received_at, v.ingest_state,
-       v.ingest_stage, v.ingest_failure_count, v.quarantine_reason, v.document_role, v.role_source, v.role_confidence,
-       v.role_version, v.duplicate_of_id, v.handover_id, v.addendum_reasons, v.addendum_material, v.record_version
+SELECT v.*
 FROM document_version v
 WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.tender_id = sqlc.arg(tender_id) AND v.deleted_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM document_version n
@@ -52,12 +52,11 @@ LIMIT sqlc.arg(page_limit);
 -- name: SearchDocumentsByName :many
 -- Search by file name inside one Tender, over live versions that are not purged. Sorted by lower-cased name.
 -- A Tender holds about 30 documents and rarely more than a few hundred, so the filter runs over the Tender's own index.
-SELECT v.id, v.document_id, v.version_no, v.name, v.folder_path, v.media_type, v.size_bytes, v.received_at, v.ingest_state,
-       v.document_role, v.duplicate_of_id, v.record_version
+SELECT v.*
 FROM document_version v
 WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.tender_id = sqlc.arg(tender_id) AND v.deleted_at IS NULL
-  AND (lower(v.name) LIKE '%' || lower(sqlc.arg(name_contains)::text) || '%'
-       OR lower(v.folder_path) LIKE '%' || lower(sqlc.arg(name_contains)::text) || '%')
+  AND (lower(v.name) LIKE '%' || lower(sqlc.arg(name_contains)::text) || '%' ESCAPE '\'
+       OR lower(v.folder_path) LIKE '%' || lower(sqlc.arg(name_contains)::text) || '%' ESCAPE '\')
   AND (sqlc.narg(after_name)::text IS NULL OR (lower(v.name), v.id) > (sqlc.narg(after_name)::text, sqlc.narg(after_id)::uuid))
 ORDER BY lower(v.name), v.id
 LIMIT sqlc.arg(page_limit);
@@ -72,8 +71,7 @@ LIMIT sqlc.arg(page_limit);
 
 -- name: ListDeletedVersions :many
 -- Restore screen. Deleted versions that are not purged, soonest purge first.
-SELECT id, document_id, version_no, name, deleted_at, deleted_reason, purge_due_at, cited, record_version
-FROM document_version
+SELECT * FROM document_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND deleted_at IS NOT NULL AND purged_at IS NULL
   AND (sqlc.narg(after_purge_due_at)::timestamptz IS NULL
        OR (purge_due_at, id) > (sqlc.narg(after_purge_due_at)::timestamptz, sqlc.narg(after_id)::uuid))
@@ -81,10 +79,12 @@ ORDER BY purge_due_at, id
 LIMIT sqlc.arg(page_limit);
 
 -- name: ListQuarantinedVersions :many
-SELECT id, document_id, version_no, name, quarantine_reason, ingest_stage, ingest_failure_count, received_at
-FROM document_version
+SELECT * FROM document_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND ingest_state = 'quarantined' AND deleted_at IS NULL
-ORDER BY received_at DESC, id DESC;
+  AND (sqlc.narg(after_received_at)::timestamptz IS NULL
+       OR (received_at, id) < (sqlc.narg(after_received_at)::timestamptz, sqlc.narg(after_id)::uuid))
+ORDER BY received_at DESC, id DESC
+LIMIT sqlc.arg(page_limit);
 
 -- name: SoftDeleteVersion :one
 UPDATE document_version SET deleted_at = now(), deleted_reason = sqlc.arg(reason), purge_due_at = sqlc.arg(purge_due_at)

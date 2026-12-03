@@ -1,0 +1,31 @@
+package lifecycle
+
+import (
+	"context"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+)
+
+// Gate implements portlc.TenderAccess for the other modules.
+type Gate struct{ t *Tenders }
+
+var _ portlc.TenderAccess = Gate{}
+
+func NewGate(t *Tenders) Gate { return Gate{t: t} }
+
+func (g Gate) Load(ctx context.Context, id identity.Identity, tenderID uuid.UUID, need access.Level, strong bool) (lifecycle.Tender, error) {
+	return g.t.load(ctx, id, tenderID, need, strong)
+}
+
+func (g Gate) Lock(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle.Tender, error) {
+	return g.t.lock(ctx, tenantID, tenderID)
+}
+
+func (g Gate) WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error) {
+	return g.t.store.WorkingDepartments(ctx, tenantID, tenderID)
+}

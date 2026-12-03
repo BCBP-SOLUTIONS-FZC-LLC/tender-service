@@ -55,6 +55,18 @@ components:
   pg_lifecycle:
     in: internal/adapter/outbound/postgres/lifecycle/**
 
+  # Documents module.
+  domain_documents:
+    in: internal/core/domain/documents/**
+  port_documents:
+    in: internal/core/port/documents/**
+  service_documents:
+    in: internal/core/service/documents/**
+  http_documents:
+    in: internal/adapter/inbound/http/documents/**
+  pg_documents:
+    in: internal/adapter/outbound/postgres/documents/**
+
   # Generated port mocks, for tests only (make mocks).
   mocks:
     in: internal/core/port/mocks/**
@@ -116,6 +128,36 @@ deps:
   domain_lifecycle:
     anyVendorDeps: true
 
+  domain_documents:
+    anyVendorDeps: true
+
+  port_documents:
+    mayDependOn:
+      - domain_documents
+
+  service_documents:
+    mayDependOn:
+      - service_shared
+      - domain_documents
+      - domain_lifecycle
+      - port_shared
+      - port_documents
+      - port_lifecycle
+
+  http_documents:
+    mayDependOn:
+      - http
+      - service_documents
+      - domain_documents
+      - port_documents
+
+  pg_documents:
+    mayDependOn:
+      - pg
+      - pg_documents
+      - port_documents
+      - domain_documents
+
   port_shared:
     anyVendorDeps: true
 
@@ -156,6 +198,8 @@ deps:
       - port_shared
       - port_lifecycle
       - domain_lifecycle
+      - port_documents
+      - domain_documents
 
   config:
     anyVendorDeps: true
@@ -219,6 +263,7 @@ deps:
       - pg_evidence
       - pg_idempotency
       - pg_lifecycle
+      - pg_documents
       - migrations
 
   cmd:
@@ -240,3 +285,6 @@ deps:
       - pg_evidence
       - pg_idempotency
       - pg_lifecycle
+      - http_documents
+      - service_documents
+      - pg_documents

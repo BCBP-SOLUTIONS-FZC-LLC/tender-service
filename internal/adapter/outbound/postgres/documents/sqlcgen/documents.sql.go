@@ -236,7 +236,7 @@ func (q *Queries) FileHandoverVersions(ctx context.Context, arg FileHandoverVers
 }
 
 const findLiveOriginalByHash = `-- name: FindLiveOriginalByHash :one
-SELECT id, document_id, object_key, object_version_id FROM document_version
+SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, content_hash, malware_scan_verdict, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, duplicate_of_id, record_version, created_at, updated_at FROM document_version
 WHERE tenant_id = $1 AND tender_id = $2 AND content_hash = $3
   AND deleted_at IS NULL AND duplicate_of_id IS NULL
 `
@@ -247,22 +247,65 @@ type FindLiveOriginalByHashParams struct {
 	ContentHash string      `db:"content_hash"`
 }
 
-type FindLiveOriginalByHashRow struct {
-	ID              uuid.UUID   `db:"id"`
-	DocumentID      uuid.UUID   `db:"document_id"`
-	ObjectKey       string      `db:"object_key"`
-	ObjectVersionID pgtype.Text `db:"object_version_id"`
-}
-
 // Duplicate arrival test within one Tender.
-func (q *Queries) FindLiveOriginalByHash(ctx context.Context, arg FindLiveOriginalByHashParams) (FindLiveOriginalByHashRow, error) {
+func (q *Queries) FindLiveOriginalByHash(ctx context.Context, arg FindLiveOriginalByHashParams) (DocumentVersion, error) {
 	row := q.db.QueryRow(ctx, findLiveOriginalByHash, arg.TenantID, arg.TenderID, arg.ContentHash)
-	var i FindLiveOriginalByHashRow
+	var i DocumentVersion
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.HandoverID,
+		&i.TenantLevel,
+		&i.TenantPurpose,
+		&i.AddendumReasons,
+		&i.AddendumMaterial,
+		&i.AddendumDecidedBySubjectID,
+		&i.AddendumDecidedAt,
+		&i.AddendumStageID,
 		&i.DocumentID,
+		&i.VersionNo,
+		&i.ArchiveVersionID,
+		&i.PackageID,
+		&i.PartnerID,
+		&i.VendorID,
 		&i.ObjectKey,
 		&i.ObjectVersionID,
+		&i.WrappedDataKey,
+		&i.DataKeyVersion,
+		&i.EncryptedAt,
+		&i.EncryptionAttempts,
+		&i.EncryptionNextAttemptAt,
+		&i.EncryptionUploadID,
+		&i.EncryptionNextPart,
+		&i.EncryptionWrappedKeyPending,
+		&i.ContentHash,
+		&i.MalwareScanVerdict,
+		&i.SizeBytes,
+		&i.MediaType,
+		&i.ReceivedAt,
+		&i.IngestState,
+		&i.IngestStage,
+		&i.IngestFailureCount,
+		&i.QuarantineReason,
+		&i.DocumentRole,
+		&i.RoleSource,
+		&i.RoleConfidence,
+		&i.RoleVersion,
+		&i.RoleReindexedVersion,
+		&i.DeletedAt,
+		&i.DeletedReason,
+		&i.PurgeDueAt,
+		&i.PurgedAt,
+		&i.Cited,
+		&i.Name,
+		&i.FolderPath,
+		&i.ArchiveExpansion,
+		&i.ArchiveClaimedUntil,
+		&i.DuplicateOfID,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -576,40 +619,46 @@ const insertDocumentVersion = `-- name: InsertDocumentVersion :one
 
 INSERT INTO document_version (id, tenant_id, tender_id, handover_id, tenant_level, document_id, version_no, archive_version_id,
                               package_id, partner_id, vendor_id, object_key, object_version_id, content_hash, size_bytes, media_type,
-                              received_at, ingest_stage, document_role, role_source, role_confidence, name, folder_path, duplicate_of_id)
+                              received_at, ingest_stage, document_role, role_source, role_confidence, name, folder_path, duplicate_of_id,
+                              wrapped_data_key, data_key_version, encrypted_at, archive_expansion)
 VALUES ($1, $2, $3, $4, false, $5,
         $6, $7, $8, $9, $10,
         $11, $12, $13, $14, $15,
         $16, $17, $18, $19, $20,
-        $21, $22, $23)
+        $21, $22, $23, $24,
+        $25, $26, $27::archive_expansion_state)
 ON CONFLICT (id) DO NOTHING
 RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, content_hash, malware_scan_verdict, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, duplicate_of_id, record_version, created_at, updated_at
 `
 
 type InsertDocumentVersionParams struct {
-	ID               uuid.UUID            `db:"id"`
-	TenantID         uuid.UUID            `db:"tenant_id"`
-	TenderID         pgtype.UUID          `db:"tender_id"`
-	HandoverID       pgtype.UUID          `db:"handover_id"`
-	DocumentID       uuid.UUID            `db:"document_id"`
-	VersionNo        int32                `db:"version_no"`
-	ArchiveVersionID pgtype.UUID          `db:"archive_version_id"`
-	PackageID        pgtype.UUID          `db:"package_id"`
-	PartnerID        pgtype.UUID          `db:"partner_id"`
-	VendorID         pgtype.UUID          `db:"vendor_id"`
-	ObjectKey        string               `db:"object_key"`
-	ObjectVersionID  pgtype.Text          `db:"object_version_id"`
-	ContentHash      string               `db:"content_hash"`
-	SizeBytes        int64                `db:"size_bytes"`
-	MediaType        string               `db:"media_type"`
-	ReceivedAt       time.Time            `db:"received_at"`
-	IngestStage      pgtype.Text          `db:"ingest_stage"`
-	DocumentRole     string               `db:"document_role"`
-	RoleSource       ClassificationSource `db:"role_source"`
-	RoleConfidence   pgtype.Numeric       `db:"role_confidence"`
-	Name             pgtype.Text          `db:"name"`
-	FolderPath       pgtype.Text          `db:"folder_path"`
-	DuplicateOfID    pgtype.UUID          `db:"duplicate_of_id"`
+	ID               uuid.UUID                 `db:"id"`
+	TenantID         uuid.UUID                 `db:"tenant_id"`
+	TenderID         pgtype.UUID               `db:"tender_id"`
+	HandoverID       pgtype.UUID               `db:"handover_id"`
+	DocumentID       uuid.UUID                 `db:"document_id"`
+	VersionNo        int32                     `db:"version_no"`
+	ArchiveVersionID pgtype.UUID               `db:"archive_version_id"`
+	PackageID        pgtype.UUID               `db:"package_id"`
+	PartnerID        pgtype.UUID               `db:"partner_id"`
+	VendorID         pgtype.UUID               `db:"vendor_id"`
+	ObjectKey        string                    `db:"object_key"`
+	ObjectVersionID  pgtype.Text               `db:"object_version_id"`
+	ContentHash      string                    `db:"content_hash"`
+	SizeBytes        int64                     `db:"size_bytes"`
+	MediaType        string                    `db:"media_type"`
+	ReceivedAt       time.Time                 `db:"received_at"`
+	IngestStage      pgtype.Text               `db:"ingest_stage"`
+	DocumentRole     string                    `db:"document_role"`
+	RoleSource       ClassificationSource      `db:"role_source"`
+	RoleConfidence   pgtype.Numeric            `db:"role_confidence"`
+	Name             pgtype.Text               `db:"name"`
+	FolderPath       pgtype.Text               `db:"folder_path"`
+	DuplicateOfID    pgtype.UUID               `db:"duplicate_of_id"`
+	WrappedDataKey   pgtype.Text               `db:"wrapped_data_key"`
+	DataKeyVersion   pgtype.Int4               `db:"data_key_version"`
+	EncryptedAt      pgtype.Timestamptz        `db:"encrypted_at"`
+	ArchiveExpansion NullArchiveExpansionState `db:"archive_expansion"`
 }
 
 // Queries of the documents module (LLD section 4). 36 queries.
@@ -640,6 +689,10 @@ func (q *Queries) InsertDocumentVersion(ctx context.Context, arg InsertDocumentV
 		arg.Name,
 		arg.FolderPath,
 		arg.DuplicateOfID,
+		arg.WrappedDataKey,
+		arg.DataKeyVersion,
+		arg.EncryptedAt,
+		arg.ArchiveExpansion,
 	)
 	var i DocumentVersion
 	err := row.Scan(
@@ -749,8 +802,7 @@ func (q *Queries) InsertKtiVersion(ctx context.Context, arg InsertKtiVersionPara
 }
 
 const listDeletedVersions = `-- name: ListDeletedVersions :many
-SELECT id, document_id, version_no, name, deleted_at, deleted_reason, purge_due_at, cited, record_version
-FROM document_version
+SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, content_hash, malware_scan_verdict, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, duplicate_of_id, record_version, created_at, updated_at FROM document_version
 WHERE tenant_id = $1 AND tender_id = $2 AND deleted_at IS NOT NULL AND purged_at IS NULL
   AND ($3::timestamptz IS NULL
        OR (purge_due_at, id) > ($3::timestamptz, $4::uuid))
@@ -766,20 +818,8 @@ type ListDeletedVersionsParams struct {
 	PageLimit       int32              `db:"page_limit"`
 }
 
-type ListDeletedVersionsRow struct {
-	ID            uuid.UUID                 `db:"id"`
-	DocumentID    uuid.UUID                 `db:"document_id"`
-	VersionNo     int32                     `db:"version_no"`
-	Name          pgtype.Text               `db:"name"`
-	DeletedAt     pgtype.Timestamptz        `db:"deleted_at"`
-	DeletedReason NullDocumentDeletedReason `db:"deleted_reason"`
-	PurgeDueAt    pgtype.Timestamptz        `db:"purge_due_at"`
-	Cited         bool                      `db:"cited"`
-	RecordVersion int64                     `db:"record_version"`
-}
-
 // Restore screen. Deleted versions that are not purged, soonest purge first.
-func (q *Queries) ListDeletedVersions(ctx context.Context, arg ListDeletedVersionsParams) ([]ListDeletedVersionsRow, error) {
+func (q *Queries) ListDeletedVersions(ctx context.Context, arg ListDeletedVersionsParams) ([]DocumentVersion, error) {
 	rows, err := q.db.Query(ctx, listDeletedVersions,
 		arg.TenantID,
 		arg.TenderID,
@@ -791,19 +831,64 @@ func (q *Queries) ListDeletedVersions(ctx context.Context, arg ListDeletedVersio
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListDeletedVersionsRow{}
+	items := []DocumentVersion{}
 	for rows.Next() {
-		var i ListDeletedVersionsRow
+		var i DocumentVersion
 		if err := rows.Scan(
 			&i.ID,
+			&i.TenantID,
+			&i.TenderID,
+			&i.HandoverID,
+			&i.TenantLevel,
+			&i.TenantPurpose,
+			&i.AddendumReasons,
+			&i.AddendumMaterial,
+			&i.AddendumDecidedBySubjectID,
+			&i.AddendumDecidedAt,
+			&i.AddendumStageID,
 			&i.DocumentID,
 			&i.VersionNo,
-			&i.Name,
+			&i.ArchiveVersionID,
+			&i.PackageID,
+			&i.PartnerID,
+			&i.VendorID,
+			&i.ObjectKey,
+			&i.ObjectVersionID,
+			&i.WrappedDataKey,
+			&i.DataKeyVersion,
+			&i.EncryptedAt,
+			&i.EncryptionAttempts,
+			&i.EncryptionNextAttemptAt,
+			&i.EncryptionUploadID,
+			&i.EncryptionNextPart,
+			&i.EncryptionWrappedKeyPending,
+			&i.ContentHash,
+			&i.MalwareScanVerdict,
+			&i.SizeBytes,
+			&i.MediaType,
+			&i.ReceivedAt,
+			&i.IngestState,
+			&i.IngestStage,
+			&i.IngestFailureCount,
+			&i.QuarantineReason,
+			&i.DocumentRole,
+			&i.RoleSource,
+			&i.RoleConfidence,
+			&i.RoleVersion,
+			&i.RoleReindexedVersion,
 			&i.DeletedAt,
 			&i.DeletedReason,
 			&i.PurgeDueAt,
+			&i.PurgedAt,
 			&i.Cited,
+			&i.Name,
+			&i.FolderPath,
+			&i.ArchiveExpansion,
+			&i.ArchiveClaimedUntil,
+			&i.DuplicateOfID,
 			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -914,9 +999,7 @@ func (q *Queries) ListDocumentVersions(ctx context.Context, arg ListDocumentVers
 }
 
 const listDocuments = `-- name: ListDocuments :many
-SELECT v.id, v.document_id, v.version_no, v.name, v.folder_path, v.media_type, v.size_bytes, v.received_at, v.ingest_state,
-       v.ingest_stage, v.ingest_failure_count, v.quarantine_reason, v.document_role, v.role_source, v.role_confidence,
-       v.role_version, v.duplicate_of_id, v.handover_id, v.addendum_reasons, v.addendum_material, v.record_version
+SELECT v.id, v.tenant_id, v.tender_id, v.handover_id, v.tenant_level, v.tenant_purpose, v.addendum_reasons, v.addendum_material, v.addendum_decided_by_subject_id, v.addendum_decided_at, v.addendum_stage_id, v.document_id, v.version_no, v.archive_version_id, v.package_id, v.partner_id, v.vendor_id, v.object_key, v.object_version_id, v.wrapped_data_key, v.data_key_version, v.encrypted_at, v.encryption_attempts, v.encryption_next_attempt_at, v.encryption_upload_id, v.encryption_next_part, v.encryption_wrapped_key_pending, v.content_hash, v.malware_scan_verdict, v.size_bytes, v.media_type, v.received_at, v.ingest_state, v.ingest_stage, v.ingest_failure_count, v.quarantine_reason, v.document_role, v.role_source, v.role_confidence, v.role_version, v.role_reindexed_version, v.deleted_at, v.deleted_reason, v.purge_due_at, v.purged_at, v.cited, v.name, v.folder_path, v.archive_expansion, v.archive_claimed_until, v.duplicate_of_id, v.record_version, v.created_at, v.updated_at
 FROM document_version v
 WHERE v.tenant_id = $1 AND v.tender_id = $2 AND v.deleted_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM document_version n
@@ -941,32 +1024,8 @@ type ListDocumentsParams struct {
 	PageLimit       int32              `db:"page_limit"`
 }
 
-type ListDocumentsRow struct {
-	ID                 uuid.UUID            `db:"id"`
-	DocumentID         uuid.UUID            `db:"document_id"`
-	VersionNo          int32                `db:"version_no"`
-	Name               pgtype.Text          `db:"name"`
-	FolderPath         pgtype.Text          `db:"folder_path"`
-	MediaType          string               `db:"media_type"`
-	SizeBytes          int64                `db:"size_bytes"`
-	ReceivedAt         time.Time            `db:"received_at"`
-	IngestState        IngestState          `db:"ingest_state"`
-	IngestStage        pgtype.Text          `db:"ingest_stage"`
-	IngestFailureCount int32                `db:"ingest_failure_count"`
-	QuarantineReason   pgtype.Text          `db:"quarantine_reason"`
-	DocumentRole       string               `db:"document_role"`
-	RoleSource         ClassificationSource `db:"role_source"`
-	RoleConfidence     pgtype.Numeric       `db:"role_confidence"`
-	RoleVersion        int32                `db:"role_version"`
-	DuplicateOfID      pgtype.UUID          `db:"duplicate_of_id"`
-	HandoverID         pgtype.UUID          `db:"handover_id"`
-	AddendumReasons    []AddendumReason     `db:"addendum_reasons"`
-	AddendumMaterial   pgtype.Bool          `db:"addendum_material"`
-	RecordVersion      int64                `db:"record_version"`
-}
-
 // Document list: the latest live version of each Document. Sorted by receipt time, newest first.
-func (q *Queries) ListDocuments(ctx context.Context, arg ListDocumentsParams) ([]ListDocumentsRow, error) {
+func (q *Queries) ListDocuments(ctx context.Context, arg ListDocumentsParams) ([]DocumentVersion, error) {
 	rows, err := q.db.Query(ctx, listDocuments,
 		arg.TenantID,
 		arg.TenderID,
@@ -981,17 +1040,41 @@ func (q *Queries) ListDocuments(ctx context.Context, arg ListDocumentsParams) ([
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListDocumentsRow{}
+	items := []DocumentVersion{}
 	for rows.Next() {
-		var i ListDocumentsRow
+		var i DocumentVersion
 		if err := rows.Scan(
 			&i.ID,
+			&i.TenantID,
+			&i.TenderID,
+			&i.HandoverID,
+			&i.TenantLevel,
+			&i.TenantPurpose,
+			&i.AddendumReasons,
+			&i.AddendumMaterial,
+			&i.AddendumDecidedBySubjectID,
+			&i.AddendumDecidedAt,
+			&i.AddendumStageID,
 			&i.DocumentID,
 			&i.VersionNo,
-			&i.Name,
-			&i.FolderPath,
-			&i.MediaType,
+			&i.ArchiveVersionID,
+			&i.PackageID,
+			&i.PartnerID,
+			&i.VendorID,
+			&i.ObjectKey,
+			&i.ObjectVersionID,
+			&i.WrappedDataKey,
+			&i.DataKeyVersion,
+			&i.EncryptedAt,
+			&i.EncryptionAttempts,
+			&i.EncryptionNextAttemptAt,
+			&i.EncryptionUploadID,
+			&i.EncryptionNextPart,
+			&i.EncryptionWrappedKeyPending,
+			&i.ContentHash,
+			&i.MalwareScanVerdict,
 			&i.SizeBytes,
+			&i.MediaType,
 			&i.ReceivedAt,
 			&i.IngestState,
 			&i.IngestStage,
@@ -1001,11 +1084,20 @@ func (q *Queries) ListDocuments(ctx context.Context, arg ListDocumentsParams) ([
 			&i.RoleSource,
 			&i.RoleConfidence,
 			&i.RoleVersion,
+			&i.RoleReindexedVersion,
+			&i.DeletedAt,
+			&i.DeletedReason,
+			&i.PurgeDueAt,
+			&i.PurgedAt,
+			&i.Cited,
+			&i.Name,
+			&i.FolderPath,
+			&i.ArchiveExpansion,
+			&i.ArchiveClaimedUntil,
 			&i.DuplicateOfID,
-			&i.HandoverID,
-			&i.AddendumReasons,
-			&i.AddendumMaterial,
 			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1133,46 +1225,92 @@ func (q *Queries) ListKtiVersions(ctx context.Context, arg ListKtiVersionsParams
 }
 
 const listQuarantinedVersions = `-- name: ListQuarantinedVersions :many
-SELECT id, document_id, version_no, name, quarantine_reason, ingest_stage, ingest_failure_count, received_at
-FROM document_version
+SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, content_hash, malware_scan_verdict, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, duplicate_of_id, record_version, created_at, updated_at FROM document_version
 WHERE tenant_id = $1 AND tender_id = $2 AND ingest_state = 'quarantined' AND deleted_at IS NULL
+  AND ($3::timestamptz IS NULL
+       OR (received_at, id) < ($3::timestamptz, $4::uuid))
 ORDER BY received_at DESC, id DESC
+LIMIT $5
 `
 
 type ListQuarantinedVersionsParams struct {
-	TenantID uuid.UUID   `db:"tenant_id"`
-	TenderID pgtype.UUID `db:"tender_id"`
+	TenantID        uuid.UUID          `db:"tenant_id"`
+	TenderID        pgtype.UUID        `db:"tender_id"`
+	AfterReceivedAt pgtype.Timestamptz `db:"after_received_at"`
+	AfterID         pgtype.UUID        `db:"after_id"`
+	PageLimit       int32              `db:"page_limit"`
 }
 
-type ListQuarantinedVersionsRow struct {
-	ID                 uuid.UUID   `db:"id"`
-	DocumentID         uuid.UUID   `db:"document_id"`
-	VersionNo          int32       `db:"version_no"`
-	Name               pgtype.Text `db:"name"`
-	QuarantineReason   pgtype.Text `db:"quarantine_reason"`
-	IngestStage        pgtype.Text `db:"ingest_stage"`
-	IngestFailureCount int32       `db:"ingest_failure_count"`
-	ReceivedAt         time.Time   `db:"received_at"`
-}
-
-func (q *Queries) ListQuarantinedVersions(ctx context.Context, arg ListQuarantinedVersionsParams) ([]ListQuarantinedVersionsRow, error) {
-	rows, err := q.db.Query(ctx, listQuarantinedVersions, arg.TenantID, arg.TenderID)
+func (q *Queries) ListQuarantinedVersions(ctx context.Context, arg ListQuarantinedVersionsParams) ([]DocumentVersion, error) {
+	rows, err := q.db.Query(ctx, listQuarantinedVersions,
+		arg.TenantID,
+		arg.TenderID,
+		arg.AfterReceivedAt,
+		arg.AfterID,
+		arg.PageLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListQuarantinedVersionsRow{}
+	items := []DocumentVersion{}
 	for rows.Next() {
-		var i ListQuarantinedVersionsRow
+		var i DocumentVersion
 		if err := rows.Scan(
 			&i.ID,
+			&i.TenantID,
+			&i.TenderID,
+			&i.HandoverID,
+			&i.TenantLevel,
+			&i.TenantPurpose,
+			&i.AddendumReasons,
+			&i.AddendumMaterial,
+			&i.AddendumDecidedBySubjectID,
+			&i.AddendumDecidedAt,
+			&i.AddendumStageID,
 			&i.DocumentID,
 			&i.VersionNo,
-			&i.Name,
-			&i.QuarantineReason,
+			&i.ArchiveVersionID,
+			&i.PackageID,
+			&i.PartnerID,
+			&i.VendorID,
+			&i.ObjectKey,
+			&i.ObjectVersionID,
+			&i.WrappedDataKey,
+			&i.DataKeyVersion,
+			&i.EncryptedAt,
+			&i.EncryptionAttempts,
+			&i.EncryptionNextAttemptAt,
+			&i.EncryptionUploadID,
+			&i.EncryptionNextPart,
+			&i.EncryptionWrappedKeyPending,
+			&i.ContentHash,
+			&i.MalwareScanVerdict,
+			&i.SizeBytes,
+			&i.MediaType,
+			&i.ReceivedAt,
+			&i.IngestState,
 			&i.IngestStage,
 			&i.IngestFailureCount,
-			&i.ReceivedAt,
+			&i.QuarantineReason,
+			&i.DocumentRole,
+			&i.RoleSource,
+			&i.RoleConfidence,
+			&i.RoleVersion,
+			&i.RoleReindexedVersion,
+			&i.DeletedAt,
+			&i.DeletedReason,
+			&i.PurgeDueAt,
+			&i.PurgedAt,
+			&i.Cited,
+			&i.Name,
+			&i.FolderPath,
+			&i.ArchiveExpansion,
+			&i.ArchiveClaimedUntil,
+			&i.DuplicateOfID,
+			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1528,12 +1666,11 @@ func (q *Queries) RetryQuarantinedVersion(ctx context.Context, arg RetryQuaranti
 }
 
 const searchDocumentsByName = `-- name: SearchDocumentsByName :many
-SELECT v.id, v.document_id, v.version_no, v.name, v.folder_path, v.media_type, v.size_bytes, v.received_at, v.ingest_state,
-       v.document_role, v.duplicate_of_id, v.record_version
+SELECT v.id, v.tenant_id, v.tender_id, v.handover_id, v.tenant_level, v.tenant_purpose, v.addendum_reasons, v.addendum_material, v.addendum_decided_by_subject_id, v.addendum_decided_at, v.addendum_stage_id, v.document_id, v.version_no, v.archive_version_id, v.package_id, v.partner_id, v.vendor_id, v.object_key, v.object_version_id, v.wrapped_data_key, v.data_key_version, v.encrypted_at, v.encryption_attempts, v.encryption_next_attempt_at, v.encryption_upload_id, v.encryption_next_part, v.encryption_wrapped_key_pending, v.content_hash, v.malware_scan_verdict, v.size_bytes, v.media_type, v.received_at, v.ingest_state, v.ingest_stage, v.ingest_failure_count, v.quarantine_reason, v.document_role, v.role_source, v.role_confidence, v.role_version, v.role_reindexed_version, v.deleted_at, v.deleted_reason, v.purge_due_at, v.purged_at, v.cited, v.name, v.folder_path, v.archive_expansion, v.archive_claimed_until, v.duplicate_of_id, v.record_version, v.created_at, v.updated_at
 FROM document_version v
 WHERE v.tenant_id = $1 AND v.tender_id = $2 AND v.deleted_at IS NULL
-  AND (lower(v.name) LIKE '%' || lower($3::text) || '%'
-       OR lower(v.folder_path) LIKE '%' || lower($3::text) || '%')
+  AND (lower(v.name) LIKE '%' || lower($3::text) || '%' ESCAPE '\'
+       OR lower(v.folder_path) LIKE '%' || lower($3::text) || '%' ESCAPE '\')
   AND ($4::text IS NULL OR (lower(v.name), v.id) > ($4::text, $5::uuid))
 ORDER BY lower(v.name), v.id
 LIMIT $6
@@ -1548,24 +1685,9 @@ type SearchDocumentsByNameParams struct {
 	PageLimit    int32       `db:"page_limit"`
 }
 
-type SearchDocumentsByNameRow struct {
-	ID            uuid.UUID   `db:"id"`
-	DocumentID    uuid.UUID   `db:"document_id"`
-	VersionNo     int32       `db:"version_no"`
-	Name          pgtype.Text `db:"name"`
-	FolderPath    pgtype.Text `db:"folder_path"`
-	MediaType     string      `db:"media_type"`
-	SizeBytes     int64       `db:"size_bytes"`
-	ReceivedAt    time.Time   `db:"received_at"`
-	IngestState   IngestState `db:"ingest_state"`
-	DocumentRole  string      `db:"document_role"`
-	DuplicateOfID pgtype.UUID `db:"duplicate_of_id"`
-	RecordVersion int64       `db:"record_version"`
-}
-
 // Search by file name inside one Tender, over live versions that are not purged. Sorted by lower-cased name.
 // A Tender holds about 30 documents and rarely more than a few hundred, so the filter runs over the Tender's own index.
-func (q *Queries) SearchDocumentsByName(ctx context.Context, arg SearchDocumentsByNameParams) ([]SearchDocumentsByNameRow, error) {
+func (q *Queries) SearchDocumentsByName(ctx context.Context, arg SearchDocumentsByNameParams) ([]DocumentVersion, error) {
 	rows, err := q.db.Query(ctx, searchDocumentsByName,
 		arg.TenantID,
 		arg.TenderID,
@@ -1578,22 +1700,64 @@ func (q *Queries) SearchDocumentsByName(ctx context.Context, arg SearchDocuments
 		return nil, err
 	}
 	defer rows.Close()
-	items := []SearchDocumentsByNameRow{}
+	items := []DocumentVersion{}
 	for rows.Next() {
-		var i SearchDocumentsByNameRow
+		var i DocumentVersion
 		if err := rows.Scan(
 			&i.ID,
+			&i.TenantID,
+			&i.TenderID,
+			&i.HandoverID,
+			&i.TenantLevel,
+			&i.TenantPurpose,
+			&i.AddendumReasons,
+			&i.AddendumMaterial,
+			&i.AddendumDecidedBySubjectID,
+			&i.AddendumDecidedAt,
+			&i.AddendumStageID,
 			&i.DocumentID,
 			&i.VersionNo,
-			&i.Name,
-			&i.FolderPath,
-			&i.MediaType,
+			&i.ArchiveVersionID,
+			&i.PackageID,
+			&i.PartnerID,
+			&i.VendorID,
+			&i.ObjectKey,
+			&i.ObjectVersionID,
+			&i.WrappedDataKey,
+			&i.DataKeyVersion,
+			&i.EncryptedAt,
+			&i.EncryptionAttempts,
+			&i.EncryptionNextAttemptAt,
+			&i.EncryptionUploadID,
+			&i.EncryptionNextPart,
+			&i.EncryptionWrappedKeyPending,
+			&i.ContentHash,
+			&i.MalwareScanVerdict,
 			&i.SizeBytes,
+			&i.MediaType,
 			&i.ReceivedAt,
 			&i.IngestState,
+			&i.IngestStage,
+			&i.IngestFailureCount,
+			&i.QuarantineReason,
 			&i.DocumentRole,
+			&i.RoleSource,
+			&i.RoleConfidence,
+			&i.RoleVersion,
+			&i.RoleReindexedVersion,
+			&i.DeletedAt,
+			&i.DeletedReason,
+			&i.PurgeDueAt,
+			&i.PurgedAt,
+			&i.Cited,
+			&i.Name,
+			&i.FolderPath,
+			&i.ArchiveExpansion,
+			&i.ArchiveClaimedUntil,
 			&i.DuplicateOfID,
 			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

@@ -1,0 +1,382 @@
+// Package documents holds the use cases of the Documents module (LLD §7.2).
+package documents
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"io"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+)
+
+const (
+	resultVersion = "document_version"
+	presignTTL    = 15 * time.Minute
+)
+
+type Config struct {
+	DocumentMaxBytes int64
+	ArchiveMaxBytes  int64
+}
+
+// Documents records, lists and serves the document versions of a Tender (§7.2.1 to §7.2.4).
+type Documents struct {
+	cfg      Config
+	tenders  portlc.TenderAccess
+	store    portdoc.Store
+	objects  port.ObjectStore
+	profiles port.ProfileSource
+	evidence port.EvidenceLog
+	outbox   port.Outbox
+	writes   *write.Runner
+	now      func() time.Time
+	newID    func() uuid.UUID
+}
+
+func New(cfg Config, tenders portlc.TenderAccess, store portdoc.Store, objects port.ObjectStore, profiles port.ProfileSource,
+	log port.EvidenceLog, out port.Outbox, writes *write.Runner,
+) *Documents {
+	return &Documents{cfg: cfg, tenders: tenders, store: store, objects: objects, profiles: profiles, evidence: log, outbox: out,
+		writes: writes, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
+}
+
+// UploadURLs mints one staging slot per file. It writes no row (§7.2.1).
+func (s *Documents) UploadURLs(ctx context.Context, id identity.Identity, tenderID uuid.UUID, files []documents.Upload, archive bool) ([]documents.Slot, error) {
+	if err := s.openTender(ctx, id, tenderID); err != nil {
+		return nil, err
+	}
+	if len(files) > documents.MaxBatch {
+		return nil, errcode.New(errcode.UploadBatchTooLarge, "")
+	}
+	slots := make([]documents.Slot, len(files))
+	for i, f := range files {
+		if err := s.checkSize(f.SizeBytes, archive); err != nil {
+			return nil, err
+		}
+		vid := s.newID()
+		put, err := s.objects.PresignPut(ctx, documents.StagingKey(id.TenantID, vid), b64(f.SHA256), f.SizeBytes, presignTTL)
+		if err != nil {
+			return nil, err
+		}
+		slots[i] = documents.Slot{ClientFileID: f.ClientFileID, UploadID: vid, URL: put.URL, Headers: put.Headers, ExpiresAt: s.now().Add(presignTTL)}
+		if orig, err := s.store.LiveOriginal(ctx, id.TenantID, tenderID, f.SHA256); err == nil {
+			slots[i].DuplicateOfID = &orig.ID
+		} else if !errors.Is(err, documents.ErrNotFound) {
+			return nil, err
+		}
+	}
+	return slots, nil
+}
+
+// Record confirms uploaded files as versions of the Tender (§7.2.2).
+func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID, items []documents.Recording) ([]documents.Version, bool, error) {
+	if err := s.openTender(ctx, id, tenderID); err != nil {
+		return nil, false, err
+	}
+	if len(items) > documents.MaxBatch {
+		return nil, false, errcode.New(errcode.UploadBatchTooLarge, "")
+	}
+	prof, err := s.profiles.Latest(ctx, id.TenantID)
+	if err != nil {
+		return nil, false, err
+	}
+	drafts := make([]documents.Version, len(items))
+	for i, it := range items {
+		if err := s.checkSize(it.Upload.SizeBytes, it.Archive); err != nil {
+			return nil, false, err
+		}
+		if err := s.checkStaged(ctx, id.TenantID, it); err != nil {
+			return nil, false, err
+		}
+		role, source, conf := documents.RoleUnknown, documents.RoleClaim, 0.0
+		switch {
+		case it.Role != nil:
+			if !prof.HasRole(*it.Role) {
+				return nil, false, errcode.New(errcode.RoleNotInTaxonomy, "")
+			}
+			role, source, conf = *it.Role, documents.RolePerson, 1
+		default:
+			if r, ok := prof.RoleFor(it.Upload.Name, it.Upload.MediaType); ok {
+				role, conf = r, 0.5
+			}
+		}
+		name := it.Upload.Name
+		drafts[i] = documents.Version{
+			ID: it.UploadID, TenantID: id.TenantID, TenderID: &tenderID, ObjectKey: documents.ObjectKey(id.TenantID, tenderID, it.UploadID),
+			ContentHash: it.Upload.SHA256, SizeBytes: it.Upload.SizeBytes, MediaType: it.Upload.MediaType, Role: role, RoleSource: source,
+			RoleConfidence: conf, Name: &name, DocumentID: s.newID(), VersionNo: 1,
+		}
+		if it.Archive {
+			pending := "pending"
+			drafts[i].ArchiveExpansion = &pending
+		}
+	}
+	var recorded []documents.Version
+	var dupObjects []string
+	_, replayed, err := s.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+		recorded, dupObjects = nil, nil
+		t, err := s.tenders.Lock(ctx, id.TenantID, tenderID)
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		if t.State.Closed() {
+			return idempotency.Result{}, errcode.New(errcode.TenderClosed, "")
+		}
+		for i, v := range drafts {
+			out, dup, err := s.insert(ctx, id, t, v, items[i].ReplacesDocumentID)
+			if err != nil {
+				return idempotency.Result{}, err
+			}
+			recorded = append(recorded, out)
+			if dup {
+				dupObjects = append(dupObjects, documents.StagingKey(id.TenantID, v.ID))
+			}
+		}
+		return idempotency.Result{Status: 201, Type: resultVersion, ID: drafts[0].ID}, nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	for _, k := range dupObjects {
+		_ = s.objects.Delete(ctx, k, "")
+	}
+	if replayed {
+		recorded = recorded[:0]
+		for _, d := range drafts {
+			v, err := s.store.Get(ctx, id.TenantID, d.ID)
+			if err != nil {
+				return nil, true, err
+			}
+			recorded = append(recorded, v)
+		}
+	}
+	return recorded, replayed, nil
+}
+
+// insert writes one version in the recording transaction (§7.2.2 steps 5 to 11).
+func (s *Documents) insert(ctx context.Context, id identity.Identity, t lifecycle.Tender, v documents.Version, replaces *uuid.UUID) (documents.Version, bool, error) {
+	v.ReceivedAt = s.now()
+	if replaces != nil {
+		next, exists, err := s.store.NextVersionNo(ctx, id.TenantID, t.ID, *replaces)
+		if err != nil {
+			return v, false, err
+		}
+		if !exists {
+			return v, false, errcode.New(errcode.ReplacedDocumentNotFound, "")
+		}
+		v.DocumentID, v.VersionNo = *replaces, next
+	}
+	orig, err := s.store.LiveOriginal(ctx, id.TenantID, t.ID, v.ContentHash)
+	dup := err == nil && v.ArchiveExpansion == nil
+	switch {
+	case dup:
+		v.DuplicateOfID, v.ObjectKey, v.ObjectVersionID = &orig.ID, orig.ObjectKey, orig.ObjectVersionID
+		v.WrappedDataKey, v.DataKeyVersion, v.EncryptedAt = orig.WrappedDataKey, orig.DataKeyVersion, orig.EncryptedAt
+	case err != nil && !errors.Is(err, documents.ErrNotFound):
+		return v, false, err
+	}
+	out, inserted, err := s.store.Insert(ctx, v)
+	if err != nil || !inserted {
+		if err == nil {
+			out, err = s.store.Get(ctx, id.TenantID, v.ID)
+		}
+		return out, false, err
+	}
+	entry := documents.EntryReceived
+	facts := receivedFacts(out)
+	if dup {
+		entry = documents.EntryDuplicate
+		facts["duplicate_of_id"] = orig.ID
+	}
+	if _, err := s.evidence.Append(ctx, evidence.Draft{
+		ID: s.newID(), TenantID: id.TenantID, ChainKey: t.ID, OccurredAt: s.now(), EntryType: entry,
+		Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, Payload: facts, TraceID: id.RequestID,
+	}); err != nil {
+		return out, false, err
+	}
+	var events []port.Event
+	if dup && out.Encrypted() {
+		events = append(events, s.receivedEvent(t, out))
+	}
+	if t.State != lifecycle.StateReceived && (replaces != nil || out.Role == documents.RoleAddendum) {
+		ev, err := s.addendumEvent(ctx, t, out, replaces != nil)
+		if err != nil {
+			return out, false, err
+		}
+		events = append(events, ev)
+	}
+	if len(events) > 0 {
+		if err := s.outbox.Enqueue(ctx, events...); err != nil {
+			return out, false, err
+		}
+	}
+	return out, dup, nil
+}
+
+func (s *Documents) receivedEvent(t lifecycle.Tender, v documents.Version) port.Event {
+	return port.Event{
+		Type: "TenderDocumentVersionReceived", TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(),
+		Payload: documents.ReceivedEvent(v, t.Restricted),
+	}
+}
+
+func (s *Documents) addendumEvent(ctx context.Context, t lifecycle.Tender, v documents.Version, replacement bool) (port.Event, error) {
+	working, err := s.tenders.WorkingDepartments(ctx, t.TenantID, t.ID)
+	if err != nil {
+		return port.Event{}, err
+	}
+	trigger := "addendum_role"
+	if replacement {
+		trigger = "replacement"
+	}
+	if working == nil {
+		working = []uuid.UUID{}
+	}
+	return port.Event{
+		Type: "TenderAddendumReceived", TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(),
+		Payload: map[string]any{
+			"tender_id": t.ID, "document_id": v.DocumentID, "document_version_id": v.ID, "version_number": v.VersionNo,
+			"trigger": trigger, "affected_department_ids": working,
+		},
+	}, nil
+}
+
+// checkStaged heads the staging object: it must exist with the declared size and SHA-256 (§7.2.2 step 3).
+func (s *Documents) checkStaged(ctx context.Context, tenantID uuid.UUID, it documents.Recording) error {
+	info, err := s.objects.Head(ctx, documents.StagingKey(tenantID, it.UploadID))
+	if errors.Is(err, port.ErrObjectMissing) {
+		return errcode.New(errcode.UploadObjectMissing, "")
+	}
+	if err != nil {
+		return err
+	}
+	if info.Size != it.Upload.SizeBytes || info.SHA256 != b64(it.Upload.SHA256) {
+		return errcode.New(errcode.UploadHashMismatch, "")
+	}
+	return nil
+}
+
+func (s *Documents) checkSize(size int64, archive bool) error {
+	switch {
+	case archive && size > s.cfg.ArchiveMaxBytes:
+		return errcode.New(errcode.ArchiveTooLarge, "")
+	case !archive && size > s.cfg.DocumentMaxBytes:
+		return errcode.New(errcode.UploadTooLarge, "")
+	}
+	return nil
+}
+
+// openTender loads a Tender for an upload: standing at edit level and a Tender that is not closed (§7.2.1).
+func (s *Documents) openTender(ctx context.Context, id identity.Identity, tenderID uuid.UUID) error {
+	t, err := s.tenders.Load(ctx, id, tenderID, access.LevelEdit, false)
+	if err == nil && t.State.Closed() {
+		err = errcode.New(errcode.TenderClosed, "")
+	}
+	return err
+}
+
+type Page struct {
+	Items []documents.Version
+	Next  *documents.Version
+}
+
+func (s *Documents) List(ctx context.Context, id identity.Identity, tenderID uuid.UUID, f portdoc.ListFilter) (Page, error) {
+	if _, err := s.tenders.Load(ctx, id, tenderID, access.LevelView, false); err != nil {
+		return Page{}, err
+	}
+	want := f.Limit
+	f.Limit++
+	rows, err := s.store.List(ctx, id.TenantID, tenderID, f)
+	if err != nil {
+		return Page{}, err
+	}
+	page := Page{Items: rows}
+	if len(rows) > want {
+		page.Items = rows[:want]
+		page.Next = &page.Items[want-1]
+	}
+	return page, nil
+}
+
+func (s *Documents) Versions(ctx context.Context, id identity.Identity, tenderID, documentID uuid.UUID, after *int, limit int) (Page, error) {
+	if _, err := s.tenders.Load(ctx, id, tenderID, access.LevelView, false); err != nil {
+		return Page{}, err
+	}
+	rows, err := s.store.Versions(ctx, id.TenantID, tenderID, documentID, after, limit+1)
+	if err != nil {
+		return Page{}, err
+	}
+	if len(rows) == 0 && after == nil {
+		return Page{}, errcode.New(errcode.DocumentNotFound, "")
+	}
+	page := Page{Items: rows}
+	if len(rows) > limit {
+		page.Items = rows[:limit]
+		page.Next = &page.Items[limit-1]
+	}
+	return page, nil
+}
+
+// Content opens a version's bytes (§7.2.4 step 4). A deleted version is read by a Tender Admin only.
+func (s *Documents) Content(ctx context.Context, id identity.Identity, tenderID, documentID, versionID uuid.UUID) (documents.Version, io.ReadCloser, error) {
+	if _, err := s.tenders.Load(ctx, id, tenderID, access.LevelView, false); err != nil {
+		return documents.Version{}, nil, err
+	}
+	v, err := s.store.Get(ctx, id.TenantID, versionID)
+	if errors.Is(err, documents.ErrNotFound) || (err == nil && (v.TenderID == nil || *v.TenderID != tenderID || v.DocumentID != documentID)) {
+		return v, nil, errcode.New(errcode.DocumentVersionNotFound, "")
+	}
+	switch {
+	case err != nil:
+		return v, nil, err
+	case v.PurgedAt != nil:
+		return v, nil, errcode.New(errcode.DocumentPurged, "")
+	case v.DeletedAt != nil && !id.HasRole(identity.RoleTenderAdmin):
+		return v, nil, errcode.New(errcode.DocumentVersionNotFound, "")
+	}
+	if !v.Encrypted() {
+		staged := v.ID
+		if v.DuplicateOfID != nil {
+			staged = *v.DuplicateOfID
+		}
+		body, err := s.objects.Get(ctx, documents.StagingKey(id.TenantID, staged), "")
+		return v, body, err
+	}
+	return v, nil, errcode.New(errcode.EncryptionUnavailable, "the encrypted read arrives with the encryption job")
+}
+
+func receivedFacts(v documents.Version) map[string]any {
+	return map[string]any{
+		"document_version_id": v.ID, "document_id": v.DocumentID, "tender_id": v.TenderID, "version_no": v.VersionNo,
+		"content_hash": v.ContentHash, "size_bytes": v.SizeBytes, "media_type": v.MediaType, "document_role": v.Role,
+		"role_source": string(v.RoleSource), "name_sha256": evidence.HashText(nameOf(v)),
+	}
+}
+
+func nameOf(v documents.Version) string {
+	if v.Name == nil {
+		return ""
+	}
+	return *v.Name
+}
+
+// b64 turns the hex SHA-256 of the API into the base64 form S3 reports.
+func b64(hexSum string) string {
+	raw, _ := hex.DecodeString(hexSum)
+	return base64.StdEncoding.EncodeToString(raw)
+}
