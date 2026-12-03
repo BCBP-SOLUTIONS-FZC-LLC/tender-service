@@ -13,6 +13,7 @@ import (
 	lifecyclehttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/catalog"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/domainprofile"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/ingestion"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/orgmembership"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
@@ -70,11 +71,15 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	if err != nil {
 		return httpadapter.Routes{}, err
 	}
-	dp := cfg.Peers["DOMAIN_PROFILE"]
+	dp, ing := cfg.Peers["DOMAIN_PROFILE"], cfg.Peers["INGESTION"]
 	profiles := domainprofile.New(peer.New("domain_profile", dp.BaseURL, nil), cache, dp.Timeout("READ"))
 	docs := documentshttp.Services{Documents: svcdoc.New(
 		svcdoc.Config{DocumentMaxBytes: cfg.Rules.DocumentMaxBytes, ArchiveMaxBytes: cfg.Rules.ArchiveMaxBytes},
 		svclc.NewGate(tenders), pgdoc.NewStore(pool), objects, profiles, log, postgres.NewOutbox(), writes,
-	).WithKeys(crypto)}
+	).WithKeys(crypto),
+		Roles: svcdoc.NewRoles(tx, svclc.NewGate(tenders), pgdoc.NewStore(pool), profiles,
+			ingestion.New(peer.New("ingestion", ing.BaseURL, nil), ing.Timeout("")), log, postgres.NewOutbox(), writes,
+			cfg.Process.RequestDeadline),
+	}
 	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs)), nil
 }

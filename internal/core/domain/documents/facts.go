@@ -8,8 +8,10 @@ import (
 )
 
 const (
-	EntryReceived  = "DocumentVersionReceived"
-	EntryDuplicate = "DuplicateArrivalRecorded"
+	EntryReceived    = "DocumentVersionReceived"
+	EntryDuplicate   = "DuplicateArrivalRecorded"
+	EntryRoleChanged = "DocumentRoleChanged"
+	EntryIngestMoved = "DocumentIngestMoved"
 )
 
 func init() {
@@ -17,6 +19,8 @@ func init() {
 		"media_type", "document_role", "role_source", "name_sha256"}
 	evidence.RegisterShape(EntryReceived, received...)
 	evidence.RegisterShape(EntryDuplicate, append(received, "duplicate_of_id")...)
+	evidence.RegisterShape(EntryRoleChanged, "document_version_id", "document_id", "document_role", "role_source", "role_version")
+	evidence.RegisterShape(EntryIngestMoved, "document_version_id", "from_state", "to_state")
 }
 
 // ReceivedEvent is the TenderDocumentVersionReceived payload (§6.2.2).

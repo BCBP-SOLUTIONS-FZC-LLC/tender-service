@@ -25,6 +25,7 @@ import (
 
 type Services struct {
 	Documents *svcdoc.Documents
+	Roles     *svcdoc.Roles
 }
 
 type handlers struct {
@@ -43,7 +44,7 @@ func Routes(s Services) web.Routes {
 		{Method: http.MethodGet, Path: base, Phase: 1, Handlers: []gin.HandlerFunc{h.list}},
 		{Method: http.MethodGet, Path: base + "/:document_id/versions", Phase: 1, Handlers: []gin.HandlerFunc{h.versions}},
 		{Method: http.MethodGet, Path: version + "/content", Phase: 1, Handlers: []gin.HandlerFunc{h.content}},
-	}}
+	}}.Plus((&roleHandlers{roles: s.Roles}).routes())
 }
 
 type uploadJSON struct {

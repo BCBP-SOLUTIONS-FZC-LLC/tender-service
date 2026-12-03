@@ -1,0 +1,158 @@
+package documents
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+)
+
+const (
+	resultQuarantineRetry = "quarantine_retry"
+	reasonHashMismatch    = "staging_hash_mismatch"
+)
+
+// Roles corrects a version's role and retries a quarantined version (§7.2.10, §7.2.11).
+type Roles struct {
+	tx        port.Transactor
+	tenders   portlc.TenderAccess
+	store     portdoc.RoleStore
+	profiles  port.ProfileSource
+	ingestion portdoc.Ingestion
+	evidence  port.EvidenceLog
+	outbox    port.Outbox
+	writes    *write.Runner
+	lease     time.Duration
+	now       func() time.Time
+	newID     func() uuid.UUID
+}
+
+func NewRoles(tx port.Transactor, tenders portlc.TenderAccess, store portdoc.RoleStore, profiles port.ProfileSource,
+	ingestion portdoc.Ingestion, log port.EvidenceLog, out port.Outbox, writes *write.Runner, lease time.Duration,
+) *Roles {
+	return &Roles{tx: tx, tenders: tenders, store: store, profiles: profiles, ingestion: ingestion, evidence: log, outbox: out,
+		writes: writes, lease: lease, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
+}
+
+func (r *Roles) Correct(ctx context.Context, id identity.Identity, tenderID, documentID, versionID uuid.UUID, role string, expected int) (documents.Version, error) {
+	if _, err := r.version(ctx, id, tenderID, documentID, versionID); err != nil {
+		return documents.Version{}, err
+	}
+	prof, err := r.profiles.Latest(ctx, id.TenantID)
+	if err != nil {
+		return documents.Version{}, err
+	}
+	if !prof.HasRole(role) {
+		return documents.Version{}, errcode.New(errcode.RoleNotInTaxonomy, "")
+	}
+	var out documents.Version
+	err = r.tx.RunInTx(ctx, func(ctx context.Context) error {
+		t, err := r.tenders.Lock(ctx, id.TenantID, tenderID)
+		if err != nil {
+			return err
+		}
+		out, err = r.store.SetRoleByPerson(ctx, id.TenantID, versionID, role, expected)
+		if errors.Is(err, documents.ErrNotFound) {
+			return errcode.New(errcode.RoleVersionConflict, "")
+		}
+		if err != nil {
+			return err
+		}
+		if err := r.append(ctx, id, tenderID, documents.EntryRoleChanged, map[string]any{
+			"document_version_id": out.ID, "document_id": out.DocumentID, "document_role": out.Role,
+			"role_source": string(out.RoleSource), "role_version": out.RoleVersion,
+		}); err != nil {
+			return err
+		}
+		return r.outbox.Enqueue(ctx, port.Event{
+			Type: "TenderDocumentRoleCorrected", TenantID: id.TenantID, OrderingKey: t.ID, Subject: t.ID.String(),
+			Payload: map[string]any{
+				"tender_id": t.ID, "document_id": out.DocumentID, "document_version_id": out.ID, "document_role": out.Role,
+				"role_version": out.RoleVersion, "corrected_by": id.UserID,
+			},
+		})
+	})
+	return out, err
+}
+
+// Retry returns a quarantined version to Received after asking ingestion to
+// re-index it; an archive returns without a call (§7.2.11).
+func (r *Roles) Retry(ctx context.Context, id identity.Identity, key *write.Key, tenderID, documentID, versionID uuid.UUID) (documents.Version, error) {
+	v, err := r.version(ctx, id, tenderID, documentID, versionID)
+	if err != nil {
+		return v, err
+	}
+	switch {
+	case v.IngestState != documents.IngestQuarantined:
+		return v, errcode.New(errcode.VersionNotQuarantined, "")
+	case v.QuarantineReason != nil && *v.QuarantineReason == reasonHashMismatch:
+		return v, errcode.New(errcode.QuarantineNotRetryable, "")
+	}
+	archive := v.ArchiveExpansion != nil
+	_, _, err = r.writes.Remote(ctx, id.TenantID, key, write.Remote{
+		Lease: r.lease,
+		Call: func(ctx context.Context, _ bool) error {
+			if archive {
+				return nil
+			}
+			return r.ingestion.Reindex(ctx, id.TenantID, versionID)
+		},
+		Effect: func(ctx context.Context) (idempotency.Result, error) {
+			if _, err := r.tenders.Lock(ctx, id.TenantID, tenderID); err != nil {
+				return idempotency.Result{}, err
+			}
+			out, err := r.store.RetryQuarantined(ctx, id.TenantID, versionID, archive)
+			if err != nil && !errors.Is(err, documents.ErrNotFound) {
+				return idempotency.Result{}, err
+			}
+			if err == nil {
+				err = r.append(ctx, id, tenderID, documents.EntryIngestMoved, map[string]any{
+					"document_version_id": out.ID, "from_state": string(documents.IngestQuarantined), "to_state": string(out.IngestState),
+				})
+			}
+			return idempotency.Result{Status: 200, Type: resultQuarantineRetry, ID: versionID}, err
+		},
+	})
+	if err != nil {
+		return v, err
+	}
+	return r.store.Get(ctx, id.TenantID, versionID)
+}
+
+// version reads a live, unpurged version of the Document for a Tender Admin with edit standing.
+func (r *Roles) version(ctx context.Context, id identity.Identity, tenderID, documentID, versionID uuid.UUID) (documents.Version, error) {
+	if !id.HasRole(identity.RoleTenderAdmin) {
+		return documents.Version{}, errcode.New(errcode.RoleInsufficient, "")
+	}
+	if _, err := r.tenders.Load(ctx, id, tenderID, access.LevelEdit, false); err != nil {
+		return documents.Version{}, err
+	}
+	v, err := r.store.Get(ctx, id.TenantID, versionID)
+	if errors.Is(err, documents.ErrNotFound) || (err == nil && (v.TenderID == nil || *v.TenderID != tenderID || v.DocumentID != documentID)) {
+		return v, errcode.New(errcode.DocumentVersionNotFound, "")
+	}
+	if err == nil && v.PurgedAt != nil {
+		return v, errcode.New(errcode.DocumentPurged, "")
+	}
+	return v, err
+}
+
+func (r *Roles) append(ctx context.Context, id identity.Identity, tenderID uuid.UUID, entryType string, facts map[string]any) error {
+	_, err := r.evidence.Append(ctx, evidence.Draft{
+		ID: r.newID(), TenantID: id.TenantID, ChainKey: tenderID, OccurredAt: r.now(), EntryType: entryType,
+		Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, Payload: facts, TraceID: id.RequestID,
+	})
+	return err
+}

@@ -64,6 +64,12 @@ func joinPath(base, rel string) string {
 	}
 }
 
+// Plus adds user routes to a list.
+func (r Routes) Plus(user []Route) Routes {
+	r.User = append(r.User, user...)
+	return r
+}
+
 // Join puts several modules' route lists together.
 func Join(lists ...Routes) Routes {
 	var out Routes

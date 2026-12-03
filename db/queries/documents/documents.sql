@@ -307,3 +307,11 @@ UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = 's
   encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND wrapped_data_key IS NULL
 RETURNING *;
+
+-- ---------- Role correction and quarantine retry (§7.2.10, §7.2.11) ----------
+
+-- name: SetArchiveRetry :one
+-- A quarantined archive returns to Received and its expansion is pending again (§7.2.11 step 7).
+UPDATE document_version SET ingest_state = 'received', quarantine_reason = NULL, archive_expansion = 'pending'
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND ingest_state = 'quarantined' AND deleted_at IS NULL
+RETURNING *;
