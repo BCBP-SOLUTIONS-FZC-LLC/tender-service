@@ -1,0 +1,33 @@
+package main
+
+import (
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
+
+	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/catalog"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/tenderacl"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+)
+
+// handlers assembles each module's use cases over the application pool and
+// the peers, and returns their HTTP handlers.
+func handlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache) *httpadapter.Handlers {
+	acl := cfg.Peers["TENDER_ACL"]
+	cat := cfg.Peers["CATALOG"]
+	grants := tenderacl.New(peer.New("tender_acl", acl.BaseURL, nil), acl.Timeout("CHECK"))
+	depts := catalog.NewDepartments(peer.New("catalog", cat.BaseURL, nil), cache, cat.Timeout(""))
+
+	store := pglc.NewStore(pool)
+	writes := write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore())
+	tenders := svclc.NewTenders(svclc.NewAccess(depts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), writes)
+
+	return &httpadapter.Handlers{Tenders: &httpadapter.TenderHandlers{Tenders: tenders}}
+}

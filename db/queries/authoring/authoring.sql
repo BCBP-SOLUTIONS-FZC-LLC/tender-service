@@ -64,7 +64,7 @@ FOR UPDATE;
 SELECT deliverable_id, state, count(*)::int AS section_count
 FROM section
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
-  AND deliverable_id = ANY (sqlc.arg(deliverable_ids)::uuid[])
+  AND deliverable_id = ANY (sqlc.arg(deliverable_ids)::text[]::uuid[])
 GROUP BY deliverable_id, state;
 
 -- name: AuthoringListWorkingDepartments :many
@@ -86,7 +86,7 @@ SELECT d.id, d.tender_id, d.title, d.state, d.owning_department_id, d.prepare_no
 FROM deliverable d
 JOIN stage s ON s.tenant_id = d.tenant_id AND s.id = d.stage_id
 WHERE d.tenant_id = sqlc.arg(tenant_id)
-  AND s.workflow_instance_id = ANY (sqlc.arg(instance_ids)::uuid[])
+  AND s.workflow_instance_id = ANY (sqlc.arg(instance_ids)::text[]::uuid[])
   AND d.state IN ('in_preparation', 'in_review', 'awaiting_approval')
   AND d.id > sqlc.arg(after_id)::uuid
 ORDER BY d.id
@@ -97,8 +97,8 @@ LIMIT sqlc.arg(page_size);
 SELECT id, tender_id, title, state, owning_department_id, prepare_node_key, review_node_key, approve_node_key, stage_id
 FROM deliverable
 WHERE tenant_id = sqlc.arg(tenant_id)
-  AND owning_department_id = ANY (sqlc.arg(department_ids)::uuid[])
-  AND state = ANY (sqlc.arg(states)::deliverable_state[])
+  AND owning_department_id = ANY (sqlc.arg(department_ids)::text[]::uuid[])
+  AND state = ANY (sqlc.arg(states)::text[]::deliverable_state[])
   AND id > sqlc.arg(after_id)::uuid
 ORDER BY id
 LIMIT sqlc.arg(page_size);
@@ -386,7 +386,7 @@ RETURNING id, record_version;
 -- name: CountOpenCommentsBySection :many
 SELECT section_id, count(*)::int AS open_comments
 FROM comment
-WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = ANY (sqlc.arg(section_ids)::uuid[]) AND resolved_at IS NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = ANY (sqlc.arg(section_ids)::text[]::uuid[]) AND resolved_at IS NULL
 GROUP BY section_id;
 
 ------------------------------------------------------------------------------------------------
@@ -835,7 +835,7 @@ LIMIT sqlc.arg(page_size);
 -- name: UpsertGenerationCitation :exec
 -- Assistance relay: keeps the cited document versions of a verdict frame for 24 hours (TND-D151).
 INSERT INTO generation_citation (tenant_id, generation_id, section_id, cited_document_version_ids, expires_at)
-VALUES (sqlc.arg(tenant_id), sqlc.arg(generation_id), sqlc.arg(section_id), sqlc.arg(cited_document_version_ids)::uuid[], now() + interval '24 hours')
+VALUES (sqlc.arg(tenant_id), sqlc.arg(generation_id), sqlc.arg(section_id), sqlc.arg(cited_document_version_ids)::text[]::uuid[], now() + interval '24 hours')
 ON CONFLICT (tenant_id, generation_id) DO UPDATE
 SET cited_document_version_ids = EXCLUDED.cited_document_version_ids, expires_at = EXCLUDED.expires_at;
 

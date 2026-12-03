@@ -1,0 +1,343 @@
+package lifecycle
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+)
+
+type fixture struct {
+	svc    *Tenders
+	store  *lifecyclemocks.MockStore
+	grants *mocks.MockGrants
+	log    *mocks.MockEvidenceLog
+	out    *mocks.MockOutbox
+	keys   *mocks.MockIdempotencyStore
+	bd     uuid.UUID
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	f := &fixture{
+		store: lifecyclemocks.NewMockStore(ctrl), grants: mocks.NewMockGrants(ctrl), log: mocks.NewMockEvidenceLog(ctrl),
+		out: mocks.NewMockOutbox(ctrl), keys: mocks.NewMockIdempotencyStore(ctrl), bd: uuid.New(),
+	}
+	depts := mocks.NewMockSystemDepartments(ctrl)
+	depts.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(access.SystemDepartments{TenderBD: f.bd}, nil).AnyTimes()
+	tx := mocks.NewMockTransactor(ctrl)
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	f.store.EXPECT().LiveStages(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[uuid.UUID][]lifecycle.LiveStage{}, nil).AnyTimes()
+	a := NewAccess(depts, f.grants, f.store)
+	f.svc = NewTenders(a, f.store, f.log, f.out, write.NewRunner(tx, f.keys))
+	return f
+}
+
+func admin() identity.Identity {
+	return identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+}
+
+func codeOf(t *testing.T, err error) errcode.Code {
+	t.Helper()
+	e, ok := errcode.As(err)
+	require.True(t, ok, "%v", err)
+	return e.Code
+}
+
+func (f *fixture) appends(entryType string, seq int64) {
+	f.log.EXPECT().Append(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, d evidence.Draft) (evidence.Entry, error) {
+		if d.EntryType != entryType {
+			return evidence.Entry{}, assert.AnError
+		}
+		return evidence.Entry{Draft: d, Seq: seq}, nil
+	})
+}
+
+func (f *fixture) enqueues(t *testing.T, eventType string) {
+	f.out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, evs ...port.Event) error {
+		require.Len(t, evs, 1)
+		assert.Equal(t, eventType, evs[0].Type)
+		assert.Equal(t, evs[0].OrderingKey.String(), evs[0].Subject, "ordered by the Tender (§3.9)")
+		return nil
+	})
+}
+
+func TestCreate(t *testing.T) {
+	ctx := context.Background()
+	key := &write.Key{Value: "k", Fingerprint: "fp"}
+
+	t.Run("records the Tender, its chain, TenderRecorded and TenderReceived", func(t *testing.T) {
+		f := newFixture(t)
+		id := admin()
+		var created lifecycle.Tender
+		f.keys.EXPECT().Claim(gomock.Any(), id.TenantID, "k", "fp", nil).Return(nil, nil)
+		f.store.EXPECT().Insert(gomock.Any(), gomock.Any(), id.TenantID, gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, tid, tenant uuid.UUID, in lifecycle.NewTender, at time.Time) (lifecycle.Tender, error) {
+				created = lifecycle.Tender{ID: tid, TenantID: tenant, Title: in.Title, State: lifecycle.StateReceived, ReceivedAt: at, StateChangedAt: at}
+				return created, nil
+			})
+		f.log.EXPECT().CreateTenderChain(gomock.Any(), id.TenantID, gomock.Any()).Return(nil)
+		f.appends(lifecycle.EntryTenderRecorded, 1)
+		f.enqueues(t, "TenderReceived")
+		f.keys.EXPECT().Complete(gomock.Any(), id.TenantID, "k", gomock.Any()).Return(nil)
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, gomock.Any()).DoAndReturn(
+			func(context.Context, uuid.UUID, uuid.UUID) (lifecycle.Tender, error) { return created, nil })
+
+		d, replayed, err := f.svc.Create(ctx, id, key, lifecycle.NewTender{Title: " Bridge "})
+		require.NoError(t, err)
+		assert.False(t, replayed)
+		assert.Equal(t, "Bridge", d.Title)
+		assert.Equal(t, "Received", d.Headline())
+	})
+
+	t.Run("a replay re-reads the Tender", func(t *testing.T) {
+		f := newFixture(t)
+		id := admin()
+		tid := uuid.New()
+		f.keys.EXPECT().Claim(gomock.Any(), id.TenantID, "k", "fp", nil).Return(&idempotency.Record{
+			Fingerprint: "fp", Result: &idempotency.Result{Status: 201, Type: resultTender, ID: tid}}, nil)
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateReceived}, nil)
+		d, replayed, err := f.svc.Create(ctx, id, key, lifecycle.NewTender{Title: "Bridge"})
+		require.NoError(t, err)
+		assert.True(t, replayed)
+		assert.Equal(t, tid, d.ID)
+	})
+
+	refusals := []struct {
+		name  string
+		id    func(*fixture) identity.Identity
+		in    lifecycle.NewTender
+		setup func(*fixture, identity.Identity)
+		want  errcode.Code
+	}{
+		{name: "a member outside Tender/BD", id: func(*fixture) identity.Identity { return identity.Identity{TenantID: uuid.New(), UserID: uuid.New()} },
+			in: lifecycle.NewTender{Title: "x"}, want: errcode.RoleInsufficient},
+		{name: "a Tender/BD user at any level passes the role check", id: func(f *fixture) identity.Identity {
+			return identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{f.bd: identity.LevelPreparator}}
+		}, in: lifecycle.NewTender{Title: " "}, want: errcode.ValidationFailed},
+		{name: "a missing client", id: func(*fixture) identity.Identity { return admin() }, in: lifecycle.NewTender{Title: "x", ClientID: ptr(uuid.New())},
+			setup: func(f *fixture, _ identity.Identity) {
+				f.store.EXPECT().Client(gomock.Any(), gomock.Any(), gomock.Any()).Return(portlc.Client{}, lifecycle.ErrNotFound)
+			}, want: errcode.ClientReferenceInvalid},
+		{name: "an archived client", id: func(*fixture) identity.Identity { return admin() }, in: lifecycle.NewTender{Title: "x", ClientID: ptr(uuid.New())},
+			setup: func(f *fixture, _ identity.Identity) {
+				f.store.EXPECT().Client(gomock.Any(), gomock.Any(), gomock.Any()).Return(portlc.Client{Archived: true}, nil)
+			}, want: errcode.ClientArchived},
+		{name: "a reissued Tender the caller cannot see", id: func(*fixture) identity.Identity { return admin() }, in: lifecycle.NewTender{Title: "x", ReissuesTenderID: ptr(uuid.New())},
+			setup: func(f *fixture, _ identity.Identity) {
+				f.store.EXPECT().Get(gomock.Any(), gomock.Any(), gomock.Any()).Return(lifecycle.Tender{}, lifecycle.ErrNotFound)
+			}, want: errcode.ReissuedTenderNotFound},
+	}
+	for _, tt := range refusals {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			id := tt.id(f)
+			if tt.setup != nil {
+				tt.setup(f, id)
+			}
+			_, _, err := f.svc.Create(ctx, id, key, tt.in)
+			assert.Equal(t, tt.want, codeOf(t, err))
+		})
+	}
+}
+
+func TestStanding(t *testing.T) {
+	ctx := context.Background()
+	dep := uuid.New()
+	member := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{dep: identity.LevelReviewer}}
+	future := time.Now().Add(time.Hour)
+	tests := []struct {
+		name   string
+		id     identity.Identity
+		tender lifecycle.Tender
+		setup  func(*fixture)
+		need   access.Level
+		want   *errcode.Code
+	}{
+		{name: "Tender Admin on an ordinary Tender", id: admin(), tender: lifecycle.Tender{}, need: access.LevelEdit},
+		{name: "Tenant Admin on an ordinary Tender", id: identity.Identity{Roles: []string{identity.RoleTenantOwner}}, need: access.LevelEdit},
+		{name: "a department the Tender is shared with", id: member, tender: lifecycle.Tender{SharedDepartmentIDs: []uuid.UUID{dep}}, need: access.LevelView},
+		{name: "a working department", id: member, setup: func(f *fixture) {
+			f.store.EXPECT().WorkingDepartments(gomock.Any(), gomock.Any(), gomock.Any()).Return([]uuid.UUID{dep}, nil)
+		}, need: access.LevelView},
+		{name: "no department link is not found (§7.1.0 item 5)", id: member, setup: func(f *fixture) {
+			f.store.EXPECT().WorkingDepartments(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil)
+		}, need: access.LevelView, want: &errcode.TenderNotFound},
+		{name: "restricted without a grant, even for a Tender Admin", id: admin(), tender: lifecycle.Tender{Restricted: true}, setup: func(f *fixture) {
+			f.grants.EXPECT().Check(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return(access.Grant{}, nil)
+		}, need: access.LevelEdit, want: &errcode.TenderNotFound},
+		{name: "restricted with a grant below the route's level", id: member, tender: lifecycle.Tender{Restricted: true}, setup: func(f *fixture) {
+			f.grants.EXPECT().Check(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return(access.Grant{Level: access.LevelView}, nil)
+		}, need: access.LevelEdit, want: &errcode.GrantLevelInsufficient},
+		{name: "restricted with an unexpired edit grant", id: member, tender: lifecycle.Tender{Restricted: true}, setup: func(f *fixture) {
+			f.grants.EXPECT().Check(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return(access.Grant{Level: access.LevelEdit, ExpiresAt: &future}, nil)
+		}, need: access.LevelEdit},
+		{name: "a failed grant read fails closed", id: member, tender: lifecycle.Tender{Restricted: true}, setup: func(f *fixture) {
+			f.grants.EXPECT().Check(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return(access.Grant{}, errcode.New(errcode.TenderAclUnavailable, ""))
+		}, need: access.LevelEdit, want: &errcode.TenderAclUnavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			if tt.setup != nil {
+				tt.setup(f)
+			}
+			err := f.svc.access.Standing(ctx, tt.id, tt.tender, tt.need, true)
+			if tt.want == nil {
+				assert.NoError(t, err)
+				return
+			}
+			assert.Equal(t, *tt.want, codeOf(t, err))
+		})
+	}
+}
+
+func TestList(t *testing.T) {
+	f := newFixture(t)
+	id := admin()
+	ordinary := lifecycle.Tender{ID: uuid.New(), ReceivedAt: time.Now()}
+	hidden := lifecycle.Tender{ID: uuid.New(), Restricted: true, ReceivedAt: time.Now()}
+	shown := lifecycle.Tender{ID: uuid.New(), Restricted: true, ReceivedAt: time.Now()}
+	extra := lifecycle.Tender{ID: uuid.New(), ReceivedAt: time.Now()}
+	f.store.EXPECT().List(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, lf portlc.ListFilter) ([]lifecycle.Tender, error) {
+		assert.Equal(t, 4, lf.Limit, "one more row than the page tells whether a next page exists")
+		assert.True(t, lf.BroadStanding)
+		return []lifecycle.Tender{ordinary, hidden, shown, extra}, nil
+	})
+	f.grants.EXPECT().BatchCheck(gomock.Any(), id.TenantID, gomock.Len(2)).Return([]access.Grant{{}, {Level: access.LevelView}}, nil)
+	page, err := f.svc.List(context.Background(), id, portlc.ListFilter{Limit: 3})
+	require.NoError(t, err)
+	var got []uuid.UUID
+	for _, d := range page.Items {
+		got = append(got, d.ID)
+	}
+	assert.Equal(t, []uuid.UUID{ordinary.ID, shown.ID}, got, "a restricted Tender shows only with a view grant")
+	require.NotNil(t, page.Next)
+	assert.Equal(t, shown.ID, page.Next.ID, "the cursor follows the last row read, shown or not")
+}
+
+func TestEdit(t *testing.T) {
+	ctx := context.Background()
+	id := admin()
+	tid := uuid.New()
+	open := lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateAssessing}
+
+	t.Run("a reporting field enqueues TenderDetailsChanged", func(t *testing.T) {
+		f := newFixture(t)
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(open, nil)
+		f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(open, nil)
+		f.store.EXPECT().UpdateMetadata(gomock.Any(), id.TenantID, tid, gomock.Any()).Return(open, nil)
+		f.appends(lifecycle.EntryTenderUpdated, 5)
+		f.enqueues(t, "TenderDetailsChanged")
+		_, err := f.svc.Edit(ctx, id, tid, lifecycle.Patch{RecordVersion: 1, Sector: lifecycle.Field[string]{Set: true, Value: ptr("roads")}})
+		require.NoError(t, err)
+	})
+
+	t.Run("a title edit enqueues nothing", func(t *testing.T) {
+		f := newFixture(t)
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(open, nil)
+		f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(open, nil)
+		f.store.EXPECT().UpdateMetadata(gomock.Any(), id.TenantID, tid, gomock.Any()).Return(open, nil)
+		f.appends(lifecycle.EntryTenderUpdated, 5)
+		_, err := f.svc.Edit(ctx, id, tid, lifecycle.Patch{RecordVersion: 1, Title: ptr("New")})
+		require.NoError(t, err)
+	})
+
+	tests := []struct {
+		name  string
+		setup func(*fixture)
+		want  errcode.Code
+	}{
+		{name: "a closed Tender", setup: func(f *fixture) {
+			f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(open, nil)
+			f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{ID: tid, State: lifecycle.StateLost}, nil)
+		}, want: errcode.TenderClosed},
+		{name: "a stale record_version", setup: func(f *fixture) {
+			f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(open, nil)
+			f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(open, nil)
+			f.store.EXPECT().UpdateMetadata(gomock.Any(), id.TenantID, tid, gomock.Any()).Return(lifecycle.Tender{}, lifecycle.ErrVersionConflict)
+		}, want: errcode.OptimisticLockConflict},
+		{name: "a missing Tender", setup: func(f *fixture) {
+			f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{}, lifecycle.ErrNotFound)
+		}, want: errcode.TenderNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFixture(t)
+			tt.setup(f)
+			_, err := f.svc.Edit(ctx, id, tid, lifecycle.Patch{RecordVersion: 1, Title: ptr("New")})
+			assert.Equal(t, tt.want, codeOf(t, err))
+		})
+	}
+}
+
+func TestSetBidCost(t *testing.T) {
+	f := newFixture(t)
+	id := admin()
+	tid := uuid.New()
+	tender := lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateActive}
+	f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(tender, nil)
+	f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(tender, nil)
+	f.store.EXPECT().UpdateBidCost(gomock.Any(), id.TenantID, tid, gomock.Any()).Return(tender, nil)
+	f.appends(lifecycle.EntryTenderUpdated, 2)
+	_, err := f.svc.SetBidCost(context.Background(), id, tid, lifecycle.BidCost{RecordVersion: 1, Hours: ptr("10")})
+	require.NoError(t, err)
+
+	_, err = newFixture(t).svc.SetBidCost(context.Background(), id, tid, lifecycle.BidCost{Amount: ptr("1")})
+	assert.Equal(t, errcode.ValidationFailed, codeOf(t, err))
+}
+
+func TestAccept(t *testing.T) {
+	ctx := context.Background()
+	id := admin()
+	tid := uuid.New()
+	received := lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateReceived}
+	key := &write.Key{Value: "k", Fingerprint: "fp"}
+
+	t.Run("moves Received to Assessing", func(t *testing.T) {
+		f := newFixture(t)
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(received, nil).Times(2)
+		f.keys.EXPECT().Claim(gomock.Any(), id.TenantID, "k", "fp", nil).Return(nil, nil)
+		f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(received, nil)
+		f.store.EXPECT().Move(gomock.Any(), id.TenantID, tid, lifecycle.StateReceived, lifecycle.StateAssessing).Return(lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateAssessing}, nil)
+		f.appends(lifecycle.EntryTenderMoved, 2)
+		f.enqueues(t, "TenderAccepted")
+		f.keys.EXPECT().Complete(gomock.Any(), id.TenantID, "k", gomock.Any()).Return(nil)
+		_, _, err := f.svc.Accept(ctx, id, key, tid)
+		require.NoError(t, err)
+	})
+
+	t.Run("a Tender past Received", func(t *testing.T) {
+		f := newFixture(t)
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(received, nil)
+		f.keys.EXPECT().Claim(gomock.Any(), id.TenantID, "k", "fp", nil).Return(nil, nil)
+		f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{ID: tid, State: lifecycle.StateAssessing}, nil)
+		_, _, err := f.svc.Accept(ctx, id, key, tid)
+		assert.Equal(t, errcode.AcceptanceNotReceived, codeOf(t, err))
+	})
+
+	t.Run("only a Tender Admin", func(t *testing.T) {
+		_, _, err := newFixture(t).svc.Accept(ctx, identity.Identity{TenantID: uuid.New()}, key, tid)
+		assert.Equal(t, errcode.RoleInsufficient, codeOf(t, err))
+	})
+}
+
+func ptr[T any](v T) *T { return &v }

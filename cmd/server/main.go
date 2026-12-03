@@ -11,6 +11,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/lifecycle"
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
@@ -49,6 +50,13 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 	if err != nil {
 		return nil, err
 	}
+	password, err := cfg.Cache.PasswordFile.Read()
+	if err != nil {
+		pool.Close()
+		return nil, err
+	}
+	rdb := valkey.Dial(cfg.Cache.Addr, password)
+	cache := valkey.New(rdb, cfg.Cache.Timeout)
 	proc := &lifecycle.Process{Log: log, Grace: cfg.Process.ShutdownGrace}
 	router, err := httpadapter.NewRouter(httpadapter.Config{
 		Gin:             boot.GinConfig(cfg, log),
@@ -57,7 +65,8 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		RequestDeadline: cfg.Process.RequestDeadline,
 		DB:              pool,
 		ShuttingDown:    proc.Draining,
-		Routes:          httpadapter.ServiceRoutes(&httpadapter.Handlers{}),
+		Info:            []httpadapter.Dependency{{Name: "cache", Ping: httpadapter.PingFunc(cache.Ping)}},
+		Routes:          httpadapter.ServiceRoutes(handlers(cfg, pool, cache)),
 		FreshAuthMaxAge: cfg.Rules.FreshAuthMaxAge,
 	})
 	if err != nil {
@@ -68,6 +77,6 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		{Name: "http", HTTP: boot.NewServer(cfg.Process.HTTPPort, router)},
 		{Name: "metrics", HTTP: boot.NewServer(cfg.Process.MetricsPort, httpadapter.MetricsHandler())},
 	}
-	proc.Closers = []func(context.Context) error{pool.DrainAndClose}
+	proc.Closers = []func(context.Context) error{pool.DrainAndClose, func(context.Context) error { return rdb.Close() }}
 	return proc, nil
 }

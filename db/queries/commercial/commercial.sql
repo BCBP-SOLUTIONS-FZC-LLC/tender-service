@@ -67,7 +67,7 @@ RETURNING id, record_version;
 -- Recording the package enquiry marks the invitations of the round that the record names.
 UPDATE invitation SET issued_submission_id = sqlc.arg(issued_submission_id)
 WHERE tenant_id = sqlc.arg(tenant_id) AND package_id = sqlc.arg(package_id) AND round = sqlc.arg(round)
-  AND id = ANY(sqlc.arg(invitation_ids)::uuid[]) AND issued_submission_id IS NULL
+  AND id = ANY(sqlc.arg(invitation_ids)::text[]::uuid[]) AND issued_submission_id IS NULL
 RETURNING id;
 
 -- name: MarkInvitationOfferArrived :one
@@ -96,7 +96,7 @@ RETURNING id, vendor_id;
 
 -- name: WithdrawOpenInvitationsOnAbandon :many
 UPDATE invitation SET status = 'withdrawn', withdrawn_reason = 'package_abandoned'
-WHERE tenant_id = sqlc.arg(tenant_id) AND package_id = ANY(sqlc.arg(package_ids)::uuid[]) AND status IN ('invited', 'acknowledged')
+WHERE tenant_id = sqlc.arg(tenant_id) AND package_id = ANY(sqlc.arg(package_ids)::text[]::uuid[]) AND status IN ('invited', 'acknowledged')
 RETURNING id, package_id, vendor_id;
 
 -- name: ListSelectedInvitationsForTender :many
@@ -308,7 +308,7 @@ SELECT l.id, l.item_id, l.version_no, l.kind, COALESCE(l.valid_until, l.review_b
                  WHERE h.tenant_id = l.tenant_id AND h.item_id = l.item_id AND h.withdrawn_at IS NULL
                  ORDER BY h.version_no DESC LIMIT 1), true) AS item_retired
 FROM library_item_copy l
-WHERE l.tenant_id = sqlc.arg(tenant_id) AND l.id = ANY(sqlc.arg(version_ids)::uuid[]);
+WHERE l.tenant_id = sqlc.arg(tenant_id) AND l.id = ANY(sqlc.arg(version_ids)::text[]::uuid[]);
 
 -- name: EnsureCompanyCopyState :exec
 -- The tenant's copy state row, created at the first Company Records event.
@@ -376,7 +376,7 @@ RETURNING id;
 INSERT INTO vendor_copy (id, tenant_id, name, client_approvals, prequalified_until, prequalification_document_ids,
                          archived_at, source_version, restore_epoch)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(name), sqlc.arg(client_approvals)::jsonb, sqlc.narg(prequalified_until),
-        sqlc.arg(prequalification_document_ids)::uuid[], sqlc.narg(archived_at), sqlc.arg(source_version), sqlc.arg(restore_epoch))
+        sqlc.arg(prequalification_document_ids)::text[]::uuid[], sqlc.narg(archived_at), sqlc.arg(source_version), sqlc.arg(restore_epoch))
 ON CONFLICT (id) DO UPDATE
 SET name = EXCLUDED.name, client_approvals = EXCLUDED.client_approvals, prequalified_until = EXCLUDED.prequalified_until,
     prequalification_document_ids = EXCLUDED.prequalification_document_ids, archived_at = EXCLUDED.archived_at,
@@ -392,7 +392,7 @@ RETURNING id;
 INSERT INTO library_item_copy (id, tenant_id, item_id, version_no, kind, client_id, valid_until, review_by,
                                document_version_ids, retired, restore_epoch)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(item_id), sqlc.arg(version_no), sqlc.arg(kind), sqlc.narg(client_id),
-        sqlc.narg(valid_until), sqlc.narg(review_by), sqlc.arg(document_version_ids)::uuid[], sqlc.arg(retired),
+        sqlc.narg(valid_until), sqlc.narg(review_by), sqlc.arg(document_version_ids)::text[]::uuid[], sqlc.arg(retired),
         sqlc.arg(restore_epoch))
 ON CONFLICT (id) DO UPDATE
 SET item_id = EXCLUDED.item_id, version_no = EXCLUDED.version_no, kind = EXCLUDED.kind, client_id = EXCLUDED.client_id,
@@ -554,7 +554,7 @@ SET two_person_rule = COALESCE(sqlc.narg(two_person_rule), two_person_rule),
     deleted_document_retention_days = COALESCE(sqlc.narg(deleted_document_retention_days), deleted_document_retention_days),
     record_retention_years = COALESCE(sqlc.narg(record_retention_years), record_retention_years),
     won_review_days = COALESCE(sqlc.narg(won_review_days), won_review_days),
-    deadline_warning_days = COALESCE(sqlc.narg(deadline_warning_days)::int[], deadline_warning_days)
+    deadline_warning_days = COALESCE(sqlc.narg(deadline_warning_days)::text[]::int[], deadline_warning_days)
 WHERE tenant_id = sqlc.arg(tenant_id) AND record_version = sqlc.arg(record_version)
 RETURNING *;
 
@@ -592,7 +592,7 @@ WHERE p.tenant_id = sqlc.arg(tenant_id) AND p.tender_id = sqlc.arg(tender_id) AN
 INSERT INTO submission_package (id, tenant_id, tender_id, kind, envelope, requested_by_subject_id, artifact_ids,
                                 native_file_version_ids, rules, rules_source, rules_hash)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.arg(kind), sqlc.narg(envelope),
-        sqlc.arg(requested_by_subject_id), sqlc.arg(artifact_ids)::uuid[], sqlc.arg(native_file_version_ids)::uuid[],
+        sqlc.arg(requested_by_subject_id), sqlc.arg(artifact_ids)::text[]::uuid[], sqlc.arg(native_file_version_ids)::text[]::uuid[],
         sqlc.arg(rules)::jsonb, sqlc.arg(rules_source), sqlc.arg(rules_hash))
 RETURNING *;
 

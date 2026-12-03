@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	pgdomain "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/gin-gonic/gin"
@@ -18,14 +19,15 @@ import (
 
 // Identity headers of LLD §5.1.1.
 const (
-	headerTenantID     = "x-tenant-id"
-	headerUserID       = "x-user-id"
-	headerDepartments  = "x-departments"
-	headerTenantRoles  = "x-tenant-roles"
-	headerPlan         = "x-plan"
-	headerFeatureFlags = "x-feature-flags"
-	headerResidency    = "x-residency-mode"
-	headerAuthTime     = "x-auth-time"
+	headerTenantID      = "x-tenant-id"
+	headerUserID        = "x-user-id"
+	headerDepartments   = "x-departments"
+	headerTenantRoles   = "x-tenant-roles"
+	headerPlan          = "x-plan"
+	headerFeatureFlags  = "x-feature-flags"
+	headerResidency     = "x-residency-mode"
+	headerAuthTime      = "x-auth-time"
+	headerCorrelationID = "x-correlation-id"
 	// headerClientCert carries the caller's mesh identity (TS-Q17).
 	headerClientCert = "x-forwarded-client-cert"
 )
@@ -143,6 +145,8 @@ func readIdentity(c *gin.Context, tenant uuid.UUID) identity.Identity {
 		FeatureFlags:  identity.ParseList(c.GetHeader(headerFeatureFlags)),
 		ResidencyMode: c.GetHeader(headerResidency),
 		AuthTime:      c.GetHeader(headerAuthTime),
+		RequestID:     gincommon.RequestIDFromContext(c),
+		CorrelationID: c.GetHeader(headerCorrelationID),
 	}
 }
 

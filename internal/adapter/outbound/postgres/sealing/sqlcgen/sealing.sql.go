@@ -1111,7 +1111,7 @@ INSERT INTO submission_record (
   $1, $2, $3, $4, $5, $6,
   $7, $8, $9, $10,
   $11, $12, $13,
-  $14, $15::uuid[],
+  $14, $15::text[]::uuid[],
   $16, $17, $18, $19,
   $20
 WHERE $16::uuid IS NULL OR EXISTS (
@@ -1136,7 +1136,7 @@ type InsertSubmissionRecordParams struct {
 	PackageID              pgtype.UUID       `db:"package_id"`
 	AboutDocumentVersionID pgtype.UUID       `db:"about_document_version_id"`
 	ProofDocumentVersionID pgtype.UUID       `db:"proof_document_version_id"`
-	IncludedArtifactIds    []uuid.UUID       `db:"included_artifact_ids"`
+	IncludedArtifactIds    []string          `db:"included_artifact_ids"`
 	SubmissionPackageID    pgtype.UUID       `db:"submission_package_id"`
 	SubmissionPackageHash  pgtype.Text       `db:"submission_package_hash"`
 	SealedObjectKey        string            `db:"sealed_object_key"`
@@ -1518,13 +1518,13 @@ func (q *Queries) ListDecisionApprovals(ctx context.Context, arg ListDecisionApp
 const listDecisionApprovalsForDecisions = `-- name: ListDecisionApprovalsForDecisions :many
 SELECT id, decision_id, approver_role, department_id, role_level, approved_by_subject_id, approved_at, auth_time
 FROM decision_approval
-WHERE tenant_id = $1 AND decision_id = ANY($2::uuid[])
+WHERE tenant_id = $1 AND decision_id = ANY($2::text[]::uuid[])
 ORDER BY decision_id, id
 `
 
 type ListDecisionApprovalsForDecisionsParams struct {
-	TenantID    uuid.UUID   `db:"tenant_id"`
-	DecisionIds []uuid.UUID `db:"decision_ids"`
+	TenantID    uuid.UUID `db:"tenant_id"`
+	DecisionIds []string  `db:"decision_ids"`
 }
 
 type ListDecisionApprovalsForDecisionsRow struct {
@@ -2185,8 +2185,8 @@ func (q *Queries) ListSealedArtifactsForDurabilityCheck(ctx context.Context, arg
 
 const listSealedObjectsWithoutEntry = `-- name: ListSealedObjectsWithoutEntry :many
 SELECT x.id
-FROM unnest($1::uuid[]) WITH ORDINALITY AS x(id, n)
-JOIN unnest($2::uuid[]) WITH ORDINALITY AS xt(tender_id, n) ON xt.n = x.n
+FROM unnest($1::text[]::uuid[]) WITH ORDINALITY AS x(id, n)
+JOIN unnest($2::text[]::uuid[]) WITH ORDINALITY AS xt(tender_id, n) ON xt.n = x.n
 LEFT JOIN artifact a ON a.tenant_id = $3 AND a.id = x.id
 LEFT JOIN submission_record r ON r.tenant_id = $3 AND r.id = x.id
 WHERE NOT EXISTS (
@@ -2201,9 +2201,9 @@ AND NOT EXISTS (
 `
 
 type ListSealedObjectsWithoutEntryParams struct {
-	ObjectIds       []uuid.UUID `db:"object_ids"`
-	ObjectTenderIds []uuid.UUID `db:"object_tender_ids"`
-	TenantID        uuid.UUID   `db:"tenant_id"`
+	ObjectIds       []string  `db:"object_ids"`
+	ObjectTenderIds []string  `db:"object_tender_ids"`
+	TenantID        uuid.UUID `db:"tenant_id"`
 }
 
 // The durability reconciler's orphan count for one tenant. Of the ids of the objects listed under the sealed prefixes and

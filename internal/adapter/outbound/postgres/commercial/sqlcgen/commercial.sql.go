@@ -966,7 +966,7 @@ const insertSubmissionPackage = `-- name: InsertSubmissionPackage :one
 INSERT INTO submission_package (id, tenant_id, tender_id, kind, envelope, requested_by_subject_id, artifact_ids,
                                 native_file_version_ids, rules, rules_source, rules_hash)
 VALUES ($1, $2, $3, $4, $5,
-        $6, $7::uuid[], $8::uuid[],
+        $6, $7::text[]::uuid[], $8::text[]::uuid[],
         $9::jsonb, $10, $11)
 RETURNING id, tenant_id, tender_id, kind, envelope, state, requested_by_subject_id, artifact_ids, native_file_version_ids, rules, rules_source, rules_hash, manifest, checks, failed_check_count, object_key, package_hash, size_bytes, attempts, next_attempt_at, failure_reason, assembled_at, record_version, created_at, updated_at
 `
@@ -978,8 +978,8 @@ type InsertSubmissionPackageParams struct {
 	Kind                 SubmissionKind  `db:"kind"`
 	Envelope             pgtype.Text     `db:"envelope"`
 	RequestedBySubjectID uuid.UUID       `db:"requested_by_subject_id"`
-	ArtifactIds          []uuid.UUID     `db:"artifact_ids"`
-	NativeFileVersionIds []uuid.UUID     `db:"native_file_version_ids"`
+	ArtifactIds          []string        `db:"artifact_ids"`
+	NativeFileVersionIds []string        `db:"native_file_version_ids"`
 	Rules                json.RawMessage `db:"rules"`
 	RulesSource          string          `db:"rules_source"`
 	RulesHash            string          `db:"rules_hash"`
@@ -1279,13 +1279,13 @@ SELECT l.id, l.item_id, l.version_no, l.kind, COALESCE(l.valid_until, l.review_b
                  WHERE h.tenant_id = l.tenant_id AND h.item_id = l.item_id AND h.withdrawn_at IS NULL
                  ORDER BY h.version_no DESC LIMIT 1), true) AS item_retired
 FROM library_item_copy l
-WHERE l.tenant_id = $2 AND l.id = ANY($3::uuid[])
+WHERE l.tenant_id = $2 AND l.id = ANY($3::text[]::uuid[])
 `
 
 type ListLibraryVersionStatusParams struct {
 	AsOf       pgtype.Date `db:"as_of"`
 	TenantID   uuid.UUID   `db:"tenant_id"`
-	VersionIds []uuid.UUID `db:"version_ids"`
+	VersionIds []string    `db:"version_ids"`
 }
 
 type ListLibraryVersionStatusRow struct {
@@ -2452,7 +2452,7 @@ func (q *Queries) SetInvitationStatus(ctx context.Context, arg SetInvitationStat
 const setInvitationsIssued = `-- name: SetInvitationsIssued :many
 UPDATE invitation SET issued_submission_id = $1
 WHERE tenant_id = $2 AND package_id = $3 AND round = $4
-  AND id = ANY($5::uuid[]) AND issued_submission_id IS NULL
+  AND id = ANY($5::text[]::uuid[]) AND issued_submission_id IS NULL
 RETURNING id
 `
 
@@ -2461,7 +2461,7 @@ type SetInvitationsIssuedParams struct {
 	TenantID           uuid.UUID   `db:"tenant_id"`
 	PackageID          uuid.UUID   `db:"package_id"`
 	Round              int32       `db:"round"`
-	InvitationIds      []uuid.UUID `db:"invitation_ids"`
+	InvitationIds      []string    `db:"invitation_ids"`
 }
 
 // Recording the package enquiry marks the invitations of the round that the record names.
@@ -2725,7 +2725,7 @@ SET two_person_rule = COALESCE($1, two_person_rule),
     deleted_document_retention_days = COALESCE($3, deleted_document_retention_days),
     record_retention_years = COALESCE($4, record_retention_years),
     won_review_days = COALESCE($5, won_review_days),
-    deadline_warning_days = COALESCE($6::int[], deadline_warning_days)
+    deadline_warning_days = COALESCE($6::text[]::int[], deadline_warning_days)
 WHERE tenant_id = $7 AND record_version = $8
 RETURNING tenant_id, two_person_rule, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, record_version, created_at, updated_at
 `
@@ -2736,7 +2736,7 @@ type UpdateTenantScalarSettingsParams struct {
 	DeletedDocumentRetentionDays pgtype.Int4 `db:"deleted_document_retention_days"`
 	RecordRetentionYears         pgtype.Int4 `db:"record_retention_years"`
 	WonReviewDays                pgtype.Int4 `db:"won_review_days"`
-	DeadlineWarningDays          []int32     `db:"deadline_warning_days"`
+	DeadlineWarningDays          []string    `db:"deadline_warning_days"`
 	TenantID                     uuid.UUID   `db:"tenant_id"`
 	RecordVersion                int64       `db:"record_version"`
 }
@@ -2901,7 +2901,7 @@ const upsertLibraryItemCopy = `-- name: UpsertLibraryItemCopy :one
 INSERT INTO library_item_copy (id, tenant_id, item_id, version_no, kind, client_id, valid_until, review_by,
                                document_version_ids, retired, restore_epoch)
 VALUES ($1, $2, $3, $4, $5, $6,
-        $7, $8, $9::uuid[], $10,
+        $7, $8, $9::text[]::uuid[], $10,
         $11)
 ON CONFLICT (id) DO UPDATE
 SET item_id = EXCLUDED.item_id, version_no = EXCLUDED.version_no, kind = EXCLUDED.kind, client_id = EXCLUDED.client_id,
@@ -2920,7 +2920,7 @@ type UpsertLibraryItemCopyParams struct {
 	ClientID           pgtype.UUID `db:"client_id"`
 	ValidUntil         pgtype.Date `db:"valid_until"`
 	ReviewBy           pgtype.Date `db:"review_by"`
-	DocumentVersionIds []uuid.UUID `db:"document_version_ids"`
+	DocumentVersionIds []string    `db:"document_version_ids"`
 	Retired            bool        `db:"retired"`
 	RestoreEpoch       int32       `db:"restore_epoch"`
 }
@@ -2950,7 +2950,7 @@ const upsertVendorCopy = `-- name: UpsertVendorCopy :one
 INSERT INTO vendor_copy (id, tenant_id, name, client_approvals, prequalified_until, prequalification_document_ids,
                          archived_at, source_version, restore_epoch)
 VALUES ($1, $2, $3, $4::jsonb, $5,
-        $6::uuid[], $7, $8, $9)
+        $6::text[]::uuid[], $7, $8, $9)
 ON CONFLICT (id) DO UPDATE
 SET name = EXCLUDED.name, client_approvals = EXCLUDED.client_approvals, prequalified_until = EXCLUDED.prequalified_until,
     prequalification_document_ids = EXCLUDED.prequalification_document_ids, archived_at = EXCLUDED.archived_at,
@@ -2967,7 +2967,7 @@ type UpsertVendorCopyParams struct {
 	Name                        string             `db:"name"`
 	ClientApprovals             json.RawMessage    `db:"client_approvals"`
 	PrequalifiedUntil           pgtype.Date        `db:"prequalified_until"`
-	PrequalificationDocumentIds []uuid.UUID        `db:"prequalification_document_ids"`
+	PrequalificationDocumentIds []string           `db:"prequalification_document_ids"`
 	ArchivedAt                  pgtype.Timestamptz `db:"archived_at"`
 	SourceVersion               int64              `db:"source_version"`
 	RestoreEpoch                int32              `db:"restore_epoch"`
@@ -3040,13 +3040,13 @@ func (q *Queries) WithdrawLibraryCopiesBeforeEpoch(ctx context.Context, arg With
 
 const withdrawOpenInvitationsOnAbandon = `-- name: WithdrawOpenInvitationsOnAbandon :many
 UPDATE invitation SET status = 'withdrawn', withdrawn_reason = 'package_abandoned'
-WHERE tenant_id = $1 AND package_id = ANY($2::uuid[]) AND status IN ('invited', 'acknowledged')
+WHERE tenant_id = $1 AND package_id = ANY($2::text[]::uuid[]) AND status IN ('invited', 'acknowledged')
 RETURNING id, package_id, vendor_id
 `
 
 type WithdrawOpenInvitationsOnAbandonParams struct {
-	TenantID   uuid.UUID   `db:"tenant_id"`
-	PackageIds []uuid.UUID `db:"package_ids"`
+	TenantID   uuid.UUID `db:"tenant_id"`
+	PackageIds []string  `db:"package_ids"`
 }
 
 type WithdrawOpenInvitationsOnAbandonRow struct {

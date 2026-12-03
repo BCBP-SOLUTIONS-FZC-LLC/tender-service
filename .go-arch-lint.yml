@@ -41,11 +41,13 @@ components:
   port:
     in: internal/core/port/**
 
-  # Use cases. Commented out until internal/core/service exists: go-arch-lint
-  # refuses a component whose directory is absent. Uncomment it, its deps
-  # entry and the service lines of inbound and cmd with the first service.
-  # service:
-  #   in: internal/core/service/**
+  # Generated port mocks, for tests only (make mocks).
+  mocks:
+    in: internal/core/port/mocks/**
+
+  # Use cases.
+  service:
+    in: internal/core/service/**
 
   # Configuration of LLD §17.7 and secret file locations. No project imports.
   config:
@@ -63,6 +65,10 @@ components:
   outbound:
     in: internal/adapter/outbound/**
 
+  # The shared HTTP client of every peer call (LLD §16.1).
+  peer:
+    in: internal/adapter/outbound/peer
+
   # The shared PostgreSQL package: pools, migrations and the transaction runner.
   pg:
     in: internal/adapter/outbound/postgres
@@ -73,6 +79,8 @@ components:
     in: internal/adapter/outbound/postgres/evidence/**
   pg_idempotency:
     in: internal/adapter/outbound/postgres/idempotency/**
+  pg_lifecycle:
+    in: internal/adapter/outbound/postgres/lifecycle/**
 
   # Embedded SQL migrations (db/migrations), applied by cmd/migrate.
   migrations:
@@ -89,15 +97,28 @@ components:
 deps:
   domain:
     anyVendorDeps: true
+    mayDependOn:
+      - domain
+
+  mocks:
+    anyVendorDeps: true
+    mayDependOn:
+      - port
+      - domain
+
+  peer:
+    mayDependOn:
+      - domain
 
   port:
     mayDependOn:
       - domain
 
-  # service:
-  #   mayDependOn:
-  #     - domain
-  #     - port
+  service:
+    mayDependOn:
+      - service
+      - domain
+      - port
 
   config:
     anyVendorDeps: true
@@ -107,7 +128,7 @@ deps:
 
   inbound:
     mayDependOn:
-      # - service
+      - service
       - port
       - domain
       - config
@@ -115,6 +136,7 @@ deps:
 
   outbound:
     mayDependOn:
+      - peer
       - port
       - domain
       - config
@@ -137,6 +159,13 @@ deps:
       - pg_idempotency
       - domain
 
+  pg_lifecycle:
+    mayDependOn:
+      - pg
+      - pg_lifecycle
+      - port
+      - domain
+
   migrations:
     anyVendorDeps: true
 
@@ -144,14 +173,16 @@ deps:
     mayDependOn:
       - domain
       - port
-      # - service
+      - service
       - config
       - apispec
       - inbound
       - outbound
+      - peer
       - pg
       - pg_evidence
       - pg_idempotency
+      - pg_lifecycle
       - migrations
 
   cmd:
@@ -160,11 +191,13 @@ deps:
       - migrations
       - domain
       - port
-      # - service
+      - service
       - config
       - apispec
       - inbound
       - outbound
+      - peer
       - pg
       - pg_evidence
       - pg_idempotency
+      - pg_lifecycle

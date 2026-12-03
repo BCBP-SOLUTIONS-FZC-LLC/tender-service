@@ -269,16 +269,16 @@ func (q *Queries) FindLiveOriginalByHash(ctx context.Context, arg FindLiveOrigin
 
 const flagAddendum = `-- name: FlagAddendum :one
 UPDATE document_version SET addendum_reasons = (
-  SELECT array_agg(DISTINCT r) FROM unnest(COALESCE(addendum_reasons, '{}'::addendum_reason[]) || $1::addendum_reason[]) r
+  SELECT array_agg(DISTINCT r) FROM unnest(COALESCE(addendum_reasons, '{}'::addendum_reason[]) || $1::text[]::addendum_reason[]) r
 )
 WHERE tenant_id = $2 AND id = $3 AND addendum_decided_at IS NULL AND deleted_at IS NULL
 RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, content_hash, malware_scan_verdict, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, duplicate_of_id, record_version, created_at, updated_at
 `
 
 type FlagAddendumParams struct {
-	Reasons  []AddendumReason `db:"reasons"`
-	TenantID uuid.UUID        `db:"tenant_id"`
-	ID       uuid.UUID        `db:"id"`
+	Reasons  []string  `db:"reasons"`
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
 }
 
 // Flags a version as a possibly material addendum. Refused once a decision exists.

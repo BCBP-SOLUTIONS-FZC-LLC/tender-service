@@ -11,7 +11,7 @@ SELECT * FROM tender WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
 -- name: GetTendersForUpdateOrdered :many
 -- Move of a document version between two Tenders: both rows are locked in id order.
 SELECT * FROM tender
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::uuid[])
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::text[]::uuid[])
 ORDER BY id
 FOR UPDATE;
 
@@ -25,18 +25,18 @@ SELECT t.id, t.state, t.held_from_state, t.title, t.client_id, c.name AS client_
 FROM tender t
 LEFT JOIN client_copy c ON c.tenant_id = t.tenant_id AND c.id = t.client_id
 WHERE t.tenant_id = sqlc.arg(tenant_id)
-  AND (sqlc.narg(states)::tender_state[] IS NULL OR t.state = ANY(sqlc.narg(states)::tender_state[]))
+  AND (sqlc.narg(states)::text[]::tender_state[] IS NULL OR t.state = ANY(sqlc.narg(states)::text[]::tender_state[]))
   AND (sqlc.narg(client_id)::uuid IS NULL OR t.client_id = sqlc.narg(client_id))
   AND (sqlc.narg(bd_owner_user_id)::uuid IS NULL OR t.bd_owner_user_id = sqlc.narg(bd_owner_user_id))
   AND (sqlc.narg(title_contains)::text IS NULL OR t.title ILIKE '%' || sqlc.narg(title_contains)::text || '%')
   AND (
         t.restricted
         OR sqlc.arg(has_broad_standing)::boolean
-        OR t.shared_department_ids && sqlc.arg(caller_department_ids)::uuid[]
+        OR t.shared_department_ids && sqlc.arg(caller_department_ids)::text[]::uuid[]
         OR EXISTS (SELECT 1 FROM deliverable d
                    WHERE d.tenant_id = t.tenant_id AND d.tender_id = t.id AND d.state <> 'abandoned'
-                     AND (d.owning_department_id = ANY(sqlc.arg(caller_department_ids)::uuid[])
-                          OR d.contributing_department_ids && sqlc.arg(caller_department_ids)::uuid[]))
+                     AND (d.owning_department_id = ANY(sqlc.arg(caller_department_ids)::text[]::uuid[])
+                          OR d.contributing_department_ids && sqlc.arg(caller_department_ids)::text[]::uuid[]))
       )
   AND (sqlc.narg(after_received_at)::timestamptz IS NULL
        OR (t.received_at, t.id) < (sqlc.narg(after_received_at)::timestamptz, sqlc.narg(after_id)::uuid))
@@ -49,18 +49,18 @@ SELECT t.id, t.state, t.held_from_state, t.title, t.client_id, c.name AS client_
        t.shared_department_ids, t.submission_deadline, t.offer_valid_until, t.record_version, t.updated_at
 FROM tender t
 LEFT JOIN client_copy c ON c.tenant_id = t.tenant_id AND c.id = t.client_id
-WHERE t.tenant_id = sqlc.arg(tenant_id) AND t.id = ANY(sqlc.arg(ids)::uuid[]);
+WHERE t.tenant_id = sqlc.arg(tenant_id) AND t.id = ANY(sqlc.arg(ids)::text[]::uuid[]);
 
 -- name: ListTenderIdsWithDepartmentStanding :many
 -- Of the given Tenders, the ones where the caller's departments work on the Tender or hold a share.
 SELECT t.id
 FROM tender t
-WHERE t.tenant_id = sqlc.arg(tenant_id) AND t.id = ANY(sqlc.arg(ids)::uuid[])
-  AND (t.shared_department_ids && sqlc.arg(caller_department_ids)::uuid[]
+WHERE t.tenant_id = sqlc.arg(tenant_id) AND t.id = ANY(sqlc.arg(ids)::text[]::uuid[])
+  AND (t.shared_department_ids && sqlc.arg(caller_department_ids)::text[]::uuid[]
        OR EXISTS (SELECT 1 FROM deliverable d
                   WHERE d.tenant_id = t.tenant_id AND d.tender_id = t.id AND d.state <> 'abandoned'
-                    AND (d.owning_department_id = ANY(sqlc.arg(caller_department_ids)::uuid[])
-                         OR d.contributing_department_ids && sqlc.arg(caller_department_ids)::uuid[])));
+                    AND (d.owning_department_id = ANY(sqlc.arg(caller_department_ids)::text[]::uuid[])
+                         OR d.contributing_department_ids && sqlc.arg(caller_department_ids)::text[]::uuid[])));
 
 -- name: InsertTender :one
 INSERT INTO tender (id, tenant_id, state, title, client_id, client_reference, reissues_tender_id,
@@ -207,7 +207,7 @@ SELECT * FROM stage WHERE tenant_id = sqlc.arg(tenant_id) AND workflow_instance_
 -- name: ListStagesByInstanceIds :many
 -- Joins the engine's task list to Tenders. Items from the engine carry the instance id only.
 SELECT id, tender_id, stage_type, state, workflow_instance_id FROM stage
-WHERE tenant_id = sqlc.arg(tenant_id) AND workflow_instance_id = ANY(sqlc.arg(instance_ids)::uuid[]);
+WHERE tenant_id = sqlc.arg(tenant_id) AND workflow_instance_id = ANY(sqlc.arg(instance_ids)::text[]::uuid[]);
 
 -- name: ListStagesForTender :many
 -- Workflows list. Live Stages first, then ended Stages, newest first.
@@ -222,7 +222,7 @@ LIMIT sqlc.arg(page_limit);
 -- name: ListLiveStagesForTenders :many
 -- Displayed status and dashboard items. A package workflow row is grouped by type in the service.
 SELECT id, tender_id, stage_type, state, package_id, engine_ended_at FROM stage
-WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = ANY(sqlc.arg(tender_ids)::uuid[]) AND ended_at IS NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = ANY(sqlc.arg(tender_ids)::text[]::uuid[]) AND ended_at IS NULL
 ORDER BY tender_id, created_at;
 
 -- name: CountLiveStageLevelRows :one
@@ -489,7 +489,7 @@ LIMIT sqlc.arg(page_size);
 -- Sets cited on the named versions. Called in the transaction of the citing record, and by the Company Records consumer
 -- for the documents of a library item version or a vendor's prequalification.
 UPDATE document_version SET cited = true
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::uuid[]) AND NOT cited;
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::text[]::uuid[]) AND NOT cited;
 
 -- name: InsertTenantDocumentVersion :one
 -- A tenant-level version, uploaded for a library item or a vendor's prequalification. The id is the upload id.

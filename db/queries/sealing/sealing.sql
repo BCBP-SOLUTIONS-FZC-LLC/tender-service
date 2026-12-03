@@ -38,7 +38,7 @@ ORDER BY id;
 -- One read for the slots of a page of decisions.
 SELECT id, decision_id, approver_role, department_id, role_level, approved_by_subject_id, approved_at, auth_time
 FROM decision_approval
-WHERE tenant_id = sqlc.arg(tenant_id) AND decision_id = ANY(sqlc.arg(decision_ids)::uuid[])
+WHERE tenant_id = sqlc.arg(tenant_id) AND decision_id = ANY(sqlc.arg(decision_ids)::text[]::uuid[])
 ORDER BY decision_id, id;
 
 -- name: ListDecisionsWaitingOnMe :many
@@ -296,8 +296,8 @@ LIMIT sqlc.arg(page_size);
 -- older than 24 hours, with the Tender id each object's metadata names, the ones with no evidence entry that records the
 -- seal. Objects of a Tender with a TenderPurged entry in the tenant chain are left out. Reads no idempotency row.
 SELECT x.id
-FROM unnest(sqlc.arg(object_ids)::uuid[]) WITH ORDINALITY AS x(id, n)
-JOIN unnest(sqlc.arg(object_tender_ids)::uuid[]) WITH ORDINALITY AS xt(tender_id, n) ON xt.n = x.n
+FROM unnest(sqlc.arg(object_ids)::text[]::uuid[]) WITH ORDINALITY AS x(id, n)
+JOIN unnest(sqlc.arg(object_tender_ids)::text[]::uuid[]) WITH ORDINALITY AS xt(tender_id, n) ON xt.n = x.n
 LEFT JOIN artifact a ON a.tenant_id = sqlc.arg(tenant_id) AND a.id = x.id
 LEFT JOIN submission_record r ON r.tenant_id = sqlc.arg(tenant_id) AND r.id = x.id
 WHERE NOT EXISTS (
@@ -352,7 +352,7 @@ INSERT INTO submission_record (
   sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.arg(kind), sqlc.arg(channel), sqlc.arg(sent_at),
   sqlc.arg(issued_by_subject_id), sqlc.narg(envelope), sqlc.narg(submission_group_id), sqlc.narg(revises_submission_id),
   sqlc.narg(corrects_submission_id), sqlc.narg(package_id), sqlc.narg(about_document_version_id),
-  sqlc.narg(proof_document_version_id), sqlc.arg(included_artifact_ids)::uuid[],
+  sqlc.narg(proof_document_version_id), sqlc.arg(included_artifact_ids)::text[]::uuid[],
   sqlc.narg(submission_package_id), sqlc.narg(submission_package_hash), sqlc.arg(sealed_object_key), sqlc.arg(sealed_hash),
   sqlc.arg(source)
 -- A main or revised offer inserts nothing when its package is no longer assembled.

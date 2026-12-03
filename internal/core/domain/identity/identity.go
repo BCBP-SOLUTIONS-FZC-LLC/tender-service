@@ -57,7 +57,9 @@ type Identity struct {
 	ResidencyMode string
 	// AuthTime is the raw x-auth-time value, recorded unchanged (§12.8 rule 6).
 	AuthTime string
-	TraceID  string
+	// RequestID and CorrelationID travel on every peer call the request makes (§16.1.1 rule 7).
+	RequestID     string
+	CorrelationID string
 }
 
 // HasRole reports whether the caller holds the tenant role.

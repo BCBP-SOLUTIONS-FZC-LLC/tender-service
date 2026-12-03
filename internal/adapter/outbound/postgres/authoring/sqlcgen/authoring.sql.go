@@ -361,13 +361,13 @@ func (q *Queries) CountClarificationItemsOfTender(ctx context.Context, arg Count
 const countOpenCommentsBySection = `-- name: CountOpenCommentsBySection :many
 SELECT section_id, count(*)::int AS open_comments
 FROM comment
-WHERE tenant_id = $1 AND section_id = ANY ($2::uuid[]) AND resolved_at IS NULL
+WHERE tenant_id = $1 AND section_id = ANY ($2::text[]::uuid[]) AND resolved_at IS NULL
 GROUP BY section_id
 `
 
 type CountOpenCommentsBySectionParams struct {
-	TenantID   uuid.UUID   `db:"tenant_id"`
-	SectionIds []uuid.UUID `db:"section_ids"`
+	TenantID   uuid.UUID `db:"tenant_id"`
+	SectionIds []string  `db:"section_ids"`
 }
 
 type CountOpenCommentsBySectionRow struct {
@@ -458,14 +458,14 @@ const countSectionsByDeliverableState = `-- name: CountSectionsByDeliverableStat
 SELECT deliverable_id, state, count(*)::int AS section_count
 FROM section
 WHERE tenant_id = $1 AND tender_id = $2
-  AND deliverable_id = ANY ($3::uuid[])
+  AND deliverable_id = ANY ($3::text[]::uuid[])
 GROUP BY deliverable_id, state
 `
 
 type CountSectionsByDeliverableStateParams struct {
-	TenantID       uuid.UUID   `db:"tenant_id"`
-	TenderID       uuid.UUID   `db:"tender_id"`
-	DeliverableIds []uuid.UUID `db:"deliverable_ids"`
+	TenantID       uuid.UUID `db:"tenant_id"`
+	TenderID       uuid.UUID `db:"tender_id"`
+	DeliverableIds []string  `db:"deliverable_ids"`
 }
 
 type CountSectionsByDeliverableStateRow struct {
@@ -2829,19 +2829,19 @@ const listDeliverablesAwaitingByDepartment = `-- name: ListDeliverablesAwaitingB
 SELECT id, tender_id, title, state, owning_department_id, prepare_node_key, review_node_key, approve_node_key, stage_id
 FROM deliverable
 WHERE tenant_id = $1
-  AND owning_department_id = ANY ($2::uuid[])
-  AND state = ANY ($3::deliverable_state[])
+  AND owning_department_id = ANY ($2::text[]::uuid[])
+  AND state = ANY ($3::text[]::deliverable_state[])
   AND id > $4::uuid
 ORDER BY id
 LIMIT $5
 `
 
 type ListDeliverablesAwaitingByDepartmentParams struct {
-	TenantID      uuid.UUID          `db:"tenant_id"`
-	DepartmentIds []uuid.UUID        `db:"department_ids"`
-	States        []DeliverableState `db:"states"`
-	AfterID       uuid.UUID          `db:"after_id"`
-	PageSize      int32              `db:"page_size"`
+	TenantID      uuid.UUID `db:"tenant_id"`
+	DepartmentIds []string  `db:"department_ids"`
+	States        []string  `db:"states"`
+	AfterID       uuid.UUID `db:"after_id"`
+	PageSize      int32     `db:"page_size"`
 }
 
 type ListDeliverablesAwaitingByDepartmentRow struct {
@@ -2899,7 +2899,7 @@ SELECT d.id, d.tender_id, d.title, d.state, d.owning_department_id, d.prepare_no
 FROM deliverable d
 JOIN stage s ON s.tenant_id = d.tenant_id AND s.id = d.stage_id
 WHERE d.tenant_id = $1
-  AND s.workflow_instance_id = ANY ($2::uuid[])
+  AND s.workflow_instance_id = ANY ($2::text[]::uuid[])
   AND d.state IN ('in_preparation', 'in_review', 'awaiting_approval')
   AND d.id > $3::uuid
 ORDER BY d.id
@@ -2907,10 +2907,10 @@ LIMIT $4
 `
 
 type ListDeliverablesAwaitingByInstanceParams struct {
-	TenantID    uuid.UUID   `db:"tenant_id"`
-	InstanceIds []uuid.UUID `db:"instance_ids"`
-	AfterID     uuid.UUID   `db:"after_id"`
-	PageSize    int32       `db:"page_size"`
+	TenantID    uuid.UUID `db:"tenant_id"`
+	InstanceIds []string  `db:"instance_ids"`
+	AfterID     uuid.UUID `db:"after_id"`
+	PageSize    int32     `db:"page_size"`
 }
 
 type ListDeliverablesAwaitingByInstanceRow struct {
@@ -4908,16 +4908,16 @@ func (q *Queries) UpsertDraftingPreference(ctx context.Context, arg UpsertDrafti
 
 const upsertGenerationCitation = `-- name: UpsertGenerationCitation :exec
 INSERT INTO generation_citation (tenant_id, generation_id, section_id, cited_document_version_ids, expires_at)
-VALUES ($1, $2, $3, $4::uuid[], now() + interval '24 hours')
+VALUES ($1, $2, $3, $4::text[]::uuid[], now() + interval '24 hours')
 ON CONFLICT (tenant_id, generation_id) DO UPDATE
 SET cited_document_version_ids = EXCLUDED.cited_document_version_ids, expires_at = EXCLUDED.expires_at
 `
 
 type UpsertGenerationCitationParams struct {
-	TenantID                uuid.UUID   `db:"tenant_id"`
-	GenerationID            string      `db:"generation_id"`
-	SectionID               uuid.UUID   `db:"section_id"`
-	CitedDocumentVersionIds []uuid.UUID `db:"cited_document_version_ids"`
+	TenantID                uuid.UUID `db:"tenant_id"`
+	GenerationID            string    `db:"generation_id"`
+	SectionID               uuid.UUID `db:"section_id"`
+	CitedDocumentVersionIds []string  `db:"cited_document_version_ids"`
 }
 
 // Assistance relay: keeps the cited document versions of a verdict frame for 24 hours (TND-D151).

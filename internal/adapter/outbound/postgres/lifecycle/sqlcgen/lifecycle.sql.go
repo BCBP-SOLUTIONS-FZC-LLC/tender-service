@@ -974,14 +974,14 @@ func (q *Queries) GetTenderForUpdate(ctx context.Context, arg GetTenderForUpdate
 
 const getTendersForUpdateOrdered = `-- name: GetTendersForUpdateOrdered :many
 SELECT id, tenant_id, state, held_from_state, title, client_id, client_reference, reissues_tender_id, restricted, shared_department_ids, departments_version, submission_deadline, offer_valid_until, contract_executed_on, clarification_deadline, packaging_rules, sector, region, bid_cost_hours, bid_cost_amount, bid_cost_currency, expected_issue_date, estimated_value, estimated_value_currency, bd_owner_user_id, win_probability_pct, regime, structure, collection_id, kti_extraction_due_at, risk_lease_until, kti_extraction_requested_at, kti_extraction_called_at, kti_extraction_attempts, kti_extraction_source_version_id, received_at, state_changed_at, lapse_proposed_at, terminal_at, counts_toward_limit, protected, record_version, created_at, updated_at FROM tender
-WHERE tenant_id = $1 AND id = ANY($2::uuid[])
+WHERE tenant_id = $1 AND id = ANY($2::text[]::uuid[])
 ORDER BY id
 FOR UPDATE
 `
 
 type GetTendersForUpdateOrderedParams struct {
-	TenantID uuid.UUID   `db:"tenant_id"`
-	Ids      []uuid.UUID `db:"ids"`
+	TenantID uuid.UUID `db:"tenant_id"`
+	Ids      []string  `db:"ids"`
 }
 
 // Move of a document version between two Tenders: both rows are locked in id order.
@@ -1715,13 +1715,13 @@ func (q *Queries) ListLiveStagesForClosing(ctx context.Context, arg ListLiveStag
 
 const listLiveStagesForTenders = `-- name: ListLiveStagesForTenders :many
 SELECT id, tender_id, stage_type, state, package_id, engine_ended_at FROM stage
-WHERE tenant_id = $1 AND tender_id = ANY($2::uuid[]) AND ended_at IS NULL
+WHERE tenant_id = $1 AND tender_id = ANY($2::text[]::uuid[]) AND ended_at IS NULL
 ORDER BY tender_id, created_at
 `
 
 type ListLiveStagesForTendersParams struct {
-	TenantID  uuid.UUID   `db:"tenant_id"`
-	TenderIds []uuid.UUID `db:"tender_ids"`
+	TenantID  uuid.UUID `db:"tenant_id"`
+	TenderIds []string  `db:"tender_ids"`
 }
 
 type ListLiveStagesForTendersRow struct {
@@ -1861,12 +1861,12 @@ func (q *Queries) ListReopenableHandovers(ctx context.Context, arg ListReopenabl
 
 const listStagesByInstanceIds = `-- name: ListStagesByInstanceIds :many
 SELECT id, tender_id, stage_type, state, workflow_instance_id FROM stage
-WHERE tenant_id = $1 AND workflow_instance_id = ANY($2::uuid[])
+WHERE tenant_id = $1 AND workflow_instance_id = ANY($2::text[]::uuid[])
 `
 
 type ListStagesByInstanceIdsParams struct {
-	TenantID    uuid.UUID   `db:"tenant_id"`
-	InstanceIds []uuid.UUID `db:"instance_ids"`
+	TenantID    uuid.UUID `db:"tenant_id"`
+	InstanceIds []string  `db:"instance_ids"`
 }
 
 type ListStagesByInstanceIdsRow struct {
@@ -1981,18 +1981,18 @@ func (q *Queries) ListStagesForTender(ctx context.Context, arg ListStagesForTend
 const listTenderIdsWithDepartmentStanding = `-- name: ListTenderIdsWithDepartmentStanding :many
 SELECT t.id
 FROM tender t
-WHERE t.tenant_id = $1 AND t.id = ANY($2::uuid[])
-  AND (t.shared_department_ids && $3::uuid[]
+WHERE t.tenant_id = $1 AND t.id = ANY($2::text[]::uuid[])
+  AND (t.shared_department_ids && $3::text[]::uuid[]
        OR EXISTS (SELECT 1 FROM deliverable d
                   WHERE d.tenant_id = t.tenant_id AND d.tender_id = t.id AND d.state <> 'abandoned'
-                    AND (d.owning_department_id = ANY($3::uuid[])
-                         OR d.contributing_department_ids && $3::uuid[])))
+                    AND (d.owning_department_id = ANY($3::text[]::uuid[])
+                         OR d.contributing_department_ids && $3::text[]::uuid[])))
 `
 
 type ListTenderIdsWithDepartmentStandingParams struct {
-	TenantID            uuid.UUID   `db:"tenant_id"`
-	Ids                 []uuid.UUID `db:"ids"`
-	CallerDepartmentIds []uuid.UUID `db:"caller_department_ids"`
+	TenantID            uuid.UUID `db:"tenant_id"`
+	Ids                 []string  `db:"ids"`
+	CallerDepartmentIds []string  `db:"caller_department_ids"`
 }
 
 // Of the given Tenders, the ones where the caller's departments work on the Tender or hold a share.
@@ -2024,18 +2024,18 @@ SELECT t.id, t.state, t.held_from_state, t.title, t.client_id, c.name AS client_
 FROM tender t
 LEFT JOIN client_copy c ON c.tenant_id = t.tenant_id AND c.id = t.client_id
 WHERE t.tenant_id = $1
-  AND ($2::tender_state[] IS NULL OR t.state = ANY($2::tender_state[]))
+  AND ($2::text[]::tender_state[] IS NULL OR t.state = ANY($2::text[]::tender_state[]))
   AND ($3::uuid IS NULL OR t.client_id = $3)
   AND ($4::uuid IS NULL OR t.bd_owner_user_id = $4)
   AND ($5::text IS NULL OR t.title ILIKE '%' || $5::text || '%')
   AND (
         t.restricted
         OR $6::boolean
-        OR t.shared_department_ids && $7::uuid[]
+        OR t.shared_department_ids && $7::text[]::uuid[]
         OR EXISTS (SELECT 1 FROM deliverable d
                    WHERE d.tenant_id = t.tenant_id AND d.tender_id = t.id AND d.state <> 'abandoned'
-                     AND (d.owning_department_id = ANY($7::uuid[])
-                          OR d.contributing_department_ids && $7::uuid[]))
+                     AND (d.owning_department_id = ANY($7::text[]::uuid[])
+                          OR d.contributing_department_ids && $7::text[]::uuid[]))
       )
   AND ($8::timestamptz IS NULL
        OR (t.received_at, t.id) < ($8::timestamptz, $9::uuid))
@@ -2045,12 +2045,12 @@ LIMIT $10
 
 type ListTendersParams struct {
 	TenantID            uuid.UUID          `db:"tenant_id"`
-	States              []TenderState      `db:"states"`
+	States              []string           `db:"states"`
 	ClientID            pgtype.UUID        `db:"client_id"`
 	BdOwnerUserID       pgtype.UUID        `db:"bd_owner_user_id"`
 	TitleContains       pgtype.Text        `db:"title_contains"`
 	HasBroadStanding    bool               `db:"has_broad_standing"`
-	CallerDepartmentIds []uuid.UUID        `db:"caller_department_ids"`
+	CallerDepartmentIds []string           `db:"caller_department_ids"`
 	AfterReceivedAt     pgtype.Timestamptz `db:"after_received_at"`
 	AfterID             pgtype.UUID        `db:"after_id"`
 	PageLimit           int32              `db:"page_limit"`
@@ -2134,12 +2134,12 @@ SELECT t.id, t.state, t.held_from_state, t.title, t.client_id, c.name AS client_
        t.shared_department_ids, t.submission_deadline, t.offer_valid_until, t.record_version, t.updated_at
 FROM tender t
 LEFT JOIN client_copy c ON c.tenant_id = t.tenant_id AND c.id = t.client_id
-WHERE t.tenant_id = $1 AND t.id = ANY($2::uuid[])
+WHERE t.tenant_id = $1 AND t.id = ANY($2::text[]::uuid[])
 `
 
 type ListTendersByIdsParams struct {
-	TenantID uuid.UUID   `db:"tenant_id"`
-	Ids      []uuid.UUID `db:"ids"`
+	TenantID uuid.UUID `db:"tenant_id"`
+	Ids      []string  `db:"ids"`
 }
 
 type ListTendersByIdsRow struct {
@@ -2307,12 +2307,12 @@ func (q *Queries) ListWorkingDepartments(ctx context.Context, arg ListWorkingDep
 
 const markDocumentVersionsCited = `-- name: MarkDocumentVersionsCited :exec
 UPDATE document_version SET cited = true
-WHERE tenant_id = $1 AND id = ANY($2::uuid[]) AND NOT cited
+WHERE tenant_id = $1 AND id = ANY($2::text[]::uuid[]) AND NOT cited
 `
 
 type MarkDocumentVersionsCitedParams struct {
-	TenantID uuid.UUID   `db:"tenant_id"`
-	Ids      []uuid.UUID `db:"ids"`
+	TenantID uuid.UUID `db:"tenant_id"`
+	Ids      []string  `db:"ids"`
 }
 
 // Sets cited on the named versions. Called in the transaction of the citing record, and by the Company Records consumer
