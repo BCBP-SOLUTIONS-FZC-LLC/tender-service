@@ -1083,13 +1083,14 @@ components:
             from. A change to any of them voids the Artifact.
         download_url:
           type: string
-          description: Short-lived presigned GET of the rendered bytes, or of the sealed bytes when sealed.
-            Never logged.
+          description: Path of the artifact's content route (`GET .../artifacts/{artifact_id}/content`),
+            which streams the rendered bytes, or the sealed bytes when sealed or unattached. Absent for a voided
+            artifact.
         download_expires_at:
           type: string
           format: date-time
           example: '2026-12-01T09:30:00Z'
-          description: Time of the download expires.
+          description: Always null; the content route needs no expiry.
         created_at:
           type: string
           format: date-time
@@ -17015,8 +17016,8 @@ paths:
       tags:
       - Artifacts
       summary: Artifact detail
-      description: 'Read one artifact with its hashes and a short-lived download link to the exact bytes:
-        the rendered bytes while rendered, the sealed bytes once sealed or unattached.'
+      description: 'Read one artifact with its hashes and the path of its content route, which serves
+        the exact bytes: the rendered bytes while rendered, the sealed bytes once sealed or unattached.'
       operationId: getArtifact
       x-error-codes:
         '401':
@@ -17043,6 +17044,53 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Artifact'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/tenders/{tender_id}/artifacts/{artifact_id}/content:
+    get:
+      tags:
+      - Artifacts
+      summary: Artifact download
+      description: Streams the decrypted bytes of the artifact, the rendered PDF while rendered and the
+        sealed PDF once sealed or unattached. A voided artifact is not found. The answer carries Content-Disposition
+        attachment.
+      operationId: downloadArtifact
+      x-error-codes:
+        '401':
+        - IDENTITY_MISSING
+        '403':
+        - GRANT_LEVEL_INSUFFICIENT
+        - ROLE_INSUFFICIENT
+        '404':
+        - ARTIFACT_NOT_FOUND
+        - TENDER_NOT_FOUND
+        '503':
+        - ENCRYPTION_UNAVAILABLE
+        - OBJECT_STORE_UNAVAILABLE
+        - TENDER_ACL_UNAVAILABLE
+      parameters:
+      - $ref: '#/components/parameters/TenantIdHeader'
+      - $ref: '#/components/parameters/UserIdHeader'
+      - $ref: '#/components/parameters/DepartmentsHeader'
+      - $ref: '#/components/parameters/TenantRolesHeader'
+      - $ref: '#/components/parameters/TenderIdPath'
+      - $ref: '#/components/parameters/ArtifactIdPath'
+      responses:
+        '200':
+          description: OK.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':

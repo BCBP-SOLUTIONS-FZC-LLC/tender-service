@@ -7,7 +7,7 @@
 | Document Type | Low-Level Design (LLD) |
 | Service | Tender Service (`tender-service`) |
 | Subsystem | Tender |
-| Version | 0.7 |
+| Version | 0.8 |
 | Date | 2026-12-04 |
 | Status | First draft for review |
 | Owner | Tender team |
@@ -3167,6 +3167,7 @@ A fact the counterparty supplied: a reply, a qualification result, a client verd
 | `reason_category` | `text` | A Domain-defined category of the counterparty's stated reason. |
 | `competitors` | `jsonb NOT NULL DEFAULT '[]'` | Competitors and their prices where the client disclosed them: a list of name, price, currency and rank. Organisation names only. |
 | `requested_valid_until` | `date` | The new validity end a validity extension request asks for. |
+| `workflow_completion` | `text` | The outside answer to the workflow after recording: `completed`, `none` or `failed` (§7.4.18 steps 13 and 14). Null until the call has been made. |
 | `supersedes_response_id` | `uuid` | The response this one corrects. It has the same Tender, kind and favourable value. RESTRICT. |
 | `protected` | `text` | Transit ciphertext holding the counterparty's stated reason and the recorder's notes. NULL when there are none. |
 
@@ -6805,7 +6806,7 @@ Every body is `application/json` in snake_case with RFC 3339 timestamps (§5.1).
 | Facet | Detail |
 | :--- | :--- |
 | Route and method | `GET /api/v1/tenders/:tender_id/artifacts/:artifact_id` (operation `getArtifact`) |
-| Purpose | Read one artifact with its hashes and a short-lived download link to the exact bytes: the rendered bytes while rendered, the sealed bytes once sealed or unattached. |
+| Purpose | Read one artifact with its hashes and, in `download_url`, the path of its content route (§5.2.4.2.6), which serves the exact bytes: the rendered bytes while rendered, the sealed bytes once sealed or unattached. `download_expires_at` is null. |
 | Who may call it | Any member with standing on the Tender. On a restricted Tender: a grant at view level or above. |
 | Request | Path: `tender_id` uuid, `artifact_id` uuid. |
 | Response | `200` `Artifact`: `id`*, `deliverable_id`*, `state`*, `rendering_template`*, `rendered_hash`*, `sealed_hash`, `embedded_file_hash`, `approver_user_id`, `approver_department_id`, `signature_image_hash`, `auth_time`, `sealing_key_version`, `sealed_at`, `source_versions`*, `download_url`, `download_expires_at`, `created_at`*, `record_version`*. |
@@ -6813,7 +6814,7 @@ Every body is `application/json` in snake_case with RFC 3339 timestamps (§5.1).
 | Idempotency and concurrency | Not required. |
 | Fresh authentication | Not required. |
 | Evidence and events | None. |
-| Peers called | Object storage (presigned GET). Tender ACL (restricted Tender). |
+| Peers called | Tender ACL (restricted Tender). |
 | Rate limit | Plan limits only. |
 
 ###### 5.2.4.2.3 Artifact render
@@ -6863,6 +6864,22 @@ Every body is `application/json` in snake_case with RFC 3339 timestamps (§5.1).
 | Evidence and events | `ArtifactSealed` on success. `ApprovalAttemptUnattached` when the step had moved. `ReviewRecorded` rows at tier 3 through the authoring module. Events: `TenderDeliverableApproved`, on success only. The approval of the package list also appends `StageStarted` for the `subcontractor_procurement` Stage it inserts, in state `in_progress`, for every Package in state `drafting`. |
 | Peers called | Workflow Engine (task read, step completion with the approver's own identity, task read-back). Tender ACL strong read (restricted Tender). User Profile (signature read, system-caller identity). Object storage (signature image fetch, sealed object put under object lock). Platform key service (sign a digest). Timestamp authority. For the package list Deliverable: Token Service (automation principal), Definition Service (binding's published version and node keys) and Domain Profile (Deliverable set), before anything is sealed. The package workflows start from the Stage retry job after the commit. |
 | Rate limit | Plan limits only. The approval has a 10 second objective for the whole call. |
+
+###### 5.2.4.2.6 Artifact download
+
+| Facet | Detail |
+| :--- | :--- |
+| Route and method | `GET /api/v1/tenders/:tender_id/artifacts/:artifact_id/content` (operation `downloadArtifact`) |
+| Purpose | Stream the decrypted bytes of an artifact: the rendered PDF while rendered, the sealed PDF once sealed or unattached, the file version's bytes for a native-file artifact. |
+| Who may call it | Any member with standing on the Tender. On a restricted Tender: a grant at view level or above. |
+| Request | Path: `tender_id` uuid, `artifact_id` uuid. |
+| Response | `200` `application/pdf` (the file version's media type for a native file) with `Content-Disposition: attachment`. |
+| Errors | `ARTIFACT_NOT_FOUND` 404 (also a voided artifact); `TENDER_NOT_FOUND` 404; `ROLE_INSUFFICIENT` 403; `GRANT_LEVEL_INSUFFICIENT` 403; `ENCRYPTION_UNAVAILABLE` 503; `OBJECT_STORE_UNAVAILABLE` 503; `TENDER_ACL_UNAVAILABLE` 503 |
+| Idempotency and concurrency | Not required. |
+| Fresh authentication | Not required. |
+| Evidence and events | None. |
+| Peers called | Object storage. The transit engine (decrypt or data-key unwrap). Tender ACL (restricted Tender). |
+| Rate limit | Plan limits only. |
 
 ##### 5.2.4.3 Submissions
 
@@ -7914,14 +7931,14 @@ The roles, standing rule and body conventions of 5.2.4 apply. Tender-level recor
 | Facet | Detail |
 | :--- | :--- |
 | Route and method | `PUT /api/v1/company-positions` (operation `putContractPositions`) |
-| Purpose | Replace the list of standard contract positions. Every Assessing Tender recomputes its Risk Profile afterwards. |
+| Purpose | Replace the list of standard contract positions. The risk reconciler recomputes the Risk Profile of each Assessing Tender on its next run, because the positions are part of every input signature (§7.4.20 step 12). |
 | Who may call it | A Contracts department approver or a Tenant Admin. |
 | Request | Body `ContractPositionsPut` (* required): `record_version`* (int), `positions`* ([ContractPosition]). |
 | Response | `200` `ContractPositions`: `positions`*, `record_version`*. |
 | Errors | `CONTRACT_POSITION_INVALID` 422; `OPTIMISTIC_LOCK_CONFLICT` 409; `VALIDATION_FAILED` 400; `UNSUPPORTED_MEDIA_TYPE` 415; `ROLE_INSUFFICIENT` 403 |
 | Idempotency and concurrency | `record_version` required. |
 | Fresh authentication | Not required. |
-| Evidence and events | `TenantSettingChanged` in the tenant chain. `RiskProfileComputed` on each Assessing Tender whose inputs changed. |
+| Evidence and events | `TenantSettingChanged` in the tenant chain. The reconciler's later run appends `RiskProfileComputed` on each Assessing Tender whose inputs changed. |
 | Peers called | Domain Profile Service (Key Tender Information field keys). |
 | Rate limit | Plan limits only. |
 
@@ -10373,7 +10390,7 @@ Route `POST /api/v1/tenders/:tender_id/deliverables/:deliverable_id/artifacts` r
 Routes `GET .../artifacts/:artifact_id` and `GET .../deliverables/:deliverable_id/artifacts`. Read path 4.4.5.
 
 1. The artifact's Deliverable belongs to the Tender in the path, otherwise `404 ARTIFACT_NOT_FOUND`.
-2. For a `rendered` artifact the response carries the content route of the rendered bytes. For a `sealed` or `unattached` artifact it carries the content route of the sealed bytes.
+2. For a `rendered` artifact the response carries the content route of the rendered bytes. For a `sealed` or `unattached` artifact it carries the content route of the sealed bytes. The content route is `GET .../artifacts/:artifact_id/content` (§5.2.4.2.6); `download_url` names it and `download_expires_at` is null.
 3. A `voided` artifact carries no content route.
 4. The content route reads the object, unwraps its data key through the transit engine and streams the decrypted bytes, as §7.2.4 serves documents.
 5. The response carries the hashes of the bytes the content route serves, so the approver sees the bytes and their hash.
@@ -10417,7 +10434,7 @@ Checks, in this order:
 Sealing and storage, with no database write yet:
 
 13. The handler loads the rendered bytes and checks their hash. It builds the PAdES document as 7.4.1 states, with the approver's signature image as the visible mark at the foot of the last page, and the signed facts in the signature dictionary, which the signature covers: the approver's id as `/Name`, the department as `/Location`, `approved` as `/Reason`, and as `/ContactInfo` the canonical JSON of the role level, the `x-auth-time` value and the signature image hash. The signature is pinned to the current key version, whose certificate chain the document embeds. For a native-file Deliverable the handler builds a PDF wrapper that carries the file as an embedded attachment and records the file's hash.
-14. The handler encrypts the sealed object with a data key that the transit engine generates under the tenant's erasure key, puts the wrapped data key and key version in the object's metadata, and stores it under `tenants/<tenant>/artifacts/<artifact id>/sealed.pdf` with a conditional put that refuses an existing object, under object lock until `ARTIFACT_LOCK_YEARS` (default 10) after the seal time. The object's metadata holds the Tender id, the approver, the approver's `x-tenant-roles` and `x-departments`, the task id, the authentication time, the signature image hash, the department and the key version. A native file is locked beside it.
+14. The handler encrypts the sealed object with a data key that the transit engine generates under the tenant's erasure key, puts the wrapped data key and key version in the object's metadata, and stores it under `tenants/<tenant>/artifacts/<artifact id>/sealed.pdf` with a conditional put that refuses an existing object, under object lock in compliance mode until `ARTIFACT_LOCK_YEARS` (default 10) after the seal time. The object's metadata holds the Tender id, the approver, the approver's `x-tenant-roles` and `x-departments`, the task id, the authentication time, the signature image hash, the department and the key version. A native file is locked beside it.
 15. A failure of storage answers `503 OBJECT_STORE_UNAVAILABLE`.
 
 Completion:
@@ -10515,7 +10532,7 @@ Checks, in this order:
 Sealed record, before the transaction:
 
 13. The handler builds the sealed record as canonical JSON: the record id and kind, the artifact hashes, the external inputs, the open gaps and the unresolved clarification items read from the authoring module, the issuer, the proof's hash, the invitation and attachment hashes, and the partners and their roles as they stand, by id with no name, and for a main or revised offer the package id, the package hash and the rules hash.
-14. The handler signs and timestamps the record as 7.4.1 states. The handler encrypts the sealed object with a data key that the transit engine generates under the tenant's erasure key, puts the wrapped data key, the key version and the Tender id in the object's metadata, and stores it in the artifact bucket under `tenants/<tenant>/submissions/<record id>/record.json` with a conditional put, locked until `ARTIFACT_LOCK_YEARS` after `sent_at`.
+14. The handler signs and timestamps the record as 7.4.1 states. The handler encrypts the sealed object with a data key that the transit engine generates under the tenant's erasure key, puts the wrapped data key, the key version and the Tender id in the object's metadata, and stores it in the artifact bucket under `tenants/<tenant>/submissions/<record id>/record.json` with a conditional put, locked in compliance mode until `ARTIFACT_LOCK_YEARS` after `sent_at`.
 
 Writes, in one transaction at read committed isolation, after locking the Tender row:
 
@@ -10587,8 +10604,8 @@ Writes, in one transaction after locking the Tender row. The handler encrypts th
 
 After the commit:
 
-12. The handler finds the receive task that the Domain Profile maps to the response kind among the outside waits of the Tender's live Stage workflows, and posts the outside answer with the response's outcome as variables.
-13. A call that succeeds sets `workflow_completion` to `completed` in the answer. A Tender with no matching wait sets `none`.
+12. The handler finds the receive task that the Domain Profile's `intake_flow.response_nodes` maps to the response kind among the current nodes of the Tender's live Stage instances, and posts the outside answer to the engine's node-complete route with the recorder's identity, the `Idempotency-Key` `response-answer-<response id>` and the response's outcome as variables.
+13. A call that succeeds sets `workflow_completion` to `completed`, stored on the response and returned in the answer and on reads. A Tender with no matching wait sets `none`.
 14. A refusal or an unavailable engine sets `failed` and writes the terminal-failure record `response_receive_completion` with the response id, the instance and the node, for a Tender Admin to replay.
 15. The caller gets `201` with the response. The recorded response stands whatever the call to the engine did.
 
@@ -10616,7 +10633,7 @@ The computation runs from four triggers: a Key Tender Information version stored
 4. It resolves the rule set from the Domain Profile. A rule set that cannot be resolved leaves the Tender for the reconciler.
 5. It computes the input signature: the SHA-256 of the canonical JSON of the Key Tender Information version id, the rule version, the positions, the active deviations and the outcome ids.
 6. A signature equal to the one stored in the latest version's inputs inserts nothing.
-7. Otherwise it scores each factor of the rule version. A term beyond both bounds of a company position raises the score of its factor.
+7. Otherwise it scores each factor of the rule version. A term beyond both bounds of a company position raises the score of its factor. Provisional rule, until Business sets the formula (an LLM assessment may replace it behind the same scorer): bounds are numeric; a field whose value lies beyond both bounds scores 100, beyond the accepted bound but within the fallback 50, otherwise 0; a value that cannot be read as a number scores 0 and is noted in the factors; a factor scores as its worst field. Past outcomes are read into the signature and do not enter the score.
 8. The score is the sum of each factor's weighted score divided by the sum of the weights, scaled to 0 to 100.
 9. The recommendation is to bid when the score is at or below the rule version's bid threshold.
 10. In the transaction, the handler inserts the version with the next number, its factors, the recommendation and its inputs with the signature, appends `RiskProfileComputed`, and enqueues `TenderRecommendationReady`.
@@ -13080,6 +13097,7 @@ Every route sits under `/api/v1` on the Retrieval and Generation service. Every 
 | Rendering templates | `rendering_templates` | `templates[]` with `template_id`, `name`, `location`; `defaults` (Deliverable key to template id) | §7.4.10 |
 | Risk Profile rule set | `compliance.risk_rules` | `rule_version`, `factors[]` with `key`, `field_keys[]` and `weight`, `bid_threshold` | §7.4.20 |
 | Submission node mapping | `intake_flow.submission_nodes` | Node key to Submission kind | §7.4.17 |
+| Response node mapping | `intake_flow.response_nodes` | Counterparty response kind to the node key of the receive task that waits for it | §7.4.18 |
 2. The service never sends `version` and `held_version` together.
 3. The Domain Profile Service calls no Tender route. `DomainProfilePublished` reaches the service on `domainprofile-tender-q` (§6.3).
 
@@ -15158,3 +15176,4 @@ Each item is an answer the design needs from another team, or Workflow Engine wo
 | 0.5 | 4 December 2026 | The citation notice of a deleted or moved document version is the relayed event `TenderSectionSourceRemoved` (§6.2.3.17), enqueued in the deleting or moving transaction with the recipients of §6.2.3.1 (§7.2.5 step 6, §7.2.7 step 9). |
 | 0.6 | 4 December 2026 | The service is Go 1.27 (§1, §17). An artifact seal pins the current sealing key version, embeds its certificate chain read from the OpenBao KV path `SEALING_CHAIN_PATH_TEMPLATE`, and carries the approver's facts in the signature dictionary (§7.4.13 step 13, §16.16, §17.7). A signature link off the object-storage host answers `502 SIGNATURE_INTEGRITY_FAILED` and a failed image fetch `503 USER_PROFILE_UNAVAILABLE` (§16.5). Open item B7 adds the chain path and the certificate's document-signing key usage. |
 | 0.7 | 4 December 2026 | `WaitingDecision.kind` in the OpenAPI file lists every decision kind, because a profile approval entry can make a slot on any kind (§7.4.2 step 14, §7.4.8); it listed only the three kinds approval limits consult. |
+| 0.8 | 4 December 2026 | An artifact's bytes are served by a new phase 1 route `GET .../artifacts/:artifact_id/content` (§5.2.4.2.6); `download_url` names it and `download_expires_at` is null (§5.2.4.2.2, §7.4.11). Sealed artifacts and Submission records are locked in compliance mode. The Domain Profile gains `intake_flow.response_nodes`, which the outside answer of a counterparty response uses with the engine's node-complete route; `counterparty_response` gains `workflow_completion` (§3, §7.4.18, §16.12). §7.4.20 step 7 states a provisional scoring rule. A change of the contract positions is picked up by the risk reconciler, not recomputed at once (§5.2.6.7.6). Phase 1 renders with the built-in plain template only. |
