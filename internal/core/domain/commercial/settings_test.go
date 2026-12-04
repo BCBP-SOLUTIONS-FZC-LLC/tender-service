@@ -1,0 +1,187 @@
+package commercial
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+)
+
+func fields(bad []errcode.FieldError) []string {
+	var out []string
+	for _, b := range bad {
+		out = append(out, b.Field)
+	}
+	return out
+}
+
+func TestApprovalLimitsAreChecked(t *testing.T) {
+	dept := uuid.New()
+	role := func(s string) *string { return &s }
+	ok := ApprovalLimit{DecisionKind: "bid", MinValue: role("1000000.50"), ApproverRole: role("board-member_1")}
+	tests := []struct {
+		name   string
+		limits []ApprovalLimit
+		want   []string
+	}{
+		{"a role approver with a value", []ApprovalLimit{ok}, nil},
+		{"a department approver with a score", []ApprovalLimit{{DecisionKind: "price", MinRiskScore: new(75.5), ApproverDepartmentID: &dept,
+			ApproverRoleLevel: role("approver")}}, nil},
+		{"both minimums", []ApprovalLimit{{DecisionKind: "contract_acceptance", MinValue: role("0"), MinRiskScore: new(0.0), ApproverRole: role("cfo")}}, nil},
+		{"an empty list", nil, nil},
+		{"an unknown kind", []ApprovalLimit{{DecisionKind: "reject", MinValue: role("1"), ApproverRole: role("cfo")}}, []string{"limits[0].decision_kind"}},
+		{"no minimum", []ApprovalLimit{{DecisionKind: "bid", ApproverRole: role("cfo")}}, []string{"limits[0]"}},
+		{"a negative value", []ApprovalLimit{{DecisionKind: "bid", MinValue: role("-5"), ApproverRole: role("cfo")}}, []string{"limits[0].min_value"}},
+		{"a value that is no money", []ApprovalLimit{{DecisionKind: "bid", MinValue: role("12.345"), ApproverRole: role("cfo")}}, []string{"limits[0].min_value"}},
+		{"a score over 100", []ApprovalLimit{{DecisionKind: "bid", MinRiskScore: new(100.1), ApproverRole: role("cfo")}}, []string{"limits[0].min_risk_score"}},
+		{"a negative score", []ApprovalLimit{{DecisionKind: "bid", MinRiskScore: new(-1.0), ApproverRole: role("cfo")}}, []string{"limits[0].min_risk_score"}},
+		{"no approver", []ApprovalLimit{{DecisionKind: "bid", MinValue: role("1")}}, []string{"limits[0]"}},
+		{"two approvers", []ApprovalLimit{{DecisionKind: "bid", MinValue: role("1"), ApproverRole: role("cfo"), ApproverDepartmentID: &dept,
+			ApproverRoleLevel: role("approver")}}, []string{"limits[0]"}},
+		{"a department without a level", []ApprovalLimit{{DecisionKind: "bid", MinValue: role("1"), ApproverDepartmentID: &dept}}, []string{"limits[0]"}},
+		{"a level without a department", []ApprovalLimit{{DecisionKind: "bid", MinValue: role("1"), ApproverRoleLevel: role("approver")}}, []string{"limits[0]"}},
+		{"an unknown level", []ApprovalLimit{{DecisionKind: "bid", MinValue: role("1"), ApproverDepartmentID: &dept, ApproverRoleLevel: role("boss")}},
+			[]string{"limits[0].approver_role_level"}},
+		{"an empty role", []ApprovalLimit{{DecisionKind: "bid", MinValue: role("1"), ApproverRole: role("")}}, []string{"limits[0].approver_role"}},
+		{"a role over 64", []ApprovalLimit{{DecisionKind: "bid", MinValue: role("1"), ApproverRole: role(strings.Repeat("a", 65))}},
+			[]string{"limits[0].approver_role"}},
+		{"a role of 64", []ApprovalLimit{{DecisionKind: "bid", MinValue: role("1"), ApproverRole: role(strings.Repeat("a", 64))}}, nil},
+		{"a role with a capital", []ApprovalLimit{{DecisionKind: "bid", MinValue: role("1"), ApproverRole: role("Board")}}, []string{"limits[0].approver_role"}},
+		{"a role with a space", []ApprovalLimit{{DecisionKind: "bid", MinValue: role("1"), ApproverRole: role("board member")}}, []string{"limits[0].approver_role"}},
+		{"two faults in two limits", []ApprovalLimit{{DecisionKind: "x"}, {DecisionKind: "bid", MinValue: role("-1"), ApproverRole: role("cfo")}},
+			[]string{"limits[0].decision_kind", "limits[0]", "limits[0]", "limits[1].min_value"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, fields(CheckLimits(tt.limits)))
+		})
+	}
+	many := make([]ApprovalLimit, MaxApprovalLimits+1)
+	for i := range many {
+		many[i] = ok
+	}
+	assert.Empty(t, CheckLimits(many[:MaxApprovalLimits]), "a hundred limits fit")
+	assert.Equal(t, []string{"limits"}, fields(CheckLimits(many)), "a hundred and one do not")
+}
+
+func TestContractPositionsAreChecked(t *testing.T) {
+	pos := func(key, dir string, accepted float64, fallback *float64, unit *string) ContractPosition {
+		return ContractPosition{FieldKey: key, Direction: dir, AcceptedBound: accepted, FallbackBound: fallback, Unit: unit}
+	}
+	tests := []struct {
+		name string
+		in   []ContractPosition
+		want []string
+	}{
+		{"an at-most position with a looser fallback", []ContractPosition{pos("liability_cap", DirectionAtMost, 100, new(150.0), new("percent"))}, nil},
+		{"an at-least position with a looser fallback", []ContractPosition{pos("warranty_months", DirectionAtLeast, 24, new(12.0), nil)}, nil},
+		{"a fallback equal to the accepted bound", []ContractPosition{pos("a", DirectionAtMost, 5, new(5.0), nil)}, nil},
+		{"no fallback", []ContractPosition{pos("a", DirectionAtLeast, 5, nil, nil)}, nil},
+		{"an at-most fallback that is stricter", []ContractPosition{pos("a", DirectionAtMost, 100, new(50.0), nil)}, []string{"positions[0].fallback_bound"}},
+		{"an at-least fallback that is stricter", []ContractPosition{pos("a", DirectionAtLeast, 12, new(24.0), nil)}, []string{"positions[0].fallback_bound"}},
+		{"an unknown direction", []ContractPosition{pos("a", "around", 1, nil, nil)}, []string{"positions[0].direction"}},
+		{"an empty field key", []ContractPosition{pos("", DirectionAtMost, 1, nil, nil)}, []string{"positions[0].field_key"}},
+		{"a field key over 200", []ContractPosition{pos(strings.Repeat("k", 201), DirectionAtMost, 1, nil, nil)}, []string{"positions[0].field_key"}},
+		{"a unit over 30", []ContractPosition{pos("a", DirectionAtMost, 1, nil, new(strings.Repeat("u", 31)))}, []string{"positions[0].unit"}},
+		{"a field named twice", []ContractPosition{pos("a", DirectionAtMost, 1, nil, nil), pos("a", DirectionAtLeast, 1, nil, nil)}, []string{"positions[1].field_key"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, fields(CheckPositions(tt.in)))
+		})
+	}
+	many := make([]ContractPosition, MaxContractPositions+1)
+	for i := range many {
+		many[i] = pos(fmt.Sprintf("field_%d", i), DirectionAtMost, 1, nil, nil)
+	}
+	assert.Empty(t, CheckPositions(many[:MaxContractPositions]), "two hundred positions fit")
+	assert.Equal(t, []string{"positions"}, fields(CheckPositions(many)), "two hundred and one do not")
+}
+
+func TestSettingsPatchRanges(t *testing.T) {
+	tests := []struct {
+		name  string
+		patch SettingsPatch
+		want  []string
+	}{
+		{"the lowest values", SettingsPatch{HandoverHoldDays: new(1), DeletedDocumentRetentionDays: new(1), RecordRetentionYears: new(1), WonReviewDays: new(1),
+			DeadlineWarningDays: &[]int{1}}, nil},
+		{"the highest values", SettingsPatch{HandoverHoldDays: new(365), DeletedDocumentRetentionDays: new(3650), RecordRetentionYears: new(50),
+			WonReviewDays: new(3650), DeadlineWarningDays: &[]int{90, 80, 70, 60, 50}}, nil},
+		{"no field", SettingsPatch{}, nil},
+		{"hold days 0", SettingsPatch{HandoverHoldDays: new(0)}, []string{"handover_hold_days"}},
+		{"hold days 366", SettingsPatch{HandoverHoldDays: new(366)}, []string{"handover_hold_days"}},
+		{"retention days 3651", SettingsPatch{DeletedDocumentRetentionDays: new(3651)}, []string{"deleted_document_retention_days"}},
+		{"retention years 51", SettingsPatch{RecordRetentionYears: new(51)}, []string{"record_retention_years"}},
+		{"won review days 0", SettingsPatch{WonReviewDays: new(0)}, []string{"won_review_days"}},
+		{"no offsets", SettingsPatch{DeadlineWarningDays: &[]int{}}, []string{"deadline_warning_days"}},
+		{"six offsets", SettingsPatch{DeadlineWarningDays: &[]int{1, 2, 3, 4, 5, 6}}, []string{"deadline_warning_days"}},
+		{"an offset of 0", SettingsPatch{DeadlineWarningDays: &[]int{0, 3}}, []string{"deadline_warning_days"}},
+		{"an offset of 91", SettingsPatch{DeadlineWarningDays: &[]int{91}}, []string{"deadline_warning_days"}},
+		{"a repeated offset", SettingsPatch{DeadlineWarningDays: &[]int{7, 7}}, []string{"deadline_warning_days"}},
+		{"two faults", SettingsPatch{HandoverHoldDays: new(0), WonReviewDays: new(5000)}, []string{"handover_hold_days", "won_review_days"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, fields(tt.patch.Check()))
+		})
+	}
+}
+
+func TestSettingsPatchChanges(t *testing.T) {
+	cur := Settings{TwoPersonRule: true, HandoverHoldDays: 14, DeletedDocumentRetentionDays: 30, RecordRetentionYears: 7, WonReviewDays: 90,
+		DeadlineWarningDays: []int{7, 3, 1}}
+	p := SettingsPatch{TwoPersonRule: new(false), HandoverHoldDays: new(14), RecordRetentionYears: new(10), DeadlineWarningDays: &[]int{7, 3, 1}}
+	assert.Equal(t, []string{SettingTwoPersonRule, SettingRecordRetentionYears}, p.Changed(cur), "a value equal to the stored one is no change")
+	assert.Empty(t, SettingsPatch{}.Changed(cur))
+	assert.Equal(t, []string{SettingDeadlineWarningDays}, SettingsPatch{DeadlineWarningDays: &[]int{7, 3}}.Changed(cur))
+
+	got := p.Apply(cur)
+	assert.False(t, got.TwoPersonRule)
+	assert.Equal(t, 10, got.RecordRetentionYears)
+	assert.Equal(t, 14, got.HandoverHoldDays)
+	assert.Equal(t, 90, got.WonReviewDays)
+	assert.True(t, cur.TwoPersonRule, "the settings it was applied to are unchanged")
+
+	for _, name := range []string{SettingTwoPersonRule, SettingHandoverHoldDays, SettingDeletedDocumentRetentionDays, SettingRecordRetentionYears,
+		SettingWonReviewDays, SettingDeadlineWarningDays, SettingApprovalLimits, SettingContractPositions} {
+		h, err := got.ValueHash(name)
+		require.NoError(t, err, name)
+		assert.Len(t, h, 64, name)
+	}
+	_, err := got.ValueHash("no_such_setting")
+	assert.Error(t, err)
+}
+
+func TestValueHashIsTheHashOfTheCanonicalValue(t *testing.T) {
+	a := Settings{ContractPositions: []ContractPosition{{FieldKey: "a", Direction: DirectionAtMost, AcceptedBound: 1.5}}, TwoPersonRule: true}
+	b := a
+	ha, err := a.ValueHash(SettingContractPositions)
+	require.NoError(t, err)
+	hb, _ := b.ValueHash(SettingContractPositions)
+	assert.Equal(t, ha, hb)
+	b.ContractPositions = []ContractPosition{{FieldKey: "a", Direction: DirectionAtMost, AcceptedBound: 2}}
+	hb, _ = b.ValueHash(SettingContractPositions)
+	assert.NotEqual(t, ha, hb)
+	// The hash of the bare value true is the SHA-256 of its canonical form.
+	h, err := a.ValueHash(SettingTwoPersonRule)
+	require.NoError(t, err)
+	assert.Equal(t, evidence.HashText("true"), h)
+	empty, _ := Settings{}.ValueHash(SettingApprovalLimits)
+	assert.Equal(t, evidence.HashText("[]"), empty, "no limits hash as an empty list, not null")
+}
+
+func TestSettingChangedFactsFitTheirShape(t *testing.T) {
+	d := evidence.Draft{ID: uuid.New(), TenantID: uuid.New(), ChainKey: uuid.New(), OccurredAt: time.Now(), EntryType: EntrySettingChanged,
+		Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: uuid.New()}, Payload: ChangedFacts(SettingWonReviewDays, 4, strings.Repeat("a", 64))}
+	require.NoError(t, evidence.Validate(d))
+	assert.Equal(t, int64(4), d.Payload["record_version"])
+	assert.Equal(t, SettingWonReviewDays, d.Payload["setting"])
+}

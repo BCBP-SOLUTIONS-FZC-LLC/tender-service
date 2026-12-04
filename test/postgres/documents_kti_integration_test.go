@@ -181,3 +181,36 @@ func TestKeyInformationReadsAndChanges(t *testing.T) {
 	_, err = keys.Mark(e.ctx, e.id, tid, "bid_bond", 2, 2, documents.ReturnableOutstanding)
 	assert.Equal(t, "TENDER_CLOSED", codeName(t, err))
 }
+
+func TestKeyChangeOfARiskBearingFieldAsksForARecompute(t *testing.T) {
+	e := newVersionsEnv(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	prof, err := profile.Parse([]byte(`{"version":"7","fact_keys":{"submission_deadline":"closing_date"},
+		"compliance":{"risk_rules":{"rule_version":"r1","factors":[{"key":"securities","field_keys":["bid_bond"],"weight":1}]}}}`))
+	require.NoError(t, err)
+	risk := &commRisk{}
+	newKeys := func() *svcdoc.Keys {
+		return svcdoc.NewKeys(postgres.NewTransactor(pool), svclc.NewGate(e.tenders), svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()),
+			pgdoc.NewStore(pool), fixedProfile{prof}, openCrypto{}, pgevidence.NewLog()).WithRisk(risk, nopLog{})
+	}
+	keys := newKeys()
+	tid := e.tender(t)
+	insertKey(t, e.id.TenantID, tid, 1, keyInfo("15 January"))
+	change := func(field string, revision int, kind string) error {
+		_, err := keys.Change(e.ctx, e.id, tid, field, svcdoc.KeyChange{VersionNo: 1, Revision: revision, Change: documents.FieldChange{Kind: kind}})
+		return err
+	}
+
+	require.NoError(t, change("bid_bond", 0, documents.ChangeConfirm))
+	assert.Empty(t, risk.calls, "a Tender that is not Assessing computes nothing")
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET state = 'assessing' WHERE id = $1`, tid)
+	require.NoError(t, err)
+	require.NoError(t, change("closing_date", 0, documents.ChangeConfirm))
+	assert.Empty(t, risk.calls, "a field no risk factor names carries no risk")
+	require.NoError(t, change("bid_bond", 1, documents.ChangeDispute))
+	assert.Equal(t, []uuid.UUID{tid}, risk.calls, "a risk-bearing field of an Assessing Tender asks for a new Risk Profile version (§7.4.20 step 12)")
+
+	risk.err = context.DeadlineExceeded
+	require.NoError(t, change("bid_bond", 2, documents.ChangeConfirm), "a failed computation leaves the change in place for the reconciler")
+	assert.Len(t, risk.calls, 2)
+}

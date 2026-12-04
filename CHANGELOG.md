@@ -54,3 +54,13 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - Go 1.27, for the patched BER parser of the CMS and timestamp libraries.
 - Inbound handlers gain an after-commit step: a task reassigned on a restricted Tender and a revoked member's open tasks publish `TenderGrantRequired`, and `MembershipRevoked` removes the user from live Automation run recipients;
   - database triggers for the two-person rule and for the comment, Automation run and addendum assessment machines.
+- Commercial Records, compliance items (phase 1):
+  - the compliance item list, detail, creation, update, withdrawal and return, with the roles of LLD §2.18.8 (a Contracts approver helper joins the Tender gate), the references checked against the Tender, the wording stored as a protected object, and `ComplianceItemWithdrawn` and `ComplianceItemRestored` in the Tender's chain;
+  - an update clears a field on an explicit null, and a withdrawal or return matches the record version;
+  - a caller-side port for the Risk Profile recompute, asked after a deviation write and after a change of a risk-bearing key field (a field a factor of `compliance.risk_rules` names); it is not wired yet.
+- Commercial Records, tenant settings (phase 1):
+  - the settings read and update (`/tenant-settings`), the approval limits (`/approval-limits`) and the contract positions (`/company-positions`), each with its read and its write on the row's record version;
+  - the first read or write of a tenant creates its row with the defaults, and a list that equals the stored one changes nothing;
+  - approval limits: a role code of 1 to 64 characters, exactly one approver, at least one minimum, at most 100 limits, and each department named is an active department read from Org and Membership;
+  - contract positions: each names a field a factor of the profile's risk rules names, a fallback bound not stricter than the accepted bound, and at most 200 positions;
+  - `TenantSettingChanged` in the tenant chain for each changed setting, with the setting, the row version and the SHA-256 of the new value.

@@ -1096,7 +1096,7 @@ func (q *Queries) InsertTenderOutcome(ctx context.Context, arg InsertTenderOutco
 const listComplianceItems = `-- name: ListComplianceItems :many
 
 SELECT id, from_contract_review, field_key, package_id, statement, position_result, handling, section_id, clarification_item_id,
-       recorded_by_subject_id, withdrawn_at, withdrawn_by_subject_id, record_version, updated_at
+       recorded_by_subject_id, withdrawn_at, withdrawn_by_subject_id, protected, record_version, updated_at
 FROM compliance_item
 WHERE tenant_id = $1 AND tender_id = $2
   AND ($3::boolean OR withdrawn_at IS NULL)
@@ -1130,6 +1130,7 @@ type ListComplianceItemsRow struct {
 	RecordedBySubjectID  uuid.UUID           `db:"recorded_by_subject_id"`
 	WithdrawnAt          pgtype.Timestamptz  `db:"withdrawn_at"`
 	WithdrawnBySubjectID pgtype.UUID         `db:"withdrawn_by_subject_id"`
+	Protected            string              `db:"protected"`
 	RecordVersion        int64               `db:"record_version"`
 	UpdatedAt            time.Time           `db:"updated_at"`
 }
@@ -1166,6 +1167,7 @@ func (q *Queries) ListComplianceItems(ctx context.Context, arg ListComplianceIte
 			&i.RecordedBySubjectID,
 			&i.WithdrawnAt,
 			&i.WithdrawnBySubjectID,
+			&i.Protected,
 			&i.RecordVersion,
 			&i.UpdatedAt,
 		); err != nil {
@@ -2265,13 +2267,14 @@ func (q *Queries) RequestExtensionOnBidSecurities(ctx context.Context, arg Reque
 
 const restoreComplianceItem = `-- name: RestoreComplianceItem :one
 UPDATE compliance_item SET withdrawn_at = NULL, withdrawn_by_subject_id = NULL
-WHERE tenant_id = $1 AND id = $2 AND withdrawn_at IS NOT NULL
+WHERE tenant_id = $1 AND id = $2 AND record_version = $3 AND withdrawn_at IS NOT NULL
 RETURNING id, record_version
 `
 
 type RestoreComplianceItemParams struct {
-	TenantID uuid.UUID `db:"tenant_id"`
-	ID       uuid.UUID `db:"id"`
+	TenantID      uuid.UUID `db:"tenant_id"`
+	ID            uuid.UUID `db:"id"`
+	RecordVersion int64     `db:"record_version"`
 }
 
 type RestoreComplianceItemRow struct {
@@ -2280,7 +2283,7 @@ type RestoreComplianceItemRow struct {
 }
 
 func (q *Queries) RestoreComplianceItem(ctx context.Context, arg RestoreComplianceItemParams) (RestoreComplianceItemRow, error) {
-	row := q.db.QueryRow(ctx, restoreComplianceItem, arg.TenantID, arg.ID)
+	row := q.db.QueryRow(ctx, restoreComplianceItem, arg.TenantID, arg.ID, arg.RecordVersion)
 	var i RestoreComplianceItemRow
 	err := row.Scan(&i.ID, &i.RecordVersion)
 	return i, err
@@ -2620,27 +2623,37 @@ func (q *Queries) SupersedeLivePackage(ctx context.Context, arg SupersedeLivePac
 
 const updateComplianceItem = `-- name: UpdateComplianceItem :one
 UPDATE compliance_item
-SET field_key = COALESCE($1, field_key), package_id = COALESCE($2, package_id),
-    statement = COALESCE($3, statement), position_result = COALESCE($4, position_result),
-    handling = COALESCE($5, handling), section_id = COALESCE($6, section_id),
-    clarification_item_id = COALESCE($7, clarification_item_id),
-    protected = COALESCE($8, protected)
-WHERE tenant_id = $9 AND id = $10 AND record_version = $11 AND withdrawn_at IS NULL
+SET field_key = CASE WHEN $1::boolean THEN $2::text ELSE field_key END,
+    package_id = CASE WHEN $3::boolean THEN $4::uuid ELSE package_id END,
+    statement = COALESCE($5::compliance_statement, statement),
+    position_result = CASE WHEN $6::boolean THEN $7::text ELSE position_result END,
+    handling = CASE WHEN $8::boolean THEN $9::text ELSE handling END,
+    section_id = CASE WHEN $10::boolean THEN $11::uuid ELSE section_id END,
+    clarification_item_id = CASE WHEN $12::boolean THEN $13::uuid
+                                 ELSE clarification_item_id END,
+    protected = COALESCE($14::text, protected)
+WHERE tenant_id = $15 AND id = $16 AND record_version = $17 AND withdrawn_at IS NULL
 RETURNING id, record_version
 `
 
 type UpdateComplianceItemParams struct {
-	FieldKey            pgtype.Text             `db:"field_key"`
-	PackageID           pgtype.UUID             `db:"package_id"`
-	Statement           NullComplianceStatement `db:"statement"`
-	PositionResult      pgtype.Text             `db:"position_result"`
-	Handling            pgtype.Text             `db:"handling"`
-	SectionID           pgtype.UUID             `db:"section_id"`
-	ClarificationItemID pgtype.UUID             `db:"clarification_item_id"`
-	Protected           pgtype.Text             `db:"protected"`
-	TenantID            uuid.UUID               `db:"tenant_id"`
-	ID                  uuid.UUID               `db:"id"`
-	RecordVersion       int64                   `db:"record_version"`
+	SetFieldKey            bool                    `db:"set_field_key"`
+	FieldKey               pgtype.Text             `db:"field_key"`
+	SetPackageID           bool                    `db:"set_package_id"`
+	PackageID              pgtype.UUID             `db:"package_id"`
+	Statement              NullComplianceStatement `db:"statement"`
+	SetPositionResult      bool                    `db:"set_position_result"`
+	PositionResult         pgtype.Text             `db:"position_result"`
+	SetHandling            bool                    `db:"set_handling"`
+	Handling               pgtype.Text             `db:"handling"`
+	SetSectionID           bool                    `db:"set_section_id"`
+	SectionID              pgtype.UUID             `db:"section_id"`
+	SetClarificationItemID bool                    `db:"set_clarification_item_id"`
+	ClarificationItemID    pgtype.UUID             `db:"clarification_item_id"`
+	Protected              pgtype.Text             `db:"protected"`
+	TenantID               uuid.UUID               `db:"tenant_id"`
+	ID                     uuid.UUID               `db:"id"`
+	RecordVersion          int64                   `db:"record_version"`
 }
 
 type UpdateComplianceItemRow struct {
@@ -2648,14 +2661,21 @@ type UpdateComplianceItemRow struct {
 	RecordVersion int64     `db:"record_version"`
 }
 
+// A set flag writes its field, so an explicit null clears it. A statement is never null and protected stays when not sent.
 func (q *Queries) UpdateComplianceItem(ctx context.Context, arg UpdateComplianceItemParams) (UpdateComplianceItemRow, error) {
 	row := q.db.QueryRow(ctx, updateComplianceItem,
+		arg.SetFieldKey,
 		arg.FieldKey,
+		arg.SetPackageID,
 		arg.PackageID,
 		arg.Statement,
+		arg.SetPositionResult,
 		arg.PositionResult,
+		arg.SetHandling,
 		arg.Handling,
+		arg.SetSectionID,
 		arg.SectionID,
+		arg.SetClarificationItemID,
 		arg.ClarificationItemID,
 		arg.Protected,
 		arg.TenantID,
@@ -2993,7 +3013,7 @@ func (q *Queries) UpsertVendorCopy(ctx context.Context, arg UpsertVendorCopyPara
 
 const withdrawComplianceItem = `-- name: WithdrawComplianceItem :one
 UPDATE compliance_item SET withdrawn_at = $1, withdrawn_by_subject_id = $2
-WHERE tenant_id = $3 AND id = $4 AND withdrawn_at IS NULL
+WHERE tenant_id = $3 AND id = $4 AND record_version = $5 AND withdrawn_at IS NULL
 RETURNING id, record_version
 `
 
@@ -3002,6 +3022,7 @@ type WithdrawComplianceItemParams struct {
 	WithdrawnBySubjectID pgtype.UUID        `db:"withdrawn_by_subject_id"`
 	TenantID             uuid.UUID          `db:"tenant_id"`
 	ID                   uuid.UUID          `db:"id"`
+	RecordVersion        int64              `db:"record_version"`
 }
 
 type WithdrawComplianceItemRow struct {
@@ -3015,6 +3036,7 @@ func (q *Queries) WithdrawComplianceItem(ctx context.Context, arg WithdrawCompli
 		arg.WithdrawnBySubjectID,
 		arg.TenantID,
 		arg.ID,
+		arg.RecordVersion,
 	)
 	var i WithdrawComplianceItemRow
 	err := row.Scan(&i.ID, &i.RecordVersion)

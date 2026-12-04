@@ -33,6 +33,8 @@ type Keys struct {
 	profiles port.ProfileSource
 	crypto   port.Encrypter
 	evidence port.EvidenceLog
+	risk     port.RiskRecompute
+	log      port.Logger
 	now      func() time.Time
 }
 
@@ -40,6 +42,13 @@ func NewKeys(tx port.Transactor, tenders portlc.TenderAccess, dates portlc.KeyDa
 	profiles port.ProfileSource, crypto port.Encrypter, log port.EvidenceLog,
 ) *Keys {
 	return &Keys{tx: tx, tenders: tenders, dates: dates, store: store, profiles: profiles, crypto: crypto, evidence: log, now: time.Now}
+}
+
+// WithRisk makes a change of a risk-bearing field ask for a new Risk Profile version once its transaction has
+// committed (§7.4.20 step 12). Without it a change computes none and the risk reconciler picks the Tender up.
+func (k *Keys) WithRisk(r port.RiskRecompute, log port.Logger) *Keys {
+	k.risk, k.log = r, log
+	return k
 }
 
 type KeyQuery struct {
@@ -126,7 +135,34 @@ func (k *Keys) Change(ctx context.Context, id identity.Identity, tenderID uuid.U
 		return documents.KeyField{}, err
 	}
 	mutate, after := k.change(ctx, id, t, fieldKey, c)
-	return k.write(ctx, id, tenderID, fieldKey, c.VersionNo, c.Revision, errcode.KeyFieldNotFound, mutate, after)
+	var risky, assessing bool
+	inner := mutate
+	mutate = func(v documents.KeyVersion, f *documents.KeyField) error {
+		if err := inner(v, f); err != nil || k.risk == nil {
+			return err
+		}
+		prof, err := k.profiles.Pinned(ctx, id.TenantID, v.ProfileVersion)
+		risky = err == nil && prof.CarriesRisk(fieldKey)
+		return nil
+	}
+	next := after
+	after = func(ctx context.Context, t lifecycle.Tender, v documents.KeyVersion, f documents.KeyField) error {
+		assessing = t.State == lifecycle.StateAssessing
+		return next(ctx, t, v, f)
+	}
+	field, err := k.write(ctx, id, tenderID, fieldKey, c.VersionNo, c.Revision, errcode.KeyFieldNotFound, mutate, after)
+	if err == nil && risky && assessing {
+		k.recompute(ctx, id.TenantID, tenderID)
+	}
+	return field, err
+}
+
+// recompute asks for a new Risk Profile version after the change committed; a failure leaves the Tender to the risk
+// reconciler (§7.4.20 step 13).
+func (k *Keys) recompute(ctx context.Context, tenantID, tenderID uuid.UUID) {
+	if err := k.risk.Recompute(ctx, tenantID, tenderID); err != nil && k.log != nil {
+		k.log.Warn("risk profile recompute after a key information change failed", map[string]any{"tender_id": tenderID, "error": err.Error()})
+	}
 }
 
 // Supply prepares a value a person supplied for a field with no supporting evidence, provenanced to the person.
