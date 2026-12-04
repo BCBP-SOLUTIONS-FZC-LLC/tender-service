@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -85,4 +86,17 @@ func TestRestrictionRepublish(t *testing.T) {
 	var body map[string]int
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	assert.Equal(t, 2, body["tender_count"])
+}
+
+func TestInternalRoutesAnswerAStoreFailureAsAServerError(t *testing.T) {
+	store, _, h := internalAPI(t)
+	tenant, tender := uuid.New(), uuid.New()
+	store.EXPECT().Exists(gomock.Any(), tenant, tender).Return(false, false, errors.New("database down"))
+	store.EXPECT().RestrictedForRepublish(gomock.Any(), tenant).Return(nil, errors.New("database down"))
+	base := "/api/v1/internal/tenants/" + tenant.String()
+
+	w := callInternal(h, http.MethodGet, base+"/tenders/"+tender.String()+"/exists", tenant.String(), delegation)
+	assert.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
+	w = callInternal(h, http.MethodPost, base+"/restrictions:republish", tenant.String(), operator)
+	assert.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
 }
