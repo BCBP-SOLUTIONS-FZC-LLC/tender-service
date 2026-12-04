@@ -159,6 +159,49 @@ func (q *Queries) CancelInstancesOfEndedStages(ctx context.Context, arg CancelIn
 	return items, nil
 }
 
+const claimKtiExtractions = `-- name: ClaimKtiExtractions :many
+SELECT tenant_id::uuid AS tenant_id, tender_id::uuid AS tender_id, claimed_due_at::timestamptz AS claimed_due_at,
+       claimed_at::timestamptz AS claimed_at
+FROM claim_kti_extractions($1::int, make_interval(secs => $2::int))
+`
+
+type ClaimKtiExtractionsParams struct {
+	Batch        int32 `db:"batch"`
+	LeaseSeconds int32 `db:"lease_seconds"`
+}
+
+type ClaimKtiExtractionsRow struct {
+	TenantID     uuid.UUID `db:"tenant_id"`
+	TenderID     uuid.UUID `db:"tender_id"`
+	ClaimedDueAt time.Time `db:"claimed_due_at"`
+	ClaimedAt    time.Time `db:"claimed_at"`
+}
+
+func (q *Queries) ClaimKtiExtractions(ctx context.Context, arg ClaimKtiExtractionsParams) ([]ClaimKtiExtractionsRow, error) {
+	rows, err := q.db.Query(ctx, claimKtiExtractions, arg.Batch, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimKtiExtractionsRow{}
+	for rows.Next() {
+		var i ClaimKtiExtractionsRow
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.TenderID,
+			&i.ClaimedDueAt,
+			&i.ClaimedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimStageEngineCalls = `-- name: ClaimStageEngineCalls :many
 SELECT tenant_id::uuid AS tenant_id, stage_id::uuid AS stage_id
 FROM claim_stage_engine_calls($1::int, make_interval(secs => $2::int))
@@ -234,6 +277,21 @@ UPDATE handover SET purged_at = now(), protected = NULL WHERE id = $1 AND purged
 
 func (q *Queries) ClearHandoverText(ctx context.Context, id uuid.UUID) error {
 	_, err := q.db.Exec(ctx, clearHandoverText, id)
+	return err
+}
+
+const clearKtiExtraction = `-- name: ClearKtiExtraction :exec
+UPDATE tender SET kti_extraction_due_at = NULL, kti_extraction_attempts = 0
+WHERE tenant_id = $1 AND id = $2
+`
+
+type ClearKtiExtractionParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+func (q *Queries) ClearKtiExtraction(ctx context.Context, arg ClearKtiExtractionParams) error {
+	_, err := q.db.Exec(ctx, clearKtiExtraction, arg.TenantID, arg.ID)
 	return err
 }
 
@@ -432,6 +490,34 @@ func (q *Queries) ExportTenders(ctx context.Context, arg ExportTendersParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const failKtiExtraction = `-- name: FailKtiExtraction :one
+UPDATE tender SET kti_extraction_attempts = kti_extraction_attempts + 1,
+  kti_extraction_due_at = now() + make_interval(secs => LEAST($1::float8,
+                                                              $2::float8 * power(2, kti_extraction_attempts)))
+WHERE tenant_id = $3 AND id = $4
+RETURNING kti_extraction_attempts
+`
+
+type FailKtiExtractionParams struct {
+	CapSeconds  float64   `db:"cap_seconds"`
+	BaseSeconds float64   `db:"base_seconds"`
+	TenantID    uuid.UUID `db:"tenant_id"`
+	ID          uuid.UUID `db:"id"`
+}
+
+// The wait starts at the base and doubles per failed call up to the cap.
+func (q *Queries) FailKtiExtraction(ctx context.Context, arg FailKtiExtractionParams) (int32, error) {
+	row := q.db.QueryRow(ctx, failKtiExtraction,
+		arg.CapSeconds,
+		arg.BaseSeconds,
+		arg.TenantID,
+		arg.ID,
+	)
+	var kti_extraction_attempts int32
+	err := row.Scan(&kti_extraction_attempts)
+	return kti_extraction_attempts, err
 }
 
 const findLiveTendersByClientReference = `-- name: FindLiveTendersByClientReference :many
@@ -671,6 +757,22 @@ func (q *Queries) GetHandoverForUpdate(ctx context.Context, arg GetHandoverForUp
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const getKtiExtractionDue = `-- name: GetKtiExtractionDue :one
+SELECT kti_extraction_due_at FROM tender WHERE tenant_id = $1 AND id = $2
+`
+
+type GetKtiExtractionDueParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+func (q *Queries) GetKtiExtractionDue(ctx context.Context, arg GetKtiExtractionDueParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, getKtiExtractionDue, arg.TenantID, arg.ID)
+	var kti_extraction_due_at pgtype.Timestamptz
+	err := row.Scan(&kti_extraction_due_at)
+	return kti_extraction_due_at, err
 }
 
 const getStage = `-- name: GetStage :one
@@ -2835,6 +2937,34 @@ func (q *Queries) RecordHandoverAsNewTender(ctx context.Context, arg RecordHando
 	return i, err
 }
 
+const recordKtiExtractionCall = `-- name: RecordKtiExtractionCall :exec
+UPDATE tender SET kti_extraction_called_at = now(), kti_extraction_attempts = 0,
+  kti_extraction_source_version_id = $1,
+  kti_extraction_due_at = CASE WHEN kti_extraction_requested_at > $2::timestamptz
+                               THEN now() + make_interval(secs => $3::float8) END
+WHERE tenant_id = $4 AND id = $5
+`
+
+type RecordKtiExtractionCallParams struct {
+	SourceVersionID pgtype.UUID `db:"source_version_id"`
+	ClaimedAt       time.Time   `db:"claimed_at"`
+	WindowSeconds   float64     `db:"window_seconds"`
+	TenantID        uuid.UUID   `db:"tenant_id"`
+	ID              uuid.UUID   `db:"id"`
+}
+
+// A request made during the call keeps the extraction due one window after it; otherwise nothing is due.
+func (q *Queries) RecordKtiExtractionCall(ctx context.Context, arg RecordKtiExtractionCallParams) error {
+	_, err := q.db.Exec(ctx, recordKtiExtractionCall,
+		arg.SourceVersionID,
+		arg.ClaimedAt,
+		arg.WindowSeconds,
+		arg.TenantID,
+		arg.ID,
+	)
+	return err
+}
+
 const rejectHandover = `-- name: RejectHandover :one
 UPDATE handover SET state = 'rejected', rejection_reason = 'declined', decided_at = now(), decided_by_subject_id = $1
 WHERE tenant_id = $2 AND id = $3 AND state = 'held'
@@ -2974,6 +3104,30 @@ func (q *Queries) ReopenHandover(ctx context.Context, arg ReopenHandoverParams) 
 	var i ReopenHandoverRow
 	err := row.Scan(&i.HandoversReopened, &i.VersionsRestored)
 	return i, err
+}
+
+const requestKtiExtraction = `-- name: RequestKtiExtraction :one
+
+UPDATE tender SET kti_extraction_requested_at = now(),
+  kti_extraction_due_at = COALESCE(kti_extraction_due_at,
+                                   GREATEST(now(), kti_extraction_called_at + make_interval(secs => $1::float8)))
+WHERE tenant_id = $2 AND id = $3
+RETURNING kti_extraction_due_at::timestamptz AS due_at
+`
+
+type RequestKtiExtractionParams struct {
+	WindowSeconds float64   `db:"window_seconds"`
+	TenantID      uuid.UUID `db:"tenant_id"`
+	ID            uuid.UUID `db:"id"`
+}
+
+// ---------- Key Tender Information extraction requests (§7.2.18) ----------
+// Records the request and sets the due time when none is pending, no earlier than the window after the last call.
+func (q *Queries) RequestKtiExtraction(ctx context.Context, arg RequestKtiExtractionParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, requestKtiExtraction, arg.WindowSeconds, arg.TenantID, arg.ID)
+	var due_at time.Time
+	err := row.Scan(&due_at)
+	return due_at, err
 }
 
 const resolveTerminalFailure = `-- name: ResolveTerminalFailure :one

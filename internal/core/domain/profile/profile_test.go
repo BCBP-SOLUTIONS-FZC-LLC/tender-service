@@ -142,4 +142,9 @@ func TestDateFieldsAndExtractionSchema(t *testing.T) {
 	assert.Equal(t, "returnables", s.Fields[0].Group)
 	_, ok = p.ExtractionSchema("other")
 	assert.False(t, ok)
+	ref, ok := p.ExtractionSchemaRef()
+	assert.True(t, ok)
+	assert.Equal(t, "tender_kti", ref)
+	_, ok = Profile{}.ExtractionSchemaRef()
+	assert.False(t, ok, "a profile with no extraction schema")
 }

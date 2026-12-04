@@ -27,3 +27,21 @@ type DepartmentDirectory interface {
 	Active(ctx context.Context, tenantID uuid.UUID) (map[uuid.UUID]string, error)
 	Names(ctx context.Context, tenantID uuid.UUID) map[uuid.UUID]string
 }
+
+// Entitlements is a tenant's answer from the Entitlements service (§16.9).
+type Entitlements struct {
+	Version               string
+	Plan                  string
+	State                 string
+	FeatureFlags          []string
+	ConcurrentTenderLimit *int
+}
+
+// Active is false for a tenant whose state stops new work.
+func (e Entitlements) Active() bool { return e.State != "read_only" && e.State != "suspended" }
+
+// EntitlementSource serves the cached answer of §11.5; a failed read past the bound answers ENTITLEMENTS_UNAVAILABLE.
+type EntitlementSource interface {
+	Get(ctx context.Context, tenantID uuid.UUID) (Entitlements, error)
+	Invalidate(ctx context.Context, tenantID uuid.UUID)
+}

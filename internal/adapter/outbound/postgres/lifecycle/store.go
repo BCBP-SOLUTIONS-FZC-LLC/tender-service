@@ -255,7 +255,7 @@ func held(s sqlcgen.NullTenderState) *lifecycle.State {
 func tender(r sqlcgen.Tender) lifecycle.Tender {
 	return lifecycle.Tender{
 		ID: r.ID, TenantID: r.TenantID, State: lifecycle.State(r.State), HeldFromState: held(r.HeldFromState),
-		Title: r.Title, ClientID: pg.FromUUID(r.ClientID), ClientReference: pg.FromText(r.ClientReference),
+		Title: r.Title, ClientID: pg.FromUUID(r.ClientID), CollectionID: pg.FromUUID(r.CollectionID), ClientReference: pg.FromText(r.ClientReference),
 		ReissuesTenderID: pg.FromUUID(r.ReissuesTenderID), Restricted: r.Restricted,
 		SharedDepartmentIDs: r.SharedDepartmentIds, DepartmentsVersion: r.DepartmentsVersion,
 		SubmissionDeadline: pg.FromTimestamp(r.SubmissionDeadline), OfferValidUntil: pg.FromTimestamp(r.OfferValidUntil),

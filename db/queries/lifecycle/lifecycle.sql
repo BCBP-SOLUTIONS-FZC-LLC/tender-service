@@ -547,3 +547,41 @@ SELECT EXISTS (SELECT 1 FROM document_version
 SELECT tenant_id::uuid AS tenant_id, stage_id::uuid AS stage_id
 FROM claim_stage_engine_calls(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
 
+
+-- ---------- Key Tender Information extraction requests (§7.2.18) ----------
+
+-- name: RequestKtiExtraction :one
+-- Records the request and sets the due time when none is pending, no earlier than the window after the last call.
+UPDATE tender SET kti_extraction_requested_at = now(),
+  kti_extraction_due_at = COALESCE(kti_extraction_due_at,
+                                   GREATEST(now(), kti_extraction_called_at + make_interval(secs => sqlc.arg(window_seconds)::float8)))
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
+RETURNING kti_extraction_due_at::timestamptz AS due_at;
+
+-- name: ClaimKtiExtractions :many
+SELECT tenant_id::uuid AS tenant_id, tender_id::uuid AS tender_id, claimed_due_at::timestamptz AS claimed_due_at,
+       claimed_at::timestamptz AS claimed_at
+FROM claim_kti_extractions(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
+
+-- name: RecordKtiExtractionCall :exec
+-- A request made during the call keeps the extraction due one window after it; otherwise nothing is due.
+UPDATE tender SET kti_extraction_called_at = now(), kti_extraction_attempts = 0,
+  kti_extraction_source_version_id = sqlc.narg(source_version_id),
+  kti_extraction_due_at = CASE WHEN kti_extraction_requested_at > sqlc.arg(claimed_at)::timestamptz
+                               THEN now() + make_interval(secs => sqlc.arg(window_seconds)::float8) END
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: FailKtiExtraction :one
+-- The wait starts at the base and doubles per failed call up to the cap.
+UPDATE tender SET kti_extraction_attempts = kti_extraction_attempts + 1,
+  kti_extraction_due_at = now() + make_interval(secs => LEAST(sqlc.arg(cap_seconds)::float8,
+                                                              sqlc.arg(base_seconds)::float8 * power(2, kti_extraction_attempts)))
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
+RETURNING kti_extraction_attempts;
+
+-- name: ClearKtiExtraction :exec
+UPDATE tender SET kti_extraction_due_at = NULL, kti_extraction_attempts = 0
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: GetKtiExtractionDue :one
+SELECT kti_extraction_due_at FROM tender WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);

@@ -331,3 +331,11 @@ SELECT deleted_document_retention_days FROM tenant_settings WHERE tenant_id = sq
 UPDATE document_version SET deleted_at = now(), deleted_reason = sqlc.arg(reason), purge_due_at = now()
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND deleted_at IS NULL
 RETURNING *;
+
+-- ---------- Key Tender Information extraction (§7.2.18) ----------
+
+-- name: ListIndexedVersionIds :many
+-- The live indexed versions of a Tender, latest first, sent with an extraction call.
+SELECT id FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND ingest_state = 'indexed' AND deleted_at IS NULL
+ORDER BY received_at DESC, id DESC;

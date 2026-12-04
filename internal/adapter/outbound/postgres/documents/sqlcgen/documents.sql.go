@@ -1518,6 +1518,40 @@ func (q *Queries) ListHandoverVersions(ctx context.Context, arg ListHandoverVers
 	return items, nil
 }
 
+const listIndexedVersionIds = `-- name: ListIndexedVersionIds :many
+
+SELECT id FROM document_version
+WHERE tenant_id = $1 AND tender_id = $2 AND ingest_state = 'indexed' AND deleted_at IS NULL
+ORDER BY received_at DESC, id DESC
+`
+
+type ListIndexedVersionIdsParams struct {
+	TenantID uuid.UUID   `db:"tenant_id"`
+	TenderID pgtype.UUID `db:"tender_id"`
+}
+
+// ---------- Key Tender Information extraction (§7.2.18) ----------
+// The live indexed versions of a Tender, latest first, sent with an extraction call.
+func (q *Queries) ListIndexedVersionIds(ctx context.Context, arg ListIndexedVersionIdsParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listIndexedVersionIds, arg.TenantID, arg.TenderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listKtiVersions = `-- name: ListKtiVersions :many
 SELECT id, version_no, source_document_version_id, profile_version, created_at, record_version FROM kti_version
 WHERE tenant_id = $1 AND tender_id = $2

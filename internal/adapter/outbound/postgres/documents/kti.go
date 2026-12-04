@@ -71,6 +71,16 @@ func (s *Store) WriteKey(ctx context.Context, tenantID, versionID uuid.UUID, rec
 	return keyVersion(row, err)
 }
 
+func (s *Store) IndexedVersions(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		ids, e = q.ListIndexedVersionIds(ctx, sqlcgen.ListIndexedVersionIdsParams{TenantID: tenantID, TenderID: pgtype.UUID{Bytes: tenderID, Valid: true}})
+		return e
+	})
+	return ids, err
+}
+
 func keyVersion(r sqlcgen.KtiVersion, err error) (documents.KeyVersion, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return documents.KeyVersion{}, documents.ErrNotFound

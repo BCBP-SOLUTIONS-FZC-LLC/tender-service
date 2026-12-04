@@ -6,13 +6,13 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/engine"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/extraction"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	documentshttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/documents"
 	lifecyclehttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/catalog"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/domainprofile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/ingestion"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/orgmembership"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
@@ -71,8 +71,8 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	if err != nil {
 		return httpadapter.Routes{}, err
 	}
-	dp, ing := cfg.Peers["DOMAIN_PROFILE"], cfg.Peers["INGESTION"]
-	profiles := domainprofile.New(peer.New("domain_profile", dp.BaseURL, nil), cache, dp.Timeout("READ"))
+	ing := cfg.Peers["INGESTION"]
+	profiles := extraction.Profiles(cfg, cache)
 	docStore := pgdoc.NewStore(pool)
 	docs := documentshttp.Services{
 		Documents: svcdoc.New(
@@ -83,7 +83,8 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Roles: svcdoc.NewRoles(tx, svclc.NewGate(tenders), docStore, profiles,
 			ingestion.New(peer.New("ingestion", ing.BaseURL, nil), ing.Timeout("")), log, postgres.NewOutbox(), writes,
 			cfg.Process.RequestDeadline),
-		Keys: svcdoc.NewKeys(tx, svclc.NewGate(tenders), svclc.NewDates(store, postgres.NewOutbox()), docStore, profiles, crypto, log),
+		Extractions: extraction.Service(cfg, pool, cache, svclc.NewGate(tenders), logger),
+		Keys:        svcdoc.NewKeys(tx, svclc.NewGate(tenders), svclc.NewDates(store, postgres.NewOutbox()), docStore, profiles, crypto, log),
 	}
 	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs)), nil
 }

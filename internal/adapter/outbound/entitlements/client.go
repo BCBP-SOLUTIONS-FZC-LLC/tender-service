@@ -1,0 +1,98 @@
+// Package entitlements reads a tenant's entitlements and caches them (LLD §11.5, §16.9).
+package entitlements
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math/rand/v2"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+)
+
+// LLD §11.5.
+const (
+	fresh     = 60 * time.Second
+	lastGood  = 10 * time.Minute
+	keyPrefix = "tnd:ent:"
+)
+
+type Client struct {
+	peer    *peer.Client
+	cache   port.Cache
+	timeout time.Duration
+	now     func() time.Time
+	jitter  func() float64
+}
+
+var _ port.EntitlementSource = (*Client)(nil)
+
+func New(p *peer.Client, cache port.Cache, timeout time.Duration) *Client {
+	return &Client{peer: p, cache: cache, timeout: timeout, now: time.Now, jitter: rand.Float64}
+}
+
+type answer struct {
+	Version      string   `json:"version"`
+	Plan         string   `json:"plan"`
+	State        string   `json:"state"`
+	FeatureFlags []string `json:"feature_flags"`
+	Limits       struct {
+		ConcurrentTenderLimit struct {
+			Value *int `json:"value"`
+		} `json:"concurrent_tender_limit"`
+	} `json:"limits"`
+}
+
+type cached struct {
+	Answer    answer    `json:"answer"`
+	FetchedAt time.Time `json:"fetched_at"`
+}
+
+func (a answer) entitlements() port.Entitlements {
+	return port.Entitlements{
+		Version: a.Version, Plan: a.Plan, State: a.State, FeatureFlags: a.FeatureFlags,
+		ConcurrentTenderLimit: a.Limits.ConcurrentTenderLimit.Value,
+	}
+}
+
+// Get serves a cached answer younger than a minute, jittered by ten percent, then reads again. A failed
+// read serves the last good answer for ten minutes after it was fetched.
+func (c *Client) Get(ctx context.Context, tenantID uuid.UUID) (port.Entitlements, error) {
+	key := keyPrefix + tenantID.String()
+	var held *cached
+	if raw, ok := c.cache.Get(ctx, key); ok {
+		var h cached
+		if json.Unmarshal(raw, &h) == nil {
+			held = &h
+		}
+	}
+	now := c.now()
+	freshFor := time.Duration(float64(fresh) * (0.9 + 0.2*c.jitter()))
+	if held != nil && now.Sub(held.FetchedAt) < freshFor {
+		return held.Answer.entitlements(), nil
+	}
+	var a answer
+	err := c.peer.Do(ctx, peer.Call{
+		Method: http.MethodGet, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/entitlements",
+		Tenant: tenantID, Caller: peer.System, Timeout: c.timeout, Retries: 1, Response: &a,
+	})
+	if err == nil {
+		raw, _ := json.Marshal(cached{Answer: a, FetchedAt: now})
+		c.cache.Set(ctx, key, raw, lastGood)
+		return a.entitlements(), nil
+	}
+	if errors.Is(err, peer.ErrUnavailable) && held != nil && now.Sub(held.FetchedAt) < lastGood {
+		return held.Answer.entitlements(), nil
+	}
+	return port.Entitlements{}, errcode.Wrap(errcode.EntitlementsUnavailable, "", err)
+}
+
+func (c *Client) Invalidate(ctx context.Context, tenantID uuid.UUID) {
+	c.cache.Delete(ctx, keyPrefix+tenantID.String())
+}

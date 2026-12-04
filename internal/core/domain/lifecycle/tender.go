@@ -71,6 +71,7 @@ type Tender struct {
 	WinProbabilityPct      *int
 	Regime                 *string
 	Structure              *string
+	CollectionID           *uuid.UUID
 	ReceivedAt             time.Time
 	StateChangedAt         time.Time
 	TerminalAt             *time.Time

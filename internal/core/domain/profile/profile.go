@@ -4,6 +4,7 @@ package profile
 import (
 	"encoding/json"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -171,6 +172,19 @@ func (p Profile) DateFields() map[string]string {
 		}
 	}
 	return out
+}
+
+// ExtractionSchemaRef is the key of the profile's extraction schema, the first in key order when there are several.
+func (p Profile) ExtractionSchemaRef() (string, bool) {
+	keys := make([]string, 0, len(p.body.ExtractionSchemas))
+	for k := range p.body.ExtractionSchemas {
+		keys = append(keys, k)
+	}
+	if len(keys) == 0 {
+		return "", false
+	}
+	slices.Sort(keys)
+	return keys[0], true
 }
 
 // ExtractionSchema returns one entry of extraction_schemas.

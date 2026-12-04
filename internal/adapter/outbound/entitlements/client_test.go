@@ -1,0 +1,81 @@
+package entitlements
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+)
+
+func memCache(t *testing.T) *mocks.MockCache {
+	t.Helper()
+	store := map[string][]byte{}
+	c := mocks.NewMockCache(gomock.NewController(t))
+	c.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, k string) ([]byte, bool) {
+		v, ok := store[k]
+		return v, ok
+	}).AnyTimes()
+	c.EXPECT().Set(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Do(func(_ context.Context, k string, v []byte, _ time.Duration) {
+		store[k] = v
+	}).AnyTimes()
+	c.EXPECT().Delete(gomock.Any(), gomock.Any()).Do(func(_ context.Context, keys ...string) {
+		for _, k := range keys {
+			delete(store, k)
+		}
+	}).AnyTimes()
+	return c
+}
+
+func TestEntitlementsCache(t *testing.T) {
+	status, calls := http.StatusOK, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			return
+		}
+		assert.Equal(t, "iam-system", r.Header.Get("x-user-id"))
+		_, _ = w.Write([]byte(`{"version":"4","plan":"pro","state":"active","feature_flags":["kti"],
+			"limits":{"concurrent_tender_limit":{"value":12}}}`))
+	}))
+	defer srv.Close()
+	c := New(peer.New("entitlements", srv.URL, nil), memCache(t), time.Second)
+	now := time.Now()
+	c.now, c.jitter = func() time.Time { return now }, func() float64 { return 0.5 }
+	tenant := uuid.New()
+
+	e, err := c.Get(context.Background(), tenant)
+	require.NoError(t, err)
+	assert.Equal(t, "pro", e.Plan)
+	assert.True(t, e.Active())
+	assert.Equal(t, 12, *e.ConcurrentTenderLimit)
+	_, _ = c.Get(context.Background(), tenant)
+	assert.Equal(t, 1, calls, "a fresh answer is served from the cache")
+
+	status = http.StatusServiceUnavailable
+	now = now.Add(5 * time.Minute)
+	e, err = c.Get(context.Background(), tenant)
+	require.NoError(t, err, "the last good answer serves through an outage")
+	assert.Equal(t, "4", e.Version)
+	now = now.Add(6 * time.Minute)
+	_, err = c.Get(context.Background(), tenant)
+	ec, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, "ENTITLEMENTS_UNAVAILABLE", ec.Code.Name(), "ten minutes after the fetch")
+
+	status = http.StatusNotFound
+	c.Invalidate(context.Background(), tenant)
+	_, err = c.Get(context.Background(), tenant)
+	ec, _ = errcode.As(err)
+	assert.Equal(t, "ENTITLEMENTS_UNAVAILABLE", ec.Code.Name(), "a tenant with no computed set")
+}

@@ -1,0 +1,215 @@
+package documents
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+)
+
+const (
+	extractionJob    = "kti_extraction"
+	resultExtraction = "extraction_request"
+)
+
+type ExtractionConfig struct {
+	Batch  int
+	Lease  time.Duration
+	Window time.Duration
+	Policy lifecycle.RetryPolicy
+}
+
+// Extractions takes a person's extraction request and runs the extraction job (§7.2.18).
+type Extractions struct {
+	cfg          ExtractionConfig
+	tx           port.Transactor
+	tenders      portlc.TenderAccess
+	requests     portlc.Extractions
+	entitlements port.EntitlementSource
+	profiles     port.ProfileSource
+	keys         portdoc.KeyStore
+	extractor    portdoc.Extractor
+	failures     portlc.FailureRecorder
+	writes       *write.Runner
+	log          port.Logger
+	now          func() time.Time
+}
+
+type ExtractionDeps struct {
+	Tx           port.Transactor
+	Tenders      portlc.TenderAccess
+	Requests     portlc.Extractions
+	Entitlements port.EntitlementSource
+	Profiles     port.ProfileSource
+	Keys         portdoc.KeyStore
+	Extractor    portdoc.Extractor
+	Failures     portlc.FailureRecorder
+	Writes       *write.Runner
+	Log          port.Logger
+}
+
+func NewExtractions(cfg ExtractionConfig, d ExtractionDeps) *Extractions {
+	return &Extractions{cfg: cfg, tx: d.Tx, tenders: d.Tenders, requests: d.Requests, entitlements: d.Entitlements,
+		profiles: d.Profiles, keys: d.Keys, extractor: d.Extractor, failures: d.Failures, writes: d.Writes, log: d.Log, now: time.Now}
+}
+
+// Request is a Tender Admin's request; it joins the coalesced call and answers its due time (§7.2.18 steps 2 to 5).
+func (x *Extractions) Request(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID) (time.Time, error) {
+	if !id.HasRole(identity.RoleTenderAdmin) {
+		return time.Time{}, errcode.New(errcode.RoleInsufficient, "")
+	}
+	t, err := x.tenders.Load(ctx, id, tenderID, access.LevelEdit, true)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if t.State.Closed() {
+		return time.Time{}, errcode.New(errcode.TenderClosed, "")
+	}
+	ent, err := x.entitlements.Get(ctx, id.TenantID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !ent.Active() {
+		return time.Time{}, errcode.New(errcode.TenantNotActive, "")
+	}
+	var due time.Time
+	_, replayed, err := x.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+		t, err := x.tenders.Lock(ctx, id.TenantID, tenderID)
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		if t.State.Closed() {
+			return idempotency.Result{}, errcode.New(errcode.TenderClosed, "")
+		}
+		if due, err = x.requests.Request(ctx, id.TenantID, tenderID, x.cfg.Window); err != nil {
+			return idempotency.Result{}, err
+		}
+		return idempotency.Result{Status: 202, Type: resultExtraction, ID: tenderID}, nil
+	})
+	if err != nil || !replayed {
+		return due, err
+	}
+	// A replay answers the pending due time, or now once the call has been made.
+	pending, err := x.requests.Due(ctx, id.TenantID, tenderID)
+	if err != nil || pending == nil {
+		return x.now(), err
+	}
+	return *pending, nil
+}
+
+// RunOnce claims the Tenders whose extraction is due and calls the generation subsystem for each.
+func (x *Extractions) RunOnce(ctx context.Context) (int, error) {
+	claims, err := x.requests.Claim(ctx, x.cfg.Batch, x.cfg.Lease)
+	if err != nil {
+		return 0, err
+	}
+	for _, c := range claims {
+		if err := x.process(ctx, c); err != nil {
+			x.log.Error("extraction call failed", map[string]any{
+				"job": extractionJob, "tenant_id": c.TenantID.String(), "tender_id": c.TenderID.String(), "error": err.Error(),
+			})
+		}
+	}
+	return len(claims), nil
+}
+
+func (x *Extractions) process(ctx context.Context, c portlc.ExtractionClaim) error {
+	call, skip, err := x.prepare(ctx, c)
+	if err != nil {
+		return x.fail(ctx, c, err)
+	}
+	if skip {
+		return x.inTenant(ctx, c, func(ctx context.Context) error { return x.requests.Clear(ctx, c.TenantID, c.TenderID) })
+	}
+	err = x.extractor.StartExtraction(ctx, call)
+	if err == nil {
+		return x.inTenant(ctx, c, func(ctx context.Context) error {
+			return x.requests.Called(ctx, c.TenantID, c.TenderID, c.ClaimedAt, call.TriggerVersion, x.cfg.Window)
+		})
+	}
+	if _, refused := errcode.As(err); !refused {
+		return x.fail(ctx, c, err)
+	}
+	x.log.Warn("extraction call refused", map[string]any{
+		"job": extractionJob, "tenant_id": c.TenantID.String(), "tender_id": c.TenderID.String(), "error": err.Error(),
+	})
+	return x.inTenant(ctx, c, func(ctx context.Context) error { return x.requests.Clear(ctx, c.TenantID, c.TenderID) })
+}
+
+// prepare reads what the call needs. skip is true for a closed Tender, an inactive tenant or a profile
+// with no extraction schema, whose due time is cleared without a call (§7.2.18 steps 7 and 12).
+func (x *Extractions) prepare(ctx context.Context, c portlc.ExtractionClaim) (portdoc.ExtractionCall, bool, error) {
+	var t lifecycle.Tender
+	var docs, depts []uuid.UUID
+	err := x.inTenant(ctx, c, func(ctx context.Context) error {
+		var err error
+		if t, err = x.tenders.Lock(ctx, c.TenantID, c.TenderID); err != nil || t.State.Closed() {
+			return err
+		}
+		if docs, err = x.keys.IndexedVersions(ctx, c.TenantID, c.TenderID); err != nil {
+			return err
+		}
+		depts, err = x.tenders.WorkingDepartments(ctx, c.TenantID, c.TenderID)
+		return err
+	})
+	if err != nil || t.State.Closed() {
+		return portdoc.ExtractionCall{}, err == nil, err
+	}
+	ent, err := x.entitlements.Get(ctx, c.TenantID)
+	if err != nil || !ent.Active() {
+		return portdoc.ExtractionCall{}, err == nil, err
+	}
+	prof, err := x.profiles.Latest(ctx, c.TenantID)
+	if err != nil {
+		return portdoc.ExtractionCall{}, false, err
+	}
+	ref, ok := prof.ExtractionSchemaRef()
+	if !ok {
+		return portdoc.ExtractionCall{}, true, nil
+	}
+	call := portdoc.ExtractionCall{
+		TenantID: c.TenantID, TenderID: c.TenderID, CollectionID: t.CollectionID, SchemaRef: ref, ProfileVersion: prof.Version,
+		DocumentIDs: docs, Departments: depts, Plan: ent.Plan, FeatureFlags: ent.FeatureFlags,
+		IdempotencyKey: c.TenderID.String() + ":" + c.DueAt.UTC().Format(time.RFC3339Nano),
+	}
+	if len(docs) > 0 {
+		call.TriggerVersion = &docs[0]
+	}
+	return call, false, nil
+}
+
+// fail backs the request off and, at the bound, records a terminal failure and clears it (§7.2.18 step 11).
+func (x *Extractions) fail(ctx context.Context, c portlc.ExtractionClaim, cause error) error {
+	err := x.inTenant(ctx, c, func(ctx context.Context) error {
+		attempts, err := x.requests.Failed(ctx, c.TenantID, c.TenderID, x.cfg.Policy.Base, x.cfg.Policy.Cap)
+		if err != nil || attempts < x.cfg.Policy.MaxTries {
+			return err
+		}
+		tender := c.TenderID
+		if err := x.failures.Record(ctx, portlc.TerminalFailure{
+			TenantID: c.TenantID, TenderID: &tender, Operation: extractionJob, SubjectID: &tender,
+			Inputs: map[string]any{"tender_id": c.TenderID}, Attempts: attempts, ErrorCode: codeOf(cause), At: x.now(),
+		}); err != nil {
+			return err
+		}
+		return x.requests.Clear(ctx, c.TenantID, c.TenderID)
+	})
+	if err != nil {
+		return err
+	}
+	return cause
+}
+
+func (x *Extractions) inTenant(ctx context.Context, c portlc.ExtractionClaim, fn func(context.Context) error) error {
+	return x.tx.RunInTenantTx(ctx, c.TenantID, fn)
+}

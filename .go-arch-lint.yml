@@ -220,6 +220,8 @@ deps:
       - port_shared
       - port_lifecycle
       - domain_lifecycle
+      - port_documents
+      - domain_documents
       - config
 
   pg:
@@ -252,6 +254,7 @@ deps:
       - port_shared
       - service_shared
       - service_lifecycle
+      - service_documents
       - domain_lifecycle
       - config
       - apispec

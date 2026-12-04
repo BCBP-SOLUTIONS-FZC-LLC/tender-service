@@ -14,6 +14,7 @@ import (
 	reflect "reflect"
 
 	documents "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	documents0 "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -40,6 +41,21 @@ func NewMockKeyStore(ctrl *gomock.Controller) *MockKeyStore {
 // EXPECT returns an object that allows the caller to indicate expected use.
 func (m *MockKeyStore) EXPECT() *MockKeyStoreMockRecorder {
 	return m.recorder
+}
+
+// IndexedVersions mocks base method.
+func (m *MockKeyStore) IndexedVersions(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "IndexedVersions", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].([]uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// IndexedVersions indicates an expected call of IndexedVersions.
+func (mr *MockKeyStoreMockRecorder) IndexedVersions(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IndexedVersions", reflect.TypeOf((*MockKeyStore)(nil).IndexedVersions), ctx, tenantID, tenderID)
 }
 
 // KeyByNumber mocks base method.
@@ -100,4 +116,42 @@ func (m *MockKeyStore) WriteKey(ctx context.Context, tenantID, versionID uuid.UU
 func (mr *MockKeyStoreMockRecorder) WriteKey(ctx, tenantID, versionID, recordVersion, protected any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WriteKey", reflect.TypeOf((*MockKeyStore)(nil).WriteKey), ctx, tenantID, versionID, recordVersion, protected)
+}
+
+// MockExtractor is a mock of Extractor interface.
+type MockExtractor struct {
+	ctrl     *gomock.Controller
+	recorder *MockExtractorMockRecorder
+	isgomock struct{}
+}
+
+// MockExtractorMockRecorder is the mock recorder for MockExtractor.
+type MockExtractorMockRecorder struct {
+	mock *MockExtractor
+}
+
+// NewMockExtractor creates a new mock instance.
+func NewMockExtractor(ctrl *gomock.Controller) *MockExtractor {
+	mock := &MockExtractor{ctrl: ctrl}
+	mock.recorder = &MockExtractorMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockExtractor) EXPECT() *MockExtractorMockRecorder {
+	return m.recorder
+}
+
+// StartExtraction mocks base method.
+func (m *MockExtractor) StartExtraction(ctx context.Context, call documents0.ExtractionCall) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StartExtraction", ctx, call)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// StartExtraction indicates an expected call of StartExtraction.
+func (mr *MockExtractorMockRecorder) StartExtraction(ctx, call any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartExtraction", reflect.TypeOf((*MockExtractor)(nil).StartExtraction), ctx, call)
 }

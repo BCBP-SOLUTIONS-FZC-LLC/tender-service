@@ -15,6 +15,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/lifecycle"
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
@@ -67,7 +68,13 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		pools = append(pools, p)
 	}
 	proc := &lifecycle.Process{Log: log, Grace: cfg.Process.ShutdownGrace}
-	loops, err := loops(ctx, cfg, pools[0], log)
+	password, err := cfg.Cache.PasswordFile.Read()
+	if err != nil {
+		closeAll()
+		return nil, err
+	}
+	cache := valkey.New(valkey.Dial(cfg.Cache.Addr, password), cfg.Cache.Timeout)
+	loops, err := loops(ctx, cfg, pools[0], cache, log)
 	if err != nil {
 		closeAll()
 		return nil, err

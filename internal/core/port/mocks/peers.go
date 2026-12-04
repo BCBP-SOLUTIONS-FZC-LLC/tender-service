@@ -164,3 +164,54 @@ func (mr *MockDepartmentDirectoryMockRecorder) Names(ctx, tenantID any) *gomock.
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Names", reflect.TypeOf((*MockDepartmentDirectory)(nil).Names), ctx, tenantID)
 }
+
+// MockEntitlementSource is a mock of EntitlementSource interface.
+type MockEntitlementSource struct {
+	ctrl     *gomock.Controller
+	recorder *MockEntitlementSourceMockRecorder
+	isgomock struct{}
+}
+
+// MockEntitlementSourceMockRecorder is the mock recorder for MockEntitlementSource.
+type MockEntitlementSourceMockRecorder struct {
+	mock *MockEntitlementSource
+}
+
+// NewMockEntitlementSource creates a new mock instance.
+func NewMockEntitlementSource(ctrl *gomock.Controller) *MockEntitlementSource {
+	mock := &MockEntitlementSource{ctrl: ctrl}
+	mock.recorder = &MockEntitlementSourceMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockEntitlementSource) EXPECT() *MockEntitlementSourceMockRecorder {
+	return m.recorder
+}
+
+// Get mocks base method.
+func (m *MockEntitlementSource) Get(ctx context.Context, tenantID uuid.UUID) (port.Entitlements, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Get", ctx, tenantID)
+	ret0, _ := ret[0].(port.Entitlements)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Get indicates an expected call of Get.
+func (mr *MockEntitlementSourceMockRecorder) Get(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Get", reflect.TypeOf((*MockEntitlementSource)(nil).Get), ctx, tenantID)
+}
+
+// Invalidate mocks base method.
+func (m *MockEntitlementSource) Invalidate(ctx context.Context, tenantID uuid.UUID) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "Invalidate", ctx, tenantID)
+}
+
+// Invalidate indicates an expected call of Invalidate.
+func (mr *MockEntitlementSourceMockRecorder) Invalidate(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Invalidate", reflect.TypeOf((*MockEntitlementSource)(nil).Invalidate), ctx, tenantID)
+}

@@ -15,7 +15,8 @@ import (
 )
 
 type keyHandlers struct {
-	keys *svcdoc.Keys
+	keys        *svcdoc.Keys
+	extractions *svcdoc.Extractions
 }
 
 func (h *keyHandlers) routes() []web.Route {
@@ -26,6 +27,7 @@ func (h *keyHandlers) routes() []web.Route {
 		{Method: http.MethodPatch, Path: base + "/key-information/fields/:field_key", Phase: 1, Handlers: []gin.HandlerFunc{h.change}},
 		{Method: http.MethodGet, Path: base + "/returnables", Phase: 1, Handlers: []gin.HandlerFunc{h.returnables}},
 		{Method: http.MethodPut, Path: base + "/returnables/:field_key/mark", Phase: 1, Handlers: []gin.HandlerFunc{h.mark}},
+		{Method: http.MethodPost, Path: base + "/extractions", Phase: 1, Handlers: []gin.HandlerFunc{h.requestExtraction}},
 	}
 }
 
@@ -208,6 +210,24 @@ func (h *keyHandlers) mark(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, returnableJSON(f))
+}
+
+func (h *keyHandlers) requestExtraction(c *gin.Context) {
+	tid, body, ok := tenderBody(c)
+	if !ok {
+		return
+	}
+	key, err := web.IdempotencyKey(c, body)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	due, err := h.extractions.Request(c.Request.Context(), web.Caller(c), key, tid)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{"tender_id": tid, "due_at": due.UTC().Format(time.RFC3339Nano)})
 }
 
 func tokens(versionNo, revision *int) []*errcode.FieldError {
