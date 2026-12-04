@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"context"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,13 +31,15 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
-// memCounter counts every call of a limiter window.
+// memCounter counts every call of a limiter in one window. The limiter ends each key with the host's clock minute, which
+// is dropped so that a test crossing a minute boundary still counts all its calls together.
 type memCounter struct {
 	mu sync.Mutex
 	n  map[string]int64
 }
 
 func (c *memCounter) Incr(_ context.Context, key string, _ time.Duration) (int64, error) {
+	key = key[:strings.LastIndex(key, ":")]
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.n[key]++
