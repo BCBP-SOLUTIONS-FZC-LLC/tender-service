@@ -136,6 +136,12 @@ type chainTip struct {
 
 func newDurabilityEnv(t *testing.T, pageSize int) *durabilityEnv {
 	t.Helper()
+	return newDurabilityEnvWith(t, pageSize, nil)
+}
+
+// newDurabilityEnvWith builds the service with every port of its dependencies wrapped by f, when f is set.
+func newDurabilityEnvWith(t *testing.T, pageSize int, f *faults) *durabilityEnv {
+	t.Helper()
 	tenant, tender := acceptedTender(t)
 	stage := insertStage(t, tenant, tender, "bid_preparation", false)
 	e := &durabilityEnv{tenant: tenant, tender: tender, deliverable: uuid.New(), bucket: &durableBucket{objects: map[string]*durableObject{}},
@@ -145,9 +151,13 @@ func newDurabilityEnv(t *testing.T, pageSize int) *durabilityEnv {
 		e.deliverable, tenant, tender, stage, uuid.New())
 	require.NoError(t, err)
 	loop := tenantPool(t, postgres.RoleLoop)
-	e.svc = svcseal.NewDurability(svcseal.DurabilityDeps{
+	deps := svcseal.DurabilityDeps{
 		Store: pgseal.NewStore(loop), Sealed: e.bucket, Listing: e.bucket, Metrics: e.metrics, Log: nopLog{}, PageSize: pageSize,
-	})
+	}
+	if f != nil {
+		faultDeps(t, f, &deps)
+	}
+	e.svc = svcseal.NewDurability(deps)
 	return e
 }
 
@@ -365,4 +375,29 @@ func TestDurabilityReconcilerPushesTheShardsGauges(t *testing.T) {
 	assert.Error(t, err)
 	assert.Equal(t, 2, e.metrics.runs, "a failed run still pushes what it counted")
 	assert.False(t, e.metrics.finished, "and sets no last success")
+}
+
+func TestDurabilityReconcilerReturnsEveryStoreAndBucketFailure(t *testing.T) {
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		e := newDurabilityEnvWith(t, 2, f)
+		fine, unattached, expired := uuid.New(), uuid.New(), uuid.New()
+		e.bucket.put(e.artifact(t, fine, "sealed", true), e.tender)
+		e.bucket.put(sealing.EmbeddedKey(e.tenant, fine), e.tender)
+		e.bucket.put(e.artifact(t, unattached, "unattached", true), e.tender)
+		e.bucket.put(e.artifact(t, expired, "sealed", true), e.tender).retain = time.Now().Add(-time.Hour)
+		e.artifact(t, uuid.New(), "sealed", true) // no object
+		record := uuid.New()
+		e.submission(t, record)
+		e.bucket.put(submissionKey(e.tenant, record), e.tender)
+		e.entry(t, e.tender, "SubmissionRecorded", map[string]any{"submission_id": record})
+		e.bucket.put(e.artifact(t, uuid.New(), "sealed", false), e.tender)
+		e.bucket.put(sealing.SealedKey(e.tenant, uuid.New()), e.tender)
+		purged := uuid.New()
+		e.entry(t, e.tenant, "TenderPurged", map[string]any{"tender_id": purged})
+		e.bucket.put(sealing.SealedKey(e.tenant, uuid.New()), purged)
+		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+			_, err := e.svc.Tenant(context.Background(), e.tenant)
+			return err
+		}}
+	}, nil, nil)
 }

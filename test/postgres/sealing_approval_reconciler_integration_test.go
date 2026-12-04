@@ -495,3 +495,66 @@ func TestSweepKeepsTheErrorOfARowItCannotRepairAndRepairsTheOthers(t *testing.T)
 		assert.Empty(t, untouched.called())
 	})
 }
+
+// approvalRepairer is the reconciler's repair over the dependencies of the loop role, with every port wrapped by f.
+func approvalRepairer(t *testing.T, e *approvalEnv, f *faults) *svcseal.ArtifactService {
+	t.Helper()
+	loop := tenantPool(t, postgres.RoleLoop)
+	deps := e.deps
+	deps.Tx = postgres.NewTransactor(loop)
+	deps.Store = pgseal.NewStore(loop)
+	deps.Tenders = svclc.NewLockGate(pglc.NewStore(loop))
+	faultDeps(t, f, &deps)
+	return svcseal.NewArtifactService(deps)
+}
+
+func TestApprovalRepairReturnsEveryStoreAndPeerFailure(t *testing.T) {
+	repair := func(t *testing.T, e *approvalEnv, f *faults, key string, id uuid.UUID) failureScenario {
+		svc := approvalRepairer(t, e, f)
+		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+			_, err := svc.RepairStale(context.Background(), port.StaleRow{TenantID: e.id.TenantID, Key: key, ResultType: svcseal.ResultArtifactApproval, ResultID: id})
+			return err
+		}}
+	}
+	t.Run("a task the approver completed", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newApprovalEnv(t)
+			step := e.approveStep().ID
+			staleApproval(t, e, "r1")
+			e.engine.completed = map[uuid.UUID]uuid.UUID{step: e.approver.UserID}
+			return repair(t, e, f, "r1", e.artifact)
+		}, nil, nil)
+	})
+	t.Run("a task completed by another person", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newApprovalEnv(t)
+			step := e.approveStep().ID
+			staleApproval(t, e, "r2")
+			e.engine.completed = map[uuid.UUID]uuid.UUID{step: uuid.New()}
+			return repair(t, e, f, "r2", e.artifact)
+		}, nil, nil)
+	})
+	t.Run("an approval with no sealed object", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newApprovalEnv(t)
+			e.sealed.down = &unavailableError{}
+			_, _, err := e.approve(e.signer(), "r4")
+			require.Error(t, err)
+			e.sealed.down = nil
+			makeStale(t, e.id.TenantID, "r4")
+			return repair(t, e, f, "r4", e.artifact)
+		}, nil, nil)
+	})
+	t.Run("an artifact that is no longer rendered", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newApprovalEnv(t)
+			_, _, err := e.approve(e.signer(), "r5")
+			require.NoError(t, err)
+			_, err = admin(t).Exec(context.Background(), `INSERT INTO idempotency_key (tenant_id, idempotency_key, fingerprint, lease_until, result_type, result_id, expires_at)
+				VALUES ($1, 'r5-late', 'r5-late', now() - interval '1 minute', 'artifact_approval', $2, now() + interval '1 hour')`, e.id.TenantID, e.artifact)
+			require.NoError(t, err)
+			makeStale(t, e.id.TenantID, "r5-late")
+			return repair(t, e, f, "r5-late", e.artifact)
+		}, nil, nil)
+	})
+}

@@ -2,12 +2,22 @@ package sealing_test
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	sealingmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 )
 
@@ -18,4 +28,103 @@ func TestPlainRendersAPDF(t *testing.T) {
 	}})
 	require.NoError(t, err)
 	assert.True(t, bytes.HasPrefix(pdf, []byte("%PDF-")), "the built-in plain template renders PDF in process (§7.4.10 step 4)")
+}
+
+type artifactRig struct {
+	svc     *svcseal.Artifacts
+	store   *sealingmocks.MockArtifactStore
+	objects *mocks.MockObjectStore
+	crypto  *mocks.MockEncrypter
+	log     *mocks.MockEvidenceLog
+	tenant  uuid.UUID
+}
+
+func newArtifactRig(t *testing.T) *artifactRig {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	r := &artifactRig{store: sealingmocks.NewMockArtifactStore(ctrl), objects: mocks.NewMockObjectStore(ctrl), crypto: mocks.NewMockEncrypter(ctrl),
+		log: mocks.NewMockEvidenceLog(ctrl), tenant: uuid.New()}
+	r.svc = svcseal.NewArtifacts(r.store, r.objects, r.crypto, r.log)
+	return r
+}
+
+var plainSource = portauth.RenderSource{Title: "Offer", Sections: []portauth.RenderSection{{Title: "Scope", Text: "Bridge works."}}, Versions: []uuid.UUID{uuid.New()}}
+
+func TestRenderOfANativeFileStoresNothing(t *testing.T) {
+	r := newArtifactRig(t) // no expectation on any port: the artifact is the file version itself
+	file := authoring.ContentVersion{ID: uuid.New(), ObjectKey: "tenants/t/native/bond.docx", ContentHash: "file-hash"}
+
+	got, err := r.svc.Render(context.Background(), r.tenant, uuid.New(), portauth.RenderSource{File: &file})
+	require.NoError(t, err)
+	assert.Equal(t, file.ObjectKey, got.ObjectKey)
+	assert.Equal(t, "file-hash", got.Hash)
+	assert.Equal(t, sealing.TemplateNativeFile, got.Template)
+	assert.Equal(t, []uuid.UUID{file.ID}, got.Versions)
+}
+
+func TestRenderStopsAtTheFirstFailedStep(t *testing.T) {
+	down := errors.New("object store down")
+	steps := []struct {
+		name  string
+		setup func(r *artifactRig)
+		want  func(t *testing.T, err error)
+	}{
+		{"the text cannot be encrypted", func(r *artifactRig) {
+			r.crypto.EXPECT().Encrypt(gomock.Any(), r.tenant, "artifact", gomock.Any(), gomock.Any()).Return("", down)
+		}, func(t *testing.T, err error) { assert.ErrorIs(t, err, down) }},
+		{"the upload cannot start", func(r *artifactRig) {
+			r.crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("vault:v1:x", nil)
+			r.objects.EXPECT().StartUpload(gomock.Any(), gomock.Any(), gomock.Nil()).Return("", down)
+		}, nil},
+		{"the part cannot be uploaded", func(r *artifactRig) {
+			r.crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("vault:v1:x", nil)
+			r.objects.EXPECT().StartUpload(gomock.Any(), gomock.Any(), gomock.Nil()).Return("up-1", nil)
+			r.objects.EXPECT().UploadPart(gomock.Any(), gomock.Any(), "up-1", int32(1), []byte("vault:v1:x")).Return(down)
+		}, nil},
+		{"the upload cannot complete", func(r *artifactRig) {
+			r.crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("vault:v1:x", nil)
+			r.objects.EXPECT().StartUpload(gomock.Any(), gomock.Any(), gomock.Nil()).Return("up-1", nil)
+			r.objects.EXPECT().UploadPart(gomock.Any(), gomock.Any(), "up-1", int32(1), gomock.Any()).Return(nil)
+			r.objects.EXPECT().CompleteUpload(gomock.Any(), gomock.Any(), "up-1").Return("", down)
+		}, nil},
+	}
+	for _, s := range steps {
+		t.Run(s.name, func(t *testing.T) {
+			r := newArtifactRig(t)
+			s.setup(r)
+			_, err := r.svc.Render(context.Background(), r.tenant, uuid.New(), plainSource)
+			if s.want != nil {
+				s.want(t, err)
+				return
+			}
+			e, ok := errcode.As(err)
+			require.True(t, ok)
+			assert.Equal(t, errcode.ObjectStoreUnavailable, e.Code, "an object-store failure answers OBJECT_STORE_UNAVAILABLE (§7.4.10 step 5)")
+			assert.ErrorIs(t, err, down)
+		})
+	}
+}
+
+func TestRecordAndVoidReturnTheStoreFailure(t *testing.T) {
+	down := errors.New("database down")
+	tender, deliverable := uuid.New(), uuid.New()
+	actor := evidence.Actor{Kind: evidence.ActorSystem, SubjectID: uuid.New()}
+
+	r := newArtifactRig(t)
+	r.store.EXPECT().VoidRendered(gomock.Any(), r.tenant, deliverable).Return(sealing.Artifact{}, down)
+	_, err := r.svc.Record(context.Background(), r.tenant, tender, deliverable, portauth.Rendered{ID: uuid.New()}, actor, "trace")
+	assert.ErrorIs(t, err, down, "a failed void stops the record before the insert")
+
+	r = newArtifactRig(t)
+	r.store.EXPECT().VoidRendered(gomock.Any(), r.tenant, deliverable).Return(sealing.Artifact{}, sealing.ErrNotFound)
+	r.store.EXPECT().InsertRendered(gomock.Any(), gomock.Any()).Return(sealing.Artifact{}, down)
+	_, err = r.svc.Record(context.Background(), r.tenant, tender, deliverable, portauth.Rendered{ID: uuid.New()}, actor, "trace")
+	assert.ErrorIs(t, err, down, "with nothing to void, the insert's failure is returned")
+
+	r = newArtifactRig(t)
+	r.store.EXPECT().VoidRendered(gomock.Any(), r.tenant, deliverable).Return(sealing.Artifact{ID: uuid.New()}, nil)
+	r.log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, down)
+	voided, err := r.svc.Void(context.Background(), r.tenant, tender, deliverable, "rendered_again", actor, "trace")
+	assert.ErrorIs(t, err, down)
+	assert.False(t, voided, "a void whose entry was not written reports nothing voided")
 }

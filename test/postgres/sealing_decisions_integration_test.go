@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/x509"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -22,13 +23,20 @@ import (
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
+	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	sealmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
@@ -56,10 +64,14 @@ func (decisionStamps) Stamp(context.Context, []byte) ([]byte, time.Time, error) 
 	return []byte("token"), time.Now(), nil
 }
 
-type noRoles struct{}
+// decisionRoles answers the role of any Deliverable with the one the test sets, or with its error.
+type decisionRoles struct {
+	role portauth.DeliverableRole
+	err  error
+}
 
-func (noRoles) DeliverableRole(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (portauth.DeliverableRole, error) {
-	return portauth.DeliverableRole{}, nil
+func (r *decisionRoles) DeliverableRole(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (portauth.DeliverableRole, error) {
+	return r.role, r.err
 }
 
 type decisionEnv struct {
@@ -68,10 +80,15 @@ type decisionEnv struct {
 	granted map[uuid.UUID]bool
 	keys    *decisionKeys
 	limit   *int
-	id      identity.Identity
-	tender  uuid.UUID
-	ctx     context.Context
-	engine  *fakeEngine
+	// inactive makes the tenant's entitlements answer a state that takes no new bid.
+	inactive bool
+	id       identity.Identity
+	tender   uuid.UUID
+	ctx      context.Context
+	engine   *fakeEngine
+	roles    *decisionRoles
+	// hook runs a function just before the Tender row lock of a write, where a concurrent writer can slip in.
+	hook *lockHook
 }
 
 // decisionProfile adds approval entries to the assignment profile: bid decisions wait for the engineering approver.
@@ -88,6 +105,12 @@ func decisionProfile(t *testing.T, approvals string) profile.Profile {
 
 func newDecisionEnv(t *testing.T, approvals string) *decisionEnv {
 	t.Helper()
+	return newDecisionEnvWith(t, approvals, nil)
+}
+
+// newDecisionEnvWith builds the service with its ports wrapped by f, when f is set.
+func newDecisionEnvWith(t *testing.T, approvals string, f *faults) *decisionEnv {
+	t.Helper()
 	tenant, tender := acceptedTender(t)
 	pool := tenantPool(t, postgres.RoleApp)
 	ctrl := gomock.NewController(t)
@@ -95,8 +118,8 @@ func newDecisionEnv(t *testing.T, approvals string) *decisionEnv {
 	sysDepts := mocks.NewMockSystemDepartments(ctrl)
 	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
 	tx := postgres.NewTransactor(pool)
-	writes := write.NewRunner(tx, pgidem.NewStore())
-	e := &decisionEnv{keys: &decisionKeys{}, tender: tender, ctx: asTenant(tenant), granted: map[uuid.UUID]bool{},
+	writes := write.NewRunner(tx, wrapped[port.IdempotencyStore](t, f, "idem", mocks.NewMockIdempotencyStore, pgidem.NewStore()))
+	e := &decisionEnv{keys: &decisionKeys{}, roles: &decisionRoles{}, tender: tender, ctx: asTenant(tenant), granted: map[uuid.UUID]bool{},
 		engine: &fakeEngine{starts: map[uuid.UUID]error{}, started: map[uuid.UUID]uuid.UUID{}},
 		id: identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin},
 			AuthTime: time.Now().UTC().Format(time.RFC3339)}}
@@ -118,19 +141,37 @@ func newDecisionEnv(t *testing.T, approvals string) *decisionEnv {
 			}
 			return out, nil
 		}).AnyTimes()
-	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), writes, openCrypto{})
+	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store),
+		wrapped[portlc.Store](t, f, "TenderStore", lifecyclemocks.NewMockStore, portlc.Store(store)),
+		wrapped[port.EvidenceLog](t, f, "TenderEvidence", mocks.NewMockEvidenceLog, pgevidence.NewLog()),
+		wrapped[port.Outbox](t, f, "TenderOutbox", mocks.NewMockOutbox, postgres.NewOutbox()), writes, openCrypto{})
 	profiles := mocks.NewMockProfileSource(ctrl)
 	profiles.EXPECT().Latest(gomock.Any(), tenant).Return(decisionProfile(t, approvals), nil).AnyTimes()
 	ents := mocks.NewMockEntitlementSource(ctrl)
 	ents.EXPECT().Get(gomock.Any(), tenant).DoAndReturn(func(context.Context, uuid.UUID) (port.Entitlements, error) {
+		if e.inactive {
+			return port.Entitlements{State: "suspended"}, nil
+		}
 		return port.Entitlements{State: "active", ConcurrentTenderLimit: e.limit}, nil
 	}).AnyTimes()
+	e.hook = &lockHook{TenderAccess: svclc.NewGate(tenders)}
 	e.svc = svcseal.NewDecisions(svcseal.DecisionDeps{
-		Grants: grants,
-		Tx:     tx, Store: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: noRoles{}, Engine: e.engine,
-		Steps: e.engine, Failures: svclc.NewRecorder(store, pgevidence.NewLog(), "sealing"), Cited: pgdoc.NewStore(pool),
-		Entitlements: ents, Profiles: profiles, Sealer: svcseal.NewSealer(e.keys, decisionStamps{}), Crypto: openCrypto{},
-		Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: writes, Lease: 10 * time.Second,
+		Grants: wrapped[port.Grants](t, f, "grants", mocks.NewMockGrants, port.Grants(grants)),
+		Tx:     tx, Store: wrapped[portseal.DecisionStore](t, f, "seal", sealmocks.NewMockDecisionStore, pgseal.NewStore(pool)),
+		Tenders: wrapped[portlc.TenderAccess](t, f, "tenders", lifecyclemocks.NewMockTenderAccess, portlc.TenderAccess(e.hook)),
+		Moves:   wrapped[portlc.DecisionMoves](t, f, "moves", lifecyclemocks.NewMockDecisionMoves, tenders),
+		Roles:   wrapped[portauth.RoledDeliverables](t, f, "roles", authoringmocks.NewMockRoledDeliverables, e.roles),
+		Engine:  wrapped[portlc.WorkflowEngine](t, f, "engine", lifecyclemocks.NewMockWorkflowEngine, e.engine),
+		Steps:   wrapped[portlc.StepActions](t, f, "steps", lifecyclemocks.NewMockStepActions, e.engine),
+		Failures: wrapped[portlc.FailureRecorder](t, f, "failures", lifecyclemocks.NewMockFailureRecorder,
+			portlc.FailureRecorder(svclc.NewRecorder(store, pgevidence.NewLog(), "sealing"))),
+		Cited:        wrapped[portdoc.CitedMarker](t, f, "cited", documentsmocks.NewMockCitedMarker, portdoc.CitedMarker(pgdoc.NewStore(pool))),
+		Entitlements: wrapped[port.EntitlementSource](t, f, "ents", mocks.NewMockEntitlementSource, port.EntitlementSource(ents)),
+		Profiles:     wrapped[port.ProfileSource](t, f, "profiles", mocks.NewMockProfileSource, port.ProfileSource(profiles)),
+		Sealer:       svcseal.NewSealer(e.keys, decisionStamps{}), Crypto: wrapped[port.Encrypter](t, f, "crypto", mocks.NewMockEncrypter, port.Encrypter(openCrypto{})),
+		Evidence: wrapped[port.EvidenceLog](t, f, "evidence", mocks.NewMockEvidenceLog, port.EvidenceLog(pgevidence.NewLog())),
+		Outbox:   wrapped[port.Outbox](t, f, "outbox", mocks.NewMockOutbox, port.Outbox(postgres.NewOutbox())),
+		Writes:   writes, Lease: 10 * time.Second,
 	})
 	tenders.WithDecisions(e.svc)
 	return e
@@ -385,4 +426,305 @@ func TestSealedDecisionMarksTheDocumentVersionsItCites(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, documentCited(t, cited), "a sealed decision marks the document versions its inputs name (§7.4.2 step 20)")
 	assert.False(t, documentCited(t, other), "an input of another kind names no document version")
+}
+
+func TestTakingADecisionReturnsEveryStoreAndPeerFailure(t *testing.T) {
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		e := newDecisionEnvWith(t, "", f)
+		insertStage(t, e.id.TenantID, e.tender, "bid_no_bid", false)
+		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+			_, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", ReasonCategory: new("good_fit")})
+			return err
+		}}
+	}, nil, nil)
+}
+
+// decisionDeliverable inserts a Deliverable of the decision's Tender, the row a price or contract decision names.
+func decisionDeliverable(t *testing.T, e *decisionEnv) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	stage := insertStage(t, e.id.TenantID, e.tender, "bid_preparation", false)
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, deliverable_key, title,
+		profile_version, eligibility, owning_department_id) VALUES ($1, $2, $3, $4, 'offer', 'Offer', 'v1', 'generatable', $5)`,
+		id, e.id.TenantID, e.tender, stage, uuid.New())
+	require.NoError(t, err)
+	return id
+}
+
+func setTenderState(t *testing.T, tender uuid.UUID, state string) {
+	t.Helper()
+	asReplica(t, "UPDATE tender SET state = '"+state+"' WHERE id = '"+tender.String()+"'")
+}
+
+func TestDecisionRequestChecks(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	long := strings.Repeat("a", 10001)
+	_, _, err := e.take("long", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", Rationale: long})
+	assert.Equal(t, "VALIDATION_FAILED", codeName(t, err), "a rationale over 10000 characters (§7.4.2 step 7)")
+	_, _, err = e.svc.Take(e.ctx, e.id, &write.Key{Value: "empty", Fingerprint: "empty"}, e.tender, svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	assert.Equal(t, "VALIDATION_FAILED", codeName(t, err), "no rationale")
+
+	e.inactive = true
+	_, _, err = e.take("inactive", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	assert.Equal(t, "TENANT_NOT_ACTIVE", codeName(t, err), "a bid needs an active tenant (§7.4.2 step 13)")
+	assert.Equal(t, "assessing", tenderState(t, e.tender))
+
+	_, _, err = e.svc.Cancel(e.ctx, e.id, &write.Key{Value: "nf", Fingerprint: "nf"}, e.tender, uuid.New(), 1)
+	assert.Equal(t, "DECISION_NOT_FOUND", codeName(t, err), "a decision that does not exist")
+	bd := e.id
+	bd.Roles = []string{"tender_bd"}
+	_, _, err = e.svc.Cancel(e.ctx, bd, &write.Key{Value: "bd", Fingerprint: "bd"}, e.tender, uuid.New(), 1)
+	assert.Equal(t, "ROLE_INSUFFICIENT", codeName(t, err))
+}
+
+func TestPriceDecisionChecksItsDeliverableAndTerms(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	setTenderState(t, e.tender, "active")
+	deliverable := decisionDeliverable(t, e)
+	terms := &svcseal.PriceTerms{Margin: "10", Contingency: "5", FinalPrice: "1250.50", Currency: "AED"}
+	price := func(key string, in svcseal.TakeInput) error {
+		in.Kind, in.Outcome = sealing.KindPrice, "approved"
+		_, _, err := e.take(key, in)
+		return err
+	}
+
+	assert.Equal(t, "DECISION_REFERENCE_INVALID", codeName(t, price("p1", svcseal.TakeInput{PriceTerms: terms})), "no Deliverable named")
+	e.roles.err = authoring.ErrNotFound
+	assert.Equal(t, "DECISION_REFERENCE_INVALID", codeName(t, price("p2", svcseal.TakeInput{DeliverableID: &deliverable, PriceTerms: terms})),
+		"a Deliverable of another Tender")
+	down := errors.New("authoring down")
+	e.roles.err = down
+	assert.ErrorIs(t, price("p3", svcseal.TakeInput{DeliverableID: &deliverable, PriceTerms: terms}), down, "a failed read is not a refusal")
+	e.roles.err = nil
+	e.roles.role = portauth.DeliverableRole{ID: deliverable, Role: "other", StageType: "bid_preparation"}
+	assert.Equal(t, "DECISION_REFERENCE_INVALID", codeName(t, price("p4", svcseal.TakeInput{DeliverableID: &deliverable, PriceTerms: terms})),
+		"a Deliverable with another role")
+
+	e.roles.role = portauth.DeliverableRole{ID: deliverable, Role: "compiled_offer", StageType: "bid_preparation"}
+	assert.Equal(t, "PRICE_TERMS_INVALID", codeName(t, price("p5", svcseal.TakeInput{DeliverableID: &deliverable})), "no price terms")
+	zero := *terms
+	zero.FinalPrice = "0"
+	assert.Equal(t, "PRICE_TERMS_INVALID", codeName(t, price("p6", svcseal.TakeInput{DeliverableID: &deliverable, PriceTerms: &zero})),
+		"a final price that is not positive")
+
+	got, _, err := e.take("p7", svcseal.TakeInput{Kind: sealing.KindPrice, Outcome: "approved", DeliverableID: &deliverable, PriceTerms: terms})
+	require.NoError(t, err)
+	require.NotNil(t, got.OfferRound)
+	assert.Equal(t, 1, *got.OfferRound, "the first price is offer round 1")
+	assert.Equal(t, deliverable, *got.DeliverableID)
+	assert.Equal(t, deliverable.String(), got.Inputs["deliverable_id"], "the Deliverable is among the inputs the seal covers")
+	assert.NotNil(t, got.Inputs["price_terms"])
+	assert.Contains(t, outboxTypes(t, e.tender.String()), "TenderDecisionRecorded")
+}
+
+func TestContractAcceptanceNeedsAnApprovedContractReview(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	setTenderState(t, e.tender, "won")
+	deliverable := decisionDeliverable(t, e)
+	accept := func(key string) error {
+		_, _, err := e.take(key, svcseal.TakeInput{Kind: sealing.KindContractAcceptance, Outcome: "accept", DeliverableID: &deliverable})
+		return err
+	}
+	e.roles.role = portauth.DeliverableRole{ID: deliverable, Role: "contract_review", StageType: "post_bid_award", State: authoring.DeliverableInPreparation}
+	assert.Equal(t, "DECISION_REFERENCE_INVALID", codeName(t, accept("c1")), "a contract review that is not approved")
+	e.roles.err = errors.New("authoring down")
+	assert.ErrorIs(t, accept("c2"), e.roles.err)
+	e.roles.err = nil
+	e.roles.role.State = authoring.DeliverableApproved
+	require.NoError(t, accept("c3"))
+}
+
+func TestValidityExtensionDecisionFollowsTheCurrentRequest(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	setTenderState(t, e.tender, "submitted")
+	decide := func(key, outcome string, response *uuid.UUID) (svcseal.Decision, error) {
+		got, _, err := e.take(key, svcseal.TakeInput{Kind: sealing.KindValidityExtension, Outcome: outcome, ResponseID: response})
+		return got, err
+	}
+	other := uuid.New()
+	_, err := decide("v1", "accept", &other)
+	assert.Equal(t, "DECISION_REFERENCE_INVALID", codeName(t, err), "no validity extension request exists")
+
+	request := uuid.New()
+	_, err = admin(t).Exec(context.Background(), `
+		INSERT INTO counterparty_response (id, tenant_id, tender_id, kind, received_at, recorded_by_subject_id, requested_valid_until)
+		VALUES ($1, $2, $3, 'validity_extension_request', now(), $4, '2027-03-15')`, request, e.id.TenantID, e.tender, uuid.New())
+	require.NoError(t, err)
+	_, err = decide("v2", "accept", &other)
+	assert.Equal(t, "DECISION_REFERENCE_INVALID", codeName(t, err), "the response is not the current request")
+	_, err = decide("v3", "accept", nil)
+	assert.Equal(t, "DECISION_REFERENCE_INVALID", codeName(t, err), "no response named")
+
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET offer_valid_until = '2027-04-01T00:00:00Z' WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	_, err = decide("v4", "accept", &request)
+	assert.Equal(t, "DECISION_REFERENCE_INVALID", codeName(t, err), "an accepted date must be after the offer validity end")
+
+	refused, err := decide("v5", "refuse", &request)
+	require.NoError(t, err, "a refusal leaves the validity as it is")
+	assert.Equal(t, request.String(), refused.Inputs["response_id"])
+
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET offer_valid_until = '2027-03-01T00:00:00Z' WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	_, err = decide("v6", "accept", &request)
+	require.NoError(t, err)
+	var until time.Time
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT offer_valid_until FROM tender WHERE id = $1`, e.tender).Scan(&until))
+	assert.Equal(t, time.Date(2027, 3, 15, 23, 59, 59, 0, time.UTC), until.UTC(), "the validity ends at the end of the requested day")
+}
+
+func TestVendorSelectionHasNoPackageToChoose(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	setTenderState(t, e.tender, "active")
+	_, _, err := e.take("vs", svcseal.TakeInput{Kind: sealing.KindVendorSelection, Outcome: "selected"})
+	assert.Equal(t, "DECISION_REFERENCE_INVALID", codeName(t, err), "no Package of the Tender is under evaluation")
+}
+
+func TestDecisionStageAndStepReferences(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	ended := insertStage(t, e.id.TenantID, e.tender, "bid_no_bid", true)
+	asReplica(t, "UPDATE stage SET ended_at = now() WHERE id = '"+ended.String()+"'")
+	_, _, err := e.take("d1", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", StageID: &ended})
+	assert.Equal(t, "DECISION_REFERENCE_INVALID", codeName(t, err), "an ended Stage")
+
+	_, _, err = e.take("d2", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", StepKey: new("BidDecision")})
+	assert.Equal(t, "VALIDATION_FAILED", codeName(t, err), "a step key needs its Stage")
+	idle := insertStage(t, e.id.TenantID, e.tender, "bid_no_bid", false)
+	_, _, err = e.take("d3", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", StageID: &idle, StepKey: new("BidDecision")})
+	assert.Equal(t, "STEP_NOT_OPEN", codeName(t, err), "a Stage with no workflow instance has no open step")
+}
+
+func TestDecisionWithARedactedRationaleHasNoText(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	got, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NoError(t, err)
+	asReplica(t, "UPDATE decision_record SET protected = 'redacted' WHERE id = '"+got.ID.String()+"'")
+	read, err := e.svc.Get(e.ctx, e.id, e.tender, got.ID)
+	require.NoError(t, err)
+	assert.Nil(t, read.Rationale, "an erased rationale reads as null (§7.4.3 step 2)")
+}
+
+// completeStepAbsorbs is why the failures of the step completion that follows a committed decision are not returned: the
+// decision stands and the step is repaired later (§7.4.9).
+const completeStepAbsorbs = "the step is completed after the decision committed"
+
+func TestTakingAStepDecisionReturnsEveryStoreAndPeerFailure(t *testing.T) {
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		e := newDecisionEnvWith(t, "", f)
+		stage := insertStage(t, e.id.TenantID, e.tender, "bid_no_bid", true)
+		var instance uuid.UUID
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT workflow_instance_id FROM stage WHERE id = $1`, stage).Scan(&instance))
+		e.engine.steps = []portlc.Step{{ID: uuid.New(), InstanceID: instance, NodeKey: "BidDecision", Holders: []uuid.UUID{e.id.UserID}}}
+		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+			_, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", StageID: &stage, StepKey: new("BidDecision")})
+			return err
+		}}
+	}, map[string]string{
+		"steps.Task": completeStepAbsorbs, "steps.CompleteTask": completeStepAbsorbs, "seal.SetStepTask": completeStepAbsorbs,
+		"seal.SetStepCompleted": completeStepAbsorbs, "tenders.Stage#3": completeStepAbsorbs, "engine.OpenSteps#2": completeStepAbsorbs,
+		"TenderStore.Stage#3": completeStepAbsorbs,
+	}, map[string]errcode.Code{"tenders.Stage#1": errcode.DecisionReferenceInvalid, "TenderStore.Stage#1": errcode.DecisionReferenceInvalid})
+}
+
+func TestTakingADecisionWithSlotsReturnsEveryStoreAndPeerFailure(t *testing.T) {
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		e := newDecisionEnvWith(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`, f)
+		_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`, e.id.TenantID,
+			`[{"decision_kind":"bid","min_value":"1000000","approver_role":"board"}]`)
+		require.NoError(t, err)
+		_, err = admin(t).Exec(context.Background(), `UPDATE tender SET estimated_value = 2500000, estimated_value_currency = 'AED' WHERE id = $1`, e.tender)
+		require.NoError(t, err)
+		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+			_, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+			return err
+		}}
+	}, nil, nil)
+}
+
+func TestCancellingAndClosingOverAwaitingDecisionsReturnEveryStoreFailure(t *testing.T) {
+	approvals := `{"bid":[{"department_id":"` + engDept.String() + `","role_level":"approver"}]}`
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		e := newDecisionEnvWith(t, approvals, f)
+		awaiting, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+		require.NoError(t, err)
+		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+			_, _, err := e.svc.Cancel(e.ctx, e.id, &write.Key{Value: "c", Fingerprint: "c"}, e.tender, awaiting.ID, awaiting.RecordVersion)
+			return err
+		}}
+	}, nil, nil)
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		e := newDecisionEnvWith(t, approvals, f)
+		_, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+		require.NoError(t, err)
+		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+			_, _, err := e.take("withdraw", svcseal.TakeInput{Kind: sealing.KindWithdraw, Outcome: "withdraw"})
+			return err
+		}}
+	}, nil, nil)
+}
+
+func TestReadingDecisionsReturnsEveryStoreFailure(t *testing.T) {
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		e := newDecisionEnvWith(t, "", f)
+		got, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+		require.NoError(t, err)
+		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+			if _, err := e.svc.Get(e.ctx, e.id, e.tender, got.ID); err != nil {
+				return err
+			}
+			_, _, err := e.svc.List(e.ctx, e.id, e.tender, portseal.DecisionFilter{Limit: 5})
+			return err
+		}}
+	}, nil, nil)
+}
+
+// decisionKinds are decisions whose sealing moves a Stage of their own beside the Tender.
+var decisionKinds = []struct {
+	name    string
+	state   string
+	stage   string
+	input   svcseal.TakeInput
+	tender  string
+	stageTo string
+}{
+	{"a no-bid", "assessing", "bid_no_bid", svcseal.TakeInput{Kind: sealing.KindNoBid, Outcome: "no_bid"}, "declined", "no_bid"},
+	{"a withdrawal with a bid being prepared", "active", "bid_preparation", svcseal.TakeInput{Kind: sealing.KindWithdraw, Outcome: "withdraw"}, "withdrawn", "withdrawn"},
+	{"an approved strategy", "active", "tender_strategy", svcseal.TakeInput{Kind: sealing.KindStrategyApproval, Outcome: "approved"}, "active", "approved"},
+	{"a declined expression of interest", "assessing", "expression_of_interest", svcseal.TakeInput{Kind: sealing.KindEOIResponse, Outcome: "decline"}, "declined", "declined"},
+	{"a declined prequalification", "assessing", "prequalification", svcseal.TakeInput{Kind: sealing.KindPrequalificationPursue, Outcome: "decline"}, "declined", "declined"},
+}
+
+func TestSealedDecisionsMoveTheStageOfTheirKind(t *testing.T) {
+	for _, k := range decisionKinds {
+		t.Run(k.name, func(t *testing.T) {
+			e := newDecisionEnv(t, "")
+			setTenderState(t, e.tender, k.state)
+			stage := insertStage(t, e.id.TenantID, e.tender, k.stage, false)
+			got, _, err := e.take("d", k.input)
+			require.NoError(t, err)
+			assert.Equal(t, sealing.DecisionSealed, got.State)
+			assert.Equal(t, k.tender, tenderState(t, e.tender))
+			assert.Equal(t, k.stageTo, respStageState(t, stage), "the decision's own Stage moves to "+k.stageTo)
+		})
+	}
+}
+
+func TestSealingOtherDecisionKindsReturnsEveryStoreFailure(t *testing.T) {
+	for _, k := range decisionKinds {
+		t.Run(k.name, func(t *testing.T) {
+			sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+				e := newDecisionEnvWith(t, "", f)
+				setTenderState(t, e.tender, k.state)
+				insertStage(t, e.id.TenantID, e.tender, k.stage, false)
+				insertStage(t, e.id.TenantID, e.tender, "generic", false)
+				return failureScenario{writes: tenderWrites(t, e.tender), steps: true, run: func() error {
+					_, _, err := e.take("d", k.input)
+					return err
+				}}
+			}, map[string]string{
+				"steps": completeStepAbsorbs, "engine": completeStepAbsorbs, "seal.SetStepTask": completeStepAbsorbs,
+				"seal.SetStepCompleted": completeStepAbsorbs, "tenders.Stage#3": completeStepAbsorbs, "TenderStore.Stage": completeStepAbsorbs,
+			}, nil)
+		})
+	}
 }

@@ -435,3 +435,37 @@ func TestApprovalOfANativeFileLocksTheFileBesideTheSeal(t *testing.T) {
 	}
 	assert.Equal(t, 2, e.sealed.puts)
 }
+
+func TestDeliverableApprovalReturnsEveryStoreAndPeerFailure(t *testing.T) {
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		e := newApprovalEnv(t)
+		svc := faultyArtifacts(t, f, e.deps)
+		hash := ""
+		if live, err := e.deps.Store.Rendered(e.ctx, e.id.TenantID, e.deliverable); err == nil {
+			hash = live.RenderedHash
+		}
+		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+			_, _, err := svc.Approve(e.ctx, e.signer(), &write.Key{Value: "a", Fingerprint: "a"}, e.tender, e.deliverable,
+				svcseal.ApproveInput{ArtifactID: e.artifact, RenderedHash: hash})
+			return err
+		}}
+	}, nil, nil)
+}
+
+func TestReplayedDeliverableApprovalReturnsEveryStoreFailure(t *testing.T) {
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		e := newApprovalEnv(t)
+		first, _, err := e.approve(e.signer(), "a")
+		require.NoError(t, err)
+		svc := faultyArtifacts(t, f, e.deps)
+		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+			got, replayed, err := svc.Approve(e.ctx, e.signer(), &write.Key{Value: "a", Fingerprint: "a"}, e.tender, e.deliverable,
+				svcseal.ApproveInput{ArtifactID: e.artifact, RenderedHash: *first.Checks.RenderedHash})
+			if err == nil {
+				require.True(t, replayed, "the key was completed by the first approval")
+				require.Equal(t, first.Artifact.ID, got.Artifact.ID)
+			}
+			return err
+		}}
+	}, nil, nil)
+}
