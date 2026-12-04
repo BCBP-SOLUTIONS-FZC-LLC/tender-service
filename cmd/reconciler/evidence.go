@@ -86,3 +86,16 @@ func tenantCheckpoint(ctx context.Context, cfg *config.Config, m port.Metrics, l
 	log.Info("tenant checkpoint finished", map[string]any{"job": "tenant_checkpoint", "tenants": n})
 	return n, err
 }
+
+// partitionMaintenance creates the evidence log's monthly partitions ahead of time through the security-definer
+// function and reports the default partition's rows (§3.9, §15.2).
+func partitionMaintenance(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
+	integrity, _, closePool, err := openEvidencePool(ctx, cfg, log)
+	if err != nil {
+		return 0, err
+	}
+	defer closePool()
+	made, err := svcevidence.NewPartitions(integrity, m, log, partitionMonthsAhead).Run(ctx)
+	log.Info("partition maintenance finished", map[string]any{"job": "partition_maintenance", "created": made})
+	return made, err
+}

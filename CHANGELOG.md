@@ -90,3 +90,6 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - the `tenant_checkpoint` CronJob, which hashes every chain head of each tenant that has a chain in `chain_key` order (one `chain_key:last_seq:last_hash` line per head), anchors the hash with an RFC 3161 token whose message imprint is the hash itself, and then writes an `integrity_check` row with the hash, the chain count, the token's serial and the token;
   - a failed anchor writes no row and fails the run after the other tenants, so the last-success time goes stale; `..._checkpoint_anchors_total{outcome}` counts each anchor;
   - the timestamp client's `Anchor`, which stamps a digest as it is.
+- Evidence integrity, partition maintenance:
+  - the `partition_maintenance` CronJob, which calls `create_evidence_partitions(3)` as the loop role and creates only absent partitions;
+  - the schema function `evidence_default_partition_rows()`, a security-definer count of the default partition's rows that the loop role cannot read through the log's row-level security, and the gauge `..._evidence_default_partition_rows`, which the job sets on each run.
