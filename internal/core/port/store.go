@@ -29,6 +29,8 @@ type IdempotencyStore interface {
 	Lookup(ctx context.Context, tenantID uuid.UUID, key string) (*idempotency.Record, error)
 	// SetPending names the row an in-flight request acts on, so a reconciler can find it after a crash.
 	SetPending(ctx context.Context, tenantID uuid.UUID, key, resultType string, resultID uuid.UUID) error
+	// SetPendingRequest stores the encrypted request a repair of the row needs (§8.6).
+	SetPendingRequest(ctx context.Context, tenantID uuid.UUID, key, protected string) error
 	// Release deletes a key that has no result, so a retry with it runs from the start.
 	Release(ctx context.Context, tenantID uuid.UUID, key string) error
 }

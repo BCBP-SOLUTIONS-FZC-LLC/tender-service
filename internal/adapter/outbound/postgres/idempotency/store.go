@@ -66,7 +66,7 @@ func (s *Store) Lookup(ctx context.Context, tenantID uuid.UUID, key string) (*id
 }
 
 func record(row sqlcgen.GetIdempotencyKeyRow) *idempotency.Record {
-	rec := &idempotency.Record{Fingerprint: row.Fingerprint}
+	rec := &idempotency.Record{Fingerprint: row.Fingerprint, Pending: row.PendingProtected.String}
 	if row.LeaseUntil.Valid {
 		lease := row.LeaseUntil.Time
 		rec.LeaseUntil = &lease
@@ -127,6 +127,21 @@ func (s *Store) SetPending(ctx context.Context, tenantID uuid.UUID, key, resultT
 	})
 	if err != nil {
 		return fmt.Errorf("name idempotency key row: %w", err)
+	}
+	return nil
+}
+
+// SetPendingRequest stores the request a repair needs, in the caller's transaction.
+func (s *Store) SetPendingRequest(ctx context.Context, tenantID uuid.UUID, key, protected string) error {
+	tx, ok := postgres.TxFrom(ctx)
+	if !ok {
+		return postgres.ErrNoTx
+	}
+	err := sqlcgen.New(tx).SetIdempotencyKeyPendingRequest(ctx, sqlcgen.SetIdempotencyKeyPendingRequestParams{
+		PendingProtected: pgtype.Text{String: protected, Valid: true}, TenantID: tenantID, IdempotencyKey: key,
+	})
+	if err != nil {
+		return fmt.Errorf("store idempotency key request: %w", err)
 	}
 	return nil
 }

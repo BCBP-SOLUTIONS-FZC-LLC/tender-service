@@ -12,14 +12,14 @@ ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
 RETURNING idempotency_key;
 
 -- name: GetIdempotencyKeyForUpdate :one
-SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version
+SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version, pending_protected
 FROM idempotency_key
 WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key)
 FOR UPDATE;
 
 -- name: GetIdempotencyKey :one
 -- A keyed request reads its key before its checks, so a completed key replays whatever state the checks would see.
-SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version
+SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version, pending_protected
 FROM idempotency_key
 WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key);
 
@@ -43,10 +43,20 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency
 UPDATE idempotency_key SET result_type = sqlc.arg(result_type), result_id = sqlc.arg(result_id)
 WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key) AND response_status IS NULL;
 
+-- name: SetIdempotencyKeyPendingRequest :exec
+-- The request a repair needs, encrypted by the caller before the claim transaction (§8.6).
+UPDATE idempotency_key SET pending_protected = sqlc.arg(pending_protected)
+WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key) AND response_status IS NULL;
+
 -- name: ReleaseIdempotencyKey :exec
 -- A refused call-then-commit effect gives its key back, so a retry runs from the start (§7.4.2 step 18, §7.4.4 step 6).
 DELETE FROM idempotency_key
 WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key) AND response_status IS NULL;
+
+-- name: ClaimStaleApprovalAttempts :many
+-- The approval reconciler's claim (§4.4.6): call-then-commit rows whose lease passed with no response, across tenants.
+SELECT tenant_id::uuid AS tenant_id, idempotency_key::text AS idempotency_key, result_type::text AS result_type, result_id::uuid AS result_id
+FROM claim_stale_approval_attempts(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
 
 -- name: DeleteExpiredIdempotencyKeys :execrows
 -- Pruning job (§15.2), retention purge role across tenants. A connector submission with no response stays

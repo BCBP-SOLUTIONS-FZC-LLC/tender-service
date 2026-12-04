@@ -89,6 +89,18 @@ func (mr *MockMetricsMockRecorder) DocumentRecorded(d any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DocumentRecorded", reflect.TypeOf((*MockMetrics)(nil).DocumentRecorded), d)
 }
 
+// DurabilityRun mocks base method.
+func (m *MockMetrics) DurabilityRun(shard int, mismatches map[string]int, orphans int, finished bool) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "DurabilityRun", shard, mismatches, orphans, finished)
+}
+
+// DurabilityRun indicates an expected call of DurabilityRun.
+func (mr *MockMetricsMockRecorder) DurabilityRun(shard, mismatches, orphans, finished any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DurabilityRun", reflect.TypeOf((*MockMetrics)(nil).DurabilityRun), shard, mismatches, orphans, finished)
+}
+
 // EvidenceAppend mocks base method.
 func (m *MockMetrics) EvidenceAppend(chain string) {
 	m.ctrl.T.Helper()

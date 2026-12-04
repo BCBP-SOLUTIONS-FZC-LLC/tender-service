@@ -36,6 +36,7 @@ type Metrics struct {
 	interval, staleAfter                                                                *gincommon.GaugeVec
 	loops                                                                               bool
 	integrityMetrics
+	durability *durabilityGauges
 
 	mu    sync.Mutex
 	types map[string]bool
@@ -103,6 +104,10 @@ func New(reg gincommon.Registerer, jobLabel string) (*Metrics, error) {
 	}
 	m.integrityMetrics, err = newIntegrityMetrics(reg)
 	add(err)
+	if !m.loops {
+		m.durability, err = newDurabilityGauges(reg)
+		add(err)
+	}
 	return m, errors.Join(errs...)
 }
 

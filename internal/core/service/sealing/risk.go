@@ -198,6 +198,29 @@ func (r *Risk) RiskRecompute(ctx context.Context, tenantID, tenderID uuid.UUID) 
 	return false, nil
 }
 
+// RiskPass is one run of the risk reconciler: it claims Assessing Tenders and computes each as the automatic computation
+// does (§7.4.20 step 13). It answers the versions inserted. A Tender that fails keeps the run's error and leaves the
+// rest of the batch to be processed.
+func (r *Risk) RiskPass(ctx context.Context, batch int, lease time.Duration) (int, error) {
+	refs, err := r.d.Store.ClaimRiskChecks(ctx, lease, batch)
+	if err != nil {
+		return 0, err
+	}
+	inserted := 0
+	var failed error
+	for _, ref := range refs {
+		ok, err := r.RiskRecompute(ctx, ref.TenantID, ref.ID)
+		if err != nil {
+			failed = errors.Join(failed, err)
+			continue
+		}
+		if ok {
+			inserted++
+		}
+	}
+	return inserted, failed
+}
+
 // riskRead is what a computation read before its transaction (§7.4.20 steps 3 to 7).
 type riskRead struct {
 	tenantID uuid.UUID

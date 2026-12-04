@@ -130,3 +130,41 @@ func (mr *MockFailureStoreMockRecorder) RestrictedTenders(ctx, tenantID, ids any
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RestrictedTenders", reflect.TypeOf((*MockFailureStore)(nil).RestrictedTenders), ctx, tenantID, ids)
 }
+
+// MockDecisionStepReplay is a mock of DecisionStepReplay interface.
+type MockDecisionStepReplay struct {
+	ctrl     *gomock.Controller
+	recorder *MockDecisionStepReplayMockRecorder
+	isgomock struct{}
+}
+
+// MockDecisionStepReplayMockRecorder is the mock recorder for MockDecisionStepReplay.
+type MockDecisionStepReplayMockRecorder struct {
+	mock *MockDecisionStepReplay
+}
+
+// NewMockDecisionStepReplay creates a new mock instance.
+func NewMockDecisionStepReplay(ctrl *gomock.Controller) *MockDecisionStepReplay {
+	mock := &MockDecisionStepReplay{ctrl: ctrl}
+	mock.recorder = &MockDecisionStepReplayMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockDecisionStepReplay) EXPECT() *MockDecisionStepReplayMockRecorder {
+	return m.recorder
+}
+
+// ReplayStep mocks base method.
+func (m *MockDecisionStepReplay) ReplayStep(ctx context.Context, tenantID, decisionID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ReplayStep", ctx, tenantID, decisionID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ReplayStep indicates an expected call of ReplayStep.
+func (mr *MockDecisionStepReplayMockRecorder) ReplayStep(ctx, tenantID, decisionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReplayStep", reflect.TypeOf((*MockDecisionStepReplay)(nil).ReplayStep), ctx, tenantID, decisionID)
+}

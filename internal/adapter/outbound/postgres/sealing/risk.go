@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -148,6 +149,20 @@ func (s *Store) OutcomeTenders(ctx context.Context, tenantID, clientID uuid.UUID
 		}
 		return err
 	})
+	return out, err
+}
+
+func (s *Store) ClaimRiskChecks(ctx context.Context, lease time.Duration, batch int) ([]portseal.Ref, error) {
+	var rows []sqlcgen.ClaimRiskChecksRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ClaimRiskChecks(ctx, sqlcgen.ClaimRiskChecksParams{Batch: int32(batch), LeaseSeconds: int32(lease / time.Second)}) //nolint:gosec // a batch size and a lease of minutes
+		return e
+	})
+	out := make([]portseal.Ref, len(rows))
+	for i, r := range rows {
+		out[i] = portseal.Ref{TenantID: r.TenantID, ID: r.TenderID}
+	}
 	return out, err
 }
 

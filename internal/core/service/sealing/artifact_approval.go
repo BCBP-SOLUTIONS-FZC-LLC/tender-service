@@ -254,6 +254,13 @@ func (s *ArtifactService) seal(ctx context.Context, id identity.Identity, r read
 	if err != nil {
 		return sealing.ArtifactSeal{}, nil, err
 	}
+	return s.sealWith(ctx, id, r, versions)
+}
+
+// sealWith is seal with the content versions already read.
+func (s *ArtifactService) sealWith(ctx context.Context, id identity.Identity, r ready, versions map[uuid.UUID]authoring.ContentVersion,
+) (sealing.ArtifactSeal, []uuid.UUID, error) {
+	var err error
 	seal := sealing.ArtifactSeal{
 		ObjectKey: sealing.SealedKey(id.TenantID, r.artifact.ID), ApproverID: id.UserID, DepartmentID: r.d.OwningDepartmentID, AuthTime: r.authTime,
 	}

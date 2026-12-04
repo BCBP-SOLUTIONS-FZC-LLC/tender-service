@@ -38,6 +38,12 @@ type DecisionFilter struct {
 	Limit int
 }
 
+// Ref names a claimed item with its tenant.
+type Ref struct {
+	TenantID uuid.UUID
+	ID       uuid.UUID
+}
+
 // DecisionStore holds the decision records and their approval slots (§3.6). A missing row answers sealing.ErrNotFound.
 type DecisionStore interface {
 	// InsertDecision inserts the decision and its slots; a second live bid or no-bid decision answers
@@ -64,6 +70,9 @@ type DecisionStore interface {
 	SetStepCompleted(ctx context.Context, tenantID, id uuid.UUID, at time.Time) error
 	// SetStepTask stores the id of the open task the decider completes; it is set once and a later id is ignored.
 	SetStepTask(ctx context.Context, tenantID, id, taskID uuid.UUID) error
+	// ClaimStepRetries takes the sealed decisions whose step completion is not confirmed, across tenants, and holds each
+	// for the lease (§7.4.9 step 8).
+	ClaimStepRetries(ctx context.Context, lease time.Duration, batch int) ([]Ref, error)
 	// WaitingOnMe reads a page of the open slots the caller matches, oldest decision first; After is the last item of
 	// the previous page.
 	WaitingOnMe(ctx context.Context, tenantID uuid.UUID, roles []string, departments map[uuid.UUID]string, after *sealing.WaitingItem,

@@ -22,6 +22,9 @@ type Metrics interface {
 	CheckpointAnchor(outcome string)
 	// EvidenceDefaultPartitionRows sets the rows found in the default partition of the evidence log (§13.4).
 	EvidenceDefaultPartitionRows(rows int)
+	// DurabilityRun sets the gauges of one durability reconciler run for its shard: the mismatches by check, the orphan
+	// sealed objects, and the shard's last success when the run read every tenant (§7.4.14 step 12).
+	DurabilityRun(shard int, mismatches map[string]int, orphans int, finished bool)
 	// JobRun records one pass of a loop or one CronJob run under name.
 	JobRun(name string, r JobRun)
 }
@@ -65,6 +68,7 @@ func (NopMetrics) InboundUnmatched(string)           {}
 func (NopMetrics) InboundUnknownType(string, string) {}
 func (NopMetrics) JobRun(string, JobRun)             {}
 
-func (NopMetrics) ChainVerificationBroken(string, int) {}
-func (NopMetrics) CheckpointAnchor(string)             {}
-func (NopMetrics) EvidenceDefaultPartitionRows(int)    {}
+func (NopMetrics) ChainVerificationBroken(string, int)          {}
+func (NopMetrics) CheckpointAnchor(string)                      {}
+func (NopMetrics) EvidenceDefaultPartitionRows(int)             {}
+func (NopMetrics) DurabilityRun(int, map[string]int, int, bool) {}

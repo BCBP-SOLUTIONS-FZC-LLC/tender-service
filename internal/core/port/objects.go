@@ -53,3 +53,15 @@ type SealedObjects interface {
 	GetSealed(ctx context.Context, key string) ([]byte, map[string]string, error)
 	HeadSealed(ctx context.Context, key string) (SealedInfo, error)
 }
+
+// SealedObject is one object of a listing of the artifact bucket.
+type SealedObject struct {
+	Key        string
+	ModifiedAt time.Time
+}
+
+// SealedListing lists the artifact bucket by key prefix, in key order, until fn returns an error. The durability
+// reconciler reads it for the orphan count (LLD §7.4.14 step 13).
+type SealedListing interface {
+	ListSealed(ctx context.Context, prefix string, fn func(SealedObject) error) error
+}

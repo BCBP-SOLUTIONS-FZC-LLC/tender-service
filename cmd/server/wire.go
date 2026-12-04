@@ -163,6 +163,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		LockYears:   int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline,
 	})
 	tenders.WithDecisions(decisions)
+	lifecycle.Failures.WithDecisionSteps(decisions)
 	lifecycle.Reject = decisions.Reject
 	responses := svcseal.NewResponses(svcseal.ResponseDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Refs: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), Moves: tenders, Reader: client,

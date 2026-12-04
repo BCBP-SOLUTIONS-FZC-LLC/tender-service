@@ -5,14 +5,20 @@ package postgres_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 )
 
@@ -199,4 +205,134 @@ func TestStepCompletionByAnotherPersonEndsOrWaits(t *testing.T) {
 			}
 		})
 	}
+}
+
+// decisionStepJob is the decision step job of §7.4.9 step 8 on the loop role with the env's engine.
+func decisionStepJob(t *testing.T, e *decisionEnv) *svcseal.Decisions {
+	t.Helper()
+	loop := tenantPool(t, postgres.RoleLoop)
+	store := pglc.NewStore(loop)
+	return svcseal.NewDecisions(svcseal.DecisionDeps{
+		Tx: postgres.NewTransactor(loop), Store: pgseal.NewStore(loop), Tenders: svclc.NewLockGate(store), Engine: e.engine, Steps: e.engine,
+		Failures: svclc.NewRecorder(store, pgevidence.NewLog(), "decision_step"),
+	})
+}
+
+// sealedLongAgo makes a sealed decision a claimable item of the job: sealed the given age ago with no lease. Every
+// other open decision is parked for a day, because the claim reads all tenants.
+func sealedLongAgo(t *testing.T, decision uuid.UUID, age time.Duration) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := admin(t).Begin(ctx)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `SET LOCAL session_replication_role = replica`)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `UPDATE decision_record SET step_lease_until = now() + interval '1 day' WHERE id <> $1 AND step_completed_at IS NULL`, decision)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `UPDATE decision_record SET sealed_at = now() - make_interval(secs => $2), step_lease_until = NULL WHERE id = $1`, decision, age.Seconds())
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(ctx))
+}
+
+// unconfirmedDecision takes a bid decision whose step completion the engine did not confirm, then lets the engine answer.
+func unconfirmedDecision(t *testing.T, e *decisionEnv, age time.Duration) (svcseal.Decision, portlc.Step) {
+	t.Helper()
+	stage, step := openDecisionStep(t, e)
+	e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+	got, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", StageID: &stage, StepKey: new("BidDecision")})
+	require.NoError(t, err)
+	require.Nil(t, got.StepCompletedAt)
+	e.engine.completeErr = nil
+	sealedLongAgo(t, got.ID, age)
+	return got, step
+}
+
+func TestDecisionStepJobCompletesTheStepWithTheDeciderIdentity(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	d, step := unconfirmedDecision(t, e, time.Minute)
+	job := decisionStepJob(t, e)
+
+	n, err := job.StepsPass(context.Background(), 100, time.Minute)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "a sealed decision older than 30 seconds is claimed and completed (§7.4.9 step 8)")
+	assert.Equal(t, e.id.UserID, e.engine.completed[step.ID], "the job sends the decider's identity")
+	got, err := e.svc.Get(e.ctx, e.id, e.tender, d.ID)
+	require.NoError(t, err)
+	assert.NotNil(t, got.StepCompletedAt)
+	assert.Equal(t, sealing.DecisionSealed, got.State, "the step completion time is the only write on a sealed decision (§7.4.9 step 11)")
+
+	n, err = job.StepsPass(context.Background(), 100, time.Minute)
+	require.NoError(t, err)
+	assert.Zero(t, n, "a completed decision is not claimed again")
+}
+
+func TestDecisionStepJobLeavesAFreshOrLeasedDecision(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	d, step := unconfirmedDecision(t, e, 5*time.Second)
+	job := decisionStepJob(t, e)
+
+	n, err := job.StepsPass(context.Background(), 100, time.Minute)
+	require.NoError(t, err)
+	assert.Zero(t, n, "a decision sealed less than 30 seconds ago is left to the inline attempt")
+	assert.NotContains(t, e.engine.completed, step.ID)
+
+	sealedLongAgo(t, d.ID, time.Minute)
+	e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+	n, err = job.StepsPass(context.Background(), 100, time.Hour)
+	require.NoError(t, err)
+	assert.Zero(t, n, "an unavailable engine leaves the decision for the next attempt (§7.4.9 step 7)")
+	assert.Empty(t, stepFailures(t, e.tender))
+
+	e.engine.completeErr = nil
+	n, err = job.StepsPass(context.Background(), 100, time.Hour)
+	require.NoError(t, err)
+	assert.Zero(t, n, "the claim holds the decision until its lease passes")
+	assert.NotContains(t, e.engine.completed, step.ID)
+}
+
+func TestDecisionStepJobEndsTheRetriesAfterTwentyFourHours(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	_, step := unconfirmedDecision(t, e, 25*time.Hour)
+	e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+	job := decisionStepJob(t, e)
+
+	n, err := job.StepsPass(context.Background(), 100, time.Second)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	assert.Equal(t, []string{"RETRY_WINDOW_ELAPSED"}, stepFailures(t, e.tender), "a decision incomplete 24 hours after its seal gets the record (§7.4.9 step 9)")
+
+	e.engine.completeErr = nil
+	_, err = admin(t).Exec(context.Background(), `UPDATE decision_record SET step_lease_until = NULL WHERE tender_id = $1`, e.tender)
+	require.NoError(t, err)
+	n, err = job.StepsPass(context.Background(), 100, time.Second)
+	require.NoError(t, err)
+	assert.Zero(t, n, "the job skips the decision from then on")
+	assert.NotContains(t, e.engine.completed, step.ID)
+	assert.Len(t, stepFailures(t, e.tender), 1)
+}
+
+func TestDecisionStepJobCompletesALateDecisionWhenTheEngineAnswers(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	_, step := unconfirmedDecision(t, e, 25*time.Hour)
+
+	n, err := decisionStepJob(t, e).StepsPass(context.Background(), 100, time.Minute)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "the last attempt before the window ends still completes the step")
+	assert.Equal(t, e.id.UserID, e.engine.completed[step.ID])
+	assert.Empty(t, stepFailures(t, e.tender))
+}
+
+func TestDecisionStepJobRecordsARefusalOnce(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	unconfirmedDecision(t, e, time.Minute)
+	e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineInvalidState, Code: "INVALID_TASK_STATE"}
+	job := decisionStepJob(t, e)
+
+	_, err := job.StepsPass(context.Background(), 100, time.Second)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE decision_record SET step_lease_until = NULL WHERE tender_id = $1`, e.tender)
+	require.NoError(t, err)
+	_, err = job.StepsPass(context.Background(), 100, time.Second)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"INVALID_TASK_STATE"}, stepFailures(t, e.tender), "a refusal no retry can change stops the retries (§7.4.9 step 6)")
 }

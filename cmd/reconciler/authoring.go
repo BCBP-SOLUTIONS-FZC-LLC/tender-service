@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/engine"
@@ -26,6 +27,8 @@ const (
 	alignmentLease = time.Hour
 	runsLease      = 4 * time.Minute
 	runsInterval   = 5 * time.Minute
+	// stepsLease is the run's deadline, so a decision is attempted once a minute (§7.4.9 step 8).
+	stepsLease = 50 * time.Second
 )
 
 // authoringAlignment aligns the Deliverables whose instance's live step is earlier than their state (§7.3.26 item 7).
@@ -87,7 +90,7 @@ func authoringRuns(ctx context.Context, cfg *config.Config, m port.Metrics, log 
 }
 
 // decisionStep repeats the participation task completions whose answer committed but whose completion was not
-// confirmed (§7.3.29 step 13). The decision part of §7.4.9 arrives with the Sealing module.
+// confirmed (§7.3.29 step 13) and the step completions of sealed decisions (§7.4.9 step 8).
 func decisionStep(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
 	pool, err := postgres.Open(ctx, postgres.PoolSpec{
 		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
@@ -102,13 +105,18 @@ func decisionStep(ctx context.Context, cfg *config.Config, m port.Metrics, log p
 		Tx: postgres.NewTransactor(pool), Store: store, Reads: store, Tenders: svclc.NewLockGate(lcStore), Engine: client, Steps: client,
 		Evidence: evidence, Outbox: postgres.NewOutbox(),
 	})
+	decisions := svcseal.NewDecisions(svcseal.DecisionDeps{
+		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: svclc.NewLockGate(lcStore), Engine: client, Steps: client,
+		Failures: svclc.NewRecorder(lcStore, evidence, "decision_step"),
+	})
 	batch := int(cfg.Database.ReconcilerBatch)
 	if batch <= 0 {
 		batch = alignmentBatch
 	}
-	n, err := svc.ParticipationStepsPass(ctx, batch, runsLease)
-	log.Info("decision step finished", map[string]any{"job": "decision_step", "completed": n})
-	return n, err
+	questions, qerr := svc.ParticipationStepsPass(ctx, batch, runsLease)
+	completed, derr := decisions.StepsPass(ctx, batch, stepsLease)
+	log.Info("decision step finished", map[string]any{"job": "decision_step", "completed": questions, "decisions": completed})
+	return questions + completed, errors.Join(qerr, derr)
 }
 
 // projectionWindow is one hourly run of authoring_projection with its one-hour overlap (§7.3.26 item 1).

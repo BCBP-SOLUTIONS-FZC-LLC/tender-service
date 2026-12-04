@@ -235,6 +235,20 @@ func (mr *MockIdempotencyStoreMockRecorder) SetPending(ctx, tenantID, key, resul
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetPending", reflect.TypeOf((*MockIdempotencyStore)(nil).SetPending), ctx, tenantID, key, resultType, resultID)
 }
 
+// SetPendingRequest mocks base method.
+func (m *MockIdempotencyStore) SetPendingRequest(ctx context.Context, tenantID uuid.UUID, key, protected string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetPendingRequest", ctx, tenantID, key, protected)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetPendingRequest indicates an expected call of SetPendingRequest.
+func (mr *MockIdempotencyStoreMockRecorder) SetPendingRequest(ctx, tenantID, key, protected any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetPendingRequest", reflect.TypeOf((*MockIdempotencyStore)(nil).SetPendingRequest), ctx, tenantID, key, protected)
+}
+
 // TakeOver mocks base method.
 func (m *MockIdempotencyStore) TakeOver(ctx context.Context, tenantID uuid.UUID, key string, leaseUntil time.Time) error {
 	m.ctrl.T.Helper()

@@ -18,7 +18,10 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
-var _ port.SealedObjects = (*Sealed)(nil)
+var (
+	_ port.SealedObjects = (*Sealed)(nil)
+	_ port.SealedListing = (*Sealed)(nil)
+)
 
 // Sealed is the artifact bucket, whose objects are written once under a compliance-mode object lock (LLD §7.4.13 step 14).
 type Sealed struct {
@@ -77,6 +80,31 @@ func (s *Sealed) HeadSealed(ctx context.Context, key string) (port.SealedInfo, e
 		Compliance:  out.ObjectLockMode == types.ObjectLockModeCompliance,
 		Metadata:    out.Metadata,
 	}, nil
+}
+
+// ListSealed reads the objects under the prefix a page at a time, each page under the call timeout, and hands them to fn in
+// key order.
+func (s *Sealed) ListSealed(ctx context.Context, prefix string, fn func(port.SealedObject) error) error {
+	pages := s3.NewListObjectsV2Paginator(s.client, &s3.ListObjectsV2Input{Bucket: &s.bucket, Prefix: &prefix})
+	for pages.HasMorePages() {
+		page, err := s.listPage(ctx, pages)
+		if err != nil {
+			return err
+		}
+		for _, o := range page.Contents {
+			if err := fn(port.SealedObject{Key: aws.ToString(o.Key), ModifiedAt: aws.ToTime(o.LastModified)}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Sealed) listPage(ctx context.Context, pages *s3.ListObjectsV2Paginator) (*s3.ListObjectsV2Output, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	page, err := pages.NextPage(ctx)
+	return page, classify(err)
 }
 
 func isPreconditionFailed(err error) bool {

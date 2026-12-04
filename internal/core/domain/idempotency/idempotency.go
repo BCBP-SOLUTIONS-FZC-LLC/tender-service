@@ -36,6 +36,8 @@ type Record struct {
 	Fingerprint string
 	Result      *Result
 	LeaseUntil  *time.Time
+	// Pending is the ciphertext of the request a repair needs, set at the claim of a call-then-commit request.
+	Pending string
 }
 
 type Outcome int

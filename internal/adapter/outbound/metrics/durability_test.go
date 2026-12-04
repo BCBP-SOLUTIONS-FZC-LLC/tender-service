@@ -1,0 +1,57 @@
+package metrics
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestDurabilityRunSetsTheGaugesOfItsShard(t *testing.T) {
+	m, err := New(prometheus.NewRegistry(), LabelCronJob)
+	require.NoError(t, err)
+	_, ok := m.Shard()
+	assert.False(t, ok, "a run that reported no shard pushes under the cronjob group alone")
+
+	m.DurabilityRun(7, map[string]int{"checksum": 2}, 3, true)
+	assert.InDelta(t, 2, testutil.ToFloat64(m.durability.mismatches.WithLabelValues("checksum")), 0)
+	assert.InDelta(t, 0, testutil.ToFloat64(m.durability.mismatches.WithLabelValues("no_entry")), 0, "a check found clean reads zero")
+	assert.InDelta(t, 3, testutil.ToFloat64(m.durability.orphans.WithLabelValues()), 0)
+	assert.Positive(t, testutil.ToFloat64(m.durability.shardSuccess.WithLabelValues()))
+	shard, ok := m.Shard()
+	assert.True(t, ok)
+	assert.Equal(t, 7, shard)
+
+	before := testutil.ToFloat64(m.durability.shardSuccess.WithLabelValues())
+	m.DurabilityRun(8, nil, 0, false)
+	assert.InDelta(t, before, testutil.ToFloat64(m.durability.shardSuccess.WithLabelValues()), 0, "an unfinished run keeps the last success")
+	assert.InDelta(t, 0, testutil.ToFloat64(m.durability.orphans.WithLabelValues()), 0)
+}
+
+func TestLoopMetricsHaveNoDurabilityGauges(t *testing.T) {
+	m, err := New(prometheus.NewRegistry(), LabelWorkload)
+	require.NoError(t, err)
+	m.DurabilityRun(1, nil, 0, true)
+	_, ok := m.Shard()
+	assert.False(t, ok)
+}
+
+func TestPushShardGroupsByCronJobAndShard(t *testing.T) {
+	var path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	reg := prometheus.NewRegistry()
+	m, err := New(reg, LabelCronJob)
+	require.NoError(t, err)
+	m.DurabilityRun(5, nil, 0, true)
+	require.NoError(t, PushShard(context.Background(), srv.URL, "durability_reconciler", 5, reg))
+	assert.Equal(t, "/metrics/job/tender-service-reconciler/cronjob/durability_reconciler/shard/5", path)
+}

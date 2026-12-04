@@ -98,9 +98,14 @@ func (s *Grants) Grant(ctx context.Context, id identity.Identity, key *write.Key
 	if err != nil {
 		return lifecycle.AccessGrant{}, false, err
 	}
+	protected, err := s.sealRequest(ctx, id, requestOf(kindGrant, tenderID, id, g))
+	if err != nil {
+		return lifecycle.AccessGrant{}, false, err
+	}
 	var minted lifecycle.AccessGrant
 	_, replayed, err := s.writes.Remote(ctx, id.TenantID, key, write.Remote{
-		Lease: s.lease,
+		Lease:   s.lease,
+		Pending: &write.Pending{Type: resultGrant, ID: g.UserID, Protected: protected},
 		Claimed: func(ctx context.Context) error {
 			if err := lockTender(ctx, s.store, id.TenantID, tenderID); err != nil {
 				return err
@@ -140,26 +145,16 @@ func (s *Grants) Revoke(ctx context.Context, id identity.Identity, key *write.Ke
 	if err != nil {
 		return false, err
 	}
+	protected, err := s.sealRequest(ctx, id, grantRequest{Kind: kindRevoke, TenderID: tenderID, UserID: userID, Actor: newActor(id)})
+	if err != nil {
+		return false, err
+	}
 	_, replayed, err := s.writes.Remote(ctx, id.TenantID, key, write.Remote{
-		Lease: s.lease,
-		Call:  func(ctx context.Context, repeat bool) error { return s.revoke(ctx, id, tenderID, userID, repeat) },
+		Lease:   s.lease,
+		Pending: &write.Pending{Type: resultRevoke, ID: userID, Protected: protected},
+		Call:    func(ctx context.Context, repeat bool) error { return s.revoke(ctx, id, tenderID, userID, repeat) },
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
-			if err := lockTender(ctx, s.store, id.TenantID, tenderID); err != nil {
-				return idempotency.Result{}, err
-			}
-			if _, err := s.append(ctx, id, s.newID(), tenderID, lifecycle.EntryGrantRevoked,
-				map[string]any{"tender_id": tenderID, "user_id": userID}, nil); err != nil {
-				return idempotency.Result{}, err
-			}
-			events, err := grantRequiredEvents(ctx, s.store, id.TenantID, tenderID, steps, map[uuid.UUID]bool{userID: true}, "grant_revoked")
-			if err != nil {
-				return idempotency.Result{}, err
-			}
-			events = append(events, port.Event{
-				Type: lifecycle.EventAccessRevoked, TenantID: id.TenantID, OrderingKey: tenderID, Subject: tenderID.String(),
-				Payload: map[string]any{"tender_id": tenderID, "user_id": userID, "revoked_by": id.UserID},
-			})
-			return idempotency.Result{Status: 204, Type: resultRevoke, ID: userID}, s.outbox.Enqueue(ctx, events...)
+			return s.revoked(ctx, id, tenderID, userID, steps)
 		},
 	})
 	if err != nil || replayed {
@@ -168,6 +163,27 @@ func (s *Grants) Revoke(ctx context.Context, id identity.Identity, key *write.Ke
 	setSecurityEpoch(ctx, s.cache, s.now(), id.TenantID, tenderID)
 	s.cache.Delete(ctx, DashboardKey(id.TenantID, userID))
 	return false, nil
+}
+
+// revoked is the second transaction of a revoke: the entry, the events for the holder's open steps and the revoke event
+// (§7.1.29 steps 8 and 9).
+func (s *Grants) revoked(ctx context.Context, id identity.Identity, tenderID, userID uuid.UUID, steps []portlc.Step) (idempotency.Result, error) {
+	if err := lockTender(ctx, s.store, id.TenantID, tenderID); err != nil {
+		return idempotency.Result{}, err
+	}
+	if _, err := s.append(ctx, id, s.newID(), tenderID, lifecycle.EntryGrantRevoked,
+		map[string]any{"tender_id": tenderID, "user_id": userID}, nil); err != nil {
+		return idempotency.Result{}, err
+	}
+	events, err := grantRequiredEvents(ctx, s.store, id.TenantID, tenderID, steps, map[uuid.UUID]bool{userID: true}, "grant_revoked")
+	if err != nil {
+		return idempotency.Result{}, err
+	}
+	events = append(events, port.Event{
+		Type: lifecycle.EventAccessRevoked, TenantID: id.TenantID, OrderingKey: tenderID, Subject: tenderID.String(),
+		Payload: map[string]any{"tender_id": tenderID, "user_id": userID, "revoked_by": id.UserID},
+	})
+	return idempotency.Result{Status: 204, Type: resultRevoke, ID: userID}, s.outbox.Enqueue(ctx, events...)
 }
 
 // mint calls the grant route. A duplicate of the same level is the grant

@@ -103,7 +103,11 @@ func (r *Restriction) Restrict(ctx context.Context, id identity.Identity, key *w
 	}
 	texts := make([]*evidence.Text, len(retained))
 	entryIDs := make([]uuid.UUID, len(retained))
+	pending := make([]string, len(retained))
 	for i, g := range retained {
+		if pending[i], err = r.grants.sealRequest(ctx, id, requestOf(kindRetained, tenderID, id, g)); err != nil {
+			return RestrictionResult{}, false, err
+		}
 		entryIDs[i] = r.grants.newID()
 		if g.Reason != nil {
 			if texts[i], err = write.EntryText(ctx, r.grants.crypto, id, entryIDs[i], map[string]string{"reason": *g.Reason}); err != nil {
@@ -117,7 +121,7 @@ func (r *Restriction) Restrict(ctx context.Context, id identity.Identity, key *w
 		Call:  func(context.Context, bool) error { return nil },
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
 			var err error
-			applied, err = r.apply(ctx, id, key, tenderID, retained, entryIDs, texts, steps)
+			applied, err = r.apply(ctx, id, key, tenderID, retained, entryIDs, texts, pending, steps)
 			return idempotency.Result{Status: 200, Type: resultTender, ID: tenderID}, err
 		},
 	})
@@ -150,7 +154,7 @@ func (r *Restriction) Restrict(ctx context.Context, id identity.Identity, key *w
 // apply is the restricting transaction (§7.1.27 steps 4 to 8). A Tender
 // already restricted matches no row and mints no grant.
 func (r *Restriction) apply(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID,
-	retained []lifecycle.AccessGrant, entryIDs []uuid.UUID, texts []*evidence.Text, steps []portlc.Step,
+	retained []lifecycle.AccessGrant, entryIDs []uuid.UUID, texts []*evidence.Text, pending []string, steps []portlc.Step,
 ) (bool, error) {
 	g := r.grants
 	before, err := r.tenders.lock(ctx, id.TenantID, tenderID)
@@ -177,7 +181,14 @@ func (r *Restriction) apply(ctx context.Context, id identity.Identity, key *writ
 		if err := g.appendGrantRequested(ctx, id, entryIDs[i], tenderID, grant, texts[i]); err != nil {
 			return false, err
 		}
-		if _, err := r.keys.Claim(ctx, id.TenantID, grantKey(key, grant.UserID), key.Fingerprint, &lease); err != nil {
+		row := grantKey(key, grant.UserID)
+		if _, err := r.keys.Claim(ctx, id.TenantID, row, key.Fingerprint, &lease); err != nil {
+			return false, err
+		}
+		if err := r.keys.SetPending(ctx, id.TenantID, row, resultGrant, grant.UserID); err != nil {
+			return false, err
+		}
+		if err := r.keys.SetPendingRequest(ctx, id.TenantID, row, pending[i]); err != nil {
 			return false, err
 		}
 	}

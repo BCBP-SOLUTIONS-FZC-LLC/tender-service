@@ -61,6 +61,7 @@ func TestRestriction(t *testing.T) {
 	writes := write.NewRunner(tx, keys)
 	log := pgevidence.NewLog()
 	crypto := mocks.NewMockEncrypter(ctrl)
+	crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("vault:v1:request", nil).AnyTimes()
 	tenders := svclc.NewTenders(standing, store, log, postgres.NewOutbox(), writes, crypto)
 	grantSvc := svclc.NewGrants(svclc.GrantDeps{
 		Store: store, ACL: acl, Engine: engine, Writes: writes, Tx: tx, Evidence: log, Outbox: postgres.NewOutbox(),

@@ -12,6 +12,7 @@ package sealingmocks
 import (
 	context "context"
 	reflect "reflect"
+	time "time"
 
 	sealing "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	sealing0 "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
@@ -56,6 +57,21 @@ func (m *MockRiskStore) ActiveDeviations(ctx context.Context, tenantID, tenderID
 func (mr *MockRiskStoreMockRecorder) ActiveDeviations(ctx, tenantID, tenderID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ActiveDeviations", reflect.TypeOf((*MockRiskStore)(nil).ActiveDeviations), ctx, tenantID, tenderID)
+}
+
+// ClaimRiskChecks mocks base method.
+func (m *MockRiskStore) ClaimRiskChecks(ctx context.Context, lease time.Duration, batch int) ([]sealing0.Ref, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClaimRiskChecks", ctx, lease, batch)
+	ret0, _ := ret[0].([]sealing0.Ref)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClaimRiskChecks indicates an expected call of ClaimRiskChecks.
+func (mr *MockRiskStoreMockRecorder) ClaimRiskChecks(ctx, lease, batch any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimRiskChecks", reflect.TypeOf((*MockRiskStore)(nil).ClaimRiskChecks), ctx, lease, batch)
 }
 
 // ContractPositions mocks base method.

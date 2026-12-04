@@ -13,6 +13,49 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimStaleApprovalAttempts = `-- name: ClaimStaleApprovalAttempts :many
+SELECT tenant_id::uuid AS tenant_id, idempotency_key::text AS idempotency_key, result_type::text AS result_type, result_id::uuid AS result_id
+FROM claim_stale_approval_attempts($1::int, make_interval(secs => $2::int))
+`
+
+type ClaimStaleApprovalAttemptsParams struct {
+	Batch        int32 `db:"batch"`
+	LeaseSeconds int32 `db:"lease_seconds"`
+}
+
+type ClaimStaleApprovalAttemptsRow struct {
+	TenantID       uuid.UUID `db:"tenant_id"`
+	IdempotencyKey string    `db:"idempotency_key"`
+	ResultType     string    `db:"result_type"`
+	ResultID       uuid.UUID `db:"result_id"`
+}
+
+// The approval reconciler's claim (§4.4.6): call-then-commit rows whose lease passed with no response, across tenants.
+func (q *Queries) ClaimStaleApprovalAttempts(ctx context.Context, arg ClaimStaleApprovalAttemptsParams) ([]ClaimStaleApprovalAttemptsRow, error) {
+	rows, err := q.db.Query(ctx, claimStaleApprovalAttempts, arg.Batch, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimStaleApprovalAttemptsRow{}
+	for rows.Next() {
+		var i ClaimStaleApprovalAttemptsRow
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.IdempotencyKey,
+			&i.ResultType,
+			&i.ResultID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const completeIdempotencyKey = `-- name: CompleteIdempotencyKey :execrows
 UPDATE idempotency_key
 SET response_status = $1, result_type = $2,
@@ -63,7 +106,7 @@ func (q *Queries) DeleteExpiredIdempotencyKeys(ctx context.Context, batchLimit i
 }
 
 const getIdempotencyKey = `-- name: GetIdempotencyKey :one
-SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version
+SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version, pending_protected
 FROM idempotency_key
 WHERE tenant_id = $1 AND idempotency_key = $2
 `
@@ -74,12 +117,13 @@ type GetIdempotencyKeyParams struct {
 }
 
 type GetIdempotencyKeyRow struct {
-	Fingerprint    string             `db:"fingerprint"`
-	ResponseStatus pgtype.Int2        `db:"response_status"`
-	LeaseUntil     pgtype.Timestamptz `db:"lease_until"`
-	ResultType     pgtype.Text        `db:"result_type"`
-	ResultID       pgtype.UUID        `db:"result_id"`
-	RecordVersion  int64              `db:"record_version"`
+	Fingerprint      string             `db:"fingerprint"`
+	ResponseStatus   pgtype.Int2        `db:"response_status"`
+	LeaseUntil       pgtype.Timestamptz `db:"lease_until"`
+	ResultType       pgtype.Text        `db:"result_type"`
+	ResultID         pgtype.UUID        `db:"result_id"`
+	RecordVersion    int64              `db:"record_version"`
+	PendingProtected pgtype.Text        `db:"pending_protected"`
 }
 
 // A keyed request reads its key before its checks, so a completed key replays whatever state the checks would see.
@@ -93,12 +137,13 @@ func (q *Queries) GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyPa
 		&i.ResultType,
 		&i.ResultID,
 		&i.RecordVersion,
+		&i.PendingProtected,
 	)
 	return i, err
 }
 
 const getIdempotencyKeyForUpdate = `-- name: GetIdempotencyKeyForUpdate :one
-SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version
+SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version, pending_protected
 FROM idempotency_key
 WHERE tenant_id = $1 AND idempotency_key = $2
 FOR UPDATE
@@ -110,12 +155,13 @@ type GetIdempotencyKeyForUpdateParams struct {
 }
 
 type GetIdempotencyKeyForUpdateRow struct {
-	Fingerprint    string             `db:"fingerprint"`
-	ResponseStatus pgtype.Int2        `db:"response_status"`
-	LeaseUntil     pgtype.Timestamptz `db:"lease_until"`
-	ResultType     pgtype.Text        `db:"result_type"`
-	ResultID       pgtype.UUID        `db:"result_id"`
-	RecordVersion  int64              `db:"record_version"`
+	Fingerprint      string             `db:"fingerprint"`
+	ResponseStatus   pgtype.Int2        `db:"response_status"`
+	LeaseUntil       pgtype.Timestamptz `db:"lease_until"`
+	ResultType       pgtype.Text        `db:"result_type"`
+	ResultID         pgtype.UUID        `db:"result_id"`
+	RecordVersion    int64              `db:"record_version"`
+	PendingProtected pgtype.Text        `db:"pending_protected"`
 }
 
 func (q *Queries) GetIdempotencyKeyForUpdate(ctx context.Context, arg GetIdempotencyKeyForUpdateParams) (GetIdempotencyKeyForUpdateRow, error) {
@@ -128,6 +174,7 @@ func (q *Queries) GetIdempotencyKeyForUpdate(ctx context.Context, arg GetIdempot
 		&i.ResultType,
 		&i.ResultID,
 		&i.RecordVersion,
+		&i.PendingProtected,
 	)
 	return i, err
 }
@@ -204,6 +251,23 @@ func (q *Queries) SetIdempotencyKeyPending(ctx context.Context, arg SetIdempoten
 		arg.TenantID,
 		arg.IdempotencyKey,
 	)
+	return err
+}
+
+const setIdempotencyKeyPendingRequest = `-- name: SetIdempotencyKeyPendingRequest :exec
+UPDATE idempotency_key SET pending_protected = $1
+WHERE tenant_id = $2 AND idempotency_key = $3 AND response_status IS NULL
+`
+
+type SetIdempotencyKeyPendingRequestParams struct {
+	PendingProtected pgtype.Text `db:"pending_protected"`
+	TenantID         uuid.UUID   `db:"tenant_id"`
+	IdempotencyKey   string      `db:"idempotency_key"`
+}
+
+// The request a repair needs, encrypted by the caller before the claim transaction (§8.6).
+func (q *Queries) SetIdempotencyKeyPendingRequest(ctx context.Context, arg SetIdempotencyKeyPendingRequestParams) error {
+	_, err := q.db.Exec(ctx, setIdempotencyKeyPendingRequest, arg.PendingProtected, arg.TenantID, arg.IdempotencyKey)
 	return err
 }
 
