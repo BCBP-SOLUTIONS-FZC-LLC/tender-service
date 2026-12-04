@@ -351,6 +351,48 @@ func (q *Queries) ClaimParticipationSteps(ctx context.Context, arg ClaimParticip
 	return items, nil
 }
 
+const claimProjectionChains = `-- name: ClaimProjectionChains :many
+SELECT tenant_id::uuid AS tenant_id, chain_key::uuid AS chain_key
+FROM claim_projection_chains($1::timestamptz, $2::uuid, $3::uuid, $4::int)
+`
+
+type ClaimProjectionChainsParams struct {
+	Since       pgtype.Timestamptz `db:"since"`
+	AfterTenant pgtype.UUID        `db:"after_tenant"`
+	AfterChain  pgtype.UUID        `db:"after_chain"`
+	Batch       int32              `db:"batch"`
+}
+
+type ClaimProjectionChainsRow struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ChainKey uuid.UUID `db:"chain_key"`
+}
+
+func (q *Queries) ClaimProjectionChains(ctx context.Context, arg ClaimProjectionChainsParams) ([]ClaimProjectionChainsRow, error) {
+	rows, err := q.db.Query(ctx, claimProjectionChains,
+		arg.Since,
+		arg.AfterTenant,
+		arg.AfterChain,
+		arg.Batch,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimProjectionChainsRow{}
+	for rows.Next() {
+		var i ClaimProjectionChainsRow
+		if err := rows.Scan(&i.TenantID, &i.ChainKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimRunsToCancel = `-- name: ClaimRunsToCancel :many
 SELECT tenant_id::uuid AS tenant_id, run_id::uuid AS run_id
 FROM claim_runs_to_cancel($1::int, make_interval(secs => $2::int))
@@ -1566,9 +1608,7 @@ func (q *Queries) GetContentVersion(ctx context.Context, arg GetContentVersionPa
 }
 
 const getContentVersionRowForReconcile = `-- name: GetContentVersionRowForReconcile :one
-SELECT id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version,
-       kti_version_id, caused_by_comment_id, file_name, media_type
-FROM content_version
+SELECT id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at FROM content_version
 WHERE tenant_id = $1 AND id = $2
 `
 
@@ -1577,26 +1617,12 @@ type GetContentVersionRowForReconcileParams struct {
 	ContentVersionID uuid.UUID `db:"content_version_id"`
 }
 
-type GetContentVersionRowForReconcileRow struct {
-	ID                       uuid.UUID   `db:"id"`
-	SectionID                uuid.UUID   `db:"section_id"`
-	VersionNo                int32       `db:"version_no"`
-	ObjectKey                string      `db:"object_key"`
-	ContentHash              string      `db:"content_hash"`
-	AuthorSubjectID          uuid.UUID   `db:"author_subject_id"`
-	GenerationID             pgtype.Text `db:"generation_id"`
-	GenerationSectionVersion pgtype.Text `db:"generation_section_version"`
-	KtiVersionID             pgtype.UUID `db:"kti_version_id"`
-	CausedByCommentID        pgtype.UUID `db:"caused_by_comment_id"`
-	FileName                 pgtype.Text `db:"file_name"`
-	MediaType                pgtype.Text `db:"media_type"`
-}
-
-func (q *Queries) GetContentVersionRowForReconcile(ctx context.Context, arg GetContentVersionRowForReconcileParams) (GetContentVersionRowForReconcileRow, error) {
+func (q *Queries) GetContentVersionRowForReconcile(ctx context.Context, arg GetContentVersionRowForReconcileParams) (ContentVersion, error) {
 	row := q.db.QueryRow(ctx, getContentVersionRowForReconcile, arg.TenantID, arg.ContentVersionID)
-	var i GetContentVersionRowForReconcileRow
+	var i ContentVersion
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
 		&i.SectionID,
 		&i.VersionNo,
 		&i.ObjectKey,
@@ -1608,6 +1634,8 @@ func (q *Queries) GetContentVersionRowForReconcile(ctx context.Context, arg GetC
 		&i.CausedByCommentID,
 		&i.FileName,
 		&i.MediaType,
+		&i.CitedDocumentVersionIds,
+		&i.CreatedAt,
 	)
 	return i, err
 }
@@ -1879,8 +1907,7 @@ func (q *Queries) GetParticipationQuestion(ctx context.Context, arg GetParticipa
 }
 
 const getReviewOutcomeRowForReconcile = `-- name: GetReviewOutcomeRowForReconcile :one
-SELECT id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key
-FROM review_outcome
+SELECT id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key, created_at FROM review_outcome
 WHERE tenant_id = $1 AND id = $2
 `
 
@@ -1889,27 +1916,19 @@ type GetReviewOutcomeRowForReconcileParams struct {
 	OutcomeID uuid.UUID `db:"outcome_id"`
 }
 
-type GetReviewOutcomeRowForReconcileRow struct {
-	ID                  uuid.UUID   `db:"id"`
-	SectionID           uuid.UUID   `db:"section_id"`
-	ContentVersionID    uuid.UUID   `db:"content_version_id"`
-	Tier                int16       `db:"tier"`
-	Approved            bool        `db:"approved"`
-	ActorSubjectID      uuid.UUID   `db:"actor_subject_id"`
-	ReturnTargetNodeKey pgtype.Text `db:"return_target_node_key"`
-}
-
-func (q *Queries) GetReviewOutcomeRowForReconcile(ctx context.Context, arg GetReviewOutcomeRowForReconcileParams) (GetReviewOutcomeRowForReconcileRow, error) {
+func (q *Queries) GetReviewOutcomeRowForReconcile(ctx context.Context, arg GetReviewOutcomeRowForReconcileParams) (ReviewOutcome, error) {
 	row := q.db.QueryRow(ctx, getReviewOutcomeRowForReconcile, arg.TenantID, arg.OutcomeID)
-	var i GetReviewOutcomeRowForReconcileRow
+	var i ReviewOutcome
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
 		&i.SectionID,
 		&i.ContentVersionID,
 		&i.Tier,
 		&i.Approved,
 		&i.ActorSubjectID,
 		&i.ReturnTargetNodeKey,
+		&i.CreatedAt,
 	)
 	return i, err
 }
@@ -2410,28 +2429,30 @@ func (q *Queries) InsertComment(ctx context.Context, arg InsertCommentParams) (C
 const insertContentVersion = `-- name: InsertContentVersion :one
 INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id,
                              generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type,
-                             cited_document_version_ids)
+                             cited_document_version_ids, created_at)
 VALUES ($1, $2, $3, $4, $5, $6,
         $7, $8, $9, $10,
-        $11, $12, $13, $14::text[]::uuid[])
+        $11, $12, $13, $14::text[]::uuid[],
+        COALESCE($15::timestamptz, now()))
 RETURNING id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at
 `
 
 type InsertContentVersionParams struct {
-	ID                       uuid.UUID   `db:"id"`
-	TenantID                 uuid.UUID   `db:"tenant_id"`
-	SectionID                uuid.UUID   `db:"section_id"`
-	VersionNo                int32       `db:"version_no"`
-	ObjectKey                string      `db:"object_key"`
-	ContentHash              string      `db:"content_hash"`
-	AuthorSubjectID          uuid.UUID   `db:"author_subject_id"`
-	GenerationID             pgtype.Text `db:"generation_id"`
-	GenerationSectionVersion pgtype.Text `db:"generation_section_version"`
-	KtiVersionID             pgtype.UUID `db:"kti_version_id"`
-	CausedByCommentID        pgtype.UUID `db:"caused_by_comment_id"`
-	FileName                 pgtype.Text `db:"file_name"`
-	MediaType                pgtype.Text `db:"media_type"`
-	CitedDocumentVersionIds  []string    `db:"cited_document_version_ids"`
+	ID                       uuid.UUID          `db:"id"`
+	TenantID                 uuid.UUID          `db:"tenant_id"`
+	SectionID                uuid.UUID          `db:"section_id"`
+	VersionNo                int32              `db:"version_no"`
+	ObjectKey                string             `db:"object_key"`
+	ContentHash              string             `db:"content_hash"`
+	AuthorSubjectID          uuid.UUID          `db:"author_subject_id"`
+	GenerationID             pgtype.Text        `db:"generation_id"`
+	GenerationSectionVersion pgtype.Text        `db:"generation_section_version"`
+	KtiVersionID             pgtype.UUID        `db:"kti_version_id"`
+	CausedByCommentID        pgtype.UUID        `db:"caused_by_comment_id"`
+	FileName                 pgtype.Text        `db:"file_name"`
+	MediaType                pgtype.Text        `db:"media_type"`
+	CitedDocumentVersionIds  []string           `db:"cited_document_version_ids"`
+	CreatedAt                pgtype.Timestamptz `db:"created_at"`
 }
 
 func (q *Queries) InsertContentVersion(ctx context.Context, arg InsertContentVersionParams) (ContentVersion, error) {
@@ -2450,6 +2471,7 @@ func (q *Queries) InsertContentVersion(ctx context.Context, arg InsertContentVer
 		arg.FileName,
 		arg.MediaType,
 		arg.CitedDocumentVersionIds,
+		arg.CreatedAt,
 	)
 	var i ContentVersion
 	err := row.Scan(
@@ -2636,21 +2658,23 @@ func (q *Queries) InsertParticipationQuestion(ctx context.Context, arg InsertPar
 
 const insertReviewOutcome = `-- name: InsertReviewOutcome :one
 
-INSERT INTO review_outcome (id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key)
+INSERT INTO review_outcome (id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key,
+                            created_at)
 VALUES ($1, $2, $3, $4, $5, $6,
-        $7, $8)
+        $7, $8, COALESCE($9::timestamptz, now()))
 RETURNING id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key, created_at
 `
 
 type InsertReviewOutcomeParams struct {
-	ID                  uuid.UUID   `db:"id"`
-	TenantID            uuid.UUID   `db:"tenant_id"`
-	SectionID           uuid.UUID   `db:"section_id"`
-	ContentVersionID    uuid.UUID   `db:"content_version_id"`
-	Tier                int16       `db:"tier"`
-	Approved            bool        `db:"approved"`
-	ActorSubjectID      uuid.UUID   `db:"actor_subject_id"`
-	ReturnTargetNodeKey pgtype.Text `db:"return_target_node_key"`
+	ID                  uuid.UUID          `db:"id"`
+	TenantID            uuid.UUID          `db:"tenant_id"`
+	SectionID           uuid.UUID          `db:"section_id"`
+	ContentVersionID    uuid.UUID          `db:"content_version_id"`
+	Tier                int16              `db:"tier"`
+	Approved            bool               `db:"approved"`
+	ActorSubjectID      uuid.UUID          `db:"actor_subject_id"`
+	ReturnTargetNodeKey pgtype.Text        `db:"return_target_node_key"`
+	CreatedAt           pgtype.Timestamptz `db:"created_at"`
 }
 
 // ----------------------------------------------------------------------------------------------
@@ -2666,6 +2690,7 @@ func (q *Queries) InsertReviewOutcome(ctx context.Context, arg InsertReviewOutco
 		arg.Approved,
 		arg.ActorSubjectID,
 		arg.ReturnTargetNodeKey,
+		arg.CreatedAt,
 	)
 	var i ReviewOutcome
 	err := row.Scan(

@@ -314,10 +314,11 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = sqlc.arg(section_id);
 -- name: InsertContentVersion :one
 INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id,
                              generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type,
-                             cited_document_version_ids)
+                             cited_document_version_ids, created_at)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(section_id), sqlc.arg(version_no), sqlc.arg(object_key), sqlc.arg(content_hash),
         sqlc.arg(author_subject_id), sqlc.narg(generation_id), sqlc.narg(generation_section_version), sqlc.narg(kti_version_id),
-        sqlc.narg(caused_by_comment_id), sqlc.narg(file_name), sqlc.narg(media_type), sqlc.arg(cited_document_version_ids)::text[]::uuid[])
+        sqlc.narg(caused_by_comment_id), sqlc.narg(file_name), sqlc.narg(media_type), sqlc.arg(cited_document_version_ids)::text[]::uuid[],
+        COALESCE(sqlc.narg(created_at)::timestamptz, now()))
 RETURNING *;
 
 -- name: ContentVersionExistsForGeneration :one
@@ -331,9 +332,10 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND generation_id = sqlc.arg(generation_id
 ------------------------------------------------------------------------------------------------
 
 -- name: InsertReviewOutcome :one
-INSERT INTO review_outcome (id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key)
+INSERT INTO review_outcome (id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key,
+                            created_at)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(section_id), sqlc.arg(content_version_id), sqlc.arg(tier), sqlc.arg(approved),
-        sqlc.arg(actor_subject_id), sqlc.narg(return_target_node_key))
+        sqlc.arg(actor_subject_id), sqlc.narg(return_target_node_key), COALESCE(sqlc.narg(created_at)::timestamptz, now()))
 RETURNING *;
 
 -- name: ListReviewOutcomesBySection :many
@@ -779,6 +781,10 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND chain_key = sqlc.arg(chain_key) AND se
 ORDER BY seq
 LIMIT sqlc.arg(page_size);
 
+-- name: ClaimProjectionChains :many
+SELECT tenant_id::uuid AS tenant_id, chain_key::uuid AS chain_key
+FROM claim_projection_chains(sqlc.narg(since)::timestamptz, sqlc.narg(after_tenant)::uuid, sqlc.narg(after_chain)::uuid, sqlc.arg(batch)::int);
+
 -- name: ListChainsChangedSince :many
 SELECT chain_key, last_seq
 FROM chain_head
@@ -787,14 +793,11 @@ ORDER BY chain_key
 LIMIT sqlc.arg(page_size);
 
 -- name: GetContentVersionRowForReconcile :one
-SELECT id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version,
-       kti_version_id, caused_by_comment_id, file_name, media_type
-FROM content_version
+SELECT * FROM content_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(content_version_id);
 
 -- name: GetReviewOutcomeRowForReconcile :one
-SELECT id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key
-FROM review_outcome
+SELECT * FROM review_outcome
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(outcome_id);
 
 -- ---------- Participation questions ----------

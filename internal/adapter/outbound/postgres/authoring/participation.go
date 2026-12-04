@@ -181,3 +181,54 @@ func uuidOf(u pgtype.UUID) uuid.UUID {
 	}
 	return uuid.Nil
 }
+
+func (s *Store) ClaimProjectionChains(ctx context.Context, since *time.Time, after *portauth.Ref, batch int) ([]portauth.Ref, error) {
+	p := sqlcgen.ClaimProjectionChainsParams{Since: pg.Timestamp(since), Batch: int32(batch)} //nolint:gosec // a batch size
+	if after != nil {
+		p.AfterTenant, p.AfterChain = pg.UUID(&after.TenantID), pg.UUID(&after.ID)
+	}
+	var rows []sqlcgen.ClaimProjectionChainsRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ClaimProjectionChains(ctx, p)
+		return e
+	})
+	return mapAll(rows, func(r sqlcgen.ClaimProjectionChainsRow) portauth.Ref {
+		return portauth.Ref{TenantID: r.TenantID, ID: r.ChainKey}
+	}), err
+}
+
+func (s *Store) ProjectionEntries(ctx context.Context, tenantID, chain uuid.UUID, afterSeq int64, limit int) ([]authoring.LogEntry, error) {
+	var rows []sqlcgen.ListContentEntriesForReconcileRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ListContentEntriesForReconcile(ctx, sqlcgen.ListContentEntriesForReconcileParams{
+			TenantID: tenantID, ChainKey: chain, AfterSeq: afterSeq, PageSize: int32(limit), //nolint:gosec // a page size
+			EntryTypes: []string{authoring.EntryContentSubmitted, authoring.EntryReviewRecorded},
+		})
+		return e
+	})
+	return mapAll(rows, func(r sqlcgen.ListContentEntriesForReconcileRow) authoring.LogEntry {
+		return authoring.LogEntry{Seq: r.Seq, Type: r.EntryType, Payload: r.Payload}
+	}), err
+}
+
+func (s *Store) ContentVersionRow(ctx context.Context, tenantID, versionID uuid.UUID) (authoring.ContentVersion, error) {
+	var r sqlcgen.ContentVersion
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		r, e = q.GetContentVersionRowForReconcile(ctx, sqlcgen.GetContentVersionRowForReconcileParams{TenantID: tenantID, ContentVersionID: versionID})
+		return e
+	})
+	return contentVersion(r), err
+}
+
+func (s *Store) OutcomeRow(ctx context.Context, tenantID, outcomeID uuid.UUID) (authoring.ReviewOutcome, error) {
+	var r sqlcgen.ReviewOutcome
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		r, e = q.GetReviewOutcomeRowForReconcile(ctx, sqlcgen.GetReviewOutcomeRowForReconcileParams{TenantID: tenantID, OutcomeID: outcomeID})
+		return e
+	})
+	return outcome(r), err
+}

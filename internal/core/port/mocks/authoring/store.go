@@ -194,6 +194,21 @@ func (mr *MockStoreMockRecorder) ClaimParticipationSteps(ctx, lease, batch any) 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimParticipationSteps", reflect.TypeOf((*MockStore)(nil).ClaimParticipationSteps), ctx, lease, batch)
 }
 
+// ClaimProjectionChains mocks base method.
+func (m *MockStore) ClaimProjectionChains(ctx context.Context, since *time.Time, after *authoring0.Ref, batch int) ([]authoring0.Ref, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClaimProjectionChains", ctx, since, after, batch)
+	ret0, _ := ret[0].([]authoring0.Ref)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClaimProjectionChains indicates an expected call of ClaimProjectionChains.
+func (mr *MockStoreMockRecorder) ClaimProjectionChains(ctx, since, after, batch any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimProjectionChains", reflect.TypeOf((*MockStore)(nil).ClaimProjectionChains), ctx, since, after, batch)
+}
+
 // ClaimRunsToCancel mocks base method.
 func (m *MockStore) ClaimRunsToCancel(ctx context.Context, lease time.Duration, batch int) ([]authoring0.Ref, error) {
 	m.ctrl.T.Helper()
@@ -357,6 +372,21 @@ func (m *MockStore) Comments(ctx context.Context, tenantID, sectionID uuid.UUID,
 func (mr *MockStoreMockRecorder) Comments(ctx, tenantID, sectionID, f any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Comments", reflect.TypeOf((*MockStore)(nil).Comments), ctx, tenantID, sectionID, f)
+}
+
+// ContentVersionRow mocks base method.
+func (m *MockStore) ContentVersionRow(ctx context.Context, tenantID, versionID uuid.UUID) (authoring.ContentVersion, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ContentVersionRow", ctx, tenantID, versionID)
+	ret0, _ := ret[0].(authoring.ContentVersion)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ContentVersionRow indicates an expected call of ContentVersionRow.
+func (mr *MockStoreMockRecorder) ContentVersionRow(ctx, tenantID, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ContentVersionRow", reflect.TypeOf((*MockStore)(nil).ContentVersionRow), ctx, tenantID, versionID)
 }
 
 // DeleteClarification mocks base method.
@@ -942,6 +972,21 @@ func (mr *MockStoreMockRecorder) OpenGapsOfSection(ctx, tenantID, sectionID, sou
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OpenGapsOfSection", reflect.TypeOf((*MockStore)(nil).OpenGapsOfSection), ctx, tenantID, sectionID, source)
 }
 
+// OutcomeRow mocks base method.
+func (m *MockStore) OutcomeRow(ctx context.Context, tenantID, outcomeID uuid.UUID) (authoring.ReviewOutcome, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "OutcomeRow", ctx, tenantID, outcomeID)
+	ret0, _ := ret[0].(authoring.ReviewOutcome)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// OutcomeRow indicates an expected call of OutcomeRow.
+func (mr *MockStoreMockRecorder) OutcomeRow(ctx, tenantID, outcomeID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OutcomeRow", reflect.TypeOf((*MockStore)(nil).OutcomeRow), ctx, tenantID, outcomeID)
+}
+
 // PackageOfTender mocks base method.
 func (m *MockStore) PackageOfTender(ctx context.Context, tenantID, tenderID, packageID uuid.UUID) (bool, error) {
 	m.ctrl.T.Helper()
@@ -985,6 +1030,21 @@ func (m *MockStore) Preferences(ctx context.Context, tenantID, userID uuid.UUID,
 func (mr *MockStoreMockRecorder) Preferences(ctx, tenantID, userID, capability, after, limit any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Preferences", reflect.TypeOf((*MockStore)(nil).Preferences), ctx, tenantID, userID, capability, after, limit)
+}
+
+// ProjectionEntries mocks base method.
+func (m *MockStore) ProjectionEntries(ctx context.Context, tenantID, chain uuid.UUID, afterSeq int64, limit int) ([]authoring.LogEntry, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ProjectionEntries", ctx, tenantID, chain, afterSeq, limit)
+	ret0, _ := ret[0].([]authoring.LogEntry)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ProjectionEntries indicates an expected call of ProjectionEntries.
+func (mr *MockStoreMockRecorder) ProjectionEntries(ctx, tenantID, chain, afterSeq, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ProjectionEntries", reflect.TypeOf((*MockStore)(nil).ProjectionEntries), ctx, tenantID, chain, afterSeq, limit)
 }
 
 // Question mocks base method.

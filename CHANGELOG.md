@@ -30,4 +30,5 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - Assistance drafts relayed as a stream, submission from a generation with the unsupported-statement gap, Automation runs (start, outline release, cancel, reads), the generation event handlers, the `authoring_runs` CronJob and the `generation` rate limiter;
   - the Token Service client for the automation principal;
   - participation questions (list and answer, which creates the Deliverable on a yes) with the participation part of the `decision_step` CronJob, drafting preferences with their deletion on `MembershipRevoked`, and the addendum review queue;
+  - the `authoring_projection`, `authoring_projection_full` and `projection_rebuild` CronJobs, which re-create or compare content versions and review outcomes from the log;
   - database triggers for the two-person rule and for the comment, Automation run and addendum assessment machines.

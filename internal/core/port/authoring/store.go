@@ -128,6 +128,13 @@ type Store interface {
 	DeletePreference(ctx context.Context, tenantID, userID uuid.UUID, capability string) (bool, error)
 	DeletePreferencesOfUser(ctx context.Context, tenantID, userID uuid.UUID) error
 
+	// ClaimProjectionChains pages the Tender chains changed since since, or every chain when since is nil; a Ref's ID
+	// is the chain key.
+	ClaimProjectionChains(ctx context.Context, since *time.Time, after *Ref, batch int) ([]Ref, error)
+	ProjectionEntries(ctx context.Context, tenantID, chain uuid.UUID, afterSeq int64, limit int) ([]authoring.LogEntry, error)
+	ContentVersionRow(ctx context.Context, tenantID, versionID uuid.UUID) (authoring.ContentVersion, error)
+	OutcomeRow(ctx context.Context, tenantID, outcomeID uuid.UUID) (authoring.ReviewOutcome, error)
+
 	AddendumQueue(ctx context.Context, tenantID uuid.UUID, tenderID *uuid.UUID, afterAt time.Time, after uuid.UUID, limit int) ([]authoring.AddendumItem, error)
 }
 

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/engine"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/generation"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
@@ -108,4 +109,53 @@ func decisionStep(ctx context.Context, cfg *config.Config, m port.Metrics, log p
 	n, err := svc.ParticipationStepsPass(ctx, batch, runsLease)
 	log.Info("decision step finished", map[string]any{"job": "decision_step", "completed": n})
 	return n, err
+}
+
+// projectionWindow is one hourly run of authoring_projection with its one-hour overlap (§7.3.26 item 1).
+const projectionWindow = 2 * time.Hour
+
+func authoringProjection(ctx context.Context, cfg *config.Config, _ port.Metrics, log port.Logger) (int, error) {
+	since := time.Now().Add(-projectionWindow)
+	return projection(ctx, cfg, log, "authoring_projection", &since, true)
+}
+
+func authoringProjectionFull(ctx context.Context, cfg *config.Config, _ port.Metrics, log port.Logger) (int, error) {
+	return projection(ctx, cfg, log, "authoring_projection_full", nil, true)
+}
+
+func projectionRebuild(ctx context.Context, cfg *config.Config, _ port.Metrics, log port.Logger) (int, error) {
+	return projection(ctx, cfg, log, "projection_rebuild", nil, false)
+}
+
+// projection re-creates the content version and review outcome rows their entries name, or with repair false only
+// compares them, and logs what it found (§7.3.26 items 1, 2 and 9).
+func projection(ctx context.Context, cfg *config.Config, log port.Logger, job string, since *time.Time, repair bool) (int, error) {
+	pool, err := postgres.Open(ctx, postgres.PoolSpec{
+		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
+	}, cfg.Database, log)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = pool.DrainAndClose(context.Background()) }()
+	objects, err := storage.Objects(ctx, cfg)
+	if err != nil {
+		return 0, err
+	}
+	store := pgauth.NewStore(pool)
+	svc := svcauth.New(svcauth.Deps{Tx: postgres.NewTransactor(pool), Store: store, Reads: store, Objects: objects})
+	batch := int(cfg.Database.ReconcilerBatch)
+	if batch <= 0 {
+		batch = alignmentBatch
+	}
+	r, err := svc.ProjectionPass(ctx, since, batch, repair)
+	fields := map[string]any{
+		"job": job, "chains": r.Chains, "inserted": r.Inserted, "absent": r.Absent, "differing": r.Differing,
+		"missing_objects": r.MissingObjects, "failed": r.Failed,
+	}
+	if r.Absent+r.Differing+r.MissingObjects+r.Failed > 0 {
+		log.Warn("projection found differences", fields)
+	} else {
+		log.Info("projection finished", fields)
+	}
+	return r.Inserted + r.Absent + r.Differing, err
 }

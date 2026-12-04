@@ -3,6 +3,7 @@ package authoring
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -130,7 +131,7 @@ func (s *Store) InsertContentVersion(ctx context.Context, v authoring.ContentVer
 			ContentHash: v.ContentHash, AuthorSubjectID: v.AuthorID, GenerationID: pg.Text(v.GenerationID),
 			GenerationSectionVersion: pg.Text(v.GenerationSectionVersion), KtiVersionID: pg.UUID(v.KTIVersionID),
 			CausedByCommentID: pg.UUID(v.CausedByCommentID), FileName: pg.Text(v.FileName), MediaType: pg.Text(v.MediaType),
-			CitedDocumentVersionIds: pg.UUIDs(v.CitedDocumentVersions),
+			CitedDocumentVersionIds: pg.UUIDs(v.CitedDocumentVersions), CreatedAt: createdAt(v.CreatedAt),
 		})
 		return e
 	})
@@ -157,6 +158,7 @@ func (s *Store) InsertOutcome(ctx context.Context, o authoring.ReviewOutcome) (a
 		row, e = q.InsertReviewOutcome(ctx, sqlcgen.InsertReviewOutcomeParams{
 			ID: o.ID, TenantID: o.TenantID, SectionID: o.SectionID, ContentVersionID: o.ContentVersionID, Tier: int16(o.Tier),
 			Approved: o.Approved, ActorSubjectID: o.ActorID, ReturnTargetNodeKey: pg.Text(o.ReturnTargetNodeKey),
+			CreatedAt: createdAt(o.CreatedAt),
 		})
 		return e
 	})
@@ -324,4 +326,12 @@ func gap(r sqlcgen.Gap) authoring.Gap {
 		g.Resolution = &res
 	}
 	return g
+}
+
+// createdAt keeps a row's original time when it is re-created from the log; a new row takes the database's.
+func createdAt(t time.Time) pgtype.Timestamptz {
+	if t.IsZero() {
+		return pgtype.Timestamptz{}
+	}
+	return pg.Timestamp(&t)
 }
