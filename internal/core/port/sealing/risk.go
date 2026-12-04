@@ -2,6 +2,7 @@ package sealing
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -28,6 +29,8 @@ type RiskStore interface {
 	LatestKeyVersion(ctx context.Context, tenantID, tenderID uuid.UUID) (uuid.UUID, error)
 	ContractPositions(ctx context.Context, tenantID uuid.UUID) ([]sealing.ContractPosition, error)
 	ActiveDeviations(ctx context.Context, tenantID, tenderID uuid.UUID) ([]sealing.Deviation, error)
+	// ClaimRiskChecks takes Assessing Tenders across tenants and holds each for the lease (§7.4.20 step 13).
+	ClaimRiskChecks(ctx context.Context, lease time.Duration, batch int) ([]Ref, error)
 	// OutcomeTenders names the Tenders of up to limit earlier outcomes with the same client, restricted ones left out.
 	OutcomeTenders(ctx context.Context, tenantID, clientID uuid.UUID, limit int) ([]uuid.UUID, error)
 }

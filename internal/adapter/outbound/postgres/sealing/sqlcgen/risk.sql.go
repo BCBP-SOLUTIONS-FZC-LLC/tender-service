@@ -13,6 +13,42 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimRiskChecks = `-- name: ClaimRiskChecks :many
+SELECT tenant_id::uuid AS tenant_id, tender_id::uuid AS tender_id
+FROM claim_risk_checks($1::int, make_interval(secs => $2::int))
+`
+
+type ClaimRiskChecksParams struct {
+	Batch        int32 `db:"batch"`
+	LeaseSeconds int32 `db:"lease_seconds"`
+}
+
+type ClaimRiskChecksRow struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+// The risk reconciler's claim (§7.4.20 step 13): Assessing Tenders, each held for the lease.
+func (q *Queries) ClaimRiskChecks(ctx context.Context, arg ClaimRiskChecksParams) ([]ClaimRiskChecksRow, error) {
+	rows, err := q.db.Query(ctx, claimRiskChecks, arg.Batch, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimRiskChecksRow{}
+	for rows.Next() {
+		var i ClaimRiskChecksRow
+		if err := rows.Scan(&i.TenantID, &i.TenderID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getContractPositions = `-- name: GetContractPositions :one
 SELECT contract_positions FROM tenant_settings WHERE tenant_id = $1
 `

@@ -248,16 +248,16 @@ func (s *Store) SetStepTask(ctx context.Context, tenantID, id, taskID uuid.UUID)
 	})
 }
 
-func (s *Store) ClaimStepRetries(ctx context.Context, lease time.Duration, batch int) ([]portseal.DecisionRef, error) {
+func (s *Store) ClaimStepRetries(ctx context.Context, lease time.Duration, batch int) ([]portseal.Ref, error) {
 	var rows []sqlcgen.ClaimDecisionStepsRow
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
 		var e error
 		rows, e = q.ClaimDecisionSteps(ctx, sqlcgen.ClaimDecisionStepsParams{Batch: int32(batch), LeaseSeconds: int32(lease / time.Second)}) //nolint:gosec // a batch size and a lease of minutes
 		return e
 	})
-	out := make([]portseal.DecisionRef, len(rows))
+	out := make([]portseal.Ref, len(rows))
 	for i, r := range rows {
-		out[i] = portseal.DecisionRef{TenantID: r.TenantID, ID: r.DecisionID}
+		out[i] = portseal.Ref{TenantID: r.TenantID, ID: r.DecisionID}
 	}
 	return out, err
 }

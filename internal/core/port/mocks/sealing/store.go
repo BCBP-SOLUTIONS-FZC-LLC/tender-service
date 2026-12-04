@@ -261,10 +261,10 @@ func (mr *MockDecisionStoreMockRecorder) CancelOnClose(ctx, tenantID, tenderID, 
 }
 
 // ClaimStepRetries mocks base method.
-func (m *MockDecisionStore) ClaimStepRetries(ctx context.Context, lease time.Duration, batch int) ([]sealing0.DecisionRef, error) {
+func (m *MockDecisionStore) ClaimStepRetries(ctx context.Context, lease time.Duration, batch int) ([]sealing0.Ref, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ClaimStepRetries", ctx, lease, batch)
-	ret0, _ := ret[0].([]sealing0.DecisionRef)
+	ret0, _ := ret[0].([]sealing0.Ref)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }

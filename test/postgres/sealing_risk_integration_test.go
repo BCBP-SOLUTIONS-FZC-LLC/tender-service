@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -340,6 +341,74 @@ func TestRiskComputationRepeatsItsReadsWhenItsInputsMovedBeforeTheLock(t *testin
 			})
 		}
 	}
+}
+
+// riskJob is the risk reconciler of §7.4.20 step 13 on the loop role. Every other Assessing Tender is parked for a day,
+// because the claim reads all tenants.
+func riskJob(t *testing.T, e *riskEnv) *svcseal.Risk {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET risk_lease_until = now() + interval '1 day' WHERE id <> $1 AND state = 'assessing'`, e.tender)
+	require.NoError(t, err)
+	loop := tenantPool(t, postgres.RoleLoop)
+	tx := postgres.NewTransactor(loop)
+	gate := svclc.NewLockGate(pglc.NewStore(loop))
+	keys := svcdoc.NewKeys(tx, gate, svclc.NewDates(pglc.NewStore(loop), postgres.NewOutbox()), pgdoc.NewStore(loop), e.profiles, openCrypto{}, pgevidence.NewLog())
+	return svcseal.NewRisk(svcseal.RiskDeps{Tx: tx, Store: pgseal.NewStore(loop), Keys: keys, Tenders: gate, Profiles: e.profiles,
+		Scorer: svcseal.BoundsScorer{}, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox()})
+}
+
+func riskVersions(t *testing.T, tender uuid.UUID) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM risk_profile WHERE tender_id = $1`, tender).Scan(&n))
+	return n
+}
+
+func TestRiskReconcilerComputesAssessingTenders(t *testing.T) {
+	e := newRiskEnv(t)
+	e.key(t, 75.0, 30.0)
+	job := riskJob(t, e)
+
+	n, err := job.RiskPass(context.Background(), 200, time.Minute)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "the claimed Assessing Tender gets its first version (§7.4.20 step 13)")
+	assert.Equal(t, 1, riskVersions(t, e.tender))
+	assert.Equal(t, 1, riskEntries(t, e.tender))
+
+	n, err = job.RiskPass(context.Background(), 200, time.Minute)
+	require.NoError(t, err)
+	assert.Zero(t, n, "the lease keeps the Tender out of the next claim")
+
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET risk_lease_until = NULL WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	n, err = job.RiskPass(context.Background(), 200, time.Minute)
+	require.NoError(t, err)
+	assert.Zero(t, n, "an unchanged input signature inserts nothing (§7.4.20 step 6)")
+	assert.Equal(t, 1, riskVersions(t, e.tender))
+
+	e.key(t, 120.0, 6.0)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET risk_lease_until = NULL WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	n, err = job.RiskPass(context.Background(), 200, time.Minute)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "a newer Key Tender Information version changes the signature")
+	assert.Equal(t, 2, riskVersions(t, e.tender))
+}
+
+func TestRiskReconcilerLeavesTendersItCannotCompute(t *testing.T) {
+	noKey := newRiskEnv(t)
+	active := newRiskEnv(t)
+	active.key(t, 75.0, 30.0)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = 'active' WHERE id = $1`, active.tender)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET risk_lease_until = now() + interval '1 day' WHERE id = $1`, active.tender)
+	require.NoError(t, err)
+
+	n, err := riskJob(t, noKey).RiskPass(context.Background(), 200, time.Minute)
+	require.NoError(t, err)
+	assert.Zero(t, n, "a Tender with no Key Tender Information version is left for the next run")
+	assert.Zero(t, riskVersions(t, noKey.tender))
+	assert.Zero(t, riskVersions(t, active.tender), "a Tender that left Assessing is not computed (§8.7)")
 }
 
 func TestRiskComputationStopsAtTheAttemptBound(t *testing.T) {

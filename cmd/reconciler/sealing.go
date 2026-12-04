@@ -1,0 +1,66 @@
+package main
+
+import (
+	"context"
+	"time"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/extraction"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/valkey"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
+)
+
+const (
+	riskBatch = 200
+	// riskLease is the run interval, so each run sees each Tender once (LLD §7.4.20 step 13).
+	riskLease = 5 * time.Minute
+)
+
+// sealingLoopPool opens the loop-role pool of the sealing jobs, with the tenant set per item.
+func sealingLoopPool(ctx context.Context, cfg *config.Config, log port.Logger) (*pgcommon.Pool, error) {
+	return postgres.Open(ctx, postgres.PoolSpec{
+		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
+	}, cfg.Database, log)
+}
+
+func sealingBatch(cfg *config.Config, def int) int {
+	if b := int(cfg.Database.ReconcilerBatch); b > 0 {
+		return b
+	}
+	return def
+}
+
+// riskReconciler computes the Risk Profile of every Assessing Tender whose inputs changed (§7.4.20 step 13).
+func riskReconciler(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
+	pool, err := sealingLoopPool(ctx, cfg, log)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = pool.DrainAndClose(context.Background()) }()
+	password, err := cfg.Cache.PasswordFile.Read()
+	if err != nil {
+		return 0, err
+	}
+	cache := valkey.New(valkey.Dial(cfg.Cache.Addr, password), cfg.Cache.Timeout)
+	tx, lcStore, evidence := postgres.NewTransactor(pool), pglc.NewStore(pool), pgevidence.NewLog().WithMetrics(m)
+	gate, profiles := svclc.NewLockGate(lcStore), extraction.Profiles(cfg, cache)
+	keys := svcdoc.NewKeys(tx, gate, svclc.NewDates(lcStore, postgres.NewOutbox()), pgdoc.NewStore(pool), profiles, storage.Transit(cfg), evidence)
+	risk := svcseal.NewRisk(svcseal.RiskDeps{
+		Tx: tx, Store: pgseal.NewStore(pool), Keys: keys, Tenders: gate, Profiles: profiles, Scorer: svcseal.BoundsScorer{},
+		Evidence: evidence, Outbox: postgres.NewOutbox(),
+	})
+	n, err := risk.RiskPass(ctx, sealingBatch(cfg, riskBatch), riskLease)
+	log.Info("risk reconciler finished", map[string]any{"job": "risk_reconciler", "computed": n})
+	return n, err
+}

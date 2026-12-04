@@ -85,3 +85,4 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - Sealing jobs, the decision step job:
   - the claim of sealed decisions older than 30 seconds with no completed step, the completion with the decider's identity, and the terminal failure `RETRY_WINDOW_ELAPSED` 24 hours after the seal;
   - a Tender Admin's replay of a `decision_step_completion` failure makes one attempt before it resolves the record, and a replay that leaves the step open writes a new `STEP_FAILED` record.
+- Sealing jobs, the risk reconciler (`risk_reconciler`): claims up to 200 Assessing Tenders per run and computes each as the automatic computation does, so an unchanged input signature inserts nothing.

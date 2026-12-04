@@ -38,8 +38,8 @@ type DecisionFilter struct {
 	Limit int
 }
 
-// DecisionRef names a claimed decision with its tenant.
-type DecisionRef struct {
+// Ref names a claimed item with its tenant.
+type Ref struct {
 	TenantID uuid.UUID
 	ID       uuid.UUID
 }
@@ -72,7 +72,7 @@ type DecisionStore interface {
 	SetStepTask(ctx context.Context, tenantID, id, taskID uuid.UUID) error
 	// ClaimStepRetries takes the sealed decisions whose step completion is not confirmed, across tenants, and holds each
 	// for the lease (§7.4.9 step 8).
-	ClaimStepRetries(ctx context.Context, lease time.Duration, batch int) ([]DecisionRef, error)
+	ClaimStepRetries(ctx context.Context, lease time.Duration, batch int) ([]Ref, error)
 	// WaitingOnMe reads a page of the open slots the caller matches, oldest decision first; After is the last item of
 	// the previous page.
 	WaitingOnMe(ctx context.Context, tenantID uuid.UUID, roles []string, departments map[uuid.UUID]string, after *sealing.WaitingItem,
