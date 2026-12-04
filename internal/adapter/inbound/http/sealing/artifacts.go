@@ -24,6 +24,7 @@ func (h *artifactHandlers) routes() []web.Route {
 	return []web.Route{
 		{Method: http.MethodGet, Path: deliverable + "/artifacts", Phase: 1, Handlers: []gin.HandlerFunc{h.list}},
 		{Method: http.MethodPost, Path: deliverable + "/artifacts", Phase: 1, Handlers: []gin.HandlerFunc{h.render}},
+		{Method: http.MethodGet, Path: deliverable + "/approval-checks", Phase: 1, Handlers: []gin.HandlerFunc{h.checks}},
 		{Method: http.MethodGet, Path: "/tenders/:tender_id/artifacts/:artifact_id", Phase: 1, Handlers: []gin.HandlerFunc{h.get}},
 		{Method: http.MethodGet, Path: "/tenders/:tender_id/artifacts/:artifact_id/content", Phase: 1, Handlers: []gin.HandlerFunc{h.content}},
 	}
@@ -121,6 +122,32 @@ func (h *artifactHandlers) content(c *gin.Context) {
 	c.Header("Content-Type", out.MediaType)
 	c.Status(http.StatusOK)
 	_, _ = io.Copy(c.Writer, out.Body)
+}
+
+func (h *artifactHandlers) checks(c *gin.Context) {
+	ids, ok := pathIDs(c, "tender_id", "deliverable_id")
+	if !ok {
+		return
+	}
+	got, err := h.svc.Checks(c.Request.Context(), web.Caller(c), ids[0], ids[1])
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, checksJSON(got))
+}
+
+func checksJSON(c svcseal.Checks) gin.H {
+	returnables := make([]gin.H, len(c.OutstandingReturnables))
+	for i, r := range c.OutstandingReturnables {
+		returnables[i] = gin.H{"key": r.Key, "name": r.Name, "mark": r.Mark}
+	}
+	return gin.H{
+		"is_compiled_offer": c.IsCompiledOffer, "artifact_id": c.ArtifactID, "rendered_hash": c.RenderedHash,
+		"price_decision_required": c.PriceDecisionRequired, "price_decision_id": c.PriceDecisionID,
+		"price_decision_resting_on_superseded_prices": c.PriceRestingOnSuperseded, "outstanding_returnables": returnables,
+		"stale_pricing": c.StalePricing, "expired_citations": c.ExpiredCitations,
+	}
 }
 
 // contentPath is the artifact's content route, which download_url names (§7.4.11 step 2).

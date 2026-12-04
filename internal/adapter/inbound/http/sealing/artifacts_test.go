@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 )
 
 func TestArtifactRouteRefusals(t *testing.T) {
@@ -29,6 +30,7 @@ func TestArtifactRouteRefusals(t *testing.T) {
 		{"list on a malformed Deliverable", "DELIVERABLE_NOT_FOUND", h.list, []gin.Param{tender, {Key: "deliverable_id", Value: "x"}}, "", false},
 		{"render without a key", "IDEMPOTENCY_KEY_REQUIRED", h.render, []gin.Param{tender, deliverable}, "", false},
 		{"render on a malformed Tender", "TENDER_NOT_FOUND", h.render, []gin.Param{{Key: "tender_id", Value: "x"}, deliverable}, "", true},
+		{"checks on a malformed Deliverable", "DELIVERABLE_NOT_FOUND", h.checks, []gin.Param{tender, {Key: "deliverable_id", Value: "x"}}, "", false},
 		{"get a malformed artifact", "ARTIFACT_NOT_FOUND", h.get, []gin.Param{tender, {Key: "artifact_id", Value: "x"}}, "", false},
 		{"download a malformed artifact", "ARTIFACT_NOT_FOUND", h.content, []gin.Param{tender, {Key: "artifact_id", Value: "x"}}, "", false},
 	}
@@ -48,4 +50,12 @@ func TestArtifactJSONNamesTheContentRouteOfALiveArtifact(t *testing.T) {
 	assert.Nil(t, live["download_expires_at"])
 	voided := artifactJSON(tender, sealing.Artifact{ID: id, State: sealing.ArtifactVoided})
 	assert.Nil(t, voided["download_url"], "a voided artifact carries no content route (§7.4.11 step 3)")
+}
+
+func TestChecksJSONListsEveryCheck(t *testing.T) {
+	got := checksJSON(svcseal.Checks{IsCompiledOffer: true, OutstandingReturnables: []svcseal.Returnable{{Key: "bid_bond", Name: "bid_bond", Mark: "outstanding"}},
+		StalePricing: []struct{}{}, ExpiredCitations: []struct{}{}})
+	assert.Equal(t, true, got["is_compiled_offer"])
+	assert.Len(t, got["outstanding_returnables"], 1)
+	assert.Equal(t, []struct{}{}, got["stale_pricing"], "phase 2 checks answer empty lists")
 }
