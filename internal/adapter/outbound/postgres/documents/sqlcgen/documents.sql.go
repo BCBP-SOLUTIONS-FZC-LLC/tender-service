@@ -1835,6 +1835,23 @@ func (q *Queries) ListVersionsDueForPurge(ctx context.Context, batchLimit int32)
 	return items, nil
 }
 
+const markDocumentVersionsCited = `-- name: MarkDocumentVersionsCited :exec
+UPDATE document_version SET cited = true
+WHERE tenant_id = $1 AND id = ANY($2::text[]::uuid[]) AND NOT cited
+`
+
+type MarkDocumentVersionsCitedParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	Ids      []string  `db:"ids"`
+}
+
+// Sets cited on the named versions, in the transaction of the citing record (a sealed decision or artifact). A cited
+// version is never purged.
+func (q *Queries) MarkDocumentVersionsCited(ctx context.Context, arg MarkDocumentVersionsCitedParams) error {
+	_, err := q.db.Exec(ctx, markDocumentVersionsCited, arg.TenantID, arg.Ids)
+	return err
+}
+
 const markVersionPurgedImmediate = `-- name: MarkVersionPurgedImmediate :one
 UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL
 WHERE tenant_id = $1 AND id = $2 AND tender_id IS NULL AND deleted_at IS NOT NULL AND purged_at IS NULL

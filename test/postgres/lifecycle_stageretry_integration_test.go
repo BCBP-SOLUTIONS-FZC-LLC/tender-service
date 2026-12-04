@@ -42,8 +42,9 @@ type fakeEngine struct {
 	afterComplete []portlc.Step
 	afterDefer    []portlc.Step
 	afterForce    []portlc.Step
-	// overrideErr fails the assignee override.
+	// overrideErr fails the assignee override; completeErr fails every task completion.
 	overrideErr error
+	completeErr error
 	// instanceLive, when set, answers the system read of an instance with these live nodes.
 	instanceLive []string
 }

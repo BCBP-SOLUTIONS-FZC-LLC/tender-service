@@ -127,6 +127,7 @@ func newDecisionEnv(t *testing.T, approvals string) *decisionEnv {
 	e.svc = svcseal.NewDecisions(svcseal.DecisionDeps{
 		Grants: grants,
 		Tx:     tx, Store: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: noRoles{}, Engine: e.engine,
+		Steps: e.engine, Failures: svclc.NewRecorder(store, pgevidence.NewLog(), "sealing"),
 		Entitlements: ents, Profiles: profiles, Sealer: svcseal.NewSealer(e.keys, decisionStamps{}), Crypto: openCrypto{},
 		Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: writes, Lease: 10 * time.Second,
 	})

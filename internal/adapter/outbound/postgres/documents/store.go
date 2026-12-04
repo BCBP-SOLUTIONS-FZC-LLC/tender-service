@@ -27,6 +27,16 @@ func (s *Store) q(ctx context.Context, fn func(*sqlcgen.Queries) error) error {
 	return pg.Exec(ctx, s.pool, func(db pg.DBTX) error { return fn(sqlcgen.New(db)) })
 }
 
+// MarkCited sets cited on the versions, in the caller's transaction.
+func (s *Store) MarkCited(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error {
+	if len(versionIDs) == 0 {
+		return nil
+	}
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		return q.MarkDocumentVersionsCited(ctx, sqlcgen.MarkDocumentVersionsCitedParams{TenantID: tenantID, Ids: pg.UUIDs(versionIDs)})
+	})
+}
+
 // Insert records a version. A repeated upload id inserts nothing and reports false.
 func (s *Store) Insert(ctx context.Context, v documents.Version) (documents.Version, bool, error) {
 	conf, err := pg.Numeric(ptr(strconv.FormatFloat(v.RoleConfidence, 'f', 3, 64)))

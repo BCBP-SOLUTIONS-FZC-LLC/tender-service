@@ -82,6 +82,10 @@ func (s *Decisions) Approve(ctx context.Context, id identity.Identity, key *writ
 			return Decision{}, false, err
 		}
 		got, err := s.Get(ctx, id, tenderID, res.ID)
+		decider := identity.Identity{TenantID: id.TenantID, UserID: got.AccountableID, RequestID: id.RequestID}
+		if err == nil && !replayed && a.last && s.completeStep(ctx, decider, got.Decision) {
+			got, err = s.Get(ctx, id, tenderID, res.ID)
+		}
 		return got, replayed, err
 	}
 	return Decision{}, false, errcode.New(errcode.OptimisticLockConflict, "")

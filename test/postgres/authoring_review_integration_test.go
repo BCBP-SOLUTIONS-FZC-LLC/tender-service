@@ -49,6 +49,9 @@ func (e *fakeEngine) Task(_ context.Context, _ identity.Identity, taskID uuid.UU
 func (e *fakeEngine) CompleteTask(_ context.Context, caller identity.Identity, task portlc.Task, _ map[string]any, _ string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.completeErr != nil {
+		return e.completeErr
+	}
 	if e.completed == nil {
 		e.completed = map[uuid.UUID]uuid.UUID{}
 	}

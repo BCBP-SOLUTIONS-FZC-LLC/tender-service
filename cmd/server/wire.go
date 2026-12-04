@@ -137,9 +137,27 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	}
 	decisions := svcseal.NewDecisions(svcseal.DecisionDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: authoring.Authoring, Engine: client,
+		Steps: client, Failures: svclc.NewRecorder(store, log, "sealing"),
 		Entitlements: extraction.Entitlements(cfg, cache), Grants: grants, Profiles: profiles, Sealer: svcseal.NewSealer(crypto, stamps),
 		Crypto:   crypto,
 		Evidence: log, Outbox: postgres.NewOutbox(), Writes: writes, Lease: cfg.Process.SealingRequestDeadline,
+	})
+	sealed, err := storage.Sealed(ctx, cfg)
+	if err != nil {
+		return httpadapter.Routes{}, err
+	}
+	pdfSealer, err := storage.PDFSealer(cfg, crypto)
+	if err != nil {
+		return httpadapter.Routes{}, err
+	}
+	sealStore := pgseal.NewStore(pool)
+	artifactSvc := svcseal.NewArtifactService(svcseal.ArtifactDeps{
+		Tx: tx, Store: sealStore, Decisions: sealStore, Tenders: svclc.NewGate(tenders), Handoff: authoring.Authoring, Roles: authoring.Authoring,
+		Artifacts: artifacts, Returnables: docs.Keys, Cited: docStore, Engine: client, Steps: client, Objects: objects, Sealed: sealed,
+		Crypto: crypto, Keys: crypto, Signatures: storage.Signatures(cfg), PDF: pdfSealer, Evidence: log, Outbox: postgres.NewOutbox(),
+		Writes: writes, Limiter: ratelimit.New(counter),
+		RenderLimit: ratelimit.Limit{PerUser: cfg.Limits.Render.PerUser, PerTenant: cfg.Limits.Render.PerTenant},
+		LockYears:   int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline,
 	})
 	tenders.WithDecisions(decisions)
 	lifecycle.Reject = decisions.Reject
@@ -153,5 +171,5 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Evidence: log, Outbox: postgres.NewOutbox(), Writes: writes,
 	})
 	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs), authoringhttp.Routes(authoring),
-		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions, Responses: responses, Risk: risk})), nil
+		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions, Artifacts: artifactSvc, Responses: responses, Risk: risk})), nil
 }

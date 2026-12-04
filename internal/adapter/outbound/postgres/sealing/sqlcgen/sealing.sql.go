@@ -1295,8 +1295,9 @@ func (q *Queries) ListActiveDeviationsForRisk(ctx context.Context, arg ListActiv
 }
 
 const listArtifactsByDeliverable = `-- name: ListArtifactsByDeliverable :many
-SELECT id, deliverable_id, rendering_template, state, rendered_hash, sealed_hash, embedded_file_hash, approver_subject_id,
-       approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, created_at, record_version
+SELECT id, deliverable_id, rendering_template, state, source_versions, rendered_hash, sealed_hash, embedded_file_hash,
+       approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, created_at,
+       record_version
 FROM artifact
 WHERE tenant_id = $1 AND deliverable_id = $2
   AND ($3::artifact_state IS NULL OR state = $3::artifact_state)
@@ -1318,6 +1319,7 @@ type ListArtifactsByDeliverableRow struct {
 	DeliverableID        uuid.UUID          `db:"deliverable_id"`
 	RenderingTemplate    string             `db:"rendering_template"`
 	State                ArtifactState      `db:"state"`
+	SourceVersions       json.RawMessage    `db:"source_versions"`
 	RenderedHash         string             `db:"rendered_hash"`
 	SealedHash           pgtype.Text        `db:"sealed_hash"`
 	EmbeddedFileHash     pgtype.Text        `db:"embedded_file_hash"`
@@ -1352,6 +1354,7 @@ func (q *Queries) ListArtifactsByDeliverable(ctx context.Context, arg ListArtifa
 			&i.DeliverableID,
 			&i.RenderingTemplate,
 			&i.State,
+			&i.SourceVersions,
 			&i.RenderedHash,
 			&i.SealedHash,
 			&i.EmbeddedFileHash,

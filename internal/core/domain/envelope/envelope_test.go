@@ -14,19 +14,9 @@ func testKey() []byte { return bytes.Repeat([]byte{7}, 32) }
 
 func sealAll(t *testing.T, key, plain []byte) []byte {
 	t.Helper()
-	var out []byte
-	part := uint64(1)
-	for {
-		n := min(len(plain), PartSize)
-		s, err := SealPart(key, part, plain[:n])
-		require.NoError(t, err)
-		out = append(out, s...)
-		plain = plain[n:]
-		if len(plain) == 0 {
-			return out
-		}
-		part++
-	}
+	out, err := SealAll(key, plain)
+	require.NoError(t, err)
+	return out
 }
 
 func TestRoundTrip(t *testing.T) {

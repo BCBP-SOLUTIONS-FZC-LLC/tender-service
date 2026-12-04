@@ -235,6 +235,13 @@ func (s *Store) SealAwaiting(ctx context.Context, tenantID, id uuid.UUID, seal s
 	})
 }
 
+func (s *Store) SetStepCompleted(ctx context.Context, tenantID, id uuid.UUID, at time.Time) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		_, err := q.SetDecisionStepCompleted(ctx, sqlcgen.SetDecisionStepCompletedParams{StepCompletedAt: pg.Timestamp(&at), TenantID: tenantID, ID: id})
+		return err
+	})
+}
+
 func callerDepartments(departments map[uuid.UUID]string) (json.RawMessage, error) {
 	type member struct {
 		DepartmentID uuid.UUID `json:"department_id"`

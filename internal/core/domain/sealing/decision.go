@@ -66,6 +66,19 @@ var kindStates = map[DecisionKind][]lifecycle.State{
 	KindContractAcceptance: {lifecycle.StateWon},
 }
 
+var stepResultKeys = map[DecisionKind]string{
+	KindBid: "bid_decision", KindNoBid: "bid_decision", KindEOIResponse: "eoi_decision", KindPrequalificationPursue: "prequalification_decision",
+	KindStrategyApproval: "strategy_decision", KindVendorSelection: "vendor_selection_decision", KindPrice: "price_decision",
+	KindValidityExtension: "validity_extension_decision", KindRevisedOffer: "revised_offer_decision", KindContractAcceptance: "contract_decision",
+}
+
+// StepResultKey is the key of the result a sealed decision of the kind completes its workflow step with (§7.4.9 step
+// 4). A kind with no workflow step answers false.
+func StepResultKey(kind DecisionKind) (string, bool) {
+	k, ok := stepResultKeys[kind]
+	return k, ok
+}
+
 // LegalOutcome reports whether the pair of kind and outcome is one of the sixteen legal pairs (§7.4.2 step 6).
 func LegalOutcome(kind DecisionKind, outcome string) bool {
 	return slices.Contains(outcomes[kind], outcome)

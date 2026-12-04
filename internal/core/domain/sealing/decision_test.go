@@ -75,3 +75,18 @@ func TestSlotMatching(t *testing.T) {
 	assert.False(t, byDept.Matches([]string{"board"}, map[uuid.UUID]int{uuid.New(): 3}), "another department")
 	assert.False(t, Slot{}.Matches([]string{"board"}, nil), "a slot with neither")
 }
+
+func TestStepResultKeys(t *testing.T) {
+	for kind, key := range map[DecisionKind]string{KindBid: "bid_decision", KindNoBid: "bid_decision", KindEOIResponse: "eoi_decision",
+		KindPrequalificationPursue: "prequalification_decision", KindStrategyApproval: "strategy_decision",
+		KindVendorSelection: "vendor_selection_decision", KindPrice: "price_decision", KindValidityExtension: "validity_extension_decision",
+		KindRevisedOffer: "revised_offer_decision", KindContractAcceptance: "contract_decision"} {
+		got, ok := StepResultKey(kind)
+		assert.True(t, ok, kind)
+		assert.Equal(t, key, got, kind)
+	}
+	for _, kind := range []DecisionKind{KindReject, KindWithdraw} {
+		_, ok := StepResultKey(kind)
+		assert.False(t, ok, "%s has no workflow step", kind)
+	}
+}

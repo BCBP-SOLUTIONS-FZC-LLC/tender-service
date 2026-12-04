@@ -206,8 +206,9 @@ SELECT * FROM artifact WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(i
 
 -- name: ListArtifactsByDeliverable :many
 -- History of the renders and seals of one Deliverable, newest first. The id is a UUIDv7, so it sorts by creation time.
-SELECT id, deliverable_id, rendering_template, state, rendered_hash, sealed_hash, embedded_file_hash, approver_subject_id,
-       approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, created_at, record_version
+SELECT id, deliverable_id, rendering_template, state, source_versions, rendered_hash, sealed_hash, embedded_file_hash,
+       approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, created_at,
+       record_version
 FROM artifact
 WHERE tenant_id = sqlc.arg(tenant_id) AND deliverable_id = sqlc.arg(deliverable_id)
   AND (sqlc.narg(state)::artifact_state IS NULL OR state = sqlc.narg(state)::artifact_state)
