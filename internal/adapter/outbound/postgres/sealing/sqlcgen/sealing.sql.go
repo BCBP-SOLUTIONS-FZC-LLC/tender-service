@@ -195,6 +195,18 @@ func (q *Queries) FillDecisionApproval(ctx context.Context, arg FillDecisionAppr
 	return i, err
 }
 
+const getApprovalLimits = `-- name: GetApprovalLimits :one
+SELECT approval_limits FROM tenant_settings WHERE tenant_id = $1
+`
+
+// The tenant's approval limits, read with a decision (§2.18.9). A tenant with no settings row has none.
+func (q *Queries) GetApprovalLimits(ctx context.Context, tenantID uuid.UUID) (json.RawMessage, error) {
+	row := q.db.QueryRow(ctx, getApprovalLimits, tenantID)
+	var approval_limits json.RawMessage
+	err := row.Scan(&approval_limits)
+	return approval_limits, err
+}
+
 const getArtifact = `-- name: GetArtifact :one
 
 SELECT id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash, sealed_object_key, sealed_hash, embedded_file_hash, approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, protected, record_version, created_at, updated_at FROM artifact WHERE tenant_id = $1 AND id = $2
@@ -730,6 +742,37 @@ func (q *Queries) GetRiskProfileByVersion(ctx context.Context, arg GetRiskProfil
 		&i.RecommendBid,
 		&i.Inputs,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getRiskProfileRef = `-- name: GetRiskProfileRef :one
+SELECT id, version_no, score, rule_version FROM risk_profile
+WHERE tenant_id = $1 AND tender_id = $2 AND id = $3
+`
+
+type GetRiskProfileRefParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+type GetRiskProfileRefRow struct {
+	ID          uuid.UUID      `db:"id"`
+	VersionNo   int32          `db:"version_no"`
+	Score       pgtype.Numeric `db:"score"`
+	RuleVersion string         `db:"rule_version"`
+}
+
+// A named Risk Profile version of the Tender, for a bid or no-bid decision's inputs (§7.4.2 step 11).
+func (q *Queries) GetRiskProfileRef(ctx context.Context, arg GetRiskProfileRefParams) (GetRiskProfileRefRow, error) {
+	row := q.db.QueryRow(ctx, getRiskProfileRef, arg.TenantID, arg.TenderID, arg.ID)
+	var i GetRiskProfileRefRow
+	err := row.Scan(
+		&i.ID,
+		&i.VersionNo,
+		&i.Score,
+		&i.RuleVersion,
 	)
 	return i, err
 }
@@ -1480,7 +1523,7 @@ func (q *Queries) ListCurrentMainOfferRecords(ctx context.Context, arg ListCurre
 }
 
 const listDecisionApprovals = `-- name: ListDecisionApprovals :many
-SELECT id, decision_id, approver_role, department_id, role_level, approved_by_subject_id, approved_at, auth_time
+SELECT id, decision_id, approver_role, department_id, role_level, approved_by_subject_id, approved_at, auth_time, warnings
 FROM decision_approval
 WHERE tenant_id = $1 AND decision_id = $2
 ORDER BY id
@@ -1500,6 +1543,7 @@ type ListDecisionApprovalsRow struct {
 	ApprovedBySubjectID pgtype.UUID        `db:"approved_by_subject_id"`
 	ApprovedAt          pgtype.Timestamptz `db:"approved_at"`
 	AuthTime            pgtype.Timestamptz `db:"auth_time"`
+	Warnings            []string           `db:"warnings"`
 }
 
 func (q *Queries) ListDecisionApprovals(ctx context.Context, arg ListDecisionApprovalsParams) ([]ListDecisionApprovalsRow, error) {
@@ -1520,6 +1564,7 @@ func (q *Queries) ListDecisionApprovals(ctx context.Context, arg ListDecisionApp
 			&i.ApprovedBySubjectID,
 			&i.ApprovedAt,
 			&i.AuthTime,
+			&i.Warnings,
 		); err != nil {
 			return nil, err
 		}
@@ -1532,7 +1577,7 @@ func (q *Queries) ListDecisionApprovals(ctx context.Context, arg ListDecisionApp
 }
 
 const listDecisionApprovalsForDecisions = `-- name: ListDecisionApprovalsForDecisions :many
-SELECT id, decision_id, approver_role, department_id, role_level, approved_by_subject_id, approved_at, auth_time
+SELECT id, decision_id, approver_role, department_id, role_level, approved_by_subject_id, approved_at, auth_time, warnings
 FROM decision_approval
 WHERE tenant_id = $1 AND decision_id = ANY($2::text[]::uuid[])
 ORDER BY decision_id, id
@@ -1552,6 +1597,7 @@ type ListDecisionApprovalsForDecisionsRow struct {
 	ApprovedBySubjectID pgtype.UUID        `db:"approved_by_subject_id"`
 	ApprovedAt          pgtype.Timestamptz `db:"approved_at"`
 	AuthTime            pgtype.Timestamptz `db:"auth_time"`
+	Warnings            []string           `db:"warnings"`
 }
 
 // One read for the slots of a page of decisions.
@@ -1573,6 +1619,7 @@ func (q *Queries) ListDecisionApprovalsForDecisions(ctx context.Context, arg Lis
 			&i.ApprovedBySubjectID,
 			&i.ApprovedAt,
 			&i.AuthTime,
+			&i.Warnings,
 		); err != nil {
 			return nil, err
 		}
@@ -1587,10 +1634,7 @@ func (q *Queries) ListDecisionApprovalsForDecisions(ctx context.Context, arg Lis
 const listDecisionsByTender = `-- name: ListDecisionsByTender :many
 
 
-SELECT id, tender_id, kind, outcome, state, stage_id, step_key, deliverable_id, offer_round, package_id, invitation_id,
-       risk_profile_id, accountable_subject_id, taken_at, auth_time, rationale_hash, canonical_hash, seal_key_version,
-       sealed_at, step_completed_at, cancelled_at, cancelled_by_subject_id, cancel_reason, record_version
-FROM decision_record
+SELECT id, tenant_id, tender_id, kind, outcome, state, stage_id, step_key, deliverable_id, offer_round, package_id, invitation_id, risk_profile_id, accountable_subject_id, taken_at, auth_time, inputs, rationale_hash, canonical_hash, seal, seal_key_version, timestamp_token, sealed_at, step_lease_until, step_completed_at, cancelled_at, cancelled_by_subject_id, cancel_reason, protected, record_version, created_at, updated_at FROM decision_record
 WHERE tenant_id = $1
   AND tender_id = $2
   AND ($3::decision_kind IS NULL OR kind = $3::decision_kind)
@@ -1611,38 +1655,11 @@ type ListDecisionsByTenderParams struct {
 	PageSize      int32              `db:"page_size"`
 }
 
-type ListDecisionsByTenderRow struct {
-	ID                   uuid.UUID          `db:"id"`
-	TenderID             uuid.UUID          `db:"tender_id"`
-	Kind                 DecisionKind       `db:"kind"`
-	Outcome              string             `db:"outcome"`
-	State                DecisionState      `db:"state"`
-	StageID              pgtype.UUID        `db:"stage_id"`
-	StepKey              pgtype.Text        `db:"step_key"`
-	DeliverableID        pgtype.UUID        `db:"deliverable_id"`
-	OfferRound           pgtype.Int4        `db:"offer_round"`
-	PackageID            pgtype.UUID        `db:"package_id"`
-	InvitationID         pgtype.UUID        `db:"invitation_id"`
-	RiskProfileID        pgtype.UUID        `db:"risk_profile_id"`
-	AccountableSubjectID uuid.UUID          `db:"accountable_subject_id"`
-	TakenAt              time.Time          `db:"taken_at"`
-	AuthTime             time.Time          `db:"auth_time"`
-	RationaleHash        string             `db:"rationale_hash"`
-	CanonicalHash        pgtype.Text        `db:"canonical_hash"`
-	SealKeyVersion       pgtype.Int4        `db:"seal_key_version"`
-	SealedAt             pgtype.Timestamptz `db:"sealed_at"`
-	StepCompletedAt      pgtype.Timestamptz `db:"step_completed_at"`
-	CancelledAt          pgtype.Timestamptz `db:"cancelled_at"`
-	CancelledBySubjectID pgtype.UUID        `db:"cancelled_by_subject_id"`
-	CancelReason         pgtype.Text        `db:"cancel_reason"`
-	RecordVersion        int64              `db:"record_version"`
-}
-
-// Queries of the sealing module (LLD section 4). 54 queries.
+// Queries of the sealing module (LLD section 4). 56 queries.
 // Row-level security supplies the tenant; every tenant-scoped query still filters by tenant_id.
 // ---------- Decisions ----------
 // Decisions tab of a Tender, newest first.
-func (q *Queries) ListDecisionsByTender(ctx context.Context, arg ListDecisionsByTenderParams) ([]ListDecisionsByTenderRow, error) {
+func (q *Queries) ListDecisionsByTender(ctx context.Context, arg ListDecisionsByTenderParams) ([]DecisionRecord, error) {
 	rows, err := q.db.Query(ctx, listDecisionsByTender,
 		arg.TenantID,
 		arg.TenderID,
@@ -1656,11 +1673,12 @@ func (q *Queries) ListDecisionsByTender(ctx context.Context, arg ListDecisionsBy
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListDecisionsByTenderRow{}
+	items := []DecisionRecord{}
 	for rows.Next() {
-		var i ListDecisionsByTenderRow
+		var i DecisionRecord
 		if err := rows.Scan(
 			&i.ID,
+			&i.TenantID,
 			&i.TenderID,
 			&i.Kind,
 			&i.Outcome,
@@ -1675,15 +1693,22 @@ func (q *Queries) ListDecisionsByTender(ctx context.Context, arg ListDecisionsBy
 			&i.AccountableSubjectID,
 			&i.TakenAt,
 			&i.AuthTime,
+			&i.Inputs,
 			&i.RationaleHash,
 			&i.CanonicalHash,
+			&i.Seal,
 			&i.SealKeyVersion,
+			&i.TimestampToken,
 			&i.SealedAt,
+			&i.StepLeaseUntil,
 			&i.StepCompletedAt,
 			&i.CancelledAt,
 			&i.CancelledBySubjectID,
 			&i.CancelReason,
+			&i.Protected,
 			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

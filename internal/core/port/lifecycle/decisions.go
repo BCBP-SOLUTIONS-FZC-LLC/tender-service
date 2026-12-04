@@ -1,0 +1,27 @@
+package lifecycle
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+)
+
+// DecisionMove names a sealed decision whose Tender and Stage moves the lifecycle module applies (§7.4.5).
+type DecisionMove struct {
+	DecisionID uuid.UUID
+	Kind       string
+	Outcome    string
+	// OfferValidUntil is the new offer validity end of an accepted validity extension.
+	OfferValidUntil *time.Time
+}
+
+// DecisionMoves applies a sealed decision's moves in the sealing transaction, which already holds the Tender row
+// lock, and counts the Tenders that count toward the concurrent-Tender limit (§7.4.4, §7.4.5).
+type DecisionMoves interface {
+	ApplyDecision(ctx context.Context, id identity.Identity, cur lifecycle.Tender, m DecisionMove) error
+	CountTowardLimit(ctx context.Context, tenantID uuid.UUID) (int, error)
+}

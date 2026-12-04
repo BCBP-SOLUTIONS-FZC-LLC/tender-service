@@ -25,6 +25,10 @@ func (g Gate) Load(ctx context.Context, id identity.Identity, tenderID uuid.UUID
 	return g.t.load(ctx, id, tenderID, need, strong)
 }
 
+func (g Gate) Stage(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (lifecycle.Stage, error) {
+	return g.t.readStage(ctx, tenantID, tenderID, stageID)
+}
+
 func (g Gate) Lock(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle.Tender, error) {
 	return g.t.lock(ctx, tenantID, tenderID)
 }

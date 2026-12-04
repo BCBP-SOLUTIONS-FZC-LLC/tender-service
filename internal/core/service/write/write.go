@@ -4,6 +4,7 @@ package write
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -134,6 +135,10 @@ type Remote struct {
 	Claimed func(ctx context.Context) error
 	Call    func(ctx context.Context, repeat bool) error
 	Effect  func(ctx context.Context) (idempotency.Result, error)
+	// Serializable runs the effect at serializable isolation, retried on a serialization failure.
+	Serializable bool
+	// Release, when it holds for the effect's error, deletes the key so a retry with it runs again.
+	Release func(error) bool
 }
 
 func (r *Runner) Remote(ctx context.Context, tenantID uuid.UUID, key *Key, op Remote) (res idempotency.Result, replayed bool, err error) {
@@ -171,7 +176,11 @@ func (r *Runner) Remote(ctx context.Context, tenantID uuid.UUID, key *Key, op Re
 	if err := op.Call(ctx, repeat); err != nil {
 		return res, false, err
 	}
-	err = r.tx.RunInTx(ctx, func(ctx context.Context) error {
+	run := r.tx.RunInTx
+	if op.Serializable {
+		run = r.tx.RunSerializable
+	}
+	err = run(ctx, func(ctx context.Context) error {
 		replayed = false
 		// A request that outlived its lease may find the row completed by the one that took it over.
 		lease := r.now().Add(op.Lease)
@@ -190,5 +199,10 @@ func (r *Runner) Remote(ctx context.Context, tenantID uuid.UUID, key *Key, op Re
 		res = out
 		return r.keys.Complete(ctx, tenantID, key.Value, out)
 	})
+	if err != nil && op.Release != nil && op.Release(err) {
+		if relErr := r.tx.RunInTx(ctx, func(ctx context.Context) error { return r.keys.Release(ctx, tenantID, key.Value) }); relErr != nil {
+			return res, false, errors.Join(err, relErr)
+		}
+	}
 	return res, replayed, err
 }

@@ -82,6 +82,13 @@ func (s *Tenders) WithExtractions(x portlc.ExtractionTrigger) *Tenders {
 	return s
 }
 
+// WithDecisions runs the sealing module's closed-state effect first, as §7.1.13 step 5 orders: decisions awaiting
+// approval are cancelled before the other modules' effects.
+func (s *Tenders) WithDecisions(h ClosedHook) *Tenders {
+	s.closedHooks = append([]ClosedHook{h}, s.closedHooks...)
+	return s
+}
+
 // WithDeliverables names the module that creates and abandons a Stage's Deliverables (§7.3.2, §7.3.31), and runs
 // its closed-state effects when it has any (§6.2.3.14).
 func (s *Tenders) WithDeliverables(d portauth.StageDeliverables) *Tenders {

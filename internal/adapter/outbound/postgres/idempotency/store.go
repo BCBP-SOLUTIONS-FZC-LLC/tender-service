@@ -115,6 +115,18 @@ func (s *Store) Complete(ctx context.Context, tenantID uuid.UUID, key string, r 
 	return nil
 }
 
+// Release deletes a key that has no result, in the caller's transaction.
+func (s *Store) Release(ctx context.Context, tenantID uuid.UUID, key string) error {
+	tx, ok := postgres.TxFrom(ctx)
+	if !ok {
+		return postgres.ErrNoTx
+	}
+	if err := sqlcgen.New(tx).ReleaseIdempotencyKey(ctx, sqlcgen.ReleaseIdempotencyKeyParams{TenantID: tenantID, IdempotencyKey: key}); err != nil {
+		return fmt.Errorf("release idempotency key: %w", err)
+	}
+	return nil
+}
+
 func timestamp(t *time.Time) pgtype.Timestamptz {
 	if t == nil {
 		return pgtype.Timestamptz{}

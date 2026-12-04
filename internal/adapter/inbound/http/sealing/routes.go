@@ -1,0 +1,38 @@
+// Package sealing holds the HTTP handlers of the Sealing and Decisions module (LLD §5.2.4).
+package sealing
+
+import (
+	"slices"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+
+	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
+)
+
+type Services struct {
+	Decisions *svcseal.Decisions
+}
+
+// Routes lists the module's routes. Nil services still list them, for the spec checks.
+func Routes(s Services) web.Routes {
+	d := &decisionHandlers{svc: s.Decisions}
+	return web.Routes{User: slices.Concat(d.routes())}
+}
+
+// pathIDs reads the named path parameters; a malformed one answers its not-found code.
+func pathIDs(c *gin.Context, names ...string) ([]uuid.UUID, bool) {
+	codes := map[string]errcode.Code{"tender_id": errcode.TenderNotFound, "decision_id": errcode.DecisionNotFound}
+	out := make([]uuid.UUID, len(names))
+	for i, n := range names {
+		id, err := uuid.Parse(c.Param(n))
+		if err != nil {
+			web.AbortWithError(c, errcode.New(codes[n], ""))
+			return nil, false
+		}
+		out[i] = id
+	}
+	return out, true
+}

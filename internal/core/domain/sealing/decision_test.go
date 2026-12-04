@@ -1,0 +1,62 @@
+package sealing
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+)
+
+func TestLegalOutcomesAreTheSixteenPairs(t *testing.T) {
+	legal := map[DecisionKind][]string{
+		KindReject: {"reject"}, KindBid: {"bid"}, KindNoBid: {"no_bid"}, KindWithdraw: {"withdraw"},
+		KindEOIResponse: {"respond", "decline"}, KindPrequalificationPursue: {"pursue", "decline"}, KindStrategyApproval: {"approved"},
+		KindVendorSelection: {"selected"}, KindPrice: {"approved"}, KindValidityExtension: {"accept", "refuse"},
+		KindRevisedOffer: {"make", "decline"}, KindContractAcceptance: {"accept"},
+	}
+	n := 0
+	for kind, outcomes := range legal {
+		for _, o := range outcomes {
+			assert.True(t, LegalOutcome(kind, o), "%s %s", kind, o)
+			n++
+		}
+	}
+	assert.Equal(t, 16, n)
+	assert.False(t, LegalOutcome(KindBid, "no_bid"))
+	assert.False(t, LegalOutcome(KindPrice, "accept"))
+	assert.False(t, LegalOutcome("other", "bid"))
+}
+
+func TestKindStates(t *testing.T) {
+	cases := []struct {
+		kind    DecisionKind
+		allowed []lifecycle.State
+	}{
+		{KindReject, []lifecycle.State{lifecycle.StateReceived}},
+		{KindBid, []lifecycle.State{lifecycle.StateAssessing}},
+		{KindNoBid, []lifecycle.State{lifecycle.StateAssessing}},
+		{KindEOIResponse, []lifecycle.State{lifecycle.StateAssessing}},
+		{KindPrequalificationPursue, []lifecycle.State{lifecycle.StateAssessing}},
+		{KindWithdraw, []lifecycle.State{lifecycle.StateReceived, lifecycle.StateAssessing, lifecycle.StateActive, lifecycle.StateSubmitted,
+			lifecycle.StateWon, lifecycle.StateOnHold}},
+		{KindStrategyApproval, []lifecycle.State{lifecycle.StateActive}},
+		{KindVendorSelection, []lifecycle.State{lifecycle.StateActive}},
+		{KindPrice, []lifecycle.State{lifecycle.StateActive}},
+		{KindValidityExtension, []lifecycle.State{lifecycle.StateSubmitted}},
+		{KindRevisedOffer, []lifecycle.State{lifecycle.StateSubmitted}},
+		{KindContractAcceptance, []lifecycle.State{lifecycle.StateWon}},
+	}
+	all := []lifecycle.State{lifecycle.StateReceived, lifecycle.StateAssessing, lifecycle.StateRejected, lifecycle.StateDeclined,
+		lifecycle.StateActive, lifecycle.StateSubmitted, lifecycle.StateWon, lifecycle.StateContracted, lifecycle.StateLost,
+		lifecycle.StateLapsed, lifecycle.StateWithdrawn, lifecycle.StateOnHold}
+	for _, c := range cases {
+		for _, s := range all {
+			want := false
+			for _, a := range c.allowed {
+				want = want || a == s
+			}
+			assert.Equal(t, want, AllowedIn(c.kind, s), "%s in %s (§7.4.2 step 9)", c.kind, s)
+		}
+	}
+}

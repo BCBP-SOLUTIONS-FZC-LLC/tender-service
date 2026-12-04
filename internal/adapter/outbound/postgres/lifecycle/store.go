@@ -345,6 +345,16 @@ func (s *Store) PendingEngineCalls(ctx context.Context, tenantID, tenderID uuid.
 	return int(n), err
 }
 
+func (s *Store) CountTowardLimit(ctx context.Context, tenantID uuid.UUID) (int, error) {
+	var n int64
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		n, e = q.CountTendersTowardLimit(ctx, tenantID)
+		return e
+	})
+	return int(n), err
+}
+
 func (s *Store) IsLiveDocumentVersion(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (bool, error) {
 	var live bool
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

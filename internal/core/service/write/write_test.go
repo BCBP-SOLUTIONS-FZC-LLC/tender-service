@@ -19,12 +19,22 @@ import (
 
 func runner(t *testing.T) (*Runner, *mocks.MockIdempotencyStore) {
 	t.Helper()
+	r, keys, _ := runnerTx(t)
+	return r, keys
+}
+
+// runnerTx also counts the serializable transactions.
+func runnerTx(t *testing.T) (*Runner, *mocks.MockIdempotencyStore, *int) {
+	t.Helper()
 	ctrl := gomock.NewController(t)
 	tx := mocks.NewMockTransactor(ctrl)
 	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	serializable := new(int)
+	tx.EXPECT().RunSerializable(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error { *serializable++; return fn(ctx) }).AnyTimes()
 	keys := mocks.NewMockIdempotencyStore(ctrl)
-	return NewRunner(tx, keys), keys
+	return NewRunner(tx, keys), keys, serializable
 }
 
 func TestReplay(t *testing.T) {
@@ -253,4 +263,35 @@ func TestIdempotencyOutcomes(t *testing.T) {
 	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", nil).Return(nil, errors.New("down"))
 	_, _, _ = r.Local(ctx, tenant, key, effect)
 	assert.Equal(t, []string{"new", "replay", "reused", "in_flight"}, m.seen, "no key and a failed write count nothing")
+}
+
+func TestRemoteSerializableAndRelease(t *testing.T) {
+	tenant := uuid.New()
+	key := &Key{Value: "k", Fingerprint: "fp"}
+	ctx := context.Background()
+	limit := errcode.New(errcode.TenderLimitReached, "")
+	op := Remote{
+		Lease: time.Minute, Serializable: true,
+		Call:   func(context.Context, bool) error { return nil },
+		Effect: func(context.Context) (idempotency.Result, error) { return idempotency.Result{}, limit },
+		Release: func(err error) bool {
+			e, ok := errcode.As(err)
+			return ok && e.Code == errcode.TenderLimitReached
+		},
+	}
+
+	r, keys, serializable := runnerTx(t)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(nil, nil)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(&idempotency.Record{Fingerprint: "fp"}, nil)
+	keys.EXPECT().Release(gomock.Any(), tenant, "k").Return(nil)
+	_, _, err := r.Remote(ctx, tenant, key, op)
+	assert.Equal(t, limit, err, "the effect's refusal answers")
+	assert.Equal(t, 1, *serializable, "the effect ran serializable (§7.4.4 step 2)")
+
+	op.Effect = func(context.Context) (idempotency.Result, error) { return idempotency.Result{}, errors.New("boom") }
+	r, keys, _ = runnerTx(t)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(nil, nil)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(&idempotency.Record{Fingerprint: "fp"}, nil)
+	_, _, err = r.Remote(ctx, tenant, key, op)
+	assert.Error(t, err, "another failure keeps the lease")
 }

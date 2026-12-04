@@ -12,8 +12,10 @@ package sealingmocks
 import (
 	context "context"
 	reflect "reflect"
+	time "time"
 
 	sealing "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	sealing0 "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -85,4 +87,177 @@ func (m *MockArtifactStore) VoidRendered(ctx context.Context, tenantID, delivera
 func (mr *MockArtifactStoreMockRecorder) VoidRendered(ctx, tenantID, deliverableID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "VoidRendered", reflect.TypeOf((*MockArtifactStore)(nil).VoidRendered), ctx, tenantID, deliverableID)
+}
+
+// MockDecisionStore is a mock of DecisionStore interface.
+type MockDecisionStore struct {
+	ctrl     *gomock.Controller
+	recorder *MockDecisionStoreMockRecorder
+	isgomock struct{}
+}
+
+// MockDecisionStoreMockRecorder is the mock recorder for MockDecisionStore.
+type MockDecisionStoreMockRecorder struct {
+	mock *MockDecisionStore
+}
+
+// NewMockDecisionStore creates a new mock instance.
+func NewMockDecisionStore(ctrl *gomock.Controller) *MockDecisionStore {
+	mock := &MockDecisionStore{ctrl: ctrl}
+	mock.recorder = &MockDecisionStoreMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockDecisionStore) EXPECT() *MockDecisionStoreMockRecorder {
+	return m.recorder
+}
+
+// ApprovalLimits mocks base method.
+func (m *MockDecisionStore) ApprovalLimits(ctx context.Context, tenantID uuid.UUID) ([]sealing.ApprovalLimit, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ApprovalLimits", ctx, tenantID)
+	ret0, _ := ret[0].([]sealing.ApprovalLimit)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ApprovalLimits indicates an expected call of ApprovalLimits.
+func (mr *MockDecisionStoreMockRecorder) ApprovalLimits(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ApprovalLimits", reflect.TypeOf((*MockDecisionStore)(nil).ApprovalLimits), ctx, tenantID)
+}
+
+// CancelByAuthor mocks base method.
+func (m *MockDecisionStore) CancelByAuthor(ctx context.Context, tenantID, id, by uuid.UUID, at time.Time) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CancelByAuthor", ctx, tenantID, id, by, at)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CancelByAuthor indicates an expected call of CancelByAuthor.
+func (mr *MockDecisionStoreMockRecorder) CancelByAuthor(ctx, tenantID, id, by, at any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CancelByAuthor", reflect.TypeOf((*MockDecisionStore)(nil).CancelByAuthor), ctx, tenantID, id, by, at)
+}
+
+// CancelOnClose mocks base method.
+func (m *MockDecisionStore) CancelOnClose(ctx context.Context, tenantID, tenderID uuid.UUID, at time.Time) ([]uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CancelOnClose", ctx, tenantID, tenderID, at)
+	ret0, _ := ret[0].([]uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CancelOnClose indicates an expected call of CancelOnClose.
+func (mr *MockDecisionStoreMockRecorder) CancelOnClose(ctx, tenantID, tenderID, at any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CancelOnClose", reflect.TypeOf((*MockDecisionStore)(nil).CancelOnClose), ctx, tenantID, tenderID, at)
+}
+
+// CurrentValidityRequest mocks base method.
+func (m *MockDecisionStore) CurrentValidityRequest(ctx context.Context, tenantID, tenderID uuid.UUID) (*sealing.ValidityRequest, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CurrentValidityRequest", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].(*sealing.ValidityRequest)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CurrentValidityRequest indicates an expected call of CurrentValidityRequest.
+func (mr *MockDecisionStoreMockRecorder) CurrentValidityRequest(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CurrentValidityRequest", reflect.TypeOf((*MockDecisionStore)(nil).CurrentValidityRequest), ctx, tenantID, tenderID)
+}
+
+// Decision mocks base method.
+func (m *MockDecisionStore) Decision(ctx context.Context, tenantID, id uuid.UUID) (sealing.Decision, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Decision", ctx, tenantID, id)
+	ret0, _ := ret[0].(sealing.Decision)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Decision indicates an expected call of Decision.
+func (mr *MockDecisionStoreMockRecorder) Decision(ctx, tenantID, id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Decision", reflect.TypeOf((*MockDecisionStore)(nil).Decision), ctx, tenantID, id)
+}
+
+// Decisions mocks base method.
+func (m *MockDecisionStore) Decisions(ctx context.Context, tenantID, tenderID uuid.UUID, f sealing0.DecisionFilter) ([]sealing.Decision, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Decisions", ctx, tenantID, tenderID, f)
+	ret0, _ := ret[0].([]sealing.Decision)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Decisions indicates an expected call of Decisions.
+func (mr *MockDecisionStoreMockRecorder) Decisions(ctx, tenantID, tenderID, f any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Decisions", reflect.TypeOf((*MockDecisionStore)(nil).Decisions), ctx, tenantID, tenderID, f)
+}
+
+// InsertDecision mocks base method.
+func (m *MockDecisionStore) InsertDecision(ctx context.Context, d sealing.Decision) (sealing.Decision, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InsertDecision", ctx, d)
+	ret0, _ := ret[0].(sealing.Decision)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// InsertDecision indicates an expected call of InsertDecision.
+func (mr *MockDecisionStoreMockRecorder) InsertDecision(ctx, d any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertDecision", reflect.TypeOf((*MockDecisionStore)(nil).InsertDecision), ctx, d)
+}
+
+// LatestRiskProfile mocks base method.
+func (m *MockDecisionStore) LatestRiskProfile(ctx context.Context, tenantID, tenderID uuid.UUID) (*sealing.RiskRef, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LatestRiskProfile", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].(*sealing.RiskRef)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LatestRiskProfile indicates an expected call of LatestRiskProfile.
+func (mr *MockDecisionStoreMockRecorder) LatestRiskProfile(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LatestRiskProfile", reflect.TypeOf((*MockDecisionStore)(nil).LatestRiskProfile), ctx, tenantID, tenderID)
+}
+
+// LiveBidDecision mocks base method.
+func (m *MockDecisionStore) LiveBidDecision(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LiveBidDecision", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LiveBidDecision indicates an expected call of LiveBidDecision.
+func (mr *MockDecisionStoreMockRecorder) LiveBidDecision(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LiveBidDecision", reflect.TypeOf((*MockDecisionStore)(nil).LiveBidDecision), ctx, tenantID, tenderID)
+}
+
+// RiskProfile mocks base method.
+func (m *MockDecisionStore) RiskProfile(ctx context.Context, tenantID, tenderID, id uuid.UUID) (sealing.RiskRef, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RiskProfile", ctx, tenantID, tenderID, id)
+	ret0, _ := ret[0].(sealing.RiskRef)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RiskProfile indicates an expected call of RiskProfile.
+func (mr *MockDecisionStoreMockRecorder) RiskProfile(ctx, tenantID, tenderID, id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RiskProfile", reflect.TypeOf((*MockDecisionStore)(nil).RiskProfile), ctx, tenantID, tenderID, id)
 }

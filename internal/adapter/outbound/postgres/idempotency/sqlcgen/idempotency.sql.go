@@ -167,6 +167,22 @@ func (q *Queries) InsertIdempotencyKey(ctx context.Context, arg InsertIdempotenc
 	return idempotency_key, err
 }
 
+const releaseIdempotencyKey = `-- name: ReleaseIdempotencyKey :exec
+DELETE FROM idempotency_key
+WHERE tenant_id = $1 AND idempotency_key = $2 AND response_status IS NULL
+`
+
+type ReleaseIdempotencyKeyParams struct {
+	TenantID       uuid.UUID `db:"tenant_id"`
+	IdempotencyKey string    `db:"idempotency_key"`
+}
+
+// A refused call-then-commit effect gives its key back, so a retry runs from the start (§7.4.2 step 18, §7.4.4 step 6).
+func (q *Queries) ReleaseIdempotencyKey(ctx context.Context, arg ReleaseIdempotencyKeyParams) error {
+	_, err := q.db.Exec(ctx, releaseIdempotencyKey, arg.TenantID, arg.IdempotencyKey)
+	return err
+}
+
 const takeOverIdempotencyKey = `-- name: TakeOverIdempotencyKey :exec
 UPDATE idempotency_key SET lease_until = $1
 WHERE tenant_id = $2 AND idempotency_key = $3

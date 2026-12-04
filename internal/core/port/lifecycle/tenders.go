@@ -23,6 +23,8 @@ type TenderAccess interface {
 	RequireTenderBDOrAdmin(ctx context.Context, id identity.Identity) error
 	// SetCollection stores ingestion's collection id on the Tender once (§7.2.12 step 2).
 	SetCollection(ctx context.Context, tenantID, tenderID, collectionID uuid.UUID) error
+	// Stage reads a Stage of the Tender; another Tender's Stage answers STAGE_NOT_FOUND.
+	Stage(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (lifecycle.Stage, error)
 }
 
 // KeyDates copies a corrected Key Tender Information date onto a Tender the caller has locked (§7.2.16 step 8).

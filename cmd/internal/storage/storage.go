@@ -1,8 +1,10 @@
-// Package storage builds the object store and the transit client for the binaries.
+// Package storage builds the object store, the transit client and the timestamp client for the binaries.
 package storage
 
 import (
 	"context"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/objectstore"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/timestamp"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/transit"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 )
@@ -34,4 +37,17 @@ func Transit(cfg *config.Config) *transit.Client {
 		ChainPathTemplate: cfg.Storage.SealingChainPathTemplate,
 		AuthRole:          cfg.Storage.OpenBaoAuthRole, TokenFile: string(cfg.Storage.OpenBaoTokenFile), Timeout: time.Second,
 	})
+}
+
+// Timestamps reaches the timestamp service at TSA_URL and trusts the roots of TSA_TRUST_BUNDLE_FILE (§16.17).
+func Timestamps(cfg *config.Config) (*timestamp.Client, error) {
+	bundle, err := cfg.Storage.TSATrustBundleFile.Read()
+	if err != nil {
+		return nil, fmt.Errorf("timestamp trust bundle: %w", err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM([]byte(bundle)) {
+		return nil, errors.New("timestamp trust bundle holds no certificate")
+	}
+	return timestamp.New(peer.New("timestamp", cfg.Storage.TSAURL, nil), roots, 2*time.Second), nil
 }

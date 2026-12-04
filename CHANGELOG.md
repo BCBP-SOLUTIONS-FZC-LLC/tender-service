@@ -45,6 +45,11 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - the PAdES sealer of artifacts on `digitorus/pdfsign`, with the approver's signature image and facts, and the timestamp authority checked against the trust bundle;
   - the User Profile signature client, which fetches the image from the object-storage host only and never logs the link;
   - peer clients send raw bodies and never follow a redirect.
+- Sealing and Decisions, decisions:
+  - decision taking (`POST /tenders/{id}/decisions`) with the kind and state checks, the references, the step check, approval slots from the profile and the approval limits, the seal at creation and the effects of each kind;
+  - the bid decision's concurrent-Tender limit in a serializable transaction, with the key released on a refusal;
+  - the decision list, read and the author's cancellation, and the cancellation of awaiting decisions when a Tender closes;
+  - the intake rejection route (`POST /tenders/{id}/rejection`), which seals a reject decision.
 - Go 1.27, for the patched BER parser of the CMS and timestamp libraries.
 - Inbound handlers gain an after-commit step: a task reassigned on a restricted Tender and a revoked member's open tasks publish `TenderGrantRequired`, and `MembershipRevoked` removes the user from live Automation run recipients;
   - database triggers for the two-person rule and for the comment, Automation run and addendum assessment machines.

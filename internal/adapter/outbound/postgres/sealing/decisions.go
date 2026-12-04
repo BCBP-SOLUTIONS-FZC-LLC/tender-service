@@ -1,0 +1,262 @@
+package sealing
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing/sqlcgen"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
+)
+
+var _ portseal.DecisionStore = (*Store)(nil)
+
+func (s *Store) InsertDecision(ctx context.Context, d sealing.Decision) (sealing.Decision, error) {
+	inputs, err := json.Marshal(d.Inputs)
+	if err != nil {
+		return d, err
+	}
+	p := sqlcgen.InsertDecisionRecordParams{
+		ID: d.ID, TenantID: d.TenantID, TenderID: d.TenderID, Kind: sqlcgen.DecisionKind(d.Kind), Outcome: d.Outcome,
+		State: sqlcgen.DecisionState(d.State), StageID: pg.UUID(d.StageID), StepKey: pg.Text(d.StepKey), DeliverableID: pg.UUID(d.DeliverableID),
+		OfferRound: int4(d.OfferRound), PackageID: pg.UUID(d.PackageID), InvitationID: pg.UUID(d.InvitationID),
+		RiskProfileID: pg.UUID(d.RiskProfileID), AccountableSubjectID: d.AccountableID, TakenAt: d.TakenAt, AuthTime: d.AuthTime,
+		Inputs: inputs, RationaleHash: d.RationaleHash, CanonicalHash: pg.Text(d.CanonicalHash), Seal: d.Seal,
+		SealKeyVersion: int4(d.SealKeyVersion), TimestampToken: d.TimestampToken, SealedAt: pg.Timestamp(d.SealedAt), Protected: d.Protected,
+	}
+	err = s.q(ctx, func(q *sqlcgen.Queries) error {
+		if _, err := q.InsertDecisionRecord(ctx, p); err != nil {
+			return err
+		}
+		for _, sl := range d.Slots {
+			if err := q.InsertDecisionApproval(ctx, sqlcgen.InsertDecisionApprovalParams{
+				ID: sl.ID, TenantID: d.TenantID, DecisionID: d.ID, ApproverRole: pg.Text(sl.ApproverRole),
+				DepartmentID: pg.UUID(sl.DepartmentID), RoleLevel: pg.Text(sl.RoleLevel),
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if pgcommon.IsUniqueViolation(err) {
+		return d, sealing.ErrDecisionTaken
+	}
+	if err != nil {
+		return d, err
+	}
+	return s.Decision(ctx, d.TenantID, d.ID)
+}
+
+func (s *Store) Decision(ctx context.Context, tenantID, id uuid.UUID) (sealing.Decision, error) {
+	var out sealing.Decision
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		row, err := q.GetDecision(ctx, sqlcgen.GetDecisionParams{TenantID: tenantID, ID: id})
+		if err != nil {
+			return err
+		}
+		withSlots, err := slotsOf(ctx, q, tenantID, []sqlcgen.DecisionRecord{row})
+		if err != nil {
+			return err
+		}
+		out = withSlots[0]
+		return nil
+	})
+	return out, err
+}
+
+func (s *Store) Decisions(ctx context.Context, tenantID, tenderID uuid.UUID, f portseal.DecisionFilter) ([]sealing.Decision, error) {
+	p := sqlcgen.ListDecisionsByTenderParams{TenantID: tenantID, TenderID: tenderID, PageSize: int32(f.Limit)} //nolint:gosec // a page size
+	if f.Kind != nil {
+		p.Kind = sqlcgen.NullDecisionKind{DecisionKind: sqlcgen.DecisionKind(*f.Kind), Valid: true}
+	}
+	if f.State != nil {
+		p.State = sqlcgen.NullDecisionState{DecisionState: sqlcgen.DecisionState(*f.State), Valid: true}
+	}
+	if f.After != nil {
+		p.CursorTakenAt = pg.Timestamp(&f.After.TakenAt)
+		p.CursorID = pg.UUID(&f.After.ID)
+	}
+	var out []sealing.Decision
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		rows, err := q.ListDecisionsByTender(ctx, p)
+		if err != nil {
+			return err
+		}
+		out, err = slotsOf(ctx, q, tenantID, rows)
+		return err
+	})
+	return out, err
+}
+
+func (s *Store) CancelByAuthor(ctx context.Context, tenantID, id, by uuid.UUID, at time.Time) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		_, err := q.CancelDecisionByAuthor(ctx, sqlcgen.CancelDecisionByAuthorParams{TenantID: tenantID, ID: id, CancelledBySubjectID: pg.UUID(&by),
+			CancelledAt: pg.Timestamp(&at)})
+		return err
+	})
+}
+
+func (s *Store) CancelOnClose(ctx context.Context, tenantID, tenderID uuid.UUID, at time.Time) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		rows, err := q.CancelAwaitingDecisionsOnClose(ctx, sqlcgen.CancelAwaitingDecisionsOnCloseParams{TenantID: tenantID, TenderID: tenderID,
+			CancelledAt: pg.Timestamp(&at)})
+		for _, r := range rows {
+			ids = append(ids, r.ID)
+		}
+		return err
+	})
+	return ids, err
+}
+
+func (s *Store) LiveBidDecision(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error) {
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		_, err := q.GetBidOrNoBidDecision(ctx, sqlcgen.GetBidOrNoBidDecisionParams{TenantID: tenantID, TenderID: tenderID})
+		return err
+	})
+	if errors.Is(err, sealing.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (s *Store) LatestRiskProfile(ctx context.Context, tenantID, tenderID uuid.UUID) (*sealing.RiskRef, error) {
+	var ref *sealing.RiskRef
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		row, err := q.GetLatestRiskProfile(ctx, sqlcgen.GetLatestRiskProfileParams{TenantID: tenantID, TenderID: tenderID})
+		if err != nil {
+			return err
+		}
+		ref = &sealing.RiskRef{ID: row.ID, Version: int(row.VersionNo), Score: numeric(row.Score), RuleVersion: row.RuleVersion}
+		return nil
+	})
+	if errors.Is(err, sealing.ErrNotFound) {
+		return nil, nil
+	}
+	return ref, err
+}
+
+func (s *Store) RiskProfile(ctx context.Context, tenantID, tenderID, id uuid.UUID) (sealing.RiskRef, error) {
+	var ref sealing.RiskRef
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		row, err := q.GetRiskProfileRef(ctx, sqlcgen.GetRiskProfileRefParams{TenantID: tenantID, TenderID: tenderID, ID: id})
+		ref = sealing.RiskRef{ID: row.ID, Version: int(row.VersionNo), Score: numeric(row.Score), RuleVersion: row.RuleVersion}
+		return err
+	})
+	return ref, err
+}
+
+func (s *Store) ApprovalLimits(ctx context.Context, tenantID uuid.UUID) ([]sealing.ApprovalLimit, error) {
+	var raw json.RawMessage
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var err error
+		raw, err = q.GetApprovalLimits(ctx, tenantID)
+		return err
+	})
+	if errors.Is(err, sealing.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var limits []sealing.ApprovalLimit
+	return limits, json.Unmarshal(raw, &limits)
+}
+
+func (s *Store) CurrentValidityRequest(ctx context.Context, tenantID, tenderID uuid.UUID) (*sealing.ValidityRequest, error) {
+	var out *sealing.ValidityRequest
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		row, err := q.GetCurrentResponseOfKind(ctx, sqlcgen.GetCurrentResponseOfKindParams{TenantID: tenantID, TenderID: tenderID,
+			Kind: sqlcgen.ResponseKindValidityExtensionRequest})
+		if err != nil {
+			return err
+		}
+		if row.RequestedValidUntil.Valid {
+			out = &sealing.ValidityRequest{ID: row.ID, ValidUntil: row.RequestedValidUntil.Time}
+		}
+		return nil
+	})
+	if errors.Is(err, sealing.ErrNotFound) {
+		return nil, nil
+	}
+	return out, err
+}
+
+// slotsOf reads the slots of the decisions in one query and maps the rows.
+func slotsOf(ctx context.Context, q *sqlcgen.Queries, tenantID uuid.UUID, rows []sqlcgen.DecisionRecord) ([]sealing.Decision, error) {
+	ids := make([]uuid.UUID, len(rows))
+	for i, r := range rows {
+		ids[i] = r.ID
+	}
+	slots := map[uuid.UUID][]sealing.Slot{}
+	if len(ids) > 0 {
+		srows, err := q.ListDecisionApprovalsForDecisions(ctx, sqlcgen.ListDecisionApprovalsForDecisionsParams{TenantID: tenantID,
+			DecisionIds: pg.UUIDs(ids)})
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range srows {
+			slots[r.DecisionID] = append(slots[r.DecisionID], sealing.Slot{
+				ID: r.ID, ApproverRole: pg.FromText(r.ApproverRole), DepartmentID: pg.FromUUID(r.DepartmentID), RoleLevel: pg.FromText(r.RoleLevel),
+				ApprovedBy: pg.FromUUID(r.ApprovedBySubjectID), ApprovedAt: pg.FromTimestamp(r.ApprovedAt), AuthTime: pg.FromTimestamp(r.AuthTime),
+				Warnings: r.Warnings,
+			})
+		}
+	}
+	out := make([]sealing.Decision, len(rows))
+	for i, r := range rows {
+		d, err := decision(r)
+		if err != nil {
+			return nil, err
+		}
+		d.Slots = slots[r.ID]
+		out[i] = d
+	}
+	return out, nil
+}
+
+func decision(r sqlcgen.DecisionRecord) (sealing.Decision, error) {
+	var inputs map[string]any
+	if err := json.Unmarshal(r.Inputs, &inputs); err != nil {
+		return sealing.Decision{}, err
+	}
+	return sealing.Decision{
+		ID: r.ID, TenantID: r.TenantID, TenderID: r.TenderID, Kind: sealing.DecisionKind(r.Kind), Outcome: r.Outcome,
+		State: sealing.DecisionState(r.State), StageID: pg.FromUUID(r.StageID), StepKey: pg.FromText(r.StepKey),
+		DeliverableID: pg.FromUUID(r.DeliverableID), OfferRound: fromInt4(r.OfferRound), PackageID: pg.FromUUID(r.PackageID),
+		InvitationID: pg.FromUUID(r.InvitationID), RiskProfileID: pg.FromUUID(r.RiskProfileID), AccountableID: r.AccountableSubjectID,
+		TakenAt: r.TakenAt, AuthTime: r.AuthTime, Inputs: inputs, RationaleHash: r.RationaleHash, Protected: r.Protected,
+		CanonicalHash: pg.FromText(r.CanonicalHash), SealKeyVersion: fromInt4(r.SealKeyVersion), SealedAt: pg.FromTimestamp(r.SealedAt),
+		StepCompletedAt: pg.FromTimestamp(r.StepCompletedAt), CancelledAt: pg.FromTimestamp(r.CancelledAt),
+		CancelledBy: pg.FromUUID(r.CancelledBySubjectID), CancelReason: pg.FromText(r.CancelReason), RecordVersion: r.RecordVersion,
+	}, nil
+}
+
+func int4(v *int) pgtype.Int4 {
+	if v == nil {
+		return pgtype.Int4{}
+	}
+	return pgtype.Int4{Int32: int32(*v), Valid: true} //nolint:gosec // a round or key version
+}
+
+func fromInt4(v pgtype.Int4) *int {
+	if !v.Valid {
+		return nil
+	}
+	n := int(v.Int32)
+	return &n
+}
+
+func numeric(n pgtype.Numeric) string {
+	if s := pg.FromNumeric(n); s != nil {
+		return *s
+	}
+	return ""
+}

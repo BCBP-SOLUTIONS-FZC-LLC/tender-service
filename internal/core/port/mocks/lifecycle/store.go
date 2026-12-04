@@ -73,6 +73,21 @@ func (mr *MockStoreMockRecorder) Client(ctx, tenantID, clientID any) *gomock.Cal
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Client", reflect.TypeOf((*MockStore)(nil).Client), ctx, tenantID, clientID)
 }
 
+// CountTowardLimit mocks base method.
+func (m *MockStore) CountTowardLimit(ctx context.Context, tenantID uuid.UUID) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CountTowardLimit", ctx, tenantID)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CountTowardLimit indicates an expected call of CountTowardLimit.
+func (mr *MockStoreMockRecorder) CountTowardLimit(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CountTowardLimit", reflect.TypeOf((*MockStore)(nil).CountTowardLimit), ctx, tenantID)
+}
+
 // Exists mocks base method.
 func (m *MockStore) Exists(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, bool, error) {
 	m.ctrl.T.Helper()

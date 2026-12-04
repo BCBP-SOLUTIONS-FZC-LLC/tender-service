@@ -182,6 +182,35 @@ func (a *Authoring) NodeOwned(ctx context.Context, tenantID, tenderID, stageID u
 	return slices.ContainsFunc(questions, func(q authoring.Question) bool { return q.NodeKey == nodeKey }), nil
 }
 
+var _ portauth.RoledDeliverables = (*Authoring)(nil)
+
+func (a *Authoring) DeliverableRole(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID) (portauth.DeliverableRole, error) {
+	d, err := a.d.Store.DeliverableByID(ctx, tenantID, deliverableID)
+	if err != nil {
+		return portauth.DeliverableRole{}, err
+	}
+	if d.TenderID != tenderID {
+		return portauth.DeliverableRole{}, authoring.ErrNotFound
+	}
+	st, err := a.d.Tenders.Stage(ctx, tenantID, tenderID, d.StageID)
+	if err != nil {
+		return portauth.DeliverableRole{}, err
+	}
+	out := portauth.DeliverableRole{ID: d.ID, StageID: d.StageID, StageType: st.Type, State: d.State}
+	prof, err := a.d.Profiles.Pinned(ctx, tenantID, d.ProfileVersion)
+	if err != nil {
+		return out, err
+	}
+	if t, ok := prof.StageType(st.Type); ok {
+		for role, key := range t.DeliverableRoles {
+			if key == d.Key {
+				out.Role = role
+			}
+		}
+	}
+	return out, nil
+}
+
 // SectionsDependOn reports whether a Section of the Tender holds a current version written against the Key Tender
 // Information version, so a change of its fields may make a new version an addendum (§7.2.13 step 1).
 func (a *Authoring) SectionsDependOn(ctx context.Context, tenantID, tenderID, ktiVersionID uuid.UUID) (bool, error) {

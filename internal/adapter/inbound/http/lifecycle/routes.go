@@ -20,6 +20,7 @@ type Services struct {
 	Internal    *svclc.Internal
 	Dashboard   *svclc.Dashboard
 	Steps       *svclc.Steps
+	Reject      RejectFunc
 	Callers     Callers
 }
 
@@ -34,8 +35,9 @@ func Routes(s Services) web.Routes {
 	i := &internalHandlers{Internal: s.Internal}
 	db := &dashboardHandlers{Dashboard: s.Dashboard}
 	st := &stepHandlers{Steps: s.Steps}
+	rj := &rejectionHandlers{tenders: s.Tenders, reject: s.Reject}
 	return web.Routes{
-		User: slices.Concat(db.routes(), t.routes(), t.moveRoutes(), t.stageRoutes(), st.routes(), b.routes(), f.routes(), d.routes(), g.routes(),
+		User: slices.Concat(db.routes(), t.routes(), t.moveRoutes(), t.stageRoutes(), st.routes(), rj.routes(), b.routes(), f.routes(), d.routes(), g.routes(),
 			r.routes()),
 		Internal: i.routes(s.Callers),
 	}

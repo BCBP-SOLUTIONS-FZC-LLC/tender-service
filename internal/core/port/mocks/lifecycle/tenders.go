@@ -119,6 +119,21 @@ func (mr *MockTenderAccessMockRecorder) SetCollection(ctx, tenantID, tenderID, c
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetCollection", reflect.TypeOf((*MockTenderAccess)(nil).SetCollection), ctx, tenantID, tenderID, collectionID)
 }
 
+// Stage mocks base method.
+func (m *MockTenderAccess) Stage(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (lifecycle.Stage, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Stage", ctx, tenantID, tenderID, stageID)
+	ret0, _ := ret[0].(lifecycle.Stage)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Stage indicates an expected call of Stage.
+func (mr *MockTenderAccessMockRecorder) Stage(ctx, tenantID, tenderID, stageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Stage", reflect.TypeOf((*MockTenderAccess)(nil).Stage), ctx, tenantID, tenderID, stageID)
+}
+
 // WorkingDepartments mocks base method.
 func (m *MockTenderAccess) WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error) {
 	m.ctrl.T.Helper()

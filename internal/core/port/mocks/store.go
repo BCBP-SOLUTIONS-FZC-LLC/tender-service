@@ -207,6 +207,20 @@ func (mr *MockIdempotencyStoreMockRecorder) Lookup(ctx, tenantID, key any) *gomo
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Lookup", reflect.TypeOf((*MockIdempotencyStore)(nil).Lookup), ctx, tenantID, key)
 }
 
+// Release mocks base method.
+func (m *MockIdempotencyStore) Release(ctx context.Context, tenantID uuid.UUID, key string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Release", ctx, tenantID, key)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Release indicates an expected call of Release.
+func (mr *MockIdempotencyStoreMockRecorder) Release(ctx, tenantID, key any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Release", reflect.TypeOf((*MockIdempotencyStore)(nil).Release), ctx, tenantID, key)
+}
+
 // TakeOver mocks base method.
 func (m *MockIdempotencyStore) TakeOver(ctx context.Context, tenantID uuid.UUID, key string, leaseUntil time.Time) error {
 	m.ctrl.T.Helper()

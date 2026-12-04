@@ -49,6 +49,8 @@ type Store interface {
 	MoveStage(ctx context.Context, tenantID, stageID uuid.UUID, from, to string) error
 	CancelInstancesOfEndedStages(ctx context.Context, tenantID, tenderID uuid.UUID) error
 	PendingEngineCalls(ctx context.Context, tenantID, tenderID uuid.UUID) (int, error)
+	// CountTowardLimit counts the tenant's Tenders whose counts_toward_limit is true (§4.1.4).
+	CountTowardLimit(ctx context.Context, tenantID uuid.UUID) (int, error)
 	IsLiveDocumentVersion(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (bool, error)
 	MoveToContracted(ctx context.Context, tenantID, id uuid.UUID, from lifecycle.State, executedOn string) (lifecycle.Tender, error)
 	Stages(ctx context.Context, tenantID, tenderID uuid.UUID, liveOnly bool, after *lifecycle.Cursor, limit int) ([]lifecycle.Stage, error)

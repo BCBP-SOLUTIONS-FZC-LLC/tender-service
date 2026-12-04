@@ -12,6 +12,9 @@ import (
 
 var ErrNotFound = errors.New("sealing: not found")
 
+// ErrDecisionTaken is a second live bid or no-bid decision on a Tender (§7.4.2 step 10).
+var ErrDecisionTaken = errors.New("sealing: a live bid or no-bid decision exists")
+
 type ArtifactState string
 
 const (
@@ -46,6 +49,11 @@ const EntryArtifactVoided = "ArtifactVoided"
 
 func init() {
 	evidence.RegisterShape(EntryArtifactVoided, "artifact_id", "deliverable_id", "rendered_hash", "cause")
+	evidence.RegisterShape(EntryDecisionRecorded, "decision_id", "kind", "outcome", "state", "rationale_hash", "risk_profile_id",
+		"slot_count", "canonical_hash")
+	evidence.RegisterShape(EntryDecisionApprovalFilled, "decision_id", "slot_id", "approver_id", "approved_at", "auth_time", "warnings",
+		"canonical_hash")
+	evidence.RegisterShape(EntryDecisionCancelled, "decision_id", "reason")
 }
 
 // RenderedObjectKey is where a rendered artifact is stored (§7.4.10 step 5).

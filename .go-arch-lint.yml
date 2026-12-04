@@ -88,6 +88,8 @@ components:
     in: internal/core/port/sealing/**
   service_sealing:
     in: internal/core/service/sealing/**
+  http_sealing:
+    in: internal/adapter/inbound/http/sealing/**
   pg_sealing:
     in: internal/adapter/outbound/postgres/sealing/**
 
@@ -160,6 +162,8 @@ deps:
 
   domain_sealing:
     anyVendorDeps: true
+    mayDependOn:
+      - domain_lifecycle
 
   port_sealing:
     mayDependOn:
@@ -171,9 +175,20 @@ deps:
       - service_shared
       - domain_sealing
       - domain_authoring
+      - domain_lifecycle
       - port_shared
       - port_sealing
       - port_authoring
+      - port_lifecycle
+
+  http_sealing:
+    mayDependOn:
+      - http
+      - service_sealing
+      - service_shared
+      - port_shared
+      - domain_sealing
+      - port_sealing
 
   pg_sealing:
     mayDependOn:
@@ -273,6 +288,7 @@ deps:
       - service_shared
       - domain_lifecycle
       - port_lifecycle
+      - port_sealing
 
   mocks:
     anyVendorDeps: true
@@ -390,5 +406,6 @@ deps:
       - service_authoring
       - pg_authoring
       - http_authoring
+      - http_sealing
       - service_sealing
       - pg_sealing

@@ -1,14 +1,11 @@
--- Queries of the sealing module (LLD section 4). 54 queries.
+-- Queries of the sealing module (LLD section 4). 56 queries.
 -- Row-level security supplies the tenant; every tenant-scoped query still filters by tenant_id.
 
 -- ---------- Decisions ----------
 
 -- name: ListDecisionsByTender :many
 -- Decisions tab of a Tender, newest first.
-SELECT id, tender_id, kind, outcome, state, stage_id, step_key, deliverable_id, offer_round, package_id, invitation_id,
-       risk_profile_id, accountable_subject_id, taken_at, auth_time, rationale_hash, canonical_hash, seal_key_version,
-       sealed_at, step_completed_at, cancelled_at, cancelled_by_subject_id, cancel_reason, record_version
-FROM decision_record
+SELECT * FROM decision_record
 WHERE tenant_id = sqlc.arg(tenant_id)
   AND tender_id = sqlc.arg(tender_id)
   AND (sqlc.narg(kind)::decision_kind IS NULL OR kind = sqlc.narg(kind)::decision_kind)
@@ -29,14 +26,14 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
 FOR UPDATE;
 
 -- name: ListDecisionApprovals :many
-SELECT id, decision_id, approver_role, department_id, role_level, approved_by_subject_id, approved_at, auth_time
+SELECT id, decision_id, approver_role, department_id, role_level, approved_by_subject_id, approved_at, auth_time, warnings
 FROM decision_approval
 WHERE tenant_id = sqlc.arg(tenant_id) AND decision_id = sqlc.arg(decision_id)
 ORDER BY id;
 
 -- name: ListDecisionApprovalsForDecisions :many
 -- One read for the slots of a page of decisions.
-SELECT id, decision_id, approver_role, department_id, role_level, approved_by_subject_id, approved_at, auth_time
+SELECT id, decision_id, approver_role, department_id, role_level, approved_by_subject_id, approved_at, auth_time, warnings
 FROM decision_approval
 WHERE tenant_id = sqlc.arg(tenant_id) AND decision_id = ANY(sqlc.arg(decision_ids)::text[]::uuid[])
 ORDER BY decision_id, id;
@@ -188,6 +185,15 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND ki
 -- The one live bid or no_bid decision of a Tender (the unique partial index ignores cancelled ones).
 SELECT id, kind, state, taken_at FROM decision_record
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND kind IN ('bid', 'no_bid') AND state <> 'cancelled';
+
+-- name: GetApprovalLimits :one
+-- The tenant's approval limits, read with a decision (§2.18.9). A tenant with no settings row has none.
+SELECT approval_limits FROM tenant_settings WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: GetRiskProfileRef :one
+-- A named Risk Profile version of the Tender, for a bid or no-bid decision's inputs (§7.4.2 step 11).
+SELECT id, version_no, score, rule_version FROM risk_profile
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(id);
 
 -- ---------- Artifacts ----------
 

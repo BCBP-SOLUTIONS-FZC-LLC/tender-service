@@ -27,4 +27,6 @@ type IdempotencyStore interface {
 	Complete(ctx context.Context, tenantID uuid.UUID, key string, result idempotency.Result) error
 	// Lookup reads a key without claiming it; a missing key is nil.
 	Lookup(ctx context.Context, tenantID uuid.UUID, key string) (*idempotency.Record, error)
+	// Release deletes a key that has no result, so a retry with it runs from the start.
+	Release(ctx context.Context, tenantID uuid.UUID, key string) error
 }

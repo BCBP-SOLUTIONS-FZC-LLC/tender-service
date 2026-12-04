@@ -108,3 +108,42 @@ func (mr *MockStageDeliverablesMockRecorder) Ended(ctx, s any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Ended", reflect.TypeOf((*MockStageDeliverables)(nil).Ended), ctx, s)
 }
+
+// MockRoledDeliverables is a mock of RoledDeliverables interface.
+type MockRoledDeliverables struct {
+	ctrl     *gomock.Controller
+	recorder *MockRoledDeliverablesMockRecorder
+	isgomock struct{}
+}
+
+// MockRoledDeliverablesMockRecorder is the mock recorder for MockRoledDeliverables.
+type MockRoledDeliverablesMockRecorder struct {
+	mock *MockRoledDeliverables
+}
+
+// NewMockRoledDeliverables creates a new mock instance.
+func NewMockRoledDeliverables(ctrl *gomock.Controller) *MockRoledDeliverables {
+	mock := &MockRoledDeliverables{ctrl: ctrl}
+	mock.recorder = &MockRoledDeliverablesMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockRoledDeliverables) EXPECT() *MockRoledDeliverablesMockRecorder {
+	return m.recorder
+}
+
+// DeliverableRole mocks base method.
+func (m *MockRoledDeliverables) DeliverableRole(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID) (authoring.DeliverableRole, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeliverableRole", ctx, tenantID, tenderID, deliverableID)
+	ret0, _ := ret[0].(authoring.DeliverableRole)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DeliverableRole indicates an expected call of DeliverableRole.
+func (mr *MockRoledDeliverablesMockRecorder) DeliverableRole(ctx, tenantID, tenderID, deliverableID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeliverableRole", reflect.TypeOf((*MockRoledDeliverables)(nil).DeliverableRole), ctx, tenantID, tenderID, deliverableID)
+}

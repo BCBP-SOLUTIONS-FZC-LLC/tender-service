@@ -70,3 +70,35 @@ func TestIdempotencyKeyLifecycle(t *testing.T) {
 	_, err = store.Claim(context.Background(), tenant, "k", "fp", nil)
 	assert.ErrorIs(t, err, postgres.ErrNoTx)
 }
+
+func TestReleasedKeyRunsAgainButACompletedOneStays(t *testing.T) {
+	tx := postgres.NewTransactor(tenantPool(t, postgres.RoleApp))
+	store := pgidem.NewStore()
+	tenant := uuid.New()
+	ctx := asTenant(tenant)
+	lease := time.Now().Add(time.Minute)
+	claim := func(key string) *idempotency.Record {
+		var rec *idempotency.Record
+		require.NoError(t, tx.RunInTx(ctx, func(ctx context.Context) error {
+			var err error
+			rec, err = store.Claim(ctx, tenant, key, "fp", &lease)
+			return err
+		}))
+		return rec
+	}
+	release := func(key string) {
+		require.NoError(t, tx.RunInTx(ctx, func(ctx context.Context) error { return store.Release(ctx, tenant, key) }))
+	}
+
+	require.Nil(t, claim("leased"))
+	release("leased")
+	assert.Nil(t, claim("leased"), "a released key is claimed afresh (§7.4.4 step 6)")
+
+	require.Nil(t, claim("done"))
+	result := idempotency.Result{Status: 201, Type: "decision", ID: uuid.New()}
+	require.NoError(t, tx.RunInTx(ctx, func(ctx context.Context) error { return store.Complete(ctx, tenant, "done", result) }))
+	release("done")
+	rec := claim("done")
+	require.NotNil(t, rec, "a completed key is never released")
+	assert.Equal(t, &result, rec.Result)
+}

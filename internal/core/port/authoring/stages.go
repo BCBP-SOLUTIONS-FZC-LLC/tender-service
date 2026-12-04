@@ -46,3 +46,19 @@ type StageDeliverables interface {
 	// Ended abandons the Stage's Deliverables that are neither Approved nor Abandoned (§7.3.31).
 	Ended(ctx context.Context, s StageEnd) error
 }
+
+// DeliverableRole is a Deliverable with the role the deliverable_roles map of its pinned profile version names for it
+// under its Stage type: compiled_offer, contract_review, package_list, or empty (§16.12).
+type DeliverableRole struct {
+	ID        uuid.UUID
+	StageID   uuid.UUID
+	StageType string
+	Role      string
+	State     authoring.DeliverableState
+}
+
+// RoledDeliverables reads a Deliverable of the Tender with its role; another Tender's Deliverable answers
+// authoring.ErrNotFound (§7.4.2 step 11, §7.4.12 step 2).
+type RoledDeliverables interface {
+	DeliverableRole(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID) (DeliverableRole, error)
+}

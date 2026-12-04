@@ -13,6 +13,7 @@ import (
 	authoringhttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/authoring"
 	documentshttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/documents"
 	lifecyclehttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/lifecycle"
+	sealinghttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/catalog"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/generation"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/ingestion"
@@ -130,5 +131,17 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		svclc.NewDates(store, postgres.NewOutbox()), log, writes)
 	tenders.WithClassification(profiles, docs.Addenda, authoring.Authoring)
 	lifecycle.Steps = svclc.NewSteps(tenders, client, client, authoring.Authoring, profiles, cache, cfg.Process.RequestDeadline)
-	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs), authoringhttp.Routes(authoring)), nil
+	stamps, err := storage.Timestamps(cfg)
+	if err != nil {
+		return httpadapter.Routes{}, err
+	}
+	decisions := svcseal.NewDecisions(svcseal.DecisionDeps{
+		Tx: tx, Store: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: authoring.Authoring, Engine: client,
+		Entitlements: extraction.Entitlements(cfg, cache), Profiles: profiles, Sealer: svcseal.NewSealer(crypto, stamps), Crypto: crypto,
+		Evidence: log, Outbox: postgres.NewOutbox(), Writes: writes, Lease: cfg.Process.SealingRequestDeadline,
+	})
+	tenders.WithDecisions(decisions)
+	lifecycle.Reject = decisions.Reject
+	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs), authoringhttp.Routes(authoring),
+		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions})), nil
 }
