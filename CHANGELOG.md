@@ -38,5 +38,13 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - `TenderSectionSourceRemoved`, the citation notice of a deleted or moved document version (LLD 0.5);
   - key-information gaps raised and closed by an extraction, and the key-field term check of a Register response;
 - Lifecycle Stage steps: the step list (`GET .../workflows/{stage_id}/steps`), the completion of a step no Deliverable or question owns, and the assignee override through the engine's node override;
+- Sealing foundation (LLD 0.6):
+  - transit signing with a pinned key version, the key's public key and latest version, and the sealing certificate chain read from the OpenBao KV path `SEALING_CHAIN_PATH_TEMPLATE`;
+  - the RFC 3161 timestamp client, which checks the status, imprint, nonce and the authority's chain to the trust bundle;
+  - RFC 8785 canonical JSON and the record sealer for decisions and Submission records;
+  - the PAdES sealer of artifacts on `digitorus/pdfsign`, with the approver's signature image and facts, and the timestamp authority checked against the trust bundle;
+  - the User Profile signature client, which fetches the image from the object-storage host only and never logs the link;
+  - peer clients send raw bodies and never follow a redirect.
+- Go 1.27, for the patched BER parser of the CMS and timestamp libraries.
 - Inbound handlers gain an after-commit step: a task reassigned on a restricted Tender and a revoked member's open tasks publish `TenderGrantRequired`, and `MembershipRevoked` removes the user from live Automation run recipients;
   - database triggers for the two-person rule and for the comment, Automation run and addendum assessment machines.

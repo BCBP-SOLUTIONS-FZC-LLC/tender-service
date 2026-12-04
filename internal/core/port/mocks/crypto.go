@@ -11,7 +11,10 @@ package mocks
 
 import (
 	context "context"
+	crypto "crypto"
+	x509 "crypto/x509"
 	reflect "reflect"
+	time "time"
 
 	port "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	uuid "github.com/google/uuid"
@@ -126,4 +129,208 @@ func (m *MockKeyService) UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, 
 func (mr *MockKeyServiceMockRecorder) UnwrapDataKey(ctx, tenantID, table, rowID, wrapped any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnwrapDataKey", reflect.TypeOf((*MockKeyService)(nil).UnwrapDataKey), ctx, tenantID, table, rowID, wrapped)
+}
+
+// MockSigningKeys is a mock of SigningKeys interface.
+type MockSigningKeys struct {
+	ctrl     *gomock.Controller
+	recorder *MockSigningKeysMockRecorder
+	isgomock struct{}
+}
+
+// MockSigningKeysMockRecorder is the mock recorder for MockSigningKeys.
+type MockSigningKeysMockRecorder struct {
+	mock *MockSigningKeys
+}
+
+// NewMockSigningKeys creates a new mock instance.
+func NewMockSigningKeys(ctrl *gomock.Controller) *MockSigningKeys {
+	mock := &MockSigningKeys{ctrl: ctrl}
+	mock.recorder = &MockSigningKeysMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockSigningKeys) EXPECT() *MockSigningKeysMockRecorder {
+	return m.recorder
+}
+
+// Chain mocks base method.
+func (m *MockSigningKeys) Chain(ctx context.Context, tenantID uuid.UUID, keyVersion int) ([]*x509.Certificate, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Chain", ctx, tenantID, keyVersion)
+	ret0, _ := ret[0].([]*x509.Certificate)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Chain indicates an expected call of Chain.
+func (mr *MockSigningKeysMockRecorder) Chain(ctx, tenantID, keyVersion any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Chain", reflect.TypeOf((*MockSigningKeys)(nil).Chain), ctx, tenantID, keyVersion)
+}
+
+// LatestVersion mocks base method.
+func (m *MockSigningKeys) LatestVersion(ctx context.Context, tenantID uuid.UUID) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LatestVersion", ctx, tenantID)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LatestVersion indicates an expected call of LatestVersion.
+func (mr *MockSigningKeysMockRecorder) LatestVersion(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LatestVersion", reflect.TypeOf((*MockSigningKeys)(nil).LatestVersion), ctx, tenantID)
+}
+
+// PublicKey mocks base method.
+func (m *MockSigningKeys) PublicKey(ctx context.Context, tenantID uuid.UUID, keyVersion int) (crypto.PublicKey, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PublicKey", ctx, tenantID, keyVersion)
+	ret0, _ := ret[0].(crypto.PublicKey)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PublicKey indicates an expected call of PublicKey.
+func (mr *MockSigningKeysMockRecorder) PublicKey(ctx, tenantID, keyVersion any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PublicKey", reflect.TypeOf((*MockSigningKeys)(nil).PublicKey), ctx, tenantID, keyVersion)
+}
+
+// Sign mocks base method.
+func (m *MockSigningKeys) Sign(ctx context.Context, tenantID uuid.UUID, keyVersion int, digest []byte) ([]byte, int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Sign", ctx, tenantID, keyVersion, digest)
+	ret0, _ := ret[0].([]byte)
+	ret1, _ := ret[1].(int)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// Sign indicates an expected call of Sign.
+func (mr *MockSigningKeysMockRecorder) Sign(ctx, tenantID, keyVersion, digest any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Sign", reflect.TypeOf((*MockSigningKeys)(nil).Sign), ctx, tenantID, keyVersion, digest)
+}
+
+// MockTimestamps is a mock of Timestamps interface.
+type MockTimestamps struct {
+	ctrl     *gomock.Controller
+	recorder *MockTimestampsMockRecorder
+	isgomock struct{}
+}
+
+// MockTimestampsMockRecorder is the mock recorder for MockTimestamps.
+type MockTimestampsMockRecorder struct {
+	mock *MockTimestamps
+}
+
+// NewMockTimestamps creates a new mock instance.
+func NewMockTimestamps(ctrl *gomock.Controller) *MockTimestamps {
+	mock := &MockTimestamps{ctrl: ctrl}
+	mock.recorder = &MockTimestampsMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockTimestamps) EXPECT() *MockTimestampsMockRecorder {
+	return m.recorder
+}
+
+// Stamp mocks base method.
+func (m *MockTimestamps) Stamp(ctx context.Context, signature []byte) ([]byte, time.Time, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Stamp", ctx, signature)
+	ret0, _ := ret[0].([]byte)
+	ret1, _ := ret[1].(time.Time)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// Stamp indicates an expected call of Stamp.
+func (mr *MockTimestampsMockRecorder) Stamp(ctx, signature any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Stamp", reflect.TypeOf((*MockTimestamps)(nil).Stamp), ctx, signature)
+}
+
+// MockPDFSealer is a mock of PDFSealer interface.
+type MockPDFSealer struct {
+	ctrl     *gomock.Controller
+	recorder *MockPDFSealerMockRecorder
+	isgomock struct{}
+}
+
+// MockPDFSealerMockRecorder is the mock recorder for MockPDFSealer.
+type MockPDFSealerMockRecorder struct {
+	mock *MockPDFSealer
+}
+
+// NewMockPDFSealer creates a new mock instance.
+func NewMockPDFSealer(ctrl *gomock.Controller) *MockPDFSealer {
+	mock := &MockPDFSealer{ctrl: ctrl}
+	mock.recorder = &MockPDFSealerMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockPDFSealer) EXPECT() *MockPDFSealerMockRecorder {
+	return m.recorder
+}
+
+// SealPDF mocks base method.
+func (m *MockPDFSealer) SealPDF(ctx context.Context, tenantID uuid.UUID, in port.PDFSeal) (port.PDFSealed, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SealPDF", ctx, tenantID, in)
+	ret0, _ := ret[0].(port.PDFSealed)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SealPDF indicates an expected call of SealPDF.
+func (mr *MockPDFSealerMockRecorder) SealPDF(ctx, tenantID, in any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SealPDF", reflect.TypeOf((*MockPDFSealer)(nil).SealPDF), ctx, tenantID, in)
+}
+
+// MockSignatures is a mock of Signatures interface.
+type MockSignatures struct {
+	ctrl     *gomock.Controller
+	recorder *MockSignaturesMockRecorder
+	isgomock struct{}
+}
+
+// MockSignaturesMockRecorder is the mock recorder for MockSignatures.
+type MockSignaturesMockRecorder struct {
+	mock *MockSignatures
+}
+
+// NewMockSignatures creates a new mock instance.
+func NewMockSignatures(ctrl *gomock.Controller) *MockSignatures {
+	mock := &MockSignatures{ctrl: ctrl}
+	mock.recorder = &MockSignaturesMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockSignatures) EXPECT() *MockSignaturesMockRecorder {
+	return m.recorder
+}
+
+// Signature mocks base method.
+func (m *MockSignatures) Signature(ctx context.Context, tenantID, userID uuid.UUID) ([]byte, string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Signature", ctx, tenantID, userID)
+	ret0, _ := ret[0].([]byte)
+	ret1, _ := ret[1].(string)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// Signature indicates an expected call of Signature.
+func (mr *MockSignaturesMockRecorder) Signature(ctx, tenantID, userID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Signature", reflect.TypeOf((*MockSignatures)(nil).Signature), ctx, tenantID, userID)
 }

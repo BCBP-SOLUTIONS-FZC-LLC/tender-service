@@ -53,7 +53,7 @@ The Docker build reads the same token as the build secret `go_private_token`. CI
 
 ## Quick start
 
-Needs Go 1.26 or later, Docker, and `sqlc` 1.31.1 (the version that generated the committed query code).
+Needs Go 1.27 or later, Docker, and `sqlc` 1.31.1 (the version that generated the committed query code).
 
 ```sh
 make setup       # copy .env-example to .env and install the git hooks
@@ -166,7 +166,7 @@ Configuration comes from environment variables, read and validated per workload 
 | Cache | `VALKEY_ADDR`, `VALKEY_PASSWORD_FILE` |
 | Events | `TENDER_EVENTS_TOPIC_ARN`, `SCHEMA_REGISTRY_NAME`, `QUEUE_URL_*` |
 | Object storage | `DOCUMENT_BUCKET`, `ARTIFACT_BUCKET`, `INTAKE_STAGING_BUCKET` |
-| Keys and timestamps | `OPENBAO_ADDR`, `TRANSIT_MOUNT`, `TSA_URL`, `TSA_TRUST_BUNDLE_FILE` |
+| Keys and timestamps | `OPENBAO_ADDR`, `TRANSIT_MOUNT`, `TSA_URL`, `TSA_TRUST_BUNDLE_FILE`, `SEALING_CHAIN_PATH_TEMPLATE` |
 | Peers | `<PEER>_BASE_URL`, such as `WORKFLOW_EXECUTION_BASE_URL` and `TENDER_ACL_BASE_URL` |
 
 ## Cross-service dependencies

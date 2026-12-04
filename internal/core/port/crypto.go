@@ -2,6 +2,9 @@ package port
 
 import (
 	"context"
+	"crypto"
+	"crypto/x509"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -21,4 +24,52 @@ type Encrypter interface {
 type KeyService interface {
 	DataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID) (plain []byte, wrapped string, keyVersion int, err error)
 	UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) ([]byte, error)
+}
+
+// SigningKeys signs a SHA-256 digest with the tenant's sealing key in the key service and reads the public key of a
+// key version for verification; the private key never leaves the key service (LLD §7.4.1, §16.16).
+type SigningKeys interface {
+	// Sign signs with the given key version, or with the current one when keyVersion is 0.
+	Sign(ctx context.Context, tenantID uuid.UUID, keyVersion int, digest []byte) (signature []byte, signedWith int, err error)
+	LatestVersion(ctx context.Context, tenantID uuid.UUID) (int, error)
+	PublicKey(ctx context.Context, tenantID uuid.UUID, keyVersion int) (crypto.PublicKey, error)
+	// Chain reads the certificate chain of a key version, leaf first, which Platform issues for the sealing key.
+	Chain(ctx context.Context, tenantID uuid.UUID, keyVersion int) ([]*x509.Certificate, error)
+}
+
+// Timestamps obtains an RFC 3161 token over the SHA-256 of a signature value from the timestamp service, refusing a
+// reply that is not granted, does not match the request or does not chain to the trust bundle (LLD §16.17).
+type Timestamps interface {
+	Stamp(ctx context.Context, signature []byte) (token []byte, at time.Time, err error)
+}
+
+// PDFSeal is what a PAdES seal of an artifact carries (LLD §7.4.13 step 13): the rendered PDF, the approver's signature
+// image as the visible mark, and the signed facts about the approver.
+type PDFSeal struct {
+	PDF                []byte
+	SignatureImage     []byte
+	ApproverID         uuid.UUID
+	DepartmentID       uuid.UUID
+	RoleLevel          string
+	AuthTime           time.Time
+	SignatureImageHash string
+}
+
+// PDFSealed is the sealed PDF with the key version that signed it and the time of signing.
+type PDFSealed struct {
+	PDF        []byte
+	KeyVersion int
+	SealedAt   time.Time
+}
+
+// PDFSealer seals a PDF with the tenant's sealing key in PAdES form, timestamped by an authority that chains to the
+// trust bundle (LLD §7.4.1 step 5, §16.17).
+type PDFSealer interface {
+	SealPDF(ctx context.Context, tenantID uuid.UUID, in PDFSeal) (PDFSealed, error)
+}
+
+// Signatures reads an approver's signature image from the User Profile service and fetches it from its presigned link
+// inside the same call, checking its hash; the link is never kept (LLD §7.4.13 steps 10 to 12, §16.5).
+type Signatures interface {
+	Signature(ctx context.Context, tenantID, userID uuid.UUID) (image []byte, hash string, err error)
 }

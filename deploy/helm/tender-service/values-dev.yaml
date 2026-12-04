@@ -54,6 +54,7 @@ env:
   TRANSIT_MOUNT: transit
   TRANSIT_ERASURE_KEY_TEMPLATE: tender-erasure-{tenant_id}
   TRANSIT_SEALING_KEY_TEMPLATE: tender-sealing-{tenant_id}
+  SEALING_CHAIN_PATH_TEMPLATE: secret/data/tender-sealing/{tenant_id}   # confirm: Platform, open item B7
   TSA_URL: https://tsa.example.invalid/tsr       # confirm: the Platform's timestamp provider
 
 secrets:

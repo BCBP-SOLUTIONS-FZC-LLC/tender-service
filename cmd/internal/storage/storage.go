@@ -30,7 +30,8 @@ func Objects(ctx context.Context, cfg *config.Config) (*objectstore.Store, error
 
 func Transit(cfg *config.Config) *transit.Client {
 	return transit.New(peer.New("transit", cfg.Storage.OpenBaoAddr, nil), transit.Config{
-		Mount: cfg.Storage.TransitMount, ErasureKeyTemplate: cfg.Storage.ErasureKeyTemplate,
-		AuthRole: cfg.Storage.OpenBaoAuthRole, TokenFile: string(cfg.Storage.OpenBaoTokenFile), Timeout: time.Second,
+		Mount: cfg.Storage.TransitMount, ErasureKeyTemplate: cfg.Storage.ErasureKeyTemplate, SealingKeyTemplate: cfg.Storage.SealingKeyTemplate,
+		ChainPathTemplate: cfg.Storage.SealingChainPathTemplate,
+		AuthRole:          cfg.Storage.OpenBaoAuthRole, TokenFile: string(cfg.Storage.OpenBaoTokenFile), Timeout: time.Second,
 	})
 }

@@ -128,6 +128,9 @@ type Storage struct {
 	SealingKeyTemplate  string
 	TSAURL              string
 	TSATrustBundleFile  SecretFile
+	// SealingChainPathTemplate is the OpenBao KV path of a tenant's sealing certificate chains, one PEM chain per key
+	// version.
+	SealingChainPathTemplate string
 }
 
 type Rules struct {
@@ -378,22 +381,23 @@ func loadPeers(r *reader, w Workload) map[string]Peer {
 func loadStorage(r *reader, w Workload) Storage {
 	need := w == API || w == Worker || w == Reconciler
 	return Storage{
-		AWSRegion:           r.required("AWS_REGION", need),
-		DocumentBucket:      r.required("DOCUMENT_BUCKET", need),
-		ArtifactBucket:      r.required("ARTIFACT_BUCKET", need),
-		IntakeStagingBucket: r.required("INTAKE_STAGING_BUCKET", need),
-		SignatureHost:       r.required("OBJECT_STORE_SIGNATURE_HOST", need),
-		PresignPutTTL:       r.duration("PRESIGN_PUT_TTL", 15*time.Minute),
-		PresignGetTTL:       r.duration("PRESIGN_GET_TTL", 5*time.Minute),
-		ExportPresignGetTTL: r.duration("EXPORT_PRESIGN_GET_TTL", 15*time.Minute),
-		OpenBaoAddr:         r.required("OPENBAO_ADDR", need),
-		OpenBaoAuthRole:     r.str("OPENBAO_AUTH_ROLE", "tender-service"),
-		OpenBaoTokenFile:    SecretFile(r.str("OPENBAO_TOKEN_FILE", "")),
-		TransitMount:        r.required("TRANSIT_MOUNT", need),
-		ErasureKeyTemplate:  r.required("TRANSIT_ERASURE_KEY_TEMPLATE", need),
-		SealingKeyTemplate:  r.required("TRANSIT_SEALING_KEY_TEMPLATE", need),
-		TSAURL:              r.required("TSA_URL", need),
-		TSATrustBundleFile:  SecretFile(r.required("TSA_TRUST_BUNDLE_FILE", need)),
+		AWSRegion:                r.required("AWS_REGION", need),
+		DocumentBucket:           r.required("DOCUMENT_BUCKET", need),
+		ArtifactBucket:           r.required("ARTIFACT_BUCKET", need),
+		IntakeStagingBucket:      r.required("INTAKE_STAGING_BUCKET", need),
+		SignatureHost:            r.required("OBJECT_STORE_SIGNATURE_HOST", need),
+		PresignPutTTL:            r.duration("PRESIGN_PUT_TTL", 15*time.Minute),
+		PresignGetTTL:            r.duration("PRESIGN_GET_TTL", 5*time.Minute),
+		ExportPresignGetTTL:      r.duration("EXPORT_PRESIGN_GET_TTL", 15*time.Minute),
+		OpenBaoAddr:              r.required("OPENBAO_ADDR", need),
+		OpenBaoAuthRole:          r.str("OPENBAO_AUTH_ROLE", "tender-service"),
+		OpenBaoTokenFile:         SecretFile(r.str("OPENBAO_TOKEN_FILE", "")),
+		TransitMount:             r.required("TRANSIT_MOUNT", need),
+		ErasureKeyTemplate:       r.required("TRANSIT_ERASURE_KEY_TEMPLATE", need),
+		SealingKeyTemplate:       r.required("TRANSIT_SEALING_KEY_TEMPLATE", need),
+		TSAURL:                   r.required("TSA_URL", need),
+		TSATrustBundleFile:       SecretFile(r.required("TSA_TRUST_BUNDLE_FILE", need)),
+		SealingChainPathTemplate: r.required("SEALING_CHAIN_PATH_TEMPLATE", need),
 	}
 }
 

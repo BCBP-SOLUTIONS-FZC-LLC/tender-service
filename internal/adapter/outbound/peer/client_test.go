@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -135,4 +136,44 @@ func TestProblemCode(t *testing.T) {
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, problemCode(strings.NewReader(tt.body)), tt.body)
 	}
+}
+
+func TestRawBodyAndAnswer(t *testing.T) {
+	var gotType, gotAccept string
+	var gotBody []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotType, gotAccept = r.Header.Get("Content-Type"), r.Header.Get("Accept")
+		gotBody, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/timestamp-reply")
+		_, _ = w.Write([]byte{0x30, 0x03, 0x02, 0x01, 0x00})
+	}))
+	defer srv.Close()
+	var answer []byte
+	err := New("tsa", srv.URL, nil).Do(context.Background(), Call{
+		Method: http.MethodPost, Caller: Workload, Timeout: time.Second,
+		Body: Raw{Type: "application/timestamp-query", Data: []byte{0x30, 0x00}}, Response: &answer,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "application/timestamp-query", gotType)
+	assert.Equal(t, "*/*", gotAccept, "a raw answer accepts any media type")
+	assert.Equal(t, []byte{0x30, 0x00}, gotBody, "a raw body is sent as is")
+	assert.Equal(t, []byte{0x30, 0x03, 0x02, 0x01, 0x00}, answer, "a raw answer is read as is")
+}
+
+func TestRedirectIsNotFollowed(t *testing.T) {
+	var followed bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/elsewhere" {
+			followed = true
+			return
+		}
+		http.Redirect(w, r, "/elsewhere", http.StatusFound)
+	}))
+	defer srv.Close()
+	var answer []byte
+	err := New("img", srv.URL, nil).Do(context.Background(), Call{Method: http.MethodGet, Path: "/x", Caller: Workload, Timeout: time.Second, Response: &answer})
+	var se *StatusError
+	require.ErrorAs(t, err, &se)
+	assert.Equal(t, http.StatusFound, se.Status)
+	assert.False(t, followed, "a peer's redirect is an answer, never followed")
 }

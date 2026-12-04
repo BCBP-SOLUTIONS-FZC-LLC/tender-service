@@ -77,6 +77,12 @@ type Call struct {
 	Response any
 }
 
+// Raw is a request body sent as is, with its media type. A Response of type *[]byte reads the answer as is.
+type Raw struct {
+	Type string
+	Data []byte
+}
+
 type Client struct {
 	name string
 	base string
@@ -87,7 +93,10 @@ func New(name, baseURL string, transport http.RoundTripper) *Client {
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	return &Client{name: name, base: strings.TrimRight(baseURL, "/"), http: &http.Client{Transport: transport}}
+	return &Client{name: name, base: strings.TrimRight(baseURL, "/"), http: &http.Client{
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
 }
 
 func (c *Client) Do(ctx context.Context, call Call) error {
@@ -119,10 +128,18 @@ func (c *Client) once(ctx context.Context, call Call) error {
 	case resp.StatusCode >= 500:
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBody))
 		return fmt.Errorf("%w: %s answered %d", ErrUnavailable, c.name, resp.StatusCode)
-	case resp.StatusCode >= 400:
+	case resp.StatusCode >= 300:
 		return statusError(c.name, resp)
 	}
 	if call.Response == nil || resp.StatusCode == http.StatusNoContent {
+		return nil
+	}
+	if out, ok := call.Response.(*[]byte); ok {
+		b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+		if err != nil {
+			return fmt.Errorf("%w: %s: read answer: %w", ErrUnavailable, c.name, err)
+		}
+		*out = b
 		return nil
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(call.Response); err != nil {
@@ -174,7 +191,10 @@ func (s stream) Close() error {
 
 func (c *Client) request(ctx context.Context, call Call) (*http.Request, error) {
 	var body io.Reader
-	if call.Body != nil {
+	raw, isRaw := call.Body.(Raw)
+	if isRaw {
+		body = bytes.NewReader(raw.Data)
+	} else if call.Body != nil {
 		raw, err := json.Marshal(call.Body)
 		if err != nil {
 			return nil, fmt.Errorf("%s: encode request: %w", c.name, err)
@@ -189,7 +209,13 @@ func (c *Client) request(ctx context.Context, call Call) (*http.Request, error) 
 		req.Header[k] = v
 	}
 	req.Header.Set("Accept", "application/json")
-	if call.Body != nil {
+	if _, ok := call.Response.(*[]byte); ok {
+		req.Header.Set("Accept", "*/*")
+	}
+	switch {
+	case isRaw:
+		req.Header.Set("Content-Type", raw.Type)
+	case call.Body != nil:
 		req.Header.Set("Content-Type", "application/json")
 	}
 	setIdentity(ctx, req.Header, call)

@@ -7,7 +7,7 @@
 | Document Type | Low-Level Design (LLD) |
 | Service | Tender Service (`tender-service`) |
 | Subsystem | Tender |
-| Version | 0.5 |
+| Version | 0.6 |
 | Date | 2026-12-04 |
 | Status | First draft for review |
 | Owner | Tender team |
@@ -16,7 +16,7 @@
 | Peer designs | IAM HLD and LLDs (Tender ACL, Authorization Enrichment, Token Service, Delegation, Org and Membership, User Profile, Audit Log); Workflow Definition and Execution Service LLDs, Workflow Event Consumer and Stream Gateway LLDs; Retrieval and Generation LLD and Ingestion design (LLM/AI); Entitlements LLD (Commercial); Company Records Service and Tender Reporting Service LLDs (Tender team) |
 | Companion files | `tender_openapi.yaml`, `tender_asyncapi.yaml`, `tender_alerts.yaml` with its unit tests `tender_alerts_test.yaml`, `tender_deployment_notes.md` (provisioning, rollout, drills and runbook procedures), the per-module DBML files in `db/`, and `tender_service_decisions.md` (decisions and compared options) |
 | Owner database | RDS PostgreSQL 18 database `tender`; S3 document and artifact buckets |
-| Platform | Go 1.26 on AWS EKS, deployed with Helm (§17) |
+| Platform | Go 1.27 on AWS EKS, deployed with Helm (§17) |
 | Revision history | End of document |
 
 ## Table of Contents
@@ -10416,7 +10416,7 @@ Checks, in this order:
 
 Sealing and storage, with no database write yet:
 
-13. The handler loads the rendered bytes and checks their hash. It builds the PAdES document as 7.4.1 states, with the approver's signature image as the visible mark, and the signed attributes: the approver's identity, department and role level, the `x-auth-time` value, and the signature image hash. For a native-file Deliverable the handler builds a PDF wrapper that carries the file as an embedded attachment and records the file's hash.
+13. The handler loads the rendered bytes and checks their hash. It builds the PAdES document as 7.4.1 states, with the approver's signature image as the visible mark at the foot of the last page, and the signed facts in the signature dictionary, which the signature covers: the approver's id as `/Name`, the department as `/Location`, `approved` as `/Reason`, and as `/ContactInfo` the canonical JSON of the role level, the `x-auth-time` value and the signature image hash. The signature is pinned to the current key version, whose certificate chain the document embeds. For a native-file Deliverable the handler builds a PDF wrapper that carries the file as an embedded attachment and records the file's hash.
 14. The handler encrypts the sealed object with a data key that the transit engine generates under the tenant's erasure key, puts the wrapped data key and key version in the object's metadata, and stores it under `tenants/<tenant>/artifacts/<artifact id>/sealed.pdf` with a conditional put that refuses an existing object, under object lock until `ARTIFACT_LOCK_YEARS` (default 10) after the seal time. The object's metadata holds the Tender id, the approver, the approver's `x-tenant-roles` and `x-departments`, the task id, the authentication time, the signature image hash, the department and the key version. A native file is locked beside it.
 15. A failure of storage answers `503 OBJECT_STORE_UNAVAILABLE`.
 
@@ -12914,6 +12914,8 @@ The Tender ACL Service calls no Tender route. Its grant and revoke publish no ev
 | `403` | `500 INTERNAL_ERROR` |
 | `5xx`, timeout | `503 USER_PROFILE_UNAVAILABLE` |
 | Fetched bytes whose SHA-256 differs from `signature_image_hash` | `502 SIGNATURE_INTEGRITY_FAILED` |
+| A `signature_url` that is not `https` on `OBJECT_STORE_SIGNATURE_HOST` | `502 SIGNATURE_INTEGRITY_FAILED` |
+| A failed image fetch, including an expired link or a redirect | `503 USER_PROFILE_UNAVAILABLE` |
 
 1. The service never caches or logs the signature URL.
 2. The service fetches the image inside the approval request that read the URL.
@@ -13142,12 +13144,13 @@ The Platform provides and operates the transit engine, the per-tenant erasure ke
 | `POST /v1/<mount>/encrypt/<erasure key>` | `plaintext`, `context` from tenant id, table name and row id | `ciphertext` with the key version | 1 s; one retry | Every write of a protected column (§3.10) |
 | `POST /v1/<mount>/decrypt/<erasure key>` | `batch_input[]` of `ciphertext` and `context` | `batch_results[]` | 1 s; one retry | Every read of a protected column (§3.10), and the unwrap of a document's data key (§7.2.3, §7.2.4) |
 | `POST /v1/<mount>/datakey/wrapped/<erasure key>` or `/datakey/plaintext/` | `context` from tenant id, table name and version id | `ciphertext` (the wrapped data key), `plaintext` for the plaintext form, the key version | 1 s; one retry | The document encryption job (§7.2.19) and the sealed objects (§7.4.13, §7.4.15) |
-| `POST /v1/<mount>/sign/<sealing key>` | `input` (the SHA-256 digest), `prehashed` true, `hash_algorithm` `sha2-256` | `signature` with the key version | 1 s, 600 ms at approval; one retry | §7.1.6, §7.4.1, §7.4.2, §7.4.6, §7.4.13, §7.4.15 |
-| `GET /v1/<mount>/keys/<sealing key>` | None | Public keys by version | 1 s; one retry | §7.4.1 verification |
+| `POST /v1/<mount>/sign/<sealing key>` | `input` (the SHA-256 digest), `prehashed` true, `hash_algorithm` `sha2-256`, and `key_version` for an artifact seal | `signature` with the key version | 1 s, 600 ms at approval; one retry | §7.1.6, §7.4.1, §7.4.2, §7.4.6, §7.4.13, §7.4.15 |
+| `GET /v1/<mount>/keys/<sealing key>` | None | Public keys by version and `latest_version` | 1 s; one retry | §7.4.1 verification, §7.4.13 step 13 |
+| `GET /v1/<sealing chain path>` | None | `data.data`: one PEM certificate chain per key version, leaf first, keyed by the version number | 1 s; one retry; kept per key version for the life of the process | §7.4.13 step 13 |
 | `POST /v1/<mount>/keys/<erasure key>/config` | `deletion_allowed` true | `204` | 1 s; the departure job repeats | §19.6 destruction step 4 |
 | `DELETE /v1/<mount>/keys/<erasure key>` | None | `204` | 1 s; the departure job repeats. A key already absent counts as deleted | §19.6 destruction step 4 |
 
-1. The mount and key names come from configuration: `OPENBAO_ADDR`, `TRANSIT_MOUNT`, `TRANSIT_ERASURE_KEY_TEMPLATE` and `TRANSIT_SEALING_KEY_TEMPLATE`, each template filled with the tenant id.
+1. The mount and key names come from configuration: `OPENBAO_ADDR`, `TRANSIT_MOUNT`, `TRANSIT_ERASURE_KEY_TEMPLATE`, `TRANSIT_SEALING_KEY_TEMPLATE` and the KV path of the sealing certificate chains `SEALING_CHAIN_PATH_TEMPLATE`, each template filled with the tenant id. The sealing key is ECDSA P-256, and its certificate carries the document-signing key usage (`id-kp-documentSigning`, RFC 9336).
 2. The erasure key is a derived key, so the context binds each token to its tenant, table and row.
 3. The request-serving role may encrypt, decrypt and sign. It may never delete, export or rewrap a key.
 4. The service sends only a digest to sign and never receives private key material.
@@ -13216,7 +13219,7 @@ This section covers the Tender Service. The Domain Profile Service follows the s
 1. The service runs on AWS EKS and is deployed with Helm.
 2. One image is built per binary. The base image is pinned by digest. The image is scanned for vulnerabilities and linted in continuous integration beside the Go vulnerability check.
 3. Integration tests run against real dependencies in containers: PostgreSQL, Valkey, an AWS emulator for SNS, SQS and the schema registry, MinIO for object storage with versioning and object lock, OpenBao and a local RFC 3161 timestamp authority (§18.14).
-4. The service is Go 1.26 on PostgreSQL 18 (Tender HLD §3.3).
+4. The service is Go 1.27 on PostgreSQL 18 (Tender HLD §3.3).
 
 | Platform library | Module | Version | Concern |
 | :--- | :--- | :--- | :--- |
@@ -13437,6 +13440,7 @@ Every variable has the default shown unless marked required. A required variable
 | `TRANSIT_ERASURE_KEY_TEMPLATE`, `TRANSIT_SEALING_KEY_TEMPLATE` | Required | Key names, filled with the tenant id |
 | `TSA_URL` | Required | §16.17 |
 | `TSA_TRUST_BUNDLE_FILE` | Required | §16.17 rule 3 |
+| `SEALING_CHAIN_PATH_TEMPLATE` | Required | The OpenBao KV path of a tenant's sealing certificate chains, filled with the tenant id (§16.16) |
 
 **Domain rules and bounds.**
 
@@ -15132,7 +15136,7 @@ Each item is an answer the design needs from another team, or Workflow Engine wo
 | B4 | IAM, Platform | The membership and service-account queues; chart admissions for the ServiceAccounts `tender-service`, `tender-worker` and `tender-departure`; the shape of the separate worker workload; the Tenant Owner contact read; admission to the Catalog department read; and the routes IAM and User Profile name | The queues and routes of §6.3.1 and §16.3 to §16.7 exist and admit the Tender Service and its worker | §6.3.1, §16.3 to §16.7, §17.6, §19.6 |
 | B5 | IAM | External principals for joint-venture partner users | Partners act through the Tender team; no partner user signs in | §2.18.11 |
 | B6 | IAM, Notification | The Notification Service's owner, its queue and the Tender types it accepts | Notification consumes `tender-notification-q` and reads the notification-context route | §6.2, §16.13 |
-| B7 | Platform | Transit engine mounts, per-tenant keys and policies; the buckets; database backup retention and replica region; the Pushgateway address and persistence; the `btree_gin` extension; the shape and mesh identity of the worker Deployment `tender-worker` | As stated in §16.15, §16.16, §15.5, §17.6 and §20 | §3.3, §15.5, §16.15, §16.16, §17.6, §20.4 |
+| B7 | Platform | Transit engine mounts, per-tenant keys and policies; the buckets; database backup retention and replica region; the Pushgateway address and persistence; the `btree_gin` extension; the shape and mesh identity of the worker Deployment `tender-worker`; the KV path and format of the sealing certificate chains and their document-signing key usage | As stated in §16.15, §16.16, §15.5, §17.6 and §20 | §3.3, §15.5, §16.15, §16.16, §17.6, §20.4 |
 | B8 | Platform (passed on by IAM) | The RFC 3161 timestamp service and its trust bundle | A platform timestamp authority reachable as in §16.17 | §16.17 |
 | B9 | LLM | ~~Authorising Automation calls by the run's starter~~ RESOLVED (0.1, LLM reply of 1 December 2026): a run is scoped to whoever calls the start route, and the Tender Service calls it with the starter's identity | — | §7.3.17, §16.10 |
 | B10 | LLM | ~~The owner of the generated-output check~~ RESOLVED (0.1, LLM reply of 1 December 2026): the check is the Tender Service's, and the first release relies on human review of every generated Section | — | §2.9.6 |
@@ -15152,3 +15156,4 @@ Each item is an answer the design needs from another team, or Workflow Engine wo
 | 0.3 | 3 December 2026 | Aligned with Tender HLD v0.15 as amended by TND-D150 and TND-D151. A generation run's start carries its starter; the automatic outline release and the closure cancel carry the tenant's automation principal; a manual release or cancel carries the person making it (§2.15, §7.3.17, §7.3.18, §7.3.26, §16.10). Each content version stores the document versions it cites (`cited_document_version_ids`), from the verification frame of an Assistance draft, kept from the relayed stream in the new table `generation_citation`, or from an Automation run's grounding report, carried forward through a person's edit; deleting a document version flags the Section versions citing it from that set (§3.5, §7.2.5, §7.3.6, §7.3.16). Open item B11 drops the citation read. |
 | 0.4 | 4 December 2026 | The Workflow Engine calls of the Stage retry job as the engine builds them (§7.1.0, §7.1.20, §8, §12, §16.1.1, §16.2.1, Appendix B). The job finds a Stage's instance with `GET /api/v1/internal/instances` by subject and business key, reads it, and pauses, resumes, cancels it and moves its base date on the internal instance routes, as the system caller with `tenant_id` in the query or body and no `x-tenant-id`. The engine records those actions with initiator `service`, and a `service` resume lifts only a `service` pause. A step's relative due date is a signed ISO 8601 duration from the base date. A `409 DUPLICATE_BUSINESS_KEY` start is resolved through the lookup, and a base-date move refused `409 INVALID_INSTANCE_STATE` is re-read on the next attempt. Open item B15 no longer lists the service-caller route, relative due dates or the base date. |
 | 0.5 | 4 December 2026 | The citation notice of a deleted or moved document version is the relayed event `TenderSectionSourceRemoved` (§6.2.3.17), enqueued in the deleting or moving transaction with the recipients of §6.2.3.1 (§7.2.5 step 6, §7.2.7 step 9). |
+| 0.6 | 4 December 2026 | The service is Go 1.27 (§1, §17). An artifact seal pins the current sealing key version, embeds its certificate chain read from the OpenBao KV path `SEALING_CHAIN_PATH_TEMPLATE`, and carries the approver's facts in the signature dictionary (§7.4.13 step 13, §16.16, §17.7). A signature link off the object-storage host answers `502 SIGNATURE_INTEGRITY_FAILED` and a failed image fetch `503 USER_PROFILE_UNAVAILABLE` (§16.5). Open item B7 adds the chain path and the certificate's document-signing key usage. |

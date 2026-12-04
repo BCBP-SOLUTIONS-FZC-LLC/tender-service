@@ -28,6 +28,7 @@ func apiEnv() map[string]string {
 		"TRANSIT_ERASURE_KEY_TEMPLATE": "tender-erasure-{tenant}",
 		"TRANSIT_SEALING_KEY_TEMPLATE": "tender-sealing-{tenant}",
 		"TSA_URL":                      "http://tsa",
+		"SEALING_CHAIN_PATH_TEMPLATE":  "secret/data/tender-sealing/{tenant_id}",
 		"TSA_TRUST_BUNDLE_FILE":        "/secrets/tsa",
 		"CALLER_GATEWAY":               "gateway/gw",
 		"CALLER_DELEGATION":            "iam/delegation",
@@ -88,7 +89,7 @@ func TestLoadNamesEveryMissingVariable(t *testing.T) {
 	_, err := Load(API, MapSource(map[string]string{}))
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalid))
-	for _, name := range []string{"APP_ENV", "DATABASE_URL_FILE", "VALKEY_ADDR", "TSA_URL", "CALLER_GATEWAY", "WORKFLOW_EXECUTION_BASE_URL"} {
+	for _, name := range []string{"APP_ENV", "DATABASE_URL_FILE", "VALKEY_ADDR", "TSA_URL", "SEALING_CHAIN_PATH_TEMPLATE", "CALLER_GATEWAY", "WORKFLOW_EXECUTION_BASE_URL"} {
 		assert.Contains(t, err.Error(), name)
 	}
 }
