@@ -1,0 +1,286 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+)
+
+const riskRulesProfile = `{"compliance":{"risk_rules":{"rule_version":"r1","bid_threshold":40,"factors":[
+	{"key":"payment","field_keys":["payment_days"],"weight":3},{"key":"warranty","field_keys":["warranty_months"],"weight":1}]}}}`
+
+const riskPositions = `[{"field_key":"payment_days","direction":"at_most","accepted_bound":60,"fallback_bound":90},
+	{"field_key":"warranty_months","direction":"at_least","accepted_bound":24}]`
+
+// riskProfiles serves a profile a test replaces.
+type riskProfiles struct{ p profile.Profile }
+
+func (r *riskProfiles) Latest(context.Context, uuid.UUID) (profile.Profile, error) { return r.p, nil }
+func (r *riskProfiles) Pinned(context.Context, uuid.UUID, string) (profile.Profile, error) {
+	return r.p, nil
+}
+func (r *riskProfiles) Invalidate(context.Context, *uuid.UUID) {}
+
+type riskEnv struct {
+	svc      *svcseal.Risk
+	profiles *riskProfiles
+	id       identity.Identity
+	tender   uuid.UUID
+	ctx      context.Context
+	version  int
+}
+
+func newRiskEnv(t *testing.T) *riskEnv {
+	t.Helper()
+	tenant, tender := acceptedTender(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	ctrl := gomock.NewController(t)
+	store := pglc.NewStore(pool)
+	sysDepts := mocks.NewMockSystemDepartments(ctrl)
+	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
+	grants := mocks.NewMockGrants(ctrl)
+	grants.EXPECT().Check(gomock.Any(), tenant, gomock.Any(), gomock.Any(), gomock.Any()).Return(access.Grant{}, nil).AnyTimes()
+	tx := postgres.NewTransactor(pool)
+	writes := write.NewRunner(tx, pgidem.NewStore())
+	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), writes, openCrypto{})
+	prof, err := profile.Parse([]byte(riskRulesProfile))
+	require.NoError(t, err)
+	e := &riskEnv{profiles: &riskProfiles{p: prof}, tender: tender, ctx: asTenant(tenant),
+		id: identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}}
+	gate := svclc.NewGate(tenders)
+	keys := svcdoc.NewKeys(tx, gate, svclc.NewDates(store, postgres.NewOutbox()), pgdoc.NewStore(pool), e.profiles, openCrypto{}, pgevidence.NewLog())
+	e.svc = svcseal.NewRisk(svcseal.RiskDeps{Tx: tx, Store: pgseal.NewStore(pool), Keys: keys, Tenders: gate, Profiles: e.profiles,
+		Scorer: svcseal.BoundsScorer{}, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: writes})
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, contract_positions) VALUES ($1, $2::jsonb)`, tenant, riskPositions)
+	require.NoError(t, err)
+	return e
+}
+
+// key stores the next Key Tender Information version with the two values the rule set reads.
+func (e *riskEnv) key(t *testing.T, payment, warranty any) uuid.UUID {
+	t.Helper()
+	e.version++
+	field := func(key string, v any) documents.KeyField {
+		return documents.KeyField{Key: key, Group: "commercial", Outcome: documents.OutcomeFound, Provenance: documents.ProvenanceDocument,
+			Verification: documents.Unverified, Extracts: []documents.Extract{}, Interpretation: map[string]any{"value": v}}
+	}
+	return insertKey(t, e.id.TenantID, e.tender, e.version, documents.KeyInformation{Fields: []documents.KeyField{
+		field("payment_days", payment), field("warranty_months", warranty)}})
+}
+
+func (e *riskEnv) recompute(key string) (svcseal.RiskResult, bool, error) {
+	return e.svc.RecomputeByUser(e.ctx, e.id, &write.Key{Value: key, Fingerprint: key}, e.tender)
+}
+
+func riskEntries(t *testing.T, tender uuid.UUID) int {
+	t.Helper()
+	n := 0
+	for _, s := range entryTypes(t, tender) {
+		if s == "RiskProfileComputed" {
+			n++
+		}
+	}
+	return n
+}
+
+func TestRecomputeRiskProfile(t *testing.T) {
+	e := newRiskEnv(t)
+	_, _, err := e.recompute("none")
+	assert.Equal(t, "NO_KEY_INFORMATION", codeName(t, err), "§7.4.21 step 3")
+
+	e.key(t, 75.0, "30")
+	none, err := profile.Parse([]byte(`{"compliance":{"risk_rules":{"rule_version":"r1","factors":[]}}}`))
+	require.NoError(t, err)
+	good := e.profiles.p
+	e.profiles.p = none
+	_, _, err = e.recompute("unresolvable")
+	assert.Equal(t, "PROFILE_UNRESOLVABLE", codeName(t, err), "a rule set that cannot be resolved answers 503 (§7.4.21 step 4)")
+	e.profiles.p = good
+
+	bad := e.id
+	bad.Roles = []string{"tender_member"}
+	_, _, err = e.svc.RecomputeByUser(e.ctx, bad, &write.Key{Value: "role", Fingerprint: "role"}, e.tender)
+	assert.Equal(t, "ROLE_INSUFFICIENT", codeName(t, err))
+
+	first, replayed, err := e.recompute("first")
+	require.NoError(t, err)
+	assert.False(t, replayed)
+	assert.True(t, first.Recomputed)
+	p := first.Profile
+	assert.Equal(t, 1, p.VersionNo)
+	assert.Equal(t, "r1", p.RuleVersion)
+	assert.Equal(t, "37.50", p.Score, "(3*50 + 1*0) / 4: payment is beyond the accepted bound and within the fallback")
+	assert.True(t, p.RecommendBid, "a score at or below the threshold of 40 bids")
+	require.Len(t, p.Factors, 2)
+	assert.Equal(t, "payment", p.Factors[0].Key)
+	assert.InDelta(t, 50, p.Factors[0].Score, 0)
+	assert.Equal(t, []string{"payment_days"}, p.Factors[0].FieldKeys)
+	assert.Len(t, p.Inputs.Positions, 2)
+	assert.Len(t, p.Inputs.Signature, 64)
+	assert.Equal(t, 1, riskEntries(t, e.tender))
+	assert.Contains(t, outboxTypes(t, e.tender.String()), "TenderRecommendationReady")
+
+	again, _, err := e.recompute("second")
+	require.NoError(t, err)
+	assert.False(t, again.Recomputed, "equal inputs insert nothing (§7.4.21 step 5)")
+	assert.Equal(t, p.ID, again.Profile.ID)
+	assert.Equal(t, 1, riskEntries(t, e.tender))
+
+	replay, replayed, err := e.recompute("first")
+	require.NoError(t, err)
+	assert.True(t, replayed)
+	assert.True(t, replay.Recomputed, "a replay answers as the first call did")
+
+	dev := uuid.New()
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO compliance_item (id, tenant_id, tender_id, from_contract_review, field_key, statement,
+		position_result, handling, recorded_by_subject_id, protected) VALUES ($1, $2, $3, true, 'payment_days', 'deviates', 'within_fallback',
+		'accept', $4, 'vault:v1:x')`, dev, e.id.TenantID, e.tender, uuid.New())
+	require.NoError(t, err)
+	withDeviation, _, err := e.recompute("third")
+	require.NoError(t, err)
+	assert.True(t, withDeviation.Recomputed, "a deviation changes the inputs")
+	assert.Equal(t, 2, withDeviation.Profile.VersionNo)
+	assert.Equal(t, []uuid.UUID{dev}, withDeviation.Profile.Factors[0].DeviationIDs)
+
+	e.key(t, 120.0, "6")
+	worse, _, err := e.recompute("fourth")
+	require.NoError(t, err)
+	assert.Equal(t, 3, worse.Profile.VersionNo)
+	assert.Equal(t, "100.00", worse.Profile.Score)
+	assert.False(t, worse.Profile.RecommendBid)
+
+	closeTender(t, e.tender)
+	_, _, err = e.recompute("closed")
+	assert.Equal(t, "TENDER_CLOSED", codeName(t, err), "§7.4.21 step 2")
+}
+
+func TestRiskProfileNotesAnUnreadableValue(t *testing.T) {
+	e := newRiskEnv(t)
+	e.key(t, "net thirty", 12.0)
+	got, _, err := e.recompute("unreadable")
+	require.NoError(t, err)
+	assert.Equal(t, "25.00", got.Profile.Score, "the unreadable payment value scores 0; the warranty is beyond both bounds, at a quarter of the weight")
+	assert.Equal(t, []string{"the value of payment_days is not a number"}, got.Profile.Factors[0].Notes)
+}
+
+func TestGetRiskProfile(t *testing.T) {
+	e := newRiskEnv(t)
+	_, err := e.svc.Get(e.ctx, e.id, e.tender, nil)
+	assert.Equal(t, "RISK_PROFILE_NOT_FOUND", codeName(t, err), "a Tender with no version")
+
+	e.key(t, 45.0, 30.0)
+	first, _, err := e.recompute("one")
+	require.NoError(t, err)
+	e.key(t, 120.0, 30.0)
+	second, _, err := e.recompute("two")
+	require.NoError(t, err)
+
+	latest, err := e.svc.Get(e.ctx, e.id, e.tender, nil)
+	require.NoError(t, err)
+	assert.Equal(t, second.Profile.ID, latest.ID)
+	one := 1
+	named, err := e.svc.Get(e.ctx, e.id, e.tender, &one)
+	require.NoError(t, err)
+	assert.Equal(t, first.Profile.ID, named.ID)
+	assert.Equal(t, "0.00", named.Score)
+	nine := 9
+	_, err = e.svc.Get(e.ctx, e.id, e.tender, &nine)
+	assert.Equal(t, "RISK_PROFILE_NOT_FOUND", codeName(t, err))
+	other := newRiskEnv(t)
+	_, err = other.svc.Get(other.ctx, other.id, other.tender, &one)
+	assert.Equal(t, "RISK_PROFILE_NOT_FOUND", codeName(t, err), "another Tender's versions are not read")
+}
+
+func TestListRiskProfileVersions(t *testing.T) {
+	e := newRiskEnv(t)
+	for i, payment := range []float64{45, 75, 120} {
+		e.key(t, payment, 30.0)
+		_, _, err := e.recompute("v" + string(rune('a'+i)))
+		require.NoError(t, err)
+	}
+	page, more, err := e.svc.Versions(e.ctx, e.id, e.tender, nil, 2)
+	require.NoError(t, err)
+	assert.True(t, more)
+	require.Len(t, page, 2)
+	assert.Equal(t, []int{3, 2}, []int{page[0].VersionNo, page[1].VersionNo}, "newest first")
+	assert.Equal(t, "75.00", page[0].Score)
+
+	rest, more, err := e.svc.Versions(e.ctx, e.id, e.tender, &page[1].VersionNo, 2)
+	require.NoError(t, err)
+	assert.False(t, more)
+	require.Len(t, rest, 1)
+	assert.Equal(t, 1, rest[0].VersionNo)
+}
+
+func TestRiskRecomputeAfterATrigger(t *testing.T) {
+	e := newRiskEnv(t)
+	inserted, err := e.svc.RiskRecompute(e.ctx, e.id.TenantID, e.tender)
+	require.NoError(t, err)
+	assert.False(t, inserted, "a Tender with no Key Tender Information version is left for the reconciler")
+
+	e.key(t, 75.0, 30.0)
+	inserted, err = e.svc.RiskRecompute(context.Background(), e.id.TenantID, e.tender)
+	require.NoError(t, err, "a call with no request identity binds the tenant itself")
+	assert.True(t, inserted)
+	inserted, err = e.svc.RiskRecompute(context.Background(), e.id.TenantID, e.tender)
+	require.NoError(t, err)
+	assert.False(t, inserted, "equal inputs insert nothing (§7.4.20 step 6)")
+	var caller interface {
+		Recompute(ctx context.Context, tenantID, tenderID uuid.UUID) error
+	} = e.svc // the caller port of the Commercial module
+	require.NoError(t, caller.Recompute(context.Background(), e.id.TenantID, e.tender))
+
+	client := uuid.New()
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO client_copy (id, tenant_id, name, kind, source_version, restore_epoch)
+		VALUES ($1, $2, 'Ministry', 'owner', 1, 0)`, client, e.id.TenantID)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET client_id = $2 WHERE id = $1`, e.tender, client)
+	require.NoError(t, err)
+	earlier := uuid.New()
+	require.NoError(t, insertTender(e.ctx, tenantPool(t, postgres.RoleApp), earlier, e.id.TenantID))
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO tender_outcome (id, tenant_id, tender_id, chain_seq, client_id, final_state, closed_on)
+		VALUES ($1, $2, $3, 1, $4, 'lost', '2026-01-01')`, uuid.New(), e.id.TenantID, earlier, client)
+	require.NoError(t, err)
+	inserted, err = e.svc.RiskRecompute(context.Background(), e.id.TenantID, e.tender)
+	require.NoError(t, err)
+	assert.True(t, inserted, "an earlier outcome with the same client enters the signature, not the score (§7.4.20 step 7)")
+	latest, err := e.svc.Get(e.ctx, e.id, e.tender, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{earlier}, latest.Inputs.OutcomeIDs)
+	assert.Equal(t, "37.50", latest.Score)
+
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender_outcome SET restricted = true WHERE tender_id = $1`, earlier)
+	require.NoError(t, err)
+	inserted, err = e.svc.RiskRecompute(context.Background(), e.id.TenantID, e.tender)
+	require.NoError(t, err)
+	assert.True(t, inserted, "the outcomes of restricted Tenders are left out entirely")
+
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET state = 'active' WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	e.key(t, 120.0, 6.0)
+	inserted, err = e.svc.RiskRecompute(context.Background(), e.id.TenantID, e.tender)
+	require.NoError(t, err)
+	assert.False(t, inserted, "only a Tender in Assessing is computed automatically (§7.4.20 step 1)")
+}

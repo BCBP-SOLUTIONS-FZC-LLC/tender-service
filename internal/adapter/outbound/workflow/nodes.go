@@ -1,0 +1,22 @@
+package workflow
+
+import (
+	"context"
+	"net/url"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+)
+
+var _ portlc.NodeCompleter = (*Execution)(nil)
+
+// CompleteNode posts the outside answer to a receive node of an instance with the caller's identity; the engine answers
+// 202 when it accepts the signal (§16.2.1, §7.4.18 step 12).
+func (e *Execution) CompleteNode(ctx context.Context, caller identity.Identity, instanceID uuid.UUID, nodeKey string,
+	variables map[string]any, k string,
+) error {
+	return e.act(ctx, caller, "/api/v1/instances/"+instanceID.String()+"/nodes/"+url.PathEscape(nodeKey)+"/complete",
+		map[string]any{"variables": variables}, k)
+}

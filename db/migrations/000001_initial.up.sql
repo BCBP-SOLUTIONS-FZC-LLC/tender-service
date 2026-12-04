@@ -2892,3 +2892,36 @@ GRANT UPDATE (engine_next_attempt_at, engine_start_sent_at) ON stage TO tender_s
 GRANT UPDATE (next_attempt_at) ON submission_package TO tender_system;
 GRANT UPDATE (kti_extraction_due_at, risk_lease_until) ON tender TO tender_system;
 GRANT UPDATE (job_lease_until) ON terminal_failure TO tender_system;
+
+-- The outside answer to the workflow after a counterparty response (LLD §3, §7.4.18 steps 13 and 14). The column is the
+-- only one of an immutable response that changes, once, from NULL after the commit.
+ALTER TABLE counterparty_response ADD COLUMN workflow_completion text
+  CHECK (workflow_completion IS NULL OR workflow_completion IN ('completed', 'none', 'failed'));
+GRANT UPDATE (workflow_completion) ON counterparty_response TO tender_app, tender_loop;
+DROP TRIGGER counterparty_response_immutable ON counterparty_response;
+CREATE FUNCTION counterparty_response_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_user = 'tender_purge' THEN RETURN COALESCE(OLD, NEW); END IF;
+  IF TG_OP = 'UPDATE' AND OLD.workflow_completion IS NULL AND NEW.workflow_completion IS NOT NULL
+     AND to_jsonb(NEW) - 'workflow_completion' = to_jsonb(OLD) - 'workflow_completion' THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'immutable table %', TG_TABLE_NAME;
+END $$;
+CREATE TRIGGER counterparty_response_immutable BEFORE UPDATE OR DELETE ON counterparty_response
+  FOR EACH ROW EXECUTE FUNCTION counterparty_response_guard();
+
+-- Release phase 1 records a main offer with no submission package, because Client Packaging is phase 2 (LLD §1.3,
+-- §7.4.15 step 9). The check that ties the package to the offer kinds becomes a package only on an offer kind.
+DO $$
+DECLARE c text;
+BEGIN
+  FOR c IN SELECT conname FROM pg_constraint
+           WHERE conrelid = 'submission_record'::regclass AND contype = 'c'
+             AND pg_get_constraintdef(oid) LIKE '%kind%' AND pg_get_constraintdef(oid) LIKE '%submission_package_id IS NOT NULL%'
+  LOOP
+    EXECUTE format('ALTER TABLE submission_record DROP CONSTRAINT %I', c);
+  END LOOP;
+END $$;
+ALTER TABLE submission_record ADD CONSTRAINT submission_record_package_on_offer
+  CHECK (submission_package_id IS NULL OR kind IN ('main_offer', 'revised_offer'));

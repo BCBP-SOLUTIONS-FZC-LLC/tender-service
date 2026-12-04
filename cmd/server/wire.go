@@ -164,6 +164,20 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	})
 	tenders.WithDecisions(decisions)
 	lifecycle.Reject = decisions.Reject
+	responses := svcseal.NewResponses(svcseal.ResponseDeps{
+		Tx: tx, Store: pgseal.NewStore(pool), Refs: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), Moves: tenders, Reader: client,
+		Engine: client, Profiles: profiles, Failures: svclc.NewRecorder(store, log, "counterparty_response"), Crypto: crypto, Evidence: log,
+		Outbox: postgres.NewOutbox(), Writes: writes, Log: logger,
+	})
+	risk := svcseal.NewRisk(svcseal.RiskDeps{
+		Tx: tx, Store: pgseal.NewStore(pool), Keys: docs.Keys, Tenders: svclc.NewGate(tenders), Profiles: profiles, Scorer: svcseal.BoundsScorer{},
+		Evidence: log, Outbox: postgres.NewOutbox(), Writes: writes,
+	})
+	submissions := svcseal.NewSubmissions(svcseal.SubmissionDeps{
+		Tx: tx, Store: sealStore, Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: authoring.Authoring, Authoring: authoring.Authoring,
+		Keys: docs.Keys, Cited: docStore, Sealer: svcseal.NewSealer(crypto, stamps), KeyService: crypto, Sealed: sealed, Evidence: log,
+		Outbox: postgres.NewOutbox(), Writes: writes, LockYears: int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline,
+	})
 	// Risk stays nil until the Risk Profile service is wired, here and in docs.Keys.WithRisk: a deviation write or a
 	// risk-bearing key change then computes no version and the risk reconciler picks the Tender up (§7.4.20 step 13).
 	compliance := svccomm.NewCompliance(svccomm.ComplianceDeps{
@@ -173,6 +187,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Departments: departments, Profiles: profiles, Evidence: log,
 	})
 	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs), authoringhttp.Routes(authoring),
-		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions, Artifacts: artifactSvc}),
+		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions, Artifacts: artifactSvc, Responses: responses, Risk: risk,
+			Submissions: submissions}),
 		commercialhttp.Routes(commercialhttp.Services{Compliance: compliance, Settings: settings})), nil
 }

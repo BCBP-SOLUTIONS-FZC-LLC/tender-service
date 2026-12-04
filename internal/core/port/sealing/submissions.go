@@ -1,0 +1,26 @@
+package sealing
+
+import (
+	"context"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+)
+
+// SubmissionStore holds the Submission records and reads what a record names (§3.6). A missing row answers
+// sealing.ErrNotFound.
+type SubmissionStore interface {
+	// InsertSubmission inserts the record; a second record that corrects the same one answers
+	// sealing.ErrAlreadyCorrected.
+	InsertSubmission(ctx context.Context, s sealing.Submission) error
+	Submission(ctx context.Context, tenantID, id uuid.UUID) (sealing.Submission, error)
+	// Submissions reads a page of the Tender's records, newest sent first.
+	Submissions(ctx context.Context, tenantID, tenderID uuid.UUID, f sealing.SubmissionFilter) ([]sealing.Submission, error)
+	// CurrentEnvelopes lists the current main offer records that carry an envelope.
+	CurrentEnvelopes(ctx context.Context, tenantID, tenderID uuid.UUID) ([]sealing.EnvelopeRecord, error)
+	// SealedArtifacts reads the named artifacts that are sealed artifacts of a Deliverable of the Tender; others are left out.
+	SealedArtifacts(ctx context.Context, tenantID, tenderID uuid.UUID, ids []uuid.UUID) ([]sealing.SealedArtifactRef, error)
+	// DocumentVersions reads the named undeleted document versions of the Tender; others are left out.
+	DocumentVersions(ctx context.Context, tenantID, tenderID uuid.UUID, ids []uuid.UUID) ([]sealing.DocumentRef, error)
+}

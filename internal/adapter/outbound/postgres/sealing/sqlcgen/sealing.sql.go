@@ -319,7 +319,7 @@ func (q *Queries) GetBidOrNoBidDecision(ctx context.Context, arg GetBidOrNoBidDe
 }
 
 const getCurrentAwardResponse = `-- name: GetCurrentAwardResponse :one
-SELECT r.id, r.tenant_id, r.tender_id, r.kind, r.submission_id, r.document_version_id, r.received_at, r.recorded_by_subject_id, r.favourable, r.award_kind, r.awarded_on, r.contract_value, r.currency, r.reason_category, r.competitors, r.requested_valid_until, r.supersedes_response_id, r.protected, r.created_at FROM counterparty_response r
+SELECT r.id, r.tenant_id, r.tender_id, r.kind, r.submission_id, r.document_version_id, r.received_at, r.recorded_by_subject_id, r.favourable, r.award_kind, r.awarded_on, r.contract_value, r.currency, r.reason_category, r.competitors, r.requested_valid_until, r.supersedes_response_id, r.protected, r.created_at, r.workflow_completion FROM counterparty_response r
 WHERE r.tenant_id = $1 AND r.tender_id = $2 AND r.kind = 'award'
   AND NOT EXISTS (SELECT 1 FROM counterparty_response c WHERE c.supersedes_response_id = r.id)
 ORDER BY r.received_at DESC, r.id DESC
@@ -355,6 +355,7 @@ func (q *Queries) GetCurrentAwardResponse(ctx context.Context, arg GetCurrentAwa
 		&i.SupersedesResponseID,
 		&i.Protected,
 		&i.CreatedAt,
+		&i.WorkflowCompletion,
 	)
 	return i, err
 }
@@ -658,7 +659,7 @@ func (q *Queries) GetRenderedArtifactForDeliverable(ctx context.Context, arg Get
 }
 
 const getResponse = `-- name: GetResponse :one
-SELECT r.id, r.tenant_id, r.tender_id, r.kind, r.submission_id, r.document_version_id, r.received_at, r.recorded_by_subject_id, r.favourable, r.award_kind, r.awarded_on, r.contract_value, r.currency, r.reason_category, r.competitors, r.requested_valid_until, r.supersedes_response_id, r.protected, r.created_at, EXISTS (SELECT 1 FROM counterparty_response c WHERE c.supersedes_response_id = r.id) AS superseded
+SELECT r.id, r.tenant_id, r.tender_id, r.kind, r.submission_id, r.document_version_id, r.received_at, r.recorded_by_subject_id, r.favourable, r.award_kind, r.awarded_on, r.contract_value, r.currency, r.reason_category, r.competitors, r.requested_valid_until, r.supersedes_response_id, r.protected, r.created_at, r.workflow_completion, EXISTS (SELECT 1 FROM counterparty_response c WHERE c.supersedes_response_id = r.id) AS superseded
 FROM counterparty_response r
 WHERE r.tenant_id = $1 AND r.id = $2
 `
@@ -688,6 +689,7 @@ type GetResponseRow struct {
 	SupersedesResponseID pgtype.UUID     `db:"supersedes_response_id"`
 	Protected            pgtype.Text     `db:"protected"`
 	CreatedAt            time.Time       `db:"created_at"`
+	WorkflowCompletion   pgtype.Text     `db:"workflow_completion"`
 	Superseded           bool            `db:"superseded"`
 }
 
@@ -714,6 +716,7 @@ func (q *Queries) GetResponse(ctx context.Context, arg GetResponseParams) (GetRe
 		&i.SupersedesResponseID,
 		&i.Protected,
 		&i.CreatedAt,
+		&i.WorkflowCompletion,
 		&i.Superseded,
 	)
 	return i, err

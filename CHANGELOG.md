@@ -64,3 +64,16 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - approval limits: a role code of 1 to 64 characters, exactly one approver, at least one minimum, at most 100 limits, and each department named is an active department read from Org and Membership;
   - contract positions: each names a field a factor of the profile's risk rules names, a fallback bound not stricter than the accepted bound, and at most 200 positions;
   - `TenantSettingChanged` in the tenant chain for each changed setting, with the setting, the row version and the SHA-256 of the new value.
+- Sealing and Decisions, counterparty responses:
+  - recording, correction, list and read of counterparty responses, whose award and qualification results move the Tender (Won or Lost) and its Stages through the lifecycle module;
+  - the outside answer: the receive node that the Domain Profile's `intake_flow.response_nodes` maps to the response kind is completed through the engine's node-complete route, and the result is stored in `counterparty_response.workflow_completion`, the one column of a response that changes after the commit;
+  - the terminal-failure record `response_receive_completion` for a refused or unavailable engine.
+- Sealing and Decisions, Risk Profile:
+  - the Risk Profile read, the version list and the recompute (`POST .../risk-profile/recompute`), and the computation of LLD §7.4.20 behind a `RiskScorer` port, with a placeholder that scores numeric bounds only;
+  - the automatic computation (`RiskRecompute`) after an extraction's Key Tender Information version commits, and for the compliance writes of the Commercial module to call after their own commit;
+  - the Domain Profile's `compliance.risk_rules` and `intake_flow.response_nodes`, and a Key Tender Information reader port (`KeyReader`) for the Sealing module.
+- Sealing and Decisions, Submission records:
+  - recording, correction, list and read of Submission records of the kinds main offer, expression of interest, prequalification, clarification and client letter; a revised offer and a vendor package are refused as phase 2;
+  - the sealed record: canonical JSON of the artifact hashes, external inputs, open gaps, unresolved Register items, issuer and proof of delivery, signed and timestamped, encrypted under a transit data key and put once under a compliance-mode lock until `ARTIFACT_LOCK_YEARS` after the sent time; a repeat after a lost lease reuses the stored object;
+  - a main offer moves the Active Tender to Submitted and the bid preparation Stage to submitted (the second envelope of a two-envelope pair moves them); an expression of interest and a prequalification move their Stage; a clarification issues the Drafted Register items it names;
+  - a phase 1 main offer names no submission package, so the check that tied the package to the offer kinds now allows a package on an offer kind only.
