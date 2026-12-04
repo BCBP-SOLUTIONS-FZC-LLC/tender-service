@@ -3,11 +3,27 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"fmt"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
@@ -60,4 +76,225 @@ func TestJobRunResult(t *testing.T) {
 func TestEveryJobOfTheInventoryIsListed(t *testing.T) {
 	assert.Len(t, jobs, 26)
 	assert.Len(t, deployedJobs(), 20)
+}
+
+type nopLog struct{}
+
+func (nopLog) Debug(string, map[string]any) {}
+func (nopLog) Info(string, map[string]any)  {}
+func (nopLog) Warn(string, map[string]any)  {}
+func (nopLog) Error(string, map[string]any) {}
+
+// unreachableSecrets is a configuration whose two database secrets name files that do not exist, so a job fails at the
+// first pool it opens, before any peer or object store, and the error names the pool and the file it read.
+func unreachableSecrets(t *testing.T) *config.Config {
+	t.Helper()
+	dir := t.TempDir()
+	return &config.Config{Database: config.Database{
+		LoopURLFile:  config.SecretFile(filepath.Join(dir, "loop-url")),
+		PurgeURLFile: config.SecretFile(filepath.Join(dir, "purge-url")),
+		MaxConns:     1,
+		// the default of RECONCILER_SHARD_COUNT
+		ReconcilerShards: 24,
+	}}
+}
+
+// trustBundle writes a self-signed certificate as the timestamp trust bundle of the configuration.
+func trustBundle(t *testing.T, cfg *config.Config) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test timestamp root"}, IsCA: true, BasicConstraintsValid: true,
+		NotBefore: time.Unix(0, 0), NotAfter: time.Unix(1<<33, 0), KeyUsage: x509.KeyUsageCertSign,
+	}, &x509.Certificate{}, &key.PublicKey, key)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "tsa-roots.pem")
+	require.NoError(t, os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
+	cfg.Storage.TSATrustBundleFile = config.SecretFile(path)
+}
+
+func TestJobsOfTheLifecycleSealingAndEvidenceAreRegisteredWithARunAndOpenTheirOwnPool(t *testing.T) {
+	cases := []struct {
+		job  string
+		pool string
+	}{
+		{"deadline", "loop"},
+		{"deadline_daily", "loop"},
+		{"retention_purge", "purge"},
+		{"decision_step", "loop"},
+		{"approval_reconciler", "loop"},
+		{"risk_reconciler", "loop"},
+		{"durability_reconciler", "loop"},
+		{"chain_verification", "loop"},
+		{"chain_verification_full", "loop"},
+		{"tenant_checkpoint", "loop"},
+		{"partition_maintenance", "loop"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.job, func(t *testing.T) {
+			job, ok := jobs[tc.job]
+			require.True(t, ok, "the job is in the inventory")
+			require.NotNil(t, job.Run, "the job is built, not only listed")
+			assert.LessOrEqual(t, job.Phase, config.DeployedPhase, "and deployed in this build")
+			assert.Contains(t, deployedJobs(), tc.job)
+
+			cfg := unreachableSecrets(t)
+			trustBundle(t, cfg) // the timestamp client of tenant_checkpoint is built before its pool
+			n, err := job.Run(context.Background(), cfg, nil, nopLog{})
+			require.Error(t, err, "a job whose database secret cannot be read fails and does not run")
+			assert.Zero(t, n)
+			read, other := string(cfg.Database.LoopURLFile), string(cfg.Database.PurgeURLFile)
+			if tc.pool == "purge" {
+				read, other = other, read
+			}
+			assert.ErrorContains(t, err, tc.pool+" pool: read secret file "+read, "the job opens the %s pool from its own secret", tc.pool)
+			assert.NotContains(t, err.Error(), other)
+		})
+	}
+}
+
+func TestTenantCheckpointBuildsItsTimestampClientBeforeItOpensAPool(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, cfg *config.Config)
+		// err is the error of the run, and pool whether it got as far as opening the pool.
+		err  string
+		pool bool
+	}{
+		{"no trust bundle is configured", func(*testing.T, *config.Config) {}, "timestamp trust bundle", false},
+		{"the trust bundle file is missing", func(t *testing.T, cfg *config.Config) {
+			cfg.Storage.TSATrustBundleFile = config.SecretFile(filepath.Join(t.TempDir(), "absent.pem"))
+		}, "timestamp trust bundle", false},
+		{"the trust bundle holds no certificate", func(t *testing.T, cfg *config.Config) {
+			path := filepath.Join(t.TempDir(), "empty.pem")
+			require.NoError(t, os.WriteFile(path, []byte("not a certificate"), 0o600))
+			cfg.Storage.TSATrustBundleFile = config.SecretFile(path)
+		}, "holds no certificate", false},
+		{"the trust bundle is good", func(t *testing.T, cfg *config.Config) { trustBundle(t, cfg) }, "loop pool", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := unreachableSecrets(t)
+			tc.setup(t, cfg)
+			_, err := tenantCheckpoint(context.Background(), cfg, nil, nopLog{})
+			require.ErrorContains(t, err, tc.err)
+			if !tc.pool {
+				assert.NotContains(t, err.Error(), "pool", "the pool is not opened for a job that cannot anchor")
+			}
+		})
+	}
+}
+
+func TestDurabilityReconcilerRefusesAShardCountOtherThanTheClaimFunctionsOwn(t *testing.T) {
+	for _, shards := range []int64{0, 1, 23, 25, 48} {
+		t.Run(fmt.Sprintf("%d shards", shards), func(t *testing.T) {
+			cfg := unreachableSecrets(t)
+			cfg.Database.ReconcilerShards = shards
+			n, err := durabilityReconciler(context.Background(), cfg, nil, nopLog{})
+			require.ErrorIs(t, err, errShardCount, "the claim function is written for 24 shards")
+			assert.Zero(t, n)
+			assert.NotContains(t, err.Error(), "pool", "the job refuses before it opens a pool")
+		})
+	}
+	t.Run("24 shards go on to open the pool", func(t *testing.T) {
+		cfg := unreachableSecrets(t)
+		cfg.Database.ReconcilerShards = 24
+		_, err := durabilityReconciler(context.Background(), cfg, nil, nopLog{})
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, errShardCount)
+		assert.ErrorContains(t, err, "loop pool")
+	})
+}
+
+func TestJobBatchAndLeaseDefaults(t *testing.T) {
+	batchOf := func(n int64) *config.Config { return &config.Config{Database: config.Database{ReconcilerBatch: n}} }
+	cases := []struct {
+		name string
+		got  int
+		want int
+	}{
+		{"evidence jobs with no batch limit", evidenceBatchOf(batchOf(0)), 500},
+		{"evidence jobs with a negative batch limit", evidenceBatchOf(batchOf(-1)), 500},
+		{"evidence jobs with RECONCILER_BATCH_LIMIT set", evidenceBatchOf(batchOf(40)), 40},
+		{"evidence jobs with a batch limit of one", evidenceBatchOf(batchOf(1)), 1},
+		{"the risk reconciler with no batch limit", sealingBatch(batchOf(0), riskBatch), 200},
+		{"the approval reconciler with no batch limit", sealingBatch(batchOf(0), approvalBatch), 100},
+		{"the sealing jobs with RECONCILER_BATCH_LIMIT set", sealingBatch(batchOf(7), riskBatch), 7},
+		{"the sealing jobs with a batch limit of one", sealingBatch(batchOf(1), approvalBatch), 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, tc.got) })
+	}
+	assert.Equal(t, 5*time.Minute, riskLease, "the risk reconciler holds a Tender for its run interval (§7.4.20 step 13)")
+	assert.Equal(t, 50*time.Second, approvalLease, "the approval reconciler's run deadline (§15.2)")
+	assert.Equal(t, 50*time.Second, stepsLease, "the decision step job's run deadline (§7.4.9 step 8)")
+}
+
+// bucketRequests answers every request of an object store client as an empty bucket and records the path of each.
+type bucketRequests struct {
+	mu    sync.Mutex
+	paths []string
+}
+
+func (b *bucketRequests) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	b.mu.Lock()
+	b.paths = append(b.paths, r.Method+" "+r.URL.Path)
+	b.mu.Unlock()
+	w.Header().Set("Content-Type", "application/xml")
+	_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">` +
+		`<IsTruncated>false</IsTruncated></ListVersionsResult>`))
+}
+
+func (b *bucketRequests) last() string {
+	seen := b.seen()
+	return seen[len(seen)-1]
+}
+
+func (b *bucketRequests) seen() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.paths...)
+}
+
+func TestObjectStoreClientsOfTheJobsReachTheConfiguredBuckets(t *testing.T) {
+	requests := &bucketRequests{}
+	server := httptest.NewServer(requests)
+	t.Cleanup(server.Close)
+	t.Setenv("AWS_ENDPOINT_URL_S3", server.URL)
+	t.Setenv("AWS_ACCESS_KEY_ID", "id")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_CONFIG_FILE", os.DevNull)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", os.DevNull)
+	t.Setenv("AWS_PROFILE", "")
+	cfg := &config.Config{
+		Process: config.Process{AppEnv: config.EnvDev},
+		Storage: config.Storage{AWSRegion: "ap-south-1", DocumentBucket: "document-bucket", ArtifactBucket: "artifact-bucket"},
+		Rules:   config.Rules{ObjectPartTimeout: 30 * time.Second},
+	}
+	ctx := context.Background()
+
+	t.Run("the retention purge reaches the document bucket for documents and the artifact bucket for sealed objects", func(t *testing.T) {
+		retention, err := storage.Retention(ctx, cfg)
+		require.NoError(t, err)
+		require.NoError(t, retention.DeleteDocumentObject(ctx, "documents/d"))
+		_, err = retention.DeleteSealedObject(ctx, "sealed/s")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"GET /document-bucket/", "GET /artifact-bucket/"}, requests.seen())
+	})
+	t.Run("the durability reconciler's client reads the artifact bucket", func(t *testing.T) {
+		sealed, err := storage.SealedAudit(ctx, cfg)
+		require.NoError(t, err)
+		_, err = sealed.HeadSealed(ctx, "sealed/s")
+		require.NoError(t, err)
+		assert.Equal(t, "HEAD /artifact-bucket/sealed/s", requests.last())
+	})
+	t.Run("the approval reconciler's client reads the artifact bucket", func(t *testing.T) {
+		sealed, err := storage.Sealed(ctx, cfg)
+		require.NoError(t, err)
+		_, err = sealed.HeadSealed(ctx, "sealed/t")
+		require.NoError(t, err)
+		assert.Equal(t, "HEAD /artifact-bucket/sealed/t", requests.last())
+	})
 }

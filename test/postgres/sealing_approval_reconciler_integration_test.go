@@ -4,6 +4,8 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,7 +17,12 @@ import (
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
@@ -25,11 +32,20 @@ import (
 // approvalSweep is the approval reconciler of §7.4.14 on the loop role.
 func approvalSweep(t *testing.T, e *approvalEnv) *write.Sweep {
 	t.Helper()
+	return approvalSweepWith(t, e, nil)
+}
+
+// approvalSweepWith is the sweep over the dependencies a test changes: what it passes the function is the loop role's set.
+func approvalSweepWith(t *testing.T, e *approvalEnv, change func(*svcseal.ArtifactDeps)) *write.Sweep {
+	t.Helper()
 	loop := tenantPool(t, postgres.RoleLoop)
 	deps := e.deps
 	deps.Tx = postgres.NewTransactor(loop)
 	deps.Store = pgseal.NewStore(loop)
 	deps.Tenders = svclc.NewLockGate(pglc.NewStore(loop))
+	if change != nil {
+		change(&deps)
+	}
 	return write.NewSweep(pgidem.NewClaims(loop)).Repair(svcseal.NewArtifactService(deps), svcseal.ResultArtifactApproval)
 }
 
@@ -203,4 +219,279 @@ func TestApprovalReconcilerLeavesRowsOfATypeNoRepairTakes(t *testing.T) {
 	assert.Equal(t, 1, res.Unhandled)
 	_, found := keyRow(t, e.id.TenantID, "other")
 	assert.True(t, found, "a row no repair is registered for is kept")
+}
+
+// beforeClaim runs a function once, just before the repair locks the idempotency row: the one point where another writer
+// can complete or delete the row after the repair read it as pending (§8.6 rule 3).
+type beforeClaim struct {
+	port.IdempotencyStore
+	before func()
+}
+
+func (b *beforeClaim) Claim(ctx context.Context, tenantID uuid.UUID, key, fingerprint string, lease *time.Time) (*idempotency.Record, error) {
+	if f := b.before; f != nil {
+		b.before = nil
+		f()
+	}
+	return b.IdempotencyStore.Claim(ctx, tenantID, key, fingerprint, lease)
+}
+
+func TestApprovalRepairLocksTheRowBeforeItWrites(t *testing.T) {
+	cases := []struct {
+		name string
+		// meanwhile is what another writer does to the row after the repair read it and before it locks it.
+		meanwhile func(t *testing.T, e *approvalEnv, key string)
+		// found is whether a row remains under the key, and status what it answers.
+		found  bool
+		status int
+	}{
+		{"a row the approver's retry completed meanwhile", func(t *testing.T, e *approvalEnv, key string) {
+			e.engine.completeErr = nil
+			makeStale(t, e.id.TenantID, key) // the claim held the row for its lease: the retry waits it out
+			_, replayed, err := e.approve(e.signer(), key)
+			require.NoError(t, err, "the retry reuses the sealed object and completes the approval")
+			require.False(t, replayed)
+		}, true, 200},
+		{"a row deleted meanwhile", func(t *testing.T, e *approvalEnv, key string) {
+			_, err := admin(t).Exec(context.Background(), `DELETE FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = $2`, e.id.TenantID, key)
+			require.NoError(t, err)
+		}, false, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newApprovalEnv(t)
+			key := "locked"
+			staleApproval(t, e, key)
+			// The approver completed the task, so the repair goes on to write the approval.
+			e.engine.completed = map[uuid.UUID]uuid.UUID{e.approveStep().ID: e.approver.UserID}
+			sealedBefore := len(entriesOf(t, e.tender, "ArtifactSealed"))
+			require.Zero(t, sealedBefore)
+			happened := false
+			hook := &beforeClaim{IdempotencyStore: e.deps.Idempotency}
+			hook.before = func() {
+				tc.meanwhile(t, e, key)
+				happened = true
+			}
+
+			res, err := approvalSweepWith(t, e, func(d *svcseal.ArtifactDeps) { d.Idempotency = hook }).Run(context.Background(), 100, time.Minute)
+			require.True(t, happened, "the other writer acted between the repair's read and its lock")
+			require.NoError(t, err, "a row that moved meanwhile is no error")
+			assert.Equal(t, 1, res.Left, "the repair leaves the row")
+			assert.Zero(t, res.Repaired+res.Released)
+
+			status, found := keyRow(t, e.id.TenantID, key)
+			assert.Equal(t, tc.found, found, "the repair inserts no row where the other writer deleted it")
+			if tc.found {
+				require.NotNil(t, status)
+				assert.Equal(t, tc.status, *status)
+			}
+			if tc.status == 200 {
+				assert.Len(t, entriesOf(t, e.tender, "ArtifactSealed"), 1, "the approval is written once, by the retry")
+				assert.Equal(t, 1, e.sealed.puts)
+			} else {
+				assert.Empty(t, entriesOf(t, e.tender, "ArtifactSealed"), "the repair writes nothing for a row that is gone")
+				assert.Equal(t, "rendered", artifactState(t, e.artifact))
+			}
+			assert.Len(t, outboxOf(t, e.tender.String(), "TenderDeliverableApproved"), map[bool]int{true: 1, false: 0}[tc.status == 200])
+		})
+	}
+}
+
+// entriesOf lists the Tender's evidence entries of one type.
+func entriesOf(t *testing.T, tender uuid.UUID, entryType string) []string {
+	t.Helper()
+	var out []string
+	for _, s := range entryTypes(t, tender) {
+		if s == entryType {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// outboxOf lists the events of one type held for the ordering key.
+func outboxOf(t *testing.T, key, eventType string) []string {
+	t.Helper()
+	var out []string
+	for _, s := range outboxTypes(t, key) {
+		if s == eventType {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// taskReads answers the read of a task as a test sets it; every other call is the engine fake's.
+type taskReads struct {
+	*fakeEngine
+	err error
+}
+
+func (r taskReads) Task(ctx context.Context, caller identity.Identity, taskID uuid.UUID) (portlc.Task, error) {
+	if r.err != nil {
+		return portlc.Task{}, r.err
+	}
+	return r.fakeEngine.Task(ctx, caller, taskID)
+}
+
+// failingContent refuses to read the content versions of an approval.
+type failingContent struct {
+	portauth.ApprovalHandoff
+	err error
+}
+
+func (f failingContent) ContentVersions(context.Context, uuid.UUID, []uuid.UUID) (map[uuid.UUID]authoring.ContentVersion, error) {
+	return nil, f.err
+}
+
+func TestApprovalRepairLeavesTheRowWhenTheApprovalCannotBeRead(t *testing.T) {
+	forget := func(keys ...string) func(*testing.T, *approvalEnv) {
+		return func(t *testing.T, e *approvalEnv) {
+			e.sealed.mu.Lock()
+			defer e.sealed.mu.Unlock()
+			object := e.sealed.objects[sealing.SealedKey(e.id.TenantID, e.artifact)]
+			for _, k := range keys {
+				require.Contains(t, object.meta, k, "the sealed object carries %s", k)
+				delete(object.meta, k)
+			}
+		}
+	}
+	engineDown := &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+	contentDown := errors.New("content version read failed")
+	cases := []struct {
+		name string
+		// spoil changes the sealed object or the dependencies the repair reads, after the approval stopped.
+		spoil  func(t *testing.T, e *approvalEnv)
+		change func(e *approvalEnv, d *svcseal.ArtifactDeps)
+		err    string
+	}{
+		{"the sealed object names no approver", forget("approver"), nil, "names no approver"},
+		{"the sealed object names no Tender", forget("tender-id"), nil, "names no Tender"},
+		{"the sealed object names no task", forget("task-id"), nil, "names no task"},
+		{"the sealed object names no authentication time", forget("auth-time"), nil, "names no authentication time"},
+		{"the task read fails with an engine error other than TASK_NOT_FOUND", nil, func(e *approvalEnv, d *svcseal.ArtifactDeps) {
+			d.Steps = taskReads{fakeEngine: e.engine, err: engineDown}
+		}, "UNAVAILABLE"},
+		{"the content versions cannot be read", nil, func(_ *approvalEnv, d *svcseal.ArtifactDeps) {
+			d.Handoff = failingContent{ApprovalHandoff: d.Handoff, err: contentDown}
+		}, contentDown.Error()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newApprovalEnv(t)
+			staleApproval(t, e, "unreadable")
+			e.engine.completed = map[uuid.UUID]uuid.UUID{e.approveStep().ID: e.approver.UserID}
+			if tc.spoil != nil {
+				tc.spoil(t, e)
+			}
+			sweep := approvalSweepWith(t, e, func(d *svcseal.ArtifactDeps) {
+				if tc.change != nil {
+					tc.change(e, d)
+				}
+			})
+
+			res, err := sweep.Run(context.Background(), 100, time.Minute)
+			require.Error(t, err, "the row's error is the run's")
+			assert.ErrorContains(t, err, tc.err)
+			assert.Equal(t, 1, res.Left)
+			assert.Zero(t, res.Repaired+res.Released)
+			status, found := keyRow(t, e.id.TenantID, "unreadable")
+			assert.True(t, found, "the row stays for the next run")
+			assert.Nil(t, status)
+			assert.Equal(t, "rendered", artifactState(t, e.artifact), "nothing is written")
+			assert.Empty(t, entriesOf(t, e.tender, "ArtifactSealed"))
+		})
+	}
+}
+
+func TestApprovalRepairCountsATaskTheEngineLacksAsMoved(t *testing.T) {
+	e := newApprovalEnv(t)
+	staleApproval(t, e, "lost-task")
+	gone := &portlc.EngineError{Kind: portlc.EngineRefused, Code: "TASK_NOT_FOUND"}
+
+	res, err := approvalSweepWith(t, e, func(d *svcseal.ArtifactDeps) { d.Steps = taskReads{fakeEngine: e.engine, err: gone} }).
+		Run(context.Background(), 100, time.Minute)
+	require.NoError(t, err, "a task the engine does not know is no error")
+	assert.Equal(t, 1, res.Repaired)
+	assert.Equal(t, "unattached", artifactState(t, e.artifact), "the step moved, so the attempt is written unattached (§7.4.14 step 6)")
+	assert.Contains(t, entryTypes(t, e.tender), "ApprovalAttemptUnattached")
+	status, _ := keyRow(t, e.id.TenantID, "lost-task")
+	require.NotNil(t, status)
+	assert.Equal(t, 409, *status)
+}
+
+// repairs is a repair that answers the outcomes a test sets for each row's key and records the rows it was given.
+type repairs struct {
+	mu    sync.Mutex
+	calls []string
+	do    func(row port.StaleRow) (port.StaleOutcome, error)
+}
+
+func (r *repairs) RepairStale(_ context.Context, row port.StaleRow) (port.StaleOutcome, error) {
+	r.mu.Lock()
+	r.calls = append(r.calls, row.Key)
+	r.mu.Unlock()
+	return r.do(row)
+}
+
+func (r *repairs) called() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.calls...)
+}
+
+// deadClaims is a claim that fails.
+type deadClaims struct{ err error }
+
+func (d deadClaims) ClaimStale(context.Context, time.Duration, int) ([]port.StaleRow, error) {
+	return nil, d.err
+}
+
+func TestSweepKeepsTheErrorOfARowItCannotRepairAndRepairsTheOthers(t *testing.T) {
+	ctx := context.Background()
+	tenant := uuid.New()
+	keys := []string{"sweep-first", "sweep-failing", "sweep-last"}
+	for i, k := range keys {
+		_, err := admin(t).Exec(ctx, `INSERT INTO idempotency_key (tenant_id, idempotency_key, fingerprint, lease_until, result_type, result_id, expires_at)
+			VALUES ($1, $2, $2, now() - make_interval(mins => $3), 'access_grant', $4, now() + interval '1 hour')`, tenant, k, 3-i, uuid.New())
+		require.NoError(t, err)
+	}
+	makeStaleKeys(t, tenant, keys)
+	errRepair := errors.New("repair failed")
+	failing := true
+	repair := &repairs{}
+	repair.do = func(row port.StaleRow) (port.StaleOutcome, error) {
+		if row.Key == "sweep-failing" && failing {
+			return port.StaleLeft, errRepair
+		}
+		_, err := admin(t).Exec(ctx, `UPDATE idempotency_key SET response_status = 204, lease_until = NULL WHERE tenant_id = $1 AND idempotency_key = $2`, row.TenantID, row.Key)
+		require.NoError(t, err)
+		return port.StaleRepaired, nil
+	}
+	sweep := write.NewSweep(pgidem.NewClaims(tenantPool(t, postgres.RoleLoop))).Repair(repair, svclc.ResultAccessGrant)
+
+	res, err := sweep.Run(ctx, 100, time.Hour)
+	assert.ErrorIs(t, err, errRepair, "the failed row's error is the run's")
+	assert.Equal(t, write.SweepResult{Repaired: 2, Left: 1}, res, "the rows after the failed one are still repaired")
+	assert.ElementsMatch(t, keys, repair.called())
+
+	_, err = sweep.Run(ctx, 100, time.Hour)
+	require.NoError(t, err, "no other row of this tenant is stale")
+	assert.Len(t, repair.called(), 3, "the failed row is held by its lease, so the next run does not claim it")
+
+	failing = false
+	makeStaleKeys(t, tenant, []string{"sweep-failing"})
+	res, err = sweep.Run(ctx, 100, time.Hour)
+	require.NoError(t, err)
+	assert.Equal(t, write.SweepResult{Repaired: 1}, res, "the failed row is claimed again when its lease passes")
+	assert.Equal(t, []string{"sweep-failing"}, repair.called()[3:])
+
+	t.Run("a failed claim returns an empty result with the error", func(t *testing.T) {
+		errClaim := errors.New("claim failed")
+		untouched := &repairs{do: func(port.StaleRow) (port.StaleOutcome, error) { return port.StaleRepaired, nil }}
+		res, err := write.NewSweep(deadClaims{err: errClaim}).Repair(untouched, svclc.ResultAccessGrant).Run(ctx, 100, time.Hour)
+		assert.ErrorIs(t, err, errClaim)
+		assert.Equal(t, write.SweepResult{}, res)
+		assert.Empty(t, untouched.called())
+	})
 }

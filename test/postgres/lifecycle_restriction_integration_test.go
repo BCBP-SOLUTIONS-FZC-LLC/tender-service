@@ -4,6 +4,8 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -11,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
@@ -26,10 +30,21 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
-func TestRestriction(t *testing.T) {
+// restrictionEnv is a Tender with a shared department and an open step held by two people, the service that restricts it
+// and the Tender ACL fake its grants go to.
+type restrictionEnv struct {
+	tenant, tender, kept, left uuid.UUID
+	svc                        *svclc.Restriction
+	acl                        *fakeACL
+	id                         identity.Identity
+	ctx                        context.Context
+	pool                       *pgcommon.Pool
+}
+
+func newRestrictionEnv(t *testing.T, hooks ...svclc.RestrictedHook) *restrictionEnv {
+	t.Helper()
 	tenant, tender := acceptedTender(t)
-	shared := uuid.New()
-	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET shared_department_ids = ARRAY[$2::uuid] WHERE id = $1`, tender, shared)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET shared_department_ids = ARRAY[$2::uuid] WHERE id = $1`, tender, uuid.New())
 	require.NoError(t, err)
 	stage := insertStage(t, tenant, tender, "bid_preparation", true)
 	var instance uuid.UUID
@@ -68,9 +83,29 @@ func TestRestriction(t *testing.T) {
 		Cache: cache, Crypto: crypto, Log: mocks.NewMockLogger(ctrl), Lease: 30 * time.Second,
 	})
 	sharing := svclc.NewSharing(standing, tx, store, directory{}, log, postgres.NewOutbox(), cache)
-	svc := svclc.NewRestriction(tenders, grantSvc, sharing, standing, keys)
-	id := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
-	ctx := asTenant(tenant)
+	return &restrictionEnv{
+		tenant: tenant, tender: tender, kept: kept, left: left, acl: acl, pool: pool, ctx: asTenant(tenant),
+		svc: svclc.NewRestriction(tenders, grantSvc, sharing, standing, keys, hooks...),
+		id:  identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}},
+	}
+}
+
+func (e *restrictionEnv) restrict(key string, retained ...lifecycle.AccessGrant) (svclc.RestrictionResult, bool, error) {
+	return e.svc.Restrict(e.ctx, e.id, &write.Key{Value: key, Fingerprint: key}, e.tender, retained)
+}
+
+// count reads one number of the Tender's rows.
+func (e *restrictionEnv) count(t *testing.T, query string, args ...any) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), query, args...).Scan(&n))
+	return n
+}
+
+func TestRestriction(t *testing.T) {
+	env := newRestrictionEnv(t)
+	tenant, tender, kept, left := env.tenant, env.tender, env.kept, env.left
+	svc, id, ctx := env.svc, env.id, env.ctx
 
 	before, err := svc.State(ctx, id, tender)
 	require.NoError(t, err)
@@ -130,4 +165,119 @@ func TestRestriction(t *testing.T) {
 	require.NoError(t, admin(t).QueryRow(context.Background(),
 		`SELECT response_status IS NOT NULL FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = $2`, tenant, "restrict:"+kept.String()).Scan(&completed))
 	assert.True(t, completed, "each retained grant completes its own key row")
+}
+
+func TestRestrictionOfARestrictedTenderMintsNoGrantAndAnswersTheCurrentState(t *testing.T) {
+	e := newRestrictionEnv(t)
+	first, _, err := e.restrict("restrict-first", lifecycle.AccessGrant{UserID: e.kept, Level: access.LevelEdit})
+	require.NoError(t, err)
+	require.Equal(t, []svclc.GrantOutcome{{UserID: e.kept, Granted: true}}, first.Grants)
+	mints := e.acl.calls
+	applied := e.count(t, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'RestrictionApplied'`, e.tender)
+	requested := e.count(t, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'GrantRequested'`, e.tender)
+	events := e.count(t, `SELECT count(*) FROM outbox_events WHERE ordering_key = $1`, e.tender.String())
+	version := e.count(t, `SELECT departments_version FROM tender WHERE id = $1`, e.tender)
+	require.Equal(t, 1, applied)
+
+	// A second request under another key finds the Tender restricted, so it is no replay of the first.
+	stranger := uuid.New()
+	res, replayed, err := e.restrict("restrict-second",
+		lifecycle.AccessGrant{UserID: e.kept, Level: access.LevelEdit}, lifecycle.AccessGrant{UserID: stranger, Level: access.LevelView})
+	require.NoError(t, err)
+	assert.False(t, replayed)
+	assert.True(t, res.Tender.Restricted, "the answer is the Tender's current state")
+	assert.Equal(t, []svclc.GrantOutcome{
+		{UserID: e.kept, Granted: true},
+		{UserID: stranger, ErrorCode: "GRANT_NOT_FOUND"},
+	}, res.Grants, "each retained grant is read from the list, and one that was never minted is reported as missing")
+	assert.Equal(t, []uuid.UUID{e.left}, res.HoldersWithoutGrant)
+
+	assert.Equal(t, mints, e.acl.calls, "no grant is minted")
+	assert.NotContains(t, e.acl.grants, stranger)
+	assert.Equal(t, applied, e.count(t, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'RestrictionApplied'`, e.tender),
+		"the Tender matches no row, so it gets no second entry")
+	assert.Equal(t, requested, e.count(t, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'GrantRequested'`, e.tender))
+	assert.Equal(t, events, e.count(t, `SELECT count(*) FROM outbox_events WHERE ordering_key = $1`, e.tender.String()), "and no event")
+	assert.Equal(t, version, e.count(t, `SELECT departments_version FROM tender WHERE id = $1`, e.tender), "the department list does not change")
+	assert.Zero(t, e.count(t, `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key LIKE 'restrict-second:%'`, e.tenant),
+		"no grant row is claimed for the second request")
+}
+
+// restrictedHook is another module's effect of a restriction. It records each call with what the restricting
+// transaction holds at that moment: the Tender's flag as the transaction reads it and as another connection reads it.
+type restrictedHook struct {
+	t         *testing.T
+	store     *pglc.Store
+	err       error
+	calls     []hookCall
+	inTx      []bool
+	outsideTx []bool
+}
+
+type hookCall struct {
+	tenant, tender uuid.UUID
+	chainSeq       int64
+}
+
+func (h *restrictedHook) OnTenderRestricted(ctx context.Context, tenantID, tenderID uuid.UUID, chainSeq int64) error {
+	h.calls = append(h.calls, hookCall{tenant: tenantID, tender: tenderID, chainSeq: chainSeq})
+	read, err := h.store.Get(ctx, tenantID, tenderID)
+	require.NoError(h.t, err)
+	h.inTx = append(h.inTx, read.Restricted)
+	var outside bool
+	require.NoError(h.t, admin(h.t).QueryRow(context.Background(), `SELECT restricted FROM tender WHERE id = $1`, tenderID).Scan(&outside))
+	h.outsideTx = append(h.outsideTx, outside)
+	return h.err
+}
+
+func TestRestrictionRunsTheRegisteredHooksInTheRestrictingTransaction(t *testing.T) {
+	cases := []struct {
+		name    string
+		hookErr error
+		// restricted is whether the Tender ends up restricted; attempts is how many times it is restricted, each under its
+		// own key; calls is how many times the hook runs.
+		restricted bool
+		attempts   int
+		calls      int
+	}{
+		{"the hook runs once, with the chain position of the restriction, before the commit", nil, true, 1, 1},
+		{"a Tender already restricted runs no hook", nil, true, 2, 1},
+		{"a hook that fails undoes the restriction", errors.New("outcome record unavailable"), false, 1, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hook := &restrictedHook{t: t, err: tc.hookErr}
+			e := newRestrictionEnv(t, hook)
+			hook.store = pglc.NewStore(e.pool)
+
+			var err error
+			for i := range tc.attempts {
+				_, _, err = e.restrict(fmt.Sprintf("restrict-%d", i), lifecycle.AccessGrant{UserID: e.kept, Level: access.LevelEdit})
+			}
+			if tc.hookErr != nil {
+				require.ErrorIs(t, err, tc.hookErr)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Len(t, hook.calls, tc.calls)
+			call := hook.calls[0]
+			assert.Equal(t, e.tenant, call.tenant)
+			assert.Equal(t, e.tender, call.tender)
+			assert.True(t, hook.inTx[0], "the hook runs after the restricting statement")
+			assert.False(t, hook.outsideTx[0], "in the restricting transaction, which has not committed yet")
+
+			restricted := e.count(t, `SELECT count(*) FROM tender WHERE id = $1 AND restricted`, e.tender)
+			assert.Equal(t, map[bool]int{true: 1, false: 0}[tc.restricted], restricted)
+			applied := e.count(t, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'RestrictionApplied'`, e.tender)
+			if !tc.restricted {
+				assert.Zero(t, applied, "the entry goes with the transaction")
+				assert.Zero(t, e.count(t, `SELECT count(*) FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderRestricted'`, e.tender.String()))
+				return
+			}
+			var seq int64
+			require.NoError(t, admin(t).QueryRow(context.Background(),
+				`SELECT seq FROM evidence_log WHERE chain_key = $1 AND entry_type = 'RestrictionApplied'`, e.tender).Scan(&seq))
+			assert.Equal(t, seq, call.chainSeq, "the hook is told the position of the RestrictionApplied entry")
+		})
+	}
 }

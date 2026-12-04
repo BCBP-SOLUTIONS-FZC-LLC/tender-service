@@ -149,6 +149,73 @@ func TestReplayOfADecisionStepFailureThatLeavesTheStepOpenWritesANewRecord(t *te
 	assert.NotContains(t, e.engine.completed, step.ID)
 }
 
+// countingReplay counts the decision step attempts a replay asks for and passes each on to the decisions service.
+type countingReplay struct {
+	inner portlc.DecisionStepReplay
+	calls int
+}
+
+func (c *countingReplay) ReplayStep(ctx context.Context, tenantID, decisionID uuid.UUID) error {
+	c.calls++
+	return c.inner.ReplayStep(ctx, tenantID, decisionID)
+}
+
+// failureFixture is a decision whose step failed for good, and the Failures service that replays its record.
+type failureFixture struct {
+	env      *decisionEnv
+	decision svcseal.Decision
+	svc      *svclc.Failures
+	store    *pglc.Store
+	tx       *postgres.Transactor
+}
+
+func TestReplayOfADecisionStepFailureMakesNoAttemptWhereNothingAsksForOne(t *testing.T) {
+	cases := []struct {
+		name string
+		// arrange leaves the failure the replay is made for, and answers whether the Failures service has the step replay set.
+		arrange func(t *testing.T, f failureFixture) (failure uuid.UUID, withReplay bool)
+		code    string
+		// records are the codes of the Tender's step failure records before and after the replay.
+		records []string
+	}{
+		{"a record that is already resolved", func(t *testing.T, f failureFixture) (uuid.UUID, bool) {
+			id := decisionFailureID(t, f.decision.ID)
+			_, _, err := f.svc.Dismiss(f.env.ctx, f.env.id, &write.Key{Value: "dismiss-first", Fingerprint: "d"}, id, nil)
+			require.NoError(t, err)
+			return id, true
+		}, "TERMINAL_FAILURE_RESOLVED", []string{"INVALID_TASK_STATE"}},
+		{"a record that names no decision", func(t *testing.T, f failureFixture) (uuid.UUID, bool) {
+			return insertFailure(t, f.tx, f.store, f.env.id.TenantID, &f.env.tender, nil, lifecycle.OpDecisionStep), true
+		}, "", []string{"INVALID_TASK_STATE", "UNAVAILABLE"}},
+		{"a Failures service with no step replay set", func(t *testing.T, f failureFixture) (uuid.UUID, bool) {
+			return decisionFailureID(t, f.decision.ID), false
+		}, "REPLAY_NOT_SUPPORTED", []string{"INVALID_TASK_STATE"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, d, step := refusedDecisionStep(t)
+			svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+			failure, withReplay := tc.arrange(t, failureFixture{env: e, decision: d, svc: svc, store: store, tx: tx})
+			counted := &countingReplay{inner: e.svc}
+			if withReplay {
+				svc.WithDecisionSteps(counted)
+			}
+			// An attempt now would leave a new record, because the engine is down.
+			e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+
+			_, _, err := svc.Replay(e.ctx, e.id, &write.Key{Value: "replay-" + tc.name, Fingerprint: "r"}, failure, nil)
+			if tc.code == "" {
+				require.NoError(t, err)
+			} else {
+				assert.Equal(t, tc.code, codeName(t, err))
+			}
+			assert.Zero(t, counted.calls, "no step completion is attempted")
+			assert.NotContains(t, e.engine.completed, step.ID)
+			assert.ElementsMatch(t, tc.records, stepFailures(t, e.tender), "and no new record is written")
+		})
+	}
+}
+
 func decisionFailureID(t *testing.T, decision uuid.UUID) uuid.UUID {
 	t.Helper()
 	var id uuid.UUID

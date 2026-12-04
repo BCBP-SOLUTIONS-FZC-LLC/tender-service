@@ -5,10 +5,15 @@ package integration
 import (
 	"bytes"
 	"context"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/google/uuid"
@@ -16,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/objectstore"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
@@ -98,4 +104,134 @@ func TestRetentionKeepsASealedObjectUnderItsLock(t *testing.T) {
 		return err == nil && !kept
 	}, 30*time.Second, 250*time.Millisecond, "the object goes once its lock has ended")
 	assert.Zero(t, versionsOf(t, artifactBucket, ending))
+}
+
+// scriptedStore is the HTTP side of an S3 client that answers each call from a function: no network is involved, so a
+// test chooses which call fails and which blocks until the client's own deadline ends it.
+type scriptedStore struct {
+	mu     sync.Mutex
+	calls  []string
+	answer func(call string, r *http.Request) (*http.Response, error)
+}
+
+// callOf names a request by what it asks of the store.
+func callOf(r *http.Request) string {
+	switch {
+	case r.Method == http.MethodGet && r.URL.Query().Has("versions"):
+		return "list"
+	case r.Method == http.MethodHead:
+		return "head"
+	case r.Method == http.MethodDelete:
+		return "delete"
+	}
+	return r.Method
+}
+
+func (s *scriptedStore) Do(r *http.Request) (*http.Response, error) {
+	name := callOf(r)
+	s.mu.Lock()
+	s.calls = append(s.calls, name)
+	s.mu.Unlock()
+	return s.answer(name, r)
+}
+
+func (s *scriptedStore) made() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.calls...)
+}
+
+func xmlAnswer(status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status, Status: http.StatusText(status), Header: http.Header{"Content-Type": {"application/xml"}},
+		Body: io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+// twoVersions lists two versions of exactly the key a test asks for.
+func twoVersions(key string) string {
+	return `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+		<Name>bucket</Name><Prefix>` + key + `</Prefix><IsTruncated>false</IsTruncated>
+		<Version><Key>` + key + `</Key><VersionId>v1</VersionId><IsLatest>false</IsLatest></Version>
+		<Version><Key>` + key + `</Key><VersionId>v2</VersionId><IsLatest>true</IsLatest></Version></ListVersionsResult>`
+}
+
+const storeFailure = `<?xml version="1.0" encoding="UTF-8"?><Error><Code>InternalError</Code><Message>store failure</Message></Error>`
+
+func TestRetentionAnswersAnObjectStoreErrorWhenACallFailsOrTimesOut(t *testing.T) {
+	const key = "tenants/t/tenders/x/documents/d"
+	// timeout is the client's ceiling for one call: long enough for the calls that answer at once, and the end of a call
+	// that blocks on its own context.
+	const timeout = 500 * time.Millisecond
+	// failing names the call the store fails, in the way fail answers: a refusal, or silence until the client gives up.
+	refuse := func(string, *http.Request) (*http.Response, error) {
+		return xmlAnswer(http.StatusInternalServerError, storeFailure), nil
+	}
+	hang := func(_ string, r *http.Request) (*http.Response, error) {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	}
+	cases := []struct {
+		name string
+		// run is the retention call made, and wantCalls the requests the store should have seen.
+		run       func(r *objectstore.Retention) (kept bool, err error)
+		failing   string
+		fail      func(string, *http.Request) (*http.Response, error)
+		wantCalls []string
+	}{
+		{"a document listing that fails", deleteDocs, "list", refuse, []string{"list"}},
+		{"a document listing that times out", deleteDocs, "list", hang, []string{"list"}},
+		{"a document delete that fails", deleteDocs, "delete", refuse, []string{"list", "delete"}},
+		{"a document delete that times out", deleteDocs, "delete", hang, []string{"list", "delete"}},
+		{"a sealed listing that fails", deleteSealed, "list", refuse, []string{"list"}},
+		{"a sealed listing that times out", deleteSealed, "list", hang, []string{"list"}},
+		{"a sealed head that fails", deleteSealed, "head", refuse, []string{"list", "head"}},
+		{"a sealed head that times out", deleteSealed, "head", hang, []string{"list", "head"}},
+		{"a sealed delete that fails", deleteSealed, "delete", refuse, []string{"list", "head", "delete"}},
+		{"a sealed delete that times out", deleteSealed, "delete", hang, []string{"list", "head", "delete"}},
+		{"no failing call: every version goes", deleteDocs, "", nil, []string{"list", "delete", "delete"}},
+		{"no failing call: every unlocked sealed version goes", deleteSealed, "", nil, []string{"list", "head", "delete", "head", "delete"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &scriptedStore{}
+			store.answer = func(name string, r *http.Request) (*http.Response, error) {
+				if name == tc.failing {
+					return tc.fail(name, r)
+				}
+				switch name {
+				case "list":
+					return xmlAnswer(http.StatusOK, twoVersions(key)), nil
+				case "delete":
+					return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody}, nil
+				default:
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: http.NoBody}, nil
+				}
+			}
+			client := s3.New(s3.Options{
+				Region: "ap-south-1", BaseEndpoint: aws.String("http://127.0.0.1:1"), UsePathStyle: true, HTTPClient: store,
+				Credentials: credentials.NewStaticCredentialsProvider("id", "secret", ""), Retryer: aws.NopRetryer{},
+			})
+
+			kept, err := tc.run(objectstore.NewRetention(client, "documents", "artifacts", timeout))
+			assert.Equal(t, tc.wantCalls, store.made(), "a failed call ends the delete: nothing is deleted after it")
+			assert.False(t, kept, "no version is reported kept under a lock")
+			if tc.failing == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err, "the version is not reported deleted, so the Tender stays for the next run")
+			e, ok := errcode.As(err)
+			require.True(t, ok, "%v", err)
+			assert.Equal(t, errcode.ObjectStoreUnavailable, e.Code)
+		})
+	}
+}
+
+func deleteDocs(r *objectstore.Retention) (bool, error) {
+	return false, r.DeleteDocumentObject(context.Background(), "tenants/t/tenders/x/documents/d")
+}
+
+func deleteSealed(r *objectstore.Retention) (bool, error) {
+	return r.DeleteSealedObject(context.Background(), "tenants/t/tenders/x/documents/d")
 }

@@ -135,3 +135,85 @@ func TestAccessGrantAndRevoke(t *testing.T) {
 	assert.Equal(t, 3, requested, "one per key that reached the claim: g1, g2 and g3")
 	assert.Equal(t, 1, revoked)
 }
+
+func TestRevokeReadsTheGrantListAgainAfterAVersionConflict(t *testing.T) {
+	cases := []struct {
+		name string
+		// before is what a second writer does to the grant just before the first revoke reaches the peer.
+		before func(a *fakeACL, user uuid.UUID)
+		every  bool
+		// code is the error the revoke answers, none when it succeeds; peerCalls is how many revokes reached the peer.
+		code      string
+		peerCalls int
+	}{
+		{"the grant was revoked meanwhile, so it is gone on the second read", func(a *fakeACL, user uuid.UUID) {
+			delete(a.grants, user)
+		}, false, "", 1},
+		{"the grant changed version meanwhile, so the second attempt names the new version", func(a *fakeACL, user uuid.UUID) {
+			g := a.grants[user]
+			g.RecordVersion++
+			a.grants[user] = g
+		}, false, "", 2},
+		{"a grant that keeps changing is given up after the second attempt", func(a *fakeACL, user uuid.UUID) {
+			g := a.grants[user]
+			g.RecordVersion++
+			a.grants[user] = g
+		}, true, "TENDER_ACL_UNAVAILABLE", 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newGrantRepairEnv(t, true)
+			e.acl.revokeErr = nil
+			e.held(access.LevelEdit)
+			e.acl.beforeRevoke = func(a *fakeACL) { tc.before(a, e.user) }
+			e.acl.everyRevoke = tc.every
+			key := &write.Key{Value: "conflict", Fingerprint: "c"}
+
+			replayed, err := e.request.Revoke(e.ctx, e.id, key, e.tender, e.user)
+			assert.False(t, replayed)
+			assert.Equal(t, tc.peerCalls, e.acl.calls, "a conflict is answered by one read of the list and at most one more attempt")
+			var entries int
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'GrantRevoked'`,
+				e.tender).Scan(&entries))
+			if tc.code != "" {
+				assert.Equal(t, tc.code, codeName(t, err))
+				assert.Zero(t, entries)
+				assert.Zero(t, e.outbox(t, "TenderAccessRevoked"))
+				return
+			}
+			require.NoError(t, err, "a grant gone after the conflict was revoked by the other writer, which is success")
+			assert.Empty(t, e.acl.grants)
+			assert.Equal(t, 1, entries, "the revoke records its entry and event")
+			assert.Equal(t, 1, e.outbox(t, "TenderAccessRevoked"))
+			assert.Equal(t, 1, e.outbox(t, "TenderGrantRequired"), "the revoked user holds an open step")
+		})
+	}
+}
+
+func TestRevokeOfAnAbsentGrantIsSuccessOnlyOnARepeatAfterATakeover(t *testing.T) {
+	t.Run("a first attempt names the missing grant", func(t *testing.T) {
+		e := newGrantRepairEnv(t, true)
+		_, err := e.request.Revoke(e.ctx, e.id, &write.Key{Value: "first", Fingerprint: "f"}, e.tender, e.user)
+		assert.Equal(t, "GRANT_NOT_FOUND", codeName(t, err))
+		assert.Zero(t, e.outbox(t, "TenderAccessRevoked"))
+	})
+	t.Run("a repeat after a takeover finds the grant gone, as the earlier attempt left it", func(t *testing.T) {
+		e := newGrantRepairEnv(t, true)
+		e.held(access.LevelEdit)
+		key := &write.Key{Value: "takeover", Fingerprint: "t"}
+		_, err := e.request.Revoke(e.ctx, e.id, key, e.tender, e.user)
+		require.Equal(t, "TENDER_ACL_UNAVAILABLE", codeName(t, err), "the peer took the revoke and its answer was lost")
+		require.Empty(t, e.acl.grants)
+		makeStale(t, e.tenant, key.Value)
+
+		e.acl.revokeErr = nil
+		replayed, err := e.request.Revoke(e.ctx, e.id, key, e.tender, e.user)
+		require.NoError(t, err, "the repeat finds no grant and goes on to its second transaction")
+		assert.False(t, replayed)
+		assert.Equal(t, 1, e.acl.calls, "the repeat makes no second peer call")
+		assert.Equal(t, 1, e.outbox(t, "TenderAccessRevoked"))
+		status, _ := keyRow(t, e.tenant, key.Value)
+		require.NotNil(t, status)
+		assert.Equal(t, 204, *status)
+	})
+}

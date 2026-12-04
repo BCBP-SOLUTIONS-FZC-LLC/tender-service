@@ -3,9 +3,13 @@
 package postgres_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +20,8 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 )
 
@@ -145,4 +151,288 @@ func TestDeadlineJob(t *testing.T) {
 	_, err = job.RunOnce(ctx)
 	require.NoError(t, err)
 	assert.Len(t, approachingEvents(t, db, active), 3)
+}
+
+// errorLog keeps the fields of each error line, so a test can name the item a job logged a failure for.
+type errorLog struct {
+	nopLog
+	mu     sync.Mutex
+	errors []map[string]any
+}
+
+func (l *errorLog) Error(_ string, fields map[string]any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.errors = append(l.errors, fields)
+}
+
+// loggedFor lists the errors the log holds for one Tender.
+func (l *errorLog) loggedFor(tender uuid.UUID) []map[string]any {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []map[string]any
+	for _, f := range l.errors {
+		if f["tender_id"] == tender.String() {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// faultyDeadlines is the store of the deadline jobs with the faults a test sets: the Tenders whose locked read fails,
+// the claim that fails, and a record of each claim's keyset and page.
+type faultyDeadlines struct {
+	portlc.DeadlineStore
+	mu sync.Mutex
+	// failTender makes the locked read of these Tenders fail.
+	failTender map[uuid.UUID]error
+	// failClaim makes the claim of the kind fail from its n-th call on.
+	failClaim map[string]claimFault
+	claims    map[string][]claimCall
+	reads     int
+}
+
+type claimFault struct {
+	from int
+	err  error
+}
+
+type claimCall struct {
+	after *portlc.TenderKey
+	page  []portlc.TenderKey
+}
+
+func newFaultyDeadlines(real portlc.DeadlineStore) *faultyDeadlines {
+	return &faultyDeadlines{DeadlineStore: real, failTender: map[uuid.UUID]error{}, failClaim: map[string]claimFault{}, claims: map[string][]claimCall{}}
+}
+
+// claimed records one claim and answers the fault set for its kind.
+func (f *faultyDeadlines) claimed(kind string, after *portlc.TenderKey) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.claims[kind] = append(f.claims[kind], claimCall{after: after})
+	n := len(f.claims[kind])
+	if fault, ok := f.failClaim[kind]; ok && n >= fault.from {
+		return n, fault.err
+	}
+	return n, nil
+}
+
+func (f *faultyDeadlines) answered(kind string, n int, page []portlc.TenderKey) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.claims[kind][n-1].page = page
+}
+
+func (f *faultyDeadlines) ClaimDateWarnings(ctx context.Context, since, until time.Time, after *portlc.TenderKey, limit int) ([]portlc.DateWarning, error) {
+	n, err := f.claimed("warnings", after)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := f.DeadlineStore.ClaimDateWarnings(ctx, since, until, after, limit)
+	keys := make([]portlc.TenderKey, len(rows))
+	for i, r := range rows {
+		keys[i] = r.TenderKey
+	}
+	f.answered("warnings", n, keys)
+	return rows, err
+}
+
+func (f *faultyDeadlines) ClaimLapseCandidates(ctx context.Context, since, until time.Time, period time.Duration, after *portlc.TenderKey, limit int) ([]portlc.TenderKey, error) {
+	n, err := f.claimed("lapses", after)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := f.DeadlineStore.ClaimLapseCandidates(ctx, since, until, period, after, limit)
+	f.answered("lapses", n, rows)
+	return rows, err
+}
+
+func (f *faultyDeadlines) ClaimWonReviews(ctx context.Context, since, until time.Time, after *portlc.TenderKey, limit int) ([]portlc.WonReview, error) {
+	n, err := f.claimed("reviews", after)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := f.DeadlineStore.ClaimWonReviews(ctx, since, until, after, limit)
+	keys := make([]portlc.TenderKey, len(rows))
+	for i, r := range rows {
+		keys[i] = r.TenderKey
+	}
+	f.answered("reviews", n, keys)
+	return rows, err
+}
+
+func (f *faultyDeadlines) GetForUpdate(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.Tender, error) {
+	f.mu.Lock()
+	f.reads++
+	err := f.failTender[id]
+	f.mu.Unlock()
+	if err != nil {
+		return lifecycle.Tender{}, err
+	}
+	return f.DeadlineStore.GetForUpdate(ctx, tenantID, id)
+}
+
+func (f *faultyDeadlines) claimCalls(kind string) []claimCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]claimCall(nil), f.claims[kind]...)
+}
+
+var errClaimDown = errors.New("claim function unavailable")
+var errTenderRead = errors.New("tender read failed")
+
+// farFrom is a pass time well away from every date other tests seed, so a pass at it claims only the dates a test sets
+// relative to it. The warning claim reads no clock of its own.
+func farFrom(t *testing.T) time.Time {
+	t.Helper()
+	return dbNow(t).Add(1000 * 24 * time.Hour)
+}
+
+// firstByID splits Tenders of one tenant into the one a claim reads first and the rest, as the database orders ids: by bytes.
+func firstByID(ids ...uuid.UUID) (first uuid.UUID, rest []uuid.UUID) {
+	sorted := slices.Clone(ids)
+	slices.SortFunc(sorted, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	return sorted[0], sorted[1:]
+}
+
+// dropDatesAtEnd clears the deadline dates of the tenants' Tenders when the test ends, so no later pass of another test
+// claims them from the shared database.
+func dropDatesAtEnd(t *testing.T, tenants ...uuid.UUID) {
+	t.Helper()
+	t.Cleanup(func() {
+		for _, tenant := range tenants {
+			_, err := admin(t).Exec(context.Background(),
+				`UPDATE tender SET submission_deadline = NULL, clarification_deadline = NULL, offer_valid_until = NULL WHERE tenant_id = $1`, tenant)
+			assert.NoError(t, err)
+		}
+	})
+}
+
+// atSQL writes a time as a database literal.
+func atSQL(at time.Time) string {
+	return fmt.Sprintf("'%s'::timestamptz", at.UTC().Format(time.RFC3339Nano))
+}
+
+func TestDeadlineJobLeavesATenderWhoseWarningFailsAndWarnsTheOthers(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	pass := farFrom(t)
+	tenant := uuid.New()
+	dropDatesAtEnd(t, tenant)
+	// Each Tender has its 3-day warning due five minutes before the pass.
+	due := map[string]string{"submission_deadline": atSQL(pass.Add(3*24*time.Hour - 5*time.Minute))}
+	// The claim reads a tenant's Tenders by id, so the failing one is the first of the three and the others come after it.
+	failing, rest := firstByID(seedTender(t, db, tenant, "active", due), seedTender(t, db, tenant, "active", due), seedTender(t, db, tenant, "active", due))
+	before, after := rest[0], rest[1]
+
+	pool := tenantPool(t, postgres.RoleLoop)
+	store := newFaultyDeadlines(pglc.NewStore(pool))
+	store.failTender[failing] = errTenderRead
+	log := &errorLog{}
+	job := svclc.NewDeadlines(postgres.NewTransactor(pool), store, postgres.NewOutbox(), log, 100).WithClock(func() time.Time { return pass })
+
+	n, err := job.RunOnce(ctx)
+	require.Error(t, err, "the run reports the Tender it left")
+	assert.ErrorContains(t, err, "1 Tenders left for the next run")
+	assert.Equal(t, 2, n, "the other two Tenders are warned")
+	assert.Len(t, approachingEvents(t, db, before), 1)
+	assert.Len(t, approachingEvents(t, db, after), 1)
+	assert.Empty(t, approachingEvents(t, db, failing), "the failed Tender has no warning")
+	logged := log.loggedFor(failing)
+	require.Len(t, logged, 1, "the failure is logged with its Tender")
+	assert.Contains(t, logged[0]["error"], errTenderRead.Error())
+	assert.Empty(t, log.loggedFor(before))
+
+	delete(store.failTender, failing)
+	n, err = job.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "the next pass warns the Tender it left, and only that one")
+	assert.Len(t, approachingEvents(t, db, failing), 1)
+	assert.Len(t, approachingEvents(t, db, before), 1)
+}
+
+func TestDeadlineJobPagesByTenderFromTheLastTenantAndTender(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	pass := farFrom(t)
+	// Two tenants of two Tenders each; the first Tender of the first tenant has two warnings due, which stay on one page.
+	first, second := uuid.New(), uuid.New()
+	dropDatesAtEnd(t, first, second)
+	three := map[string]string{"submission_deadline": atSQL(pass.Add(3*24*time.Hour - 5*time.Minute))}
+	both := map[string]string{
+		"submission_deadline":    three["submission_deadline"],
+		"clarification_deadline": atSQL(pass.Add(24*time.Hour - 5*time.Minute)),
+	}
+	tenders := []uuid.UUID{
+		seedTender(t, db, first, "active", both), seedTender(t, db, first, "active", three),
+		seedTender(t, db, second, "active", three), seedTender(t, db, second, "active", three),
+	}
+
+	pool := tenantPool(t, postgres.RoleLoop)
+	store := newFaultyDeadlines(pglc.NewStore(pool))
+	job := svclc.NewDeadlines(postgres.NewTransactor(pool), store, postgres.NewOutbox(), nopLog{}, 2).WithClock(func() time.Time { return pass })
+
+	n, err := job.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 5, n, "five warnings: two on the first Tender and one on each other")
+
+	calls := store.claimCalls("warnings")
+	require.Len(t, calls, 3, "two full pages of two Tenders, then an empty one that ends the run")
+	assert.Nil(t, calls[0].after, "the first page has no keyset")
+	for i := 1; i < len(calls); i++ {
+		prev := calls[i-1].page
+		require.NotEmpty(t, prev)
+		require.NotNil(t, calls[i].after)
+		assert.Equal(t, prev[len(prev)-1], *calls[i].after, "page %d continues from the last tenant and Tender of page %d", i+1, i)
+	}
+	assert.Empty(t, calls[2].page)
+	for _, id := range tenders {
+		want := 1
+		if id == tenders[0] {
+			want = 2
+		}
+		assert.Len(t, approachingEvents(t, db, id), want, "each warning is published once, with none lost between pages")
+	}
+}
+
+func TestDeadlineJobEndsTheRunWhenAClaimFails(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	pass := farFrom(t)
+	tenant := uuid.New()
+	dropDatesAtEnd(t, tenant)
+	due := map[string]string{"submission_deadline": atSQL(pass.Add(3*24*time.Hour - 5*time.Minute))}
+	tenders := []uuid.UUID{seedTender(t, db, tenant, "active", due), seedTender(t, db, tenant, "active", due)}
+
+	cases := []struct {
+		name string
+		// failFrom is the claim call that fails; published is what the run answers.
+		failFrom  int
+		published int
+		calls     int
+	}{
+		{"the first claim fails", 1, 0, 1},
+		{"a later claim fails after a page was published", 2, 1, 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := tenantPool(t, postgres.RoleLoop)
+			store := newFaultyDeadlines(pglc.NewStore(pool))
+			store.failClaim["warnings"] = claimFault{from: tc.failFrom, err: errClaimDown}
+			// A page of one Tender, so the second claim is the one the run would make next.
+			job := svclc.NewDeadlines(postgres.NewTransactor(pool), store, postgres.NewOutbox(), nopLog{}, 1).WithClock(func() time.Time { return pass })
+
+			n, err := job.RunOnce(ctx)
+			assert.ErrorIs(t, err, errClaimDown, "the claim's error is the run's")
+			assert.Equal(t, tc.published, n)
+			assert.Len(t, store.claimCalls("warnings"), tc.calls, "a failed claim ends the run: no later claim")
+			assert.Equal(t, tc.published, store.reads, "no Tender is read after the failed claim")
+		})
+	}
+	published := 0
+	for _, id := range tenders {
+		published += len(approachingEvents(t, db, id))
+	}
+	assert.Equal(t, 1, published, "the one page published before the claim failed warned its Tender once and the other waits")
 }

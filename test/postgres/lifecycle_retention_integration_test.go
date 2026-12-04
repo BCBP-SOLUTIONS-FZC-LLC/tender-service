@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -257,4 +258,67 @@ func TestRetentionPurgeJob(t *testing.T) {
 		}
 		require.NoError(t, tables.Err())
 	})
+}
+
+// TestRetentionPurgeSkipsATenderAnotherTransactionHoldsAndTakesItNextRun holds a due Tender's row from a second connection
+// while the job runs: the job's lock skips the row instead of waiting for it, purges the other Tender, and takes the held
+// one on its next run (LLD §19.2).
+func TestRetentionPurgeSkipsATenderAnotherTransactionHoldsAndTakesItNextRun(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	tenant := uuid.New()
+	due := func() uuid.UUID {
+		id := seedTender(t, db, tenant, "assessing", nil)
+		_, err := db.Exec(ctx, `UPDATE tender SET state = 'withdrawn' WHERE id = $1`, id)
+		require.NoError(t, err)
+		_, err = db.Exec(ctx, `UPDATE tender SET terminal_at = now() - interval '10 years' WHERE id = $1`, id)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, _ = admin(t).Exec(context.Background(), `UPDATE tender SET terminal_at = NULL WHERE id = $1`, id)
+		})
+		return id
+	}
+	held, free := due(), due()
+	heldVersion := insertDocumentVersion(t, tenant, held)
+	var heldKey string
+	require.NoError(t, db.QueryRow(ctx, `SELECT object_key FROM document_version WHERE id = $1`, heldVersion).Scan(&heldKey))
+
+	// A second connection holds the Tender row, as another writer in the middle of a change does.
+	holder, err := pgx.Connect(ctx, suite.adminDSN)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = holder.Close(context.Background()) })
+	hold, err := holder.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = hold.Rollback(context.Background()) })
+	var locked uuid.UUID
+	require.NoError(t, hold.QueryRow(ctx, `SELECT id FROM tender WHERE id = $1 FOR UPDATE`, held).Scan(&locked))
+	var visible int
+	require.NoError(t, db.QueryRow(ctx, `SELECT count(*) FROM (SELECT id FROM tender WHERE id = $1 FOR UPDATE SKIP LOCKED) x`, held).Scan(&visible))
+	require.Zero(t, visible, "the row is held while the job runs")
+
+	// The deadline only ends a run that waited for the row, which the skip makes unnecessary.
+	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	objects := &purgeObjects{}
+	job := purgeJob(t, objects, 100)
+	_, err = job.RunOnce(runCtx)
+	require.NoError(t, err, "the job does not wait for a Tender another transaction holds")
+	require.True(t, objects.has(heldKey), "the job reached the held Tender before it found its row held")
+
+	assert.Equal(t, 1, tenderRows(t, db, held)["tender"], "the held Tender is skipped and stays for the next run")
+	assert.Equal(t, 1, tenderRows(t, db, held)["document_version"], "with its rows")
+	assert.Zero(t, tenderRows(t, db, free)["tender"], "the other Tender of the batch is purged")
+	var purged int
+	require.NoError(t, db.QueryRow(ctx, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'TenderPurged'
+		AND payload ->> 'tender_id' = $2`, tenant, held.String()).Scan(&purged))
+	assert.Zero(t, purged, "a skipped Tender gets no TenderPurged entry")
+	require.NoError(t, db.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderPurged'`,
+		held.String()).Scan(&purged))
+	assert.Zero(t, purged, "and no TenderPurged event")
+
+	require.NoError(t, hold.Rollback(ctx))
+	_, err = job.RunOnce(runCtx)
+	require.NoError(t, err)
+	assert.Zero(t, tenderRows(t, db, held)["tender"], "the next run takes the Tender once its row is free")
+	assert.Zero(t, tenderRows(t, db, held)["document_version"])
 }

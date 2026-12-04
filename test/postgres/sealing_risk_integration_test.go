@@ -4,6 +4,8 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,6 +26,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
@@ -440,4 +443,121 @@ func TestRiskComputationStopsAtTheAttemptBound(t *testing.T) {
 		_, err = e.svc.Get(e.ctx, e.id, e.tender, nil)
 		assert.Equal(t, "RISK_PROFILE_NOT_FOUND", codeName(t, err))
 	})
+}
+
+// faultyRiskStore is the store of the risk reconciler with the faults a test sets: a claim that fails and the Tenders whose
+// read fails.
+type faultyRiskStore struct {
+	portseal.RiskStore
+	mu         sync.Mutex
+	claimErr   error
+	failTender map[uuid.UUID]error
+	// failFirst fails the read of the first Tender a claim returns, which the claim orders as the database pleases, so a
+	// test names no Tender in advance; failing is that Tender.
+	failFirst error
+	failing   uuid.UUID
+	claims    int
+	reads     int
+	claimed   []uuid.UUID
+}
+
+func (s *faultyRiskStore) ClaimRiskChecks(ctx context.Context, lease time.Duration, batch int) ([]portseal.Ref, error) {
+	s.mu.Lock()
+	s.claims++
+	err := s.claimErr
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	refs, err := s.RiskStore.ClaimRiskChecks(ctx, lease, batch)
+	s.mu.Lock()
+	for _, r := range refs {
+		s.claimed = append(s.claimed, r.ID)
+	}
+	if s.failFirst != nil && len(refs) > 0 && s.failing == uuid.Nil {
+		s.failing = refs[0].ID
+		s.failTender[s.failing] = s.failFirst
+	}
+	s.mu.Unlock()
+	return refs, err
+}
+
+func (s *faultyRiskStore) RiskTender(ctx context.Context, tenantID, tenderID uuid.UUID) (portseal.RiskTender, error) {
+	s.mu.Lock()
+	s.reads++
+	err := s.failTender[tenderID]
+	s.mu.Unlock()
+	if err != nil {
+		return portseal.RiskTender{}, err
+	}
+	return s.RiskStore.RiskTender(ctx, tenantID, tenderID)
+}
+
+// riskJobOver is the risk reconciler on the loop role over the store a test wraps. Every Assessing Tender but the named
+// ones is parked for a day, because the claim reads all tenants.
+func riskJobOver(t *testing.T, e *riskEnv, wrap func(portseal.RiskStore) portseal.RiskStore, mine ...uuid.UUID) *svcseal.Risk {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET risk_lease_until = now() + interval '1 day' WHERE id <> ALL($1) AND state = 'assessing'`, mine)
+	require.NoError(t, err)
+	loop := tenantPool(t, postgres.RoleLoop)
+	tx := postgres.NewTransactor(loop)
+	gate := svclc.NewLockGate(pglc.NewStore(loop))
+	keys := svcdoc.NewKeys(tx, gate, svclc.NewDates(pglc.NewStore(loop), postgres.NewOutbox()), pgdoc.NewStore(loop), e.profiles, openCrypto{}, pgevidence.NewLog())
+	return svcseal.NewRisk(svcseal.RiskDeps{Tx: tx, Store: wrap(pgseal.NewStore(loop)), Keys: keys, Tenders: gate, Profiles: e.profiles,
+		Scorer: svcseal.BoundsScorer{}, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox()})
+}
+
+func TestRiskReconcilerKeepsTheErrorOfATenderItCannotComputeAndComputesTheRest(t *testing.T) {
+	ctx := context.Background()
+	envs := []*riskEnv{newRiskEnv(t), newRiskEnv(t), newRiskEnv(t)}
+	var tenders []uuid.UUID
+	for _, e := range envs {
+		e.key(t, 75.0, 30.0)
+		tenders = append(tenders, e.tender)
+	}
+	var store *faultyRiskStore
+	job := riskJobOver(t, envs[0], func(real portseal.RiskStore) portseal.RiskStore {
+		store = &faultyRiskStore{RiskStore: real, failTender: map[uuid.UUID]error{}, failFirst: errors.New("risk read failed")}
+		return store
+	}, tenders...)
+
+	n, err := job.RiskPass(ctx, 200, time.Minute)
+	assert.ErrorContains(t, err, "risk read failed", "the Tender's error is the run's")
+	assert.Equal(t, 2, n, "the answer counts the versions inserted for the rest of the batch")
+	require.ElementsMatch(t, tenders, store.claimed, "the batch held all three Tenders")
+	failing := store.failing
+	require.NotEqual(t, uuid.Nil, failing)
+	assert.Zero(t, riskVersions(t, failing))
+	for _, id := range tenders {
+		if id != failing {
+			assert.Equal(t, 1, riskVersions(t, id), "a Tender after the failed one is still computed")
+		}
+	}
+
+	// The failed Tender kept its lease, so the next run takes it once the lease has passed.
+	delete(store.failTender, failing)
+	_, err = admin(t).Exec(ctx, `UPDATE tender SET risk_lease_until = now() - interval '1 minute' WHERE id = $1`, failing)
+	require.NoError(t, err)
+	n, err = job.RiskPass(ctx, 200, time.Minute)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "the next run computes the Tender it left, and only that one")
+	assert.Equal(t, 1, riskVersions(t, failing))
+}
+
+func TestRiskReconcilerEndsTheRunWhenItsClaimFails(t *testing.T) {
+	e := newRiskEnv(t)
+	e.key(t, 75.0, 30.0)
+	errClaim := errors.New("claim function unavailable")
+	var store *faultyRiskStore
+	job := riskJobOver(t, e, func(real portseal.RiskStore) portseal.RiskStore {
+		store = &faultyRiskStore{RiskStore: real, claimErr: errClaim}
+		return store
+	}, e.tender)
+
+	n, err := job.RiskPass(context.Background(), 200, time.Minute)
+	assert.ErrorIs(t, err, errClaim)
+	assert.Zero(t, n)
+	assert.Equal(t, 1, store.claims)
+	assert.Zero(t, store.reads, "no Tender is read after the failed claim")
+	assert.Zero(t, riskVersions(t, e.tender))
 }

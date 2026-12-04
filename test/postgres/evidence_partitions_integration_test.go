@@ -7,8 +7,12 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
@@ -57,4 +61,59 @@ func TestPartitionMaintenanceJob(t *testing.T) {
 	_, err = job.Run(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, created, oid(ahead), "an existing partition is left as it is")
+}
+
+// TestDefaultPartitionCountFunctionRunsOnlyAsTheLoopRole checks the grant on the definer function that reads the default
+// partition: PUBLIC lost its execute right and the loop role alone holds it (LLD §3.9), so a login of any other role is
+// refused with insufficient_privilege.
+func TestDefaultPartitionCountFunctionRunsOnlyAsTheLoopRole(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("the function's access list names the loop role and no other", func(t *testing.T) {
+		var grantees []string
+		var owner string
+		require.NoError(t, admin(t).QueryRow(ctx, `
+			SELECT coalesce(array_agg(DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END), '{}'),
+			       p.proowner::regrole::text
+			FROM pg_proc p, aclexplode(p.proacl) a
+			WHERE p.oid = 'evidence_default_partition_rows()'::regprocedure AND a.privilege_type = 'EXECUTE'
+			GROUP BY p.proowner`).Scan(&grantees, &owner))
+		assert.NotContains(t, grantees, "PUBLIC", "execute is revoked from PUBLIC")
+		assert.Contains(t, grantees, postgres.RoleLoop)
+		for _, g := range grantees {
+			assert.Contains(t, []string{owner, postgres.RoleLoop}, g, "only the owner and the loop role can execute it")
+		}
+	})
+
+	call := func(role string) error {
+		pool := tenantPool(t, role)
+		return pgcommon.RunInTx(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+			var n int64
+			return tx.QueryRow(ctx, `SELECT evidence_default_partition_rows()`).Scan(&n)
+		})
+	}
+	cases := []struct {
+		name string
+		role string
+		code string
+	}{
+		{"the loop role counts the default partition", postgres.RoleLoop, ""},
+		{"the application role is refused", postgres.RoleApp, "42501"},
+		{"the system role is refused", postgres.RoleSystem, "42501"},
+		{"the purge role is refused", postgres.RolePurge, "42501"},
+		{"the relay role is refused", postgres.RoleRelay, "42501"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := call(tc.role)
+			if tc.code == "" {
+				require.NoError(t, err)
+				return
+			}
+			var pgErr *pgconn.PgError
+			require.ErrorAs(t, err, &pgErr)
+			assert.Equal(t, tc.code, pgErr.Code)
+			assert.Contains(t, pgErr.Message, "evidence_default_partition_rows")
+		})
+	}
 }

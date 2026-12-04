@@ -4,6 +4,8 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -210,11 +212,20 @@ func TestStepCompletionByAnotherPersonEndsOrWaits(t *testing.T) {
 // decisionStepJob is the decision step job of §7.4.9 step 8 on the loop role with the env's engine.
 func decisionStepJob(t *testing.T, e *decisionEnv) *svcseal.Decisions {
 	t.Helper()
+	return decisionStepJobRecording(t, e, nil)
+}
+
+// decisionStepJobRecording is the job with the recorder a test names, or the one that writes the record when it is nil.
+func decisionStepJobRecording(t *testing.T, e *decisionEnv, failures portlc.FailureRecorder) *svcseal.Decisions {
+	t.Helper()
 	loop := tenantPool(t, postgres.RoleLoop)
 	store := pglc.NewStore(loop)
+	if failures == nil {
+		failures = svclc.NewRecorder(store, pgevidence.NewLog(), "decision_step")
+	}
 	return svcseal.NewDecisions(svcseal.DecisionDeps{
 		Tx: postgres.NewTransactor(loop), Store: pgseal.NewStore(loop), Tenders: svclc.NewLockGate(store), Engine: e.engine, Steps: e.engine,
-		Failures: svclc.NewRecorder(store, pgevidence.NewLog(), "decision_step"),
+		Failures: failures,
 	})
 }
 
@@ -335,4 +346,75 @@ func TestDecisionStepJobRecordsARefusalOnce(t *testing.T) {
 	_, err = job.StepsPass(context.Background(), 100, time.Second)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"INVALID_TASK_STATE"}, stepFailures(t, e.tender), "a refusal no retry can change stops the retries (§7.4.9 step 6)")
+}
+
+// refusingRecorder refuses to write a terminal-failure record, as a database that fails the insert does.
+type refusingRecorder struct {
+	mu    sync.Mutex
+	calls int
+	err   error
+}
+
+func (r *refusingRecorder) Record(context.Context, portlc.TerminalFailure) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls++
+	return r.err
+}
+
+func TestDecisionStepJobLeavesTheDecisionPendingWhenItsFailureRecordCannotBeWritten(t *testing.T) {
+	unavailable := &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+	refused := &portlc.EngineError{Kind: portlc.EngineInvalidState, Code: "INVALID_TASK_STATE"}
+	cases := []struct {
+		name string
+		// age is how long ago the decision was sealed, refusal what the engine answers to the completion, and code the
+		// record the next run writes.
+		age     time.Duration
+		refusal *portlc.EngineError
+		code    string
+		// writes is how many records the first run tried to write. A refusal whose record fails leaves the decision
+		// pending, so a decision past the retry window also gets the record of that window.
+		writes int
+	}{
+		{"the retry window has elapsed", 25 * time.Hour, unavailable, "RETRY_WINDOW_ELAPSED", 1},
+		{"the engine refuses the completion for good", time.Minute, refused, "INVALID_TASK_STATE", 1},
+		{"the engine refuses it for good after the retry window", 25 * time.Hour, refused, "INVALID_TASK_STATE", 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionEnv(t, "")
+			unconfirmedDecision(t, e, tc.age)
+			e.engine.completeErr = tc.refusal
+			refusing := &refusingRecorder{err: errors.New("terminal failure insert failed")}
+
+			n, err := decisionStepJobRecording(t, e, refusing).StepsPass(context.Background(), 100, time.Second)
+			require.NoError(t, err, "a record that cannot be written is no error of the run")
+			assert.Zero(t, n)
+			assert.Equal(t, tc.writes, refusing.calls, "the job tried to write the record")
+			assert.Empty(t, stepFailures(t, e.tender), "no record, so the decision is not stopped")
+
+			// The next run takes the decision again and, with the write working, ends its retries with the record.
+			_, err = admin(t).Exec(context.Background(), `UPDATE decision_record SET step_lease_until = NULL WHERE tender_id = $1`, e.tender)
+			require.NoError(t, err)
+			n, err = decisionStepJob(t, e).StepsPass(context.Background(), 100, time.Second)
+			require.NoError(t, err)
+			assert.Zero(t, n)
+			assert.Equal(t, []string{tc.code}, stepFailures(t, e.tender), "the next run tries again and writes the record")
+		})
+	}
+}
+
+func TestReplayStepOfADecisionWhoseStepIsCompleteMakesNoAttempt(t *testing.T) {
+	e, d, step := refusedDecisionStep(t)
+	e.engine.completeErr = nil
+	done, err := e.svc.RetryStep(e.ctx, e.id, d.ID)
+	require.NoError(t, err)
+	require.True(t, done, "the step is confirmed completed before the replay")
+	// Anything the replay asked of the engine now would leave a new terminal-failure record.
+	delete(e.engine.completed, step.ID)
+	e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+
+	require.NoError(t, e.svc.ReplayStep(e.ctx, e.id.TenantID, d.ID))
+	assert.NotContains(t, e.engine.completed, step.ID, "no completion is attempted")
+	assert.Equal(t, []string{"INVALID_TASK_STATE"}, stepFailures(t, e.tender), "and no new record is written")
 }
