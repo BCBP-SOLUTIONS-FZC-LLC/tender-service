@@ -99,7 +99,7 @@ type TerminalFailure struct {
 	At        time.Time
 }
 
-// EngineStore holds the Stage columns of the Stage retry job. Each call names
+// EngineStore holds the Stage columns of the Stage retry job and the engine events. Each call names
 // its tenant, because a loop item carries no request identity.
 type EngineStore interface {
 	ClaimEngineCalls(ctx context.Context, batch int, lease time.Duration) ([]StageRef, error)
@@ -111,6 +111,10 @@ type EngineStore interface {
 	RecordAttemptFailed(ctx context.Context, tenantID, stageID uuid.UUID, next time.Time) (int, error)
 	Park(ctx context.Context, tenantID, stageID uuid.UUID) error
 	RecordEnded(ctx context.Context, tenantID, stageID uuid.UUID) error
+	// Rearm sets the applied posture and arms the next engine call, unless the instance has ended.
+	Rearm(ctx context.Context, tenantID, stageID uuid.UUID, applied lifecycle.Posture) error
+	// SetStatus records the instance status an engine event reported, unless a newer one is held.
+	SetStatus(ctx context.Context, tenantID, stageID uuid.UUID, status string, at time.Time) error
 	RecordBaseDateApplied(ctx context.Context, tenantID, stageID uuid.UUID, sent time.Time) error
 	CancelStage(ctx context.Context, tenantID, stageID uuid.UUID, from string) error
 	InsertTerminalFailure(ctx context.Context, f TerminalFailure) error

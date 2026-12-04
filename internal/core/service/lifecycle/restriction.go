@@ -135,7 +135,7 @@ func (r *Restriction) Restrict(ctx context.Context, id identity.Identity, key *w
 	if applied {
 		for _, st := range steps {
 			for _, h := range st.Holders {
-				r.grants.cache.Delete(ctx, dashboardKey(id.TenantID, h))
+				r.grants.cache.Delete(ctx, DashboardKey(id.TenantID, h))
 			}
 		}
 	}
@@ -256,7 +256,7 @@ func (r *Restriction) mintOne(ctx context.Context, id identity.Identity, key *wr
 		}
 		return GrantOutcome{UserID: grant.UserID, ErrorCode: code}
 	}
-	g.cache.Delete(ctx, dashboardKey(id.TenantID, grant.UserID))
+	g.cache.Delete(ctx, DashboardKey(id.TenantID, grant.UserID))
 	return GrantOutcome{UserID: grant.UserID, Granted: true}
 }
 

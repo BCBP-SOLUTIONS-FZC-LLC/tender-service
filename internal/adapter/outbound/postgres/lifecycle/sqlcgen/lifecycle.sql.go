@@ -3290,6 +3290,30 @@ func (q *Queries) RestrictTender(ctx context.Context, arg RestrictTenderParams) 
 	return i, err
 }
 
+const setEngineStatus = `-- name: SetEngineStatus :exec
+UPDATE stage SET engine_status = $1, engine_status_at = $2
+WHERE tenant_id = $3 AND id = $4
+  AND (engine_status_at IS NULL OR engine_status_at < $2)
+`
+
+type SetEngineStatusParams struct {
+	EngineStatus pgtype.Text        `db:"engine_status"`
+	StatusAt     pgtype.Timestamptz `db:"status_at"`
+	TenantID     uuid.UUID          `db:"tenant_id"`
+	ID           uuid.UUID          `db:"id"`
+}
+
+// The instance status the engine reported. A status older than the one held changes nothing.
+func (q *Queries) SetEngineStatus(ctx context.Context, arg SetEngineStatusParams) error {
+	_, err := q.db.Exec(ctx, setEngineStatus,
+		arg.EngineStatus,
+		arg.StatusAt,
+		arg.TenantID,
+		arg.ID,
+	)
+	return err
+}
+
 const setLiveStageBaseDates = `-- name: SetLiveStageBaseDates :exec
 UPDATE stage SET base_date = $1, engine_attempts = 0, engine_next_attempt_at = now()
 WHERE tenant_id = $2 AND tender_id = $3

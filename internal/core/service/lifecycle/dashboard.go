@@ -123,7 +123,7 @@ func (d *Dashboard) cached(ctx context.Context, id identity.Identity, ids []uuid
 		fields[i] = tid.String()
 		epochKeys[i] = epochKey(id.TenantID, tid)
 	}
-	raw := d.cache.HashGet(ctx, dashboardKey(id.TenantID, id.UserID), fields)
+	raw := d.cache.HashGet(ctx, DashboardKey(id.TenantID, id.UserID), fields)
 	epochs := d.cache.GetMany(ctx, epochKeys)
 	for i, tid := range ids {
 		b, ok := raw[fields[i]]
@@ -250,7 +250,7 @@ func (d *Dashboard) save(ctx context.Context, id identity.Identity, items map[uu
 			fields[tid.String()] = b
 		}
 	}
-	d.cache.HashSet(ctx, dashboardKey(id.TenantID, id.UserID), fields, dashboardTTL)
+	d.cache.HashSet(ctx, DashboardKey(id.TenantID, id.UserID), fields, dashboardTTL)
 }
 
 func instancesOf(steps []portlc.Step) []uuid.UUID {

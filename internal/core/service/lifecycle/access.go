@@ -228,6 +228,6 @@ func lockTender(ctx context.Context, store portlc.Store, tenantID, tenderID uuid
 	return err
 }
 
-func dashboardKey(tenantID, userID uuid.UUID) string {
+func DashboardKey(tenantID, userID uuid.UUID) string {
 	return "tnd:dash:" + tenantID.String() + ":" + userID.String()
 }

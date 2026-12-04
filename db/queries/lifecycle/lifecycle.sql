@@ -326,6 +326,12 @@ UPDATE stage SET engine_ended_at = now(), engine_applied = engine_wanted
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND workflow_instance_id IS NOT NULL AND engine_ended_at IS NULL
 RETURNING *;
 
+-- name: SetEngineStatus :exec
+-- The instance status the engine reported. A status older than the one held changes nothing.
+UPDATE stage SET engine_status = sqlc.arg(engine_status), engine_status_at = sqlc.arg(status_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
+  AND (engine_status_at IS NULL OR engine_status_at < sqlc.arg(status_at));
+
 -- name: SetStageAssigneeOverrides :exec
 UPDATE stage SET assignee_overrides = assignee_overrides || sqlc.arg(overrides)::jsonb
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);

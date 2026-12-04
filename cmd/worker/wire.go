@@ -58,5 +58,11 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 		Profiles: extraction.Profiles(cfg, cache), Crypto: storage.Transit(cfg), Evidence: pgevidence.NewLog().WithMetrics(m),
 		Outbox: postgres.NewOutbox(), Metrics: m, Log: log,
 	})
-	return moduleHandlers{"llm_document": consumer.IngestHandlers(ingest), "llm_generation": consumer.CompletionHandlers(completions)}
+	workflow := svclc.NewWorkflowEvents(lcStore, lcStore, pgevidence.NewLog().WithMetrics(m), m, log)
+	return moduleHandlers{
+		"wf_workflow":    consumer.WorkflowHandlers(workflow),
+		"membership":     consumer.MembershipHandlers(),
+		"llm_document":   consumer.IngestHandlers(ingest),
+		"llm_generation": consumer.CompletionHandlers(completions),
+	}
 }

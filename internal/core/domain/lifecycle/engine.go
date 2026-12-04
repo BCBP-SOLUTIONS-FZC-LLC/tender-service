@@ -23,6 +23,42 @@ func (s InstanceStatus) Ended() bool {
 	return s == InstanceCompleted || s == InstanceTerminated || s == InstanceFailed
 }
 
+// Instance statuses a Stage shows from the engine's events (stage.engine_status).
+const (
+	EngineStatusRunning  = "running"
+	EngineStatusPaused   = "paused"
+	EngineStatusDegraded = "degraded"
+	EngineStatusFailed   = "failed"
+)
+
+// InstanceChange is what one instance event says about a Stage's instance (§6.2.1.30).
+type InstanceChange struct {
+	Status   string
+	Ended    bool
+	Finished bool
+}
+
+// InstanceChanges are the instance events the service acts on, by event type.
+var InstanceChanges = map[string]InstanceChange{
+	"WorkflowInstancePaused":     {Status: EngineStatusPaused},
+	"WorkflowInstanceResumed":    {Status: EngineStatusRunning},
+	"WorkflowInstanceDegraded":   {Status: EngineStatusDegraded},
+	"WorkflowInstanceFailed":     {Status: EngineStatusFailed, Ended: true},
+	"WorkflowInstanceCancelled":  {Ended: true},
+	"WorkflowInstanceTerminated": {Ended: true},
+	"WorkflowInstanceFinished":   {Ended: true, Finished: true},
+}
+
+// FinishedMove is the state a Stage moves to when its instance finishes. A generic Stage in progress and a
+// post-bid Stage in Contracted complete; every other Stage keeps its state.
+func FinishedMove(stageType, state string) (string, bool) {
+	switch {
+	case stageType == StageGeneric && state == "in_progress", stageType == "post_bid_award" && state == "contracted":
+		return "completed", true
+	}
+	return "", false
+}
+
 // EngineStage is a Stage as the Stage retry job sees it (§7.1.20).
 type EngineStage struct {
 	ID                 uuid.UUID

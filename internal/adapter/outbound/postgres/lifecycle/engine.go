@@ -114,6 +114,22 @@ func (s *Store) RecordEnded(ctx context.Context, tenantID, stageID uuid.UUID) er
 	return err
 }
 
+func (s *Store) Rearm(ctx context.Context, tenantID, stageID uuid.UUID, applied lifecycle.Posture) error {
+	return s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {
+		return q.RearmEngineCall(ctx, sqlcgen.RearmEngineCallParams{
+			EngineApplied: sqlcgen.NullEnginePosture{EnginePosture: sqlcgen.EnginePosture(applied), Valid: true}, TenantID: tenantID, ID: stageID,
+		})
+	})
+}
+
+func (s *Store) SetStatus(ctx context.Context, tenantID, stageID uuid.UUID, status string, at time.Time) error {
+	return s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {
+		return q.SetEngineStatus(ctx, sqlcgen.SetEngineStatusParams{
+			EngineStatus: pg.Text(&status), StatusAt: pg.Timestamp(&at), TenantID: tenantID, ID: stageID,
+		})
+	})
+}
+
 func (s *Store) RecordBaseDateApplied(ctx context.Context, tenantID, stageID uuid.UUID, sent time.Time) error {
 	return s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {
 		return q.RecordEngineBaseDateApplied(ctx, sqlcgen.RecordEngineBaseDateAppliedParams{BaseDateSent: pg.Timestamp(&sent), TenantID: tenantID, ID: stageID})

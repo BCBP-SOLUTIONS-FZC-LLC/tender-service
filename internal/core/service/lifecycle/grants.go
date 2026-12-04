@@ -122,7 +122,7 @@ func (s *Grants) Grant(ctx context.Context, id identity.Identity, key *write.Key
 	if err != nil {
 		return lifecycle.AccessGrant{}, false, err
 	}
-	s.cache.Delete(ctx, dashboardKey(id.TenantID, g.UserID))
+	s.cache.Delete(ctx, DashboardKey(id.TenantID, g.UserID))
 	if replayed {
 		minted, err = s.find(ctx, id.TenantID, tenderID, g.UserID)
 	}
@@ -166,7 +166,7 @@ func (s *Grants) Revoke(ctx context.Context, id identity.Identity, key *write.Ke
 		return replayed, err
 	}
 	setSecurityEpoch(ctx, s.cache, s.now(), id.TenantID, tenderID)
-	s.cache.Delete(ctx, dashboardKey(id.TenantID, userID))
+	s.cache.Delete(ctx, DashboardKey(id.TenantID, userID))
 	return false, nil
 }
 

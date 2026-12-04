@@ -49,3 +49,22 @@ func TestNextAttempt(t *testing.T) {
 		assert.InDelta(t, float64(want), float64(got), float64(want)*0.2+1, "attempt %d", attempts)
 	}
 }
+
+func TestFinishedMove(t *testing.T) {
+	cases := []struct {
+		stageType, state string
+		to               string
+		ok               bool
+	}{
+		{StageGeneric, "in_progress", "completed", true},
+		{"post_bid_award", "contracted", "completed", true},
+		{"post_bid_award", "in_progress", "", false},
+		{"bid_preparation", "in_progress", "", false},
+		{StageGeneric, "cancelled", "", false},
+	}
+	for _, c := range cases {
+		to, ok := FinishedMove(c.stageType, c.state)
+		assert.Equal(t, c.ok, ok, c.stageType+"/"+c.state)
+		assert.Equal(t, c.to, to)
+	}
+}

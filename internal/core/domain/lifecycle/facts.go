@@ -35,6 +35,7 @@ const (
 	CauseTenderClosed           = "tender_closed"
 	CauseStartRefused           = "start_refused"
 	CauseStageCancelled         = "cancelled_by_admin"
+	CauseWorkflowFinished       = "workflow_finished"
 )
 
 func init() {

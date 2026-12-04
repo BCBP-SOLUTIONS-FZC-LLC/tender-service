@@ -304,6 +304,20 @@ func (mr *MockEngineStoreMockRecorder) Park(ctx, tenantID, stageID any) *gomock.
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Park", reflect.TypeOf((*MockEngineStore)(nil).Park), ctx, tenantID, stageID)
 }
 
+// Rearm mocks base method.
+func (m *MockEngineStore) Rearm(ctx context.Context, tenantID, stageID uuid.UUID, applied lifecycle.Posture) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Rearm", ctx, tenantID, stageID, applied)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Rearm indicates an expected call of Rearm.
+func (mr *MockEngineStoreMockRecorder) Rearm(ctx, tenantID, stageID, applied any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Rearm", reflect.TypeOf((*MockEngineStore)(nil).Rearm), ctx, tenantID, stageID, applied)
+}
+
 // RecordApplied mocks base method.
 func (m *MockEngineStore) RecordApplied(ctx context.Context, tenantID, stageID uuid.UUID, posture lifecycle.Posture) error {
 	m.ctrl.T.Helper()
@@ -373,6 +387,20 @@ func (m *MockEngineStore) RecordStartAccepted(ctx context.Context, tenantID, sta
 func (mr *MockEngineStoreMockRecorder) RecordStartAccepted(ctx, tenantID, stageID, instanceID, baseDateSent any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordStartAccepted", reflect.TypeOf((*MockEngineStore)(nil).RecordStartAccepted), ctx, tenantID, stageID, instanceID, baseDateSent)
+}
+
+// SetStatus mocks base method.
+func (m *MockEngineStore) SetStatus(ctx context.Context, tenantID, stageID uuid.UUID, status string, at time.Time) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetStatus", ctx, tenantID, stageID, status, at)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetStatus indicates an expected call of SetStatus.
+func (mr *MockEngineStoreMockRecorder) SetStatus(ctx, tenantID, stageID, status, at any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetStatus", reflect.TypeOf((*MockEngineStore)(nil).SetStatus), ctx, tenantID, stageID, status, at)
 }
 
 // MockFailureRecorder is a mock of FailureRecorder interface.
