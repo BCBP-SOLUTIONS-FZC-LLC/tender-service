@@ -748,8 +748,7 @@ func TestClarificationRefusals(t *testing.T) {
 	_, err = e.svc.PatchClarification(e.ctx, e.id, e.tender, q.ID, svcauth.ClarificationPatch{RecordVersion: accepted.RecordVersion})
 	assert.Equal(t, "CLARIFICATION_STATE_CONFLICT", codeName(t, err), "an accepted item takes no edit")
 
-	// A store that reports the item as referenced keeps it: the foreign keys answer a restricted delete with a code of
-	// their own that the adapter does not name, so the store's answer is supplied here.
+	// A store that reports the item as referenced keeps it, at every call the discard makes before the delete.
 	referenced := newArmedFaults(t)
 	referenced.err = authoring.ErrReferenced
 	kept := e.question(t, "kept", "Referenced elsewhere.")
@@ -795,6 +794,21 @@ type failingApply struct {
 
 func (f failingApply) Supply(context.Context, identity.Identity, uuid.UUID, string, string) (func(context.Context) error, error) {
 	return func(context.Context) error { return f.err }, nil
+}
+
+func TestDiscardOfAClarificationAnotherRowNamesIsRefused(t *testing.T) {
+	e := newRegisterEnv(t)
+	kept := e.question(t, "kept", "Named by a compliance item.")
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO compliance_item (id, tenant_id, tender_id, from_contract_review, field_key, statement,
+		handling, clarification_item_id, recorded_by_subject_id, protected) VALUES ($1, $2, $3, true, 'payment_days', 'deviates', 'clarify', $4, $5,
+		'vault:v1:x')`, uuid.New(), e.id.TenantID, e.tender, kept.ID, uuid.New())
+	require.NoError(t, err)
+
+	err = e.svc.DiscardClarification(e.ctx, e.preparator, e.tender, kept.ID, kept.RecordVersion)
+	assert.Equal(t, "CLARIFICATION_NOT_DISCARDABLE", codeName(t, err), "the foreign key restricts the delete (§7.3.21 step 14)")
+	still, err := e.svc.Clarification(e.ctx, e.id, e.tender, kept.ID)
+	require.NoError(t, err)
+	assert.Equal(t, kept.RecordVersion, still.RecordVersion, "the item is still there")
 }
 
 func TestGapWritesFailWholeOnAnyDependencyFailure(t *testing.T) {

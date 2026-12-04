@@ -168,7 +168,8 @@ func (s *Store) DeleteClarification(ctx context.Context, c authoring.Clarificati
 		})
 		return e
 	})
-	if pgcommon.IsForeignKeyViolation(err) {
+	// The keys are ON DELETE RESTRICT, which raises restrict_violation (23001), not the 23503 of IsForeignKeyViolation.
+	if state := pgcommon.SQLState(err); state == "23001" || state == "23503" {
 		return false, authoring.ErrReferenced
 	}
 	return n == 1, err
