@@ -2,14 +2,21 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/outbox"
+
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/consumer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/domainprofile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
@@ -74,4 +81,56 @@ func archiveExpansion(ctx context.Context, cfg *config.Config, m port.Metrics, l
 	}, tx, store, docs, log).WithMetrics(m).RunOnce(ctx)
 	log.Info("archive expansion finished", map[string]any{"job": "archive_expansion", "archives": n})
 	return n, err
+}
+
+// pruneBatch is the rows one pruning statement deletes (§15.2).
+const pruneBatch = 10000
+
+// pruning removes expired idempotency keys, old integrity checks, published outbox rows and old inbox
+// claims under the retention purge role (§15.2). generation_citation joins with the authoring module.
+func pruning(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
+	pool, err := postgres.Open(ctx, postgres.PoolSpec{
+		Name: "purge", URLFile: cfg.Database.PurgeURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RolePurge,
+	}, cfg.Database, log)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = pool.DrainAndClose(context.Background()) }()
+	runner, err := outbox.NewRunner(outbox.Config{Pool: pool, Publisher: refusePublish{}, Logger: log})
+	if err != nil {
+		return 0, err
+	}
+	keys := make([]string, 0, len(consumer.QueueKeys))
+	for _, k := range consumer.QueueKeys {
+		keys = append(keys, k)
+	}
+	inbox, err := postgres.NewInbox(pool, keys...)
+	if err != nil {
+		return 0, err
+	}
+	idem, evidence := pgidem.NewStore(), pgevidence.NewLog().WithMetrics(m)
+	n, err := svclc.NewPruning(postgres.NewTransactor(pool), pruneBatch,
+		svclc.PruneStep{Name: "idempotency_key", Run: idem.DeleteExpired, InTx: true},
+		svclc.PruneStep{Name: "integrity_check", Run: evidence.DeleteOldIntegrityChecks, InTx: true},
+		svclc.PruneStep{Name: "outbox_events", Run: func(ctx context.Context, limit int) (int64, error) {
+			return runner.PrunePublished(ctx, cfg.Events.OutboxPruneAfter, limit)
+		}},
+		svclc.PruneStep{Name: "processed_events", Run: func(ctx context.Context, limit int) (int64, error) {
+			return inbox.Prune(ctx, cfg.Events.InboxRetention, limit)
+		}},
+	).RunOnce(ctx)
+	log.Info("pruning finished", map[string]any{"job": "pruning", "rows": n})
+	return n, err
+}
+
+// refusePublish is the publisher of a runner that only prunes.
+type refusePublish struct{}
+
+var errPruneOnly = errors.New("the pruning runner publishes nothing")
+
+func (refusePublish) Publish(context.Context, events.Envelope[json.RawMessage]) error {
+	return errPruneOnly
+}
+func (refusePublish) PublishBatch(context.Context, []events.Envelope[json.RawMessage]) error {
+	return errPruneOnly
 }

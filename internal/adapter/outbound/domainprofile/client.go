@@ -48,12 +48,13 @@ func pinnedKey(tenant uuid.UUID, version string) string {
 	return "tnd:profile:" + tenant.String() + ":tender:" + version
 }
 
-func latestKey(tenant uuid.UUID) string { return "tnd:profile:" + tenant.String() + ":tender:current" }
+// LatestKey is the cache key of a tenant's latest tender profile (§11.3).
+func LatestKey(tenant uuid.UUID) string { return "tnd:profile:" + tenant.String() + ":tender:current" }
 
 // Latest serves the cached latest profile within its soft time to live, asks with
 // held_version after it, and serves the cache through a peer outage until the hard time to live.
 func (c *Client) Latest(ctx context.Context, tenantID uuid.UUID) (profile.Profile, error) {
-	key := latestKey(tenantID)
+	key := LatestKey(tenantID)
 	var held *latest
 	if raw, ok := c.cache.Get(ctx, key); ok {
 		var l latest
@@ -115,7 +116,7 @@ func (c *Client) Invalidate(ctx context.Context, tenantID *uuid.UUID) {
 	if tenantID == nil {
 		return
 	}
-	c.cache.Delete(ctx, latestKey(*tenantID))
+	c.cache.Delete(ctx, LatestKey(*tenantID))
 }
 
 func (c *Client) storeLatest(ctx context.Context, key string, l latest) {

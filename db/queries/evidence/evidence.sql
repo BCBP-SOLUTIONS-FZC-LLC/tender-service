@@ -43,3 +43,11 @@ LIMIT sqlc.arg(page_size);
 -- name: GetChainHead :one
 SELECT last_seq, last_hash FROM chain_head
 WHERE tenant_id = sqlc.arg(tenant_id) AND chain_key = sqlc.arg(chain_key);
+
+-- name: DeleteOldIntegrityChecks :execrows
+-- Pruning job (§15.2), retention purge role across tenants: checks older than 13 months that found no break.
+DELETE FROM integrity_check
+WHERE id IN (
+  SELECT id FROM integrity_check
+  WHERE finished_at < now() - interval '13 months' AND result IS DISTINCT FROM 'broken'
+  LIMIT sqlc.arg(batch_limit));

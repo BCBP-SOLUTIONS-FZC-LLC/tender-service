@@ -101,3 +101,12 @@ func timestamp(t *time.Time) pgtype.Timestamptz {
 	}
 	return pgtype.Timestamptz{Time: *t, Valid: true}
 }
+
+// DeleteExpired removes up to limit expired keys in the caller's transaction (§15.2 pruning).
+func (s *Store) DeleteExpired(ctx context.Context, limit int) (int64, error) {
+	tx, ok := postgres.TxFrom(ctx)
+	if !ok {
+		return 0, postgres.ErrNoTx
+	}
+	return sqlcgen.New(tx).DeleteExpiredIdempotencyKeys(ctx, int32(limit)) //nolint:gosec // a configured batch size
+}

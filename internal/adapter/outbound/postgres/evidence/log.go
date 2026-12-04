@@ -122,3 +122,13 @@ func optionalUUID(id *uuid.UUID) pgtype.UUID {
 	}
 	return pgtype.UUID{Bytes: *id, Valid: true}
 }
+
+// DeleteOldIntegrityChecks removes up to limit checks older than 13 months that found no break, in the
+// caller's transaction (§15.2 pruning).
+func (l *Log) DeleteOldIntegrityChecks(ctx context.Context, limit int) (int64, error) {
+	tx, ok := postgres.TxFrom(ctx)
+	if !ok {
+		return 0, postgres.ErrNoTx
+	}
+	return sqlcgen.New(tx).DeleteOldIntegrityChecks(ctx, int32(limit)) //nolint:gosec // a configured batch size
+}

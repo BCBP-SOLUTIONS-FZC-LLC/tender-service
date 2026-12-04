@@ -97,7 +97,7 @@ func TestLatest(t *testing.T) {
 	assert.Equal(t, "v1", p.Version)
 	assert.True(t, p.HasRole("itt"))
 	assert.Equal(t, []string{""}, stub.queries, "no cached version, so no held_version")
-	assert.Equal(t, hardTTL, fake.ttl[latestKey(tenant)])
+	assert.Equal(t, hardTTL, fake.ttl[LatestKey(tenant)])
 
 	_, err = c.Latest(ctx, tenant)
 	require.NoError(t, err)
@@ -236,10 +236,10 @@ func TestInvalidate(t *testing.T) {
 	require.NoError(t, err)
 
 	c.Invalidate(ctx, nil)
-	assert.Contains(t, fake.store, latestKey(tenant), "an event with no tenant is not scanned for")
+	assert.Contains(t, fake.store, LatestKey(tenant), "an event with no tenant is not scanned for")
 
 	c.Invalidate(ctx, &tenant)
-	assert.NotContains(t, fake.store, latestKey(tenant))
+	assert.NotContains(t, fake.store, LatestKey(tenant))
 	assert.Contains(t, fake.store, pinnedKey(tenant, "v1"), "a pinned key is not deleted (§11.3)")
 
 	_, err = c.Latest(ctx, tenant)

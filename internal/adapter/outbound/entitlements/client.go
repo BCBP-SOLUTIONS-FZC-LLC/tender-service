@@ -68,7 +68,7 @@ func (a answer) entitlements() port.Entitlements {
 // the held answer while one background read under the lock renews it; after that it reads again. A failed
 // read serves the last good answer for ten minutes after it was fetched.
 func (c *Client) Get(ctx context.Context, tenantID uuid.UUID) (port.Entitlements, error) {
-	key := keyPrefix + tenantID.String()
+	key := Key(tenantID)
 	var held *cached
 	if raw, ok := c.cache.Get(ctx, key); ok {
 		var h cached
@@ -114,5 +114,8 @@ func (c *Client) read(ctx context.Context, tenantID uuid.UUID, key string, now t
 }
 
 func (c *Client) Invalidate(ctx context.Context, tenantID uuid.UUID) {
-	c.cache.Delete(ctx, keyPrefix+tenantID.String())
+	c.cache.Delete(ctx, Key(tenantID))
 }
+
+// Key is the cache key of a tenant's answer, tnd:ent:{tenant} (§11.5).
+func Key(tenantID uuid.UUID) string { return keyPrefix + tenantID.String() }

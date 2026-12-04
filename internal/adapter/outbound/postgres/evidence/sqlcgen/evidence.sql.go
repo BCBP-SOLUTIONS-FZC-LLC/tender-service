@@ -14,6 +14,23 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deleteOldIntegrityChecks = `-- name: DeleteOldIntegrityChecks :execrows
+DELETE FROM integrity_check
+WHERE id IN (
+  SELECT id FROM integrity_check
+  WHERE finished_at < now() - interval '13 months' AND result IS DISTINCT FROM 'broken'
+  LIMIT $1)
+`
+
+// Pruning job (§15.2), retention purge role across tenants: checks older than 13 months that found no break.
+func (q *Queries) DeleteOldIntegrityChecks(ctx context.Context, batchLimit int32) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOldIntegrityChecks, batchLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getChainHead = `-- name: GetChainHead :one
 SELECT last_seq, last_hash FROM chain_head
 WHERE tenant_id = $1 AND chain_key = $2

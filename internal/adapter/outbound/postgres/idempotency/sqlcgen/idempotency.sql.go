@@ -44,6 +44,24 @@ func (q *Queries) CompleteIdempotencyKey(ctx context.Context, arg CompleteIdempo
 	return result.RowsAffected(), nil
 }
 
+const deleteExpiredIdempotencyKeys = `-- name: DeleteExpiredIdempotencyKeys :execrows
+DELETE FROM idempotency_key k
+WHERE (k.tenant_id, k.idempotency_key) IN (
+  SELECT tenant_id, idempotency_key FROM idempotency_key
+  WHERE expires_at < now() AND NOT (result_type IS NOT DISTINCT FROM 'connector_submission' AND response_status IS NULL)
+  LIMIT $1)
+`
+
+// Pruning job (§15.2), retention purge role across tenants. A connector submission with no response stays
+// until its terminal-failure record exists.
+func (q *Queries) DeleteExpiredIdempotencyKeys(ctx context.Context, batchLimit int32) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredIdempotencyKeys, batchLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getIdempotencyKeyForUpdate = `-- name: GetIdempotencyKeyForUpdate :one
 SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version
 FROM idempotency_key

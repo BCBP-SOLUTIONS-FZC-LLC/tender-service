@@ -30,3 +30,12 @@ SET response_status = sqlc.arg(response_status), result_type = sqlc.narg(result_
     result_id = sqlc.narg(result_id), lease_until = NULL, pending_protected = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key)
   AND response_status IS NULL;
+
+-- name: DeleteExpiredIdempotencyKeys :execrows
+-- Pruning job (§15.2), retention purge role across tenants. A connector submission with no response stays
+-- until its terminal-failure record exists.
+DELETE FROM idempotency_key k
+WHERE (k.tenant_id, k.idempotency_key) IN (
+  SELECT tenant_id, idempotency_key FROM idempotency_key
+  WHERE expires_at < now() AND NOT (result_type IS NOT DISTINCT FROM 'connector_submission' AND response_status IS NULL)
+  LIMIT sqlc.arg(batch_limit));
