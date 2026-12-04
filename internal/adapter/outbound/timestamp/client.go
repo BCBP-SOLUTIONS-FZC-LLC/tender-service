@@ -21,7 +21,10 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
-var _ port.Timestamps = (*Client)(nil)
+var (
+	_ port.Timestamps = (*Client)(nil)
+	_ port.Anchors    = (*Client)(nil)
+)
 
 type Client struct {
 	peer    *peer.Client
@@ -36,13 +39,37 @@ func New(p *peer.Client, roots *x509.CertPool, timeout time.Duration) *Client {
 // Stamp obtains a timestamp token over the SHA-256 of the signature value and returns the token and its time.
 func (c *Client) Stamp(ctx context.Context, signature []byte) ([]byte, time.Time, error) {
 	digest := sha256.Sum256(signature)
+	ts, err := c.stamp(ctx, digest[:])
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	return ts.RawToken, ts.Time, nil
+}
+
+// Anchor obtains a timestamp token whose message imprint is the digest itself, as a tenant checkpoint's anchor
+// needs (LLD §3.9).
+func (c *Client) Anchor(ctx context.Context, digest []byte) (port.Anchor, error) {
+	if len(digest) != sha256.Size {
+		return port.Anchor{}, unavailable(errors.New("anchor digest is not a SHA-256 value"))
+	}
+	ts, err := c.stamp(ctx, digest)
+	if err != nil {
+		return port.Anchor{}, err
+	}
+	if ts.SerialNumber == nil {
+		return port.Anchor{}, unavailable(errors.New("timestamp token has no serial number"))
+	}
+	return port.Anchor{Token: ts.RawToken, Serial: ts.SerialNumber.String(), At: ts.Time}, nil
+}
+
+func (c *Client) stamp(ctx context.Context, digest []byte) (*tsp.Timestamp, error) {
 	nonce, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 64))
 	if err != nil {
-		return nil, time.Time{}, unavailable(err)
+		return nil, unavailable(err)
 	}
-	query, err := (&tsp.Request{HashAlgorithm: crypto.SHA256, HashedMessage: digest[:], Certificates: true, Nonce: nonce}).Marshal()
+	query, err := (&tsp.Request{HashAlgorithm: crypto.SHA256, HashedMessage: digest, Certificates: true, Nonce: nonce}).Marshal()
 	if err != nil {
-		return nil, time.Time{}, unavailable(err)
+		return nil, unavailable(err)
 	}
 	var reply []byte
 	err = c.peer.Do(ctx, peer.Call{
@@ -50,17 +77,17 @@ func (c *Client) Stamp(ctx context.Context, signature []byte) ([]byte, time.Time
 		Body: peer.Raw{Type: "application/timestamp-query", Data: query}, Response: &reply,
 	})
 	if err != nil {
-		return nil, time.Time{}, unavailable(err)
+		return nil, unavailable(err)
 	}
 	ts, err := tsp.ParseResponse(reply)
 	if err != nil {
-		return nil, time.Time{}, unavailable(err)
+		return nil, unavailable(err)
 	}
 	switch {
-	case ts.HashAlgorithm != crypto.SHA256 || !bytes.Equal(ts.HashedMessage, digest[:]):
-		return nil, time.Time{}, unavailable(errors.New("timestamp imprint differs from the request"))
+	case ts.HashAlgorithm != crypto.SHA256 || !bytes.Equal(ts.HashedMessage, digest):
+		return nil, unavailable(errors.New("timestamp imprint differs from the request"))
 	case ts.Nonce == nil || ts.Nonce.Cmp(nonce) != 0:
-		return nil, time.Time{}, unavailable(errors.New("timestamp nonce differs from the request"))
+		return nil, unavailable(errors.New("timestamp nonce differs from the request"))
 	}
 	p7, err := pkcs7.Parse(ts.RawToken)
 	if err == nil {
@@ -69,9 +96,9 @@ func (c *Client) Stamp(ctx context.Context, signature []byte) ([]byte, time.Time
 		})
 	}
 	if err != nil {
-		return nil, time.Time{}, unavailable(err)
+		return nil, unavailable(err)
 	}
-	return ts.RawToken, ts.Time, nil
+	return ts, nil
 }
 
 func unavailable(err error) error {

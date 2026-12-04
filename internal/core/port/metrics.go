@@ -16,6 +16,12 @@ type Metrics interface {
 	IdempotencyOutcome(result string)
 	InboundUnmatched(eventType string)
 	InboundUnknownType(queue, eventType string)
+	// ChainVerificationBroken sets the broken chains a verification run found; run is daily or full (§13.4).
+	ChainVerificationBroken(run string, broken int)
+	// CheckpointAnchor counts a tenant checkpoint's anchor by outcome, success or error (§13.4).
+	CheckpointAnchor(outcome string)
+	// EvidenceDefaultPartitionRows sets the rows found in the default partition of the evidence log (§13.4).
+	EvidenceDefaultPartitionRows(rows int)
 	// JobRun records one pass of a loop or one CronJob run under name.
 	JobRun(name string, r JobRun)
 }
@@ -58,3 +64,7 @@ func (NopMetrics) IdempotencyOutcome(string)         {}
 func (NopMetrics) InboundUnmatched(string)           {}
 func (NopMetrics) InboundUnknownType(string, string) {}
 func (NopMetrics) JobRun(string, JobRun)             {}
+
+func (NopMetrics) ChainVerificationBroken(string, int) {}
+func (NopMetrics) CheckpointAnchor(string)             {}
+func (NopMetrics) EvidenceDefaultPartitionRows(int)    {}

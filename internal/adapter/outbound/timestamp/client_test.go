@@ -146,3 +146,27 @@ func TestStampRefusals(t *testing.T) {
 		})
 	}
 }
+
+func TestAnchorTimestampsTheDigestItself(t *testing.T) {
+	a := newAuthority(t)
+	digest := sha256.Sum256([]byte("heads"))
+	got, err := a.client(t, a.root).Anchor(context.Background(), digest[:])
+	require.NoError(t, err)
+	assert.WithinDuration(t, time.Now(), got.At, time.Minute)
+	parsed, err := tsp.Parse(got.Token)
+	require.NoError(t, err)
+	assert.Equal(t, parsed.SerialNumber.String(), got.Serial, "the anchor reference is the token's serial number")
+	assert.NotEmpty(t, got.Serial)
+	assert.Equal(t, digest[:], parsed.HashedMessage, "the imprint is the digest, so the token anchors the heads hash itself (§3.9)")
+}
+
+func TestAnchorRefusals(t *testing.T) {
+	a := newAuthority(t)
+	a.refuse = true
+	_, err := a.client(t, a.root).Anchor(context.Background(), make([]byte, 32))
+	assert.Equal(t, errcode.TimestampUnavailable, codeOf(t, err), "§16.17 rules 1 to 4")
+
+	b := newAuthority(t)
+	_, err = b.client(t, b.root).Anchor(context.Background(), []byte("short"))
+	assert.Equal(t, errcode.TimestampUnavailable, codeOf(t, err), "a digest that is not 32 bytes is refused")
+}

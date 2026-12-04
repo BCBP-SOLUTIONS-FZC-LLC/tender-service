@@ -53,6 +53,30 @@ func (mr *MockMetricsMockRecorder) ArchiveExpansion(result any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ArchiveExpansion", reflect.TypeOf((*MockMetrics)(nil).ArchiveExpansion), result)
 }
 
+// ChainVerificationBroken mocks base method.
+func (m *MockMetrics) ChainVerificationBroken(run string, broken int) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ChainVerificationBroken", run, broken)
+}
+
+// ChainVerificationBroken indicates an expected call of ChainVerificationBroken.
+func (mr *MockMetricsMockRecorder) ChainVerificationBroken(run, broken any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ChainVerificationBroken", reflect.TypeOf((*MockMetrics)(nil).ChainVerificationBroken), run, broken)
+}
+
+// CheckpointAnchor mocks base method.
+func (m *MockMetrics) CheckpointAnchor(outcome string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "CheckpointAnchor", outcome)
+}
+
+// CheckpointAnchor indicates an expected call of CheckpointAnchor.
+func (mr *MockMetricsMockRecorder) CheckpointAnchor(outcome any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckpointAnchor", reflect.TypeOf((*MockMetrics)(nil).CheckpointAnchor), outcome)
+}
+
 // DocumentRecorded mocks base method.
 func (m *MockMetrics) DocumentRecorded(d time.Duration) {
 	m.ctrl.T.Helper()
@@ -75,6 +99,18 @@ func (m *MockMetrics) EvidenceAppend(chain string) {
 func (mr *MockMetricsMockRecorder) EvidenceAppend(chain any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EvidenceAppend", reflect.TypeOf((*MockMetrics)(nil).EvidenceAppend), chain)
+}
+
+// EvidenceDefaultPartitionRows mocks base method.
+func (m *MockMetrics) EvidenceDefaultPartitionRows(rows int) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "EvidenceDefaultPartitionRows", rows)
+}
+
+// EvidenceDefaultPartitionRows indicates an expected call of EvidenceDefaultPartitionRows.
+func (mr *MockMetricsMockRecorder) EvidenceDefaultPartitionRows(rows any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EvidenceDefaultPartitionRows", reflect.TypeOf((*MockMetrics)(nil).EvidenceDefaultPartitionRows), rows)
 }
 
 // ExtractionCall mocks base method.

@@ -6,6 +6,9 @@ DROP TRIGGER IF EXISTS counterparty_response_immutable ON counterparty_response;
 DROP FUNCTION IF EXISTS counterparty_response_guard();
 ALTER TABLE IF EXISTS counterparty_response DROP COLUMN IF EXISTS workflow_completion;
 
+-- Default partition row count: reverses the function and its grant.
+DROP FUNCTION IF EXISTS evidence_default_partition_rows();
+
 -- 000006_claim_grants: reverses the up migration.
 
 REVOKE UPDATE (job_lease_until) ON automation_run FROM tender_system;
