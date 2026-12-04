@@ -166,10 +166,12 @@ func (e *subEnv) open(t *testing.T, r sealing.Submission) map[string]any {
 	require.NoError(t, err)
 	assert.Equal(t, "wrapped-key", meta["wrapped-data-key"])
 	assert.Equal(t, e.tender.String(), meta["tender-id"], "the object names its Tender (§7.4.15 step 14)")
-	sum := sha256.Sum256(raw)
-	assert.Equal(t, hex.EncodeToString(sum[:]), r.SealedHash, "the hash is that of the stored object (step 15)")
+	stored := sha256.Sum256(raw)
+	assert.Equal(t, hex.EncodeToString(stored[:]), meta["stored-hash"], "the object carries the hash of its stored bytes")
 	plain, err := io.ReadAll(domenvelope.NewDecryptReader(subKey, bytes.NewReader(raw)))
 	require.NoError(t, err)
+	sum := sha256.Sum256(plain)
+	assert.Equal(t, hex.EncodeToString(sum[:]), r.SealedHash, "the hash is that of the unencrypted record (TS-Q60)")
 	var obj struct {
 		Record       map[string]any `json:"record"`
 		RecordSHA256 string         `json:"record_sha256"`
@@ -496,14 +498,15 @@ func TestRecordReusesTheObjectOfALostAttempt(t *testing.T) {
 	id := uuid.NewSHA1(e.id.TenantID, []byte("submission:lost"))
 	key := "tenants/" + e.id.TenantID.String() + "/submissions/" + id.String() + "/record.json"
 	stored := []byte("sealed by an attempt that lost its lease")
+	plainSum := sha256.Sum256([]byte("the record before encryption"))
+	plainHash := hex.EncodeToString(plainSum[:])
 	require.NoError(t, e.sealed.PutSealed(context.Background(), key, stored, time.Now().AddDate(10, 0, 0),
-		map[string]string{"key-version": "5", "sealed-at": "2026-12-04T09:00:00Z"}))
+		map[string]string{"key-version": "5", "sealed-at": "2026-12-04T09:00:00Z", "sealed-hash": plainHash}))
 
 	got, _, err := e.record("lost", body)
 	require.NoError(t, err)
 	assert.Equal(t, id, got.ID, "the record id is the key's, so a repeat finds the object")
-	sum := sha256.Sum256(stored)
-	assert.Equal(t, hex.EncodeToString(sum[:]), got.SealedHash, "the stored object is reused with its own hash (§7.4.15 step 14)")
+	assert.Equal(t, plainHash, got.SealedHash, "the stored object is reused with the plaintext hash its metadata carries (§7.4.15 step 14)")
 	assert.Equal(t, 5, got.SealKeyVersion)
 	assert.Len(t, e.sealed.objects, 1)
 }

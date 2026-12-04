@@ -507,8 +507,10 @@ func (s *Submissions) store(ctx context.Context, id identity.Identity, p prepare
 	if err != nil {
 		return stored{}, errcode.Wrap(errcode.EncryptionUnavailable, "", err)
 	}
+	plainSum, storedSum := sha256.Sum256(body), sha256.Sum256(ciphertext)
+	plainHash := hex.EncodeToString(plainSum[:])
 	meta := map[string]string{metaWrappedKey: wrapped, metaTenderID: p.tenderID.String(), metaKeyVersion: strconv.Itoa(seal.KeyVersion),
-		metaSealedAt: seal.SealedAt.UTC().Format(time.RFC3339Nano)}
+		metaSealedAt: seal.SealedAt.UTC().Format(time.RFC3339Nano), metaSealedHash: plainHash, metaStoredHash: hex.EncodeToString(storedSum[:])}
 	retain := p.body.SentAt.AddDate(s.d.LockYears, 0, 0)
 	err = s.d.Sealed.PutSealed(ctx, p.objectKey, ciphertext, retain, meta)
 	if errors.Is(err, port.ErrObjectExists) {
@@ -518,8 +520,7 @@ func (s *Submissions) store(ctx context.Context, id identity.Identity, p prepare
 	if err != nil {
 		return stored{}, objectStoreError(err)
 	}
-	sum := sha256.Sum256(ciphertext)
-	return stored{hash: hex.EncodeToString(sum[:]), keyVersion: seal.KeyVersion, sealedAt: seal.SealedAt}, nil
+	return stored{hash: plainHash, keyVersion: seal.KeyVersion, sealedAt: seal.SealedAt}, nil
 }
 
 func objectStoreError(err error) error {
@@ -529,10 +530,9 @@ func objectStoreError(err error) error {
 	return errcode.Wrap(errcode.ObjectStoreUnavailable, "", err)
 }
 
-// reuse reads the object an earlier attempt stored: its hash comes from its bytes, its key version and time from its
-// metadata.
+// reuse reads the facts of the object an earlier attempt stored back from its metadata.
 func (s *Submissions) reuse(ctx context.Context, objectKey string) (stored, bool, error) {
-	body, meta, err := s.d.Sealed.GetSealed(ctx, objectKey)
+	_, meta, err := s.d.Sealed.GetSealed(ctx, objectKey)
 	if errors.Is(err, port.ErrObjectMissing) {
 		return stored{}, false, nil
 	}
@@ -541,11 +541,11 @@ func (s *Submissions) reuse(ctx context.Context, objectKey string) (stored, bool
 	}
 	version, verr := strconv.Atoi(meta[metaKeyVersion])
 	at, terr := time.Parse(time.RFC3339Nano, meta[metaSealedAt])
-	if verr != nil || terr != nil {
-		return stored{}, false, errcode.Wrap(errcode.InternalError, "", fmt.Errorf("sealed record %s has no key version or time", objectKey))
+	hash := meta[metaSealedHash]
+	if verr != nil || terr != nil || hash == "" {
+		return stored{}, false, errcode.Wrap(errcode.InternalError, "", fmt.Errorf("sealed record %s has no key version, time or hash", objectKey))
 	}
-	sum := sha256.Sum256(body)
-	return stored{hash: hex.EncodeToString(sum[:]), keyVersion: version, sealedAt: at}, true, nil
+	return stored{hash: hash, keyVersion: version, sealedAt: at}, true, nil
 }
 
 // effect writes the record in the transaction: the record, its evidence entry and event, the moves of its kind, the issue

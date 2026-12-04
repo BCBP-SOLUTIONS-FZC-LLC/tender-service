@@ -245,6 +245,11 @@ func TestDeliverableApprovalSealsTheArtifactAndAdvancesTheWorkflow(t *testing.T)
 	require.NoError(t, err, "a retry reuses the sealed object and completes the step (§7.4.13 step 6)")
 	assert.False(t, replayed)
 	assert.Equal(t, 1, e.sealed.puts, "no second put")
+	object := e.sealed.objects[sealing.SealedKey(e.id.TenantID, e.artifact)]
+	stored := sha256.Sum256(object.body)
+	assert.Equal(t, hex.EncodeToString(stored[:]), object.meta["stored-hash"], "the object carries the hash of its stored bytes (TS-Q60)")
+	assert.Equal(t, *got.Artifact.SealedHash, object.meta["sealed-hash"])
+	assert.NotEqual(t, object.meta["stored-hash"], *got.Artifact.SealedHash, "the sealed hash is that of the plaintext, not the stored bytes")
 	assert.Equal(t, sealing.ArtifactSealed, got.Artifact.State)
 	require.NotNil(t, got.Artifact.SealedHash)
 	assert.Equal(t, e.signer().UserID, *got.Artifact.ApproverID)
@@ -423,6 +428,10 @@ func TestApprovalOfANativeFileLocksTheFileBesideTheSeal(t *testing.T) {
 	locked, ok := e.sealed.objects[sealing.EmbeddedKey(e.id.TenantID, e.artifact)]
 	require.True(t, ok, "the native file is stored under object lock beside the sealed wrapper (§7.4.13 step 14)")
 	assert.Equal(t, hash, locked.meta["embedded-file-hash"])
-	assert.Contains(t, e.sealed.objects, sealing.SealedKey(e.id.TenantID, e.artifact))
+	wrapper := e.sealed.objects[sealing.SealedKey(e.id.TenantID, e.artifact)]
+	for _, o := range []sealedObject{locked, wrapper} {
+		stored := sha256.Sum256(o.body)
+		assert.Equal(t, hex.EncodeToString(stored[:]), o.meta["stored-hash"], "each object carries the hash of its own stored bytes (TS-Q60)")
+	}
 	assert.Equal(t, 2, e.sealed.puts)
 }

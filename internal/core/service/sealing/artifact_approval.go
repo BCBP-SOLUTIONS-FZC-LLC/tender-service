@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,6 +44,7 @@ const (
 	metaDepartment   = "department"
 	metaKeyVersion   = "key-version"
 	metaSealedHash   = "sealed-hash"
+	metaStoredHash   = "stored-hash"
 	metaSealedAt     = "sealed-at"
 	metaEmbeddedHash = "embedded-file-hash"
 )
@@ -322,11 +324,15 @@ func (s *ArtifactService) build(ctx context.Context, id identity.Identity, r rea
 }
 
 // put encrypts the bytes under the data key and stores them under object lock; an existing object is the seal pending.
+// The object's metadata carries the hash of its stored bytes for the durability reconciler.
 func (s *ArtifactService) put(ctx context.Context, key string, dataKey, plain []byte, retain time.Time, meta map[string]string) error {
 	object, err := envelope.SealAll(dataKey, plain)
 	if err != nil {
 		return errcode.Wrap(errcode.EncryptionUnavailable, "", err)
 	}
+	stored := sha256.Sum256(object)
+	meta = maps.Clone(meta)
+	meta[metaStoredHash] = hex.EncodeToString(stored[:])
 	err = s.d.Sealed.PutSealed(ctx, key, object, retain, meta)
 	if errors.Is(err, port.ErrObjectExists) {
 		return errcode.New(errcode.ArtifactSealPending, "")
