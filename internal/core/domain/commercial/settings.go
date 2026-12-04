@@ -1,0 +1,315 @@
+package commercial
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math"
+	"math/big"
+	"regexp"
+	"slices"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/gowebpki/jcs"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+)
+
+// ApprovalLimit is the tenant setting the Sealing module reads when it makes a decision's approval slots (§2.18.9).
+type ApprovalLimit = sealing.ApprovalLimit
+
+// DecisionKind is the kind of decision a limit names.
+type DecisionKind = sealing.DecisionKind
+
+// The settings the tenant chain's entries name (§2.18.13 step 13).
+const (
+	SettingTwoPersonRule                = "two_person_rule"
+	SettingHandoverHoldDays             = "handover_hold_days"
+	SettingDeletedDocumentRetentionDays = "deleted_document_retention_days"
+	SettingRecordRetentionYears         = "record_retention_years"
+	SettingWonReviewDays                = "won_review_days"
+	SettingDeadlineWarningDays          = "deadline_warning_days"
+	SettingApprovalLimits               = "approval_limits"
+	SettingContractPositions            = "contract_positions"
+)
+
+// EntrySettingChanged is the tenant-chain entry of a changed setting.
+const EntrySettingChanged = "TenantSettingChanged"
+
+func init() {
+	evidence.RegisterShape(EntrySettingChanged, "setting", "record_version", "value_sha256")
+}
+
+// Limits of the lists and the position directions (§7.6.14).
+const (
+	MaxApprovalLimits    = 100
+	MaxContractPositions = 200
+	DirectionAtMost      = "at_most"
+	DirectionAtLeast     = "at_least"
+	maxFieldKey          = 200
+	maxUnit              = 30
+)
+
+// ContractPosition is one standard contract position: a Key Tender Information field that carries risk, the bound a
+// term within which complies and an optional looser bound a term within which is a deviation the contract review may
+// accept (§2.18.8 steps 1 to 5). The Risk Profile reads this JSON shape from the settings row.
+type ContractPosition struct {
+	FieldKey      string   `json:"field_key"`
+	Direction     string   `json:"direction"`
+	AcceptedBound float64  `json:"accepted_bound"`
+	FallbackBound *float64 `json:"fallback_bound,omitempty"`
+	Unit          *string  `json:"unit,omitempty"`
+}
+
+// Settings is the tenant's settings row (§3.8).
+type Settings struct {
+	TenantID                     uuid.UUID
+	TwoPersonRule                bool
+	ApprovalLimits               []ApprovalLimit
+	ContractPositions            []ContractPosition
+	HandoverHoldDays             int
+	DeletedDocumentRetentionDays int
+	RecordRetentionYears         int
+	WonReviewDays                int
+	DeadlineWarningDays          []int
+	RecordVersion                int64
+	UpdatedAt                    time.Time
+}
+
+// SettingsPatch is the scalar part of an update: each field present replaces the stored one (§5.2.6.7.2).
+type SettingsPatch struct {
+	TwoPersonRule                *bool  `json:"two_person_rule"`
+	HandoverHoldDays             *int   `json:"handover_hold_days"`
+	DeletedDocumentRetentionDays *int   `json:"deleted_document_retention_days"`
+	RecordRetentionYears         *int   `json:"record_retention_years"`
+	WonReviewDays                *int   `json:"won_review_days"`
+	DeadlineWarningDays          *[]int `json:"deadline_warning_days"`
+}
+
+// outside refuses a value that is not a whole number from 1 to hi.
+func outside(v *int, hi int, field string) *errcode.FieldError {
+	if v == nil || (*v >= 1 && *v <= hi) {
+		return nil
+	}
+	return &errcode.FieldError{Field: field, Message: fmt.Sprintf("is not between 1 and %d", hi)}
+}
+
+// Check names the fields the ranges of §7.6.14 steps 4 and 5 refuse.
+func (p SettingsPatch) Check() []errcode.FieldError {
+	var bad []errcode.FieldError
+	for _, f := range []*errcode.FieldError{
+		outside(p.HandoverHoldDays, 365, SettingHandoverHoldDays),
+		outside(p.DeletedDocumentRetentionDays, 3650, SettingDeletedDocumentRetentionDays),
+		outside(p.RecordRetentionYears, 50, SettingRecordRetentionYears),
+		outside(p.WonReviewDays, 3650, SettingWonReviewDays),
+	} {
+		if f != nil {
+			bad = append(bad, *f)
+		}
+	}
+	if d := p.DeadlineWarningDays; d != nil {
+		distinct := make(map[int]bool, len(*d))
+		inRange := true
+		for _, v := range *d {
+			distinct[v] = true
+			inRange = inRange && v >= 1 && v <= 90
+		}
+		if len(*d) < 1 || len(*d) > 5 || !inRange || len(distinct) != len(*d) {
+			bad = append(bad, errcode.FieldError{Field: SettingDeadlineWarningDays, Message: "is one to five distinct whole days, each from 1 to 90"})
+		}
+	}
+	return bad
+}
+
+// Changed names, in a fixed order, the settings the patch gives another value than the stored one.
+func (p SettingsPatch) Changed(cur Settings) []string {
+	var out []string
+	if p.TwoPersonRule != nil && *p.TwoPersonRule != cur.TwoPersonRule {
+		out = append(out, SettingTwoPersonRule)
+	}
+	for _, s := range []struct {
+		name string
+		new  *int
+		cur  int
+	}{
+		{SettingHandoverHoldDays, p.HandoverHoldDays, cur.HandoverHoldDays},
+		{SettingDeletedDocumentRetentionDays, p.DeletedDocumentRetentionDays, cur.DeletedDocumentRetentionDays},
+		{SettingRecordRetentionYears, p.RecordRetentionYears, cur.RecordRetentionYears},
+		{SettingWonReviewDays, p.WonReviewDays, cur.WonReviewDays},
+	} {
+		if s.new != nil && *s.new != s.cur {
+			out = append(out, s.name)
+		}
+	}
+	if p.DeadlineWarningDays != nil && !slices.Equal(*p.DeadlineWarningDays, cur.DeadlineWarningDays) {
+		out = append(out, SettingDeadlineWarningDays)
+	}
+	return out
+}
+
+func orElse[T any](v *T, old T) T {
+	if v == nil {
+		return old
+	}
+	return *v
+}
+
+// Apply returns the settings with the patch's fields written over them.
+func (p SettingsPatch) Apply(cur Settings) Settings {
+	cur.TwoPersonRule = orElse(p.TwoPersonRule, cur.TwoPersonRule)
+	cur.HandoverHoldDays = orElse(p.HandoverHoldDays, cur.HandoverHoldDays)
+	cur.DeletedDocumentRetentionDays = orElse(p.DeletedDocumentRetentionDays, cur.DeletedDocumentRetentionDays)
+	cur.RecordRetentionYears = orElse(p.RecordRetentionYears, cur.RecordRetentionYears)
+	cur.WonReviewDays = orElse(p.WonReviewDays, cur.WonReviewDays)
+	cur.DeadlineWarningDays = orElse(p.DeadlineWarningDays, cur.DeadlineWarningDays)
+	return cur
+}
+
+// ValueHash is the SHA-256 of the RFC 8785 form of one setting's value, as TenantSettingChanged records it.
+func (s Settings) ValueHash(setting string) (string, error) {
+	var v any
+	switch setting {
+	case SettingTwoPersonRule:
+		v = s.TwoPersonRule
+	case SettingHandoverHoldDays:
+		v = s.HandoverHoldDays
+	case SettingDeletedDocumentRetentionDays:
+		v = s.DeletedDocumentRetentionDays
+	case SettingRecordRetentionYears:
+		v = s.RecordRetentionYears
+	case SettingWonReviewDays:
+		v = s.WonReviewDays
+	case SettingDeadlineWarningDays:
+		v = s.DeadlineWarningDays
+	case SettingApprovalLimits:
+		v = orEmpty(s.ApprovalLimits)
+	case SettingContractPositions:
+		v = orEmpty(s.ContractPositions)
+	default:
+		return "", fmt.Errorf("unknown setting %q", setting)
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return "", err
+	}
+	canon, err := jcs.Transform(bytes.TrimRight(buf.Bytes(), "\n"))
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(canon)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func orEmpty[T any](l []T) []T {
+	if l == nil {
+		return []T{}
+	}
+	return l
+}
+
+// ChangedFacts is the payload of TenantSettingChanged: the setting, the row's new version and the hash of the new value.
+func ChangedFacts(setting string, recordVersion int64, valueSHA256 string) map[string]any {
+	return map[string]any{"setting": setting, "record_version": recordVersion, "value_sha256": valueSHA256}
+}
+
+var (
+	roleCode = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
+	money    = regexp.MustCompile(`^-?[0-9]{1,16}(\.[0-9]{1,2})?$`)
+)
+
+func limitKind(k sealing.DecisionKind) bool {
+	return k == sealing.KindBid || k == sealing.KindPrice || k == sealing.KindContractAcceptance
+}
+
+// CheckLimits names the fields of an approval-limit list that §7.6.14 steps 6 to 9 refuse.
+func CheckLimits(limits []ApprovalLimit) []errcode.FieldError {
+	if len(limits) > MaxApprovalLimits {
+		return []errcode.FieldError{{Field: "limits", Message: fmt.Sprintf("holds more than %d limits", MaxApprovalLimits)}}
+	}
+	var bad []errcode.FieldError
+	for i, l := range limits {
+		at := func(field, msg string) {
+			name := fmt.Sprintf("limits[%d]", i)
+			if field != "" {
+				name += "." + field
+			}
+			bad = append(bad, errcode.FieldError{Field: name, Message: msg})
+		}
+		if !limitKind(l.DecisionKind) {
+			at("decision_kind", "is not bid, price or contract_acceptance")
+		}
+		if l.MinValue == nil && l.MinRiskScore == nil {
+			at("", "names no minimum value and no minimum risk score")
+		}
+		if l.MinValue != nil && !nonNegativeMoney(*l.MinValue) {
+			at("min_value", "is not a decimal amount of at most two decimals that is not negative")
+		}
+		if s := l.MinRiskScore; s != nil && (math.IsNaN(*s) || *s < 0 || *s > 100) {
+			at("min_risk_score", "is not between 0 and 100")
+		}
+		role, dept := l.ApproverRole != nil, l.ApproverDepartmentID != nil || l.ApproverRoleLevel != nil
+		switch {
+		case role && dept:
+			at("", "names two approvers")
+		case !role && !dept:
+			at("", "names no approver")
+		case role && !roleCode.MatchString(*l.ApproverRole):
+			at("approver_role", "is not 1 to 64 characters of lowercase letters, digits, hyphen and underscore")
+		case dept && (l.ApproverDepartmentID == nil || l.ApproverRoleLevel == nil):
+			at("", "a department approver needs a department and a role level")
+		case dept && !validLevel(*l.ApproverRoleLevel):
+			at("approver_role_level", "is not preparator, reviewer or approver")
+		}
+	}
+	return bad
+}
+
+func validLevel(s string) bool { return s == "preparator" || s == "reviewer" || s == "approver" }
+
+func nonNegativeMoney(s string) bool {
+	if !money.MatchString(s) {
+		return false
+	}
+	r, ok := new(big.Rat).SetString(s)
+	return ok && r.Sign() >= 0
+}
+
+// CheckPositions names the fields of a contract-position list that §7.6.14 step 10 refuses. Whether a field carries
+// risk is the profile's to say, and the service checks it.
+func CheckPositions(positions []ContractPosition) []errcode.FieldError {
+	if len(positions) > MaxContractPositions {
+		return []errcode.FieldError{{Field: "positions", Message: fmt.Sprintf("holds more than %d positions", MaxContractPositions)}}
+	}
+	var bad []errcode.FieldError
+	seen := map[string]bool{}
+	for i, p := range positions {
+		at := func(field, msg string) {
+			bad = append(bad, errcode.FieldError{Field: fmt.Sprintf("positions[%d].%s", i, field), Message: msg})
+		}
+		switch n := utf8.RuneCountInString(p.FieldKey); {
+		case n < 1 || n > maxFieldKey:
+			at("field_key", "is not 1 to 200 characters")
+		case seen[p.FieldKey]:
+			at("field_key", "is named by another position")
+		}
+		seen[p.FieldKey] = true
+		if p.Direction != DirectionAtMost && p.Direction != DirectionAtLeast {
+			at("direction", "is not at_most or at_least")
+		}
+		if p.Unit != nil && utf8.RuneCountInString(*p.Unit) > maxUnit {
+			at("unit", "is longer than 30 characters")
+		}
+		if f := p.FallbackBound; f != nil && ((p.Direction == DirectionAtMost && *f < p.AcceptedBound) || (p.Direction == DirectionAtLeast && *f > p.AcceptedBound)) {
+			at("fallback_bound", "is stricter than the accepted bound")
+		}
+	}
+	return bad
+}

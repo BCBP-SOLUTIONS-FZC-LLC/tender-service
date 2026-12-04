@@ -2,6 +2,7 @@
 package commercial
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/gin-gonic/gin"
@@ -14,12 +15,13 @@ import (
 
 type Services struct {
 	Compliance *svccomm.Compliance
+	Settings   *svccomm.Settings
 }
 
 // Routes lists the module's routes. Nil services still list them, for the spec checks.
 func Routes(s Services) web.Routes {
-	c := &complianceHandlers{svc: s.Compliance}
-	return web.Routes{User: slices.Concat(c.routes())}
+	c, t := &complianceHandlers{svc: s.Compliance}, &settingsHandlers{svc: s.Settings}
+	return web.Routes{User: slices.Concat(c.routes(), t.routes())}
 }
 
 // pathIDs reads the named path parameters; a malformed one answers its not-found code.
@@ -35,4 +37,8 @@ func pathIDs(c *gin.Context, names ...string) ([]uuid.UUID, bool) {
 		out[i] = id
 	}
 	return out, true
+}
+
+func fieldAt(list string, i int, field string) string {
+	return fmt.Sprintf("%s[%d].%s", list, i, field)
 }

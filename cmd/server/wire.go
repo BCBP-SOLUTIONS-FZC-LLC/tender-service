@@ -151,7 +151,10 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	compliance := svccomm.NewCompliance(svccomm.ComplianceDeps{
 		Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Crypto: crypto, Evidence: log, Writes: writes, Log: logger,
 	})
+	settings := svccomm.NewSettings(svccomm.SettingsDeps{
+		Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Departments: departments, Profiles: profiles, Evidence: log,
+	})
 	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs), authoringhttp.Routes(authoring),
 		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions}),
-		commercialhttp.Routes(commercialhttp.Services{Compliance: compliance})), nil
+		commercialhttp.Routes(commercialhttp.Services{Compliance: compliance, Settings: settings})), nil
 }

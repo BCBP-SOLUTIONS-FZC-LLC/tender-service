@@ -179,6 +179,8 @@ deps:
 
   domain_commercial:
     anyVendorDeps: true
+    mayDependOn:
+      - domain_sealing
 
   port_commercial:
     mayDependOn:
