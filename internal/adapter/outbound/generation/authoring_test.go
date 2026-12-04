@@ -150,3 +150,143 @@ func TestDraftStreamsTheFrames(t *testing.T) {
 		assert.Equal(t, "event: draft\ndata: {}\n\n", string(got))
 	}
 }
+
+func TestDraftSendsTheRecipientsAndRefusals(t *testing.T) {
+	dept := uuid.New()
+	var recipients any
+	status, code := http.StatusOK, ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		recipients = body["recipients"]
+		if status != http.StatusOK {
+			problem(w, status, code)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "event: draft\ndata: {}\n\n")
+	}))
+	defer srv.Close()
+	c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
+	open := func(rs []portauth.Recipient) error {
+		body, err := c.Draft(context.Background(), uuid.New(), portauth.Caller{}, portauth.DraftCall{SectionRef: "scope", Key: "k", Recipients: rs})
+		if err == nil {
+			require.NoError(t, body.Close())
+		}
+		return err
+	}
+
+	require.NoError(t, open(nil))
+	assert.Equal(t, []any{}, recipients, "no recipients go as an empty list, never null")
+	require.NoError(t, open([]portauth.Recipient{{Kind: "department", ID: dept}}))
+	assert.Equal(t, []any{map[string]any{"kind": "department", "id": dept.String()}}, recipients)
+
+	status, code = http.StatusRequestEntityTooLarge, "USER_INPUT_OVER_BUDGET"
+	e, ok := errcode.As(open(nil))
+	require.True(t, ok)
+	assert.Equal(t, errcode.UserInputOverBudget, e.Code, "a refused stream opens no body (§16.10)")
+	status, code = http.StatusServiceUnavailable, ""
+	e, ok = errcode.As(open(nil))
+	require.True(t, ok)
+	assert.Equal(t, errcode.LlmUnavailable, e.Code)
+}
+
+func TestRunReadsTheRunState(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/generations/g1" {
+			problem(w, http.StatusNotFound, "GENERATION_NOT_FOUND")
+			return
+		}
+		assert.Equal(t, "iam-system", r.Header.Get("x-user-id"))
+		_, _ = w.Write([]byte(`{"generation_id":"g1","artefact_id":"a1","status":"running","current_stage":"drafting",
+			"failure_reason":null,"outline":{"state":"awaiting_approval","version":3,"sections":[{"ref":"scope","type":"narrative"}]},
+			"progress":{"complete":2,"total":5}}`))
+	}))
+	defer srv.Close()
+	c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
+
+	got, err := c.Run(context.Background(), uuid.New(), "g1")
+	require.NoError(t, err)
+	assert.Equal(t, "g1", got.GenerationID)
+	assert.Equal(t, "a1", got.ArtefactID)
+	assert.Equal(t, "running", got.Status)
+	assert.Equal(t, "awaiting_approval", got.OutlineState)
+	require.NotNil(t, got.OutlineVersion)
+	assert.Equal(t, 3, *got.OutlineVersion)
+	assert.Equal(t, []portauth.OutlineEntry{{Ref: "scope", Type: "narrative"}}, got.OutlineSections)
+	require.NotNil(t, got.Stage)
+	assert.Equal(t, "drafting", *got.Stage)
+	assert.Nil(t, got.Reason)
+	assert.Equal(t, 2, got.SectionsComplete)
+	assert.Equal(t, 5, got.SectionsTotal)
+
+	_, err = c.Run(context.Background(), uuid.New(), "g2")
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.GenerationNotFound, e.Code, "a missing run is its own answer")
+}
+
+func TestCancelRunSendsTheKeyAndMapsRefusals(t *testing.T) {
+	var gotKey, gotPath string
+	status, code := http.StatusAccepted, ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotKey, gotPath = r.Header.Get("Idempotency-Key"), r.URL.Path
+		if status == http.StatusAccepted {
+			w.WriteHeader(status)
+			return
+		}
+		problem(w, status, code)
+	}))
+	defer srv.Close()
+	c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
+	cancel := func() error {
+		return c.CancelRun(context.Background(), uuid.New(), portauth.Caller{UserID: uuid.New()}, "g1", "key-1")
+	}
+
+	require.NoError(t, cancel())
+	assert.Equal(t, "/api/v1/generations/g1/cancel", gotPath)
+	assert.Equal(t, "key-1", gotKey)
+
+	cases := []struct {
+		status int
+		code   string
+		want   errcode.Code
+	}{
+		{http.StatusConflict, "TENDER_CLOSED", errcode.TenderClosed},
+		{http.StatusForbidden, "TENANT_NOT_ACTIVE", errcode.TenantNotActive},
+		{http.StatusUnprocessableEntity, "PACK_UNAVAILABLE", errcode.ProfileUnresolvable},
+		{http.StatusNotFound, "GENERATION_NOT_FOUND", errcode.LlmUnavailable},
+		{http.StatusConflict, "SOMETHING_NEW", errcode.LlmUnavailable},
+	}
+	for _, tc := range cases {
+		status, code = tc.status, tc.code
+		err := cancel()
+		e, ok := errcode.As(err)
+		require.True(t, ok, tc.code)
+		assert.Equal(t, tc.want, e.Code, tc.code)
+	}
+
+	status, code = http.StatusTooManyRequests, "QUOTA_EXHAUSTED"
+	err := cancel()
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.GenerationQuotaExhausted, e.Code)
+	assert.Equal(t, 30*time.Second, e.RetryAfter, "the answer's Retry-After rides on the error")
+	assert.ErrorIs(t, err, portauth.ErrRefused)
+}
+
+func TestSectionVersionAnswersAMissingVersionRead(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/artefacts/a1/sections/scope/versions/3/content" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"content": "Scope text."})
+			return
+		}
+		problem(w, http.StatusNotFound, "ARTEFACT_NOT_FOUND")
+	}))
+	defer srv.Close()
+	c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
+	_, err := c.SectionVersion(context.Background(), uuid.New(), "a1", "scope", "3")
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.GenerationVersionNotFound, e.Code, "the text read, the groundedness read refused")
+}

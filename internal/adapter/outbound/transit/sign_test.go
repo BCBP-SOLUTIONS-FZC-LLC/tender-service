@@ -162,3 +162,86 @@ func TestChainIsReadOncePerKeyVersion(t *testing.T) {
 	_, err := c.Chain(context.Background(), tenant, 3)
 	assert.Equal(t, errcode.SealingUnavailable, codeOf(t, err), "a key version with no chain")
 }
+
+// answeringTransit answers every request with one status and body.
+func answeringTransit(t *testing.T, status int, body string) *Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return signingClient(t, srv.URL)
+}
+
+// unreadableTokenClient cannot log in, because its token file is absent.
+func unreadableTokenClient(t *testing.T) *Client {
+	t.Helper()
+	return New(peer.New("transit", "http://127.0.0.1:1", nil), Config{
+		Mount: "transit", SealingKeyTemplate: "sealing-{tenant_id}", ChainPathTemplate: "secret/data/{tenant_id}",
+		TokenFile: filepath.Join(t.TempDir(), "absent"), Timeout: time.Second,
+	})
+}
+
+func TestSignRefusesAnAnswerWithoutAVersionedSignature(t *testing.T) {
+	for name, signature := range map[string]string{
+		"no vault prefix":      "AAAA",
+		"no separator":         "vault:v2",
+		"version not a number": "vault:vx:AAAA",
+		"version zero":         "vault:v0:AAAA",
+		"signature not base64": "vault:v2:!!",
+		"empty":                "",
+	} {
+		c := answeringTransit(t, http.StatusOK, `{"data":{"signature":"`+signature+`"}}`)
+		sig, version, err := c.Sign(context.Background(), uuid.New(), 0, make([]byte, 32))
+		assert.Equal(t, errcode.SealingUnavailable, codeOf(t, err), name)
+		assert.Nil(t, sig, name)
+		assert.Zero(t, version, name)
+	}
+}
+
+func TestLatestVersionRefusals(t *testing.T) {
+	_, err := answeringTransit(t, http.StatusServiceUnavailable, "").LatestVersion(context.Background(), uuid.New())
+	assert.Equal(t, errcode.SealingUnavailable, codeOf(t, err), "the key service is down")
+
+	latest, err := answeringTransit(t, http.StatusOK, `{"data":{"latest_version":0}}`).LatestVersion(context.Background(), uuid.New())
+	assert.Equal(t, errcode.SealingUnavailable, codeOf(t, err), "a key that names no version")
+	assert.Zero(t, latest)
+}
+
+func TestPublicKeyRefusals(t *testing.T) {
+	_, err := answeringTransit(t, http.StatusServiceUnavailable, "").PublicKey(context.Background(), uuid.New(), 2)
+	assert.Equal(t, errcode.SealingUnavailable, codeOf(t, err), "the key service is down")
+
+	notAKey := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte("not a key")}))
+	body, err := json.Marshal(map[string]any{"data": map[string]any{"keys": map[string]any{"2": map[string]string{"public_key": notAKey}}}})
+	require.NoError(t, err)
+	pub, err := answeringTransit(t, http.StatusOK, string(body)).PublicKey(context.Background(), uuid.New(), 2)
+	assert.Equal(t, errcode.SealingUnavailable, codeOf(t, err), "a PEM block that does not hold a public key")
+	assert.Nil(t, pub)
+}
+
+func TestChainRefusals(t *testing.T) {
+	_, err := answeringTransit(t, http.StatusServiceUnavailable, "").Chain(context.Background(), uuid.New(), 2)
+	assert.Equal(t, errcode.SealingUnavailable, codeOf(t, err), "the KV store is down")
+
+	notACert := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not a certificate")}))
+	body, err := json.Marshal(map[string]any{"data": map[string]any{"data": map[string]string{"2": notACert}}})
+	require.NoError(t, err)
+	c := answeringTransit(t, http.StatusOK, string(body))
+	chain, err := c.Chain(context.Background(), uuid.New(), 2)
+	assert.Equal(t, errcode.SealingUnavailable, codeOf(t, err), "a PEM block that does not hold a certificate")
+	assert.Nil(t, chain)
+	assert.Empty(t, c.chains, "a refused chain is not kept")
+
+	_, err = unreadableTokenClient(t).Chain(context.Background(), uuid.New(), 2)
+	assert.Equal(t, errcode.SealingUnavailable, codeOf(t, err), "no token to read the KV path with")
+}
+
+func TestSealingCallsFailWithoutAToken(t *testing.T) {
+	c := unreadableTokenClient(t)
+	_, _, err := c.Sign(context.Background(), uuid.New(), 0, make([]byte, 32))
+	assert.Equal(t, errcode.SealingUnavailable, codeOf(t, err))
+	_, err = c.LatestVersion(context.Background(), uuid.New())
+	assert.Equal(t, errcode.SealingUnavailable, codeOf(t, err))
+}

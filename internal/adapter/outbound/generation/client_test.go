@@ -78,3 +78,59 @@ func TestReadExtraction(t *testing.T) {
 	ins, _ := info.Field("insurance")
 	assert.Equal(t, documents.OutcomeNoSupport, ins.Outcome)
 }
+
+func TestStartExtractionSendsNoDocumentsAsAnEmptyList(t *testing.T) {
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+	c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
+	require.NoError(t, c.StartExtraction(context.Background(), portdoc.ExtractionCall{TenantID: uuid.New(), TenderID: uuid.New(), IdempotencyKey: "k"}))
+	assert.Equal(t, []any{}, got["document_ids"], "no documents go as an empty list, never null")
+	assert.Equal(t, []any{}, got["recipients"])
+}
+
+func TestStartExtractionRefusals(t *testing.T) {
+	var code string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		problem(w, http.StatusConflict, code)
+	}))
+	defer srv.Close()
+	c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
+	call := portdoc.ExtractionCall{TenantID: uuid.New(), TenderID: uuid.New(), IdempotencyKey: "k"}
+	for answer, want := range map[string]errcode.Code{
+		"TENDER_CLOSED":     errcode.TenderClosed,
+		"TENANT_NOT_ACTIVE": errcode.TenantNotActive,
+		"SOMETHING_NEW":     errcode.InternalError,
+	} {
+		code = answer
+		e, ok := errcode.As(c.StartExtraction(context.Background(), call))
+		require.True(t, ok, answer)
+		assert.Equal(t, want, e.Code, answer)
+	}
+}
+
+func TestReadExtractionKeepsAnExplicitOutcomeAndMapsRefusals(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/artefacts/a1/versions/v2" {
+			problem(w, http.StatusConflict, "TENDER_CLOSED")
+			return
+		}
+		_, _ = w.Write([]byte(`{"fields":{"bid_bond":{"outcome":"conflicting","gap_reason":"no_supporting_evidence"}}}`))
+	}))
+	defer srv.Close()
+	c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
+
+	info, err := c.ReadExtraction(context.Background(), uuid.New(), "a1", "v2")
+	require.NoError(t, err)
+	bond, ok := info.Field("bid_bond")
+	require.True(t, ok)
+	assert.Equal(t, "conflicting", bond.Outcome, "an outcome the subsystem states wins over its gap reason")
+
+	_, err = c.ReadExtraction(context.Background(), uuid.New(), "a2", "v2")
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.TenderClosed, e.Code)
+}
