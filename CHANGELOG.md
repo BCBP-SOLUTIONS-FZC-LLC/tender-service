@@ -82,3 +82,14 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - the sealed record: canonical JSON of the artifact hashes, external inputs, open gaps, unresolved Register items, issuer and proof of delivery, signed and timestamped, encrypted under a transit data key and put once under a compliance-mode lock until `ARTIFACT_LOCK_YEARS` after the sent time; a repeat after a lost lease reuses the stored object;
   - a main offer moves the Active Tender to Submitted and the bid preparation Stage to submitted (the second envelope of a two-envelope pair moves them); an expression of interest and a prequalification move their Stage; a clarification issues the Drafted Register items it names;
   - a phase 1 main offer names no submission package, so the check that tied the package to the offer kinds now allows a package on an offer kind only.
+- Evidence integrity, chain verification:
+  - the `chain_verification` CronJob, which recomputes the chains changed over the last interval and an hour of overlap, and the `chain_verification_full` CronJob, which recomputes every chain; both read 10,000 entries a page, stop at a chain's first bad entry and write one `integrity_check` row per chain and run;
+  - the chain head is read before the entries, so entries appended during the walk never read as a break;
+  - the gauge `..._chain_verification_broken` with `run` `daily` or `full`, set when the run finished or found a break.
+- Evidence integrity, tenant checkpoints:
+  - the `tenant_checkpoint` CronJob, which hashes every chain head of each tenant that has a chain in `chain_key` order (one `chain_key:last_seq:last_hash` line per head), anchors the hash with an RFC 3161 token whose message imprint is the hash itself, and then writes an `integrity_check` row with the hash, the chain count, the token's serial and the token;
+  - a failed anchor writes no row and fails the run after the other tenants, so the last-success time goes stale; `..._checkpoint_anchors_total{outcome}` counts each anchor;
+  - the timestamp client's `Anchor`, which stamps a digest as it is.
+- Evidence integrity, partition maintenance:
+  - the `partition_maintenance` CronJob, which calls `create_evidence_partitions(3)` as the loop role and creates only absent partitions;
+  - the schema function `evidence_default_partition_rows()`, a security-definer count of the default partition's rows that the loop role cannot read through the log's row-level security, and the gauge `..._evidence_default_partition_rows`, which the job sets on each run.

@@ -2927,3 +2927,11 @@ BEGIN
 END $$;
 ALTER TABLE submission_record ADD CONSTRAINT submission_record_package_on_offer
   CHECK (submission_package_id IS NULL OR kind IN ('main_offer', 'revised_offer'));
+
+-- partition_maintenance counts the rows in the default partition (LLD §3.9, §15.2). A partition is reached only
+-- through its parent for every role, and the parent's row-level security hides every tenant from the loop role, so
+-- the schema owner's definer function reads the partition itself, as create_evidence_partitions writes it.
+CREATE FUNCTION evidence_default_partition_rows() RETURNS bigint LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = public, pg_temp AS $$ SELECT count(*) FROM evidence_log_default $$;
+REVOKE EXECUTE ON FUNCTION evidence_default_partition_rows() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION evidence_default_partition_rows() TO tender_loop;

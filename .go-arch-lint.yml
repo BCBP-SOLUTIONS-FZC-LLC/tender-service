@@ -44,6 +44,7 @@ components:
     in:
       - internal/core/service/write
       - internal/core/service/ratelimit
+      - internal/core/service/evidence
 
   # Lifecycle module.
   domain_lifecycle:
