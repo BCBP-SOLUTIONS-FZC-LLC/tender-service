@@ -50,14 +50,19 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - the bid decision's concurrent-Tender limit in a serializable transaction, with the key released on a refusal;
   - the decision list, read and the author's cancellation, and the cancellation of awaiting decisions when a Tender closes;
   - the intake rejection route (`POST /tenders/{id}/rejection`), which seals a reject decision;
-  - decision approvals by further approvers, whose last approval seals the decision, and the waiting-on-me list and count (LLD 0.7 lists every kind in `WaitingDecision`).
+  - decision approvals by further approvers, whose last approval seals the decision, and the waiting-on-me list and count (LLD 0.7 lists every kind in `WaitingDecision`);
+  - the decision step completion right after the seal, with a terminal failure record `decision_step_completion` when the engine refuses the task for good.
+- Sealing and Decisions, artifacts and the Deliverable approval:
+  - a sealed-object port on the artifact bucket: a conditional put under a compliance-mode object lock, and reads and heads with checksums;
+  - the artifact list, read and render, and the content route (`GET .../artifacts/{artifact_id}/content`, LLD 0.8) that decrypts and streams the PDF;
+  - the approval checks and the Deliverable approval: the PAdES seal with the approver's signature image, the hand-over to Authoring, the cited marks on the source document versions, and the unattached path (`409 STEP_ALREADY_COMPLETED`, replayed on a repeat).
 - Go 1.27, for the patched BER parser of the CMS and timestamp libraries.
 - Inbound handlers gain an after-commit step: a task reassigned on a restricted Tender and a revoked member's open tasks publish `TenderGrantRequired`, and `MembershipRevoked` removes the user from live Automation run recipients;
   - database triggers for the two-person rule and for the comment, Automation run and addendum assessment machines.
 - Commercial Records, compliance items (phase 1):
   - the compliance item list, detail, creation, update, withdrawal and return, with the roles of LLD §2.18.8 (a Contracts approver helper joins the Tender gate), the references checked against the Tender, the wording stored as a protected object, and `ComplianceItemWithdrawn` and `ComplianceItemRestored` in the Tender's chain;
   - an update clears a field on an explicit null, and a withdrawal or return matches the record version;
-  - a caller-side port for the Risk Profile recompute, asked after a deviation write and after a change of a risk-bearing key field (a field a factor of `compliance.risk_rules` names); it is not wired yet.
+  - a caller-side port for the Risk Profile recompute, asked after a deviation write and after a change of a risk-bearing key field (a field a factor of `compliance.risk_rules` names), served by the Sealing module's Risk Profile service.
 - Commercial Records, tenant settings (phase 1):
   - the settings read and update (`/tenant-settings`), the approval limits (`/approval-limits`) and the contract positions (`/company-positions`), each with its read and its write on the row's record version;
   - the first read or write of a tenant creates its row with the defaults, and a list that equals the stored one changes nothing;
