@@ -155,3 +155,18 @@ func (mr *MockKeyDatesMockRecorder) Correct(ctx, t, kind, at, chainSeq any) *gom
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Correct", reflect.TypeOf((*MockKeyDates)(nil).Correct), ctx, t, kind, at, chainSeq)
 }
+
+// Extracted mocks base method.
+func (m *MockKeyDates) Extracted(ctx context.Context, t lifecycle.Tender, dates map[string]time.Time, chainSeq int64) (*uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Extracted", ctx, t, dates, chainSeq)
+	ret0, _ := ret[0].(*uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Extracted indicates an expected call of Extracted.
+func (mr *MockKeyDatesMockRecorder) Extracted(ctx, t, dates, chainSeq any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Extracted", reflect.TypeOf((*MockKeyDates)(nil).Extracted), ctx, t, dates, chainSeq)
+}

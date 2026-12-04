@@ -44,7 +44,7 @@ func Service(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, tenders 
 		Policy: lifecycle.RetryPolicy{Base: r.ExtractionRetryBase, Cap: r.EngineRetryCap, MaxTries: int(r.EngineRetryMaxAttempts)},
 	}, svcdoc.ExtractionDeps{
 		Tx: tx, Tenders: tenders, Requests: lcStore, Entitlements: Entitlements(cfg, cache), Profiles: Profiles(cfg, cache),
-		Keys: pgdoc.NewStore(pool), Extractor: generation.New(peer.New("llm_generation", gen.BaseURL, nil), gen.Timeout("START")),
+		Keys: pgdoc.NewStore(pool), Extractor: generation.New(peer.New("llm_generation", gen.BaseURL, nil), gen.Timeout("START"), gen.Timeout("READ")),
 		Failures: svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), job),
 		Writes:   write.NewRunner(tx, pgidem.NewStore()).WithMetrics(m), Log: log,
 	}).WithMetrics(m)

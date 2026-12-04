@@ -188,8 +188,8 @@ func version(r sqlcgen.DocumentVersion) documents.Version {
 	if c := pg.FromNumeric(r.RoleConfidence); c != nil {
 		v.RoleConfidence, _ = strconv.ParseFloat(*c, 64)
 	}
-	for _, a := range r.AddendumReasons {
-		v.AddendumReasons = append(v.AddendumReasons, string(a))
+	if len(r.AddendumReasons) > 0 {
+		v.AddendumReasons = r.AddendumReasons
 	}
 	if r.AddendumMaterial.Valid {
 		m := r.AddendumMaterial.Bool

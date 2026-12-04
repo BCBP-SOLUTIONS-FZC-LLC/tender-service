@@ -2,6 +2,8 @@ package consumer
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 
 	"github.com/google/uuid"
 
@@ -67,4 +69,47 @@ func IngestHandlers(s *svcdoc.IngestEvents) map[string][]Handler {
 		})},
 		"DocumentSuperseded": {Acknowledge()},
 	}
+}
+
+// completedEvent is the part of ExtractionCompleted the handler reads (§16.10).
+type completedEvent struct {
+	TenderID          *uuid.UUID      `json:"tender_id"`
+	ArtefactID        string          `json:"artefact_id"`
+	ArtefactVersionID string          `json:"artefact_version_id"`
+	SchemaVersion     string          `json:"schema_version"`
+	TriggerVersionID  *uuid.UUID      `json:"trigger_document_version_id"`
+	Recipients        json.RawMessage `json:"recipients"`
+}
+
+// CompletionHandlers are the Documents handlers of the llm_generation queue (§6.2.2.14). The reads and the
+// encryption run before the transaction; a result or profile version that cannot be read is dead-lettered.
+func CompletionHandlers(s *svcdoc.Completions) map[string][]Handler {
+	return map[string][]Handler{"ExtractionCompleted": {{
+		Prepare: func(ctx context.Context, ev Event) (any, error) {
+			in, err := Decode[completedEvent](ev)
+			if err != nil {
+				return nil, err
+			}
+			if in.ArtefactID == "" || in.ArtefactVersionID == "" || in.SchemaVersion == "" {
+				return nil, ErrPoison
+			}
+			p, err := s.Prepare(ctx, ev.TenantID, svcdoc.Completed{
+				TenderID: in.TenderID, ArtefactID: in.ArtefactID, ArtefactVersionID: in.ArtefactVersionID,
+				SchemaVersion: in.SchemaVersion, TriggerVersionID: in.TriggerVersionID,
+			})
+			if errors.Is(err, svcdoc.ErrUnreadableResult) {
+				return nil, errors.Join(ErrPoison, err)
+			}
+			return prepared{completion: p, recipients: in.Recipients}, err
+		},
+		Apply: func(ctx context.Context, _ Event, p any) ([]string, error) {
+			pc, _ := p.(prepared)
+			return nil, s.Apply(ctx, pc.completion, pc.recipients)
+		},
+	}}}
+}
+
+type prepared struct {
+	completion *svcdoc.PreparedCompletion
+	recipients json.RawMessage
 }

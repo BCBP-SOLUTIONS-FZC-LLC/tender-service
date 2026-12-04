@@ -28,7 +28,6 @@ CREATE TYPE classification_source AS ENUM ('claim', 'proposal', 'person');
 CREATE TYPE archive_expansion_state AS ENUM ('pending', 'done', 'failed');
 CREATE TYPE handover_rejection_reason AS ENUM ('declined', 'expired');
 CREATE TYPE document_deleted_reason AS ENUM ('person', 'moved', 'handover_rejected', 'handover_expired', 'foreign_purge', 'erasure', 'unnamed');
-CREATE TYPE addendum_reason AS ENUM ('regime_or_structure_changed', 'key_field_changed', 'deadline_moved');
 CREATE TYPE failure_resolution AS ENUM ('replayed', 'dismissed');
 CREATE TYPE eligibility AS ENUM ('generatable', 'partially_generatable', 'not_generatable');
 CREATE TYPE deliverable_state AS ENUM ('not_started', 'in_preparation', 'in_review', 'awaiting_approval', 'approved', 'abandoned');
@@ -363,7 +362,7 @@ CREATE TABLE document_version (
   handover_id uuid,
   tenant_level boolean NOT NULL DEFAULT false,
   tenant_purpose text,
-  addendum_reasons addendum_reason[],
+  addendum_reasons text[],
   addendum_material boolean,
   addendum_decided_by_subject_id uuid,
   addendum_decided_at timestamptz,
@@ -415,6 +414,7 @@ CREATE TABLE document_version (
   CHECK ((addendum_material IS NULL) = (addendum_decided_at IS NULL)),
   CHECK ((addendum_material IS NULL) = (addendum_decided_by_subject_id IS NULL)),
   CHECK (addendum_material IS NULL OR addendum_reasons IS NOT NULL),
+  CHECK (addendum_reasons <@ ARRAY['regime_or_structure_changed', 'key_field_changed', 'deadline_moved']::text[]),
   CHECK (addendum_stage_id IS NULL OR addendum_material),
   CHECK (version_no > 0 AND role_version > 0),
   CHECK (tender_id IS NOT NULL OR handover_id IS NOT NULL OR tenant_level),

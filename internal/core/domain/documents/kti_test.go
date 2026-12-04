@@ -136,3 +136,35 @@ func TestKeyFactsFitTheirShapes(t *testing.T) {
 	require.NoError(t, draft(EntryKeyVerified, VerifiedFacts("bid_bond", 2, ChangeConfirm)))
 	require.NoError(t, draft(EntryReturnableMark, MarkedFacts("bid_bond", 2, ReturnableSupplied)))
 }
+
+func TestCarryForward(t *testing.T) {
+	by, at := uuid.New(), time.Now()
+	mark := ReturnableSupplied
+	prev := KeyInformation{Fields: []KeyField{
+		{Key: "bond", Group: ReturnablesGroup, Outcome: OutcomeFound, Extracts: []Extract{{ID: "e1", Text: "2%"}},
+			Interpretation: map[string]any{"value": "2.5%"}, Verification: Verified, VerifiedBy: &by, VerifiedAt: &at,
+			ChangedBy: &by, ChangedAt: &at, ReturnableMark: &mark, ReturnableMarkedBy: &by, Revision: 4},
+		{Key: "deadline", Outcome: OutcomeFound, Extracts: []Extract{{ID: "d", Text: "1 May"}}, Verification: Verified, VerifiedBy: &by},
+		{Key: "insurance", Outcome: OutcomeFound, Provenance: ProvenancePerson, SuppliedBy: &by, Interpretation: map[string]any{"value": "PI"},
+			ChangedBy: &by, Verification: Unverified, Extracts: []Extract{}},
+	}}
+	next := KeyInformation{Fields: []KeyField{
+		{Key: "bond", Outcome: OutcomeFound, Extracts: []Extract{{ID: "e1", Text: "2%"}}, Interpretation: map[string]any{"value": "2%"}},
+		{Key: "deadline", Outcome: OutcomeFound, Extracts: []Extract{{ID: "d", Text: "8 May"}}},
+		{Key: "insurance", Outcome: OutcomeNoSupport, Extracts: []Extract{}},
+		{Key: "new", Outcome: OutcomeNotApplicable},
+	}}
+	got := CarryForward(prev, next)
+	bond, _ := got.Field("bond")
+	assert.Equal(t, Verified, bond.Verification, "an unchanged extract keeps its verification")
+	assert.Equal(t, map[string]any{"value": "2.5%"}, bond.Interpretation, "and the person's correction")
+	assert.Equal(t, ReturnableSupplied, *bond.ReturnableMark)
+	assert.Zero(t, bond.Revision, "a new version starts its revisions again")
+	deadline, _ := got.Field("deadline")
+	assert.Equal(t, Unverified, deadline.Verification, "a changed extract starts unverified")
+	assert.Nil(t, deadline.VerifiedBy)
+	ins, _ := got.Field("insurance")
+	assert.Equal(t, OutcomeFound, ins.Outcome, "a supplied value survives a re-extraction with no support")
+	assert.Equal(t, ProvenancePerson, ins.Provenance)
+	assert.Equal(t, map[string]int{OutcomeFound: 3, OutcomeNotApplicable: 1, OutcomeNoSupport: 0}, got.OutcomeCounts())
+}

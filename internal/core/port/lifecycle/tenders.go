@@ -25,4 +25,7 @@ type TenderAccess interface {
 // KeyDates copies a corrected Key Tender Information date onto a Tender the caller has locked (§7.2.16 step 8).
 type KeyDates interface {
 	Correct(ctx context.Context, t lifecycle.Tender, kind string, at time.Time, chainSeq int64) error
+	// Extracted copies an extraction's dates without announcing a deadline move. It returns the version to flag
+	// for a moved submission deadline, or nil (§7.2.14 step 8).
+	Extracted(ctx context.Context, t lifecycle.Tender, dates map[string]time.Time, chainSeq int64) (*uuid.UUID, error)
 }

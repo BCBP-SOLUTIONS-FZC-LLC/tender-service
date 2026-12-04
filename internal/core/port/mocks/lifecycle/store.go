@@ -89,6 +89,21 @@ func (mr *MockStoreMockRecorder) Exists(ctx, tenantID, tenderID any) *gomock.Cal
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Exists", reflect.TypeOf((*MockStore)(nil).Exists), ctx, tenantID, tenderID)
 }
 
+// ExtractionSource mocks base method.
+func (m *MockStore) ExtractionSource(ctx context.Context, tenantID, tenderID uuid.UUID) (*uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ExtractionSource", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].(*uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ExtractionSource indicates an expected call of ExtractionSource.
+func (mr *MockStoreMockRecorder) ExtractionSource(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExtractionSource", reflect.TypeOf((*MockStore)(nil).ExtractionSource), ctx, tenantID, tenderID)
+}
+
 // Get mocks base method.
 func (m *MockStore) Get(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.Tender, error) {
 	m.ctrl.T.Helper()
@@ -354,6 +369,20 @@ func (m *MockStore) SetStagesWanted(ctx context.Context, tenantID, tenderID uuid
 func (mr *MockStoreMockRecorder) SetStagesWanted(ctx, tenantID, tenderID, posture any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetStagesWanted", reflect.TypeOf((*MockStore)(nil).SetStagesWanted), ctx, tenantID, tenderID, posture)
+}
+
+// SetUnsetLiveStageBaseDates mocks base method.
+func (m *MockStore) SetUnsetLiveStageBaseDates(ctx context.Context, tenantID, tenderID uuid.UUID, base time.Time) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetUnsetLiveStageBaseDates", ctx, tenantID, tenderID, base)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetUnsetLiveStageBaseDates indicates an expected call of SetUnsetLiveStageBaseDates.
+func (mr *MockStoreMockRecorder) SetUnsetLiveStageBaseDates(ctx, tenantID, tenderID, base any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetUnsetLiveStageBaseDates", reflect.TypeOf((*MockStore)(nil).SetUnsetLiveStageBaseDates), ctx, tenantID, tenderID, base)
 }
 
 // ShareDepartment mocks base method.

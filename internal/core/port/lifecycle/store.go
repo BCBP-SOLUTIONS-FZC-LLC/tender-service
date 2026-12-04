@@ -60,6 +60,8 @@ type Store interface {
 	RestrictedForRepublish(ctx context.Context, tenantID uuid.UUID) (map[uuid.UUID]int64, error)
 	SetKeyDates(ctx context.Context, t lifecycle.Tender) (lifecycle.Tender, error)
 	SetCollection(ctx context.Context, tenantID, tenderID, collectionID uuid.UUID) error
+	SetUnsetLiveStageBaseDates(ctx context.Context, tenantID, tenderID uuid.UUID, base time.Time) error
+	ExtractionSource(ctx context.Context, tenantID, tenderID uuid.UUID) (*uuid.UUID, error)
 	SetLiveStageBaseDates(ctx context.Context, tenantID, tenderID uuid.UUID, base time.Time) error
 	TendersByIDs(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]lifecycle.Tender, error)
 	WithDepartmentStanding(ctx context.Context, tenantID uuid.UUID, ids, departments []uuid.UUID) ([]uuid.UUID, error)

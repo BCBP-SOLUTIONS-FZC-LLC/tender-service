@@ -43,6 +43,26 @@ func (m *MockKeyStore) EXPECT() *MockKeyStoreMockRecorder {
 	return m.recorder
 }
 
+// FlagAddendum mocks base method.
+func (m *MockKeyStore) FlagAddendum(ctx context.Context, tenantID, versionID uuid.UUID, reasons ...string) (bool, error) {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, tenantID, versionID}
+	for _, a := range reasons {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "FlagAddendum", varargs...)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FlagAddendum indicates an expected call of FlagAddendum.
+func (mr *MockKeyStoreMockRecorder) FlagAddendum(ctx, tenantID, versionID any, reasons ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, tenantID, versionID}, reasons...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FlagAddendum", reflect.TypeOf((*MockKeyStore)(nil).FlagAddendum), varargs...)
+}
+
 // IndexedVersions mocks base method.
 func (m *MockKeyStore) IndexedVersions(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error) {
 	m.ctrl.T.Helper()
@@ -56,6 +76,22 @@ func (m *MockKeyStore) IndexedVersions(ctx context.Context, tenantID, tenderID u
 func (mr *MockKeyStoreMockRecorder) IndexedVersions(ctx, tenantID, tenderID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IndexedVersions", reflect.TypeOf((*MockKeyStore)(nil).IndexedVersions), ctx, tenantID, tenderID)
+}
+
+// InsertKey mocks base method.
+func (m *MockKeyStore) InsertKey(ctx context.Context, v documents.KeyVersion) (documents.KeyVersion, bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InsertKey", ctx, v)
+	ret0, _ := ret[0].(documents.KeyVersion)
+	ret1, _ := ret[1].(bool)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// InsertKey indicates an expected call of InsertKey.
+func (mr *MockKeyStoreMockRecorder) InsertKey(ctx, v any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertKey", reflect.TypeOf((*MockKeyStore)(nil).InsertKey), ctx, v)
 }
 
 // KeyByNumber mocks base method.
@@ -154,4 +190,43 @@ func (m *MockExtractor) StartExtraction(ctx context.Context, call documents0.Ext
 func (mr *MockExtractorMockRecorder) StartExtraction(ctx, call any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartExtraction", reflect.TypeOf((*MockExtractor)(nil).StartExtraction), ctx, call)
+}
+
+// MockExtractionReader is a mock of ExtractionReader interface.
+type MockExtractionReader struct {
+	ctrl     *gomock.Controller
+	recorder *MockExtractionReaderMockRecorder
+	isgomock struct{}
+}
+
+// MockExtractionReaderMockRecorder is the mock recorder for MockExtractionReader.
+type MockExtractionReaderMockRecorder struct {
+	mock *MockExtractionReader
+}
+
+// NewMockExtractionReader creates a new mock instance.
+func NewMockExtractionReader(ctrl *gomock.Controller) *MockExtractionReader {
+	mock := &MockExtractionReader{ctrl: ctrl}
+	mock.recorder = &MockExtractionReaderMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockExtractionReader) EXPECT() *MockExtractionReaderMockRecorder {
+	return m.recorder
+}
+
+// ReadExtraction mocks base method.
+func (m *MockExtractionReader) ReadExtraction(ctx context.Context, tenantID uuid.UUID, artefactID, artefactVersionID string) (documents.KeyInformation, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ReadExtraction", ctx, tenantID, artefactID, artefactVersionID)
+	ret0, _ := ret[0].(documents.KeyInformation)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ReadExtraction indicates an expected call of ReadExtraction.
+func (mr *MockExtractionReaderMockRecorder) ReadExtraction(ctx, tenantID, artefactID, artefactVersionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReadExtraction", reflect.TypeOf((*MockExtractionReader)(nil).ReadExtraction), ctx, tenantID, artefactID, artefactVersionID)
 }

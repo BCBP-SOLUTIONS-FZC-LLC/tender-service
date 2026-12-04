@@ -174,7 +174,6 @@ DROP TYPE IF EXISTS section_state CASCADE;
 DROP TYPE IF EXISTS deliverable_state CASCADE;
 DROP TYPE IF EXISTS eligibility CASCADE;
 DROP TYPE IF EXISTS failure_resolution CASCADE;
-DROP TYPE IF EXISTS addendum_reason CASCADE;
 DROP TYPE IF EXISTS document_deleted_reason CASCADE;
 DROP TYPE IF EXISTS handover_rejection_reason CASCADE;
 DROP TYPE IF EXISTS archive_expansion_state CASCADE;

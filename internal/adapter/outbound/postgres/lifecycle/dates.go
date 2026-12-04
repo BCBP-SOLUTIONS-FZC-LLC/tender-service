@@ -38,3 +38,21 @@ func (s *Store) SetCollection(ctx context.Context, tenantID, tenderID, collectio
 		})
 	})
 }
+
+func (s *Store) SetUnsetLiveStageBaseDates(ctx context.Context, tenantID, tenderID uuid.UUID, base time.Time) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		return q.SetUnsetLiveStageBaseDates(ctx, sqlcgen.SetUnsetLiveStageBaseDatesParams{
+			BaseDate: pg.Timestamp(&base), TenantID: tenantID, TenderID: tenderID,
+		})
+	})
+}
+
+func (s *Store) ExtractionSource(ctx context.Context, tenantID, tenderID uuid.UUID) (*uuid.UUID, error) {
+	var id pgtype.UUID
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		id, e = q.GetKtiExtractionSource(ctx, sqlcgen.GetKtiExtractionSourceParams{TenantID: tenantID, ID: tenderID})
+		return e
+	})
+	return pg.FromUUID(id), err
+}

@@ -898,7 +898,7 @@ type GetAddendumVersionForDecisionRow struct {
 	TenderID          pgtype.UUID        `db:"tender_id"`
 	DocumentID        uuid.UUID          `db:"document_id"`
 	VersionNo         int32              `db:"version_no"`
-	AddendumReasons   []AddendumReason   `db:"addendum_reasons"`
+	AddendumReasons   []string           `db:"addendum_reasons"`
 	AddendumMaterial  pgtype.Bool        `db:"addendum_material"`
 	AddendumDecidedAt pgtype.Timestamptz `db:"addendum_decided_at"`
 	DeletedAt         pgtype.Timestamptz `db:"deleted_at"`
@@ -2238,14 +2238,14 @@ type ListAddendumReviewQueueParams struct {
 }
 
 type ListAddendumReviewQueueRow struct {
-	ID              uuid.UUID        `db:"id"`
-	TenderID        pgtype.UUID      `db:"tender_id"`
-	DocumentID      uuid.UUID        `db:"document_id"`
-	VersionNo       int32            `db:"version_no"`
-	Name            pgtype.Text      `db:"name"`
-	DocumentRole    string           `db:"document_role"`
-	ReceivedAt      time.Time        `db:"received_at"`
-	AddendumReasons []AddendumReason `db:"addendum_reasons"`
+	ID              uuid.UUID   `db:"id"`
+	TenderID        pgtype.UUID `db:"tender_id"`
+	DocumentID      uuid.UUID   `db:"document_id"`
+	VersionNo       int32       `db:"version_no"`
+	Name            pgtype.Text `db:"name"`
+	DocumentRole    string      `db:"document_role"`
+	ReceivedAt      time.Time   `db:"received_at"`
+	AddendumReasons []string    `db:"addendum_reasons"`
 }
 
 // ----------------------------------------------------------------------------------------------

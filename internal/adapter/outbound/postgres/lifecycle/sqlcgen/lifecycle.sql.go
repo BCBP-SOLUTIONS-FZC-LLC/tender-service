@@ -811,6 +811,22 @@ func (q *Queries) GetKtiExtractionDue(ctx context.Context, arg GetKtiExtractionD
 	return kti_extraction_due_at, err
 }
 
+const getKtiExtractionSource = `-- name: GetKtiExtractionSource :one
+SELECT kti_extraction_source_version_id FROM tender WHERE tenant_id = $1 AND id = $2
+`
+
+type GetKtiExtractionSourceParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+func (q *Queries) GetKtiExtractionSource(ctx context.Context, arg GetKtiExtractionSourceParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, getKtiExtractionSource, arg.TenantID, arg.ID)
+	var kti_extraction_source_version_id pgtype.UUID
+	err := row.Scan(&kti_extraction_source_version_id)
+	return kti_extraction_source_version_id, err
+}
+
 const getStage = `-- name: GetStage :one
 SELECT id, tenant_id, tender_id, package_id, stage_type, state, workflow_id, workflow_version_id, workflow_instance_id, assignee_overrides, engine_wanted, engine_applied, engine_ended_at, engine_status, engine_status_at, engine_attempts, engine_next_attempt_at, base_date, base_date_applied, engine_start_sent_at, started_by_subject_id, started_at, ended_at, record_version, created_at, updated_at FROM stage WHERE tenant_id = $1 AND tender_id = $2 AND id = $3
 `
@@ -3475,6 +3491,24 @@ func (q *Queries) SetTenderKeyDates(ctx context.Context, arg SetTenderKeyDatesPa
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const setUnsetLiveStageBaseDates = `-- name: SetUnsetLiveStageBaseDates :exec
+UPDATE stage SET base_date = $1, engine_attempts = 0, engine_next_attempt_at = now()
+WHERE tenant_id = $2 AND tender_id = $3
+  AND ended_at IS NULL AND engine_ended_at IS NULL AND base_date IS NULL
+`
+
+type SetUnsetLiveStageBaseDatesParams struct {
+	BaseDate pgtype.Timestamptz `db:"base_date"`
+	TenantID uuid.UUID          `db:"tenant_id"`
+	TenderID uuid.UUID          `db:"tender_id"`
+}
+
+// A Tender's first submission deadline: the live Stages started without a base date (§7.2.14 step 8).
+func (q *Queries) SetUnsetLiveStageBaseDates(ctx context.Context, arg SetUnsetLiveStageBaseDatesParams) error {
+	_, err := q.db.Exec(ctx, setUnsetLiveStageBaseDates, arg.BaseDate, arg.TenantID, arg.TenderID)
+	return err
 }
 
 const setWantedPaused = `-- name: SetWantedPaused :many

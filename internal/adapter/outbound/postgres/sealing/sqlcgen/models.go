@@ -56,49 +56,6 @@ func (ns NullActorKind) Value() (driver.Value, error) {
 	return string(ns.ActorKind), nil
 }
 
-type AddendumReason string
-
-const (
-	AddendumReasonRegimeOrStructureChanged AddendumReason = "regime_or_structure_changed"
-	AddendumReasonKeyFieldChanged          AddendumReason = "key_field_changed"
-	AddendumReasonDeadlineMoved            AddendumReason = "deadline_moved"
-)
-
-func (e *AddendumReason) Scan(src interface{}) error {
-	switch s := src.(type) {
-	case []byte:
-		*e = AddendumReason(s)
-	case string:
-		*e = AddendumReason(s)
-	default:
-		return fmt.Errorf("unsupported scan type for AddendumReason: %T", src)
-	}
-	return nil
-}
-
-type NullAddendumReason struct {
-	AddendumReason AddendumReason
-	Valid          bool // Valid is true if AddendumReason is not NULL
-}
-
-// Scan implements the Scanner interface.
-func (ns *NullAddendumReason) Scan(value interface{}) error {
-	if value == nil {
-		ns.AddendumReason, ns.Valid = "", false
-		return nil
-	}
-	ns.Valid = true
-	return ns.AddendumReason.Scan(value)
-}
-
-// Value implements the driver Valuer interface.
-func (ns NullAddendumReason) Value() (driver.Value, error) {
-	if !ns.Valid {
-		return nil, nil
-	}
-	return string(ns.AddendumReason), nil
-}
-
 type ArchiveExpansionState string
 
 const (
@@ -2402,7 +2359,7 @@ type DocumentVersion struct {
 	HandoverID                  pgtype.UUID               `db:"handover_id"`
 	TenantLevel                 bool                      `db:"tenant_level"`
 	TenantPurpose               pgtype.Text               `db:"tenant_purpose"`
-	AddendumReasons             []AddendumReason          `db:"addendum_reasons"`
+	AddendumReasons             []string                  `db:"addendum_reasons"`
 	AddendumMaterial            pgtype.Bool               `db:"addendum_material"`
 	AddendumDecidedBySubjectID  pgtype.UUID               `db:"addendum_decided_by_subject_id"`
 	AddendumDecidedAt           pgtype.Timestamptz        `db:"addendum_decided_at"`

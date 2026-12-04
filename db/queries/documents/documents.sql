@@ -197,7 +197,7 @@ RETURNING *;
 -- name: FlagAddendum :one
 -- Flags a version as a possibly material addendum. Refused once a decision exists.
 UPDATE document_version SET addendum_reasons = (
-  SELECT array_agg(DISTINCT r) FROM unnest(COALESCE(addendum_reasons, '{}'::addendum_reason[]) || sqlc.arg(reasons)::text[]::addendum_reason[]) r
+  SELECT array_agg(DISTINCT r ORDER BY r) FROM unnest(COALESCE(addendum_reasons, '{}'::text[]) || sqlc.arg(reasons)::text[]) r
 )
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND addendum_decided_at IS NULL AND deleted_at IS NULL
 RETURNING *;

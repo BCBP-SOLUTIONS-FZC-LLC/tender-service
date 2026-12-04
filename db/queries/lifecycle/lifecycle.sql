@@ -589,3 +589,12 @@ SELECT kti_extraction_due_at FROM tender WHERE tenant_id = sqlc.arg(tenant_id) A
 -- name: ClaimUnansweredExtractions :many
 SELECT tenant_id::uuid AS tenant_id, tender_id::uuid AS tender_id, called_at::timestamptz AS called_at
 FROM claim_unanswered_extractions(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(age_seconds)::int));
+
+-- name: SetUnsetLiveStageBaseDates :exec
+-- A Tender's first submission deadline: the live Stages started without a base date (§7.2.14 step 8).
+UPDATE stage SET base_date = sqlc.arg(base_date), engine_attempts = 0, engine_next_attempt_at = now()
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
+  AND ended_at IS NULL AND engine_ended_at IS NULL AND base_date IS NULL;
+
+-- name: GetKtiExtractionSource :one
+SELECT kti_extraction_source_version_id FROM tender WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);

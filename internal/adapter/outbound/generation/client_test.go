@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 )
@@ -28,7 +29,7 @@ func TestStartExtraction(t *testing.T) {
 		w.WriteHeader(status)
 	}))
 	defer srv.Close()
-	c := New(peer.New("llm_generation", srv.URL, nil), time.Second)
+	c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
 	tender, dept, doc := uuid.New(), uuid.New(), uuid.New()
 	call := portdoc.ExtractionCall{TenantID: uuid.New(), TenderID: tender, SchemaRef: "tender_kti", ProfileVersion: "7",
 		TriggerVersion: &doc, DocumentIDs: []uuid.UUID{doc}, Departments: []uuid.UUID{dept}, IdempotencyKey: "k1",
@@ -52,4 +53,28 @@ func TestStartExtraction(t *testing.T) {
 	status = http.StatusConflict
 	_, coded = errcode.As(c.StartExtraction(context.Background(), call))
 	assert.True(t, coded, "a refusal is not")
+}
+
+func TestReadExtraction(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/artefacts/a1/versions/v2", r.URL.Path)
+		_, _ = w.Write([]byte(`{"evidence_tier":"SUPPORTED","fields":{
+			"bid_bond":{"extracts":[{"extract_id":"e1","text":"2%"}],"interpretation":{"value":"2%"}},
+			"site_visit":{"gap_reason":"not_applicable"},
+			"insurance":{"gap_reason":"no_supporting_evidence"}}}`))
+	}))
+	defer srv.Close()
+	c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
+	info, err := c.ReadExtraction(context.Background(), uuid.New(), "a1", "v2")
+	require.NoError(t, err)
+	assert.Equal(t, "SUPPORTED", info.EvidenceGrade)
+	require.Len(t, info.Fields, 3)
+	bond, _ := info.Field("bid_bond")
+	assert.Equal(t, documents.OutcomeFound, bond.Outcome)
+	assert.Equal(t, documents.Unverified, bond.Verification)
+	visit, _ := info.Field("site_visit")
+	assert.Equal(t, documents.OutcomeNotApplicable, visit.Outcome)
+	assert.NotNil(t, visit.Extracts)
+	ins, _ := info.Field("insurance")
+	assert.Equal(t, documents.OutcomeNoSupport, ins.Outcome)
 }

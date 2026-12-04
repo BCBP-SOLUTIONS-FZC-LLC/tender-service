@@ -271,3 +271,56 @@ func KeyDate(interp map[string]any, submission *time.Time) (time.Time, error) {
 	}
 	return time.Time{}, invalid
 }
+
+func init() {
+	evidence.RegisterShape(EntryKeyExtracted, "kti_version_no", "extraction_ref", "profile_version", "source_document_version_id",
+		"found_count", "not_applicable_count", "no_supporting_evidence_count")
+}
+
+// CarryForward keeps a person's verification, correction, choice, supplied value and returnable mark for
+// each field whose extracts are unchanged from the previous version; a field whose extracts changed starts
+// unverified (§2.8, §7.2.14 step 3).
+func CarryForward(prev, next KeyInformation) KeyInformation {
+	for i := range next.Fields {
+		f := &next.Fields[i]
+		f.Verification, f.Revision = Unverified, 0
+		p, ok := prev.Field(f.Key)
+		if !ok || !reflect.DeepEqual(p.Extracts, f.Extracts) {
+			continue
+		}
+		f.Verification, f.VerifiedBy, f.VerifiedAt = p.Verification, p.VerifiedBy, p.VerifiedAt
+		f.ReturnableMark, f.ReturnableMarkedBy, f.ReturnableMarkedAt = p.ReturnableMark, p.ReturnableMarkedBy, p.ReturnableMarkedAt
+		if p.ChangedBy != nil {
+			f.Interpretation, f.ChosenExtractID, f.ChangedBy, f.ChangedAt = p.Interpretation, p.ChosenExtractID, p.ChangedBy, p.ChangedAt
+		}
+		if p.Provenance == ProvenancePerson {
+			f.Outcome, f.Provenance, f.SuppliedBy, f.SuppliedAt = p.Outcome, p.Provenance, p.SuppliedBy, p.SuppliedAt
+		}
+	}
+	return next
+}
+
+// OutcomeCounts counts the fields by outcome.
+func (k KeyInformation) OutcomeCounts() map[string]int {
+	out := map[string]int{OutcomeFound: 0, OutcomeNotApplicable: 0, OutcomeNoSupport: 0}
+	for _, f := range k.Fields {
+		out[f.Outcome]++
+	}
+	return out
+}
+
+// ExtractedFacts is the KeyInformationExtracted payload.
+func ExtractedFacts(v KeyVersion, info KeyInformation) map[string]any {
+	c := info.OutcomeCounts()
+	p := map[string]any{
+		"kti_version_no": v.VersionNo, "profile_version": v.ProfileVersion, "found_count": c[OutcomeFound],
+		"not_applicable_count": c[OutcomeNotApplicable], "no_supporting_evidence_count": c[OutcomeNoSupport],
+	}
+	if v.ExtractionRef != nil {
+		p["extraction_ref"] = *v.ExtractionRef
+	}
+	if v.SourceDocumentVersionID != nil {
+		p["source_document_version_id"] = *v.SourceDocumentVersionID
+	}
+	return p
+}

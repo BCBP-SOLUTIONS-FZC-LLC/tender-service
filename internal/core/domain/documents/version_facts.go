@@ -18,7 +18,10 @@ const (
 	ReasonPerson       = "person"
 	ReasonMoved        = "moved"
 	ReasonForeignPurge = "foreign_purge"
-	ReasonUnnamed      = "unnamed"
+
+	// ReasonDeadlineMoved flags a version as a possible addendum when an extraction moves the deadline (§7.2.14 step 8).
+	ReasonDeadlineMoved = "deadline_moved"
+	ReasonUnnamed       = "unnamed"
 )
 
 func init() {

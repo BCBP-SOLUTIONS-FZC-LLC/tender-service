@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
@@ -44,4 +46,34 @@ func (d *Dates) Correct(ctx context.Context, t lifecycle.Tender, kind string, at
 
 func event(t lifecycle.Tender, eventType string, payload map[string]any) port.Event {
 	return port.Event{Type: eventType, TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(), Payload: payload}
+}
+
+// Extracted copies an extraction's dates onto the Tender (§7.2.14 step 8). It announces no deadline move,
+// because nobody has confirmed the date. A changed submission deadline enqueues TenderDetailsChanged and
+// returns the version recorded as the extraction's source, to be flagged; a first one sets the base date of
+// the live Stages started without one.
+func (d *Dates) Extracted(ctx context.Context, t lifecycle.Tender, dates map[string]time.Time, chainSeq int64) (*uuid.UUID, error) {
+	var submissionPrev *time.Time
+	submissionChanged, changed := false, false
+	for kind, at := range dates {
+		prev, ok := t.SetKeyDate(kind, at)
+		changed = changed || ok
+		if ok && kind == lifecycle.DeadlineSubmission {
+			submissionPrev, submissionChanged = prev, true
+		}
+	}
+	if !changed {
+		return nil, nil
+	}
+	out, err := d.store.SetKeyDates(ctx, t)
+	if err != nil || !submissionChanged {
+		return nil, err
+	}
+	if err := d.outbox.Enqueue(ctx, event(out, lifecycle.EventDetailsChanged, lifecycle.DetailsEvent(out, chainSeq))); err != nil {
+		return nil, err
+	}
+	if submissionPrev == nil {
+		return nil, d.store.SetUnsetLiveStageBaseDates(ctx, out.TenantID, out.ID, *out.SubmissionDeadline)
+	}
+	return d.store.ExtractionSource(ctx, out.TenantID, out.ID)
 }

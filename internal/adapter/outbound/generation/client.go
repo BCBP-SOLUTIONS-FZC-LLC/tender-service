@@ -5,25 +5,32 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 )
 
 type Client struct {
-	peer    *peer.Client
-	timeout time.Duration
+	peer          *peer.Client
+	timeout, read time.Duration
 }
 
-var _ portdoc.Extractor = (*Client)(nil)
+var (
+	_ portdoc.Extractor        = (*Client)(nil)
+	_ portdoc.ExtractionReader = (*Client)(nil)
+)
 
-func New(p *peer.Client, timeout time.Duration) *Client {
-	return &Client{peer: p, timeout: timeout}
+// New takes the start and the read timeouts of §16.10.
+func New(p *peer.Client, timeout, read time.Duration) *Client {
+	return &Client{peer: p, timeout: timeout, read: read}
 }
 
 type recipient struct {
@@ -70,4 +77,56 @@ func refusal(err error) error {
 		return errcode.Wrap(errcode.TenantNotActive, "", err)
 	}
 	return errcode.Wrap(errcode.InternalError, "", err)
+}
+
+// extractionField is one field of an extraction result as the generation subsystem returns it.
+type extractionField struct {
+	Outcome         string              `json:"outcome"`
+	GapReason       string              `json:"gap_reason"`
+	Extracts        []documents.Extract `json:"extracts"`
+	Interpretation  map[string]any      `json:"interpretation"`
+	ChosenExtractID *string             `json:"chosen_extract_id"`
+}
+
+// ReadExtraction reads a finished extraction in one call. The route and body are the working assumption
+// of TS-Q34: the artefact version's fields, keyed by field key, as R-4 answers them.
+func (c *Client) ReadExtraction(ctx context.Context, tenantID uuid.UUID, artefactID, artefactVersionID string) (documents.KeyInformation, error) {
+	var body struct {
+		EvidenceTier string                     `json:"evidence_tier"`
+		Fields       map[string]extractionField `json:"fields"`
+	}
+	err := c.peer.Do(ctx, peer.Call{
+		Method: http.MethodGet, Path: "/api/v1/artefacts/" + url.PathEscape(artefactID) + "/versions/" + url.PathEscape(artefactVersionID),
+		Tenant: tenantID, Caller: peer.System, Timeout: c.read, Retries: 1, Response: &body,
+	})
+	if err != nil {
+		return documents.KeyInformation{}, refusal(err)
+	}
+	keys := make([]string, 0, len(body.Fields))
+	for k := range body.Fields {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := documents.KeyInformation{EvidenceGrade: body.EvidenceTier, Fields: make([]documents.KeyField, 0, len(keys))}
+	for _, k := range keys {
+		f := body.Fields[k]
+		outcome := documents.OutcomeFound
+		switch {
+		case f.Outcome != "":
+			outcome = f.Outcome
+		case f.GapReason == documents.OutcomeNotApplicable:
+			outcome = documents.OutcomeNotApplicable
+		case f.GapReason != "":
+			outcome = documents.OutcomeNoSupport
+		}
+		extracts := f.Extracts
+		if extracts == nil {
+			extracts = []documents.Extract{}
+		}
+		out.Fields = append(out.Fields, documents.KeyField{
+			Key: k, Outcome: outcome, Extracts: extracts, Interpretation: f.Interpretation, ChosenExtractID: f.ChosenExtractID,
+			Provenance: documents.ProvenanceDocument, Verification: documents.Unverified,
+		})
+	}
+	return out, nil
 }

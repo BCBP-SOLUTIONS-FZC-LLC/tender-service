@@ -81,6 +81,34 @@ func (s *Store) IndexedVersions(ctx context.Context, tenantID, tenderID uuid.UUI
 	return ids, err
 }
 
+func (s *Store) InsertKey(ctx context.Context, v documents.KeyVersion) (documents.KeyVersion, bool, error) {
+	var row sqlcgen.KtiVersion
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.InsertKtiVersion(ctx, sqlcgen.InsertKtiVersionParams{
+			ID: v.ID, TenantID: v.TenantID, TenderID: v.TenderID, SourceDocumentVersionID: pg.UUID(v.SourceDocumentVersionID),
+			ExtractionRef: pg.Text(v.ExtractionRef), ProfileVersion: v.ProfileVersion, Protected: v.Protected,
+		})
+		return e
+	})
+	out, err := keyVersion(row, err)
+	if errors.Is(err, documents.ErrNotFound) {
+		return documents.KeyVersion{}, false, nil
+	}
+	return out, err == nil, err
+}
+
+func (s *Store) FlagAddendum(ctx context.Context, tenantID, versionID uuid.UUID, reasons ...string) (bool, error) {
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		_, e := q.FlagAddendum(ctx, sqlcgen.FlagAddendumParams{Reasons: reasons, TenantID: tenantID, ID: versionID})
+		return e
+	})
+	if errors.Is(err, pgcommon.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func keyVersion(r sqlcgen.KtiVersion, err error) (documents.KeyVersion, error) {
 	if errors.Is(err, pgcommon.ErrNoRows) {
 		return documents.KeyVersion{}, documents.ErrNotFound

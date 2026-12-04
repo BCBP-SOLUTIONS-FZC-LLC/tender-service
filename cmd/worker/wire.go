@@ -10,6 +10,8 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/consumer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/job"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/generation"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
@@ -48,5 +50,13 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 	trigger := svclc.NewExtractionTrigger(lcStore, extraction.Entitlements(cfg, cache), cfg.Rules.ExtractionCoalesceWindow)
 	ingest := svcdoc.NewIngestEvents(svclc.NewLockGate(lcStore), pgdoc.NewStore(pool), pgevidence.NewLog().WithMetrics(m),
 		postgres.NewOutbox(), trigger, m, log)
-	return moduleHandlers{"llm_document": consumer.IngestHandlers(ingest)}
+	gen := cfg.Peers["LLM_GENERATION"]
+	completions := svcdoc.NewCompletions(svcdoc.CompletionDeps{
+		Tx: postgres.NewTransactor(pool), Tenders: svclc.NewLockGate(lcStore), Dates: svclc.NewDates(lcStore, postgres.NewOutbox()),
+		Keys:     pgdoc.NewStore(pool),
+		Reader:   generation.New(peer.New("llm_generation", gen.BaseURL, nil), gen.Timeout("START"), gen.Timeout("READ")),
+		Profiles: extraction.Profiles(cfg, cache), Crypto: storage.Transit(cfg), Evidence: pgevidence.NewLog().WithMetrics(m),
+		Outbox: postgres.NewOutbox(), Metrics: m, Log: log,
+	})
+	return moduleHandlers{"llm_document": consumer.IngestHandlers(ingest), "llm_generation": consumer.CompletionHandlers(completions)}
 }
