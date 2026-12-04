@@ -65,7 +65,11 @@ func (a *Authoring) RecordOutcome(ctx context.Context, id identity.Identity, key
 		if err != nil {
 			return OutcomeResult{}, true, err
 		}
-		return a.outcomeAnswer(ctx, id, d, sectionID, OutcomeResult{}, res, true, nil)
+		named := []uuid.UUID{sectionID}
+		for _, r := range in.AdditionalReturns {
+			named = append(named, r.SectionID)
+		}
+		return a.outcomeAnswer(ctx, id, d, named, OutcomeResult{}, res, true, nil)
 	}
 	need := access.LevelEdit
 	if in.Tier == authoring.TierApprove {
@@ -117,9 +121,9 @@ func (a *Authoring) RecordOutcome(ctx context.Context, id identity.Identity, key
 		res, replayed, err := a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 			var err error
 			out, err = a.approve(ctx, id, d, in, targets[0], recipients, nil, nil)
-			return idempotency.Result{Status: 200, Type: resultOutcome, ID: firstOutcome(out)}, err
+			return storedOutcome(out), err
 		})
-		return a.outcomeAnswer(ctx, id, d, sectionID, out, res, replayed, err)
+		return a.outcomeAnswer(ctx, id, d, []uuid.UUID{sectionID}, out, res, replayed, err)
 	}
 	return a.completeReview(ctx, id, key, d, step, in, targets[0], recipients)
 }
@@ -299,13 +303,13 @@ func (a *Authoring) completeReview(ctx context.Context, id identity.Identity, ke
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
 			var err error
 			out, err = a.approve(ctx, id, d, in, r, recipients, &target, rendered)
-			return idempotency.Result{Status: 200, Type: resultOutcome, ID: firstOutcome(out)}, err
+			return storedOutcome(out), err
 		},
 	})
 	if err != nil && called {
 		return OutcomeResult{}, false, a.unapplied(ctx, id, OpStepCompletionUnapplied, d, step, err)
 	}
-	return a.outcomeAnswer(ctx, id, d, r.section.ID, out, res, replayed, err)
+	return a.outcomeAnswer(ctx, id, d, []uuid.UUID{r.section.ID}, out, res, replayed, err)
 }
 
 // returnWork defers the current task, requires the target node live, and records one return per Section with the
@@ -352,13 +356,17 @@ func (a *Authoring) returnWork(ctx context.Context, id identity.Identity, key *w
 			}
 			var err error
 			out, err = a.returned(ctx, id, d, in, targets, node, back, recipients)
-			return idempotency.Result{Status: 200, Type: resultOutcome, ID: firstOutcome(out)}, err
+			return storedOutcome(out), err
 		},
 	})
 	if err != nil && called {
 		return OutcomeResult{}, false, a.unapplied(ctx, id, OpStepDeferralUnapplied, d, step, err)
 	}
-	return a.outcomeAnswer(ctx, id, d, targets[0].section.ID, out, res, replayed, err)
+	named := make([]uuid.UUID, len(targets))
+	for i, t := range targets {
+		named[i] = t.section.ID
+	}
+	return a.outcomeAnswer(ctx, id, d, named, out, res, replayed, err)
 }
 
 func (a *Authoring) returned(ctx context.Context, id identity.Identity, d authoring.Deliverable, in OutcomeInput, targets []reviewed,
@@ -418,7 +426,7 @@ func (a *Authoring) returned(ctx context.Context, id identity.Identity, d author
 }
 
 // outcomeAnswer turns a stored refusal back into its error and re-reads a replayed outcome's Section and Deliverable.
-func (a *Authoring) outcomeAnswer(ctx context.Context, id identity.Identity, d authoring.Deliverable, sectionID uuid.UUID, out OutcomeResult,
+func (a *Authoring) outcomeAnswer(ctx context.Context, id identity.Identity, d authoring.Deliverable, sectionIDs []uuid.UUID, out OutcomeResult,
 	res idempotency.Result, replayed bool, err error,
 ) (OutcomeResult, bool, error) {
 	if err != nil {
@@ -431,12 +439,8 @@ func (a *Authoring) outcomeAnswer(ctx context.Context, id identity.Identity, d a
 	if !replayed {
 		return out, false, nil
 	}
-	s, err := a.d.Reads.Section(ctx, id.TenantID, d.TenderID, sectionID)
-	if err != nil {
-		return OutcomeResult{}, true, err
-	}
-	now, err := a.d.Reads.Deliverable(ctx, id.TenantID, d.TenderID, d.ID)
-	return OutcomeResult{Sections: []authoring.Section{s}, DeliverableState: now.State, StepAction: StepNone}, true, err
+	answer, err := a.replayedOutcome(ctx, id, d, sectionIDs, res)
+	return answer, true, err
 }
 
 func (a *Authoring) sectionDeliverable(ctx context.Context, tenantID, tenderID, sectionID uuid.UUID) (authoring.Deliverable, error) {
@@ -452,9 +456,50 @@ func cutRefusal(resultType string) (string, bool) {
 	return strings.CutPrefix(resultType, resultRefusal)
 }
 
-func firstOutcome(out OutcomeResult) uuid.UUID {
-	if len(out.Outcomes) == 0 {
-		return uuid.Nil
+// storedOutcome is the answer kept under a key: the first outcome, and the step action in the result type, because a
+// replay re-reads the outcomes and cannot derive it (§10.3).
+func storedOutcome(out OutcomeResult) idempotency.Result {
+	id := uuid.Nil
+	if len(out.Outcomes) > 0 {
+		id = out.Outcomes[0].ID
 	}
-	return out.Outcomes[0].ID
+	return idempotency.Result{Status: 200, Type: resultOutcome + ":" + out.StepAction, ID: id}
+}
+
+// replayWindow bounds the outcomes read per Section to find the ones a replayed request recorded.
+const replayWindow = 50
+
+// replayedOutcome answers a replayed outcome as the first request did: the outcomes it recorded, which share the
+// first outcome's transaction time and actor, the Sections it named in their order, and its step action.
+func (a *Authoring) replayedOutcome(ctx context.Context, id identity.Identity, d authoring.Deliverable, sectionIDs []uuid.UUID, res idempotency.Result) (OutcomeResult, error) {
+	first, err := a.d.Store.OutcomeRow(ctx, id.TenantID, res.ID)
+	if err != nil {
+		return OutcomeResult{}, err
+	}
+	out := OutcomeResult{StepAction: StepNone}
+	if action, ok := strings.CutPrefix(res.Type, resultOutcome+":"); ok {
+		out.StepAction = action
+	}
+	for _, sid := range sectionIDs {
+		s, err := a.d.Reads.Section(ctx, id.TenantID, d.TenderID, sid)
+		if err != nil {
+			return OutcomeResult{}, err
+		}
+		out.Sections = append(out.Sections, s)
+	}
+	slices.SortFunc(out.Sections, func(x, y authoring.Section) int { return x.Position - y.Position })
+	for _, s := range out.Sections {
+		recorded, err := a.d.Reads.Outcomes(ctx, id.TenantID, s.ID, replayWindow)
+		if err != nil {
+			return OutcomeResult{}, err
+		}
+		if i := slices.IndexFunc(recorded, func(o authoring.ReviewOutcome) bool {
+			return o.ID == first.ID || (o.CreatedAt.Equal(first.CreatedAt) && o.ActorID == first.ActorID)
+		}); i >= 0 {
+			out.Outcomes = append(out.Outcomes, recorded[i])
+		}
+	}
+	now, err := a.d.Reads.Deliverable(ctx, id.TenantID, d.TenderID, d.ID)
+	out.DeliverableState = now.State
+	return out, err
 }

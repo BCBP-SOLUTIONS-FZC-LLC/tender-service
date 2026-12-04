@@ -185,3 +185,41 @@ func TestOutcomeOfADeliverableNotInReviewIsRefused(t *testing.T) {
 	assert.Equal(t, "SECTION_STATE_CONFLICT", codeName(t, err), "the Deliverable is still In preparation (§7.3.9 step 3)")
 	assert.Equal(t, before, tenantRows(t, e.id.TenantID))
 }
+
+func TestReplayedOutcomeAnswersTheFirstAnswer(t *testing.T) {
+	ids := func(res svcauth.OutcomeResult) (outcomes, sections []uuid.UUID) {
+		for _, o := range res.Outcomes {
+			outcomes = append(outcomes, o.ID)
+		}
+		for _, s := range res.Sections {
+			sections = append(sections, s.ID)
+		}
+		return outcomes, sections
+	}
+	replays := func(e *reviewEnv, name, key string, section, version uuid.UUID, approve bool, more ...svcauth.ReturnedSection) {
+		first, replayed, err := e.record(t, e.svc, e.reviewer, key, section, version, authoring.TierReview, approve, more...)
+		require.NoError(t, err, name)
+		require.False(t, replayed, name)
+		again, replayed, err := e.record(t, e.svc, e.reviewer, key, section, version, authoring.TierReview, approve, more...)
+		require.NoError(t, err, name)
+		require.True(t, replayed, name)
+		firstOutcomes, firstSections := ids(first)
+		againOutcomes, againSections := ids(again)
+		assert.NotEmpty(t, firstOutcomes, name)
+		assert.Equal(t, firstOutcomes, againOutcomes, name)
+		assert.Equal(t, firstSections, againSections, name)
+		assert.Equal(t, first.StepAction, again.StepAction, name)
+		assert.Equal(t, first.DeliverableState, again.DeliverableState, name)
+	}
+
+	e := newReviewEnv(t)
+	scope, method, scopeVersion, methodVersion := e.twoReviewed(t)
+	replays(e, "an approve with another Section pending", "plain-approve", scope, scopeVersion, true)
+	replays(e, "the approve that completes the review step", "completing-approve", method, methodVersion, true)
+
+	r := newReviewEnv(t)
+	scope, method, scopeVersion, methodVersion = r.twoReviewed(t)
+	r.engine.afterDefer = []portlc.Step{r.step("Eng/Prep", r.preparator.UserID)}
+	replays(r, "a return of two Sections", "return-two", scope, scopeVersion, false,
+		svcauth.ReturnedSection{SectionID: method, ContentVersionID: methodVersion, Comments: []svcauth.CommentInput{{Body: "And the method."}}})
+}
