@@ -3,6 +3,7 @@ package authoring
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,4 +46,41 @@ func TestParticipationRequestValidation(t *testing.T) {
 			assert.Equal(t, c.want, w.Code, w.Body.String())
 		})
 	}
+}
+
+func TestParticipationRouteRefusals(t *testing.T) {
+	q := "/tenders/{tender_id}/participation-questions"
+	serveRefusals(t, slices.Concat(
+		family(http.MethodGet, q, false, false),
+		family(http.MethodPost, q+"/{question_id}/answer", true, true),
+		[]refusal{
+			invalid("a question list in no state", http.MethodGet, q, "?state=maybe", "", "state"),
+			invalid("a question list with a Stage that is no id", http.MethodGet, q, "?stage_id=x", "", "stage_id"),
+			badCursor(q),
+			invalid("an answer with no record version", http.MethodPost, q+"/{question_id}/answer", "", `{"input_required":true}`, "record_version", jsonKey...),
+			invalid("a preference list with a limit out of range", http.MethodGet, "/drafting-preferences", "?limit=0", "", "limit"),
+			badCursor("/drafting-preferences"),
+			{name: "a preference on a capability that is too long", method: http.MethodPut, path: "/api/v1/drafting-preferences/" + strings.Repeat("c", 129),
+				body: `{"automation":true}`, status: http.StatusBadRequest, code: "VALIDATION_FAILED", field: "capability"},
+			{name: "a preference with a body that is not JSON", method: http.MethodPut, path: "/api/v1/drafting-preferences/offer_db", body: `x`,
+				status: http.StatusUnsupportedMediaType, code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
+			{name: "a preference with an unknown field", method: http.MethodPut, path: "/api/v1/drafting-preferences/offer_db", body: `{"unexpected":1}`,
+				status: http.StatusBadRequest, code: "VALIDATION_FAILED", field: "unexpected"},
+			{name: "a removal of a capability that is too long", method: http.MethodDelete, path: "/api/v1/drafting-preferences/" + strings.Repeat("c", 129),
+				status: http.StatusBadRequest, code: "VALIDATION_FAILED", field: "capability"},
+			invalid("an addendum queue with a Tender that is no id", http.MethodGet, "/addendum-reviews", "?tender_id=x", "", "tender_id"),
+			invalid("an addendum queue with a limit out of range", http.MethodGet, "/addendum-reviews", "?limit=0", "", "limit"),
+		},
+	))
+}
+
+func TestCapabilityIsRequired(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(w)
+	ctx.Request = httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"automation":true}`))
+	_, ok := capabilityOf(ctx)
+	assert.False(t, ok, "a route reached with no capability is refused")
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), "capability")
 }

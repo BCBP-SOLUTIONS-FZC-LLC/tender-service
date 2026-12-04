@@ -3,6 +3,7 @@ package authoring
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,4 +33,23 @@ func TestOutcomeRequestValidation(t *testing.T) {
 			assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 		})
 	}
+}
+
+func TestReviewRouteRefusals(t *testing.T) {
+	submit := "/tenders/{tender_id}/deliverables/{deliverable_id}/review-submission"
+	reviews := "/tenders/{tender_id}/sections/{section_id}/reviews"
+	version := uuid.NewString()
+	serveRefusals(t, slices.Concat(
+		family(http.MethodPost, submit, true, true),
+		family(http.MethodPost, reviews, true, true),
+		[]refusal{
+			invalid("a review submission with no record version", http.MethodPost, submit, "", `{}`, "record_version", jsonKey...),
+			invalid("an outcome with no version", http.MethodPost, reviews, "", `{"tier":2,"outcome":"approve","section_record_version":1}`, "content_version_id", jsonKey...),
+			invalid("an outcome with no Section record version", http.MethodPost, reviews, "",
+				`{"tier":2,"outcome":"approve","content_version_id":"`+version+`"}`, "section_record_version", jsonKey...),
+			invalid("an outcome with a comment that quotes too long a passage", http.MethodPost, reviews, "",
+				`{"tier":2,"outcome":"return","content_version_id":"`+version+`","section_record_version":1,"comments":[{"body":"x","quoted_passage":"`+strings.Repeat("q", 2001)+`"}]}`,
+				"comments.quoted_passage", jsonKey...),
+		},
+	))
 }

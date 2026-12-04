@@ -3,6 +3,7 @@ package authoring
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -48,4 +49,24 @@ func TestAutomationRequestValidation(t *testing.T) {
 			assert.Equal(t, c.want, w.Code, w.Body.String())
 		})
 	}
+}
+
+func TestAutomationRouteRefusals(t *testing.T) {
+	d := "/tenders/{tender_id}/deliverables/{deliverable_id}"
+	run := "/tenders/{tender_id}/automation-runs/{run_id}"
+	serveRefusals(t, slices.Concat(
+		family(http.MethodPost, "/tenders/{tender_id}/sections/{section_id}/generations", true, true),
+		family(http.MethodGet, "/tenders/{tender_id}/generations/g1", false, false),
+		family(http.MethodPost, d+"/automation-runs", true, true),
+		family(http.MethodGet, d+"/automation-runs", false, false),
+		family(http.MethodPost, d+"/outline-release", true, true),
+		family(http.MethodGet, run, false, false),
+		family(http.MethodPost, run+"/cancel", true, true),
+		[]refusal{
+			invalid("a runs list with a limit out of range", http.MethodGet, d+"/automation-runs", "?limit=0", "", "limit"),
+			badCursor(d + "/automation-runs"),
+			{name: "progress of a generation whose id is too long", method: http.MethodGet,
+				path: "/api/v1/tenders/" + uuid.NewString() + "/generations/" + strings.Repeat("g", 65), status: http.StatusNotFound, code: "GENERATION_NOT_FOUND"},
+		},
+	))
 }
