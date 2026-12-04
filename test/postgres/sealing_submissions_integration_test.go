@@ -91,6 +91,7 @@ func (r subRoles) DeliverableRole(_ context.Context, _, _, deliverable uuid.UUID
 type subEnv struct {
 	*registerEnv
 	submissions *svcseal.Submissions
+	lock        *lockHook
 	sealed      *subSealed
 	roles       subRoles
 	artifact    uuid.UUID
@@ -103,9 +104,9 @@ func newSubEnv(t *testing.T) *subEnv {
 	r := newRegisterEnv(t)
 	pool := tenantPool(t, postgres.RoleApp)
 	e := &subEnv{registerEnv: r, sealed: &subSealed{objects: map[string][]byte{}, meta: map[string]map[string]string{}, retain: map[string]time.Time{}},
-		roles: subRoles{r.deliverable: sealing.RoleCompiledOffer}, stamps: &decisionKeys{}}
+		roles: subRoles{r.deliverable: sealing.RoleCompiledOffer}, stamps: &decisionKeys{}, lock: &lockHook{TenderAccess: svclc.NewGate(r.tenders)}}
 	e.submissions = svcseal.NewSubmissions(svcseal.SubmissionDeps{
-		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: svclc.NewGate(r.tenders), Moves: r.tenders, Roles: e.roles,
+		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: r.tenders, Roles: e.roles,
 		Authoring: r.svc, Keys: r.keys, Cited: pgdoc.NewStore(pool), Sealer: svcseal.NewSealer(e.stamps, decisionStamps{}), KeyService: subDataKeys{},
 		Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: r.writes, LockYears: 10, Lease: 10 * time.Second,
 	})
@@ -502,4 +503,122 @@ func TestRecordReusesTheObjectOfALostAttempt(t *testing.T) {
 	assert.Equal(t, hex.EncodeToString(sum[:]), got.SealedHash, "the stored object is reused with its own hash (§7.4.15 step 14)")
 	assert.Equal(t, 5, got.SealKeyVersion)
 	assert.Len(t, e.sealed.objects, 1)
+}
+
+func TestSubmissionEventNamesTheWorkingDepartmentsAndTheIssuer(t *testing.T) {
+	e := newSubEnv(t)
+	_, _, err := e.record("eoi", sealing.SubmissionBody{Kind: sealing.SubmissionEOI, Channel: "portal", SentAt: time.Now().UTC()})
+	require.NoError(t, err)
+
+	rows, err := admin(t).Query(context.Background(), `SELECT DISTINCT unnest(owning_department_id || contributing_department_ids) FROM deliverable
+		WHERE tender_id = $1 AND state <> 'abandoned'`, e.tender)
+	require.NoError(t, err)
+	want := []map[string]string{{"kind": "user", "id": e.id.UserID.String()}}
+	for rows.Next() {
+		var d uuid.UUID
+		require.NoError(t, rows.Scan(&d))
+		want = append(want, map[string]string{"kind": "department", "id": d.String()})
+	}
+	rows.Close()
+	require.NoError(t, rows.Err())
+	assert.Greater(t, len(want), 1, "the Tender has working departments")
+	assert.ElementsMatch(t, want, eventRecipients(t, e.tender, "TenderSubmissionIssued"), "§6.2.4.3")
+}
+
+// lateAttempt is a write the test starts, the change that lands after its checks and before its Tender lock, and what
+// undoes the change.
+type lateAttempt struct {
+	record func(key string) (sealing.Submission, bool, error)
+	late   func()
+	undo   func()
+}
+
+func TestSubmissionRefusedUnderTheTenderLockReleasesItsKey(t *testing.T) {
+	setState := func(t *testing.T, e *subEnv, state string) {
+		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = $2::tender_state WHERE id = $1`, e.tender, state)
+		require.NoError(t, err)
+	}
+	offerWhileStateMoves := func(state string, restore bool) func(t *testing.T, e *subEnv) lateAttempt {
+		return func(t *testing.T, e *subEnv) lateAttempt {
+			e.activate(t)
+			return lateAttempt{
+				record: func(key string) (sealing.Submission, bool, error) { return e.record(key, e.offer()) },
+				late:   func() { setState(t, e, state) },
+				undo: func() {
+					if restore {
+						setState(t, e, "active")
+					}
+				},
+			}
+		}
+	}
+	tests := []struct {
+		name    string
+		arrange func(t *testing.T, e *subEnv) lateAttempt
+		code    string
+		// retryCode is what the retry answers when the cause stays; empty when the retry succeeds once the cause is undone.
+		retryCode string
+	}{
+		{"a Tender closed after the object was stored", offerWhileStateMoves("withdrawn", false), "TENDER_CLOSED", "TENDER_CLOSED"},
+		{"a Tender that no longer takes the kind", offerWhileStateMoves("on_hold", true), "SUBMISSION_NOT_ALLOWED_IN_STATE", ""},
+		{"an envelope another record took first", func(t *testing.T, e *subEnv) lateAttempt {
+			e.activate(t)
+			insertKey(t, e.id.TenantID, e.tender, 1, documents.KeyInformation{Fields: []documents.KeyField{{
+				Key: sealing.FieldEnvelopes, Group: "submission", Outcome: documents.OutcomeFound, Provenance: documents.ProvenanceDocument,
+				Verification: documents.Unverified, Extracts: []documents.Extract{}, Interpretation: map[string]any{"value": "two"}}}})
+			group, technical := uuid.New(), sealing.EnvelopeTechnical
+			body := e.offer()
+			body.Envelope, body.GroupID = &technical, &group
+			return lateAttempt{
+				record: func(key string) (sealing.Submission, bool, error) { return e.record(key, body) },
+				late: func() {
+					_, _, err := e.record("rival", body)
+					require.NoError(t, err, "another record takes the envelope and commits first")
+				},
+			}
+		}, "ENVELOPE_INVALID", "ENVELOPE_INVALID"},
+		{"a correction another record made first", func(t *testing.T, e *subEnv) lateAttempt {
+			e.activate(t)
+			first, _, err := e.record("first", e.offer())
+			require.NoError(t, err)
+			return lateAttempt{
+				record: func(key string) (sealing.Submission, bool, error) {
+					return e.correct(key, first.ID, svcseal.CorrectionInput{SubmissionBody: e.offer()})
+				},
+				late: func() {
+					_, _, err := e.correct("rival", first.ID, svcseal.CorrectionInput{SubmissionBody: e.offer()})
+					require.NoError(t, err, "another correction of the record commits first")
+				},
+			}
+		}, "SUBMISSION_ALREADY_CORRECTED", "SUBMISSION_ALREADY_CORRECTED"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newSubEnv(t)
+			a := tt.arrange(t, e)
+			e.lock.before = a.late
+
+			_, _, err := a.record("late")
+			assert.Equal(t, tt.code, codeName(t, err), "the check repeated under the lock refuses (§7.4.15 step 15)")
+			recordID := uuid.NewSHA1(e.id.TenantID, []byte("submission:late"))
+			assert.Contains(t, e.sealed.objects, "tenants/"+e.id.TenantID.String()+"/submissions/"+recordID.String()+"/record.json", "the object was stored before the refusal")
+			var rows int
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM submission_record WHERE id = $1`, recordID).Scan(&rows))
+			assert.Zero(t, rows, "the refused attempt wrote no record")
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = 'late'`,
+				e.id.TenantID).Scan(&rows))
+			assert.Zero(t, rows, "the key is released (§7.4.15 step 15)")
+
+			if a.undo != nil {
+				a.undo()
+			}
+			got, _, err := a.record("late")
+			if tt.retryCode == "" {
+				require.NoError(t, err, "the key was released, so the retry runs again")
+				assert.Equal(t, recordID, got.ID, "and reuses the stored object")
+			} else {
+				assert.Equal(t, tt.retryCode, codeName(t, err), "a released key answers the fresh refusal, never IDEMPOTENCY_KEY_IN_FLIGHT")
+			}
+		})
+	}
 }

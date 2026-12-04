@@ -91,3 +91,43 @@ func TestLastApprovalCompletesTheStepWithTheDeciderIdentity(t *testing.T) {
 	assert.NotNil(t, got.StepCompletedAt)
 	assert.Equal(t, e.id.UserID, e.engine.completed[step.ID], "a decision completed after approvals sends the headers of the person who took it (§7.4.1)")
 }
+
+func TestStepCompletionByAnotherPersonEndsOrWaits(t *testing.T) {
+	other := uuid.New()
+	tests := []struct {
+		name string
+		// arrange sets what the engine answers to the completion and to the read-back of the task.
+		arrange  func(e *decisionEnv, step portlc.Step)
+		failures []string
+	}{
+		{"not assignee with the task already completed is terminal", func(e *decisionEnv, step portlc.Step) {
+			e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineRefused, Code: "NOT_ASSIGNEE"}
+			e.engine.completed = map[uuid.UUID]uuid.UUID{step.ID: other}
+		}, []string{"NOT_ASSIGNEE"}},
+		{"task not found is terminal", func(e *decisionEnv, _ portlc.Step) {
+			e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineRefused, Code: "TASK_NOT_FOUND"}
+		}, []string{"TASK_NOT_FOUND"}},
+		{"not assignee with the task still open is left for the next attempt", func(e *decisionEnv, _ portlc.Step) {
+			e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineRefused, Code: "NOT_ASSIGNEE"}
+		}, nil},
+		{"a read-back that shows another completer is left for the next attempt", func(e *decisionEnv, _ portlc.Step) {
+			e.engine.completeAs = &other
+		}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newDecisionEnv(t, "")
+			stage, step := openDecisionStep(t, e)
+			tt.arrange(e, step)
+			got, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", StageID: &stage, StepKey: new("BidDecision")})
+			require.NoError(t, err, "the decision stays sealed whatever the engine answered (§7.4.9 step 11)")
+			assert.Equal(t, sealing.DecisionSealed, got.State)
+			assert.Nil(t, got.StepCompletedAt, "no completion of the accountable person is confirmed (§7.4.9 step 5)")
+			if tt.failures == nil {
+				assert.Empty(t, stepFailures(t, e.tender))
+			} else {
+				assert.Equal(t, tt.failures, stepFailures(t, e.tender), "§7.4.9 step 6")
+			}
+		})
+	}
+}

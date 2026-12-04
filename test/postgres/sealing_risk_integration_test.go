@@ -21,6 +21,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
@@ -45,6 +46,7 @@ func (r *riskProfiles) Invalidate(context.Context, *uuid.UUID) {}
 
 type riskEnv struct {
 	svc      *svcseal.Risk
+	lock     *lockHook
 	profiles *riskProfiles
 	id       identity.Identity
 	tender   uuid.UUID
@@ -70,8 +72,9 @@ func newRiskEnv(t *testing.T) *riskEnv {
 	e := &riskEnv{profiles: &riskProfiles{p: prof}, tender: tender, ctx: asTenant(tenant),
 		id: identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}}
 	gate := svclc.NewGate(tenders)
+	e.lock = &lockHook{TenderAccess: gate}
 	keys := svcdoc.NewKeys(tx, gate, svclc.NewDates(store, postgres.NewOutbox()), pgdoc.NewStore(pool), e.profiles, openCrypto{}, pgevidence.NewLog())
-	e.svc = svcseal.NewRisk(svcseal.RiskDeps{Tx: tx, Store: pgseal.NewStore(pool), Keys: keys, Tenders: gate, Profiles: e.profiles,
+	e.svc = svcseal.NewRisk(svcseal.RiskDeps{Tx: tx, Store: pgseal.NewStore(pool), Keys: keys, Tenders: e.lock, Profiles: e.profiles,
 		Scorer: svcseal.BoundsScorer{}, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: writes})
 	_, err = admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, contract_positions) VALUES ($1, $2::jsonb)`, tenant, riskPositions)
 	require.NoError(t, err)
@@ -283,4 +286,89 @@ func TestRiskRecomputeAfterATrigger(t *testing.T) {
 	inserted, err = e.svc.RiskRecompute(context.Background(), e.id.TenantID, e.tender)
 	require.NoError(t, err)
 	assert.False(t, inserted, "only a Tender in Assessing is computed automatically (§7.4.20 step 1)")
+}
+
+func TestRiskComputationRepeatsItsReadsWhenItsInputsMovedBeforeTheLock(t *testing.T) {
+	moves := []struct {
+		name string
+		move func(t *testing.T, e *riskEnv) (kti uuid.UUID)
+		// check reads what the repeated pass stored.
+		check func(t *testing.T, e *riskEnv, p sealing.RiskProfile, kti uuid.UUID)
+	}{
+		{"a Key Tender Information version stored after the reads", func(t *testing.T, e *riskEnv) uuid.UUID {
+			return e.key(t, 120.0, 6.0)
+		}, func(t *testing.T, _ *riskEnv, p sealing.RiskProfile, kti uuid.UUID) {
+			assert.Equal(t, kti, p.KTIVersionID, "the pass that stored a version read the newer Key Tender Information")
+			assert.Equal(t, "100.00", p.Score)
+		}},
+		{"a deviation recorded after the reads", func(t *testing.T, e *riskEnv) uuid.UUID {
+			_, err := admin(t).Exec(context.Background(), `INSERT INTO compliance_item (id, tenant_id, tender_id, from_contract_review, field_key, statement,
+				position_result, handling, recorded_by_subject_id, protected) VALUES ($1, $2, $3, true, 'payment_days', 'deviates', 'within_fallback',
+				'accept', $4, 'vault:v1:x')`, uuid.New(), e.id.TenantID, e.tender, uuid.New())
+			require.NoError(t, err)
+			return uuid.Nil
+		}, func(t *testing.T, _ *riskEnv, p sealing.RiskProfile, _ uuid.UUID) {
+			assert.Len(t, p.Inputs.Deviations, 1, "the pass that stored a version read the new deviation")
+		}},
+	}
+	callers := []struct {
+		name string
+		run  func(e *riskEnv) (inserted bool, err error)
+	}{
+		{"the automatic computation", func(e *riskEnv) (bool, error) { return e.svc.RiskRecompute(e.ctx, e.id.TenantID, e.tender) }},
+		{"the recompute of a user", func(e *riskEnv) (bool, error) {
+			res, _, err := e.recompute("moved")
+			return res.Recomputed, err
+		}},
+	}
+	for _, m := range moves {
+		for _, c := range callers {
+			t.Run(c.name+" after "+m.name, func(t *testing.T) {
+				e := newRiskEnv(t)
+				e.key(t, 75.0, 30.0)
+				var kti uuid.UUID
+				e.lock.before = func() { kti = m.move(t, e) }
+
+				inserted, err := c.run(e)
+				require.NoError(t, err)
+				assert.True(t, inserted)
+				assert.Equal(t, 2, e.lock.locks, "the moved pass was repeated once (§7.4.20 step 6)")
+				got, err := e.svc.Get(e.ctx, e.id, e.tender, nil)
+				require.NoError(t, err)
+				assert.Equal(t, 1, got.VersionNo, "the pass that found its inputs moved stored nothing")
+				m.check(t, e, got, kti)
+			})
+		}
+	}
+}
+
+func TestRiskComputationStopsAtTheAttemptBound(t *testing.T) {
+	setup := func(t *testing.T) *riskEnv {
+		e := newRiskEnv(t)
+		e.key(t, 75.0, 30.0)
+		var move func()
+		move = func() {
+			e.key(t, 80.0, 30.0)
+			e.lock.before = move
+		}
+		e.lock.before = move
+		return e
+	}
+	t.Run("the automatic computation leaves the Tender to the reconciler", func(t *testing.T) {
+		e := setup(t)
+		inserted, err := e.svc.RiskRecompute(e.ctx, e.id.TenantID, e.tender)
+		require.NoError(t, err)
+		assert.False(t, inserted)
+		assert.Equal(t, 3, e.lock.locks, "three passes, then it stops (§7.4.20)")
+		_, err = e.svc.Get(e.ctx, e.id, e.tender, nil)
+		assert.Equal(t, "RISK_PROFILE_NOT_FOUND", codeName(t, err))
+	})
+	t.Run("the recompute of a user answers a lock conflict", func(t *testing.T) {
+		e := setup(t)
+		_, _, err := e.recompute("always-moving")
+		assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err), "§7.4.21")
+		assert.Equal(t, 3, e.lock.locks)
+		_, err = e.svc.Get(e.ctx, e.id, e.tender, nil)
+		assert.Equal(t, "RISK_PROFILE_NOT_FOUND", codeName(t, err))
+	})
 }

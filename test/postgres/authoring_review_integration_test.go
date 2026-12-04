@@ -55,7 +55,11 @@ func (e *fakeEngine) CompleteTask(_ context.Context, caller identity.Identity, t
 	if e.completed == nil {
 		e.completed = map[uuid.UUID]uuid.UUID{}
 	}
-	e.completed[task.ID] = caller.UserID
+	by := caller.UserID
+	if e.completeAs != nil {
+		by = *e.completeAs
+	}
+	e.completed[task.ID] = by
 	e.steps = slices.DeleteFunc(e.steps, func(s portlc.Step) bool { return s.ID == task.ID })
 	e.steps = append(e.steps, e.afterComplete...)
 	return nil

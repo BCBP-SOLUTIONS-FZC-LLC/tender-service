@@ -149,3 +149,45 @@ func TestArtifactRenderReplacesTheLiveArtifact(t *testing.T) {
 	_, _, err = e.render(e.id, "r5")
 	assert.Equal(t, "DELIVERABLE_NOT_AWAITING_APPROVAL", codeName(t, err), "§7.4.10 step 2")
 }
+
+func TestArtifactContentOfANativeFile(t *testing.T) {
+	tests := []struct {
+		name      string
+		fileName  *string
+		mediaType *string
+		wantType  string
+		wantName  func(artifact uuid.UUID) string
+	}{
+		{"a file version names its media type and file", new("bid-bond.docx"),
+			new("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+			"application/vnd.openxmlformats-officedocument.wordprocessingml.document", func(uuid.UUID) string { return "bid-bond.docx" }},
+		{"a version with no file facts serves a binary stream named by the artifact", nil, nil,
+			"application/octet-stream", func(a uuid.UUID) string { return a.String() }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newArtifactEnv(t)
+			native := []byte("PK native file bytes, never decrypted")
+			key := "tenants/" + e.id.TenantID.String() + "/native/" + e.artifact.String()
+			e.objects.put(key, native)
+			_, err := admin(t).Exec(context.Background(), `UPDATE artifact SET rendering_template = 'native_file', rendered_object_key = $2 WHERE id = $1`, e.artifact, key)
+			require.NoError(t, err)
+			file := uuid.New()
+			_, err = admin(t).Exec(context.Background(), `INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash,
+				author_subject_id, file_name, media_type)
+				SELECT $1, tenant_id, id, 900, 'file-object', 'file-hash', $2, $3, $4 FROM section WHERE deliverable_id = $5 AND skeleton_entry_key = 'scope'`,
+				file, uuid.New(), tt.fileName, tt.mediaType, e.deliverable)
+			require.NoError(t, err)
+			_, err = admin(t).Exec(context.Background(), `UPDATE artifact SET source_versions = jsonb_build_array($2::text) WHERE id = $1`, e.artifact, file)
+			require.NoError(t, err)
+
+			out, err := e.svc.Content(e.ctx, e.id, e.tender, e.artifact)
+			require.NoError(t, err)
+			body, err := io.ReadAll(out.Body)
+			require.NoError(t, err)
+			assert.Equal(t, native, body, "the file version's own bytes (§7.4.11 step 4)")
+			assert.Equal(t, tt.wantType, out.MediaType)
+			assert.Equal(t, tt.wantName(e.artifact), out.Name)
+		})
+	}
+}

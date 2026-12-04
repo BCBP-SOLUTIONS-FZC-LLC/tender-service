@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -57,6 +58,7 @@ func (e *respEngine) CompleteNode(_ context.Context, caller identity.Identity, i
 
 type respEnv struct {
 	svc    *svcseal.Responses
+	lock   *lockHook
 	engine *respEngine
 	id     identity.Identity
 	tender uuid.UUID
@@ -78,7 +80,8 @@ func newRespEnv(t *testing.T, state ...string) *respEnv {
 	sysDepts := mocks.NewMockSystemDepartments(ctrl)
 	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
 	grants := mocks.NewMockGrants(ctrl)
-	grants.EXPECT().Check(gomock.Any(), tenant, gomock.Any(), gomock.Any(), gomock.Any()).Return(access.Grant{}, nil).AnyTimes()
+	// An explicit grant admits the caller to a restricted Tender, which a Tender Admin's role does not.
+	grants.EXPECT().Check(gomock.Any(), tenant, gomock.Any(), gomock.Any(), gomock.Any()).Return(access.Grant{Level: access.LevelEdit}, nil).AnyTimes()
 	tx := postgres.NewTransactor(pool)
 	writes := write.NewRunner(tx, pgidem.NewStore())
 	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), writes, openCrypto{})
@@ -86,10 +89,10 @@ func newRespEnv(t *testing.T, state ...string) *respEnv {
 	require.NoError(t, err)
 	profiles := mocks.NewMockProfileSource(ctrl)
 	profiles.EXPECT().Latest(gomock.Any(), tenant).Return(prof, nil).AnyTimes()
-	e := &respEnv{engine: &respEngine{live: map[uuid.UUID][]string{}}, tender: tender, ctx: asTenant(tenant),
+	e := &respEnv{engine: &respEngine{live: map[uuid.UUID][]string{}}, lock: &lockHook{TenderAccess: svclc.NewGate(tenders)}, tender: tender, ctx: asTenant(tenant),
 		id: identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}}
 	e.svc = svcseal.NewResponses(svcseal.ResponseDeps{
-		Tx: tx, Store: pgseal.NewStore(pool), Refs: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), Moves: tenders, Reader: e.engine,
+		Tx: tx, Store: pgseal.NewStore(pool), Refs: pgseal.NewStore(pool), Tenders: e.lock, Moves: tenders, Reader: e.engine,
 		Engine: e.engine, Profiles: profiles, Failures: svclc.NewRecorder(store, pgevidence.NewLog(), "counterparty_response"),
 		Crypto: openCrypto{}, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: writes,
 	})
@@ -365,4 +368,100 @@ func TestListAndGetResponses(t *testing.T) {
 	elsewhere := newRespEnv(t)
 	_, err = elsewhere.svc.Get(elsewhere.ctx, elsewhere.id, elsewhere.tender, first.ID)
 	assert.Equal(t, "RESPONSE_NOT_FOUND", codeName(t, err), "another tenant's response is not found")
+}
+
+func TestRecordRepeatsTheStateCheckUnderTheTenderLock(t *testing.T) {
+	tests := []struct {
+		name  string
+		state string
+		code  string
+	}{
+		{"a Tender closed before the lock", "lost", "TENDER_CLOSED"},
+		{"a Tender moved to a state the kind does not allow", "on_hold", "RESPONSE_NOT_ALLOWED_IN_STATE"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newRespEnv(t, "active", "submitted")
+			e.lock.before = func() {
+				_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = $2::tender_state WHERE id = $1`, e.tender, tt.state)
+				require.NoError(t, err)
+			}
+
+			_, _, err := e.record("late", svcseal.ResponseInput{Kind: sealing.ResponseValidityExtensionReq, RequestedValidUntil: new("2027-01-01")})
+			assert.Equal(t, tt.code, codeName(t, err), "the check passed before the lock and fails under it (§7.4.18)")
+			assert.Equal(t, 1, e.lock.locks, "the refusal came from the one locked transaction")
+			var count int
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM counterparty_response WHERE tender_id = $1`, e.tender).Scan(&count))
+			assert.Zero(t, count, "a refused response writes nothing")
+		})
+	}
+}
+
+func TestCorrectOfAResponseSupersededBeforeTheInsertIsRefused(t *testing.T) {
+	e := newRespEnv(t, "active", "submitted")
+	first, _, err := e.record("first", respAward(true))
+	require.NoError(t, err)
+	fix := respAward(true)
+	fix.ReasonCategory = new("best_value")
+	e.lock.before = func() {
+		_, _, err := e.correct("rival", first.ID, svcseal.CorrectInput{ResponseInput: fix})
+		require.NoError(t, err, "a second writer corrects the same response and commits first")
+	}
+
+	_, _, err = e.correct("late", first.ID, svcseal.CorrectInput{ResponseInput: fix})
+	assert.Equal(t, "RESPONSE_ALREADY_SUPERSEDED", codeName(t, err), "the unique index refuses the second correction (§7.4.19)")
+	var corrections int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM counterparty_response WHERE supersedes_response_id = $1`, first.ID).Scan(&corrections))
+	assert.Equal(t, 1, corrections, "only the rival's correction stands")
+}
+
+// eventRecipients reads the recipients the Tender's event of the type carries.
+func eventRecipients(t *testing.T, tender uuid.UUID, eventType string) []map[string]string {
+	t.Helper()
+	var raw []byte
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT (payload::jsonb -> 'data' -> 'recipients')::text::bytea FROM outbox_events
+		WHERE ordering_key = $1 AND event_type = $2`, tender.String(), eventType).Scan(&raw))
+	var out []map[string]string
+	require.NoError(t, json.Unmarshal(raw, &out))
+	return out
+}
+
+func TestResponseEventRecipients(t *testing.T) {
+	owner, contributor, bdOwner := uuid.New(), uuid.New(), uuid.New()
+	dept := func(id uuid.UUID) map[string]string {
+		return map[string]string{"kind": "department", "id": id.String()}
+	}
+	user := func(id uuid.UUID) map[string]string { return map[string]string{"kind": "user", "id": id.String()} }
+	tests := []struct {
+		name       string
+		restricted bool
+		bdOwner    *uuid.UUID
+		want       func(issuer uuid.UUID) []map[string]string
+	}{
+		{"an ordinary Tender names the working departments and the issuer", false, nil, func(issuer uuid.UUID) []map[string]string {
+			return []map[string]string{dept(owner), dept(contributor), user(issuer)}
+		}},
+		{"a restricted Tender names the issuer and the business-development owner only", true, &bdOwner, func(issuer uuid.UUID) []map[string]string {
+			return []map[string]string{user(issuer), user(bdOwner)}
+		}},
+		{"a restricted Tender with no business-development owner names the issuer", true, nil, func(issuer uuid.UUID) []map[string]string {
+			return []map[string]string{user(issuer)}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newRespEnv(t)
+			stage := insertStage(t, e.id.TenantID, e.tender, "bid_preparation", false)
+			_, err := admin(t).Exec(context.Background(), `INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, deliverable_key, title, profile_version,
+				eligibility, owning_department_id, contributing_department_ids) VALUES ($1, $2, $3, $4, 'offer', 'Offer', 'v1', 'generatable', $5, $6)`,
+				uuid.New(), e.id.TenantID, e.tender, stage, owner, []uuid.UUID{contributor})
+			require.NoError(t, err)
+			_, err = admin(t).Exec(context.Background(), `UPDATE tender SET restricted = $2, bd_owner_user_id = $3 WHERE id = $1`, e.tender, tt.restricted, tt.bdOwner)
+			require.NoError(t, err)
+
+			_, _, err = e.record("recipients", svcseal.ResponseInput{Kind: sealing.ResponseEOIReply})
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tt.want(e.id.UserID), eventRecipients(t, e.tender, "TenderSubmissionResponseReceived"), "§6.2.4.3")
+		})
+	}
 }

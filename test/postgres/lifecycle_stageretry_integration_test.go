@@ -45,6 +45,8 @@ type fakeEngine struct {
 	// overrideErr fails the assignee override; completeErr fails every task completion.
 	overrideErr error
 	completeErr error
+	// completeAs, when set, is the user the engine records as the completer of a task instead of the caller.
+	completeAs *uuid.UUID
 	// instanceLive, when set, answers the system read of an instance with these live nodes.
 	instanceLive []string
 }

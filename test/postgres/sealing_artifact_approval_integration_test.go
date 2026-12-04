@@ -105,6 +105,28 @@ func (m *marker) SealPDF(_ context.Context, _ uuid.UUID, in port.PDFSeal) (port.
 	return port.PDFSealed{PDF: append(bytes.Clone(in.PDF), []byte("\n%SEALED")...), KeyVersion: 3, SealedAt: time.Now().UTC()}, nil
 }
 
+// rivalSealed lets a competing approval store its object under the artifact's key just before the caller's conditional put,
+// the one point where a sealed object can appear after the caller's check found none.
+type rivalSealed struct {
+	*memSealed
+	rival func()
+}
+
+func (r *rivalSealed) PutSealed(ctx context.Context, key string, body []byte, retain time.Time, meta map[string]string) error {
+	if f := r.rival; f != nil {
+		r.rival = nil
+		f()
+	}
+	return r.memSealed.PutSealed(ctx, key, body, retain, meta)
+}
+
+// seed stores an object another caller sealed under the artifact's key.
+func (m *memSealed) seed(key string, meta map[string]string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.objects[key] = sealedObject{body: []byte("sealed by another caller"), meta: meta, retain: time.Now().AddDate(10, 0, 0)}
+}
+
 type approvalEnv struct {
 	*artifactEnv
 	sealed *memSealed
@@ -299,4 +321,108 @@ func TestPriceDecisionRuleBlocksTheApprovalOfACompiledOffer(t *testing.T) {
 	insertPriceDecision(t, e.artifactEnv, 1)
 	_, _, err = e.approve(e.signer(), "p2")
 	require.NoError(t, err)
+}
+
+func TestApprovalFindsTheSealPendingForAnotherCaller(t *testing.T) {
+	tests := []struct {
+		name string
+		// arrange stores the competing object, either before the approval starts or at the moment of its put.
+		arrange func(e *approvalEnv, key string, step portlc.Step)
+	}{
+		{"an object of another approver", func(e *approvalEnv, key string, step portlc.Step) {
+			e.sealed.seed(key, map[string]string{"approver": uuid.NewString(), "task-id": step.ID.String()})
+		}},
+		{"an object of the same approver on another task", func(e *approvalEnv, key string, _ portlc.Step) {
+			e.sealed.seed(key, map[string]string{"approver": e.signer().UserID.String(), "task-id": uuid.NewString()})
+		}},
+		{"a conditional put that loses to an existing object", func(e *approvalEnv, key string, step portlc.Step) {
+			rival := &rivalSealed{memSealed: e.sealed, rival: func() {
+				e.sealed.seed(key, map[string]string{"approver": e.signer().UserID.String(), "task-id": step.ID.String()})
+			}}
+			e.deps.Sealed = rival
+			e.svc = svcseal.NewArtifactService(e.deps)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newApprovalEnv(t)
+			step := *e.approveStep()
+			key := sealing.SealedKey(e.id.TenantID, e.artifact)
+			tt.arrange(e, key, step)
+
+			_, _, err := e.approve(e.signer(), "pending")
+			assert.Equal(t, "ARTIFACT_SEAL_PENDING", codeName(t, err), "§7.4.13 steps 6 and 14")
+			assert.Equal(t, "rendered", artifactState(t, e.artifact), "the artifact stays rendered")
+			assert.Equal(t, "sealed by another caller", string(e.sealed.objects[key].body), "the existing object is left as it is")
+			assert.Zero(t, e.sealed.puts, "this caller stored nothing")
+			assert.NotContains(t, e.engine.completed, step.ID, "the step is not completed")
+			assert.NotContains(t, outboxTypes(t, e.tender.String()), "TenderDeliverableApproved")
+		})
+	}
+}
+
+func TestApprovalOfAStepThatIsNotOpenIsRefused(t *testing.T) {
+	tests := []struct {
+		name string
+		// arrange closes the way to the step; wantPuts is the sealed objects stored by the time of the refusal.
+		arrange  func(t *testing.T, e *approvalEnv)
+		wantPuts int
+	}{
+		{"a Deliverable with no approval node", func(t *testing.T, e *approvalEnv) {
+			_, err := admin(t).Exec(context.Background(), `UPDATE deliverable SET approve_node_key = NULL WHERE id = $1`, e.deliverable)
+			require.NoError(t, err)
+		}, 0},
+		{"a Stage with no instance", func(t *testing.T, e *approvalEnv) {
+			unstarted := insertStage(t, e.id.TenantID, e.tender, "post_bid_award", false)
+			_, err := admin(t).Exec(context.Background(), `UPDATE deliverable SET stage_id = $2 WHERE id = $1`, e.deliverable, unstarted)
+			require.NoError(t, err)
+		}, 0},
+		{"a step that is no longer open", func(_ *testing.T, e *approvalEnv) {
+			e.engine.steps = nil
+		}, 0},
+		{"an invalid instance state answered by the engine", func(_ *testing.T, e *approvalEnv) {
+			e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineInvalidState, Code: "INVALID_INSTANCE_STATE"}
+		}, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newApprovalEnv(t)
+			step := *e.approveStep()
+			tt.arrange(t, e)
+
+			_, _, err := e.approve(e.signer(), "closed")
+			assert.Equal(t, "STEP_NOT_OPEN", codeName(t, err), "§7.4.13 steps 7 and 20")
+			assert.Equal(t, tt.wantPuts, e.sealed.puts, "a refusal of the engine keeps the sealed object (§7.4.13 step 20)")
+			assert.Equal(t, "rendered", artifactState(t, e.artifact), "the artifact stays rendered")
+			assert.NotContains(t, e.engine.completed, step.ID)
+			assert.NotContains(t, outboxTypes(t, e.tender.String()), "TenderDeliverableApproved")
+		})
+	}
+}
+
+func TestApprovalOfANativeFileLocksTheFileBesideTheSeal(t *testing.T) {
+	e := newApprovalEnv(t)
+	native := []byte("PK native file bytes")
+	sum := sha256.Sum256(native)
+	hash := hex.EncodeToString(sum[:])
+	key := "tenants/" + e.id.TenantID.String() + "/native/" + e.artifact.String()
+	e.objects.put(key, native)
+	file := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash,
+		author_subject_id, file_name, media_type)
+		SELECT $1, tenant_id, id, 900, 'file-object', $2, $3, 'bid-bond.docx', 'application/msword' FROM section WHERE deliverable_id = $4 AND skeleton_entry_key = 'scope'`,
+		file, hash, uuid.New(), e.deliverable)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE artifact SET rendering_template = 'native_file', rendered_object_key = $2, rendered_hash = $3,
+		source_versions = jsonb_build_array($4::text) WHERE id = $1`, e.artifact, key, hash, file)
+	require.NoError(t, err)
+
+	got, _, err := e.approve(e.signer(), "native")
+	require.NoError(t, err)
+	assert.Equal(t, hash, *got.Artifact.EmbeddedFileHash)
+	locked, ok := e.sealed.objects[sealing.EmbeddedKey(e.id.TenantID, e.artifact)]
+	require.True(t, ok, "the native file is stored under object lock beside the sealed wrapper (§7.4.13 step 14)")
+	assert.Equal(t, hash, locked.meta["embedded-file-hash"])
+	assert.Contains(t, e.sealed.objects, sealing.SealedKey(e.id.TenantID, e.artifact))
+	assert.Equal(t, 2, e.sealed.puts)
 }

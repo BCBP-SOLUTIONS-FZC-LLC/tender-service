@@ -1,6 +1,7 @@
 package sealing
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -8,6 +9,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 )
 
 func TestRiskRouteRefusals(t *testing.T) {
@@ -30,6 +34,36 @@ func TestRiskRouteRefusals(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.code, code(tt.w), tt.w.Body.String())
+		})
+	}
+}
+
+func TestRiskResponseBody(t *testing.T) {
+	tests := []struct {
+		name        string
+		profile     sealing.RiskProfile
+		wantScore   string
+		wantFactors string
+		wantInputs  string
+	}{
+		{"a stored decimal score is a number and the inputs record is an object",
+			sealing.RiskProfile{Score: "37.50", Factors: []sealing.RiskFactor{{Key: "payment", Score: 50, Weight: 3, FieldKeys: []string{"payment_days"}, DeviationIDs: []uuid.UUID{}}},
+				Inputs: sealing.RiskInputsRecord{Signature: "abc", Positions: []sealing.ContractPosition{}, Deviations: []sealing.Deviation{}, OutcomeIDs: []uuid.UUID{}}},
+			"37.5", `[{"key":"payment","score":50,"weight":3,"field_keys":["payment_days"],"deviation_ids":[]}]`,
+			`{"signature":"abc","positions":[],"deviations":[],"outcome_ids":[]}`},
+		{"a whole score has no decimals and empty factors are a list, not null",
+			sealing.RiskProfile{Score: "100.00", Inputs: sealing.RiskInputsRecord{Signature: "def", Positions: []sealing.ContractPosition{}, Deviations: []sealing.Deviation{}, OutcomeIDs: []uuid.UUID{}}},
+			"100", `[]`, `{"signature":"def","positions":[],"deviations":[],"outcome_ids":[]}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			raw, err := json.Marshal(riskJSON(tt.profile))
+			require.NoError(t, err)
+			var body map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(raw, &body))
+			assert.Equal(t, tt.wantScore, string(body["score"]), "the score is a JSON number (§5.2.4.5)")
+			assert.JSONEq(t, tt.wantFactors, string(body["factors"]))
+			assert.JSONEq(t, tt.wantInputs, string(body["inputs"]))
 		})
 	}
 }

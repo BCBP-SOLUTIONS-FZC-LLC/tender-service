@@ -5,10 +5,13 @@ package postgres_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -53,6 +56,7 @@ func (l *commLog) Error(string, map[string]any) {}
 
 type commEnv struct {
 	svc    *svccomm.Compliance
+	deps   svccomm.ComplianceDeps
 	risk   *commRisk
 	log    *commLog
 	tenant uuid.UUID
@@ -76,10 +80,11 @@ func newCommEnv(t *testing.T) *commEnv {
 	log := pgevidence.NewLog()
 	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, mocks.NewMockGrants(ctrl), store), store, log, postgres.NewOutbox(), writes, openCrypto{})
 	e := &commEnv{risk: &commRisk{}, log: &commLog{}, tenant: tenant, tender: tender, ctx: asTenant(tenant)}
-	e.svc = svccomm.NewCompliance(svccomm.ComplianceDeps{
+	e.deps = svccomm.ComplianceDeps{
 		Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Crypto: openCrypto{}, Evidence: log, Writes: writes,
 		Risk: e.risk, Log: e.log,
-	})
+	}
+	e.svc = svccomm.NewCompliance(e.deps)
 	person := func(roles []string, dept uuid.UUID) identity.Identity {
 		id := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: roles}
 		if dept != uuid.Nil {
@@ -484,4 +489,97 @@ func countEntries(t *testing.T, chain uuid.UUID, entry string) int {
 	var n int
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = $2`, chain, entry).Scan(&n))
 	return n
+}
+
+func TestComplianceWritersWaitOnTheItemRowAndRecheckUnderIt(t *testing.T) {
+	update := func(e *commEnv, it commercial.Item) error {
+		var p commercial.ItemPatch
+		require.NoError(t, json.Unmarshal([]byte(`{"requirement":"Warranty of twelve years"}`), &p))
+		_, err := e.svc.Update(e.ctx, e.bd, e.tender, it.ID, it.RecordVersion, p)
+		return err
+	}
+	withdraw := func(e *commEnv, it commercial.Item) error {
+		_, err := e.svc.Withdraw(e.ctx, e.bd, e.tender, it.ID, it.RecordVersion)
+		return err
+	}
+	tests := []struct {
+		name string
+		// write is the second writer; other is what the writer holding the row lock does before it commits.
+		write func(e *commEnv, it commercial.Item) error
+		other string
+		code  string
+	}{
+		{"an update after another writer changed the version", update, `UPDATE compliance_item SET statement = 'clarifies' WHERE id = $1`, "OPTIMISTIC_LOCK_CONFLICT"},
+		{"a withdrawal after another writer changed the version", withdraw, `UPDATE compliance_item SET statement = 'clarifies' WHERE id = $1`, "OPTIMISTIC_LOCK_CONFLICT"},
+		{"an update after another writer withdrew the item", update, `UPDATE compliance_item SET withdrawn_at = now(), withdrawn_by_subject_id = gen_random_uuid() WHERE id = $1`, "COMPLIANCE_ITEM_STATE_INVALID"},
+		{"a withdrawal after another writer withdrew the item", withdraw, `UPDATE compliance_item SET withdrawn_at = now(), withdrawn_by_subject_id = gen_random_uuid() WHERE id = $1`, "COMPLIANCE_ITEM_STATE_INVALID"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newCommEnv(t)
+			it := e.create(t, e.bd, e.matrix())
+			ctx := context.Background()
+
+			holder, err := admin(t).Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = holder.Rollback(ctx) }()
+			_, err = holder.Exec(ctx, `SELECT 1 FROM compliance_item WHERE id = $1 FOR UPDATE`, it.ID)
+			require.NoError(t, err)
+
+			done := make(chan error, 1)
+			go func() { done <- tt.write(e, it) }()
+
+			watcher := admin(t)
+			require.Eventually(t, func() bool {
+				var waiting int
+				err := watcher.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()
+					AND wait_event_type = 'Lock' AND query LIKE '%FROM compliance_item%FOR UPDATE%'`).Scan(&waiting)
+				return err == nil && waiting == 1
+			}, 10*time.Second, 5*time.Millisecond, "the writer waits on the item row with its locking read (§10.2 rule 1)")
+			_, err = watcher.Exec(ctx, `SELECT 1 FROM tender WHERE id = $1 FOR UPDATE NOWAIT`, e.tender)
+			var pgErr *pgconn.PgError
+			require.True(t, errors.As(err, &pgErr), "the waiting writer already holds the Tender row lock")
+			assert.Equal(t, "55P03", pgErr.Code, "the Tender lock comes before the item lock")
+
+			_, err = holder.Exec(ctx, tt.other, it.ID)
+			require.NoError(t, err)
+			require.NoError(t, holder.Commit(ctx))
+			select {
+			case err := <-done:
+				assert.Equal(t, tt.code, codeName(t, err), "the state and version checks repeat under the locks (§7.6.10 steps 6 and 7)")
+			case <-time.After(10 * time.Second):
+				t.Fatal("the writer did not finish after the row lock was released")
+			}
+			assert.Empty(t, e.risk.calls, "a refused write recomputes nothing")
+			var text string
+			require.NoError(t, admin(t).QueryRow(ctx, `SELECT protected FROM compliance_item WHERE id = $1`, it.ID).Scan(&text))
+			assert.Equal(t, it.Protected, text, "the refused write changed nothing")
+		})
+	}
+}
+
+// staleVersion writes with the version before the one it was given, as a writer that lost a race would.
+type staleVersion struct{ portcomm.ComplianceStore }
+
+func (s staleVersion) Update(ctx context.Context, tenantID, id uuid.UUID, version int64, p commercial.ItemPatch, protected *string) error {
+	return s.ComplianceStore.Update(ctx, tenantID, id, version-1, p, protected)
+}
+
+func (s staleVersion) Withdraw(ctx context.Context, tenantID, id uuid.UUID, version int64, by uuid.UUID, at time.Time) error {
+	return s.ComplianceStore.Withdraw(ctx, tenantID, id, version-1, by, at)
+}
+
+func TestComplianceWriteThatMatchesNoRowAnswersALockConflict(t *testing.T) {
+	e := newCommEnv(t)
+	e.deps.Store = staleVersion{e.deps.Store}
+	e.svc = svccomm.NewCompliance(e.deps)
+	it := e.create(t, e.bd, e.matrix())
+	var p commercial.ItemPatch
+	require.NoError(t, json.Unmarshal([]byte(`{"requirement":"Warranty of twelve years"}`), &p))
+
+	_, err := e.svc.Update(e.ctx, e.bd, e.tender, it.ID, it.RecordVersion, p)
+	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err), "an update that matches no row (§7.6.10 step 6)")
+	_, err = e.svc.Withdraw(e.ctx, e.bd, e.tender, it.ID, it.RecordVersion)
+	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err), "a withdrawal that matches no row (§7.6.10 step 7)")
+	assert.Zero(t, countEntries(t, e.tender, "ComplianceItemWithdrawn"), "the refused withdrawal appended no entry")
 }
