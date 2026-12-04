@@ -15,13 +15,15 @@ import (
 type Services struct {
 	Decisions *svcseal.Decisions
 	Responses *svcseal.Responses
+	Risk      *svcseal.Risk
 }
 
 // Routes lists the module's routes. Nil services still list them, for the spec checks.
 func Routes(s Services) web.Routes {
 	d := &decisionHandlers{svc: s.Decisions}
 	r := &responseHandlers{svc: s.Responses}
-	return web.Routes{User: slices.Concat(d.routes(), r.routes())}
+	k := &riskHandlers{svc: s.Risk}
+	return web.Routes{User: slices.Concat(d.routes(), r.routes(), k.routes())}
 }
 
 // pathIDs reads the named path parameters; a malformed one answers its not-found code.

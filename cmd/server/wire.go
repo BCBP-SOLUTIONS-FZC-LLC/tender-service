@@ -148,6 +148,10 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Engine: client, Profiles: profiles, Failures: svclc.NewRecorder(store, log, "counterparty_response"), Crypto: crypto, Evidence: log,
 		Outbox: postgres.NewOutbox(), Writes: writes, Log: logger,
 	})
+	risk := svcseal.NewRisk(svcseal.RiskDeps{
+		Tx: tx, Store: pgseal.NewStore(pool), Keys: docs.Keys, Tenders: svclc.NewGate(tenders), Profiles: profiles, Scorer: svcseal.BoundsScorer{},
+		Evidence: log, Outbox: postgres.NewOutbox(), Writes: writes,
+	})
 	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs), authoringhttp.Routes(authoring),
-		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions, Responses: responses})), nil
+		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions, Responses: responses, Risk: risk})), nil
 }

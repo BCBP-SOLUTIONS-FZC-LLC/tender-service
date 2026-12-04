@@ -58,3 +58,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - recording, correction, list and read of counterparty responses, whose award and qualification results move the Tender (Won or Lost) and its Stages through the lifecycle module;
   - the outside answer: the receive node that the Domain Profile's `intake_flow.response_nodes` maps to the response kind is completed through the engine's node-complete route, and the result is stored in `counterparty_response.workflow_completion`, the one column of a response that changes after the commit;
   - the terminal-failure record `response_receive_completion` for a refused or unavailable engine.
+- Sealing and Decisions, Risk Profile:
+  - the Risk Profile read, the version list and the recompute (`POST .../risk-profile/recompute`), and the computation of LLD §7.4.20 behind a `RiskScorer` port, with a placeholder that scores numeric bounds only;
+  - the automatic computation (`RiskRecompute`) after an extraction's Key Tender Information version commits, and for the compliance writes of the Commercial module to call after their own commit;
+  - the Domain Profile's `compliance.risk_rules` and `intake_flow.response_nodes`, and a Key Tender Information reader port (`KeyReader`) for the Sealing module.

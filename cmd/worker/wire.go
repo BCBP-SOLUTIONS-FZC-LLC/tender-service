@@ -86,6 +86,20 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 		"membership":   consumer.Merge(consumer.MembershipHandlers(), consumer.AuthoringMembershipHandlers(authoring), memberChecks),
 		"llm_document": consumer.IngestHandlers(ingest),
 		"llm_generation": consumer.Merge(consumer.CompletionHandlers(completions.WithDependents(authoring)),
-			consumer.AuthoringGenerationHandlers(authoring)),
+			consumer.AuthoringGenerationHandlers(authoring), consumer.RiskCompletionHandlers(riskProfile(cfg, pool, cache, m))),
 	}
+}
+
+// riskProfile is the Risk Profile computation that an extraction's committed Key Tender Information version triggers.
+func riskProfile(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, m port.Metrics) *svcseal.Risk {
+	lcStore := pglc.NewStore(pool)
+	tx := postgres.NewTransactor(pool)
+	evlog := pgevidence.NewLog().WithMetrics(m)
+	gate := svclc.NewLockGate(lcStore)
+	profiles := extraction.Profiles(cfg, cache)
+	keys := svcdoc.NewKeys(tx, gate, svclc.NewDates(lcStore, postgres.NewOutbox()), pgdoc.NewStore(pool), profiles, storage.Transit(cfg), evlog)
+	return svcseal.NewRisk(svcseal.RiskDeps{
+		Tx: tx, Store: pgseal.NewStore(pool), Keys: keys, Tenders: gate, Profiles: profiles, Scorer: svcseal.BoundsScorer{},
+		Evidence: evlog, Outbox: postgres.NewOutbox(),
+	})
 }

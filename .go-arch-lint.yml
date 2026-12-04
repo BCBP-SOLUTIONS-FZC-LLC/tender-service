@@ -180,6 +180,8 @@ deps:
       - port_sealing
       - port_authoring
       - port_lifecycle
+      - port_documents
+      - domain_documents
 
   http_sealing:
     mayDependOn:
