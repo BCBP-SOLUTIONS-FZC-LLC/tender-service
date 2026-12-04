@@ -196,6 +196,12 @@ func (a *Assignment) Plan(ctx context.Context, id identity.Identity, t lifecycle
 
 // insert writes the Stage, its Deliverables and StageStarted in the claim's transaction (§7.1.21 steps 8 to 12).
 func (a *Assignment) insert(ctx context.Context, id identity.Identity, tenderID, stageID uuid.UUID, plan StagePlan, overrides []byte) error {
+	return a.insertStage(ctx, id, tenderID, stageID, plan, overrides, lifecycle.CauseWorkflowAssignment)
+}
+
+func (a *Assignment) insertStage(ctx context.Context, id identity.Identity, tenderID, stageID uuid.UUID, plan StagePlan, overrides []byte,
+	cause string,
+) error {
 	t, err := a.t.lock(ctx, id.TenantID, tenderID)
 	if err != nil {
 		return err
@@ -235,8 +241,72 @@ func (a *Assignment) insert(ctx context.Context, id identity.Identity, tenderID,
 	if err != nil {
 		return err
 	}
-	_, err = a.t.appendFact(ctx, id, tenderID, lifecycle.EntryStageStarted, lifecycle.StageStartedFacts(st, lifecycle.CauseWorkflowAssignment))
+	_, err = a.t.appendFact(ctx, id, tenderID, lifecycle.EntryStageStarted, lifecycle.StageStartedFacts(st, cause))
 	return err
+}
+
+var _ portlc.GenericStages = (*Assignment)(nil)
+
+// PlanGeneric checks the tenant state and resolves the generic workflow of a confirmed addendum: the named one the
+// tenant binds, or the tenant's only generic workflow (§7.2.13 steps 6 to 8).
+func (a *Assignment) PlanGeneric(ctx context.Context, id identity.Identity, t lifecycle.Tender, workflowID *uuid.UUID) (portlc.GenericPlan, error) {
+	switch {
+	case t.State == lifecycle.StateOnHold:
+		return portlc.GenericPlan{}, errcode.New(errcode.TenderOnHold, "")
+	case t.State.Closed():
+		return portlc.GenericPlan{}, errcode.New(errcode.TenderClosed, "")
+	}
+	ent, err := a.entitlements.Get(ctx, id.TenantID)
+	if err != nil {
+		return portlc.GenericPlan{}, err
+	}
+	if !ent.Active() {
+		return portlc.GenericPlan{}, errcode.New(errcode.TenantNotActive, "")
+	}
+	bindings, err := a.bindings.Bindings(ctx, id.TenantID)
+	if err != nil {
+		return portlc.GenericPlan{}, err
+	}
+	var generic []lifecycle.Binding
+	for _, b := range bindings {
+		if b.StageType == lifecycle.StageGeneric && !b.PerPackage {
+			generic = append(generic, b)
+		}
+	}
+	var chosen *lifecycle.Binding
+	switch {
+	case workflowID != nil:
+		for i := range generic {
+			if generic[i].WorkflowID == *workflowID {
+				chosen = &generic[i]
+			}
+		}
+		if chosen == nil {
+			return portlc.GenericPlan{}, errcode.New(errcode.WorkflowBindingInvalid, "the workflow is not a generic workflow the tenant binds")
+		}
+	case len(generic) == 0:
+		return portlc.GenericPlan{}, errcode.New(errcode.StageBindingMissing, "")
+	case len(generic) > 1:
+		return portlc.GenericPlan{}, errcode.New(errcode.WorkflowRequired, "")
+	default:
+		chosen = &generic[0]
+	}
+	plan, _, err := a.Plan(ctx, id, t, *chosen)
+	return portlc.GenericPlan{Plan: plan}, err
+}
+
+// InsertGeneric inserts the generic Stage with the confirming person as its starter, in the caller's transaction.
+func (a *Assignment) InsertGeneric(ctx context.Context, id identity.Identity, tenderID, stageID uuid.UUID, p portlc.GenericPlan) error {
+	plan, ok := p.Plan.(StagePlan)
+	if !ok {
+		return errcode.New(errcode.InternalError, "a generic plan of another kind")
+	}
+	return a.insertStage(ctx, id, tenderID, stageID, plan, []byte("{}"), lifecycle.CauseAddendumConfirmation)
+}
+
+// Start sends the generic Stage's start after the commit; a refusal ends the start (§7.1.20 step 15).
+func (a *Assignment) Start(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) {
+	a.starter.StartInline(ctx, tenantID, tenderID, stageID, inlineStartTimeout)
 }
 
 // supersedeStrategy moves an approved Tender Strategy Stage to superseded, which starts the strategy revision

@@ -127,6 +127,7 @@ func TestTenderRouteRefusals(t *testing.T) {
 		{name: "a malformed cursor", method: http.MethodGet, path: "/api/v1/tenders?cursor=not.a.cursor", status: 400, code: "INVALID_CURSOR"},
 		{name: "edit without record_version", method: http.MethodPatch, path: "/api/v1/tenders/" + uuid.NewString(), body: `{"title":"x"}`, status: 400, code: "VALIDATION_FAILED"},
 		{name: "edit with an unknown field", method: http.MethodPatch, path: "/api/v1/tenders/" + uuid.NewString(), body: `{"record_version":1,"colour":"red"}`, status: 400, code: "VALIDATION_FAILED"},
+		{name: "a regime longer than 100 characters", method: http.MethodPut, path: "/api/v1/tenders/" + uuid.NewString() + "/classification", body: `{"regime":"` + strings.Repeat("r", 101) + `"}`, status: 400, code: "VALIDATION_FAILED"},
 		{name: "bid cost without record_version", method: http.MethodPut, path: "/api/v1/tenders/" + uuid.NewString() + "/bid-cost", body: `{}`, status: 400, code: "VALIDATION_FAILED"},
 		{name: "acceptance with a note holding NUL", method: http.MethodPost, path: "/api/v1/tenders/" + uuid.NewString() + "/acceptance", body: `{"note":"a\u0000"}`, extra: map[string]string{"Idempotency-Key": "k"}, status: 400, code: "VALIDATION_FAILED"},
 	}

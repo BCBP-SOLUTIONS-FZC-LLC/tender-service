@@ -74,6 +74,19 @@ func (s *Store) GetForUpdate(ctx context.Context, tenantID, id uuid.UUID) (lifec
 	return result(row, err, lifecycle.ErrNotFound)
 }
 
+func (s *Store) SetClassification(ctx context.Context, tenantID, id uuid.UUID, regime, structure *string) (lifecycle.Tender, error) {
+	var row sqlcgen.Tender
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.SetTenderClassification(ctx, sqlcgen.SetTenderClassificationParams{
+			SetRegime: regime != nil, Regime: pg.Text(regime), SetStructure: structure != nil, Structure: pg.Text(structure),
+			TenantID: tenantID, ID: id,
+		})
+		return e
+	})
+	return result(row, err, lifecycle.ErrNotFound)
+}
+
 func (s *Store) List(ctx context.Context, f portlc.ListFilter) ([]lifecycle.Tender, error) {
 	var states []string
 	for _, st := range f.States {

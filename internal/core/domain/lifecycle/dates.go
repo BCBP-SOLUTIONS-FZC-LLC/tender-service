@@ -13,7 +13,10 @@ const (
 	DeadlineOfferValidity = "offer_validity"
 )
 
-const SourcePersonCorrection = "person_correction"
+const (
+	SourcePersonCorrection     = "person_correction"
+	SourceAddendumConfirmation = "addendum_confirmation"
+)
 
 func (t *Tender) keyDate(kind string) **time.Time {
 	switch kind {

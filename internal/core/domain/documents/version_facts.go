@@ -11,6 +11,9 @@ const (
 	EntryRestored = "DocumentVersionRestored"
 	EntryMoved    = "DocumentVersionMoved"
 	EntryPurged   = "DocumentVersionPurged"
+
+	EntryAddendumFlagged = "AddendumFlagged"
+	EntryAddendumDecided = "AddendumDecided"
 )
 
 // Deleted reasons (§2.7).
@@ -21,7 +24,10 @@ const (
 
 	// ReasonDeadlineMoved flags a version as a possible addendum when an extraction moves the deadline (§7.2.14 step 8).
 	ReasonDeadlineMoved = "deadline_moved"
-	ReasonUnnamed       = "unnamed"
+	// ReasonKeyFieldChanged and ReasonRegimeChanged are the other two addendum reasons (§7.2.13 step 1).
+	ReasonKeyFieldChanged = "key_field_changed"
+	ReasonRegimeChanged   = "regime_or_structure_changed"
+	ReasonUnnamed         = "unnamed"
 )
 
 func init() {
@@ -31,6 +37,7 @@ func init() {
 	evidence.RegisterShape(EntryMoved, "source_tender_id", "target_tender_id", "source_document_version_id", "source_document_id",
 		"target_document_version_id", "target_document_id", "text_sha256")
 	evidence.RegisterShape(EntryPurged, "document_version_id", "document_id", "version_no")
+	evidence.RegisterShape(EntryAddendumFlagged, "document_version_id", "reasons")
 }
 
 // DeletedFacts is the DocumentVersionDeleted payload. A version without a Tender carries identifiers only (§7.2.8).

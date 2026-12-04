@@ -74,6 +74,34 @@ func (s *Store) Get(ctx context.Context, tenantID, versionID uuid.UUID) (documen
 	return one(row, err)
 }
 
+// LatestSinceReceived is the latest live version that arrived since the Tender left Received, or ErrNotFound.
+func (s *Store) LatestSinceReceived(ctx context.Context, tenantID, tenderID uuid.UUID) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		id, e = q.LatestVersionSinceReceived(ctx, sqlcgen.LatestVersionSinceReceivedParams{TenantID: tenantID, TenderID: pg.UUID(&tenderID)})
+		return e
+	})
+	if errors.Is(err, pgcommon.ErrNoRows) {
+		return id, documents.ErrNotFound
+	}
+	return id, err
+}
+
+// DecideAddendum records the decision on a pending flag, or answers ErrNotFound when none is pending.
+func (s *Store) DecideAddendum(ctx context.Context, tenantID, tenderID, versionID uuid.UUID, material bool, by uuid.UUID, stageID *uuid.UUID) (documents.Version, error) {
+	var row sqlcgen.DocumentVersion
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.DecideAddendum(ctx, sqlcgen.DecideAddendumParams{
+			Material: pgtype.Bool{Bool: material, Valid: true}, SubjectID: pg.UUID(&by), StageID: pg.UUID(stageID), TenantID: tenantID,
+			ID: versionID, TenderID: pg.UUID(&tenderID),
+		})
+		return e
+	})
+	return one(row, err)
+}
+
 func (s *Store) NextVersionNo(ctx context.Context, tenantID, tenderID, documentID uuid.UUID) (int, bool, error) {
 	var row sqlcgen.NextVersionNumberRow
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

@@ -44,6 +44,9 @@ type Tenders struct {
 	writes      *write.Runner
 	crypto      port.Encrypter
 	closedHooks []ClosedHook
+	profiles    port.ProfileSource
+	flagger     portlc.AddendumFlagger
+	required    portauth.RequiredDocuments
 	engine      EngineSettler
 	stages      portauth.StageDeliverables
 	extraction  portlc.ExtractionTrigger

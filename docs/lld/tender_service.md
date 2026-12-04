@@ -7,7 +7,7 @@
 | Document Type | Low-Level Design (LLD) |
 | Service | Tender Service (`tender-service`) |
 | Subsystem | Tender |
-| Version | 0.4 |
+| Version | 0.5 |
 | Date | 2026-12-04 |
 | Status | First draft for review |
 | Owner | Tender team |
@@ -5615,7 +5615,7 @@ These routes serve the export of a departing tenant (§19.6). They carry no `/te
 | Errors | `DOCUMENT_VERSION_NOT_FOUND` 404, `DOCUMENT_ALREADY_DELETED` 409, `DOCUMENT_PURGED` 410, `TENDER_CLOSED` 409 |
 | Idempotency and concurrency | `Idempotency-Key` required. The key row is written in the effect transaction. No `record_version`. |
 | Fresh authentication | No. |
-| Evidence and events | Evidence `DocumentVersionDeleted`. Event `TenderDocumentDeleted`. |
+| Evidence and events | Evidence `DocumentVersionDeleted`. Event `TenderDocumentDeleted`, and `TenderSectionSourceRemoved` for each Section whose content version cites the version. |
 | Peers called | None. Re-extraction and the flagging of citing Sections follow after commit through the authoring module. |
 | Rate limit | Plan limits of the gateway. |
 
@@ -5647,7 +5647,7 @@ These routes serve the export of a departing tenant (§19.6). They carry no `/te
 | Errors | `DOCUMENT_VERSION_NOT_FOUND` 404, `DOCUMENT_ALREADY_DELETED` 409, `MOVE_TARGET_INVALID` 422, `TENDER_CLOSED` 409, `OBJECT_STORE_UNAVAILABLE` 503, `TENDER_ACL_UNAVAILABLE` 503 |
 | Idempotency and concurrency | `Idempotency-Key` required. The key row is written first with a lease, because the call reaches a peer, and completed in the effect transaction. No `record_version`. |
 | Fresh authentication | No. |
-| Evidence and events | Evidence `DocumentVersionMoved` in both Tender chains. Events `TenderDocumentDeleted` (source) and `TenderDocumentVersionReceived` (target). |
+| Evidence and events | Evidence `DocumentVersionMoved` in both Tender chains. Events `TenderDocumentDeleted` (source), `TenderDocumentVersionReceived` (target), and `TenderSectionSourceRemoved` for each Section of the source Tender whose content version cites the version. |
 | Peers called | Object storage (server-side copy into the target Tender, before the transaction), Tender ACL Service (grant on the target). |
 | Rate limit | Plan limits of the gateway. |
 
@@ -8771,6 +8771,17 @@ The Tender Service does not consume its own topic, so the six terminal Tender ty
 | Consumers | Audit Log; Tender Reporting (`tender-reporting-q`), which applies an event whose `chain_seq` is at or above the Deliverable group's for the progress view (§6.1). |
 | Recipient list | Not needed. |
 
+##### 6.2.3.17 TenderSectionSourceRemoved
+
+| Facet | Value |
+| :--- | :--- |
+| Moment | The transaction that deletes or moves a document version (§7.2.5 step 6, §7.2.7 step 9), beside entry `DocumentVersionDeleted` or `DocumentVersionMoved`. One event per Section whose content version cites the version. |
+| Payload | `tender_id`, `deliverable_id`, `section_id`, `content_version_id` (the citing version), `document_version_id`, `cause` (`deleted` or `moved`), `recipients[]`, `occurred_at`, `chain_seq` (the sequence of the evidence entry in the Tender's chain). |
+| Ordering key | The Tender id. |
+| Audit entry and tier | `tender.section.source_removed`, `access_90d`. |
+| Consumers | Audit Log; the stream gateway queue, which tells the holders that a source their Section cites is gone. |
+| Recipient list | Required, built as §6.2.3.1 states. |
+
 #### 6.2.4 Sealing and Decisions
 
 Every event uses the platform-events envelope of §6.1 with `source` `tender-service`, the Tender id as subject and as ordering key, and `tender_id` in the payload. Payloads hold identifiers, enumerated values, hashes, amounts and dates, and no free text, because Audit Log never redacts a `compliance_7y` entry and truncates a payload above 8 KiB. Each event is enqueued with the ordering key and the row lock of the Tender or the decision taken before the enqueue, so sequence order equals commit order.
@@ -9300,7 +9311,7 @@ The Stage retry job (`stage_retry`) makes every engine call of a Stage: the star
 16. A `403 FORBIDDEN`, a `403 NOT_AUTHORIZED_FOR_RESOURCE` or a `401` from the engine is a configuration fault of the service's own rights. The job writes a terminal-failure record at once and parks the call, whatever the operation, until a replay or a posture change re-arms it.
 17. A start that fails transiently writes a terminal-failure record with operation `stage_start` at its 24th failed attempt. The call stays parked until a replay or a posture change re-arms it.
 18. A pause, resume or cancel writes a terminal-failure record with operation `stage_pause`, `stage_resume` or `stage_cancel` at its 24th failed attempt and keeps retrying at the 15-minute cap until it lands. It is never parked (§7.1.0).
-19. Base-date move: for a Stage with an instance that has not ended, whose `base_date` differs from `base_date_applied` and whose posture needs no call, send `POST /api/v1/instances/{id}/base-date` with `base_date` and the version read. On `202` record the date sent as applied. A failed move is retried as step 14 states and writes a terminal-failure record with operation `stage_base_date` at its 24th failed attempt, as a pause does.
+19. Base-date move: for a Stage with an instance that has not ended, whose `base_date` differs from `base_date_applied` and whose posture needs no call, send `POST /api/v1/internal/instances/{id}/base-date` with `tenant_id`, `base_date` and the version read (§16.2.1). On `202` record the date sent as applied. A failed move is retried as step 14 states and writes a terminal-failure record with operation `stage_base_date` at its 24th failed attempt, as a pause does.
 20. The attempt bound of 24, the backoff base of 15 seconds, the cap of 15 minutes and the claim lease are configuration values with these defaults (§17.7).
 
 #### 7.1.21 Workflow assignment
@@ -9547,7 +9558,7 @@ The 5-minute deadline job (`deadline`, §15.2) claims the due warnings across te
 3. Read `deleted_document_retention_days` and compute the purge time.
 4. Soft-delete the version with reason `person`. Machine `document_lifecycle`: live to deleted.
 5. Append `DocumentVersionDeleted` and enqueue `TenderDocumentDeleted`.
-6. In the transaction ask for a coalesced Key Tender Information extraction when the Tender is live (§7.2.18) and re-run the required-document check of 7.2.20 without the version. In the same transaction the service reads the Section content versions whose cited document versions include the version (`ListSectionVersionsCitingDocument`, Tender HLD TND-D151) and, after the commit, notifies the holders of their Sections. The Section read shows the deleted source when its holder opens it. A flagged addendum version leaves the Tender Admin's queue while it is deleted.
+6. In the transaction ask for a coalesced Key Tender Information extraction when the Tender is live (§7.2.18) and re-run the required-document check of 7.2.20 without the version. In the same transaction the service reads the Section content versions whose cited document versions include the version (`ListSectionVersionsCitingDocument`, Tender HLD TND-D151) and enqueues one `TenderSectionSourceRemoved` per Section with cause `deleted` (§6.2.3.17), so the holders of those Sections are told. The Section read shows the deleted source when its holder opens it. A flagged addendum version leaves the Tender Admin's queue while it is deleted.
 
 #### 7.2.6 Version restore
 
@@ -9568,7 +9579,7 @@ The 5-minute deadline job (`deadline`, §15.2) claims the due warnings across te
 6. Soft-delete the source with reason `moved`. The source is never restored.
 7. Append `DocumentVersionMoved` to both Tender chains, the target chain second.
 8. Enqueue `TenderDocumentDeleted` for the source and `TenderDocumentVersionReceived` for the target.
-9. In the transaction ask for a coalesced Key Tender Information extraction for the source Tender when it is live (§7.2.18), and re-run the required-document check of 7.2.20 on both Tenders. The citation notice of 7.2.5 step 6 follows the commit.
+9. In the transaction ask for a coalesced Key Tender Information extraction for the source Tender when it is live (§7.2.18), and re-run the required-document check of 7.2.20 on both Tenders. The citation notice of 7.2.5 step 6 is enqueued in the same transaction with cause `moved`.
 
 #### 7.2.8 Immediate purge
 
@@ -15139,4 +15150,5 @@ Each item is an answer the design needs from another team, or Workflow Engine wo
 | 0.1 | 1 December 2026 | First draft, from Tender HLD v0.14. All sections and Appendices A and B, with `tender_openapi.yaml`, `tender_asyncapi.yaml`, `tender_alerts.yaml`, `tender_alerts_test.yaml`, `tender_deployment_notes.md`, the per-module DBML files in `db/`, and the decisions and compared options in `tender_service_decisions.md`. |
 | 0.2 | 3 December 2026 | From Tender HLD v0.15 (TND-D142 to TND-D149). Clients, vendors and the content library move to the Company Records Service: their tables, routes, events, error codes and tenant-chain facts leave, and the copy tables `client_copy`, `vendor_copy` and `library_item_copy` arrive with their consumer (§6.3.3), the tenant-documents routes (§5.2.2.3), synchronous library promotion refused on a restricted Tender (§5.2.3.2.10, §7.6.9) and the `tenant_purpose` column. The analytics, progress and workload routes move to the Tender Reporting Service, which reads `chain_seq` and the record fields added to its events, the new `TenderDeliverableChanged` and `TenderOutcomeRecorded`, and the reporting export (§5.2.1.12.6, §6.1). Tenant override authoring moves to the Domain Profile Service. §1.3 states the six modules and the release phases. §16.19 and §16.20 add the two peers, and open item B16 holds their contracts. A restore of Company Records is repaired by the `company_copy_resync` job over the new `company_copy_state` table, with backoff and a terminal failure (§6.3.3, §15). The purge job deletes tenant-level document versions that no copy names once the tenant's deleted-document retention has passed (§7.2.9), and a purged library version that ingestion saw publishes `TenderDocumentPurged` with no Tender. `tender_outcome` stores its `chain_seq`, `TenderDepartmentsChanged` carries `restricted`, and a restore of this database requests a copy resynchronisation and a Reporting rebuild (§20.6). A library item's current version is its highest version that is not withdrawn, the tenant chain accepts `DuplicateArrivalRecorded` for a document with no Tender, and §1.3 lets a read query join another module's table. The boundary contracts with Company Records and Tender Reporting (`contracts/`) fix the routes and events of §6.3.3, §16.19 and §16.20; the reporting export's items are typed, and the library creation body carries `source_tender_id` and `requested_by_user_id`. Reporting orders events by a `chain_seq` per field group (§6.1), and the new `TenderDetailsChanged` (§6.2.1.35) with four added lifecycle fields keeps the live feed equal to the export, which also carries Sections and records. A stale library promotion is repaired by the approval reconciler's sweep. |
 | 0.3 | 3 December 2026 | Aligned with Tender HLD v0.15 as amended by TND-D150 and TND-D151. A generation run's start carries its starter; the automatic outline release and the closure cancel carry the tenant's automation principal; a manual release or cancel carries the person making it (§2.15, §7.3.17, §7.3.18, §7.3.26, §16.10). Each content version stores the document versions it cites (`cited_document_version_ids`), from the verification frame of an Assistance draft, kept from the relayed stream in the new table `generation_citation`, or from an Automation run's grounding report, carried forward through a person's edit; deleting a document version flags the Section versions citing it from that set (§3.5, §7.2.5, §7.3.6, §7.3.16). Open item B11 drops the citation read. |
-| 0.4 | 4 December 2026 | The Workflow Engine calls of the Stage retry job as the engine builds them (§7.1.0, §8, §12, §16.1.1, §16.2.1, Appendix B). The job finds a Stage's instance with `GET /api/v1/internal/instances` by subject and business key, reads it, and pauses, resumes, cancels it and moves its base date on the internal instance routes, as the system caller with `tenant_id` in the query or body and no `x-tenant-id`. The engine records those actions with initiator `service`, and a `service` resume lifts only a `service` pause. A step's relative due date is a signed ISO 8601 duration from the base date. A `409 DUPLICATE_BUSINESS_KEY` start is resolved through the lookup, and a base-date move refused `409 INVALID_INSTANCE_STATE` is re-read on the next attempt. Open item B15 no longer lists the service-caller route, relative due dates or the base date. |
+| 0.4 | 4 December 2026 | The Workflow Engine calls of the Stage retry job as the engine builds them (§7.1.0, §7.1.20, §8, §12, §16.1.1, §16.2.1, Appendix B). The job finds a Stage's instance with `GET /api/v1/internal/instances` by subject and business key, reads it, and pauses, resumes, cancels it and moves its base date on the internal instance routes, as the system caller with `tenant_id` in the query or body and no `x-tenant-id`. The engine records those actions with initiator `service`, and a `service` resume lifts only a `service` pause. A step's relative due date is a signed ISO 8601 duration from the base date. A `409 DUPLICATE_BUSINESS_KEY` start is resolved through the lookup, and a base-date move refused `409 INVALID_INSTANCE_STATE` is re-read on the next attempt. Open item B15 no longer lists the service-caller route, relative due dates or the base date. |
+| 0.5 | 4 December 2026 | The citation notice of a deleted or moved document version is the relayed event `TenderSectionSourceRemoved` (§6.2.3.17), enqueued in the deleting or moving transaction with the recipients of §6.2.3.1 (§7.2.5 step 6, §7.2.7 step 9). |

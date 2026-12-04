@@ -209,6 +209,17 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND tender_id = sqlc
   AND addendum_reasons IS NOT NULL AND addendum_decided_at IS NULL AND deleted_at IS NULL
 RETURNING *;
 
+-- name: LatestVersionSinceReceived :one
+-- The latest live version that arrived since the Tender left Received (§7.1.7 step 6).
+SELECT dv.id FROM document_version dv
+WHERE dv.tenant_id = sqlc.arg(tenant_id) AND dv.tender_id = sqlc.arg(tender_id) AND dv.deleted_at IS NULL
+  AND dv.received_at >= (
+    SELECT min(e.occurred_at) FROM evidence_log e
+    WHERE e.tenant_id = sqlc.arg(tenant_id) AND e.chain_key = sqlc.arg(tender_id) AND e.entry_type = 'TenderMoved'
+      AND e.payload ->> 'from_state' = 'received')
+ORDER BY dv.received_at DESC, dv.id DESC
+LIMIT 1;
+
 -- name: SetCollectionFromAcknowledgement :exec
 UPDATE tender SET collection_id = sqlc.arg(collection_id)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND collection_id IS NULL;

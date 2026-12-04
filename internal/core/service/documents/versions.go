@@ -30,6 +30,7 @@ const (
 
 // Versions deletes, restores, moves and purges document versions (§7.2.5 to §7.2.8).
 type Versions struct {
+	hooks      portdoc.AuthoringHooks
 	tenders    portlc.TenderAccess
 	store      portdoc.Store
 	writer     portdoc.VersionWriter
@@ -51,6 +52,30 @@ func NewVersions(tenders portlc.TenderAccess, store portdoc.Store, writer portdo
 }
 
 func (s *Versions) newID() uuid.UUID { return uuid.Must(uuid.NewV7()) }
+
+// Removal causes of the citation notice (§6.2.3.17).
+const (
+	removedDeleted = "deleted"
+	removedMoved   = "moved"
+)
+
+// afterRemoval sends the citation notice of a removed version and re-runs the required-document check without it, in
+// the removing transaction (§7.2.5 step 6, §7.2.7 step 9).
+func (s *Versions) afterRemoval(ctx context.Context, id identity.Identity, tenderID, versionID uuid.UUID, cause string) error {
+	if s.hooks == nil {
+		return nil
+	}
+	if err := s.hooks.SourceRemoved(ctx, id, tenderID, versionID, cause); err != nil {
+		return err
+	}
+	return s.hooks.CheckRequiredDocuments(ctx, id, tenderID)
+}
+
+// WithAuthoring names the Authoring module's hooks of the version writes.
+func (s *Versions) WithAuthoring(h portdoc.AuthoringHooks) *Versions {
+	s.hooks = h
+	return s
+}
 
 // authorize requires a Tender Admin with edit level on the Tender (§7.2.5 step 1).
 func (s *Versions) authorize(ctx context.Context, id identity.Identity, tenderID uuid.UUID) (lifecycle.Tender, error) {
@@ -164,6 +189,9 @@ func (s *Versions) Delete(ctx context.Context, id identity.Identity, key *write.
 		if err := s.askExtraction(ctx, extract, t); err != nil {
 			return idempotency.Result{}, err
 		}
+		if err := s.afterRemoval(ctx, id, tenderID, versionID, removedDeleted); err != nil {
+			return idempotency.Result{}, err
+		}
 		return idempotency.Result{Status: 200, Type: resultDeleted, ID: versionID}, nil
 	})
 	if err != nil {
@@ -216,6 +244,11 @@ func (s *Versions) Restore(ctx context.Context, id identity.Identity, key *write
 		ev := port.Event{Type: documents.EventDocumentRestored, TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(), Payload: documents.RestoredEvent(restored)}
 		if err := s.outbox.Enqueue(ctx, ev); err != nil {
 			return idempotency.Result{}, err
+		}
+		if s.hooks != nil {
+			if err := s.hooks.CheckRequiredDocuments(ctx, id, tenderID); err != nil {
+				return idempotency.Result{}, err
+			}
 		}
 		return idempotency.Result{Status: 200, Type: resultRestored, ID: versionID}, nil
 	})
@@ -389,6 +422,14 @@ func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID
 	}
 	if err := s.askExtraction(ctx, extract, src); err != nil {
 		return idempotency.Result{}, err
+	}
+	if err := s.afterRemoval(ctx, id, tenderID, versionID, removedMoved); err != nil {
+		return idempotency.Result{}, err
+	}
+	if s.hooks != nil {
+		if err := s.hooks.CheckRequiredDocuments(ctx, id, targetID); err != nil {
+			return idempotency.Result{}, err
+		}
 	}
 	return idempotency.Result{Status: 200, Type: resultMoved, ID: target.ID}, nil
 }

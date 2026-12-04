@@ -359,6 +359,21 @@ func (mr *MockStoreMockRecorder) RestrictedForRepublish(ctx, tenantID any) *gomo
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RestrictedForRepublish", reflect.TypeOf((*MockStore)(nil).RestrictedForRepublish), ctx, tenantID)
 }
 
+// SetClassification mocks base method.
+func (m *MockStore) SetClassification(ctx context.Context, tenantID, id uuid.UUID, regime, structure *string) (lifecycle.Tender, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetClassification", ctx, tenantID, id, regime, structure)
+	ret0, _ := ret[0].(lifecycle.Tender)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SetClassification indicates an expected call of SetClassification.
+func (mr *MockStoreMockRecorder) SetClassification(ctx, tenantID, id, regime, structure any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetClassification", reflect.TypeOf((*MockStore)(nil).SetClassification), ctx, tenantID, id, regime, structure)
+}
+
 // SetCollection mocks base method.
 func (m *MockStore) SetCollection(ctx context.Context, tenantID, tenderID, collectionID uuid.UUID) error {
 	m.ctrl.T.Helper()

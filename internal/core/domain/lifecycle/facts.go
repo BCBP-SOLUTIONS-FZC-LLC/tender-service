@@ -13,6 +13,7 @@ const (
 	EntryTenderUpdated  = "TenderUpdated"
 	EntryTenderMoved    = "TenderMoved"
 	EntryStageStarted   = "StageStarted"
+	EntryClassified     = "ClassificationCorrected"
 	EntryStageMoved     = "StageMoved"
 	EntryStageCancelled = "StageCancelled"
 	EntryStartRefused   = "StageStartRefused"
@@ -38,6 +39,7 @@ const (
 	CauseStageCancelled         = "cancelled_by_admin"
 	CauseWorkflowFinished       = "workflow_finished"
 	CauseWorkflowAssignment     = "workflow_assignment"
+	CauseAddendumConfirmation   = "addendum_confirmation"
 	CauseStrategyRevision       = "strategy_revision"
 )
 
@@ -47,6 +49,7 @@ func init() {
 	evidence.RegisterShape(EntryTenderUpdated, "tender_id", "fields", "record_version")
 	evidence.RegisterShape(EntryTenderMoved, "tender_id", "from_state", "to_state", "cause", "text_sha256",
 		"at_counterparty_request", "document_version_id")
+	evidence.RegisterShape(EntryClassified, "axis", "previous", "value", "kind", "note_sha256")
 	evidence.RegisterShape(EntryStageStarted, "stage_id", "tender_id", "stage_type", "package_id", "workflow_id",
 		"workflow_version_id", "started_by", "cause")
 	evidence.RegisterShape(EntryStageMoved, "stage_id", "tender_id", "stage_type", "from_state", "to_state", "cause")

@@ -44,6 +44,23 @@ func (d *Dates) Correct(ctx context.Context, t lifecycle.Tender, kind string, at
 	return d.outbox.Enqueue(ctx, events...)
 }
 
+// Confirmed announces the submission deadline with source addendum_confirmation and moves the base date of every live
+// Stage to it (§7.2.13 steps 9 and 11). The extraction copied the date without announcing it, so the date it moved
+// from is not known and is sent as null.
+func (d *Dates) Confirmed(ctx context.Context, t lifecycle.Tender, chainSeq int64) error {
+	if t.SubmissionDeadline == nil {
+		return nil
+	}
+	at := *t.SubmissionDeadline
+	if err := d.store.SetLiveStageBaseDates(ctx, t.TenantID, t.ID, at); err != nil {
+		return err
+	}
+	return d.outbox.Enqueue(ctx,
+		event(t, lifecycle.EventDeadlineMoved, lifecycle.DeadlineMovedEvent(t.ID, lifecycle.DeadlineSubmission,
+			lifecycle.SourceAddendumConfirmation, nil, at, d.now())),
+		event(t, lifecycle.EventDetailsChanged, lifecycle.DetailsEvent(t, chainSeq)))
+}
+
 func event(t lifecycle.Tender, eventType string, payload map[string]any) port.Event {
 	return port.Event{Type: eventType, TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(), Payload: payload}
 }

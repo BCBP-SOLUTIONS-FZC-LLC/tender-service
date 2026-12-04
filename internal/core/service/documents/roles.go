@@ -26,6 +26,7 @@ const (
 
 // Roles corrects a version's role and retries a quarantined version (§7.2.10, §7.2.11).
 type Roles struct {
+	hooks     portdoc.AuthoringHooks
 	tx        port.Transactor
 	tenders   portlc.TenderAccess
 	store     portdoc.RoleStore
@@ -82,15 +83,27 @@ func (r *Roles) Correct(ctx context.Context, id identity.Identity, tenderID, doc
 		}); err != nil {
 			return err
 		}
-		return r.outbox.Enqueue(ctx, port.Event{
+		if err := r.outbox.Enqueue(ctx, port.Event{
 			Type: documents.EventDocumentRoleCorrected, TenantID: id.TenantID, OrderingKey: t.ID, Subject: t.ID.String(),
 			Payload: map[string]any{
 				"tender_id": t.ID, "document_id": out.DocumentID, "document_version_id": out.ID, "document_role": out.Role,
 				"role_version": out.RoleVersion, "corrected_by": id.UserID,
 			},
-		})
+		}); err != nil {
+			return err
+		}
+		if r.hooks != nil {
+			return r.hooks.CheckRequiredDocuments(ctx, id, tenderID)
+		}
+		return nil
 	})
 	return out, err
+}
+
+// WithAuthoring names the Authoring module's required-document check, run on a role change (§7.2.20).
+func (r *Roles) WithAuthoring(h portdoc.AuthoringHooks) *Roles {
+	r.hooks = h
+	return r
 }
 
 // Retry returns a quarantined version to Received after asking ingestion to

@@ -38,6 +38,7 @@ type Config struct {
 
 // Documents records, lists and serves the document versions of a Tender (§7.2.1 to §7.2.4).
 type Documents struct {
+	hooks    portdoc.AuthoringHooks
 	cfg      Config
 	tenders  portlc.TenderAccess
 	store    portdoc.Store
@@ -151,6 +152,11 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 				dupObjects = append(dupObjects, documents.StagingKey(id.TenantID, v.ID))
 			}
 		}
+		if s.hooks != nil {
+			if err := s.hooks.CheckRequiredDocuments(ctx, id, tenderID); err != nil {
+				return idempotency.Result{}, err
+			}
+		}
 		return idempotency.Result{Status: 201, Type: resultVersion, ID: drafts[0].ID}, nil
 	})
 	if err != nil {
@@ -178,6 +184,12 @@ func claimRole(prof profile.Profile, name, mediaType string) (string, float64) {
 		return r, 0.5
 	}
 	return documents.RoleUnknown, 0
+}
+
+// WithAuthoring names the Authoring module's required-document check, run when versions are recorded (§7.2.20).
+func (s *Documents) WithAuthoring(h portdoc.AuthoringHooks) *Documents {
+	s.hooks = h
+	return s
 }
 
 func person(id identity.Identity) evidence.Actor {

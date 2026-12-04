@@ -31,4 +31,28 @@ type KeyDates interface {
 	// Extracted copies an extraction's dates without announcing a deadline move. It returns the version to flag
 	// for a moved submission deadline, or nil (§7.2.14 step 8).
 	Extracted(ctx context.Context, t lifecycle.Tender, dates map[string]time.Time, chainSeq int64) (*uuid.UUID, error)
+	// Confirmed announces the submission deadline an extraction copied, once a confirmed addendum makes it the
+	// Tender's, and moves the base date of every live Stage to it (§7.2.13 steps 9 and 11).
+	Confirmed(ctx context.Context, t lifecycle.Tender, chainSeq int64) error
+}
+
+// GenericPlan is a generic Stage start resolved before its transaction; Plan is the lifecycle module's own.
+type GenericPlan struct {
+	Plan any
+}
+
+// GenericStages starts the generic Stage of a confirmed addendum, a person's start (§7.2.13 steps 6 to 9).
+type GenericStages interface {
+	// PlanGeneric checks the tenant state, chooses the generic workflow and resolves its Deliverable set.
+	PlanGeneric(ctx context.Context, id identity.Identity, t lifecycle.Tender, workflowID *uuid.UUID) (GenericPlan, error)
+	// InsertGeneric inserts the Stage, its Deliverables and StageStarted in the caller's transaction.
+	InsertGeneric(ctx context.Context, id identity.Identity, tenderID, stageID uuid.UUID, p GenericPlan) error
+	// Start sends the start after the commit.
+	Start(ctx context.Context, tenantID, tenderID, stageID uuid.UUID)
+}
+
+// AddendumFlagger flags the latest live version that arrived since the Tender left Received, and appends
+// AddendumFlagged, inside the caller's transaction (§7.1.7 step 6).
+type AddendumFlagger interface {
+	FlagLatest(ctx context.Context, id identity.Identity, t lifecycle.Tender, reason string) error
 }

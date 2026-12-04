@@ -20,3 +20,9 @@ type KeySupplier interface {
 type GapTerms interface {
 	Present(ctx context.Context, tenantID, tenderID uuid.UUID, gaps []authoring.Gap) ([]uuid.UUID, error)
 }
+
+// RequiredDocuments runs the required-document check of a Tender inside the caller's transaction: a gap for each
+// role the Regime expects with no live version, and the close of a gap whose role now has one (§7.2.20).
+type RequiredDocuments interface {
+	CheckRequiredDocuments(ctx context.Context, id identity.Identity, tenderID uuid.UUID) error
+}

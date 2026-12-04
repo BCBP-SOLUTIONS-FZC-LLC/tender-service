@@ -33,6 +33,8 @@ type Store interface {
 	Insert(ctx context.Context, id, tenantID uuid.UUID, in lifecycle.NewTender, receivedAt time.Time) (lifecycle.Tender, error)
 	Get(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.Tender, error)
 	GetForUpdate(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.Tender, error)
+	// SetClassification sets each axis given, leaving a nil one as it is.
+	SetClassification(ctx context.Context, tenantID, id uuid.UUID, regime, structure *string) (lifecycle.Tender, error)
 	List(ctx context.Context, f ListFilter) ([]lifecycle.Tender, error)
 	UpdateMetadata(ctx context.Context, tenantID, id uuid.UUID, p lifecycle.Patch) (lifecycle.Tender, error)
 	UpdateBidCost(ctx context.Context, tenantID, id uuid.UUID, b lifecycle.BidCost) (lifecycle.Tender, error)

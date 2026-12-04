@@ -123,6 +123,8 @@ channels:
         $ref: '#/components/messages/TenderSectionReviewed'
       TenderSectionReturned:
         $ref: '#/components/messages/TenderSectionReturned'
+      TenderSectionSourceRemoved:
+        $ref: '#/components/messages/TenderSectionSourceRemoved'
       TenderDeliverableAbandoned:
         $ref: '#/components/messages/TenderDeliverableAbandoned'
       TenderGapRaised:
@@ -401,6 +403,7 @@ operations:
     - $ref: '#/channels/tender~1events/messages/TenderSectionSubmitted'
     - $ref: '#/channels/tender~1events/messages/TenderSectionReviewed'
     - $ref: '#/channels/tender~1events/messages/TenderSectionReturned'
+    - $ref: '#/channels/tender~1events/messages/TenderSectionSourceRemoved'
     - $ref: '#/channels/tender~1events/messages/TenderDeliverableAbandoned'
     - $ref: '#/channels/tender~1events/messages/TenderGapRaised'
     - $ref: '#/channels/tender~1events/messages/TenderGapResolved'
@@ -1481,6 +1484,28 @@ components:
       x-ordering-key: tender_id
       x-queues:
       - tender-reporting-q
+      - tender-audit-q
+      - tender-gateway-q
+    TenderSectionSourceRemoved:
+      name: TenderSectionSourceRemoved
+      title: Tender section source removed
+      summary: The transaction that deletes or moves a document version (§7.2.5, §7.2.7), beside entry
+        `DocumentVersionDeleted` or `DocumentVersionMoved`. One event per Section whose content version
+        cites the version.
+      contentType: application/json
+      traits:
+      - $ref: '#/components/messageTraits/glueWireFormat'
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/EventEnvelope'
+        - type: object
+          properties:
+            data:
+              $ref: '#/components/schemas/TenderSectionSourceRemovedPayload'
+      x-audit-entry-type: tender.section.source_removed
+      x-audit-tier: access_90d
+      x-ordering-key: tender_id
+      x-queues:
       - tender-audit-q
       - tender-gateway-q
     TenderDeliverableAbandoned:
@@ -5277,6 +5302,46 @@ components:
           description: The users the stream gateway delivers this event to.
         occurred_at: *id003
       description: Payload of `TenderSectionReturned`.
+    TenderSectionSourceRemovedPayload:
+      type: object
+      required:
+      - chain_seq
+      - tender_id
+      - deliverable_id
+      - section_id
+      - content_version_id
+      - document_version_id
+      - cause
+      - recipients
+      - occurred_at
+      additionalProperties: true
+      properties:
+        chain_seq:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Sequence number of the entry in the Tender's evidence chain that this event or
+            row reflects. A reader keeps the record with the highest value.
+        tender_id: *id002
+        deliverable_id: *id002
+        section_id: *id002
+        content_version_id:
+          type: string
+          format: uuid
+          description: The Section's content version that cites the removed document version.
+        document_version_id:
+          type: string
+          format: uuid
+          description: The document version that was deleted or moved.
+        cause:
+          type: string
+          enum:
+          - deleted
+          - moved
+          description: '`deleted` for a deletion, `moved` for a move to another Tender.'
+        recipients: *id005
+        occurred_at: *id003
+      description: Payload of `TenderSectionSourceRemoved`.
     TenderSectionReviewedPayload:
       type: object
       required:

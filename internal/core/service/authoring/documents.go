@@ -1,0 +1,137 @@
+package authoring
+
+import (
+	"context"
+	"slices"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+)
+
+var _ portauth.RequiredDocuments = (*Authoring)(nil)
+
+const gapPage = 500
+
+// CheckRequiredDocuments raises a required-document gap for each role the Tender's Regime expects with no live version,
+// and closes as re-extracted an open one whose role now has a live version, inside the caller's transaction. A Tender
+// with no Regime is not checked (§7.2.20).
+func (a *Authoring) CheckRequiredDocuments(ctx context.Context, id identity.Identity, tenderID uuid.UUID) error {
+	t, err := a.d.Tenders.Lock(ctx, id.TenantID, tenderID)
+	if err != nil || t.Regime == nil {
+		return err
+	}
+	prof, err := a.d.Profiles.Latest(ctx, id.TenantID)
+	if err != nil {
+		return err
+	}
+	live, err := a.d.Store.LiveDocumentRoles(ctx, id.TenantID, tenderID)
+	if err != nil {
+		return err
+	}
+	for _, role := range prof.ExpectedRoles(*t.Regime) {
+		if slices.Contains(live, role) {
+			continue
+		}
+		g, err := a.sealGap(ctx, id.TenantID, authoring.GapText{Description: "No document of role " + role + " has been received."})
+		if err != nil {
+			return err
+		}
+		r := role
+		if err := a.raiseGap(ctx, id, tenderID, nil, authoring.NewGap{
+			ID: g.id, Source: authoring.GapRequiredDocument, SubjectKey: &r, Protected: g.protected,
+		}); err != nil {
+			return err
+		}
+	}
+	open, err := a.openGaps(ctx, id.TenantID, tenderID, authoring.GapRequiredDocument)
+	if err != nil {
+		return err
+	}
+	for _, g := range open {
+		if g.SubjectKey != nil && slices.Contains(live, *g.SubjectKey) {
+			if err := a.closeReExtracted(ctx, id, g); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (a *Authoring) openGaps(ctx context.Context, tenantID, tenderID uuid.UUID, source authoring.GapSource) ([]authoring.Gap, error) {
+	return a.d.Store.Gaps(ctx, tenantID, tenderID, portauth.GapFilter{Source: &source, OpenOnly: true, Limit: gapPage})
+}
+
+// presentRoles names the required-document gaps whose role now has a live version.
+func (a *Authoring) presentRoles(ctx context.Context, tenantID, tenderID uuid.UUID, gaps []authoring.Gap) ([]uuid.UUID, error) {
+	live, err := a.d.Store.LiveDocumentRoles(ctx, tenantID, tenderID)
+	if err != nil {
+		return nil, err
+	}
+	var out []uuid.UUID
+	for _, g := range gaps {
+		if g.Source == authoring.GapRequiredDocument && g.SubjectKey != nil && slices.Contains(live, *g.SubjectKey) {
+			out = append(out, g.ID)
+		}
+	}
+	return out, nil
+}
+
+// Source removal causes (§6.2.3.17).
+const (
+	SourceDeleted = "deleted"
+	SourceMoved   = "moved"
+)
+
+// SourceRemoved enqueues one TenderSectionSourceRemoved for each Section whose content version cites the deleted or
+// moved document version, with the recipients of §6.2.3.1, inside the caller's transaction (§7.2.5 step 6, §7.2.7
+// step 9). The step holders are read with the caller's identity; an engine failure leaves the department alone.
+func (a *Authoring) SourceRemoved(ctx context.Context, id identity.Identity, tenderID, versionID uuid.UUID, cause string) error {
+	citing, err := a.d.Store.CitingVersions(ctx, id.TenantID, versionID)
+	if err != nil || len(citing) == 0 {
+		return err
+	}
+	t, err := a.d.Tenders.Lock(ctx, id.TenantID, tenderID)
+	if err != nil {
+		return err
+	}
+	seq, err := a.d.Store.ChainSeq(ctx, id.TenantID, tenderID)
+	if err != nil {
+		return err
+	}
+	seen := map[uuid.UUID]bool{}
+	for _, c := range citing {
+		if seen[c.SectionID] {
+			continue
+		}
+		seen[c.SectionID] = true
+		d, err := a.d.Store.DeliverableByID(ctx, id.TenantID, c.DeliverableID)
+		if err != nil {
+			return err
+		}
+		if d.TenderID != tenderID {
+			continue
+		}
+		var steps []portlc.Step
+		if a.d.Engine != nil {
+			steps, _ = a.steps(ctx, id, d)
+		}
+		if err := a.enqueue(ctx, id.TenantID, tenderID, authoring.EventSectionSourceRemoved, map[string]any{
+			"tender_id": tenderID, "deliverable_id": d.ID, "section_id": c.SectionID, "content_version_id": c.ContentVersionID,
+			"document_version_id": versionID, "cause": cause, "recipients": a.recipients(ctx, id, t, d, steps),
+			"occurred_at": a.at(), "chain_seq": seq,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SectionsDependOn reports whether a Section of the Tender holds a current version written against the Key Tender
+// Information version, so a change of its fields may make a new version an addendum (§7.2.13 step 1).
+func (a *Authoring) SectionsDependOn(ctx context.Context, tenantID, tenderID, ktiVersionID uuid.UUID) (bool, error) {
+	return a.d.Store.SectionsWrittenAgainst(ctx, tenantID, tenderID, ktiVersionID)
+}

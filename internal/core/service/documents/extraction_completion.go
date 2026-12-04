@@ -43,6 +43,8 @@ type PreparedCompletion struct {
 	info     documents.KeyInformation
 	dates    map[string]time.Time
 	changed  int
+	// dependent is true when Sections were written against the previous version (§7.2.13 step 1).
+	dependent bool
 }
 
 // Completions records a finished extraction as the next Key Tender Information version (§7.2.14).
@@ -59,6 +61,14 @@ type Completions struct {
 	metrics  port.Metrics
 	log      port.Logger
 	now      func() time.Time
+	// dependents is the Authoring module's key-field dependence; nil flags no key-field change.
+	dependents portdoc.KeyDependents
+}
+
+// WithDependents names the Authoring module that reports Sections written against a Key Tender Information version.
+func (c *Completions) WithDependents(d portdoc.KeyDependents) *Completions {
+	c.dependents = d
+	return c
 }
 
 type CompletionDeps struct {
@@ -139,6 +149,16 @@ func (c *Completions) Prepare(ctx context.Context, tenantID uuid.UUID, e Complet
 	}
 	p.info = documents.CarryForward(prev, info)
 	p.changed = len(documents.ChangedKeys(prev, p.info))
+	if p.previous != nil && p.changed > 0 && c.dependents != nil {
+		previousID := p.previous.ID
+		if err := c.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+			var err error
+			p.dependent, err = c.dependents.SectionsDependOn(ctx, tenantID, *e.TenderID, previousID)
+			return err
+		}); err != nil {
+			return nil, err
+		}
+	}
 	p.dates = keyDates(p.info, prof.DateFields())
 	ref := e.ArtefactVersionID
 	p.version = documents.KeyVersion{
@@ -215,8 +235,15 @@ func (c *Completions) Apply(ctx context.Context, p *PreparedCompletion, recipien
 	if err != nil {
 		return err
 	}
+	actor := evidence.JobActor(completionConsumer)
 	if flag != nil {
-		if _, err := c.keys.FlagAddendum(ctx, t.TenantID, *flag, documents.ReasonDeadlineMoved); err != nil {
+		if err := flagVersion(ctx, c.keys, c.evidence, actor, completionConsumer, t.TenantID, t.ID, *flag, c.now(), documents.ReasonDeadlineMoved); err != nil {
+			return err
+		}
+	}
+	if p.dependent && v.SourceDocumentVersionID != nil {
+		if err := flagVersion(ctx, c.keys, c.evidence, actor, completionConsumer, t.TenantID, t.ID, *v.SourceDocumentVersionID, c.now(),
+			documents.ReasonKeyFieldChanged); err != nil {
 			return err
 		}
 	}

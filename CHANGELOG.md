@@ -31,4 +31,9 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - the Token Service client for the automation principal;
   - participation questions (list and answer, which creates the Deliverable on a yes) with the participation part of the `decision_step` CronJob, drafting preferences with their deletion on `MembershipRevoked`, and the addendum review queue;
   - the `authoring_projection`, `authoring_projection_full` and `projection_rebuild` CronJobs, which re-create or compare content versions and review outcomes from the log;
+- Documents and Lifecycle parts that need Authoring:
+  - the classification route (`PUT /tenders/{id}/classification`), which flags the latest version as a possible addendum after a change;
+  - the addendum flag for all three reasons with `AddendumFlagged`, and the addendum decision (`POST .../materiality`), whose confirmation starts the generic Stage;
+  - the required-document check on classification, recording, role correction, deletion, restore and move;
+  - `TenderSectionSourceRemoved`, the citation notice of a deleted or moved document version (LLD 0.5);
   - database triggers for the two-person rule and for the comment, Automation run and addendum assessment machines.

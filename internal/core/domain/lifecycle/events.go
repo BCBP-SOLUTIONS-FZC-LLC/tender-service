@@ -5,6 +5,7 @@ const (
 	EventAccepted           = "TenderAccepted"
 	EventAccessGranted      = "TenderAccessGranted"
 	EventAccessRevoked      = "TenderAccessRevoked"
+	EventClassified         = "TenderClassified"
 	EventContracted         = "TenderContracted"
 	EventDeadlineMoved      = "TenderDeadlineMoved"
 	EventDepartmentsChanged = "TenderDepartmentsChanged"
@@ -24,6 +25,7 @@ var Events = []string{
 	EventAccepted,
 	EventAccessGranted,
 	EventAccessRevoked,
+	EventClassified,
 	EventContracted,
 	EventDeadlineMoved,
 	EventDepartmentsChanged,

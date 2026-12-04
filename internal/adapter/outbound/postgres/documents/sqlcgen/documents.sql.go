@@ -1172,6 +1172,30 @@ func (q *Queries) InsertKtiVersion(ctx context.Context, arg InsertKtiVersionPara
 	return i, err
 }
 
+const latestVersionSinceReceived = `-- name: LatestVersionSinceReceived :one
+SELECT dv.id FROM document_version dv
+WHERE dv.tenant_id = $1 AND dv.tender_id = $2 AND dv.deleted_at IS NULL
+  AND dv.received_at >= (
+    SELECT min(e.occurred_at) FROM evidence_log e
+    WHERE e.tenant_id = $1 AND e.chain_key = $2 AND e.entry_type = 'TenderMoved'
+      AND e.payload ->> 'from_state' = 'received')
+ORDER BY dv.received_at DESC, dv.id DESC
+LIMIT 1
+`
+
+type LatestVersionSinceReceivedParams struct {
+	TenantID uuid.UUID   `db:"tenant_id"`
+	TenderID pgtype.UUID `db:"tender_id"`
+}
+
+// The latest live version that arrived since the Tender left Received (§7.1.7 step 6).
+func (q *Queries) LatestVersionSinceReceived(ctx context.Context, arg LatestVersionSinceReceivedParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, latestVersionSinceReceived, arg.TenantID, arg.TenderID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const listDeletedVersions = `-- name: ListDeletedVersions :many
 SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, content_hash, malware_scan_verdict, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, duplicate_of_id, record_version, created_at, updated_at FROM document_version
 WHERE tenant_id = $1 AND tender_id = $2 AND deleted_at IS NOT NULL AND purged_at IS NULL

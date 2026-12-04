@@ -29,6 +29,7 @@ type Services struct {
 	Versions    *svcdoc.Versions
 	Keys        *svcdoc.Keys
 	Extractions *svcdoc.Extractions
+	Addenda     *svcdoc.Addenda
 }
 
 type handlers struct {
@@ -47,7 +48,8 @@ func Routes(s Services) web.Routes {
 		{Method: http.MethodGet, Path: base, Phase: 1, Handlers: []gin.HandlerFunc{h.list}},
 		{Method: http.MethodGet, Path: base + "/:document_id/versions", Phase: 1, Handlers: []gin.HandlerFunc{h.versions}},
 		{Method: http.MethodGet, Path: version + "/content", Phase: 1, Handlers: []gin.HandlerFunc{h.content}},
-	}...)}.Plus((&roleHandlers{roles: s.Roles}).routes()).Plus((&keyHandlers{keys: s.Keys, extractions: s.Extractions}).routes())
+	}...)}.Plus((&roleHandlers{roles: s.Roles}).routes()).Plus((&keyHandlers{keys: s.Keys, extractions: s.Extractions}).routes()).
+		Plus((&addendumHandlers{addenda: s.Addenda}).routes())
 }
 
 type uploadJSON struct {

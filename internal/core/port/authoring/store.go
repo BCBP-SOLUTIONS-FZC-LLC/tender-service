@@ -135,7 +135,19 @@ type Store interface {
 	ContentVersionRow(ctx context.Context, tenantID, versionID uuid.UUID) (authoring.ContentVersion, error)
 	OutcomeRow(ctx context.Context, tenantID, outcomeID uuid.UUID) (authoring.ReviewOutcome, error)
 
+	SectionsWrittenAgainst(ctx context.Context, tenantID, tenderID, ktiVersionID uuid.UUID) (bool, error)
+	LiveDocumentRoles(ctx context.Context, tenantID, tenderID uuid.UUID) ([]string, error)
+	ChainSeq(ctx context.Context, tenantID, chain uuid.UUID) (int64, error)
+	CitingVersions(ctx context.Context, tenantID, documentVersionID uuid.UUID) ([]Citing, error)
+
 	AddendumQueue(ctx context.Context, tenantID uuid.UUID, tenderID *uuid.UUID, afterAt time.Time, after uuid.UUID, limit int) ([]authoring.AddendumItem, error)
+}
+
+// Citing is a Section content version whose cited document versions include a given one.
+type Citing struct {
+	ContentVersionID uuid.UUID
+	SectionID        uuid.UUID
+	DeliverableID    uuid.UUID
 }
 
 type QuestionFilter struct {

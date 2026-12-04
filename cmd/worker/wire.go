@@ -78,9 +78,10 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 		Artifacts:  svcseal.NewArtifacts(pgseal.NewStore(pool), nil, nil, pgevidence.NewLog().WithMetrics(m)),
 	})
 	return moduleHandlers{
-		"wf_workflow":    consumer.Merge(consumer.WorkflowHandlers(workflow), consumer.AuthoringWorkflowHandlers(authoring)),
-		"membership":     consumer.Merge(consumer.MembershipHandlers(), consumer.AuthoringMembershipHandlers(authoring)),
-		"llm_document":   consumer.IngestHandlers(ingest),
-		"llm_generation": consumer.Merge(consumer.CompletionHandlers(completions), consumer.AuthoringGenerationHandlers(authoring)),
+		"wf_workflow":  consumer.Merge(consumer.WorkflowHandlers(workflow), consumer.AuthoringWorkflowHandlers(authoring)),
+		"membership":   consumer.Merge(consumer.MembershipHandlers(), consumer.AuthoringMembershipHandlers(authoring)),
+		"llm_document": consumer.IngestHandlers(ingest),
+		"llm_generation": consumer.Merge(consumer.CompletionHandlers(completions.WithDependents(authoring)),
+			consumer.AuthoringGenerationHandlers(authoring)),
 	}
 }

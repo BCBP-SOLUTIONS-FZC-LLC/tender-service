@@ -123,5 +123,11 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 			GenerationLimit: ratelimit.Limit{PerUser: cfg.Limits.Generation.PerUser, PerTenant: cfg.Limits.Generation.PerTenant},
 		}),
 	}
+	docs.Documents.WithAuthoring(authoring.Authoring)
+	docs.Roles.WithAuthoring(authoring.Authoring)
+	docs.Versions.WithAuthoring(authoring.Authoring)
+	docs.Addenda = svcdoc.NewAddenda(svclc.NewGate(tenders), docStore, docStore, docStore, lifecycle.Assignment,
+		svclc.NewDates(store, postgres.NewOutbox()), log, writes)
+	tenders.WithClassification(profiles, docs.Addenda, authoring.Authoring)
 	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs), authoringhttp.Routes(authoring)), nil
 }

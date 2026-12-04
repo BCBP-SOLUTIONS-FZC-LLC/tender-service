@@ -5,6 +5,7 @@ const (
 	EventSectionSubmitted      = "TenderSectionSubmitted"
 	EventSectionReviewed       = "TenderSectionReviewed"
 	EventSectionReturned       = "TenderSectionReturned"
+	EventSectionSourceRemoved  = "TenderSectionSourceRemoved"
 	EventDeliverableAbandoned  = "TenderDeliverableAbandoned"
 	EventDeliverableChanged    = "TenderDeliverableChanged"
 	EventGapRaised             = "TenderGapRaised"
@@ -19,6 +20,7 @@ var Events = []string{
 	EventSectionSubmitted,
 	EventSectionReviewed,
 	EventSectionReturned,
+	EventSectionSourceRemoved,
 	EventDeliverableAbandoned,
 	EventDeliverableChanged,
 	EventGapRaised,

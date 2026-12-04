@@ -17,6 +17,7 @@ import (
 	access "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	identity "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	lifecycle "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	lifecycle0 "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -157,6 +158,20 @@ func (m *MockKeyDates) EXPECT() *MockKeyDatesMockRecorder {
 	return m.recorder
 }
 
+// Confirmed mocks base method.
+func (m *MockKeyDates) Confirmed(ctx context.Context, t lifecycle.Tender, chainSeq int64) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Confirmed", ctx, t, chainSeq)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Confirmed indicates an expected call of Confirmed.
+func (mr *MockKeyDatesMockRecorder) Confirmed(ctx, t, chainSeq any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Confirmed", reflect.TypeOf((*MockKeyDates)(nil).Confirmed), ctx, t, chainSeq)
+}
+
 // Correct mocks base method.
 func (m *MockKeyDates) Correct(ctx context.Context, t lifecycle.Tender, kind string, at time.Time, chainSeq int64) error {
 	m.ctrl.T.Helper()
@@ -184,4 +199,107 @@ func (m *MockKeyDates) Extracted(ctx context.Context, t lifecycle.Tender, dates 
 func (mr *MockKeyDatesMockRecorder) Extracted(ctx, t, dates, chainSeq any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Extracted", reflect.TypeOf((*MockKeyDates)(nil).Extracted), ctx, t, dates, chainSeq)
+}
+
+// MockGenericStages is a mock of GenericStages interface.
+type MockGenericStages struct {
+	ctrl     *gomock.Controller
+	recorder *MockGenericStagesMockRecorder
+	isgomock struct{}
+}
+
+// MockGenericStagesMockRecorder is the mock recorder for MockGenericStages.
+type MockGenericStagesMockRecorder struct {
+	mock *MockGenericStages
+}
+
+// NewMockGenericStages creates a new mock instance.
+func NewMockGenericStages(ctrl *gomock.Controller) *MockGenericStages {
+	mock := &MockGenericStages{ctrl: ctrl}
+	mock.recorder = &MockGenericStagesMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockGenericStages) EXPECT() *MockGenericStagesMockRecorder {
+	return m.recorder
+}
+
+// InsertGeneric mocks base method.
+func (m *MockGenericStages) InsertGeneric(ctx context.Context, id identity.Identity, tenderID, stageID uuid.UUID, p lifecycle0.GenericPlan) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InsertGeneric", ctx, id, tenderID, stageID, p)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// InsertGeneric indicates an expected call of InsertGeneric.
+func (mr *MockGenericStagesMockRecorder) InsertGeneric(ctx, id, tenderID, stageID, p any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertGeneric", reflect.TypeOf((*MockGenericStages)(nil).InsertGeneric), ctx, id, tenderID, stageID, p)
+}
+
+// PlanGeneric mocks base method.
+func (m *MockGenericStages) PlanGeneric(ctx context.Context, id identity.Identity, t lifecycle.Tender, workflowID *uuid.UUID) (lifecycle0.GenericPlan, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PlanGeneric", ctx, id, t, workflowID)
+	ret0, _ := ret[0].(lifecycle0.GenericPlan)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PlanGeneric indicates an expected call of PlanGeneric.
+func (mr *MockGenericStagesMockRecorder) PlanGeneric(ctx, id, t, workflowID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PlanGeneric", reflect.TypeOf((*MockGenericStages)(nil).PlanGeneric), ctx, id, t, workflowID)
+}
+
+// Start mocks base method.
+func (m *MockGenericStages) Start(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "Start", ctx, tenantID, tenderID, stageID)
+}
+
+// Start indicates an expected call of Start.
+func (mr *MockGenericStagesMockRecorder) Start(ctx, tenantID, tenderID, stageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Start", reflect.TypeOf((*MockGenericStages)(nil).Start), ctx, tenantID, tenderID, stageID)
+}
+
+// MockAddendumFlagger is a mock of AddendumFlagger interface.
+type MockAddendumFlagger struct {
+	ctrl     *gomock.Controller
+	recorder *MockAddendumFlaggerMockRecorder
+	isgomock struct{}
+}
+
+// MockAddendumFlaggerMockRecorder is the mock recorder for MockAddendumFlagger.
+type MockAddendumFlaggerMockRecorder struct {
+	mock *MockAddendumFlagger
+}
+
+// NewMockAddendumFlagger creates a new mock instance.
+func NewMockAddendumFlagger(ctrl *gomock.Controller) *MockAddendumFlagger {
+	mock := &MockAddendumFlagger{ctrl: ctrl}
+	mock.recorder = &MockAddendumFlaggerMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockAddendumFlagger) EXPECT() *MockAddendumFlaggerMockRecorder {
+	return m.recorder
+}
+
+// FlagLatest mocks base method.
+func (m *MockAddendumFlagger) FlagLatest(ctx context.Context, id identity.Identity, t lifecycle.Tender, reason string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FlagLatest", ctx, id, t, reason)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// FlagLatest indicates an expected call of FlagLatest.
+func (mr *MockAddendumFlaggerMockRecorder) FlagLatest(ctx, id, t, reason any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FlagLatest", reflect.TypeOf((*MockAddendumFlagger)(nil).FlagLatest), ctx, id, t, reason)
 }

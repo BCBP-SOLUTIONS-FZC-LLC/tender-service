@@ -781,6 +781,22 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND chain_key = sqlc.arg(chain_key) AND se
 ORDER BY seq
 LIMIT sqlc.arg(page_size);
 
+-- name: SectionsWrittenAgainstKTI :one
+-- Key-field dependence: Sections of the Tender whose current version was written against the KTI version.
+SELECT EXISTS (
+  SELECT 1 FROM section s JOIN content_version cv ON cv.tenant_id = s.tenant_id AND cv.id = s.current_content_version_id
+  WHERE s.tenant_id = sqlc.arg(tenant_id) AND s.tender_id = sqlc.arg(tender_id) AND s.state <> 'abandoned'
+    AND cv.kti_version_id = sqlc.arg(kti_version_id)
+)::boolean AS dependent;
+
+-- name: LiveDocumentRoles :many
+-- Required-document check: the roles of the Tender's live document versions.
+SELECT DISTINCT document_role FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND deleted_at IS NULL;
+
+-- name: ChainHeadSeq :one
+SELECT last_seq FROM chain_head WHERE tenant_id = sqlc.arg(tenant_id) AND chain_key = sqlc.arg(chain_key);
+
 -- name: ClaimProjectionChains :many
 SELECT tenant_id::uuid AS tenant_id, chain_key::uuid AS chain_key
 FROM claim_projection_chains(sqlc.narg(since)::timestamptz, sqlc.narg(after_tenant)::uuid, sqlc.narg(after_chain)::uuid, sqlc.arg(batch)::int);

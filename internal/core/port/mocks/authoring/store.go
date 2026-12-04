@@ -149,6 +149,21 @@ func (mr *MockStoreMockRecorder) AwaitingGapsOfItem(ctx, tenantID, itemID any) *
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AwaitingGapsOfItem", reflect.TypeOf((*MockStore)(nil).AwaitingGapsOfItem), ctx, tenantID, itemID)
 }
 
+// ChainSeq mocks base method.
+func (m *MockStore) ChainSeq(ctx context.Context, tenantID, chain uuid.UUID) (int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ChainSeq", ctx, tenantID, chain)
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ChainSeq indicates an expected call of ChainSeq.
+func (mr *MockStoreMockRecorder) ChainSeq(ctx, tenantID, chain any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ChainSeq", reflect.TypeOf((*MockStore)(nil).ChainSeq), ctx, tenantID, chain)
+}
+
 // Citation mocks base method.
 func (m *MockStore) Citation(ctx context.Context, tenantID uuid.UUID, generationID string) (authoring.Citation, error) {
 	m.ctrl.T.Helper()
@@ -162,6 +177,21 @@ func (m *MockStore) Citation(ctx context.Context, tenantID uuid.UUID, generation
 func (mr *MockStoreMockRecorder) Citation(ctx, tenantID, generationID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Citation", reflect.TypeOf((*MockStore)(nil).Citation), ctx, tenantID, generationID)
+}
+
+// CitingVersions mocks base method.
+func (m *MockStore) CitingVersions(ctx context.Context, tenantID, documentVersionID uuid.UUID) ([]authoring0.Citing, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CitingVersions", ctx, tenantID, documentVersionID)
+	ret0, _ := ret[0].([]authoring0.Citing)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CitingVersions indicates an expected call of CitingVersions.
+func (mr *MockStoreMockRecorder) CitingVersions(ctx, tenantID, documentVersionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CitingVersions", reflect.TypeOf((*MockStore)(nil).CitingVersions), ctx, tenantID, documentVersionID)
 }
 
 // ClaimAlignment mocks base method.
@@ -792,6 +822,21 @@ func (mr *MockStoreMockRecorder) KTIVersionOfTender(ctx, tenantID, tenderID, ver
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "KTIVersionOfTender", reflect.TypeOf((*MockStore)(nil).KTIVersionOfTender), ctx, tenantID, tenderID, versionID)
 }
 
+// LiveDocumentRoles mocks base method.
+func (m *MockStore) LiveDocumentRoles(ctx context.Context, tenantID, tenderID uuid.UUID) ([]string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LiveDocumentRoles", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].([]string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LiveDocumentRoles indicates an expected call of LiveDocumentRoles.
+func (mr *MockStoreMockRecorder) LiveDocumentRoles(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LiveDocumentRoles", reflect.TypeOf((*MockStore)(nil).LiveDocumentRoles), ctx, tenantID, tenderID)
+}
+
 // LiveRun mocks base method.
 func (m *MockStore) LiveRun(ctx context.Context, tenantID, deliverableID uuid.UUID) (authoring.Run, error) {
 	m.ctrl.T.Helper()
@@ -1210,6 +1255,21 @@ func (m *MockStore) Runs(ctx context.Context, tenantID, deliverableID, after uui
 func (mr *MockStoreMockRecorder) Runs(ctx, tenantID, deliverableID, after, limit any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Runs", reflect.TypeOf((*MockStore)(nil).Runs), ctx, tenantID, deliverableID, after, limit)
+}
+
+// SectionsWrittenAgainst mocks base method.
+func (m *MockStore) SectionsWrittenAgainst(ctx context.Context, tenantID, tenderID, ktiVersionID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SectionsWrittenAgainst", ctx, tenantID, tenderID, ktiVersionID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SectionsWrittenAgainst indicates an expected call of SectionsWrittenAgainst.
+func (mr *MockStoreMockRecorder) SectionsWrittenAgainst(ctx, tenantID, tenderID, ktiVersionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SectionsWrittenAgainst", reflect.TypeOf((*MockStore)(nil).SectionsWrittenAgainst), ctx, tenantID, tenderID, ktiVersionID)
 }
 
 // SetProfileVersion mocks base method.

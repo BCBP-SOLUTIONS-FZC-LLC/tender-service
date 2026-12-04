@@ -111,15 +111,22 @@ func (a *Authoring) closeGap(ctx context.Context, id identity.Identity, g author
 	return a.enqueue(ctx, id.TenantID, g.TenderID, authoring.EventGapResolved, payload)
 }
 
-// reevaluate closes, as re-extracted, each of the gaps whose term is now present (§7.3.20 step 11). The documents
-// module's term check is wired with the required-document check; until then no gap closes here.
+// reevaluate closes, as re-extracted, each of the gaps whose term is now present (§7.3.20 step 11): a required document
+// whose role has a live version, and a key information field the documents module reports present.
 func (a *Authoring) reevaluate(ctx context.Context, id identity.Identity, tenderID uuid.UUID, gaps []authoring.Gap) error {
-	if a.d.Terms == nil || len(gaps) == 0 {
+	if len(gaps) == 0 {
 		return nil
 	}
-	present, err := a.d.Terms.Present(ctx, id.TenantID, tenderID, gaps)
+	present, err := a.presentRoles(ctx, id.TenantID, tenderID, gaps)
 	if err != nil {
 		return err
+	}
+	if a.d.Terms != nil {
+		keys, err := a.d.Terms.Present(ctx, id.TenantID, tenderID, gaps)
+		if err != nil {
+			return err
+		}
+		present = append(present, keys...)
 	}
 	for _, g := range gaps {
 		if slices.Contains(present, g.ID) {

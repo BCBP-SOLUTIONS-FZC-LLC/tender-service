@@ -27,6 +27,7 @@ func (h *tenderHandlers) routes() []web.Route {
 		{Method: http.MethodGet, Path: "/tenders/:tender_id", Phase: 1, Handlers: []gin.HandlerFunc{h.get}},
 		{Method: http.MethodPatch, Path: "/tenders/:tender_id", Phase: 1, Handlers: []gin.HandlerFunc{h.edit}},
 		{Method: http.MethodPut, Path: "/tenders/:tender_id/bid-cost", Phase: 1, Handlers: []gin.HandlerFunc{h.bidCost}},
+		{Method: http.MethodPut, Path: "/tenders/:tender_id/classification", Phase: 1, Handlers: []gin.HandlerFunc{h.classify}},
 		{Method: http.MethodPost, Path: "/tenders/:tender_id/acceptance", Phase: 1, Handlers: []gin.HandlerFunc{h.accept}},
 	}
 }
@@ -230,6 +231,38 @@ func (h *tenderHandlers) bidCost(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, detailJSON(d))
+}
+
+func (h *tenderHandlers) classify(c *gin.Context) {
+	tid, ok := tenderID(c)
+	if !ok {
+		return
+	}
+	body, err := web.ReadBody(c)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	var req struct {
+		Regime    *string `json:"regime"`
+		Structure *string `json:"structure"`
+		Note      *string `json:"note"`
+	}
+	if err := web.DecodeJSON(body, &req); err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	if err := web.Fields(web.Optional("regime", req.Regime, 100), web.Optional("structure", req.Structure, 100),
+		web.Optional("note", req.Note, 2000)); err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	t, err := h.Tenders.Classify(c.Request.Context(), web.Caller(c), tid, svclc.Classification{Regime: req.Regime, Structure: req.Structure, Note: req.Note})
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"regime": t.Regime, "structure": t.Structure, "record_version": t.RecordVersion})
 }
 
 type noteRequest struct {

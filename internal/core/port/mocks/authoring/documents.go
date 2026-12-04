@@ -96,3 +96,41 @@ func (mr *MockGapTermsMockRecorder) Present(ctx, tenantID, tenderID, gaps any) *
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Present", reflect.TypeOf((*MockGapTerms)(nil).Present), ctx, tenantID, tenderID, gaps)
 }
+
+// MockRequiredDocuments is a mock of RequiredDocuments interface.
+type MockRequiredDocuments struct {
+	ctrl     *gomock.Controller
+	recorder *MockRequiredDocumentsMockRecorder
+	isgomock struct{}
+}
+
+// MockRequiredDocumentsMockRecorder is the mock recorder for MockRequiredDocuments.
+type MockRequiredDocumentsMockRecorder struct {
+	mock *MockRequiredDocuments
+}
+
+// NewMockRequiredDocuments creates a new mock instance.
+func NewMockRequiredDocuments(ctrl *gomock.Controller) *MockRequiredDocuments {
+	mock := &MockRequiredDocuments{ctrl: ctrl}
+	mock.recorder = &MockRequiredDocumentsMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockRequiredDocuments) EXPECT() *MockRequiredDocumentsMockRecorder {
+	return m.recorder
+}
+
+// CheckRequiredDocuments mocks base method.
+func (m *MockRequiredDocuments) CheckRequiredDocuments(ctx context.Context, id identity.Identity, tenderID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CheckRequiredDocuments", ctx, id, tenderID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CheckRequiredDocuments indicates an expected call of CheckRequiredDocuments.
+func (mr *MockRequiredDocumentsMockRecorder) CheckRequiredDocuments(ctx, id, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckRequiredDocuments", reflect.TypeOf((*MockRequiredDocuments)(nil).CheckRequiredDocuments), ctx, id, tenderID)
+}

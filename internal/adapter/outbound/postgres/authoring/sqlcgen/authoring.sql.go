@@ -281,6 +281,22 @@ func (q *Queries) AuthoringListWorkingDepartments(ctx context.Context, arg Autho
 	return items, nil
 }
 
+const chainHeadSeq = `-- name: ChainHeadSeq :one
+SELECT last_seq FROM chain_head WHERE tenant_id = $1 AND chain_key = $2
+`
+
+type ChainHeadSeqParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ChainKey uuid.UUID `db:"chain_key"`
+}
+
+func (q *Queries) ChainHeadSeq(ctx context.Context, arg ChainHeadSeqParams) (int64, error) {
+	row := q.db.QueryRow(ctx, chainHeadSeq, arg.TenantID, arg.ChainKey)
+	var last_seq int64
+	err := row.Scan(&last_seq)
+	return last_seq, err
+}
+
 const claimAlignmentDeliverables = `-- name: ClaimAlignmentDeliverables :many
 SELECT tenant_id::uuid AS tenant_id, deliverable_id::uuid AS deliverable_id
 FROM claim_alignment_deliverables($1::int, make_interval(secs => $2::int))
@@ -4461,6 +4477,37 @@ func (q *Queries) ListUnresolvedClarificationItems(ctx context.Context, arg List
 	return items, nil
 }
 
+const liveDocumentRoles = `-- name: LiveDocumentRoles :many
+SELECT DISTINCT document_role FROM document_version
+WHERE tenant_id = $1 AND tender_id = $2 AND deleted_at IS NULL
+`
+
+type LiveDocumentRolesParams struct {
+	TenantID uuid.UUID   `db:"tenant_id"`
+	TenderID pgtype.UUID `db:"tender_id"`
+}
+
+// Required-document check: the roles of the Tender's live document versions.
+func (q *Queries) LiveDocumentRoles(ctx context.Context, arg LiveDocumentRolesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, liveDocumentRoles, arg.TenantID, arg.TenderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var document_role string
+		if err := rows.Scan(&document_role); err != nil {
+			return nil, err
+		}
+		items = append(items, document_role)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockApprovedDeliverablesOfStage = `-- name: LockApprovedDeliverablesOfStage :many
 SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at FROM deliverable
 WHERE tenant_id = $1 AND stage_id = $2 AND state = 'approved'
@@ -5336,6 +5383,28 @@ func (q *Queries) ResolveComment(ctx context.Context, arg ResolveCommentParams) 
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const sectionsWrittenAgainstKTI = `-- name: SectionsWrittenAgainstKTI :one
+SELECT EXISTS (
+  SELECT 1 FROM section s JOIN content_version cv ON cv.tenant_id = s.tenant_id AND cv.id = s.current_content_version_id
+  WHERE s.tenant_id = $1 AND s.tender_id = $2 AND s.state <> 'abandoned'
+    AND cv.kti_version_id = $3
+)::boolean AS dependent
+`
+
+type SectionsWrittenAgainstKTIParams struct {
+	TenantID     uuid.UUID   `db:"tenant_id"`
+	TenderID     uuid.UUID   `db:"tender_id"`
+	KtiVersionID pgtype.UUID `db:"kti_version_id"`
+}
+
+// Key-field dependence: Sections of the Tender whose current version was written against the KTI version.
+func (q *Queries) SectionsWrittenAgainstKTI(ctx context.Context, arg SectionsWrittenAgainstKTIParams) (bool, error) {
+	row := q.db.QueryRow(ctx, sectionsWrittenAgainstKTI, arg.TenantID, arg.TenderID, arg.KtiVersionID)
+	var dependent bool
+	err := row.Scan(&dependent)
+	return dependent, err
 }
 
 const setDeliverableProfileVersion = `-- name: SetDeliverableProfileVersion :one
