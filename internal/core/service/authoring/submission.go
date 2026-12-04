@@ -1,0 +1,305 @@
+package authoring
+
+import (
+	"context"
+	"errors"
+	"slices"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+)
+
+const resultContentVersion = "content_version"
+
+type Submission struct {
+	SectionRecordVersion     int64
+	DraftRecordVersion       int64
+	GenerationID             *string
+	GenerationSectionVersion *string
+	KTIVersionID             *uuid.UUID
+	CausedByCommentID        *uuid.UUID
+}
+
+// Submitted is a recorded content version with the states it left.
+type Submitted struct {
+	Version          authoring.ContentVersion
+	SectionState     authoring.SectionState
+	TierReached      authoring.Tier
+	DeliverableState authoring.DeliverableState
+}
+
+// factGap is a required-fact gap description, encrypted before the transaction.
+type factGap struct {
+	key       string
+	protected string
+}
+
+// SubmitDraft records the draft as the Section's new current version (§7.3.6 with source draft).
+func (a *Authoring) SubmitDraft(ctx context.Context, id identity.Identity, key *write.Key, tenderID, sectionID uuid.UUID, in Submission) (Submitted, bool, error) {
+	tg, err := a.target(ctx, id, tenderID, sectionID, access.LevelEdit)
+	if err != nil {
+		return Submitted{}, false, err
+	}
+	if err := open(tg.tender); err != nil {
+		return Submitted{}, false, err
+	}
+	if id.LevelIn(tg.deliverable.OwningDepartmentID) < identity.LevelPreparator {
+		return Submitted{}, false, errcode.New(errcode.RoleInsufficient, "")
+	}
+	steps, err := a.steps(ctx, id, tg.deliverable)
+	if err != nil {
+		return Submitted{}, false, err
+	}
+	if !holds(steps, tg.deliverable, authoring.TierPrepare, id.UserID) {
+		return Submitted{}, false, errcode.New(errcode.NotStepHolder, "")
+	}
+	if err := writable(tg); err != nil {
+		return Submitted{}, false, err
+	}
+	prep, prepErr := a.prepareDraft(ctx, id, tg, steps, in)
+	if prepErr != nil && !deferred(prepErr) {
+		return Submitted{}, false, prepErr
+	}
+	var out Submitted
+	res, replayed, err := a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+		if prepErr != nil {
+			return idempotency.Result{}, prepErr
+		}
+		var err error
+		out, err = a.record(ctx, id, tenderID, in.SectionRecordVersion, prep.version, &prep.draftVersion, prep.recipients, prep.text, prep.missing)
+		return idempotency.Result{Status: 201, Type: resultContentVersion, ID: prep.version.ID}, err
+	})
+	if err != nil || !replayed {
+		return out, replayed, err
+	}
+	return a.submitted(ctx, id, tenderID, sectionID, res.ID)
+}
+
+// prepared is a draft submission read, checked, encrypted and stored before its transaction.
+type prepared struct {
+	version      authoring.ContentVersion
+	draftVersion int64
+	text         string
+	recipients   []map[string]any
+	missing      []factGap
+}
+
+// deferred is a refusal that a replay of the same key must not answer, because the first request deleted the draft.
+func deferred(err error) bool {
+	e, ok := errcode.As(err)
+	return ok && (e.Code == errcode.DraftNotFound || e.Code == errcode.OptimisticLockConflict)
+}
+
+func (a *Authoring) prepareDraft(ctx context.Context, id identity.Identity, tg target, steps []portlc.Step, in Submission) (prepared, error) {
+	sectionID := tg.section.ID
+	draft, err := a.d.Store.Draft(ctx, id.TenantID, sectionID)
+	if errors.Is(err, authoring.ErrNotFound) {
+		return prepared{}, errcode.New(errcode.DraftNotFound, "")
+	}
+	if err != nil {
+		return prepared{}, err
+	}
+	if draft.RecordVersion != in.DraftRecordVersion {
+		return prepared{}, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", draft.RecordVersion)
+	}
+	text, err := a.decrypt(ctx, id.TenantID, tableDraft, sectionID, draft.Protected)
+	if err != nil {
+		return prepared{}, err
+	}
+	kti, err := a.ktiVersion(ctx, id.TenantID, tg.tender.ID, in.KTIVersionID)
+	if err != nil {
+		return prepared{}, err
+	}
+	cited, err := a.carriedCitations(ctx, id.TenantID, tg.section)
+	if err != nil {
+		return prepared{}, err
+	}
+	missing, err := a.requiredFacts(ctx, id, tg, text)
+	if err != nil {
+		return prepared{}, err
+	}
+	versionID := a.newID()
+	objectKey := authoring.ContentObjectKey(id.TenantID, sectionID, versionID)
+	ciphertext, err := a.d.Crypto.Encrypt(ctx, id.TenantID, tableContent, versionID, []byte(text))
+	if err != nil {
+		return prepared{}, err
+	}
+	hash, err := a.putObject(ctx, objectKey, []byte(ciphertext))
+	if err != nil {
+		return prepared{}, err
+	}
+	return prepared{
+		version: authoring.ContentVersion{
+			ID: versionID, TenantID: id.TenantID, SectionID: sectionID, ObjectKey: objectKey, ContentHash: hash, AuthorID: id.UserID,
+			KTIVersionID: kti, CausedByCommentID: in.CausedByCommentID, CitedDocumentVersions: cited,
+		},
+		draftVersion: draft.RecordVersion, text: text, recipients: a.recipients(ctx, id, tg.tender, tg.deliverable, steps), missing: missing,
+	}, nil
+}
+
+// SubmitGeneration records generated text as the Section's new current version (§7.3.6 with source generation).
+func (a *Authoring) SubmitGeneration(_ context.Context, _ identity.Identity, _ *write.Key, _, _ uuid.UUID, _ Submission) (Submitted, bool, error) {
+	return Submitted{}, false, errcode.New(errcode.LlmUnavailable, "")
+}
+
+// record writes a content version in one transaction: locks, the version, the Section and Deliverable moves, the
+// draft deletion, the required-fact gaps, ContentSubmitted and TenderSectionSubmitted (§7.3.6 steps 10 to 14).
+func (a *Authoring) record(ctx context.Context, id identity.Identity, tenderID uuid.UUID, sectionVersion int64, v authoring.ContentVersion,
+	draftVersion *int64, recipients []map[string]any, text string, missing []factGap,
+) (Submitted, error) {
+	if _, err := a.d.Tenders.Lock(ctx, id.TenantID, tenderID); err != nil {
+		return Submitted{}, err
+	}
+	sec, err := a.d.Store.LockSection(ctx, id.TenantID, tenderID, v.SectionID)
+	if err != nil {
+		return Submitted{}, err
+	}
+	d, err := a.d.Store.LockDeliverable(ctx, id.TenantID, tenderID, sec.DeliverableID)
+	if err != nil {
+		return Submitted{}, err
+	}
+	if sec.RecordVersion != sectionVersion {
+		return Submitted{}, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", sec.RecordVersion)
+	}
+	if d.State != authoring.DeliverableNotStarted && d.State != authoring.DeliverableInPreparation {
+		return Submitted{}, errcode.New(errcode.DeliverableStateConflict, "")
+	}
+	if v.VersionNo, err = a.d.Store.NextVersionNo(ctx, id.TenantID, sec.ID); err != nil {
+		return Submitted{}, err
+	}
+	if v, err = a.d.Store.InsertContentVersion(ctx, v); err != nil {
+		return Submitted{}, err
+	}
+	if sec.State == authoring.SectionNotStarted && !v.IsFile() {
+		if sec, err = a.d.Store.MoveSection(ctx, sec, authoring.SectionDrafting, 0); err != nil {
+			return Submitted{}, err
+		}
+	}
+	state, tier := authoring.AfterContent(sec)
+	if sec, err = a.d.Store.RecordContent(ctx, sec, v.ID, state, tier); err != nil {
+		return Submitted{}, err
+	}
+	if draftVersion != nil {
+		if _, err := a.d.Store.DeleteDraft(ctx, id.TenantID, sec.ID, nil); err != nil {
+			return Submitted{}, err
+		}
+	}
+	if d.State == authoring.DeliverableNotStarted {
+		if d, err = a.moveDeliverable(ctx, id, d, authoring.DeliverableInPreparation, authoring.CauseFirstContent, []uuid.UUID{sec.ID}); err != nil {
+			return Submitted{}, err
+		}
+	}
+	if err := a.factGaps(ctx, id, d, sec, text, missing); err != nil {
+		return Submitted{}, err
+	}
+	seq, err := a.append(ctx, id, tenderID, authoring.EntryContentSubmitted, authoring.SubmittedFacts(v, sec, draftVersion))
+	if err != nil {
+		return Submitted{}, err
+	}
+	err = a.enqueue(ctx, id.TenantID, tenderID, authoring.EventSectionSubmitted, map[string]any{
+		"tender_id": tenderID, "deliverable_id": d.ID, "section_id": sec.ID, "content_version_id": v.ID, "version_no": v.VersionNo,
+		"author_id": v.AuthorID, "tier_reached": int(sec.TierReached), "section_state": string(sec.State),
+		"from_generation": v.GenerationID != nil, "is_file": v.IsFile(), "kti_version_id": optID(v.KTIVersionID),
+		"recipients": recipients, "occurred_at": a.at(), "chain_seq": seq,
+	})
+	return Submitted{Version: v, SectionState: sec.State, TierReached: sec.TierReached, DeliverableState: d.State}, err
+}
+
+// factGaps raises a required-fact gap for each fact the version does not name and closes, as re-extracted, an open
+// required-fact gap of the Section whose fact the version names (§7.3.20 step 14).
+func (a *Authoring) factGaps(ctx context.Context, id identity.Identity, d authoring.Deliverable, sec authoring.Section, text string, missing []factGap) error {
+	for _, m := range missing {
+		k := m.key
+		if err := a.raiseGap(ctx, id, d.TenderID, &d.ID, authoring.NewGap{
+			Source: authoring.GapRequiredFact, SubjectKey: &k, SectionID: &sec.ID, Protected: m.protected,
+		}); err != nil {
+			return err
+		}
+	}
+	open, err := a.d.Store.OpenGapsOfSection(ctx, id.TenantID, sec.ID, authoring.GapRequiredFact)
+	if err != nil {
+		return err
+	}
+	for _, g := range open {
+		if g.SubjectKey == nil {
+			continue
+		}
+		if _, named := authoring.NamedFacts(text, []string{*g.SubjectKey}); len(named) == 1 {
+			if err := a.closeReExtracted(ctx, id, g); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// requiredFacts reads the required facts of the Section's type from the Deliverable's pinned profile and encrypts a
+// description for each one the text does not name, before the transaction (§7.3.20 step 14).
+func (a *Authoring) requiredFacts(ctx context.Context, id identity.Identity, tg target, text string) ([]factGap, error) {
+	if tg.section.Type == nil {
+		return nil, nil
+	}
+	prof, err := a.d.Profiles.Pinned(ctx, id.TenantID, tg.deliverable.ProfileVersion)
+	if err != nil {
+		return nil, err
+	}
+	missing, _ := authoring.NamedFacts(text, prof.RequiredFacts(string(*tg.section.Type)))
+	out := make([]factGap, 0, len(missing))
+	for _, k := range missing {
+		protected, err := a.d.Crypto.Encrypt(ctx, id.TenantID, tableGap, tg.section.ID, []byte("The Section does not state the fact "+k+"."))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, factGap{key: k, protected: protected})
+	}
+	return out, nil
+}
+
+// ktiVersion is the requested Key Tender Information version when it belongs to the Tender, else the latest (§7.3.6 step 8).
+func (a *Authoring) ktiVersion(ctx context.Context, tenantID, tenderID uuid.UUID, requested *uuid.UUID) (*uuid.UUID, error) {
+	latest, err := a.d.Reads.LatestKTI(ctx, tenantID, tenderID)
+	if err != nil || requested == nil || latest == nil {
+		return latest, err
+	}
+	ok, err := a.d.Store.KTIVersionOfTender(ctx, tenantID, tenderID, *requested)
+	if err != nil || !ok {
+		return latest, err
+	}
+	return requested, nil
+}
+
+// carriedCitations are the cited document versions of the Section's current version, carried through a person's
+// edit (§7.3.6 step 7).
+func (a *Authoring) carriedCitations(ctx context.Context, tenantID uuid.UUID, s authoring.Section) ([]uuid.UUID, error) {
+	if s.CurrentContentVersionID == nil {
+		return nil, nil
+	}
+	cur, err := a.d.Reads.ContentVersionsByID(ctx, tenantID, []uuid.UUID{*s.CurrentContentVersionID})
+	return cur[*s.CurrentContentVersionID].CitedDocumentVersions, err
+}
+
+func (a *Authoring) submitted(ctx context.Context, id identity.Identity, tenderID, sectionID, versionID uuid.UUID) (Submitted, bool, error) {
+	v, err := a.d.Reads.ContentVersion(ctx, id.TenantID, sectionID, versionID)
+	if err != nil {
+		return Submitted{}, true, err
+	}
+	s, err := a.d.Reads.Section(ctx, id.TenantID, tenderID, sectionID)
+	if err != nil {
+		return Submitted{}, true, err
+	}
+	d, err := a.d.Reads.Deliverable(ctx, id.TenantID, tenderID, s.DeliverableID)
+	return Submitted{Version: v, SectionState: s.State, TierReached: s.TierReached, DeliverableState: d.State}, true, err
+}
+
+func holds(steps []portlc.Step, d authoring.Deliverable, tier authoring.Tier, user uuid.UUID) bool {
+	return slices.ContainsFunc(steps, func(s portlc.Step) bool {
+		return d.Nodes.TierOf(s.NodeKey) == tier && slices.Contains(s.Holders, user)
+	})
+}

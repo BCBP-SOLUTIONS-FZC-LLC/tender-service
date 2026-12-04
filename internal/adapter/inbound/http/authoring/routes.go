@@ -13,13 +13,15 @@ import (
 )
 
 type Services struct {
-	Reads *svcauth.Reads
+	Reads     *svcauth.Reads
+	Authoring *svcauth.Authoring
 }
 
 // Routes lists the module's routes. Nil services still list them, for the spec checks.
 func Routes(s Services) web.Routes {
 	r := &readHandlers{reads: s.Reads}
-	return web.Routes{User: r.routes()}
+	sec := &sectionHandlers{svc: s.Authoring}
+	return web.Routes{User: append(r.routes(), sec.routes()...)}
 }
 
 func (h *readHandlers) routes() []web.Route {

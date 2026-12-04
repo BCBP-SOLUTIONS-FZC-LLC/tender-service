@@ -4,20 +4,49 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 )
 
 // Evidence entry types this module appends; their payload shapes are §7.3.27.
 const (
 	EntryDeliverableMoved   = "DeliverableMoved"
 	EntryDepartmentDeclined = "DepartmentDeclined"
+	EntryContentSubmitted   = "ContentSubmitted"
+	EntryGapOpened          = "GapOpened"
+	EntryGapClosed          = "GapClosed"
 )
 
 // Causes of DeliverableMoved (§7.3.27).
 const (
-	CauseCreated   = "created"
-	CauseAbandoned = "abandoned"
-	CauseStageEnd  = "stage_ended"
+	CauseCreated      = "created"
+	CauseFirstContent = "first_content"
+	CauseAbandoned    = "abandoned"
+	CauseStageEnd     = "stage_ended"
 )
+
+func init() {
+	evidence.RegisterShape(EntryContentSubmitted, "id", "tenant_id", "section_id", "version_no", "object_key", "content_hash",
+		"author_subject_id", "generation_id", "generation_section_version", "kti_version_id", "caused_by_comment_id", "file_name",
+		"media_type", "cited_document_version_ids", "created_at", "section_state", "tier_reached", "draft_record_version")
+}
+
+// SubmittedFacts is the ContentSubmitted payload: every column of the content version row and the Section's state and
+// tier reached after the write (§7.3.27).
+func SubmittedFacts(v ContentVersion, s Section, draftVersion *int64) map[string]any {
+	p := map[string]any{
+		"id": v.ID, "tenant_id": v.TenantID, "section_id": v.SectionID, "version_no": v.VersionNo, "object_key": v.ObjectKey,
+		"content_hash": v.ContentHash, "author_subject_id": v.AuthorID, "generation_id": OptString(v.GenerationID),
+		"generation_section_version": OptString(v.GenerationSectionVersion), "kti_version_id": optID(v.KTIVersionID),
+		"caused_by_comment_id": optID(v.CausedByCommentID), "file_name": OptString(v.FileName), "media_type": OptString(v.MediaType),
+		"cited_document_version_ids": idStrings(v.CitedDocumentVersions), "created_at": v.CreatedAt.UTC().Format(time.RFC3339Nano),
+		"section_state": string(s.State), "tier_reached": int(s.TierReached),
+	}
+	if draftVersion != nil {
+		p["draft_record_version"] = *draftVersion
+	}
+	return p
+}
 
 func MovedFacts(d Deliverable, from *DeliverableState, cause string, sections []uuid.UUID, reasonHash *string) map[string]any {
 	f := "(none)"
@@ -50,6 +79,14 @@ func idStrings(ids []uuid.UUID) []string {
 		out = append(out, id.String())
 	}
 	return out
+}
+
+// OptString is a payload value of an optional string: the string, or null.
+func OptString(s *string) any {
+	if s == nil {
+		return nil
+	}
+	return *s
 }
 
 func optID(id *uuid.UUID) any {

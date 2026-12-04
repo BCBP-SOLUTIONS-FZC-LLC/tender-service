@@ -19,4 +19,22 @@ type Store interface {
 	MoveDeliverable(ctx context.Context, d authoring.Deliverable, to authoring.DeliverableState) (authoring.Deliverable, error)
 	MoveSection(ctx context.Context, s authoring.Section, to authoring.SectionState, tierReached authoring.Tier) (authoring.Section, error)
 	DeleteDrafts(ctx context.Context, tenantID, deliverableID uuid.UUID) error
+
+	Draft(ctx context.Context, tenantID, sectionID uuid.UUID) (authoring.Draft, error)
+	// InsertDraft reports false when a draft already exists.
+	InsertDraft(ctx context.Context, d authoring.Draft) (authoring.Draft, bool, error)
+	UpdateDraft(ctx context.Context, d authoring.Draft) (authoring.Draft, error)
+	// DeleteDraft deletes the draft, where its record version matches when one is given, and reports whether it did.
+	DeleteDraft(ctx context.Context, tenantID, sectionID uuid.UUID, recordVersion *int64) (bool, error)
+	LockDeliverable(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID) (authoring.Deliverable, error)
+	LockSection(ctx context.Context, tenantID, tenderID, sectionID uuid.UUID) (authoring.Section, error)
+	NextVersionNo(ctx context.Context, tenantID, sectionID uuid.UUID) (int, error)
+	KTIVersionOfTender(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (bool, error)
+	InsertContentVersion(ctx context.Context, v authoring.ContentVersion) (authoring.ContentVersion, error)
+	RecordContent(ctx context.Context, s authoring.Section, versionID uuid.UUID, to authoring.SectionState, tier authoring.Tier) (authoring.Section, error)
+
+	OpenGap(ctx context.Context, tenantID, tenderID uuid.UUID, source authoring.GapSource, subject *string, sectionID *uuid.UUID) (authoring.Gap, error)
+	InsertGap(ctx context.Context, g authoring.Gap) (authoring.Gap, error)
+	CloseGap(ctx context.Context, g authoring.Gap, resolution authoring.GapResolution, by *uuid.UUID, protected *string) (authoring.Gap, error)
+	OpenGapsOfSection(ctx context.Context, tenantID, sectionID uuid.UUID, source authoring.GapSource) ([]authoring.Gap, error)
 }

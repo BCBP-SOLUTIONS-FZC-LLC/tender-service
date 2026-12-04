@@ -30,6 +30,7 @@ type body struct {
 		StageTypes map[string]StageType `json:"stage_types"`
 	} `json:"intake_flow"`
 	OutlineSkeletons map[string]Skeleton   `json:"outline_skeletons"`
+	RequiredFacts    map[string][]string   `json:"required_facts"`
 	Approvals        map[string][]Approver `json:"approvals"`
 }
 
@@ -202,6 +203,9 @@ func (p Profile) Skeleton(key string) (Skeleton, bool) {
 	s, ok := p.body.OutlineSkeletons[key]
 	return s, ok
 }
+
+// RequiredFacts are the fact keys a Section of the type must name (§7.3.20 step 14).
+func (p Profile) RequiredFacts(sectionType string) []string { return p.body.RequiredFacts[sectionType] }
 
 func (p Profile) Approvals(decisionKind string) []Approver { return p.body.Approvals[decisionKind] }
 

@@ -48,9 +48,7 @@ SELECT * FROM deliverable
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(deliverable_id);
 
 -- name: LockDeliverable :one
-SELECT id, state, record_version, stage_id, package_id, native_file, eligibility, profile_version, skeleton_key,
-       owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key
-FROM deliverable
+SELECT * FROM deliverable
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(deliverable_id)
 FOR UPDATE;
 
@@ -150,8 +148,7 @@ SELECT * FROM section
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(section_id) AND tender_id = sqlc.arg(tender_id);
 
 -- name: LockSection :one
-SELECT id, deliverable_id, tender_id, state, tier_reached, tiers, current_content_version_id, record_version, mandatory
-FROM section
+SELECT * FROM section
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(section_id) AND tender_id = sqlc.arg(tender_id)
 FOR UPDATE;
 
@@ -189,7 +186,7 @@ RETURNING id, state, record_version;
 UPDATE section
 SET current_content_version_id = sqlc.arg(content_version_id), state = sqlc.arg(new_state), tier_reached = sqlc.arg(new_tier_reached)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(section_id) AND record_version = sqlc.arg(record_version)
-RETURNING id, state, tier_reached, current_content_version_id, record_version;
+RETURNING *;
 
 -- name: UpdateSectionFromProfile :one
 UPDATE section
@@ -227,24 +224,25 @@ WHERE s.tenant_id = sqlc.arg(tenant_id) AND s.tender_id = sqlc.arg(tender_id)
 ------------------------------------------------------------------------------------------------
 
 -- name: GetSectionDraft :one
-SELECT section_id, saved_by_subject_id, protected, record_version, updated_at
-FROM section_draft
+SELECT * FROM section_draft
 WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = sqlc.arg(section_id);
 
 -- name: InsertSectionDraft :one
 INSERT INTO section_draft (tenant_id, section_id, saved_by_subject_id, protected)
 VALUES (sqlc.arg(tenant_id), sqlc.arg(section_id), sqlc.arg(saved_by_subject_id), sqlc.arg(protected))
-RETURNING section_id, record_version, updated_at;
+ON CONFLICT (section_id) DO NOTHING
+RETURNING *;
 
 -- name: UpdateSectionDraft :one
 UPDATE section_draft
 SET saved_by_subject_id = sqlc.arg(saved_by_subject_id), protected = sqlc.arg(protected)
 WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = sqlc.arg(section_id) AND record_version = sqlc.arg(record_version)
-RETURNING section_id, record_version, updated_at;
+RETURNING *;
 
 -- name: DeleteSectionDraft :execrows
 DELETE FROM section_draft
-WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = sqlc.arg(section_id);
+WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = sqlc.arg(section_id)
+  AND (sqlc.narg(record_version)::bigint IS NULL OR record_version = sqlc.narg(record_version)::bigint);
 
 -- name: DeleteDraftsOfDeliverable :execrows
 DELETE FROM section_draft d
@@ -274,6 +272,9 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY (sqlc.arg(ids)::text[]::uuid[
 SELECT section_id FROM section_draft
 WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = ANY (sqlc.arg(section_ids)::text[]::uuid[]);
 
+-- name: KtiVersionOfTender :one
+SELECT EXISTS (SELECT 1 FROM kti_version WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(id)) AS found;
+
 -- name: NextContentVersionNo :one
 SELECT (COALESCE(max(version_no), 0) + 1)::int AS next_no
 FROM content_version
@@ -281,11 +282,12 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = sqlc.arg(section_id);
 
 -- name: InsertContentVersion :one
 INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id,
-                             generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type)
+                             generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type,
+                             cited_document_version_ids)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(section_id), sqlc.arg(version_no), sqlc.arg(object_key), sqlc.arg(content_hash),
         sqlc.arg(author_subject_id), sqlc.narg(generation_id), sqlc.narg(generation_section_version), sqlc.narg(kti_version_id),
-        sqlc.narg(caused_by_comment_id), sqlc.narg(file_name), sqlc.narg(media_type))
-RETURNING id, version_no, created_at;
+        sqlc.narg(caused_by_comment_id), sqlc.narg(file_name), sqlc.narg(media_type), sqlc.arg(cited_document_version_ids)::text[]::uuid[])
+RETURNING *;
 
 -- name: ContentVersionExistsForGeneration :one
 SELECT id, section_id
@@ -410,8 +412,7 @@ FROM gap
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(gap_id);
 
 -- name: FindOpenGapBySubject :one
-SELECT id, state, record_version
-FROM gap
+SELECT * FROM gap
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND source = sqlc.arg(source)
   AND subject_key IS NOT DISTINCT FROM sqlc.narg(subject_key)::text
   AND section_id IS NOT DISTINCT FROM sqlc.narg(section_id)::uuid
@@ -421,7 +422,7 @@ LIMIT 1;
 -- name: InsertGap :one
 INSERT INTO gap (id, tenant_id, tender_id, source, subject_key, section_id, protected)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.arg(source), sqlc.narg(subject_key), sqlc.narg(section_id), sqlc.arg(protected))
-RETURNING id, state, record_version;
+RETURNING *;
 
 -- name: MoveGapToAwaiting :one
 UPDATE gap
@@ -437,10 +438,15 @@ RETURNING id, state, record_version;
 
 -- name: CloseGap :one
 UPDATE gap
-SET state = 'closed', resolution = sqlc.arg(resolution), closed_by_subject_id = sqlc.narg(closed_by_subject_id),
-    closed_at = now(), protected = sqlc.arg(protected)
+SET state = 'closed', resolution = sqlc.arg(resolution), closed_by_subject_id = sqlc.narg(closed_by_subject_id), closed_at = now(),
+    protected = COALESCE(sqlc.narg(protected), protected)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(gap_id) AND record_version = sqlc.arg(record_version) AND state <> 'closed'
-RETURNING id, state, resolution, record_version;
+RETURNING *;
+
+-- name: ListOpenGapsOfSection :many
+SELECT * FROM gap
+WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = sqlc.arg(section_id) AND source = sqlc.arg(source) AND state <> 'closed'
+ORDER BY id;
 
 -- name: ListAwaitingGapsForReevaluation :many
 SELECT id, source, subject_key, section_id, clarification_item_id, record_version

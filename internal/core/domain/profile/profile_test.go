@@ -107,6 +107,13 @@ func TestExpectedRoles(t *testing.T) {
 	assert.Empty(t, p.ExpectedRoles("none"))
 }
 
+func TestRequiredFacts(t *testing.T) {
+	p, err := Parse([]byte(`{"version":"v1","required_facts":{"compliance":["retention","bond"]}}`))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"retention", "bond"}, p.RequiredFacts("compliance"))
+	assert.Empty(t, p.RequiredFacts("descriptive"), "a Section type with no required facts raises nothing (§7.3.20 step 14)")
+}
+
 func TestSchema(t *testing.T) {
 	p, _ := Parse([]byte(sample))
 	s, ok := p.Schema("std")

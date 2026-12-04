@@ -274,29 +274,22 @@ func (q *Queries) ClearGapLinkOfItem(ctx context.Context, arg ClearGapLinkOfItem
 
 const closeGap = `-- name: CloseGap :one
 UPDATE gap
-SET state = 'closed', resolution = $1, closed_by_subject_id = $2,
-    closed_at = now(), protected = $3
+SET state = 'closed', resolution = $1, closed_by_subject_id = $2, closed_at = now(),
+    protected = COALESCE($3, protected)
 WHERE tenant_id = $4 AND id = $5 AND record_version = $6 AND state <> 'closed'
-RETURNING id, state, resolution, record_version
+RETURNING id, tenant_id, tender_id, source, subject_key, section_id, state, resolution, clarification_item_id, closed_by_subject_id, closed_at, protected, record_version, created_at, updated_at
 `
 
 type CloseGapParams struct {
 	Resolution        NullGapResolution `db:"resolution"`
 	ClosedBySubjectID pgtype.UUID       `db:"closed_by_subject_id"`
-	Protected         string            `db:"protected"`
+	Protected         pgtype.Text       `db:"protected"`
 	TenantID          uuid.UUID         `db:"tenant_id"`
 	GapID             uuid.UUID         `db:"gap_id"`
 	RecordVersion     int64             `db:"record_version"`
 }
 
-type CloseGapRow struct {
-	ID            uuid.UUID         `db:"id"`
-	State         GapState          `db:"state"`
-	Resolution    NullGapResolution `db:"resolution"`
-	RecordVersion int64             `db:"record_version"`
-}
-
-func (q *Queries) CloseGap(ctx context.Context, arg CloseGapParams) (CloseGapRow, error) {
+func (q *Queries) CloseGap(ctx context.Context, arg CloseGapParams) (Gap, error) {
 	row := q.db.QueryRow(ctx, closeGap,
 		arg.Resolution,
 		arg.ClosedBySubjectID,
@@ -305,12 +298,23 @@ func (q *Queries) CloseGap(ctx context.Context, arg CloseGapParams) (CloseGapRow
 		arg.GapID,
 		arg.RecordVersion,
 	)
-	var i CloseGapRow
+	var i Gap
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.Source,
+		&i.SubjectKey,
+		&i.SectionID,
 		&i.State,
 		&i.Resolution,
+		&i.ClarificationItemID,
+		&i.ClosedBySubjectID,
+		&i.ClosedAt,
+		&i.Protected,
 		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -624,15 +628,17 @@ func (q *Queries) DeleteExpiredGenerationCitations(ctx context.Context) (int64, 
 const deleteSectionDraft = `-- name: DeleteSectionDraft :execrows
 DELETE FROM section_draft
 WHERE tenant_id = $1 AND section_id = $2
+  AND ($3::bigint IS NULL OR record_version = $3::bigint)
 `
 
 type DeleteSectionDraftParams struct {
-	TenantID  uuid.UUID `db:"tenant_id"`
-	SectionID uuid.UUID `db:"section_id"`
+	TenantID      uuid.UUID   `db:"tenant_id"`
+	SectionID     uuid.UUID   `db:"section_id"`
+	RecordVersion pgtype.Int8 `db:"record_version"`
 }
 
 func (q *Queries) DeleteSectionDraft(ctx context.Context, arg DeleteSectionDraftParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteSectionDraft, arg.TenantID, arg.SectionID)
+	result, err := q.db.Exec(ctx, deleteSectionDraft, arg.TenantID, arg.SectionID, arg.RecordVersion)
 	if err != nil {
 		return 0, err
 	}
@@ -845,8 +851,7 @@ func (q *Queries) ExportSections(ctx context.Context, arg ExportSectionsParams) 
 }
 
 const findOpenGapBySubject = `-- name: FindOpenGapBySubject :one
-SELECT id, state, record_version
-FROM gap
+SELECT id, tenant_id, tender_id, source, subject_key, section_id, state, resolution, clarification_item_id, closed_by_subject_id, closed_at, protected, record_version, created_at, updated_at FROM gap
 WHERE tenant_id = $1 AND tender_id = $2 AND source = $3
   AND subject_key IS NOT DISTINCT FROM $4::text
   AND section_id IS NOT DISTINCT FROM $5::uuid
@@ -862,13 +867,7 @@ type FindOpenGapBySubjectParams struct {
 	SectionID  pgtype.UUID `db:"section_id"`
 }
 
-type FindOpenGapBySubjectRow struct {
-	ID            uuid.UUID `db:"id"`
-	State         GapState  `db:"state"`
-	RecordVersion int64     `db:"record_version"`
-}
-
-func (q *Queries) FindOpenGapBySubject(ctx context.Context, arg FindOpenGapBySubjectParams) (FindOpenGapBySubjectRow, error) {
+func (q *Queries) FindOpenGapBySubject(ctx context.Context, arg FindOpenGapBySubjectParams) (Gap, error) {
 	row := q.db.QueryRow(ctx, findOpenGapBySubject,
 		arg.TenantID,
 		arg.TenderID,
@@ -876,8 +875,24 @@ func (q *Queries) FindOpenGapBySubject(ctx context.Context, arg FindOpenGapBySub
 		arg.SubjectKey,
 		arg.SectionID,
 	)
-	var i FindOpenGapBySubjectRow
-	err := row.Scan(&i.ID, &i.State, &i.RecordVersion)
+	var i Gap
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.Source,
+		&i.SubjectKey,
+		&i.SectionID,
+		&i.State,
+		&i.Resolution,
+		&i.ClarificationItemID,
+		&i.ClosedBySubjectID,
+		&i.ClosedAt,
+		&i.Protected,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -1500,8 +1515,7 @@ func (q *Queries) GetSectionByEntryKey(ctx context.Context, arg GetSectionByEntr
 
 const getSectionDraft = `-- name: GetSectionDraft :one
 
-SELECT section_id, saved_by_subject_id, protected, record_version, updated_at
-FROM section_draft
+SELECT tenant_id, section_id, saved_by_subject_id, protected, record_version, created_at, updated_at FROM section_draft
 WHERE tenant_id = $1 AND section_id = $2
 `
 
@@ -1510,25 +1524,19 @@ type GetSectionDraftParams struct {
 	SectionID uuid.UUID `db:"section_id"`
 }
 
-type GetSectionDraftRow struct {
-	SectionID        uuid.UUID `db:"section_id"`
-	SavedBySubjectID uuid.UUID `db:"saved_by_subject_id"`
-	Protected        string    `db:"protected"`
-	RecordVersion    int64     `db:"record_version"`
-	UpdatedAt        time.Time `db:"updated_at"`
-}
-
 // ----------------------------------------------------------------------------------------------
 // Drafts
 // ----------------------------------------------------------------------------------------------
-func (q *Queries) GetSectionDraft(ctx context.Context, arg GetSectionDraftParams) (GetSectionDraftRow, error) {
+func (q *Queries) GetSectionDraft(ctx context.Context, arg GetSectionDraftParams) (SectionDraft, error) {
 	row := q.db.QueryRow(ctx, getSectionDraft, arg.TenantID, arg.SectionID)
-	var i GetSectionDraftRow
+	var i SectionDraft
 	err := row.Scan(
+		&i.TenantID,
 		&i.SectionID,
 		&i.SavedBySubjectID,
 		&i.Protected,
 		&i.RecordVersion,
+		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
@@ -1814,11 +1822,12 @@ func (q *Queries) InsertComment(ctx context.Context, arg InsertCommentParams) (I
 
 const insertContentVersion = `-- name: InsertContentVersion :one
 INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id,
-                             generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type)
+                             generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type,
+                             cited_document_version_ids)
 VALUES ($1, $2, $3, $4, $5, $6,
         $7, $8, $9, $10,
-        $11, $12, $13)
-RETURNING id, version_no, created_at
+        $11, $12, $13, $14::text[]::uuid[])
+RETURNING id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at
 `
 
 type InsertContentVersionParams struct {
@@ -1835,15 +1844,10 @@ type InsertContentVersionParams struct {
 	CausedByCommentID        pgtype.UUID `db:"caused_by_comment_id"`
 	FileName                 pgtype.Text `db:"file_name"`
 	MediaType                pgtype.Text `db:"media_type"`
+	CitedDocumentVersionIds  []string    `db:"cited_document_version_ids"`
 }
 
-type InsertContentVersionRow struct {
-	ID        uuid.UUID `db:"id"`
-	VersionNo int32     `db:"version_no"`
-	CreatedAt time.Time `db:"created_at"`
-}
-
-func (q *Queries) InsertContentVersion(ctx context.Context, arg InsertContentVersionParams) (InsertContentVersionRow, error) {
+func (q *Queries) InsertContentVersion(ctx context.Context, arg InsertContentVersionParams) (ContentVersion, error) {
 	row := q.db.QueryRow(ctx, insertContentVersion,
 		arg.ID,
 		arg.TenantID,
@@ -1858,9 +1862,26 @@ func (q *Queries) InsertContentVersion(ctx context.Context, arg InsertContentVer
 		arg.CausedByCommentID,
 		arg.FileName,
 		arg.MediaType,
+		arg.CitedDocumentVersionIds,
 	)
-	var i InsertContentVersionRow
-	err := row.Scan(&i.ID, &i.VersionNo, &i.CreatedAt)
+	var i ContentVersion
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.SectionID,
+		&i.VersionNo,
+		&i.ObjectKey,
+		&i.ContentHash,
+		&i.AuthorSubjectID,
+		&i.GenerationID,
+		&i.GenerationSectionVersion,
+		&i.KtiVersionID,
+		&i.CausedByCommentID,
+		&i.FileName,
+		&i.MediaType,
+		&i.CitedDocumentVersionIds,
+		&i.CreatedAt,
+	)
 	return i, err
 }
 
@@ -1942,7 +1963,7 @@ func (q *Queries) InsertDeliverable(ctx context.Context, arg InsertDeliverablePa
 const insertGap = `-- name: InsertGap :one
 INSERT INTO gap (id, tenant_id, tender_id, source, subject_key, section_id, protected)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, state, record_version
+RETURNING id, tenant_id, tender_id, source, subject_key, section_id, state, resolution, clarification_item_id, closed_by_subject_id, closed_at, protected, record_version, created_at, updated_at
 `
 
 type InsertGapParams struct {
@@ -1955,13 +1976,7 @@ type InsertGapParams struct {
 	Protected  string      `db:"protected"`
 }
 
-type InsertGapRow struct {
-	ID            uuid.UUID `db:"id"`
-	State         GapState  `db:"state"`
-	RecordVersion int64     `db:"record_version"`
-}
-
-func (q *Queries) InsertGap(ctx context.Context, arg InsertGapParams) (InsertGapRow, error) {
+func (q *Queries) InsertGap(ctx context.Context, arg InsertGapParams) (Gap, error) {
 	row := q.db.QueryRow(ctx, insertGap,
 		arg.ID,
 		arg.TenantID,
@@ -1971,8 +1986,24 @@ func (q *Queries) InsertGap(ctx context.Context, arg InsertGapParams) (InsertGap
 		arg.SectionID,
 		arg.Protected,
 	)
-	var i InsertGapRow
-	err := row.Scan(&i.ID, &i.State, &i.RecordVersion)
+	var i Gap
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.Source,
+		&i.SubjectKey,
+		&i.SectionID,
+		&i.State,
+		&i.Resolution,
+		&i.ClarificationItemID,
+		&i.ClosedBySubjectID,
+		&i.ClosedAt,
+		&i.Protected,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -2120,7 +2151,8 @@ func (q *Queries) InsertSection(ctx context.Context, arg InsertSectionParams) (S
 const insertSectionDraft = `-- name: InsertSectionDraft :one
 INSERT INTO section_draft (tenant_id, section_id, saved_by_subject_id, protected)
 VALUES ($1, $2, $3, $4)
-RETURNING section_id, record_version, updated_at
+ON CONFLICT (section_id) DO NOTHING
+RETURNING tenant_id, section_id, saved_by_subject_id, protected, record_version, created_at, updated_at
 `
 
 type InsertSectionDraftParams struct {
@@ -2130,21 +2162,23 @@ type InsertSectionDraftParams struct {
 	Protected        string    `db:"protected"`
 }
 
-type InsertSectionDraftRow struct {
-	SectionID     uuid.UUID `db:"section_id"`
-	RecordVersion int64     `db:"record_version"`
-	UpdatedAt     time.Time `db:"updated_at"`
-}
-
-func (q *Queries) InsertSectionDraft(ctx context.Context, arg InsertSectionDraftParams) (InsertSectionDraftRow, error) {
+func (q *Queries) InsertSectionDraft(ctx context.Context, arg InsertSectionDraftParams) (SectionDraft, error) {
 	row := q.db.QueryRow(ctx, insertSectionDraft,
 		arg.TenantID,
 		arg.SectionID,
 		arg.SavedBySubjectID,
 		arg.Protected,
 	)
-	var i InsertSectionDraftRow
-	err := row.Scan(&i.SectionID, &i.RecordVersion, &i.UpdatedAt)
+	var i SectionDraft
+	err := row.Scan(
+		&i.TenantID,
+		&i.SectionID,
+		&i.SavedBySubjectID,
+		&i.Protected,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -2188,6 +2222,23 @@ func (q *Queries) IssueClarificationItem(ctx context.Context, arg IssueClarifica
 		&i.RecordVersion,
 	)
 	return i, err
+}
+
+const ktiVersionOfTender = `-- name: KtiVersionOfTender :one
+SELECT EXISTS (SELECT 1 FROM kti_version WHERE tenant_id = $1 AND tender_id = $2 AND id = $3) AS found
+`
+
+type KtiVersionOfTenderParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+func (q *Queries) KtiVersionOfTender(ctx context.Context, arg KtiVersionOfTenderParams) (bool, error) {
+	row := q.db.QueryRow(ctx, ktiVersionOfTender, arg.TenantID, arg.TenderID, arg.ID)
+	var found bool
+	err := row.Scan(&found)
+	return found, err
 }
 
 const listAddendumReviewQueue = `-- name: ListAddendumReviewQueue :many
@@ -3335,6 +3386,54 @@ func (q *Queries) ListOpenGapsForSubmission(ctx context.Context, arg ListOpenGap
 	return items, nil
 }
 
+const listOpenGapsOfSection = `-- name: ListOpenGapsOfSection :many
+SELECT id, tenant_id, tender_id, source, subject_key, section_id, state, resolution, clarification_item_id, closed_by_subject_id, closed_at, protected, record_version, created_at, updated_at FROM gap
+WHERE tenant_id = $1 AND section_id = $2 AND source = $3 AND state <> 'closed'
+ORDER BY id
+`
+
+type ListOpenGapsOfSectionParams struct {
+	TenantID  uuid.UUID   `db:"tenant_id"`
+	SectionID pgtype.UUID `db:"section_id"`
+	Source    GapSource   `db:"source"`
+}
+
+func (q *Queries) ListOpenGapsOfSection(ctx context.Context, arg ListOpenGapsOfSectionParams) ([]Gap, error) {
+	rows, err := q.db.Query(ctx, listOpenGapsOfSection, arg.TenantID, arg.SectionID, arg.Source)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Gap{}
+	for rows.Next() {
+		var i Gap
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.TenderID,
+			&i.Source,
+			&i.SubjectKey,
+			&i.SectionID,
+			&i.State,
+			&i.Resolution,
+			&i.ClarificationItemID,
+			&i.ClosedBySubjectID,
+			&i.ClosedAt,
+			&i.Protected,
+			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listParticipationQuestions = `-- name: ListParticipationQuestions :many
 SELECT q.id, q.stage_id, q.package_id, q.deliverable_key, q.plan ->> 'title' AS title, q.department_id, q.node_key,
        q.state, q.answered_by_subject_id, q.answered_at, q.deliverable_id, q.record_version
@@ -3909,9 +4008,7 @@ func (q *Queries) ListUnresolvedClarificationItems(ctx context.Context, arg List
 }
 
 const lockDeliverable = `-- name: LockDeliverable :one
-SELECT id, state, record_version, stage_id, package_id, native_file, eligibility, profile_version, skeleton_key,
-       owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key
-FROM deliverable
+SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at FROM deliverable
 WHERE tenant_id = $1 AND tender_id = $2 AND id = $3
 FOR UPDATE
 `
@@ -3922,41 +4019,31 @@ type LockDeliverableParams struct {
 	DeliverableID uuid.UUID `db:"deliverable_id"`
 }
 
-type LockDeliverableRow struct {
-	ID                        uuid.UUID        `db:"id"`
-	State                     DeliverableState `db:"state"`
-	RecordVersion             int64            `db:"record_version"`
-	StageID                   uuid.UUID        `db:"stage_id"`
-	PackageID                 pgtype.UUID      `db:"package_id"`
-	NativeFile                bool             `db:"native_file"`
-	Eligibility               Eligibility      `db:"eligibility"`
-	ProfileVersion            string           `db:"profile_version"`
-	SkeletonKey               pgtype.Text      `db:"skeleton_key"`
-	OwningDepartmentID        uuid.UUID        `db:"owning_department_id"`
-	ContributingDepartmentIds []uuid.UUID      `db:"contributing_department_ids"`
-	PrepareNodeKey            pgtype.Text      `db:"prepare_node_key"`
-	ReviewNodeKey             pgtype.Text      `db:"review_node_key"`
-	ApproveNodeKey            pgtype.Text      `db:"approve_node_key"`
-}
-
-func (q *Queries) LockDeliverable(ctx context.Context, arg LockDeliverableParams) (LockDeliverableRow, error) {
+func (q *Queries) LockDeliverable(ctx context.Context, arg LockDeliverableParams) (Deliverable, error) {
 	row := q.db.QueryRow(ctx, lockDeliverable, arg.TenantID, arg.TenderID, arg.DeliverableID)
-	var i LockDeliverableRow
+	var i Deliverable
 	err := row.Scan(
 		&i.ID,
-		&i.State,
-		&i.RecordVersion,
+		&i.TenantID,
+		&i.TenderID,
 		&i.StageID,
 		&i.PackageID,
-		&i.NativeFile,
-		&i.Eligibility,
-		&i.ProfileVersion,
+		&i.DeliverableKey,
+		&i.Title,
 		&i.SkeletonKey,
+		&i.ProfileVersion,
+		&i.Eligibility,
+		&i.NativeFile,
 		&i.OwningDepartmentID,
 		&i.ContributingDepartmentIds,
 		&i.PrepareNodeKey,
 		&i.ReviewNodeKey,
 		&i.ApproveNodeKey,
+		&i.State,
+		&i.AlignmentLeaseUntil,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -4083,8 +4170,7 @@ func (q *Queries) LockParticipationQuestion(ctx context.Context, arg LockPartici
 }
 
 const lockSection = `-- name: LockSection :one
-SELECT id, deliverable_id, tender_id, state, tier_reached, tiers, current_content_version_id, record_version, mandatory
-FROM section
+SELECT id, tenant_id, deliverable_id, tender_id, position, title, skeleton_entry_key, section_type, mandatory, tiers, state, tier_reached, current_content_version_id, depends_on_section_ids, record_version, created_at, updated_at FROM section
 WHERE tenant_id = $1 AND id = $2 AND tender_id = $3
 FOR UPDATE
 `
@@ -4095,31 +4181,27 @@ type LockSectionParams struct {
 	TenderID  uuid.UUID `db:"tender_id"`
 }
 
-type LockSectionRow struct {
-	ID                      uuid.UUID    `db:"id"`
-	DeliverableID           uuid.UUID    `db:"deliverable_id"`
-	TenderID                uuid.UUID    `db:"tender_id"`
-	State                   SectionState `db:"state"`
-	TierReached             int16        `db:"tier_reached"`
-	Tiers                   []int16      `db:"tiers"`
-	CurrentContentVersionID pgtype.UUID  `db:"current_content_version_id"`
-	RecordVersion           int64        `db:"record_version"`
-	Mandatory               bool         `db:"mandatory"`
-}
-
-func (q *Queries) LockSection(ctx context.Context, arg LockSectionParams) (LockSectionRow, error) {
+func (q *Queries) LockSection(ctx context.Context, arg LockSectionParams) (Section, error) {
 	row := q.db.QueryRow(ctx, lockSection, arg.TenantID, arg.SectionID, arg.TenderID)
-	var i LockSectionRow
+	var i Section
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
 		&i.DeliverableID,
 		&i.TenderID,
+		&i.Position,
+		&i.Title,
+		&i.SkeletonEntryKey,
+		&i.SectionType,
+		&i.Mandatory,
+		&i.Tiers,
 		&i.State,
 		&i.TierReached,
-		&i.Tiers,
 		&i.CurrentContentVersionID,
+		&i.DependsOnSectionIds,
 		&i.RecordVersion,
-		&i.Mandatory,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -4444,7 +4526,7 @@ const recordSectionContent = `-- name: RecordSectionContent :one
 UPDATE section
 SET current_content_version_id = $1, state = $2, tier_reached = $3
 WHERE tenant_id = $4 AND id = $5 AND record_version = $6
-RETURNING id, state, tier_reached, current_content_version_id, record_version
+RETURNING id, tenant_id, deliverable_id, tender_id, position, title, skeleton_entry_key, section_type, mandatory, tiers, state, tier_reached, current_content_version_id, depends_on_section_ids, record_version, created_at, updated_at
 `
 
 type RecordSectionContentParams struct {
@@ -4456,15 +4538,7 @@ type RecordSectionContentParams struct {
 	RecordVersion    int64        `db:"record_version"`
 }
 
-type RecordSectionContentRow struct {
-	ID                      uuid.UUID    `db:"id"`
-	State                   SectionState `db:"state"`
-	TierReached             int16        `db:"tier_reached"`
-	CurrentContentVersionID pgtype.UUID  `db:"current_content_version_id"`
-	RecordVersion           int64        `db:"record_version"`
-}
-
-func (q *Queries) RecordSectionContent(ctx context.Context, arg RecordSectionContentParams) (RecordSectionContentRow, error) {
+func (q *Queries) RecordSectionContent(ctx context.Context, arg RecordSectionContentParams) (Section, error) {
 	row := q.db.QueryRow(ctx, recordSectionContent,
 		arg.ContentVersionID,
 		arg.NewState,
@@ -4473,13 +4547,25 @@ func (q *Queries) RecordSectionContent(ctx context.Context, arg RecordSectionCon
 		arg.SectionID,
 		arg.RecordVersion,
 	)
-	var i RecordSectionContentRow
+	var i Section
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
+		&i.DeliverableID,
+		&i.TenderID,
+		&i.Position,
+		&i.Title,
+		&i.SkeletonEntryKey,
+		&i.SectionType,
+		&i.Mandatory,
+		&i.Tiers,
 		&i.State,
 		&i.TierReached,
 		&i.CurrentContentVersionID,
+		&i.DependsOnSectionIds,
 		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -4786,7 +4872,7 @@ const updateSectionDraft = `-- name: UpdateSectionDraft :one
 UPDATE section_draft
 SET saved_by_subject_id = $1, protected = $2
 WHERE tenant_id = $3 AND section_id = $4 AND record_version = $5
-RETURNING section_id, record_version, updated_at
+RETURNING tenant_id, section_id, saved_by_subject_id, protected, record_version, created_at, updated_at
 `
 
 type UpdateSectionDraftParams struct {
@@ -4797,13 +4883,7 @@ type UpdateSectionDraftParams struct {
 	RecordVersion    int64     `db:"record_version"`
 }
 
-type UpdateSectionDraftRow struct {
-	SectionID     uuid.UUID `db:"section_id"`
-	RecordVersion int64     `db:"record_version"`
-	UpdatedAt     time.Time `db:"updated_at"`
-}
-
-func (q *Queries) UpdateSectionDraft(ctx context.Context, arg UpdateSectionDraftParams) (UpdateSectionDraftRow, error) {
+func (q *Queries) UpdateSectionDraft(ctx context.Context, arg UpdateSectionDraftParams) (SectionDraft, error) {
 	row := q.db.QueryRow(ctx, updateSectionDraft,
 		arg.SavedBySubjectID,
 		arg.Protected,
@@ -4811,8 +4891,16 @@ func (q *Queries) UpdateSectionDraft(ctx context.Context, arg UpdateSectionDraft
 		arg.SectionID,
 		arg.RecordVersion,
 	)
-	var i UpdateSectionDraftRow
-	err := row.Scan(&i.SectionID, &i.RecordVersion, &i.UpdatedAt)
+	var i SectionDraft
+	err := row.Scan(
+		&i.TenantID,
+		&i.SectionID,
+		&i.SavedBySubjectID,
+		&i.Protected,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 

@@ -17,6 +17,7 @@ import (
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
@@ -34,7 +35,7 @@ var (
 	finDept = uuid.MustParse("0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a11")
 )
 
-const assignmentProfile = `{"version":"v7",
+const assignmentProfile = `{"version":"v7","required_facts":{"descriptive":["liquidated_damages"]},
 	"intake_flow":{"stage_types":{"bid_preparation":{"deliverables":[
 		{"key":"offer","title":"Technical offer","owning_department":"0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a10",
 		 "contributing_departments":["0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a11"],"eligibility":"generatable","regimes":["public"],
@@ -75,10 +76,12 @@ func newAssignEnvFor(t *testing.T, stageType string) *assignEnv {
 	crypto := mocks.NewMockEncrypter(ctrl)
 	crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("vault:v1:test", nil).AnyTimes()
 	store := pglc.NewStore(pool)
-	access := svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), mocks.NewMockGrants(ctrl), store)
+	sysDepts := mocks.NewMockSystemDepartments(ctrl)
+	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
+	acc := svclc.NewAccess(sysDepts, mocks.NewMockGrants(ctrl), store)
 	tx := postgres.NewTransactor(pool)
 	writes := write.NewRunner(tx, pgidem.NewStore())
-	tenders := svclc.NewTenders(access, store, pgevidence.NewLog(), postgres.NewOutbox(), writes, crypto)
+	tenders := svclc.NewTenders(acc, store, pgevidence.NewLog(), postgres.NewOutbox(), writes, crypto)
 	stages := svcauth.NewStages(pgauth.NewStore(pool), svclc.NewGate(tenders), pgevidence.NewLog(), postgres.NewOutbox())
 	tenders.WithDeliverables(stages)
 

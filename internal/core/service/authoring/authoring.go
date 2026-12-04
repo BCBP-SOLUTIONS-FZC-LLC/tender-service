@@ -1,0 +1,217 @@
+package authoring
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+)
+
+// stepHolderTTL is how long a positive step-holder answer is cached for the draft routes (§7.3.1 rule 7).
+const stepHolderTTL = 30 * time.Second
+
+const (
+	tableDraft = "section_draft"
+	tableGap   = "gap"
+)
+
+type Deps struct {
+	Tx       port.Transactor
+	Store    portauth.Store
+	Reads    portauth.ReadStore
+	Tenders  portlc.TenderAccess
+	Engine   portlc.WorkflowEngine
+	Grants   port.Grants
+	Profiles port.ProfileSource
+	Objects  port.ObjectStore
+	Crypto   port.Encrypter
+	Cache    port.Cache
+	Evidence port.EvidenceLog
+	Outbox   port.Outbox
+	Writes   *write.Runner
+	Lease    time.Duration
+}
+
+// Authoring holds the module's write use cases (§7.3).
+type Authoring struct {
+	d     Deps
+	now   func() time.Time
+	newID func() uuid.UUID
+}
+
+func New(d Deps) *Authoring {
+	return &Authoring{d: d, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
+}
+
+// target is a Section with its Deliverable and Tender, read before a write.
+type target struct {
+	tender      lifecycle.Tender
+	section     authoring.Section
+	deliverable authoring.Deliverable
+}
+
+func (a *Authoring) target(ctx context.Context, id identity.Identity, tenderID, sectionID uuid.UUID, need access.Level) (target, error) {
+	t, err := a.d.Tenders.Load(ctx, id, tenderID, need, need > access.LevelView)
+	if err != nil {
+		return target{}, err
+	}
+	s, err := a.d.Reads.Section(ctx, id.TenantID, tenderID, sectionID)
+	if errors.Is(err, authoring.ErrNotFound) {
+		return target{}, errcode.New(errcode.SectionNotFound, "")
+	}
+	if err != nil {
+		return target{}, err
+	}
+	d, err := a.d.Reads.Deliverable(ctx, id.TenantID, tenderID, s.DeliverableID)
+	return target{tender: t, section: s, deliverable: d}, err
+}
+
+// open refuses a write on a closed Tender (§7.3.1 rule 4).
+func open(t lifecycle.Tender) error {
+	if t.TerminalAt != nil || t.State.Closed() {
+		return errcode.New(errcode.TenderClosed, "")
+	}
+	return nil
+}
+
+// steps reads the open tasks at the Deliverable's nodes with the caller's identity (§7.3.1 rule 6).
+func (a *Authoring) steps(ctx context.Context, id identity.Identity, d authoring.Deliverable) ([]portlc.Step, error) {
+	instance, err := a.d.Reads.StageInstance(ctx, id.TenantID, d.StageID)
+	if err != nil || instance == nil {
+		return nil, err
+	}
+	all, err := a.d.Engine.OpenSteps(ctx, id, instance, nil)
+	if err != nil {
+		return nil, errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)
+	}
+	return slices.DeleteFunc(all, func(s portlc.Step) bool {
+		return d.Nodes.TierOf(s.NodeKey) == 0 || (s.Status != "READY" && s.Status != "IN_PROGRESS")
+	}), nil
+}
+
+// holder requires the caller to hold the step of the tier. Only the draft routes pass cached (§7.3.1 rule 7).
+func (a *Authoring) holder(ctx context.Context, id identity.Identity, d authoring.Deliverable, tier authoring.Tier, cached bool) error {
+	key := "tnd:steph:" + id.TenantID.String() + ":" + d.ID.String() + ":" + id.UserID.String()
+	if cached {
+		if v, ok := a.d.Cache.Get(ctx, key); ok && bytes.Equal(v, []byte{byte(tier)}) {
+			return nil
+		}
+	}
+	steps, err := a.steps(ctx, id, d)
+	if err != nil {
+		return err
+	}
+	if !holds(steps, d, tier, id.UserID) {
+		return errcode.New(errcode.NotStepHolder, "")
+	}
+	a.d.Cache.Set(ctx, key, []byte{byte(tier)}, stepHolderTTL)
+	return nil
+}
+
+// recipients lists who follows a Section event: on an ordinary Tender the owning department and the step holders,
+// on a restricted Tender the holders confirmed by the batch grant check; never the actor (§6.2.3.1).
+func (a *Authoring) recipients(ctx context.Context, id identity.Identity, t lifecycle.Tender, d authoring.Deliverable, steps []portlc.Step) []map[string]any {
+	out := []map[string]any{}
+	if !t.Restricted {
+		out = append(out, map[string]any{"kind": "department", "id": d.OwningDepartmentID.String()})
+	}
+	var users []uuid.UUID
+	for _, s := range steps {
+		for _, u := range s.Holders {
+			if u != id.UserID && !slices.Contains(users, u) {
+				users = append(users, u)
+			}
+		}
+	}
+	if t.Restricted && len(users) > 0 {
+		pairs := make([]port.GrantPair, len(users))
+		for i, u := range users {
+			pairs[i] = port.GrantPair{TenderID: t.ID, UserID: u}
+		}
+		grants, err := a.d.Grants.BatchCheck(ctx, id.TenantID, pairs)
+		confirmed := users[:0]
+		for i, u := range users {
+			if err == nil && i < len(grants) && grants[i].Allows(access.LevelView, a.now()) {
+				confirmed = append(confirmed, u)
+			}
+		}
+		users = confirmed
+	}
+	for _, u := range users {
+		out = append(out, map[string]any{"kind": "user", "id": u.String()})
+	}
+	return out
+}
+
+// putObject stores bytes as one object and returns their SHA-256 in hex (§7.3.1 rule 14).
+func (a *Authoring) putObject(ctx context.Context, key string, body []byte) (string, error) {
+	upload, err := a.d.Objects.StartUpload(ctx, key, nil)
+	if err == nil {
+		err = a.d.Objects.UploadPart(ctx, key, upload, 1, body)
+	}
+	if err == nil {
+		_, err = a.d.Objects.CompleteUpload(ctx, key, upload)
+	}
+	if err != nil {
+		return "", errcode.Wrap(errcode.ObjectStoreUnavailable, "", err)
+	}
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func (a *Authoring) decrypt(ctx context.Context, tenantID uuid.UUID, table string, row uuid.UUID, ciphertext string) (string, error) {
+	plain, err := a.d.Crypto.Decrypt(ctx, tenantID, []port.Protected{{Table: table, RowID: row, Ciphertext: ciphertext}})
+	if err != nil {
+		return "", err
+	}
+	return string(plain[0]), nil
+}
+
+func person(id identity.Identity) evidence.Actor {
+	return evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}
+}
+
+func (a *Authoring) append(ctx context.Context, id identity.Identity, tenderID uuid.UUID, entryType string, payload map[string]any) (int64, error) {
+	e, err := a.d.Evidence.Append(ctx, evidence.Draft{
+		ID: a.newID(), TenantID: id.TenantID, ChainKey: tenderID, OccurredAt: a.now(), EntryType: entryType, Actor: person(id),
+		Payload: payload, TraceID: id.RequestID,
+	})
+	return e.Seq, err
+}
+
+func (a *Authoring) enqueue(ctx context.Context, tenantID, tenderID uuid.UUID, typ string, payload map[string]any) error {
+	return a.d.Outbox.Enqueue(ctx, port.Event{Type: typ, TenantID: tenantID, OrderingKey: tenderID, Subject: tenderID.String(), Payload: payload})
+}
+
+// moveDeliverable moves a locked Deliverable, appends DeliverableMoved and enqueues TenderDeliverableChanged.
+func (a *Authoring) moveDeliverable(ctx context.Context, id identity.Identity, d authoring.Deliverable, to authoring.DeliverableState,
+	cause string, sections []uuid.UUID,
+) (authoring.Deliverable, error) {
+	after, err := a.d.Store.MoveDeliverable(ctx, d, to)
+	if err != nil {
+		return after, err
+	}
+	seq, err := a.append(ctx, id, d.TenderID, authoring.EntryDeliverableMoved, authoring.MovedFacts(after, &d.State, cause, sections, nil))
+	if err != nil {
+		return after, err
+	}
+	return after, a.enqueue(ctx, id.TenantID, d.TenderID, authoring.EventDeliverableChanged, authoring.ChangedEvent(after, seq, a.now()))
+}
+
+func (a *Authoring) at() string { return a.now().UTC().Format(time.RFC3339Nano) }

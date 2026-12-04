@@ -42,6 +42,36 @@ func (m *MockStore) EXPECT() *MockStoreMockRecorder {
 	return m.recorder
 }
 
+// CloseGap mocks base method.
+func (m *MockStore) CloseGap(ctx context.Context, g authoring.Gap, resolution authoring.GapResolution, by *uuid.UUID, protected *string) (authoring.Gap, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CloseGap", ctx, g, resolution, by, protected)
+	ret0, _ := ret[0].(authoring.Gap)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CloseGap indicates an expected call of CloseGap.
+func (mr *MockStoreMockRecorder) CloseGap(ctx, g, resolution, by, protected any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CloseGap", reflect.TypeOf((*MockStore)(nil).CloseGap), ctx, g, resolution, by, protected)
+}
+
+// DeleteDraft mocks base method.
+func (m *MockStore) DeleteDraft(ctx context.Context, tenantID, sectionID uuid.UUID, recordVersion *int64) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteDraft", ctx, tenantID, sectionID, recordVersion)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DeleteDraft indicates an expected call of DeleteDraft.
+func (mr *MockStoreMockRecorder) DeleteDraft(ctx, tenantID, sectionID, recordVersion any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteDraft", reflect.TypeOf((*MockStore)(nil).DeleteDraft), ctx, tenantID, sectionID, recordVersion)
+}
+
 // DeleteDrafts mocks base method.
 func (m *MockStore) DeleteDrafts(ctx context.Context, tenantID, deliverableID uuid.UUID) error {
 	m.ctrl.T.Helper()
@@ -54,6 +84,36 @@ func (m *MockStore) DeleteDrafts(ctx context.Context, tenantID, deliverableID uu
 func (mr *MockStoreMockRecorder) DeleteDrafts(ctx, tenantID, deliverableID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteDrafts", reflect.TypeOf((*MockStore)(nil).DeleteDrafts), ctx, tenantID, deliverableID)
+}
+
+// Draft mocks base method.
+func (m *MockStore) Draft(ctx context.Context, tenantID, sectionID uuid.UUID) (authoring.Draft, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Draft", ctx, tenantID, sectionID)
+	ret0, _ := ret[0].(authoring.Draft)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Draft indicates an expected call of Draft.
+func (mr *MockStoreMockRecorder) Draft(ctx, tenantID, sectionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Draft", reflect.TypeOf((*MockStore)(nil).Draft), ctx, tenantID, sectionID)
+}
+
+// InsertContentVersion mocks base method.
+func (m *MockStore) InsertContentVersion(ctx context.Context, v authoring.ContentVersion) (authoring.ContentVersion, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InsertContentVersion", ctx, v)
+	ret0, _ := ret[0].(authoring.ContentVersion)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// InsertContentVersion indicates an expected call of InsertContentVersion.
+func (mr *MockStoreMockRecorder) InsertContentVersion(ctx, v any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertContentVersion", reflect.TypeOf((*MockStore)(nil).InsertContentVersion), ctx, v)
 }
 
 // InsertDeliverable mocks base method.
@@ -69,6 +129,37 @@ func (m *MockStore) InsertDeliverable(ctx context.Context, d authoring.Deliverab
 func (mr *MockStoreMockRecorder) InsertDeliverable(ctx, d any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertDeliverable", reflect.TypeOf((*MockStore)(nil).InsertDeliverable), ctx, d)
+}
+
+// InsertDraft mocks base method.
+func (m *MockStore) InsertDraft(ctx context.Context, d authoring.Draft) (authoring.Draft, bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InsertDraft", ctx, d)
+	ret0, _ := ret[0].(authoring.Draft)
+	ret1, _ := ret[1].(bool)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// InsertDraft indicates an expected call of InsertDraft.
+func (mr *MockStoreMockRecorder) InsertDraft(ctx, d any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertDraft", reflect.TypeOf((*MockStore)(nil).InsertDraft), ctx, d)
+}
+
+// InsertGap mocks base method.
+func (m *MockStore) InsertGap(ctx context.Context, g authoring.Gap) (authoring.Gap, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InsertGap", ctx, g)
+	ret0, _ := ret[0].(authoring.Gap)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// InsertGap indicates an expected call of InsertGap.
+func (mr *MockStoreMockRecorder) InsertGap(ctx, g any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertGap", reflect.TypeOf((*MockStore)(nil).InsertGap), ctx, g)
 }
 
 // InsertQuestion mocks base method.
@@ -100,6 +191,36 @@ func (mr *MockStoreMockRecorder) InsertSection(ctx, s any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertSection", reflect.TypeOf((*MockStore)(nil).InsertSection), ctx, s)
 }
 
+// KTIVersionOfTender mocks base method.
+func (m *MockStore) KTIVersionOfTender(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "KTIVersionOfTender", ctx, tenantID, tenderID, versionID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// KTIVersionOfTender indicates an expected call of KTIVersionOfTender.
+func (mr *MockStoreMockRecorder) KTIVersionOfTender(ctx, tenantID, tenderID, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "KTIVersionOfTender", reflect.TypeOf((*MockStore)(nil).KTIVersionOfTender), ctx, tenantID, tenderID, versionID)
+}
+
+// LockDeliverable mocks base method.
+func (m *MockStore) LockDeliverable(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID) (authoring.Deliverable, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LockDeliverable", ctx, tenantID, tenderID, deliverableID)
+	ret0, _ := ret[0].(authoring.Deliverable)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LockDeliverable indicates an expected call of LockDeliverable.
+func (mr *MockStoreMockRecorder) LockDeliverable(ctx, tenantID, tenderID, deliverableID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockDeliverable", reflect.TypeOf((*MockStore)(nil).LockDeliverable), ctx, tenantID, tenderID, deliverableID)
+}
+
 // LockOpenDeliverablesOfStage mocks base method.
 func (m *MockStore) LockOpenDeliverablesOfStage(ctx context.Context, tenantID, stageID uuid.UUID) ([]authoring.Deliverable, error) {
 	m.ctrl.T.Helper()
@@ -113,6 +234,21 @@ func (m *MockStore) LockOpenDeliverablesOfStage(ctx context.Context, tenantID, s
 func (mr *MockStoreMockRecorder) LockOpenDeliverablesOfStage(ctx, tenantID, stageID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockOpenDeliverablesOfStage", reflect.TypeOf((*MockStore)(nil).LockOpenDeliverablesOfStage), ctx, tenantID, stageID)
+}
+
+// LockSection mocks base method.
+func (m *MockStore) LockSection(ctx context.Context, tenantID, tenderID, sectionID uuid.UUID) (authoring.Section, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LockSection", ctx, tenantID, tenderID, sectionID)
+	ret0, _ := ret[0].(authoring.Section)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LockSection indicates an expected call of LockSection.
+func (mr *MockStoreMockRecorder) LockSection(ctx, tenantID, tenderID, sectionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockSection", reflect.TypeOf((*MockStore)(nil).LockSection), ctx, tenantID, tenderID, sectionID)
 }
 
 // LockSections mocks base method.
@@ -158,4 +294,79 @@ func (m *MockStore) MoveSection(ctx context.Context, s authoring.Section, to aut
 func (mr *MockStoreMockRecorder) MoveSection(ctx, s, to, tierReached any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MoveSection", reflect.TypeOf((*MockStore)(nil).MoveSection), ctx, s, to, tierReached)
+}
+
+// NextVersionNo mocks base method.
+func (m *MockStore) NextVersionNo(ctx context.Context, tenantID, sectionID uuid.UUID) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "NextVersionNo", ctx, tenantID, sectionID)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// NextVersionNo indicates an expected call of NextVersionNo.
+func (mr *MockStoreMockRecorder) NextVersionNo(ctx, tenantID, sectionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "NextVersionNo", reflect.TypeOf((*MockStore)(nil).NextVersionNo), ctx, tenantID, sectionID)
+}
+
+// OpenGap mocks base method.
+func (m *MockStore) OpenGap(ctx context.Context, tenantID, tenderID uuid.UUID, source authoring.GapSource, subject *string, sectionID *uuid.UUID) (authoring.Gap, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "OpenGap", ctx, tenantID, tenderID, source, subject, sectionID)
+	ret0, _ := ret[0].(authoring.Gap)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// OpenGap indicates an expected call of OpenGap.
+func (mr *MockStoreMockRecorder) OpenGap(ctx, tenantID, tenderID, source, subject, sectionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OpenGap", reflect.TypeOf((*MockStore)(nil).OpenGap), ctx, tenantID, tenderID, source, subject, sectionID)
+}
+
+// OpenGapsOfSection mocks base method.
+func (m *MockStore) OpenGapsOfSection(ctx context.Context, tenantID, sectionID uuid.UUID, source authoring.GapSource) ([]authoring.Gap, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "OpenGapsOfSection", ctx, tenantID, sectionID, source)
+	ret0, _ := ret[0].([]authoring.Gap)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// OpenGapsOfSection indicates an expected call of OpenGapsOfSection.
+func (mr *MockStoreMockRecorder) OpenGapsOfSection(ctx, tenantID, sectionID, source any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OpenGapsOfSection", reflect.TypeOf((*MockStore)(nil).OpenGapsOfSection), ctx, tenantID, sectionID, source)
+}
+
+// RecordContent mocks base method.
+func (m *MockStore) RecordContent(ctx context.Context, s authoring.Section, versionID uuid.UUID, to authoring.SectionState, tier authoring.Tier) (authoring.Section, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RecordContent", ctx, s, versionID, to, tier)
+	ret0, _ := ret[0].(authoring.Section)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RecordContent indicates an expected call of RecordContent.
+func (mr *MockStoreMockRecorder) RecordContent(ctx, s, versionID, to, tier any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordContent", reflect.TypeOf((*MockStore)(nil).RecordContent), ctx, s, versionID, to, tier)
+}
+
+// UpdateDraft mocks base method.
+func (m *MockStore) UpdateDraft(ctx context.Context, d authoring.Draft) (authoring.Draft, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateDraft", ctx, d)
+	ret0, _ := ret[0].(authoring.Draft)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UpdateDraft indicates an expected call of UpdateDraft.
+func (mr *MockStoreMockRecorder) UpdateDraft(ctx, d any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateDraft", reflect.TypeOf((*MockStore)(nil).UpdateDraft), ctx, d)
 }
