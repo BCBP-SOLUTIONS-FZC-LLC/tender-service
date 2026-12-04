@@ -13,6 +13,49 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimStaleApprovalAttempts = `-- name: ClaimStaleApprovalAttempts :many
+SELECT tenant_id::uuid AS tenant_id, idempotency_key::text AS idempotency_key, result_type::text AS result_type, result_id::uuid AS result_id
+FROM claim_stale_approval_attempts($1::int, make_interval(secs => $2::int))
+`
+
+type ClaimStaleApprovalAttemptsParams struct {
+	Batch        int32 `db:"batch"`
+	LeaseSeconds int32 `db:"lease_seconds"`
+}
+
+type ClaimStaleApprovalAttemptsRow struct {
+	TenantID       uuid.UUID `db:"tenant_id"`
+	IdempotencyKey string    `db:"idempotency_key"`
+	ResultType     string    `db:"result_type"`
+	ResultID       uuid.UUID `db:"result_id"`
+}
+
+// The approval reconciler's claim (§4.4.6): call-then-commit rows whose lease passed with no response, across tenants.
+func (q *Queries) ClaimStaleApprovalAttempts(ctx context.Context, arg ClaimStaleApprovalAttemptsParams) ([]ClaimStaleApprovalAttemptsRow, error) {
+	rows, err := q.db.Query(ctx, claimStaleApprovalAttempts, arg.Batch, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimStaleApprovalAttemptsRow{}
+	for rows.Next() {
+		var i ClaimStaleApprovalAttemptsRow
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.IdempotencyKey,
+			&i.ResultType,
+			&i.ResultID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const completeIdempotencyKey = `-- name: CompleteIdempotencyKey :execrows
 UPDATE idempotency_key
 SET response_status = $1, result_type = $2,

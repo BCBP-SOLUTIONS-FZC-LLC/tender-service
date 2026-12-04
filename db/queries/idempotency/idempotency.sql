@@ -48,6 +48,11 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency
 DELETE FROM idempotency_key
 WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key) AND response_status IS NULL;
 
+-- name: ClaimStaleApprovalAttempts :many
+-- The approval reconciler's claim (§4.4.6): call-then-commit rows whose lease passed with no response, across tenants.
+SELECT tenant_id::uuid AS tenant_id, idempotency_key::text AS idempotency_key, result_type::text AS result_type, result_id::uuid AS result_id
+FROM claim_stale_approval_attempts(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
+
 -- name: DeleteExpiredIdempotencyKeys :execrows
 -- Pruning job (§15.2), retention purge role across tenants. A connector submission with no response stays
 -- until its terminal-failure record exists.

@@ -7,19 +7,24 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/engine"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/extraction"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 const (
@@ -94,4 +99,39 @@ func durabilityReconciler(ctx context.Context, cfg *config.Config, m port.Metric
 		"mismatches": res.Mismatches, "orphans": res.Orphans,
 	})
 	return res.Artifacts, err
+}
+
+const (
+	approvalBatch = 100
+	// approvalLease is the run's deadline, so a row a run left is claimed again by the next one (§15.2).
+	approvalLease = 50 * time.Second
+)
+
+// approvalReconciler finishes the call-then-commit requests whose lease passed with no response (§7.4.14 steps 1 to 8).
+func approvalReconciler(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
+	pool, err := sealingLoopPool(ctx, cfg, log)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = pool.DrainAndClose(context.Background()) }()
+	sealed, err := storage.Sealed(ctx, cfg)
+	if err != nil {
+		return 0, err
+	}
+	tx, lcStore, evidence := postgres.NewTransactor(pool), pglc.NewStore(pool), pgevidence.NewLog().WithMetrics(m)
+	gate, client := svclc.NewLockGate(lcStore), engine.Client(cfg)
+	authStore := pgauth.NewStore(pool)
+	handoff := svcauth.New(svcauth.Deps{
+		Tx: tx, Store: authStore, Reads: authStore, Tenders: gate, Evidence: evidence, Outbox: postgres.NewOutbox(),
+	})
+	artifacts := svcseal.NewArtifactService(svcseal.ArtifactDeps{
+		Tx: tx, Store: pgseal.NewStore(pool), Tenders: gate, Handoff: handoff, Cited: pgdoc.NewStore(pool), Engine: client, Steps: client,
+		Sealed: sealed, Crypto: storage.Transit(cfg), Evidence: evidence, Outbox: postgres.NewOutbox(), Idempotency: pgidem.NewStore(),
+	})
+	res, err := write.NewSweep(pgidem.NewClaims(pool)).Repair(artifacts, svcseal.ResultArtifactApproval).
+		Run(ctx, sealingBatch(cfg, approvalBatch), approvalLease)
+	log.Info("approval reconciler finished", map[string]any{
+		"job": "approval_reconciler", "repaired": res.Repaired, "released": res.Released, "left": res.Left, "unhandled": res.Unhandled,
+	})
+	return res.Repaired + res.Released, err
 }

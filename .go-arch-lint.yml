@@ -397,6 +397,7 @@ deps:
     mayDependOn:
       - pg
       - pg_idempotency
+      - port_shared
 
   pg_lifecycle:
     mayDependOn:

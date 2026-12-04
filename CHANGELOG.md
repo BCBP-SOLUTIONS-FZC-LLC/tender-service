@@ -91,3 +91,6 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - the orphan count lists the artifact bucket by prefix (a `ListSealed` call on the sealed-object adapter), leaving out objects of purged Tenders;
   - the gauges `durability_mismatches`, `approval_orphan_sealed_objects` and `shard_last_success_timestamp_seconds`, pushed under a group keyed by cronjob and shard;
   - the orphan query takes the Tender from the artifact's Deliverable or the Submission record (TS-G29) and counts a corrected record's `SubmissionCorrected` entry as its entry.
+- Sealing jobs, the approval reconciler (`approval_reconciler`):
+  - the stale-lease sweep: a claim of idempotency rows whose lease passed with no response, handed to the repair registered for each result type (`write.Sweep`, `port.StaleRepair`);
+  - the repair of a Deliverable approval left between its sealed object and its effect transaction: the approval for a task the approver completed, the unattached attempt for a task another person completed or that was reassigned, nothing for a task still open, and the release of the row when no sealed object exists. The approver comes from the object's metadata, and the reconciler never completes a step.
