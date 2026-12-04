@@ -4,7 +4,16 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ## Unreleased
 
+### Fixed
+
+- A Section draft with a control character or invalid UTF-8 answers `400 VALIDATION_FAILED`; only an oversize text answers `413 PAYLOAD_TOO_LARGE`.
+- A replayed review outcome answers the first answer's outcomes and step action.
+- A request body that cannot be read answers `400 VALIDATION_FAILED`, not a bare 500.
+- Discarding a clarification another row names answers `CLARIFICATION_NOT_DISCARDABLE` (the restrict violation, SQLSTATE 23001, is recognised).
+
 ### Added
+
+- Tests that meet the 95% per-package coverage gate: database-backed route tests through the real router, fault-injection sweeps over the services' real stores, and adapter failure tests.
 
 - Service skeleton:
   - four binaries: server, worker, reconciler and migrate;
