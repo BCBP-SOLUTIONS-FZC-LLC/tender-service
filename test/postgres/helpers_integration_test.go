@@ -162,6 +162,21 @@ func faulty[T any](f *faults, label string, mock T, real T) T {
 	return mock
 }
 
+var digestConns sync.Map
+
+// digestConn is the one administrator connection a test reads its digests with, so a sweep of many runs holds one
+// connection and not one per reading.
+func digestConn(t *testing.T) *pgx.Conn {
+	t.Helper()
+	if c, ok := digestConns.Load(t); ok {
+		return c.(*pgx.Conn)
+	}
+	c := admin(t)
+	digestConns.Store(t, c)
+	t.Cleanup(func() { digestConns.Delete(t) })
+	return c
+}
+
 var tenantTables struct {
 	once sync.Once
 	list []string
@@ -173,7 +188,7 @@ var tenantTables struct {
 // both on purpose (§8.6, §7.3.7 step 4).
 func tenantRows(t *testing.T, tenant uuid.UUID) map[string]string {
 	t.Helper()
-	conn := admin(t)
+	conn := digestConn(t)
 	tenantTables.once.Do(func() {
 		rows, err := conn.Query(context.Background(), `SELECT c.relname FROM pg_class c
 			JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
