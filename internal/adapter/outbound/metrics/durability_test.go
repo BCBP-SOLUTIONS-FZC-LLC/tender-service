@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -53,5 +54,12 @@ func TestPushShardGroupsByCronJobAndShard(t *testing.T) {
 	require.NoError(t, err)
 	m.DurabilityRun(5, nil, 0, true)
 	require.NoError(t, PushShard(context.Background(), srv.URL, "durability_reconciler", 5, reg))
-	assert.Equal(t, "/metrics/job/tender-service-reconciler/cronjob/durability_reconciler/shard/5", path)
+	// The push client writes grouping labels in map order, so the pairs are compared as a set.
+	parts := strings.Split(strings.TrimPrefix(path, "/metrics/"), "/")
+	require.Len(t, parts, 6, path)
+	groups := map[string]string{}
+	for i := 0; i+1 < len(parts); i += 2 {
+		groups[parts[i]] = parts[i+1]
+	}
+	assert.Equal(t, map[string]string{"job": "tender-service-reconciler", "cronjob": "durability_reconciler", "shard": "5"}, groups)
 }
