@@ -299,6 +299,35 @@ func (mr *MockStoreMockRecorder) RestrictedForRepublish(ctx, tenantID any) *gomo
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RestrictedForRepublish", reflect.TypeOf((*MockStore)(nil).RestrictedForRepublish), ctx, tenantID)
 }
 
+// SetKeyDates mocks base method.
+func (m *MockStore) SetKeyDates(ctx context.Context, t lifecycle.Tender) (lifecycle.Tender, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetKeyDates", ctx, t)
+	ret0, _ := ret[0].(lifecycle.Tender)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SetKeyDates indicates an expected call of SetKeyDates.
+func (mr *MockStoreMockRecorder) SetKeyDates(ctx, t any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetKeyDates", reflect.TypeOf((*MockStore)(nil).SetKeyDates), ctx, t)
+}
+
+// SetLiveStageBaseDates mocks base method.
+func (m *MockStore) SetLiveStageBaseDates(ctx context.Context, tenantID, tenderID uuid.UUID, base time.Time) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetLiveStageBaseDates", ctx, tenantID, tenderID, base)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetLiveStageBaseDates indicates an expected call of SetLiveStageBaseDates.
+func (mr *MockStoreMockRecorder) SetLiveStageBaseDates(ctx, tenantID, tenderID, base any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetLiveStageBaseDates", reflect.TypeOf((*MockStore)(nil).SetLiveStageBaseDates), ctx, tenantID, tenderID, base)
+}
+
 // SetStagesWanted mocks base method.
 func (m *MockStore) SetStagesWanted(ctx context.Context, tenantID, tenderID uuid.UUID, posture lifecycle.Posture) error {
 	m.ctrl.T.Helper()

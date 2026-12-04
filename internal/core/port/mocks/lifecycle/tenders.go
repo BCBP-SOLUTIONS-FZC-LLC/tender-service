@@ -12,6 +12,7 @@ package lifecyclemocks
 import (
 	context "context"
 	reflect "reflect"
+	time "time"
 
 	access "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	identity "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
@@ -74,6 +75,20 @@ func (mr *MockTenderAccessMockRecorder) Lock(ctx, tenantID, tenderID any) *gomoc
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Lock", reflect.TypeOf((*MockTenderAccess)(nil).Lock), ctx, tenantID, tenderID)
 }
 
+// RequireTenderBDOrAdmin mocks base method.
+func (m *MockTenderAccess) RequireTenderBDOrAdmin(ctx context.Context, id identity.Identity) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RequireTenderBDOrAdmin", ctx, id)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RequireTenderBDOrAdmin indicates an expected call of RequireTenderBDOrAdmin.
+func (mr *MockTenderAccessMockRecorder) RequireTenderBDOrAdmin(ctx, id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RequireTenderBDOrAdmin", reflect.TypeOf((*MockTenderAccess)(nil).RequireTenderBDOrAdmin), ctx, id)
+}
+
 // WorkingDepartments mocks base method.
 func (m *MockTenderAccess) WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error) {
 	m.ctrl.T.Helper()
@@ -87,4 +102,42 @@ func (m *MockTenderAccess) WorkingDepartments(ctx context.Context, tenantID, ten
 func (mr *MockTenderAccessMockRecorder) WorkingDepartments(ctx, tenantID, tenderID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WorkingDepartments", reflect.TypeOf((*MockTenderAccess)(nil).WorkingDepartments), ctx, tenantID, tenderID)
+}
+
+// MockKeyDates is a mock of KeyDates interface.
+type MockKeyDates struct {
+	ctrl     *gomock.Controller
+	recorder *MockKeyDatesMockRecorder
+	isgomock struct{}
+}
+
+// MockKeyDatesMockRecorder is the mock recorder for MockKeyDates.
+type MockKeyDatesMockRecorder struct {
+	mock *MockKeyDates
+}
+
+// NewMockKeyDates creates a new mock instance.
+func NewMockKeyDates(ctrl *gomock.Controller) *MockKeyDates {
+	mock := &MockKeyDates{ctrl: ctrl}
+	mock.recorder = &MockKeyDatesMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockKeyDates) EXPECT() *MockKeyDatesMockRecorder {
+	return m.recorder
+}
+
+// Correct mocks base method.
+func (m *MockKeyDates) Correct(ctx context.Context, t lifecycle.Tender, kind string, at time.Time, chainSeq int64) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Correct", ctx, t, kind, at, chainSeq)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Correct indicates an expected call of Correct.
+func (mr *MockKeyDatesMockRecorder) Correct(ctx, t, kind, at, chainSeq any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Correct", reflect.TypeOf((*MockKeyDates)(nil).Correct), ctx, t, kind, at, chainSeq)
 }

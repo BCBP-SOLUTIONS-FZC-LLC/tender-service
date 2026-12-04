@@ -32,3 +32,7 @@ func (g Gate) Lock(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle
 func (g Gate) WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error) {
 	return g.t.store.WorkingDepartments(ctx, tenantID, tenderID)
 }
+
+func (g Gate) RequireTenderBDOrAdmin(ctx context.Context, id identity.Identity) error {
+	return g.t.access.RequireTenderBDOrAdmin(ctx, id)
+}

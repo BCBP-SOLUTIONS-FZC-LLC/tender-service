@@ -1,0 +1,271 @@
+package documents
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+)
+
+var errKeyClash = errors.New("key information version changed")
+
+// Keys reads Key Tender Information and applies a person's verifications and returnable marks (§7.2.15 to §7.2.17).
+type Keys struct {
+	tx       port.Transactor
+	tenders  portlc.TenderAccess
+	dates    portlc.KeyDates
+	store    portdoc.KeyStore
+	profiles port.ProfileSource
+	crypto   port.Encrypter
+	evidence port.EvidenceLog
+	now      func() time.Time
+}
+
+func NewKeys(tx port.Transactor, tenders portlc.TenderAccess, dates portlc.KeyDates, store portdoc.KeyStore,
+	profiles port.ProfileSource, crypto port.Encrypter, log port.EvidenceLog,
+) *Keys {
+	return &Keys{tx: tx, tenders: tenders, dates: dates, store: store, profiles: profiles, crypto: crypto, evidence: log, now: time.Now}
+}
+
+type KeyQuery struct {
+	VersionNo *int
+	Group     string
+	FieldKeys []string
+	Compare   bool
+}
+
+type KeyView struct {
+	Version documents.KeyVersion
+	Info    documents.KeyInformation
+	Latest  bool
+	Changed []string
+}
+
+func (k *Keys) Get(ctx context.Context, id identity.Identity, tenderID uuid.UUID, q KeyQuery) (KeyView, error) {
+	if _, err := k.tenders.Load(ctx, id, tenderID, access.LevelView, false); err != nil {
+		return KeyView{}, err
+	}
+	latest, err := k.store.LatestKey(ctx, id.TenantID, tenderID)
+	if err != nil {
+		return KeyView{}, keyMissing(err)
+	}
+	v := latest
+	if q.VersionNo != nil && *q.VersionNo != latest.VersionNo {
+		if v, err = k.store.KeyByNumber(ctx, id.TenantID, tenderID, *q.VersionNo); err != nil {
+			return KeyView{}, keyMissing(err)
+		}
+	}
+	info, err := k.open(ctx, v)
+	if err != nil {
+		return KeyView{}, err
+	}
+	out := KeyView{Version: v, Latest: v.VersionNo == latest.VersionNo}
+	if q.Compare {
+		var prev documents.KeyInformation
+		if v.VersionNo > 1 {
+			p, err := k.store.KeyByNumber(ctx, id.TenantID, tenderID, v.VersionNo-1)
+			if err != nil {
+				return KeyView{}, err
+			}
+			if prev, err = k.open(ctx, p); err != nil {
+				return KeyView{}, err
+			}
+		}
+		out.Changed = documents.ChangedKeys(prev, info)
+	}
+	info.Fields = slices.DeleteFunc(info.Fields, func(f documents.KeyField) bool {
+		return (q.Group != "" && f.Group != q.Group) || (len(q.FieldKeys) > 0 && !slices.Contains(q.FieldKeys, f.Key))
+	})
+	out.Info = info
+	return out, nil
+}
+
+func (k *Keys) Versions(ctx context.Context, id identity.Identity, tenderID uuid.UUID, before *int, limit int) ([]documents.KeyVersion, error) {
+	if _, err := k.tenders.Load(ctx, id, tenderID, access.LevelView, false); err != nil {
+		return nil, err
+	}
+	return k.store.KeyVersions(ctx, id.TenantID, tenderID, before, limit)
+}
+
+// Returnables lists the returnables of the latest version that are found or not applicable, computed on read (§7.2.17 step 5).
+func (k *Keys) Returnables(ctx context.Context, id identity.Identity, tenderID uuid.UUID) (documents.KeyVersion, []documents.KeyField, error) {
+	view, err := k.Get(ctx, id, tenderID, KeyQuery{Group: documents.ReturnablesGroup})
+	if err != nil {
+		return documents.KeyVersion{}, nil, err
+	}
+	items := slices.DeleteFunc(view.Info.Fields, func(f documents.KeyField) bool { return f.Outcome == documents.OutcomeNoSupport })
+	return view.Version, items, nil
+}
+
+type KeyChange struct {
+	VersionNo int
+	Revision  int
+	Change    documents.FieldChange
+	Note      *string
+}
+
+// Change applies a person's verification or correction of one field (§7.2.16).
+func (k *Keys) Change(ctx context.Context, id identity.Identity, tenderID uuid.UUID, fieldKey string, c KeyChange) (documents.KeyField, error) {
+	t, err := k.tenders.Load(ctx, id, tenderID, access.LevelEdit, true)
+	if err != nil {
+		return documents.KeyField{}, err
+	}
+	var dateKind string
+	var dateAt time.Time
+	mutate := func(v documents.KeyVersion, f *documents.KeyField) error {
+		if err := f.Apply(c.Change, id.UserID, k.now()); err != nil {
+			return err
+		}
+		if c.Change.Kind == documents.ChangeConfirm || c.Change.Kind == documents.ChangeDispute || c.Change.Interpretation == nil {
+			return nil
+		}
+		prof, err := k.profiles.Pinned(ctx, id.TenantID, v.ProfileVersion)
+		if err != nil {
+			return err
+		}
+		for kind, key := range prof.DateFields() {
+			if key == fieldKey && kind != "submission_envelopes" {
+				dateKind = kind
+				dateAt, err = documents.KeyDate(f.Interpretation, t.SubmissionDeadline)
+				return err
+			}
+		}
+		return nil
+	}
+	after := func(ctx context.Context, t lifecycle.Tender, v documents.KeyVersion, f documents.KeyField) error {
+		entryID := uuid.Must(uuid.NewV7())
+		var text *evidence.Text
+		facts := documents.VerifiedFacts(fieldKey, v.VersionNo, c.Change.Kind)
+		if c.Note != nil {
+			var err error
+			if text, err = write.EntryText(ctx, k.crypto, id, entryID, map[string]string{"note": *c.Note}); err != nil {
+				return err
+			}
+			facts["text_sha256"] = text.SHA256
+		}
+		entry, err := k.evidence.Append(ctx, evidence.Draft{
+			ID: entryID, TenantID: id.TenantID, ChainKey: t.ID, OccurredAt: k.now(), EntryType: documents.EntryKeyVerified,
+			Actor: person(id), Payload: facts, TraceID: id.RequestID, Text: text,
+		})
+		if err != nil || dateKind == "" {
+			return err
+		}
+		return k.dates.Correct(ctx, t, dateKind, dateAt, entry.Seq)
+	}
+	return k.write(ctx, id, tenderID, fieldKey, c.VersionNo, c.Revision, errcode.KeyFieldNotFound, mutate, after)
+}
+
+// Mark sets, changes or withdraws a returnable's mark (§7.2.17).
+func (k *Keys) Mark(ctx context.Context, id identity.Identity, tenderID uuid.UUID, fieldKey string, versionNo, revision int, status string) (documents.KeyField, error) {
+	if err := k.tenders.RequireTenderBDOrAdmin(ctx, id); err != nil {
+		return documents.KeyField{}, err
+	}
+	if _, err := k.tenders.Load(ctx, id, tenderID, access.LevelEdit, true); err != nil {
+		return documents.KeyField{}, err
+	}
+	mutate := func(_ documents.KeyVersion, f *documents.KeyField) error { return f.Mark(status, id.UserID, k.now()) }
+	after := func(ctx context.Context, t lifecycle.Tender, v documents.KeyVersion, _ documents.KeyField) error {
+		_, err := k.evidence.Append(ctx, evidence.Draft{
+			ID: uuid.Must(uuid.NewV7()), TenantID: id.TenantID, ChainKey: t.ID, OccurredAt: k.now(), EntryType: documents.EntryReturnableMark,
+			Actor: person(id), Payload: documents.MarkedFacts(fieldKey, v.VersionNo, status), TraceID: id.RequestID,
+		})
+		return err
+	}
+	return k.write(ctx, id, tenderID, fieldKey, versionNo, revision, errcode.ReturnableNotFound, mutate, after)
+}
+
+// write changes one field of the latest version: read and decrypt, check the version and the field
+// revision, apply, encrypt, then write matching the record version under the Tender lock. A clash on the
+// record version reads again once (§7.2.16 steps 2 to 7).
+func (k *Keys) write(ctx context.Context, id identity.Identity, tenderID uuid.UUID, fieldKey string, versionNo, revision int,
+	missing errcode.Code,
+	mutate func(documents.KeyVersion, *documents.KeyField) error,
+	after func(context.Context, lifecycle.Tender, documents.KeyVersion, documents.KeyField) error,
+) (documents.KeyField, error) {
+	for range 2 {
+		v, err := k.store.LatestKey(ctx, id.TenantID, tenderID)
+		if err != nil {
+			return documents.KeyField{}, keyMissing(err)
+		}
+		if v.VersionNo != versionNo {
+			return documents.KeyField{}, errcode.New(errcode.KeyVersionSuperseded, "").With("current_version_no", v.VersionNo)
+		}
+		info, err := k.open(ctx, v)
+		if err != nil {
+			return documents.KeyField{}, err
+		}
+		f, ok := info.Field(fieldKey)
+		if !ok {
+			return documents.KeyField{}, errcode.New(missing, "")
+		}
+		if f.Revision != revision {
+			return documents.KeyField{}, errcode.New(errcode.KeyFieldRevisionConflict, "").With("current_field_revision", f.Revision)
+		}
+		if err := mutate(v, f); err != nil {
+			return documents.KeyField{}, err
+		}
+		protected, err := k.seal(ctx, v, info)
+		if err != nil {
+			return documents.KeyField{}, err
+		}
+		err = k.tx.RunInTx(ctx, func(ctx context.Context) error {
+			t, err := k.tenders.Lock(ctx, id.TenantID, tenderID)
+			if err != nil {
+				return err
+			}
+			if t.State.Closed() {
+				return errcode.New(errcode.TenderClosed, "")
+			}
+			written, err := k.store.WriteKey(ctx, id.TenantID, v.ID, v.RecordVersion, protected)
+			if errors.Is(err, documents.ErrNotFound) {
+				return errKeyClash
+			}
+			if err != nil {
+				return err
+			}
+			return after(ctx, t, written, *f)
+		})
+		if errors.Is(err, errKeyClash) {
+			continue
+		}
+		return *f, err
+	}
+	return documents.KeyField{}, errcode.New(errcode.OptimisticLockConflict, "")
+}
+
+func (k *Keys) open(ctx context.Context, v documents.KeyVersion) (documents.KeyInformation, error) {
+	plain, err := k.crypto.Decrypt(ctx, v.TenantID, []port.Protected{{Table: documents.KeyTable, RowID: v.ID, Ciphertext: v.Protected}})
+	if err != nil {
+		return documents.KeyInformation{}, err
+	}
+	return documents.ParseKeyInformation(plain[0])
+}
+
+func (k *Keys) seal(ctx context.Context, v documents.KeyVersion, info documents.KeyInformation) (string, error) {
+	b, err := json.Marshal(info)
+	if err != nil {
+		return "", err
+	}
+	return k.crypto.Encrypt(ctx, v.TenantID, documents.KeyTable, v.ID, b)
+}
+
+func keyMissing(err error) error {
+	if errors.Is(err, documents.ErrNotFound) {
+		return errcode.New(errcode.KeyInformationNotFound, "")
+	}
+	return err
+}

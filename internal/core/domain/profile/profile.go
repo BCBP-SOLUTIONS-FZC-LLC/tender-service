@@ -151,6 +151,34 @@ func (p Profile) FileRules() []FileRule { return p.body.ClassificationRules.File
 
 func (p Profile) FactKeys() json.RawMessage { return p.body.FactKeys }
 
+// DateFields maps each date kind of fact_keys to its field key. An entry is the field key itself
+// or an object with a field_key.
+func (p Profile) DateFields() map[string]string {
+	var raw map[string]json.RawMessage
+	_ = json.Unmarshal(p.body.FactKeys, &raw)
+	out := map[string]string{}
+	for kind, v := range raw {
+		var key string
+		if json.Unmarshal(v, &key) != nil {
+			var obj struct {
+				FieldKey string `json:"field_key"`
+			}
+			_ = json.Unmarshal(v, &obj)
+			key = obj.FieldKey
+		}
+		if key != "" {
+			out[kind] = key
+		}
+	}
+	return out
+}
+
+// ExtractionSchema returns one entry of extraction_schemas.
+func (p Profile) ExtractionSchema(ref string) (Schema, bool) {
+	s, ok := p.body.ExtractionSchemas[ref]
+	return s, ok
+}
+
 func (p Profile) StageType(stageType string) (StageType, bool) {
 	st, ok := p.body.IntakeFlow.StageTypes[stageType]
 	return st, ok

@@ -2860,7 +2860,7 @@ func (q *Queries) StartEncryption(ctx context.Context, arg StartEncryptionParams
 const updateKtiProtected = `-- name: UpdateKtiProtected :one
 UPDATE kti_version SET protected = $1
 WHERE tenant_id = $2 AND id = $3 AND record_version = $4
-RETURNING id, version_no, record_version, updated_at
+RETURNING id, tenant_id, tender_id, version_no, source_document_version_id, extraction_ref, profile_version, protected, record_version, created_at, updated_at
 `
 
 type UpdateKtiProtectedParams struct {
@@ -2870,26 +2870,26 @@ type UpdateKtiProtectedParams struct {
 	RecordVersion int64     `db:"record_version"`
 }
 
-type UpdateKtiProtectedRow struct {
-	ID            uuid.UUID `db:"id"`
-	VersionNo     int32     `db:"version_no"`
-	RecordVersion int64     `db:"record_version"`
-	UpdatedAt     time.Time `db:"updated_at"`
-}
-
 // A change to one field writes the whole object with the record version that was read.
-func (q *Queries) UpdateKtiProtected(ctx context.Context, arg UpdateKtiProtectedParams) (UpdateKtiProtectedRow, error) {
+func (q *Queries) UpdateKtiProtected(ctx context.Context, arg UpdateKtiProtectedParams) (KtiVersion, error) {
 	row := q.db.QueryRow(ctx, updateKtiProtected,
 		arg.Protected,
 		arg.TenantID,
 		arg.ID,
 		arg.RecordVersion,
 	)
-	var i UpdateKtiProtectedRow
+	var i KtiVersion
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
 		&i.VersionNo,
+		&i.SourceDocumentVersionID,
+		&i.ExtractionRef,
+		&i.ProfileVersion,
+		&i.Protected,
 		&i.RecordVersion,
+		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
 	return i, err

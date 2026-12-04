@@ -127,3 +127,19 @@ func TestHasRegimeAndStructure(t *testing.T) {
 	assert.True(t, p.HasStructure("lots"), "a structure may be an object with a key")
 	assert.False(t, p.HasStructure("none"))
 }
+
+func TestDateFieldsAndExtractionSchema(t *testing.T) {
+	p, err := Parse([]byte(`{"version":"3","fact_keys":{"submission_deadline":"closing_date",
+		"offer_validity":{"field_key":"validity"},"submission_envelopes":"two_envelope_mode","bad":{}},
+		"extraction_schemas":{"tender_kti":{"fields":[{"field_key":"bid_bond","group":"returnables","gap_on_missing":true}]}}}`))
+	require.NoError(t, err)
+	got := p.DateFields()
+	assert.Equal(t, "closing_date", got["submission_deadline"])
+	assert.Equal(t, "validity", got["offer_validity"])
+	assert.NotContains(t, got, "bad")
+	s, ok := p.ExtractionSchema("tender_kti")
+	require.True(t, ok)
+	assert.Equal(t, "returnables", s.Fields[0].Group)
+	_, ok = p.ExtractionSchema("other")
+	assert.False(t, ok)
+}

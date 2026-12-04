@@ -268,7 +268,7 @@ LIMIT sqlc.arg(page_limit);
 -- A change to one field writes the whole object with the record version that was read.
 UPDATE kti_version SET protected = sqlc.arg(protected)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND record_version = sqlc.arg(record_version)
-RETURNING id, version_no, record_version, updated_at;
+RETURNING *;
 
 -- ---------- Document encryption job (§7.2.19) ----------
 
