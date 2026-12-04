@@ -45,6 +45,7 @@ type Extractions struct {
 	failures     portlc.FailureRecorder
 	writes       *write.Runner
 	log          port.Logger
+	metrics      port.Metrics
 	now          func() time.Time
 }
 
@@ -63,7 +64,12 @@ type ExtractionDeps struct {
 
 func NewExtractions(cfg ExtractionConfig, d ExtractionDeps) *Extractions {
 	return &Extractions{cfg: cfg, tx: d.Tx, tenders: d.Tenders, requests: d.Requests, entitlements: d.Entitlements,
-		profiles: d.Profiles, keys: d.Keys, extractor: d.Extractor, failures: d.Failures, writes: d.Writes, log: d.Log, now: time.Now}
+		profiles: d.Profiles, keys: d.Keys, extractor: d.Extractor, failures: d.Failures, writes: d.Writes, log: d.Log, metrics: port.NopMetrics{}, now: time.Now}
+}
+
+func (x *Extractions) WithMetrics(m port.Metrics) *Extractions {
+	x.metrics = m
+	return x
 }
 
 // Request is a Tender Admin's request; it joins the coalesced call and answers its due time (§7.2.18 steps 2 to 5).
@@ -154,10 +160,12 @@ func (x *Extractions) process(ctx context.Context, c portlc.ExtractionClaim) err
 		return x.fail(ctx, c, err)
 	}
 	if skip {
+		x.metrics.ExtractionCall("skipped")
 		return x.inTenant(ctx, c, func(ctx context.Context) error { return x.requests.Clear(ctx, c.TenantID, c.TenderID) })
 	}
 	err = x.extractor.StartExtraction(ctx, call)
 	if err == nil {
+		x.metrics.ExtractionCall("accepted")
 		return x.inTenant(ctx, c, func(ctx context.Context) error {
 			return x.requests.Called(ctx, c.TenantID, c.TenderID, c.ClaimedAt, call.TriggerVersion, x.cfg.Window)
 		})
@@ -165,6 +173,7 @@ func (x *Extractions) process(ctx context.Context, c portlc.ExtractionClaim) err
 	if _, refused := errcode.As(err); !refused {
 		return x.fail(ctx, c, err)
 	}
+	x.metrics.ExtractionCall("skipped")
 	x.log.Warn("extraction call refused", map[string]any{
 		"job": extractionJob, "tenant_id": c.TenantID.String(), "tender_id": c.TenderID.String(), "error": err.Error(),
 	})
@@ -218,8 +227,10 @@ func (x *Extractions) fail(ctx context.Context, c portlc.ExtractionClaim, cause 
 	err := x.inTenant(ctx, c, func(ctx context.Context) error {
 		attempts, err := x.requests.Failed(ctx, c.TenantID, c.TenderID, x.cfg.Policy.Base, x.cfg.Policy.Cap)
 		if err != nil || attempts < x.cfg.Policy.MaxTries {
+			x.metrics.ExtractionCall("retry")
 			return err
 		}
+		x.metrics.ExtractionCall("terminal")
 		tender := c.TenderID
 		if err := x.failures.Record(ctx, portlc.TerminalFailure{
 			TenantID: c.TenantID, TenderID: &tender, Operation: extractionJob, SubjectID: &tender,

@@ -3,13 +3,19 @@ package boot
 import (
 	"bytes"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/obsregistry"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
@@ -62,5 +68,52 @@ func TestSignalStop(t *testing.T) {
 	case <-stop:
 	case <-time.After(2 * time.Second):
 		t.Fatal("SIGTERM did not close the stop channel")
+	}
+}
+
+// TestStandard_LibrariesShareRegistryCollectors scrapes the registry that Telemetry builds, with every
+// service collector set, and checks it against the Platform Observability Registry. make metrics-lint
+// runs it with METRICS_SCRAPE_OUT and lints the scrape.
+func TestStandard_LibrariesShareRegistryCollectors(t *testing.T) {
+	cfg := &config.Config{Process: config.Process{ServiceName: "tender-service", ObservabilityDomain: "tender_management", AppEnv: "dev"}}
+	log, err := newLogger("dev")
+	require.NoError(t, err)
+	m, flush, err := Telemetry(cfg, log, metrics.LabelWorkload)
+	require.NoError(t, err)
+	t.Cleanup(flush)
+	m.StageEngineCall("start", "applied")
+	m.TenderMoved("assessing")
+	m.DocumentRecorded(time.Second)
+	m.ArchiveExpansion("done")
+	m.IngestionRetry("success")
+	m.ExtractionCall("accepted")
+	m.ExtractionOutcome("found", 1)
+	m.StagingHashMismatch()
+	m.EvidenceAppend("tender")
+	m.IdempotencyOutcome("new")
+	m.InboundUnmatched("DocumentIndexed")
+	m.InboundUnknownType("llm_document", "DocumentRenamed")
+	m.JobRun("extraction", port.JobRun{Outcome: port.JobSuccess, Items: map[string]int{"done": 1}, Succeeded: true, At: time.Now(), StaleAfter: time.Minute})
+
+	gathered, err := gincommon.MetricsGatherer().Gather()
+	require.NoError(t, err)
+	names := map[string]bool{}
+	for _, f := range gathered {
+		names[f.GetName()] = true
+	}
+	for _, want := range []string{"platform_build_info", "tender_management_tender_service_stage_engine_calls_total",
+		"tender_management_tender_service_loop_last_tick_timestamp_seconds"} {
+		assert.True(t, names[want], "%s must be exported", want)
+	}
+	rep, err := obsregistry.Validate(gincommon.MetricsGatherer(), obsregistry.Options{})
+	require.NoError(t, err)
+	assert.Empty(t, rep.Errors(), "the scrape conforms to the Platform Observability Registry")
+
+	if out := os.Getenv("METRICS_SCRAPE_OUT"); out != "" {
+		scrape := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil)
+		req.Header.Set("Accept", "text/plain")
+		gincommon.MetricsHandler().ServeHTTP(scrape, req)
+		require.NoError(t, os.WriteFile(out, scrape.Body.Bytes(), 0o600))
 	}
 }

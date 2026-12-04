@@ -16,7 +16,7 @@
 set -euo pipefail
 
 ALLOW_PROPOSED_OWNERS="platform-gincommon,platform-events,platform-pgcommon"
-METRICS_SCRAPE_PKG="${METRICS_SCRAPE_PKG:-./internal/adapter/outbound/metrics/}"
+METRICS_SCRAPE_PKG="${METRICS_SCRAPE_PKG:-./cmd/internal/boot/}"
 METRICS_SCRAPE_TEST="${METRICS_SCRAPE_TEST:-TestStandard_LibrariesShareRegistryCollectors}"
 
 work=$(mktemp -d)

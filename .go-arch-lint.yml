@@ -233,6 +233,7 @@ deps:
     mayDependOn:
       - pg
       - pg_evidence
+      - port_shared
 
   pg_idempotency:
     mayDependOn:

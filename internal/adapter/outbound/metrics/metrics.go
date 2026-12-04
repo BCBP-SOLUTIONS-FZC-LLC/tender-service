@@ -1,0 +1,203 @@
+// Package metrics registers the service metrics of LLD §13.1, §13.4 and §13.5 through the platform
+// HTTP library, which adds the identity labels and checks the names.
+package metrics
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/push"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+)
+
+// Buckets of every duration histogram (§13.1 type rule 3).
+var buckets = []float64{0.05, 0.3, 0.5, 10, 120, 900}
+
+// maxLabelValues caps a label that carries a peer's values (§13.1 label rule 4).
+const maxLabelValues = 50
+
+// Workload label keys: a loop's series carry workload, a CronJob's carry cronjob (§13.1 label rule 3).
+const (
+	LabelWorkload = "workload"
+	LabelCronJob  = "cronjob"
+)
+
+type Metrics struct {
+	engineCalls, moves, archives, ingestionRetries, extractionCalls, extractionOutcomes *gincommon.CounterVec
+	evidence, idempotency, unmatched, unknownType                                       *gincommon.CounterVec
+	stagingMismatches                                                                   gincommon.Counter
+	recorded                                                                            *gincommon.HistogramVec
+	lastSuccess, lastOutcome, lastItems, lastDuration, lastTick, backlog                *gincommon.GaugeVec
+	interval, staleAfter                                                                *gincommon.GaugeVec
+	loops                                                                               bool
+
+	mu    sync.Mutex
+	types map[string]bool
+}
+
+var _ port.Metrics = (*Metrics)(nil)
+
+// New registers the metrics on reg (nil is the library's registerer). jobLabel is LabelWorkload in the
+// worker. In the reconciler it is LabelCronJob, and the job series carry no label of their own: the
+// Pushgateway's grouping key adds cronjob to every pushed series.
+func New(reg gincommon.Registerer, jobLabel string) (*Metrics, error) {
+	m := &Metrics{loops: jobLabel == LabelWorkload, types: map[string]bool{}}
+	var jobLabels []string
+	if m.loops {
+		jobLabels = []string{jobLabel}
+	}
+	var errs []error
+	add := func(err error) { errs = append(errs, err) }
+	var err error
+	m.engineCalls, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_stage_engine_calls_total", "Workflow Engine calls of the Stage retry job.", "call", "result"))
+	add(err)
+	m.moves, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_tender_moves_total", "Tender moves by target state.", "to_state"))
+	add(err)
+	m.archives, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_archive_expansions_total", "Archive expansions by result.", "result"))
+	add(err)
+	m.ingestionRetries, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_ingestion_retries_total", "Quarantine retries by outcome.", "outcome"))
+	add(err)
+	m.extractionCalls, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_extraction_calls_total", "Coalesced extraction calls by result.", "result"))
+	add(err)
+	m.extractionOutcomes, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_extraction_outcomes_total", "Extracted fields by outcome.", "result"))
+	add(err)
+	m.evidence, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_evidence_appends_total", "Evidence appends by chain kind.", "chain"))
+	add(err)
+	m.idempotency, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_idempotency_outcomes_total", "Idempotency key outcomes.", "result"))
+	add(err)
+	m.unmatched, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_inbound_unmatched_total", "Inbound events that name no row.", "event_type"))
+	add(err)
+	m.unknownType, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_inbound_unknown_type_total", "Inbound events of a type no handler takes.", "queue", "type"))
+	add(err)
+	m.stagingMismatches, err = reuse(gincommon.NewCounter(reg, "tender_management_tender_service_staging_hash_mismatches_total",
+		"Staging objects that differ from their declared hash."))
+	add(err)
+	m.recorded, err = reuse(gincommon.NewHistogramVec(reg, "tender_management_tender_service_document_recorded_seconds",
+		"From a version's receipt to the commit that announces it.", buckets))
+	add(err)
+	m.lastSuccess, err = reuse(gincommon.NewGaugeVec(reg, "tender_management_tender_service_job_last_success_timestamp_seconds", "Time of the last run that finished every item.", jobLabels...))
+	add(err)
+	m.lastOutcome, err = reuse(gincommon.NewGaugeVec(reg, "tender_management_tender_service_job_last_run_outcome", "Outcome of the latest run.", append(jobLabels, "outcome")...))
+	add(err)
+	m.lastItems, err = reuse(gincommon.NewGaugeVec(reg, "tender_management_tender_service_job_last_run_items", "Items of the latest run by result.", append(jobLabels, "result")...))
+	add(err)
+	m.lastDuration, err = reuse(gincommon.NewGaugeVec(reg, "tender_management_tender_service_job_last_run_duration_seconds", "Length of the latest run.", jobLabels...))
+	add(err)
+	m.staleAfter, err = reuse(gincommon.NewGaugeVec(reg, "tender_management_tender_service_job_stale_after_seconds", "The workload's staleness threshold.", jobLabels...))
+	add(err)
+	if !m.loops {
+		m.interval, err = reuse(gincommon.NewGaugeVec(reg, "tender_management_tender_service_job_interval_seconds", "The CronJob's schedule interval.", jobLabels...))
+		add(err)
+	}
+	if m.loops {
+		m.lastTick, err = reuse(gincommon.NewGaugeVec(reg, "tender_management_tender_service_loop_last_tick_timestamp_seconds", "Time of the loop's last tick.", jobLabels...))
+		add(err)
+		m.backlog, err = reuse(gincommon.NewGaugeVec(reg, "tender_management_tender_service_loop_backlog", "1 when the latest pass left due items.", jobLabels...))
+		add(err)
+	}
+	return m, errors.Join(errs...)
+}
+
+func (m *Metrics) StageEngineCall(call, result string) {
+	m.engineCalls.WithLabelValues(call, result).Inc()
+}
+func (m *Metrics) TenderMoved(toState string) { m.moves.WithLabelValues(toState).Inc() }
+func (m *Metrics) DocumentRecorded(d time.Duration) {
+	m.recorded.WithLabelValues().Observe(d.Seconds())
+}
+func (m *Metrics) ArchiveExpansion(result string)    { m.archives.WithLabelValues(result).Inc() }
+func (m *Metrics) IngestionRetry(outcome string)     { m.ingestionRetries.WithLabelValues(outcome).Inc() }
+func (m *Metrics) ExtractionCall(result string)      { m.extractionCalls.WithLabelValues(result).Inc() }
+func (m *Metrics) StagingHashMismatch()              { m.stagingMismatches.Inc() }
+func (m *Metrics) EvidenceAppend(chain string)       { m.evidence.WithLabelValues(chain).Inc() }
+func (m *Metrics) IdempotencyOutcome(result string)  { m.idempotency.WithLabelValues(result).Inc() }
+func (m *Metrics) InboundUnmatched(eventType string) { m.unmatched.WithLabelValues(eventType).Inc() }
+
+func (m *Metrics) ExtractionOutcome(outcome string, n int) {
+	m.extractionOutcomes.WithLabelValues(outcome).Add(float64(n))
+}
+
+func (m *Metrics) InboundUnknownType(queue, eventType string) {
+	m.unknownType.WithLabelValues(queue, m.capped(eventType)).Inc()
+}
+
+// capped keeps the first 50 values of a peer-supplied label and folds the rest into __other__.
+func (m *Metrics) capped(v string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.types[v] {
+		return v
+	}
+	if len(m.types) >= maxLabelValues {
+		return "__other__"
+	}
+	m.types[v] = true
+	return v
+}
+
+// reuse takes the collector already registered under the same name, so building the metrics twice in one
+// process, as the reconciler's tests do, shares one set.
+func reuse[C any](c C, err error) (C, error) {
+	var are prometheus.AlreadyRegisteredError
+	if errors.As(err, &are) {
+		if existing, ok := are.ExistingCollector.(C); ok {
+			return existing, nil
+		}
+	}
+	return c, err
+}
+
+// job gives a job series' label values: the workload name for a loop, none for a pushed CronJob.
+func (m *Metrics) job(name string, extra ...string) []string {
+	if !m.loops {
+		return extra
+	}
+	return append([]string{name}, extra...)
+}
+
+func (m *Metrics) JobRun(name string, r port.JobRun) {
+	for _, o := range []string{port.JobSuccess, port.JobFailure, port.JobError} {
+		v := 0.0
+		if o == r.Outcome {
+			v = 1
+		}
+		m.lastOutcome.WithLabelValues(m.job(name, o)...).Set(v)
+	}
+	for result, n := range r.Items {
+		m.lastItems.WithLabelValues(m.job(name, result)...).Set(float64(n))
+	}
+	m.lastDuration.WithLabelValues(m.job(name)...).Set(r.Duration.Seconds())
+	if r.StaleAfter > 0 {
+		m.staleAfter.WithLabelValues(m.job(name)...).Set(r.StaleAfter.Seconds())
+	}
+	if r.Interval > 0 && m.interval != nil {
+		m.interval.WithLabelValues(m.job(name)...).Set(r.Interval.Seconds())
+	}
+	if r.Succeeded {
+		m.lastSuccess.WithLabelValues(m.job(name)...).Set(float64(r.At.Unix()))
+	}
+	if m.loops {
+		m.lastTick.WithLabelValues(m.job(name)...).Set(float64(r.At.Unix()))
+		backlog := 0.0
+		if r.Backlog {
+			backlog = 1
+		}
+		m.backlog.WithLabelValues(m.job(name)...).Set(backlog)
+	}
+}
+
+// pushJob is the Pushgateway job name of every CronJob run (§15.5).
+const pushJob = "tender-service-reconciler"
+
+// Push sends the registry's series to the Pushgateway, grouped by cronjob. POST semantics keep the series
+// a failed run does not set, so a last success survives it (§15.5).
+func Push(ctx context.Context, url, cronjob string, g gincommon.Gatherer) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return push.New(url, pushJob).Grouping(LabelCronJob, cronjob).Gatherer(g).AddContext(ctx)
+}

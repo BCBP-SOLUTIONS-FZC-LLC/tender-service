@@ -48,6 +48,8 @@ type Process struct {
 	LogLevel               string
 	OTLPEndpoint           string
 	PushgatewayURL         string
+	JobInterval            time.Duration
+	JobStaleAfter          time.Duration
 	TraceSampleRatio       float64
 	RequestDeadline        time.Duration
 	SealingRequestDeadline time.Duration
@@ -221,6 +223,8 @@ func loadProcess(r *reader, w Workload) Process {
 		LogLevel:               r.str("LOG_LEVEL", "info"),
 		OTLPEndpoint:           r.required("OTEL_EXPORTER_OTLP_ENDPOINT", w != Migrate),
 		PushgatewayURL:         r.str("PROMETHEUS_PUSHGATEWAY_URL", ""),
+		JobInterval:            time.Duration(r.integer("JOB_INTERVAL_SECONDS", 0)) * time.Second,
+		JobStaleAfter:          time.Duration(r.integer("JOB_STALE_AFTER_SECONDS", 0)) * time.Second,
 		RequestDeadline:        r.duration("REQUEST_DEADLINE", 30*time.Second),
 		SealingRequestDeadline: r.duration("SEALING_REQUEST_DEADLINE", 10*time.Second),
 		ShutdownGrace:          r.duration("SHUTDOWN_GRACE", 25*time.Second),

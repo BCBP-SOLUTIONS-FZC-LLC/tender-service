@@ -44,6 +44,7 @@ type Encryption struct {
 	outbox   port.Outbox
 	failures portlc.FailureRecorder
 	log      port.Logger
+	metrics  port.Metrics
 	now      func() time.Time
 }
 
@@ -51,7 +52,12 @@ func NewEncryption(cfg EncryptionConfig, tx port.Transactor, store portdoc.Encry
 	objects port.ObjectStore, keys port.KeyService, out port.Outbox, failures portlc.FailureRecorder, log port.Logger,
 ) *Encryption {
 	return &Encryption{cfg: cfg, tx: tx, store: store, tenders: tenders, objects: objects, keys: keys, outbox: out,
-		failures: failures, log: log, now: time.Now}
+		failures: failures, log: log, metrics: port.NopMetrics{}, now: time.Now}
+}
+
+func (e *Encryption) WithMetrics(m port.Metrics) *Encryption {
+	e.metrics = m
+	return e
 }
 
 func (e *Encryption) RunOnce(ctx context.Context) (int, error) {
@@ -90,6 +96,7 @@ func (e *Encryption) process(ctx context.Context, ref portdoc.VersionRef) error 
 	case err == nil:
 		return nil
 	case errors.Is(err, errHashMismatch):
+		e.metrics.StagingHashMismatch()
 		return e.quarantine(ctx, v)
 	case ctx.Err() != nil:
 		return nil //nolint:nilerr // the pass budget ran out mid-object; the next pass resumes from the recorded part
@@ -171,7 +178,9 @@ func (e *Encryption) dataKey(ctx context.Context, v documents.Version) (key []by
 // finish records the final object and announces it, with the duplicates that
 // share it, after locking the Tender (§7.2.19 steps 5 and 6).
 func (e *Encryption) finish(ctx context.Context, v documents.Version, uploadID, objectVersion string, keyVersion int) error {
-	return e.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
+	var recorded []time.Time
+	err := e.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
+		recorded = recorded[:0]
 		var t lifecycle.Tender
 		if v.TenderID != nil {
 			var err error
@@ -186,6 +195,7 @@ func (e *Encryption) finish(ctx context.Context, v documents.Version, uploadID, 
 		var events []port.Event
 		for _, d := range append([]documents.Version{done}, dups...) {
 			if d.TenderID != nil && d.ArchiveExpansion == nil && d.DeletedAt == nil {
+				recorded = append(recorded, d.ReceivedAt)
 				events = append(events, port.Event{
 					Type: documents.EventDocumentVersionReceived, TenantID: d.TenantID, OrderingKey: *d.TenderID, Subject: d.TenderID.String(),
 					Payload: documents.ReceivedEvent(d, t.Restricted),
@@ -197,6 +207,13 @@ func (e *Encryption) finish(ctx context.Context, v documents.Version, uploadID, 
 		}
 		return e.outbox.Enqueue(ctx, events...)
 	})
+	if err != nil {
+		return err
+	}
+	for _, at := range recorded {
+		e.metrics.DocumentRecorded(e.now().Sub(at))
+	}
+	return nil
 }
 
 func (e *Encryption) quarantine(ctx context.Context, v documents.Version) error {

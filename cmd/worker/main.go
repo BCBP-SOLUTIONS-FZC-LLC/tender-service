@@ -14,6 +14,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/boot"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/lifecycle"
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
@@ -53,6 +54,10 @@ func poolSpecs(cfg *config.Config) []postgres.PoolSpec {
 }
 
 func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle.Process, error) {
+	m, flush, err := boot.Telemetry(cfg, log, metrics.LabelWorkload)
+	if err != nil {
+		return nil, err
+	}
 	pools := make([]*pgcommon.Pool, 0, 4)
 	closeAll := func() {
 		for _, p := range pools {
@@ -74,7 +79,7 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		return nil, err
 	}
 	cache := valkey.New(valkey.Dial(cfg.Cache.Addr, password), cfg.Cache.Timeout)
-	loops, err := loops(ctx, cfg, pools[0], cache, log)
+	loops, err := loops(ctx, cfg, pools[0], cache, m, log)
 	if err != nil {
 		closeAll()
 		return nil, err
@@ -95,5 +100,6 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 	for _, p := range pools {
 		proc.Closers = append(proc.Closers, p.DrainAndClose)
 	}
+	proc.Closers = append(proc.Closers, func(context.Context) error { flush(); return nil })
 	return proc, nil
 }

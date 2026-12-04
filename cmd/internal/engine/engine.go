@@ -20,7 +20,7 @@ func Client(cfg *config.Config) *workflow.Execution {
 	return workflow.NewExecution(peer.New("workflow_execution", wf.BaseURL, nil), wf.Timeout("READ"), wf.Timeout("WRITE"), wf.Timeout("DASHBOARD_READ"))
 }
 
-func StageRetry(cfg *config.Config, pool *pgcommon.Pool, log port.Logger) *svclc.StageRetry {
+func StageRetry(cfg *config.Config, pool *pgcommon.Pool, m port.Metrics, log port.Logger) *svclc.StageRetry {
 	r := cfg.Rules
 	client := Client(cfg)
 	return svclc.NewStageRetry(svclc.StageRetryConfig{
@@ -28,5 +28,6 @@ func StageRetry(cfg *config.Config, pool *pgcommon.Pool, log port.Logger) *svclc
 			Base: r.EngineRetryBase, Cap: r.EngineRetryCap, Jitter: r.EngineRetryJitter, MaxTries: int(r.EngineRetryMaxAttempts),
 		},
 		Lease: r.StageRetryLease, Batch: int(r.StageRetryBatch),
-	}, postgres.NewTransactor(pool), pglc.NewStore(pool), client, pgevidence.NewLog(), postgres.NewOutbox(), log)
+	}, postgres.NewTransactor(pool), pglc.NewStore(pool), client, pgevidence.NewLog().WithMetrics(m), postgres.NewOutbox(), log).
+		WithMetrics(m)
 }

@@ -15,11 +15,27 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence/sqlcgen"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
-type Log struct{}
+type Log struct {
+	metrics port.Metrics
+}
 
-func NewLog() *Log { return &Log{} }
+func NewLog() *Log { return &Log{metrics: port.NopMetrics{}} }
+
+func (l *Log) WithMetrics(m port.Metrics) *Log {
+	l.metrics = m
+	return l
+}
+
+// chainKind is the evidence_appends_total label: a Tender's chain or the tenant chain (§13.4).
+func chainKind(d evidence.Draft) string {
+	if d.ChainKey == d.TenantID {
+		return "tenant"
+	}
+	return "tender"
+}
 
 func (l *Log) CreateTenderChain(ctx context.Context, tenantID, tenderID uuid.UUID) error {
 	tx, ok := postgres.TxFrom(ctx)
@@ -54,6 +70,7 @@ func (l *Log) Append(ctx context.Context, d evidence.Draft) (evidence.Entry, err
 	if err := insert(ctx, q, e); err != nil {
 		return evidence.Entry{}, err
 	}
+	l.metrics.EvidenceAppend(chainKind(d))
 	return e, nil
 }
 

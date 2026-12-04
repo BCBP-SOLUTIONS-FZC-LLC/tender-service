@@ -243,6 +243,9 @@ func (s *Tenders) runMove(ctx context.Context, id identity.Identity, key *write.
 	if err != nil {
 		return MoveResult{}, false, err
 	}
+	if !replayed {
+		s.metrics.TenderMoved(string(d.State))
+	}
 	pending, err := s.store.PendingEngineCalls(ctx, id.TenantID, tenderID)
 	return MoveResult{Detail: d, EngineCallsPending: pending}, replayed, err
 }

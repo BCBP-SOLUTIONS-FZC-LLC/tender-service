@@ -19,16 +19,45 @@ type Key struct {
 }
 
 type Runner struct {
-	tx   port.Transactor
-	keys port.IdempotencyStore
-	now  func() time.Time
+	tx      port.Transactor
+	keys    port.IdempotencyStore
+	metrics port.Metrics
+	now     func() time.Time
 }
 
 func NewRunner(tx port.Transactor, keys port.IdempotencyStore) *Runner {
-	return &Runner{tx: tx, keys: keys, now: time.Now}
+	return &Runner{tx: tx, keys: keys, metrics: port.NopMetrics{}, now: time.Now}
+}
+
+func (r *Runner) WithMetrics(m port.Metrics) *Runner {
+	r.metrics = m
+	return r
+}
+
+// observe counts the outcome of a keyed write (§13.4 idempotency_outcomes_total).
+func (r *Runner) observe(replayed, takeover bool, err error) {
+	result := "new"
+	if e, ok := errcode.As(err); ok && e.Code == errcode.IdempotencyKeyReused {
+		result = "reused"
+	} else if ok && e.Code == errcode.IdempotencyKeyInFlight {
+		result = "in_flight"
+	} else if err != nil {
+		return
+	}
+	switch {
+	case result != "new":
+	case replayed:
+		result = "replay"
+	case takeover:
+		result = "takeover"
+	}
+	r.metrics.IdempotencyOutcome(result)
 }
 
 func (r *Runner) Local(ctx context.Context, tenantID uuid.UUID, key *Key, fn func(ctx context.Context) (idempotency.Result, error)) (res idempotency.Result, replayed bool, err error) {
+	if key != nil {
+		defer func() { r.observe(replayed, false, err) }()
+	}
 	err = r.tx.RunInTx(ctx, func(ctx context.Context) error {
 		replayed = false
 		if key != nil {
@@ -84,6 +113,7 @@ type Remote struct {
 
 func (r *Runner) Remote(ctx context.Context, tenantID uuid.UUID, key *Key, op Remote) (res idempotency.Result, replayed bool, err error) {
 	repeat := false
+	defer func() { r.observe(replayed, repeat, err) }()
 	err = r.tx.RunInTx(ctx, func(ctx context.Context) error {
 		replayed, repeat = false, false
 		lease := r.now().Add(op.Lease)

@@ -35,6 +35,7 @@ type Roles struct {
 	outbox    port.Outbox
 	writes    *write.Runner
 	lease     time.Duration
+	metrics   port.Metrics
 	now       func() time.Time
 	newID     func() uuid.UUID
 }
@@ -43,7 +44,12 @@ func NewRoles(tx port.Transactor, tenders portlc.TenderAccess, store portdoc.Rol
 	ingestion portdoc.Ingestion, log port.EvidenceLog, out port.Outbox, writes *write.Runner, lease time.Duration,
 ) *Roles {
 	return &Roles{tx: tx, tenders: tenders, store: store, profiles: profiles, ingestion: ingestion, evidence: log, outbox: out,
-		writes: writes, lease: lease, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
+		writes: writes, lease: lease, metrics: port.NopMetrics{}, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
+}
+
+func (r *Roles) WithMetrics(m port.Metrics) *Roles {
+	r.metrics = m
+	return r
 }
 
 func (r *Roles) Correct(ctx context.Context, id identity.Identity, tenderID, documentID, versionID uuid.UUID, role string, expected int) (documents.Version, error) {
@@ -107,7 +113,9 @@ func (r *Roles) Retry(ctx context.Context, id identity.Identity, key *write.Key,
 			if archive {
 				return nil
 			}
-			return r.ingestion.Reindex(ctx, id.TenantID, versionID)
+			err := r.ingestion.Reindex(ctx, id.TenantID, versionID)
+			r.metrics.IngestionRetry(retryOutcome(err))
+			return err
 		},
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
 			if _, err := r.tenders.Lock(ctx, id.TenantID, tenderID); err != nil {
@@ -155,4 +163,15 @@ func (r *Roles) append(ctx context.Context, id identity.Identity, tenderID uuid.
 		Actor: person(id), Payload: facts, TraceID: id.RequestID,
 	})
 	return err
+}
+
+// retryOutcome names the result of a re-index request (§13.4 ingestion_retries_total).
+func retryOutcome(err error) string {
+	if err == nil {
+		return "success"
+	}
+	if _, refused := errcode.As(err); refused {
+		return "failure"
+	}
+	return "error"
 }

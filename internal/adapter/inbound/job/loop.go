@@ -19,12 +19,18 @@ type Loop struct {
 	interval time.Duration
 	budget   time.Duration
 	log      port.Logger
+	metrics  port.Metrics
 	last     atomic.Int64
 }
 
 func NewLoop(name string, pass Pass, interval, budget time.Duration, log port.Logger) *Loop {
-	l := &Loop{name: name, pass: pass, interval: interval, budget: budget, log: log}
+	l := &Loop{name: name, pass: pass, interval: interval, budget: budget, log: log, metrics: port.NopMetrics{}}
 	l.last.Store(time.Now().UnixNano())
+	return l
+}
+
+func (l *Loop) WithMetrics(m port.Metrics) *Loop {
+	l.metrics = m
 	return l
 }
 
@@ -48,8 +54,18 @@ func (l *Loop) Run(ctx context.Context) error {
 func (l *Loop) once(ctx context.Context) {
 	pctx, cancel := context.WithTimeout(ctx, l.budget)
 	defer cancel()
+	start := time.Now()
 	n, err := l.pass(pctx)
-	l.last.Store(time.Now().UnixNano())
+	now := time.Now()
+	l.last.Store(now.UnixNano())
+	outcome, backlog := port.JobSuccess, pctx.Err() != nil && ctx.Err() == nil
+	if err != nil {
+		outcome = port.JobError
+	}
+	l.metrics.JobRun(l.name, port.JobRun{
+		Outcome: outcome, Items: map[string]int{"done": n}, Duration: now.Sub(start),
+		Succeeded: err == nil && !backlog, At: now, Backlog: backlog,
+	})
 	if err != nil && ctx.Err() == nil {
 		l.log.Error("loop pass failed", map[string]any{"job": l.name, "error": err.Error()})
 		return

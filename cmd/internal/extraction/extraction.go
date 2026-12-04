@@ -36,7 +36,7 @@ func Profiles(cfg *config.Config, cache port.Cache) *domainprofile.Client {
 }
 
 // Service serves the request route through tenders, and the loop when tenders is a lock gate.
-func Service(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, tenders svclc.Gate, log port.Logger) *svcdoc.Extractions {
+func Service(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, tenders svclc.Gate, m port.Metrics, log port.Logger) *svcdoc.Extractions {
 	r, gen := cfg.Rules, cfg.Peers["LLM_GENERATION"]
 	lcStore, tx := pglc.NewStore(pool), postgres.NewTransactor(pool)
 	return svcdoc.NewExtractions(svcdoc.ExtractionConfig{
@@ -45,6 +45,7 @@ func Service(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, tenders 
 	}, svcdoc.ExtractionDeps{
 		Tx: tx, Tenders: tenders, Requests: lcStore, Entitlements: Entitlements(cfg, cache), Profiles: Profiles(cfg, cache),
 		Keys: pgdoc.NewStore(pool), Extractor: generation.New(peer.New("llm_generation", gen.BaseURL, nil), gen.Timeout("START")),
-		Failures: svclc.NewRecorder(lcStore, pgevidence.NewLog(), job), Writes: write.NewRunner(tx, pgidem.NewStore()), Log: log,
-	})
+		Failures: svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), job),
+		Writes:   write.NewRunner(tx, pgidem.NewStore()).WithMetrics(m), Log: log,
+	}).WithMetrics(m)
 }

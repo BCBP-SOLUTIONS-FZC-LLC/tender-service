@@ -46,10 +46,12 @@ func TestJobRunResult(t *testing.T) {
 	orig := jobs["deadline"]
 	t.Cleanup(func() { jobs["deadline"] = orig })
 
-	jobs["deadline"] = Job{Phase: 1, Run: func(context.Context, *config.Config, port.Logger) error { return nil }}
+	jobs["deadline"] = Job{Phase: 1, Run: func(context.Context, *config.Config, port.Metrics, port.Logger) (int, error) { return 1, nil }}
 	assert.Equal(t, exitOK, run([]string{"--job", "deadline"}, env(), &bytes.Buffer{}))
 
-	jobs["deadline"] = Job{Phase: 1, Run: func(context.Context, *config.Config, port.Logger) error { return errors.New("x") }}
+	jobs["deadline"] = Job{Phase: 1, Run: func(context.Context, *config.Config, port.Metrics, port.Logger) (int, error) {
+		return 0, errors.New("x")
+	}}
 	assert.Equal(t, exitFailed, run([]string{"--job", "deadline"}, env(), &bytes.Buffer{}))
 }
 

@@ -12,9 +12,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/logger"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgmetrics"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
@@ -66,4 +69,44 @@ func SignalStop() <-chan struct{} {
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	go func() { <-sig; close(stop) }()
 	return stop
+}
+
+// Telemetry starts tracing, registers the platform libraries' metrics and returns the service's own
+// metrics with the given workload label (§13.1, §13.6). The returned function flushes the tracer.
+func Telemetry(cfg *config.Config, log port.Logger, jobLabel string) (*metrics.Metrics, func(), error) {
+	ginCfg := GinConfig(cfg, log)
+	if cfg.Process.OTLPEndpoint == "" && os.Getenv("OTEL_TRACES_EXPORTER") == "" {
+		_ = os.Setenv("OTEL_TRACES_EXPORTER", "none")
+	}
+	shutdown, err := gincommon.InitTracingWithConfig(gincommon.TracingConfig{
+		ServiceName: ginCfg.ServiceName, BuildVersion: ginCfg.BuildVersion, Domain: ginCfg.Domain,
+		Environment: ginCfg.Environment, Logger: log, Tracing: ginCfg.Tracing,
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("tracing: %w", err)
+	}
+	_ = gincommon.ObservabilityMiddlewares(ginCfg)
+	identity, reg := gincommon.MetricsConstLabels(), gincommon.MetricsRegisterer()
+	warnings, err := events.InitMetrics(events.MetricsIdentityFromLabels(identity), reg)
+	if err != nil {
+		shutdown()
+		return nil, nil, fmt.Errorf("platform-events metrics: %w", err)
+	}
+	for _, w := range warnings {
+		log.Warn("platform-events metric not registered", map[string]any{"metric": w.Metric, "error": w.Error()})
+	}
+	pgWarnings, err := pgmetrics.InitWithIdentity(pgmetrics.IdentityFromLabels(identity), reg)
+	if err != nil {
+		shutdown()
+		return nil, nil, fmt.Errorf("platform-pgcommon metrics: %w", err)
+	}
+	for _, w := range pgWarnings {
+		log.Warn("platform-pgcommon metric not registered", map[string]any{"metric": w.Metric, "error": w.Error()})
+	}
+	m, err := metrics.New(reg, jobLabel)
+	if err != nil {
+		shutdown()
+		return nil, nil, fmt.Errorf("service metrics: %w", err)
+	}
+	return m, shutdown, nil
 }

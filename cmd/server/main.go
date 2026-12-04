@@ -10,6 +10,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/boot"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/lifecycle"
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
@@ -37,6 +38,10 @@ func run(src config.Source, stderr io.Writer, stop <-chan struct{}) int {
 }
 
 func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle.Process, error) {
+	m, flush, err := boot.Telemetry(cfg, log, metrics.LabelWorkload)
+	if err != nil {
+		return nil, err
+	}
 	pool, err := postgres.Open(ctx, postgres.PoolSpec{
 		Name:         "app",
 		URLFile:      cfg.Database.URLFile,
@@ -55,7 +60,7 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 	rdb := valkey.Dial(cfg.Cache.Addr, password)
 	cache := valkey.New(rdb, cfg.Cache.Timeout)
 	proc := &lifecycle.Process{Log: log, Grace: cfg.Process.ShutdownGrace}
-	table, err := routes(ctx, cfg, pool, cache, log)
+	table, err := routes(ctx, cfg, pool, cache, m, log)
 	if err != nil {
 		pool.Close()
 		return nil, err
@@ -80,6 +85,8 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		{Name: "http", HTTP: boot.NewServer(cfg.Process.HTTPPort, router)},
 		{Name: "metrics", HTTP: boot.NewServer(cfg.Process.MetricsPort, httpadapter.MetricsHandler())},
 	}
-	proc.Closers = []func(context.Context) error{pool.DrainAndClose, func(context.Context) error { return rdb.Close() }}
+	proc.Closers = []func(context.Context) error{
+		pool.DrainAndClose, func(context.Context) error { return rdb.Close() }, func(context.Context) error { flush(); return nil },
+	}
 	return proc, nil
 }

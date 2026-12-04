@@ -130,7 +130,7 @@ Source: LLD §13.4.
 | `..._archive_expansions_total` | counter | `result` | `result`: `done` and each quarantine reason of §12.12 | Archive bombs and malformed archives by reason |
 | `..._ingestion_retries_total` | counter | `outcome` | `outcome`: `success`, `failure`, `error` | A slow document against one retried into the ground (Tender HLD §9.3) |
 | `..._extraction_calls_total` | counter | `result` | `result`: `accepted`, `retry`, `terminal`, `skipped` | The coalesced extraction calls (§7.2.18) |
-| `..._extraction_outcomes_total` | counter | `outcome` | `outcome`: `found`, `not_applicable`, `no_supporting_evidence` | A shift in `no_supporting_evidence` is the earliest sign of a parsing regression |
+| `..._extraction_outcomes_total` | counter | `result` | `result`: `found`, `not_applicable`, `no_supporting_evidence` | A shift in `no_supporting_evidence` is the earliest sign of a parsing regression. The platform registry fixes `outcome` to `success`, `failure` and `error`, so this metric uses `result` where LLD §13.4 says `outcome` (TS-Q33) |
 | `..._staging_hash_mismatches_total` | counter | none | - | A staging object that differs from its declaration (§7.2.19 step 8) |
 
 ### Authoring

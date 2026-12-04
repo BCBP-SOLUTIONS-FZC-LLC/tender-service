@@ -49,6 +49,7 @@ func TestCheckRole(t *testing.T) {
 func TestPoolConfig(t *testing.T) {
 	db := config.Database{StatementTimeout: 5 * time.Second, LockTimeout: 2 * time.Second, PGBouncerMode: true}
 	cfg := poolConfig(PoolSpec{Name: "app", MaxConns: 20, TenantScoped: true}, db, "postgres://x", &recLog{})
+	assert.NotNil(t, cfg.Tracer, "every statement gets a client span (§13.6)")
 	assert.Equal(t, "postgres://x", cfg.DSN)
 	assert.Equal(t, int32(20), cfg.MaxConns)
 	assert.Equal(t, int32(0), cfg.MinConns)

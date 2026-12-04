@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -46,8 +47,19 @@ type StageRetry struct {
 	outbox   port.Outbox
 	log      port.Logger
 	hooks    []StageCancelledHook
+	metrics  port.Metrics
 	now      func() time.Time
 	newID    func() uuid.UUID
+}
+
+func (r *StageRetry) WithMetrics(m port.Metrics) *StageRetry {
+	r.metrics = m
+	return r
+}
+
+// engineCall counts a start, pause, resume or cancel by its result (§13.4 stage_engine_calls_total).
+func (r *StageRetry) engineCall(op, result string) {
+	r.metrics.StageEngineCall(strings.TrimPrefix(op, "stage_"), result)
 }
 
 func NewStageRetry(cfg StageRetryConfig, tx port.Transactor, store portlc.EngineStore, engine portlc.WorkflowEngine,
@@ -55,7 +67,7 @@ func NewStageRetry(cfg StageRetryConfig, tx port.Transactor, store portlc.Engine
 ) *StageRetry {
 	return &StageRetry{
 		cfg: cfg, tx: tx, store: store, engine: engine, evidence: log, outbox: out, log: logger, hooks: hooks,
-		now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) },
+		metrics: port.NopMetrics{}, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) },
 	}
 }
 
@@ -151,14 +163,17 @@ func (r *StageRetry) start(ctx context.Context, st lifecycle.EngineStage) error 
 		}
 	}
 	if err == nil {
+		r.engineCall(OpStageStart, "applied")
 		return r.result(ctx, st, func(ctx context.Context) error {
 			return r.store.RecordStartAccepted(ctx, st.TenantID, st.ID, inst.ID, st.BaseDate)
 		})
 	}
 	if kind, _ := portlc.EngineErrorKindOf(err); kind == portlc.EngineRefused &&
 		(!st.StartedByService || st.Attempts+1 >= r.cfg.Policy.MaxTries) {
+		r.engineCall(OpStageStart, "refused")
 		return r.endStart(ctx, st, errorCode(err))
 	}
+	r.engineCall(OpStageStart, "retry")
 	return r.failed(ctx, st, OpStageStart, err)
 }
 
@@ -166,10 +181,13 @@ func (r *StageRetry) signal(ctx context.Context, st lifecycle.EngineStage, op st
 	kind, isEngine := portlc.EngineErrorKindOf(err)
 	switch {
 	case err == nil:
+		r.engineCall(op, "applied")
 		return r.applied(ctx, st, st.Wanted)
 	case op == OpStageCancel && isEngine && kind == portlc.EngineAlreadyTerminal:
+		r.engineCall(op, "applied")
 		return r.applied(ctx, st, lifecycle.PostureCancelled)
 	}
+	r.engineCall(op, "retry")
 	return r.failed(ctx, st, op, err)
 }
 

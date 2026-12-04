@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	pgdomain "github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/domain"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 
@@ -64,6 +65,7 @@ func poolConfig(spec PoolSpec, db config.Database, dsn string, log port.Logger) 
 		LockTimeout:      db.LockTimeout,
 		PGBouncerMode:    db.PGBouncerMode,
 		Logger:           NewLogger(log),
+		Tracer:           gincommon.NewSpanTracer("tender-service/postgres"),
 	}
 	if spec.TenantScoped {
 		cfg.GUCProvider = pgcommon.GUCSetFromContext

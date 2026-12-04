@@ -41,16 +41,22 @@ func (c ArchiveConfig) limits() documents.ArchiveLimits {
 // Archives is the archive expansion job (§7.2.3). It records each file of an encrypted archive as a
 // new version of the archive's Tender, which the document encryption job then encrypts.
 type Archives struct {
-	cfg   ArchiveConfig
-	tx    port.Transactor
-	store portdoc.ArchiveStore
-	docs  *Documents
-	log   port.Logger
+	cfg     ArchiveConfig
+	tx      port.Transactor
+	store   portdoc.ArchiveStore
+	docs    *Documents
+	log     port.Logger
+	metrics port.Metrics
 }
 
 // NewArchives records through docs, which needs its key service and a Tender gate that locks without a caller.
 func NewArchives(cfg ArchiveConfig, tx port.Transactor, store portdoc.ArchiveStore, docs *Documents, log port.Logger) *Archives {
-	return &Archives{cfg: cfg, tx: tx, store: store, docs: docs, log: log}
+	return &Archives{cfg: cfg, tx: tx, store: store, docs: docs, log: log, metrics: port.NopMetrics{}}
+}
+
+func (a *Archives) WithMetrics(m port.Metrics) *Archives {
+	a.metrics = m
+	return a
 }
 
 // RunOnce expands one claimed archive.
@@ -104,9 +110,13 @@ func (a *Archives) expand(ctx context.Context, ref portdoc.VersionRef) error {
 	case reason != "":
 		return a.quarantine(ctx, v, reason)
 	}
-	return a.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
+	err = a.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
 		return a.store.FinishArchive(ctx, v.TenantID, v.ID)
 	})
+	if err == nil {
+		a.metrics.ArchiveExpansion("done")
+	}
+	return err
 }
 
 // open reads the archive's central directory through ranged reads of the encrypted object.
@@ -248,6 +258,7 @@ func (a *Archives) flush(ctx context.Context, archive documents.Version, batch [
 }
 
 func (a *Archives) quarantine(ctx context.Context, v documents.Version, reason string) error {
+	a.metrics.ArchiveExpansion(reason)
 	return a.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
 		return a.store.QuarantineArchive(ctx, v.TenantID, v.ID, reason)
 	})

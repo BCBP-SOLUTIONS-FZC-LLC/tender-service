@@ -11,15 +11,19 @@ import (
 	"io"
 	"os"
 	"sort"
+	"time"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/boot"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
 type Job struct {
 	Phase int
-	Run   func(ctx context.Context, cfg *config.Config, log port.Logger) error
+	Run   func(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error)
 }
 
 var jobs = map[string]Job{
@@ -94,9 +98,36 @@ func run(args []string, src config.Source, stderr io.Writer) int {
 		log.Error("job failed", map[string]any{"job": *name, "error": ErrNotBuilt.Error()})
 		return exitFailed
 	}
-	if err := job.Run(context.Background(), cfg, log); err != nil {
+	m, flush, err := boot.Telemetry(cfg, log, metrics.LabelCronJob)
+	if err != nil {
+		log.Error("job failed", map[string]any{"job": *name, "error": err.Error()})
+		return exitFailed
+	}
+	defer flush()
+	start := time.Now()
+	n, err := job.Run(context.Background(), cfg, m, log)
+	report(cfg, m, log, *name, start, n, err)
+	if err != nil {
 		log.Error("job failed", map[string]any{"job": *name, "error": err.Error()})
 		return exitFailed
 	}
 	return exitOK
+}
+
+// report records the run and pushes it to the Pushgateway; with no Pushgateway the push is skipped (§15.5).
+func report(cfg *config.Config, m *metrics.Metrics, log port.Logger, name string, start time.Time, n int, err error) {
+	outcome := port.JobSuccess
+	if err != nil {
+		outcome = port.JobError
+	}
+	m.JobRun(name, port.JobRun{
+		Outcome: outcome, Items: map[string]int{"done": n}, Duration: time.Since(start), Succeeded: err == nil, At: time.Now(),
+		Interval: cfg.Process.JobInterval, StaleAfter: cfg.Process.JobStaleAfter,
+	})
+	if cfg.Process.PushgatewayURL == "" {
+		return
+	}
+	if perr := metrics.Push(context.Background(), cfg.Process.PushgatewayURL, name, gincommon.MetricsGatherer()); perr != nil {
+		log.Warn("metrics push failed", map[string]any{"job": name, "error": perr.Error()})
+	}
 }

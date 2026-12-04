@@ -20,9 +20,9 @@ import (
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 )
 
-func loops(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, log port.Logger) ([]*job.Loop, error) {
+func loops(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, m port.Metrics, log port.Logger) ([]*job.Loop, error) {
 	r := cfg.Rules
-	retry := engine.StageRetry(cfg, pool, log)
+	retry := engine.StageRetry(cfg, pool, m, log)
 	objects, err := storage.Objects(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -32,11 +32,11 @@ func loops(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache p
 		Batch: int(r.EncryptionBatch), Lease: r.EncryptionLease,
 		Policy: lifecycle.RetryPolicy{Base: r.EngineRetryBase, Cap: r.EngineRetryCap, Jitter: r.EngineRetryJitter, MaxTries: int(r.EngineRetryMaxAttempts)},
 	}, postgres.NewTransactor(pool), pgdoc.NewStore(pool), svclc.NewLockGate(lcStore), objects, storage.Transit(cfg),
-		postgres.NewOutbox(), svclc.NewRecorder(lcStore, pgevidence.NewLog(), "document_encryption"), log)
-	extractions := extraction.Service(cfg, pool, cache, svclc.NewLockGate(lcStore), log)
+		postgres.NewOutbox(), svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), "document_encryption"), log).WithMetrics(m)
+	extractions := extraction.Service(cfg, pool, cache, svclc.NewLockGate(lcStore), m, log)
 	return []*job.Loop{
-		job.NewLoop("stage_retry", retry.RunOnce, r.LoopInterval, r.LoopPassBudget, log),
-		job.NewLoop("document_encryption", encryption.RunOnce, r.LoopInterval, r.LoopPassBudget, log),
-		job.NewLoop("extraction", extractions.RunOnce, r.LoopInterval, r.LoopPassBudget, log),
+		job.NewLoop("stage_retry", retry.RunOnce, r.LoopInterval, r.LoopPassBudget, log).WithMetrics(m),
+		job.NewLoop("document_encryption", encryption.RunOnce, r.LoopInterval, r.LoopPassBudget, log).WithMetrics(m),
+		job.NewLoop("extraction", extractions.RunOnce, r.LoopInterval, r.LoopPassBudget, log).WithMetrics(m),
 	}, nil
 }

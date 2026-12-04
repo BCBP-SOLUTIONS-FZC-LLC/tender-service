@@ -30,7 +30,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
-func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, logger port.Logger) (httpadapter.Routes, error) {
+func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, m port.Metrics, logger port.Logger) (httpadapter.Routes, error) {
 	acl := cfg.Peers["TENDER_ACL"]
 	cat := cfg.Peers["CATALOG"]
 	org := cfg.Peers["ORG_MEMBERSHIP"]
@@ -42,15 +42,15 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	definition := workflow.NewDefinition(peer.New("workflow_definition", def.BaseURL, nil), def.Timeout(""))
 
 	tx := postgres.NewTransactor(pool)
-	log := pgevidence.NewLog()
+	log := pgevidence.NewLog().WithMetrics(m)
 	store := pglc.NewStore(pool)
 	keys := pgidem.NewStore()
-	writes := write.NewRunner(tx, keys)
+	writes := write.NewRunner(tx, keys).WithMetrics(m)
 	client := engine.Client(cfg)
 	access := svclc.NewAccess(depts, grants, store).WithSteps(client)
 	trigger := svclc.NewExtractionTrigger(store, extraction.Entitlements(cfg, cache), cfg.Rules.ExtractionCoalesceWindow)
 	tenders := svclc.NewTenders(access, store, log, postgres.NewOutbox(), writes, crypto).
-		WithEngine(engine.StageRetry(cfg, pool, logger)).WithExtractions(trigger)
+		WithEngine(engine.StageRetry(cfg, pool, m, logger)).WithExtractions(trigger).WithMetrics(m)
 	grantSvc := svclc.NewGrants(svclc.GrantDeps{
 		Store: store, ACL: grants, Engine: client, Writes: writes, Tx: tx, Evidence: log,
 		Outbox: postgres.NewOutbox(), Cache: cache, Crypto: crypto, Log: logger,
@@ -85,8 +85,8 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 			WithExtractions(trigger),
 		Roles: svcdoc.NewRoles(tx, svclc.NewGate(tenders), docStore, profiles,
 			ingestion.New(peer.New("ingestion", ing.BaseURL, nil), ing.Timeout("")), log, postgres.NewOutbox(), writes,
-			cfg.Process.RequestDeadline),
-		Extractions: extraction.Service(cfg, pool, cache, svclc.NewGate(tenders), logger),
+			cfg.Process.RequestDeadline).WithMetrics(m),
+		Extractions: extraction.Service(cfg, pool, cache, svclc.NewGate(tenders), m, logger),
 		Keys:        svcdoc.NewKeys(tx, svclc.NewGate(tenders), svclc.NewDates(store, postgres.NewOutbox()), docStore, profiles, crypto, log),
 	}
 	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs)), nil

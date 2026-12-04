@@ -1,0 +1,60 @@
+package port
+
+import "time"
+
+// Metrics records the service metrics of LLD §13.4 and §13.5 that the built code emits.
+type Metrics interface {
+	StageEngineCall(call, result string)
+	TenderMoved(toState string)
+	DocumentRecorded(d time.Duration)
+	ArchiveExpansion(result string)
+	IngestionRetry(outcome string)
+	ExtractionCall(result string)
+	ExtractionOutcome(outcome string, n int)
+	StagingHashMismatch()
+	EvidenceAppend(chain string)
+	IdempotencyOutcome(result string)
+	InboundUnmatched(eventType string)
+	InboundUnknownType(queue, eventType string)
+	// JobRun records one pass of a loop or one CronJob run under name.
+	JobRun(name string, r JobRun)
+}
+
+type JobRun struct {
+	Outcome  string
+	Items    map[string]int
+	Duration time.Duration
+	// Succeeded is true when the run finished every item it claimed.
+	Succeeded bool
+	At        time.Time
+	Backlog   bool
+	// Interval and StaleAfter are a CronJob's schedule interval and staleness threshold (§15.2).
+	Interval   time.Duration
+	StaleAfter time.Duration
+}
+
+// Outcomes of a job run (§13.5).
+const (
+	JobSuccess = "success"
+	JobFailure = "failure"
+	JobError   = "error"
+)
+
+// NopMetrics records nothing; services start with it until the composition root sets the real one.
+type NopMetrics struct{}
+
+var _ Metrics = NopMetrics{}
+
+func (NopMetrics) StageEngineCall(string, string)    {}
+func (NopMetrics) TenderMoved(string)                {}
+func (NopMetrics) DocumentRecorded(time.Duration)    {}
+func (NopMetrics) ArchiveExpansion(string)           {}
+func (NopMetrics) IngestionRetry(string)             {}
+func (NopMetrics) ExtractionCall(string)             {}
+func (NopMetrics) ExtractionOutcome(string, int)     {}
+func (NopMetrics) StagingHashMismatch()              {}
+func (NopMetrics) EvidenceAppend(string)             {}
+func (NopMetrics) IdempotencyOutcome(string)         {}
+func (NopMetrics) InboundUnmatched(string)           {}
+func (NopMetrics) InboundUnknownType(string, string) {}
+func (NopMetrics) JobRun(string, JobRun)             {}

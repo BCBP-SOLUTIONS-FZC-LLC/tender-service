@@ -46,6 +46,7 @@ type Tenders struct {
 	engine      EngineSettler
 	stageHooks  []StageCancelledHook
 	extraction  portlc.ExtractionTrigger
+	metrics     port.Metrics
 	now         func() time.Time
 	newID       func() uuid.UUID
 }
@@ -53,7 +54,7 @@ type Tenders struct {
 func NewTenders(a *Access, store portlc.Store, log port.EvidenceLog, out port.Outbox, writes *write.Runner,
 	crypto port.Encrypter, hooks ...ClosedHook,
 ) *Tenders {
-	return &Tenders{access: a, store: store, evidence: log, outbox: out, writes: writes, crypto: crypto, closedHooks: hooks, now: time.Now,
+	return &Tenders{access: a, store: store, evidence: log, outbox: out, writes: writes, crypto: crypto, closedHooks: hooks, metrics: port.NopMetrics{}, now: time.Now,
 		newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
 }
 
@@ -64,6 +65,11 @@ type EngineSettler interface {
 
 func (s *Tenders) WithEngine(e EngineSettler) *Tenders {
 	s.engine = e
+	return s
+}
+
+func (s *Tenders) WithMetrics(m port.Metrics) *Tenders {
+	s.metrics = m
 	return s
 }
 
@@ -331,6 +337,9 @@ func (s *Tenders) Accept(ctx context.Context, id identity.Identity, key *write.K
 	})
 	if err != nil {
 		return Detail{}, false, err
+	}
+	if !replayed {
+		s.metrics.TenderMoved(string(lifecycle.StateAssessing))
 	}
 	d, err := s.Get(ctx, id, tenderID)
 	return d, replayed, err

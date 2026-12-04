@@ -13,6 +13,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
@@ -182,4 +183,34 @@ func TestRemote(t *testing.T) {
 		_, _, err := r.Remote(ctx, tenant, key, failing)
 		require.Error(t, err)
 	})
+}
+
+type outcomes struct {
+	port.NopMetrics
+	seen []string
+}
+
+func (o *outcomes) IdempotencyOutcome(r string) { o.seen = append(o.seen, r) }
+
+func TestIdempotencyOutcomes(t *testing.T) {
+	tenant, ctx := uuid.New(), context.Background()
+	key := &Key{Value: "k", Fingerprint: "fp"}
+	done := idempotency.Result{Status: 200, ID: uuid.New()}
+	effect := func(context.Context) (idempotency.Result, error) { return done, nil }
+	r, keys := runner(t)
+	m := &outcomes{}
+	r.WithMetrics(m)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", nil).Return(nil, nil)
+	keys.EXPECT().Complete(gomock.Any(), tenant, "k", done).Return(nil)
+	_, _, _ = r.Local(ctx, tenant, key, effect)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", nil).Return(&idempotency.Record{Fingerprint: "fp", Result: &done}, nil)
+	_, _, _ = r.Local(ctx, tenant, key, effect)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", nil).Return(&idempotency.Record{Fingerprint: "other", Result: &done}, nil)
+	_, _, _ = r.Local(ctx, tenant, key, effect)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", nil).Return(&idempotency.Record{Fingerprint: "fp", LeaseUntil: ptr(time.Now().Add(time.Minute))}, nil)
+	_, _, _ = r.Local(ctx, tenant, key, effect)
+	_, _, _ = r.Local(ctx, tenant, nil, effect)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", nil).Return(nil, errors.New("down"))
+	_, _, _ = r.Local(ctx, tenant, key, effect)
+	assert.Equal(t, []string{"new", "replay", "reused", "in_flight"}, m.seen, "no key and a failed write count nothing")
 }
