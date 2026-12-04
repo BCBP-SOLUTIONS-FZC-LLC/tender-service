@@ -199,6 +199,20 @@ func (p Profile) StageType(stageType string) (StageType, bool) {
 	return st, ok
 }
 
+// StageTypes lists the profile's stage types in key order.
+func (p Profile) StageTypes() []StageType {
+	keys := make([]string, 0, len(p.body.IntakeFlow.StageTypes))
+	for k := range p.body.IntakeFlow.StageTypes {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	out := make([]StageType, len(keys))
+	for i, k := range keys {
+		out[i] = p.body.IntakeFlow.StageTypes[k]
+	}
+	return out
+}
+
 func (p Profile) Skeleton(key string) (Skeleton, bool) {
 	s, ok := p.body.OutlineSkeletons[key]
 	return s, ok

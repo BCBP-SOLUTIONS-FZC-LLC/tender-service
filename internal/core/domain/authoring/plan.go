@@ -180,6 +180,32 @@ func planOf(p profile.Profile, entry profile.Deliverable, structure *string, nod
 	return plan, nil
 }
 
+// SkeletonSections are the Sections of a skeleton in position order (§7.3.14 step 4).
+func SkeletonSections(skeleton profile.Skeleton) ([]SectionPlan, error) {
+	out := make([]SectionPlan, 0, len(skeleton.Entries))
+	for _, e := range skeleton.Entries {
+		s, err := sectionOf(e)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	slices.SortStableFunc(out, func(a, b SectionPlan) int { return a.Position - b.Position })
+	return out, nil
+}
+
+// EligibilityOf is the eligibility of the Deliverable key in any stage type's Deliverable set of the profile.
+func EligibilityOf(p profile.Profile, key string) (Eligibility, bool) {
+	for _, st := range p.StageTypes() {
+		for _, e := range st.Deliverables {
+			if e.Key == key {
+				return eligibilityOf(e.Eligibility), true
+			}
+		}
+	}
+	return "", false
+}
+
 type skeletonError string
 
 func (e skeletonError) Error() string { return string(e) }

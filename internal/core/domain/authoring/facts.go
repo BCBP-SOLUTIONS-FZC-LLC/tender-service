@@ -19,6 +19,8 @@ const (
 	EntryCommentAdded       = "CommentAdded"
 	EntryCommentResolved    = "CommentResolved"
 	EntryCommentReopened    = "CommentReopened"
+	EntryReviewForced       = "ReviewForced"
+	EntryProfileMoved       = "DeliverableProfileMoved"
 )
 
 // Causes of DeliverableMoved (§7.3.27).
@@ -29,6 +31,9 @@ const (
 	CausePrepareCompleted    = "prepare_completed"
 	CauseReviewCompleted     = "review_completed"
 	CauseReturned            = "returned"
+	CauseForcedBack          = "forced_back"
+	CauseReopened            = "reopened"
+	CauseProfileMoved        = "profile_moved"
 	CauseAbandoned           = "abandoned"
 	CauseStageEnd            = "stage_ended"
 )

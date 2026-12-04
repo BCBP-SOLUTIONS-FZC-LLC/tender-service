@@ -148,6 +148,21 @@ func (mr *MockReadStoreMockRecorder) Deliverables(ctx, tenantID, tenderID, f any
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Deliverables", reflect.TypeOf((*MockReadStore)(nil).Deliverables), ctx, tenantID, tenderID, f)
 }
 
+// DeliverablesOfStage mocks base method.
+func (m *MockReadStore) DeliverablesOfStage(ctx context.Context, tenantID, stageID uuid.UUID) ([]authoring.Deliverable, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeliverablesOfStage", ctx, tenantID, stageID)
+	ret0, _ := ret[0].([]authoring.Deliverable)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DeliverablesOfStage indicates an expected call of DeliverablesOfStage.
+func (mr *MockReadStoreMockRecorder) DeliverablesOfStage(ctx, tenantID, stageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeliverablesOfStage", reflect.TypeOf((*MockReadStore)(nil).DeliverablesOfStage), ctx, tenantID, stageID)
+}
+
 // EarlierActors mocks base method.
 func (m *MockReadStore) EarlierActors(ctx context.Context, tenantID, sectionID uuid.UUID, tier authoring.Tier) ([]uuid.UUID, error) {
 	m.ctrl.T.Helper()

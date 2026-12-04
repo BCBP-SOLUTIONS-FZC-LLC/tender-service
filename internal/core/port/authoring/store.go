@@ -2,11 +2,18 @@ package authoring
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 )
+
+// Ref is a row a job claimed across tenants.
+type Ref struct {
+	TenantID uuid.UUID
+	ID       uuid.UUID
+}
 
 type CommentFilter struct {
 	ContentVersionID *uuid.UUID
@@ -22,10 +29,19 @@ type Store interface {
 	InsertSection(ctx context.Context, s authoring.Section) (authoring.Section, error)
 	InsertQuestion(ctx context.Context, q authoring.Question) error
 	LockOpenDeliverablesOfStage(ctx context.Context, tenantID, stageID uuid.UUID) ([]authoring.Deliverable, error)
+	ApprovedDeliverablesOfStage(ctx context.Context, tenantID, stageID uuid.UUID) ([]authoring.Deliverable, error)
+	DeliverableByID(ctx context.Context, tenantID, deliverableID uuid.UUID) (authoring.Deliverable, error)
+	// ClaimAlignment claims Deliverables In review, Awaiting approval or Approved across tenants (§7.3.26 item 7).
+	ClaimAlignment(ctx context.Context, batch int, lease time.Duration) ([]Ref, error)
 	LockSections(ctx context.Context, tenantID, deliverableID uuid.UUID) ([]authoring.Section, error)
 	MoveDeliverable(ctx context.Context, d authoring.Deliverable, to authoring.DeliverableState) (authoring.Deliverable, error)
 	MoveSection(ctx context.Context, s authoring.Section, to authoring.SectionState, tierReached authoring.Tier) (authoring.Section, error)
 	DeleteDrafts(ctx context.Context, tenantID, deliverableID uuid.UUID) error
+	SetProfileVersion(ctx context.Context, d authoring.Deliverable, version string, eligibility authoring.Eligibility) (authoring.Deliverable, error)
+	// UpdateSectionFromProfile writes the title, type, tiers, mandatory flag, state and tier reached of a locked Section.
+	UpdateSectionFromProfile(ctx context.Context, s authoring.Section, current int64) (authoring.Section, error)
+	// StageWorkflow is the workflow, published version and instance a Stage runs.
+	StageWorkflow(ctx context.Context, tenantID, stageID uuid.UUID) (workflowID, versionID uuid.UUID, instanceID *uuid.UUID, err error)
 
 	Draft(ctx context.Context, tenantID, sectionID uuid.UUID) (authoring.Draft, error)
 	// InsertDraft reports false when a draft already exists.

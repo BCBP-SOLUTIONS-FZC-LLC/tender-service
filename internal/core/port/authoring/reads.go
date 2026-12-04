@@ -29,6 +29,7 @@ type WorkCandidate struct {
 type ReadStore interface {
 	Deliverables(ctx context.Context, tenantID, tenderID uuid.UUID, f DeliverableFilter) ([]authoring.Deliverable, error)
 	Deliverable(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID) (authoring.Deliverable, error)
+	DeliverablesOfStage(ctx context.Context, tenantID, stageID uuid.UUID) ([]authoring.Deliverable, error)
 	SectionCounts(ctx context.Context, tenantID, tenderID uuid.UUID, deliverables []uuid.UUID) (map[uuid.UUID]map[authoring.SectionState]int, error)
 	StageInstance(ctx context.Context, tenantID, stageID uuid.UUID) (*uuid.UUID, error)
 	LiveRunID(ctx context.Context, tenantID, deliverableID uuid.UUID) (*uuid.UUID, error)

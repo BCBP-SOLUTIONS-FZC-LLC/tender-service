@@ -24,4 +24,5 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - the review chain: review submission and review outcomes with step completion, deferral and read-back, the two-person rule, and the rendered PDF artifact and its void (sealing module's internal render);
   - a keyed request replays its first answer before its checks run;
   - Section comments: threads, resolve and reopen;
+  - force-back, reopen, abandon and the profile version move, the alignment after an engine force-back, and the `authoring_alignment` CronJob;
   - database triggers for the two-person rule and for the comment, Automation run and addendum assessment machines.

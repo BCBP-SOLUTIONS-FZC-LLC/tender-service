@@ -17,12 +17,14 @@ import (
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 )
 
 func loops(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, m port.Metrics, log port.Logger) ([]*job.Loop, error) {
@@ -66,8 +68,15 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 	})
 	workflow := svclc.NewWorkflowEvents(lcStore, lcStore, pgevidence.NewLog().WithMetrics(m), m, log).
 		WithDeliverables(stages(pool, lcStore, m))
+	authStore := pgauth.NewStore(pool)
+	authoring := svcauth.New(svcauth.Deps{
+		Tx: postgres.NewTransactor(pool), Store: authStore, Reads: authStore, Tenders: svclc.NewLockGate(lcStore),
+		Engine: engine.Client(cfg), Evidence: pgevidence.NewLog().WithMetrics(m), Outbox: postgres.NewOutbox(),
+		Failures:  svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), "authoring"),
+		Artifacts: svcseal.NewArtifacts(pgseal.NewStore(pool), nil, nil, pgevidence.NewLog().WithMetrics(m)),
+	})
 	return moduleHandlers{
-		"wf_workflow":    consumer.WorkflowHandlers(workflow),
+		"wf_workflow":    consumer.Merge(consumer.WorkflowHandlers(workflow), consumer.AuthoringWorkflowHandlers(authoring)),
 		"membership":     consumer.MembershipHandlers(),
 		"llm_document":   consumer.IngestHandlers(ingest),
 		"llm_generation": consumer.CompletionHandlers(completions),

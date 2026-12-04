@@ -38,6 +38,7 @@ type Deps struct {
 	Tenders  portlc.TenderAccess
 	Engine   portlc.WorkflowEngine
 	Steps    portlc.StepActions
+	Catalog  portlc.WorkflowCatalog
 	Failures portlc.FailureRecorder
 	Grants   port.Grants
 	// Artifacts is the sealing module's render and void (§7.4.10).
@@ -113,7 +114,7 @@ func (a *Authoring) steps(ctx context.Context, id identity.Identity, d authoring
 
 // holder requires the caller to hold the step of the tier. Only the draft routes pass cached (§7.3.1 rule 7).
 func (a *Authoring) holder(ctx context.Context, id identity.Identity, d authoring.Deliverable, tier authoring.Tier, cached bool) error {
-	key := "tnd:steph:" + id.TenantID.String() + ":" + d.ID.String() + ":" + id.UserID.String()
+	key := StepHolderKey(id.TenantID, d.ID, id.UserID)
 	if cached {
 		if v, ok := a.d.Cache.Get(ctx, key); ok && bytes.Equal(v, []byte{byte(tier)}) {
 			return nil
@@ -187,6 +188,30 @@ func (a *Authoring) decrypt(ctx context.Context, tenantID uuid.UUID, table strin
 		return "", err
 	}
 	return string(plain[0]), nil
+}
+
+// StepHolderKey is the cache key of a positive step-holder answer (§7.3.1 rule 7).
+func StepHolderKey(tenantID, deliverableID, userID uuid.UUID) string {
+	return "tnd:steph:" + tenantID.String() + ":" + deliverableID.String() + ":" + userID.String()
+}
+
+// StepHolderKeys are the cached step-holder answers that a reassigned or superseded task at the node invalidates
+// for the named users (§6.2.3.11).
+func (a *Authoring) StepHolderKeys(ctx context.Context, tenantID, stageID uuid.UUID, nodeKey string, users []uuid.UUID) ([]string, error) {
+	deliverables, err := a.d.Reads.DeliverablesOfStage(ctx, tenantID, stageID)
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, d := range deliverables {
+		if d.Nodes.TierOf(nodeKey) == 0 {
+			continue
+		}
+		for _, u := range users {
+			keys = append(keys, StepHolderKey(tenantID, d.ID, u))
+		}
+	}
+	return keys, nil
 }
 
 func person(id identity.Identity) evidence.Actor {

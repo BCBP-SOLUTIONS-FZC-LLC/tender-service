@@ -42,6 +42,8 @@ type fakeEngine struct {
 	afterComplete []portlc.Step
 	afterDefer    []portlc.Step
 	afterForce    []portlc.Step
+	// instanceLive, when set, answers the system read of an instance with these live nodes.
+	instanceLive []string
 }
 
 func (e *fakeEngine) OpenSteps(_ context.Context, _ identity.Identity, instanceID, assignee *uuid.UUID) ([]portlc.Step, error) {
@@ -84,7 +86,10 @@ func (e *fakeEngine) unavailable() error {
 	return &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
 }
 
-func (e *fakeEngine) Instance(context.Context, uuid.UUID, uuid.UUID) (portlc.Instance, error) {
+func (e *fakeEngine) Instance(_ context.Context, _ uuid.UUID, id uuid.UUID) (portlc.Instance, error) {
+	if e.instanceLive != nil {
+		return portlc.Instance{ID: id, Status: lifecycle.InstanceRunning, LiveNodes: e.instanceLive}, nil
+	}
 	return portlc.Instance{}, e.unavailable()
 }
 

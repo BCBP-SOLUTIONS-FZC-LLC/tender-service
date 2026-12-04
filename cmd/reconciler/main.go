@@ -36,7 +36,7 @@ var jobs = map[string]Job{
 	"authoring_runs":            {Phase: 1},
 	"authoring_projection":      {Phase: 1},
 	"authoring_projection_full": {Phase: 1},
-	"authoring_alignment":       {Phase: 1},
+	"authoring_alignment":       {Phase: 1, Run: authoringAlignment},
 	"projection_rebuild":        {Phase: 1},
 	"durability_reconciler":     {Phase: 1},
 	"chain_verification":        {Phase: 1},

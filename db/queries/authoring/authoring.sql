@@ -14,6 +14,10 @@ SELECT s.id, s.stage_type, s.state, s.workflow_id, s.workflow_instance_id, s.eng
 FROM stage s
 WHERE s.tenant_id = sqlc.arg(tenant_id) AND s.id = sqlc.arg(stage_id);
 
+-- name: GetStageWorkflow :one
+SELECT workflow_id, workflow_version_id, workflow_instance_id FROM stage
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(stage_id);
+
 -- name: GetTwoPersonRule :one
 SELECT two_person_rule
 FROM tenant_settings
@@ -125,11 +129,28 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND stage_id = sqlc.arg(stage_id) AND stat
 ORDER BY id
 FOR UPDATE;
 
+-- name: ClaimAlignmentDeliverables :many
+SELECT tenant_id::uuid AS tenant_id, deliverable_id::uuid AS deliverable_id
+FROM claim_alignment_deliverables(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
+
+-- name: GetDeliverableByID :one
+SELECT * FROM deliverable WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: ListDeliverablesOfStage :many
+SELECT * FROM deliverable WHERE tenant_id = sqlc.arg(tenant_id) AND stage_id = sqlc.arg(stage_id) ORDER BY id;
+
+-- name: LockApprovedDeliverablesOfStage :many
+-- The Approved Deliverables an engine force-back may reopen, locked in id order after the open ones.
+SELECT * FROM deliverable
+WHERE tenant_id = sqlc.arg(tenant_id) AND stage_id = sqlc.arg(stage_id) AND state = 'approved'
+ORDER BY id
+FOR UPDATE;
+
 -- name: SetDeliverableProfileVersion :one
 UPDATE deliverable
 SET profile_version = sqlc.arg(profile_version), eligibility = sqlc.arg(eligibility)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(deliverable_id) AND record_version = sqlc.arg(record_version)
-RETURNING id, state, profile_version, record_version;
+RETURNING *;
 
 ------------------------------------------------------------------------------------------------
 -- Sections

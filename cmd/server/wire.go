@@ -99,6 +99,8 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Keys:        svcdoc.NewKeys(tx, svclc.NewGate(tenders), svclc.NewDates(store, postgres.NewOutbox()), docStore, profiles, crypto, log),
 	}
 	authStore := pgauth.NewStore(pool)
+	artifacts := svcseal.NewArtifacts(pgseal.NewStore(pool), objects, crypto, log)
+	stages.WithArtifacts(artifacts)
 	authoring := authoringhttp.Services{
 		Reads: svcauth.NewReads(svcauth.ReadsDeps{
 			Store: authStore, Tenders: svclc.NewGate(tenders), Engine: client, Grants: grants, Profiles: profiles,
@@ -108,8 +110,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 			Tx: tx, Store: authStore, Reads: authStore, Tenders: svclc.NewGate(tenders), Engine: client, Grants: grants,
 			Profiles: profiles, Objects: objects, Crypto: crypto, Cache: cache, Evidence: log, Outbox: postgres.NewOutbox(),
 			Writes: writes, Lease: cfg.Process.RequestDeadline, FileMaxBytes: cfg.Rules.DocumentMaxBytes,
-			Steps: client, Failures: svclc.NewRecorder(store, log, "authoring"),
-			Artifacts: svcseal.NewArtifacts(pgseal.NewStore(pool), objects, crypto, log),
+			Steps: client, Catalog: definition, Failures: svclc.NewRecorder(store, log, "authoring"), Artifacts: artifacts,
 		}),
 	}
 	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs), authoringhttp.Routes(authoring)), nil

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
@@ -12,6 +13,7 @@ import (
 	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring/sqlcgen"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 )
 
 type Store struct {
@@ -86,6 +88,42 @@ func (s *Store) LockOpenDeliverablesOfStage(ctx context.Context, tenantID, stage
 	return mapAll(rows, deliverable), err
 }
 
+func (s *Store) ApprovedDeliverablesOfStage(ctx context.Context, tenantID, stageID uuid.UUID) ([]authoring.Deliverable, error) {
+	var rows []sqlcgen.Deliverable
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.LockApprovedDeliverablesOfStage(ctx, sqlcgen.LockApprovedDeliverablesOfStageParams{TenantID: tenantID, StageID: stageID})
+		return e
+	})
+	return mapAll(rows, deliverable), err
+}
+
+func (s *Store) DeliverableByID(ctx context.Context, tenantID, deliverableID uuid.UUID) (authoring.Deliverable, error) {
+	var row sqlcgen.Deliverable
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.GetDeliverableByID(ctx, sqlcgen.GetDeliverableByIDParams{TenantID: tenantID, ID: deliverableID})
+		return e
+	})
+	return deliverable(row), err
+}
+
+func (s *Store) ClaimAlignment(ctx context.Context, batch int, lease time.Duration) ([]portauth.Ref, error) {
+	var rows []sqlcgen.ClaimAlignmentDeliverablesRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ClaimAlignmentDeliverables(ctx, sqlcgen.ClaimAlignmentDeliverablesParams{
+			Batch: int32(batch), LeaseSeconds: int32(lease.Seconds()), //nolint:gosec // configured bounds
+		})
+		return e
+	})
+	out := make([]portauth.Ref, len(rows))
+	for i, r := range rows {
+		out[i] = portauth.Ref{TenantID: r.TenantID, ID: r.DeliverableID}
+	}
+	return out, err
+}
+
 func (s *Store) LockSections(ctx context.Context, tenantID, deliverableID uuid.UUID) ([]authoring.Section, error) {
 	var rows []sqlcgen.Section
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
@@ -119,6 +157,46 @@ func (s *Store) MoveSection(ctx context.Context, sec authoring.Section, to autho
 		return e
 	})
 	return section(row), err
+}
+
+func (s *Store) SetProfileVersion(ctx context.Context, d authoring.Deliverable, version string, eligibility authoring.Eligibility) (authoring.Deliverable, error) {
+	var row sqlcgen.Deliverable
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.SetDeliverableProfileVersion(ctx, sqlcgen.SetDeliverableProfileVersionParams{
+			ProfileVersion: version, Eligibility: sqlcgen.Eligibility(eligibility), TenantID: d.TenantID, DeliverableID: d.ID,
+			RecordVersion: d.RecordVersion,
+		})
+		return e
+	})
+	return deliverable(row), err
+}
+
+func (s *Store) UpdateSectionFromProfile(ctx context.Context, sec authoring.Section, current int64) (authoring.Section, error) {
+	p := sqlcgen.UpdateSectionFromProfileParams{
+		Title: sec.Title, Mandatory: sec.Mandatory, Tiers: tiers(sec.Tiers), NewState: sqlcgen.SectionState(sec.State),
+		NewTierReached: int16(sec.TierReached), TenantID: sec.TenantID, SectionID: sec.ID, RecordVersion: current,
+	}
+	if sec.Type != nil {
+		p.SectionType = sqlcgen.NullSectionType{SectionType: sqlcgen.SectionType(*sec.Type), Valid: true}
+	}
+	var row sqlcgen.Section
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.UpdateSectionFromProfile(ctx, p)
+		return e
+	})
+	return section(row), err
+}
+
+func (s *Store) StageWorkflow(ctx context.Context, tenantID, stageID uuid.UUID) (uuid.UUID, uuid.UUID, *uuid.UUID, error) {
+	var row sqlcgen.GetStageWorkflowRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.GetStageWorkflow(ctx, sqlcgen.GetStageWorkflowParams{TenantID: tenantID, StageID: stageID})
+		return e
+	})
+	return row.WorkflowID, row.WorkflowVersionID, pg.FromUUID(row.WorkflowInstanceID), err
 }
 
 func (s *Store) DeleteDrafts(ctx context.Context, tenantID, deliverableID uuid.UUID) error {

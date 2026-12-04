@@ -12,6 +12,7 @@ package authoringmocks
 import (
 	context "context"
 	reflect "reflect"
+	time "time"
 
 	authoring "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	authoring0 "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
@@ -41,6 +42,36 @@ func NewMockStore(ctrl *gomock.Controller) *MockStore {
 // EXPECT returns an object that allows the caller to indicate expected use.
 func (m *MockStore) EXPECT() *MockStoreMockRecorder {
 	return m.recorder
+}
+
+// ApprovedDeliverablesOfStage mocks base method.
+func (m *MockStore) ApprovedDeliverablesOfStage(ctx context.Context, tenantID, stageID uuid.UUID) ([]authoring.Deliverable, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ApprovedDeliverablesOfStage", ctx, tenantID, stageID)
+	ret0, _ := ret[0].([]authoring.Deliverable)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ApprovedDeliverablesOfStage indicates an expected call of ApprovedDeliverablesOfStage.
+func (mr *MockStoreMockRecorder) ApprovedDeliverablesOfStage(ctx, tenantID, stageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ApprovedDeliverablesOfStage", reflect.TypeOf((*MockStore)(nil).ApprovedDeliverablesOfStage), ctx, tenantID, stageID)
+}
+
+// ClaimAlignment mocks base method.
+func (m *MockStore) ClaimAlignment(ctx context.Context, batch int, lease time.Duration) ([]authoring0.Ref, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClaimAlignment", ctx, batch, lease)
+	ret0, _ := ret[0].([]authoring0.Ref)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClaimAlignment indicates an expected call of ClaimAlignment.
+func (mr *MockStoreMockRecorder) ClaimAlignment(ctx, batch, lease any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimAlignment", reflect.TypeOf((*MockStore)(nil).ClaimAlignment), ctx, batch, lease)
 }
 
 // CloseGap mocks base method.
@@ -115,6 +146,21 @@ func (m *MockStore) DeleteDrafts(ctx context.Context, tenantID, deliverableID uu
 func (mr *MockStoreMockRecorder) DeleteDrafts(ctx, tenantID, deliverableID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteDrafts", reflect.TypeOf((*MockStore)(nil).DeleteDrafts), ctx, tenantID, deliverableID)
+}
+
+// DeliverableByID mocks base method.
+func (m *MockStore) DeliverableByID(ctx context.Context, tenantID, deliverableID uuid.UUID) (authoring.Deliverable, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeliverableByID", ctx, tenantID, deliverableID)
+	ret0, _ := ret[0].(authoring.Deliverable)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DeliverableByID indicates an expected call of DeliverableByID.
+func (mr *MockStoreMockRecorder) DeliverableByID(ctx, tenantID, deliverableID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeliverableByID", reflect.TypeOf((*MockStore)(nil).DeliverableByID), ctx, tenantID, deliverableID)
 }
 
 // Draft mocks base method.
@@ -477,6 +523,21 @@ func (mr *MockStoreMockRecorder) ResolveComment(ctx, c, by any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ResolveComment", reflect.TypeOf((*MockStore)(nil).ResolveComment), ctx, c, by)
 }
 
+// SetProfileVersion mocks base method.
+func (m *MockStore) SetProfileVersion(ctx context.Context, d authoring.Deliverable, version string, eligibility authoring.Eligibility) (authoring.Deliverable, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetProfileVersion", ctx, d, version, eligibility)
+	ret0, _ := ret[0].(authoring.Deliverable)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SetProfileVersion indicates an expected call of SetProfileVersion.
+func (mr *MockStoreMockRecorder) SetProfileVersion(ctx, d, version, eligibility any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetProfileVersion", reflect.TypeOf((*MockStore)(nil).SetProfileVersion), ctx, d, version, eligibility)
+}
+
 // SetUploadRecord mocks base method.
 func (m *MockStore) SetUploadRecord(ctx context.Context, tenantID uuid.UUID, key, protected string) error {
 	m.ctrl.T.Helper()
@@ -489,6 +550,23 @@ func (m *MockStore) SetUploadRecord(ctx context.Context, tenantID uuid.UUID, key
 func (mr *MockStoreMockRecorder) SetUploadRecord(ctx, tenantID, key, protected any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetUploadRecord", reflect.TypeOf((*MockStore)(nil).SetUploadRecord), ctx, tenantID, key, protected)
+}
+
+// StageWorkflow mocks base method.
+func (m *MockStore) StageWorkflow(ctx context.Context, tenantID, stageID uuid.UUID) (uuid.UUID, uuid.UUID, *uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StageWorkflow", ctx, tenantID, stageID)
+	ret0, _ := ret[0].(uuid.UUID)
+	ret1, _ := ret[1].(uuid.UUID)
+	ret2, _ := ret[2].(*uuid.UUID)
+	ret3, _ := ret[3].(error)
+	return ret0, ret1, ret2, ret3
+}
+
+// StageWorkflow indicates an expected call of StageWorkflow.
+func (mr *MockStoreMockRecorder) StageWorkflow(ctx, tenantID, stageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StageWorkflow", reflect.TypeOf((*MockStore)(nil).StageWorkflow), ctx, tenantID, stageID)
 }
 
 // UpdateDraft mocks base method.
@@ -504,6 +582,21 @@ func (m *MockStore) UpdateDraft(ctx context.Context, d authoring.Draft) (authori
 func (mr *MockStoreMockRecorder) UpdateDraft(ctx, d any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateDraft", reflect.TypeOf((*MockStore)(nil).UpdateDraft), ctx, d)
+}
+
+// UpdateSectionFromProfile mocks base method.
+func (m *MockStore) UpdateSectionFromProfile(ctx context.Context, s authoring.Section, current int64) (authoring.Section, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateSectionFromProfile", ctx, s, current)
+	ret0, _ := ret[0].(authoring.Section)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UpdateSectionFromProfile indicates an expected call of UpdateSectionFromProfile.
+func (mr *MockStoreMockRecorder) UpdateSectionFromProfile(ctx, s, current any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateSectionFromProfile", reflect.TypeOf((*MockStore)(nil).UpdateSectionFromProfile), ctx, s, current)
 }
 
 // UploadRecord mocks base method.

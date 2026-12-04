@@ -25,7 +25,8 @@ func Routes(s Services) web.Routes {
 	files := &fileHandlers{svc: s.Authoring}
 	review := &reviewHandlers{svc: s.Authoring}
 	comments := &commentHandlers{svc: s.Authoring}
-	return web.Routes{User: slices.Concat(r.routes(), sec.routes(), files.routes(), review.routes(), comments.routes())}
+	force := &forceHandlers{svc: s.Authoring}
+	return web.Routes{User: slices.Concat(r.routes(), sec.routes(), files.routes(), review.routes(), comments.routes(), force.routes())}
 }
 
 func (h *readHandlers) routes() []web.Route {

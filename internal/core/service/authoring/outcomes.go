@@ -424,7 +424,7 @@ func (a *Authoring) outcomeAnswer(ctx context.Context, id identity.Identity, d a
 	if err != nil {
 		return OutcomeResult{}, replayed, err
 	}
-	if code, ok := strings.CutPrefix(res.Type, resultRefusal); ok {
+	if code, ok := cutRefusal(res.Type); ok {
 		c, _ := errcode.Lookup(code)
 		return OutcomeResult{}, replayed, errcode.New(c, "")
 	}
@@ -445,6 +445,11 @@ func (a *Authoring) sectionDeliverable(ctx context.Context, tenantID, tenderID, 
 		return authoring.Deliverable{}, err
 	}
 	return a.d.Reads.Deliverable(ctx, tenantID, tenderID, s.DeliverableID)
+}
+
+// cutRefusal reads a refusal stored as a key's answer.
+func cutRefusal(resultType string) (string, bool) {
+	return strings.CutPrefix(resultType, resultRefusal)
 }
 
 func firstOutcome(out OutcomeResult) uuid.UUID {

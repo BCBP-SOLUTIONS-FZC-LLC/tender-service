@@ -17,12 +17,13 @@ import (
 
 // Stages creates the Deliverables of a starting Stage and abandons those of an ended one (§7.3.2, §7.3.31).
 type Stages struct {
-	store    portauth.Store
-	tenders  portlc.TenderAccess
-	evidence port.EvidenceLog
-	outbox   port.Outbox
-	now      func() time.Time
-	newID    func() uuid.UUID
+	store     portauth.Store
+	tenders   portlc.TenderAccess
+	evidence  port.EvidenceLog
+	outbox    port.Outbox
+	artifacts portauth.Artifacts
+	now       func() time.Time
+	newID     func() uuid.UUID
 }
 
 var _ portauth.StageDeliverables = (*Stages)(nil)
@@ -30,6 +31,12 @@ var _ portauth.StageDeliverables = (*Stages)(nil)
 func NewStages(store portauth.Store, tenders portlc.TenderAccess, log port.EvidenceLog, out port.Outbox) *Stages {
 	return &Stages{store: store, tenders: tenders, evidence: log, outbox: out, now: time.Now,
 		newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
+}
+
+// WithArtifacts names the sealing module that voids an abandoned Deliverable's rendered artifact (§7.3.31 step 3).
+func (s *Stages) WithArtifacts(a portauth.Artifacts) *Stages {
+	s.artifacts = a
+	return s
 }
 
 func (s *Stages) Created(ctx context.Context, in portauth.StageStart) error {
@@ -107,9 +114,15 @@ func (s *Stages) Ended(ctx context.Context, in portauth.StageEnd) error {
 	hash := evidence.HashText(in.Cause)
 	var last int64
 	for _, d := range open {
-		after, moved, err := s.abandon(ctx, d)
+		after, moved, err := abandonRows(ctx, s.store, d)
 		if err != nil {
 			return err
+		}
+		voided := false
+		if s.artifacts != nil {
+			if voided, err = s.artifacts.Void(ctx, d.TenantID, d.TenderID, d.ID, authoring.CauseStageEnd, in.Actor, in.TraceID); err != nil {
+				return err
+			}
 		}
 		seq, err := s.moved(ctx, in.Actor, in.TraceID, after, &d.State, authoring.CauseStageEnd, moved, &hash)
 		if err != nil {
@@ -119,7 +132,7 @@ func (s *Stages) Ended(ctx context.Context, in portauth.StageEnd) error {
 		err = s.outbox.Enqueue(ctx, s.event(after.TenantID, after.TenderID, authoring.EventDeliverableAbandoned, map[string]any{
 			"tender_id": after.TenderID, "deliverable_id": after.ID, "stage_id": after.StageID,
 			"owning_department_id": after.OwningDepartmentID, "abandoned_by": in.Actor.SubjectID, "section_count": len(moved),
-			"artifact_voided": false, "reason_hash": hash, "cause": "stage_ended", "chain_seq": seq,
+			"artifact_voided": voided, "reason_hash": hash, "cause": "stage_ended", "chain_seq": seq,
 			"occurred_at": s.now().UTC().Format(time.RFC3339Nano),
 		}))
 		if err != nil {
@@ -129,10 +142,10 @@ func (s *Stages) Ended(ctx context.Context, in portauth.StageEnd) error {
 	return s.departmentsChanged(ctx, in.TenantID, in.TenderID, last)
 }
 
-// abandon moves a locked Deliverable and its Sections that are not Abandoned to Abandoned and deletes the
+// abandonRows moves a locked Deliverable and its Sections that are not Abandoned to Abandoned and deletes the
 // Sections' drafts (§7.3.13 steps 4 and 5). It returns the Sections it moved.
-func (s *Stages) abandon(ctx context.Context, d authoring.Deliverable) (authoring.Deliverable, []uuid.UUID, error) {
-	sections, err := s.store.LockSections(ctx, d.TenantID, d.ID)
+func abandonRows(ctx context.Context, store portauth.Store, d authoring.Deliverable) (authoring.Deliverable, []uuid.UUID, error) {
+	sections, err := store.LockSections(ctx, d.TenantID, d.ID)
 	if err != nil {
 		return d, nil, err
 	}
@@ -141,15 +154,15 @@ func (s *Stages) abandon(ctx context.Context, d authoring.Deliverable) (authorin
 		if sec.State == authoring.SectionAbandoned {
 			continue
 		}
-		if _, err := s.store.MoveSection(ctx, sec, authoring.SectionAbandoned, sec.TierReached); err != nil {
+		if _, err := store.MoveSection(ctx, sec, authoring.SectionAbandoned, sec.TierReached); err != nil {
 			return d, nil, err
 		}
 		moved = append(moved, sec.ID)
 	}
-	if err := s.store.DeleteDrafts(ctx, d.TenantID, d.ID); err != nil {
+	if err := store.DeleteDrafts(ctx, d.TenantID, d.ID); err != nil {
 		return d, nil, err
 	}
-	after, err := s.store.MoveDeliverable(ctx, d, authoring.DeliverableAbandoned)
+	after, err := store.MoveDeliverable(ctx, d, authoring.DeliverableAbandoned)
 	return after, moved, err
 }
 

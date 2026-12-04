@@ -248,6 +248,41 @@ func (q *Queries) AuthoringListWorkingDepartments(ctx context.Context, arg Autho
 	return items, nil
 }
 
+const claimAlignmentDeliverables = `-- name: ClaimAlignmentDeliverables :many
+SELECT tenant_id::uuid AS tenant_id, deliverable_id::uuid AS deliverable_id
+FROM claim_alignment_deliverables($1::int, make_interval(secs => $2::int))
+`
+
+type ClaimAlignmentDeliverablesParams struct {
+	Batch        int32 `db:"batch"`
+	LeaseSeconds int32 `db:"lease_seconds"`
+}
+
+type ClaimAlignmentDeliverablesRow struct {
+	TenantID      uuid.UUID `db:"tenant_id"`
+	DeliverableID uuid.UUID `db:"deliverable_id"`
+}
+
+func (q *Queries) ClaimAlignmentDeliverables(ctx context.Context, arg ClaimAlignmentDeliverablesParams) ([]ClaimAlignmentDeliverablesRow, error) {
+	rows, err := q.db.Query(ctx, claimAlignmentDeliverables, arg.Batch, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimAlignmentDeliverablesRow{}
+	for rows.Next() {
+		var i ClaimAlignmentDeliverablesRow
+		if err := rows.Scan(&i.TenantID, &i.DeliverableID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const clearGapLinkOfItem = `-- name: ClearGapLinkOfItem :one
 UPDATE gap
 SET state = 'open', clarification_item_id = NULL
@@ -1278,6 +1313,44 @@ func (q *Queries) GetDeliverable(ctx context.Context, arg GetDeliverableParams) 
 	return i, err
 }
 
+const getDeliverableByID = `-- name: GetDeliverableByID :one
+SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at FROM deliverable WHERE tenant_id = $1 AND id = $2
+`
+
+type GetDeliverableByIDParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+func (q *Queries) GetDeliverableByID(ctx context.Context, arg GetDeliverableByIDParams) (Deliverable, error) {
+	row := q.db.QueryRow(ctx, getDeliverableByID, arg.TenantID, arg.ID)
+	var i Deliverable
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.StageID,
+		&i.PackageID,
+		&i.DeliverableKey,
+		&i.Title,
+		&i.SkeletonKey,
+		&i.ProfileVersion,
+		&i.Eligibility,
+		&i.NativeFile,
+		&i.OwningDepartmentID,
+		&i.ContributingDepartmentIds,
+		&i.PrepareNodeKey,
+		&i.ReviewNodeKey,
+		&i.ApproveNodeKey,
+		&i.State,
+		&i.AlignmentLeaseUntil,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getGap = `-- name: GetGap :one
 SELECT id, tender_id, source, subject_key, section_id, state, resolution, clarification_item_id, closed_by_subject_id,
        closed_at, protected, record_version, created_at
@@ -1560,6 +1633,29 @@ func (q *Queries) GetStageForDeliverable(ctx context.Context, arg GetStageForDel
 		&i.EngineApplied,
 		&i.EndedAt,
 	)
+	return i, err
+}
+
+const getStageWorkflow = `-- name: GetStageWorkflow :one
+SELECT workflow_id, workflow_version_id, workflow_instance_id FROM stage
+WHERE tenant_id = $1 AND id = $2
+`
+
+type GetStageWorkflowParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	StageID  uuid.UUID `db:"stage_id"`
+}
+
+type GetStageWorkflowRow struct {
+	WorkflowID         uuid.UUID   `db:"workflow_id"`
+	WorkflowVersionID  uuid.UUID   `db:"workflow_version_id"`
+	WorkflowInstanceID pgtype.UUID `db:"workflow_instance_id"`
+}
+
+func (q *Queries) GetStageWorkflow(ctx context.Context, arg GetStageWorkflowParams) (GetStageWorkflowRow, error) {
+	row := q.db.QueryRow(ctx, getStageWorkflow, arg.TenantID, arg.StageID)
+	var i GetStageWorkflowRow
+	err := row.Scan(&i.WorkflowID, &i.WorkflowVersionID, &i.WorkflowInstanceID)
 	return i, err
 }
 
@@ -3100,6 +3196,57 @@ func (q *Queries) ListDeliverablesByTender(ctx context.Context, arg ListDelivera
 	return items, nil
 }
 
+const listDeliverablesOfStage = `-- name: ListDeliverablesOfStage :many
+SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at FROM deliverable WHERE tenant_id = $1 AND stage_id = $2 ORDER BY id
+`
+
+type ListDeliverablesOfStageParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	StageID  uuid.UUID `db:"stage_id"`
+}
+
+func (q *Queries) ListDeliverablesOfStage(ctx context.Context, arg ListDeliverablesOfStageParams) ([]Deliverable, error) {
+	rows, err := q.db.Query(ctx, listDeliverablesOfStage, arg.TenantID, arg.StageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Deliverable{}
+	for rows.Next() {
+		var i Deliverable
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.TenderID,
+			&i.StageID,
+			&i.PackageID,
+			&i.DeliverableKey,
+			&i.Title,
+			&i.SkeletonKey,
+			&i.ProfileVersion,
+			&i.Eligibility,
+			&i.NativeFile,
+			&i.OwningDepartmentID,
+			&i.ContributingDepartmentIds,
+			&i.PrepareNodeKey,
+			&i.ReviewNodeKey,
+			&i.ApproveNodeKey,
+			&i.State,
+			&i.AlignmentLeaseUntil,
+			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDraftingPreferences = `-- name: ListDraftingPreferences :many
 
 SELECT id, user_id, capability, automation, record_version, updated_at
@@ -4007,6 +4154,61 @@ func (q *Queries) ListUnresolvedClarificationItems(ctx context.Context, arg List
 	return items, nil
 }
 
+const lockApprovedDeliverablesOfStage = `-- name: LockApprovedDeliverablesOfStage :many
+SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at FROM deliverable
+WHERE tenant_id = $1 AND stage_id = $2 AND state = 'approved'
+ORDER BY id
+FOR UPDATE
+`
+
+type LockApprovedDeliverablesOfStageParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	StageID  uuid.UUID `db:"stage_id"`
+}
+
+// The Approved Deliverables an engine force-back may reopen, locked in id order after the open ones.
+func (q *Queries) LockApprovedDeliverablesOfStage(ctx context.Context, arg LockApprovedDeliverablesOfStageParams) ([]Deliverable, error) {
+	rows, err := q.db.Query(ctx, lockApprovedDeliverablesOfStage, arg.TenantID, arg.StageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Deliverable{}
+	for rows.Next() {
+		var i Deliverable
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.TenderID,
+			&i.StageID,
+			&i.PackageID,
+			&i.DeliverableKey,
+			&i.Title,
+			&i.SkeletonKey,
+			&i.ProfileVersion,
+			&i.Eligibility,
+			&i.NativeFile,
+			&i.OwningDepartmentID,
+			&i.ContributingDepartmentIds,
+			&i.PrepareNodeKey,
+			&i.ReviewNodeKey,
+			&i.ApproveNodeKey,
+			&i.State,
+			&i.AlignmentLeaseUntil,
+			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockDeliverable = `-- name: LockDeliverable :one
 SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at FROM deliverable
 WHERE tenant_id = $1 AND tender_id = $2 AND id = $3
@@ -4757,7 +4959,7 @@ const setDeliverableProfileVersion = `-- name: SetDeliverableProfileVersion :one
 UPDATE deliverable
 SET profile_version = $1, eligibility = $2
 WHERE tenant_id = $3 AND id = $4 AND record_version = $5
-RETURNING id, state, profile_version, record_version
+RETURNING id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at
 `
 
 type SetDeliverableProfileVersionParams struct {
@@ -4768,14 +4970,7 @@ type SetDeliverableProfileVersionParams struct {
 	RecordVersion  int64       `db:"record_version"`
 }
 
-type SetDeliverableProfileVersionRow struct {
-	ID             uuid.UUID        `db:"id"`
-	State          DeliverableState `db:"state"`
-	ProfileVersion string           `db:"profile_version"`
-	RecordVersion  int64            `db:"record_version"`
-}
-
-func (q *Queries) SetDeliverableProfileVersion(ctx context.Context, arg SetDeliverableProfileVersionParams) (SetDeliverableProfileVersionRow, error) {
+func (q *Queries) SetDeliverableProfileVersion(ctx context.Context, arg SetDeliverableProfileVersionParams) (Deliverable, error) {
 	row := q.db.QueryRow(ctx, setDeliverableProfileVersion,
 		arg.ProfileVersion,
 		arg.Eligibility,
@@ -4783,12 +4978,29 @@ func (q *Queries) SetDeliverableProfileVersion(ctx context.Context, arg SetDeliv
 		arg.DeliverableID,
 		arg.RecordVersion,
 	)
-	var i SetDeliverableProfileVersionRow
+	var i Deliverable
 	err := row.Scan(
 		&i.ID,
-		&i.State,
+		&i.TenantID,
+		&i.TenderID,
+		&i.StageID,
+		&i.PackageID,
+		&i.DeliverableKey,
+		&i.Title,
+		&i.SkeletonKey,
 		&i.ProfileVersion,
+		&i.Eligibility,
+		&i.NativeFile,
+		&i.OwningDepartmentID,
+		&i.ContributingDepartmentIds,
+		&i.PrepareNodeKey,
+		&i.ReviewNodeKey,
+		&i.ApproveNodeKey,
+		&i.State,
+		&i.AlignmentLeaseUntil,
 		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }

@@ -39,6 +39,16 @@ func (s *Store) Deliverable(ctx context.Context, tenantID, tenderID, deliverable
 	return deliverable(row), err
 }
 
+func (s *Store) DeliverablesOfStage(ctx context.Context, tenantID, stageID uuid.UUID) ([]authoring.Deliverable, error) {
+	var rows []sqlcgen.Deliverable
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ListDeliverablesOfStage(ctx, sqlcgen.ListDeliverablesOfStageParams{TenantID: tenantID, StageID: stageID})
+		return e
+	})
+	return mapAll(rows, deliverable), err
+}
+
 func (s *Store) SectionCounts(ctx context.Context, tenantID, tenderID uuid.UUID, deliverables []uuid.UUID) (map[uuid.UUID]map[authoring.SectionState]int, error) {
 	var rows []sqlcgen.CountSectionsByDeliverableStateRow
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

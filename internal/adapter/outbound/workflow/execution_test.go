@@ -111,11 +111,13 @@ func TestInstanceRead(t *testing.T) {
 	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, tenant.String(), r.URL.Query().Get("tenant_id"))
 		internalCaller(t, r)
-		_, _ = w.Write([]byte(`{"id":"` + id.String() + `","status":"COMPLETED","record_version":9}`))
+		_, _ = w.Write([]byte(`{"id":"` + id.String() + `","status":"COMPLETED","record_version":9,
+			"tasks":[{"node_key":"Eng/Prep","status":"READY"},{"node_key":"Eng/Review","status":"COMPLETED"}]}`))
 	})
 	got, err := e.Instance(context.Background(), tenant, id)
 	require.NoError(t, err)
 	assert.True(t, got.Status.Ended())
+	assert.Equal(t, []string{"Eng/Prep"}, got.LiveNodes, "the live nodes are the open tasks' nodes (§6.2.3.11)")
 }
 
 func TestAnswerKinds(t *testing.T) {

@@ -1,0 +1,343 @@
+package authoring
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+)
+
+// Kinds of ReviewForced (§7.3.27).
+const (
+	KindForceBack       = "force_back"
+	KindReopen          = "reopen"
+	KindEngineInitiated = "engine_initiated"
+)
+
+// Forced is a Deliverable after a force route or an abandon, with the Section moves.
+type Forced struct {
+	Moved
+	Moves []authoring.SectionMove
+}
+
+// admin loads the Deliverable for a Tender Admin's workflow route on a Tender neither closed nor On hold.
+func (a *Authoring) admin(ctx context.Context, id identity.Identity, tenderID, deliverableID uuid.UUID) (authoring.Deliverable, error) {
+	if !id.HasRole(identity.RoleTenderAdmin) {
+		return authoring.Deliverable{}, errcode.New(errcode.RoleInsufficient, "")
+	}
+	t, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, true)
+	if err != nil {
+		return authoring.Deliverable{}, err
+	}
+	if err := workflowOpen(t); err != nil {
+		return authoring.Deliverable{}, err
+	}
+	return a.deliverable(ctx, id.TenantID, tenderID, deliverableID)
+}
+
+func (a *Authoring) instance(ctx context.Context, id identity.Identity, d authoring.Deliverable) (portlc.InstanceView, error) {
+	_, _, instance, err := a.d.Store.StageWorkflow(ctx, id.TenantID, d.StageID)
+	if err != nil {
+		return portlc.InstanceView{}, err
+	}
+	if instance == nil {
+		return portlc.InstanceView{}, errcode.New(errcode.WorkflowStepConflict, "the Stage has no workflow instance")
+	}
+	v, err := a.d.Steps.InstanceView(ctx, id, *instance)
+	if err != nil {
+		return v, stepError(err)
+	}
+	return v, nil
+}
+
+// liveTier is the highest tier of the Deliverable whose node is live, or 0.
+func liveTier(d authoring.Deliverable, live []string) authoring.Tier {
+	var held authoring.Tier
+	for _, n := range live {
+		if t := d.Nodes.TierOf(n); t > held {
+			held = t
+		}
+	}
+	return held
+}
+
+// ForceBack moves the workflow one completed step back and aligns the Deliverable and its Sections; Reopen does the
+// same from Approved and needs the prepare node live after it (§7.3.12).
+func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *write.Key, tenderID, deliverableID uuid.UUID, reason string, recordVersion int64, reopen bool) (Forced, bool, error) {
+	if res, done, err := a.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		return a.forcedReplay(ctx, id, tenderID, res, err)
+	}
+	d, err := a.admin(ctx, id, tenderID, deliverableID)
+	if err != nil {
+		return Forced{}, false, err
+	}
+	allowed := []authoring.DeliverableState{authoring.DeliverableInReview, authoring.DeliverableAwaitingApproval, authoring.DeliverableApproved}
+	if reopen {
+		allowed = []authoring.DeliverableState{authoring.DeliverableApproved}
+	}
+	if !slices.Contains(allowed, d.State) {
+		return Forced{}, false, errcode.New(errcode.DeliverableStateConflict, "")
+	}
+	view, err := a.instance(ctx, id, d)
+	if err != nil {
+		return Forced{}, false, err
+	}
+	entryID := a.newID()
+	text, err := write.EntryText(ctx, a.d.Crypto, id, entryID, map[string]string{"reason": reason})
+	if err != nil {
+		return Forced{}, false, err
+	}
+	kind := KindForceBack
+	if reopen {
+		kind = KindReopen
+	}
+	var held authoring.Tier
+	var out Forced
+	res, replayed, err := a.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
+		Lease: a.d.Lease,
+		Call: func(ctx context.Context, repeat bool) error {
+			if !repeat {
+				if err := a.d.Steps.ForceBack(ctx, id, view, "force-back-"+view.ID.String()+"-"+key.Value); err != nil {
+					if reopen {
+						return errcode.Wrap(errcode.ReopenNotPossible, "", err)
+					}
+					return stepError(err)
+				}
+			}
+			after, err := a.d.Steps.InstanceView(ctx, id, view.ID)
+			if err != nil {
+				return stepError(err)
+			}
+			held = liveTier(d, after.LiveNodes)
+			return nil
+		},
+		Effect: func(ctx context.Context) (idempotency.Result, error) {
+			to := authoring.LandingState(held)
+			if reopen && held != authoring.TierPrepare {
+				return idempotency.Result{Status: 409, Type: resultRefusal + errcode.ReopenNotPossible.Name(), ID: d.ID}, nil
+			}
+			if held == 0 || !authoring.LegalLanding(d.State, to) {
+				return a.misaligned(ctx, id, d, held)
+			}
+			var err error
+			out, err = a.align(ctx, id, d, recordVersion, held, kind, entryID, text)
+			return idempotency.Result{Status: 200, Type: resultDeliverable, ID: d.ID}, err
+		},
+	})
+	if err != nil {
+		return Forced{}, replayed, err
+	}
+	if replayed || res.Status != 200 {
+		return a.forcedReplay(ctx, id, tenderID, res, nil)
+	}
+	return out, false, nil
+}
+
+// misaligned stores DELIVERABLE_STEP_MISALIGNED as the key's answer with a force_back_unaligned record (§7.3.12 step 4).
+func (a *Authoring) misaligned(ctx context.Context, id identity.Identity, d authoring.Deliverable, held authoring.Tier) (idempotency.Result, error) {
+	err := a.d.Failures.Record(ctx, portlc.TerminalFailure{
+		ID: a.newID(), TenantID: id.TenantID, TenderID: &d.TenderID, Operation: OpForceBackUnaligned, SubjectID: &d.ID,
+		Inputs: map[string]any{"deliverable_id": d.ID, "state": string(d.State), "held_tier": int(held)}, Attempts: 1,
+		ErrorCode: errcode.DeliverableStepMisaligned.Name(), At: a.now(),
+	})
+	return idempotency.Result{Status: 409, Type: resultRefusal + errcode.DeliverableStepMisaligned.Name(), ID: d.ID}, err
+}
+
+func (a *Authoring) forcedReplay(ctx context.Context, id identity.Identity, tenderID uuid.UUID, res idempotency.Result, err error) (Forced, bool, error) {
+	if err != nil {
+		return Forced{}, false, err
+	}
+	if code, ok := cutRefusal(res.Type); ok {
+		c, _ := errcode.Lookup(code)
+		return Forced{}, true, errcode.New(c, "")
+	}
+	d, err := a.deliverable(ctx, id.TenantID, tenderID, res.ID)
+	return Forced{Moved: Moved{Deliverable: d}}, true, err
+}
+
+// align moves the Deliverable to the state of the held step and each Section to the tier below it, voids a rendered
+// artifact and appends ReviewForced with DeliverableMoved (§7.3.12 steps 6 to 8).
+func (a *Authoring) align(ctx context.Context, id identity.Identity, d authoring.Deliverable, recordVersion int64, held authoring.Tier,
+	kind string, entryID uuid.UUID, text *evidence.Text,
+) (Forced, error) {
+	actor := person(id)
+	if id.UserID == uuid.Nil {
+		actor = evidence.JobActor(id.RequestID)
+	}
+	if _, err := a.d.Tenders.Lock(ctx, id.TenantID, d.TenderID); err != nil {
+		return Forced{}, err
+	}
+	locked, err := a.d.Store.LockDeliverable(ctx, id.TenantID, d.TenderID, d.ID)
+	if err != nil {
+		return Forced{}, err
+	}
+	if recordVersion != 0 && locked.RecordVersion != recordVersion {
+		return Forced{}, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", locked.RecordVersion)
+	}
+	to := authoring.LandingState(held)
+	if !authoring.LegalLanding(locked.State, to) {
+		return Forced{}, errcode.New(errcode.DeliverableStepMisaligned, "")
+	}
+	sections, err := a.d.Store.LockSections(ctx, id.TenantID, d.ID)
+	if err != nil {
+		return Forced{}, err
+	}
+	moves := authoring.AlignSections(sections, held)
+	if err := a.applyMoves(ctx, sections, moves); err != nil {
+		return Forced{}, err
+	}
+	voided, err := a.d.Artifacts.Void(ctx, id.TenantID, d.TenderID, d.ID, kind, actor, id.RequestID)
+	if err != nil {
+		return Forced{}, err
+	}
+	payload := map[string]any{
+		"deliverable_id": d.ID, "kind": kind, "from_state": string(locked.State), "to_state": string(to), "moves": moveFacts(moves),
+	}
+	if text != nil {
+		payload["reason_hash"] = text.SHA256
+	}
+	if _, err := a.d.Evidence.Append(ctx, evidence.Draft{
+		ID: entryID, TenantID: id.TenantID, ChainKey: d.TenderID, OccurredAt: a.now(), EntryType: authoring.EntryReviewForced,
+		Actor: actor, Payload: payload, TraceID: id.RequestID, Text: text,
+	}); err != nil {
+		return Forced{}, err
+	}
+	cause := authoring.CauseForcedBack
+	if kind == KindReopen {
+		cause = authoring.CauseReopened
+	}
+	after, err := a.moveDeliverable(ctx, id, locked, to, cause, sectionIDs(moves))
+	return Forced{Moved: Moved{Deliverable: after, ArtifactVoided: voided}, Moves: moves}, err
+}
+
+func (a *Authoring) applyMoves(ctx context.Context, sections []authoring.Section, moves []authoring.SectionMove) error {
+	for _, m := range moves {
+		i := slices.IndexFunc(sections, func(s authoring.Section) bool { return s.ID == m.SectionID })
+		if i < 0 {
+			continue
+		}
+		if _, err := a.d.Store.MoveSection(ctx, sections[i], m.To, m.TierReached); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func moveFacts(moves []authoring.SectionMove) []any {
+	out := make([]any, 0, len(moves))
+	for _, m := range moves {
+		f := map[string]any{"section_id": m.SectionID.String(), "to_state": string(m.To), "tier_reached": int(m.TierReached)}
+		if m.From != nil {
+			f["from_state"] = string(*m.From)
+		}
+		if m.Action != "" && m.Action != "reset" {
+			f["action"] = m.Action
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+func sectionIDs(moves []authoring.SectionMove) []uuid.UUID {
+	out := make([]uuid.UUID, 0, len(moves))
+	for _, m := range moves {
+		if m.SectionID != uuid.Nil {
+			out = append(out, m.SectionID)
+		}
+	}
+	return out
+}
+
+// LiveNodes reads an instance as the service's system caller and returns its open tasks' nodes (§6.2.3.11).
+func (a *Authoring) LiveNodes(ctx context.Context, tenantID, instanceID uuid.UUID) ([]string, error) {
+	inst, err := a.d.Engine.Instance(ctx, tenantID, instanceID)
+	return inst.LiveNodes, err
+}
+
+// AlignFromEngine applies the alignment of §7.3.12 step 9 to the Deliverables of a Stage whose instance the engine
+// moved back, in the caller's transaction. A Deliverable already aligned changes nothing.
+func (a *Authoring) AlignFromEngine(ctx context.Context, tenantID, tenderID, stageID uuid.UUID, live []string, actor uuid.UUID) error {
+	deliverables, err := a.d.Store.LockOpenDeliverablesOfStage(ctx, tenantID, stageID)
+	if err != nil {
+		return err
+	}
+	approved, err := a.d.Store.ApprovedDeliverablesOfStage(ctx, tenantID, stageID)
+	if err != nil {
+		return err
+	}
+	id := identity.Identity{TenantID: tenantID, UserID: actor, RequestID: "wf_workflow"}
+	for _, d := range append(deliverables, approved...) {
+		held := liveTier(d, live)
+		if held == 0 || !authoring.LegalLanding(d.State, authoring.LandingState(held)) {
+			continue
+		}
+		if _, err := a.align(ctx, id, d, 0, held, KindEngineInitiated, a.newID(), nil); err != nil && !errors.Is(err, authoring.ErrNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
+const alignmentJob = "authoring_alignment"
+
+// AlignmentPass compares each claimed Deliverable with the live step of its instance and aligns one whose live step is
+// earlier than its state, as the engine-initiated alignment does (§7.3.26 item 7).
+func (a *Authoring) AlignmentPass(ctx context.Context, batch int, lease time.Duration) (int, error) {
+	refs, err := a.d.Store.ClaimAlignment(ctx, batch, lease)
+	if err != nil {
+		return 0, err
+	}
+	aligned := 0
+	for _, ref := range refs {
+		ok, err := a.alignOne(ctx, ref)
+		if err != nil {
+			return aligned, err
+		}
+		if ok {
+			aligned++
+		}
+	}
+	return aligned, nil
+}
+
+func (a *Authoring) alignOne(ctx context.Context, ref portauth.Ref) (bool, error) {
+	var d authoring.Deliverable
+	var instance *uuid.UUID
+	err := a.d.Tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
+		var err error
+		if d, err = a.d.Store.DeliverableByID(ctx, ref.TenantID, ref.ID); err != nil {
+			return err
+		}
+		_, _, instance, err = a.d.Store.StageWorkflow(ctx, ref.TenantID, d.StageID)
+		return err
+	})
+	if err != nil || instance == nil {
+		return false, err
+	}
+	live, err := a.LiveNodes(ctx, ref.TenantID, *instance)
+	if err != nil {
+		return false, nil //nolint:nilerr // an unreadable instance leaves the Deliverable for the next run
+	}
+	held := liveTier(d, live)
+	if held == 0 || !authoring.LegalLanding(d.State, authoring.LandingState(held)) {
+		return false, nil
+	}
+	id := identity.Identity{TenantID: ref.TenantID, RequestID: alignmentJob}
+	err = a.d.Tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
+		_, err := a.align(ctx, id, d, 0, held, KindEngineInitiated, a.newID(), nil)
+		return err
+	})
+	return err == nil, err
+}

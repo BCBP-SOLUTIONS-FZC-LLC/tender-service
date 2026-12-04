@@ -30,14 +30,21 @@ func NewExecution(p *peer.Client, read, write, dashboard time.Duration) *Executi
 }
 
 type instanceJSON struct {
-	ID            uuid.UUID `json:"id"`
-	BusinessKey   string    `json:"business_key"`
-	Status        string    `json:"status"`
-	RecordVersion int64     `json:"record_version"`
+	ID            uuid.UUID  `json:"id"`
+	BusinessKey   string     `json:"business_key"`
+	Status        string     `json:"status"`
+	RecordVersion int64      `json:"record_version"`
+	Tasks         []taskJSON `json:"tasks"`
 }
 
 func (j instanceJSON) instance() portlc.Instance {
-	return portlc.Instance{ID: j.ID, BusinessKey: j.BusinessKey, Status: lifecycle.InstanceStatus(j.Status), RecordVersion: j.RecordVersion}
+	inst := portlc.Instance{ID: j.ID, BusinessKey: j.BusinessKey, Status: lifecycle.InstanceStatus(j.Status), RecordVersion: j.RecordVersion}
+	for _, t := range j.Tasks {
+		if t.open() {
+			inst.LiveNodes = append(inst.LiveNodes, t.NodeKey)
+		}
+	}
+	return inst
 }
 
 // Start sends the start as the person who started the Stage, the same caller on every retry (§7.1.0 Peer identity item 2).

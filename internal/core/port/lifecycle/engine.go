@@ -17,6 +17,8 @@ type Instance struct {
 	BusinessKey   string
 	Status        lifecycle.InstanceStatus
 	RecordVersion int64
+	// LiveNodes are the nodes of the instance's open tasks, when the read returns its tasks.
+	LiveNodes []string
 }
 
 type StartRequest struct {
