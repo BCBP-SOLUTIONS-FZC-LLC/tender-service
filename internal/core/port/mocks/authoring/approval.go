@@ -45,11 +45,12 @@ func (m *MockApprovalHandoff) EXPECT() *MockApprovalHandoffMockRecorder {
 }
 
 // Approved mocks base method.
-func (m *MockApprovalHandoff) Approved(ctx context.Context, id identity.Identity, d authoring.Deliverable) error {
+func (m *MockApprovalHandoff) Approved(ctx context.Context, id identity.Identity, d authoring.Deliverable) ([]uuid.UUID, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Approved", ctx, id, d)
-	ret0, _ := ret[0].(error)
-	return ret0
+	ret0, _ := ret[0].([]uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
 // Approved indicates an expected call of Approved.

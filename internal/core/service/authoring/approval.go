@@ -63,17 +63,17 @@ func (a *Authoring) TwoPersonViolation(ctx context.Context, tenantID uuid.UUID, 
 	return false, nil
 }
 
-func (a *Authoring) Approved(ctx context.Context, id identity.Identity, d authoring.Deliverable) error {
+func (a *Authoring) Approved(ctx context.Context, id identity.Identity, d authoring.Deliverable) ([]uuid.UUID, error) {
 	locked, err := a.d.Store.LockDeliverable(ctx, id.TenantID, d.TenderID, d.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if locked.State != authoring.DeliverableAwaitingApproval {
-		return errcode.New(errcode.DeliverableNotAwaitingApproval, "")
+		return nil, errcode.New(errcode.DeliverableNotAwaitingApproval, "")
 	}
 	locks, err := a.d.Store.LockSections(ctx, id.TenantID, d.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var moved []uuid.UUID
 	for _, s := range locks {
@@ -81,20 +81,20 @@ func (a *Authoring) Approved(ctx context.Context, id identity.Identity, d author
 			continue
 		}
 		if err := reviewable(s, authoring.TierApprove); err != nil || s.CurrentContentVersionID == nil {
-			return errcode.New(errcode.SectionStateConflict, "")
+			return nil, errcode.New(errcode.SectionStateConflict, "")
 		}
 		o, err := a.insertOutcome(ctx, id, s, *s.CurrentContentVersionID, authoring.TierApprove, true, nil)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if s, err = a.d.Store.MoveSection(ctx, s, authoring.SectionApproved, authoring.TierApprove); err != nil {
-			return err
+			return nil, err
 		}
 		if _, err := a.append(ctx, id, d.TenderID, authoring.EntryReviewRecorded, authoring.ReviewedFacts(o, nil, s)); err != nil {
-			return err
+			return nil, err
 		}
 		moved = append(moved, s.ID)
 	}
 	_, err = a.moveDeliverable(ctx, id, locked, authoring.DeliverableApproved, authoring.CauseApproved, moved)
-	return err
+	return moved, err
 }

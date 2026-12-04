@@ -16,6 +16,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
@@ -127,7 +128,7 @@ func newDecisionEnv(t *testing.T, approvals string) *decisionEnv {
 	e.svc = svcseal.NewDecisions(svcseal.DecisionDeps{
 		Grants: grants,
 		Tx:     tx, Store: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: noRoles{}, Engine: e.engine,
-		Steps: e.engine, Failures: svclc.NewRecorder(store, pgevidence.NewLog(), "sealing"),
+		Steps: e.engine, Failures: svclc.NewRecorder(store, pgevidence.NewLog(), "sealing"), Cited: pgdoc.NewStore(pool),
 		Entitlements: ents, Profiles: profiles, Sealer: svcseal.NewSealer(e.keys, decisionStamps{}), Crypto: openCrypto{},
 		Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: writes, Lease: 10 * time.Second,
 	})
@@ -373,4 +374,15 @@ func TestIntakeRejection(t *testing.T) {
 	assert.Equal(t, "not_our_sector", page[0].Inputs["reason_category"])
 	require.NoError(t, e.svc.Reject(e.ctx, e.id, &write.Key{Value: "r1", Fingerprint: "r1"}, e.tender, "Out of scope.", new("not_our_sector")),
 		"a repeated key replays")
+}
+
+func TestSealedDecisionMarksTheDocumentVersionsItCites(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	cited, other := insertDocumentVersion(t, e.id.TenantID, e.tender), insertDocumentVersion(t, e.id.TenantID, e.tender)
+
+	_, _, err := e.take("withdraw", svcseal.TakeInput{Kind: sealing.KindWithdraw, Outcome: "withdraw", InputRefs: []svcseal.InputRef{
+		{Kind: "document_version", ID: cited}, {Kind: "key_information_version", ID: other}}})
+	require.NoError(t, err)
+	assert.True(t, documentCited(t, cited), "a sealed decision marks the document versions its inputs name (§7.4.2 step 20)")
+	assert.False(t, documentCited(t, other), "an input of another kind names no document version")
 }

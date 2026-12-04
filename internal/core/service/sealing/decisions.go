@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"math/big"
 	"regexp"
@@ -24,6 +25,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
@@ -34,6 +36,8 @@ const (
 	resultDecision  = "decision"
 	roleTenderAdmin = "tender_admin"
 	rationaleMax    = 10000
+	// inputKindDocumentVersion is the input_refs kind that names a document version.
+	inputKindDocumentVersion = "document_version"
 )
 
 var reasonCategory = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
@@ -49,6 +53,7 @@ type DecisionDeps struct {
 	Roles        portauth.RoledDeliverables
 	Engine       portlc.WorkflowEngine
 	Steps        portlc.StepActions
+	Cited        portdoc.CitedMarker
 	Failures     portlc.FailureRecorder
 	Entitlements port.EntitlementSource
 	Grants       port.Grants
@@ -576,11 +581,34 @@ func (s *Decisions) commit(ctx context.Context, id identity.Identity, rec sealin
 			OfferValidUntil: dr.validUntil}); err != nil {
 			return idempotency.Result{}, err
 		}
+		if err := s.d.Cited.MarkCited(ctx, id.TenantID, citedDocuments(rec.Inputs)); err != nil {
+			return idempotency.Result{}, err
+		}
 	}
 	if err := s.d.Outbox.Enqueue(ctx, recordedEvent(rec, e.Seq, s.now())); err != nil {
 		return idempotency.Result{}, err
 	}
 	return idempotency.Result{Status: 201, Type: resultDecision, ID: rec.ID}, nil
+}
+
+// citedDocuments are the document versions a decision's inputs name (§7.4.2 step 20). The inputs are typed when the
+// decision is taken and decoded when an approval seals it, so both forms are read through JSON.
+func citedDocuments(inputs map[string]any) []uuid.UUID {
+	raw, err := json.Marshal(inputs["input_refs"])
+	if err != nil {
+		return nil
+	}
+	var refs []InputRef
+	if json.Unmarshal(raw, &refs) != nil {
+		return nil
+	}
+	var out []uuid.UUID
+	for _, r := range refs {
+		if r.Kind == inputKindDocumentVersion {
+			out = append(out, r.ID)
+		}
+	}
+	return out
 }
 
 // recordedEvent is TenderDecisionRecorded (§6.2.4.1).

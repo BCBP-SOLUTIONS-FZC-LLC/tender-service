@@ -26,6 +26,6 @@ type ApprovalHandoff interface {
 	TwoPersonViolation(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable, approver uuid.UUID) (bool, error)
 	// Approved records a tier 3 approve outcome for each Section that declares tier 3, moves those Sections and the
 	// Deliverable to Approved, and appends the entries, in the caller's transaction after its Tender lock (§7.3.10
-	// step 3).
-	Approved(ctx context.Context, id identity.Identity, d authoring.Deliverable) error
+	// step 3). It answers the ids of the Sections it moved.
+	Approved(ctx context.Context, id identity.Identity, d authoring.Deliverable) ([]uuid.UUID, error)
 }

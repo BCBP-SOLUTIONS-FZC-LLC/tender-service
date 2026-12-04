@@ -55,6 +55,7 @@ type ArtifactDeps struct {
 	Evidence    port.EvidenceLog
 	Outbox      port.Outbox
 	Writes      *write.Runner
+	Idempotency port.IdempotencyStore
 	Limiter     *ratelimit.Limiter
 	RenderLimit ratelimit.Limit
 	LockYears   int

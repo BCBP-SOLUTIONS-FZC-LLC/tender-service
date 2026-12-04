@@ -31,7 +31,8 @@ func TestRoutesAreDeployedSpecOperations(t *testing.T) {
 
 func TestFreshAuthenticationRoutes(t *testing.T) {
 	for _, rt := range Routes(Services{}).User {
-		want := rt.Method == "POST" && (rt.Path == "/tenders/:tender_id/decisions" || rt.Path == "/tenders/:tender_id/decisions/:decision_id/approvals")
+		want := rt.Method == "POST" && (rt.Path == "/tenders/:tender_id/decisions" || rt.Path == "/tenders/:tender_id/decisions/:decision_id/approvals" ||
+			rt.Path == "/tenders/:tender_id/deliverables/:deliverable_id/approval")
 		assert.Equal(t, want, rt.FreshAuth, "%s %s (§12.8 rule 1)", rt.Method, rt.Path)
 	}
 }

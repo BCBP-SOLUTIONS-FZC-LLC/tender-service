@@ -37,6 +37,12 @@ SET response_status = sqlc.arg(response_status), result_type = sqlc.narg(result_
 WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key)
   AND response_status IS NULL;
 
+-- name: SetIdempotencyKeyPending :exec
+-- A call-then-commit request names the row it acts on at its claim, so a reconciler can find the request when it dies
+-- after its peer call (§7.4.13 step 4).
+UPDATE idempotency_key SET result_type = sqlc.arg(result_type), result_id = sqlc.arg(result_id)
+WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key) AND response_status IS NULL;
+
 -- name: ReleaseIdempotencyKey :exec
 -- A refused call-then-commit effect gives its key back, so a retry runs from the start (§7.4.2 step 18, §7.4.4 step 6).
 DELETE FROM idempotency_key

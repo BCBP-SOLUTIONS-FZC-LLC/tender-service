@@ -217,3 +217,17 @@ func TestWaitingOnMePagesByTakenTimeAndSlot(t *testing.T) {
 	assert.Nil(t, next)
 	assert.ElementsMatch(t, []uuid.UUID{d.Slots[0].ID, d.Slots[1].ID}, []uuid.UUID{first[0].SlotID, second[0].SlotID})
 }
+
+func TestTheLastApprovalMarksTheCitedDocumentVersions(t *testing.T) {
+	e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
+	cited := insertDocumentVersion(t, e.id.TenantID, e.tender)
+	d, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", InputRefs: []svcseal.InputRef{{Kind: "document_version", ID: cited}}})
+	require.NoError(t, err)
+	require.Equal(t, sealing.DecisionAwaiting, d.State)
+	assert.False(t, documentCited(t, cited), "an awaiting decision cites nothing yet")
+
+	got, err := e.approve(e.approver(nil, identity.LevelApprover), "cite", d, nil)
+	require.NoError(t, err)
+	require.Equal(t, sealing.DecisionSealed, got.State)
+	assert.True(t, documentCited(t, cited), "the seal marks the cited versions (§7.4.6 step 12)")
+}

@@ -4,6 +4,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -24,6 +25,7 @@ func (h *artifactHandlers) routes() []web.Route {
 	return []web.Route{
 		{Method: http.MethodGet, Path: deliverable + "/artifacts", Phase: 1, Handlers: []gin.HandlerFunc{h.list}},
 		{Method: http.MethodPost, Path: deliverable + "/artifacts", Phase: 1, Handlers: []gin.HandlerFunc{h.render}},
+		{Method: http.MethodPost, Path: deliverable + "/approval", Phase: 1, FreshAuth: true, Handlers: []gin.HandlerFunc{h.approve}},
 		{Method: http.MethodGet, Path: deliverable + "/approval-checks", Phase: 1, Handlers: []gin.HandlerFunc{h.checks}},
 		{Method: http.MethodGet, Path: "/tenders/:tender_id/artifacts/:artifact_id", Phase: 1, Handlers: []gin.HandlerFunc{h.get}},
 		{Method: http.MethodGet, Path: "/tenders/:tender_id/artifacts/:artifact_id/content", Phase: 1, Handlers: []gin.HandlerFunc{h.content}},
@@ -122,6 +124,60 @@ func (h *artifactHandlers) content(c *gin.Context) {
 	c.Header("Content-Type", out.MediaType)
 	c.Status(http.StatusOK)
 	_, _ = io.Copy(c.Writer, out.Body)
+}
+
+var hashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func (h *artifactHandlers) approve(c *gin.Context) {
+	ids, ok := pathIDs(c, "tender_id", "deliverable_id")
+	if !ok {
+		return
+	}
+	body, err := web.ReadBody(c)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	key, err := web.IdempotencyKey(c, body)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	var req struct {
+		ArtifactID   *uuid.UUID `json:"artifact_id"`
+		RenderedHash *string    `json:"rendered_hash"`
+		Outcome      *string    `json:"outcome"`
+	}
+	if err := web.DecodeJSON(body, &req); err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	var bad []*errcode.FieldError
+	if req.ArtifactID == nil {
+		bad = append(bad, &errcode.FieldError{Field: "artifact_id", Message: "is required"})
+	}
+	if req.RenderedHash == nil || !hashPattern.MatchString(*req.RenderedHash) {
+		bad = append(bad, &errcode.FieldError{Field: "rendered_hash", Message: "is required, 64 lower-case hex digits"})
+	}
+	bad = append(bad, web.Optional("outcome", req.Outcome, 32))
+	if err := web.Fields(bad...); err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	in := svcseal.ApproveInput{ArtifactID: *req.ArtifactID, RenderedHash: *req.RenderedHash}
+	if req.Outcome != nil {
+		in.Outcome = *req.Outcome
+	}
+	got, _, err := h.svc.Approve(c.Request.Context(), web.Caller(c), key, ids[0], ids[1], in)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	a := got.Artifact
+	c.JSON(http.StatusOK, gin.H{
+		"artifact_id": a.ID, "state": a.State, "sealed_hash": a.SealedHash, "sealed_at": web.Time(a.SealedAt), "auth_time": web.Time(a.AuthTime),
+		"checks": checksJSON(got.Checks),
+	})
 }
 
 func (h *artifactHandlers) checks(c *gin.Context) {

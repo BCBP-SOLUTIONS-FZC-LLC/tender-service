@@ -115,6 +115,22 @@ func (s *Store) Complete(ctx context.Context, tenantID uuid.UUID, key string, r 
 	return nil
 }
 
+// SetPending names the row an in-flight request acts on, in the caller's transaction.
+func (s *Store) SetPending(ctx context.Context, tenantID uuid.UUID, key, resultType string, resultID uuid.UUID) error {
+	tx, ok := postgres.TxFrom(ctx)
+	if !ok {
+		return postgres.ErrNoTx
+	}
+	err := sqlcgen.New(tx).SetIdempotencyKeyPending(ctx, sqlcgen.SetIdempotencyKeyPendingParams{
+		ResultType: pgtype.Text{String: resultType, Valid: true}, ResultID: pgtype.UUID{Bytes: resultID, Valid: true},
+		TenantID: tenantID, IdempotencyKey: key,
+	})
+	if err != nil {
+		return fmt.Errorf("name idempotency key row: %w", err)
+	}
+	return nil
+}
+
 // Release deletes a key that has no result, in the caller's transaction.
 func (s *Store) Release(ctx context.Context, tenantID uuid.UUID, key string) error {
 	tx, ok := postgres.TxFrom(ctx)

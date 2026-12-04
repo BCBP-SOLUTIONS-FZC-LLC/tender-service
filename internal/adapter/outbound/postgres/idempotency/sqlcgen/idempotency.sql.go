@@ -183,6 +183,30 @@ func (q *Queries) ReleaseIdempotencyKey(ctx context.Context, arg ReleaseIdempote
 	return err
 }
 
+const setIdempotencyKeyPending = `-- name: SetIdempotencyKeyPending :exec
+UPDATE idempotency_key SET result_type = $1, result_id = $2
+WHERE tenant_id = $3 AND idempotency_key = $4 AND response_status IS NULL
+`
+
+type SetIdempotencyKeyPendingParams struct {
+	ResultType     pgtype.Text `db:"result_type"`
+	ResultID       pgtype.UUID `db:"result_id"`
+	TenantID       uuid.UUID   `db:"tenant_id"`
+	IdempotencyKey string      `db:"idempotency_key"`
+}
+
+// A call-then-commit request names the row it acts on at its claim, so a reconciler can find the request when it dies
+// after its peer call (§7.4.13 step 4).
+func (q *Queries) SetIdempotencyKeyPending(ctx context.Context, arg SetIdempotencyKeyPendingParams) error {
+	_, err := q.db.Exec(ctx, setIdempotencyKeyPending,
+		arg.ResultType,
+		arg.ResultID,
+		arg.TenantID,
+		arg.IdempotencyKey,
+	)
+	return err
+}
+
 const takeOverIdempotencyKey = `-- name: TakeOverIdempotencyKey :exec
 UPDATE idempotency_key SET lease_until = $1
 WHERE tenant_id = $2 AND idempotency_key = $3

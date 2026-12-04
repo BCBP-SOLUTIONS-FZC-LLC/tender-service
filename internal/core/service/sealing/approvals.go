@@ -284,6 +284,9 @@ func (s *Decisions) commitApproval(ctx context.Context, id identity.Identity, a 
 	if err != nil {
 		return idempotency.Result{}, err
 	}
+	if err := s.d.Cited.MarkCited(ctx, id.TenantID, citedDocuments(sealed.Inputs)); err != nil {
+		return idempotency.Result{}, err
+	}
 	return result, s.d.Outbox.Enqueue(ctx, recordedEvent(sealed, e.Seq, s.now()))
 }
 

@@ -2,6 +2,7 @@ package sealing
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -31,6 +32,8 @@ func TestArtifactRouteRefusals(t *testing.T) {
 		{"render without a key", "IDEMPOTENCY_KEY_REQUIRED", h.render, []gin.Param{tender, deliverable}, "", false},
 		{"render on a malformed Tender", "TENDER_NOT_FOUND", h.render, []gin.Param{{Key: "tender_id", Value: "x"}, deliverable}, "", true},
 		{"checks on a malformed Deliverable", "DELIVERABLE_NOT_FOUND", h.checks, []gin.Param{tender, {Key: "deliverable_id", Value: "x"}}, "", false},
+		{"approve without a key", "IDEMPOTENCY_KEY_REQUIRED", h.approve, []gin.Param{tender, deliverable}, "", false},
+		{"approve on a malformed Deliverable", "DELIVERABLE_NOT_FOUND", h.approve, []gin.Param{tender, {Key: "deliverable_id", Value: "x"}}, "", true},
 		{"get a malformed artifact", "ARTIFACT_NOT_FOUND", h.get, []gin.Param{tender, {Key: "artifact_id", Value: "x"}}, "", false},
 		{"download a malformed artifact", "ARTIFACT_NOT_FOUND", h.content, []gin.Param{tender, {Key: "artifact_id", Value: "x"}}, "", false},
 	}
@@ -58,4 +61,24 @@ func TestChecksJSONListsEveryCheck(t *testing.T) {
 	assert.Equal(t, true, got["is_compiled_offer"])
 	assert.Len(t, got["outstanding_returnables"], 1)
 	assert.Equal(t, []struct{}{}, got["stale_pricing"], "phase 2 checks answer empty lists")
+}
+
+func TestApproveRequestRefusals(t *testing.T) {
+	h := &artifactHandlers{}
+	args := []gin.Param{{Key: "tender_id", Value: uuid.NewString()}, {Key: "deliverable_id", Value: uuid.NewString()}}
+	hash := strings.Repeat("a", 64)
+	tests := map[string]string{
+		"no body fields":          `{}`,
+		"no artifact":             `{"rendered_hash":"` + hash + `"}`,
+		"a short hash":            `{"artifact_id":"` + uuid.NewString() + `","rendered_hash":"abc"}`,
+		"an upper-case hash":      `{"artifact_id":"` + uuid.NewString() + `","rendered_hash":"` + strings.ToUpper(hash) + `"}`,
+		"an outcome over 32":      `{"artifact_id":"` + uuid.NewString() + `","rendered_hash":"` + hash + `","outcome":"` + strings.Repeat("o", 33) + `"}`,
+		"a malformed artifact id": `{"artifact_id":"x","rendered_hash":"` + hash + `"}`,
+	}
+	for name, body := range tests {
+		t.Run(name, func(t *testing.T) {
+			w := call(h.approve, http.MethodPost, "", body, true, args...)
+			assert.Equal(t, "VALIDATION_FAILED", code(w), w.Body.String())
+		})
+	}
 }
