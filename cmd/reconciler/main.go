@@ -46,7 +46,7 @@ var jobs = map[string]Job{
 	"retention_purge":           {Phase: 1, Run: retentionPurge},
 	"pruning":                   {Phase: 1, Run: pruning},
 	"partition_maintenance":     {Phase: 1},
-	"restore_reconciliation":    {Phase: 1},
+	"restore_reconciliation":    {Phase: 1, Run: restoreReconciliation},
 	"company_copy_resync":       {Phase: 2},
 	"erasure":                   {Phase: 2},
 	"subject_access":            {Phase: 2},

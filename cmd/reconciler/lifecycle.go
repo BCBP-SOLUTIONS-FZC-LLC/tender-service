@@ -2,9 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"os"
+	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/engine"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
@@ -68,4 +73,32 @@ func retentionPurge(ctx context.Context, cfg *config.Config, m port.Metrics, log
 		postgres.NewOutbox(), log, int(cfg.Database.ReconcilerBatch)).RunOnce(ctx)
 	log.Info("retention purge finished", map[string]any{"job": "retention_purge", "purged": n})
 	return n, err
+}
+
+// restorePointVar names the time the restore runbook restored the database to, in RFC 3339.
+const restorePointVar = "RESTORE_POINT"
+
+// restoreReconciliation reconciles the tenants written after the restore point (§20.6). The runbook starts it once
+// with RESTORE_POINT set, while RESTORE_HOLD holds the service.
+func restoreReconciliation(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
+	raw := os.Getenv(restorePointVar)
+	if raw == "" {
+		return 0, errors.New(restorePointVar + " is required")
+	}
+	point, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", restorePointVar, err)
+	}
+	pool, err := postgres.Open(ctx, postgres.PoolSpec{
+		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
+	}, cfg.Database, log)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = pool.DrainAndClose(context.Background()) }()
+	store := pglc.NewStore(pool)
+	reports, err := svclc.NewRestore(postgres.NewTransactor(pool), store, store, engine.Client(cfg), pgevidence.NewLog().WithMetrics(m), log,
+		int(cfg.Database.ReconcilerBatch)).RunOnce(ctx, point)
+	log.Info("restore reconciliation finished", map[string]any{"job": "restore_reconciliation", "tenants": len(reports)})
+	return len(reports), err
 }
