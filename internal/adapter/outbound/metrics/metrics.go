@@ -35,6 +35,7 @@ type Metrics struct {
 	lastSuccess, lastOutcome, lastItems, lastDuration, lastTick, backlog                *gincommon.GaugeVec
 	interval, staleAfter                                                                *gincommon.GaugeVec
 	loops                                                                               bool
+	durability                                                                          *durabilityGauges
 
 	mu    sync.Mutex
 	types map[string]bool
@@ -98,6 +99,10 @@ func New(reg gincommon.Registerer, jobLabel string) (*Metrics, error) {
 		m.lastTick, err = reuse(gincommon.NewGaugeVec(reg, "tender_management_tender_service_loop_last_tick_timestamp_seconds", "Time of the loop's last tick.", jobLabels...))
 		add(err)
 		m.backlog, err = reuse(gincommon.NewGaugeVec(reg, "tender_management_tender_service_loop_backlog", "1 when the latest pass left due items.", jobLabels...))
+		add(err)
+	}
+	if !m.loops {
+		m.durability, err = newDurabilityGauges(reg)
 		add(err)
 	}
 	return m, errors.Join(errs...)

@@ -122,6 +122,31 @@ func (q *Queries) ClaimDecisionSteps(ctx context.Context, arg ClaimDecisionSteps
 	return items, nil
 }
 
+const claimDurabilityShardTenants = `-- name: ClaimDurabilityShardTenants :many
+SELECT tenant_id::uuid AS tenant_id FROM claim_durability_shard_tenants($1::int)
+`
+
+// The tenants of the run's shard that hold a sealed or unattached artifact (§7.4.14 step 9).
+func (q *Queries) ClaimDurabilityShardTenants(ctx context.Context, shard int32) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, claimDurabilityShardTenants, shard)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var tenant_id uuid.UUID
+		if err := rows.Scan(&tenant_id); err != nil {
+			return nil, err
+		}
+		items = append(items, tenant_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countDecisionsWaitingOnMe = `-- name: CountDecisionsWaitingOnMe :one
 SELECT count(*) AS waiting
 FROM decision_approval da
@@ -1420,7 +1445,7 @@ SELECT id, sealed_object_key, sealed_hash
 FROM artifact
 WHERE tenant_id = $1 AND state IN ('sealed', 'unattached')
   AND (('x' || substr(encode(sha256(id::text::bytea), 'hex'), 1, 8))::bit(32)::bigint % 364)
-      = (extract(doy FROM now())::int % 364)
+      = (extract(doy FROM now() AT TIME ZONE 'UTC')::int % 364)
   AND ($2::uuid IS NULL OR id > $2::uuid)
 ORDER BY id
 LIMIT $3
@@ -1454,6 +1479,45 @@ func (q *Queries) ListArtifactsDueForRehash(ctx context.Context, arg ListArtifac
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listArtifactsWithoutEntry = `-- name: ListArtifactsWithoutEntry :many
+SELECT a.id
+FROM artifact a
+JOIN deliverable d ON d.tenant_id = a.tenant_id AND d.id = a.deliverable_id
+WHERE a.tenant_id = $1 AND a.id = ANY($2::text[]::uuid[]) AND a.state IN ('sealed', 'unattached')
+  AND NOT EXISTS (
+    SELECT 1 FROM evidence_log e
+    WHERE e.tenant_id = a.tenant_id AND e.chain_key = d.tender_id
+      AND e.entry_type = CASE a.state WHEN 'sealed' THEN 'ArtifactSealed' ELSE 'ApprovalAttemptUnattached' END
+      AND e.payload ->> 'artifact_id' = a.id::text)
+`
+
+type ListArtifactsWithoutEntryParams struct {
+	TenantID    uuid.UUID `db:"tenant_id"`
+	ArtifactIds []string  `db:"artifact_ids"`
+}
+
+// The artifacts of the page that the Tender's chain holds no entry for: ArtifactSealed for a sealed artifact and
+// ApprovalAttemptUnattached for an unattached one (§7.4.14 step 11).
+func (q *Queries) ListArtifactsWithoutEntry(ctx context.Context, arg ListArtifactsWithoutEntryParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listArtifactsWithoutEntry, arg.TenantID, arg.ArtifactIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1938,6 +2002,47 @@ func (q *Queries) ListDecisionsWaitingOnMe(ctx context.Context, arg ListDecision
 	return items, nil
 }
 
+const listObjectsWithoutEntry = `-- name: ListObjectsWithoutEntry :many
+SELECT x.id::uuid AS id
+FROM unnest($1::text[]::uuid[]) AS x(id)
+LEFT JOIN artifact a ON a.tenant_id = $2 AND a.id = x.id
+LEFT JOIN deliverable d ON d.tenant_id = a.tenant_id AND d.id = a.deliverable_id
+LEFT JOIN submission_record r ON r.tenant_id = $2 AND r.id = x.id
+WHERE NOT EXISTS (
+  SELECT 1 FROM evidence_log e
+  WHERE e.tenant_id = $2 AND e.chain_key = COALESCE(d.tender_id, r.tender_id)
+    AND e.entry_type IN ('ArtifactSealed', 'ApprovalAttemptUnattached', 'SubmissionRecorded', 'SubmissionCorrected')
+    AND COALESCE(e.payload ->> 'artifact_id', e.payload ->> 'submission_id') = x.id::text)
+`
+
+type ListObjectsWithoutEntryParams struct {
+	ObjectIds []string  `db:"object_ids"`
+	TenantID  uuid.UUID `db:"tenant_id"`
+}
+
+// The ids of listed sealed objects that no evidence entry records: the Tender's chain, found through the artifact's
+// Deliverable or the Submission record, holds no ArtifactSealed, ApprovalAttemptUnattached, SubmissionRecorded or
+// SubmissionCorrected entry for the id. An object no row names has no chain and is kept. Reads no idempotency row.
+func (q *Queries) ListObjectsWithoutEntry(ctx context.Context, arg ListObjectsWithoutEntryParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listObjectsWithoutEntry, arg.ObjectIds, arg.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOutcomesForClient = `-- name: ListOutcomesForClient :many
 SELECT tender_id, final_state, closed_on, reason_category, estimated_value, awarded_value, currency
 FROM tender_outcome
@@ -2053,6 +2158,39 @@ func (q *Queries) ListProposedVendorIssuesForTender(ctx context.Context, arg Lis
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPurgedTenders = `-- name: ListPurgedTenders :many
+SELECT DISTINCT (p.payload ->> 'tender_id')::uuid AS tender_id
+FROM evidence_log p
+WHERE p.tenant_id = $1 AND p.chain_key = $1 AND p.entry_type = 'TenderPurged'
+  AND p.payload ->> 'tender_id' = ANY($2::text[])
+`
+
+type ListPurgedTendersParams struct {
+	TenantID  uuid.UUID `db:"tenant_id"`
+	TenderIds []string  `db:"tender_ids"`
+}
+
+// Of the Tenders an object's metadata names, those with a TenderPurged entry in the tenant chain (§7.4.14 step 13).
+func (q *Queries) ListPurgedTenders(ctx context.Context, arg ListPurgedTendersParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listPurgedTenders, arg.TenantID, arg.TenderIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var tender_id uuid.UUID
+		if err := rows.Scan(&tender_id); err != nil {
+			return nil, err
+		}
+		items = append(items, tender_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -2265,52 +2403,6 @@ func (q *Queries) ListSealedArtifactsForDurabilityCheck(ctx context.Context, arg
 			return nil, err
 		}
 		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listSealedObjectsWithoutEntry = `-- name: ListSealedObjectsWithoutEntry :many
-SELECT x.id
-FROM unnest($1::text[]::uuid[]) WITH ORDINALITY AS x(id, n)
-JOIN unnest($2::text[]::uuid[]) WITH ORDINALITY AS xt(tender_id, n) ON xt.n = x.n
-LEFT JOIN artifact a ON a.tenant_id = $3 AND a.id = x.id
-LEFT JOIN submission_record r ON r.tenant_id = $3 AND r.id = x.id
-WHERE NOT EXISTS (
-  SELECT 1 FROM evidence_log p
-  WHERE p.tenant_id = $3 AND p.chain_key = $3
-    AND p.entry_type = 'TenderPurged' AND p.payload ->> 'tender_id' = xt.tender_id::text)
-AND NOT EXISTS (
-  SELECT 1 FROM evidence_log e
-  WHERE e.tenant_id = $3 AND e.chain_key = COALESCE(a.tender_id, r.tender_id)
-    AND e.entry_type IN ('ArtifactSealed', 'ApprovalAttemptUnattached', 'SubmissionRecorded')
-    AND COALESCE(e.payload ->> 'artifact_id', e.payload ->> 'submission_id') = x.id::text)
-`
-
-type ListSealedObjectsWithoutEntryParams struct {
-	ObjectIds       []string  `db:"object_ids"`
-	ObjectTenderIds []string  `db:"object_tender_ids"`
-	TenantID        uuid.UUID `db:"tenant_id"`
-}
-
-// The durability reconciler's orphan count for one tenant. Of the ids of the objects listed under the sealed prefixes and
-// older than 24 hours, with the Tender id each object's metadata names, the ones with no evidence entry that records the
-// seal. Objects of a Tender with a TenderPurged entry in the tenant chain are left out. Reads no idempotency row.
-func (q *Queries) ListSealedObjectsWithoutEntry(ctx context.Context, arg ListSealedObjectsWithoutEntryParams) ([]interface{}, error) {
-	rows, err := q.db.Query(ctx, listSealedObjectsWithoutEntry, arg.ObjectIds, arg.ObjectTenderIds, arg.TenantID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []interface{}{}
-	for rows.Next() {
-		var id interface{}
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

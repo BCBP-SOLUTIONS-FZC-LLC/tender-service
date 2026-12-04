@@ -274,3 +274,41 @@ func (mr *MockSealedObjectsMockRecorder) PutSealed(ctx, key, body, retainUntil, 
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PutSealed", reflect.TypeOf((*MockSealedObjects)(nil).PutSealed), ctx, key, body, retainUntil, metadata)
 }
+
+// MockSealedListing is a mock of SealedListing interface.
+type MockSealedListing struct {
+	ctrl     *gomock.Controller
+	recorder *MockSealedListingMockRecorder
+	isgomock struct{}
+}
+
+// MockSealedListingMockRecorder is the mock recorder for MockSealedListing.
+type MockSealedListingMockRecorder struct {
+	mock *MockSealedListing
+}
+
+// NewMockSealedListing creates a new mock instance.
+func NewMockSealedListing(ctrl *gomock.Controller) *MockSealedListing {
+	mock := &MockSealedListing{ctrl: ctrl}
+	mock.recorder = &MockSealedListingMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockSealedListing) EXPECT() *MockSealedListingMockRecorder {
+	return m.recorder
+}
+
+// ListSealed mocks base method.
+func (m *MockSealedListing) ListSealed(ctx context.Context, prefix string, fn func(port.SealedObject) error) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListSealed", ctx, prefix, fn)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ListSealed indicates an expected call of ListSealed.
+func (mr *MockSealedListingMockRecorder) ListSealed(ctx, prefix, fn any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListSealed", reflect.TypeOf((*MockSealedListing)(nil).ListSealed), ctx, prefix, fn)
+}

@@ -38,7 +38,7 @@ var jobs = map[string]Job{
 	"authoring_projection_full": {Phase: 1, Run: authoringProjectionFull},
 	"authoring_alignment":       {Phase: 1, Run: authoringAlignment},
 	"projection_rebuild":        {Phase: 1, Run: projectionRebuild},
-	"durability_reconciler":     {Phase: 1},
+	"durability_reconciler":     {Phase: 1, Run: durabilityReconciler},
 	"chain_verification":        {Phase: 1},
 	"chain_verification_full":   {Phase: 1},
 	"tenant_checkpoint":         {Phase: 1},
@@ -127,7 +127,13 @@ func report(cfg *config.Config, m *metrics.Metrics, log port.Logger, name string
 	if cfg.Process.PushgatewayURL == "" {
 		return
 	}
-	if perr := metrics.Push(context.Background(), cfg.Process.PushgatewayURL, name, gincommon.MetricsGatherer()); perr != nil {
+	push := func() error {
+		if shard, ok := m.Shard(); ok {
+			return metrics.PushShard(context.Background(), cfg.Process.PushgatewayURL, name, shard, gincommon.MetricsGatherer())
+		}
+		return metrics.Push(context.Background(), cfg.Process.PushgatewayURL, name, gincommon.MetricsGatherer())
+	}
+	if perr := push(); perr != nil {
 		log.Warn("metrics push failed", map[string]any{"job": name, "error": perr.Error()})
 	}
 }

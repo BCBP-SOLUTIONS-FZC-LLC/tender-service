@@ -16,6 +16,9 @@ type Metrics interface {
 	IdempotencyOutcome(result string)
 	InboundUnmatched(eventType string)
 	InboundUnknownType(queue, eventType string)
+	// DurabilityRun sets the gauges of one durability reconciler run for its shard: the mismatches by check, the orphan
+	// sealed objects, and the shard's last success when the run read every tenant (§7.4.14 step 12).
+	DurabilityRun(shard int, mismatches map[string]int, orphans int, finished bool)
 	// JobRun records one pass of a loop or one CronJob run under name.
 	JobRun(name string, r JobRun)
 }
@@ -58,3 +61,5 @@ func (NopMetrics) IdempotencyOutcome(string)         {}
 func (NopMetrics) InboundUnmatched(string)           {}
 func (NopMetrics) InboundUnknownType(string, string) {}
 func (NopMetrics) JobRun(string, JobRun)             {}
+
+func (NopMetrics) DurabilityRun(int, map[string]int, int, bool) {}

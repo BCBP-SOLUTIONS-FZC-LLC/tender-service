@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"testing"
 	"time"
 
@@ -19,6 +20,44 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
+
+func TestSealedObjectsAreListedByPrefixInKeyOrder(t *testing.T) {
+	sealed := objectstore.NewSealed(s3Client, artifactBucket, 30*time.Second)
+	ctx := context.Background()
+	tenant := uuid.NewString()
+	retain := time.Now().Add(time.Hour).UTC()
+	var want []string
+	for _, id := range []string{"a", "b", "c"} {
+		key := "tenants/" + tenant + "/artifacts/" + id + "/sealed.pdf"
+		require.NoError(t, sealed.PutSealed(ctx, key, []byte(id), retain, nil))
+		want = append(want, key)
+	}
+	require.NoError(t, sealed.PutSealed(ctx, "tenants/"+tenant+"/submissions/a/record.json", []byte("r"), retain, nil))
+
+	var got []string
+	require.NoError(t, sealed.ListSealed(ctx, "tenants/"+tenant+"/artifacts/", func(o port.SealedObject) error {
+		got = append(got, o.Key)
+		assert.WithinDuration(t, time.Now(), o.ModifiedAt, time.Hour, "the listing carries the object's modified time")
+		return nil
+	}))
+	assert.Equal(t, want, got, "only the objects under the prefix, in key order")
+
+	stop := errors.New("stop")
+	calls := 0
+	err := sealed.ListSealed(ctx, "tenants/"+tenant+"/", func(port.SealedObject) error {
+		calls++
+		return stop
+	})
+	assert.ErrorIs(t, err, stop, "the callback ends the listing")
+	assert.Equal(t, 1, calls)
+
+	dead := objectstore.NewSealed(s3.New(s3.Options{Region: "ap-south-1", BaseEndpoint: aws.String("http://127.0.0.1:1"), UsePathStyle: true}),
+		artifactBucket, time.Second)
+	err = dead.ListSealed(ctx, "tenants/", func(port.SealedObject) error { return nil })
+	e, ok := errcode.As(err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, errcode.ObjectStoreUnavailable, e.Code)
+}
 
 func TestSealedObjectIsWrittenOnceUnderComplianceLock(t *testing.T) {
 	sealed := objectstore.NewSealed(s3Client, artifactBucket, 30*time.Second)

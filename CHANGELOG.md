@@ -86,3 +86,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - the claim of sealed decisions older than 30 seconds with no completed step, the completion with the decider's identity, and the terminal failure `RETRY_WINDOW_ELAPSED` 24 hours after the seal;
   - a Tender Admin's replay of a `decision_step_completion` failure makes one attempt before it resolves the record, and a replay that leaves the step open writes a new `STEP_FAILED` record.
 - Sealing jobs, the risk reconciler (`risk_reconciler`): claims up to 200 Assessing Tenders per run and computes each as the automatic computation does, so an unchanged input signature inserts nothing.
+- Sealing jobs, the durability reconciler (`durability_reconciler`):
+  - one tenant shard per run: each sealed or unattached artifact's object exists, is locked in compliance mode past today and carries a stored checksum equal to its `stored-hash` metadata, and its state has an entry; today's re-hash bucket is read again;
+  - the orphan count lists the artifact bucket by prefix (a `ListSealed` call on the sealed-object adapter), leaving out objects of purged Tenders;
+  - the gauges `durability_mismatches`, `approval_orphan_sealed_objects` and `shard_last_success_timestamp_seconds`, pushed under a group keyed by cronjob and shard;
+  - the orphan query takes the Tender from the artifact's Deliverable or the Submission record (TS-G29) and counts a corrected record's `SubmissionCorrected` entry as its entry.

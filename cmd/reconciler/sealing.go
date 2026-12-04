@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
@@ -63,4 +64,34 @@ func riskReconciler(ctx context.Context, cfg *config.Config, m port.Metrics, log
 	n, err := risk.RiskPass(ctx, sealingBatch(cfg, riskBatch), riskLease)
 	log.Info("risk reconciler finished", map[string]any{"job": "risk_reconciler", "computed": n})
 	return n, err
+}
+
+// durabilityShards is the shard count the claim function of the migration is written for.
+const durabilityShards = 24
+
+var errShardCount = errors.New("RECONCILER_SHARD_COUNT must be 24, the shard count of the claim function")
+
+// durabilityReconciler checks the sealed objects of the tenant shard of the UTC hour (§7.4.14 steps 9 to 13).
+func durabilityReconciler(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
+	if cfg.Database.ReconcilerShards != durabilityShards {
+		return 0, errShardCount
+	}
+	pool, err := sealingLoopPool(ctx, cfg, log)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = pool.DrainAndClose(context.Background()) }()
+	sealed, err := storage.SealedAudit(ctx, cfg)
+	if err != nil {
+		return 0, err
+	}
+	shard := time.Now().UTC().Hour() % durabilityShards
+	res, err := svcseal.NewDurability(svcseal.DurabilityDeps{
+		Store: pgseal.NewStore(pool), Sealed: sealed, Listing: sealed, Metrics: m, Log: log,
+	}).Run(ctx, shard)
+	log.Info("durability reconciler finished", map[string]any{
+		"job": "durability_reconciler", "shard": shard, "artifacts": res.Artifacts, "rehashed": res.Rehashed,
+		"mismatches": res.Mismatches, "orphans": res.Orphans,
+	})
+	return res.Artifacts, err
 }

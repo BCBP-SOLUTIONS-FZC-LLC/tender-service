@@ -305,29 +305,49 @@ SELECT id, sealed_object_key, sealed_hash
 FROM artifact
 WHERE tenant_id = sqlc.arg(tenant_id) AND state IN ('sealed', 'unattached')
   AND (('x' || substr(encode(sha256(id::text::bytea), 'hex'), 1, 8))::bit(32)::bigint % 364)
-      = (extract(doy FROM now())::int % 364)
+      = (extract(doy FROM now() AT TIME ZONE 'UTC')::int % 364)
   AND (sqlc.narg(after_id)::uuid IS NULL OR id > sqlc.narg(after_id)::uuid)
 ORDER BY id
 LIMIT sqlc.arg(page_size);
 
--- name: ListSealedObjectsWithoutEntry :many
--- The durability reconciler's orphan count for one tenant. Of the ids of the objects listed under the sealed prefixes and
--- older than 24 hours, with the Tender id each object's metadata names, the ones with no evidence entry that records the
--- seal. Objects of a Tender with a TenderPurged entry in the tenant chain are left out. Reads no idempotency row.
-SELECT x.id
-FROM unnest(sqlc.arg(object_ids)::text[]::uuid[]) WITH ORDINALITY AS x(id, n)
-JOIN unnest(sqlc.arg(object_tender_ids)::text[]::uuid[]) WITH ORDINALITY AS xt(tender_id, n) ON xt.n = x.n
+-- name: ClaimDurabilityShardTenants :many
+-- The tenants of the run's shard that hold a sealed or unattached artifact (§7.4.14 step 9).
+SELECT tenant_id::uuid AS tenant_id FROM claim_durability_shard_tenants(sqlc.arg(shard)::int);
+
+-- name: ListArtifactsWithoutEntry :many
+-- The artifacts of the page that the Tender's chain holds no entry for: ArtifactSealed for a sealed artifact and
+-- ApprovalAttemptUnattached for an unattached one (§7.4.14 step 11).
+SELECT a.id
+FROM artifact a
+JOIN deliverable d ON d.tenant_id = a.tenant_id AND d.id = a.deliverable_id
+WHERE a.tenant_id = sqlc.arg(tenant_id) AND a.id = ANY(sqlc.arg(artifact_ids)::text[]::uuid[]) AND a.state IN ('sealed', 'unattached')
+  AND NOT EXISTS (
+    SELECT 1 FROM evidence_log e
+    WHERE e.tenant_id = a.tenant_id AND e.chain_key = d.tender_id
+      AND e.entry_type = CASE a.state WHEN 'sealed' THEN 'ArtifactSealed' ELSE 'ApprovalAttemptUnattached' END
+      AND e.payload ->> 'artifact_id' = a.id::text);
+
+-- name: ListObjectsWithoutEntry :many
+-- The ids of listed sealed objects that no evidence entry records: the Tender's chain, found through the artifact's
+-- Deliverable or the Submission record, holds no ArtifactSealed, ApprovalAttemptUnattached, SubmissionRecorded or
+-- SubmissionCorrected entry for the id. An object no row names has no chain and is kept. Reads no idempotency row.
+SELECT x.id::uuid AS id
+FROM unnest(sqlc.arg(object_ids)::text[]::uuid[]) AS x(id)
 LEFT JOIN artifact a ON a.tenant_id = sqlc.arg(tenant_id) AND a.id = x.id
+LEFT JOIN deliverable d ON d.tenant_id = a.tenant_id AND d.id = a.deliverable_id
 LEFT JOIN submission_record r ON r.tenant_id = sqlc.arg(tenant_id) AND r.id = x.id
 WHERE NOT EXISTS (
-  SELECT 1 FROM evidence_log p
-  WHERE p.tenant_id = sqlc.arg(tenant_id) AND p.chain_key = sqlc.arg(tenant_id)
-    AND p.entry_type = 'TenderPurged' AND p.payload ->> 'tender_id' = xt.tender_id::text)
-AND NOT EXISTS (
   SELECT 1 FROM evidence_log e
-  WHERE e.tenant_id = sqlc.arg(tenant_id) AND e.chain_key = COALESCE(a.tender_id, r.tender_id)
-    AND e.entry_type IN ('ArtifactSealed', 'ApprovalAttemptUnattached', 'SubmissionRecorded')
+  WHERE e.tenant_id = sqlc.arg(tenant_id) AND e.chain_key = COALESCE(d.tender_id, r.tender_id)
+    AND e.entry_type IN ('ArtifactSealed', 'ApprovalAttemptUnattached', 'SubmissionRecorded', 'SubmissionCorrected')
     AND COALESCE(e.payload ->> 'artifact_id', e.payload ->> 'submission_id') = x.id::text);
+
+-- name: ListPurgedTenders :many
+-- Of the Tenders an object's metadata names, those with a TenderPurged entry in the tenant chain (§7.4.14 step 13).
+SELECT DISTINCT (p.payload ->> 'tender_id')::uuid AS tender_id
+FROM evidence_log p
+WHERE p.tenant_id = sqlc.arg(tenant_id) AND p.chain_key = sqlc.arg(tenant_id) AND p.entry_type = 'TenderPurged'
+  AND p.payload ->> 'tender_id' = ANY(sqlc.arg(tender_ids)::text[]);
 
 -- ---------- Submissions ----------
 
