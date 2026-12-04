@@ -265,6 +265,48 @@ func TestIdempotencyOutcomes(t *testing.T) {
 	assert.Equal(t, []string{"new", "replay", "reused", "in_flight"}, m.seen, "no key and a failed write count nothing")
 }
 
+func TestRemoteNamesThePendingRowOfANewKey(t *testing.T) {
+	tenant, row := uuid.New(), uuid.New()
+	key := &Key{Value: "k", Fingerprint: "fp"}
+	var steps []string
+	op := Remote{
+		Lease:   time.Minute,
+		Pending: &Pending{Type: "quarantine_retry", ID: row},
+		Claimed: func(context.Context) error { steps = append(steps, "claimed"); return nil },
+		Call:    func(context.Context, bool) error { steps = append(steps, "call"); return nil },
+		Effect:  func(context.Context) (idempotency.Result, error) { return idempotency.Result{Status: 200}, nil },
+	}
+	r, keys := runner(t)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(nil, nil)
+	keys.EXPECT().SetPending(gomock.Any(), tenant, "k", "quarantine_retry", row).DoAndReturn(
+		func(context.Context, uuid.UUID, string, string, uuid.UUID) error {
+			steps = append(steps, "pending")
+			return nil
+		})
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(&idempotency.Record{Fingerprint: "fp"}, nil)
+	keys.EXPECT().Complete(gomock.Any(), tenant, "k", gomock.Any()).Return(nil)
+	_, _, err := r.Remote(context.Background(), tenant, key, op)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"pending", "claimed", "call"}, steps, "the row is named in the claim transaction, so a sweep can find the request")
+
+	r, keys = runner(t)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(nil, nil)
+	keys.EXPECT().SetPending(gomock.Any(), tenant, "k", "quarantine_retry", row).Return(errors.New("boom"))
+	_, _, err = r.Remote(context.Background(), tenant, key, op)
+	assert.Error(t, err, "a row that cannot be named fails the claim")
+}
+
+func TestRelease(t *testing.T) {
+	tenant := uuid.New()
+	ctrl := gomock.NewController(t)
+	tx := mocks.NewMockTransactor(ctrl)
+	keys := mocks.NewMockIdempotencyStore(ctrl)
+	tx.EXPECT().RunInTenantTx(gomock.Any(), tenant, gomock.Any()).DoAndReturn(
+		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) })
+	keys.EXPECT().Release(gomock.Any(), tenant, "k").Return(nil)
+	require.NoError(t, NewRunner(tx, keys).Release(context.Background(), tenant, "k"), "a repair deletes a row of a tenant it does not run in")
+}
+
 func TestRemoteSerializableAndRelease(t *testing.T) {
 	tenant := uuid.New()
 	key := &Key{Value: "k", Fingerprint: "fp"}

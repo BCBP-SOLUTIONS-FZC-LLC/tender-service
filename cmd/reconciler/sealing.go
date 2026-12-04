@@ -128,8 +128,11 @@ func approvalReconciler(ctx context.Context, cfg *config.Config, m port.Metrics,
 		Tx: tx, Store: pgseal.NewStore(pool), Tenders: gate, Handoff: handoff, Cited: pgdoc.NewStore(pool), Engine: client, Steps: client,
 		Sealed: sealed, Crypto: storage.Transit(cfg), Evidence: evidence, Outbox: postgres.NewOutbox(), Idempotency: pgidem.NewStore(),
 	})
+	keys := pgidem.NewStore()
+	// The quarantine repair only deletes a row, so it takes neither the ingestion client nor the profile.
+	roles := svcdoc.NewRoles(tx, gate, pgdoc.NewStore(pool), nil, nil, evidence, postgres.NewOutbox(), write.NewRunner(tx, keys), approvalLease)
 	res, err := write.NewSweep(pgidem.NewClaims(pool)).Repair(artifacts, svcseal.ResultArtifactApproval).
-		Run(ctx, sealingBatch(cfg, approvalBatch), approvalLease)
+		Repair(roles, svcdoc.ResultQuarantineRetry).Run(ctx, sealingBatch(cfg, approvalBatch), approvalLease)
 	log.Info("approval reconciler finished", map[string]any{
 		"job": "approval_reconciler", "repaired": res.Repaired, "released": res.Released, "left": res.Left, "unhandled": res.Unhandled,
 	})

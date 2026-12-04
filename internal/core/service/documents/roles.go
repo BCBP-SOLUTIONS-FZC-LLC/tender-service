@@ -21,6 +21,9 @@ import (
 
 const (
 	resultQuarantineRetry = "quarantine_retry"
+	// ResultQuarantineRetry is the result type of a quarantine retry's idempotency row, which the approval reconciler's
+	// sweep reads (§8.6).
+	ResultQuarantineRetry = resultQuarantineRetry
 	reasonHashMismatch    = "staging_hash_mismatch"
 )
 
@@ -121,7 +124,8 @@ func (r *Roles) Retry(ctx context.Context, id identity.Identity, key *write.Key,
 	}
 	archive := v.ArchiveExpansion != nil
 	_, _, err = r.writes.Remote(ctx, id.TenantID, key, write.Remote{
-		Lease: r.lease,
+		Lease:   r.lease,
+		Pending: &write.Pending{Type: resultQuarantineRetry, ID: versionID},
 		Call: func(ctx context.Context, _ bool) error {
 			if archive {
 				return nil
@@ -150,6 +154,15 @@ func (r *Roles) Retry(ctx context.Context, id identity.Identity, key *write.Key,
 		return v, err
 	}
 	return r.store.Get(ctx, id.TenantID, versionID)
+}
+
+// RepairStale deletes the row of a quarantine retry whose request stopped, so the Tender Admin's retry runs from the
+// start. An ingestion event has moved the version out of quarantine when the re-index ran (§8.6, §7.2.12).
+func (r *Roles) RepairStale(ctx context.Context, row port.StaleRow) (port.StaleOutcome, error) {
+	if err := r.writes.Release(ctx, row.TenantID, row.Key); err != nil {
+		return port.StaleLeft, err
+	}
+	return port.StaleReleased, nil
 }
 
 // version reads a live, unpurged version of the Document for a Tender Admin with edit standing.

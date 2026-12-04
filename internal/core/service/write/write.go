@@ -131,7 +131,10 @@ func (r *Runner) Replay(ctx context.Context, tenantID uuid.UUID, key *Key) (idem
 // result and completes the row. A row whose lease passed is taken over and the
 // call runs again with repeat set, so the peer call must tolerate a repeat.
 type Remote struct {
-	Lease   time.Duration
+	Lease time.Duration
+	// Pending names what the request acts on, so a stale-lease sweep can find it after a crash (§8.6). The claim
+	// transaction records it for a new key.
+	Pending *Pending
 	Claimed func(ctx context.Context) error
 	Call    func(ctx context.Context, repeat bool) error
 	Effect  func(ctx context.Context) (idempotency.Result, error)
@@ -139,6 +142,18 @@ type Remote struct {
 	Serializable bool
 	// Release, when it holds for the effect's error, deletes the key so a retry with it runs again.
 	Release func(error) bool
+}
+
+// Pending is the result type and the row id a call-then-commit request records at its claim.
+type Pending struct {
+	Type string
+	ID   uuid.UUID
+}
+
+// Release deletes a key that has no result, in a transaction of its tenant, so a retry with it runs from the start. A
+// repair that found the peer showing no effect calls it (§8.6 rule 2).
+func (r *Runner) Release(ctx context.Context, tenantID uuid.UUID, key string) error {
+	return r.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error { return r.keys.Release(ctx, tenantID, key) })
 }
 
 func (r *Runner) Remote(ctx context.Context, tenantID uuid.UUID, key *Key, op Remote) (res idempotency.Result, replayed bool, err error) {
@@ -152,6 +167,11 @@ func (r *Runner) Remote(ctx context.Context, tenantID uuid.UUID, key *Key, op Re
 			return err
 		}
 		if rec == nil {
+			if op.Pending != nil {
+				if err := r.keys.SetPending(ctx, tenantID, key.Value, op.Pending.Type, op.Pending.ID); err != nil {
+					return err
+				}
+			}
 			if op.Claimed != nil {
 				return op.Claimed(ctx)
 			}
