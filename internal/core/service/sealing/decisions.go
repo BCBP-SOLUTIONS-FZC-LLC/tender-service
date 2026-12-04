@@ -48,6 +48,8 @@ type DecisionDeps struct {
 	Moves        portlc.DecisionMoves
 	Roles        portauth.RoledDeliverables
 	Engine       portlc.WorkflowEngine
+	Steps        portlc.StepActions
+	Failures     portlc.FailureRecorder
 	Entitlements port.EntitlementSource
 	Grants       port.Grants
 	Profiles     port.ProfileSource
@@ -157,6 +159,9 @@ func (s *Decisions) Take(ctx context.Context, id identity.Identity, key *write.K
 		return Decision{}, false, err
 	}
 	got, err := s.Get(ctx, id, tenderID, res.ID)
+	if err == nil && !replayed && s.completeStep(ctx, id, got.Decision) {
+		got, err = s.Get(ctx, id, tenderID, res.ID)
+	}
 	return got, replayed, err
 }
 

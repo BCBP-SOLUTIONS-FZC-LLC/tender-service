@@ -47,6 +47,9 @@ type DecisionStore interface {
 	FillSlot(ctx context.Context, tenantID, decisionID uuid.UUID, slot sealing.Slot) (bool, error)
 	// SealAwaiting seals an awaiting decision with the seal.
 	SealAwaiting(ctx context.Context, tenantID, id uuid.UUID, seal sealing.Seal) error
+	// SetStepCompleted records the confirmed completion of the decision's workflow step; a decision already completed
+	// answers sealing.ErrNotFound.
+	SetStepCompleted(ctx context.Context, tenantID, id uuid.UUID, at time.Time) error
 	// WaitingOnMe reads a page of the open slots the caller matches, oldest decision first; After is the last item of
 	// the previous page.
 	WaitingOnMe(ctx context.Context, tenantID uuid.UUID, roles []string, departments map[uuid.UUID]string, after *sealing.WaitingItem,
