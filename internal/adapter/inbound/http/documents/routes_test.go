@@ -2,17 +2,25 @@ package documents
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/api"
 	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 )
 
 func TestRoutesAreDeployedSpecOperations(t *testing.T) {
@@ -35,6 +43,134 @@ func TestRoutesAreDeployedSpecOperations(t *testing.T) {
 		fresh, _ := doc.Paths.Find(path).GetOperation(method).Extensions["x-fresh-auth"].(bool)
 		assert.Equal(t, fresh, rt.FreshAuth, path)
 	}
+}
+
+// refusal is one request the module's routes answer with an error before any service is called.
+type refusal struct {
+	name, method, path, body string
+	status                   int
+	code                     string
+	field                    string
+	headers                  []string
+}
+
+// serveRefusals sends each request through the real router as a Tender Admin, over routes whose services are absent.
+func serveRefusals(t *testing.T, rows []refusal) {
+	t.Helper()
+	router, err := web.NewRouter(web.Config{
+		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+		AppEnv: "test", DeployedPhase: config.DeployedPhase, DB: web.PingFunc(func(context.Context) error { return nil }),
+		Routes: Routes(Services{}),
+	})
+	require.NoError(t, err)
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			req := httptest.NewRequest(r.method, r.path, strings.NewReader(r.body))
+			req.Header.Set("x-tenant-id", uuid.NewString())
+			req.Header.Set("x-user-id", uuid.NewString())
+			req.Header.Set("x-tenant-roles", "tender_admin")
+			req.Header.Set("Content-Type", "application/json")
+			for i := 0; i+1 < len(r.headers); i += 2 {
+				req.Header.Set(r.headers[i], r.headers[i+1])
+			}
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			require.Equal(t, r.status, w.Code, w.Body.String())
+			var problem map[string]any
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem))
+			assert.Equal(t, r.code, problem["errorCode"])
+			if r.field != "" {
+				assert.Contains(t, w.Body.String(), r.field)
+			}
+		})
+	}
+}
+
+func TestUploadAndRecordingRefusals(t *testing.T) {
+	tender := "/api/v1/tenders/" + uuid.NewString() + "/documents"
+	file := `{"client_file_id":"a","name":"a.pdf","size_bytes":3,"media_type":"application/pdf","sha256":"` + strings.Repeat("a", 64) + `"}`
+	many := strings.TrimSuffix(strings.Repeat(file+",", 21), ",")
+	recorded := func(extra string) string {
+		return `{"documents":[{"upload_id":"` + uuid.NewString() + `","name":"a.pdf","size_bytes":3,"media_type":"application/pdf","sha256":"` +
+			strings.Repeat("a", 64) + `"` + extra + `}]}`
+	}
+	key := []string{"Idempotency-Key", "k1"}
+	text := []string{"Content-Type", "text/plain"}
+	serveRefusals(t, []refusal{
+		{name: "upload URLs for a malformed Tender", method: http.MethodPost, path: "/api/v1/tenders/x/documents/upload-urls", body: `{}`,
+			status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "upload URLs with a body that is not JSON", method: http.MethodPost, path: tender + "/upload-urls", body: `x`,
+			status: 415, code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
+		{name: "upload URLs with an unknown field", method: http.MethodPost, path: tender + "/upload-urls", body: `{"files":[` + file + `],"extra":1}`,
+			status: 400, code: "VALIDATION_FAILED", field: "extra"},
+		{name: "upload URLs with no file", method: http.MethodPost, path: tender + "/upload-urls", body: `{"files":[]}`,
+			status: 400, code: "VALIDATION_FAILED", field: "files"},
+		{name: "upload URLs for more than the batch", method: http.MethodPost, path: tender + "/upload-urls", body: `{"files":[` + many + `]}`,
+			status: 413, code: "UPLOAD_BATCH_TOO_LARGE"},
+		{name: "upload URLs for a file with no name", method: http.MethodPost, path: tender + "/upload-urls", body: `{"files":[{"client_file_id":"a"}]}`,
+			status: 400, code: "VALIDATION_FAILED", field: "files[0].name"},
+		{name: "archive URL for a malformed Tender", method: http.MethodPost, path: "/api/v1/tenders/x/documents/archive-upload-urls", body: `{}`,
+			status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "archive URL with a body that is not JSON", method: http.MethodPost, path: tender + "/archive-upload-urls", body: `x`,
+			status: 415, code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
+		{name: "archive URL with an unknown field", method: http.MethodPost, path: tender + "/archive-upload-urls", body: `{"extra":1}`,
+			status: 400, code: "VALIDATION_FAILED", field: "extra"},
+		{name: "archive URL for a file with no size", method: http.MethodPost, path: tender + "/archive-upload-urls", body: `{"name":"a.zip"}`,
+			status: 400, code: "VALIDATION_FAILED", field: "size_bytes"},
+		{name: "recording for a malformed Tender", method: http.MethodPost, path: "/api/v1/tenders/x/documents", body: recorded(""),
+			status: 404, code: "TENDER_NOT_FOUND", headers: key},
+		{name: "recording with a body that is not JSON", method: http.MethodPost, path: tender, body: `x`,
+			status: 415, code: "UNSUPPORTED_MEDIA_TYPE", headers: append(text, key...)},
+		{name: "recording without a key", method: http.MethodPost, path: tender, body: recorded(""),
+			status: 400, code: "IDEMPOTENCY_KEY_REQUIRED"},
+		{name: "recording with an unknown field", method: http.MethodPost, path: tender, body: `{"documents":[],"extra":1}`,
+			status: 400, code: "VALIDATION_FAILED", field: "extra", headers: key},
+		{name: "recording no document", method: http.MethodPost, path: tender, body: `{"documents":[]}`,
+			status: 400, code: "VALIDATION_FAILED", field: "documents", headers: key},
+		{name: "recording a file with no upload id", method: http.MethodPost, path: tender,
+			body:   `{"documents":[{"name":"a.pdf","size_bytes":3,"media_type":"application/pdf","sha256":"` + strings.Repeat("a", 64) + `"}]}`,
+			status: 400, code: "VALIDATION_FAILED", field: "documents[0].upload_id", headers: key},
+		{name: "recording a kind that is neither file nor archive", method: http.MethodPost, path: tender, body: recorded(`,"kind":"folder"`),
+			status: 400, code: "VALIDATION_FAILED", field: "documents[0].kind", headers: key},
+		{name: "recording a vendor offer", method: http.MethodPost, path: tender, body: recorded(`,"vendor_id":"` + uuid.NewString() + `"`),
+			status: 400, code: "VALIDATION_FAILED", field: "documents[0].package_id", headers: key},
+		{name: "recording a role that is too long", method: http.MethodPost, path: tender, body: recorded(`,"document_role":"` + strings.Repeat("r", 65) + `"`),
+			status: 400, code: "VALIDATION_FAILED", field: "documents[0].document_role", headers: key},
+	})
+}
+
+func TestListAndReadRefusals(t *testing.T) {
+	tender := uuid.NewString()
+	doc := "/api/v1/tenders/" + tender + "/documents/" + uuid.NewString()
+	serveRefusals(t, []refusal{
+		{name: "a list for a role that is too long", method: http.MethodGet, path: "/api/v1/tenders/" + tender + "/documents?document_role=" + strings.Repeat("r", 65),
+			status: 400, code: "VALIDATION_FAILED", field: "document_role"},
+		{name: "versions of a malformed Tender", method: http.MethodGet, path: "/api/v1/tenders/x/documents/" + uuid.NewString() + "/versions",
+			status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "versions of a malformed Document", method: http.MethodGet, path: "/api/v1/tenders/" + tender + "/documents/x/versions",
+			status: 404, code: "DOCUMENT_NOT_FOUND"},
+		{name: "versions with a limit out of range", method: http.MethodGet, path: doc + "/versions?limit=101",
+			status: 400, code: "VALIDATION_FAILED", field: "limit"},
+		{name: "content of a malformed Tender", method: http.MethodGet, path: "/api/v1/tenders/x/documents/" + uuid.NewString() + "/versions/" + uuid.NewString() + "/content",
+			status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "content of a malformed Document", method: http.MethodGet, path: "/api/v1/tenders/" + tender + "/documents/x/versions/" + uuid.NewString() + "/content",
+			status: 404, code: "DOCUMENT_VERSION_NOT_FOUND"},
+		{name: "content of a malformed version", method: http.MethodGet, path: doc + "/versions/x/content",
+			status: 404, code: "DOCUMENT_VERSION_NOT_FOUND"},
+	})
+}
+
+func TestDeletedViewCursorKeysOnThePurgeTime(t *testing.T) {
+	due := time.Date(2026, 7, 1, 9, 0, 0, 0, time.UTC)
+	last := documents.Version{ID: uuid.New(), PurgeDueAt: &due, ReceivedAt: due.Add(-24 * time.Hour)}
+	raw, err := base64.RawURLEncoding.DecodeString(encodeListCursor(portdoc.ListFilter{View: documents.ViewDeleted}, last))
+	require.NoError(t, err)
+	var cur listCursorJSON
+	require.NoError(t, json.Unmarshal(raw, &cur))
+	require.NotNil(t, cur.At)
+	assert.True(t, due.Equal(*cur.At), "a deleted page resumes after the purge time, not the received time")
+	assert.Equal(t, last.ID, cur.ID)
+	assert.Nil(t, cur.Name)
 }
 
 func TestBatchAndFileValidation(t *testing.T) {

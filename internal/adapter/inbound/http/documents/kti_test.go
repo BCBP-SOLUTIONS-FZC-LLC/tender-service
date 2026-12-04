@@ -7,6 +7,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 )
 
 func TestKeyRequestValidation(t *testing.T) {
@@ -36,4 +38,39 @@ func TestKeyRequestValidation(t *testing.T) {
 			assert.Equal(t, http.StatusBadRequest, c.Writer.Status())
 		})
 	}
+}
+
+func TestKeyRouteRefusals(t *testing.T) {
+	tender := "/api/v1/tenders/" + uuid.NewString()
+	field := tender + "/key-information/fields/bid_bond"
+	text := []string{"Content-Type", "text/plain"}
+	token := `"kti_version_no":1,"field_revision":0`
+	serveRefusals(t, []refusal{
+		{name: "a read of a malformed Tender", method: http.MethodGet, path: "/api/v1/tenders/x/key-information", status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "the versions of a malformed Tender", method: http.MethodGet, path: "/api/v1/tenders/x/key-information/versions", status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a change on a malformed Tender", method: http.MethodPatch, path: "/api/v1/tenders/x/key-information/fields/bid_bond", body: `{}`,
+			status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a change with a body that is not JSON", method: http.MethodPatch, path: field, body: `x`, status: 415, code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
+		{name: "a change with an unknown field", method: http.MethodPatch, path: field, body: `{"extra":1}`, status: 400, code: "VALIDATION_FAILED", field: "extra"},
+		{name: "a change choosing an extract names the extract", method: http.MethodPatch, path: field,
+			body: `{` + token + `,"change":"choose_extract"}`, status: 400, code: "VALIDATION_FAILED", field: "extract_id"},
+		{name: "the returnables of a malformed Tender", method: http.MethodGet, path: "/api/v1/tenders/x/returnables", status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a mark on a malformed Tender", method: http.MethodPut, path: "/api/v1/tenders/x/returnables/bid_bond/mark", body: `{}`,
+			status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a mark with a body that is not JSON", method: http.MethodPut, path: tender + "/returnables/bid_bond/mark", body: `x`,
+			status: 415, code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
+		{name: "a mark with an unknown field", method: http.MethodPut, path: tender + "/returnables/bid_bond/mark", body: `{"extra":1}`,
+			status: 400, code: "VALIDATION_FAILED", field: "extra"},
+		{name: "an extraction request on a malformed Tender", method: http.MethodPost, path: "/api/v1/tenders/x/extractions", body: `{}`,
+			status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "an extraction request with a body that is not JSON", method: http.MethodPost, path: tender + "/extractions", body: `x`,
+			status: 415, code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
+		{name: "an extraction request without a key", method: http.MethodPost, path: tender + "/extractions", body: `{}`,
+			status: 400, code: "IDEMPOTENCY_KEY_REQUIRED"},
+	})
+}
+
+func TestFieldWithoutExtractsListsNone(t *testing.T) {
+	out := fieldsJSON([]documents.KeyField{{Key: "bid_bond"}})
+	assert.Equal(t, []documents.Extract{}, out[0]["extracts"], "a field with no extract answers an empty list, not null")
 }

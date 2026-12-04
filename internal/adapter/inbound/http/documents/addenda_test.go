@@ -11,6 +11,18 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestDecisionRouteRefusals(t *testing.T) {
+	version := "/api/v1/tenders/" + uuid.NewString() + "/documents/" + uuid.NewString() + "/versions/" + uuid.NewString() + "/materiality"
+	serveRefusals(t, []refusal{
+		{name: "a decision on a malformed Tender", method: http.MethodPost, status: 404, code: "TENDER_NOT_FOUND", body: `{}`,
+			path: "/api/v1/tenders/x/documents/" + uuid.NewString() + "/versions/" + uuid.NewString() + "/materiality"},
+		{name: "a decision with a body that is not JSON", method: http.MethodPost, path: version, body: `x`, status: 415,
+			code: "UNSUPPORTED_MEDIA_TYPE", headers: []string{"Content-Type", "text/plain"}},
+		{name: "a decision with an unknown field", method: http.MethodPost, path: version, body: `{"material":true,"extra":1}`, status: 400,
+			code: "VALIDATION_FAILED", field: "extra", headers: []string{"Idempotency-Key", "k1"}},
+	})
+}
+
 func TestDecisionRequestValidation(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	h := &addendumHandlers{}
