@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net/http"
 	"testing"
@@ -118,6 +119,79 @@ func TestCopyFromIntake(t *testing.T) {
 	info, err := s.Head(ctx, key)
 	require.NoError(t, err)
 	assert.Equal(t, int64(len("attachment")), info.Size)
+}
+
+func TestStoreAnswersObjectStoreUnavailableForEachFailedCall(t *testing.T) {
+	const emptyParts = `<?xml version="1.0" encoding="UTF-8"?><ListPartsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">` +
+		`<Bucket>documents</Bucket><Key>k</Key><UploadId>u</UploadId><IsTruncated>false</IsTruncated></ListPartsResult>`
+	ctx := context.Background()
+	failEverything := func(*http.Request) *http.Response { return xmlAnswer(http.StatusInternalServerError, storeFailure) }
+	failTheCompletion := func(r *http.Request) *http.Response {
+		if r.Method == http.MethodGet {
+			return xmlAnswer(http.StatusOK, emptyParts)
+		}
+		return xmlAnswer(http.StatusInternalServerError, storeFailure)
+	}
+	cases := []struct {
+		name   string
+		answer func(*http.Request) *http.Response
+		run    func(s *objectstore.Store) error
+	}{
+		{"head", failEverything, func(s *objectstore.Store) error { _, err := s.Head(ctx, "k"); return err }},
+		{"get", failEverything, func(s *objectstore.Store) error { _, err := s.Get(ctx, "k", ""); return err }},
+		{"range read", failEverything, func(s *objectstore.Store) error { _, err := s.GetRange(ctx, "k", "v1", 0, 4); return err }},
+		{"copy", failEverything, func(s *objectstore.Store) error { _, err := s.Copy(ctx, "k", "v1", "k2"); return err }},
+		{"copy from intake", failEverything, func(s *objectstore.Store) error { _, err := s.CopyFromIntake(ctx, "i", "k2"); return err }},
+		{"delete", failEverything, func(s *objectstore.Store) error { return s.Delete(ctx, "k", "v1") }},
+		{"start upload", failEverything, func(s *objectstore.Store) error { _, err := s.StartUpload(ctx, "k", nil); return err }},
+		{"upload part", failEverything, func(s *objectstore.Store) error { return s.UploadPart(ctx, "k", "u", 1, []byte("x")) }},
+		{"listing the parts to complete", failEverything, func(s *objectstore.Store) error { _, err := s.CompleteUpload(ctx, "k", "u"); return err }},
+		{"completing the upload", failTheCompletion, func(s *objectstore.Store) error { _, err := s.CompleteUpload(ctx, "k", "u"); return err }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &scriptedStore{answer: func(_ string, r *http.Request) (*http.Response, error) { return tc.answer(r), nil }}
+			s := objectstore.New(scriptedClient(store), objectstore.Config{
+				DocumentBucket: documentBucket, IntakeBucket: intakeBucket, CallTimeout: 30 * time.Second, CopyTimeout: 30 * time.Second,
+			})
+			err := tc.run(s)
+			e, ok := errcode.As(err)
+			require.True(t, ok, "%v", err)
+			assert.Equal(t, errcode.ObjectStoreUnavailable, e.Code)
+			assert.NotErrorIs(t, err, port.ErrObjectMissing)
+		})
+	}
+}
+
+func TestStoreTreatsAnyNotFoundAnswerAsAMissingObject(t *testing.T) {
+	store := &scriptedStore{answer: func(string, *http.Request) (*http.Response, error) {
+		return xmlAnswer(http.StatusNotFound, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>Gone</Code><Message>gone</Message></Error>`), nil
+	}}
+	s := objectstore.New(scriptedClient(store), objectstore.Config{DocumentBucket: documentBucket, CallTimeout: 30 * time.Second})
+	_, err := s.Get(context.Background(), "k", "")
+	assert.ErrorIs(t, err, port.ErrObjectMissing, "a 404 under a code the adapter does not know is still a missing object")
+}
+
+func TestPresigningWithoutCredentialsIsUnavailable(t *testing.T) {
+	client := s3.New(s3.Options{
+		Region: "ap-south-1", BaseEndpoint: aws.String("http://127.0.0.1:1"), UsePathStyle: true,
+		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+			return aws.Credentials{}, errors.New("no credentials")
+		}),
+	})
+	s := objectstore.New(client, objectstore.Config{DocumentBucket: documentBucket})
+	ctx := context.Background()
+
+	_, err := s.PresignPut(ctx, "k", checksum([]byte("x")), 1, time.Minute)
+	e, ok := errcode.As(err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, errcode.ObjectStoreUnavailable, e.Code)
+
+	url, err := s.PresignGet(ctx, "k", "", time.Minute)
+	e, ok = errcode.As(err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, errcode.ObjectStoreUnavailable, e.Code)
+	assert.Empty(t, url, "no link is issued")
 }
 
 func TestUnreachableStoreIsUnavailable(t *testing.T) {

@@ -178,3 +178,79 @@ func TestRedirectIsNotFollowed(t *testing.T) {
 	assert.Equal(t, http.StatusFound, se.Status)
 	assert.False(t, followed, "a peer's redirect is an answer, never followed")
 }
+
+func TestRawAnswerCutShortIsUnavailable(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "10")
+		_, _ = w.Write([]byte("abc"))
+	}))
+	defer srv.Close()
+	var answer []byte
+	err := New("img", srv.URL, nil).Do(context.Background(), Call{Method: http.MethodGet, Path: "/x", Caller: Workload, Timeout: time.Second, Response: &answer})
+	assert.ErrorIs(t, err, ErrUnavailable, "an answer that ends before its declared length is an outage")
+	assert.ErrorContains(t, err, "read answer")
+}
+
+func TestInvalidMethodBuildsNoRequest(t *testing.T) {
+	c := New("p", "http://127.0.0.1:1", nil)
+	err := c.Do(context.Background(), Call{Method: "BAD METHOD", Path: "/x", Timeout: time.Second})
+	assert.ErrorContains(t, err, "build request")
+	assert.NotErrorIs(t, err, ErrUnavailable, "a request never built is not a peer outage, so it is not retried")
+
+	body, err := c.Stream(context.Background(), Call{Method: "BAD METHOD", Path: "/x", Timeout: time.Second})
+	assert.Nil(t, body)
+	assert.ErrorContains(t, err, "build request")
+}
+
+func TestStreamAnswers(t *testing.T) {
+	status, code := http.StatusOK, ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "text/event-stream", r.Header.Get("Accept"))
+		if status != http.StatusOK {
+			w.Header().Set("Retry-After", "7")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"errorCode":"` + code + `"}`))
+			return
+		}
+		_, _ = io.WriteString(w, "event: draft\n\n")
+	}))
+	defer srv.Close()
+	c := New("llm", srv.URL, nil)
+	call := Call{Method: http.MethodPost, Path: "/s", Caller: Workload, Timeout: time.Second}
+
+	body, err := c.Stream(context.Background(), call)
+	require.NoError(t, err)
+	got, err := io.ReadAll(body)
+	require.NoError(t, err)
+	assert.Equal(t, "event: draft\n\n", string(got))
+	require.NoError(t, body.Close())
+
+	status, code = http.StatusUnprocessableEntity, "PACK_INVALID"
+	body, err = c.Stream(context.Background(), call)
+	assert.Nil(t, body, "a refused stream opens no body")
+	var se *StatusError
+	require.ErrorAs(t, err, &se)
+	assert.Equal(t, http.StatusUnprocessableEntity, se.Status)
+	assert.Equal(t, "PACK_INVALID", se.Code)
+	assert.Equal(t, 7*time.Second, se.RetryAfter)
+
+	status = http.StatusBadGateway
+	body, err = c.Stream(context.Background(), call)
+	assert.Nil(t, body)
+	assert.ErrorIs(t, err, ErrUnavailable, "a 5xx is an outage, not a refusal")
+	assert.ErrorContains(t, err, "answered 502")
+
+	body, err = New("llm", "http://127.0.0.1:1", nil).Stream(context.Background(), call)
+	assert.Nil(t, body)
+	assert.ErrorIs(t, err, ErrUnavailable, "a refused connection")
+}
+
+func TestStreamWaitsForHeadersOnlyUnderItsTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	body, err := New("llm", srv.URL, nil).Stream(context.Background(), Call{Method: http.MethodPost, Path: "/s", Caller: Workload, Timeout: 50 * time.Millisecond})
+	assert.Nil(t, body)
+	assert.ErrorIs(t, err, ErrUnavailable, "no headers within the call timeout")
+}

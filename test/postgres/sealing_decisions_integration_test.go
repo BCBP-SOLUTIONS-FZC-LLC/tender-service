@@ -386,3 +386,116 @@ func TestSealedDecisionMarksTheDocumentVersionsItCites(t *testing.T) {
 	assert.True(t, documentCited(t, cited), "a sealed decision marks the document versions its inputs name (§7.4.2 step 20)")
 	assert.False(t, documentCited(t, other), "an input of another kind names no document version")
 }
+
+func TestSealingStoreAnswersAnUnknownTenderWithNothing(t *testing.T) {
+	store := pgseal.NewStore(tenantPool(t, postgres.RoleApp))
+	tenant, tender := uuid.New(), uuid.New()
+	ctx := asTenant(tenant)
+
+	validity, err := store.CurrentValidityRequest(ctx, tenant, tender)
+	require.NoError(t, err)
+	assert.Nil(t, validity, "no validity request is pending")
+	filled, err := store.FillSlot(ctx, tenant, uuid.New(), sealing.Slot{ID: uuid.New()})
+	require.NoError(t, err)
+	assert.False(t, filled, "a slot that does not exist is not filled")
+	waiting, err := store.WaitingOnMe(ctx, tenant, nil, nil, nil, 10)
+	require.NoError(t, err)
+	assert.Empty(t, waiting)
+	count, err := store.CountWaitingOnMe(ctx, tenant, nil, nil)
+	require.NoError(t, err)
+	assert.Zero(t, count)
+	positions, err := store.ContractPositions(ctx, tenant)
+	require.NoError(t, err)
+	assert.Empty(t, positions, "a tenant with no recorded positions has none")
+	kind := sealing.DecisionKind("bid")
+	decisions, err := store.Decisions(ctx, tenant, tender, portseal.DecisionFilter{Kind: &kind, Limit: 10})
+	require.NoError(t, err)
+	assert.Empty(t, decisions)
+}
+
+func TestSealingStoreRefusesAResponseItCannotEncode(t *testing.T) {
+	store := pgseal.NewStore(tenantPool(t, postgres.RoleApp))
+	ctx := asTenant(uuid.New())
+	bad := "not a value"
+	for name, r := range map[string]sealing.Response{
+		"contract value":     {ContractValue: &bad},
+		"award date":         {AwardedOn: &bad},
+		"requested validity": {RequestedValidUntil: &bad},
+	} {
+		assert.Error(t, store.InsertResponse(ctx, r), name)
+	}
+	_, err := store.InsertRisk(ctx, sealing.RiskProfile{Score: bad})
+	assert.Error(t, err, "a risk score that is not a number")
+}
+
+func TestSealingStoreAnswersADeadConnection(t *testing.T) {
+	store := pgseal.NewStore(tenantPool(t, postgres.RoleApp))
+	ctx, cancel := context.WithCancel(asTenant(uuid.New()))
+	cancel()
+	id, other := uuid.New(), uuid.New()
+	ids := []uuid.UUID{id}
+	now := time.Now()
+	checks := map[string]func() error{
+		"InsertDecision":            func() error { _, err := store.InsertDecision(ctx, sealing.Decision{}); return err },
+		"Decision":                  func() error { _, err := store.Decision(ctx, id, other); return err },
+		"Decisions":                 func() error { _, err := store.Decisions(ctx, id, other, portseal.DecisionFilter{Limit: 1}); return err },
+		"CancelByAuthor":            func() error { return store.CancelByAuthor(ctx, id, other, id, now) },
+		"CancelOnClose":             func() error { _, err := store.CancelOnClose(ctx, id, other, now); return err },
+		"LiveBidDecision":           func() error { _, err := store.LiveBidDecision(ctx, id, other); return err },
+		"LatestRiskProfile":         func() error { _, err := store.LatestRiskProfile(ctx, id, other); return err },
+		"RiskProfile":               func() error { _, err := store.RiskProfile(ctx, id, other, id); return err },
+		"ApprovalLimits":            func() error { _, err := store.ApprovalLimits(ctx, id); return err },
+		"CurrentValidityRequest":    func() error { _, err := store.CurrentValidityRequest(ctx, id, other); return err },
+		"DecisionForUpdate":         func() error { _, err := store.DecisionForUpdate(ctx, id, other); return err },
+		"FillSlot":                  func() error { _, err := store.FillSlot(ctx, id, other, sealing.Slot{ID: id}); return err },
+		"SealAwaiting":              func() error { return store.SealAwaiting(ctx, id, other, sealing.Seal{}) },
+		"SetStepCompleted":          func() error { return store.SetStepCompleted(ctx, id, other, now) },
+		"SetStepTask":               func() error { return store.SetStepTask(ctx, id, other, id) },
+		"WaitingOnMe":               func() error { _, err := store.WaitingOnMe(ctx, id, nil, nil, nil, 1); return err },
+		"CountWaitingOnMe":          func() error { _, err := store.CountWaitingOnMe(ctx, id, nil, nil); return err },
+		"InsertResponse":            func() error { return store.InsertResponse(ctx, sealing.Response{}) },
+		"Response":                  func() error { _, err := store.Response(ctx, id, other); return err },
+		"Responses":                 func() error { _, err := store.Responses(ctx, id, other, sealing.ResponseFilter{Limit: 1}); return err },
+		"SetWorkflowCompletion":     func() error { _, err := store.SetWorkflowCompletion(ctx, id, other, "approved"); return err },
+		"LiveDocumentVersion":       func() error { _, err := store.LiveDocumentVersion(ctx, id, other, id); return err },
+		"CurrentSubmission":         func() error { _, err := store.CurrentSubmission(ctx, id, other, id); return err },
+		"LatestRisk":                func() error { _, err := store.LatestRisk(ctx, id, other); return err },
+		"RiskByVersion":             func() error { _, err := store.RiskByVersion(ctx, id, other, 1); return err },
+		"RiskVersions":              func() error { _, err := store.RiskVersions(ctx, id, other, nil, 1); return err },
+		"InsertRisk":                func() error { _, err := store.InsertRisk(ctx, sealing.RiskProfile{Score: "0.5"}); return err },
+		"RiskTender":                func() error { _, err := store.RiskTender(ctx, id, other); return err },
+		"LatestKeyVersion":          func() error { _, err := store.LatestKeyVersion(ctx, id, other); return err },
+		"ContractPositions":         func() error { _, err := store.ContractPositions(ctx, id); return err },
+		"ActiveDeviations":          func() error { _, err := store.ActiveDeviations(ctx, id, other); return err },
+		"OutcomeTenders":            func() error { _, err := store.OutcomeTenders(ctx, id, other, 1); return err },
+		"Rendered":                  func() error { _, err := store.Rendered(ctx, id, other); return err },
+		"InsertRendered":            func() error { _, err := store.InsertRendered(ctx, sealing.Artifact{}); return err },
+		"VoidRendered":              func() error { _, err := store.VoidRendered(ctx, id, other); return err },
+		"Artifact":                  func() error { _, err := store.Artifact(ctx, id, other); return err },
+		"ArtifactForUpdate":         func() error { _, err := store.ArtifactForUpdate(ctx, id, other); return err },
+		"Artifacts":                 func() error { _, err := store.Artifacts(ctx, id, other, nil, nil, 1); return err },
+		"SealArtifact":              func() error { return store.SealArtifact(ctx, id, other, sealing.ArtifactSeal{}) },
+		"MarkUnattached":            func() error { return store.MarkUnattached(ctx, id, other, sealing.ArtifactSeal{}) },
+		"LatestSealedPriceDecision": func() error { _, err := store.LatestSealedPriceDecision(ctx, id, other, id, 1); return err },
+		"SealedRevisedOfferMakes":   func() error { _, err := store.SealedRevisedOfferMakes(ctx, id, other); return err },
+		"InsertSubmission":          func() error { return store.InsertSubmission(ctx, sealing.Submission{}) },
+		"Submission":                func() error { _, err := store.Submission(ctx, id, other); return err },
+		"Submissions": func() error {
+			_, err := store.Submissions(ctx, id, other, sealing.SubmissionFilter{Limit: 1})
+			return err
+		},
+		"CurrentEnvelopes":      func() error { _, err := store.CurrentEnvelopes(ctx, id, other); return err },
+		"SealedArtifacts":       func() error { _, err := store.SealedArtifacts(ctx, id, other, ids); return err },
+		"DocumentVersions":      func() error { _, err := store.DocumentVersions(ctx, id, other, ids); return err },
+		"DurableArtifacts":      func() error { _, err := store.DurableArtifacts(ctx, id, now, nil, 1); return err },
+		"ArtifactsDueForRehash": func() error { _, err := store.ArtifactsDueForRehash(ctx, id, nil, 1); return err },
+		"ArtifactsWithoutEntry": func() error { _, err := store.ArtifactsWithoutEntry(ctx, id, ids); return err },
+		"ObjectsWithoutEntry":   func() error { _, err := store.ObjectsWithoutEntry(ctx, id, ids); return err },
+		"PurgedTenders":         func() error { _, err := store.PurgedTenders(ctx, id, ids); return err },
+	}
+	for name, run := range checks {
+		t.Run(name, func(t *testing.T) {
+			assert.ErrorIs(t, run(), context.Canceled, "a call on a dead connection fails, never reads as an empty answer")
+		})
+	}
+}

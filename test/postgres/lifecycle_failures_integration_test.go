@@ -241,3 +241,43 @@ func TestTerminalFailureOfARestrictedTenderNeedsAGrant(t *testing.T) {
 	_, err = svc.Get(asTenant(tenant), id, fid)
 	assert.Equal(t, "TERMINAL_FAILURE_NOT_FOUND", codeName(t, err))
 }
+
+func TestFailureStorePagesByKeysetAndResolvesOnce(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	_, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	ctx := asTenant(tenant)
+	first := insertFailure(t, tx, store, tenant, &tender, nil, "stage_start")
+	second := insertFailure(t, tx, store, tenant, &tender, nil, "archive_expansion")
+	ids := func(f lifecycle.FailureFilter) []uuid.UUID {
+		f.Limit = 10
+		rows, err := store.Failures(ctx, tenant, f)
+		require.NoError(t, err)
+		var out []uuid.UUID
+		for _, r := range rows {
+			out = append(out, r.ID)
+		}
+		return out
+	}
+
+	assert.ElementsMatch(t, []uuid.UUID{first, second}, ids(lifecycle.FailureFilter{
+		After: &lifecycle.Cursor{At: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), ID: uuid.MustParse("ffffffff-ffff-ffff-ffff-ffffffffffff")},
+	}), "a cursor after both failures keeps both")
+	assert.Empty(t, ids(lifecycle.FailureFilter{
+		After: &lifecycle.Cursor{At: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), ID: uuid.Nil},
+	}), "a cursor before both keeps none")
+
+	_, err := store.Failure(ctx, tenant, uuid.New())
+	assert.ErrorIs(t, err, lifecycle.ErrNotFound)
+	_, err = store.LockFailure(ctx, tenant, uuid.New())
+	assert.ErrorIs(t, err, lifecycle.ErrNotFound)
+	_, err = store.Failure(asTenant(uuid.New()), tenant, first)
+	assert.ErrorIs(t, err, lifecycle.ErrNotFound, "another tenant's session does not read the failure")
+
+	by := uuid.New()
+	resolved, err := store.ResolveFailure(ctx, tenant, first, by, lifecycle.ResolutionDismissed)
+	require.NoError(t, err)
+	require.NotNil(t, resolved.ResolvedBySubjectID)
+	assert.Equal(t, by, *resolved.ResolvedBySubjectID)
+	_, err = store.ResolveFailure(ctx, tenant, first, by, lifecycle.ResolutionDismissed)
+	assert.ErrorIs(t, err, lifecycle.ErrStateChanged, "a failure resolves once")
+}

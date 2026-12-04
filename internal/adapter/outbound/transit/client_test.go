@@ -142,6 +142,30 @@ func TestFailures(t *testing.T) {
 	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err), "no service account token outside a pod")
 }
 
+func TestDecryptRefusals(t *testing.T) {
+	items := []port.Protected{{Table: "t", RowID: uuid.New(), Ciphertext: "vault:v1:a"}, {Table: "t", RowID: uuid.New(), Ciphertext: "vault:v1:b"}}
+	answering := func(status int, body string) *Client {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		}))
+		t.Cleanup(srv.Close)
+		c := New(peer.New("transit", srv.URL, nil), Config{Mount: "transit", ErasureKeyTemplate: "k", Timeout: time.Second})
+		c.login = func(context.Context) (string, time.Duration, error) { return "t", time.Hour, nil }
+		return c
+	}
+	for name, c := range map[string]*Client{
+		"transit down":             answering(http.StatusServiceUnavailable, ""),
+		"fewer results than items": answering(http.StatusOK, `{"data":{"batch_results":[{"plaintext":"AAAA"}]}}`),
+		"plaintext not base64":     answering(http.StatusOK, `{"data":{"batch_results":[{"plaintext":"AAAA"},{"plaintext":"!!"}]}}`),
+		"an item transit refused":  answering(http.StatusOK, `{"data":{"batch_results":[{"plaintext":"AAAA"},{"error":"bad context"}]}}`),
+	} {
+		out, err := c.Decrypt(context.Background(), uuid.New(), items)
+		assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err), name)
+		assert.Nil(t, out, name)
+	}
+}
+
 func codeOf(t *testing.T, err error) errcode.Code {
 	t.Helper()
 	e, ok := errcode.As(err)

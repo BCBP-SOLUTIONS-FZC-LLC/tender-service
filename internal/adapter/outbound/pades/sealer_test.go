@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"encoding/hex"
 	"image"
 	"image/color"
 	"image/png"
@@ -17,10 +18,12 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"testing"
 	"time"
 
 	"github.com/digitorus/pdfsign"
+	"github.com/digitorus/pkcs7"
 	tsp "github.com/digitorus/timestamp"
 	"github.com/go-pdf/fpdf"
 	"github.com/google/uuid"
@@ -37,6 +40,8 @@ type padesKeys struct {
 	chain []*x509.Certificate
 	fail  bool
 	used  int
+	// latestErr and chainErr fail the version and chain reads.
+	latestErr, chainErr error
 }
 
 func (k *padesKeys) Sign(_ context.Context, _ uuid.UUID, version int, digest []byte) ([]byte, int, error) {
@@ -48,14 +53,14 @@ func (k *padesKeys) Sign(_ context.Context, _ uuid.UUID, version int, digest []b
 	return sig, 4, err
 }
 
-func (k *padesKeys) LatestVersion(context.Context, uuid.UUID) (int, error) { return 4, nil }
+func (k *padesKeys) LatestVersion(context.Context, uuid.UUID) (int, error) { return 4, k.latestErr }
 
 func (k *padesKeys) PublicKey(context.Context, uuid.UUID, int) (crypto.PublicKey, error) {
 	return &k.key.PublicKey, nil
 }
 
 func (k *padesKeys) Chain(context.Context, uuid.UUID, int) ([]*x509.Certificate, error) {
-	return k.chain, nil
+	return k.chain, k.chainErr
 }
 
 func padesCA(t *testing.T, name string) (*x509.Certificate, *ecdsa.PrivateKey) {
@@ -188,4 +193,129 @@ func TestSealPDFRefusals(t *testing.T) {
 	keys.fail = true
 	_, err = New(keys, tsa.URL, pool(other), 5*time.Second).SealPDF(context.Background(), uuid.New(), padesInput(t))
 	assert.Equal(t, errcode.SealingUnavailable, padesCode(t, err), "the key service down (§7.4.1 step 9)")
+}
+
+func TestSealPDFRefusesWhatItCannotPrepare(t *testing.T) {
+	tsa, root := padesTSA(t)
+	keyDown := errcode.New(errcode.SealingUnavailable, "")
+
+	t.Run("no current key version", func(t *testing.T) {
+		keys := newPadesKeys(t)
+		keys.latestErr = keyDown
+		_, err := New(keys, tsa.URL, pool(root), 5*time.Second).SealPDF(context.Background(), uuid.New(), padesInput(t))
+		assert.ErrorIs(t, err, keyDown)
+		assert.Zero(t, keys.used, "nothing is signed")
+	})
+	t.Run("no chain for the version", func(t *testing.T) {
+		keys := newPadesKeys(t)
+		keys.chainErr = keyDown
+		_, err := New(keys, tsa.URL, pool(root), 5*time.Second).SealPDF(context.Background(), uuid.New(), padesInput(t))
+		assert.ErrorIs(t, err, keyDown)
+		assert.Zero(t, keys.used, "nothing is signed")
+	})
+	t.Run("the PDF is not a PDF", func(t *testing.T) {
+		keys := newPadesKeys(t)
+		in := padesInput(t)
+		in.PDF = []byte("not a pdf")
+		_, err := New(keys, tsa.URL, pool(root), 5*time.Second).SealPDF(context.Background(), uuid.New(), in)
+		assert.Equal(t, errcode.RenderUnavailable, padesCode(t, err))
+		assert.Zero(t, keys.used, "nothing is signed")
+	})
+	t.Run("the signature image is not an image", func(t *testing.T) {
+		keys := newPadesKeys(t)
+		in := padesInput(t)
+		in.SignatureImage = []byte("not an image")
+		_, err := New(keys, tsa.URL, pool(root), 5*time.Second).SealPDF(context.Background(), uuid.New(), in)
+		assert.Equal(t, errcode.SealingUnavailable, padesCode(t, err), "a failure before the key signed is a sealing failure, not a timestamp one")
+		assert.Zero(t, keys.used, "nothing is signed")
+	})
+}
+
+func TestKeySignerSignsOnlySHA256Digests(t *testing.T) {
+	keys := newPadesKeys(t)
+	s := &keySigner{ctx: context.Background(), keys: keys, tenantID: uuid.New(), version: 4}
+
+	sig, err := s.Sign(nil, make([]byte, 64), crypto.SHA512)
+	assert.Nil(t, sig)
+	assert.Equal(t, errcode.SealingUnavailable, padesCode(t, err))
+	assert.Equal(t, err, s.err, "the refusal is kept for SealPDF to report")
+	assert.False(t, s.signed)
+	assert.Zero(t, keys.used, "the key service is never asked to sign another digest")
+}
+
+// sealedPDF seals a PDF against a TSA whose root the sealer trusts.
+func sealedPDF(t *testing.T) (*Sealer, []byte) {
+	t.Helper()
+	tsa, root := padesTSA(t)
+	s := New(newPadesKeys(t), tsa.URL, pool(root), 5*time.Second)
+	got, err := s.SealPDF(context.Background(), uuid.New(), padesInput(t))
+	require.NoError(t, err)
+	return s, got.PDF
+}
+
+var contentsHex = regexp.MustCompile(`/Contents\s*<([0-9a-fA-F]+)>`)
+
+// rewriteSignature replaces the signature's CMS envelope in a sealed PDF with edit's result, padded to the same length
+// so every offset in the file holds.
+func rewriteSignature(t *testing.T, pdf []byte, edit func(cms []byte) []byte) []byte {
+	t.Helper()
+	loc := contentsHex.FindSubmatchIndex(pdf)
+	require.NotNil(t, loc, "the sealed PDF has a signature dictionary")
+	cms, err := hex.DecodeString(string(pdf[loc[2]:loc[3]]))
+	require.NoError(t, err)
+	edited := edit(append([]byte(nil), cms...))
+	require.LessOrEqual(t, len(edited), len(cms))
+	padded := append(edited, make([]byte, len(cms)-len(edited))...)
+	out := append([]byte(nil), pdf...)
+	copy(out[loc[2]:loc[3]], hex.EncodeToString(padded))
+	return out
+}
+
+func TestTrustedTimestampRefusals(t *testing.T) {
+	s, sealed := sealedPDF(t)
+	require.NoError(t, s.trustedTimestamp(sealed), "the untouched seal passes")
+
+	t.Run("not a PDF", func(t *testing.T) {
+		assert.Error(t, s.trustedTimestamp([]byte("not a pdf")))
+	})
+	t.Run("no signature", func(t *testing.T) {
+		assert.ErrorContains(t, s.trustedTimestamp(padesInput(t).PDF), "no timestamp token")
+	})
+	t.Run("the envelope is not CMS", func(t *testing.T) {
+		garbage := rewriteSignature(t, sealed, func(cms []byte) []byte { return []byte{0x01, 0x02, 0x03} })
+		err := s.trustedTimestamp(garbage)
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "no timestamp token")
+	})
+	t.Run("the signature has no timestamp attribute", func(t *testing.T) {
+		stripped := rewriteSignature(t, sealed, func(cms []byte) []byte {
+			p7, err := pkcs7.Parse(cms)
+			require.NoError(t, err)
+			token := p7.Signers[0].UnauthenticatedAttributes[0].Value.Bytes
+			i := bytes.Index(cms, token)
+			require.GreaterOrEqual(t, i, 0)
+			// The attribute's type is renamed, so the envelope parses with an unrelated unsigned attribute.
+			oid, err := asn1.Marshal(oidSignatureTimeStamp)
+			require.NoError(t, err)
+			j := bytes.LastIndex(cms[:i], oid)
+			require.GreaterOrEqual(t, j, 0)
+			cms[j+len(oid)-1] ^= 0x01
+			return cms
+		})
+		assert.ErrorContains(t, s.trustedTimestamp(stripped), "no timestamp token")
+	})
+	t.Run("the token is not a token", func(t *testing.T) {
+		broken := rewriteSignature(t, sealed, func(cms []byte) []byte {
+			p7, err := pkcs7.Parse(cms)
+			require.NoError(t, err)
+			token := p7.Signers[0].UnauthenticatedAttributes[0].Value.Bytes
+			i := bytes.Index(cms, token)
+			require.GreaterOrEqual(t, i, 0)
+			cms[i] = 0x31 // a SET where the token's SEQUENCE belongs
+			return cms
+		})
+		err := s.trustedTimestamp(broken)
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "no timestamp token")
+	})
 }

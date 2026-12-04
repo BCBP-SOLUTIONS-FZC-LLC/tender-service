@@ -7,7 +7,11 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -57,6 +61,23 @@ func TestSealedObjectsAreListedByPrefixInKeyOrder(t *testing.T) {
 	e, ok := errcode.As(err)
 	require.True(t, ok, "%v", err)
 	assert.Equal(t, errcode.ObjectStoreUnavailable, e.Code)
+}
+
+func TestSealedObjectCutShortWhileReadingIsUnavailable(t *testing.T) {
+	store := &scriptedStore{answer: func(string, *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK, Header: http.Header{},
+			Body: io.NopCloser(io.MultiReader(strings.NewReader("%PDF"), iotest.ErrReader(errors.New("connection reset")))),
+		}, nil
+	}}
+	sealed := objectstore.NewSealed(scriptedClient(store), artifactBucket, 30*time.Second)
+
+	body, meta, err := sealed.GetSealed(context.Background(), "tenants/t/artifacts/a/sealed.pdf")
+	e, ok := errcode.As(err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, errcode.ObjectStoreUnavailable, e.Code, "a half-read artifact is never returned")
+	assert.Nil(t, body)
+	assert.Nil(t, meta)
 }
 
 func TestSealedObjectIsWrittenOnceUnderComplianceLock(t *testing.T) {

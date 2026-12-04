@@ -20,6 +20,43 @@ func TestLanding(t *testing.T) {
 	assert.False(t, authoring.LegalLanding(authoring.DeliverableInReview, authoring.DeliverableInReview))
 }
 
+func TestLandingStateOfTheReviewStep(t *testing.T) {
+	assert.Equal(t, authoring.DeliverableInReview, authoring.LandingState(authoring.TierReview))
+	assert.Equal(t, authoring.DeliverableInPreparation, authoring.LandingState(authoring.Tier(9)), "an unknown tier lands in preparation")
+}
+
+func TestAlignSectionsApprovesWhatReachedTheHighestTierBelowTheStep(t *testing.T) {
+	two := authoring.Section{ID: uuid.New(), State: authoring.SectionApproved, TierReached: 2, Tiers: []authoring.Tier{1, 2}}
+	moves := authoring.AlignSections([]authoring.Section{two}, authoring.TierApprove)
+	assert.Empty(t, moves, "a Section that reached its highest tier below the step keeps it")
+
+	over := authoring.Section{ID: uuid.New(), State: authoring.SectionInReview, TierReached: 3, Tiers: []authoring.Tier{1, 2}}
+	moves = authoring.AlignSections([]authoring.Section{over}, authoring.TierApprove)
+	require.Len(t, moves, 1)
+	assert.Equal(t, authoring.SectionApproved, moves[0].To, "the highest declared tier is reached, so it is approved")
+	assert.Equal(t, authoring.Tier(2), moves[0].TierReached)
+}
+
+func TestProfileMoveReturnsASectionWhoseTierIsNoLongerDeclared(t *testing.T) {
+	key := func(s string) *string { return &s }
+	typ := authoring.SectionDescriptive
+	nodes := authoring.NodeKeys{Prepare: key("p"), Review: key("r"), Approve: key("a")}
+	cur := []authoring.ProfileSection{
+		{Section: authoring.Section{ID: uuid.New(), EntryKey: key("scope"), Title: "Scope", State: authoring.SectionInReview, TierReached: 2, Tiers: []authoring.Tier{1, 2}}},
+		{Section: authoring.Section{ID: uuid.New(), Title: "Free text", State: authoring.SectionDrafting, Tiers: []authoring.Tier{1}}},
+	}
+	next := []authoring.SectionPlan{{EntryKey: key("scope"), Title: "Scope", Type: &typ, Tiers: []authoring.Tier{1}, Mandatory: true}}
+
+	plan, err := authoring.PlanProfileMove(cur, next, nodes)
+	require.NoError(t, err)
+	require.Len(t, plan.Moves, 1, "a Section with no entry key is outside the skeleton")
+	assert.Equal(t, "returned_to_drafting", plan.Moves[0].Action)
+	assert.Equal(t, authoring.SectionDrafting, plan.Moves[0].To)
+	assert.Equal(t, authoring.Tier(0), plan.Moves[0].TierReached, "its reached tier is cleared")
+	assert.True(t, plan.Drafting)
+	assert.False(t, plan.Reviewing)
+}
+
 func TestAlignSections(t *testing.T) {
 	sec := func(state authoring.SectionState, reached authoring.Tier, tiers ...authoring.Tier) authoring.Section {
 		return authoring.Section{ID: uuid.New(), State: state, TierReached: reached, Tiers: tiers}

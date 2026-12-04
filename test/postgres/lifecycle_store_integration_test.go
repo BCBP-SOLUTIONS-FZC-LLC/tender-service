@@ -149,3 +149,157 @@ func TestTenderExistsAndRepublishReads(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[uuid.UUID]int64{tender: 3}, got)
 }
+
+func TestLifecycleStoreReadsTendersByIDAndDepartmentStanding(t *testing.T) {
+	tenant, db := uuid.New(), admin(t)
+	held := seedTender(t, db, tenant, "on_hold", nil)
+	shared := seedTender(t, db, tenant, "assessing", nil)
+	elsewhere := seedTender(t, db, uuid.New(), "assessing", nil)
+	department := uuid.New()
+	_, err := db.Exec(context.Background(), `UPDATE tender SET shared_department_ids = ARRAY[$2::uuid] WHERE id = $1`, shared, department)
+	require.NoError(t, err)
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	ctx := asTenant(tenant)
+
+	got, err := store.TendersByIDs(ctx, tenant, []uuid.UUID{held, shared, elsewhere})
+	require.NoError(t, err)
+	byID := map[uuid.UUID]lifecycle.Tender{}
+	for _, tn := range got {
+		byID[tn.ID] = tn
+	}
+	require.Len(t, byID, 2, "a Tender of another tenant is not returned")
+	assert.Equal(t, lifecycle.StateOnHold, byID[held].State)
+	require.NotNil(t, byID[held].HeldFromState)
+	assert.Equal(t, lifecycle.StateActive, *byID[held].HeldFromState, "a held Tender names the state it resumes to")
+	assert.Equal(t, []uuid.UUID{department}, byID[shared].SharedDepartmentIDs)
+	assert.Nil(t, byID[shared].HeldFromState)
+	assert.Equal(t, tenant, byID[shared].TenantID)
+
+	standing, err := store.WithDepartmentStanding(ctx, tenant, []uuid.UUID{held, shared, elsewhere}, []uuid.UUID{department})
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{shared}, standing, "only the Tender the department holds a share of")
+	none, err := store.WithDepartmentStanding(ctx, tenant, []uuid.UUID{shared}, nil)
+	require.NoError(t, err)
+	assert.Empty(t, none, "a caller with no departments has no standing")
+	none, err = store.WithDepartmentStanding(ctx, tenant, nil, []uuid.UUID{department})
+	require.NoError(t, err)
+	assert.Empty(t, none)
+}
+
+func TestLifecycleStoreReadsAClientAndTheLiveDocumentVersion(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	ctx := asTenant(tenant)
+	client, archived := uuid.New(), uuid.New()
+	_, err := admin(t).Exec(context.Background(), `
+		INSERT INTO client_copy (id, tenant_id, name, kind, archived_at, source_version, restore_epoch)
+		VALUES ($1, $3, 'Ministry of Works', 'owner', NULL, 1, 0), ($2, $3, 'Old client', 'consultant', now(), 1, 0)`, client, archived, tenant)
+	require.NoError(t, err)
+
+	got, err := store.Client(ctx, tenant, client)
+	require.NoError(t, err)
+	assert.Equal(t, portlc.Client{ID: client, Name: "Ministry of Works"}, got)
+	got, err = store.Client(ctx, tenant, archived)
+	require.NoError(t, err)
+	assert.True(t, got.Archived, "an archived client says so")
+
+	live, err := store.IsLiveDocumentVersion(ctx, tenant, tender, uuid.New())
+	require.NoError(t, err)
+	assert.False(t, live, "a version that does not exist is not live")
+}
+
+func TestLifecycleStoreRefusesInvalidInput(t *testing.T) {
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	tenant, id := uuid.New(), uuid.New()
+	ctx := asTenant(tenant)
+	bad := "not a value"
+
+	_, err := store.Insert(ctx, id, tenant, lifecycle.NewTender{Title: "T", EstimatedValue: &bad}, time.Now())
+	assert.ErrorContains(t, err, "estimated value")
+	_, err = store.Insert(ctx, id, tenant, lifecycle.NewTender{Title: "T", ExpectedIssueDate: &bad}, time.Now())
+	assert.ErrorContains(t, err, "expected issue date")
+	_, err = store.UpdateMetadata(ctx, tenant, id, lifecycle.Patch{EstimatedValue: lifecycle.Field[string]{Set: true, Value: &bad}})
+	assert.ErrorContains(t, err, "estimated value")
+	_, err = store.UpdateMetadata(ctx, tenant, id, lifecycle.Patch{ExpectedIssueDate: lifecycle.Field[string]{Set: true, Value: &bad}})
+	assert.ErrorContains(t, err, "expected issue date")
+	_, err = store.UpdateBidCost(ctx, tenant, id, lifecycle.BidCost{Hours: &bad})
+	assert.ErrorContains(t, err, "hours")
+	_, err = store.UpdateBidCost(ctx, tenant, id, lifecycle.BidCost{Amount: &bad})
+	assert.ErrorContains(t, err, "amount")
+	_, err = store.MoveToContracted(ctx, tenant, id, lifecycle.StateWon, bad)
+	assert.Error(t, err, "a contract date that is not a date")
+}
+
+func TestLifecycleStoreSetsStagesWantedAndRefusesCancellation(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	stage := insertStage(t, tenant, tender, "bid_preparation", true)
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	ctx := asTenant(tenant)
+	wanted := func() string {
+		var w string
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT engine_wanted::text FROM stage WHERE id = $1`, stage).Scan(&w))
+		return w
+	}
+
+	require.NoError(t, store.SetStagesWanted(ctx, tenant, tender, lifecycle.PosturePaused))
+	assert.Equal(t, "paused", wanted())
+	require.NoError(t, store.SetStagesWanted(ctx, tenant, tender, lifecycle.PostureRunning))
+	assert.Equal(t, "running", wanted())
+	assert.Error(t, store.SetStagesWanted(ctx, tenant, tender, lifecycle.PostureCancelled), "a cancel goes through the Stage move")
+	assert.Equal(t, "running", wanted(), "the refused cancel changes nothing")
+
+	assert.ErrorIs(t, store.MoveStage(ctx, tenant, stage, "cancelled", "cancelled"), lifecycle.ErrStateChanged,
+		"a Stage move from a state the Stage is not in")
+	none, err := store.LiveStages(ctx, tenant, nil)
+	require.NoError(t, err)
+	assert.Empty(t, none, "no Tenders asked for, no Stages read")
+}
+
+func TestLifecycleStoreAnswersADeadConnection(t *testing.T) {
+	pool := tenantPool(t, postgres.RoleApp)
+	store := pglc.NewStore(pool)
+	ctx, cancel := context.WithCancel(asTenant(uuid.New()))
+	cancel()
+	id, other := uuid.New(), uuid.New()
+	ids := []uuid.UUID{id}
+	checks := map[string]func() error{
+		"Exists":                 func() error { _, _, err := store.Exists(ctx, id, other); return err },
+		"RestrictedForRepublish": func() error { _, err := store.RestrictedForRepublish(ctx, id); return err },
+		"TendersByIDs":           func() error { _, err := store.TendersByIDs(ctx, id, ids); return err },
+		"WithDepartmentStanding": func() error { _, err := store.WithDepartmentStanding(ctx, id, ids, ids); return err },
+		"Insert": func() error {
+			_, err := store.Insert(ctx, id, id, lifecycle.NewTender{Title: "T"}, time.Now())
+			return err
+		},
+		"List":                  func() error { _, err := store.List(ctx, portlc.ListFilter{TenantID: id, Limit: 1}); return err },
+		"Client":                func() error { _, err := store.Client(ctx, id, other); return err },
+		"WorkingDepartments":    func() error { _, err := store.WorkingDepartments(ctx, id, other); return err },
+		"LiveStages":            func() error { _, err := store.LiveStages(ctx, id, ids); return err },
+		"LockLiveStages":        func() error { _, err := store.LockLiveStages(ctx, id, other); return err },
+		"IsLiveDocumentVersion": func() error { _, err := store.IsLiveDocumentVersion(ctx, id, other, other); return err },
+		"UpdateMetadata":        func() error { _, err := store.UpdateMetadata(ctx, id, other, lifecycle.Patch{}); return err },
+		"Move": func() error {
+			_, err := store.Move(ctx, id, other, lifecycle.StateReceived, lifecycle.StateAssessing)
+			return err
+		},
+		"MoveStage":               func() error { return store.MoveStage(ctx, id, other, "running", "cancelled") },
+		"RaiseDepartmentsVersion": func() error { _, err := store.RaiseDepartmentsVersion(ctx, id, other); return err },
+		"ShareDepartment":         func() error { _, _, err := store.ShareDepartment(ctx, id, other, id); return err },
+		"Restrict":                func() error { _, _, err := store.Restrict(ctx, id, other); return err },
+		"Stages":                  func() error { _, err := store.Stages(ctx, id, other, false, nil, 1); return err },
+		"Stage":                   func() error { _, err := store.Stage(ctx, id, other, id); return err },
+		"LockStage":               func() error { _, err := store.LockStage(ctx, id, other, id); return err },
+		"StagesOfInstances":       func() error { _, err := store.StagesOfInstances(ctx, id, ids); return err },
+		"EngineStage":             func() error { _, err := store.EngineStage(ctx, id, other); return err },
+		"ClaimEngineCalls":        func() error { _, err := store.ClaimEngineCalls(ctx, 1, time.Minute); return err },
+		"Failure":                 func() error { _, err := store.Failure(ctx, id, other); return err },
+		"Failures":                func() error { _, err := store.Failures(ctx, id, lifecycle.FailureFilter{Limit: 1}); return err },
+		"Purge":                   func() error { _, _, err := store.Purge(ctx, id, other); return err },
+		"ObjectsOf":               func() error { _, err := store.ObjectsOf(ctx, id, other); return err },
+	}
+	for name, run := range checks {
+		t.Run(name, func(t *testing.T) {
+			assert.ErrorIs(t, run(), context.Canceled, "a call on a dead connection fails, never reads as an empty answer")
+		})
+	}
+}

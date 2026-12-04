@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -69,6 +70,69 @@ func TestIdempotencyKeyLifecycle(t *testing.T) {
 
 	_, err = store.Claim(context.Background(), tenant, "k", "fp", nil)
 	assert.ErrorIs(t, err, postgres.ErrNoTx)
+}
+
+// poisonTx fails a statement in the transaction of ctx, so the transaction refuses every later statement.
+func poisonTx(t *testing.T, ctx context.Context) {
+	t.Helper()
+	tx, ok := postgres.TxFrom(ctx)
+	require.True(t, ok, "the context carries a transaction")
+	_, err := tx.Exec(ctx, `SELECT 1/0`)
+	require.Error(t, err)
+}
+
+var errPoisoned = errors.New("transaction poisoned on purpose")
+
+func TestIdempotencyStoreNeedsATransaction(t *testing.T) {
+	store := pgidem.NewStore()
+	ctx, tenant := context.Background(), uuid.New()
+	calls := map[string]func() error{
+		"Lookup":            func() error { _, err := store.Lookup(ctx, tenant, "k"); return err },
+		"TakeOver":          func() error { return store.TakeOver(ctx, tenant, "k", time.Now()) },
+		"Complete":          func() error { return store.Complete(ctx, tenant, "k", idempotency.Result{Status: 201}) },
+		"SetPending":        func() error { return store.SetPending(ctx, tenant, "k", "tender", uuid.New()) },
+		"SetPendingRequest": func() error { return store.SetPendingRequest(ctx, tenant, "k", "vault:v1:x") },
+		"Release":           func() error { return store.Release(ctx, tenant, "k") },
+		"DeleteExpired":     func() error { _, err := store.DeleteExpired(ctx, 10); return err },
+	}
+	for name, call := range calls {
+		assert.ErrorIs(t, call(), postgres.ErrNoTx, name)
+	}
+}
+
+func TestIdempotencyStoreNamesTheStatementThatFailed(t *testing.T) {
+	tx := postgres.NewTransactor(tenantPool(t, postgres.RoleApp))
+	store := pgidem.NewStore()
+	tenant := uuid.New()
+	failed := map[string]error{}
+	err := tx.RunInTx(asTenant(tenant), func(ctx context.Context) error {
+		poisonTx(t, ctx)
+		_, failed["insert idempotency key"] = store.Claim(ctx, tenant, "k", "fp", nil)
+		_, failed["look up idempotency key"] = store.Lookup(ctx, tenant, "k")
+		failed["take over idempotency key"] = store.TakeOver(ctx, tenant, "k", time.Now())
+		failed["complete idempotency key"] = store.Complete(ctx, tenant, "k", idempotency.Result{Status: 201})
+		failed["name idempotency key row"] = store.SetPending(ctx, tenant, "k", "tender", uuid.New())
+		failed["store idempotency key request"] = store.SetPendingRequest(ctx, tenant, "k", "vault:v1:x")
+		failed["release idempotency key"] = store.Release(ctx, tenant, "k")
+		return errPoisoned
+	})
+	require.ErrorIs(t, err, errPoisoned)
+	for label, got := range failed {
+		assert.ErrorContains(t, got, label)
+		assert.NotErrorIs(t, got, pgidem.ErrNotInFlight, label)
+	}
+	var pruned int64
+	err = tx.RunInTx(asTenant(tenant), func(ctx context.Context) error {
+		poisonTx(t, ctx)
+		var e error
+		pruned, e = store.DeleteExpired(ctx, 10)
+		if e != nil {
+			return errPoisoned
+		}
+		return nil
+	})
+	assert.ErrorIs(t, err, errPoisoned, "pruning on a failed transaction reports the failure")
+	assert.Zero(t, pruned)
 }
 
 func TestReleasedKeyRunsAgainButACompletedOneStays(t *testing.T) {

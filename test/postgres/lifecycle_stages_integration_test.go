@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -79,4 +81,45 @@ func TestStageListAndCancel(t *testing.T) {
 		SELECT l.entry_type, EXISTS (SELECT 1 FROM evidence_entry_text x WHERE x.entry_id = l.id)
 		FROM evidence_log l WHERE l.chain_key = $1 AND l.entry_type = 'StageCancelled'`, tid).Scan(&entryType, &text))
 	assert.True(t, text, "the reason is kept in the entry-text row")
+}
+
+func TestStageStoreScopesLocksToTheirTender(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	stage := insertStage(t, tenant, tender, "bid_preparation", false)
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	ctx := asTenant(tenant)
+
+	got, err := store.LockStage(ctx, tenant, tender, stage)
+	require.NoError(t, err)
+	assert.Equal(t, stage, got.ID)
+	_, err = store.LockStage(ctx, tenant, uuid.New(), stage)
+	assert.ErrorIs(t, err, lifecycle.ErrNotFound, "a Stage is not locked through another Tender's id")
+	_, err = store.Stage(ctx, tenant, tender, uuid.New())
+	assert.ErrorIs(t, err, lifecycle.ErrNotFound)
+
+	code, err := store.StartRefusalCode(ctx, tenant, stage)
+	require.NoError(t, err)
+	assert.Empty(t, code, "a Stage whose start was never refused has no refusal code")
+	empty, err := store.StagesOfInstances(ctx, tenant, nil)
+	require.NoError(t, err)
+	assert.Empty(t, empty)
+}
+
+func TestStageStoreInsertsAStageWithNoOverrides(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	ctx := asTenant(tenant)
+	n := lifecycle.NewStage{ID: uuid.New(), TenantID: tenant, TenderID: tender, Type: "bid_preparation", WorkflowID: uuid.New(),
+		WorkflowVersionID: uuid.New(), StartedBy: uuid.New()}
+
+	got, err := store.InsertStage(ctx, n)
+	require.NoError(t, err)
+	assert.Equal(t, n.ID, got.ID)
+	assert.Equal(t, "bid_preparation", got.Type)
+	var overrides string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT assignee_overrides::text FROM stage WHERE id = $1`, n.ID).Scan(&overrides))
+	assert.JSONEq(t, `{}`, overrides, "a Stage with no overrides stores an empty map, never null")
+
+	_, err = store.InsertStage(ctx, n)
+	assert.Error(t, err, "a Stage id is used once")
 }

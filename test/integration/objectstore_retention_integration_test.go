@@ -5,8 +5,10 @@ package integration
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -234,4 +236,84 @@ func deleteDocs(r *objectstore.Retention) (bool, error) {
 
 func deleteSealed(r *objectstore.Retention) (bool, error) {
 	return r.DeleteSealedObject(context.Background(), "tenants/t/tenders/x/documents/d")
+}
+
+// scriptedClient is an S3 client whose HTTP side is the store, without retries.
+func scriptedClient(store *scriptedStore) *s3.Client {
+	return s3.New(s3.Options{
+		Region: "ap-south-1", BaseEndpoint: aws.String("http://127.0.0.1:1"), UsePathStyle: true, HTTPClient: store,
+		Credentials: credentials.NewStaticCredentialsProvider("id", "secret", ""), Retryer: aws.NopRetryer{},
+	})
+}
+
+func noContent() *http.Response {
+	return &http.Response{StatusCode: http.StatusNoContent, Header: http.Header{}, Body: http.NoBody}
+}
+
+func TestRetentionReadsEveryPageOfVersions(t *testing.T) {
+	const key = "tenants/t/tenders/x/documents/d"
+	page := func(truncated bool, version, markers string) string {
+		return `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+			<Name>bucket</Name><Prefix>` + key + `</Prefix><IsTruncated>` + strconv.FormatBool(truncated) + `</IsTruncated>` + markers + `
+			<Version><Key>` + key + `</Key><VersionId>` + version + `</VersionId><IsLatest>true</IsLatest></Version></ListVersionsResult>`
+	}
+	var mu sync.Mutex
+	var markers [][2]string
+	var deleted []string
+	store := &scriptedStore{}
+	store.answer = func(name string, r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch name {
+		case "list":
+			q := r.URL.Query()
+			markers = append(markers, [2]string{q.Get("key-marker"), q.Get("version-id-marker")})
+			if q.Get("key-marker") == "" {
+				return xmlAnswer(http.StatusOK, page(true, "v1", `<NextKeyMarker>`+key+`</NextKeyMarker><NextVersionIdMarker>v1</NextVersionIdMarker>`)), nil
+			}
+			return xmlAnswer(http.StatusOK, page(false, "v2", "")), nil
+		case "delete":
+			deleted = append(deleted, r.URL.Query().Get("versionId"))
+			return noContent(), nil
+		}
+		return nil, errors.New("unexpected " + name)
+	}
+
+	require.NoError(t, objectstore.NewRetention(scriptedClient(store), "documents", "artifacts", 30*time.Second).
+		DeleteDocumentObject(context.Background(), key))
+	assert.Equal(t, [][2]string{{"", ""}, {key, "v1"}}, markers, "the second page is read from the first page's markers")
+	assert.Equal(t, []string{"v1", "v2"}, deleted, "the versions of both pages go")
+}
+
+func TestRetentionDeletesMarkersWithoutLookingForALockAndTreatsAGoneVersionAsUnlocked(t *testing.T) {
+	const key = "tenants/t/tenders/x/artifacts/a/sealed.pdf"
+	list := `<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+		<Name>bucket</Name><Prefix>` + key + `</Prefix><IsTruncated>false</IsTruncated>
+		<Version><Key>` + key + `</Key><VersionId>v1</VersionId><IsLatest>false</IsLatest></Version>
+		<DeleteMarker><Key>` + key + `</Key><VersionId>m1</VersionId><IsLatest>true</IsLatest></DeleteMarker></ListVersionsResult>`
+	var mu sync.Mutex
+	var headed, deleted []string
+	store := &scriptedStore{}
+	store.answer = func(name string, r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch name {
+		case "list":
+			return xmlAnswer(http.StatusOK, list), nil
+		case "head":
+			headed = append(headed, r.URL.Query().Get("versionId"))
+			return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: http.NoBody}, nil
+		case "delete":
+			deleted = append(deleted, r.URL.Query().Get("versionId"))
+			return noContent(), nil
+		}
+		return nil, errors.New("unexpected " + name)
+	}
+
+	kept, err := objectstore.NewRetention(scriptedClient(store), "documents", "artifacts", 30*time.Second).
+		DeleteSealedObject(context.Background(), key)
+	require.NoError(t, err)
+	assert.False(t, kept, "nothing is under a lock")
+	assert.Equal(t, []string{"v1"}, headed, "a delete marker carries no lock, so it is not read")
+	assert.Equal(t, []string{"v1", "m1"}, deleted, "the version whose lock read answered not found goes, and so does the marker")
 }

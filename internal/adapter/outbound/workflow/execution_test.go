@@ -249,6 +249,133 @@ func TestStepActions(t *testing.T) {
 	assert.Equal(t, "Eng/Next", seen["/api/v1/instances/"+inst.String()+"/force-forward"]["target_node_key"])
 }
 
+func TestStartSendsAnOverrideMap(t *testing.T) {
+	var body map[string]any
+	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"` + uuid.NewString() + `","status":"RUNNING"}`))
+	})
+	_, err := e.Start(context.Background(), uuid.New(), portlc.StartRequest{TenderID: uuid.New(), StageID: uuid.New(), StartedBy: uuid.New(),
+		OverrideMap: json.RawMessage(`{"Eng/Prep":"` + uuid.NewString() + `"}`)})
+	require.NoError(t, err)
+	assert.IsType(t, map[string]any{}, body["override_map"], "a non-empty map goes to the engine as an object")
+	assert.NotContains(t, body, "base_date", "no base date unless the Stage has one")
+}
+
+func TestReadsAndStartMapRefusals(t *testing.T) {
+	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"errorCode":"VERSION_NOT_FOUND"}`))
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"errorCode":"FORBIDDEN"}`))
+	})
+	ctx, id := context.Background(), uuid.New()
+	caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+
+	_, err := e.Start(ctx, uuid.New(), portlc.StartRequest{TenderID: id, StageID: id, StartedBy: id})
+	kind, ok := portlc.EngineErrorKindOf(err)
+	require.True(t, ok)
+	assert.Equal(t, portlc.EngineRefused, kind)
+
+	_, err = e.Instance(ctx, caller.TenantID, id)
+	kind, ok = portlc.EngineErrorKindOf(err)
+	require.True(t, ok)
+	assert.Equal(t, portlc.EngineForbidden, kind)
+
+	found, exists, err := e.FindByBusinessKey(ctx, caller.TenantID, id, id)
+	kind, ok = portlc.EngineErrorKindOf(err)
+	require.True(t, ok)
+	assert.Equal(t, portlc.EngineForbidden, kind)
+	assert.False(t, exists)
+	assert.Equal(t, portlc.Instance{}, found)
+
+	_, err = e.InstanceView(ctx, caller, id)
+	kind, ok = portlc.EngineErrorKindOf(err)
+	require.True(t, ok)
+	assert.Equal(t, portlc.EngineForbidden, kind)
+}
+
+func TestMyOpenStepsFailsWhenEitherStatusReadFails(t *testing.T) {
+	caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("status") == "IN_PROGRESS" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write([]byte(`{"items":[{"id":"` + uuid.NewString() + `","status":"READY"}]}`))
+	})
+	steps, complete, err := e.MyOpenSteps(context.Background(), caller)
+	kind, ok := portlc.EngineErrorKindOf(err)
+	require.True(t, ok)
+	assert.Equal(t, portlc.EngineForbidden, kind)
+	assert.Nil(t, steps, "a half-read list is never returned")
+	assert.False(t, complete)
+}
+
+func TestOpenStepsFollowsTheCursorAndBoundsThePages(t *testing.T) {
+	caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	assignee := uuid.New()
+	task := func() string {
+		return `{"id":"` + uuid.NewString() + `","node_key":"prep","status":"READY"}`
+	}
+
+	var cursors []string
+	paged := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		cursors = append(cursors, r.URL.Query().Get("cursor"))
+		if r.URL.Query().Get("cursor") == "" {
+			_, _ = w.Write([]byte(`{"items":[` + task() + `],"next_cursor":"c1"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"items":[` + task() + `]}`))
+	})
+	steps, err := paged.OpenSteps(context.Background(), caller, nil, &assignee)
+	require.NoError(t, err)
+	assert.Len(t, steps, 2, "both pages are read")
+	assert.Equal(t, []string{"", "c1"}, cursors, "the second read names the cursor of the first answer")
+
+	var reads int
+	endless := engine(t, func(w http.ResponseWriter, _ *http.Request) {
+		reads++
+		_, _ = w.Write([]byte(`{"items":[],"next_cursor":"more"}`))
+	})
+	steps, err = endless.OpenSteps(context.Background(), caller, nil, &assignee)
+	var ee *portlc.EngineError
+	require.ErrorAs(t, err, &ee)
+	assert.Equal(t, portlc.EngineUnavailable, ee.Kind)
+	assert.Equal(t, "TOO_MANY_TASKS", ee.Code)
+	assert.Nil(t, steps)
+	assert.Equal(t, maxTaskPages, reads, "the read stops at its page bound")
+}
+
+func TestOpenStepsFailsWhenAReadFails(t *testing.T) {
+	caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	open := uuid.New()
+
+	listDown := engine(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
+	steps, err := listDown.OpenSteps(context.Background(), caller, nil, nil)
+	kind, ok := portlc.EngineErrorKindOf(err)
+	require.True(t, ok)
+	assert.Equal(t, portlc.EngineForbidden, kind, "the task list is refused")
+	assert.Nil(t, steps)
+
+	holderDown := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/tasks" {
+			_, _ = w.Write([]byte(`{"items":[{"id":"` + open.String() + `","node_key":"prep","status":"READY"}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	})
+	steps, err = holderDown.OpenSteps(context.Background(), caller, nil, nil)
+	kind, ok = portlc.EngineErrorKindOf(err)
+	require.True(t, ok)
+	assert.Equal(t, portlc.EngineForbidden, kind, "a task's holders cannot be read")
+	assert.Nil(t, steps, "no step is returned without its holders")
+}
+
 func TestOverrideAssignee(t *testing.T) {
 	caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{"tender_admin"}}
 	inst, prev, next := uuid.New(), uuid.New(), uuid.New()

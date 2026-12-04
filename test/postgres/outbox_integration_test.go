@@ -71,6 +71,78 @@ func TestRelayPublishesInCommitOrderPerTender(t *testing.T) {
 	assert.Zero(t, pending)
 }
 
+func TestOutboxEnqueuesWithoutAnOrderingKeyAndRefusesWhatItCannotEncode(t *testing.T) {
+	ctx := context.Background()
+	tx := postgres.NewTransactor(tenantPool(t, postgres.RoleApp))
+	out := postgres.NewOutbox()
+	tenant, subject := uuid.New(), uuid.NewString()
+	rowsOf := func(subject string) (rows int, ordered int) {
+		require.NoError(t, admin(t).QueryRow(ctx, `SELECT count(*), count(ordering_key) FROM outbox_events WHERE payload::jsonb ->> 'subject' = $1`,
+			subject).Scan(&rows, &ordered))
+		return rows, ordered
+	}
+
+	require.NoError(t, tx.RunInTenantTx(ctx, tenant, func(ctx context.Context) error {
+		return out.Enqueue(ctx, port.Event{Type: "TenderReceived", TenantID: tenant, Subject: subject, Payload: map[string]any{"n": 1}})
+	}))
+	rows, ordered := rowsOf(subject)
+	assert.Equal(t, 1, rows)
+	assert.Zero(t, ordered, "an event with no ordering key is queued unordered")
+
+	unencodable := port.Event{Type: "TenderReceived", TenantID: tenant, Subject: "unencodable-" + subject, Payload: func() {}}
+	err := tx.RunInTenantTx(ctx, tenant, func(ctx context.Context) error { return out.Enqueue(ctx, unencodable) })
+	assert.ErrorContains(t, err, "encode TenderReceived")
+	err = tx.RunInTenantTx(ctx, tenant, func(ctx context.Context) error {
+		_, e := out.EnqueueOnce(ctx, uuid.New(), unencodable)
+		return e
+	})
+	assert.ErrorContains(t, err, "encode TenderReceived")
+	rows, _ = rowsOf(unencodable.Subject)
+	assert.Zero(t, rows, "nothing is queued for a payload that cannot be encoded")
+}
+
+func TestOutboxEnqueueOnceIsIdempotentPerEnvelopeID(t *testing.T) {
+	ctx := context.Background()
+	tx := postgres.NewTransactor(tenantPool(t, postgres.RoleApp))
+	out := postgres.NewOutbox()
+	tenant, subject, id := uuid.New(), uuid.NewString(), uuid.New()
+	ev := port.Event{Type: "TenderDeadlineApproaching", TenantID: tenant, Subject: subject, Payload: map[string]any{"n": 1}}
+
+	var first, second bool
+	require.NoError(t, tx.RunInTenantTx(ctx, tenant, func(ctx context.Context) error {
+		var err error
+		first, err = out.EnqueueOnce(ctx, id, ev)
+		return err
+	}))
+	require.NoError(t, tx.RunInTenantTx(ctx, tenant, func(ctx context.Context) error {
+		var err error
+		second, err = out.EnqueueOnce(ctx, id, ev)
+		return err
+	}))
+	assert.True(t, first, "the first call queues the event")
+	assert.False(t, second, "a second call under the same envelope id queues nothing (§8.4 rule 7)")
+	var rows int
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE payload::jsonb ->> 'subject' = $1`, subject).Scan(&rows))
+	assert.Equal(t, 1, rows)
+}
+
+func TestOutboxNamesTheStatementThatFailed(t *testing.T) {
+	tx := postgres.NewTransactor(tenantPool(t, postgres.RoleApp))
+	out := postgres.NewOutbox()
+	tenant := uuid.New()
+	ev := port.Event{Type: "TenderReceived", TenantID: tenant, OrderingKey: uuid.New(), Payload: map[string]any{"n": 1}}
+	var enqueue, once error
+	err := tx.RunInTenantTx(context.Background(), tenant, func(ctx context.Context) error {
+		poisonTx(t, ctx)
+		enqueue = out.Enqueue(ctx, ev)
+		_, once = out.EnqueueOnce(ctx, uuid.New(), ev)
+		return errPoisoned
+	})
+	require.ErrorIs(t, err, errPoisoned)
+	assert.ErrorContains(t, enqueue, "enqueue TenderReceived")
+	assert.ErrorContains(t, once, "savepoint", "a failed transaction refuses the savepoint")
+}
+
 func ignoreCancel(err error) error {
 	if errors.Is(err, context.Canceled) {
 		return nil

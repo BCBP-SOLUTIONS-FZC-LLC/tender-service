@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -189,4 +190,109 @@ func TestWorkList(t *testing.T) {
 	page, err = e.reads.WorkItems(e.ctx, e.id, 0, uuid.Nil, 50)
 	require.NoError(t, err)
 	assert.Empty(t, page.Items, "a restricted Tender needs a grant at the step's level (§7.3.11 step 3)")
+}
+
+func TestAuthoringStoreReadsKeyTermsDependence(t *testing.T) {
+	e := newReadsEnv(t)
+	scope := e.section(t, "scope")
+	e.version(t, scope, nil)
+	older, newer := uuid.New(), uuid.New()
+	for i, id := range []uuid.UUID{older, newer} {
+		_, err := admin(t).Exec(context.Background(), `INSERT INTO kti_version (id, tenant_id, tender_id, version_no, profile_version, protected)
+			VALUES ($1, $2, $3, $4, '7', 'p')`, id, e.id.TenantID, e.tender, i+1)
+		require.NoError(t, err)
+	}
+	written := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash,
+		author_subject_id, kti_version_id, cited_document_version_ids) VALUES ($1, $2, $3, 2, $4, 'h', $5, $6, $7)`,
+		written, e.id.TenantID, scope, "content/"+written.String(), e.id.UserID, older, []uuid.UUID{})
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE section SET current_content_version_id = $2 WHERE id = $1`, scope, written)
+	require.NoError(t, err)
+	store := pgauth.NewStore(tenantPool(t, postgres.RoleApp))
+
+	found, err := store.KTIVersionOfTender(e.ctx, e.id.TenantID, e.tender, older)
+	require.NoError(t, err)
+	assert.True(t, found)
+	found, err = store.KTIVersionOfTender(e.ctx, e.id.TenantID, uuid.New(), older)
+	require.NoError(t, err)
+	assert.False(t, found, "a version of another Tender is not this Tender's")
+
+	dependent, err := store.SectionsWrittenAgainst(e.ctx, e.id.TenantID, e.tender, older)
+	require.NoError(t, err)
+	assert.True(t, dependent, "a Section's current version was written against it")
+	dependent, err = store.SectionsWrittenAgainst(e.ctx, e.id.TenantID, e.tender, newer)
+	require.NoError(t, err)
+	assert.False(t, dependent)
+
+	stale, err := store.StaleSections(e.ctx, e.id.TenantID, e.tender, newer)
+	require.NoError(t, err)
+	assert.Equal(t, map[uuid.UUID]int{e.deliverable: 1}, stale, "one Section of the Deliverable predates the latest extraction")
+	stale, err = store.StaleSections(e.ctx, e.id.TenantID, e.tender, older)
+	require.NoError(t, err)
+	assert.Empty(t, stale)
+
+	latest, err := store.LatestKTI(e.ctx, e.id.TenantID, e.tender)
+	require.NoError(t, err)
+	require.NotNil(t, latest)
+	assert.Equal(t, newer, *latest, "the highest version number is the latest")
+}
+
+func TestAuthoringStoreKeepsOneLiveRunPerDeliverable(t *testing.T) {
+	e := newReadsEnv(t)
+	store := pgauth.NewStore(tenantPool(t, postgres.RoleApp))
+	run := func() authoring.Run {
+		return authoring.Run{ID: uuid.New(), TenantID: e.id.TenantID, DeliverableID: e.deliverable, StartedBy: e.id.UserID,
+			StarterRoles: []string{identity.RoleTenderAdmin}, StarterDepartments: map[uuid.UUID]identity.Level{uuid.New(): identity.LevelReviewer},
+			Plan: "pro", FeatureFlags: []string{"assist"}, Residency: "eu", PrincipalID: uuid.New()}
+	}
+
+	first, err := store.InsertRun(e.ctx, run())
+	require.NoError(t, err)
+	live, err := store.LiveRunID(e.ctx, e.id.TenantID, e.deliverable)
+	require.NoError(t, err)
+	require.NotNil(t, live)
+	assert.Equal(t, first.ID, *live)
+
+	runs, err := store.Runs(e.ctx, e.id.TenantID, e.deliverable, uuid.Nil, 10)
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	assert.Equal(t, first.ID, runs[0].ID)
+	later, err := store.Runs(e.ctx, e.id.TenantID, e.deliverable, first.ID, 10)
+	require.NoError(t, err)
+	assert.Empty(t, later, "paging resumes after the given run")
+
+	_, err = store.InsertRun(e.ctx, run())
+	assert.ErrorIs(t, err, authoring.ErrRunLive, "a Deliverable has one live run")
+
+	refs, err := pgauth.NewStore(tenantPool(t, postgres.RoleLoop)).ClaimUnappliedSteps(context.Background(), time.Minute, 0)
+	require.NoError(t, err)
+	assert.Empty(t, refs, "a batch of none claims none")
+}
+
+func TestAuthoringStoreAnswersNothingForAnUnknownVendorOrPackage(t *testing.T) {
+	e := newReadsEnv(t)
+	store := pgauth.NewStore(tenantPool(t, postgres.RoleApp))
+	vendor := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO vendor_copy (id, tenant_id, name, source_version, restore_epoch)
+		VALUES ($1, $2, 'Acme Civil', 1, 0)`, vendor, e.id.TenantID)
+	require.NoError(t, err)
+	pkg := uuid.New()
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO package (id, tenant_id, tender_id, ordinal, name, owning_department_id)
+		VALUES ($1, $2, $3, 1, 'Civil works', $4)`, pkg, e.id.TenantID, e.tender, uuid.New())
+	require.NoError(t, err)
+
+	present, err := store.VendorExists(e.ctx, e.id.TenantID, vendor)
+	require.NoError(t, err)
+	assert.True(t, present)
+	present, err = store.VendorExists(e.ctx, e.id.TenantID, uuid.New())
+	require.NoError(t, err)
+	assert.False(t, present)
+
+	present, err = store.PackageOfTender(e.ctx, e.id.TenantID, e.tender, pkg)
+	require.NoError(t, err)
+	assert.True(t, present)
+	present, err = store.PackageOfTender(e.ctx, e.id.TenantID, uuid.New(), pkg)
+	require.NoError(t, err)
+	assert.False(t, present, "a Package of another Tender is not this Tender's")
 }

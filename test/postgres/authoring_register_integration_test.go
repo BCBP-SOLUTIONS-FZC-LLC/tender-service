@@ -282,6 +282,36 @@ func TestClarificationQuestionIssueResponseAndFollowUp(t *testing.T) {
 	assert.Equal(t, 6, count(entryTypes(t, e.tender), "ClarificationMoved"), "two inserts, issue, response, and two for the follow-up")
 }
 
+func TestClarificationStoreFiltersItemsByStateRoundAndDirection(t *testing.T) {
+	e := newRegisterEnv(t)
+	company := e.question(t, "filter-q", "Which damages rate applies?")
+	bulletin, err := e.svc.CreateClarification(e.ctx, e.id, &write.Key{Value: "filter-b", Fingerprint: "filter-b"}, e.tender,
+		svcauth.NewClarification{Counterparty: true, Question: "Bulletin 1: the tender period is extended."})
+	require.NoError(t, err)
+	ids := func(f portauth.ClarificationFilter) []uuid.UUID {
+		f.Limit = 10
+		items, err := e.store.Clarifications(e.ctx, e.id.TenantID, e.tender, f)
+		require.NoError(t, err)
+		var out []uuid.UUID
+		for _, it := range items {
+			out = append(out, it.ID)
+		}
+		return out
+	}
+	issued, drafted := authoring.ClarificationIssued, authoring.ClarificationDrafted
+	fromClient, fromUs := true, false
+
+	assert.ElementsMatch(t, []uuid.UUID{company.ID, bulletin.ID}, ids(portauth.ClarificationFilter{}))
+	assert.Equal(t, []uuid.UUID{bulletin.ID}, ids(portauth.ClarificationFilter{State: &issued}), "a counterparty item is recorded Issued")
+	assert.Equal(t, []uuid.UUID{company.ID}, ids(portauth.ClarificationFilter{State: &drafted}))
+	assert.Equal(t, []uuid.UUID{bulletin.ID}, ids(portauth.ClarificationFilter{FromCounterparty: &fromClient}))
+	assert.Equal(t, []uuid.UUID{company.ID}, ids(portauth.ClarificationFilter{FromCounterparty: &fromUs}))
+	round := company.Round
+	assert.Equal(t, []uuid.UUID{company.ID}, ids(portauth.ClarificationFilter{Round: &round, FromCounterparty: &fromUs}))
+	missing := company.Round + 10
+	assert.Empty(t, ids(portauth.ClarificationFilter{Round: &missing}), "no item is in that round")
+}
+
 func TestCounterpartyItemsConfidentialityAndDiscard(t *testing.T) {
 	e := newRegisterEnv(t)
 	bulletin, err := e.svc.CreateClarification(e.ctx, e.id, &write.Key{Value: "b1", Fingerprint: "b1"}, e.tender,
