@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -93,7 +94,7 @@ func newAutomationEnv(t *testing.T, principalErr error) *automationEnv {
 	pool := tenantPool(t, postgres.RoleApp)
 	gen := &fakeGeneration{}
 	principal := uuid.New()
-	e.svc = svcauth.New(svcauth.Deps{
+	e.deps = svcauth.Deps{
 		Tx: postgres.NewTransactor(pool), Store: e.store, Reads: e.store, Tenders: svclc.NewGate(e.tenders), Engine: e.engine,
 		Steps: e.engine, Failures: svclc.NewRecorder(pglc.NewStore(pool), pgevidence.NewLog(), "authoring"), Grants: e.grants,
 		Profiles: e.profiles, Objects: e.objects, Crypto: openCrypto{}, Cache: e.cache, Evidence: pgevidence.NewLog(),
@@ -101,7 +102,8 @@ func newAutomationEnv(t *testing.T, principalErr error) *automationEnv {
 		Artifacts:  svcseal.NewArtifacts(pgseal.NewStore(pool), e.objects, openCrypto{}, pgevidence.NewLog()),
 		Generation: gen, Principals: fixedPrincipal{id: principal, err: principalErr}, Entitlements: &fixedEntitlements{state: "active"},
 		Limiter: ratelimit.New(nil), GenerationLimit: ratelimit.Limit{PerUser: 10, PerTenant: 120},
-	})
+	}
+	e.svc = svcauth.New(e.deps)
 	return &automationEnv{reviewEnv: e, gen: gen, principal: principal}
 }
 
@@ -325,4 +327,364 @@ func TestClosedTenderEndsStartingRuns(t *testing.T) {
 	r, err := e.store.Run(e.ctx, e.id.TenantID, v.ID)
 	require.NoError(t, err)
 	assert.Equal(t, authoring.EndCancelled, *r.EndReason, "a run in Starting ends as cancelled in the closing transaction (§6.2.3.14)")
+}
+
+// failEachCall fails every dependency call of op in turn. A failed run must end in the injected error; settle then
+// restores what the failed run left on purpose (a claimed key, a run committed in Starting). It returns the failed calls
+// and the answer of the first run that no failure reached.
+func failEachCall(t *testing.T, f *faults, op func(attempt int) error, settle func(call string)) (failed []string, answer error) {
+	t.Helper()
+	for call := 1; call <= 300; call++ {
+		f.arm(call)
+		err := op(call)
+		name, fired := f.result()
+		f.arm(0)
+		if !fired {
+			return failed, err
+		}
+		failed = append(failed, name)
+		require.Error(t, err, "a failed %s must end the operation", name)
+		assert.ErrorIs(t, err, f.err, "a failed %s is the cause", name)
+		if settle != nil {
+			settle(name)
+		}
+	}
+	require.Fail(t, "the operation made more than 300 dependency calls")
+	return failed, nil
+}
+
+// dropRuns removes the runs of the Deliverable, which the sweep of a start leaves in Starting after a failed run.
+func (e *automationEnv) dropRuns(t *testing.T) {
+	t.Helper()
+	_, err := digestConn(t).Exec(context.Background(), `DELETE FROM automation_run WHERE tenant_id = $1 AND deliverable_id = $2`, e.id.TenantID, e.deliverable)
+	require.NoError(t, err)
+}
+
+// endRuns ends the live runs of the Deliverable as cancelled, so that the next start is allowed and a job pass of
+// another test finds nothing of this tenant to claim.
+func (e *automationEnv) endRuns(t *testing.T) {
+	t.Helper()
+	_, err := digestConn(t).Exec(context.Background(), `UPDATE automation_run SET ended_at = now(), end_reason = 'cancelled'
+		WHERE tenant_id = $1 AND deliverable_id = $2 AND ended_at IS NULL`, e.id.TenantID, e.deliverable)
+	require.NoError(t, err)
+}
+
+func TestStartRunFailsOnAnyDependencyFailure(t *testing.T) {
+	e := newAutomationEnv(t, nil)
+	f := newFaults(t)
+	// A refused or unanswered call is the start's own answer, not a failure: the run ends or waits in Starting.
+	f.spare("Generation.StartRun")
+	svc := e.failing(f)
+
+	var started svcauth.RunView
+	failed, answer := failEachCall(t, f, func(attempt int) error {
+		var err error
+		started, _, err = svc.StartRun(e.ctx, e.preparator, &write.Key{Value: fmt.Sprintf("start-%d", attempt), Fingerprint: "start"}, e.tender,
+			e.deliverable, svcauth.RunStart{AutoRelease: true})
+		return err
+	}, func(string) { e.dropRuns(t) })
+	require.NoError(t, answer)
+	for _, call := range []string{"Entitlements.Get", "Principals.Principal", "Store.LiveRun", "Store.InsertRun", "Evidence.Append", "Store.SetRunGeneration",
+		"Writes.Replay", "Tenders.Load", "Reads.Deliverable", "Engine.OpenSteps"} {
+		if call != "Writes.Replay" {
+			assert.Contains(t, failed, call)
+		}
+	}
+	assert.Equal(t, authoring.RunStarted, started.State())
+	assert.Positive(t, e.gen.starts, "the run no failure reached called the generation subsystem")
+}
+
+func TestStartRefusedByTheGenerationSubsystemFailsWholeOnAnyDependencyFailure(t *testing.T) {
+	e := newAutomationEnv(t, nil)
+	f := newFaults(t)
+	svc := e.failing(f)
+	e.gen.startErr = errcode.Wrap(errcode.GenerationQuotaExhausted, "", errors.Join(portauth.ErrRefused, errors.New("429")))
+	f.spare("Generation.StartRun")
+
+	failed, answer := failEachCall(t, f, func(attempt int) error {
+		_, _, err := svc.StartRun(e.ctx, e.preparator, &write.Key{Value: fmt.Sprintf("refused-%d", attempt), Fingerprint: "start"}, e.tender,
+			e.deliverable, svcauth.RunStart{})
+		return err
+	}, func(string) { e.dropRuns(t) })
+	assert.Equal(t, "GENERATION_QUOTA_EXHAUSTED", codeName(t, answer), "the refusal is the key's answer")
+	assert.Contains(t, failed, "Store.EndRun", "the refused run is ended in the answering transaction")
+	assert.Contains(t, failed, "Store.Run")
+}
+
+func TestStartIsRefusedBeforeAnyRunIsWritten(t *testing.T) {
+	e := newAutomationEnv(t, nil)
+	tenant := e.id.TenantID
+	start := func(key string) error {
+		_, _, err := e.start(e.preparator, key)
+		return err
+	}
+	runs := func() int {
+		var n int
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM automation_run WHERE tenant_id = $1`, tenant).Scan(&n))
+		return n
+	}
+	before := tenantRows(t, tenant)
+
+	e.deps.Entitlements = &fixedEntitlements{state: "suspended"}
+	e.svc = svcauth.New(e.deps)
+	assert.Equal(t, "TENANT_NOT_ACTIVE", codeName(t, start("suspended")), "a suspended tenant starts no work (§16)")
+	e.deps.Entitlements = &fixedEntitlements{state: "active"}
+	e.svc = svcauth.New(e.deps)
+
+	asAdmin := func(key string) error {
+		_, _, err := e.start(e.id, key)
+		return err
+	}
+	for _, step := range []struct{ state, want string }{
+		{"in_preparation", ""}, {"in_review", "DELIVERABLE_STATE_CONFLICT"}, {"abandoned", "DELIVERABLE_ABANDONED"},
+	} {
+		_, err := admin(t).Exec(context.Background(), `UPDATE deliverable SET state = $2::deliverable_state WHERE id = $1`, e.deliverable, step.state)
+		require.NoError(t, err)
+		if step.want != "" {
+			assert.Equal(t, step.want, codeName(t, asAdmin("state-"+step.state)), "a Deliverable in state %s takes no run (§7.3.17 step 2)", step.state)
+		}
+	}
+	assert.Equal(t, 0, runs())
+	assert.Equal(t, before["automation_run"], tenantRows(t, tenant)["automation_run"])
+
+	_, err := admin(t).Exec(context.Background(), `UPDATE deliverable SET state = 'not_started' WHERE id = $1`, e.deliverable)
+	assert.Error(t, err, "the state machine of the Deliverable has no way back from abandoned")
+	assert.Equal(t, 0, runs())
+}
+
+// blindToLiveRuns answers that no run is live, as a read made just before a concurrent start commits would.
+type blindToLiveRuns struct{ portauth.Store }
+
+func (blindToLiveRuns) LiveRun(context.Context, uuid.UUID, uuid.UUID) (authoring.Run, error) {
+	return authoring.Run{}, authoring.ErrNotFound
+}
+
+func TestConcurrentStartLeavesOneLiveRun(t *testing.T) {
+	e := newAutomationEnv(t, nil)
+	first, _, err := e.start(e.preparator, "first")
+	require.NoError(t, err)
+	e.deps.Store = blindToLiveRuns{e.store}
+	e.svc = svcauth.New(e.deps)
+
+	_, _, err = e.start(e.preparator, "second")
+	assert.Equal(t, "AUTOMATION_RUN_LIVE", codeName(t, err), "the unique live run of the Deliverable refuses the insert (§7.3.17 step 2)")
+	var live int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM automation_run WHERE tenant_id = $1 AND deliverable_id = $2
+		AND ended_at IS NULL`, e.id.TenantID, e.deliverable).Scan(&live))
+	assert.Equal(t, 1, live)
+	got, err := e.store.Run(e.ctx, e.id.TenantID, first.ID)
+	require.NoError(t, err)
+	assert.Nil(t, got.EndedAt, "the first run is untouched")
+}
+
+func TestRunReadsFailWholeOnAnyDependencyFailure(t *testing.T) {
+	e := newAutomationEnv(t, nil)
+	tenant := e.id.TenantID
+	first, _, err := e.start(e.preparator, "first")
+	require.NoError(t, err)
+	e.endRuns(t)
+	second, _, err := e.start(e.preparator, "second")
+	require.NoError(t, err)
+	f := newFaults(t)
+	svc := e.failing(f)
+
+	var page []svcauth.RunView
+	var next *uuid.UUID
+	failed := sweepInSubtest(t, "list", f, tenant, func(int) error {
+		var err error
+		page, next, err = svc.Runs(e.ctx, e.id, e.tender, e.deliverable, uuid.Nil, 1)
+		return err
+	})
+	assert.Contains(t, failed, "Store.Runs")
+	require.Len(t, page, 1)
+	require.NotNil(t, next, "a second run follows the page")
+	rest, next, err := e.svc.Runs(e.ctx, e.id, e.tender, e.deliverable, *next, 1)
+	require.NoError(t, err)
+	assert.Nil(t, next)
+	assert.Len(t, rest, 1)
+	assert.ElementsMatch(t, []uuid.UUID{first.ID, second.ID}, []uuid.UUID{page[0].ID, rest[0].ID})
+	_, _, err = e.svc.Runs(e.ctx, e.id, e.tender, uuid.New(), uuid.Nil, 1)
+	assert.Equal(t, "DELIVERABLE_NOT_FOUND", codeName(t, err))
+
+	// The progress of a live run is read from the generation subsystem; a failed read leaves the run without it.
+	fp := newFaults(t)
+	fp.spare("Generation.Run")
+	svcP := e.failing(fp)
+	var one svcauth.RunView
+	failed = sweepInSubtest(t, "one", fp, tenant, func(int) error {
+		var err error
+		one, err = svcP.RunOf(e.ctx, e.id, e.tender, second.ID)
+		return err
+	})
+	assert.Contains(t, failed, "Store.Run")
+	assert.Contains(t, failed, "Reads.Deliverable")
+	require.NotNil(t, one.Progress, "a live run carries its progress")
+	fq := newFaults(t)
+	svcQ := e.failing(fq)
+	fq.arm(0)
+	seen := false
+	for call := 1; call <= 20 && !seen; call++ {
+		fq.arm(call)
+		got, err := svcQ.RunOf(e.ctx, e.id, e.tender, second.ID)
+		name, fired := fq.result()
+		require.True(t, fired)
+		if name == "Generation.Run" {
+			require.NoError(t, err, "a progress that cannot be read does not fail the read")
+			assert.Nil(t, got.Progress)
+			seen = true
+		}
+	}
+	require.True(t, seen)
+	fq.arm(0)
+	ended, err := e.svc.RunOf(e.ctx, e.id, e.tender, first.ID)
+	require.NoError(t, err)
+	assert.Nil(t, ended.Progress, "an ended run is not read from the generation subsystem")
+	_, err = e.svc.RunOf(e.ctx, e.id, e.tender, uuid.New())
+	assert.Equal(t, "AUTOMATION_RUN_NOT_FOUND", codeName(t, err))
+	_, err = admin(t).Exec(context.Background(), `DELETE FROM automation_run WHERE id = $1`, first.ID)
+	require.NoError(t, err)
+}
+
+func TestGenerationProgressOfARunOrADraft(t *testing.T) {
+	e := newAutomationEnv(t, nil)
+	tenant := e.id.TenantID
+	run, _, err := e.start(e.preparator, "first")
+	require.NoError(t, err)
+	scope := e.section(t, "scope")
+	draftGeneration := "draft-" + uuid.NewString()
+	require.NoError(t, e.store.UpsertCitation(e.ctx, authoring.Citation{TenantID: tenant, GenerationID: draftGeneration, SectionID: scope, ArtefactID: "art-3", VersionNo: 1}))
+	e.gen.state = portauth.RunState{Status: "running"}
+	f := newFaults(t)
+	// A lookup that fails reads as an unknown generation (§5.2.3, getGeneration), which is checked on its own below.
+	f.spare("Store.RunByGeneration", "Reads.Deliverable", "Store.Citation", "Reads.Section")
+	svc := e.failing(f)
+
+	var state portauth.RunState
+	var runID *uuid.UUID
+	failed := sweepInSubtest(t, "run", f, tenant, func(int) error {
+		var err error
+		state, runID, err = svc.GenerationProgress(e.ctx, e.id, e.tender, *run.GenerationID)
+		return err
+	})
+	assert.Contains(t, failed, "Generation.Run")
+	assert.Contains(t, failed, "Tenders.Load")
+	require.NotNil(t, runID)
+	assert.Equal(t, run.ID, *runID, "a run's generation names the run")
+	assert.Equal(t, "running", state.Status)
+
+	failed = sweepInSubtest(t, "draft", f, tenant, func(int) error {
+		var err error
+		state, runID, err = svc.GenerationProgress(e.ctx, e.id, e.tender, draftGeneration)
+		return err
+	})
+	assert.Contains(t, failed, "Generation.Run")
+	assert.Nil(t, runID, "an Assistance draft belongs to no run")
+
+	for _, call := range []struct{ generation, target string }{
+		{*run.GenerationID, "Store.RunByGeneration"}, {*run.GenerationID, "Reads.Deliverable"},
+		{draftGeneration, "Store.Citation"}, {draftGeneration, "Reads.Section"},
+	} {
+		unspared := newFaults(t)
+		other := e.failing(unspared)
+		err := failNamedCallAs(t, unspared, call.target, false, func() error {
+			_, _, err := other.GenerationProgress(e.ctx, e.id, e.tender, call.generation)
+			return err
+		})
+		assert.Equal(t, "GENERATION_NOT_FOUND", codeName(t, err), "a failed %s reads as an unknown generation", call.target)
+	}
+
+	_, _, err = e.svc.GenerationProgress(e.ctx, e.id, e.tender, "unknown")
+	assert.Equal(t, "GENERATION_NOT_FOUND", codeName(t, err), "a generation of neither a run nor a draft")
+	other := uuid.New()
+	_, _, err = e.svc.GenerationProgress(e.ctx, e.id, other, *run.GenerationID)
+	require.Error(t, err, "another Tender's id reads nothing of this one")
+	e.endRuns(t)
+}
+
+func TestOutlineReleaseAndCancelFailWholeOnAnyDependencyFailure(t *testing.T) {
+	e := newAutomationEnv(t, nil)
+	tenant := e.id.TenantID
+	run, _, err := e.start(e.preparator, "first")
+	require.NoError(t, err)
+	f := newFaults(t)
+	// The run is read back after the commit; a failure there is swept on the replay below.
+	f.spare("Store.Run")
+	svc := e.failing(f)
+
+	var released svcauth.RunView
+	failed, answer := failEachCall(t, f, func(attempt int) error {
+		var err error
+		released, err = svc.ReleaseOutline(e.ctx, e.reviewer, &write.Key{Value: fmt.Sprintf("release-%d", attempt), Fingerprint: "r"}, e.tender, e.deliverable, 2)
+		return err
+	}, nil)
+	require.NoError(t, answer)
+	replay := newFaults(t)
+	replays, answer := failEachCall(t, replay, func(int) error {
+		_, err := e.failing(replay).ReleaseOutline(e.ctx, e.reviewer, &write.Key{Value: fmt.Sprintf("release-%d", len(failed)+1), Fingerprint: "r"}, e.tender, e.deliverable, 2)
+		return err
+	}, nil)
+	require.NoError(t, answer, "the key answers with its run")
+	assert.Equal(t, []string{"Store.Run"}, replays)
+	assert.Contains(t, failed, "Store.LiveRun")
+	assert.Contains(t, failed, "Generation.ApproveOutline")
+	assert.Contains(t, failed, "Store.ReleaseOutline")
+	assert.Contains(t, failed, "Evidence.Append")
+	assert.Equal(t, authoring.RunOutlineReleased, released.State())
+	_, err = svc.ReleaseOutline(e.ctx, e.reviewer, &write.Key{Value: "release-again", Fingerprint: "r"}, e.tender, e.deliverable, 2)
+	assert.Equal(t, "OUTLINE_NOT_READY", codeName(t, err), "a run whose outline is released takes no second release")
+	var entries int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'OutlineReleased'`,
+		e.tender).Scan(&entries))
+	assert.Equal(t, 1, entries, "the failed runs appended no release entry")
+
+	current, err := e.store.Run(e.ctx, tenant, run.ID)
+	require.NoError(t, err)
+	failed, answer = failEachCall(t, f, func(attempt int) error {
+		_, err := svc.CancelRun(e.ctx, e.preparator, &write.Key{Value: fmt.Sprintf("cancel-%d", attempt), Fingerprint: "c"}, e.tender, run.ID, current.RecordVersion)
+		return err
+	}, nil)
+	require.NoError(t, answer)
+	replays, answer = failEachCall(t, replay, func(int) error {
+		_, err := e.failing(replay).CancelRun(e.ctx, e.preparator, &write.Key{Value: fmt.Sprintf("cancel-%d", len(failed)+1), Fingerprint: "c"}, e.tender, run.ID, current.RecordVersion)
+		return err
+	}, nil)
+	require.NoError(t, answer)
+	assert.Equal(t, []string{"Store.Run"}, replays)
+	require.NoError(t, answer)
+	assert.Contains(t, failed, "Generation.CancelRun", "a started run is cancelled at the generation subsystem first")
+	assert.Contains(t, failed, "Store.EndRun")
+	ended, err := e.store.Run(e.ctx, tenant, run.ID)
+	require.NoError(t, err)
+	require.NotNil(t, ended.EndedAt)
+
+	// A run in Starting has no generation to cancel: the key writes locally.
+	e.gen.startErr = errcode.Wrap(errcode.LlmUnavailable, "", errors.New("timeout"))
+	starting, started, err := e.start(e.preparator, "starting")
+	require.NoError(t, err)
+	require.False(t, started)
+	cancels := e.gen.cancels
+	failed, answer = failEachCall(t, f, func(attempt int) error {
+		_, err := svc.CancelRun(e.ctx, e.preparator, &write.Key{Value: fmt.Sprintf("cancel-starting-%d", attempt), Fingerprint: "c"}, e.tender, starting.ID, starting.RecordVersion)
+		return err
+	}, nil)
+	require.NoError(t, answer)
+	assert.Contains(t, failed, "Store.EndRun")
+	assert.Equal(t, cancels, e.gen.cancels, "a run in Starting is cancelled with no call")
+	e.endRuns(t)
+}
+
+func TestCancelAndReleaseRefusals(t *testing.T) {
+	e := newAutomationEnv(t, nil)
+	run, _, err := e.start(e.preparator, "first")
+	require.NoError(t, err)
+	stranger := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{engDept: identity.LevelPreparator}}
+	_, err = e.svc.CancelRun(e.ctx, stranger, &write.Key{Value: "stranger", Fingerprint: "s"}, e.tender, run.ID, run.RecordVersion)
+	assert.Equal(t, "NOT_STEP_HOLDER", codeName(t, err), "the starter, the holder of the prepare step or a Tender Admin cancels (§7.3.19 step 1)")
+	_, err = e.svc.CancelRun(e.ctx, e.id, &write.Key{Value: "unknown", Fingerprint: "u"}, e.tender, uuid.New(), 1)
+	assert.Equal(t, "AUTOMATION_RUN_NOT_FOUND", codeName(t, err))
+	_, err = e.svc.ReleaseOutline(e.ctx, e.reviewer, &write.Key{Value: "no-deliverable", Fingerprint: "n"}, e.tender, uuid.New(), 1)
+	assert.Equal(t, "DELIVERABLE_NOT_FOUND", codeName(t, err))
+	e.endRuns(t)
+	_, err = e.svc.ReleaseOutline(e.ctx, e.reviewer, &write.Key{Value: "no-run", Fingerprint: "n"}, e.tender, e.deliverable, 1)
+	assert.Equal(t, "AUTOMATION_RUN_NOT_FOUND", codeName(t, err), "a Deliverable with no live run has no outline to release")
 }
