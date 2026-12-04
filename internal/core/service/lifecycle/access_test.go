@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -97,4 +98,49 @@ func TestContractsStandingFailsWithTheCatalogue(t *testing.T) {
 	a := NewAccess(depts, mocks.NewMockGrants(ctrl), lifecyclemocks.NewMockStore(ctrl))
 	err := a.RequireContractsApprover(context.Background(), identity.Identity{TenantID: uuid.New()})
 	assert.Equal(t, errcode.DepartmentsUnavailable, codeOf(t, err))
+}
+
+func TestAccessFailuresOfTheCataloguePeersAndStoresAreReturned(t *testing.T) {
+	down := errors.New("peer down")
+	ctrl := gomock.NewController(t)
+	store, grants := lifecyclemocks.NewMockStore(ctrl), mocks.NewMockGrants(ctrl)
+	depts := mocks.NewMockSystemDepartments(ctrl)
+	a := NewAccess(depts, grants, store)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	tender := lifecycle.Tender{ID: uuid.New(), TenantID: id.TenantID}
+
+	depts.EXPECT().Resolve(gomock.Any(), id.TenantID).Return(access.SystemDepartments{}, down).Times(2)
+	assert.ErrorIs(t, a.RequireTenderBDOrAdmin(context.Background(), id), down, "a caller who is no admin needs the Tender/BD department")
+	assert.ErrorIs(t, a.Prepare(context.Background(), id), down)
+
+	depts.EXPECT().Resolve(gomock.Any(), id.TenantID).Return(access.SystemDepartments{}, nil).AnyTimes()
+	store.EXPECT().WorkingDepartments(gomock.Any(), id.TenantID, tender.ID).Return(nil, down)
+	assert.ErrorIs(t, a.Standing(context.Background(), id, tender, access.LevelView, false), down, "an unreadable working-department list fails the read")
+
+	tender.Restricted = true
+	grants.EXPECT().BatchCheck(gomock.Any(), id.TenantID, gomock.Any()).Return(nil, down)
+	_, err := a.grantsOf(context.Background(), id.TenantID, tender.ID, []uuid.UUID{id.UserID})
+	assert.ErrorIs(t, err, down)
+	grants.EXPECT().BatchCheck(gomock.Any(), id.TenantID, gomock.Any()).Return(nil, down)
+	_, err = a.VisibleRestricted(context.Background(), id, []uuid.UUID{tender.ID})
+	assert.ErrorIs(t, err, down, "no restricted Tender is shown on an unchecked grant")
+
+	engine := lifecyclemocks.NewMockWorkflowEngine(ctrl)
+	steps := a.WithSteps(engine)
+	engine.EXPECT().OpenSteps(gomock.Any(), id, nil, &id.UserID).Return([]portlc.Step{{InstanceID: uuid.New()}}, nil)
+	store.EXPECT().StagesOfInstances(gomock.Any(), id.TenantID, gomock.Any()).Return(nil, down)
+	_, err = steps.holdsStepOf(context.Background(), id, []uuid.UUID{tender.ID})
+	assert.ErrorIs(t, err, down)
+}
+
+func TestContractsApproverNeedsTheApproverLevel(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	contracts := uuid.New()
+	depts := mocks.NewMockSystemDepartments(ctrl)
+	depts.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(access.SystemDepartments{Contracts: contracts}, nil).AnyTimes()
+	a := NewAccess(depts, mocks.NewMockGrants(ctrl), lifecyclemocks.NewMockStore(ctrl))
+	reviewer := identity.Identity{TenantID: uuid.New(), Departments: map[uuid.UUID]identity.Level{contracts: identity.LevelReviewer}}
+	assert.Equal(t, errcode.RoleInsufficient, codeOf(t, a.RequireContractsApprover(context.Background(), reviewer)), "a reviewer is not an approver")
+	approver := identity.Identity{TenantID: uuid.New(), Departments: map[uuid.UUID]identity.Level{contracts: identity.LevelApprover}}
+	require.NoError(t, a.RequireContractsApprover(context.Background(), approver))
 }

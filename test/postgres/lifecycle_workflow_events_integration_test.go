@@ -15,10 +15,17 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/consumer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 )
 
@@ -115,4 +122,65 @@ func TestWorkflowEvents(t *testing.T) {
 		svclc.DashboardKey(e.id.TenantID, assignee), svclc.DashboardKey(e.id.TenantID, from), svclc.DashboardKey(e.id.TenantID, to),
 		svclc.DashboardKey(e.id.TenantID, revoked),
 	}, deleted)
+}
+
+func TestWorkflowInstanceEventsReturnEveryStoreFailure(t *testing.T) {
+	cases := []struct {
+		name  string
+		event string
+		setup func(t *testing.T, stage uuid.UUID)
+	}{
+		{"a pause", "WorkflowInstancePaused", nil},
+		{"a resume the Tender does not want", "WorkflowInstanceResumed", func(t *testing.T, stage uuid.UUID) {
+			_, err := admin(t).Exec(context.Background(), `UPDATE stage SET engine_wanted = 'paused', engine_applied = 'paused' WHERE id = $1`, stage)
+			require.NoError(t, err)
+		}},
+		{"a finished instance", "WorkflowInstanceFinished", nil},
+		{"a failure before the start was answered", "WorkflowInstanceFailed", func(t *testing.T, stage uuid.UUID) {
+			asReplica(t, "UPDATE stage SET workflow_instance_id = NULL, engine_applied = NULL, engine_start_sent_at = now() WHERE id = '"+stage.String()+"'")
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+				tenant, tender := acceptedTender(t)
+				stage := insertStage(t, tenant, tender, lifecycle.StageGeneric, true)
+				if c.setup != nil {
+					c.setup(t, stage)
+				}
+				lc := pglc.NewStore(tenantPool(t, postgres.RoleLoop))
+				loop := tenantPool(t, postgres.RoleLoop)
+				stages := svcauth.NewStages(pgauth.NewStore(loop), svclc.NewLockGate(lc), pgevidence.NewLog(), postgres.NewOutbox())
+				svc := svclc.NewWorkflowEvents(wrapped[portlc.EngineStore](t, f, "Engine", lifecyclemocks.NewMockEngineStore, portlc.EngineStore(lc)), lc,
+					wrapped[port.EvidenceLog](t, f, "Evidence", mocks.NewMockEvidenceLog, pgevidence.NewLog()), &unknownTypes{}, nopLog{}).
+					WithDeliverables(wrapped[portauth.StageDeliverables](t, f, "Deliverables", authoringmocks.NewMockStageDeliverables, portauth.StageDeliverables(stages)))
+				instance := uuid.New()
+				if c.event != "WorkflowInstanceFailed" {
+					instance = instanceOf(t, stage)
+				}
+				return failureScenario{writes: tenderWrites(t, tender), run: func() error {
+					return postgres.NewTransactor(tenantPool(t, postgres.RoleLoop)).RunInTenantTx(context.Background(), tenant, func(ctx context.Context) error {
+						return svc.Instance(ctx, svclc.InstanceEvent{Type: c.event, TenantID: tenant, TenderID: tender, StageID: stage, InstanceID: instance,
+							At: time.Now().UTC().Add(time.Minute)})
+					})
+				}}
+			}, nil, nil)
+		})
+	}
+}
+
+func TestWorkflowInstanceEventOfAnotherInstanceChangesNothing(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	stage := insertStage(t, tenant, tender, lifecycle.StageGeneric, true)
+	lc := pglc.NewStore(tenantPool(t, postgres.RoleLoop))
+	svc := svclc.NewWorkflowEvents(lc, lc, pgevidence.NewLog(), &unknownTypes{}, nopLog{})
+	before := engineOf(t, stage)
+
+	err := postgres.NewTransactor(tenantPool(t, postgres.RoleLoop)).RunInTenantTx(context.Background(), tenant, func(ctx context.Context) error {
+		return svc.Instance(ctx, svclc.InstanceEvent{Type: "WorkflowInstanceFinished", TenantID: tenant, TenderID: tender, StageID: stage,
+			InstanceID: uuid.New(), At: time.Now().UTC()})
+	})
+	require.NoError(t, err)
+	assert.Equal(t, before, engineOf(t, stage), "an event of an instance the Stage does not hold is counted unmatched and applies nothing")
+	assert.Empty(t, filter(entryTypes(t, tender), lifecycle.EntryStageMoved))
 }

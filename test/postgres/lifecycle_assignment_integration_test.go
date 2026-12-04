@@ -18,12 +18,15 @@ import (
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
@@ -54,6 +57,9 @@ type assignEnv struct {
 	tender   uuid.UUID
 	workflow uuid.UUID
 	ctx      context.Context
+	// inactive makes the tenant's entitlements answer a state that starts no workflow; unpublished makes the catalog
+	// answer a workflow with no published version.
+	inactive, unpublished bool
 }
 
 func newAssignEnv(t *testing.T) *assignEnv {
@@ -62,6 +68,12 @@ func newAssignEnv(t *testing.T) *assignEnv {
 }
 
 func newAssignEnvFor(t *testing.T, stageType string) *assignEnv {
+	t.Helper()
+	return newAssignEnvWith(t, stageType, nil)
+}
+
+// newAssignEnvWith builds the service with every port it depends on wrapped by f, when f is set.
+func newAssignEnvWith(t *testing.T, stageType string, f *faults) *assignEnv {
 	t.Helper()
 	tenant, tender := acceptedTender(t)
 	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET regime = 'public', structure = 'design_build' WHERE id = $1`, tender)
@@ -78,15 +90,23 @@ func newAssignEnvFor(t *testing.T, stageType string) *assignEnv {
 	store := pglc.NewStore(pool)
 	sysDepts := mocks.NewMockSystemDepartments(ctrl)
 	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
-	acc := svclc.NewAccess(sysDepts, mocks.NewMockGrants(ctrl), store)
+	acc := svclc.NewAccess(sysDepts, mocks.NewMockGrants(ctrl), wrapped[portlc.Store](t, f, "Store", lifecyclemocks.NewMockStore, portlc.Store(store)))
 	tx := postgres.NewTransactor(pool)
-	writes := write.NewRunner(tx, pgidem.NewStore())
-	tenders := svclc.NewTenders(acc, store, pgevidence.NewLog(), postgres.NewOutbox(), writes, crypto)
+	writes := write.NewRunner(tx, wrapped[port.IdempotencyStore](t, f, "Idem", mocks.NewMockIdempotencyStore, pgidem.NewStore()))
+	tenders := svclc.NewTenders(acc, wrapped[portlc.Store](t, f, "Store", lifecyclemocks.NewMockStore, portlc.Store(store)),
+		wrapped[port.EvidenceLog](t, f, "Evidence", mocks.NewMockEvidenceLog, pgevidence.NewLog()),
+		wrapped[port.Outbox](t, f, "Outbox", mocks.NewMockOutbox, postgres.NewOutbox()), writes, crypto)
 	stages := svcauth.NewStages(pgauth.NewStore(pool), svclc.NewGate(tenders), pgevidence.NewLog(), postgres.NewOutbox())
 	tenders.WithDeliverables(stages)
 
 	catalog := lifecyclemocks.NewMockWorkflowCatalog(ctrl)
-	catalog.EXPECT().Workflow(gomock.Any(), gomock.Any(), workflow).Return(portlc.Workflow{ID: workflow, PublishedVersion: &version}, nil).AnyTimes()
+	env := &assignEnv{}
+	catalog.EXPECT().Workflow(gomock.Any(), gomock.Any(), workflow).DoAndReturn(func(context.Context, identity.Identity, uuid.UUID) (portlc.Workflow, error) {
+		if env.unpublished {
+			return portlc.Workflow{ID: workflow}, nil
+		}
+		return portlc.Workflow{ID: workflow, PublishedVersion: &version}, nil
+	}).AnyTimes()
 	catalog.EXPECT().Nodes(gomock.Any(), gomock.Any(), workflow, version).Return([]portlc.Node{
 		{Key: "Eng/Prep", DepartmentID: &engDept, Tier: "prepare"},
 		{Key: "Eng/Review", DepartmentID: &engDept, Tier: "review"},
@@ -97,7 +117,12 @@ func newAssignEnvFor(t *testing.T, stageType string) *assignEnv {
 	profiles := mocks.NewMockProfileSource(ctrl)
 	profiles.EXPECT().Latest(gomock.Any(), tenant).Return(prof, nil).AnyTimes()
 	ents := mocks.NewMockEntitlementSource(ctrl)
-	ents.EXPECT().Get(gomock.Any(), tenant).Return(port.Entitlements{State: "active"}, nil).AnyTimes()
+	ents.EXPECT().Get(gomock.Any(), tenant).DoAndReturn(func(context.Context, uuid.UUID) (port.Entitlements, error) {
+		if env.inactive {
+			return port.Entitlements{State: "suspended"}, nil
+		}
+		return port.Entitlements{State: "active"}, nil
+	}).AnyTimes()
 
 	engine := &fakeEngine{starts: map[uuid.UUID]error{}, started: map[uuid.UUID]uuid.UUID{}}
 	logger := mocks.NewMockLogger(ctrl)
@@ -108,10 +133,15 @@ func newAssignEnvFor(t *testing.T, stageType string) *assignEnv {
 	}, tx, store, engine, pgevidence.NewLog(), postgres.NewOutbox(), logger).WithDeliverables(stages)
 
 	id := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
-	return &assignEnv{
-		assign:  svclc.NewAssignment(tenders, store, catalog, profiles, ents, stages, retry, 10*time.Second),
+	*env = assignEnv{
+		assign: svclc.NewAssignment(tenders, wrapped[portlc.BindingStore](t, f, "Bindings", lifecyclemocks.NewMockBindingStore, portlc.BindingStore(store)),
+			wrapped[portlc.WorkflowCatalog](t, f, "Catalog", lifecyclemocks.NewMockWorkflowCatalog, portlc.WorkflowCatalog(catalog)),
+			wrapped[port.ProfileSource](t, f, "Profiles", mocks.NewMockProfileSource, port.ProfileSource(profiles)),
+			wrapped[port.EntitlementSource](t, f, "Ents", mocks.NewMockEntitlementSource, port.EntitlementSource(ents)),
+			wrapped[portauth.StageDeliverables](t, f, "Stages", authoringmocks.NewMockStageDeliverables, portauth.StageDeliverables(stages)), retry, 10*time.Second),
 		tenders: tenders, engine: engine, id: id, tender: tender, workflow: workflow, ctx: asTenant(tenant),
 	}
+	return env
 }
 
 func (e *assignEnv) run(key string) (svclc.Assigned, bool, error) {
@@ -232,4 +262,132 @@ func TestStrategyAssignmentSupersedesTheApprovedStrategy(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "superseded", readStage(t, old).state, "a new strategy workflow starts the strategy revision (§7.1.21 step 9)")
 	assert.Equal(t, []string{"StageMoved", "StageStarted"}, entryTypes(t, e.tender))
+}
+
+func TestAssigningAWorkflowReturnsEveryStoreAndPeerFailure(t *testing.T) {
+	t.Run("a start the engine accepts", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newAssignEnvWith(t, "bid_preparation", f)
+			var ok error
+			e.engine.every = &ok
+			return failureScenario{writes: tenderWrites(t, e.tender), steps: true, run: func() error {
+				_, _, err := e.run("assign")
+				return err
+			}}
+		}, nil, nil)
+	})
+	t.Run("a start the engine refuses", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newAssignEnvWith(t, "bid_preparation", f)
+			refused := error(&portlc.EngineError{Kind: portlc.EngineRefused, Code: "ASSIGNEE_INELIGIBLE"})
+			e.engine.every = &refused
+			return failureScenario{writes: tenderWrites(t, e.tender), steps: true, run: func() error {
+				_, _, err := e.run("assign")
+				if c, ok := errcode.As(err); ok && c.Code.Name() == "ASSIGNEE_INELIGIBLE" {
+					return nil
+				}
+				return err
+			}}
+		}, map[string]string{
+			"Store.RaiseDepartmentsVersion#2": "the refusal is the answer; the ended Stage's departments announcement is repaired by the retry job",
+			"Store.WorkingDepartments#2":      "the refusal is the answer; the ended Stage's departments announcement is repaired by the retry job",
+		}, nil)
+	})
+	t.Run("a strategy that supersedes the approved one", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newAssignEnvWith(t, "tender_strategy", f)
+			old := insertStage(t, e.id.TenantID, e.tender, "tender_strategy", false)
+			_, err := admin(t).Exec(context.Background(), `UPDATE stage SET state = 'approved' WHERE id = $1`, old)
+			require.NoError(t, err)
+			return failureScenario{writes: tenderWrites(t, e.tender), steps: true, run: func() error {
+				_, _, err := e.run("assign")
+				return err
+			}}
+		}, nil, nil)
+	})
+	t.Run("the generic Stage of a confirmed addendum", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newAssignEnvWith(t, "generic", f)
+			tender, err := svclc.NewGate(e.tenders).Load(e.ctx, e.id, e.tender, 0, false)
+			require.NoError(t, err)
+			tx := postgres.NewTransactor(tenantPool(t, postgres.RoleApp))
+			return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+				plan, err := e.assign.PlanGeneric(e.ctx, e.id, tender, nil)
+				if err != nil {
+					return err
+				}
+				return tx.RunInTx(e.ctx, func(ctx context.Context) error {
+					return e.assign.InsertGeneric(ctx, e.id, e.tender, uuid.New(), plan)
+				})
+			}}
+		}, nil, nil)
+	})
+}
+
+func TestAssignWorkflowRefusals(t *testing.T) {
+	t.Run("the caller is not a Tender Admin", func(t *testing.T) {
+		e := newAssignEnv(t)
+		e.id.Roles = []string{"tender_member"}
+		_, _, err := e.run("a")
+		assert.Equal(t, "ROLE_INSUFFICIENT", codeName(t, err))
+	})
+	t.Run("the tenant is not active", func(t *testing.T) {
+		e := newAssignEnv(t)
+		e.inactive = true
+		_, _, err := e.run("a")
+		assert.Equal(t, "TENANT_NOT_ACTIVE", codeName(t, err))
+		assert.Empty(t, outboxTypes(t, e.tender.String()))
+	})
+	t.Run("the workflow is not bound", func(t *testing.T) {
+		e := newAssignEnv(t)
+		_, _, err := e.assign.Assign(e.ctx, e.id, &write.Key{Value: "a", Fingerprint: "a"}, e.tender, svclc.AssignInput{WorkflowID: uuid.New()})
+		assert.Equal(t, "WORKFLOW_NOT_BOUND", codeName(t, err))
+	})
+	t.Run("the workflow is bound per Package", func(t *testing.T) {
+		e := newAssignEnvFor(t, "subcontractor_procurement")
+		_, err := admin(t).Exec(context.Background(), `UPDATE stage_workflow_binding SET per_package = true WHERE workflow_id = $1`, e.workflow)
+		require.NoError(t, err)
+		_, _, err = e.run("a")
+		assert.Equal(t, "WORKFLOW_BINDING_INVALID", codeName(t, err), "a package workflow is started by the service")
+	})
+	t.Run("the workflow has no published version", func(t *testing.T) {
+		e := newAssignEnv(t)
+		e.unpublished = true
+		_, _, err := e.run("a")
+		assert.Equal(t, "WORKFLOW_NOT_PUBLISHED", codeName(t, err))
+	})
+	t.Run("an override names a node the workflow lacks", func(t *testing.T) {
+		e := newAssignEnv(t)
+		_, _, err := e.assign.Assign(e.ctx, e.id, &write.Key{Value: "a", Fingerprint: "a"}, e.tender,
+			svclc.AssignInput{WorkflowID: e.workflow, AssigneeOverrides: map[string]uuid.UUID{"No/Such": uuid.New()}})
+		assert.Equal(t, "OVERRIDE_MAP_INVALID", codeName(t, err))
+	})
+	t.Run("the Tender is on hold, closed or not yet accepted", func(t *testing.T) {
+		for state, code := range map[string]string{"on_hold": "TENDER_ON_HOLD", "received": "TENDER_STATE_CONFLICT"} {
+			e := newAssignEnv(t)
+			if state == "on_hold" {
+				asReplica(t, "UPDATE tender SET state = 'on_hold', held_from_state = 'assessing' WHERE id = '"+e.tender.String()+"'")
+			} else {
+				asReplica(t, "UPDATE tender SET state = 'received' WHERE id = '"+e.tender.String()+"'")
+			}
+			_, _, err := e.run("a")
+			assert.Equal(t, code, codeName(t, err), state)
+		}
+		e := newAssignEnv(t)
+		closeTender(t, e.tender)
+		_, _, err := e.run("a")
+		assert.Equal(t, "TENDER_CLOSED", codeName(t, err))
+	})
+	t.Run("a generic Stage of a closed Tender or an inactive tenant", func(t *testing.T) {
+		e := newAssignEnv(t)
+		tender, err := svclc.NewGate(e.tenders).Load(e.ctx, e.id, e.tender, 0, false)
+		require.NoError(t, err)
+		e.inactive = true
+		_, err = e.assign.PlanGeneric(e.ctx, e.id, tender, nil)
+		assert.Equal(t, "TENANT_NOT_ACTIVE", codeName(t, err))
+		e.inactive = false
+		tender.State = lifecycle.StateWithdrawn
+		_, err = e.assign.PlanGeneric(e.ctx, e.id, tender, nil)
+		assert.Equal(t, "TENDER_CLOSED", codeName(t, err))
+	})
 }

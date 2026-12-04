@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -19,8 +20,10 @@ import (
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
@@ -115,15 +118,25 @@ func (e *fakeEngine) MoveBaseDate(context.Context, uuid.UUID, portlc.Instance, t
 
 func stageRetry(t *testing.T, engine *fakeEngine) *svclc.StageRetry {
 	t.Helper()
+	return stageRetryWith(t, engine, nil)
+}
+
+// stageRetryWith builds the job with every port it depends on wrapped by f, when f is set.
+func stageRetryWith(t *testing.T, engine *fakeEngine, f *faults) *svclc.StageRetry {
+	t.Helper()
 	pool := tenantPool(t, postgres.RoleLoop)
 	logger := mocks.NewMockLogger(gomock.NewController(t))
 	logger.EXPECT().Error(gomock.Any(), gomock.Any()).AnyTimes()
+	logger.EXPECT().Warn(gomock.Any(), gomock.Any()).AnyTimes()
 	cfg := svclc.StageRetryConfig{
 		Policy: lifecycle.RetryPolicy{Base: 15 * time.Second, Cap: 15 * time.Minute, Jitter: 0.2, MaxTries: 24},
 		Lease:  2 * time.Minute, Batch: 500,
 	}
-	return svclc.NewStageRetry(cfg, postgres.NewTransactor(pool), pglc.NewStore(pool), engine,
-		pgevidence.NewLog(), postgres.NewOutbox(), logger)
+	return svclc.NewStageRetry(cfg, wrapped[port.Transactor](t, f, "Tx", mocks.NewMockTransactor, port.Transactor(postgres.NewTransactor(pool))),
+		wrapped[portlc.EngineStore](t, f, "Store", lifecyclemocks.NewMockEngineStore, portlc.EngineStore(pglc.NewStore(pool))),
+		wrapped[portlc.WorkflowEngine](t, f, "Engine", lifecyclemocks.NewMockWorkflowEngine, portlc.WorkflowEngine(engine)),
+		wrapped[port.EvidenceLog](t, f, "Evidence", mocks.NewMockEvidenceLog, pgevidence.NewLog()),
+		wrapped[port.Outbox](t, f, "Outbox", mocks.NewMockOutbox, postgres.NewOutbox()), logger)
 }
 
 type stageRow struct {
@@ -256,4 +269,40 @@ func TestClosingTenderCancelsAPendingStart(t *testing.T) {
 	var wanted string
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT engine_wanted::text FROM stage WHERE id = $1`, pending).Scan(&wanted))
 	assert.Equal(t, "cancelled", wanted, "a start still pending is cancelled with the closing Tender (§7.1.13)")
+}
+
+func TestStageStartReturnsEveryStoreAndPeerFailure(t *testing.T) {
+	const parked = "a failed start is recorded for the next attempt, and the job keeps its own error log (§7.1.20)"
+	cases := []struct {
+		name   string
+		engine func(stage uuid.UUID) error
+		ok     bool
+	}{
+		{"a start the engine accepts", func(uuid.UUID) error { return nil }, true},
+		{"a start the engine refuses", func(uuid.UUID) error {
+			return &portlc.EngineError{Kind: portlc.EngineRefused, Code: "ASSIGNEE_INELIGIBLE"}
+		}, false},
+		{"a start the engine answers late", func(uuid.UUID) error { return &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"} }, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+				tenant, tender := acceptedTender(t)
+				stage := insertStage(t, tenant, tender, "bid_preparation", false)
+				engine := &fakeEngine{starts: map[uuid.UUID]error{stage: c.engine(stage)}, started: map[uuid.UUID]uuid.UUID{}}
+				job := stageRetryWith(t, engine, f)
+				return failureScenario{writes: tenderWrites(t, tender), steps: true, run: func() error {
+					outcome := job.StartInline(context.Background(), tenant, tender, stage, 5*time.Second)
+					row := readStage(t, stage)
+					if outcome != "" && row.state != "cancelled" {
+						return fmt.Errorf("a refused start (%s) left the Stage %s", outcome, row.state)
+					}
+					if row.instance != nil && row.applied != "running" {
+						return fmt.Errorf("a started Stage has applied %q", row.applied)
+					}
+					return nil
+				}}
+			}, map[string]string{"Tx": parked, "Store": parked, "Evidence": parked, "Outbox": parked, "Engine": parked}, nil)
+		})
+	}
 }

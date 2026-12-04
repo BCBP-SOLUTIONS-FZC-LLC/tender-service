@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/google/uuid"
@@ -131,4 +132,42 @@ func TestBindingListRoles(t *testing.T) {
 	f.id.Roles = nil
 	_, err = f.svc.List(context.Background(), f.id)
 	assert.Equal(t, errcode.RoleInsufficient, codeOf(t, err))
+}
+
+func TestBindingFailuresOfThePeersAreReturned(t *testing.T) {
+	down := errors.New("peer down")
+	wid := uuid.New()
+	in := lifecycle.Binding{WorkflowID: wid, StageType: "generic"}
+
+	t.Run("the catalog cannot be read", func(t *testing.T) {
+		f := newBindingFixture(t)
+		f.catalog.EXPECT().Workflow(gomock.Any(), f.id, wid).Return(portlc.Workflow{}, down)
+		_, err := f.svc.Put(context.Background(), f.id, in)
+		assert.ErrorIs(t, err, down, "nothing is stored for a workflow that could not be read")
+	})
+	t.Run("the binding cannot be stored", func(t *testing.T) {
+		f := newBindingFixture(t)
+		f.published(wid)
+		f.store.EXPECT().UpsertBinding(gomock.Any(), gomock.Any(), f.id.TenantID, in).Return(lifecycle.Binding{}, down)
+		_, err := f.svc.Put(context.Background(), f.id, in)
+		assert.ErrorIs(t, err, down, "no evidence entry follows a failed store")
+	})
+	t.Run("a deletion is for a tenant admin", func(t *testing.T) {
+		f := newBindingFixture(t)
+		f.id.Roles = []string{identity.RoleTenderAdmin}
+		e, ok := errcode.As(f.svc.Delete(context.Background(), f.id, wid))
+		require.True(t, ok)
+		assert.Equal(t, errcode.RoleInsufficient, e.Code)
+	})
+	t.Run("the binding to delete cannot be read", func(t *testing.T) {
+		f := newBindingFixture(t)
+		f.store.EXPECT().Binding(gomock.Any(), f.id.TenantID, wid).Return(lifecycle.Binding{}, down)
+		assert.ErrorIs(t, f.svc.Delete(context.Background(), f.id, wid), down)
+	})
+	t.Run("the binding cannot be deleted", func(t *testing.T) {
+		f := newBindingFixture(t)
+		f.store.EXPECT().Binding(gomock.Any(), f.id.TenantID, wid).Return(lifecycle.Binding{WorkflowID: wid, StageType: "generic"}, nil)
+		f.store.EXPECT().DeleteBinding(gomock.Any(), f.id.TenantID, wid).Return(false, down)
+		assert.ErrorIs(t, f.svc.Delete(context.Background(), f.id, wid), down, "no evidence entry follows a failed delete")
+	})
 }

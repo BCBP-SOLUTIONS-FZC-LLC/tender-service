@@ -12,10 +12,15 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
@@ -49,6 +54,12 @@ type stepsEnv struct {
 
 func newStepsEnv(t *testing.T) *stepsEnv {
 	t.Helper()
+	return newStepsEnvWith(t, nil)
+}
+
+// newStepsEnvWith builds the service with the ports it reads wrapped by f, when f is set.
+func newStepsEnvWith(t *testing.T, f *faults) *stepsEnv {
+	t.Helper()
 	e := newAuthoringEnv(t)
 	prof, err := profile.Parse([]byte(strings.Replace(assignmentProfile, `"bid_preparation":{`,
 		`"bid_preparation":{"step_outcomes":[{"outcome":"done"},{"outcome":"failed"}],`, 1)))
@@ -60,7 +71,10 @@ func newStepsEnv(t *testing.T) *stepsEnv {
 	e.engine.steps = append(e.engine.steps, step)
 	return &stepsEnv{
 		authoringEnv: e, holder: holder, step: step,
-		steps: svclc.NewSteps(e.tenders, e.engine, e.engine, e.svc, profiles, e.cache, 0),
+		steps: svclc.NewSteps(e.tenders, wrapped[portlc.WorkflowEngine](t, f, "Engine", lifecyclemocks.NewMockWorkflowEngine, portlc.WorkflowEngine(e.engine)),
+			wrapped[portlc.StepActions](t, f, "Actions", lifecyclemocks.NewMockStepActions, portlc.StepActions(e.engine)),
+			wrapped[portauth.OwnedNodes](t, f, "Owned", authoringmocks.NewMockOwnedNodes, portauth.OwnedNodes(e.svc)),
+			wrapped[port.ProfileSource](t, f, "Profiles", mocks.NewMockProfileSource, port.ProfileSource(profiles)), e.cache, 0),
 	}
 }
 
@@ -146,4 +160,35 @@ func TestAssigneeOverride(t *testing.T) {
 	e.engine.overrideErr = &portlc.EngineError{Kind: portlc.EngineRefused, Code: "ASSIGNEE_INELIGIBLE"}
 	_, err = e.steps.Override(e.ctx, e.id, &write.Key{Value: "o4", Fingerprint: "o4"}, e.tender, e.stage, e.step.ID, next, "", 4)
 	assert.Equal(t, "ASSIGNEE_INELIGIBLE", codeName(t, err))
+}
+
+func TestStepHandlingReturnsEveryStoreAndPeerFailure(t *testing.T) {
+	t.Run("the list of steps", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newStepsEnvWith(t, f)
+			return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+				_, err := e.steps.List(e.ctx, e.id, e.tender, e.stage)
+				return err
+			}}
+		}, nil, map[string]errcode.Code{"Engine.OpenSteps": errcode.WorkflowEngineUnavailable})
+	})
+	t.Run("a completion by the holder", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newStepsEnvWith(t, f)
+			return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+				_, _, err := e.complete(e.holder, "c", e.step.ID, "done")
+				return err
+			}}
+		}, nil, map[string]errcode.Code{"Engine.OpenSteps": errcode.WorkflowEngineUnavailable})
+	})
+	t.Run("an override", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newStepsEnvWith(t, f)
+			next := uuid.New()
+			return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+				_, err := e.steps.Override(e.ctx, e.id, &write.Key{Value: "o", Fingerprint: "o"}, e.tender, e.stage, e.step.ID, next, "on leave", 4)
+				return err
+			}}
+		}, nil, map[string]errcode.Code{"Engine.OpenSteps": errcode.WorkflowEngineUnavailable})
+	})
 }

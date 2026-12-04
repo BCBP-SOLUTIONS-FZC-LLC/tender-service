@@ -21,11 +21,13 @@ import (
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
@@ -42,6 +44,12 @@ type restrictionEnv struct {
 }
 
 func newRestrictionEnv(t *testing.T, hooks ...svclc.RestrictedHook) *restrictionEnv {
+	t.Helper()
+	return newRestrictionEnvWith(t, nil, hooks...)
+}
+
+// newRestrictionEnvWith builds the services with every port they depend on wrapped by f, when f is set.
+func newRestrictionEnvWith(t *testing.T, f *faults, hooks ...svclc.RestrictedHook) *restrictionEnv {
 	t.Helper()
 	tenant, tender := acceptedTender(t)
 	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET shared_department_ids = ARRAY[$2::uuid] WHERE id = $1`, tender, uuid.New())
@@ -71,18 +79,23 @@ func newRestrictionEnv(t *testing.T, hooks ...svclc.RestrictedHook) *restriction
 			}
 			return out, nil
 		}).AnyTimes()
-	standing := svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), grants, store)
-	keys := pgidem.NewStore()
+	wstore := wrapped[portlc.Store](t, f, "Store", lifecyclemocks.NewMockStore, portlc.Store(store))
+	standing := svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), wrapped[port.Grants](t, f, "Grants", mocks.NewMockGrants, port.Grants(grants)), wstore)
+	keys := wrapped[port.IdempotencyStore](t, f, "Idem", mocks.NewMockIdempotencyStore, pgidem.NewStore())
 	writes := write.NewRunner(tx, keys)
-	log := pgevidence.NewLog()
+	log := wrapped[port.EvidenceLog](t, f, "Evidence", mocks.NewMockEvidenceLog, pgevidence.NewLog())
 	crypto := mocks.NewMockEncrypter(ctrl)
 	crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("vault:v1:request", nil).AnyTimes()
-	tenders := svclc.NewTenders(standing, store, log, postgres.NewOutbox(), writes, crypto)
-	grantSvc := svclc.NewGrants(svclc.GrantDeps{
+	tenders := svclc.NewTenders(standing, wstore, log, wrapped[port.Outbox](t, f, "Outbox", mocks.NewMockOutbox, postgres.NewOutbox()), writes, crypto)
+	grantDeps := svclc.GrantDeps{
 		Store: store, ACL: acl, Engine: engine, Writes: writes, Tx: tx, Evidence: log, Outbox: postgres.NewOutbox(),
 		Cache: cache, Crypto: crypto, Log: mocks.NewMockLogger(ctrl), Lease: 30 * time.Second,
-	})
-	sharing := svclc.NewSharing(standing, tx, store, directory{}, log, postgres.NewOutbox(), cache)
+	}
+	if f != nil {
+		faultDeps(t, f, &grantDeps)
+	}
+	grantSvc := svclc.NewGrants(grantDeps)
+	sharing := svclc.NewSharing(standing, tx, wstore, directory{}, log, postgres.NewOutbox(), cache)
 	return &restrictionEnv{
 		tenant: tenant, tender: tender, kept: kept, left: left, acl: acl, pool: pool, ctx: asTenant(tenant),
 		svc: svclc.NewRestriction(tenders, grantSvc, sharing, standing, keys, hooks...),
@@ -280,4 +293,40 @@ func TestRestrictionRunsTheRegisteredHooksInTheRestrictingTransaction(t *testing
 			assert.Equal(t, seq, call.chainSeq, "the hook is told the position of the RestrictionApplied entry")
 		})
 	}
+}
+
+func TestRestrictionReturnsEveryStoreAndPeerFailure(t *testing.T) {
+	const outcome = "a grant that cannot be minted is reported in the outcomes, with the holder left without a grant (§7.1.27)"
+	absorbed := map[string]string{"ACL.Grant": outcome, "ACL.Grants": outcome, "Tx.RunInTx": outcome, "Store.GetForUpdate#2": outcome,
+		"Outbox.Enqueue#2": outcome, "Idem.Complete#2": outcome}
+	mapped := map[string]errcode.Code{"Engine.OpenSteps": errcode.WorkflowEngineUnavailable}
+	t.Run("the state of the Tender", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newRestrictionEnvWith(t, f)
+			return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+				_, err := e.svc.State(e.ctx, e.id, e.tender)
+				return err
+			}}
+		}, absorbed, mapped)
+	})
+	t.Run("a restriction that keeps one holder's grant", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newRestrictionEnvWith(t, f)
+			return failureScenario{writes: tenderWrites(t, e.tender), steps: true, run: func() error {
+				_, _, err := e.restrict("restrict", lifecycle.AccessGrant{UserID: e.kept, Level: access.LevelEdit})
+				return err
+			}}
+		}, absorbed, mapped)
+	})
+	t.Run("the repeat of a restriction", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newRestrictionEnvWith(t, f)
+			_, _, err := e.restrict("restrict", lifecycle.AccessGrant{UserID: e.kept, Level: access.LevelEdit})
+			require.NoError(t, err)
+			return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+				_, _, err := e.restrict("restrict", lifecycle.AccessGrant{UserID: e.kept, Level: access.LevelEdit})
+				return err
+			}}
+		}, absorbed, mapped)
+	})
 }
