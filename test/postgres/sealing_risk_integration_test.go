@@ -91,7 +91,7 @@ func (e *riskEnv) key(t *testing.T, payment, warranty any) uuid.UUID {
 }
 
 func (e *riskEnv) recompute(key string) (svcseal.RiskResult, bool, error) {
-	return e.svc.Recompute(e.ctx, e.id, &write.Key{Value: key, Fingerprint: key}, e.tender)
+	return e.svc.RecomputeByUser(e.ctx, e.id, &write.Key{Value: key, Fingerprint: key}, e.tender)
 }
 
 func riskEntries(t *testing.T, tender uuid.UUID) int {
@@ -121,7 +121,7 @@ func TestRecomputeRiskProfile(t *testing.T) {
 
 	bad := e.id
 	bad.Roles = []string{"tender_member"}
-	_, _, err = e.svc.Recompute(e.ctx, bad, &write.Key{Value: "role", Fingerprint: "role"}, e.tender)
+	_, _, err = e.svc.RecomputeByUser(e.ctx, bad, &write.Key{Value: "role", Fingerprint: "role"}, e.tender)
 	assert.Equal(t, "ROLE_INSUFFICIENT", codeName(t, err))
 
 	first, replayed, err := e.recompute("first")
@@ -247,6 +247,10 @@ func TestRiskRecomputeAfterATrigger(t *testing.T) {
 	inserted, err = e.svc.RiskRecompute(context.Background(), e.id.TenantID, e.tender)
 	require.NoError(t, err)
 	assert.False(t, inserted, "equal inputs insert nothing (§7.4.20 step 6)")
+	var caller interface {
+		Recompute(ctx context.Context, tenantID, tenderID uuid.UUID) error
+	} = e.svc // the caller port of the Commercial module
+	require.NoError(t, caller.Recompute(context.Background(), e.id.TenantID, e.tender))
 
 	client := uuid.New()
 	_, err = admin(t).Exec(context.Background(), `INSERT INTO client_copy (id, tenant_id, name, kind, source_version, restore_epoch)

@@ -100,9 +100,17 @@ func (r *Risk) Versions(ctx context.Context, id identity.Identity, tenderID uuid
 	return rows, more, nil
 }
 
-// Recompute computes a new version of a Tender that is not closed when its inputs changed, otherwise it answers the
+// Recompute is the caller port of the Commercial module (port.RiskRecompute): the automatic computation after the
+// change's transaction committed. Inputs that did not change insert nothing, and a Tender the computation cannot resolve
+// is left for the risk reconciler.
+func (r *Risk) Recompute(ctx context.Context, tenantID, tenderID uuid.UUID) error {
+	_, err := r.RiskRecompute(ctx, tenantID, tenderID)
+	return err
+}
+
+// RecomputeByUser computes a new version of a Tender that is not closed when its inputs changed, otherwise it answers the
 // latest version (§7.4.21). A Tender/BD user or a Tender Admin may ask.
-func (r *Risk) Recompute(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID) (RiskResult, bool, error) {
+func (r *Risk) RecomputeByUser(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID) (RiskResult, bool, error) {
 	if res, done, err := r.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
 		if err != nil {
 			return RiskResult{}, false, err

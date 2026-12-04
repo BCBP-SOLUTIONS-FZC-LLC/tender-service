@@ -103,7 +103,7 @@ func (h *riskHandlers) recompute(c *gin.Context) {
 		web.AbortWithError(c, err)
 		return
 	}
-	res, _, err := h.svc.Recompute(c.Request.Context(), web.Caller(c), k, ids[0])
+	res, _, err := h.svc.RecomputeByUser(c.Request.Context(), web.Caller(c), k, ids[0])
 	if err != nil {
 		web.AbortWithError(c, err)
 		return
