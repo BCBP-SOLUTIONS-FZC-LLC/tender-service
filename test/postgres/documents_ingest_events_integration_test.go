@@ -4,6 +4,11 @@ package postgres_test
 
 import (
 	"context"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	"testing"
 	"time"
 
@@ -120,4 +125,60 @@ func filter(all []string, keep ...string) []string {
 		}
 	}
 	return out
+}
+
+func TestIngestionEventsFailWholeOnAnyDependencyFailure(t *testing.T) {
+	f := newFaults(t)
+	e := newVersionsEnv(t)
+	pool := tenantPool(t, postgres.RoleLoop)
+	lc := pglc.NewStore(pool)
+	tx := postgres.NewTransactor(pool)
+	c := f.ctrl
+	svc := svcdoc.NewIngestEvents(
+		faulty[portlc.TenderAccess](f, "Tenders", lifecyclemocks.NewMockTenderAccess(c), svclc.NewLockGate(lc)),
+		faulty[portdoc.IngestStore](f, "Store", documentsmocks.NewMockIngestStore(c), portdoc.IngestStore(pgdoc.NewStore(pool))),
+		faulty[port.EvidenceLog](f, "Evidence", mocks.NewMockEvidenceLog(c), pgevidence.NewLog()),
+		faulty[port.Outbox](f, "Outbox", mocks.NewMockOutbox(c), postgres.NewOutbox()),
+		faulty[portlc.ExtractionTrigger](f, "Extractions", lifecyclemocks.NewMockExtractionTrigger(c), portlc.ExtractionTrigger(allowingExtractions{})),
+		&countedMetrics{}, nopLog{})
+	tid := e.tender(t)
+	slots, err := e.docs.UploadURLs(e.ctx, e.id, tid, []documents.Upload{upload("boq.xlsx", []byte("quantities"))}, false)
+	require.NoError(t, err)
+	e.objects.put(documents.StagingKey(e.id.TenantID, slots[0].UploadID), []byte("quantities"))
+	got, _, err := e.docs.Record(e.ctx, e.id, e.key(), tid, []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("boq.xlsx", []byte("quantities"))}})
+	require.NoError(t, err)
+	v := got[0]
+	inTx := func(fn func(ctx context.Context) error) error {
+		return tx.RunInTenantTx(context.Background(), e.id.TenantID, fn)
+	}
+	collection := uuid.New()
+
+	failed := failEveryDependency(t, f, e.id.TenantID, func(int) error {
+		return inTx(func(ctx context.Context) error { return svc.Received(ctx, e.id.TenantID, v.ID, collection) })
+	})
+	for _, call := range []string{"Store.Get", "Tenders.SetCollection"} {
+		assert.Contains(t, failed, call)
+	}
+	failed = failEveryDependency(t, f, e.id.TenantID, func(int) error {
+		return inTx(func(ctx context.Context) error { return svc.Proposed(ctx, e.id.TenantID, v.ID, "drawings", 0.8) })
+	})
+	for _, call := range []string{"Tenders.Lock", "Store.SetRoleByProposal", "Evidence.Append", "Outbox.Enqueue"} {
+		assert.Contains(t, failed, call)
+	}
+	failed = failEveryDependency(t, f, e.id.TenantID, func(int) error {
+		return inTx(func(ctx context.Context) error { return svc.Indexed(ctx, e.id.TenantID, v.ID, 3, true) })
+	})
+	for _, call := range []string{"Store.IngestMoveAllowed", "Store.MoveIngest", "Evidence.Append", "Store.RaiseRoleReindexed", "Tenders.WorkingDepartments",
+		"Outbox.Enqueue", "Extractions.Ask"} {
+		assert.Contains(t, failed, call)
+	}
+	reason, stage := "parse_failed", "parsing"
+	failed = failEveryDependency(t, f, e.id.TenantID, func(int) error {
+		return inTx(func(ctx context.Context) error { return svc.Quarantined(ctx, e.id.TenantID, v.ID, &reason, &stage, 2) })
+	})
+	assert.Contains(t, failed, "Store.MoveIngest")
+	r := ingestOf(t, v.ID)
+	assert.Equal(t, "quarantined", r.State, "the runs no failure reached moved the version through each state")
+	assert.Equal(t, 3, r.Reindexed)
+	assert.True(t, svc.AllowExtraction(context.Background(), e.id.TenantID))
 }

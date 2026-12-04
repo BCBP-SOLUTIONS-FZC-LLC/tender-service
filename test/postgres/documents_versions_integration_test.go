@@ -5,6 +5,10 @@ package postgres_test
 import (
 	"context"
 	"fmt"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	"testing"
 	"time"
 
@@ -348,4 +352,394 @@ func TestVersionImmediatePurge(t *testing.T) {
 	require.NoError(t, err)
 	_, err = e.objects.Head(e.ctx, documents.StagingKey(e.id.TenantID, b))
 	assert.ErrorIs(t, err, port.ErrObjectMissing, "the last row that shares an object deletes it")
+}
+
+// permissiveHooks accept every call, so that a sweep reaches the Authoring hooks of a write.
+type permissiveHooks struct{}
+
+func (permissiveHooks) CheckRequiredDocuments(context.Context, identity.Identity, uuid.UUID) error {
+	return nil
+}
+
+func (permissiveHooks) SourceRemoved(context.Context, identity.Identity, uuid.UUID, uuid.UUID, string) error {
+	return nil
+}
+
+// allowingExtractions allows every extraction request and accepts every ask.
+type allowingExtractions struct{}
+
+func (allowingExtractions) Allowed(context.Context, uuid.UUID) bool         { return true }
+func (allowingExtractions) Ask(context.Context, uuid.UUID, uuid.UUID) error { return nil }
+
+// failing rebuilds the Versions service of the environment on dependencies that fail at the armed call, with the
+// Authoring hooks and the extraction trigger in place.
+func (e *versionsEnv) failing(t *testing.T, f *faults) *svcdoc.Versions {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	store := pgdoc.NewStore(pool)
+	c := f.ctrl
+	vers := svcdoc.NewVersions(
+		faulty[portlc.TenderAccess](f, "Tenders", lifecyclemocks.NewMockTenderAccess(c), svclc.NewGate(e.tenders)),
+		faulty[portdoc.Store](f, "Store", documentsmocks.NewMockStore(c), store),
+		faulty[portdoc.VersionWriter](f, "Writer", documentsmocks.NewMockVersionWriter(c), store),
+		faulty[port.ObjectStore](f, "Objects", mocks.NewMockObjectStore(c), port.ObjectStore(e.objects)),
+		faulty[port.EvidenceLog](f, "Evidence", mocks.NewMockEvidenceLog(c), pgevidence.NewLog()),
+		faulty[port.Outbox](f, "Outbox", mocks.NewMockOutbox(c), postgres.NewOutbox()),
+		write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()),
+		faulty[port.Encrypter](f, "Crypto", mocks.NewMockEncrypter(c), port.Encrypter(openCrypto{})), time.Minute)
+	vers.WithAuthoring(faulty[portdoc.AuthoringHooks](f, "Hooks", documentsmocks.NewMockAuthoringHooks(c), portdoc.AuthoringHooks(permissiveHooks{})))
+	vers.WithExtractions(faulty[portlc.ExtractionTrigger](f, "Extractions", lifecyclemocks.NewMockExtractionTrigger(c), portlc.ExtractionTrigger(allowingExtractions{})))
+	return vers
+}
+
+func (e *versionsEnv) keyOf(attempt int, name string) *write.Key {
+	k := fmt.Sprintf("%s-%d", name, attempt)
+	return &write.Key{Value: k, Fingerprint: name}
+}
+
+// failCall runs the operation of a fresh fixture with the armed call failing: the call counted from the start when
+// back is 0, else the back-th call from the end, found by running the operation of another fixture to count its calls.
+func failCall(t *testing.T, f *faults, call, back int, fixture func(t *testing.T) func() error) (string, error) {
+	t.Helper()
+	if back > 0 {
+		counted := fixture(t)
+		f.arm(0)
+		require.NoError(t, counted())
+		call = f.calls - back + 1
+	}
+	op := fixture(t)
+	f.arm(call)
+	err := op()
+	name, fired := f.result()
+	f.arm(0)
+	require.True(t, fired)
+	return name, err
+}
+
+type versionFixture struct {
+	e        *versionsEnv
+	vers     *svcdoc.Versions
+	src, dst uuid.UUID
+	v        documents.Version
+}
+
+func newVersionFixture(t *testing.T, f *faults) versionFixture {
+	t.Helper()
+	e := newVersionsEnv(t)
+	src, dst := e.tender(t), e.tender(t)
+	return versionFixture{e: e, vers: e.failing(t, f), src: src, dst: dst, v: e.record(t, src, "site.pdf", []byte("site drawing"))}
+}
+
+func TestVersionWritesFailWholeOnAnyDependencyFailure(t *testing.T) {
+	f := newFaults(t)
+	x := newVersionFixture(t, f)
+	e, vers, src, dst, v := x.e, x.vers, x.src, x.dst, x.v
+	// The read of the stored version after the commit is covered by its own runs below.
+	f.spare("Store.Get")
+
+	failed := failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
+		_, _, err := vers.Delete(e.ctx, e.id, e.keyOf(attempt, "del"), src, v.DocumentID, v.ID, "filed in error")
+		return err
+	})
+	for _, call := range []string{"Crypto.Encrypt", "Writer.GetForUpdate", "Writer.RetentionDays", "Writer.SoftDelete", "Evidence.Append",
+		"Outbox.Enqueue", "Extractions.Ask", "Hooks.SourceRemoved", "Hooks.CheckRequiredDocuments"} {
+		assert.Contains(t, failed, call)
+	}
+	failed = failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
+		_, _, err := vers.Restore(e.ctx, e.id, e.keyOf(attempt, "res"), src, v.DocumentID, v.ID)
+		return err
+	})
+	for _, call := range []string{"Store.LiveOriginal", "Writer.Restore", "Evidence.Append", "Outbox.Enqueue", "Hooks.CheckRequiredDocuments"} {
+		assert.Contains(t, failed, call)
+	}
+
+	failed = failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
+		_, _, err := vers.Move(e.ctx, e.id, e.keyOf(attempt, "mov"), src, v.DocumentID, v.ID, dst, "wrong tender")
+		return err
+	})
+	for _, call := range []string{"Tenders.Load", "Store.LiveOriginal", "Objects.Copy", "Tenders.Lock", "Writer.GetForUpdate", "Store.Insert",
+		"Writer.SoftDelete", "Evidence.Append", "Outbox.Enqueue", "Extractions.Ask", "Hooks.SourceRemoved", "Hooks.CheckRequiredDocuments"} {
+		assert.Contains(t, failed, call)
+	}
+	var moved int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM document_version WHERE tender_id = $1`, dst).Scan(&moved))
+	assert.Equal(t, 1, moved, "the run no failure reached stored the version in the target Tender")
+}
+
+func TestVersionReadBackFailureAfterTheCommit(t *testing.T) {
+	f := newFaults(t)
+	deleted := func(t *testing.T) func() error {
+		x := newVersionFixture(t, f)
+		return func() error {
+			_, _, err := x.vers.Delete(x.e.ctx, x.e.id, x.e.keyOf(1, "del"), x.src, x.v.DocumentID, x.v.ID, "")
+			return err
+		}
+	}
+	name, err := failCall(t, f, 0, 1, deleted)
+	assert.Equal(t, "Store.Get", name, "the read of the stored version is the last call of a delete")
+	assert.ErrorIs(t, err, f.err)
+
+	restored := func(t *testing.T) func() error {
+		x := newVersionFixture(t, f)
+		_, _, err := x.vers.Delete(x.e.ctx, x.e.id, x.e.keyOf(1, "del"), x.src, x.v.DocumentID, x.v.ID, "")
+		require.NoError(t, err)
+		return func() error {
+			_, _, err := x.vers.Restore(x.e.ctx, x.e.id, x.e.keyOf(1, "res"), x.src, x.v.DocumentID, x.v.ID)
+			return err
+		}
+	}
+	name, err = failCall(t, f, 0, 1, restored)
+	assert.Equal(t, "Store.Get", name)
+	assert.ErrorIs(t, err, f.err)
+
+	moved := func(t *testing.T) func() error {
+		x := newVersionFixture(t, f)
+		return func() error {
+			_, _, err := x.vers.Move(x.e.ctx, x.e.id, x.e.keyOf(1, "mov"), x.src, x.v.DocumentID, x.v.ID, x.dst, "")
+			return err
+		}
+	}
+	for back := 1; back <= 2; back++ {
+		name, err = failCall(t, f, 0, back, moved)
+		assert.Equal(t, "Store.Get", name, "a move reads the source and then the target version after the commit")
+		assert.ErrorIs(t, err, f.err)
+	}
+	name, err = failCall(t, f, 3, 0, moved)
+	assert.Equal(t, "Store.Get", name, "the third call of a move is the read of the live source version (§7.2.7 step 3)")
+	assert.ErrorIs(t, err, f.err)
+}
+
+func TestEncryptedVersionMoveFailsWholeOnAnyDependencyFailure(t *testing.T) {
+	f := newFaults(t)
+	e := newVersionsEnv(t)
+	vers := e.failing(t, f)
+	f.spare("Store.Get")
+	src, dst := e.tender(t), e.tender(t)
+	v := e.record(t, src, "site.pdf", []byte("site drawing"))
+	objectKey := documents.ObjectKey(e.id.TenantID, src, v.ID)
+	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET object_key = $2, object_version_id = 'ov1',
+		wrapped_data_key = 'vault:v1:k', data_key_version = 1, encrypted_at = now() WHERE id = $1`, v.ID, objectKey)
+	require.NoError(t, err)
+	e.objects.put(objectKey, []byte("sealed"))
+
+	failed := failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
+		_, _, err := vers.Move(e.ctx, e.id, e.keyOf(attempt, "mov"), src, v.DocumentID, v.ID, dst, "")
+		return err
+	})
+	assert.Contains(t, failed, "Objects.Copy")
+	assert.Contains(t, failed, "Outbox.Enqueue")
+	assert.Equal(t, []string{"TenderReceived", "TenderDocumentVersionReceived"}, outboxTypes(t, dst.String()),
+		"the run no failure announced the encrypted copy for ingestion")
+}
+
+func TestVersionPurgeFailsWholeOnAnyDependencyFailure(t *testing.T) {
+	f := newFaults(t)
+	e := newVersionsEnv(t)
+	vers := e.failing(t, f)
+	ctx := context.Background()
+	handover := uuid.New()
+	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)
+		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x')`, handover, e.id.TenantID)
+	require.NoError(t, err)
+	version, document := uuid.New(), uuid.New()
+	_, err = admin(t).Exec(ctx, `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key, content_hash,
+		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
+		VALUES ($1, $2, $3, $4, 1, 'shared', 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'a.pdf')`,
+		version, e.id.TenantID, handover, document)
+	require.NoError(t, err)
+	e.objects.put(documents.StagingKey(e.id.TenantID, version), []byte("foreign"))
+	admin1 := e.id
+	admin1.Roles = []string{identity.RoleTenantAdmin}
+
+	f.arm(1)
+	_, _, err = vers.Purge(e.ctx, admin1, e.keyOf(0, "purge"), document, version)
+	name, fired := f.result()
+	assert.True(t, fired)
+	assert.Equal(t, "Store.Get", name, "the first read is of the version to purge")
+	assert.ErrorIs(t, err, f.err)
+	f.spare("Store.Get")
+	failed := failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
+		_, _, err := vers.Purge(e.ctx, admin1, e.keyOf(attempt, "purge"), document, version)
+		return err
+	})
+	for _, call := range []string{"Objects.Delete", "Writer.ObjectSharers", "Writer.GetForUpdate", "Writer.SoftDeleteAtOnce", "Writer.MarkPurged", "Evidence.Append"} {
+		assert.Contains(t, failed, call)
+	}
+	var purged bool
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT purged_at IS NOT NULL FROM document_version WHERE id = $1`, version).Scan(&purged))
+	assert.True(t, purged, "the run no failure purged the version")
+}
+
+// restoreRefusedWriter answers the restore of a version that another request restored first.
+type restoreRefusedWriter struct{ portdoc.VersionWriter }
+
+func (restoreRefusedWriter) Restore(context.Context, uuid.UUID, uuid.UUID, *uuid.UUID) (documents.Version, error) {
+	return documents.Version{}, documents.ErrNotFound
+}
+
+// purgedAtLockWriter shows a version as purged by another request once it is locked.
+type purgedAtLockWriter struct{ portdoc.VersionWriter }
+
+func (w purgedAtLockWriter) GetForUpdate(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
+	v, err := w.VersionWriter.GetForUpdate(ctx, tenantID, versionID)
+	now := time.Now()
+	v.PurgedAt = &now
+	return v, err
+}
+
+// versionsOn builds the Versions service of the environment on the given Tender gate and version writer.
+func (e *versionsEnv) versionsOn(t *testing.T, gate portlc.TenderAccess, wrap func(portdoc.VersionWriter) portdoc.VersionWriter) *svcdoc.Versions {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	store := pgdoc.NewStore(pool)
+	var writer portdoc.VersionWriter = store
+	if wrap != nil {
+		writer = wrap(store)
+	}
+	return svcdoc.NewVersions(gate, store, writer, e.objects, pgevidence.NewLog(), postgres.NewOutbox(),
+		write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), openCrypto{}, time.Minute)
+}
+
+func TestVersionWritesRefusedAfterAnotherRequestChangedTheRows(t *testing.T) {
+	e := newVersionsEnv(t)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		_, err := admin(t).Exec(context.Background(), q, args...)
+		require.NoError(t, err)
+	}
+	snapshot := func() map[string]string { return tenantRows(t, e.id.TenantID) }
+
+	// A tender closed between the check and the lock refuses a restore.
+	src, dst := e.tender(t), e.tender(t)
+	v := e.record(t, src, "site.pdf", []byte("site drawing"))
+	_, _, err := e.vers.Delete(e.ctx, e.id, e.key(), src, v.DocumentID, v.ID, "")
+	require.NoError(t, err)
+	hook := &lockHook{TenderAccess: svclc.NewGate(e.tenders), before: func() { closeTender(t, src) }}
+	before := snapshot()
+	_, _, err = e.versionsOn(t, hook, nil).Restore(e.ctx, e.id, e.key(), src, v.DocumentID, v.ID)
+	assert.Equal(t, "TENDER_CLOSED", codeName(t, err), "a Tender that closed after the check refuses the restore (§7.2.6)")
+	assert.Equal(t, 1, hook.locks)
+	assert.NotEqual(t, before["tender"], snapshot()["tender"], "only the closing of the Tender changed")
+	delete(before, "tender")
+	delete(before, "stage")
+	after := snapshot()
+	for table, digest := range before {
+		assert.Equal(t, digest, after[table], table)
+	}
+	_, _, err = e.vers.Move(e.ctx, e.id, e.key(), src, v.DocumentID, v.ID, dst, "")
+	assert.Equal(t, "TENDER_CLOSED", codeName(t, err), "a closed source Tender refuses a move")
+
+	// A version restored by another request first leaves nothing to restore.
+	src, dst = e.tender(t), e.tender(t)
+	v = e.record(t, src, "site.pdf", []byte("site drawing 2"))
+	_, _, err = e.vers.Delete(e.ctx, e.id, e.key(), src, v.DocumentID, v.ID, "")
+	require.NoError(t, err)
+	before = snapshot()
+	refused := e.versionsOn(t, svclc.NewGate(e.tenders), func(w portdoc.VersionWriter) portdoc.VersionWriter { return restoreRefusedWriter{w} })
+	_, _, err = refused.Restore(e.ctx, e.id, e.key(), src, v.DocumentID, v.ID)
+	assert.Equal(t, "RESTORE_REFUSED", codeName(t, err))
+	assert.Equal(t, before, snapshot(), "a refused restore writes nothing")
+
+	// A purged source refuses a move before anything is copied.
+	purged := e.record(t, src, "purged.pdf", []byte("purged drawing"))
+	exec(`UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now(), purged_at = now(), name = NULL,
+		folder_path = NULL WHERE id = $1`, purged.ID)
+	_, _, err = e.vers.Move(e.ctx, e.id, e.key(), src, purged.DocumentID, purged.ID, dst, "")
+	assert.Equal(t, "DOCUMENT_PURGED", codeName(t, err))
+
+	// A source deleted, or a Tender closed, between the copy and the effect refuses the move.
+	for name, change := range map[string]func(src, dst, version uuid.UUID){
+		"DOCUMENT_ALREADY_DELETED": func(_, _, version uuid.UUID) {
+			exec(`UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now() + interval '1 day' WHERE id = $1`, version)
+		},
+		"TENDER_CLOSED":       func(src, _, _ uuid.UUID) { closeTender(t, src) },
+		"MOVE_TARGET_INVALID": func(_, dst, _ uuid.UUID) { closeTender(t, dst) },
+	} {
+		s, d := e.tender(t), e.tender(t)
+		doc := e.record(t, s, "late.pdf", []byte("late drawing "+name))
+		hook := &lockHook{TenderAccess: svclc.NewGate(e.tenders)}
+		hook.before = func() {
+			change(s, d, doc.ID)
+			before = snapshot()
+		}
+		_, _, err = e.versionsOn(t, hook, nil).Move(e.ctx, e.id, e.key(), s, doc.DocumentID, doc.ID, d, "")
+		assert.Equal(t, name, codeName(t, err), "the effect rechecks the locked rows (§7.2.7 step 5)")
+		assert.Equal(t, 2, hook.locks, "a move locks both Tenders")
+		after := snapshot()
+		for _, table := range []string{"document_version", "evidence_log", "outbox_events"} {
+			assert.Equal(t, before[table], after[table], "a refused move writes no %s", table)
+		}
+	}
+
+	// A move of a duplicate copies the object its original stages.
+	s, d := e.tender(t), e.tender(t)
+	orig := e.record(t, s, "a.pdf", []byte("same bytes"))
+	twin := e.record(t, s, "b.pdf", []byte("same bytes"))
+	require.NotNil(t, twin.DuplicateOfID)
+	moved, _, err := e.vers.Move(e.ctx, e.id, e.key(), s, twin.DocumentID, twin.ID, d, "")
+	require.NoError(t, err)
+	assert.Contains(t, e.objects.copies, documents.StagingKey(e.id.TenantID, moved.Target.ID))
+	assert.Equal(t, orig.ID, *twin.DuplicateOfID)
+	assert.Equal(t, e.objects.objects[documents.StagingKey(e.id.TenantID, orig.ID)], e.objects.objects[documents.StagingKey(e.id.TenantID, moved.Target.ID)],
+		"the copy holds the original's bytes")
+}
+
+func TestVersionPurgeOfEncryptedAndSharedVersions(t *testing.T) {
+	e := newVersionsEnv(t)
+	ctx := context.Background()
+	admin1 := e.id
+	admin1.Roles = []string{identity.RoleTenantAdmin}
+	handover := uuid.New()
+	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)
+		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x')`, handover, e.id.TenantID)
+	require.NoError(t, err)
+	insert := func(objectKey, extra string) (version, document uuid.UUID) {
+		version, document = uuid.New(), uuid.New()
+		_, err := admin(t).Exec(ctx, `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key, content_hash,
+			size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
+			VALUES ($1, $2, $3, $4, 1, $5, 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'a.pdf')`,
+			version, e.id.TenantID, handover, document, objectKey)
+		require.NoError(t, err)
+		if extra != "" {
+			_, err = admin(t).Exec(ctx, extra, version)
+			require.NoError(t, err)
+		}
+		return version, document
+	}
+
+	sealed, sealedDoc := insert("sealed-"+uuid.NewString(), `UPDATE document_version SET object_version_id = 'ov1', wrapped_data_key = 'vault:v1:k',
+		data_key_version = 1, encrypted_at = now() WHERE id = $1`)
+	var objectKey string
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT object_key FROM document_version WHERE id = $1`, sealed).Scan(&objectKey))
+	e.objects.put(objectKey, []byte("sealed"))
+	_, _, err = e.vers.Purge(e.ctx, admin1, e.key(), sealedDoc, sealed)
+	require.NoError(t, err)
+	_, err = e.objects.Head(ctx, objectKey)
+	assert.ErrorIs(t, err, port.ErrObjectMissing, "an encrypted version's stored object is deleted by key and version")
+
+	tenantLevel := func(objectKey string) (version, document uuid.UUID) {
+		version, document = uuid.New(), uuid.New()
+		_, err := admin(t).Exec(ctx, `INSERT INTO document_version (id, tenant_id, tenant_level, tenant_purpose, document_id, version_no, object_key,
+			content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
+			VALUES ($1, $2, true, 'library_item', $3, 1, $4, $5, 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'lib.pdf')`,
+			version, e.id.TenantID, document, objectKey, version.String())
+		require.NoError(t, err)
+		return version, document
+	}
+	original, _ := tenantLevel("original-" + uuid.NewString())
+	twin, twinDoc := tenantLevel("twin-" + uuid.NewString())
+	_, err = admin(t).Exec(ctx, `UPDATE document_version SET duplicate_of_id = $2 WHERE id = $1`, twin, original)
+	require.NoError(t, err)
+	e.objects.put(documents.StagingKey(e.id.TenantID, original), []byte("foreign"))
+	_, _, err = e.vers.Purge(e.ctx, admin1, e.key(), twinDoc, twin)
+	require.NoError(t, err)
+	_, err = e.objects.Head(ctx, documents.StagingKey(e.id.TenantID, original))
+	assert.NoError(t, err, "a duplicate owns no object, so purging it keeps its original's")
+
+	late, lateDoc := insert("late-"+uuid.NewString(), "")
+	before := tenantRows(t, e.id.TenantID)
+	racing := e.versionsOn(t, svclc.NewGate(e.tenders), func(w portdoc.VersionWriter) portdoc.VersionWriter { return purgedAtLockWriter{w} })
+	_, _, err = racing.Purge(e.ctx, admin1, e.key(), lateDoc, late)
+	assert.Equal(t, "DOCUMENT_PURGED", codeName(t, err), "a version purged by another request after the first read (§7.2.8 step 4)")
+	assert.Equal(t, before, tenantRows(t, e.id.TenantID))
 }

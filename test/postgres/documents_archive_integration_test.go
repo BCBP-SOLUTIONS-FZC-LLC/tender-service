@@ -6,6 +6,13 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"fmt"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	"testing"
 	"time"
 
@@ -133,4 +140,238 @@ func TestArchiveExpansionJob(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 3, received, "each expanded file is encrypted and handed to ingestion; the archives are not")
+}
+
+type zipEntry struct{ name, body string }
+
+// orderedZip writes the entries in the given order, which a map does not keep.
+func orderedZip(t *testing.T, entries ...zipEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	for _, e := range entries {
+		f, err := w.CreateHeader(&zip.FileHeader{Name: e.name, Method: zip.Deflate})
+		require.NoError(t, err)
+		_, err = f.Write([]byte(e.body))
+		require.NoError(t, err)
+	}
+	require.NoError(t, w.Close())
+	return buf.Bytes()
+}
+
+// ownedArchives hands the job the archive of one test instead of claiming one of any tenant.
+type ownedArchives struct {
+	portdoc.ArchiveStore
+	ref *portdoc.VersionRef
+}
+
+func (o ownedArchives) ClaimArchives(context.Context, int, time.Duration) ([]portdoc.VersionRef, error) {
+	if o.ref == nil {
+		return nil, nil
+	}
+	return []portdoc.VersionRef{*o.ref}, nil
+}
+
+type archiveEnv struct {
+	*versionsEnv
+	job     *svcdoc.Archives
+	log     *recordLog
+	metrics *countedMetrics
+	keys    fixedKeys
+	tender  uuid.UUID
+	ref     *portdoc.VersionRef
+	store   *pgdoc.Store
+	lc      *pglc.Store
+	tx      port.Transactor
+}
+
+func newArchiveEnv(t *testing.T, f *faults, cfg svcdoc.ArchiveConfig) *archiveEnv {
+	t.Helper()
+	e := newVersionsEnv(t)
+	keys := fixedKeys{key: []byte("0123456789abcdef0123456789abcdef")}
+	pool := tenantPool(t, postgres.RoleLoop)
+	lc, store, tx := pglc.NewStore(pool), pgdoc.NewStore(pool), postgres.NewTransactor(pool)
+	c := f.ctrl
+	docs := svcdoc.New(svcdoc.Config{DocumentMaxBytes: 1 << 20, ArchiveMaxBytes: 1 << 22},
+		faulty[portlc.TenderAccess](f, "Tenders", lifecyclemocks.NewMockTenderAccess(c), svclc.NewLockGate(lc)),
+		faulty[portdoc.Store](f, "Store", documentsmocks.NewMockStore(c), store),
+		faulty[port.ObjectStore](f, "Objects", mocks.NewMockObjectStore(c), port.ObjectStore(e.objects)),
+		faulty[port.ProfileSource](f, "Profiles", mocks.NewMockProfileSource(c), port.ProfileSource(fixedProfile{testProfile(t)})),
+		faulty[port.EvidenceLog](f, "Evidence", mocks.NewMockEvidenceLog(c), pgevidence.NewLog()),
+		faulty[port.Outbox](f, "Outbox", mocks.NewMockOutbox(c), postgres.NewOutbox()), nil)
+	docs.WithKeys(faulty[port.KeyService](f, "Keys", mocks.NewMockKeyService(c), port.KeyService(keys)))
+	x := &archiveEnv{versionsEnv: e, log: &recordLog{}, metrics: &countedMetrics{}, keys: keys, tender: e.tender(t), ref: &portdoc.VersionRef{},
+		store: store, lc: lc, tx: tx}
+	x.job = svcdoc.NewArchives(cfg, faulty[port.Transactor](f, "Tx", mocks.NewMockTransactor(c), port.Transactor(tx)),
+		faulty[portdoc.ArchiveStore](f, "Archives", documentsmocks.NewMockArchiveStore(c), portdoc.ArchiveStore(ownedArchives{ArchiveStore: store, ref: x.ref})),
+		docs, x.log).WithMetrics(x.metrics)
+	return x
+}
+
+var archiveLimits = svcdoc.ArchiveConfig{MaxEntries: 100, MaxExpandedBytes: 1 << 22, MaxRatio: 100, Lease: time.Minute}
+
+// record stores the bytes as an archive of the Tender, has the encryption job encrypt it, and points the job at it.
+func (x *archiveEnv) record(t *testing.T, name string, body []byte) documents.Version {
+	t.Helper()
+	u := upload(name, body)
+	u.MediaType = "application/zip"
+	slots, err := x.docs.UploadURLs(x.ctx, x.id, x.tender, []documents.Upload{u}, true)
+	require.NoError(t, err)
+	x.objects.put(documents.StagingKey(x.id.TenantID, slots[0].UploadID), body)
+	got, _, err := x.docs.Record(x.ctx, x.id, x.key(), x.tender, []documents.Recording{{UploadID: slots[0].UploadID, Upload: u, Archive: true}})
+	require.NoError(t, err)
+	ref := portdoc.VersionRef{TenantID: x.id.TenantID, VersionID: got[0].ID}
+	encrypt := svcdoc.NewEncryption(svcdoc.EncryptionConfig{Batch: 50, Lease: time.Minute,
+		Policy: lifecycle.RetryPolicy{Base: time.Second, Cap: time.Minute, MaxTries: 24}},
+		x.tx, ownedClaims{EncryptionStore: x.store, refs: []portdoc.VersionRef{ref}}, svclc.NewLockGate(x.lc), x.objects, x.keys, postgres.NewOutbox(),
+		svclc.NewRecorder(x.lc, pgevidence.NewLog(), "document_encryption"), nopLog{})
+	_, err = encrypt.RunOnce(context.Background())
+	require.NoError(t, err)
+	*x.ref = ref
+	return got[0]
+}
+
+func (x *archiveEnv) state(t *testing.T, id uuid.UUID) (expansion, ingest string, reason *string) {
+	t.Helper()
+	var exp *string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT archive_expansion::text, ingest_state::text, quarantine_reason FROM document_version WHERE id = $1`,
+		id).Scan(&exp, &ingest, &reason))
+	if exp != nil {
+		expansion = *exp
+	}
+	return expansion, ingest, reason
+}
+
+func TestArchiveExpansionRecoversFromAnyDependencyFailure(t *testing.T) {
+	f := newFaults(t)
+	f.spare("Objects.Delete")
+	ctx := context.Background()
+	body := func(t *testing.T) []byte {
+		return orderedZip(t, zipEntry{"boq.xlsx", "quantities"}, zipEntry{"drawings/", ""}, zipEntry{"drawings/site.pdf", "site plan"}, zipEntry{"inner.zip", "PK not expanded"})
+	}
+	var failed []string
+	eachCall(t, 120, func(t *testing.T, call int) bool {
+		x := newArchiveEnv(t, f, archiveLimits)
+		archive := x.record(t, "bundle.zip", body(t))
+		f.arm(call)
+		_, err := x.job.RunOnce(ctx)
+		name, fired := f.result()
+		f.arm(0)
+		if !fired {
+			require.NoError(t, err)
+			expansion, _, _ := x.state(t, archive.ID)
+			assert.Equal(t, "done", expansion)
+			assert.Equal(t, []string{"done"}, x.metrics.archives)
+			return false
+		}
+		failed = append(failed, name)
+		if name == "Archives.ClaimArchives" {
+			assert.ErrorIs(t, err, f.err, "a failed claim ends the pass")
+			return true
+		}
+		require.NoError(t, err, "an archive that fails does not fail the pass (%s)", name)
+		assert.Equal(t, 1, x.log.count(), "the failure of %s is logged once", name)
+		expansion, _, _ := x.state(t, archive.ID)
+		assert.Equal(t, "pending", expansion, "a failed %s leaves the archive pending", name)
+
+		_, err = x.job.RunOnce(ctx)
+		require.NoError(t, err)
+		expansion, _, _ = x.state(t, archive.ID)
+		assert.Equal(t, "done", expansion, "the next pass finishes the archive after a failed %s", name)
+		rows := expanded(t, archive.ID)
+		assert.Len(t, rows, 3, "each file is recorded once, whatever the failed pass had recorded (%s)", name)
+		return true
+	})
+	for _, call := range []string{"Archives.ClaimArchives", "Tx.RunInTenantTx", "Archives.Get", "Keys.UnwrapDataKey", "Objects.GetRange", "Profiles.Latest",
+		"Archives.EntryRecorded", "Objects.StartUpload", "Objects.UploadPart", "Objects.CompleteUpload", "Tenders.Lock", "Store.Insert", "Evidence.Append",
+		"Archives.FinishArchive"} {
+		assert.Contains(t, failed, call)
+	}
+}
+
+func TestArchiveExpansionRefusals(t *testing.T) {
+	f := newFaults(t)
+	ctx := context.Background()
+	x := newArchiveEnv(t, f, archiveLimits)
+	quarantineOf := func(id uuid.UUID) string {
+		expansion, ingest, reason := x.state(t, id)
+		require.NotNil(t, reason, "expansion %s, ingest %s", expansion, ingest)
+		assert.Equal(t, "quarantined", ingest)
+		return *reason
+	}
+
+	junk := x.record(t, "junk.zip", []byte("this is not a zip archive"))
+	_, err := x.job.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, documents.ArchiveUnreadable, quarantineOf(junk.ID), "bytes that are no archive quarantine it")
+	assert.Zero(t, x.log.count())
+
+	tampered := x.record(t, "tampered.zip", orderedZip(t, zipEntry{"a.pdf", "a"}))
+	object := x.objects.objects[tampered.ObjectKey]
+	object[len(object)-1] ^= 0xff
+	x.objects.put(tampered.ObjectKey, object)
+	_, err = x.job.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, documents.ArchiveUnreadable, quarantineOf(tampered.ID), "an object that fails its authentication quarantines the archive")
+
+	var raw bytes.Buffer
+	w := zip.NewWriter(&raw)
+	fw, err := w.CreateRaw(&zip.FileHeader{Name: "bad.pdf", Method: zip.Store, CRC32: 12345, CompressedSize64: 4, UncompressedSize64: 4})
+	require.NoError(t, err)
+	_, err = fw.Write([]byte("data"))
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	badSum := x.record(t, "badsum.zip", raw.Bytes())
+	_, err = x.job.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, documents.ArchiveUnreadable, quarantineOf(badSum.ID), "an entry that fails its checksum quarantines the archive")
+
+	var odd bytes.Buffer
+	w = zip.NewWriter(&odd)
+	fw, err = w.CreateRaw(&zip.FileHeader{Name: "odd.pdf", Method: 99, CompressedSize64: 4, UncompressedSize64: 4})
+	require.NoError(t, err)
+	_, err = fw.Write([]byte("data"))
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	oddMethod := x.record(t, "odd.zip", odd.Bytes())
+	_, err = x.job.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, documents.ArchiveUnreadable, quarantineOf(oddMethod.ID), "an entry that cannot be opened quarantines the archive")
+
+	// A file that inflates past the ratio quarantines the archive after the files before it are recorded.
+	bomb := x.record(t, "bomb.zip", orderedZip(t, zipEntry{"ok.pdf", "fine"}, zipEntry{"zeros.bin", string(make([]byte, 1<<20))}))
+	_, err = x.job.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, documents.ArchiveRatioExceeded, quarantineOf(bomb.ID))
+	assert.Contains(t, expanded(t, bomb.ID), "ok.pdf", "the files before the bomb stay recorded")
+	assert.NotContains(t, expanded(t, bomb.ID), "zeros.bin")
+	assert.Contains(t, x.metrics.archives, documents.ArchiveRatioExceeded)
+
+	// A file whose bytes the Tender already holds is recorded as a duplicate and its staged copy goes.
+	original := x.versionsEnv.record(t, x.tender, "original.pdf", []byte("same bytes"))
+	dup := x.record(t, "dup.zip", orderedZip(t, zipEntry{"copy.pdf", "same bytes"}, zipEntry{"README", "no extension"}))
+	_, err = x.job.RunOnce(ctx)
+	require.NoError(t, err)
+	rows := expanded(t, dup.ID)
+	require.Len(t, rows, 2)
+	var dupOf *uuid.UUID
+	var mediaType string
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT duplicate_of_id FROM document_version WHERE archive_version_id = $1 AND name = 'copy.pdf'`, dup.ID).Scan(&dupOf))
+	require.NotNil(t, dupOf)
+	assert.Equal(t, original.ID, *dupOf)
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT media_type FROM document_version WHERE archive_version_id = $1 AND name = 'README'`, dup.ID).Scan(&mediaType))
+	assert.Equal(t, "application/octet-stream", mediaType, "a name with no known extension has the generic type")
+	assert.Equal(t, []string{"done"}, x.metrics.archives[len(x.metrics.archives)-1:])
+
+	// A full batch of files is recorded as it fills.
+	entries := make([]zipEntry, 51)
+	for i := range entries {
+		entries[i] = zipEntry{fmt.Sprintf("f%02d.pdf", i), fmt.Sprintf("file %d", i)}
+	}
+	many := x.record(t, "many.zip", orderedZip(t, entries...))
+	_, err = x.job.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Len(t, expanded(t, many.ID), 51)
+	expansion, _, _ := x.state(t, many.ID)
+	assert.Equal(t, "done", expansion)
 }

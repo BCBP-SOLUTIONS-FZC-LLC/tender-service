@@ -5,6 +5,9 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	"strings"
 	"testing"
 	"time"
@@ -233,4 +236,43 @@ func TestUnansweredExtraction(t *testing.T) {
 	assert.Equal(t, 1, failuresOf(late), "a call unanswered for 30 minutes is recorded once")
 	assert.Zero(t, failuresOf(answered), "a version since the call answers it")
 	assert.Zero(t, failuresOf(recent))
+}
+
+func TestExtractionRequestFailsWholeOnAnyDependencyFailure(t *testing.T) {
+	f := newFaults(t)
+	e := newVersionsEnv(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	lc, tx := pglc.NewStore(pool), postgres.NewTransactor(pool)
+	prof, err := profile.Parse([]byte(`{"version":"9","extraction_schemas":{"tender_kti":{"fields":[]}}}`))
+	require.NoError(t, err)
+	c := f.ctrl
+	x := svcdoc.NewExtractions(svcdoc.ExtractionConfig{Batch: 10, Lease: time.Minute, Window: 5 * time.Minute,
+		Policy: lifecycle.RetryPolicy{Base: time.Second, Cap: time.Minute, MaxTries: 24},
+	}, svcdoc.ExtractionDeps{
+		Tx:           tx,
+		Tenders:      faulty[portlc.TenderAccess](f, "Tenders", lifecyclemocks.NewMockTenderAccess(c), svclc.NewGate(e.tenders)),
+		Requests:     faulty[portlc.Extractions](f, "Requests", lifecyclemocks.NewMockExtractions(c), portlc.Extractions(lc)),
+		Entitlements: faulty[port.EntitlementSource](f, "Entitlements", mocks.NewMockEntitlementSource(c), port.EntitlementSource(&fixedEntitlements{state: "active"})),
+		Profiles:     fixedProfile{prof}, Keys: pgdoc.NewStore(pool), Extractor: &fakeExtractor{},
+		Failures: svclc.NewRecorder(lc, pgevidence.NewLog(), "kti_extraction"), Writes: write.NewRunner(tx, pgidem.NewStore()), Log: nopLog{},
+	}).WithMetrics(&countedMetrics{})
+	tid := e.tender(t)
+
+	failed := failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
+		_, err := x.Request(e.ctx, e.id, e.keyOf(attempt, "ask"), tid)
+		return err
+	})
+	for _, call := range []string{"Tenders.Load", "Entitlements.Get", "Tenders.Lock", "Requests.Request"} {
+		assert.Contains(t, failed, call)
+	}
+	assert.NotNil(t, extractionOf(t, tid).Due, "the run no failure recorded the request")
+
+	key := e.keyOf(0, "again")
+	_, err = x.Request(e.ctx, e.id, key, tid)
+	require.NoError(t, err)
+	failed = failEveryDependency(t, f, e.id.TenantID, func(int) error {
+		_, err := x.Request(e.ctx, e.id, key, tid)
+		return err
+	})
+	assert.Contains(t, failed, "Requests.Due", "a replay reads the pending due time")
 }

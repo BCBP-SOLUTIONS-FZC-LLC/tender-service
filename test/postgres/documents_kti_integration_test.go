@@ -6,6 +6,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	"strings"
 	"testing"
 	"time"
@@ -213,4 +218,124 @@ func TestKeyChangeOfARiskBearingFieldAsksForARecompute(t *testing.T) {
 	risk.err = context.DeadlineExceeded
 	require.NoError(t, change("bid_bond", 2, documents.ChangeConfirm), "a failed computation leaves the change in place for the reconciler")
 	assert.Len(t, risk.calls, 2)
+}
+
+func TestKeyInformationFailsWholeOnAnyDependencyFailure(t *testing.T) {
+	f := newFaults(t)
+	e := newVersionsEnv(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	prof, err := profile.Parse([]byte(`{"version":"7","fact_keys":{"submission_deadline":"closing_date"}}`))
+	require.NoError(t, err)
+	c := f.ctrl
+	tx := postgres.NewTransactor(pool)
+	keys := svcdoc.NewKeys(
+		faulty[port.Transactor](f, "Tx", mocks.NewMockTransactor(c), port.Transactor(tx)),
+		faulty[portlc.TenderAccess](f, "Tenders", lifecyclemocks.NewMockTenderAccess(c), svclc.NewGate(e.tenders)),
+		faulty[portlc.KeyDates](f, "Dates", lifecyclemocks.NewMockKeyDates(c), portlc.KeyDates(svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()))),
+		faulty[portdoc.KeyStore](f, "Keys", documentsmocks.NewMockKeyStore(c), portdoc.KeyStore(pgdoc.NewStore(pool))),
+		faulty[port.ProfileSource](f, "Profiles", mocks.NewMockProfileSource(c), port.ProfileSource(fixedProfile{prof})),
+		faulty[port.Encrypter](f, "Crypto", mocks.NewMockEncrypter(c), port.Encrypter(openCrypto{})),
+		faulty[port.EvidenceLog](f, "Evidence", mocks.NewMockEvidenceLog(c), pgevidence.NewLog()))
+	tid := e.tender(t)
+	insertKey(t, e.id.TenantID, tid, 1, keyInfo("15 January"))
+	insertKey(t, e.id.TenantID, tid, 2, keyInfo("15 Jan 2027, noon"))
+	insertStage(t, e.id.TenantID, tid, "bid_preparation", true)
+	one, two := 1, 2
+
+	failed := failEveryDependency(t, f, e.id.TenantID, func(int) error {
+		_, err := keys.Get(e.ctx, e.id, tid, svcdoc.KeyQuery{Compare: true})
+		return err
+	})
+	for _, call := range []string{"Tenders.Load", "Keys.LatestKey", "Crypto.Decrypt", "Keys.KeyByNumber"} {
+		assert.Contains(t, failed, call)
+	}
+	failed = failEveryDependency(t, f, e.id.TenantID, func(int) error {
+		_, err := keys.Get(e.ctx, e.id, tid, svcdoc.KeyQuery{VersionNo: &one})
+		return err
+	})
+	assert.Contains(t, failed, "Keys.KeyByNumber")
+	failEveryDependency(t, f, e.id.TenantID, func(int) error {
+		_, err := keys.Versions(e.ctx, e.id, tid, nil, 10)
+		return err
+	})
+	failEveryDependency(t, f, e.id.TenantID, func(int) error {
+		_, _, err := keys.Returnables(e.ctx, e.id, tid)
+		return err
+	})
+
+	note := "checked against the invitation letter"
+	failed = failEveryDependency(t, f, e.id.TenantID, func(int) error {
+		_, err := keys.Change(e.ctx, e.id, tid, "closing_date", svcdoc.KeyChange{VersionNo: 2, Note: &note, Change: documents.FieldChange{
+			Kind: documents.ChangeCorrect, Interpretation: map[string]any{"value": "2027-01-22T12:00:00Z"}}})
+		return err
+	})
+	for _, call := range []string{"Tenders.Load", "Keys.LatestKey", "Crypto.Decrypt", "Profiles.Pinned", "Crypto.Encrypt", "Tx.RunInTx", "Tenders.Lock",
+		"Keys.WriteKey", "Evidence.Append", "Dates.Correct"} {
+		assert.Contains(t, failed, call)
+	}
+	failed = failEveryDependency(t, f, e.id.TenantID, func(int) error {
+		_, err := keys.Mark(e.ctx, e.id, tid, "bid_bond", two, 0, documents.ReturnableSupplied)
+		return err
+	})
+	for _, call := range []string{"Tenders.RequireTenderBDOrAdmin", "Keys.WriteKey", "Evidence.Append"} {
+		assert.Contains(t, failed, call)
+	}
+	failed = failEveryDependency(t, f, e.id.TenantID, func(int) error {
+		apply, err := keys.Supply(e.ctx, e.id, tid, "insurance", "policy 12345")
+		if err != nil {
+			return err
+		}
+		return tx.RunInTx(e.ctx, apply)
+	})
+	assert.Contains(t, failed, "Keys.WriteKey")
+
+	present := "bid_bond"
+	gapPresent := authoring.Gap{ID: uuid.New(), Source: authoring.GapKeyInformationField, SubjectKey: &present}
+	var got []uuid.UUID
+	failed = failEveryDependency(t, f, e.id.TenantID, func(int) error {
+		var err error
+		got, err = keys.Present(e.ctx, e.id.TenantID, tid, []authoring.Gap{gapPresent})
+		return err
+	})
+	assert.Contains(t, failed, "Keys.LatestKey")
+	assert.Equal(t, []uuid.UUID{gapPresent.ID}, got, "a field the latest version supports is present")
+	var info documents.KeyInformation
+	v, err := pgdoc.NewStore(pool).LatestKey(asTenant(e.id.TenantID), e.id.TenantID, tid)
+	require.NoError(t, err)
+	plain, _ := openCrypto{}.Decrypt(e.ctx, e.id.TenantID, []port.Protected{{Ciphertext: v.Protected}})
+	info, err = documents.ParseKeyInformation(plain[0])
+	require.NoError(t, err)
+	supplied, _ := info.Field("insurance")
+	assert.Equal(t, documents.ProvenancePerson, supplied.Provenance, "the supplied value is provenanced to the person")
+}
+
+func TestKeySupplyRefusalsAndClashes(t *testing.T) {
+	e := newVersionsEnv(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	prof, err := profile.Parse([]byte(`{"version":"7","fact_keys":{"submission_deadline":"closing_date"}}`))
+	require.NoError(t, err)
+	store := &clashingKeys{Store: pgdoc.NewStore(pool), t: t}
+	tx := postgres.NewTransactor(pool)
+	keys := svcdoc.NewKeys(tx, svclc.NewGate(e.tenders), svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()),
+		store, fixedProfile{prof}, openCrypto{}, pgevidence.NewLog())
+	tid := e.tender(t)
+	insertKey(t, e.id.TenantID, tid, 1, keyInfo("15 January"))
+	before := tenantRows(t, e.id.TenantID)
+
+	_, err = keys.Supply(e.ctx, e.id, tid, "bid_bond", "3%")
+	assert.Equal(t, "KEY_FIELD_MOVE_INVALID", codeName(t, err), "only a field with no supporting evidence takes a supplied value")
+	_, err = keys.Supply(e.ctx, e.id, tid, "unknown", "3%")
+	assert.Equal(t, "KEY_FIELD_NOT_FOUND", codeName(t, err))
+	assert.Equal(t, before, tenantRows(t, e.id.TenantID), "a refused supply writes nothing")
+
+	apply, err := keys.Supply(e.ctx, e.id, tid, "insurance", "policy 12345")
+	require.NoError(t, err)
+	store.clashes = 1
+	err = tx.RunInTx(e.ctx, apply)
+	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err), "a version that changed since the read is not overwritten (§7.3.20 step 6)")
+	assert.Equal(t, before["evidence_log"], tenantRows(t, e.id.TenantID)["evidence_log"], "and no entry is appended")
+
+	ids, err := keys.Present(e.ctx, e.id.TenantID, tid, []authoring.Gap{{ID: uuid.New(), Source: authoring.GapSource("other")}})
+	require.NoError(t, err)
+	assert.Empty(t, ids, "a gap that is not about a key information field is left to its own routes")
 }

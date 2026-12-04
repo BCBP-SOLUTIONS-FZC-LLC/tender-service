@@ -4,6 +4,10 @@ package postgres_test
 
 import (
 	"context"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
 	"testing"
 
 	"github.com/google/uuid"
@@ -86,4 +90,129 @@ func last(s []string) string {
 		return ""
 	}
 	return s[len(s)-1]
+}
+
+// ownedPurges limits the purge job to the versions of one tenant: it reports the due versions of that tenant only and
+// answers the deletion of unnamed tenant-level versions with the ones the test prepared, so that no other test's rows
+// are purged.
+type ownedPurges struct {
+	portdoc.PurgeStore
+	tenant  uuid.UUID
+	unnamed []documents.Version
+}
+
+func (o ownedPurges) DeleteUnnamed(context.Context, int) ([]documents.Version, error) {
+	return o.unnamed, nil
+}
+
+func (o ownedPurges) DuePurges(ctx context.Context, limit int) ([]documents.Version, error) {
+	all, err := o.PurgeStore.DuePurges(ctx, limit)
+	var own []documents.Version
+	for _, v := range all {
+		if v.TenantID == o.tenant {
+			own = append(own, v)
+		}
+	}
+	return own, err
+}
+
+type purgeFixture struct {
+	*versionsEnv
+	job     *svcdoc.Purge
+	tender  uuid.UUID
+	due     documents.Version
+	unnamed uuid.UUID
+	log     *recordLog
+}
+
+func newPurgeFixture(t *testing.T, f *faults) purgeFixture {
+	t.Helper()
+	e := newVersionsEnv(t)
+	ctx := context.Background()
+	pool := tenantPool(t, postgres.RolePurge)
+	exec := func(sql string, args ...any) {
+		_, err := admin(t).Exec(ctx, sql, args...)
+		require.NoError(t, err)
+	}
+	tid := e.tender(t)
+	due := e.record(t, tid, "due.pdf", []byte("due bytes"))
+	_, _, err := e.vers.Delete(e.ctx, e.id, e.key(), tid, due.DocumentID, due.ID, "")
+	require.NoError(t, err)
+	exec(`UPDATE document_version SET deleted_at = now() - interval '8 days', purge_due_at = now() - interval '1 day' WHERE id = $1`, due.ID)
+	unnamed := uuid.New()
+	exec(`INSERT INTO document_version (id, tenant_id, tenant_level, tenant_purpose, document_id, version_no, object_key, content_hash,
+		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name, deleted_at, deleted_reason, purge_due_at)
+		VALUES ($1, $2, true, 'library_item', $3, 1, $4, $5, 4, 'application/pdf', now() - interval '40 days', 'unknown', 'claim', 0, 'lib.pdf',
+		now(), 'unnamed', now())`, unnamed, e.id.TenantID, uuid.New(), "k-"+unnamed.String(), unnamed.String())
+	e.objects.put(documents.StagingKey(e.id.TenantID, unnamed), []byte("lib"))
+	row, err := pgdoc.NewStore(tenantPool(t, postgres.RoleApp)).Get(asTenant(e.id.TenantID), e.id.TenantID, unnamed)
+	require.NoError(t, err)
+
+	c := f.ctrl
+	log := &recordLog{}
+	store := ownedPurges{PurgeStore: pgdoc.NewStore(pool), tenant: e.id.TenantID, unnamed: []documents.Version{row}}
+	job := svcdoc.NewPurge(
+		faulty[port.Transactor](f, "Tx", mocks.NewMockTransactor(c), port.Transactor(postgres.NewTransactor(pool))),
+		faulty[portdoc.PurgeStore](f, "Store", documentsmocks.NewMockPurgeStore(c), portdoc.PurgeStore(store)),
+		faulty[port.ObjectStore](f, "Objects", mocks.NewMockObjectStore(c), port.ObjectStore(e.objects)),
+		faulty[port.EvidenceLog](f, "Evidence", mocks.NewMockEvidenceLog(c), pgevidence.NewLog()),
+		faulty[port.Outbox](f, "Outbox", mocks.NewMockOutbox(c), postgres.NewOutbox()), log, 5000)
+	return purgeFixture{versionsEnv: e, job: job, tender: tid, due: due, unnamed: unnamed, log: log}
+}
+
+func (x purgeFixture) purged(t *testing.T, id uuid.UUID) bool {
+	t.Helper()
+	var yes bool
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT purged_at IS NOT NULL FROM document_version WHERE id = $1`, id).Scan(&yes))
+	return yes
+}
+
+func occurrences(s []string, want string) int {
+	n := 0
+	for _, v := range s {
+		if v == want {
+			n++
+		}
+	}
+	return n
+}
+
+func TestPurgeJobRecoversFromAnyDependencyFailure(t *testing.T) {
+	f := newFaults(t)
+	var failed []string
+	// The deletion of unnamed versions and the read of the due ones are the first five dependency calls.
+	const claimCalls = 5
+	eachCall(t, 60, func(t *testing.T, call int) bool {
+		x := newPurgeFixture(t, f)
+		f.arm(call)
+		n, err := x.job.RunOnce(context.Background())
+		name, fired := f.result()
+		f.arm(0)
+		if !fired {
+			require.NoError(t, err)
+			assert.Equal(t, 2, n)
+			assert.Zero(t, x.log.count())
+			return false
+		}
+		failed = append(failed, name)
+		if call <= claimCalls {
+			assert.ErrorIs(t, err, f.err, "a failed %s ends the pass", name)
+			assert.False(t, x.purged(t, x.due.ID), "a failed %s purges nothing", name)
+		} else {
+			require.NoError(t, err, "a version that fails does not fail the pass (%s)", name)
+			assert.Equal(t, 1, x.log.count(), "the failure of %s is logged once", name)
+		}
+		_, err = x.job.RunOnce(context.Background())
+		require.NoError(t, err)
+		assert.True(t, x.purged(t, x.due.ID), "the next pass purges the due version after a failed %s", name)
+		assert.True(t, x.purged(t, x.unnamed), "and the unnamed one")
+		assert.Equal(t, 1, occurrences(entryTypes(t, x.tender), documents.EntryPurged), "the Tender's chain records the purge once")
+		assert.Equal(t, 1, occurrences(outboxTypes(t, x.tender.String()), "TenderDocumentPurged"), "and announces it once")
+		assert.Equal(t, 1, occurrences(entryTypes(t, x.id.TenantID), documents.EntryPurged), "the tenant's chain records the tenant-level purge once")
+		return true
+	})
+	for _, call := range []string{"Tx.RunInTx", "Store.DeleteUnnamed", "Evidence.Append", "Store.DuePurges", "Store.ObjectSharers", "Objects.Delete",
+		"Tx.RunInTenantTx", "Store.Purge", "Outbox.Enqueue"} {
+		assert.Contains(t, failed, call)
+	}
 }
