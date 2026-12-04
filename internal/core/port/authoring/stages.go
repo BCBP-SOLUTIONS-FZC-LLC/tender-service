@@ -34,6 +34,12 @@ type StageEnd struct {
 
 // StageDeliverables is how a Stage start and a Stage end reach the module. Both run inside the
 // caller's transaction, after its Tender and Stage locks, and make no peer call.
+// OwnedNodes reports whether a node of a Stage's workflow is the prepare, review or approve node of a Deliverable or
+// the participation node of a question, whose step the generic step routes refuse (§7.1.24 step 3).
+type OwnedNodes interface {
+	NodeOwned(ctx context.Context, tenantID, tenderID, stageID uuid.UUID, nodeKey string) (bool, error)
+}
+
 type StageDeliverables interface {
 	// Created creates the Stage's Deliverables and Sections and its participation questions (§7.3.2, §7.3.29 step 1).
 	Created(ctx context.Context, s StageStart) error

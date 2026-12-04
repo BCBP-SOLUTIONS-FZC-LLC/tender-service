@@ -14,8 +14,48 @@ import (
 	reflect "reflect"
 
 	authoring "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
+
+// MockOwnedNodes is a mock of OwnedNodes interface.
+type MockOwnedNodes struct {
+	ctrl     *gomock.Controller
+	recorder *MockOwnedNodesMockRecorder
+	isgomock struct{}
+}
+
+// MockOwnedNodesMockRecorder is the mock recorder for MockOwnedNodes.
+type MockOwnedNodesMockRecorder struct {
+	mock *MockOwnedNodes
+}
+
+// NewMockOwnedNodes creates a new mock instance.
+func NewMockOwnedNodes(ctrl *gomock.Controller) *MockOwnedNodes {
+	mock := &MockOwnedNodes{ctrl: ctrl}
+	mock.recorder = &MockOwnedNodesMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockOwnedNodes) EXPECT() *MockOwnedNodesMockRecorder {
+	return m.recorder
+}
+
+// NodeOwned mocks base method.
+func (m *MockOwnedNodes) NodeOwned(ctx context.Context, tenantID, tenderID, stageID uuid.UUID, nodeKey string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "NodeOwned", ctx, tenantID, tenderID, stageID, nodeKey)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// NodeOwned indicates an expected call of NodeOwned.
+func (mr *MockOwnedNodesMockRecorder) NodeOwned(ctx, tenantID, tenderID, stageID, nodeKey any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "NodeOwned", reflect.TypeOf((*MockOwnedNodes)(nil).NodeOwned), ctx, tenantID, tenderID, stageID, nodeKey)
+}
 
 // MockStageDeliverables is a mock of StageDeliverables interface.
 type MockStageDeliverables struct {

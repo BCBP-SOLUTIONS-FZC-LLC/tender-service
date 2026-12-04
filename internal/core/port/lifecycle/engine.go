@@ -114,6 +114,9 @@ type StepActions interface {
 	InstanceView(ctx context.Context, caller identity.Identity, instanceID uuid.UUID) (InstanceView, error)
 	ForceBack(ctx context.Context, caller identity.Identity, inst InstanceView, key string) error
 	ForceForward(ctx context.Context, caller identity.Identity, inst InstanceView, target, key string) error
+	// OverrideAssignee hands the task at an instance's node to another user and answers the previous holder (§7.1.24
+	// step 8).
+	OverrideAssignee(ctx context.Context, caller identity.Identity, task Task, newUser uuid.UUID, reason, key string) (*uuid.UUID, error)
 }
 
 type WorkflowEngine interface {

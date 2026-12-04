@@ -129,5 +129,6 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	docs.Addenda = svcdoc.NewAddenda(svclc.NewGate(tenders), docStore, docStore, docStore, lifecycle.Assignment,
 		svclc.NewDates(store, postgres.NewOutbox()), log, writes)
 	tenders.WithClassification(profiles, docs.Addenda, authoring.Authoring)
+	lifecycle.Steps = svclc.NewSteps(tenders, client, client, authoring.Authoring, profiles, cache, cfg.Process.RequestDeadline)
 	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs), authoringhttp.Routes(authoring)), nil
 }

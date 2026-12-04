@@ -34,6 +34,15 @@ func (e *fakeEngine) Task(_ context.Context, _ identity.Identity, taskID uuid.UU
 	if by, ok := e.completed[taskID]; ok {
 		return portlc.Task{ID: taskID, Status: "COMPLETED", Assignments: []portlc.Assignment{{UserID: by, CompletedAt: new(time.Now())}}}, nil
 	}
+	for _, s := range e.steps {
+		if s.ID == taskID {
+			t := portlc.Task{ID: taskID, InstanceID: s.InstanceID, NodeKey: s.NodeKey, Status: "READY", RecordVersion: s.RecordVersion}
+			for _, h := range s.Holders {
+				t.Assignments = append(t.Assignments, portlc.Assignment{UserID: h, Active: true})
+			}
+			return t, nil
+		}
+	}
 	return portlc.Task{ID: taskID, Status: "READY"}, nil
 }
 

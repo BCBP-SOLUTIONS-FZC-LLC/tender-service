@@ -161,6 +161,27 @@ func (a *Authoring) KeyFieldsExtracted(ctx context.Context, tenantID, tenderID u
 	return nil
 }
 
+var _ portauth.OwnedNodes = (*Authoring)(nil)
+
+// NodeOwned reports whether the node is a tier node of a Deliverable of the Stage or the participation node of one of
+// its questions (§7.1.24 step 3).
+func (a *Authoring) NodeOwned(ctx context.Context, tenantID, tenderID, stageID uuid.UUID, nodeKey string) (bool, error) {
+	deliverables, err := a.d.Reads.DeliverablesOfStage(ctx, tenantID, stageID)
+	if err != nil {
+		return false, err
+	}
+	for _, d := range deliverables {
+		if d.Nodes.TierOf(nodeKey) > 0 {
+			return true, nil
+		}
+	}
+	questions, err := a.d.Store.Questions(ctx, tenantID, tenderID, portauth.QuestionFilter{StageID: &stageID, Limit: gapPage})
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(questions, func(q authoring.Question) bool { return q.NodeKey == nodeKey }), nil
+}
+
 // SectionsDependOn reports whether a Section of the Tender holds a current version written against the Key Tender
 // Information version, so a change of its fields may make a new version an addendum (§7.2.13 step 1).
 func (a *Authoring) SectionsDependOn(ctx context.Context, tenantID, tenderID, ktiVersionID uuid.UUID) (bool, error) {

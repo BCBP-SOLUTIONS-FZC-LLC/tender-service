@@ -37,5 +37,6 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - the required-document check on classification, recording, role correction, deletion, restore and move;
   - `TenderSectionSourceRemoved`, the citation notice of a deleted or moved document version (LLD 0.5);
   - key-information gaps raised and closed by an extraction, and the key-field term check of a Register response;
+- Lifecycle Stage steps: the step list (`GET .../workflows/{stage_id}/steps`), the completion of a step no Deliverable or question owns, and the assignee override through the engine's node override;
 - Inbound handlers gain an after-commit step: a task reassigned on a restricted Tender and a revoked member's open tasks publish `TenderGrantRequired`, and `MembershipRevoked` removes the user from live Automation run recipients;
   - database triggers for the two-person rule and for the comment, Automation run and addendum assessment machines.

@@ -184,6 +184,18 @@ func (e *Execution) ForceForward(ctx context.Context, caller identity.Identity, 
 	}, k)
 }
 
+func (e *Execution) OverrideAssignee(ctx context.Context, caller identity.Identity, task portlc.Task, newUser uuid.UUID, reason, k string) (*uuid.UUID, error) {
+	var out struct {
+		PreviousUserID *uuid.UUID `json:"previous_user_id"`
+	}
+	err := e.peer.Do(identity.With(ctx, caller), peer.Call{
+		Method: http.MethodPost, Path: "/api/v1/instances/" + task.InstanceID.String() + "/nodes/" + url.PathEscape(task.NodeKey) + "/override",
+		Tenant: caller.TenantID, Caller: peer.Person, Header: key(k), Timeout: e.writes, Retries: 1, Response: &out,
+		Body: map[string]any{"new_user_id": newUser, "reason": reason, "record_version": task.RecordVersion},
+	})
+	return out.PreviousUserID, classify(err)
+}
+
 func (e *Execution) act(ctx context.Context, caller identity.Identity, path string, body map[string]any, k string) error {
 	err := e.peer.Do(identity.With(ctx, caller), peer.Call{
 		Method: http.MethodPost, Path: path, Tenant: caller.TenantID, Caller: peer.Person, Body: body, Header: key(k), Timeout: e.writes,

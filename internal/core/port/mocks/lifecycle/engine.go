@@ -116,6 +116,21 @@ func (mr *MockStepActionsMockRecorder) InstanceView(ctx, caller, instanceID any)
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InstanceView", reflect.TypeOf((*MockStepActions)(nil).InstanceView), ctx, caller, instanceID)
 }
 
+// OverrideAssignee mocks base method.
+func (m *MockStepActions) OverrideAssignee(ctx context.Context, caller identity.Identity, task lifecycle0.Task, newUser uuid.UUID, reason, key string) (*uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "OverrideAssignee", ctx, caller, task, newUser, reason, key)
+	ret0, _ := ret[0].(*uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// OverrideAssignee indicates an expected call of OverrideAssignee.
+func (mr *MockStepActionsMockRecorder) OverrideAssignee(ctx, caller, task, newUser, reason, key any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OverrideAssignee", reflect.TypeOf((*MockStepActions)(nil).OverrideAssignee), ctx, caller, task, newUser, reason, key)
+}
+
 // Task mocks base method.
 func (m *MockStepActions) Task(ctx context.Context, caller identity.Identity, taskID uuid.UUID) (lifecycle0.Task, error) {
 	m.ctrl.T.Helper()
