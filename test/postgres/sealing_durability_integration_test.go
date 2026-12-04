@@ -380,17 +380,21 @@ func TestDurabilityReconcilerPushesTheShardsGauges(t *testing.T) {
 func TestDurabilityReconcilerReturnsEveryStoreAndBucketFailure(t *testing.T) {
 	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
 		e := newDurabilityEnvWith(t, 2, f)
-		fine, unattached, expired := uuid.New(), uuid.New(), uuid.New()
+		// One artifact is in today's re-hash bucket, so every run reads an object for the re-hash and the failure
+		// calls are the same in each run.
+		bucket := todaysBucket(t)
+		other := func() uuid.UUID { return idInBucket(bucket, false) }
+		fine, unattached, expired := idInBucket(bucket, true), other(), other()
 		e.bucket.put(e.artifact(t, fine, "sealed", true), e.tender)
 		e.bucket.put(sealing.EmbeddedKey(e.tenant, fine), e.tender)
 		e.bucket.put(e.artifact(t, unattached, "unattached", true), e.tender)
 		e.bucket.put(e.artifact(t, expired, "sealed", true), e.tender).retain = time.Now().Add(-time.Hour)
-		e.artifact(t, uuid.New(), "sealed", true) // no object
+		e.artifact(t, other(), "sealed", true) // no object
 		record := uuid.New()
 		e.submission(t, record)
 		e.bucket.put(submissionKey(e.tenant, record), e.tender)
 		e.entry(t, e.tender, "SubmissionRecorded", map[string]any{"submission_id": record})
-		e.bucket.put(e.artifact(t, uuid.New(), "sealed", false), e.tender)
+		e.bucket.put(e.artifact(t, other(), "sealed", false), e.tender)
 		e.bucket.put(sealing.SealedKey(e.tenant, uuid.New()), e.tender)
 		purged := uuid.New()
 		e.entry(t, e.tenant, "TenderPurged", map[string]any{"tender_id": purged})

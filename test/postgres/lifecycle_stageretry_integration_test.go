@@ -162,8 +162,13 @@ func readStage(t *testing.T, id uuid.UUID) stageRow {
 func acceptedTender(t *testing.T) (uuid.UUID, uuid.UUID) {
 	t.Helper()
 	tenant, tender := uuid.New(), uuid.New()
+	// The engine-call claim takes a batch across tenants, so the Stages earlier tests left due are leased away from it
+	// for the hour with the database's clock.
+	_, err := admin(t).Exec(context.Background(), `UPDATE stage SET engine_next_attempt_at = now() + interval '1 hour'
+		WHERE engine_next_attempt_at <= now() AND tender_id <> $1`, tender)
+	require.NoError(t, err)
 	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))
-	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = 'assessing' WHERE id = $1`, tender)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET state = 'assessing' WHERE id = $1`, tender)
 	require.NoError(t, err)
 	return tenant, tender
 }
