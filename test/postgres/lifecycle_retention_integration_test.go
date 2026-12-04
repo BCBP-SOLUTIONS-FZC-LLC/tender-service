@@ -117,9 +117,10 @@ func TestRetentionPurgeJob(t *testing.T) {
 		VALUES ($1, $2, $3, $4, 1, $5, $6, 4, 'application/pdf', now(), 'unknown', 'claim', 0)`,
 		handed, tenant, handover, uuid.New(), "handover-"+handed.String(), handed.String())
 	require.NoError(t, err)
+	request := uuid.New()
 	_, err = db.Exec(ctx, `INSERT INTO privacy_request (id, tenant_id, kind, subject_kind, tender_id, document_version_id, legal_determination_ref,
 		basis, reference, requested_by_subject_id) VALUES ($1, $2, 'erasure', 'document_version', $3, $4, 'ref', 'legal_instruction', 'r', $5)`,
-		uuid.New(), tenant, old, docA, uuid.New())
+		request, tenant, old, docA, uuid.New())
 	require.NoError(t, err)
 	insertRiskProfile(t, tenant, old, "1")
 	var contentKey, objKey string
@@ -188,6 +189,17 @@ func TestRetentionPurgeJob(t *testing.T) {
 	}
 	assert.True(t, objects.has(sealedKey), "a sealed object is offered for deletion; the store keeps it under its lock")
 
+	var kept struct {
+		tender, version *uuid.UUID
+		ref, reference  string
+	}
+	require.NoError(t, db.QueryRow(ctx, `SELECT tender_id, document_version_id, legal_determination_ref, reference FROM privacy_request WHERE id = $1`,
+		request).Scan(&kept.tender, &kept.version, &kept.ref, &kept.reference), "a privacy request outlives the purge (§19.1)")
+	assert.Nil(t, kept.tender, "its link to the purged Tender is cleared")
+	assert.Nil(t, kept.version, "and its link to the purged document version")
+	assert.Equal(t, "ref", kept.ref, "the request keeps its own content")
+	assert.Equal(t, "r", kept.reference)
+
 	var counts map[string]any
 	require.NoError(t, db.QueryRow(ctx, `SELECT payload -> 'counts' FROM evidence_log
 		WHERE chain_key = $1 AND entry_type = 'TenderPurged' AND payload ->> 'tender_id' = $2`, tenant, old.String()).Scan(&counts))
@@ -211,17 +223,18 @@ func TestRetentionPurgeJob(t *testing.T) {
 		for i, table := range pglc.PurgeTables() {
 			order[table] = i
 		}
-		rows, err := db.Query(ctx, `SELECT c.conrelid::regclass::text, c.confrelid::regclass::text, c.condeferrable
+		rows, err := db.Query(ctx, `SELECT c.conrelid::regclass::text, c.confrelid::regclass::text, c.condeferrable, c.confdeltype = 'n'
 			FROM pg_constraint c WHERE c.contype = 'f' AND c.connamespace = 'public'::regnamespace`)
 		require.NoError(t, err)
 		defer rows.Close()
 		for rows.Next() {
 			var child, parent string
-			var deferrable bool
-			require.NoError(t, rows.Scan(&child, &parent, &deferrable))
+			var deferrable, setNull bool
+			require.NoError(t, rows.Scan(&child, &parent, &deferrable, &setNull))
 			ci, childPurged := order[child]
 			pi, parentPurged := order[parent]
 			switch {
+			case setNull:
 			case parentPurged && !childPurged:
 				t.Errorf("%s names %s, which the purge deletes, and the purge does not delete %s", child, parent, child)
 			case parentPurged && childPurged && child != parent && !deferrable:
@@ -237,6 +250,9 @@ func TestRetentionPurgeJob(t *testing.T) {
 		for tables.Next() {
 			var name string
 			require.NoError(t, tables.Scan(&name))
+			if name == "privacy_request" {
+				continue // kept for the tenant's life; its foreign keys set null
+			}
 			assert.Contains(t, order, name, "%s holds a tender_id and is purged with its Tender", name)
 		}
 		require.NoError(t, tables.Err())

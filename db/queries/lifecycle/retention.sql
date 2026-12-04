@@ -124,9 +124,6 @@ DELETE FROM section WHERE section.tenant_id = sqlc.arg(tenant_id) AND section.te
 -- name: PurgeDeliverableRows :execrows
 DELETE FROM deliverable WHERE deliverable.tenant_id = sqlc.arg(tenant_id) AND deliverable.tender_id = sqlc.arg(tender_id);
 
--- name: PurgePrivacyRequestRows :execrows
-DELETE FROM privacy_request WHERE privacy_request.tenant_id = sqlc.arg(tenant_id) AND privacy_request.tender_id = sqlc.arg(tender_id);
-
 -- name: PurgeDocumentVersionRows :execrows
 DELETE FROM document_version WHERE document_version.tenant_id = sqlc.arg(tenant_id) AND (document_version.tender_id = sqlc.arg(tender_id) OR document_version.handover_id IN (SELECT handover.id FROM handover WHERE handover.tenant_id = sqlc.arg(tenant_id) AND (handover.tender_id = sqlc.arg(tender_id) OR handover.matched_tender_id = sqlc.arg(tender_id))));
 

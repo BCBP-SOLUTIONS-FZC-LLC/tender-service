@@ -519,23 +519,6 @@ func (q *Queries) PurgePricingHandoffRows(ctx context.Context, arg PurgePricingH
 	return result.RowsAffected(), nil
 }
 
-const purgePrivacyRequestRows = `-- name: PurgePrivacyRequestRows :execrows
-DELETE FROM privacy_request WHERE privacy_request.tenant_id = $1 AND privacy_request.tender_id = $2
-`
-
-type PurgePrivacyRequestRowsParams struct {
-	TenantID uuid.UUID   `db:"tenant_id"`
-	TenderID pgtype.UUID `db:"tender_id"`
-}
-
-func (q *Queries) PurgePrivacyRequestRows(ctx context.Context, arg PurgePrivacyRequestRowsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, purgePrivacyRequestRows, arg.TenantID, arg.TenderID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const purgeReviewOutcomeRows = `-- name: PurgeReviewOutcomeRows :execrows
 DELETE FROM review_outcome WHERE review_outcome.tenant_id = $1 AND review_outcome.section_id IN (SELECT section.id FROM section WHERE section.tenant_id = $1 AND section.tender_id = $2)
 `

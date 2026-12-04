@@ -172,7 +172,7 @@ CREATE TABLE privacy_request (
   CHECK (kind = 'erasure' OR subject_kind = 'user'),
   CHECK ((subject_kind = 'user') = (subject_user_id IS NOT NULL)),
   CHECK ((subject_kind = 'contact') = (contact_owner_kind IS NOT NULL) AND (contact_owner_kind IS NULL) = (contact_owner_id IS NULL) AND (contact_owner_kind IS NULL) = (contact_entry_id IS NULL)),
-  CHECK ((subject_kind = 'document_version') = (document_version_id IS NOT NULL) AND (document_version_id IS NULL) = (tender_id IS NULL) AND (document_version_id IS NULL) = (legal_determination_ref IS NULL)),
+  CHECK ((subject_kind = 'document_version') = (legal_determination_ref IS NOT NULL) AND (document_version_id IS NULL OR subject_kind = 'document_version') AND (tender_id IS NULL OR subject_kind = 'document_version')),
   CHECK ((state = 'pending') = (completed_at IS NULL)),
   CHECK ((export_object_key IS NULL) = (export_expires_at IS NULL)),
   CHECK (export_object_key IS NULL OR kind = 'subject_access'),
@@ -1313,8 +1313,9 @@ CREATE INDEX compliance_item_live_deviation_idx ON compliance_item (tenant_id, t
 CREATE INDEX compliance_item_live_idx ON compliance_item (tenant_id, tender_id, statement) WHERE withdrawn_at IS NULL;
 CREATE INDEX tender_outcome_client_idx ON tender_outcome (tenant_id, client_id, closed_on);
 CREATE INDEX company_copy_state_due_idx ON company_copy_state (resync_next_attempt_at) WHERE resync_next_attempt_at IS NOT NULL;
-ALTER TABLE privacy_request ADD FOREIGN KEY (tender_id) REFERENCES tender(id) ON DELETE RESTRICT;
-ALTER TABLE privacy_request ADD FOREIGN KEY (document_version_id) REFERENCES document_version(id) ON DELETE RESTRICT;
+-- A request outlives the purge of its Tender and document version, which clear the links (LLD §19.1, §19.2).
+ALTER TABLE privacy_request ADD FOREIGN KEY (tender_id) REFERENCES tender(id) ON DELETE SET NULL;
+ALTER TABLE privacy_request ADD FOREIGN KEY (document_version_id) REFERENCES document_version(id) ON DELETE SET NULL;
 ALTER TABLE tender ADD FOREIGN KEY (client_id) REFERENCES client_copy(id) ON DELETE RESTRICT;
 ALTER TABLE tender ADD FOREIGN KEY (reissues_tender_id) REFERENCES tender(id) ON DELETE RESTRICT;
 ALTER TABLE handover ADD FOREIGN KEY (matched_tender_id) REFERENCES tender(id) ON DELETE RESTRICT;

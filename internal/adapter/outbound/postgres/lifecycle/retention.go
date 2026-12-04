@@ -98,9 +98,6 @@ var purgeSteps = []purgeStep{
 	{"deliverable", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
 		return q.PurgeDeliverableRows(ctx, sqlcgen.PurgeDeliverableRowsParams{TenantID: tenant, TenderID: tender})
 	}},
-	{"privacy_request", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
-		return q.PurgePrivacyRequestRows(ctx, sqlcgen.PurgePrivacyRequestRowsParams{TenantID: tenant, TenderID: pg.UUID(&tender)})
-	}},
 	{"document_version", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
 		return q.PurgeDocumentVersionRows(ctx, sqlcgen.PurgeDocumentVersionRowsParams{TenantID: tenant, TenderID: pg.UUID(&tender)})
 	}},
