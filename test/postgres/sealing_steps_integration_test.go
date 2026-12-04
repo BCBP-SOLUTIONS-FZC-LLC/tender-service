@@ -92,6 +92,21 @@ func TestLastApprovalCompletesTheStepWithTheDeciderIdentity(t *testing.T) {
 	assert.Equal(t, e.id.UserID, e.engine.completed[step.ID], "a decision completed after approvals sends the headers of the person who took it (§7.4.1)")
 }
 
+func TestStepTheDeciderAlreadyCompletedIsMarkedCompleted(t *testing.T) {
+	for _, code := range []string{"INVALID_TASK_STATE", "TASK_NOT_FOUND", "NOT_ASSIGNEE"} {
+		t.Run(code, func(t *testing.T) {
+			e := newDecisionEnv(t, "")
+			stage, step := openDecisionStep(t, e)
+			e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineRefused, Code: code}
+			e.engine.completed = map[uuid.UUID]uuid.UUID{step.ID: e.id.UserID}
+			got, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", StageID: &stage, StepKey: new("BidDecision")})
+			require.NoError(t, err)
+			assert.NotNil(t, got.StepCompletedAt, "a task the decider completed earlier completes the step (§7.4.9 step 6)")
+			assert.Empty(t, stepFailures(t, e.tender))
+		})
+	}
+}
+
 func TestStepCompletionByAnotherPersonEndsOrWaits(t *testing.T) {
 	other := uuid.New()
 	tests := []struct {

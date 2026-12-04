@@ -41,24 +41,32 @@ func (s *Decisions) completeStep(ctx context.Context, who identity.Identity, d s
 	if err != nil || !back.CompletedBy(d.AccountableID) {
 		return false
 	}
-	err = s.d.Tx.RunInTenantTx(ctx, d.TenantID, func(ctx context.Context) error {
+	return s.stepDone(ctx, d)
+}
+
+// stepDone records the confirmed completion of the decision's step.
+func (s *Decisions) stepDone(ctx context.Context, d sealing.Decision) bool {
+	err := s.d.Tx.RunInTenantTx(ctx, d.TenantID, func(ctx context.Context) error {
 		return s.d.Store.SetStepCompleted(ctx, d.TenantID, d.ID, s.now())
 	})
 	return err == nil
 }
 
-// stepRefused handles the engine's refusal of a completion: a task already moved or gone ends the retries, any other
-// answer leaves the decision for the next attempt (§7.4.9 steps 6 and 7).
+// stepRefused handles the engine's refusal of a completion: a task the decider already completed completes the step,
+// a task moved by someone else or gone ends the retries, any other answer leaves the decision for the next attempt
+// (§7.4.9 steps 6 and 7).
 func (s *Decisions) stepRefused(ctx context.Context, who identity.Identity, d sealing.Decision, task portlc.Task, err error) bool {
 	var e *portlc.EngineError
 	if !errors.As(err, &e) {
 		return false
 	}
 	switch e.Code {
-	case "INVALID_TASK_STATE", "TASK_NOT_FOUND":
-		return s.stepFailed(ctx, d, e.Code)
-	case "NOT_ASSIGNEE":
-		if back, err := s.d.Steps.Task(ctx, who, task.ID); err == nil && back.Status == "COMPLETED" {
+	case "INVALID_TASK_STATE", "TASK_NOT_FOUND", "NOT_ASSIGNEE":
+		back, err := s.d.Steps.Task(ctx, who, task.ID)
+		if err == nil && back.CompletedBy(d.AccountableID) {
+			return s.stepDone(ctx, d)
+		}
+		if e.Code != "NOT_ASSIGNEE" || (err == nil && back.Status == "COMPLETED") {
 			return s.stepFailed(ctx, d, e.Code)
 		}
 	}
