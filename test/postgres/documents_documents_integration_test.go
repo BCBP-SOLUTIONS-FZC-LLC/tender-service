@@ -130,6 +130,31 @@ func upload(name string, b []byte) documents.Upload {
 	return documents.Upload{ClientFileID: name, Name: name, SizeBytes: int64(len(b)), MediaType: "application/pdf", SHA256: hex.EncodeToString(sum[:])}
 }
 
+func TestDocumentStoreListsEachViewOfATenderWithNoDocuments(t *testing.T) {
+	store := pgdoc.NewStore(tenantPool(t, postgres.RoleApp))
+	tenant, tender := uuid.New(), uuid.New()
+	ctx := asTenant(tenant)
+	state := documents.IngestState("quarantined")
+	role, name := "drawings", "plan"
+	after, afterID := time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), uuid.New()
+	for label, f := range map[string]portdoc.ListFilter{
+		"live":            {Limit: 10},
+		"deleted":         {View: documents.ViewDeleted, Limit: 10, AfterAt: &after, AfterID: &afterID},
+		"quarantined":     {View: documents.ViewQuarantined, Limit: 10, AfterAt: &after, AfterID: &afterID},
+		"by ingest state": {IngestState: &state, Role: &role, Limit: 10},
+		"addendum":        {AddendumPending: true, Limit: 10},
+		"by name":         {NameContains: &name, Limit: 10},
+	} {
+		got, err := store.List(ctx, tenant, tender, f)
+		require.NoError(t, err, label)
+		assert.Empty(t, got, label)
+	}
+	afterNo := 3
+	versions, err := store.Versions(ctx, tenant, tender, uuid.New(), &afterNo, 10)
+	require.NoError(t, err)
+	assert.Empty(t, versions)
+}
+
 func TestDocumentUploadAndRecording(t *testing.T) {
 	svc, tenders, objects := documentsService(t)
 	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}

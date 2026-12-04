@@ -257,3 +257,58 @@ func TestClosingTenderCancelsAPendingStart(t *testing.T) {
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT engine_wanted::text FROM stage WHERE id = $1`, pending).Scan(&wanted))
 	assert.Equal(t, "cancelled", wanted, "a start still pending is cancelled with the closing Tender (§7.1.13)")
 }
+
+func TestEngineStoreClaimsTheTendersCallsParksAndRecordsBaseDates(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	stage := insertStage(t, tenant, tender, "bid_preparation", true)
+	idle := insertStage(t, tenant, tender, "expression_of_interest", true)
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	ctx := asTenant(tenant)
+	_, err := admin(t).Exec(context.Background(), `UPDATE stage SET engine_wanted = 'paused' WHERE id = $1`, stage)
+	require.NoError(t, err)
+
+	got, err := store.ClaimTenderEngineCalls(ctx, tenant, tender, 10*time.Minute)
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{stage}, got, "only the Stage whose applied posture differs from the wanted one is claimed")
+	var leased bool
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT engine_next_attempt_at > now() FROM stage WHERE id = $1`, stage).Scan(&leased))
+	assert.True(t, leased, "the claim holds a lease on the call")
+	again, err := store.ClaimTenderEngineCalls(ctx, tenant, tender, 10*time.Minute)
+	require.NoError(t, err)
+	assert.Empty(t, again, "a leased call is not claimed twice")
+	assert.False(t, readStage(t, idle).parked)
+
+	require.NoError(t, store.Park(ctx, tenant, stage))
+	assert.True(t, readStage(t, stage).parked, "a parked call waits for a replay")
+
+	sent := time.Date(2027, 1, 22, 12, 0, 0, 0, time.UTC)
+	require.NoError(t, store.RecordBaseDateApplied(ctx, tenant, stage, sent))
+	var applied time.Time
+	var due bool
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT base_date_applied, engine_next_attempt_at <= now() FROM stage WHERE id = $1`, stage).Scan(&applied, &due))
+	assert.True(t, applied.Equal(sent), "the base date the engine accepted is recorded: %v", applied)
+	assert.True(t, due, "the call is due again so a later move is sent")
+	assert.False(t, readStage(t, stage).parked)
+}
+
+func TestEngineStoreAnswersAMissingTenderAndRefusesUnencodableFailureInputs(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	stage := insertStage(t, tenant, tender, "bid_preparation", false)
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	ctx := asTenant(tenant)
+
+	_, err := store.LockEngineStage(ctx, tenant, uuid.New(), stage)
+	assert.ErrorIs(t, err, lifecycle.ErrNotFound, "a Stage is not locked under a Tender that does not exist")
+	locked, err := store.LockEngineStage(ctx, tenant, tender, stage)
+	require.NoError(t, err)
+	assert.Equal(t, stage, locked.ID)
+
+	err = store.InsertTerminalFailure(ctx, portlc.TerminalFailure{
+		ID: uuid.New(), TenantID: tenant, Operation: "stage_start", Inputs: map[string]any{"unencodable": func() {}}, ErrorCode: "X", At: time.Now(),
+	})
+	assert.Error(t, err)
+	var rows int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM terminal_failure WHERE tenant_id = $1`, tenant).Scan(&rows))
+	assert.Zero(t, rows, "nothing is recorded for inputs that cannot be encoded")
+}

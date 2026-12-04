@@ -19,6 +19,7 @@ import (
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence/sqlcgen"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
 func gapDraft(tenant, chain uuid.UUID) evidence.Draft {
@@ -153,6 +154,129 @@ func TestEvidenceAppendNeedsATransaction(t *testing.T) {
 	_, err := pgevidence.NewLog().Append(context.Background(), gapDraft(uuid.New(), uuid.New()))
 	assert.ErrorIs(t, err, postgres.ErrNoTx)
 	assert.ErrorIs(t, pgevidence.NewLog().CreateTenderChain(context.Background(), uuid.New(), uuid.New()), postgres.ErrNoTx)
+}
+
+// appendKinds records the chain kind of each append.
+type appendKinds struct {
+	port.NopMetrics
+	kinds []string
+}
+
+func (a *appendKinds) EvidenceAppend(kind string) { a.kinds = append(a.kinds, kind) }
+
+func TestEvidenceAppendCountsItsChainKind(t *testing.T) {
+	tx := postgres.NewTransactor(tenantPool(t, postgres.RoleApp))
+	m := &appendKinds{}
+	log := pgevidence.NewLog().WithMetrics(m)
+	tenant, tender := uuid.New(), uuid.New()
+	ctx := asTenant(tenant)
+	require.NoError(t, tx.RunInTx(ctx, func(ctx context.Context) error {
+		require.NoError(t, insertTenderTx(ctx, tender, tenant))
+		_, err := log.Append(ctx, gapDraft(tenant, tender))
+		require.NoError(t, err)
+		_, err = log.Append(ctx, gapDraft(tenant, tenant))
+		return err
+	}))
+	assert.Equal(t, []string{"tender", "tenant"}, m.kinds, "a Tender's chain and the tenant chain are counted apart (§13.4)")
+}
+
+func TestEvidenceAppendRefusals(t *testing.T) {
+	tx := postgres.NewTransactor(tenantPool(t, postgres.RoleApp))
+	log := pgevidence.NewLog()
+	tenant, other := uuid.New(), uuid.New()
+	ctx := asTenant(tenant)
+
+	err := tx.RunInTx(ctx, func(ctx context.Context) error {
+		bad := gapDraft(tenant, tenant)
+		bad.ID = uuid.Nil
+		_, err := log.Append(ctx, bad)
+		return err
+	})
+	assert.ErrorIs(t, err, evidence.ErrInvalidEntry, "an entry without an id is refused before it is written")
+
+	err = tx.RunInTx(ctx, func(ctx context.Context) error {
+		_, err := log.Append(ctx, gapDraft(other, other))
+		return err
+	})
+	assert.ErrorContains(t, err, "insert evidence entry", "an entry of another tenant is refused by row-level security")
+	var rows int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM evidence_log WHERE tenant_id = $1`, other).Scan(&rows))
+	assert.Zero(t, rows)
+}
+
+func TestEvidenceStoresNeedATransactionAndNameTheFailedStatement(t *testing.T) {
+	pool := tenantPool(t, postgres.RoleApp)
+	tx := postgres.NewTransactor(pool)
+	log, integrity := pgevidence.NewLog(), pgevidence.NewIntegrity(pool)
+	tenant, chain := uuid.New(), uuid.New()
+	now := time.Now()
+	calls := map[string]func(ctx context.Context) error{
+		"insert chain head": func(ctx context.Context) error { return log.CreateTenderChain(ctx, tenant, chain) },
+		"lock chain head":   func(ctx context.Context) error { _, err := log.Append(ctx, gapDraft(tenant, chain)); return err },
+		"read chain head":   func(ctx context.Context) error { _, _, err := integrity.ChainHead(ctx, tenant, chain); return err },
+		"read chain entries": func(ctx context.Context) error {
+			_, err := integrity.ChainEntries(ctx, tenant, chain, 0, 10)
+			return err
+		},
+		"read chain heads": func(ctx context.Context) error { _, err := integrity.ChainHeads(ctx, tenant); return err },
+		"record chain verification": func(ctx context.Context) error {
+			return integrity.RecordVerification(ctx, port.Verification{ChainRef: port.ChainRef{TenantID: tenant, ChainKey: chain}, StartedAt: now, FinishedAt: now})
+		},
+		"record tenant checkpoint": func(ctx context.Context) error {
+			return integrity.RecordCheckpoint(ctx, port.Checkpoint{TenantID: tenant, StartedAt: now, FinishedAt: now})
+		},
+		"delete old integrity checks": func(ctx context.Context) error { _, err := log.DeleteOldIntegrityChecks(ctx, 10); return err },
+	}
+	for label, call := range calls {
+		t.Run(label, func(t *testing.T) {
+			assert.ErrorIs(t, call(context.Background()), postgres.ErrNoTx, "a call outside a transaction is refused")
+
+			var got error
+			err := tx.RunInTx(asTenant(tenant), func(ctx context.Context) error {
+				poisonTx(t, ctx)
+				got = call(ctx)
+				return errPoisoned
+			})
+			require.ErrorIs(t, err, errPoisoned)
+			require.Error(t, got, "a failed transaction refuses the statement")
+			if label != "delete old integrity checks" {
+				assert.ErrorContains(t, got, label)
+			}
+		})
+	}
+}
+
+func TestEvidenceIntegrityReadsNothingForAnUnknownChain(t *testing.T) {
+	pool := tenantPool(t, postgres.RoleApp)
+	tx := postgres.NewTransactor(pool)
+	integrity := pgevidence.NewIntegrity(pool)
+	tenant := uuid.New()
+	require.NoError(t, tx.RunInTx(asTenant(tenant), func(ctx context.Context) error {
+		head, found, err := integrity.ChainHead(ctx, tenant, uuid.New())
+		require.NoError(t, err)
+		assert.False(t, found, "a chain with no entries has no head")
+		assert.Equal(t, evidence.Head{}, head)
+		return nil
+	}))
+}
+
+func TestEvidenceIntegrityAnswersADeadConnection(t *testing.T) {
+	integrity := pgevidence.NewIntegrity(tenantPool(t, postgres.RoleLoop))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	after, tenant := port.ChainRef{TenantID: uuid.New(), ChainKey: uuid.New()}, uuid.New()
+	checks := map[string]func() error{
+		"claim changed chains":         func() error { _, err := integrity.ClaimChangedChains(ctx, time.Now(), &after, 10); return err },
+		"claim all chains":             func() error { _, err := integrity.ClaimAllChains(ctx, &after, 10); return err },
+		"claim checkpoint tenants":     func() error { _, err := integrity.ClaimCheckpointTenants(ctx, &tenant, 10); return err },
+		"create evidence partitions":   func() error { _, err := integrity.Create(ctx, 3); return err },
+		"count default partition rows": func() error { _, err := integrity.DefaultRows(ctx); return err },
+	}
+	for label, run := range checks {
+		err := run()
+		assert.ErrorIs(t, err, context.Canceled, label)
+		assert.ErrorContains(t, err, label, "the failed claim is named")
+	}
 }
 
 func insertTenderTx(ctx context.Context, id, tenant uuid.UUID) error {
