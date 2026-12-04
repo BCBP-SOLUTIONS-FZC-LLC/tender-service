@@ -25,4 +25,6 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - a keyed request replays its first answer before its checks run;
   - Section comments: threads, resolve and reopen;
   - force-back, reopen, abandon and the profile version move, the alignment after an engine force-back, and the `authoring_alignment` CronJob;
+  - the gap list and resolutions, with a supplied key information field recorded in the gap's transaction;
+  - the Clarification Register: company questions, counterparty items, edit and assessment, discard, issue in a Submission record, response, acceptance and follow-up;
   - database triggers for the two-person rule and for the comment, Automation run and addendum assessment machines.

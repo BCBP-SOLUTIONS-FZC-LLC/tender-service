@@ -37,8 +37,8 @@ type Submitted struct {
 
 // factGap is a required-fact gap description, encrypted before the transaction.
 type factGap struct {
-	key       string
-	protected string
+	key string
+	gap sealedGap
 }
 
 // SubmitDraft records the draft as the Section's new current version (§7.3.6 with source draft).
@@ -245,7 +245,7 @@ func (a *Authoring) factGaps(ctx context.Context, id identity.Identity, d author
 	for _, m := range missing {
 		k := m.key
 		if err := a.raiseGap(ctx, id, d.TenderID, &d.ID, authoring.NewGap{
-			Source: authoring.GapRequiredFact, SubjectKey: &k, SectionID: &sec.ID, Protected: m.protected,
+			ID: m.gap.id, Source: authoring.GapRequiredFact, SubjectKey: &k, SectionID: &sec.ID, Protected: m.gap.protected,
 		}); err != nil {
 			return err
 		}
@@ -280,11 +280,11 @@ func (a *Authoring) requiredFacts(ctx context.Context, id identity.Identity, tg 
 	missing, _ := authoring.NamedFacts(text, prof.RequiredFacts(string(*tg.section.Type)))
 	out := make([]factGap, 0, len(missing))
 	for _, k := range missing {
-		protected, err := a.d.Crypto.Encrypt(ctx, id.TenantID, tableGap, tg.section.ID, []byte("The Section does not state the fact "+k+"."))
+		g, err := a.sealGap(ctx, id.TenantID, authoring.GapText{Description: "The Section does not state the fact " + k + "."})
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, factGap{key: k, protected: protected})
+		out = append(out, factGap{key: k, gap: g})
 	}
 	return out, nil
 }

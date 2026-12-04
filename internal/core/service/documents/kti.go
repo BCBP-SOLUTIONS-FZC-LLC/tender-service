@@ -124,6 +124,39 @@ func (k *Keys) Change(ctx context.Context, id identity.Identity, tenderID uuid.U
 	if err != nil {
 		return documents.KeyField{}, err
 	}
+	mutate, after := k.change(ctx, id, t, fieldKey, c)
+	return k.write(ctx, id, tenderID, fieldKey, c.VersionNo, c.Revision, errcode.KeyFieldNotFound, mutate, after)
+}
+
+// Supply prepares a value a person supplied for a field with no supporting evidence, provenanced to the person.
+// The returned apply runs in the caller's transaction: it locks the Tender and writes the latest version where its
+// record version still matches (§7.3.20 step 6).
+func (k *Keys) Supply(ctx context.Context, id identity.Identity, tenderID uuid.UUID, fieldKey, value string) (func(context.Context) error, error) {
+	t, err := k.tenders.Load(ctx, id, tenderID, access.LevelEdit, true)
+	if err != nil {
+		return nil, err
+	}
+	mutate, after := k.change(ctx, id, t, fieldKey, KeyChange{
+		Change: documents.FieldChange{Kind: documents.ChangeSupply, Interpretation: map[string]any{"value": value}},
+	})
+	w, err := k.prepare(ctx, id, tenderID, fieldKey, nil, nil, errcode.KeyFieldNotFound, mutate)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) error {
+		err := k.commit(ctx, id, tenderID, w, after)
+		if errors.Is(err, errKeyClash) {
+			return errcode.New(errcode.OptimisticLockConflict, "")
+		}
+		return err
+	}, nil
+}
+
+// change is the field move and the entry of a person's change (§7.2.16 steps 4 and 8).
+func (k *Keys) change(ctx context.Context, id identity.Identity, t lifecycle.Tender, fieldKey string, c KeyChange) (
+	func(documents.KeyVersion, *documents.KeyField) error,
+	func(context.Context, lifecycle.Tender, documents.KeyVersion, documents.KeyField) error,
+) {
 	var dateKind string
 	var dateAt time.Time
 	mutate := func(v documents.KeyVersion, f *documents.KeyField) error {
@@ -166,7 +199,7 @@ func (k *Keys) Change(ctx context.Context, id identity.Identity, tenderID uuid.U
 		}
 		return k.dates.Correct(ctx, t, dateKind, dateAt, entry.Seq)
 	}
-	return k.write(ctx, id, tenderID, fieldKey, c.VersionNo, c.Revision, errcode.KeyFieldNotFound, mutate, after)
+	return mutate, after
 }
 
 // Mark sets, changes or withdraws a returnable's mark (§7.2.17).
@@ -188,6 +221,13 @@ func (k *Keys) Mark(ctx context.Context, id identity.Identity, tenderID uuid.UUI
 	return k.write(ctx, id, tenderID, fieldKey, versionNo, revision, errcode.ReturnableNotFound, mutate, after)
 }
 
+// keyWrite is one field change read, applied and encrypted before its transaction.
+type keyWrite struct {
+	version   documents.KeyVersion
+	field     *documents.KeyField
+	protected string
+}
+
 // write changes one field of the latest version: read and decrypt, check the version and the field
 // revision, apply, encrypt, then write matching the record version under the Tender lock. A clash on the
 // record version reads again once (§7.2.16 steps 2 to 7).
@@ -197,54 +237,70 @@ func (k *Keys) write(ctx context.Context, id identity.Identity, tenderID uuid.UU
 	after func(context.Context, lifecycle.Tender, documents.KeyVersion, documents.KeyField) error,
 ) (documents.KeyField, error) {
 	for range 2 {
-		v, err := k.store.LatestKey(ctx, id.TenantID, tenderID)
-		if err != nil {
-			return documents.KeyField{}, keyMissing(err)
-		}
-		if v.VersionNo != versionNo {
-			return documents.KeyField{}, errcode.New(errcode.KeyVersionSuperseded, "").With("current_version_no", v.VersionNo)
-		}
-		info, err := k.open(ctx, v)
+		w, err := k.prepare(ctx, id, tenderID, fieldKey, &versionNo, &revision, missing, mutate)
 		if err != nil {
 			return documents.KeyField{}, err
 		}
-		f, ok := info.Field(fieldKey)
-		if !ok {
-			return documents.KeyField{}, errcode.New(missing, "")
-		}
-		if f.Revision != revision {
-			return documents.KeyField{}, errcode.New(errcode.KeyFieldRevisionConflict, "").With("current_field_revision", f.Revision)
-		}
-		if err := mutate(v, f); err != nil {
-			return documents.KeyField{}, err
-		}
-		protected, err := k.seal(ctx, v, info)
-		if err != nil {
-			return documents.KeyField{}, err
-		}
-		err = k.tx.RunInTx(ctx, func(ctx context.Context) error {
-			t, err := k.tenders.Lock(ctx, id.TenantID, tenderID)
-			if err != nil {
-				return err
-			}
-			if t.State.Closed() {
-				return errcode.New(errcode.TenderClosed, "")
-			}
-			written, err := k.store.WriteKey(ctx, id.TenantID, v.ID, v.RecordVersion, protected)
-			if errors.Is(err, documents.ErrNotFound) {
-				return errKeyClash
-			}
-			if err != nil {
-				return err
-			}
-			return after(ctx, t, written, *f)
-		})
+		err = k.tx.RunInTx(ctx, func(ctx context.Context) error { return k.commit(ctx, id, tenderID, w, after) })
 		if errors.Is(err, errKeyClash) {
 			continue
 		}
-		return *f, err
+		return *w.field, err
 	}
 	return documents.KeyField{}, errcode.New(errcode.OptimisticLockConflict, "")
+}
+
+// prepare reads the latest version and applies the change. A nil version or revision takes the current one.
+func (k *Keys) prepare(ctx context.Context, id identity.Identity, tenderID uuid.UUID, fieldKey string, versionNo, revision *int,
+	missing errcode.Code, mutate func(documents.KeyVersion, *documents.KeyField) error,
+) (keyWrite, error) {
+	v, err := k.store.LatestKey(ctx, id.TenantID, tenderID)
+	if err != nil {
+		return keyWrite{}, keyMissing(err)
+	}
+	if versionNo != nil && v.VersionNo != *versionNo {
+		return keyWrite{}, errcode.New(errcode.KeyVersionSuperseded, "").With("current_version_no", v.VersionNo)
+	}
+	info, err := k.open(ctx, v)
+	if err != nil {
+		return keyWrite{}, err
+	}
+	f, ok := info.Field(fieldKey)
+	if !ok {
+		return keyWrite{}, errcode.New(missing, "")
+	}
+	if revision != nil && f.Revision != *revision {
+		return keyWrite{}, errcode.New(errcode.KeyFieldRevisionConflict, "").With("current_field_revision", f.Revision)
+	}
+	if err := mutate(v, f); err != nil {
+		return keyWrite{}, err
+	}
+	protected, err := k.seal(ctx, v, info)
+	if err != nil {
+		return keyWrite{}, err
+	}
+	return keyWrite{version: v, field: f, protected: protected}, nil
+}
+
+// commit writes a prepared change inside the caller's transaction under the Tender lock.
+func (k *Keys) commit(ctx context.Context, id identity.Identity, tenderID uuid.UUID, w keyWrite,
+	after func(context.Context, lifecycle.Tender, documents.KeyVersion, documents.KeyField) error,
+) error {
+	t, err := k.tenders.Lock(ctx, id.TenantID, tenderID)
+	if err != nil {
+		return err
+	}
+	if t.State.Closed() {
+		return errcode.New(errcode.TenderClosed, "")
+	}
+	written, err := k.store.WriteKey(ctx, id.TenantID, w.version.ID, w.version.RecordVersion, w.protected)
+	if errors.Is(err, documents.ErrNotFound) {
+		return errKeyClash
+	}
+	if err != nil {
+		return err
+	}
+	return after(ctx, t, written, *w.field)
 }
 
 func (k *Keys) open(ctx context.Context, v documents.KeyVersion) (documents.KeyInformation, error) {

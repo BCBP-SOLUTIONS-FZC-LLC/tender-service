@@ -43,14 +43,18 @@ type Deps struct {
 	Grants   port.Grants
 	// Artifacts is the sealing module's render and void (§7.4.10).
 	Artifacts portauth.Artifacts
-	Profiles  port.ProfileSource
-	Objects   port.ObjectStore
-	Crypto    port.Encrypter
-	Cache     port.Cache
-	Evidence  port.EvidenceLog
-	Outbox    port.Outbox
-	Writes    *write.Runner
-	Lease     time.Duration
+	// Keys records a supplied key information field (§7.3.20 step 6).
+	Keys portauth.KeySupplier
+	// Terms is the documents module's check of a gap's term; nil leaves every gap to its resolution routes.
+	Terms    portauth.GapTerms
+	Profiles port.ProfileSource
+	Objects  port.ObjectStore
+	Crypto   port.Encrypter
+	Cache    port.Cache
+	Evidence port.EvidenceLog
+	Outbox   port.Outbox
+	Writes   *write.Runner
+	Lease    time.Duration
 	// FileMaxBytes is the native-file limit of an uploaded file version (§7.3.7 step 1).
 	FileMaxBytes int64
 }

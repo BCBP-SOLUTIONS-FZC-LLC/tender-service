@@ -26,7 +26,9 @@ func Routes(s Services) web.Routes {
 	review := &reviewHandlers{svc: s.Authoring}
 	comments := &commentHandlers{svc: s.Authoring}
 	force := &forceHandlers{svc: s.Authoring}
-	return web.Routes{User: slices.Concat(r.routes(), sec.routes(), files.routes(), review.routes(), comments.routes(), force.routes())}
+	register := &registerHandlers{svc: s.Authoring}
+	return web.Routes{User: slices.Concat(r.routes(), sec.routes(), files.routes(), review.routes(), comments.routes(), force.routes(),
+		register.routes())}
 }
 
 func (h *readHandlers) routes() []web.Route {
@@ -49,6 +51,7 @@ func pathIDs(c *gin.Context, names ...string) ([]uuid.UUID, bool) {
 	codes := map[string]errcode.Code{
 		"tender_id": errcode.TenderNotFound, "deliverable_id": errcode.DeliverableNotFound,
 		"section_id": errcode.SectionNotFound, "version_id": errcode.ContentVersionNotFound,
+		"gap_id": errcode.GapNotFound, "clarification_id": errcode.ClarificationNotFound,
 	}
 	out := make([]uuid.UUID, len(names))
 	for i, n := range names {

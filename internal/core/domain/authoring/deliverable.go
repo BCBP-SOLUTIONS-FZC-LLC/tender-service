@@ -11,6 +11,12 @@ import (
 
 var ErrNotFound = errors.New("authoring: not found")
 
+// ErrItemLinked answers a gap that names a Register item another gap already names (§7.3.20 step 8).
+var ErrItemLinked = errors.New("authoring: the Register item serves another gap")
+
+// ErrReferenced answers the delete of a row another row still names.
+var ErrReferenced = errors.New("authoring: the row is referenced")
+
 type DeliverableState string
 
 const (

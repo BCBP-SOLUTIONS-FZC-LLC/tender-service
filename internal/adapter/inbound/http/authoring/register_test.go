@@ -1,0 +1,59 @@
+package authoring
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+)
+
+func TestRegisterRequestValidation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := &registerHandlers{}
+	cases := []struct {
+		name    string
+		handler gin.HandlerFunc
+		method  string
+		target  string
+		body    string
+	}{
+		{"a resolution names its action", h.resolve, http.MethodPost, "/", `{"record_version":1}`},
+		{"a resolution action is one of five", h.resolve, http.MethodPost, "/", `{"action":"ignore","record_version":1}`},
+		{"an assumption is at most 4,000 characters", h.resolve, http.MethodPost, "/",
+			`{"action":"accepted","record_version":1,"assumption":"` + strings.Repeat("a", 4001) + `"}`},
+		{"a gap list state is a gap state", h.gaps, http.MethodGet, "/?state=pending", ""},
+		{"a gap list source is a gap source", h.gaps, http.MethodGet, "/?source=rumour", ""},
+		{"an item names its kind", h.create, http.MethodPost, "/", `{"question":"Q?"}`},
+		{"an item kind is company or counterparty", h.create, http.MethodPost, "/", `{"kind":"vendor","question":"Q?"}`},
+		{"an item names its question", h.create, http.MethodPost, "/", `{"kind":"company_question"}`},
+		{"a round is positive", h.create, http.MethodPost, "/", `{"kind":"company_question","question":"Q?","round":0}`},
+		{"a patch names the record version", h.patch, http.MethodPatch, "/", `{"question":"Q?"}`},
+		{"an impact is one of four", h.patch, http.MethodPatch, "/", `{"record_version":1,"impact":"cost"}`},
+		{"a discard names the record version", h.discard, http.MethodDelete, "/", ""},
+		{"an issue names its Submission record", h.issue, http.MethodPost, "/", `{"record_version":1}`},
+		{"a response names its text", h.respond, http.MethodPost, "/", `{"record_version":1}`},
+		{"a follow-up names its department", h.followUp, http.MethodPost, "/", `{"question":"Q?","record_version":1}`},
+		{"an acceptance names the record version", h.accept, http.MethodPost, "/", `{"note":"ok"}`},
+		{"an item list round is positive", h.items, http.MethodGet, "/?round=0", ""},
+		{"an item list flag is a boolean", h.items, http.MethodGet, "/?from_counterparty=maybe", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(w)
+			ctx.Request = httptest.NewRequest(c.method, c.target, strings.NewReader(c.body))
+			ctx.Request.Header.Set("Idempotency-Key", "k")
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			ctx.Params = gin.Params{
+				{Key: "tender_id", Value: uuid.NewString()}, {Key: "gap_id", Value: uuid.NewString()},
+				{Key: "clarification_id", Value: uuid.NewString()},
+			}
+			c.handler(ctx)
+			assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+		})
+	}
+}

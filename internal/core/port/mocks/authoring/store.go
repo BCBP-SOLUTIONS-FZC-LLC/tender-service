@@ -44,6 +44,21 @@ func (m *MockStore) EXPECT() *MockStoreMockRecorder {
 	return m.recorder
 }
 
+// AcceptClarification mocks base method.
+func (m *MockStore) AcceptClarification(ctx context.Context, c authoring.Clarification) (authoring.Clarification, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AcceptClarification", ctx, c)
+	ret0, _ := ret[0].(authoring.Clarification)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// AcceptClarification indicates an expected call of AcceptClarification.
+func (mr *MockStoreMockRecorder) AcceptClarification(ctx, c any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AcceptClarification", reflect.TypeOf((*MockStore)(nil).AcceptClarification), ctx, c)
+}
+
 // ApprovedDeliverablesOfStage mocks base method.
 func (m *MockStore) ApprovedDeliverablesOfStage(ctx context.Context, tenantID, stageID uuid.UUID) ([]authoring.Deliverable, error) {
 	m.ctrl.T.Helper()
@@ -59,6 +74,51 @@ func (mr *MockStoreMockRecorder) ApprovedDeliverablesOfStage(ctx, tenantID, stag
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ApprovedDeliverablesOfStage", reflect.TypeOf((*MockStore)(nil).ApprovedDeliverablesOfStage), ctx, tenantID, stageID)
 }
 
+// AssessClarification mocks base method.
+func (m *MockStore) AssessClarification(ctx context.Context, c authoring.Clarification) (authoring.Clarification, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AssessClarification", ctx, c)
+	ret0, _ := ret[0].(authoring.Clarification)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// AssessClarification indicates an expected call of AssessClarification.
+func (mr *MockStoreMockRecorder) AssessClarification(ctx, c any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AssessClarification", reflect.TypeOf((*MockStore)(nil).AssessClarification), ctx, c)
+}
+
+// AwaitGap mocks base method.
+func (m *MockStore) AwaitGap(ctx context.Context, g authoring.Gap, itemID *uuid.UUID) (authoring.Gap, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AwaitGap", ctx, g, itemID)
+	ret0, _ := ret[0].(authoring.Gap)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// AwaitGap indicates an expected call of AwaitGap.
+func (mr *MockStoreMockRecorder) AwaitGap(ctx, g, itemID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AwaitGap", reflect.TypeOf((*MockStore)(nil).AwaitGap), ctx, g, itemID)
+}
+
+// AwaitingGapsOfItem mocks base method.
+func (m *MockStore) AwaitingGapsOfItem(ctx context.Context, tenantID, itemID uuid.UUID) ([]authoring.Gap, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AwaitingGapsOfItem", ctx, tenantID, itemID)
+	ret0, _ := ret[0].([]authoring.Gap)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// AwaitingGapsOfItem indicates an expected call of AwaitingGapsOfItem.
+func (mr *MockStoreMockRecorder) AwaitingGapsOfItem(ctx, tenantID, itemID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AwaitingGapsOfItem", reflect.TypeOf((*MockStore)(nil).AwaitingGapsOfItem), ctx, tenantID, itemID)
+}
+
 // ClaimAlignment mocks base method.
 func (m *MockStore) ClaimAlignment(ctx context.Context, batch int, lease time.Duration) ([]authoring0.Ref, error) {
 	m.ctrl.T.Helper()
@@ -72,6 +132,66 @@ func (m *MockStore) ClaimAlignment(ctx context.Context, batch int, lease time.Du
 func (mr *MockStoreMockRecorder) ClaimAlignment(ctx, batch, lease any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimAlignment", reflect.TypeOf((*MockStore)(nil).ClaimAlignment), ctx, batch, lease)
+}
+
+// Clarification mocks base method.
+func (m *MockStore) Clarification(ctx context.Context, tenantID, tenderID, itemID uuid.UUID) (authoring.Clarification, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Clarification", ctx, tenantID, tenderID, itemID)
+	ret0, _ := ret[0].(authoring.Clarification)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Clarification indicates an expected call of Clarification.
+func (mr *MockStoreMockRecorder) Clarification(ctx, tenantID, tenderID, itemID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Clarification", reflect.TypeOf((*MockStore)(nil).Clarification), ctx, tenantID, tenderID, itemID)
+}
+
+// ClarificationChain mocks base method.
+func (m *MockStore) ClarificationChain(ctx context.Context, tenantID, itemID uuid.UUID) ([]authoring.ChainLink, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClarificationChain", ctx, tenantID, itemID)
+	ret0, _ := ret[0].([]authoring.ChainLink)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClarificationChain indicates an expected call of ClarificationChain.
+func (mr *MockStoreMockRecorder) ClarificationChain(ctx, tenantID, itemID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClarificationChain", reflect.TypeOf((*MockStore)(nil).ClarificationChain), ctx, tenantID, itemID)
+}
+
+// Clarifications mocks base method.
+func (m *MockStore) Clarifications(ctx context.Context, tenantID, tenderID uuid.UUID, f authoring0.ClarificationFilter) ([]authoring.Clarification, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Clarifications", ctx, tenantID, tenderID, f)
+	ret0, _ := ret[0].([]authoring.Clarification)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Clarifications indicates an expected call of Clarifications.
+func (mr *MockStoreMockRecorder) Clarifications(ctx, tenantID, tenderID, f any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Clarifications", reflect.TypeOf((*MockStore)(nil).Clarifications), ctx, tenantID, tenderID, f)
+}
+
+// ClearGapLinks mocks base method.
+func (m *MockStore) ClearGapLinks(ctx context.Context, tenantID, itemID uuid.UUID) ([]authoring.Gap, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClearGapLinks", ctx, tenantID, itemID)
+	ret0, _ := ret[0].([]authoring.Gap)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClearGapLinks indicates an expected call of ClearGapLinks.
+func (mr *MockStoreMockRecorder) ClearGapLinks(ctx, tenantID, itemID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearGapLinks", reflect.TypeOf((*MockStore)(nil).ClearGapLinks), ctx, tenantID, itemID)
 }
 
 // CloseGap mocks base method.
@@ -117,6 +237,21 @@ func (m *MockStore) Comments(ctx context.Context, tenantID, sectionID uuid.UUID,
 func (mr *MockStoreMockRecorder) Comments(ctx, tenantID, sectionID, f any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Comments", reflect.TypeOf((*MockStore)(nil).Comments), ctx, tenantID, sectionID, f)
+}
+
+// DeleteClarification mocks base method.
+func (m *MockStore) DeleteClarification(ctx context.Context, c authoring.Clarification) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeleteClarification", ctx, c)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DeleteClarification indicates an expected call of DeleteClarification.
+func (mr *MockStoreMockRecorder) DeleteClarification(ctx, c any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteClarification", reflect.TypeOf((*MockStore)(nil).DeleteClarification), ctx, c)
 }
 
 // DeleteDraft mocks base method.
@@ -178,6 +313,66 @@ func (mr *MockStoreMockRecorder) Draft(ctx, tenantID, sectionID any) *gomock.Cal
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Draft", reflect.TypeOf((*MockStore)(nil).Draft), ctx, tenantID, sectionID)
 }
 
+// EditClarification mocks base method.
+func (m *MockStore) EditClarification(ctx context.Context, c authoring.Clarification) (authoring.Clarification, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "EditClarification", ctx, c)
+	ret0, _ := ret[0].(authoring.Clarification)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// EditClarification indicates an expected call of EditClarification.
+func (mr *MockStoreMockRecorder) EditClarification(ctx, c any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EditClarification", reflect.TypeOf((*MockStore)(nil).EditClarification), ctx, c)
+}
+
+// FollowUpClarification mocks base method.
+func (m *MockStore) FollowUpClarification(ctx context.Context, c authoring.Clarification) (authoring.Clarification, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FollowUpClarification", ctx, c)
+	ret0, _ := ret[0].(authoring.Clarification)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FollowUpClarification indicates an expected call of FollowUpClarification.
+func (mr *MockStoreMockRecorder) FollowUpClarification(ctx, c any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FollowUpClarification", reflect.TypeOf((*MockStore)(nil).FollowUpClarification), ctx, c)
+}
+
+// Gap mocks base method.
+func (m *MockStore) Gap(ctx context.Context, tenantID, tenderID, gapID uuid.UUID) (authoring.Gap, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Gap", ctx, tenantID, tenderID, gapID)
+	ret0, _ := ret[0].(authoring.Gap)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Gap indicates an expected call of Gap.
+func (mr *MockStoreMockRecorder) Gap(ctx, tenantID, tenderID, gapID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Gap", reflect.TypeOf((*MockStore)(nil).Gap), ctx, tenantID, tenderID, gapID)
+}
+
+// Gaps mocks base method.
+func (m *MockStore) Gaps(ctx context.Context, tenantID, tenderID uuid.UUID, f authoring0.GapFilter) ([]authoring.Gap, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Gaps", ctx, tenantID, tenderID, f)
+	ret0, _ := ret[0].([]authoring.Gap)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Gaps indicates an expected call of Gaps.
+func (mr *MockStoreMockRecorder) Gaps(ctx, tenantID, tenderID, f any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Gaps", reflect.TypeOf((*MockStore)(nil).Gaps), ctx, tenantID, tenderID, f)
+}
+
 // HasApprove mocks base method.
 func (m *MockStore) HasApprove(ctx context.Context, tenantID, versionID uuid.UUID, tier authoring.Tier) (bool, error) {
 	m.ctrl.T.Helper()
@@ -191,6 +386,21 @@ func (m *MockStore) HasApprove(ctx context.Context, tenantID, versionID uuid.UUI
 func (mr *MockStoreMockRecorder) HasApprove(ctx, tenantID, versionID, tier any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HasApprove", reflect.TypeOf((*MockStore)(nil).HasApprove), ctx, tenantID, versionID, tier)
+}
+
+// InsertClarification mocks base method.
+func (m *MockStore) InsertClarification(ctx context.Context, c authoring.Clarification) (authoring.Clarification, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InsertClarification", ctx, c)
+	ret0, _ := ret[0].(authoring.Clarification)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// InsertClarification indicates an expected call of InsertClarification.
+func (mr *MockStoreMockRecorder) InsertClarification(ctx, c any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertClarification", reflect.TypeOf((*MockStore)(nil).InsertClarification), ctx, c)
 }
 
 // InsertComment mocks base method.
@@ -313,6 +523,21 @@ func (mr *MockStoreMockRecorder) InsertSection(ctx, s any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertSection", reflect.TypeOf((*MockStore)(nil).InsertSection), ctx, s)
 }
 
+// IssueClarification mocks base method.
+func (m *MockStore) IssueClarification(ctx context.Context, c authoring.Clarification, submissionID uuid.UUID, at time.Time, late bool) (authoring.Clarification, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "IssueClarification", ctx, c, submissionID, at, late)
+	ret0, _ := ret[0].(authoring.Clarification)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// IssueClarification indicates an expected call of IssueClarification.
+func (mr *MockStoreMockRecorder) IssueClarification(ctx, c, submissionID, at, late any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IssueClarification", reflect.TypeOf((*MockStore)(nil).IssueClarification), ctx, c, submissionID, at, late)
+}
+
 // KTIVersionOfTender mocks base method.
 func (m *MockStore) KTIVersionOfTender(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (bool, error) {
 	m.ctrl.T.Helper()
@@ -386,6 +611,21 @@ func (m *MockStore) LockSections(ctx context.Context, tenantID, deliverableID uu
 func (mr *MockStoreMockRecorder) LockSections(ctx, tenantID, deliverableID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockSections", reflect.TypeOf((*MockStore)(nil).LockSections), ctx, tenantID, deliverableID)
+}
+
+// MaxClarificationRound mocks base method.
+func (m *MockStore) MaxClarificationRound(ctx context.Context, tenantID, tenderID uuid.UUID, packageID *uuid.UUID) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MaxClarificationRound", ctx, tenantID, tenderID, packageID)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// MaxClarificationRound indicates an expected call of MaxClarificationRound.
+func (mr *MockStoreMockRecorder) MaxClarificationRound(ctx, tenantID, tenderID, packageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MaxClarificationRound", reflect.TypeOf((*MockStore)(nil).MaxClarificationRound), ctx, tenantID, tenderID, packageID)
 }
 
 // MoveDeliverable mocks base method.
@@ -463,6 +703,21 @@ func (mr *MockStoreMockRecorder) OpenGapsOfSection(ctx, tenantID, sectionID, sou
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OpenGapsOfSection", reflect.TypeOf((*MockStore)(nil).OpenGapsOfSection), ctx, tenantID, sectionID, source)
 }
 
+// PackageOfTender mocks base method.
+func (m *MockStore) PackageOfTender(ctx context.Context, tenantID, tenderID, packageID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PackageOfTender", ctx, tenantID, tenderID, packageID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PackageOfTender indicates an expected call of PackageOfTender.
+func (mr *MockStoreMockRecorder) PackageOfTender(ctx, tenantID, tenderID, packageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackageOfTender", reflect.TypeOf((*MockStore)(nil).PackageOfTender), ctx, tenantID, tenderID, packageID)
+}
+
 // PendingReview mocks base method.
 func (m *MockStore) PendingReview(ctx context.Context, tenantID, deliverableID, except uuid.UUID) (int, error) {
 	m.ctrl.T.Helper()
@@ -508,6 +763,21 @@ func (mr *MockStoreMockRecorder) ReopenComment(ctx, c any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReopenComment", reflect.TypeOf((*MockStore)(nil).ReopenComment), ctx, c)
 }
 
+// ReopenGap mocks base method.
+func (m *MockStore) ReopenGap(ctx context.Context, g authoring.Gap) (authoring.Gap, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ReopenGap", ctx, g)
+	ret0, _ := ret[0].(authoring.Gap)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ReopenGap indicates an expected call of ReopenGap.
+func (mr *MockStoreMockRecorder) ReopenGap(ctx, g any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReopenGap", reflect.TypeOf((*MockStore)(nil).ReopenGap), ctx, g)
+}
+
 // ResolveComment mocks base method.
 func (m *MockStore) ResolveComment(ctx context.Context, c authoring.Comment, by uuid.UUID) (authoring.Comment, error) {
 	m.ctrl.T.Helper()
@@ -521,6 +791,21 @@ func (m *MockStore) ResolveComment(ctx context.Context, c authoring.Comment, by 
 func (mr *MockStoreMockRecorder) ResolveComment(ctx, c, by any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ResolveComment", reflect.TypeOf((*MockStore)(nil).ResolveComment), ctx, c, by)
+}
+
+// RespondClarification mocks base method.
+func (m *MockStore) RespondClarification(ctx context.Context, c authoring.Clarification, at time.Time) (authoring.Clarification, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RespondClarification", ctx, c, at)
+	ret0, _ := ret[0].(authoring.Clarification)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RespondClarification indicates an expected call of RespondClarification.
+func (mr *MockStoreMockRecorder) RespondClarification(ctx, c, at any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RespondClarification", reflect.TypeOf((*MockStore)(nil).RespondClarification), ctx, c, at)
 }
 
 // SetProfileVersion mocks base method.
@@ -569,6 +854,21 @@ func (mr *MockStoreMockRecorder) StageWorkflow(ctx, tenantID, stageID any) *gomo
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StageWorkflow", reflect.TypeOf((*MockStore)(nil).StageWorkflow), ctx, tenantID, stageID)
 }
 
+// SubmissionRecord mocks base method.
+func (m *MockStore) SubmissionRecord(ctx context.Context, tenantID, submissionID uuid.UUID) (authoring.SubmissionRecord, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SubmissionRecord", ctx, tenantID, submissionID)
+	ret0, _ := ret[0].(authoring.SubmissionRecord)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SubmissionRecord indicates an expected call of SubmissionRecord.
+func (mr *MockStoreMockRecorder) SubmissionRecord(ctx, tenantID, submissionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SubmissionRecord", reflect.TypeOf((*MockStore)(nil).SubmissionRecord), ctx, tenantID, submissionID)
+}
+
 // UpdateDraft mocks base method.
 func (m *MockStore) UpdateDraft(ctx context.Context, d authoring.Draft) (authoring.Draft, error) {
 	m.ctrl.T.Helper()
@@ -612,4 +912,19 @@ func (m *MockStore) UploadRecord(ctx context.Context, tenantID, uploadID uuid.UU
 func (mr *MockStoreMockRecorder) UploadRecord(ctx, tenantID, uploadID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UploadRecord", reflect.TypeOf((*MockStore)(nil).UploadRecord), ctx, tenantID, uploadID)
+}
+
+// VendorExists mocks base method.
+func (m *MockStore) VendorExists(ctx context.Context, tenantID, vendorID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "VendorExists", ctx, tenantID, vendorID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// VendorExists indicates an expected call of VendorExists.
+func (mr *MockStoreMockRecorder) VendorExists(ctx, tenantID, vendorID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "VendorExists", reflect.TypeOf((*MockStore)(nil).VendorExists), ctx, tenantID, vendorID)
 }

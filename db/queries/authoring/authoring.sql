@@ -411,9 +411,7 @@ GROUP BY section_id;
 ------------------------------------------------------------------------------------------------
 
 -- name: ListGapsByTender :many
-SELECT g.id, g.tender_id, g.source, g.subject_key, g.section_id, g.state, g.resolution, g.clarification_item_id,
-       g.closed_by_subject_id, g.closed_at, g.protected, g.record_version, g.created_at
-FROM gap g
+SELECT g.* FROM gap g
 WHERE g.tenant_id = sqlc.arg(tenant_id) AND g.tender_id = sqlc.arg(tender_id)
   AND g.id > sqlc.arg(after_id)::uuid
   AND (sqlc.narg(state)::gap_state IS NULL OR g.state = sqlc.narg(state)::gap_state)
@@ -433,9 +431,7 @@ WHERE g.tenant_id = sqlc.arg(tenant_id) AND g.tender_id = sqlc.arg(tender_id) AN
 ORDER BY g.id;
 
 -- name: GetGap :one
-SELECT id, tender_id, source, subject_key, section_id, state, resolution, clarification_item_id, closed_by_subject_id,
-       closed_at, protected, record_version, created_at
-FROM gap
+SELECT * FROM gap
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(gap_id);
 
 -- name: FindOpenGapBySubject :one
@@ -455,13 +451,13 @@ RETURNING *;
 UPDATE gap
 SET state = 'awaiting_external_input', clarification_item_id = sqlc.narg(clarification_item_id)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(gap_id) AND record_version = sqlc.arg(record_version) AND state = 'open'
-RETURNING id, state, record_version;
+RETURNING *;
 
 -- name: ReopenGap :one
 UPDATE gap
 SET state = 'open', clarification_item_id = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(gap_id) AND record_version = sqlc.arg(record_version) AND state = 'awaiting_external_input'
-RETURNING id, state, record_version;
+RETURNING *;
 
 -- name: CloseGap :one
 UPDATE gap
@@ -504,10 +500,7 @@ GROUP BY section_id;
 ------------------------------------------------------------------------------------------------
 
 -- name: ListClarificationItems :many
-SELECT id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id,
-       state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id,
-       issued_at, responded_at, accepted_at, protected, record_version, created_at
-FROM clarification_item
+SELECT * FROM clarification_item
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
   AND id > sqlc.arg(after_id)::uuid
   AND (sqlc.narg(state)::clarification_state IS NULL OR state = sqlc.narg(state)::clarification_state)
@@ -521,10 +514,7 @@ ORDER BY id
 LIMIT sqlc.arg(page_size);
 
 -- name: GetClarificationItem :one
-SELECT id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id,
-       state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id,
-       issued_at, responded_at, accepted_at, protected, record_version, created_at
-FROM clarification_item
+SELECT * FROM clarification_item
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(item_id);
 
 -- name: InsertClarificationItem :one
@@ -534,21 +524,21 @@ VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.narg(stage_
         sqlc.arg(from_counterparty), sqlc.narg(raised_by_department_id), sqlc.arg(round), sqlc.narg(parent_item_id),
         sqlc.arg(state), sqlc.narg(reference), sqlc.arg(confidential), sqlc.narg(source_document_version_id),
         sqlc.narg(issued_at), sqlc.arg(protected))
-RETURNING id, state, record_version;
+RETURNING *;
 
 -- name: EditDraftedClarificationItem :one
 UPDATE clarification_item
 SET package_id = sqlc.narg(package_id), vendor_id = sqlc.narg(vendor_id), stage_id = sqlc.narg(stage_id),
     confidential = sqlc.arg(confidential), reference = sqlc.narg(reference), protected = sqlc.arg(protected)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(item_id) AND record_version = sqlc.arg(record_version) AND state = 'drafted'
-RETURNING id, record_version;
+RETURNING *;
 
 -- name: AssessClarificationItem :one
 UPDATE clarification_item
 SET impact = sqlc.narg(impact), reference = sqlc.narg(reference), protected = sqlc.arg(protected)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(item_id) AND record_version = sqlc.arg(record_version)
   AND state IN ('issued', 'responded')
-RETURNING id, record_version;
+RETURNING *;
 
 -- name: DeleteDraftedClarificationItem :execrows
 DELETE FROM clarification_item
@@ -559,34 +549,63 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(item_id) AND record_vers
 UPDATE clarification_item
 SET state = 'issued', issued_at = sqlc.arg(issued_at), issued_in_submission_id = sqlc.arg(issued_in_submission_id), late = sqlc.arg(late)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(item_id) AND record_version = sqlc.arg(record_version) AND state = 'drafted'
-RETURNING id, state, issued_at, record_version;
+RETURNING *;
 
 -- name: RecordClarificationResponse :one
 UPDATE clarification_item
 SET state = 'responded', responded_at = sqlc.arg(responded_at), impact = sqlc.narg(impact), protected = sqlc.arg(protected)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(item_id) AND record_version = sqlc.arg(record_version)
   AND state = 'issued' AND NOT from_counterparty
-RETURNING id, state, responded_at, record_version;
+RETURNING *;
 
 -- name: AcceptClarificationItem :one
 UPDATE clarification_item
 SET state = 'accepted', accepted_at = now(), protected = sqlc.arg(protected)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(item_id) AND record_version = sqlc.arg(record_version)
   AND ((state = 'responded' AND NOT from_counterparty) OR (state = 'issued' AND from_counterparty))
-RETURNING id, state, accepted_at, record_version;
+RETURNING *;
 
 -- name: MarkClarificationFollowedUp :one
 UPDATE clarification_item
 SET state = 'followed_up'
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(item_id) AND record_version = sqlc.arg(record_version)
   AND state = 'responded' AND NOT from_counterparty
-RETURNING id, state, round, record_version;
+RETURNING *;
 
--- name: ClearGapLinkOfItem :one
+-- name: ClearGapLinkOfItem :many
 UPDATE gap
 SET state = 'open', clarification_item_id = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND clarification_item_id = sqlc.arg(item_id) AND state = 'awaiting_external_input'
-RETURNING id, record_version;
+RETURNING *;
+
+-- name: ListAwaitingGapsOfItem :many
+SELECT * FROM gap
+WHERE tenant_id = sqlc.arg(tenant_id) AND clarification_item_id = sqlc.arg(item_id) AND state = 'awaiting_external_input'
+ORDER BY id;
+
+-- name: ClarificationChain :many
+-- The chain an item belongs to, from its first item through every follow-up.
+WITH RECURSIVE up AS (
+  SELECT c.id, c.parent_item_id FROM clarification_item c WHERE c.tenant_id = sqlc.arg(tenant_id) AND c.id = sqlc.arg(item_id)
+  UNION ALL
+  SELECT c.id, c.parent_item_id FROM clarification_item c JOIN up ON c.id = up.parent_item_id WHERE c.tenant_id = sqlc.arg(tenant_id)
+), down AS (
+  SELECT c.id, c.state, c.round FROM clarification_item c JOIN up ON c.id = up.id
+  WHERE c.tenant_id = sqlc.arg(tenant_id) AND up.parent_item_id IS NULL
+  UNION ALL
+  SELECT c.id, c.state, c.round FROM clarification_item c JOIN down ON c.parent_item_id = down.id WHERE c.tenant_id = sqlc.arg(tenant_id)
+)
+SELECT down.id, down.state, down.round FROM down ORDER BY down.round, down.id;
+
+-- name: GetSubmissionRecord :one
+SELECT id, tender_id, kind, sent_at FROM submission_record
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(submission_id);
+
+-- name: VendorCopyExists :one
+SELECT EXISTS (SELECT 1 FROM vendor_copy WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(vendor_id))::boolean AS present;
+
+-- name: PackageOfTender :one
+SELECT EXISTS (SELECT 1 FROM package WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(package_id))::boolean AS present;
 
 -- name: ListUnresolvedClarificationItems :many
 -- Obligations still open at submission, leaving out items of an abandoned procurement Package.

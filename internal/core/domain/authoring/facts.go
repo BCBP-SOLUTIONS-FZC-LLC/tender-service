@@ -15,6 +15,8 @@ const (
 	EntryContentSubmitted   = "ContentSubmitted"
 	EntryGapOpened          = "GapOpened"
 	EntryGapClosed          = "GapClosed"
+	EntryGapMoved           = "GapMoved"
+	EntryClarification      = "ClarificationMoved"
 	EntryReviewRecorded     = "ReviewRecorded"
 	EntryCommentAdded       = "CommentAdded"
 	EntryCommentResolved    = "CommentResolved"
@@ -93,6 +95,33 @@ func CommentFacts(c Comment) map[string]any {
 	return map[string]any{
 		"comment_id": c.ID, "section_id": c.SectionID, "content_version_id": c.ContentVersionID, "parent_comment_id": optID(c.ParentID),
 		"review_outcome_id": optID(c.OutcomeID), "author_id": c.AuthorID, "system_authored": c.SystemAuthored,
+	}
+}
+
+// GapMovedFacts is the payload of GapMoved, for a gap that waits on or leaves a Register item (§7.3.20 steps 8
+// and 13).
+func GapMovedFacts(before, after Gap, actor *uuid.UUID) map[string]any {
+	item := before.ClarificationItemID
+	if after.ClarificationItemID != nil {
+		item = after.ClarificationItemID
+	}
+	return map[string]any{
+		"gap_id": after.ID, "from_state": string(before.State), "to_state": string(after.State), "clarification_item_id": optID(item),
+		"actor_id": optID(actor),
+	}
+}
+
+// ClarificationFacts is the payload of ClarificationMoved; from is nil for an inserted item (§7.3.21).
+func ClarificationFacts(c Clarification, from *ClarificationState, actor uuid.UUID) map[string]any {
+	var fromState any
+	if from != nil {
+		fromState = string(*from)
+	}
+	return map[string]any{
+		"clarification_id": c.ID, "from_state": fromState, "to_state": string(c.State), "round": c.Round,
+		"from_counterparty": c.FromCounterparty, "package_id": optID(c.PackageID), "vendor_id": optID(c.VendorID),
+		"parent_item_id": optID(c.ParentItemID), "submission_id": optID(c.IssuedInSubmissionID), "late": c.Late,
+		"impact": OptString(c.Impact), "actor_id": actor,
 	}
 }
 

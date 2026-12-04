@@ -61,8 +61,9 @@ type Gap struct {
 	CreatedAt           time.Time
 }
 
-// NewGap is a gap to raise, with its description already encrypted.
+// NewGap is a gap to raise, with its id and its description already encrypted under that id.
 type NewGap struct {
+	ID         uuid.UUID
 	Source     GapSource
 	SubjectKey *string
 	SectionID  *uuid.UUID

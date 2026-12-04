@@ -73,4 +73,48 @@ type Store interface {
 	InsertGap(ctx context.Context, g authoring.Gap) (authoring.Gap, error)
 	CloseGap(ctx context.Context, g authoring.Gap, resolution authoring.GapResolution, by *uuid.UUID, protected *string) (authoring.Gap, error)
 	OpenGapsOfSection(ctx context.Context, tenantID, sectionID uuid.UUID, source authoring.GapSource) ([]authoring.Gap, error)
+	Gaps(ctx context.Context, tenantID, tenderID uuid.UUID, f GapFilter) ([]authoring.Gap, error)
+	Gap(ctx context.Context, tenantID, tenderID, gapID uuid.UUID) (authoring.Gap, error)
+	AwaitGap(ctx context.Context, g authoring.Gap, itemID *uuid.UUID) (authoring.Gap, error)
+	ReopenGap(ctx context.Context, g authoring.Gap) (authoring.Gap, error)
+	AwaitingGapsOfItem(ctx context.Context, tenantID, itemID uuid.UUID) ([]authoring.Gap, error)
+	// ClearGapLinks returns the gaps that waited on the item to Open and answers them.
+	ClearGapLinks(ctx context.Context, tenantID, itemID uuid.UUID) ([]authoring.Gap, error)
+
+	Clarifications(ctx context.Context, tenantID, tenderID uuid.UUID, f ClarificationFilter) ([]authoring.Clarification, error)
+	Clarification(ctx context.Context, tenantID, tenderID, itemID uuid.UUID) (authoring.Clarification, error)
+	ClarificationChain(ctx context.Context, tenantID, itemID uuid.UUID) ([]authoring.ChainLink, error)
+	InsertClarification(ctx context.Context, c authoring.Clarification) (authoring.Clarification, error)
+	EditClarification(ctx context.Context, c authoring.Clarification) (authoring.Clarification, error)
+	AssessClarification(ctx context.Context, c authoring.Clarification) (authoring.Clarification, error)
+	DeleteClarification(ctx context.Context, c authoring.Clarification) (bool, error)
+	IssueClarification(ctx context.Context, c authoring.Clarification, submissionID uuid.UUID, at time.Time, late bool) (authoring.Clarification, error)
+	RespondClarification(ctx context.Context, c authoring.Clarification, at time.Time) (authoring.Clarification, error)
+	AcceptClarification(ctx context.Context, c authoring.Clarification) (authoring.Clarification, error)
+	FollowUpClarification(ctx context.Context, c authoring.Clarification) (authoring.Clarification, error)
+	MaxClarificationRound(ctx context.Context, tenantID, tenderID uuid.UUID, packageID *uuid.UUID) (int, error)
+	SubmissionRecord(ctx context.Context, tenantID, submissionID uuid.UUID) (authoring.SubmissionRecord, error)
+	VendorExists(ctx context.Context, tenantID, vendorID uuid.UUID) (bool, error)
+	PackageOfTender(ctx context.Context, tenantID, tenderID, packageID uuid.UUID) (bool, error)
+}
+
+type GapFilter struct {
+	State     *authoring.GapState
+	Source    *authoring.GapSource
+	SectionID *uuid.UUID
+	OpenOnly  bool
+	After     uuid.UUID
+	Limit     int
+}
+
+type ClarificationFilter struct {
+	State            *authoring.ClarificationState
+	Round            *int
+	PackageID        *uuid.UUID
+	VendorID         *uuid.UUID
+	FromCounterparty *bool
+	OpenOnly         bool
+	HideConfidential bool
+	After            uuid.UUID
+	Limit            int
 }

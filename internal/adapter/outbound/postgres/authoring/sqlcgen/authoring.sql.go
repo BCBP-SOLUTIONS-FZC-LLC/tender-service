@@ -19,7 +19,7 @@ UPDATE clarification_item
 SET state = 'accepted', accepted_at = now(), protected = $1
 WHERE tenant_id = $2 AND id = $3 AND record_version = $4
   AND ((state = 'responded' AND NOT from_counterparty) OR (state = 'issued' AND from_counterparty))
-RETURNING id, state, accepted_at, record_version
+RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at
 `
 
 type AcceptClarificationItemParams struct {
@@ -29,26 +29,39 @@ type AcceptClarificationItemParams struct {
 	RecordVersion int64     `db:"record_version"`
 }
 
-type AcceptClarificationItemRow struct {
-	ID            uuid.UUID          `db:"id"`
-	State         ClarificationState `db:"state"`
-	AcceptedAt    pgtype.Timestamptz `db:"accepted_at"`
-	RecordVersion int64              `db:"record_version"`
-}
-
-func (q *Queries) AcceptClarificationItem(ctx context.Context, arg AcceptClarificationItemParams) (AcceptClarificationItemRow, error) {
+func (q *Queries) AcceptClarificationItem(ctx context.Context, arg AcceptClarificationItemParams) (ClarificationItem, error) {
 	row := q.db.QueryRow(ctx, acceptClarificationItem,
 		arg.Protected,
 		arg.TenantID,
 		arg.ItemID,
 		arg.RecordVersion,
 	)
-	var i AcceptClarificationItemRow
+	var i ClarificationItem
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.StageID,
+		&i.PackageID,
+		&i.VendorID,
+		&i.FromCounterparty,
+		&i.RaisedByDepartmentID,
+		&i.Round,
+		&i.ParentItemID,
 		&i.State,
+		&i.Reference,
+		&i.Impact,
+		&i.Confidential,
+		&i.Late,
+		&i.SourceDocumentVersionID,
+		&i.IssuedInSubmissionID,
+		&i.IssuedAt,
+		&i.RespondedAt,
 		&i.AcceptedAt,
+		&i.Protected,
 		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -110,7 +123,7 @@ UPDATE clarification_item
 SET impact = $1, reference = $2, protected = $3
 WHERE tenant_id = $4 AND id = $5 AND record_version = $6
   AND state IN ('issued', 'responded')
-RETURNING id, record_version
+RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at
 `
 
 type AssessClarificationItemParams struct {
@@ -122,12 +135,7 @@ type AssessClarificationItemParams struct {
 	RecordVersion int64                   `db:"record_version"`
 }
 
-type AssessClarificationItemRow struct {
-	ID            uuid.UUID `db:"id"`
-	RecordVersion int64     `db:"record_version"`
-}
-
-func (q *Queries) AssessClarificationItem(ctx context.Context, arg AssessClarificationItemParams) (AssessClarificationItemRow, error) {
+func (q *Queries) AssessClarificationItem(ctx context.Context, arg AssessClarificationItemParams) (ClarificationItem, error) {
 	row := q.db.QueryRow(ctx, assessClarificationItem,
 		arg.Impact,
 		arg.Reference,
@@ -136,8 +144,33 @@ func (q *Queries) AssessClarificationItem(ctx context.Context, arg AssessClarifi
 		arg.ItemID,
 		arg.RecordVersion,
 	)
-	var i AssessClarificationItemRow
-	err := row.Scan(&i.ID, &i.RecordVersion)
+	var i ClarificationItem
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.StageID,
+		&i.PackageID,
+		&i.VendorID,
+		&i.FromCounterparty,
+		&i.RaisedByDepartmentID,
+		&i.Round,
+		&i.ParentItemID,
+		&i.State,
+		&i.Reference,
+		&i.Impact,
+		&i.Confidential,
+		&i.Late,
+		&i.SourceDocumentVersionID,
+		&i.IssuedInSubmissionID,
+		&i.IssuedAt,
+		&i.RespondedAt,
+		&i.AcceptedAt,
+		&i.Protected,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -283,11 +316,57 @@ func (q *Queries) ClaimAlignmentDeliverables(ctx context.Context, arg ClaimAlign
 	return items, nil
 }
 
-const clearGapLinkOfItem = `-- name: ClearGapLinkOfItem :one
+const clarificationChain = `-- name: ClarificationChain :many
+WITH RECURSIVE up AS (
+  SELECT c.id, c.parent_item_id FROM clarification_item c WHERE c.tenant_id = $1 AND c.id = $2
+  UNION ALL
+  SELECT c.id, c.parent_item_id FROM clarification_item c JOIN up ON c.id = up.parent_item_id WHERE c.tenant_id = $1
+), down AS (
+  SELECT c.id, c.state, c.round FROM clarification_item c JOIN up ON c.id = up.id
+  WHERE c.tenant_id = $1 AND up.parent_item_id IS NULL
+  UNION ALL
+  SELECT c.id, c.state, c.round FROM clarification_item c JOIN down ON c.parent_item_id = down.id WHERE c.tenant_id = $1
+)
+SELECT down.id, down.state, down.round FROM down ORDER BY down.round, down.id
+`
+
+type ClarificationChainParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ItemID   uuid.UUID `db:"item_id"`
+}
+
+type ClarificationChainRow struct {
+	ID    uuid.UUID          `db:"id"`
+	State ClarificationState `db:"state"`
+	Round int32              `db:"round"`
+}
+
+// The chain an item belongs to, from its first item through every follow-up.
+func (q *Queries) ClarificationChain(ctx context.Context, arg ClarificationChainParams) ([]ClarificationChainRow, error) {
+	rows, err := q.db.Query(ctx, clarificationChain, arg.TenantID, arg.ItemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClarificationChainRow{}
+	for rows.Next() {
+		var i ClarificationChainRow
+		if err := rows.Scan(&i.ID, &i.State, &i.Round); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const clearGapLinkOfItem = `-- name: ClearGapLinkOfItem :many
 UPDATE gap
 SET state = 'open', clarification_item_id = NULL
 WHERE tenant_id = $1 AND clarification_item_id = $2 AND state = 'awaiting_external_input'
-RETURNING id, record_version
+RETURNING id, tenant_id, tender_id, source, subject_key, section_id, state, resolution, clarification_item_id, closed_by_subject_id, closed_at, protected, record_version, created_at, updated_at
 `
 
 type ClearGapLinkOfItemParams struct {
@@ -295,16 +374,40 @@ type ClearGapLinkOfItemParams struct {
 	ItemID   pgtype.UUID `db:"item_id"`
 }
 
-type ClearGapLinkOfItemRow struct {
-	ID            uuid.UUID `db:"id"`
-	RecordVersion int64     `db:"record_version"`
-}
-
-func (q *Queries) ClearGapLinkOfItem(ctx context.Context, arg ClearGapLinkOfItemParams) (ClearGapLinkOfItemRow, error) {
-	row := q.db.QueryRow(ctx, clearGapLinkOfItem, arg.TenantID, arg.ItemID)
-	var i ClearGapLinkOfItemRow
-	err := row.Scan(&i.ID, &i.RecordVersion)
-	return i, err
+func (q *Queries) ClearGapLinkOfItem(ctx context.Context, arg ClearGapLinkOfItemParams) ([]Gap, error) {
+	rows, err := q.db.Query(ctx, clearGapLinkOfItem, arg.TenantID, arg.ItemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Gap{}
+	for rows.Next() {
+		var i Gap
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.TenderID,
+			&i.Source,
+			&i.SubjectKey,
+			&i.SectionID,
+			&i.State,
+			&i.Resolution,
+			&i.ClarificationItemID,
+			&i.ClosedBySubjectID,
+			&i.ClosedAt,
+			&i.Protected,
+			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const closeGap = `-- name: CloseGap :one
@@ -685,7 +788,7 @@ UPDATE clarification_item
 SET package_id = $1, vendor_id = $2, stage_id = $3,
     confidential = $4, reference = $5, protected = $6
 WHERE tenant_id = $7 AND id = $8 AND record_version = $9 AND state = 'drafted'
-RETURNING id, record_version
+RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at
 `
 
 type EditDraftedClarificationItemParams struct {
@@ -700,12 +803,7 @@ type EditDraftedClarificationItemParams struct {
 	RecordVersion int64       `db:"record_version"`
 }
 
-type EditDraftedClarificationItemRow struct {
-	ID            uuid.UUID `db:"id"`
-	RecordVersion int64     `db:"record_version"`
-}
-
-func (q *Queries) EditDraftedClarificationItem(ctx context.Context, arg EditDraftedClarificationItemParams) (EditDraftedClarificationItemRow, error) {
+func (q *Queries) EditDraftedClarificationItem(ctx context.Context, arg EditDraftedClarificationItemParams) (ClarificationItem, error) {
 	row := q.db.QueryRow(ctx, editDraftedClarificationItem,
 		arg.PackageID,
 		arg.VendorID,
@@ -717,8 +815,33 @@ func (q *Queries) EditDraftedClarificationItem(ctx context.Context, arg EditDraf
 		arg.ItemID,
 		arg.RecordVersion,
 	)
-	var i EditDraftedClarificationItemRow
-	err := row.Scan(&i.ID, &i.RecordVersion)
+	var i ClarificationItem
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.StageID,
+		&i.PackageID,
+		&i.VendorID,
+		&i.FromCounterparty,
+		&i.RaisedByDepartmentID,
+		&i.Round,
+		&i.ParentItemID,
+		&i.State,
+		&i.Reference,
+		&i.Impact,
+		&i.Confidential,
+		&i.Late,
+		&i.SourceDocumentVersionID,
+		&i.IssuedInSubmissionID,
+		&i.IssuedAt,
+		&i.RespondedAt,
+		&i.AcceptedAt,
+		&i.Protected,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -1072,10 +1195,7 @@ func (q *Queries) GetAutomationRunByGeneration(ctx context.Context, arg GetAutom
 }
 
 const getClarificationItem = `-- name: GetClarificationItem :one
-SELECT id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id,
-       state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id,
-       issued_at, responded_at, accepted_at, protected, record_version, created_at
-FROM clarification_item
+SELECT id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at FROM clarification_item
 WHERE tenant_id = $1 AND tender_id = $2 AND id = $3
 `
 
@@ -1085,36 +1205,12 @@ type GetClarificationItemParams struct {
 	ItemID   uuid.UUID `db:"item_id"`
 }
 
-type GetClarificationItemRow struct {
-	ID                      uuid.UUID               `db:"id"`
-	TenderID                uuid.UUID               `db:"tender_id"`
-	StageID                 pgtype.UUID             `db:"stage_id"`
-	PackageID               pgtype.UUID             `db:"package_id"`
-	VendorID                pgtype.UUID             `db:"vendor_id"`
-	FromCounterparty        bool                    `db:"from_counterparty"`
-	RaisedByDepartmentID    pgtype.UUID             `db:"raised_by_department_id"`
-	Round                   int32                   `db:"round"`
-	ParentItemID            pgtype.UUID             `db:"parent_item_id"`
-	State                   ClarificationState      `db:"state"`
-	Reference               pgtype.Text             `db:"reference"`
-	Impact                  NullClarificationImpact `db:"impact"`
-	Confidential            bool                    `db:"confidential"`
-	Late                    bool                    `db:"late"`
-	SourceDocumentVersionID pgtype.UUID             `db:"source_document_version_id"`
-	IssuedInSubmissionID    pgtype.UUID             `db:"issued_in_submission_id"`
-	IssuedAt                pgtype.Timestamptz      `db:"issued_at"`
-	RespondedAt             pgtype.Timestamptz      `db:"responded_at"`
-	AcceptedAt              pgtype.Timestamptz      `db:"accepted_at"`
-	Protected               string                  `db:"protected"`
-	RecordVersion           int64                   `db:"record_version"`
-	CreatedAt               time.Time               `db:"created_at"`
-}
-
-func (q *Queries) GetClarificationItem(ctx context.Context, arg GetClarificationItemParams) (GetClarificationItemRow, error) {
+func (q *Queries) GetClarificationItem(ctx context.Context, arg GetClarificationItemParams) (ClarificationItem, error) {
 	row := q.db.QueryRow(ctx, getClarificationItem, arg.TenantID, arg.TenderID, arg.ItemID)
-	var i GetClarificationItemRow
+	var i ClarificationItem
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
 		&i.TenderID,
 		&i.StageID,
 		&i.PackageID,
@@ -1136,6 +1232,7 @@ func (q *Queries) GetClarificationItem(ctx context.Context, arg GetClarification
 		&i.Protected,
 		&i.RecordVersion,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -1352,9 +1449,7 @@ func (q *Queries) GetDeliverableByID(ctx context.Context, arg GetDeliverableByID
 }
 
 const getGap = `-- name: GetGap :one
-SELECT id, tender_id, source, subject_key, section_id, state, resolution, clarification_item_id, closed_by_subject_id,
-       closed_at, protected, record_version, created_at
-FROM gap
+SELECT id, tenant_id, tender_id, source, subject_key, section_id, state, resolution, clarification_item_id, closed_by_subject_id, closed_at, protected, record_version, created_at, updated_at FROM gap
 WHERE tenant_id = $1 AND tender_id = $2 AND id = $3
 `
 
@@ -1364,27 +1459,12 @@ type GetGapParams struct {
 	GapID    uuid.UUID `db:"gap_id"`
 }
 
-type GetGapRow struct {
-	ID                  uuid.UUID          `db:"id"`
-	TenderID            uuid.UUID          `db:"tender_id"`
-	Source              GapSource          `db:"source"`
-	SubjectKey          pgtype.Text        `db:"subject_key"`
-	SectionID           pgtype.UUID        `db:"section_id"`
-	State               GapState           `db:"state"`
-	Resolution          NullGapResolution  `db:"resolution"`
-	ClarificationItemID pgtype.UUID        `db:"clarification_item_id"`
-	ClosedBySubjectID   pgtype.UUID        `db:"closed_by_subject_id"`
-	ClosedAt            pgtype.Timestamptz `db:"closed_at"`
-	Protected           string             `db:"protected"`
-	RecordVersion       int64              `db:"record_version"`
-	CreatedAt           time.Time          `db:"created_at"`
-}
-
-func (q *Queries) GetGap(ctx context.Context, arg GetGapParams) (GetGapRow, error) {
+func (q *Queries) GetGap(ctx context.Context, arg GetGapParams) (Gap, error) {
 	row := q.db.QueryRow(ctx, getGap, arg.TenantID, arg.TenderID, arg.GapID)
-	var i GetGapRow
+	var i Gap
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
 		&i.TenderID,
 		&i.Source,
 		&i.SubjectKey,
@@ -1397,6 +1477,7 @@ func (q *Queries) GetGap(ctx context.Context, arg GetGapParams) (GetGapRow, erro
 		&i.Protected,
 		&i.RecordVersion,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -1659,6 +1740,35 @@ func (q *Queries) GetStageWorkflow(ctx context.Context, arg GetStageWorkflowPara
 	return i, err
 }
 
+const getSubmissionRecord = `-- name: GetSubmissionRecord :one
+SELECT id, tender_id, kind, sent_at FROM submission_record
+WHERE tenant_id = $1 AND id = $2
+`
+
+type GetSubmissionRecordParams struct {
+	TenantID     uuid.UUID `db:"tenant_id"`
+	SubmissionID uuid.UUID `db:"submission_id"`
+}
+
+type GetSubmissionRecordRow struct {
+	ID       uuid.UUID      `db:"id"`
+	TenderID uuid.UUID      `db:"tender_id"`
+	Kind     SubmissionKind `db:"kind"`
+	SentAt   time.Time      `db:"sent_at"`
+}
+
+func (q *Queries) GetSubmissionRecord(ctx context.Context, arg GetSubmissionRecordParams) (GetSubmissionRecordRow, error) {
+	row := q.db.QueryRow(ctx, getSubmissionRecord, arg.TenantID, arg.SubmissionID)
+	var i GetSubmissionRecordRow
+	err := row.Scan(
+		&i.ID,
+		&i.TenderID,
+		&i.Kind,
+		&i.SentAt,
+	)
+	return i, err
+}
+
 const getTenderForAuthoring = `-- name: GetTenderForAuthoring :one
 
 
@@ -1819,7 +1929,7 @@ VALUES ($1, $2, $3, $4, $5, $6,
         $7, $8, $9, $10,
         $11, $12, $13, $14,
         $15, $16)
-RETURNING id, state, record_version
+RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at
 `
 
 type InsertClarificationItemParams struct {
@@ -1841,13 +1951,7 @@ type InsertClarificationItemParams struct {
 	Protected               string             `db:"protected"`
 }
 
-type InsertClarificationItemRow struct {
-	ID            uuid.UUID          `db:"id"`
-	State         ClarificationState `db:"state"`
-	RecordVersion int64              `db:"record_version"`
-}
-
-func (q *Queries) InsertClarificationItem(ctx context.Context, arg InsertClarificationItemParams) (InsertClarificationItemRow, error) {
+func (q *Queries) InsertClarificationItem(ctx context.Context, arg InsertClarificationItemParams) (ClarificationItem, error) {
 	row := q.db.QueryRow(ctx, insertClarificationItem,
 		arg.ID,
 		arg.TenantID,
@@ -1866,8 +1970,33 @@ func (q *Queries) InsertClarificationItem(ctx context.Context, arg InsertClarifi
 		arg.IssuedAt,
 		arg.Protected,
 	)
-	var i InsertClarificationItemRow
-	err := row.Scan(&i.ID, &i.State, &i.RecordVersion)
+	var i ClarificationItem
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.StageID,
+		&i.PackageID,
+		&i.VendorID,
+		&i.FromCounterparty,
+		&i.RaisedByDepartmentID,
+		&i.Round,
+		&i.ParentItemID,
+		&i.State,
+		&i.Reference,
+		&i.Impact,
+		&i.Confidential,
+		&i.Late,
+		&i.SourceDocumentVersionID,
+		&i.IssuedInSubmissionID,
+		&i.IssuedAt,
+		&i.RespondedAt,
+		&i.AcceptedAt,
+		&i.Protected,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -2297,7 +2426,7 @@ const issueClarificationItem = `-- name: IssueClarificationItem :one
 UPDATE clarification_item
 SET state = 'issued', issued_at = $1, issued_in_submission_id = $2, late = $3
 WHERE tenant_id = $4 AND id = $5 AND record_version = $6 AND state = 'drafted'
-RETURNING id, state, issued_at, record_version
+RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at
 `
 
 type IssueClarificationItemParams struct {
@@ -2309,14 +2438,7 @@ type IssueClarificationItemParams struct {
 	RecordVersion        int64              `db:"record_version"`
 }
 
-type IssueClarificationItemRow struct {
-	ID            uuid.UUID          `db:"id"`
-	State         ClarificationState `db:"state"`
-	IssuedAt      pgtype.Timestamptz `db:"issued_at"`
-	RecordVersion int64              `db:"record_version"`
-}
-
-func (q *Queries) IssueClarificationItem(ctx context.Context, arg IssueClarificationItemParams) (IssueClarificationItemRow, error) {
+func (q *Queries) IssueClarificationItem(ctx context.Context, arg IssueClarificationItemParams) (ClarificationItem, error) {
 	row := q.db.QueryRow(ctx, issueClarificationItem,
 		arg.IssuedAt,
 		arg.IssuedInSubmissionID,
@@ -2325,12 +2447,32 @@ func (q *Queries) IssueClarificationItem(ctx context.Context, arg IssueClarifica
 		arg.ItemID,
 		arg.RecordVersion,
 	)
-	var i IssueClarificationItemRow
+	var i ClarificationItem
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.StageID,
+		&i.PackageID,
+		&i.VendorID,
+		&i.FromCounterparty,
+		&i.RaisedByDepartmentID,
+		&i.Round,
+		&i.ParentItemID,
 		&i.State,
+		&i.Reference,
+		&i.Impact,
+		&i.Confidential,
+		&i.Late,
+		&i.SourceDocumentVersionID,
+		&i.IssuedInSubmissionID,
 		&i.IssuedAt,
+		&i.RespondedAt,
+		&i.AcceptedAt,
+		&i.Protected,
 		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -2542,6 +2684,53 @@ func (q *Queries) ListAwaitingGapsForReevaluation(ctx context.Context, arg ListA
 	return items, nil
 }
 
+const listAwaitingGapsOfItem = `-- name: ListAwaitingGapsOfItem :many
+SELECT id, tenant_id, tender_id, source, subject_key, section_id, state, resolution, clarification_item_id, closed_by_subject_id, closed_at, protected, record_version, created_at, updated_at FROM gap
+WHERE tenant_id = $1 AND clarification_item_id = $2 AND state = 'awaiting_external_input'
+ORDER BY id
+`
+
+type ListAwaitingGapsOfItemParams struct {
+	TenantID uuid.UUID   `db:"tenant_id"`
+	ItemID   pgtype.UUID `db:"item_id"`
+}
+
+func (q *Queries) ListAwaitingGapsOfItem(ctx context.Context, arg ListAwaitingGapsOfItemParams) ([]Gap, error) {
+	rows, err := q.db.Query(ctx, listAwaitingGapsOfItem, arg.TenantID, arg.ItemID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Gap{}
+	for rows.Next() {
+		var i Gap
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.TenderID,
+			&i.Source,
+			&i.SubjectKey,
+			&i.SectionID,
+			&i.State,
+			&i.Resolution,
+			&i.ClarificationItemID,
+			&i.ClosedBySubjectID,
+			&i.ClosedAt,
+			&i.Protected,
+			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listChainsChangedSince = `-- name: ListChainsChangedSince :many
 SELECT chain_key, last_seq
 FROM chain_head
@@ -2583,10 +2772,7 @@ func (q *Queries) ListChainsChangedSince(ctx context.Context, arg ListChainsChan
 
 const listClarificationItems = `-- name: ListClarificationItems :many
 
-SELECT id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id,
-       state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id,
-       issued_at, responded_at, accepted_at, protected, record_version, created_at
-FROM clarification_item
+SELECT id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at FROM clarification_item
 WHERE tenant_id = $1 AND tender_id = $2
   AND id > $3::uuid
   AND ($4::clarification_state IS NULL OR state = $4::clarification_state)
@@ -2614,35 +2800,10 @@ type ListClarificationItemsParams struct {
 	PageSize         int32                  `db:"page_size"`
 }
 
-type ListClarificationItemsRow struct {
-	ID                      uuid.UUID               `db:"id"`
-	TenderID                uuid.UUID               `db:"tender_id"`
-	StageID                 pgtype.UUID             `db:"stage_id"`
-	PackageID               pgtype.UUID             `db:"package_id"`
-	VendorID                pgtype.UUID             `db:"vendor_id"`
-	FromCounterparty        bool                    `db:"from_counterparty"`
-	RaisedByDepartmentID    pgtype.UUID             `db:"raised_by_department_id"`
-	Round                   int32                   `db:"round"`
-	ParentItemID            pgtype.UUID             `db:"parent_item_id"`
-	State                   ClarificationState      `db:"state"`
-	Reference               pgtype.Text             `db:"reference"`
-	Impact                  NullClarificationImpact `db:"impact"`
-	Confidential            bool                    `db:"confidential"`
-	Late                    bool                    `db:"late"`
-	SourceDocumentVersionID pgtype.UUID             `db:"source_document_version_id"`
-	IssuedInSubmissionID    pgtype.UUID             `db:"issued_in_submission_id"`
-	IssuedAt                pgtype.Timestamptz      `db:"issued_at"`
-	RespondedAt             pgtype.Timestamptz      `db:"responded_at"`
-	AcceptedAt              pgtype.Timestamptz      `db:"accepted_at"`
-	Protected               string                  `db:"protected"`
-	RecordVersion           int64                   `db:"record_version"`
-	CreatedAt               time.Time               `db:"created_at"`
-}
-
 // ----------------------------------------------------------------------------------------------
 // Clarification Register
 // ----------------------------------------------------------------------------------------------
-func (q *Queries) ListClarificationItems(ctx context.Context, arg ListClarificationItemsParams) ([]ListClarificationItemsRow, error) {
+func (q *Queries) ListClarificationItems(ctx context.Context, arg ListClarificationItemsParams) ([]ClarificationItem, error) {
 	rows, err := q.db.Query(ctx, listClarificationItems,
 		arg.TenantID,
 		arg.TenderID,
@@ -2660,11 +2821,12 @@ func (q *Queries) ListClarificationItems(ctx context.Context, arg ListClarificat
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListClarificationItemsRow{}
+	items := []ClarificationItem{}
 	for rows.Next() {
-		var i ListClarificationItemsRow
+		var i ClarificationItem
 		if err := rows.Scan(
 			&i.ID,
+			&i.TenantID,
 			&i.TenderID,
 			&i.StageID,
 			&i.PackageID,
@@ -2686,6 +2848,7 @@ func (q *Queries) ListClarificationItems(ctx context.Context, arg ListClarificat
 			&i.Protected,
 			&i.RecordVersion,
 			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -3350,9 +3513,7 @@ func (q *Queries) ListEarlierActorsOfSection(ctx context.Context, arg ListEarlie
 
 const listGapsByTender = `-- name: ListGapsByTender :many
 
-SELECT g.id, g.tender_id, g.source, g.subject_key, g.section_id, g.state, g.resolution, g.clarification_item_id,
-       g.closed_by_subject_id, g.closed_at, g.protected, g.record_version, g.created_at
-FROM gap g
+SELECT g.id, g.tenant_id, g.tender_id, g.source, g.subject_key, g.section_id, g.state, g.resolution, g.clarification_item_id, g.closed_by_subject_id, g.closed_at, g.protected, g.record_version, g.created_at, g.updated_at FROM gap g
 WHERE g.tenant_id = $1 AND g.tender_id = $2
   AND g.id > $3::uuid
   AND ($4::gap_state IS NULL OR g.state = $4::gap_state)
@@ -3374,26 +3535,10 @@ type ListGapsByTenderParams struct {
 	PageSize  int32         `db:"page_size"`
 }
 
-type ListGapsByTenderRow struct {
-	ID                  uuid.UUID          `db:"id"`
-	TenderID            uuid.UUID          `db:"tender_id"`
-	Source              GapSource          `db:"source"`
-	SubjectKey          pgtype.Text        `db:"subject_key"`
-	SectionID           pgtype.UUID        `db:"section_id"`
-	State               GapState           `db:"state"`
-	Resolution          NullGapResolution  `db:"resolution"`
-	ClarificationItemID pgtype.UUID        `db:"clarification_item_id"`
-	ClosedBySubjectID   pgtype.UUID        `db:"closed_by_subject_id"`
-	ClosedAt            pgtype.Timestamptz `db:"closed_at"`
-	Protected           string             `db:"protected"`
-	RecordVersion       int64              `db:"record_version"`
-	CreatedAt           time.Time          `db:"created_at"`
-}
-
 // ----------------------------------------------------------------------------------------------
 // Gaps
 // ----------------------------------------------------------------------------------------------
-func (q *Queries) ListGapsByTender(ctx context.Context, arg ListGapsByTenderParams) ([]ListGapsByTenderRow, error) {
+func (q *Queries) ListGapsByTender(ctx context.Context, arg ListGapsByTenderParams) ([]Gap, error) {
 	rows, err := q.db.Query(ctx, listGapsByTender,
 		arg.TenantID,
 		arg.TenderID,
@@ -3408,11 +3553,12 @@ func (q *Queries) ListGapsByTender(ctx context.Context, arg ListGapsByTenderPara
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListGapsByTenderRow{}
+	items := []Gap{}
 	for rows.Next() {
-		var i ListGapsByTenderRow
+		var i Gap
 		if err := rows.Scan(
 			&i.ID,
+			&i.TenantID,
 			&i.TenderID,
 			&i.Source,
 			&i.SubjectKey,
@@ -3425,6 +3571,7 @@ func (q *Queries) ListGapsByTender(ctx context.Context, arg ListGapsByTenderPara
 			&i.Protected,
 			&i.RecordVersion,
 			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -4463,7 +4610,7 @@ UPDATE clarification_item
 SET state = 'followed_up'
 WHERE tenant_id = $1 AND id = $2 AND record_version = $3
   AND state = 'responded' AND NOT from_counterparty
-RETURNING id, state, round, record_version
+RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at
 `
 
 type MarkClarificationFollowedUpParams struct {
@@ -4472,21 +4619,34 @@ type MarkClarificationFollowedUpParams struct {
 	RecordVersion int64     `db:"record_version"`
 }
 
-type MarkClarificationFollowedUpRow struct {
-	ID            uuid.UUID          `db:"id"`
-	State         ClarificationState `db:"state"`
-	Round         int32              `db:"round"`
-	RecordVersion int64              `db:"record_version"`
-}
-
-func (q *Queries) MarkClarificationFollowedUp(ctx context.Context, arg MarkClarificationFollowedUpParams) (MarkClarificationFollowedUpRow, error) {
+func (q *Queries) MarkClarificationFollowedUp(ctx context.Context, arg MarkClarificationFollowedUpParams) (ClarificationItem, error) {
 	row := q.db.QueryRow(ctx, markClarificationFollowedUp, arg.TenantID, arg.ItemID, arg.RecordVersion)
-	var i MarkClarificationFollowedUpRow
+	var i ClarificationItem
 	err := row.Scan(
 		&i.ID,
-		&i.State,
+		&i.TenantID,
+		&i.TenderID,
+		&i.StageID,
+		&i.PackageID,
+		&i.VendorID,
+		&i.FromCounterparty,
+		&i.RaisedByDepartmentID,
 		&i.Round,
+		&i.ParentItemID,
+		&i.State,
+		&i.Reference,
+		&i.Impact,
+		&i.Confidential,
+		&i.Late,
+		&i.SourceDocumentVersionID,
+		&i.IssuedInSubmissionID,
+		&i.IssuedAt,
+		&i.RespondedAt,
+		&i.AcceptedAt,
+		&i.Protected,
 		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -4563,7 +4723,7 @@ const moveGapToAwaiting = `-- name: MoveGapToAwaiting :one
 UPDATE gap
 SET state = 'awaiting_external_input', clarification_item_id = $1
 WHERE tenant_id = $2 AND id = $3 AND record_version = $4 AND state = 'open'
-RETURNING id, state, record_version
+RETURNING id, tenant_id, tender_id, source, subject_key, section_id, state, resolution, clarification_item_id, closed_by_subject_id, closed_at, protected, record_version, created_at, updated_at
 `
 
 type MoveGapToAwaitingParams struct {
@@ -4573,21 +4733,31 @@ type MoveGapToAwaitingParams struct {
 	RecordVersion       int64       `db:"record_version"`
 }
 
-type MoveGapToAwaitingRow struct {
-	ID            uuid.UUID `db:"id"`
-	State         GapState  `db:"state"`
-	RecordVersion int64     `db:"record_version"`
-}
-
-func (q *Queries) MoveGapToAwaiting(ctx context.Context, arg MoveGapToAwaitingParams) (MoveGapToAwaitingRow, error) {
+func (q *Queries) MoveGapToAwaiting(ctx context.Context, arg MoveGapToAwaitingParams) (Gap, error) {
 	row := q.db.QueryRow(ctx, moveGapToAwaiting,
 		arg.ClarificationItemID,
 		arg.TenantID,
 		arg.GapID,
 		arg.RecordVersion,
 	)
-	var i MoveGapToAwaitingRow
-	err := row.Scan(&i.ID, &i.State, &i.RecordVersion)
+	var i Gap
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.Source,
+		&i.SubjectKey,
+		&i.SectionID,
+		&i.State,
+		&i.Resolution,
+		&i.ClarificationItemID,
+		&i.ClosedBySubjectID,
+		&i.ClosedAt,
+		&i.Protected,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -4681,12 +4851,29 @@ func (q *Queries) OpenInsufficientEvidenceGapOfSection(ctx context.Context, arg 
 	return i, err
 }
 
+const packageOfTender = `-- name: PackageOfTender :one
+SELECT EXISTS (SELECT 1 FROM package WHERE tenant_id = $1 AND tender_id = $2 AND id = $3)::boolean AS present
+`
+
+type PackageOfTenderParams struct {
+	TenantID  uuid.UUID `db:"tenant_id"`
+	TenderID  uuid.UUID `db:"tender_id"`
+	PackageID uuid.UUID `db:"package_id"`
+}
+
+func (q *Queries) PackageOfTender(ctx context.Context, arg PackageOfTenderParams) (bool, error) {
+	row := q.db.QueryRow(ctx, packageOfTender, arg.TenantID, arg.TenderID, arg.PackageID)
+	var present bool
+	err := row.Scan(&present)
+	return present, err
+}
+
 const recordClarificationResponse = `-- name: RecordClarificationResponse :one
 UPDATE clarification_item
 SET state = 'responded', responded_at = $1, impact = $2, protected = $3
 WHERE tenant_id = $4 AND id = $5 AND record_version = $6
   AND state = 'issued' AND NOT from_counterparty
-RETURNING id, state, responded_at, record_version
+RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at
 `
 
 type RecordClarificationResponseParams struct {
@@ -4698,14 +4885,7 @@ type RecordClarificationResponseParams struct {
 	RecordVersion int64                   `db:"record_version"`
 }
 
-type RecordClarificationResponseRow struct {
-	ID            uuid.UUID          `db:"id"`
-	State         ClarificationState `db:"state"`
-	RespondedAt   pgtype.Timestamptz `db:"responded_at"`
-	RecordVersion int64              `db:"record_version"`
-}
-
-func (q *Queries) RecordClarificationResponse(ctx context.Context, arg RecordClarificationResponseParams) (RecordClarificationResponseRow, error) {
+func (q *Queries) RecordClarificationResponse(ctx context.Context, arg RecordClarificationResponseParams) (ClarificationItem, error) {
 	row := q.db.QueryRow(ctx, recordClarificationResponse,
 		arg.RespondedAt,
 		arg.Impact,
@@ -4714,12 +4894,32 @@ func (q *Queries) RecordClarificationResponse(ctx context.Context, arg RecordCla
 		arg.ItemID,
 		arg.RecordVersion,
 	)
-	var i RecordClarificationResponseRow
+	var i ClarificationItem
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.StageID,
+		&i.PackageID,
+		&i.VendorID,
+		&i.FromCounterparty,
+		&i.RaisedByDepartmentID,
+		&i.Round,
+		&i.ParentItemID,
 		&i.State,
+		&i.Reference,
+		&i.Impact,
+		&i.Confidential,
+		&i.Late,
+		&i.SourceDocumentVersionID,
+		&i.IssuedInSubmissionID,
+		&i.IssuedAt,
 		&i.RespondedAt,
+		&i.AcceptedAt,
+		&i.Protected,
 		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -4892,7 +5092,7 @@ const reopenGap = `-- name: ReopenGap :one
 UPDATE gap
 SET state = 'open', clarification_item_id = NULL
 WHERE tenant_id = $1 AND id = $2 AND record_version = $3 AND state = 'awaiting_external_input'
-RETURNING id, state, record_version
+RETURNING id, tenant_id, tender_id, source, subject_key, section_id, state, resolution, clarification_item_id, closed_by_subject_id, closed_at, protected, record_version, created_at, updated_at
 `
 
 type ReopenGapParams struct {
@@ -4901,16 +5101,26 @@ type ReopenGapParams struct {
 	RecordVersion int64     `db:"record_version"`
 }
 
-type ReopenGapRow struct {
-	ID            uuid.UUID `db:"id"`
-	State         GapState  `db:"state"`
-	RecordVersion int64     `db:"record_version"`
-}
-
-func (q *Queries) ReopenGap(ctx context.Context, arg ReopenGapParams) (ReopenGapRow, error) {
+func (q *Queries) ReopenGap(ctx context.Context, arg ReopenGapParams) (Gap, error) {
 	row := q.db.QueryRow(ctx, reopenGap, arg.TenantID, arg.GapID, arg.RecordVersion)
-	var i ReopenGapRow
-	err := row.Scan(&i.ID, &i.State, &i.RecordVersion)
+	var i Gap
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.Source,
+		&i.SubjectKey,
+		&i.SectionID,
+		&i.State,
+		&i.Resolution,
+		&i.ClarificationItemID,
+		&i.ClosedBySubjectID,
+		&i.ClosedAt,
+		&i.Protected,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -5266,4 +5476,20 @@ func (q *Queries) UpsertGenerationCitation(ctx context.Context, arg UpsertGenera
 		arg.CitedDocumentVersionIds,
 	)
 	return err
+}
+
+const vendorCopyExists = `-- name: VendorCopyExists :one
+SELECT EXISTS (SELECT 1 FROM vendor_copy WHERE tenant_id = $1 AND id = $2)::boolean AS present
+`
+
+type VendorCopyExistsParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	VendorID uuid.UUID `db:"vendor_id"`
+}
+
+func (q *Queries) VendorCopyExists(ctx context.Context, arg VendorCopyExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, vendorCopyExists, arg.TenantID, arg.VendorID)
+	var present bool
+	err := row.Scan(&present)
+	return present, err
 }
