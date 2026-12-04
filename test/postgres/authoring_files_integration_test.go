@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -94,4 +95,35 @@ func TestFileUploadRefusals(t *testing.T) {
 	assert.Equal(t, "UPLOAD_TOO_LARGE", codeName(t, upload(e.preparator, deliverable, nil, 1<<40)))
 	outsider := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{finDept: identity.LevelApprover}}
 	assert.Equal(t, "ROLE_INSUFFICIENT", codeName(t, upload(outsider, deliverable, nil, 1)), "a member of the owning department (§7.3.7 step 2)")
+}
+
+func TestFileVersionWritesFailWholeOnAnyDependencyFailure(t *testing.T) {
+	e := newAuthoringEnv(t)
+	deliverable, section := e.fileDeliverable(t)
+	member := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{engDept: identity.LevelPreparator}}
+	body := []byte("%PDF bid bond")
+	f := newArmedFaults(t)
+	svc := e.failing(f)
+
+	var uploaded svcauth.UploadURL
+	failed := failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
+		var err error
+		uploaded, err = svc.FileUploadURL(e.ctx, member, &write.Key{Value: fmt.Sprintf("upload-%d", attempt), Fingerprint: "u"}, e.tender, deliverable,
+			svcauth.FileUpload{FileName: "bond.pdf", MediaType: "application/pdf", SizeBytes: int64(len(body)), SHA256: hexSum(body)})
+		return err
+	})
+	assert.Contains(t, failed, "Objects.PresignPut")
+	e.objects.put(authoring.FileObjectKey(e.id.TenantID, section, uploaded.ID), body)
+
+	failed = failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
+		_, _, err := svc.ConfirmFile(e.ctx, member, &write.Key{Value: fmt.Sprintf("confirm-%d", attempt), Fingerprint: "c"}, e.tender, deliverable,
+			svcauth.FileConfirm{UploadID: uploaded.ID, SHA256: hexSum(body), SectionRecordVersion: 1})
+		return err
+	})
+	assert.Contains(t, failed, "Objects.Head")
+	assert.Contains(t, failed, "Evidence.Append")
+	assert.Contains(t, failed, "Outbox.Enqueue")
+	var approved string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state FROM section WHERE id = $1`, section).Scan(&approved))
+	assert.Equal(t, "approved", approved, "the run no failure reached filed the version")
 }

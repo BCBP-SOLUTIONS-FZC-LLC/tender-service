@@ -8,6 +8,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
+	"fmt"
+	domainenvelope "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	"io"
 	"sync"
 	"testing"
@@ -286,4 +293,296 @@ func (m *memObjects) CompleteUpload(_ context.Context, key, uploadID string) (st
 	}
 	m.objects[key] = all
 	return "v1", nil
+}
+
+// faultyDocuments builds the Documents service on dependencies that fail at the armed call.
+func faultyDocuments(t *testing.T, f *armedFaults) (*svcdoc.Documents, *svclc.Tenders, *memObjects) {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	tenders := tenderService(t)
+	objects := &memObjects{objects: map[string][]byte{}}
+	tx := postgres.NewTransactor(pool)
+	c := f.ctrl
+	svc := svcdoc.New(svcdoc.Config{DocumentMaxBytes: 1 << 20, ArchiveMaxBytes: 1 << 22},
+		faulty[portlc.TenderAccess](f, "Tenders", lifecyclemocks.NewMockTenderAccess(c), svclc.NewGate(tenders)),
+		faulty[portdoc.Store](f, "Store", documentsmocks.NewMockStore(c), pgdoc.NewStore(pool)),
+		faulty[port.ObjectStore](f, "Objects", mocks.NewMockObjectStore(c), port.ObjectStore(objects)),
+		faulty[port.ProfileSource](f, "Profiles", mocks.NewMockProfileSource(c), port.ProfileSource(fixedProfile{testProfile(t)})),
+		faulty[port.EvidenceLog](f, "Evidence", mocks.NewMockEvidenceLog(c), pgevidence.NewLog()),
+		faulty[port.Outbox](f, "Outbox", mocks.NewMockOutbox(c), postgres.NewOutbox()),
+		write.NewRunner(tx, pgidem.NewStore()))
+	return svc, tenders, objects
+}
+
+func TestDocumentRecordingFailsWholeOnAnyDependencyFailure(t *testing.T) {
+	f := newArmedFaults(t)
+	svc, tenders, objects := faultyDocuments(t, f)
+	keys := fixedKeys{key: []byte("0123456789abcdef0123456789abcdef")}
+	svc.WithKeys(faulty[port.KeyService](f, "Keys", mocks.NewMockKeyService(f.ctrl), port.KeyService(keys)))
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	_, _, err = tenders.Accept(ctx, id, &write.Key{Value: "a", Fingerprint: "a"}, d.ID, nil)
+	require.NoError(t, err)
+
+	boq := []byte("bill of quantities")
+	slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload("boq.pdf", boq)}, false)
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), boq)
+	first, _, err := svc.Record(ctx, id, &write.Key{Value: "r0", Fingerprint: "r0"}, d.ID,
+		[]documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("boq.pdf", boq)}})
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET wrapped_data_key = 'vault:v3:wrapped', data_key_version = 3,
+		encrypted_at = now(), object_version_id = 'v1' WHERE id = $1`, first[0].ID)
+	require.NoError(t, err)
+
+	sealed, err := domainenvelope.SealAll(keys.key, boq)
+	require.NoError(t, err)
+	objects.put(first[0].ObjectKey, sealed)
+
+	revised := []byte("bill of quantities, revised")
+	files := []documents.Upload{upload("boq-v2.pdf", revised), upload("copy.pdf", boq)}
+	var slotsNext []documents.Slot
+	failed := failEveryDependency(t, f, id.TenantID, func(int) error {
+		var err error
+		slotsNext, err = svc.UploadURLs(ctx, id, d.ID, files, false)
+		return err
+	})
+	assert.Contains(t, failed, "Objects.PresignPut")
+	assert.Contains(t, failed, "Store.LiveOriginal")
+	require.NotNil(t, slotsNext[1].DuplicateOfID)
+	objects.put(documents.StagingKey(id.TenantID, slotsNext[0].UploadID), revised)
+	objects.put(documents.StagingKey(id.TenantID, slotsNext[1].UploadID), boq)
+
+	f.spare("Objects.Delete")
+	failed = failEveryDependency(t, f, id.TenantID, func(attempt int) error {
+		_, _, err := svc.Record(ctx, id, &write.Key{Value: fmt.Sprintf("r-%d", attempt), Fingerprint: "r"}, d.ID, []documents.Recording{
+			{UploadID: slotsNext[0].UploadID, Upload: files[0], ReplacesDocumentID: &first[0].DocumentID},
+			{UploadID: slotsNext[1].UploadID, Upload: files[1]},
+		})
+		return err
+	})
+	for _, call := range []string{"Profiles.Latest", "Objects.Head", "Tenders.Lock", "Store.NextVersionNo", "Store.LiveOriginal",
+		"Store.Insert", "Evidence.Append", "Tenders.WorkingDepartments", "Outbox.Enqueue"} {
+		assert.Contains(t, failed, call)
+	}
+	assert.Contains(t, outboxTypes(t, d.ID.String()), "TenderAddendumReceived", "the run no failure reached announced the replacement")
+	assert.Contains(t, outboxTypes(t, d.ID.String()), "TenderDocumentVersionReceived", "a duplicate of encrypted bytes is announced for ingestion")
+
+	failed = failEveryDependency(t, f, id.TenantID, func(int) error {
+		_, err := svc.List(ctx, id, d.ID, portdoc.ListFilter{View: documents.ViewCurrent, Limit: 10})
+		return err
+	})
+	assert.Contains(t, failed, "Store.List")
+	failed = failEveryDependency(t, f, id.TenantID, func(int) error {
+		_, err := svc.Versions(ctx, id, d.ID, first[0].DocumentID, nil, 10)
+		return err
+	})
+	assert.Contains(t, failed, "Store.Versions")
+	failed = failEveryDependency(t, f, id.TenantID, func(int) error {
+		_, body, err := svc.Content(ctx, id, d.ID, first[0].DocumentID, first[0].ID)
+		if err == nil {
+			defer func() { _ = body.Close() }()
+			plain, rerr := io.ReadAll(body)
+			require.NoError(t, rerr)
+			assert.Equal(t, boq, plain)
+		}
+		return err
+	})
+	assert.Contains(t, failed, "Keys.UnwrapDataKey")
+	assert.Contains(t, failed, "Objects.Get")
+
+	page, err := svc.List(ctx, id, d.ID, portdoc.ListFilter{View: documents.ViewCurrent, Limit: 10})
+	require.NoError(t, err)
+	var duplicate *documents.Version
+	for i := range page.Items {
+		if page.Items[i].DuplicateOfID != nil {
+			duplicate = &page.Items[i]
+		}
+	}
+	require.NotNil(t, duplicate, "the copy of the encrypted bytes is a duplicate")
+	_, body, err := svc.Content(ctx, id, d.ID, duplicate.DocumentID, duplicate.ID)
+	require.NoError(t, err)
+	defer func() { _ = body.Close() }()
+	plain, err := io.ReadAll(body)
+	require.NoError(t, err)
+	assert.Equal(t, boq, plain, "a duplicate of encrypted bytes is opened with its original's data key")
+}
+
+type failingHooks struct{ err error }
+
+func (h failingHooks) CheckRequiredDocuments(context.Context, identity.Identity, uuid.UUID) error {
+	return h.err
+}
+
+func (h failingHooks) SourceRemoved(context.Context, identity.Identity, uuid.UUID, uuid.UUID, string) error {
+	return h.err
+}
+
+func TestDocumentRefusalsAndReads(t *testing.T) {
+	svc, tenders, objects := documentsService(t)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	record := func(key, name string, b []byte, replaces *uuid.UUID) documents.Version {
+		slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload(name, b)}, false)
+		require.NoError(t, err)
+		objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), b)
+		got, _, err := svc.Record(ctx, id, &write.Key{Value: key, Fingerprint: key}, d.ID,
+			[]documents.Recording{{UploadID: slots[0].UploadID, Upload: upload(name, b), ReplacesDocumentID: replaces}})
+		require.NoError(t, err)
+		return got[0]
+	}
+	one := record("r1", "one.pdf", []byte("one"), nil)
+	oneV2 := record("r2", "one-v2.pdf", []byte("one, revised"), &one.DocumentID)
+	two := record("r3", "two.pdf", []byte("two"), nil)
+
+	tooMany := make([]documents.Upload, documents.MaxBatch+1)
+	_, err = svc.UploadURLs(ctx, id, d.ID, tooMany, false)
+	assert.Equal(t, "UPLOAD_BATCH_TOO_LARGE", codeName(t, err), "a batch is at most MaxBatch files (§7.2.1 step 3)")
+	_, _, err = svc.Record(ctx, id, &write.Key{Value: "many", Fingerprint: "m"}, d.ID, make([]documents.Recording, documents.MaxBatch+1))
+	assert.Equal(t, "UPLOAD_BATCH_TOO_LARGE", codeName(t, err))
+	big := documents.Upload{ClientFileID: "big", Name: "big.pdf", SizeBytes: 1<<22 + 1, SHA256: upload("x", []byte("x")).SHA256}
+	_, err = svc.UploadURLs(ctx, id, d.ID, []documents.Upload{big}, true)
+	assert.Equal(t, "ARCHIVE_TOO_LARGE", codeName(t, err), "an archive has its own size limit")
+	big.SizeBytes = 1<<20 + 1
+	_, err = svc.UploadURLs(ctx, id, d.ID, []documents.Upload{big}, false)
+	assert.Equal(t, "UPLOAD_TOO_LARGE", codeName(t, err))
+
+	missing := uuid.New()
+	slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload("three.pdf", []byte("three"))}, false)
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), []byte("three"))
+	three := []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("three.pdf", []byte("three"))}}
+	before := tenantRows(t, id.TenantID)
+	replacing := []documents.Recording{{UploadID: slots[0].UploadID, Upload: three[0].Upload, ReplacesDocumentID: &missing}}
+	_, _, err = svc.Record(ctx, id, &write.Key{Value: "rep", Fingerprint: "rep"}, d.ID, replacing)
+	assert.Equal(t, "REPLACED_DOCUMENT_NOT_FOUND", codeName(t, err))
+	assert.Equal(t, before, tenantRows(t, id.TenantID), "a refused recording writes nothing")
+
+	hookErr := errors.New("required documents check failed")
+	svc.WithAuthoring(failingHooks{err: hookErr})
+	_, _, err = svc.Record(ctx, id, &write.Key{Value: "hook", Fingerprint: "h"}, d.ID, three)
+	assert.ErrorIs(t, err, hookErr, "the Authoring check runs in the recording transaction (§7.2.20)")
+	assert.Equal(t, before, tenantRows(t, id.TenantID), "and its refusal rolls the version back")
+	svc.WithAuthoring(nil)
+
+	page, err := svc.List(ctx, id, d.ID, portdoc.ListFilter{View: documents.ViewCurrent, Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	require.NotNil(t, page.Next, "a page with more rows names its last row as the cursor")
+	assert.Equal(t, page.Items[0].ID, page.Next.ID)
+	versions, err := svc.Versions(ctx, id, d.ID, one.DocumentID, nil, 1)
+	require.NoError(t, err)
+	require.NotNil(t, versions.Next)
+	assert.Equal(t, 1, len(versions.Items))
+	after := versions.Next.VersionNo
+	rest, err := svc.Versions(ctx, id, d.ID, one.DocumentID, &after, 1)
+	require.NoError(t, err)
+	assert.Nil(t, rest.Next)
+	_, err = svc.Versions(ctx, id, d.ID, missing, nil, 10)
+	assert.Equal(t, "DOCUMENT_NOT_FOUND", codeName(t, err))
+
+	_, _, err = svc.Content(ctx, id, d.ID, one.DocumentID, missing)
+	assert.Equal(t, "DOCUMENT_VERSION_NOT_FOUND", codeName(t, err))
+	_, _, err = svc.Content(ctx, id, d.ID, two.DocumentID, one.ID)
+	assert.Equal(t, "DOCUMENT_VERSION_NOT_FOUND", codeName(t, err), "a version of another Document is not found")
+
+	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now() + interval '1 day'
+		WHERE id = $1`, oneV2.ID)
+	require.NoError(t, err)
+	reader := identity.Identity{TenantID: id.TenantID, UserID: uuid.New(), Roles: []string{identity.RoleTenantAdmin}}
+	_, _, err = svc.Content(ctx, reader, d.ID, oneV2.DocumentID, oneV2.ID)
+	assert.Equal(t, "DOCUMENT_VERSION_NOT_FOUND", codeName(t, err), "only a Tender Admin reads a deleted version")
+	_, body, err := svc.Content(ctx, id, d.ID, oneV2.DocumentID, oneV2.ID)
+	require.NoError(t, err)
+	require.NoError(t, body.Close())
+
+	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL WHERE id = $1`, oneV2.ID)
+	require.NoError(t, err)
+	_, _, err = svc.Content(ctx, id, d.ID, oneV2.DocumentID, oneV2.ID)
+	assert.Equal(t, "DOCUMENT_PURGED", codeName(t, err))
+}
+
+// eachCall runs body for call 1, 2, ... each in its own subtest, so that the connections a fixture opens close before
+// the next one starts. It stops when body reports that no failure was reached.
+func eachCall(t *testing.T, limit int, body func(t *testing.T, call int) (reached bool)) {
+	t.Helper()
+	for call := 1; call <= limit; call++ {
+		reached := false
+		t.Run(fmt.Sprintf("call-%d", call), func(t *testing.T) { reached = body(t, call) })
+		if !reached {
+			return
+		}
+	}
+	require.Fail(t, "the operation made more dependency calls than the limit")
+}
+
+func TestDocumentRecordingOnAClosedTender(t *testing.T) {
+	svc, tenders, objects := documentsService(t)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	create := func(key string) uuid.UUID {
+		d, _, err := tenders.Create(ctx, id, &write.Key{Value: key, Fingerprint: key}, lifecycle.NewTender{Title: "Bridge works"})
+		require.NoError(t, err)
+		return d.ID
+	}
+	closed := create("closed")
+	closeTender(t, closed)
+	_, err := svc.UploadURLs(ctx, id, closed, []documents.Upload{upload("a.pdf", []byte("a"))}, false)
+	assert.Equal(t, "TENDER_CLOSED", codeName(t, err), "a closed Tender takes no upload (§7.2.1)")
+
+	// A Tender that closes between the check and the lock refuses the recording and keeps nothing.
+	tender := create("racing")
+	body := []byte("late sheet")
+	slots, err := svc.UploadURLs(ctx, id, tender, []documents.Upload{upload("late.pdf", body)}, false)
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+	hook := &lockHook{TenderAccess: svclc.NewGate(tenders), before: func() { closeTender(t, tender) }}
+	pool := tenantPool(t, postgres.RoleApp)
+	racing := svcdoc.New(svcdoc.Config{DocumentMaxBytes: 1 << 20, ArchiveMaxBytes: 1 << 22}, hook, pgdoc.NewStore(pool), objects,
+		fixedProfile{testProfile(t)}, pgevidence.NewLog(), postgres.NewOutbox(), write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()))
+	_, _, err = racing.Record(ctx, id, &write.Key{Value: "late", Fingerprint: "late"}, tender,
+		[]documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("late.pdf", body)}})
+	assert.Equal(t, "TENDER_CLOSED", codeName(t, err))
+	assert.Equal(t, 1, hook.locks)
+	var versions int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM document_version WHERE tender_id = $1`, tender).Scan(&versions))
+	assert.Zero(t, versions, "no version is recorded")
+
+	big := upload("big.pdf", []byte("x"))
+	big.SizeBytes = 1<<20 + 1
+	_, _, err = svc.Record(ctx, id, &write.Key{Value: "big", Fingerprint: "big"}, create("sizing"),
+		[]documents.Recording{{UploadID: uuid.New(), Upload: big}})
+	assert.Equal(t, "UPLOAD_TOO_LARGE", codeName(t, err), "the declared size is checked again at the recording")
+}
+
+func TestDocumentRecordingReplayReadsTheStoredVersions(t *testing.T) {
+	f := newArmedFaults(t)
+	replay := func(t *testing.T) func() error {
+		svc, tenders, objects := faultyDocuments(t, f)
+		id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+		ctx := asTenant(id.TenantID)
+		d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+		require.NoError(t, err)
+		body := []byte("sheet")
+		slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload("a.pdf", body)}, false)
+		require.NoError(t, err)
+		objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+		items := []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("a.pdf", body)}}
+		key := &write.Key{Value: "r", Fingerprint: "r"}
+		_, replayed, err := svc.Record(ctx, id, key, d.ID, items)
+		require.NoError(t, err)
+		require.False(t, replayed)
+		return func() error {
+			_, replayed, err := svc.Record(ctx, id, key, d.ID, items)
+			assert.True(t, replayed || err != nil)
+			return err
+		}
+	}
+	name, err := failCall(t, f, 0, 1, replay)
+	assert.Equal(t, "Store.Get", name, "a replay reads the stored versions last")
+	assert.ErrorIs(t, err, f.err)
 }

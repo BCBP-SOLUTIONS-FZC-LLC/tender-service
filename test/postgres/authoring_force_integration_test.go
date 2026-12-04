@@ -4,6 +4,8 @@ package postgres_test
 
 import (
 	"context"
+	"fmt"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	"testing"
 	"time"
 
@@ -43,13 +45,14 @@ func (e *reviewEnv) withCatalog(t *testing.T, nodes ...string) {
 		plan[i] = portlc.Node{Key: n}
 	}
 	pool := tenantPool(t, postgres.RoleApp)
-	e.svc = svcauth.New(svcauth.Deps{
+	e.deps = svcauth.Deps{
 		Tx: postgres.NewTransactor(pool), Store: e.store, Reads: e.store, Tenders: svclc.NewGate(e.tenders), Engine: e.engine,
 		Steps: e.engine, Catalog: planCatalog{nodes: plan}, Failures: svclc.NewRecorder(pglc.NewStore(pool), pgevidence.NewLog(), "authoring"),
 		Grants: e.grants, Profiles: e.profiles, Objects: e.objects, Crypto: openCrypto{}, Cache: e.cache, Evidence: pgevidence.NewLog(),
 		Outbox: postgres.NewOutbox(), Writes: e.writes, Lease: 10 * time.Second, FileMaxBytes: 1 << 30,
 		Artifacts: svcseal.NewArtifacts(pgseal.NewStore(pool), e.objects, openCrypto{}, pgevidence.NewLog()),
-	})
+	}
+	e.svc = svcauth.New(e.deps)
 }
 
 func (e *reviewEnv) recordVersion(t *testing.T) int64 {
@@ -148,4 +151,180 @@ func TestAlignmentPass(t *testing.T) {
 	d, err := e.reads.Deliverable(e.ctx, e.id, e.tender, e.deliverable)
 	require.NoError(t, err)
 	assert.Equal(t, authoring.DeliverableInPreparation, d.State)
+}
+
+func TestForceBackFailsWholeOnAnyDependencyFailure(t *testing.T) {
+	e := newReviewEnv(t)
+	e.prepared(t)
+	tenant := e.id.TenantID
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	f := newArmedFaults(t)
+	svc := e.failing(f)
+
+	var got svcauth.Forced
+	failed := sweepInSubtest(t, "force-back", f, tenant, func(attempt int) error {
+		var err error
+		got, _, err = svc.ForceBack(e.ctx, e.id, &write.Key{Value: fmt.Sprintf("fb-%d", attempt), Fingerprint: "f"}, e.tender, e.deliverable, "Scope was wrong.", e.recordVersion(t), false)
+		return err
+	})
+	for _, call := range []string{"Store.StageWorkflow", "Steps.InstanceView", "Crypto.Encrypt", "Steps.ForceBack", "Store.LockSections", "Store.MoveSection", "Artifacts.Void", "Evidence.Append"} {
+		assert.Contains(t, failed, call)
+	}
+	assert.Equal(t, authoring.DeliverableInPreparation, got.State)
+
+	// The key answers again from the stored move, whose Deliverable is read back.
+	fr := newArmedFaults(t)
+	svcR := e.failing(fr)
+	failed = sweepInSubtest(t, "replay", fr, tenant, func(int) error {
+		_, replayed, err := svcR.ForceBack(e.ctx, e.id, &write.Key{Value: fmt.Sprintf("fb-%d", len(failed)+1), Fingerprint: "f"}, e.tender, e.deliverable, "Scope was wrong.", 1, false)
+		require.True(t, replayed || err != nil)
+		return err
+	})
+	assert.Contains(t, failed, "Reads.Deliverable")
+}
+
+func TestReopenFailsWholeAndRefusesWhenThePrepareStepIsNotLive(t *testing.T) {
+	e := newReviewEnv(t)
+	scope, version := e.prepared(t)
+	_, _, err := e.outcome(e.reviewer, "approve", scope, version, authoring.TierReview, true)
+	require.NoError(t, err)
+	d, err := e.reads.Deliverable(e.ctx, e.id, e.tender, e.deliverable)
+	require.NoError(t, err)
+	require.Equal(t, authoring.DeliverableApproved, d.State)
+	tenant := e.id.TenantID
+	f := newArmedFaults(t)
+	svc := e.failing(f)
+
+	// An engine that cannot take the move back answers REOPEN_NOT_POSSIBLE, with the engine's answer as the cause.
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Review", e.reviewer.UserID)}
+	refused := sweepRefusal(t, "not-live", f, tenant, "REOPEN_NOT_POSSIBLE", func(attempt int) error {
+		_, _, err := svc.ForceBack(e.ctx, e.id, &write.Key{Value: fmt.Sprintf("ro-nl-%d", attempt), Fingerprint: "f"}, e.tender, e.deliverable, "Reopen.", d.RecordVersion, true)
+		return err
+	})
+	assert.Contains(t, refused, "Steps.ForceBack")
+
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	var got svcauth.Forced
+	failed := sweepInSubtest(t, "reopen", f, tenant, func(attempt int) error {
+		var err error
+		got, _, err = svc.ForceBack(e.ctx, e.id, &write.Key{Value: fmt.Sprintf("ro-%d", attempt), Fingerprint: "f"}, e.tender, e.deliverable, "Reopen.", d.RecordVersion, true)
+		return err
+	})
+	assert.Contains(t, failed, "Steps.ForceBack")
+	assert.Equal(t, authoring.DeliverableInPreparation, got.State, "an Approved Deliverable reopens to preparation")
+}
+
+func TestForceBackToAnUnalignedStepFailsWholeOnAnyDependencyFailure(t *testing.T) {
+	e := newReviewEnv(t)
+	e.prepared(t)
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Elsewhere", e.preparator.UserID)}
+	f := newArmedFaults(t)
+	svc := e.failing(f)
+	failed := sweepRefusal(t, "misaligned", f, e.id.TenantID, "DELIVERABLE_STEP_MISALIGNED", func(attempt int) error {
+		_, _, err := svc.ForceBack(e.ctx, e.id, &write.Key{Value: fmt.Sprintf("fb-%d", attempt), Fingerprint: "f"}, e.tender, e.deliverable, "x", e.recordVersion(t), false)
+		return err
+	})
+	assert.Contains(t, failed, "Failures.Record", "the refusal keeps a terminal failure record")
+}
+
+func TestEngineAlignmentFailsWholeOnAnyDependencyFailure(t *testing.T) {
+	e := newReviewEnv(t)
+	e.prepared(t)
+	tenant := e.id.TenantID
+	f := newArmedFaults(t)
+	svc := e.failing(f)
+	align := func(live ...string) func(int) error {
+		return func(int) error {
+			return e.deps.Tx.RunInTx(e.ctx, func(ctx context.Context) error {
+				return svc.AlignFromEngine(ctx, tenant, e.tender, e.stage, live, uuid.Nil)
+			})
+		}
+	}
+	failed := sweepInSubtest(t, "open", f, tenant, align("Eng/Prep"))
+	for _, call := range []string{"Store.LockOpenDeliverablesOfStage", "Store.ApprovedDeliverablesOfStage", "Store.LockSections", "Store.MoveSection", "Artifacts.Void"} {
+		assert.Contains(t, failed, call)
+	}
+	d, err := e.reads.Deliverable(e.ctx, e.id, e.tender, e.deliverable)
+	require.NoError(t, err)
+	assert.Equal(t, authoring.DeliverableInPreparation, d.State)
+
+	// An Approved Deliverable is aligned from the Approved set as well.
+	a2 := newReviewEnv(t)
+	scope2, version2 := a2.prepared(t)
+	_, _, err = a2.outcome(a2.reviewer, "approve", scope2, version2, authoring.TierReview, true)
+	require.NoError(t, err)
+	f2 := newArmedFaults(t)
+	svc2 := a2.failing(f2)
+	failed = sweepInSubtest(t, "approved", f2, a2.id.TenantID, func(int) error {
+		return a2.deps.Tx.RunInTx(a2.ctx, func(ctx context.Context) error {
+			return svc2.AlignFromEngine(ctx, a2.id.TenantID, a2.tender, a2.stage, []string{"Eng/Prep"}, uuid.Nil)
+		})
+	})
+	assert.Contains(t, failed, "Store.ApprovedDeliverablesOfStage")
+	d, err = a2.reads.Deliverable(a2.ctx, a2.id, a2.tender, a2.deliverable)
+	require.NoError(t, err)
+	assert.Equal(t, authoring.DeliverableInPreparation, d.State)
+}
+
+// ownAlignment limits the claim of the alignment job to one tenant; the claim reads every tenant's rows.
+type ownAlignment struct {
+	portauth.Store
+	tenant uuid.UUID
+}
+
+func (o ownAlignment) ClaimAlignment(ctx context.Context, batch int, lease time.Duration) ([]portauth.Ref, error) {
+	refs, err := o.Store.ClaimAlignment(ctx, batch, lease)
+	var mine []portauth.Ref
+	for _, r := range refs {
+		if r.TenantID == o.tenant {
+			mine = append(mine, r)
+		}
+	}
+	return mine, err
+}
+
+func TestAlignmentPassFailsOnAnyDependencyFailure(t *testing.T) {
+	e := newReviewEnv(t)
+	e.prepared(t)
+	loop := tenantPool(t, postgres.RoleLoop)
+	store := pgauth.NewStore(loop)
+	e.engine.instanceLive = []string{"Eng/Prep"}
+	deps := svcauth.Deps{
+		Tx: postgres.NewTransactor(loop), Store: ownAlignment{Store: store, tenant: e.id.TenantID}, Reads: store,
+		Tenders: svclc.NewLockGate(pglc.NewStore(loop)), Engine: e.engine, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(),
+		Artifacts: svcseal.NewArtifacts(pgseal.NewStore(loop), nil, nil, pgevidence.NewLog()),
+	}
+	f := newArmedFaults(t)
+	// An instance that cannot be read leaves the Deliverable for the next run.
+	f.spare("Engine.Instance")
+	svc := svcauth.New(faultyAuthoringDeps(f, deps))
+	var aligned int
+	// The claim stamps the Deliverable with its lease, so the rows are not compared.
+	failed, answer := failEachCall(t, f, func(int) error {
+		var err error
+		aligned, err = svc.AlignmentPass(context.Background(), 50, 0)
+		return err
+	}, nil)
+	require.NoError(t, answer)
+	for _, call := range []string{"Store.ClaimAlignment", "Store.DeliverableByID", "Store.StageWorkflow", "Store.LockSections", "Evidence.Append"} {
+		assert.Contains(t, failed, call)
+	}
+	assert.Equal(t, 1, aligned)
+
+	e2 := newReviewEnv(t)
+	e2.prepared(t)
+	e2.engine.instanceLive = []string{"Eng/Prep"}
+	deps.Store = ownAlignment{Store: store, tenant: e2.id.TenantID}
+	deps.Engine = e2.engine
+	unread := newArmedFaults(t)
+	svcU := svcauth.New(faultyAuthoringDeps(unread, deps))
+	err := failNamedCallAs(t, unread, "Engine.Instance", false, func() error {
+		n, err := svcU.AlignmentPass(context.Background(), 50, 0)
+		assert.Zero(t, n)
+		return err
+	})
+	require.NoError(t, err, "an unreadable instance is no failure of the pass")
+	d, err := e2.reads.Deliverable(e2.ctx, e2.id, e2.tender, e2.deliverable)
+	require.NoError(t, err)
+	assert.Equal(t, authoring.DeliverableInReview, d.State, "and leaves the Deliverable as it was")
 }

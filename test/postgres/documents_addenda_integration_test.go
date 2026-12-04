@@ -4,6 +4,13 @@ package postgres_test
 
 import (
 	"context"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	"testing"
 	"time"
 
@@ -218,4 +225,139 @@ func TestSourceRemovedNotifiesTheCitingSections(t *testing.T) {
 		FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderSectionSourceRemoved'`, e.tender.String()).Scan(&section, &cause))
 	assert.Equal(t, scope.String(), section, "one notice per citing Section (§6.2.3.17)")
 	assert.Equal(t, "deleted", cause)
+}
+
+type addendaFixture struct {
+	*addendaEnv
+	add       *svcdoc.Addenda
+	confirmed documents.Version
+	tx        port.Transactor
+	docStore  *pgdoc.Store
+}
+
+// newAddendaFixture builds the Addenda service on dependencies that fail at the armed call, with one flagged version
+// whose confirmation moves the deadline.
+func newAddendaFixture(t *testing.T, f *armedFaults, wrap func(portdoc.AddendumStore) portdoc.AddendumStore) addendaFixture {
+	t.Helper()
+	e := newAddendaEnv(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	docStore := pgdoc.NewStore(pool)
+	tx := postgres.NewTransactor(pool)
+	c := f.ctrl
+	var addenda portdoc.AddendumStore = docStore
+	if wrap != nil {
+		addenda = wrap(docStore)
+	}
+	add := svcdoc.NewAddenda(
+		faulty[portlc.TenderAccess](f, "Tenders", lifecyclemocks.NewMockTenderAccess(c), svclc.NewGate(e.tenders)),
+		faulty[portdoc.Store](f, "Store", documentsmocks.NewMockStore(c), docStore),
+		faulty[portdoc.AddendumStore](f, "Addenda", documentsmocks.NewMockAddendumStore(c), addenda),
+		faulty[portdoc.KeyStore](f, "Keys", documentsmocks.NewMockKeyStore(c), portdoc.KeyStore(docStore)),
+		faulty[portlc.GenericStages](f, "Stages", lifecyclemocks.NewMockGenericStages(c), portlc.GenericStages(e.generic)),
+		faulty[portlc.KeyDates](f, "Dates", lifecyclemocks.NewMockKeyDates(c), portlc.KeyDates(svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()))),
+		faulty[port.EvidenceLog](f, "Evidence", mocks.NewMockEvidenceLog(c), pgevidence.NewLog()),
+		write.NewRunner(tx, pgidem.NewStore()))
+	confirmed := e.record(t, e.tender, "addendum.pdf", []byte("%PDF-1.7 a2"))
+	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET addendum_reasons = ARRAY['deadline_moved'] WHERE id = $1`, confirmed.ID)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET submission_deadline = now() + interval '30 days' WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	return addendaFixture{addendaEnv: e, add: add, confirmed: confirmed, tx: tx, docStore: docStore}
+}
+
+func TestAddendumDecisionFailsWholeOnAnyDependencyFailure(t *testing.T) {
+	f := newArmedFaults(t)
+	x := newAddendaFixture(t, f, nil)
+	// The read of the version after the commit is covered by its own run below.
+	f.spare("Store.Get")
+	failed := failEveryDependency(t, f, x.id.TenantID, func(attempt int) error {
+		_, _, err := x.add.Decide(x.ctx, x.id, x.keyOf(attempt, "decide"), x.tender, x.confirmed.DocumentID, x.confirmed.ID, true, nil)
+		return err
+	})
+	for _, call := range []string{"Tenders.Load", "Stages.PlanGeneric", "Tenders.Lock", "Stages.InsertGeneric", "Addenda.DecideAddendum", "Evidence.Append",
+		"Dates.Confirmed"} {
+		assert.Contains(t, failed, call)
+	}
+	assert.Equal(t, 1, x.generic.starts, "only the run no failure reached started the Stage")
+	var material bool
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT addendum_material FROM document_version WHERE id = $1`, x.confirmed.ID).Scan(&material))
+	assert.True(t, material)
+}
+
+func TestAddendumDecisionReadsTheVersionBeforeAndAfter(t *testing.T) {
+	f := newArmedFaults(t)
+	decide := func(t *testing.T) func() error {
+		x := newAddendaFixture(t, f, nil)
+		return func() error {
+			_, _, err := x.add.Decide(x.ctx, x.id, x.keyOf(1, "decide"), x.tender, x.confirmed.DocumentID, x.confirmed.ID, true, nil)
+			return err
+		}
+	}
+	name, err := failCall(t, f, 2, 0, decide)
+	assert.Equal(t, "Store.Get", name, "the second call reads the flagged version")
+	assert.ErrorIs(t, err, f.err)
+	name, err = failCall(t, f, 0, 1, decide)
+	assert.Equal(t, "Store.Get", name, "the last call reads the decided version after the commit")
+	assert.ErrorIs(t, err, f.err)
+}
+
+// decidedFirst records a decision of another person just before the one under test writes its own.
+type decidedFirst struct {
+	portdoc.AddendumStore
+	by uuid.UUID
+}
+
+func (d decidedFirst) DecideAddendum(ctx context.Context, tenantID, tenderID, versionID uuid.UUID, material bool, _ uuid.UUID, stageID *uuid.UUID) (documents.Version, error) {
+	if _, err := d.AddendumStore.DecideAddendum(ctx, tenantID, tenderID, versionID, false, d.by, nil); err != nil {
+		return documents.Version{}, err
+	}
+	return d.AddendumStore.DecideAddendum(ctx, tenantID, tenderID, versionID, material, d.by, stageID)
+}
+
+func TestAddendumDecisionReplayAndRaces(t *testing.T) {
+	f := newArmedFaults(t)
+	x := newAddendaFixture(t, f, func(s portdoc.AddendumStore) portdoc.AddendumStore {
+		return decidedFirst{AddendumStore: s, by: uuid.New()}
+	})
+	v := x.confirmed
+
+	_, _, err := x.add.Decide(x.ctx, x.id, x.keyOf(1, "race"), x.tender, v.DocumentID, v.ID, true, nil)
+	assert.Equal(t, "ADDENDUM_ALREADY_DECIDED", codeName(t, err), "a decision another request recorded first is not overwritten (§7.2.13 step 10)")
+	var stages int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM stage WHERE tender_id = $1`, x.tender).Scan(&stages))
+	assert.Zero(t, stages, "and the Stage the refused confirmation inserted is rolled back")
+
+	plain := newAddendaFixture(t, f, nil)
+	key := plain.keyOf(1, "decide")
+	first, _, err := plain.add.Decide(plain.ctx, plain.id, key, plain.tender, plain.confirmed.DocumentID, plain.confirmed.ID, true, nil)
+	require.NoError(t, err)
+	again, _, err := plain.add.Decide(plain.ctx, plain.id, key, plain.tender, plain.confirmed.DocumentID, plain.confirmed.ID, true, nil)
+	require.NoError(t, err)
+	require.NotNil(t, first.StageID)
+	assert.Equal(t, first.StageID, again.StageID, "the same key answers the stored decision")
+	assert.Equal(t, 1, plain.generic.starts, "a replay starts nothing")
+	_, _, err = plain.add.Decide(plain.ctx, plain.id, &write.Key{Value: key.Value, Fingerprint: "another body"}, plain.tender,
+		plain.confirmed.DocumentID, plain.confirmed.ID, true, nil)
+	assert.Equal(t, "IDEMPOTENCY_KEY_REUSED", codeName(t, err), "a key used with another body is refused")
+}
+
+func TestLatestVersionFlagFailsWholeOnAnyDependencyFailure(t *testing.T) {
+	f := newArmedFaults(t)
+	x := newAddendaFixture(t, f, nil)
+	x.leaveReceived(t)
+	late := x.record(t, x.tender, "late.pdf", []byte("%PDF-1.7 late"))
+	tender, err := svclc.NewGate(x.tenders).Load(x.ctx, x.id, x.tender, access.LevelView, false)
+	require.NoError(t, err)
+
+	failed := failEveryDependency(t, f, x.id.TenantID, func(int) error {
+		return x.tx.RunInTx(x.ctx, func(ctx context.Context) error {
+			return x.add.FlagLatest(ctx, x.id, tender, documents.ReasonRegimeChanged)
+		})
+	})
+	for _, call := range []string{"Addenda.LatestSinceReceived", "Keys.FlagAddendum", "Evidence.Append"} {
+		assert.Contains(t, failed, call)
+	}
+	var reasons []string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT addendum_reasons FROM document_version WHERE id = $1`, late.ID).Scan(&reasons))
+	assert.Equal(t, []string{"regime_or_structure_changed"}, reasons, "the run no failure flagged the latest version")
 }

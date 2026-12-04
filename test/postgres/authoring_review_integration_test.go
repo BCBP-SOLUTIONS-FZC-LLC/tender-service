@@ -4,7 +4,11 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,13 +112,14 @@ func newReviewEnv(t *testing.T) *reviewEnv {
 	t.Helper()
 	e := newAuthoringEnv(t)
 	pool := tenantPool(t, postgres.RoleApp)
-	e.svc = svcauth.New(svcauth.Deps{
+	e.deps = svcauth.Deps{
 		Tx: postgres.NewTransactor(pool), Store: e.store, Reads: e.store, Tenders: svclc.NewGate(e.tenders), Engine: e.engine,
 		Steps: e.engine, Failures: svclc.NewRecorder(pglc.NewStore(pool), pgevidence.NewLog(), "authoring"), Grants: e.grants,
 		Profiles: e.profiles, Objects: e.objects, Crypto: openCrypto{}, Cache: e.cache, Evidence: pgevidence.NewLog(),
 		Outbox: postgres.NewOutbox(), Writes: e.writes, Lease: 10 * time.Second, FileMaxBytes: 1 << 30,
 		Artifacts: svcseal.NewArtifacts(pgseal.NewStore(pool), e.objects, openCrypto{}, pgevidence.NewLog()),
-	})
+	}
+	e.svc = svcauth.New(e.deps)
 	return &reviewEnv{
 		authoringEnv: e,
 		reviewer:     identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{engDept: identity.LevelReviewer}},
@@ -255,4 +260,196 @@ func TestApproveNodeRendersAndAReturnVoids(t *testing.T) {
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM artifact WHERE id = $1`, *res.ArtifactID).Scan(&state))
 	assert.Equal(t, "voided", state, "a return voids the rendered artifact")
 	assert.Contains(t, entryTypes(t, e.tender), "ArtifactVoided")
+}
+
+// state names the engine fake's open and completed tasks, to tell whether a step action reached it.
+func (e *fakeEngine) state() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	ids := make([]string, 0, len(e.steps)+len(e.completed))
+	for _, s := range e.steps {
+		ids = append(ids, "open:"+s.ID.String())
+	}
+	for id := range e.completed {
+		ids = append(ids, "done:"+id.String())
+	}
+	slices.Sort(ids)
+	return strings.Join(ids, ",")
+}
+
+// checkpoint records the engine fake's open and completed tasks and returns the function that puts them back.
+func (e *fakeEngine) checkpoint() func() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	steps, completed := slices.Clone(e.steps), maps.Clone(e.completed)
+	return func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.steps, e.completed = slices.Clone(steps), maps.Clone(completed)
+	}
+}
+
+// failEveryStepCall is failEveryDependency for an operation that moves a workflow task. A failure before the engine moved
+// the task leaves every row as it was. A failure after it rolls the transaction back and records the unapplied step
+// (§7.3.1 rule 11): one terminal failure and its log entries are all that is written then.
+func (e *reviewEnv) failEveryStepCall(t *testing.T, f *armedFaults, name string, op func(attempt int) error) []string {
+	t.Helper()
+	restore := e.engine.checkpoint()
+	var failed []string
+	t.Run(name, func(t *testing.T) {
+		tenant := e.id.TenantID
+		before := tenantRows(t, tenant)
+		engineBefore := e.engine.state()
+		for call := 1; call <= 300; call++ {
+			f.arm(call)
+			err := op(call)
+			failedCall, fired := f.result()
+			f.arm(0)
+			if !fired {
+				require.NoError(t, err, "no call was failed, so the operation completes")
+				return
+			}
+			failed = append(failed, failedCall)
+			require.Error(t, err, "a failed %s must refuse the operation", failedCall)
+			assert.ErrorIs(t, err, f.err, "a failed %s is the cause", failedCall)
+			// A failed read-back of the task or of the instance is no unapplied step: the retry reads it back (§7.3.1 rule 8).
+			moved := e.engine.state() != engineBefore && failedCall != "Steps.Task" && failedCall != "Steps.InstanceView"
+			restore()
+			var failures int
+			require.NoError(t, digestConn(t).QueryRow(context.Background(), `SELECT count(*) FROM terminal_failure WHERE tenant_id = $1`, tenant).Scan(&failures))
+			after := tenantRows(t, tenant)
+			logged := map[string]bool{"terminal_failure": true, "evidence_log": true, "chain_head": true, "evidence_entry_text": true, "outbox_events": true}
+			for table, digest := range before {
+				if moved && logged[table] {
+					continue
+				}
+				assert.Equal(t, digest, after[table], "a failed %s leaves nothing written to %s", failedCall, table)
+			}
+			if moved {
+				assert.Equal(t, 1, failures, "a failed %s after the engine moved the step records it as unapplied", failedCall)
+				_, derr := digestConn(t).Exec(context.Background(), `DELETE FROM terminal_failure WHERE tenant_id = $1`, tenant)
+				require.NoError(t, derr)
+				before = tenantRows(t, tenant)
+			} else {
+				assert.Zero(t, failures, "a failed %s before the engine moved the step records nothing", failedCall)
+			}
+		}
+		require.Fail(t, "the operation made more than 300 dependency calls")
+	})
+	return failed
+}
+
+// approveNodeEnv is a review environment whose Deliverable has an approve node, so that a review renders the artifact.
+func newApproveNodeEnv(t *testing.T) *reviewEnv {
+	t.Helper()
+	e := newReviewEnv(t)
+	_, err := admin(t).Exec(context.Background(), `UPDATE deliverable SET approve_node_key = 'Eng/Approve' WHERE id = $1`, e.deliverable)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE section SET tiers = '{1,2,3}' WHERE deliverable_id = $1 AND skeleton_entry_key = 'scope'`, e.deliverable)
+	require.NoError(t, err)
+	return e
+}
+
+func TestSubmitForReviewFailsWholeOnAnyDependencyFailure(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		approve bool
+		state   authoring.DeliverableState
+		calls   []string
+	}{
+		{"to review", false, authoring.DeliverableInReview, []string{"Steps.CompleteTask", "Steps.Task", "Store.LockDeliverable", "Evidence.Append", "Outbox.Enqueue"}},
+		{"to approval", true, authoring.DeliverableAwaitingApproval, []string{"Artifacts.Render", "Artifacts.Record", "Objects.Get", "Crypto.Decrypt", "Reads.ContentVersionsByID"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newReviewEnv(t)
+			if c.approve {
+				e = newApproveNodeEnv(t)
+				_, err := admin(t).Exec(context.Background(), `UPDATE deliverable SET review_node_key = NULL WHERE id = $1`, e.deliverable)
+				require.NoError(t, err)
+				_, err = admin(t).Exec(context.Background(), `UPDATE section SET tiers = '{1,3}' WHERE deliverable_id = $1 AND skeleton_entry_key = 'scope'`, e.deliverable)
+				require.NoError(t, err)
+			}
+			scope := e.section(t, "scope")
+			_, _, err := e.submitDraft(t, scope, "Scope, with liquidated damages.", "s1")
+			require.NoError(t, err)
+			_, _, err = e.submitDraft(t, e.section(t, "method"), "Method.", "s2")
+			require.NoError(t, err)
+			next := "Eng/Review"
+			holder := e.reviewer.UserID
+			if c.approve {
+				next, holder = "Eng/Approve", e.approver.UserID
+			}
+			e.engine.afterComplete = []portlc.Step{e.step(next, holder)}
+			d, err := e.reads.Deliverable(e.ctx, e.id, e.tender, e.deliverable)
+			require.NoError(t, err)
+			f := newArmedFaults(t)
+			svc := e.failing(f)
+
+			var moved svcauth.Moved
+			failed := e.failEveryStepCall(t, f, "submit", func(attempt int) error {
+				var err error
+				moved, _, err = svc.SubmitForReview(e.ctx, e.preparator, &write.Key{Value: fmt.Sprintf("review-%d", attempt), Fingerprint: "r"}, e.tender,
+					e.deliverable, d.RecordVersion)
+				return err
+			})
+			for _, call := range c.calls {
+				assert.Contains(t, failed, call)
+			}
+			assert.Equal(t, c.state, moved.State)
+			assert.Equal(t, c.approve, moved.ArtifactID != nil)
+		})
+	}
+}
+
+func TestSubmitForReviewReplaysAndRefuses(t *testing.T) {
+	e := newReviewEnv(t)
+	scope, _ := e.prepared(t)
+	var recordVersion int64
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT record_version FROM deliverable WHERE id = $1`, e.deliverable).Scan(&recordVersion))
+	require.NotZero(t, scope)
+
+	// The key of the submission in prepared answers with the Deliverable as it is now.
+	f := newArmedFaults(t)
+	svc := e.failing(f)
+	var moved svcauth.Moved
+	var replayed bool
+	failed := sweepInSubtest(t, "replay", f, e.id.TenantID, func(int) error {
+		var err error
+		moved, replayed, err = svc.SubmitForReview(e.ctx, e.preparator, &write.Key{Value: "review", Fingerprint: "r"}, e.tender, e.deliverable, recordVersion)
+		return err
+	})
+	assert.Contains(t, failed, "Reads.Deliverable")
+	assert.True(t, replayed)
+	assert.Equal(t, authoring.DeliverableInReview, moved.State)
+}
+
+func TestStepErrorsMapToTheirCodes(t *testing.T) {
+	e := newReviewEnv(t)
+	scope, version := e.prepared(t)
+	e.engine.steps = append(e.engine.steps, e.step("Eng/Review", e.reviewer.UserID))
+	for _, c := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"not the holder", &portlc.EngineError{Kind: portlc.EngineForbidden, Code: "NOT_ASSIGNEE"}, "NOT_STEP_HOLDER"},
+		{"conflict", &portlc.EngineError{Kind: portlc.EngineInvalidState, Code: "RECORD_VERSION_CONFLICT"}, "WORKFLOW_STEP_CONFLICT"},
+		{"missing task", &portlc.EngineError{Kind: portlc.EngineRefused, Code: "TASK_NOT_FOUND"}, "STEP_NOT_FOUND"},
+		{"service rights", &portlc.EngineError{Kind: portlc.EngineForbidden, Code: "FORBIDDEN"}, "INTERNAL_ERROR"},
+		{"unavailable", &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}, "WORKFLOW_ENGINE_UNAVAILABLE"},
+		{"not an engine error", errors.New("connection reset"), "WORKFLOW_ENGINE_UNAVAILABLE"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e.engine.completeErr = c.err
+			_, _, err := e.outcome(e.reviewer, "approve-"+c.name, scope, version, authoring.TierReview, true)
+			assert.Equal(t, c.want, codeName(t, err))
+			var failures int
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM terminal_failure WHERE tenant_id = $1`, e.id.TenantID).Scan(&failures))
+			assert.Zero(t, failures, "a task the engine did not move is no unapplied step")
+		})
+	}
+	e.engine.completeErr = nil
+	e.engine.completeAs = new(uuid.New())
+	_, _, err := e.outcome(e.reviewer, "approve-by-another", scope, version, authoring.TierReview, true)
+	assert.Equal(t, "WORKFLOW_STEP_CONFLICT", codeName(t, err), "a task the engine shows completed by someone else is no completion of the caller's")
 }
