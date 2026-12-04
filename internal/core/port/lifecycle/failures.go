@@ -16,3 +16,9 @@ type FailureStore interface {
 	RestrictedTenders(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error)
 	RearmStageCall(ctx context.Context, tenantID, stageID uuid.UUID) error
 }
+
+// DecisionStepReplay makes the one attempt at a sealed decision's step completion that a Tender Admin's replay of its
+// terminal failure asks for (§7.4.9 step 10). It runs before the replay's transaction, because it calls the engine.
+type DecisionStepReplay interface {
+	ReplayStep(ctx context.Context, tenantID, decisionID uuid.UUID) error
+}

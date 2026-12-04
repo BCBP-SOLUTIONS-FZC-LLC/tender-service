@@ -86,6 +86,42 @@ func (q *Queries) CancelDecisionByAuthor(ctx context.Context, arg CancelDecision
 	return i, err
 }
 
+const claimDecisionSteps = `-- name: ClaimDecisionSteps :many
+SELECT tenant_id::uuid AS tenant_id, decision_id::uuid AS decision_id
+FROM claim_decision_steps($1::int, make_interval(secs => $2::int))
+`
+
+type ClaimDecisionStepsParams struct {
+	Batch        int32 `db:"batch"`
+	LeaseSeconds int32 `db:"lease_seconds"`
+}
+
+type ClaimDecisionStepsRow struct {
+	TenantID   uuid.UUID `db:"tenant_id"`
+	DecisionID uuid.UUID `db:"decision_id"`
+}
+
+// The decision step job's claim (§7.4.9 step 8): sealed decisions older than 30 seconds with no completion time and no terminal failure.
+func (q *Queries) ClaimDecisionSteps(ctx context.Context, arg ClaimDecisionStepsParams) ([]ClaimDecisionStepsRow, error) {
+	rows, err := q.db.Query(ctx, claimDecisionSteps, arg.Batch, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimDecisionStepsRow{}
+	for rows.Next() {
+		var i ClaimDecisionStepsRow
+		if err := rows.Scan(&i.TenantID, &i.DecisionID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const countDecisionsWaitingOnMe = `-- name: CountDecisionsWaitingOnMe :one
 SELECT count(*) AS waiting
 FROM decision_approval da

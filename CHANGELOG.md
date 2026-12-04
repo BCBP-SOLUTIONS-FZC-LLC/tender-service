@@ -82,3 +82,6 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - the sealed record: canonical JSON of the artifact hashes, external inputs, open gaps, unresolved Register items, issuer and proof of delivery, signed and timestamped, encrypted under a transit data key and put once under a compliance-mode lock until `ARTIFACT_LOCK_YEARS` after the sent time; a repeat after a lost lease reuses the stored object;
   - a main offer moves the Active Tender to Submitted and the bid preparation Stage to submitted (the second envelope of a two-envelope pair moves them); an expression of interest and a prequalification move their Stage; a clarification issues the Drafted Register items it names;
   - a phase 1 main offer names no submission package, so the check that tied the package to the offer kinds now allows a package on an offer kind only.
+- Sealing jobs, the decision step job:
+  - the claim of sealed decisions older than 30 seconds with no completed step, the completion with the decider's identity, and the terminal failure `RETRY_WINDOW_ELAPSED` 24 hours after the seal;
+  - a Tender Admin's replay of a `decision_step_completion` failure makes one attempt before it resolves the record, and a replay that leaves the step open writes a new `STEP_FAILED` record.

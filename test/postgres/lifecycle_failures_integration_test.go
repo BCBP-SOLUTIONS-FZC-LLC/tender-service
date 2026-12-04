@@ -23,6 +23,7 @@ import (
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -104,6 +105,57 @@ func TestTerminalFailureReplayAndDismiss(t *testing.T) {
 	require.NoError(t, admin(t).QueryRow(context.Background(),
 		`SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'TerminalFailureResolved'`, tender).Scan(&entries))
 	assert.Equal(t, 3, entries)
+}
+
+// refusedDecisionStep leaves a decision whose step completion the engine refused, so the job wrote its terminal failure.
+func refusedDecisionStep(t *testing.T) (*decisionEnv, svcseal.Decision, portlc.Step) {
+	t.Helper()
+	e := newDecisionEnv(t, "")
+	d, step := unconfirmedDecision(t, e, time.Minute)
+	e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineInvalidState, Code: "INVALID_TASK_STATE"}
+	_, err := decisionStepJob(t, e).StepsPass(context.Background(), 100, time.Minute)
+	require.NoError(t, err)
+	require.Equal(t, []string{"INVALID_TASK_STATE"}, stepFailures(t, e.tender))
+	return e, d, step
+}
+
+func TestReplayOfADecisionStepFailureCompletesTheStepOnce(t *testing.T) {
+	e, d, step := refusedDecisionStep(t)
+	e.engine.completeErr = nil
+	svc, _, _ := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	svc.WithDecisionSteps(e.svc)
+
+	got, _, err := svc.Replay(e.ctx, e.id, &write.Key{Value: "replay-up", Fingerprint: "u"}, decisionFailureID(t, d.ID), nil)
+	require.NoError(t, err)
+	assert.Equal(t, lifecycle.ResolutionReplayed, *got.Resolution)
+	assert.Equal(t, e.id.UserID, e.engine.completed[step.ID], "the replay runs the completion once with the decider's identity (§7.4.9 step 10)")
+	done, err := e.svc.Get(e.ctx, e.id, e.tender, d.ID)
+	require.NoError(t, err)
+	assert.NotNil(t, done.StepCompletedAt)
+	assert.Len(t, stepFailures(t, e.tender), 1, "a completed step writes no new record")
+}
+
+func TestReplayOfADecisionStepFailureThatLeavesTheStepOpenWritesANewRecord(t *testing.T) {
+	e, d, step := refusedDecisionStep(t)
+	e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+	svc, _, _ := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	svc.WithDecisionSteps(e.svc)
+
+	got, _, err := svc.Replay(e.ctx, e.id, &write.Key{Value: "replay-down", Fingerprint: "d"}, decisionFailureID(t, d.ID), nil)
+	require.NoError(t, err)
+	assert.Equal(t, lifecycle.ResolutionReplayed, *got.Resolution)
+	assert.ElementsMatch(t, []string{"INVALID_TASK_STATE", "STEP_FAILED"}, stepFailures(t, e.tender),
+		"a replay that fails again writes a new record and leaves the old one resolved (§7.1.30 step 6)")
+	assert.NotContains(t, e.engine.completed, step.ID)
+}
+
+func decisionFailureID(t *testing.T, decision uuid.UUID) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT id FROM terminal_failure WHERE subject_id = $1 AND operation = 'decision_step_completion' AND resolved_at IS NULL ORDER BY created_at, id LIMIT 1`,
+		decision).Scan(&id))
+	return id
 }
 
 func TestTerminalFailureOfARestrictedTenderNeedsAGrant(t *testing.T) {

@@ -260,6 +260,21 @@ func (mr *MockDecisionStoreMockRecorder) CancelOnClose(ctx, tenantID, tenderID, 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CancelOnClose", reflect.TypeOf((*MockDecisionStore)(nil).CancelOnClose), ctx, tenantID, tenderID, at)
 }
 
+// ClaimStepRetries mocks base method.
+func (m *MockDecisionStore) ClaimStepRetries(ctx context.Context, lease time.Duration, batch int) ([]sealing0.DecisionRef, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClaimStepRetries", ctx, lease, batch)
+	ret0, _ := ret[0].([]sealing0.DecisionRef)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClaimStepRetries indicates an expected call of ClaimStepRetries.
+func (mr *MockDecisionStoreMockRecorder) ClaimStepRetries(ctx, lease, batch any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimStepRetries", reflect.TypeOf((*MockDecisionStore)(nil).ClaimStepRetries), ctx, lease, batch)
+}
+
 // CountWaitingOnMe mocks base method.
 func (m *MockDecisionStore) CountWaitingOnMe(ctx context.Context, tenantID uuid.UUID, roles []string, departments map[uuid.UUID]string) (int, error) {
 	m.ctrl.T.Helper()

@@ -40,6 +40,7 @@ type Failures struct {
 	evidence   port.EvidenceLog
 	crypto     port.Encrypter
 	extraction portlc.ExtractionTrigger
+	steps      portlc.DecisionStepReplay
 	now        func() time.Time
 	newID      func() uuid.UUID
 }
@@ -113,8 +114,14 @@ func (s *Failures) Dismiss(ctx context.Context, id identity.Identity, key *write
 func (s *Failures) resolve(ctx context.Context, id identity.Identity, key *write.Key, failureID uuid.UUID, note *string,
 	resolution string,
 ) (FailureDetail, bool, error) {
-	if _, err := s.visible(ctx, id, failureID); err != nil {
+	visible, err := s.visible(ctx, id, failureID)
+	if err != nil {
 		return FailureDetail{}, false, err
+	}
+	if resolution == lifecycle.ResolutionReplayed {
+		if err := s.replayDecisionStep(ctx, visible); err != nil {
+			return FailureDetail{}, false, err
+		}
 	}
 	entryID := s.newID()
 	var fields map[string]string
@@ -180,6 +187,20 @@ func (s *Failures) lockFailure(ctx context.Context, tenantID, failureID uuid.UUI
 	return f, err
 }
 
+func (s *Failures) WithDecisionSteps(r portlc.DecisionStepReplay) *Failures {
+	s.steps = r
+	return s
+}
+
+// replayDecisionStep runs the attempt of §7.4.9 step 10 before the replay's transaction. A record already resolved
+// is left to the transaction, which refuses it.
+func (s *Failures) replayDecisionStep(ctx context.Context, f lifecycle.Failure) error {
+	if f.Operation != lifecycle.OpDecisionStep || f.SubjectID == nil || f.ResolvedAt != nil || s.steps == nil {
+		return nil
+	}
+	return s.steps.ReplayStep(ctx, f.TenantID, *f.SubjectID)
+}
+
 func (s *Failures) WithExtractions(x portlc.ExtractionTrigger) *Failures {
 	s.extraction = x
 	return s
@@ -191,6 +212,8 @@ func (s *Failures) replay(ctx context.Context, f lifecycle.Failure) error {
 	switch {
 	case f.Operation == lifecycle.OpKTIExtraction && f.TenderID != nil && s.extraction != nil:
 		return s.extraction.Ask(ctx, f.TenantID, *f.TenderID)
+	case f.Operation == lifecycle.OpDecisionStep && s.steps != nil:
+		return nil
 	case !lifecycle.StageOperation(f.Operation) || f.SubjectID == nil:
 		return errcode.New(errcode.ReplayNotSupported, "")
 	}

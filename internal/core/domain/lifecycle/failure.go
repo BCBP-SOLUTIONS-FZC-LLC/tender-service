@@ -41,6 +41,9 @@ type FailureFilter struct {
 // OpKTIExtraction is the operation of a failed or unanswered Key Tender Information extraction (§7.2.18).
 const OpKTIExtraction = "kti_extraction"
 
+// OpDecisionStep is the operation of a sealed decision whose workflow step could not be completed (§7.4.9 step 6).
+const OpDecisionStep = "decision_step_completion"
+
 func StageOperation(op string) bool {
 	switch op {
 	case "stage_start", "stage_pause", "stage_resume", "stage_cancel", "stage_base_date":

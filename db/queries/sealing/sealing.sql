@@ -154,6 +154,11 @@ UPDATE decision_record
 SET step_task_id = sqlc.arg(step_task_id)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = 'sealed' AND step_completed_at IS NULL AND step_task_id IS NULL;
 
+-- name: ClaimDecisionSteps :many
+-- The decision step job's claim (§7.4.9 step 8): sealed decisions older than 30 seconds with no completion time and no terminal failure.
+SELECT tenant_id::uuid AS tenant_id, decision_id::uuid AS decision_id
+FROM claim_decision_steps(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
+
 -- name: ListDecisionsPendingStepCompletion :many
 -- The claim of the decision step job, run inside the job claim function across tenants. A decision that already has a terminal-failure record is
 -- skipped. A decision older than the retry window is reported as a terminal failure by the caller.
