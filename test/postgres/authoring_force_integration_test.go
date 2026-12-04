@@ -135,9 +135,19 @@ func TestEngineForceBackAlignsTheDeliverables(t *testing.T) {
 	require.NoError(t, err, "an aligned Deliverable changes nothing")
 }
 
+// leaseAlignmentsAwayFrom leases every other tenant's Deliverables away from the alignment job for the hour, with the
+// database's clock. The claim takes a batch across tenants, so rows earlier tests left behind could fill it.
+func leaseAlignmentsAwayFrom(t *testing.T, tenant uuid.UUID) {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `UPDATE deliverable SET alignment_lease_until = now() + interval '1 hour'
+		WHERE tenant_id <> $1 AND (alignment_lease_until IS NULL OR alignment_lease_until <= now())`, tenant)
+	require.NoError(t, err)
+}
+
 func TestAlignmentPass(t *testing.T) {
 	e := newReviewEnv(t)
 	e.prepared(t)
+	leaseAlignmentsAwayFrom(t, e.id.TenantID)
 	loop := tenantPool(t, postgres.RoleLoop)
 	store := pgauth.NewStore(loop)
 	e.engine.instanceLive = []string{"Eng/Prep"}
@@ -286,6 +296,7 @@ func (o ownAlignment) ClaimAlignment(ctx context.Context, batch int, lease time.
 func TestAlignmentPassFailsOnAnyDependencyFailure(t *testing.T) {
 	e := newReviewEnv(t)
 	e.prepared(t)
+	leaseAlignmentsAwayFrom(t, e.id.TenantID)
 	loop := tenantPool(t, postgres.RoleLoop)
 	store := pgauth.NewStore(loop)
 	e.engine.instanceLive = []string{"Eng/Prep"}
@@ -313,6 +324,7 @@ func TestAlignmentPassFailsOnAnyDependencyFailure(t *testing.T) {
 
 	e2 := newReviewEnv(t)
 	e2.prepared(t)
+	leaseAlignmentsAwayFrom(t, e2.id.TenantID)
 	e2.engine.instanceLive = []string{"Eng/Prep"}
 	deps.Store = ownAlignment{Store: store, tenant: e2.id.TenantID}
 	deps.Engine = e2.engine
