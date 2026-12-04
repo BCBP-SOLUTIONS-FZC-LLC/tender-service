@@ -1,6 +1,11 @@
 -- 000001_initial: reverses the initial migration, last part first.
 SET lock_timeout = '5s';
 
+-- Counterparty response outside answer: reverses the column, its grant and its trigger.
+DROP TRIGGER IF EXISTS counterparty_response_immutable ON counterparty_response;
+DROP FUNCTION IF EXISTS counterparty_response_guard();
+ALTER TABLE IF EXISTS counterparty_response DROP COLUMN IF EXISTS workflow_completion;
+
 -- 000006_claim_grants: reverses the up migration.
 
 REVOKE UPDATE (job_lease_until) ON automation_run FROM tender_system;

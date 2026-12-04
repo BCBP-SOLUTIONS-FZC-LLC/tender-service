@@ -1,0 +1,112 @@
+package lifecycle
+
+import (
+	"context"
+	"slices"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+)
+
+var _ portlc.ResponseMoves = (*Tenders)(nil)
+
+// Cause of the moves a counterparty response makes, and the events of §6.2.4.6.
+const (
+	causeResponse = "counterparty_response"
+	eventWon      = "TenderWon"
+	eventLost     = "TenderLost"
+
+	responseAward         = "award"
+	responseQualification = "qualification_result"
+)
+
+// liveInstancePage bounds the Stages read for the outside answer; a Tender has a handful of live Stages.
+const liveInstancePage = 100
+
+// ApplyResponse makes the Tender and Stage moves of a counterparty response (§7.4.18 steps 7 to 9). The caller holds the
+// Tender row lock and has checked the Tender's state for the kind. A move to Lost cancels the other live Stages.
+func (s *Tenders) ApplyResponse(ctx context.Context, id identity.Identity, cur lifecycle.Tender, m portlc.ResponseMove) error {
+	facts := map[string]any{"response_id": m.ResponseID, "response_kind": m.Kind}
+	extra := map[string]any{"response_id": m.ResponseID}
+	favourable := m.Favourable != nil && *m.Favourable
+	switch {
+	case m.Kind == responseQualification && favourable:
+		return s.moveLiveStageFrom(ctx, id, cur, "prequalification", []string{"in_progress", "submitted"}, "qualified", facts)
+	case m.Kind == responseQualification:
+		extra["response_kind"] = m.Kind
+		return s.responseLost(ctx, id, cur, "prequalification", []string{"in_progress", "submitted"}, "not_qualified", facts, extra)
+	case m.Kind == responseAward && favourable && cur.State == lifecycle.StateSubmitted:
+		after, err := s.store.Move(ctx, id.TenantID, cur.ID, cur.State, lifecycle.StateWon)
+		if err != nil {
+			return err
+		}
+		if err := s.decisionMoved(ctx, id, cur, after, causeResponse, facts, eventWon, extra); err != nil {
+			return err
+		}
+		return s.moveLiveStageFrom(ctx, id, cur, "post_bid_award", []string{"in_progress"}, "awarded", facts)
+	case m.Kind == responseAward && !favourable:
+		extra["response_kind"] = m.Kind
+		return s.responseLost(ctx, id, cur, "post_bid_award", []string{"in_progress"}, "not_awarded", facts, extra)
+	}
+	return nil
+}
+
+// responseLost moves the Tender to Lost with the closed-state effects of §7.1.13, moving the response's own Stage as
+// stageType and to say before the others are cancelled.
+func (s *Tenders) responseLost(ctx context.Context, id identity.Identity, cur lifecycle.Tender, stageType string, from []string, to string,
+	facts, extra map[string]any,
+) error {
+	after, _, err := s.close(ctx, id, cur, lifecycle.StateLost, nil, func(st lifecycle.LiveStage) (string, string, bool) {
+		if st.Type == stageType && slices.Contains(from, st.State) {
+			return to, causeResponse, true
+		}
+		return "cancelled", lifecycle.CauseTenderClosed, true
+	})
+	if err != nil {
+		return err
+	}
+	return s.decisionMoved(ctx, id, cur, after, causeResponse, facts, eventLost, extra)
+}
+
+// moveLiveStageFrom moves the Tender's live Stage of the type out of one of the states, when it has one.
+func (s *Tenders) moveLiveStageFrom(ctx context.Context, id identity.Identity, cur lifecycle.Tender, stageType string, from []string,
+	to string, facts map[string]any,
+) error {
+	live, err := s.store.LockLiveStages(ctx, id.TenantID, cur.ID)
+	if err != nil {
+		return err
+	}
+	for _, st := range live {
+		if st.Type != stageType || !slices.Contains(from, st.State) {
+			continue
+		}
+		if err := s.store.MoveStage(ctx, id.TenantID, st.ID, st.State, to); err != nil {
+			return err
+		}
+		moved := lifecycle.StageMovedFacts(st, to, causeResponse)
+		for k, v := range facts {
+			moved[k] = v
+		}
+		_, err := s.appendFact(ctx, id, cur.ID, lifecycle.EntryStageMoved, moved)
+		return err
+	}
+	return nil
+}
+
+// LiveInstances lists the engine instances of the Tender's live Stages, for the outside answer (§7.4.18 step 12).
+func (s *Tenders) LiveInstances(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error) {
+	stages, err := s.store.Stages(ctx, tenantID, tenderID, true, nil, liveInstancePage)
+	if err != nil {
+		return nil, err
+	}
+	var out []uuid.UUID
+	for _, st := range stages {
+		if st.InstanceID != nil && st.EngineEndedAt == nil {
+			out = append(out, *st.InstanceID)
+		}
+	}
+	return out, nil
+}

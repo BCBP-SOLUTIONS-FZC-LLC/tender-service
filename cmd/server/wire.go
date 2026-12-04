@@ -143,6 +143,11 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	})
 	tenders.WithDecisions(decisions)
 	lifecycle.Reject = decisions.Reject
+	responses := svcseal.NewResponses(svcseal.ResponseDeps{
+		Tx: tx, Store: pgseal.NewStore(pool), Refs: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), Moves: tenders, Reader: client,
+		Engine: client, Profiles: profiles, Failures: svclc.NewRecorder(store, log, "counterparty_response"), Crypto: crypto, Evidence: log,
+		Outbox: postgres.NewOutbox(), Writes: writes, Log: logger,
+	})
 	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs), authoringhttp.Routes(authoring),
-		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions})), nil
+		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions, Responses: responses})), nil
 }

@@ -2275,6 +2275,7 @@ type CounterpartyResponse struct {
 	SupersedesResponseID pgtype.UUID     `db:"supersedes_response_id"`
 	Protected            pgtype.Text     `db:"protected"`
 	CreatedAt            time.Time       `db:"created_at"`
+	WorkflowCompletion   pgtype.Text     `db:"workflow_completion"`
 }
 
 type DecisionApproval struct {

@@ -48,12 +48,13 @@ func init() {
 		"client_reference_sha256", "reissues_tender_id", "received_at")
 	evidence.RegisterShape(EntryTenderUpdated, "tender_id", "fields", "record_version")
 	evidence.RegisterShape(EntryTenderMoved, "tender_id", "from_state", "to_state", "cause", "text_sha256",
-		"at_counterparty_request", "document_version_id", "decision_id", "decision_kind")
+		"at_counterparty_request", "document_version_id", "decision_id", "decision_kind", "response_id", "response_kind", "submission_id",
+		"submission_kind")
 	evidence.RegisterShape(EntryClassified, "axis", "previous", "value", "kind", "note_sha256")
 	evidence.RegisterShape(EntryStageStarted, "stage_id", "tender_id", "stage_type", "package_id", "workflow_id",
 		"workflow_version_id", "started_by", "cause")
 	evidence.RegisterShape(EntryStageMoved, "stage_id", "tender_id", "stage_type", "from_state", "to_state", "cause", "decision_id",
-		"decision_kind")
+		"decision_kind", "response_id", "response_kind", "submission_id", "submission_kind")
 	evidence.RegisterShape(EntryStageCancelled, "stage_id", "tender_id", "stage_type", "from_state", "cause", "text_sha256")
 	evidence.RegisterShape(EntryStartRefused, "stage_id", "tender_id", "stage_type", "error_code", "attempts")
 	evidence.RegisterShape(EntryGrantRequested, "tender_id", "user_id", "access_level", "expires_at", "text_sha256")

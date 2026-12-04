@@ -27,8 +27,12 @@ type body struct {
 	ExtractionSchemas map[string]Schema `json:"extraction_schemas"`
 	FactKeys          json.RawMessage   `json:"fact_keys"`
 	IntakeFlow        struct {
-		StageTypes map[string]StageType `json:"stage_types"`
+		StageTypes    map[string]StageType `json:"stage_types"`
+		ResponseNodes map[string]string    `json:"response_nodes"`
 	} `json:"intake_flow"`
+	Compliance struct {
+		RiskRules *RiskRules `json:"risk_rules"`
+	} `json:"compliance"`
 	OutlineSkeletons map[string]Skeleton   `json:"outline_skeletons"`
 	RequiredFacts    map[string][]string   `json:"required_facts"`
 	Approvals        map[string][]Approver `json:"approvals"`

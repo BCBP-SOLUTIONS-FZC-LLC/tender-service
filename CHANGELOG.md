@@ -54,3 +54,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - Go 1.27, for the patched BER parser of the CMS and timestamp libraries.
 - Inbound handlers gain an after-commit step: a task reassigned on a restricted Tender and a revoked member's open tasks publish `TenderGrantRequired`, and `MembershipRevoked` removes the user from live Automation run recipients;
   - database triggers for the two-person rule and for the comment, Automation run and addendum assessment machines.
+- Sealing and Decisions, counterparty responses:
+  - recording, correction, list and read of counterparty responses, whose award and qualification results move the Tender (Won or Lost) and its Stages through the lifecycle module;
+  - the outside answer: the receive node that the Domain Profile's `intake_flow.response_nodes` maps to the response kind is completed through the engine's node-complete route, and the result is stored in `counterparty_response.workflow_completion`, the one column of a response that changes after the commit;
+  - the terminal-failure record `response_receive_completion` for a refused or unavailable engine.
