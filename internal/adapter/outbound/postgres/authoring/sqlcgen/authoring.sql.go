@@ -316,6 +316,148 @@ func (q *Queries) ClaimAlignmentDeliverables(ctx context.Context, arg ClaimAlign
 	return items, nil
 }
 
+const claimRunsToCancel = `-- name: ClaimRunsToCancel :many
+SELECT tenant_id::uuid AS tenant_id, run_id::uuid AS run_id
+FROM claim_runs_to_cancel($1::int, make_interval(secs => $2::int))
+`
+
+type ClaimRunsToCancelParams struct {
+	Batch        int32 `db:"batch"`
+	LeaseSeconds int32 `db:"lease_seconds"`
+}
+
+type ClaimRunsToCancelRow struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	RunID    uuid.UUID `db:"run_id"`
+}
+
+func (q *Queries) ClaimRunsToCancel(ctx context.Context, arg ClaimRunsToCancelParams) ([]ClaimRunsToCancelRow, error) {
+	rows, err := q.db.Query(ctx, claimRunsToCancel, arg.Batch, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimRunsToCancelRow{}
+	for rows.Next() {
+		var i ClaimRunsToCancelRow
+		if err := rows.Scan(&i.TenantID, &i.RunID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const claimStartedRuns = `-- name: ClaimStartedRuns :many
+SELECT tenant_id::uuid AS tenant_id, run_id::uuid AS run_id
+FROM claim_started_runs(make_interval(secs => $1::int), $2::int, make_interval(secs => $3::int))
+`
+
+type ClaimStartedRunsParams struct {
+	OlderSeconds int32 `db:"older_seconds"`
+	Batch        int32 `db:"batch"`
+	LeaseSeconds int32 `db:"lease_seconds"`
+}
+
+type ClaimStartedRunsRow struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	RunID    uuid.UUID `db:"run_id"`
+}
+
+func (q *Queries) ClaimStartedRuns(ctx context.Context, arg ClaimStartedRunsParams) ([]ClaimStartedRunsRow, error) {
+	rows, err := q.db.Query(ctx, claimStartedRuns, arg.OlderSeconds, arg.Batch, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimStartedRunsRow{}
+	for rows.Next() {
+		var i ClaimStartedRunsRow
+		if err := rows.Scan(&i.TenantID, &i.RunID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const claimStartingRuns = `-- name: ClaimStartingRuns :many
+SELECT tenant_id::uuid AS tenant_id, run_id::uuid AS run_id
+FROM claim_starting_runs(make_interval(secs => $1::int), $2::int, make_interval(secs => $3::int))
+`
+
+type ClaimStartingRunsParams struct {
+	OlderSeconds int32 `db:"older_seconds"`
+	Batch        int32 `db:"batch"`
+	LeaseSeconds int32 `db:"lease_seconds"`
+}
+
+type ClaimStartingRunsRow struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	RunID    uuid.UUID `db:"run_id"`
+}
+
+func (q *Queries) ClaimStartingRuns(ctx context.Context, arg ClaimStartingRunsParams) ([]ClaimStartingRunsRow, error) {
+	rows, err := q.db.Query(ctx, claimStartingRuns, arg.OlderSeconds, arg.Batch, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimStartingRunsRow{}
+	for rows.Next() {
+		var i ClaimStartingRunsRow
+		if err := rows.Scan(&i.TenantID, &i.RunID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const claimUnappliedSteps = `-- name: ClaimUnappliedSteps :many
+SELECT tenant_id::uuid AS tenant_id, terminal_failure_id::uuid AS terminal_failure_id
+FROM claim_unapplied_steps($1::int, make_interval(secs => $2::int))
+`
+
+type ClaimUnappliedStepsParams struct {
+	Batch        int32 `db:"batch"`
+	LeaseSeconds int32 `db:"lease_seconds"`
+}
+
+type ClaimUnappliedStepsRow struct {
+	TenantID          uuid.UUID `db:"tenant_id"`
+	TerminalFailureID uuid.UUID `db:"terminal_failure_id"`
+}
+
+func (q *Queries) ClaimUnappliedSteps(ctx context.Context, arg ClaimUnappliedStepsParams) ([]ClaimUnappliedStepsRow, error) {
+	rows, err := q.db.Query(ctx, claimUnappliedSteps, arg.Batch, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimUnappliedStepsRow{}
+	for rows.Next() {
+		var i ClaimUnappliedStepsRow
+		if err := rows.Scan(&i.TenantID, &i.TerminalFailureID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const clarificationChain = `-- name: ClarificationChain :many
 WITH RECURSIVE up AS (
   SELECT c.id, c.parent_item_id FROM clarification_item c WHERE c.tenant_id = $1 AND c.id = $2
@@ -480,6 +622,32 @@ func (q *Queries) ContentVersionExistsForGeneration(ctx context.Context, arg Con
 	var i ContentVersionExistsForGenerationRow
 	err := row.Scan(&i.ID, &i.SectionID)
 	return i, err
+}
+
+const contentVersionOfGeneration = `-- name: ContentVersionOfGeneration :one
+SELECT EXISTS (
+  SELECT 1 FROM content_version WHERE tenant_id = $1 AND section_id = $2
+    AND generation_id = $3 AND generation_section_version IS NOT DISTINCT FROM $4::text
+)::boolean AS recorded
+`
+
+type ContentVersionOfGenerationParams struct {
+	TenantID                 uuid.UUID   `db:"tenant_id"`
+	SectionID                uuid.UUID   `db:"section_id"`
+	GenerationID             pgtype.Text `db:"generation_id"`
+	GenerationSectionVersion pgtype.Text `db:"generation_section_version"`
+}
+
+func (q *Queries) ContentVersionOfGeneration(ctx context.Context, arg ContentVersionOfGenerationParams) (bool, error) {
+	row := q.db.QueryRow(ctx, contentVersionOfGeneration,
+		arg.TenantID,
+		arg.SectionID,
+		arg.GenerationID,
+		arg.GenerationSectionVersion,
+	)
+	var recorded bool
+	err := row.Scan(&recorded)
+	return recorded, err
 }
 
 const countClarificationItemsOfTender = `-- name: CountClarificationItemsOfTender :one
@@ -849,7 +1017,7 @@ const endAutomationRun = `-- name: EndAutomationRun :one
 UPDATE automation_run
 SET ended_at = $1, end_reason = $2
 WHERE tenant_id = $3 AND id = $4 AND ended_at IS NULL
-RETURNING id, ended_at, end_reason, record_version
+RETURNING id, tenant_id, deliverable_id, generation_id, artefact_id, started_by_subject_id, starter_tenant_roles, starter_departments, plan, feature_flags, residency_mode, principal_id, recipients, auto_release_outline, outline_version, outline_released_by_subject_id, outline_released_at, outline_released_automatically, ended_at, job_lease_until, end_reason, record_version, created_at, updated_at
 `
 
 type EndAutomationRunParams struct {
@@ -859,28 +1027,101 @@ type EndAutomationRunParams struct {
 	RunID     uuid.UUID               `db:"run_id"`
 }
 
-type EndAutomationRunRow struct {
-	ID            uuid.UUID               `db:"id"`
-	EndedAt       pgtype.Timestamptz      `db:"ended_at"`
-	EndReason     NullAutomationEndReason `db:"end_reason"`
-	RecordVersion int64                   `db:"record_version"`
-}
-
-func (q *Queries) EndAutomationRun(ctx context.Context, arg EndAutomationRunParams) (EndAutomationRunRow, error) {
+func (q *Queries) EndAutomationRun(ctx context.Context, arg EndAutomationRunParams) (AutomationRun, error) {
 	row := q.db.QueryRow(ctx, endAutomationRun,
 		arg.EndedAt,
 		arg.EndReason,
 		arg.TenantID,
 		arg.RunID,
 	)
-	var i EndAutomationRunRow
+	var i AutomationRun
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
+		&i.DeliverableID,
+		&i.GenerationID,
+		&i.ArtefactID,
+		&i.StartedBySubjectID,
+		&i.StarterTenantRoles,
+		&i.StarterDepartments,
+		&i.Plan,
+		&i.FeatureFlags,
+		&i.ResidencyMode,
+		&i.PrincipalID,
+		&i.Recipients,
+		&i.AutoReleaseOutline,
+		&i.OutlineVersion,
+		&i.OutlineReleasedBySubjectID,
+		&i.OutlineReleasedAt,
+		&i.OutlineReleasedAutomatically,
 		&i.EndedAt,
+		&i.JobLeaseUntil,
 		&i.EndReason,
 		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const endStartingRunsOfTender = `-- name: EndStartingRunsOfTender :many
+UPDATE automation_run r
+SET ended_at = now(), end_reason = 'cancelled'
+FROM deliverable d
+WHERE r.tenant_id = $1 AND d.tenant_id = r.tenant_id AND d.id = r.deliverable_id AND d.tender_id = $2
+  AND r.generation_id IS NULL AND r.ended_at IS NULL
+RETURNING r.id, r.tenant_id, r.deliverable_id, r.generation_id, r.artefact_id, r.started_by_subject_id, r.starter_tenant_roles, r.starter_departments, r.plan, r.feature_flags, r.residency_mode, r.principal_id, r.recipients, r.auto_release_outline, r.outline_version, r.outline_released_by_subject_id, r.outline_released_at, r.outline_released_automatically, r.ended_at, r.job_lease_until, r.end_reason, r.record_version, r.created_at, r.updated_at
+`
+
+type EndStartingRunsOfTenderParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+// A closed Tender ends its runs in Starting as cancelled in the lifecycle transaction (§6.2.3.14).
+func (q *Queries) EndStartingRunsOfTender(ctx context.Context, arg EndStartingRunsOfTenderParams) ([]AutomationRun, error) {
+	rows, err := q.db.Query(ctx, endStartingRunsOfTender, arg.TenantID, arg.TenderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AutomationRun{}
+	for rows.Next() {
+		var i AutomationRun
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.DeliverableID,
+			&i.GenerationID,
+			&i.ArtefactID,
+			&i.StartedBySubjectID,
+			&i.StarterTenantRoles,
+			&i.StarterDepartments,
+			&i.Plan,
+			&i.FeatureFlags,
+			&i.ResidencyMode,
+			&i.PrincipalID,
+			&i.Recipients,
+			&i.AutoReleaseOutline,
+			&i.OutlineVersion,
+			&i.OutlineReleasedBySubjectID,
+			&i.OutlineReleasedAt,
+			&i.OutlineReleasedAutomatically,
+			&i.EndedAt,
+			&i.JobLeaseUntil,
+			&i.EndReason,
+			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const exportDeliverables = `-- name: ExportDeliverables :many
@@ -1096,10 +1337,7 @@ func (q *Queries) GetAddendumVersionForDecision(ctx context.Context, arg GetAdde
 }
 
 const getAutomationRun = `-- name: GetAutomationRun :one
-SELECT id, deliverable_id, generation_id, artefact_id, started_by_subject_id, principal_id, auto_release_outline,
-       outline_version, outline_released_by_subject_id, outline_released_at, outline_released_automatically,
-       ended_at, end_reason, record_version, created_at
-FROM automation_run
+SELECT id, tenant_id, deliverable_id, generation_id, artefact_id, started_by_subject_id, starter_tenant_roles, starter_departments, plan, feature_flags, residency_mode, principal_id, recipients, auto_release_outline, outline_version, outline_released_by_subject_id, outline_released_at, outline_released_automatically, ended_at, job_lease_until, end_reason, record_version, created_at, updated_at FROM automation_run
 WHERE tenant_id = $1 AND id = $2
 `
 
@@ -1108,51 +1346,40 @@ type GetAutomationRunParams struct {
 	RunID    uuid.UUID `db:"run_id"`
 }
 
-type GetAutomationRunRow struct {
-	ID                           uuid.UUID               `db:"id"`
-	DeliverableID                uuid.UUID               `db:"deliverable_id"`
-	GenerationID                 pgtype.Text             `db:"generation_id"`
-	ArtefactID                   pgtype.Text             `db:"artefact_id"`
-	StartedBySubjectID           uuid.UUID               `db:"started_by_subject_id"`
-	PrincipalID                  uuid.UUID               `db:"principal_id"`
-	AutoReleaseOutline           bool                    `db:"auto_release_outline"`
-	OutlineVersion               pgtype.Int4             `db:"outline_version"`
-	OutlineReleasedBySubjectID   pgtype.UUID             `db:"outline_released_by_subject_id"`
-	OutlineReleasedAt            pgtype.Timestamptz      `db:"outline_released_at"`
-	OutlineReleasedAutomatically pgtype.Bool             `db:"outline_released_automatically"`
-	EndedAt                      pgtype.Timestamptz      `db:"ended_at"`
-	EndReason                    NullAutomationEndReason `db:"end_reason"`
-	RecordVersion                int64                   `db:"record_version"`
-	CreatedAt                    time.Time               `db:"created_at"`
-}
-
-func (q *Queries) GetAutomationRun(ctx context.Context, arg GetAutomationRunParams) (GetAutomationRunRow, error) {
+func (q *Queries) GetAutomationRun(ctx context.Context, arg GetAutomationRunParams) (AutomationRun, error) {
 	row := q.db.QueryRow(ctx, getAutomationRun, arg.TenantID, arg.RunID)
-	var i GetAutomationRunRow
+	var i AutomationRun
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
 		&i.DeliverableID,
 		&i.GenerationID,
 		&i.ArtefactID,
 		&i.StartedBySubjectID,
+		&i.StarterTenantRoles,
+		&i.StarterDepartments,
+		&i.Plan,
+		&i.FeatureFlags,
+		&i.ResidencyMode,
 		&i.PrincipalID,
+		&i.Recipients,
 		&i.AutoReleaseOutline,
 		&i.OutlineVersion,
 		&i.OutlineReleasedBySubjectID,
 		&i.OutlineReleasedAt,
 		&i.OutlineReleasedAutomatically,
 		&i.EndedAt,
+		&i.JobLeaseUntil,
 		&i.EndReason,
 		&i.RecordVersion,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const getAutomationRunByGeneration = `-- name: GetAutomationRunByGeneration :one
-SELECT id, deliverable_id, generation_id, auto_release_outline, outline_version, outline_released_at, ended_at, end_reason,
-       started_by_subject_id, principal_id, record_version
-FROM automation_run
+SELECT id, tenant_id, deliverable_id, generation_id, artefact_id, started_by_subject_id, starter_tenant_roles, starter_departments, plan, feature_flags, residency_mode, principal_id, recipients, auto_release_outline, outline_version, outline_released_by_subject_id, outline_released_at, outline_released_automatically, ended_at, job_lease_until, end_reason, record_version, created_at, updated_at FROM automation_run
 WHERE tenant_id = $1 AND generation_id = $2
 `
 
@@ -1161,35 +1388,34 @@ type GetAutomationRunByGenerationParams struct {
 	GenerationID pgtype.Text `db:"generation_id"`
 }
 
-type GetAutomationRunByGenerationRow struct {
-	ID                 uuid.UUID               `db:"id"`
-	DeliverableID      uuid.UUID               `db:"deliverable_id"`
-	GenerationID       pgtype.Text             `db:"generation_id"`
-	AutoReleaseOutline bool                    `db:"auto_release_outline"`
-	OutlineVersion     pgtype.Int4             `db:"outline_version"`
-	OutlineReleasedAt  pgtype.Timestamptz      `db:"outline_released_at"`
-	EndedAt            pgtype.Timestamptz      `db:"ended_at"`
-	EndReason          NullAutomationEndReason `db:"end_reason"`
-	StartedBySubjectID uuid.UUID               `db:"started_by_subject_id"`
-	PrincipalID        uuid.UUID               `db:"principal_id"`
-	RecordVersion      int64                   `db:"record_version"`
-}
-
-func (q *Queries) GetAutomationRunByGeneration(ctx context.Context, arg GetAutomationRunByGenerationParams) (GetAutomationRunByGenerationRow, error) {
+func (q *Queries) GetAutomationRunByGeneration(ctx context.Context, arg GetAutomationRunByGenerationParams) (AutomationRun, error) {
 	row := q.db.QueryRow(ctx, getAutomationRunByGeneration, arg.TenantID, arg.GenerationID)
-	var i GetAutomationRunByGenerationRow
+	var i AutomationRun
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
 		&i.DeliverableID,
 		&i.GenerationID,
+		&i.ArtefactID,
+		&i.StartedBySubjectID,
+		&i.StarterTenantRoles,
+		&i.StarterDepartments,
+		&i.Plan,
+		&i.FeatureFlags,
+		&i.ResidencyMode,
+		&i.PrincipalID,
+		&i.Recipients,
 		&i.AutoReleaseOutline,
 		&i.OutlineVersion,
+		&i.OutlineReleasedBySubjectID,
 		&i.OutlineReleasedAt,
+		&i.OutlineReleasedAutomatically,
 		&i.EndedAt,
+		&i.JobLeaseUntil,
 		&i.EndReason,
-		&i.StartedBySubjectID,
-		&i.PrincipalID,
 		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -1483,7 +1709,7 @@ func (q *Queries) GetGap(ctx context.Context, arg GetGapParams) (Gap, error) {
 }
 
 const getGenerationCitation = `-- name: GetGenerationCitation :one
-SELECT cited_document_version_ids FROM generation_citation
+SELECT tenant_id, generation_id, section_id, artefact_id, version_no, cited_document_version_ids, expires_at, record_version, created_at, updated_at FROM generation_citation
 WHERE tenant_id = $1 AND generation_id = $2 AND expires_at > now()
 `
 
@@ -1492,18 +1718,27 @@ type GetGenerationCitationParams struct {
 	GenerationID string    `db:"generation_id"`
 }
 
-// Section submission from an Assistance draft: the cited document versions of its generation.
-func (q *Queries) GetGenerationCitation(ctx context.Context, arg GetGenerationCitationParams) ([]uuid.UUID, error) {
+// Section submission from an Assistance draft: its artefact version and cited document versions.
+func (q *Queries) GetGenerationCitation(ctx context.Context, arg GetGenerationCitationParams) (GenerationCitation, error) {
 	row := q.db.QueryRow(ctx, getGenerationCitation, arg.TenantID, arg.GenerationID)
-	var cited_document_version_ids []uuid.UUID
-	err := row.Scan(&cited_document_version_ids)
-	return cited_document_version_ids, err
+	var i GenerationCitation
+	err := row.Scan(
+		&i.TenantID,
+		&i.GenerationID,
+		&i.SectionID,
+		&i.ArtefactID,
+		&i.VersionNo,
+		&i.CitedDocumentVersionIds,
+		&i.ExpiresAt,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const getLiveRunOfDeliverable = `-- name: GetLiveRunOfDeliverable :one
-SELECT id, deliverable_id, generation_id, artefact_id, started_by_subject_id, principal_id, auto_release_outline,
-       outline_version, outline_released_at, record_version, created_at
-FROM automation_run
+SELECT id, tenant_id, deliverable_id, generation_id, artefact_id, started_by_subject_id, starter_tenant_roles, starter_departments, plan, feature_flags, residency_mode, principal_id, recipients, auto_release_outline, outline_version, outline_released_by_subject_id, outline_released_at, outline_released_automatically, ended_at, job_lease_until, end_reason, record_version, created_at, updated_at FROM automation_run
 WHERE tenant_id = $1 AND deliverable_id = $2 AND ended_at IS NULL
 `
 
@@ -1512,35 +1747,34 @@ type GetLiveRunOfDeliverableParams struct {
 	DeliverableID uuid.UUID `db:"deliverable_id"`
 }
 
-type GetLiveRunOfDeliverableRow struct {
-	ID                 uuid.UUID          `db:"id"`
-	DeliverableID      uuid.UUID          `db:"deliverable_id"`
-	GenerationID       pgtype.Text        `db:"generation_id"`
-	ArtefactID         pgtype.Text        `db:"artefact_id"`
-	StartedBySubjectID uuid.UUID          `db:"started_by_subject_id"`
-	PrincipalID        uuid.UUID          `db:"principal_id"`
-	AutoReleaseOutline bool               `db:"auto_release_outline"`
-	OutlineVersion     pgtype.Int4        `db:"outline_version"`
-	OutlineReleasedAt  pgtype.Timestamptz `db:"outline_released_at"`
-	RecordVersion      int64              `db:"record_version"`
-	CreatedAt          time.Time          `db:"created_at"`
-}
-
-func (q *Queries) GetLiveRunOfDeliverable(ctx context.Context, arg GetLiveRunOfDeliverableParams) (GetLiveRunOfDeliverableRow, error) {
+func (q *Queries) GetLiveRunOfDeliverable(ctx context.Context, arg GetLiveRunOfDeliverableParams) (AutomationRun, error) {
 	row := q.db.QueryRow(ctx, getLiveRunOfDeliverable, arg.TenantID, arg.DeliverableID)
-	var i GetLiveRunOfDeliverableRow
+	var i AutomationRun
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
 		&i.DeliverableID,
 		&i.GenerationID,
 		&i.ArtefactID,
 		&i.StartedBySubjectID,
+		&i.StarterTenantRoles,
+		&i.StarterDepartments,
+		&i.Plan,
+		&i.FeatureFlags,
+		&i.ResidencyMode,
 		&i.PrincipalID,
+		&i.Recipients,
 		&i.AutoReleaseOutline,
 		&i.OutlineVersion,
+		&i.OutlineReleasedBySubjectID,
 		&i.OutlineReleasedAt,
+		&i.OutlineReleasedAutomatically,
+		&i.EndedAt,
+		&i.JobLeaseUntil,
+		&i.EndReason,
 		&i.RecordVersion,
 		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -1875,7 +2109,7 @@ VALUES ($1, $2, $3, $4,
         $5::text[], $6::jsonb, $7,
         $8::text[], $9, $10, $11::jsonb,
         $12)
-RETURNING id, record_version, created_at
+RETURNING id, tenant_id, deliverable_id, generation_id, artefact_id, started_by_subject_id, starter_tenant_roles, starter_departments, plan, feature_flags, residency_mode, principal_id, recipients, auto_release_outline, outline_version, outline_released_by_subject_id, outline_released_at, outline_released_automatically, ended_at, job_lease_until, end_reason, record_version, created_at, updated_at
 `
 
 type InsertAutomationRunParams struct {
@@ -1893,16 +2127,10 @@ type InsertAutomationRunParams struct {
 	AutoReleaseOutline bool            `db:"auto_release_outline"`
 }
 
-type InsertAutomationRunRow struct {
-	ID            uuid.UUID `db:"id"`
-	RecordVersion int64     `db:"record_version"`
-	CreatedAt     time.Time `db:"created_at"`
-}
-
 // ----------------------------------------------------------------------------------------------
 // Automation runs
 // ----------------------------------------------------------------------------------------------
-func (q *Queries) InsertAutomationRun(ctx context.Context, arg InsertAutomationRunParams) (InsertAutomationRunRow, error) {
+func (q *Queries) InsertAutomationRun(ctx context.Context, arg InsertAutomationRunParams) (AutomationRun, error) {
 	row := q.db.QueryRow(ctx, insertAutomationRun,
 		arg.ID,
 		arg.TenantID,
@@ -1917,8 +2145,33 @@ func (q *Queries) InsertAutomationRun(ctx context.Context, arg InsertAutomationR
 		arg.Recipients,
 		arg.AutoReleaseOutline,
 	)
-	var i InsertAutomationRunRow
-	err := row.Scan(&i.ID, &i.RecordVersion, &i.CreatedAt)
+	var i AutomationRun
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.DeliverableID,
+		&i.GenerationID,
+		&i.ArtefactID,
+		&i.StartedBySubjectID,
+		&i.StarterTenantRoles,
+		&i.StarterDepartments,
+		&i.Plan,
+		&i.FeatureFlags,
+		&i.ResidencyMode,
+		&i.PrincipalID,
+		&i.Recipients,
+		&i.AutoReleaseOutline,
+		&i.OutlineVersion,
+		&i.OutlineReleasedBySubjectID,
+		&i.OutlineReleasedAt,
+		&i.OutlineReleasedAutomatically,
+		&i.EndedAt,
+		&i.JobLeaseUntil,
+		&i.EndReason,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -2565,9 +2818,7 @@ func (q *Queries) ListAddendumReviewQueue(ctx context.Context, arg ListAddendumR
 }
 
 const listAutomationRunsOfDeliverable = `-- name: ListAutomationRunsOfDeliverable :many
-SELECT id, deliverable_id, generation_id, started_by_subject_id, principal_id, auto_release_outline, outline_version,
-       outline_released_by_subject_id, outline_released_at, outline_released_automatically, ended_at, end_reason, record_version, created_at
-FROM automation_run
+SELECT id, tenant_id, deliverable_id, generation_id, artefact_id, started_by_subject_id, starter_tenant_roles, starter_departments, plan, feature_flags, residency_mode, principal_id, recipients, auto_release_outline, outline_version, outline_released_by_subject_id, outline_released_at, outline_released_automatically, ended_at, job_lease_until, end_reason, record_version, created_at, updated_at FROM automation_run
 WHERE tenant_id = $1 AND deliverable_id = $2 AND id > $3::uuid
 ORDER BY id
 LIMIT $4
@@ -2580,24 +2831,7 @@ type ListAutomationRunsOfDeliverableParams struct {
 	PageSize      int32     `db:"page_size"`
 }
 
-type ListAutomationRunsOfDeliverableRow struct {
-	ID                           uuid.UUID               `db:"id"`
-	DeliverableID                uuid.UUID               `db:"deliverable_id"`
-	GenerationID                 pgtype.Text             `db:"generation_id"`
-	StartedBySubjectID           uuid.UUID               `db:"started_by_subject_id"`
-	PrincipalID                  uuid.UUID               `db:"principal_id"`
-	AutoReleaseOutline           bool                    `db:"auto_release_outline"`
-	OutlineVersion               pgtype.Int4             `db:"outline_version"`
-	OutlineReleasedBySubjectID   pgtype.UUID             `db:"outline_released_by_subject_id"`
-	OutlineReleasedAt            pgtype.Timestamptz      `db:"outline_released_at"`
-	OutlineReleasedAutomatically pgtype.Bool             `db:"outline_released_automatically"`
-	EndedAt                      pgtype.Timestamptz      `db:"ended_at"`
-	EndReason                    NullAutomationEndReason `db:"end_reason"`
-	RecordVersion                int64                   `db:"record_version"`
-	CreatedAt                    time.Time               `db:"created_at"`
-}
-
-func (q *Queries) ListAutomationRunsOfDeliverable(ctx context.Context, arg ListAutomationRunsOfDeliverableParams) ([]ListAutomationRunsOfDeliverableRow, error) {
+func (q *Queries) ListAutomationRunsOfDeliverable(ctx context.Context, arg ListAutomationRunsOfDeliverableParams) ([]AutomationRun, error) {
 	rows, err := q.db.Query(ctx, listAutomationRunsOfDeliverable,
 		arg.TenantID,
 		arg.DeliverableID,
@@ -2608,24 +2842,34 @@ func (q *Queries) ListAutomationRunsOfDeliverable(ctx context.Context, arg ListA
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListAutomationRunsOfDeliverableRow{}
+	items := []AutomationRun{}
 	for rows.Next() {
-		var i ListAutomationRunsOfDeliverableRow
+		var i AutomationRun
 		if err := rows.Scan(
 			&i.ID,
+			&i.TenantID,
 			&i.DeliverableID,
 			&i.GenerationID,
+			&i.ArtefactID,
 			&i.StartedBySubjectID,
+			&i.StarterTenantRoles,
+			&i.StarterDepartments,
+			&i.Plan,
+			&i.FeatureFlags,
+			&i.ResidencyMode,
 			&i.PrincipalID,
+			&i.Recipients,
 			&i.AutoReleaseOutline,
 			&i.OutlineVersion,
 			&i.OutlineReleasedBySubjectID,
 			&i.OutlineReleasedAt,
 			&i.OutlineReleasedAutomatically,
 			&i.EndedAt,
+			&i.JobLeaseUntil,
 			&i.EndReason,
 			&i.RecordVersion,
 			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -3922,49 +4166,6 @@ func (q *Queries) ListReviewOutcomesBySection(ctx context.Context, arg ListRevie
 	return items, nil
 }
 
-const listRunsToCancelByClosure = `-- name: ListRunsToCancelByClosure :many
-SELECT r.id, r.deliverable_id, r.generation_id
-FROM automation_run r
-JOIN deliverable d ON d.tenant_id = r.tenant_id AND d.id = r.deliverable_id
-JOIN tender t ON t.tenant_id = d.tenant_id AND t.id = d.tender_id
-WHERE r.tenant_id = $1 AND r.ended_at IS NULL
-  AND (d.state = 'abandoned' OR t.terminal_at IS NOT NULL)
-ORDER BY r.created_at
-LIMIT $2
-`
-
-type ListRunsToCancelByClosureParams struct {
-	TenantID uuid.UUID `db:"tenant_id"`
-	PageSize int32     `db:"page_size"`
-}
-
-type ListRunsToCancelByClosureRow struct {
-	ID            uuid.UUID   `db:"id"`
-	DeliverableID uuid.UUID   `db:"deliverable_id"`
-	GenerationID  pgtype.Text `db:"generation_id"`
-}
-
-// Live runs whose Deliverable is abandoned or whose Tender reached a closed state.
-func (q *Queries) ListRunsToCancelByClosure(ctx context.Context, arg ListRunsToCancelByClosureParams) ([]ListRunsToCancelByClosureRow, error) {
-	rows, err := q.db.Query(ctx, listRunsToCancelByClosure, arg.TenantID, arg.PageSize)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListRunsToCancelByClosureRow{}
-	for rows.Next() {
-		var i ListRunsToCancelByClosureRow
-		if err := rows.Scan(&i.ID, &i.DeliverableID, &i.GenerationID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listSectionVersionsCitingDocument = `-- name: ListSectionVersionsCitingDocument :many
 SELECT cv.id, cv.section_id, s.deliverable_id
 FROM content_version cv
@@ -4134,110 +4335,6 @@ func (q *Queries) ListStaleSections(ctx context.Context, arg ListStaleSectionsPa
 			&i.DeliverableID,
 			&i.VersionNo,
 			&i.KtiVersionID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listStartedRunsWithoutEnd = `-- name: ListStartedRunsWithoutEnd :many
-SELECT id, deliverable_id, generation_id, auto_release_outline, outline_released_at, created_at
-FROM automation_run
-WHERE tenant_id = $1 AND ended_at IS NULL AND generation_id IS NOT NULL AND created_at < $2
-ORDER BY created_at
-LIMIT $3
-`
-
-type ListStartedRunsWithoutEndParams struct {
-	TenantID  uuid.UUID `db:"tenant_id"`
-	OlderThan time.Time `db:"older_than"`
-	PageSize  int32     `db:"page_size"`
-}
-
-type ListStartedRunsWithoutEndRow struct {
-	ID                 uuid.UUID          `db:"id"`
-	DeliverableID      uuid.UUID          `db:"deliverable_id"`
-	GenerationID       pgtype.Text        `db:"generation_id"`
-	AutoReleaseOutline bool               `db:"auto_release_outline"`
-	OutlineReleasedAt  pgtype.Timestamptz `db:"outline_released_at"`
-	CreatedAt          time.Time          `db:"created_at"`
-}
-
-// Reconciliation: started runs with no terminal event past the bound.
-func (q *Queries) ListStartedRunsWithoutEnd(ctx context.Context, arg ListStartedRunsWithoutEndParams) ([]ListStartedRunsWithoutEndRow, error) {
-	rows, err := q.db.Query(ctx, listStartedRunsWithoutEnd, arg.TenantID, arg.OlderThan, arg.PageSize)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListStartedRunsWithoutEndRow{}
-	for rows.Next() {
-		var i ListStartedRunsWithoutEndRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.DeliverableID,
-			&i.GenerationID,
-			&i.AutoReleaseOutline,
-			&i.OutlineReleasedAt,
-			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listStartingRunsForRetry = `-- name: ListStartingRunsForRetry :many
-SELECT id, tenant_id, deliverable_id, started_by_subject_id, principal_id, auto_release_outline, created_at
-FROM automation_run
-WHERE tenant_id = $1 AND ended_at IS NULL AND generation_id IS NULL AND created_at < $2
-ORDER BY created_at
-LIMIT $3
-`
-
-type ListStartingRunsForRetryParams struct {
-	TenantID  uuid.UUID `db:"tenant_id"`
-	OlderThan time.Time `db:"older_than"`
-	PageSize  int32     `db:"page_size"`
-}
-
-type ListStartingRunsForRetryRow struct {
-	ID                 uuid.UUID `db:"id"`
-	TenantID           uuid.UUID `db:"tenant_id"`
-	DeliverableID      uuid.UUID `db:"deliverable_id"`
-	StartedBySubjectID uuid.UUID `db:"started_by_subject_id"`
-	PrincipalID        uuid.UUID `db:"principal_id"`
-	AutoReleaseOutline bool      `db:"auto_release_outline"`
-	CreatedAt          time.Time `db:"created_at"`
-}
-
-// Reconciliation, one tenant at a time under the loop role `tender_loop`: runs whose start call never answered.
-func (q *Queries) ListStartingRunsForRetry(ctx context.Context, arg ListStartingRunsForRetryParams) ([]ListStartingRunsForRetryRow, error) {
-	rows, err := q.db.Query(ctx, listStartingRunsForRetry, arg.TenantID, arg.OlderThan, arg.PageSize)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListStartingRunsForRetryRow{}
-	for rows.Next() {
-		var i ListStartingRunsForRetryRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.TenantID,
-			&i.DeliverableID,
-			&i.StartedBySubjectID,
-			&i.PrincipalID,
-			&i.AutoReleaseOutline,
-			&i.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -4978,7 +5075,7 @@ SET outline_version = $1, outline_released_by_subject_id = $2,
     outline_released_at = now(), outline_released_automatically = $3
 WHERE tenant_id = $4 AND id = $5 AND generation_id IS NOT NULL
   AND outline_released_at IS NULL AND ended_at IS NULL
-RETURNING id, outline_version, outline_released_at, record_version
+RETURNING id, tenant_id, deliverable_id, generation_id, artefact_id, started_by_subject_id, starter_tenant_roles, starter_departments, plan, feature_flags, residency_mode, principal_id, recipients, auto_release_outline, outline_version, outline_released_by_subject_id, outline_released_at, outline_released_automatically, ended_at, job_lease_until, end_reason, record_version, created_at, updated_at
 `
 
 type ReleaseRunOutlineParams struct {
@@ -4989,14 +5086,7 @@ type ReleaseRunOutlineParams struct {
 	RunID                 uuid.UUID   `db:"run_id"`
 }
 
-type ReleaseRunOutlineRow struct {
-	ID                uuid.UUID          `db:"id"`
-	OutlineVersion    pgtype.Int4        `db:"outline_version"`
-	OutlineReleasedAt pgtype.Timestamptz `db:"outline_released_at"`
-	RecordVersion     int64              `db:"record_version"`
-}
-
-func (q *Queries) ReleaseRunOutline(ctx context.Context, arg ReleaseRunOutlineParams) (ReleaseRunOutlineRow, error) {
+func (q *Queries) ReleaseRunOutline(ctx context.Context, arg ReleaseRunOutlineParams) (AutomationRun, error) {
 	row := q.db.QueryRow(ctx, releaseRunOutline,
 		arg.OutlineVersion,
 		arg.ReleasedBySubjectID,
@@ -5004,12 +5094,32 @@ func (q *Queries) ReleaseRunOutline(ctx context.Context, arg ReleaseRunOutlinePa
 		arg.TenantID,
 		arg.RunID,
 	)
-	var i ReleaseRunOutlineRow
+	var i AutomationRun
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
+		&i.DeliverableID,
+		&i.GenerationID,
+		&i.ArtefactID,
+		&i.StartedBySubjectID,
+		&i.StarterTenantRoles,
+		&i.StarterDepartments,
+		&i.Plan,
+		&i.FeatureFlags,
+		&i.ResidencyMode,
+		&i.PrincipalID,
+		&i.Recipients,
+		&i.AutoReleaseOutline,
 		&i.OutlineVersion,
+		&i.OutlineReleasedBySubjectID,
 		&i.OutlineReleasedAt,
+		&i.OutlineReleasedAutomatically,
+		&i.EndedAt,
+		&i.JobLeaseUntil,
+		&i.EndReason,
 		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -5234,7 +5344,7 @@ const setRunGeneration = `-- name: SetRunGeneration :one
 UPDATE automation_run
 SET generation_id = $1, artefact_id = $2
 WHERE tenant_id = $3 AND id = $4 AND generation_id IS NULL AND ended_at IS NULL
-RETURNING id, generation_id, record_version
+RETURNING id, tenant_id, deliverable_id, generation_id, artefact_id, started_by_subject_id, starter_tenant_roles, starter_departments, plan, feature_flags, residency_mode, principal_id, recipients, auto_release_outline, outline_version, outline_released_by_subject_id, outline_released_at, outline_released_automatically, ended_at, job_lease_until, end_reason, record_version, created_at, updated_at
 `
 
 type SetRunGenerationParams struct {
@@ -5244,21 +5354,40 @@ type SetRunGenerationParams struct {
 	RunID        uuid.UUID   `db:"run_id"`
 }
 
-type SetRunGenerationRow struct {
-	ID            uuid.UUID   `db:"id"`
-	GenerationID  pgtype.Text `db:"generation_id"`
-	RecordVersion int64       `db:"record_version"`
-}
-
-func (q *Queries) SetRunGeneration(ctx context.Context, arg SetRunGenerationParams) (SetRunGenerationRow, error) {
+func (q *Queries) SetRunGeneration(ctx context.Context, arg SetRunGenerationParams) (AutomationRun, error) {
 	row := q.db.QueryRow(ctx, setRunGeneration,
 		arg.GenerationID,
 		arg.ArtefactID,
 		arg.TenantID,
 		arg.RunID,
 	)
-	var i SetRunGenerationRow
-	err := row.Scan(&i.ID, &i.GenerationID, &i.RecordVersion)
+	var i AutomationRun
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.DeliverableID,
+		&i.GenerationID,
+		&i.ArtefactID,
+		&i.StartedBySubjectID,
+		&i.StarterTenantRoles,
+		&i.StarterDepartments,
+		&i.Plan,
+		&i.FeatureFlags,
+		&i.ResidencyMode,
+		&i.PrincipalID,
+		&i.Recipients,
+		&i.AutoReleaseOutline,
+		&i.OutlineVersion,
+		&i.OutlineReleasedBySubjectID,
+		&i.OutlineReleasedAt,
+		&i.OutlineReleasedAutomatically,
+		&i.EndedAt,
+		&i.JobLeaseUntil,
+		&i.EndReason,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -5318,6 +5447,26 @@ func (q *Queries) StartDeliverableRound(ctx context.Context, arg StartDeliverabl
 	var i StartDeliverableRoundRow
 	err := row.Scan(&i.ID, &i.State, &i.RecordVersion)
 	return i, err
+}
+
+const startingRunOfTender = `-- name: StartingRunOfTender :one
+SELECT EXISTS (
+  SELECT 1 FROM automation_run r JOIN deliverable d ON d.tenant_id = r.tenant_id AND d.id = r.deliverable_id
+  WHERE r.tenant_id = $1 AND d.tender_id = $2 AND r.generation_id IS NULL AND r.ended_at IS NULL
+)::boolean AS starting
+`
+
+type StartingRunOfTenderParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+// A run of the Tender still in Starting, whose start answer has not committed (§6.2.3.10).
+func (q *Queries) StartingRunOfTender(ctx context.Context, arg StartingRunOfTenderParams) (bool, error) {
+	row := q.db.QueryRow(ctx, startingRunOfTender, arg.TenantID, arg.TenderID)
+	var starting bool
+	err := row.Scan(&starting)
+	return starting, err
 }
 
 const updateSectionDraft = `-- name: UpdateSectionDraft :one
@@ -5454,25 +5603,32 @@ func (q *Queries) UpsertDraftingPreference(ctx context.Context, arg UpsertDrafti
 }
 
 const upsertGenerationCitation = `-- name: UpsertGenerationCitation :exec
-INSERT INTO generation_citation (tenant_id, generation_id, section_id, cited_document_version_ids, expires_at)
-VALUES ($1, $2, $3, $4::text[]::uuid[], now() + interval '24 hours')
-ON CONFLICT (tenant_id, generation_id) DO UPDATE
-SET cited_document_version_ids = EXCLUDED.cited_document_version_ids, expires_at = EXCLUDED.expires_at
+INSERT INTO generation_citation (tenant_id, generation_id, section_id, artefact_id, version_no, cited_document_version_ids, expires_at)
+VALUES ($1, $2, $3, $4, $5,
+        $6::text[]::uuid[], now() + interval '24 hours')
+ON CONFLICT (generation_id) DO UPDATE
+SET artefact_id = EXCLUDED.artefact_id, version_no = EXCLUDED.version_no,
+    cited_document_version_ids = EXCLUDED.cited_document_version_ids, expires_at = EXCLUDED.expires_at
 `
 
 type UpsertGenerationCitationParams struct {
 	TenantID                uuid.UUID `db:"tenant_id"`
 	GenerationID            string    `db:"generation_id"`
 	SectionID               uuid.UUID `db:"section_id"`
+	ArtefactID              string    `db:"artefact_id"`
+	VersionNo               int32     `db:"version_no"`
 	CitedDocumentVersionIds []string  `db:"cited_document_version_ids"`
 }
 
-// Assistance relay: keeps the cited document versions of a verdict frame for 24 hours (TND-D151).
+// Assistance relay: keeps the artefact version and the cited document versions of a verdict frame for 24 hours
+// (TND-D151).
 func (q *Queries) UpsertGenerationCitation(ctx context.Context, arg UpsertGenerationCitationParams) error {
 	_, err := q.db.Exec(ctx, upsertGenerationCitation,
 		arg.TenantID,
 		arg.GenerationID,
 		arg.SectionID,
+		arg.ArtefactID,
+		arg.VersionNo,
 		arg.CitedDocumentVersionIds,
 	)
 	return err

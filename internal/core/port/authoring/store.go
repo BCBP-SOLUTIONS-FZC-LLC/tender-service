@@ -96,6 +96,25 @@ type Store interface {
 	SubmissionRecord(ctx context.Context, tenantID, submissionID uuid.UUID) (authoring.SubmissionRecord, error)
 	VendorExists(ctx context.Context, tenantID, vendorID uuid.UUID) (bool, error)
 	PackageOfTender(ctx context.Context, tenantID, tenderID, packageID uuid.UUID) (bool, error)
+
+	// InsertRun answers authoring.ErrRunLive when the Deliverable holds a live run.
+	InsertRun(ctx context.Context, r authoring.Run) (authoring.Run, error)
+	Run(ctx context.Context, tenantID, runID uuid.UUID) (authoring.Run, error)
+	LiveRun(ctx context.Context, tenantID, deliverableID uuid.UUID) (authoring.Run, error)
+	RunByGeneration(ctx context.Context, tenantID uuid.UUID, generationID string) (authoring.Run, error)
+	Runs(ctx context.Context, tenantID, deliverableID, after uuid.UUID, limit int) ([]authoring.Run, error)
+	SetRunGeneration(ctx context.Context, r authoring.Run, generationID, artefactID string) (authoring.Run, error)
+	ReleaseOutline(ctx context.Context, r authoring.Run, version int, by uuid.UUID, automatic bool) (authoring.Run, error)
+	EndRun(ctx context.Context, r authoring.Run, at time.Time, reason string) (authoring.Run, error)
+	EndStartingRuns(ctx context.Context, tenantID, tenderID uuid.UUID) ([]authoring.Run, error)
+	StartingRunOfTender(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error)
+	ClaimStartingRuns(ctx context.Context, older, lease time.Duration, batch int) ([]Ref, error)
+	ClaimStartedRuns(ctx context.Context, older, lease time.Duration, batch int) ([]Ref, error)
+	ClaimRunsToCancel(ctx context.Context, lease time.Duration, batch int) ([]Ref, error)
+	ClaimUnappliedSteps(ctx context.Context, lease time.Duration, batch int) ([]Ref, error)
+	UpsertCitation(ctx context.Context, c authoring.Citation) error
+	Citation(ctx context.Context, tenantID uuid.UUID, generationID string) (authoring.Citation, error)
+	GenerationRecorded(ctx context.Context, tenantID, sectionID uuid.UUID, generationID string, sectionVersion *string) (bool, error)
 }
 
 type GapFilter struct {

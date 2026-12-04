@@ -72,13 +72,15 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 	authoring := svcauth.New(svcauth.Deps{
 		Tx: postgres.NewTransactor(pool), Store: authStore, Reads: authStore, Tenders: svclc.NewLockGate(lcStore),
 		Engine: engine.Client(cfg), Evidence: pgevidence.NewLog().WithMetrics(m), Outbox: postgres.NewOutbox(),
-		Failures:  svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), "authoring"),
-		Artifacts: svcseal.NewArtifacts(pgseal.NewStore(pool), nil, nil, pgevidence.NewLog().WithMetrics(m)),
+		Cache: cache, Crypto: storage.Transit(cfg),
+		Generation: generation.New(peer.New("llm_generation", gen.BaseURL, nil), gen.Timeout("START"), gen.Timeout("READ")),
+		Failures:   svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), "authoring"),
+		Artifacts:  svcseal.NewArtifacts(pgseal.NewStore(pool), nil, nil, pgevidence.NewLog().WithMetrics(m)),
 	})
 	return moduleHandlers{
 		"wf_workflow":    consumer.Merge(consumer.WorkflowHandlers(workflow), consumer.AuthoringWorkflowHandlers(authoring)),
 		"membership":     consumer.MembershipHandlers(),
 		"llm_document":   consumer.IngestHandlers(ingest),
-		"llm_generation": consumer.CompletionHandlers(completions),
+		"llm_generation": consumer.Merge(consumer.CompletionHandlers(completions), consumer.AuthoringGenerationHandlers(authoring)),
 	}
 }

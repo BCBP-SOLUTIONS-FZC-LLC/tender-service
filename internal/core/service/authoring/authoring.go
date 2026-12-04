@@ -20,6 +20,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/ratelimit"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -46,15 +47,21 @@ type Deps struct {
 	// Keys records a supplied key information field (§7.3.20 step 6).
 	Keys portauth.KeySupplier
 	// Terms is the documents module's check of a gap's term; nil leaves every gap to its resolution routes.
-	Terms    portauth.GapTerms
-	Profiles port.ProfileSource
-	Objects  port.ObjectStore
-	Crypto   port.Encrypter
-	Cache    port.Cache
-	Evidence port.EvidenceLog
-	Outbox   port.Outbox
-	Writes   *write.Runner
-	Lease    time.Duration
+	Terms        portauth.GapTerms
+	Profiles     port.ProfileSource
+	Objects      port.ObjectStore
+	Crypto       port.Encrypter
+	Cache        port.Cache
+	Evidence     port.EvidenceLog
+	Outbox       port.Outbox
+	Writes       *write.Runner
+	Lease        time.Duration
+	Generation   portauth.Generation
+	Principals   portauth.Principals
+	Entitlements port.EntitlementSource
+	// Limiter applies the generation limiter of §14.5 with GenerationLimit.
+	Limiter         *ratelimit.Limiter
+	GenerationLimit ratelimit.Limit
 	// FileMaxBytes is the native-file limit of an uploaded file version (§7.3.7 step 1).
 	FileMaxBytes int64
 }
@@ -116,8 +123,9 @@ func (a *Authoring) steps(ctx context.Context, id identity.Identity, d authoring
 	}), nil
 }
 
-// holder requires the caller to hold the step of the tier. Only the draft routes pass cached (§7.3.1 rule 7).
-func (a *Authoring) holder(ctx context.Context, id identity.Identity, d authoring.Deliverable, tier authoring.Tier, cached bool) error {
+// holder requires the caller to hold the prepare step. Only the draft routes pass cached (§7.3.1 rule 7).
+func (a *Authoring) holder(ctx context.Context, id identity.Identity, d authoring.Deliverable, cached bool) error {
+	tier := authoring.TierPrepare
 	key := StepHolderKey(id.TenantID, d.ID, id.UserID)
 	if cached {
 		if v, ok := a.d.Cache.Get(ctx, key); ok && bytes.Equal(v, []byte{byte(tier)}) {
@@ -128,7 +136,7 @@ func (a *Authoring) holder(ctx context.Context, id identity.Identity, d authorin
 	if err != nil {
 		return err
 	}
-	if !holds(steps, d, tier, id.UserID) {
+	if !holds(steps, d, id.UserID) {
 		return errcode.New(errcode.NotStepHolder, "")
 	}
 	a.d.Cache.Set(ctx, key, []byte{byte(tier)}, stepHolderTTL)
@@ -218,7 +226,11 @@ func (a *Authoring) StepHolderKeys(ctx context.Context, tenantID, stageID uuid.U
 	return keys, nil
 }
 
+// person is the actor of an entry: the caller, or the job or consumer a system identity names in its trace.
 func person(id identity.Identity) evidence.Actor {
+	if id.System {
+		return evidence.JobActor(id.RequestID)
+	}
 	return evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}
 }
 

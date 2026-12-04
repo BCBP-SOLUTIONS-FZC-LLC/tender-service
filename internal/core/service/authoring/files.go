@@ -93,7 +93,7 @@ func (a *Authoring) fileTarget(ctx context.Context, id identity.Identity, tender
 		if steps, err = a.steps(ctx, id, d); err != nil {
 			return target{}, nil, err
 		}
-		if !holds(steps, d, authoring.TierPrepare, id.UserID) {
+		if !holds(steps, d, id.UserID) {
 			return target{}, nil, errcode.New(errcode.NotStepHolder, "")
 		}
 	}

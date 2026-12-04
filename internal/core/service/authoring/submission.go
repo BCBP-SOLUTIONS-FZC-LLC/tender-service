@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 
 	"github.com/google/uuid"
 
@@ -63,7 +64,7 @@ func (a *Authoring) SubmitDraft(ctx context.Context, id identity.Identity, key *
 	if err != nil {
 		return Submitted{}, false, err
 	}
-	if !holds(steps, tg.deliverable, authoring.TierPrepare, id.UserID) {
+	if !holds(steps, tg.deliverable, id.UserID) {
 		return Submitted{}, false, errcode.New(errcode.NotStepHolder, "")
 	}
 	if err := writable(tg); err != nil {
@@ -95,6 +96,8 @@ type prepared struct {
 	text         string
 	recipients   []map[string]any
 	missing      []factGap
+	// statement is the unsupported-statement gap of a generated version (§7.3.20 step 15).
+	statement *sealedGap
 }
 
 // deferred is a refusal that a replay of the same key must not answer, because the first request deleted the draft.
@@ -127,32 +130,129 @@ func (a *Authoring) prepareDraft(ctx context.Context, id identity.Identity, tg t
 	if err != nil {
 		return prepared{}, err
 	}
+	p, err := a.sealContent(ctx, id, tg, steps, text, authoring.ContentVersion{
+		KTIVersionID: kti, CausedByCommentID: in.CausedByCommentID, CitedDocumentVersions: cited,
+	})
+	p.draftVersion = draft.RecordVersion
+	return p, err
+}
+
+// sealContent checks the required facts of the text, encrypts it and stores it as the new version's object, before
+// the transaction (§7.3.6 step 9, §7.3.20 step 14).
+func (a *Authoring) sealContent(ctx context.Context, id identity.Identity, tg target, steps []portlc.Step, text string, v authoring.ContentVersion) (prepared, error) {
 	missing, err := a.requiredFacts(ctx, id, tg, text)
 	if err != nil {
 		return prepared{}, err
 	}
-	versionID := a.newID()
-	objectKey := authoring.ContentObjectKey(id.TenantID, sectionID, versionID)
-	ciphertext, err := a.d.Crypto.Encrypt(ctx, id.TenantID, tableContent, versionID, []byte(text))
+	v.ID, v.TenantID, v.SectionID, v.AuthorID = a.newID(), id.TenantID, tg.section.ID, id.UserID
+	v.ObjectKey = authoring.ContentObjectKey(id.TenantID, tg.section.ID, v.ID)
+	ciphertext, err := a.d.Crypto.Encrypt(ctx, id.TenantID, tableContent, v.ID, []byte(text))
 	if err != nil {
 		return prepared{}, err
 	}
-	hash, err := a.putObject(ctx, objectKey, []byte(ciphertext))
-	if err != nil {
+	if v.ContentHash, err = a.putObject(ctx, v.ObjectKey, []byte(ciphertext)); err != nil {
 		return prepared{}, err
 	}
-	return prepared{
-		version: authoring.ContentVersion{
-			ID: versionID, TenantID: id.TenantID, SectionID: sectionID, ObjectKey: objectKey, ContentHash: hash, AuthorID: id.UserID,
-			KTIVersionID: kti, CausedByCommentID: in.CausedByCommentID, CitedDocumentVersions: cited,
-		},
-		draftVersion: draft.RecordVersion, text: text, recipients: a.recipients(ctx, id, tg.tender, tg.deliverable, steps), missing: missing,
-	}, nil
+	return prepared{version: v, text: text, recipients: a.recipients(ctx, id, tg.tender, tg.deliverable, steps), missing: missing}, nil
 }
 
 // SubmitGeneration records generated text as the Section's new current version (§7.3.6 with source generation).
-func (a *Authoring) SubmitGeneration(_ context.Context, _ identity.Identity, _ *write.Key, _, _ uuid.UUID, _ Submission) (Submitted, bool, error) {
-	return Submitted{}, false, errcode.New(errcode.LlmUnavailable, "")
+func (a *Authoring) SubmitGeneration(ctx context.Context, id identity.Identity, key *write.Key, tenderID, sectionID uuid.UUID, in Submission) (Submitted, bool, error) {
+	if res, done, err := a.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err != nil {
+			return Submitted{}, false, err
+		}
+		return a.submitted(ctx, id, tenderID, sectionID, res.ID)
+	}
+	tg, err := a.target(ctx, id, tenderID, sectionID, access.LevelEdit)
+	if err != nil {
+		return Submitted{}, false, err
+	}
+	if err := open(tg.tender); err != nil {
+		return Submitted{}, false, err
+	}
+	if id.LevelIn(tg.deliverable.OwningDepartmentID) < identity.LevelPreparator {
+		return Submitted{}, false, errcode.New(errcode.RoleInsufficient, "")
+	}
+	steps, err := a.steps(ctx, id, tg.deliverable)
+	if err != nil {
+		return Submitted{}, false, err
+	}
+	if !holds(steps, tg.deliverable, id.UserID) {
+		return Submitted{}, false, errcode.New(errcode.NotStepHolder, "")
+	}
+	if err := writable(tg); err != nil {
+		return Submitted{}, false, err
+	}
+	prep, err := a.prepareGeneration(ctx, id, tg, steps, in)
+	if err != nil {
+		return Submitted{}, false, err
+	}
+	var out Submitted
+	_, _, err = a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+		var err error
+		out, err = a.record(ctx, id, tenderID, tg.deliverable.ID, in.SectionRecordVersion, prep, nil)
+		return idempotency.Result{Status: 201, Type: resultContentVersion, ID: prep.version.ID}, err
+	})
+	return out, false, err
+}
+
+// prepareGeneration reads a generated version's text and groundedness before any write. An Automation run's version
+// is named by its generation Section version; an Assistance draft's by the citation row its verdict left, which
+// also gives its cited document versions (§7.3.6 steps 6 and 7).
+func (a *Authoring) prepareGeneration(ctx context.Context, id identity.Identity, tg target, steps []portlc.Step, in Submission) (prepared, error) {
+	notFound := errcode.New(errcode.GenerationVersionNotFound, "")
+	if tg.section.EntryKey == nil {
+		return prepared{}, notFound
+	}
+	recorded, err := a.d.Store.GenerationRecorded(ctx, id.TenantID, tg.section.ID, *in.GenerationID, in.GenerationSectionVersion)
+	if err != nil {
+		return prepared{}, err
+	}
+	if recorded {
+		return prepared{}, errcode.New(errcode.GenerationVersionAlreadyRecorded, "")
+	}
+	var artefact, version string
+	var cited []uuid.UUID
+	if in.GenerationSectionVersion != nil {
+		run, err := a.d.Store.RunByGeneration(ctx, id.TenantID, *in.GenerationID)
+		if errors.Is(err, authoring.ErrNotFound) || (err == nil && (run.DeliverableID != tg.deliverable.ID || run.ArtefactID == nil)) {
+			return prepared{}, notFound
+		}
+		if err != nil {
+			return prepared{}, err
+		}
+		artefact, version = *run.ArtefactID, *in.GenerationSectionVersion
+	} else {
+		c, err := a.d.Store.Citation(ctx, id.TenantID, *in.GenerationID)
+		if errors.Is(err, authoring.ErrNotFound) || (err == nil && c.SectionID != tg.section.ID) {
+			return prepared{}, notFound
+		}
+		if err != nil {
+			return prepared{}, err
+		}
+		artefact, version, cited = c.ArtefactID, strconv.Itoa(c.VersionNo), c.Cited
+	}
+	sv, err := a.d.Generation.SectionVersion(ctx, id.TenantID, artefact, *tg.section.EntryKey, version)
+	if err != nil {
+		return prepared{}, err
+	}
+	kti, err := a.ktiVersion(ctx, id.TenantID, tg.tender.ID, in.KTIVersionID)
+	if err != nil {
+		return prepared{}, err
+	}
+	p, err := a.sealContent(ctx, id, tg, steps, sv.Text, authoring.ContentVersion{
+		GenerationID: in.GenerationID, GenerationSectionVersion: in.GenerationSectionVersion, KTIVersionID: kti,
+		CausedByCommentID: in.CausedByCommentID, CitedDocumentVersions: cited,
+	})
+	if err != nil || sv.Unsupported == 0 {
+		return p, err
+	}
+	g, err := a.sealGap(ctx, id.TenantID, authoring.GapText{
+		Description: "The generated version holds " + strconv.Itoa(sv.Unsupported) + " statements the evidence does not support.",
+	})
+	p.statement = &g
+	return p, err
 }
 
 // record writes a content version in one transaction: locks, the version, the Section and Deliverable moves, the
@@ -203,6 +303,13 @@ func (a *Authoring) record(ctx context.Context, id identity.Identity, tenderID, 
 	}
 	if err := a.factGaps(ctx, id, d, sec, p.text, p.missing); err != nil {
 		return Submitted{}, err
+	}
+	if p.statement != nil {
+		if err := a.raiseGap(ctx, id, tenderID, &d.ID, authoring.NewGap{
+			ID: p.statement.id, Source: authoring.GapUnsupportedStatement, SectionID: &sec.ID, Protected: p.statement.protected,
+		}); err != nil {
+			return Submitted{}, err
+		}
 	}
 	seq, err := a.append(ctx, id, tenderID, authoring.EntryContentSubmitted, authoring.SubmittedFacts(v, sec, draftVersion))
 	if err != nil {
@@ -325,8 +432,8 @@ func (a *Authoring) submitted(ctx context.Context, id identity.Identity, tenderI
 	return Submitted{Version: v, SectionState: s.State, TierReached: s.TierReached, DeliverableState: d.State}, true, err
 }
 
-func holds(steps []portlc.Step, d authoring.Deliverable, tier authoring.Tier, user uuid.UUID) bool {
+func holds(steps []portlc.Step, d authoring.Deliverable, user uuid.UUID) bool {
 	return slices.ContainsFunc(steps, func(s portlc.Step) bool {
-		return d.Nodes.TierOf(s.NodeKey) == tier && slices.Contains(s.Holders, user)
+		return d.Nodes.TierOf(s.NodeKey) == authoring.TierPrepare && slices.Contains(s.Holders, user)
 	})
 }

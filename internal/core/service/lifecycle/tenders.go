@@ -79,9 +79,13 @@ func (s *Tenders) WithExtractions(x portlc.ExtractionTrigger) *Tenders {
 	return s
 }
 
-// WithDeliverables names the module that creates and abandons a Stage's Deliverables (§7.3.2, §7.3.31).
+// WithDeliverables names the module that creates and abandons a Stage's Deliverables (§7.3.2, §7.3.31), and runs
+// its closed-state effects when it has any (§6.2.3.14).
 func (s *Tenders) WithDeliverables(d portauth.StageDeliverables) *Tenders {
 	s.stages = d
+	if h, ok := d.(ClosedHook); ok {
+		s.closedHooks = append(s.closedHooks, h)
+	}
 	return s
 }
 

@@ -2491,6 +2491,8 @@ type GenerationCitation struct {
 	TenantID                uuid.UUID   `db:"tenant_id"`
 	GenerationID            string      `db:"generation_id"`
 	SectionID               uuid.UUID   `db:"section_id"`
+	ArtefactID              string      `db:"artefact_id"`
+	VersionNo               int32       `db:"version_no"`
 	CitedDocumentVersionIds []uuid.UUID `db:"cited_document_version_ids"`
 	ExpiresAt               time.Time   `db:"expires_at"`
 	RecordVersion           int64       `db:"record_version"`

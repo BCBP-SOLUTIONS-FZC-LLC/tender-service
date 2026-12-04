@@ -79,7 +79,7 @@ func (s *Store) StageInstance(ctx context.Context, tenantID, stageID uuid.UUID) 
 }
 
 func (s *Store) LiveRunID(ctx context.Context, tenantID, deliverableID uuid.UUID) (*uuid.UUID, error) {
-	var row sqlcgen.GetLiveRunOfDeliverableRow
+	var row sqlcgen.AutomationRun
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
 		var e error
 		row, e = q.GetLiveRunOfDeliverable(ctx, sqlcgen.GetLiveRunOfDeliverableParams{TenantID: tenantID, DeliverableID: deliverableID})

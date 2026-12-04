@@ -166,9 +166,3 @@ func (a *Authoring) abandon(ctx context.Context, id identity.Identity, d authori
 	err = a.enqueue(ctx, id.TenantID, d.TenderID, lifecycle.EventDepartmentsChanged, payload)
 	return Forced{Moved: Moved{Deliverable: after, ArtifactVoided: voided}}, err
 }
-
-// cancelStartingRuns ends a live run in Starting as cancelled with no call; a started run is cancelled by the
-// reconciliation job (§7.3.13 steps 5 and 6).
-func (a *Authoring) cancelStartingRuns(context.Context, identity.Identity, authoring.Deliverable) error {
-	return nil
-}

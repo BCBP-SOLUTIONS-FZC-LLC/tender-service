@@ -23,6 +23,8 @@ func TestUnreachableServerIsAMiss(t *testing.T) {
 	c.HashSet(ctx, "tnd:h", map[string][]byte{"f": []byte("v")}, time.Minute)
 	assert.Empty(t, c.GetMany(ctx, nil))
 	assert.False(t, c.Lock(ctx, "tnd:lock", time.Second), "a failed call holds nothing")
+	_, err := c.Incr(ctx, "tnd:rl:x", time.Minute)
+	assert.Error(t, err, "a failed count reports its error so the limiter admits the call")
 	assert.Error(t, c.Ping(ctx))
 	assert.Less(t, time.Since(start), 2*time.Second, "each call is bounded by the cache timeout")
 }

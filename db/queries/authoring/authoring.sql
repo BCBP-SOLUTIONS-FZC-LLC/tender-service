@@ -639,31 +639,29 @@ VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(deliverable_id), sqlc.arg(st
         sqlc.arg(starter_tenant_roles)::text[], sqlc.arg(starter_departments)::jsonb, sqlc.arg(plan),
         sqlc.arg(feature_flags)::text[], sqlc.arg(residency_mode), sqlc.arg(principal_id), sqlc.arg(recipients)::jsonb,
         sqlc.arg(auto_release_outline))
-RETURNING id, record_version, created_at;
+RETURNING *;
 
 -- name: GetAutomationRun :one
-SELECT id, deliverable_id, generation_id, artefact_id, started_by_subject_id, principal_id, auto_release_outline,
-       outline_version, outline_released_by_subject_id, outline_released_at, outline_released_automatically,
-       ended_at, end_reason, record_version, created_at
-FROM automation_run
+SELECT * FROM automation_run
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(run_id);
 
 -- name: GetLiveRunOfDeliverable :one
-SELECT id, deliverable_id, generation_id, artefact_id, started_by_subject_id, principal_id, auto_release_outline,
-       outline_version, outline_released_at, record_version, created_at
-FROM automation_run
+SELECT * FROM automation_run
 WHERE tenant_id = sqlc.arg(tenant_id) AND deliverable_id = sqlc.arg(deliverable_id) AND ended_at IS NULL;
 
 -- name: GetAutomationRunByGeneration :one
-SELECT id, deliverable_id, generation_id, auto_release_outline, outline_version, outline_released_at, ended_at, end_reason,
-       started_by_subject_id, principal_id, record_version
-FROM automation_run
+SELECT * FROM automation_run
 WHERE tenant_id = sqlc.arg(tenant_id) AND generation_id = sqlc.arg(generation_id);
 
+-- name: StartingRunOfTender :one
+-- A run of the Tender still in Starting, whose start answer has not committed (§6.2.3.10).
+SELECT EXISTS (
+  SELECT 1 FROM automation_run r JOIN deliverable d ON d.tenant_id = r.tenant_id AND d.id = r.deliverable_id
+  WHERE r.tenant_id = sqlc.arg(tenant_id) AND d.tender_id = sqlc.arg(tender_id) AND r.generation_id IS NULL AND r.ended_at IS NULL
+)::boolean AS starting;
+
 -- name: ListAutomationRunsOfDeliverable :many
-SELECT id, deliverable_id, generation_id, started_by_subject_id, principal_id, auto_release_outline, outline_version,
-       outline_released_by_subject_id, outline_released_at, outline_released_automatically, ended_at, end_reason, record_version, created_at
-FROM automation_run
+SELECT * FROM automation_run
 WHERE tenant_id = sqlc.arg(tenant_id) AND deliverable_id = sqlc.arg(deliverable_id) AND id > sqlc.arg(after_id)::uuid
 ORDER BY id
 LIMIT sqlc.arg(page_size);
@@ -672,7 +670,7 @@ LIMIT sqlc.arg(page_size);
 UPDATE automation_run
 SET generation_id = sqlc.arg(generation_id), artefact_id = sqlc.arg(artefact_id)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(run_id) AND generation_id IS NULL AND ended_at IS NULL
-RETURNING id, generation_id, record_version;
+RETURNING *;
 
 -- name: ReleaseRunOutline :one
 UPDATE automation_run
@@ -680,40 +678,38 @@ SET outline_version = sqlc.arg(outline_version), outline_released_by_subject_id 
     outline_released_at = now(), outline_released_automatically = sqlc.arg(released_automatically)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(run_id) AND generation_id IS NOT NULL
   AND outline_released_at IS NULL AND ended_at IS NULL
-RETURNING id, outline_version, outline_released_at, record_version;
+RETURNING *;
 
 -- name: EndAutomationRun :one
 UPDATE automation_run
 SET ended_at = sqlc.arg(ended_at), end_reason = sqlc.arg(end_reason)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(run_id) AND ended_at IS NULL
-RETURNING id, ended_at, end_reason, record_version;
+RETURNING *;
 
--- name: ListStartingRunsForRetry :many
--- Reconciliation, one tenant at a time under the loop role `tender_loop`: runs whose start call never answered.
-SELECT id, tenant_id, deliverable_id, started_by_subject_id, principal_id, auto_release_outline, created_at
-FROM automation_run
-WHERE tenant_id = sqlc.arg(tenant_id) AND ended_at IS NULL AND generation_id IS NULL AND created_at < sqlc.arg(older_than)
-ORDER BY created_at
-LIMIT sqlc.arg(page_size);
+-- name: EndStartingRunsOfTender :many
+-- A closed Tender ends its runs in Starting as cancelled in the lifecycle transaction (§6.2.3.14).
+UPDATE automation_run r
+SET ended_at = now(), end_reason = 'cancelled'
+FROM deliverable d
+WHERE r.tenant_id = sqlc.arg(tenant_id) AND d.tenant_id = r.tenant_id AND d.id = r.deliverable_id AND d.tender_id = sqlc.arg(tender_id)
+  AND r.generation_id IS NULL AND r.ended_at IS NULL
+RETURNING r.*;
 
--- name: ListStartedRunsWithoutEnd :many
--- Reconciliation: started runs with no terminal event past the bound.
-SELECT id, deliverable_id, generation_id, auto_release_outline, outline_released_at, created_at
-FROM automation_run
-WHERE tenant_id = sqlc.arg(tenant_id) AND ended_at IS NULL AND generation_id IS NOT NULL AND created_at < sqlc.arg(older_than)
-ORDER BY created_at
-LIMIT sqlc.arg(page_size);
+-- name: ClaimStartingRuns :many
+SELECT tenant_id::uuid AS tenant_id, run_id::uuid AS run_id
+FROM claim_starting_runs(make_interval(secs => sqlc.arg(older_seconds)::int), sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
 
--- name: ListRunsToCancelByClosure :many
--- Live runs whose Deliverable is abandoned or whose Tender reached a closed state.
-SELECT r.id, r.deliverable_id, r.generation_id
-FROM automation_run r
-JOIN deliverable d ON d.tenant_id = r.tenant_id AND d.id = r.deliverable_id
-JOIN tender t ON t.tenant_id = d.tenant_id AND t.id = d.tender_id
-WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.ended_at IS NULL
-  AND (d.state = 'abandoned' OR t.terminal_at IS NOT NULL)
-ORDER BY r.created_at
-LIMIT sqlc.arg(page_size);
+-- name: ClaimStartedRuns :many
+SELECT tenant_id::uuid AS tenant_id, run_id::uuid AS run_id
+FROM claim_started_runs(make_interval(secs => sqlc.arg(older_seconds)::int), sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
+
+-- name: ClaimRunsToCancel :many
+SELECT tenant_id::uuid AS tenant_id, run_id::uuid AS run_id
+FROM claim_runs_to_cancel(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
+
+-- name: ClaimUnappliedSteps :many
+SELECT tenant_id::uuid AS tenant_id, terminal_failure_id::uuid AS terminal_failure_id
+FROM claim_unapplied_steps(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
 
 ------------------------------------------------------------------------------------------------
 -- Drafting preferences
@@ -873,16 +869,25 @@ ORDER BY d.id
 LIMIT sqlc.arg(page_size);
 
 -- name: UpsertGenerationCitation :exec
--- Assistance relay: keeps the cited document versions of a verdict frame for 24 hours (TND-D151).
-INSERT INTO generation_citation (tenant_id, generation_id, section_id, cited_document_version_ids, expires_at)
-VALUES (sqlc.arg(tenant_id), sqlc.arg(generation_id), sqlc.arg(section_id), sqlc.arg(cited_document_version_ids)::text[]::uuid[], now() + interval '24 hours')
-ON CONFLICT (tenant_id, generation_id) DO UPDATE
-SET cited_document_version_ids = EXCLUDED.cited_document_version_ids, expires_at = EXCLUDED.expires_at;
+-- Assistance relay: keeps the artefact version and the cited document versions of a verdict frame for 24 hours
+-- (TND-D151).
+INSERT INTO generation_citation (tenant_id, generation_id, section_id, artefact_id, version_no, cited_document_version_ids, expires_at)
+VALUES (sqlc.arg(tenant_id), sqlc.arg(generation_id), sqlc.arg(section_id), sqlc.arg(artefact_id), sqlc.arg(version_no),
+        sqlc.arg(cited_document_version_ids)::text[]::uuid[], now() + interval '24 hours')
+ON CONFLICT (generation_id) DO UPDATE
+SET artefact_id = EXCLUDED.artefact_id, version_no = EXCLUDED.version_no,
+    cited_document_version_ids = EXCLUDED.cited_document_version_ids, expires_at = EXCLUDED.expires_at;
 
 -- name: GetGenerationCitation :one
--- Section submission from an Assistance draft: the cited document versions of its generation.
-SELECT cited_document_version_ids FROM generation_citation
+-- Section submission from an Assistance draft: its artefact version and cited document versions.
+SELECT * FROM generation_citation
 WHERE tenant_id = sqlc.arg(tenant_id) AND generation_id = sqlc.arg(generation_id) AND expires_at > now();
+
+-- name: ContentVersionOfGeneration :one
+SELECT EXISTS (
+  SELECT 1 FROM content_version WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = sqlc.arg(section_id)
+    AND generation_id = sqlc.arg(generation_id) AND generation_section_version IS NOT DISTINCT FROM sqlc.narg(generation_section_version)::text
+)::boolean AS recorded;
 
 -- name: GetCurrentContentCitations :one
 -- Section submission from a draft: the cited document versions carried forward from the current version.

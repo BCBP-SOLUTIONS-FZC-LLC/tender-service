@@ -536,6 +536,8 @@ CREATE TABLE generation_citation (
   tenant_id uuid NOT NULL,
   generation_id text PRIMARY KEY,
   section_id uuid NOT NULL,
+  artefact_id text NOT NULL,
+  version_no int NOT NULL,
   cited_document_version_ids uuid[] NOT NULL DEFAULT '{}',
   expires_at timestamptz NOT NULL,
   record_version bigint NOT NULL DEFAULT 1,

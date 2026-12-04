@@ -41,7 +41,9 @@ components:
   port_shared:
     in: internal/core/port
   service_shared:
-    in: internal/core/service/write
+    in:
+      - internal/core/service/write
+      - internal/core/service/ratelimit
 
   # Lifecycle module.
   domain_lifecycle:

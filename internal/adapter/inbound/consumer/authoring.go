@@ -80,6 +80,66 @@ func AuthoringWorkflowHandlers(s *svcauth.Authoring) map[string][]Handler {
 	}
 }
 
+// generationEvent is the part of a generation event the Authoring handlers read (§6.2.3.10).
+type generationEvent struct {
+	GenerationID   string     `json:"generation_id"`
+	TenderID       *uuid.UUID `json:"tender_id"`
+	ProgressSeq    int64      `json:"progress_seq"`
+	OutlineVersion int        `json:"outline_version"`
+	SectionRef     string     `json:"section_ref"`
+	State          string     `json:"state"`
+	Reason         string     `json:"reason"`
+	Kind           string     `json:"kind"`
+}
+
+// AuthoringGenerationHandlers are the Authoring handlers of the llm_generation queue (§6.2.3.10). The run is found
+// by generation_id, taken from the envelope subject when the payload carries none.
+func AuthoringGenerationHandlers(s *svcauth.Authoring) map[string][]Handler {
+	decode := func(ev Event) (svcauth.GenerationEvent, error) {
+		in, err := Decode[generationEvent](ev)
+		if err != nil {
+			return svcauth.GenerationEvent{}, err
+		}
+		gid := in.GenerationID
+		if gid == "" {
+			gid = ev.Subject
+		}
+		if gid == "" || ev.TenantID == uuid.Nil {
+			return svcauth.GenerationEvent{}, ErrPoison
+		}
+		return svcauth.GenerationEvent{
+			ID: ev.ID, Type: ev.Type, TenantID: ev.TenantID, At: ev.Time, GenerationID: gid, TenderID: in.TenderID,
+			ProgressSeq: in.ProgressSeq, OutlineVersion: in.OutlineVersion, SectionRef: in.SectionRef, State: in.State,
+			Reason: in.Reason, Kind: in.Kind,
+		}, nil
+	}
+	h := Handler{
+		Prepare: func(ctx context.Context, ev Event) (any, error) {
+			in, err := decode(ev)
+			if err != nil {
+				return nil, err
+			}
+			return s.PrepareGeneration(ctx, in)
+		},
+		Apply: func(ctx context.Context, ev Event, prepared any) ([]string, error) {
+			p, _ := prepared.(*svcauth.PreparedGeneration)
+			in, err := decode(ev)
+			if err != nil {
+				return nil, err
+			}
+			return nil, s.ApplyGeneration(ctx, in, p)
+		},
+	}
+	out := map[string][]Handler{}
+	for _, t := range []string{
+		svcauth.GenerationProgressed, svcauth.OutlineReady, svcauth.SectionCompleted, svcauth.GenerationCompleted,
+		svcauth.GenerationFailed, svcauth.GenerationCancelled,
+	} {
+		out[t] = []Handler{h}
+	}
+	return out
+}
+
 // Merge joins the handler maps of several modules for one queue, each type's handlers in module order.
 func Merge(maps ...map[string][]Handler) map[string][]Handler {
 	out := map[string][]Handler{}

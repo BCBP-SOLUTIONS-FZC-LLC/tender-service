@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,6 +37,16 @@ type StatusError struct {
 	Peer   string
 	Status int
 	Code   string
+	// RetryAfter is the answer's Retry-After in seconds, or zero.
+	RetryAfter time.Duration
+}
+
+func statusError(name string, resp *http.Response) *StatusError {
+	e := &StatusError{Peer: name, Status: resp.StatusCode, Code: problemCode(resp.Body)}
+	if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 {
+		e.RetryAfter = time.Duration(s) * time.Second
+	}
+	return e
 }
 
 func (e *StatusError) Error() string {
@@ -109,7 +120,7 @@ func (c *Client) once(ctx context.Context, call Call) error {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBody))
 		return fmt.Errorf("%w: %s answered %d", ErrUnavailable, c.name, resp.StatusCode)
 	case resp.StatusCode >= 400:
-		return &StatusError{Peer: c.name, Status: resp.StatusCode, Code: problemCode(resp.Body)}
+		return statusError(c.name, resp)
 	}
 	if call.Response == nil || resp.StatusCode == http.StatusNoContent {
 		return nil
@@ -118,6 +129,47 @@ func (c *Client) once(ctx context.Context, call Call) error {
 		return fmt.Errorf("%s: decode answer: %w", c.name, err)
 	}
 	return nil
+}
+
+// Stream makes one call whose answer is a stream and returns its open body; the caller closes it. Call.Timeout bounds
+// the wait for the answer's headers only, and ctx bounds the stream.
+func (c *Client) Stream(ctx context.Context, call Call) (io.ReadCloser, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	req, err := c.request(ctx, call)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	req.Header.Set("Accept", "text/event-stream")
+	timer := time.AfterFunc(call.Timeout, cancel)
+	resp, err := c.http.Do(req)
+	timer.Stop()
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("%w: %s: %w", ErrUnavailable, c.name, err)
+	}
+	switch {
+	case resp.StatusCode >= 500:
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBody))
+		_ = resp.Body.Close()
+		cancel()
+		return nil, fmt.Errorf("%w: %s answered %d", ErrUnavailable, c.name, resp.StatusCode)
+	case resp.StatusCode >= 400:
+		defer cancel()
+		defer func() { _ = resp.Body.Close() }()
+		return nil, statusError(c.name, resp)
+	}
+	return stream{ReadCloser: resp.Body, cancel: cancel}, nil
+}
+
+type stream struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (s stream) Close() error {
+	defer s.cancel()
+	return s.ReadCloser.Close()
 }
 
 func (c *Client) request(ctx context.Context, call Call) (*http.Request, error) {

@@ -192,3 +192,21 @@ func (s *Stages) departmentsChanged(ctx context.Context, tenantID, tenderID uuid
 func (s *Stages) event(tenantID, tenderID uuid.UUID, typ string, payload map[string]any) port.Event {
 	return port.Event{Type: typ, TenantID: tenantID, OrderingKey: tenderID, Subject: tenderID.String(), Payload: payload}
 }
+
+// OnTenderClosed ends the Tender's Automation runs in Starting as cancelled in the closing transaction. A started run
+// is cancelled by the reconciliation job (§6.2.3.14, §7.3.26 item 6).
+func (s *Stages) OnTenderClosed(ctx context.Context, t lifecycle.Tender) error {
+	runs, err := s.store.EndStartingRuns(ctx, t.TenantID, t.ID)
+	if err != nil {
+		return err
+	}
+	for _, r := range runs {
+		if _, err := s.evidence.Append(ctx, evidence.Draft{
+			ID: s.newID(), TenantID: t.TenantID, ChainKey: t.ID, OccurredAt: s.now(), EntryType: entryRunEnded,
+			Actor: evidence.JobActor("tender_closed"), Payload: map[string]any{"run_id": r.ID, "end_reason": authoring.EndCancelled, "source": "closure"},
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}

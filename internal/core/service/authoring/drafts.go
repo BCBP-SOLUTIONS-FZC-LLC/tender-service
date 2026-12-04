@@ -48,7 +48,7 @@ func (a *Authoring) SaveDraft(ctx context.Context, id identity.Identity, tenderI
 	if id.LevelIn(tg.deliverable.OwningDepartmentID) < identity.LevelPreparator {
 		return DraftView{}, errcode.New(errcode.RoleInsufficient, "")
 	}
-	if err := a.holder(ctx, id, tg.deliverable, authoring.TierPrepare, true); err != nil {
+	if err := a.holder(ctx, id, tg.deliverable, true); err != nil {
 		return DraftView{}, err
 	}
 	if err := writable(tg); err != nil {
@@ -100,7 +100,7 @@ func (a *Authoring) DiscardDraft(ctx context.Context, id identity.Identity, tend
 		return err
 	}
 	if !id.HasRole(identity.RoleTenderAdmin) {
-		if err := a.holder(ctx, id, tg.deliverable, authoring.TierPrepare, false); err != nil {
+		if err := a.holder(ctx, id, tg.deliverable, false); err != nil {
 			return err
 		}
 	}

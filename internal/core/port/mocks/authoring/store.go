@@ -119,6 +119,21 @@ func (mr *MockStoreMockRecorder) AwaitingGapsOfItem(ctx, tenantID, itemID any) *
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AwaitingGapsOfItem", reflect.TypeOf((*MockStore)(nil).AwaitingGapsOfItem), ctx, tenantID, itemID)
 }
 
+// Citation mocks base method.
+func (m *MockStore) Citation(ctx context.Context, tenantID uuid.UUID, generationID string) (authoring.Citation, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Citation", ctx, tenantID, generationID)
+	ret0, _ := ret[0].(authoring.Citation)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Citation indicates an expected call of Citation.
+func (mr *MockStoreMockRecorder) Citation(ctx, tenantID, generationID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Citation", reflect.TypeOf((*MockStore)(nil).Citation), ctx, tenantID, generationID)
+}
+
 // ClaimAlignment mocks base method.
 func (m *MockStore) ClaimAlignment(ctx context.Context, batch int, lease time.Duration) ([]authoring0.Ref, error) {
 	m.ctrl.T.Helper()
@@ -132,6 +147,66 @@ func (m *MockStore) ClaimAlignment(ctx context.Context, batch int, lease time.Du
 func (mr *MockStoreMockRecorder) ClaimAlignment(ctx, batch, lease any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimAlignment", reflect.TypeOf((*MockStore)(nil).ClaimAlignment), ctx, batch, lease)
+}
+
+// ClaimRunsToCancel mocks base method.
+func (m *MockStore) ClaimRunsToCancel(ctx context.Context, lease time.Duration, batch int) ([]authoring0.Ref, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClaimRunsToCancel", ctx, lease, batch)
+	ret0, _ := ret[0].([]authoring0.Ref)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClaimRunsToCancel indicates an expected call of ClaimRunsToCancel.
+func (mr *MockStoreMockRecorder) ClaimRunsToCancel(ctx, lease, batch any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimRunsToCancel", reflect.TypeOf((*MockStore)(nil).ClaimRunsToCancel), ctx, lease, batch)
+}
+
+// ClaimStartedRuns mocks base method.
+func (m *MockStore) ClaimStartedRuns(ctx context.Context, older, lease time.Duration, batch int) ([]authoring0.Ref, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClaimStartedRuns", ctx, older, lease, batch)
+	ret0, _ := ret[0].([]authoring0.Ref)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClaimStartedRuns indicates an expected call of ClaimStartedRuns.
+func (mr *MockStoreMockRecorder) ClaimStartedRuns(ctx, older, lease, batch any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimStartedRuns", reflect.TypeOf((*MockStore)(nil).ClaimStartedRuns), ctx, older, lease, batch)
+}
+
+// ClaimStartingRuns mocks base method.
+func (m *MockStore) ClaimStartingRuns(ctx context.Context, older, lease time.Duration, batch int) ([]authoring0.Ref, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClaimStartingRuns", ctx, older, lease, batch)
+	ret0, _ := ret[0].([]authoring0.Ref)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClaimStartingRuns indicates an expected call of ClaimStartingRuns.
+func (mr *MockStoreMockRecorder) ClaimStartingRuns(ctx, older, lease, batch any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimStartingRuns", reflect.TypeOf((*MockStore)(nil).ClaimStartingRuns), ctx, older, lease, batch)
+}
+
+// ClaimUnappliedSteps mocks base method.
+func (m *MockStore) ClaimUnappliedSteps(ctx context.Context, lease time.Duration, batch int) ([]authoring0.Ref, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClaimUnappliedSteps", ctx, lease, batch)
+	ret0, _ := ret[0].([]authoring0.Ref)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClaimUnappliedSteps indicates an expected call of ClaimUnappliedSteps.
+func (mr *MockStoreMockRecorder) ClaimUnappliedSteps(ctx, lease, batch any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimUnappliedSteps", reflect.TypeOf((*MockStore)(nil).ClaimUnappliedSteps), ctx, lease, batch)
 }
 
 // Clarification mocks base method.
@@ -328,6 +403,36 @@ func (mr *MockStoreMockRecorder) EditClarification(ctx, c any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EditClarification", reflect.TypeOf((*MockStore)(nil).EditClarification), ctx, c)
 }
 
+// EndRun mocks base method.
+func (m *MockStore) EndRun(ctx context.Context, r authoring.Run, at time.Time, reason string) (authoring.Run, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "EndRun", ctx, r, at, reason)
+	ret0, _ := ret[0].(authoring.Run)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// EndRun indicates an expected call of EndRun.
+func (mr *MockStoreMockRecorder) EndRun(ctx, r, at, reason any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EndRun", reflect.TypeOf((*MockStore)(nil).EndRun), ctx, r, at, reason)
+}
+
+// EndStartingRuns mocks base method.
+func (m *MockStore) EndStartingRuns(ctx context.Context, tenantID, tenderID uuid.UUID) ([]authoring.Run, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "EndStartingRuns", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].([]authoring.Run)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// EndStartingRuns indicates an expected call of EndStartingRuns.
+func (mr *MockStoreMockRecorder) EndStartingRuns(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EndStartingRuns", reflect.TypeOf((*MockStore)(nil).EndStartingRuns), ctx, tenantID, tenderID)
+}
+
 // FollowUpClarification mocks base method.
 func (m *MockStore) FollowUpClarification(ctx context.Context, c authoring.Clarification) (authoring.Clarification, error) {
 	m.ctrl.T.Helper()
@@ -371,6 +476,21 @@ func (m *MockStore) Gaps(ctx context.Context, tenantID, tenderID uuid.UUID, f au
 func (mr *MockStoreMockRecorder) Gaps(ctx, tenantID, tenderID, f any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Gaps", reflect.TypeOf((*MockStore)(nil).Gaps), ctx, tenantID, tenderID, f)
+}
+
+// GenerationRecorded mocks base method.
+func (m *MockStore) GenerationRecorded(ctx context.Context, tenantID, sectionID uuid.UUID, generationID string, sectionVersion *string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GenerationRecorded", ctx, tenantID, sectionID, generationID, sectionVersion)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GenerationRecorded indicates an expected call of GenerationRecorded.
+func (mr *MockStoreMockRecorder) GenerationRecorded(ctx, tenantID, sectionID, generationID, sectionVersion any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GenerationRecorded", reflect.TypeOf((*MockStore)(nil).GenerationRecorded), ctx, tenantID, sectionID, generationID, sectionVersion)
 }
 
 // HasApprove mocks base method.
@@ -508,6 +628,21 @@ func (mr *MockStoreMockRecorder) InsertQuestion(ctx, q any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertQuestion", reflect.TypeOf((*MockStore)(nil).InsertQuestion), ctx, q)
 }
 
+// InsertRun mocks base method.
+func (m *MockStore) InsertRun(ctx context.Context, r authoring.Run) (authoring.Run, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InsertRun", ctx, r)
+	ret0, _ := ret[0].(authoring.Run)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// InsertRun indicates an expected call of InsertRun.
+func (mr *MockStoreMockRecorder) InsertRun(ctx, r any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertRun", reflect.TypeOf((*MockStore)(nil).InsertRun), ctx, r)
+}
+
 // InsertSection mocks base method.
 func (m *MockStore) InsertSection(ctx context.Context, s authoring.Section) (authoring.Section, error) {
 	m.ctrl.T.Helper()
@@ -551,6 +686,21 @@ func (m *MockStore) KTIVersionOfTender(ctx context.Context, tenantID, tenderID, 
 func (mr *MockStoreMockRecorder) KTIVersionOfTender(ctx, tenantID, tenderID, versionID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "KTIVersionOfTender", reflect.TypeOf((*MockStore)(nil).KTIVersionOfTender), ctx, tenantID, tenderID, versionID)
+}
+
+// LiveRun mocks base method.
+func (m *MockStore) LiveRun(ctx context.Context, tenantID, deliverableID uuid.UUID) (authoring.Run, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LiveRun", ctx, tenantID, deliverableID)
+	ret0, _ := ret[0].(authoring.Run)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LiveRun indicates an expected call of LiveRun.
+func (mr *MockStoreMockRecorder) LiveRun(ctx, tenantID, deliverableID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LiveRun", reflect.TypeOf((*MockStore)(nil).LiveRun), ctx, tenantID, deliverableID)
 }
 
 // LockDeliverable mocks base method.
@@ -748,6 +898,21 @@ func (mr *MockStoreMockRecorder) RecordContent(ctx, s, versionID, to, tier any) 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordContent", reflect.TypeOf((*MockStore)(nil).RecordContent), ctx, s, versionID, to, tier)
 }
 
+// ReleaseOutline mocks base method.
+func (m *MockStore) ReleaseOutline(ctx context.Context, r authoring.Run, version int, by uuid.UUID, automatic bool) (authoring.Run, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ReleaseOutline", ctx, r, version, by, automatic)
+	ret0, _ := ret[0].(authoring.Run)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ReleaseOutline indicates an expected call of ReleaseOutline.
+func (mr *MockStoreMockRecorder) ReleaseOutline(ctx, r, version, by, automatic any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReleaseOutline", reflect.TypeOf((*MockStore)(nil).ReleaseOutline), ctx, r, version, by, automatic)
+}
+
 // ReopenComment mocks base method.
 func (m *MockStore) ReopenComment(ctx context.Context, c authoring.Comment) (authoring.Comment, error) {
 	m.ctrl.T.Helper()
@@ -808,6 +973,51 @@ func (mr *MockStoreMockRecorder) RespondClarification(ctx, c, at any) *gomock.Ca
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RespondClarification", reflect.TypeOf((*MockStore)(nil).RespondClarification), ctx, c, at)
 }
 
+// Run mocks base method.
+func (m *MockStore) Run(ctx context.Context, tenantID, runID uuid.UUID) (authoring.Run, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Run", ctx, tenantID, runID)
+	ret0, _ := ret[0].(authoring.Run)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Run indicates an expected call of Run.
+func (mr *MockStoreMockRecorder) Run(ctx, tenantID, runID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Run", reflect.TypeOf((*MockStore)(nil).Run), ctx, tenantID, runID)
+}
+
+// RunByGeneration mocks base method.
+func (m *MockStore) RunByGeneration(ctx context.Context, tenantID uuid.UUID, generationID string) (authoring.Run, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RunByGeneration", ctx, tenantID, generationID)
+	ret0, _ := ret[0].(authoring.Run)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RunByGeneration indicates an expected call of RunByGeneration.
+func (mr *MockStoreMockRecorder) RunByGeneration(ctx, tenantID, generationID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RunByGeneration", reflect.TypeOf((*MockStore)(nil).RunByGeneration), ctx, tenantID, generationID)
+}
+
+// Runs mocks base method.
+func (m *MockStore) Runs(ctx context.Context, tenantID, deliverableID, after uuid.UUID, limit int) ([]authoring.Run, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Runs", ctx, tenantID, deliverableID, after, limit)
+	ret0, _ := ret[0].([]authoring.Run)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Runs indicates an expected call of Runs.
+func (mr *MockStoreMockRecorder) Runs(ctx, tenantID, deliverableID, after, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Runs", reflect.TypeOf((*MockStore)(nil).Runs), ctx, tenantID, deliverableID, after, limit)
+}
+
 // SetProfileVersion mocks base method.
 func (m *MockStore) SetProfileVersion(ctx context.Context, d authoring.Deliverable, version string, eligibility authoring.Eligibility) (authoring.Deliverable, error) {
 	m.ctrl.T.Helper()
@@ -821,6 +1031,21 @@ func (m *MockStore) SetProfileVersion(ctx context.Context, d authoring.Deliverab
 func (mr *MockStoreMockRecorder) SetProfileVersion(ctx, d, version, eligibility any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetProfileVersion", reflect.TypeOf((*MockStore)(nil).SetProfileVersion), ctx, d, version, eligibility)
+}
+
+// SetRunGeneration mocks base method.
+func (m *MockStore) SetRunGeneration(ctx context.Context, r authoring.Run, generationID, artefactID string) (authoring.Run, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetRunGeneration", ctx, r, generationID, artefactID)
+	ret0, _ := ret[0].(authoring.Run)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SetRunGeneration indicates an expected call of SetRunGeneration.
+func (mr *MockStoreMockRecorder) SetRunGeneration(ctx, r, generationID, artefactID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetRunGeneration", reflect.TypeOf((*MockStore)(nil).SetRunGeneration), ctx, r, generationID, artefactID)
 }
 
 // SetUploadRecord mocks base method.
@@ -852,6 +1077,21 @@ func (m *MockStore) StageWorkflow(ctx context.Context, tenantID, stageID uuid.UU
 func (mr *MockStoreMockRecorder) StageWorkflow(ctx, tenantID, stageID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StageWorkflow", reflect.TypeOf((*MockStore)(nil).StageWorkflow), ctx, tenantID, stageID)
+}
+
+// StartingRunOfTender mocks base method.
+func (m *MockStore) StartingRunOfTender(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StartingRunOfTender", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// StartingRunOfTender indicates an expected call of StartingRunOfTender.
+func (mr *MockStoreMockRecorder) StartingRunOfTender(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartingRunOfTender", reflect.TypeOf((*MockStore)(nil).StartingRunOfTender), ctx, tenantID, tenderID)
 }
 
 // SubmissionRecord mocks base method.
@@ -912,6 +1152,20 @@ func (m *MockStore) UploadRecord(ctx context.Context, tenantID, uploadID uuid.UU
 func (mr *MockStoreMockRecorder) UploadRecord(ctx, tenantID, uploadID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UploadRecord", reflect.TypeOf((*MockStore)(nil).UploadRecord), ctx, tenantID, uploadID)
+}
+
+// UpsertCitation mocks base method.
+func (m *MockStore) UpsertCitation(ctx context.Context, c authoring.Citation) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpsertCitation", ctx, c)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// UpsertCitation indicates an expected call of UpsertCitation.
+func (mr *MockStoreMockRecorder) UpsertCitation(ctx, c any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpsertCitation", reflect.TypeOf((*MockStore)(nil).UpsertCitation), ctx, c)
 }
 
 // VendorExists mocks base method.

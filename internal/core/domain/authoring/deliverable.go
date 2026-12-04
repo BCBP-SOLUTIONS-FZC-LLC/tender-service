@@ -14,6 +14,9 @@ var ErrNotFound = errors.New("authoring: not found")
 // ErrItemLinked answers a gap that names a Register item another gap already names (§7.3.20 step 8).
 var ErrItemLinked = errors.New("authoring: the Register item serves another gap")
 
+// ErrRunLive answers a second live run of a Deliverable (§7.3.17 step 6).
+var ErrRunLive = errors.New("authoring: the Deliverable holds a live run")
+
 // ErrReferenced answers the delete of a row another row still names.
 var ErrReferenced = errors.New("authoring: the row is referenced")
 

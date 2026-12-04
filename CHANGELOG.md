@@ -27,4 +27,6 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - force-back, reopen, abandon and the profile version move, the alignment after an engine force-back, and the `authoring_alignment` CronJob;
   - the gap list and resolutions, with a supplied key information field recorded in the gap's transaction;
   - the Clarification Register: company questions, counterparty items, edit and assessment, discard, issue in a Submission record, response, acceptance and follow-up;
+  - Assistance drafts relayed as a stream, submission from a generation with the unsupported-statement gap, Automation runs (start, outline release, cancel, reads), the generation event handlers, the `authoring_runs` CronJob and the `generation` rate limiter;
+  - the Token Service client for the automation principal;
   - database triggers for the two-person rule and for the comment, Automation run and addendum assessment machines.
