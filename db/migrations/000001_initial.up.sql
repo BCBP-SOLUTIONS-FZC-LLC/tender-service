@@ -2910,3 +2910,18 @@ BEGIN
 END $$;
 CREATE TRIGGER counterparty_response_immutable BEFORE UPDATE OR DELETE ON counterparty_response
   FOR EACH ROW EXECUTE FUNCTION counterparty_response_guard();
+
+-- Release phase 1 records a main offer with no submission package, because Client Packaging is phase 2 (LLD §1.3,
+-- §7.4.15 step 9). The check that ties the package to the offer kinds becomes a package only on an offer kind.
+DO $$
+DECLARE c text;
+BEGIN
+  FOR c IN SELECT conname FROM pg_constraint
+           WHERE conrelid = 'submission_record'::regclass AND contype = 'c'
+             AND pg_get_constraintdef(oid) LIKE '%kind%' AND pg_get_constraintdef(oid) LIKE '%submission_package_id IS NOT NULL%'
+  LOOP
+    EXECUTE format('ALTER TABLE submission_record DROP CONSTRAINT %I', c);
+  END LOOP;
+END $$;
+ALTER TABLE submission_record ADD CONSTRAINT submission_record_package_on_offer
+  CHECK (submission_package_id IS NULL OR kind IN ('main_offer', 'revised_offer'));

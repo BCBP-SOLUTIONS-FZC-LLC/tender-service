@@ -62,3 +62,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - the Risk Profile read, the version list and the recompute (`POST .../risk-profile/recompute`), and the computation of LLD §7.4.20 behind a `RiskScorer` port, with a placeholder that scores numeric bounds only;
   - the automatic computation (`RiskRecompute`) after an extraction's Key Tender Information version commits, and for the compliance writes of the Commercial module to call after their own commit;
   - the Domain Profile's `compliance.risk_rules` and `intake_flow.response_nodes`, and a Key Tender Information reader port (`KeyReader`) for the Sealing module.
+- Sealing and Decisions, Submission records:
+  - recording, correction, list and read of Submission records of the kinds main offer, expression of interest, prequalification, clarification and client letter; a revised offer and a vendor package are refused as phase 2;
+  - the sealed record: canonical JSON of the artifact hashes, external inputs, open gaps, unresolved Register items, issuer and proof of delivery, signed and timestamped, encrypted under a transit data key and put once under a compliance-mode lock until `ARTIFACT_LOCK_YEARS` after the sent time; a repeat after a lost lease reuses the stored object;
+  - a main offer moves the Active Tender to Submitted and the bid preparation Stage to submitted (the second envelope of a two-envelope pair moves them); an expression of interest and a prequalification move their Stage; a clarification issues the Drafted Register items it names;
+  - a phase 1 main offer names no submission package, so the check that tied the package to the offer kinds now allows a package on an offer kind only.

@@ -34,7 +34,7 @@ func (s *Tenders) ApplyResponse(ctx context.Context, id identity.Identity, cur l
 	favourable := m.Favourable != nil && *m.Favourable
 	switch {
 	case m.Kind == responseQualification && favourable:
-		return s.moveLiveStageFrom(ctx, id, cur, "prequalification", []string{"in_progress", "submitted"}, "qualified", facts)
+		return s.moveStageWithCause(ctx, id, cur, "prequalification", []string{"in_progress", "submitted"}, "qualified", causeResponse, facts)
 	case m.Kind == responseQualification:
 		extra["response_kind"] = m.Kind
 		return s.responseLost(ctx, id, cur, "prequalification", []string{"in_progress", "submitted"}, "not_qualified", facts, extra)
@@ -46,7 +46,7 @@ func (s *Tenders) ApplyResponse(ctx context.Context, id identity.Identity, cur l
 		if err := s.decisionMoved(ctx, id, cur, after, causeResponse, facts, eventWon, extra); err != nil {
 			return err
 		}
-		return s.moveLiveStageFrom(ctx, id, cur, "post_bid_award", []string{"in_progress"}, "awarded", facts)
+		return s.moveStageWithCause(ctx, id, cur, "post_bid_award", []string{"in_progress"}, "awarded", causeResponse, facts)
 	case m.Kind == responseAward && !favourable:
 		extra["response_kind"] = m.Kind
 		return s.responseLost(ctx, id, cur, "post_bid_award", []string{"in_progress"}, "not_awarded", facts, extra)
@@ -71,9 +71,9 @@ func (s *Tenders) responseLost(ctx context.Context, id identity.Identity, cur li
 	return s.decisionMoved(ctx, id, cur, after, causeResponse, facts, eventLost, extra)
 }
 
-// moveLiveStageFrom moves the Tender's live Stage of the type out of one of the states, when it has one.
-func (s *Tenders) moveLiveStageFrom(ctx context.Context, id identity.Identity, cur lifecycle.Tender, stageType string, from []string,
-	to string, facts map[string]any,
+// moveStageWithCause moves the Tender's live Stage of the type out of one of the states, when it has one.
+func (s *Tenders) moveStageWithCause(ctx context.Context, id identity.Identity, cur lifecycle.Tender, stageType string, from []string,
+	to, cause string, facts map[string]any,
 ) error {
 	live, err := s.store.LockLiveStages(ctx, id.TenantID, cur.ID)
 	if err != nil {
@@ -86,7 +86,7 @@ func (s *Tenders) moveLiveStageFrom(ctx context.Context, id identity.Identity, c
 		if err := s.store.MoveStage(ctx, id.TenantID, st.ID, st.State, to); err != nil {
 			return err
 		}
-		moved := lifecycle.StageMovedFacts(st, to, causeResponse)
+		moved := lifecycle.StageMovedFacts(st, to, cause)
 		for k, v := range facts {
 			moved[k] = v
 		}
