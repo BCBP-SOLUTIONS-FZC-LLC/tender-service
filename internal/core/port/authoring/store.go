@@ -115,6 +115,27 @@ type Store interface {
 	UpsertCitation(ctx context.Context, c authoring.Citation) error
 	Citation(ctx context.Context, tenantID uuid.UUID, generationID string) (authoring.Citation, error)
 	GenerationRecorded(ctx context.Context, tenantID, sectionID uuid.UUID, generationID string, sectionVersion *string) (bool, error)
+
+	Questions(ctx context.Context, tenantID, tenderID uuid.UUID, f QuestionFilter) ([]authoring.Question, error)
+	Question(ctx context.Context, tenantID, questionID uuid.UUID) (authoring.Question, error)
+	LockQuestion(ctx context.Context, tenantID, tenderID, questionID uuid.UUID) (authoring.Question, error)
+	AnswerQuestion(ctx context.Context, q authoring.Question, state authoring.QuestionState, by uuid.UUID, deliverableID *uuid.UUID) (authoring.Question, error)
+	SetQuestionStepCompleted(ctx context.Context, tenantID, questionID uuid.UUID) error
+	ClaimParticipationSteps(ctx context.Context, lease time.Duration, batch int) ([]Ref, error)
+
+	Preferences(ctx context.Context, tenantID, userID uuid.UUID, capability *string, after uuid.UUID, limit int) ([]authoring.Preference, error)
+	UpsertPreference(ctx context.Context, p authoring.Preference) (authoring.Preference, error)
+	DeletePreference(ctx context.Context, tenantID, userID uuid.UUID, capability string) (bool, error)
+	DeletePreferencesOfUser(ctx context.Context, tenantID, userID uuid.UUID) error
+
+	AddendumQueue(ctx context.Context, tenantID uuid.UUID, tenderID *uuid.UUID, afterAt time.Time, after uuid.UUID, limit int) ([]authoring.AddendumItem, error)
+}
+
+type QuestionFilter struct {
+	StageID *uuid.UUID
+	State   *authoring.QuestionState
+	After   uuid.UUID
+	Limit   int
 }
 
 type GapFilter struct {

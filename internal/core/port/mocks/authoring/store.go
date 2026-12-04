@@ -59,6 +59,36 @@ func (mr *MockStoreMockRecorder) AcceptClarification(ctx, c any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AcceptClarification", reflect.TypeOf((*MockStore)(nil).AcceptClarification), ctx, c)
 }
 
+// AddendumQueue mocks base method.
+func (m *MockStore) AddendumQueue(ctx context.Context, tenantID uuid.UUID, tenderID *uuid.UUID, afterAt time.Time, after uuid.UUID, limit int) ([]authoring.AddendumItem, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AddendumQueue", ctx, tenantID, tenderID, afterAt, after, limit)
+	ret0, _ := ret[0].([]authoring.AddendumItem)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// AddendumQueue indicates an expected call of AddendumQueue.
+func (mr *MockStoreMockRecorder) AddendumQueue(ctx, tenantID, tenderID, afterAt, after, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddendumQueue", reflect.TypeOf((*MockStore)(nil).AddendumQueue), ctx, tenantID, tenderID, afterAt, after, limit)
+}
+
+// AnswerQuestion mocks base method.
+func (m *MockStore) AnswerQuestion(ctx context.Context, q authoring.Question, state authoring.QuestionState, by uuid.UUID, deliverableID *uuid.UUID) (authoring.Question, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AnswerQuestion", ctx, q, state, by, deliverableID)
+	ret0, _ := ret[0].(authoring.Question)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// AnswerQuestion indicates an expected call of AnswerQuestion.
+func (mr *MockStoreMockRecorder) AnswerQuestion(ctx, q, state, by, deliverableID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AnswerQuestion", reflect.TypeOf((*MockStore)(nil).AnswerQuestion), ctx, q, state, by, deliverableID)
+}
+
 // ApprovedDeliverablesOfStage mocks base method.
 func (m *MockStore) ApprovedDeliverablesOfStage(ctx context.Context, tenantID, stageID uuid.UUID) ([]authoring.Deliverable, error) {
 	m.ctrl.T.Helper()
@@ -147,6 +177,21 @@ func (m *MockStore) ClaimAlignment(ctx context.Context, batch int, lease time.Du
 func (mr *MockStoreMockRecorder) ClaimAlignment(ctx, batch, lease any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimAlignment", reflect.TypeOf((*MockStore)(nil).ClaimAlignment), ctx, batch, lease)
+}
+
+// ClaimParticipationSteps mocks base method.
+func (m *MockStore) ClaimParticipationSteps(ctx context.Context, lease time.Duration, batch int) ([]authoring0.Ref, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClaimParticipationSteps", ctx, lease, batch)
+	ret0, _ := ret[0].([]authoring0.Ref)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClaimParticipationSteps indicates an expected call of ClaimParticipationSteps.
+func (mr *MockStoreMockRecorder) ClaimParticipationSteps(ctx, lease, batch any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimParticipationSteps", reflect.TypeOf((*MockStore)(nil).ClaimParticipationSteps), ctx, lease, batch)
 }
 
 // ClaimRunsToCancel mocks base method.
@@ -356,6 +401,35 @@ func (m *MockStore) DeleteDrafts(ctx context.Context, tenantID, deliverableID uu
 func (mr *MockStoreMockRecorder) DeleteDrafts(ctx, tenantID, deliverableID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteDrafts", reflect.TypeOf((*MockStore)(nil).DeleteDrafts), ctx, tenantID, deliverableID)
+}
+
+// DeletePreference mocks base method.
+func (m *MockStore) DeletePreference(ctx context.Context, tenantID, userID uuid.UUID, capability string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeletePreference", ctx, tenantID, userID, capability)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DeletePreference indicates an expected call of DeletePreference.
+func (mr *MockStoreMockRecorder) DeletePreference(ctx, tenantID, userID, capability any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeletePreference", reflect.TypeOf((*MockStore)(nil).DeletePreference), ctx, tenantID, userID, capability)
+}
+
+// DeletePreferencesOfUser mocks base method.
+func (m *MockStore) DeletePreferencesOfUser(ctx context.Context, tenantID, userID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeletePreferencesOfUser", ctx, tenantID, userID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// DeletePreferencesOfUser indicates an expected call of DeletePreferencesOfUser.
+func (mr *MockStoreMockRecorder) DeletePreferencesOfUser(ctx, tenantID, userID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeletePreferencesOfUser", reflect.TypeOf((*MockStore)(nil).DeletePreferencesOfUser), ctx, tenantID, userID)
 }
 
 // DeliverableByID mocks base method.
@@ -733,6 +807,21 @@ func (mr *MockStoreMockRecorder) LockOpenDeliverablesOfStage(ctx, tenantID, stag
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockOpenDeliverablesOfStage", reflect.TypeOf((*MockStore)(nil).LockOpenDeliverablesOfStage), ctx, tenantID, stageID)
 }
 
+// LockQuestion mocks base method.
+func (m *MockStore) LockQuestion(ctx context.Context, tenantID, tenderID, questionID uuid.UUID) (authoring.Question, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LockQuestion", ctx, tenantID, tenderID, questionID)
+	ret0, _ := ret[0].(authoring.Question)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LockQuestion indicates an expected call of LockQuestion.
+func (mr *MockStoreMockRecorder) LockQuestion(ctx, tenantID, tenderID, questionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockQuestion", reflect.TypeOf((*MockStore)(nil).LockQuestion), ctx, tenantID, tenderID, questionID)
+}
+
 // LockSection mocks base method.
 func (m *MockStore) LockSection(ctx context.Context, tenantID, tenderID, sectionID uuid.UUID) (authoring.Section, error) {
 	m.ctrl.T.Helper()
@@ -881,6 +970,51 @@ func (m *MockStore) PendingReview(ctx context.Context, tenantID, deliverableID, 
 func (mr *MockStoreMockRecorder) PendingReview(ctx, tenantID, deliverableID, except any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PendingReview", reflect.TypeOf((*MockStore)(nil).PendingReview), ctx, tenantID, deliverableID, except)
+}
+
+// Preferences mocks base method.
+func (m *MockStore) Preferences(ctx context.Context, tenantID, userID uuid.UUID, capability *string, after uuid.UUID, limit int) ([]authoring.Preference, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Preferences", ctx, tenantID, userID, capability, after, limit)
+	ret0, _ := ret[0].([]authoring.Preference)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Preferences indicates an expected call of Preferences.
+func (mr *MockStoreMockRecorder) Preferences(ctx, tenantID, userID, capability, after, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Preferences", reflect.TypeOf((*MockStore)(nil).Preferences), ctx, tenantID, userID, capability, after, limit)
+}
+
+// Question mocks base method.
+func (m *MockStore) Question(ctx context.Context, tenantID, questionID uuid.UUID) (authoring.Question, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Question", ctx, tenantID, questionID)
+	ret0, _ := ret[0].(authoring.Question)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Question indicates an expected call of Question.
+func (mr *MockStoreMockRecorder) Question(ctx, tenantID, questionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Question", reflect.TypeOf((*MockStore)(nil).Question), ctx, tenantID, questionID)
+}
+
+// Questions mocks base method.
+func (m *MockStore) Questions(ctx context.Context, tenantID, tenderID uuid.UUID, f authoring0.QuestionFilter) ([]authoring.Question, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Questions", ctx, tenantID, tenderID, f)
+	ret0, _ := ret[0].([]authoring.Question)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Questions indicates an expected call of Questions.
+func (mr *MockStoreMockRecorder) Questions(ctx, tenantID, tenderID, f any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Questions", reflect.TypeOf((*MockStore)(nil).Questions), ctx, tenantID, tenderID, f)
 }
 
 // RecordContent mocks base method.
@@ -1033,6 +1167,20 @@ func (mr *MockStoreMockRecorder) SetProfileVersion(ctx, d, version, eligibility 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetProfileVersion", reflect.TypeOf((*MockStore)(nil).SetProfileVersion), ctx, d, version, eligibility)
 }
 
+// SetQuestionStepCompleted mocks base method.
+func (m *MockStore) SetQuestionStepCompleted(ctx context.Context, tenantID, questionID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetQuestionStepCompleted", ctx, tenantID, questionID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetQuestionStepCompleted indicates an expected call of SetQuestionStepCompleted.
+func (mr *MockStoreMockRecorder) SetQuestionStepCompleted(ctx, tenantID, questionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetQuestionStepCompleted", reflect.TypeOf((*MockStore)(nil).SetQuestionStepCompleted), ctx, tenantID, questionID)
+}
+
 // SetRunGeneration mocks base method.
 func (m *MockStore) SetRunGeneration(ctx context.Context, r authoring.Run, generationID, artefactID string) (authoring.Run, error) {
 	m.ctrl.T.Helper()
@@ -1166,6 +1314,21 @@ func (m *MockStore) UpsertCitation(ctx context.Context, c authoring.Citation) er
 func (mr *MockStoreMockRecorder) UpsertCitation(ctx, c any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpsertCitation", reflect.TypeOf((*MockStore)(nil).UpsertCitation), ctx, c)
+}
+
+// UpsertPreference mocks base method.
+func (m *MockStore) UpsertPreference(ctx context.Context, p authoring.Preference) (authoring.Preference, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpsertPreference", ctx, p)
+	ret0, _ := ret[0].(authoring.Preference)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UpsertPreference indicates an expected call of UpsertPreference.
+func (mr *MockStoreMockRecorder) UpsertPreference(ctx, p any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpsertPreference", reflect.TypeOf((*MockStore)(nil).UpsertPreference), ctx, p)
 }
 
 // VendorExists mocks base method.

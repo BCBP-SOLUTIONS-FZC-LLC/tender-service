@@ -140,6 +140,19 @@ func AuthoringGenerationHandlers(s *svcauth.Authoring) map[string][]Handler {
 	return out
 }
 
+// AuthoringMembershipHandlers delete a revoked user's drafting preferences in the inbox transaction (§6.2.3.13).
+func AuthoringMembershipHandlers(s *svcauth.Authoring) map[string][]Handler {
+	return map[string][]Handler{"MembershipRevoked": {{Apply: func(ctx context.Context, ev Event, _ any) ([]string, error) {
+		in, err := Decode[struct {
+			UserID uuid.UUID `json:"user_id"`
+		}](ev)
+		if err != nil || in.UserID == uuid.Nil || ev.TenantID == uuid.Nil {
+			return nil, ErrPoison
+		}
+		return nil, s.MembershipRevoked(ctx, ev.TenantID, in.UserID)
+	}}}}
+}
+
 // Merge joins the handler maps of several modules for one queue, each type's handlers in module order.
 func Merge(maps ...map[string][]Handler) map[string][]Handler {
 	out := map[string][]Handler{}

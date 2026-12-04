@@ -84,3 +84,28 @@ func authoringRuns(ctx context.Context, cfg *config.Config, m port.Metrics, log 
 	log.Info("authoring runs finished", map[string]any{"job": "authoring_runs", "changed": n})
 	return n, err
 }
+
+// decisionStep repeats the participation task completions whose answer committed but whose completion was not
+// confirmed (§7.3.29 step 13). The decision part of §7.4.9 arrives with the Sealing module.
+func decisionStep(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
+	pool, err := postgres.Open(ctx, postgres.PoolSpec{
+		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
+	}, cfg.Database, log)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = pool.DrainAndClose(context.Background()) }()
+	store, lcStore, evidence := pgauth.NewStore(pool), pglc.NewStore(pool), pgevidence.NewLog().WithMetrics(m)
+	client := engine.Client(cfg)
+	svc := svcauth.New(svcauth.Deps{
+		Tx: postgres.NewTransactor(pool), Store: store, Reads: store, Tenders: svclc.NewLockGate(lcStore), Engine: client, Steps: client,
+		Evidence: evidence, Outbox: postgres.NewOutbox(),
+	})
+	batch := int(cfg.Database.ReconcilerBatch)
+	if batch <= 0 {
+		batch = alignmentBatch
+	}
+	n, err := svc.ParticipationStepsPass(ctx, batch, runsLease)
+	log.Info("decision step finished", map[string]any{"job": "decision_step", "completed": n})
+	return n, err
+}

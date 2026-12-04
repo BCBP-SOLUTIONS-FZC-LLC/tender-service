@@ -33,4 +33,32 @@ type Question struct {
 	StepCompletedAt *time.Time
 	RecordVersion   int64
 	CreatedAt       time.Time
+	// StageEnded and InstanceID are read with the question from its Stage.
+	StageEnded bool
+	InstanceID *uuid.UUID
+}
+
+// Preference is a person's drafting preference for one capability (§7.3.23).
+type Preference struct {
+	ID            uuid.UUID
+	TenantID      uuid.UUID
+	UserID        uuid.UUID
+	Capability    string
+	Automation    bool
+	RecordVersion int64
+	UpdatedAt     time.Time
+}
+
+// AddendumItem is a flagged document version that awaits a Tender Admin's decision (§5.2.3.7.1).
+type AddendumItem struct {
+	VersionID    uuid.UUID
+	TenderID     uuid.UUID
+	TenderTitle  string
+	Restricted   bool
+	DocumentID   uuid.UUID
+	VersionNo    int
+	Name         *string
+	DocumentRole string
+	ReceivedAt   time.Time
+	Reasons      []string
 }

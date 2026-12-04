@@ -79,7 +79,7 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 	})
 	return moduleHandlers{
 		"wf_workflow":    consumer.Merge(consumer.WorkflowHandlers(workflow), consumer.AuthoringWorkflowHandlers(authoring)),
-		"membership":     consumer.MembershipHandlers(),
+		"membership":     consumer.Merge(consumer.MembershipHandlers(), consumer.AuthoringMembershipHandlers(authoring)),
 		"llm_document":   consumer.IngestHandlers(ingest),
 		"llm_generation": consumer.Merge(consumer.CompletionHandlers(completions), consumer.AuthoringGenerationHandlers(authoring)),
 	}

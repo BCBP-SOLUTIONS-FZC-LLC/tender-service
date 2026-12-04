@@ -716,8 +716,7 @@ FROM claim_unapplied_steps(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(
 ------------------------------------------------------------------------------------------------
 
 -- name: ListDraftingPreferences :many
-SELECT id, user_id, capability, automation, record_version, updated_at
-FROM drafting_preference
+SELECT * FROM drafting_preference
 WHERE tenant_id = sqlc.arg(tenant_id) AND user_id = sqlc.arg(user_id)
   AND (sqlc.narg(capability)::text IS NULL OR capability = sqlc.narg(capability)::text)
   AND id > sqlc.arg(after_id)::uuid
@@ -728,7 +727,7 @@ LIMIT sqlc.arg(page_size);
 INSERT INTO drafting_preference (id, tenant_id, user_id, capability, automation)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(user_id), sqlc.arg(capability), sqlc.arg(automation))
 ON CONFLICT (tenant_id, user_id, capability) DO UPDATE SET automation = EXCLUDED.automation
-RETURNING id, capability, automation, record_version, updated_at;
+RETURNING *;
 
 -- name: DeleteDraftingPreference :execrows
 DELETE FROM drafting_preference
@@ -744,8 +743,10 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND user_id = sqlc.arg(user_id);
 
 -- name: ListAddendumReviewQueue :many
 -- Flagged versions that await a decision, oldest first. received_at orders the queue because no flag time is stored.
-SELECT dv.id, dv.tender_id, dv.document_id, dv.version_no, dv.name, dv.document_role, dv.received_at, dv.addendum_reasons
+SELECT dv.id, dv.tender_id, t.title AS tender_title, t.restricted, dv.document_id, dv.version_no, dv.name, dv.document_role,
+       dv.received_at, dv.addendum_reasons
 FROM document_version dv
+JOIN tender t ON t.tenant_id = dv.tenant_id AND t.id = dv.tender_id
 WHERE dv.tenant_id = sqlc.arg(tenant_id)
   AND dv.addendum_reasons IS NOT NULL AND dv.addendum_decided_at IS NULL AND dv.deleted_at IS NULL
   AND (sqlc.narg(tender_id)::uuid IS NULL OR dv.tender_id = sqlc.narg(tender_id)::uuid)
@@ -808,13 +809,12 @@ VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.arg(stage_i
 
 -- name: ListParticipationQuestions :many
 -- Keyset by id within the Tender, optional Stage and state filters.
-SELECT q.id, q.stage_id, q.package_id, q.deliverable_key, q.plan ->> 'title' AS title, q.department_id, q.node_key,
-       q.state, q.answered_by_subject_id, q.answered_at, q.deliverable_id, q.record_version
-FROM participation_question q
+SELECT q.*, s.workflow_instance_id
+FROM participation_question q JOIN stage s ON s.tenant_id = q.tenant_id AND s.id = q.stage_id
 WHERE q.tenant_id = sqlc.arg(tenant_id) AND q.tender_id = sqlc.arg(tender_id)
   AND (sqlc.narg(stage_id)::uuid IS NULL OR q.stage_id = sqlc.narg(stage_id))
   AND (sqlc.narg(state)::participation_state IS NULL OR q.state = sqlc.narg(state))
-  AND q.id > sqlc.arg(after_id)
+  AND q.id > sqlc.arg(after_id)::uuid
 ORDER BY q.id
 LIMIT sqlc.arg(page_size);
 
@@ -832,18 +832,18 @@ SET state = sqlc.arg(state), answered_by_subject_id = sqlc.arg(answered_by_subje
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = 'open' AND record_version = sqlc.arg(record_version)
 RETURNING *;
 
+-- name: GetParticipationQuestion :one
+SELECT q.*, s.ended_at AS stage_ended_at, s.workflow_instance_id
+FROM participation_question q JOIN stage s ON s.tenant_id = q.tenant_id AND s.id = q.stage_id
+WHERE q.tenant_id = sqlc.arg(tenant_id) AND q.id = sqlc.arg(id);
+
+-- name: ClaimParticipationSteps :many
+SELECT tenant_id::uuid AS tenant_id, question_id::uuid AS question_id
+FROM claim_participation_steps(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
+
 -- name: SetParticipationStepCompleted :exec
 UPDATE participation_question SET step_completed_at = now()
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND step_completed_at IS NULL;
-
--- name: ListParticipationStepsDue :many
--- Decision step job. The claim across tenants, run inside the job claim function. Answered questions whose step completion is not confirmed.
-SELECT q.*, s.workflow_instance_id
-FROM participation_question q JOIN stage s ON s.tenant_id = q.tenant_id AND s.id = q.stage_id
-WHERE q.state <> 'open' AND q.step_completed_at IS NULL AND q.answered_at < now() - interval '30 seconds'
-ORDER BY q.answered_at
-LIMIT sqlc.arg(batch_limit)
-FOR UPDATE OF q SKIP LOCKED;
 
 -- name: ExportSections :many
 -- Reporting export, Sections: the fields of the Section review events with the last sequence of the Tender's chain.

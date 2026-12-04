@@ -316,6 +316,41 @@ func (q *Queries) ClaimAlignmentDeliverables(ctx context.Context, arg ClaimAlign
 	return items, nil
 }
 
+const claimParticipationSteps = `-- name: ClaimParticipationSteps :many
+SELECT tenant_id::uuid AS tenant_id, question_id::uuid AS question_id
+FROM claim_participation_steps($1::int, make_interval(secs => $2::int))
+`
+
+type ClaimParticipationStepsParams struct {
+	Batch        int32 `db:"batch"`
+	LeaseSeconds int32 `db:"lease_seconds"`
+}
+
+type ClaimParticipationStepsRow struct {
+	TenantID   uuid.UUID `db:"tenant_id"`
+	QuestionID uuid.UUID `db:"question_id"`
+}
+
+func (q *Queries) ClaimParticipationSteps(ctx context.Context, arg ClaimParticipationStepsParams) ([]ClaimParticipationStepsRow, error) {
+	rows, err := q.db.Query(ctx, claimParticipationSteps, arg.Batch, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimParticipationStepsRow{}
+	for rows.Next() {
+		var i ClaimParticipationStepsRow
+		if err := rows.Scan(&i.TenantID, &i.QuestionID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimRunsToCancel = `-- name: ClaimRunsToCancel :many
 SELECT tenant_id::uuid AS tenant_id, run_id::uuid AS run_id
 FROM claim_runs_to_cancel($1::int, make_interval(secs => $2::int))
@@ -1779,6 +1814,70 @@ func (q *Queries) GetLiveRunOfDeliverable(ctx context.Context, arg GetLiveRunOfD
 	return i, err
 }
 
+const getParticipationQuestion = `-- name: GetParticipationQuestion :one
+SELECT q.id, q.tenant_id, q.tender_id, q.stage_id, q.package_id, q.deliverable_key, q.department_id, q.node_key, q.profile_version, q.plan, q.state, q.answered_by_subject_id, q.answered_at, q.deliverable_id, q.step_completed_at, q.step_lease_until, q.record_version, q.created_at, q.updated_at, s.ended_at AS stage_ended_at, s.workflow_instance_id
+FROM participation_question q JOIN stage s ON s.tenant_id = q.tenant_id AND s.id = q.stage_id
+WHERE q.tenant_id = $1 AND q.id = $2
+`
+
+type GetParticipationQuestionParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+type GetParticipationQuestionRow struct {
+	ID                  uuid.UUID          `db:"id"`
+	TenantID            uuid.UUID          `db:"tenant_id"`
+	TenderID            uuid.UUID          `db:"tender_id"`
+	StageID             uuid.UUID          `db:"stage_id"`
+	PackageID           pgtype.UUID        `db:"package_id"`
+	DeliverableKey      string             `db:"deliverable_key"`
+	DepartmentID        uuid.UUID          `db:"department_id"`
+	NodeKey             string             `db:"node_key"`
+	ProfileVersion      string             `db:"profile_version"`
+	Plan                json.RawMessage    `db:"plan"`
+	State               ParticipationState `db:"state"`
+	AnsweredBySubjectID pgtype.UUID        `db:"answered_by_subject_id"`
+	AnsweredAt          pgtype.Timestamptz `db:"answered_at"`
+	DeliverableID       pgtype.UUID        `db:"deliverable_id"`
+	StepCompletedAt     pgtype.Timestamptz `db:"step_completed_at"`
+	StepLeaseUntil      pgtype.Timestamptz `db:"step_lease_until"`
+	RecordVersion       int64              `db:"record_version"`
+	CreatedAt           time.Time          `db:"created_at"`
+	UpdatedAt           time.Time          `db:"updated_at"`
+	StageEndedAt        pgtype.Timestamptz `db:"stage_ended_at"`
+	WorkflowInstanceID  pgtype.UUID        `db:"workflow_instance_id"`
+}
+
+func (q *Queries) GetParticipationQuestion(ctx context.Context, arg GetParticipationQuestionParams) (GetParticipationQuestionRow, error) {
+	row := q.db.QueryRow(ctx, getParticipationQuestion, arg.TenantID, arg.ID)
+	var i GetParticipationQuestionRow
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.StageID,
+		&i.PackageID,
+		&i.DeliverableKey,
+		&i.DepartmentID,
+		&i.NodeKey,
+		&i.ProfileVersion,
+		&i.Plan,
+		&i.State,
+		&i.AnsweredBySubjectID,
+		&i.AnsweredAt,
+		&i.DeliverableID,
+		&i.StepCompletedAt,
+		&i.StepLeaseUntil,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.StageEndedAt,
+		&i.WorkflowInstanceID,
+	)
+	return i, err
+}
+
 const getReviewOutcomeRowForReconcile = `-- name: GetReviewOutcomeRowForReconcile :one
 SELECT id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key
 FROM review_outcome
@@ -2749,8 +2848,10 @@ func (q *Queries) KtiVersionOfTender(ctx context.Context, arg KtiVersionOfTender
 
 const listAddendumReviewQueue = `-- name: ListAddendumReviewQueue :many
 
-SELECT dv.id, dv.tender_id, dv.document_id, dv.version_no, dv.name, dv.document_role, dv.received_at, dv.addendum_reasons
+SELECT dv.id, dv.tender_id, t.title AS tender_title, t.restricted, dv.document_id, dv.version_no, dv.name, dv.document_role,
+       dv.received_at, dv.addendum_reasons
 FROM document_version dv
+JOIN tender t ON t.tenant_id = dv.tenant_id AND t.id = dv.tender_id
 WHERE dv.tenant_id = $1
   AND dv.addendum_reasons IS NOT NULL AND dv.addendum_decided_at IS NULL AND dv.deleted_at IS NULL
   AND ($2::uuid IS NULL OR dv.tender_id = $2::uuid)
@@ -2770,6 +2871,8 @@ type ListAddendumReviewQueueParams struct {
 type ListAddendumReviewQueueRow struct {
 	ID              uuid.UUID   `db:"id"`
 	TenderID        pgtype.UUID `db:"tender_id"`
+	TenderTitle     string      `db:"tender_title"`
+	Restricted      bool        `db:"restricted"`
 	DocumentID      uuid.UUID   `db:"document_id"`
 	VersionNo       int32       `db:"version_no"`
 	Name            pgtype.Text `db:"name"`
@@ -2800,6 +2903,8 @@ func (q *Queries) ListAddendumReviewQueue(ctx context.Context, arg ListAddendumR
 		if err := rows.Scan(
 			&i.ID,
 			&i.TenderID,
+			&i.TenderTitle,
+			&i.Restricted,
 			&i.DocumentID,
 			&i.VersionNo,
 			&i.Name,
@@ -3656,8 +3761,7 @@ func (q *Queries) ListDeliverablesOfStage(ctx context.Context, arg ListDeliverab
 
 const listDraftingPreferences = `-- name: ListDraftingPreferences :many
 
-SELECT id, user_id, capability, automation, record_version, updated_at
-FROM drafting_preference
+SELECT id, tenant_id, user_id, capability, automation, record_version, created_at, updated_at FROM drafting_preference
 WHERE tenant_id = $1 AND user_id = $2
   AND ($3::text IS NULL OR capability = $3::text)
   AND id > $4::uuid
@@ -3673,19 +3777,10 @@ type ListDraftingPreferencesParams struct {
 	PageSize   int32       `db:"page_size"`
 }
 
-type ListDraftingPreferencesRow struct {
-	ID            uuid.UUID `db:"id"`
-	UserID        uuid.UUID `db:"user_id"`
-	Capability    string    `db:"capability"`
-	Automation    bool      `db:"automation"`
-	RecordVersion int64     `db:"record_version"`
-	UpdatedAt     time.Time `db:"updated_at"`
-}
-
 // ----------------------------------------------------------------------------------------------
 // Drafting preferences
 // ----------------------------------------------------------------------------------------------
-func (q *Queries) ListDraftingPreferences(ctx context.Context, arg ListDraftingPreferencesParams) ([]ListDraftingPreferencesRow, error) {
+func (q *Queries) ListDraftingPreferences(ctx context.Context, arg ListDraftingPreferencesParams) ([]DraftingPreference, error) {
 	rows, err := q.db.Query(ctx, listDraftingPreferences,
 		arg.TenantID,
 		arg.UserID,
@@ -3697,15 +3792,17 @@ func (q *Queries) ListDraftingPreferences(ctx context.Context, arg ListDraftingP
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListDraftingPreferencesRow{}
+	items := []DraftingPreference{}
 	for rows.Next() {
-		var i ListDraftingPreferencesRow
+		var i DraftingPreference
 		if err := rows.Scan(
 			&i.ID,
+			&i.TenantID,
 			&i.UserID,
 			&i.Capability,
 			&i.Automation,
 			&i.RecordVersion,
+			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -3973,13 +4070,12 @@ func (q *Queries) ListOpenGapsOfSection(ctx context.Context, arg ListOpenGapsOfS
 }
 
 const listParticipationQuestions = `-- name: ListParticipationQuestions :many
-SELECT q.id, q.stage_id, q.package_id, q.deliverable_key, q.plan ->> 'title' AS title, q.department_id, q.node_key,
-       q.state, q.answered_by_subject_id, q.answered_at, q.deliverable_id, q.record_version
-FROM participation_question q
+SELECT q.id, q.tenant_id, q.tender_id, q.stage_id, q.package_id, q.deliverable_key, q.department_id, q.node_key, q.profile_version, q.plan, q.state, q.answered_by_subject_id, q.answered_at, q.deliverable_id, q.step_completed_at, q.step_lease_until, q.record_version, q.created_at, q.updated_at, s.workflow_instance_id
+FROM participation_question q JOIN stage s ON s.tenant_id = q.tenant_id AND s.id = q.stage_id
 WHERE q.tenant_id = $1 AND q.tender_id = $2
   AND ($3::uuid IS NULL OR q.stage_id = $3)
   AND ($4::participation_state IS NULL OR q.state = $4)
-  AND q.id > $5
+  AND q.id > $5::uuid
 ORDER BY q.id
 LIMIT $6
 `
@@ -3994,71 +4090,6 @@ type ListParticipationQuestionsParams struct {
 }
 
 type ListParticipationQuestionsRow struct {
-	ID                  uuid.UUID          `db:"id"`
-	StageID             uuid.UUID          `db:"stage_id"`
-	PackageID           pgtype.UUID        `db:"package_id"`
-	DeliverableKey      string             `db:"deliverable_key"`
-	Title               interface{}        `db:"title"`
-	DepartmentID        uuid.UUID          `db:"department_id"`
-	NodeKey             string             `db:"node_key"`
-	State               ParticipationState `db:"state"`
-	AnsweredBySubjectID pgtype.UUID        `db:"answered_by_subject_id"`
-	AnsweredAt          pgtype.Timestamptz `db:"answered_at"`
-	DeliverableID       pgtype.UUID        `db:"deliverable_id"`
-	RecordVersion       int64              `db:"record_version"`
-}
-
-// Keyset by id within the Tender, optional Stage and state filters.
-func (q *Queries) ListParticipationQuestions(ctx context.Context, arg ListParticipationQuestionsParams) ([]ListParticipationQuestionsRow, error) {
-	rows, err := q.db.Query(ctx, listParticipationQuestions,
-		arg.TenantID,
-		arg.TenderID,
-		arg.StageID,
-		arg.State,
-		arg.AfterID,
-		arg.PageSize,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListParticipationQuestionsRow{}
-	for rows.Next() {
-		var i ListParticipationQuestionsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.StageID,
-			&i.PackageID,
-			&i.DeliverableKey,
-			&i.Title,
-			&i.DepartmentID,
-			&i.NodeKey,
-			&i.State,
-			&i.AnsweredBySubjectID,
-			&i.AnsweredAt,
-			&i.DeliverableID,
-			&i.RecordVersion,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listParticipationStepsDue = `-- name: ListParticipationStepsDue :many
-SELECT q.id, q.tenant_id, q.tender_id, q.stage_id, q.package_id, q.deliverable_key, q.department_id, q.node_key, q.profile_version, q.plan, q.state, q.answered_by_subject_id, q.answered_at, q.deliverable_id, q.step_completed_at, q.step_lease_until, q.record_version, q.created_at, q.updated_at, s.workflow_instance_id
-FROM participation_question q JOIN stage s ON s.tenant_id = q.tenant_id AND s.id = q.stage_id
-WHERE q.state <> 'open' AND q.step_completed_at IS NULL AND q.answered_at < now() - interval '30 seconds'
-ORDER BY q.answered_at
-LIMIT $1
-FOR UPDATE OF q SKIP LOCKED
-`
-
-type ListParticipationStepsDueRow struct {
 	ID                  uuid.UUID          `db:"id"`
 	TenantID            uuid.UUID          `db:"tenant_id"`
 	TenderID            uuid.UUID          `db:"tender_id"`
@@ -4081,16 +4112,23 @@ type ListParticipationStepsDueRow struct {
 	WorkflowInstanceID  pgtype.UUID        `db:"workflow_instance_id"`
 }
 
-// Decision step job. The claim across tenants, run inside the job claim function. Answered questions whose step completion is not confirmed.
-func (q *Queries) ListParticipationStepsDue(ctx context.Context, batchLimit int32) ([]ListParticipationStepsDueRow, error) {
-	rows, err := q.db.Query(ctx, listParticipationStepsDue, batchLimit)
+// Keyset by id within the Tender, optional Stage and state filters.
+func (q *Queries) ListParticipationQuestions(ctx context.Context, arg ListParticipationQuestionsParams) ([]ListParticipationQuestionsRow, error) {
+	rows, err := q.db.Query(ctx, listParticipationQuestions,
+		arg.TenantID,
+		arg.TenderID,
+		arg.StageID,
+		arg.State,
+		arg.AfterID,
+		arg.PageSize,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListParticipationStepsDueRow{}
+	items := []ListParticipationQuestionsRow{}
 	for rows.Next() {
-		var i ListParticipationStepsDueRow
+		var i ListParticipationQuestionsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.TenantID,
@@ -5564,7 +5602,7 @@ const upsertDraftingPreference = `-- name: UpsertDraftingPreference :one
 INSERT INTO drafting_preference (id, tenant_id, user_id, capability, automation)
 VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (tenant_id, user_id, capability) DO UPDATE SET automation = EXCLUDED.automation
-RETURNING id, capability, automation, record_version, updated_at
+RETURNING id, tenant_id, user_id, capability, automation, record_version, created_at, updated_at
 `
 
 type UpsertDraftingPreferenceParams struct {
@@ -5575,15 +5613,7 @@ type UpsertDraftingPreferenceParams struct {
 	Automation bool      `db:"automation"`
 }
 
-type UpsertDraftingPreferenceRow struct {
-	ID            uuid.UUID `db:"id"`
-	Capability    string    `db:"capability"`
-	Automation    bool      `db:"automation"`
-	RecordVersion int64     `db:"record_version"`
-	UpdatedAt     time.Time `db:"updated_at"`
-}
-
-func (q *Queries) UpsertDraftingPreference(ctx context.Context, arg UpsertDraftingPreferenceParams) (UpsertDraftingPreferenceRow, error) {
+func (q *Queries) UpsertDraftingPreference(ctx context.Context, arg UpsertDraftingPreferenceParams) (DraftingPreference, error) {
 	row := q.db.QueryRow(ctx, upsertDraftingPreference,
 		arg.ID,
 		arg.TenantID,
@@ -5591,12 +5621,15 @@ func (q *Queries) UpsertDraftingPreference(ctx context.Context, arg UpsertDrafti
 		arg.Capability,
 		arg.Automation,
 	)
-	var i UpsertDraftingPreferenceRow
+	var i DraftingPreference
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
+		&i.UserID,
 		&i.Capability,
 		&i.Automation,
 		&i.RecordVersion,
+		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
