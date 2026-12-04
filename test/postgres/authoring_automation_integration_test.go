@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5"
 	"io"
 	"strings"
 	"testing"
@@ -104,7 +105,20 @@ func newAutomationEnv(t *testing.T, principalErr error) *automationEnv {
 		Limiter: ratelimit.New(nil), GenerationLimit: ratelimit.Limit{PerUser: 10, PerTenant: 120},
 	}
 	e.svc = svcauth.New(e.deps)
+	tenant := e.id.TenantID
+	// A run left live would be claimed by the next test that passes the run job over every tenant's rows.
+	t.Cleanup(func() { endLiveRuns(tenant) })
 	return &automationEnv{reviewEnv: e, gen: gen, principal: principal}
+}
+
+// endLiveRuns ends every live run of the tenant as cancelled, on a connection of its own so that it can run in a cleanup.
+func endLiveRuns(tenant uuid.UUID) {
+	conn, err := pgx.Connect(context.Background(), suite.adminDSN)
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	_, _ = conn.Exec(context.Background(), `UPDATE automation_run SET ended_at = now(), end_reason = 'cancelled' WHERE tenant_id = $1 AND ended_at IS NULL`, tenant)
 }
 
 func (e *automationEnv) start(id identity.Identity, key string) (svcauth.RunView, bool, error) {

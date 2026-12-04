@@ -72,7 +72,7 @@ func newJobEnv(t *testing.T) *jobEnv {
 		Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Cache: e.cache, Generation: e.gen,
 	}
 	return &jobEnv{automationEnv: e, deps: deps, cfg: svcauth.RunsConfig{
-		Batch: 10, Lease: 0, Interval: 5 * time.Minute, StartWindow: 10 * time.Minute, QuietBound: 30 * time.Minute,
+		Batch: 100000, Lease: 0, Interval: 5 * time.Minute, StartWindow: 10 * time.Minute, QuietBound: 30 * time.Minute,
 	}}
 }
 

@@ -244,8 +244,8 @@ func TestGenerationSubmissionRefusals(t *testing.T) {
 		"a run's generation that no run holds")
 	_, _, err := e.start(e.preparator, "run")
 	require.NoError(t, err)
-	require.NoError(t, e.store.UpsertCitation(e.ctx, authoring.Citation{TenantID: e.id.TenantID, GenerationID: "of-method", SectionID: e.section(t, "method"), ArtefactID: "art-1", VersionNo: 1}))
-	ofMethod := "of-method"
+	ofMethod := "of-method-" + uuid.NewString()
+	require.NoError(t, e.store.UpsertCitation(e.ctx, authoring.Citation{TenantID: e.id.TenantID, GenerationID: ofMethod, SectionID: e.section(t, "method"), ArtefactID: "art-1", VersionNo: 1}))
 	assert.Equal(t, "GENERATION_VERSION_NOT_FOUND", codeName(t, submit(e.preparator, svcauth.Submission{GenerationID: &ofMethod})), "a draft of another Section")
 	e.endRuns(t)
 
