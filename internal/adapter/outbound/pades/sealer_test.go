@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/hex"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -318,4 +319,9 @@ func TestTrustedTimestampRefusals(t *testing.T) {
 		require.Error(t, err)
 		assert.NotContains(t, err.Error(), "no timestamp token")
 	})
+}
+
+func TestMustPanicsOnAnImpossibleError(t *testing.T) {
+	assert.Equal(t, 7, must(7, nil))
+	assert.PanicsWithValue(t, "pades: impossible error: boom", func() { must(0, errors.New("boom")) })
 }

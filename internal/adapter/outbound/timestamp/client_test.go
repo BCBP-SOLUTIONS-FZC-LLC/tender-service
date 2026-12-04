@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"io"
 	"math/big"
 	"net/http"
@@ -169,4 +170,9 @@ func TestAnchorRefusals(t *testing.T) {
 	b := newAuthority(t)
 	_, err = b.client(t, b.root).Anchor(context.Background(), []byte("short"))
 	assert.Equal(t, errcode.TimestampUnavailable, codeOf(t, err), "a digest that is not 32 bytes is refused")
+}
+
+func TestMustPanicsOnAnImpossibleError(t *testing.T) {
+	assert.Equal(t, 7, must(7, nil))
+	assert.PanicsWithValue(t, "timestamp: impossible error: boom", func() { must(0, errors.New("boom")) })
 }

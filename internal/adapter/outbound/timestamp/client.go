@@ -56,23 +56,14 @@ func (c *Client) Anchor(ctx context.Context, digest []byte) (port.Anchor, error)
 	if err != nil {
 		return port.Anchor{}, err
 	}
-	if ts.SerialNumber == nil {
-		return port.Anchor{}, unavailable(errors.New("timestamp token has no serial number"))
-	}
 	return port.Anchor{Token: ts.RawToken, Serial: ts.SerialNumber.String(), At: ts.Time}, nil
 }
 
 func (c *Client) stamp(ctx context.Context, digest []byte) (*tsp.Timestamp, error) {
-	nonce, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 64))
-	if err != nil {
-		return nil, unavailable(err)
-	}
-	query, err := (&tsp.Request{HashAlgorithm: crypto.SHA256, HashedMessage: digest, Certificates: true, Nonce: nonce}).Marshal()
-	if err != nil {
-		return nil, unavailable(err)
-	}
+	nonce := must(rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 64)))
+	query := must((&tsp.Request{HashAlgorithm: crypto.SHA256, HashedMessage: digest, Certificates: true, Nonce: nonce}).Marshal())
 	var reply []byte
-	err = c.peer.Do(ctx, peer.Call{
+	err := c.peer.Do(ctx, peer.Call{
 		Method: http.MethodPost, Caller: peer.Workload, Timeout: c.timeout, Retries: 1,
 		Body: peer.Raw{Type: "application/timestamp-query", Data: query}, Response: &reply,
 	})
@@ -99,6 +90,14 @@ func (c *Client) stamp(ctx context.Context, digest []byte) (*tsp.Timestamp, erro
 		return nil, unavailable(err)
 	}
 	return ts, nil
+}
+
+// must unwraps a call that cannot fail: the system random source never errors, and a request over SHA-256 always marshals.
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic("timestamp: impossible error: " + err.Error())
+	}
+	return v
 }
 
 func unavailable(err error) error {

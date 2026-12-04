@@ -58,16 +58,9 @@ func (s *Sealer) SealPDF(ctx context.Context, tenantID uuid.UUID, in port.PDFSea
 	if err != nil {
 		return port.PDFSealed{}, err
 	}
-	raw, err := json.Marshal(map[string]string{
+	facts := must(jcs.Transform(must(json.Marshal(map[string]string{
 		"role_level": in.RoleLevel, "auth_time": in.AuthTime.UTC().Format(time.RFC3339Nano), "signature_image_hash": in.SignatureImageHash,
-	})
-	if err != nil {
-		return port.PDFSealed{}, err
-	}
-	facts, err := jcs.Transform(raw)
-	if err != nil {
-		return port.PDFSealed{}, err
-	}
+	}))))
 	doc, err := pdfsign.Open(bytes.NewReader(in.PDF), int64(len(in.PDF)))
 	if err != nil {
 		return port.PDFSealed{}, errcode.Wrap(errcode.RenderUnavailable, "", err)
@@ -109,10 +102,7 @@ func (s *Sealer) trustedTimestamp(sealed []byte) error {
 	}
 	var token []byte
 	for sig, err := range doc.Signatures() {
-		if err != nil {
-			return err
-		}
-		p7, err := pkcs7.Parse(sig.Contents())
+		p7, err := pkcs7.Parse(must(sig, err).Contents())
 		if err != nil {
 			return err
 		}
@@ -131,13 +121,18 @@ func (s *Sealer) trustedTimestamp(sealed []byte) error {
 	if err != nil {
 		return err
 	}
-	p7, err := pkcs7.Parse(token)
-	if err != nil {
-		return err
-	}
-	return p7.VerifyWithOpts(x509.VerifyOptions{
+	return must(pkcs7.Parse(token)).VerifyWithOpts(x509.VerifyOptions{
 		Roots: s.roots, CurrentTime: ts.Time, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageTimeStamping},
 	})
+}
+
+// must unwraps a call that cannot fail: a map of strings marshals and canonicalises, the PDF just opened yields its
+// signatures, and a token that tsp.Parse read is read again by pkcs7.Parse.
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic("pades: impossible error: " + err.Error())
+	}
+	return v
 }
 
 // keySigner signs pdfsign's digest of the signed attributes in the key service with a pinned key version.
