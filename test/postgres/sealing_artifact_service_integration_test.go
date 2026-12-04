@@ -16,11 +16,14 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/ratelimit"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
@@ -190,4 +193,79 @@ func TestArtifactContentOfANativeFile(t *testing.T) {
 			assert.Equal(t, tt.wantName(e.artifact), out.Name)
 		})
 	}
+}
+
+// faultyArtifacts is the artifact service with every port of its dependencies wrapped by f, and its write runner over a
+// wrapped idempotency store.
+func faultyArtifacts(t *testing.T, f *faults, deps svcseal.ArtifactDeps) *svcseal.ArtifactService {
+	t.Helper()
+	faultDeps(t, f, &deps)
+	idem := deps.Idempotency
+	if idem == nil {
+		idem = pgidem.NewStore()
+	}
+	deps.Writes = write.NewRunner(deps.Tx, wrapped[port.IdempotencyStore](t, f, "Idem", mocks.NewMockIdempotencyStore, idem))
+	return svcseal.NewArtifactService(deps)
+}
+
+func TestArtifactReadsReturnEveryStoreFailure(t *testing.T) {
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		e := newArtifactEnv(t)
+		live, _, err := e.render(e.approver, "again")
+		require.NoError(t, err)
+		svc := faultyArtifacts(t, f, e.deps)
+		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+			page, more, err := svc.List(e.ctx, e.id, e.tender, e.deliverable, nil, nil, 1)
+			if err != nil {
+				return err
+			}
+			require.True(t, more, "the voided artifact and the live one make two")
+			require.Equal(t, live.ID, page[0].ID)
+			if _, err := svc.Get(e.ctx, e.id, e.tender, live.ID); err != nil {
+				return err
+			}
+			out, err := svc.Content(e.ctx, e.id, e.tender, live.ID)
+			if err == nil {
+				_, err = io.ReadAll(out.Body)
+			}
+			return err
+		}}
+	}, nil, nil)
+}
+
+func TestArtifactNativeFileContentReturnsEveryStoreFailure(t *testing.T) {
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		e := newArtifactEnv(t)
+		key := "tenants/" + e.id.TenantID.String() + "/native/" + e.artifact.String()
+		e.objects.put(key, []byte("native file bytes"))
+		_, err := admin(t).Exec(context.Background(), `UPDATE artifact SET rendering_template = 'native_file', rendered_object_key = $2 WHERE id = $1`, e.artifact, key)
+		require.NoError(t, err)
+		file := uuid.New()
+		_, err = admin(t).Exec(context.Background(), `INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash,
+			author_subject_id, file_name, media_type)
+			SELECT $1, tenant_id, id, 900, 'file-object', 'file-hash', $2, 'bond.docx', 'application/msword' FROM section WHERE deliverable_id = $3 AND skeleton_entry_key = 'scope'`,
+			file, uuid.New(), e.deliverable)
+		require.NoError(t, err)
+		_, err = admin(t).Exec(context.Background(), `UPDATE artifact SET source_versions = jsonb_build_array($2::text) WHERE id = $1`, e.artifact, file)
+		require.NoError(t, err)
+		svc := faultyArtifacts(t, f, e.deps)
+		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+			out, err := svc.Content(e.ctx, e.id, e.tender, e.artifact)
+			if err == nil {
+				_, err = io.ReadAll(out.Body)
+			}
+			return err
+		}}
+	}, nil, nil)
+}
+
+func TestArtifactRenderReturnsEveryStoreAndPeerFailure(t *testing.T) {
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		e := newArtifactEnv(t)
+		svc := faultyArtifacts(t, f, e.deps)
+		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+			_, _, err := svc.Render(e.ctx, e.approver, &write.Key{Value: "r", Fingerprint: "r"}, e.tender, e.deliverable)
+			return err
+		}}
+	}, nil, nil)
 }

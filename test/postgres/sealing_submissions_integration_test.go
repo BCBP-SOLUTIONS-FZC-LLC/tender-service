@@ -20,6 +20,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
@@ -27,6 +28,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
@@ -101,15 +103,26 @@ type subEnv struct {
 
 func newSubEnv(t *testing.T) *subEnv {
 	t.Helper()
+	return newSubEnvWith(t, nil)
+}
+
+// newSubEnvWith builds the service with every port of its dependencies wrapped by f, when f is set.
+func newSubEnvWith(t *testing.T, f *faults) *subEnv {
+	t.Helper()
 	r := newRegisterEnv(t)
 	pool := tenantPool(t, postgres.RoleApp)
 	e := &subEnv{registerEnv: r, sealed: &subSealed{objects: map[string][]byte{}, meta: map[string]map[string]string{}, retain: map[string]time.Time{}},
 		roles: subRoles{r.deliverable: sealing.RoleCompiledOffer}, stamps: &decisionKeys{}, lock: &lockHook{TenderAccess: svclc.NewGate(r.tenders)}}
-	e.submissions = svcseal.NewSubmissions(svcseal.SubmissionDeps{
+	deps := svcseal.SubmissionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: r.tenders, Roles: e.roles,
 		Authoring: r.svc, Keys: r.keys, Cited: pgdoc.NewStore(pool), Sealer: svcseal.NewSealer(e.stamps, decisionStamps{}), KeyService: subDataKeys{},
 		Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: r.writes, LockYears: 10, Lease: 10 * time.Second,
-	})
+	}
+	if f != nil {
+		faultDeps(t, f, &deps)
+		deps.Writes = write.NewRunner(deps.Tx, wrapped[port.IdempotencyStore](t, f, "Idem", mocks.NewMockIdempotencyStore, pgidem.NewStore()))
+	}
+	e.submissions = svcseal.NewSubmissions(deps)
 	// The bodies take sent_at from the host clock, so received_at comes from it too (one clock).
 	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET received_at = $2 WHERE id = $1`, e.tender, time.Now().Add(-time.Hour))
 	require.NoError(t, err)
@@ -627,4 +640,99 @@ func TestSubmissionRefusedUnderTheTenderLockReleasesItsKey(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRecordingASubmissionReturnsEveryStoreAndPeerFailure(t *testing.T) {
+	t.Run("a main offer", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newSubEnvWith(t, f)
+			e.insertGap(t, authoring.GapKeyInformationField, "bid_bond")
+			e.question(t, "q1", "Which rate applies?")
+			e.activate(t)
+			return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+				_, _, err := e.record("offer", e.offer())
+				return err
+			}}
+		}, nil, nil)
+	})
+	t.Run("a clarification that issues register items", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newSubEnvWith(t, f)
+			issued := e.question(t, "q-issued", "Which rate applies?")
+			body := sealing.SubmissionBody{Kind: sealing.SubmissionClarification, Channel: "email", SentAt: time.Now().UTC(),
+				RegisterItemIDs: []uuid.UUID{issued.ID}}
+			return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+				_, _, err := e.record("clarification", body)
+				return err
+			}}
+		}, nil, nil)
+	})
+	t.Run("an expression of interest", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newSubEnvWith(t, f)
+			insertStage(t, e.id.TenantID, e.tender, "expression_of_interest", false)
+			attached, about := e.document(t, "unknown"), e.document(t, "unknown")
+			return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+				_, _, err := e.record("eoi", sealing.SubmissionBody{Kind: sealing.SubmissionEOI, Channel: "email", SentAt: time.Now().UTC(),
+					AttachmentVersions: []uuid.UUID{attached}, AboutDocumentVersion: &about})
+				return err
+			}}
+		}, nil, nil)
+	})
+}
+
+func TestCorrectingAndReadingSubmissionsReturnEveryStoreFailure(t *testing.T) {
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		e := newSubEnvWith(t, f)
+		e.activate(t)
+		first, _, err := e.record("offer", e.offer())
+		require.NoError(t, err)
+		fixed := e.offer()
+		fixed.Channel = "email"
+		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+			got, _, err := e.correct("fix", first.ID, svcseal.CorrectionInput{SubmissionBody: fixed})
+			if err != nil {
+				return err
+			}
+			if _, err := e.submissions.Get(e.ctx, e.id, e.tender, got.ID); err != nil {
+				return err
+			}
+			_, _, err = e.submissions.List(e.ctx, e.id, e.tender, sealing.SubmissionFilter{Limit: 10, IncludeCorrected: true})
+			return err
+		}}
+	}, nil, nil)
+}
+
+func TestRecordNamesOnlyDocumentsAndArtifactsOfTheTender(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	elsewhere := e.document(t, "unknown")
+	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now() + interval '30 days' WHERE id = $1`, elsewhere)
+	require.NoError(t, err)
+
+	letter := sealing.SubmissionBody{Kind: sealing.SubmissionClientLetter, Channel: "email", SentAt: time.Now().UTC(), AttachmentVersions: []uuid.UUID{elsewhere}}
+	_, _, err = e.record("deleted", letter)
+	assert.Equal(t, "SUBMISSION_REFERENCE_INVALID", codeName(t, err), "a deleted document version is not an undeleted document of the Tender (§7.4.15 step 5)")
+	assert.Empty(t, e.sealed.objects, "a refused record stores nothing")
+
+	live := e.document(t, "unknown")
+	letter.AttachmentVersions = []uuid.UUID{live}
+	got, _, err := e.record("live", letter)
+	require.NoError(t, err)
+	rec := e.open(t, got)
+	assert.Len(t, rec["attachments"], 1, "the attachment is in the sealed record")
+
+	about := e.offer()
+	about.AboutDocumentVersion = &live
+	twice := about
+	twice.ArtifactIDs = []uuid.UUID{e.artifact, e.artifact}
+	delete(e.roles, e.deliverable)
+	_, _, err = e.record("no-role", twice)
+	assert.Equal(t, "OFFER_NOT_APPROVED", codeName(t, err), "an artifact of a Deliverable with no role never makes the offer (§7.4.15 step 6)")
+	e.roles[e.deliverable] = sealing.RoleCompiledOffer
+	main, _, err := e.record("twice", twice)
+	require.NoError(t, err)
+	sealed := e.open(t, main)
+	assert.Len(t, sealed["artifacts"], 1, "an artifact named twice is sealed into the record once")
+	assert.Contains(t, sealed, "about_document")
 }

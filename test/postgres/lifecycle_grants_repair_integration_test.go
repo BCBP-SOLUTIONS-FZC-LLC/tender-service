@@ -110,6 +110,12 @@ func newGrantRepairEnv(t *testing.T, restricted bool) *grantRepairEnv {
 // newGrantRepairEnvWith builds the env with the key service the requests and the repairs both use.
 func newGrantRepairEnvWith(t *testing.T, restricted bool, crypto port.Encrypter) *grantRepairEnv {
 	t.Helper()
+	return newGrantRepairEnvFaulty(t, restricted, crypto, nil)
+}
+
+// newGrantRepairEnvFaulty builds the env with every port of the two services wrapped by f, when f is set.
+func newGrantRepairEnvFaulty(t *testing.T, restricted bool, crypto port.Encrypter, f *faults) *grantRepairEnv {
+	t.Helper()
 	tenant, tender := acceptedTender(t)
 	stage := insertStage(t, tenant, tender, "bid_preparation", true)
 	var instance uuid.UUID
@@ -133,10 +139,15 @@ func newGrantRepairEnvWith(t *testing.T, restricted bool, crypto port.Encrypter)
 		tx := postgres.NewTransactor(pool)
 		store := pglc.NewStore(pool)
 		writes := write.NewRunner(tx, pgidem.NewStore())
-		return svclc.NewGrants(svclc.GrantDeps{
+		deps := svclc.GrantDeps{
 			Store: store, ACL: e.acl, Engine: engine, Writes: writes, Tx: tx, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(),
 			Cache: cache, Crypto: crypto, Log: mocks.NewMockLogger(ctrl), Lease: 30 * time.Second,
-		})
+		}
+		if f != nil {
+			faultDeps(t, f, &deps)
+			deps.Writes = write.NewRunner(deps.Tx, wrapped[port.IdempotencyStore](t, f, "Idem", mocks.NewMockIdempotencyStore, pgidem.NewStore()))
+		}
+		return svclc.NewGrants(deps)
 	}
 	e.request, e.repair = build(postgres.RoleApp), build(postgres.RoleLoop)
 	e.sweep = write.NewSweep(pgidem.NewClaims(tenantPool(t, postgres.RoleLoop))).Repair(e.repair, svclc.ResultAccessGrant, svclc.ResultAccessRevoke)
@@ -588,4 +599,66 @@ func makeStaleKeys(t *testing.T, tenant uuid.UUID, keys []string) {
 	_, err = admin(t).Exec(ctx, `UPDATE idempotency_key SET lease_until = now() - interval '1 minute' WHERE tenant_id = $1 AND idempotency_key = ANY($2)`,
 		tenant, keys)
 	require.NoError(t, err)
+}
+
+func TestGrantsReturnEveryStoreAndPeerFailure(t *testing.T) {
+	expires := time.Now().Add(24 * time.Hour)
+	t.Run("a grant", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newGrantRepairEnvFaulty(t, true, openCrypto{}, f)
+			e.acl.grantErr, e.acl.revokeErr = nil, nil
+			reason := "needs to price the works"
+			return failureScenario{writes: tenderWrites(t, e.tender), steps: true, run: func() error {
+				_, _, err := e.request.Grant(e.ctx, e.id, &write.Key{Value: "g", Fingerprint: "g"}, e.tender,
+					lifecycle.AccessGrant{UserID: e.user, Level: access.LevelEdit, ExpiresAt: &expires, Reason: &reason})
+				return err
+			}}
+		}, nil, nil)
+	})
+	t.Run("a revoke of a holder with an open step", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newGrantRepairEnvFaulty(t, true, openCrypto{}, f)
+			e.acl.grantErr, e.acl.revokeErr = nil, nil
+			e.held(access.LevelEdit)
+			return failureScenario{writes: tenderWrites(t, e.tender), steps: true, run: func() error {
+				_, err := e.request.Revoke(e.ctx, e.id, &write.Key{Value: "r", Fingerprint: "r"}, e.tender, e.user)
+				return err
+			}}
+		}, nil, nil)
+	})
+	t.Run("the list of grants", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newGrantRepairEnvFaulty(t, true, openCrypto{}, f)
+			e.held(access.LevelEdit)
+			return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+				_, err := e.request.List(e.ctx, e.id, e.tender, 50, 0)
+				return err
+			}}
+		}, nil, nil)
+	})
+	repair := func(t *testing.T, e *grantRepairEnv, key, resultType string) failureScenario {
+		return failureScenario{writes: tenderWrites(t, e.tender), steps: true, run: func() error {
+			_, err := e.repair.RepairStale(context.Background(), port.StaleRow{TenantID: e.tenant, Key: key, ResultType: resultType, ResultID: e.user})
+			return err
+		}}
+	}
+	t.Run("the repair of a grant the peer holds", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newGrantRepairEnvFaulty(t, true, openCrypto{}, f)
+			_, _, err := e.request.Grant(e.ctx, e.id, &write.Key{Value: "stale", Fingerprint: "s"}, e.tender, lifecycle.AccessGrant{UserID: e.user, Level: access.LevelEdit})
+			require.Equal(t, "TENDER_ACL_UNAVAILABLE", codeName(t, err))
+			makeStale(t, e.tenant, "stale")
+			return repair(t, e, "stale", svclc.ResultAccessGrant)
+		}, nil, nil)
+	})
+	t.Run("the repair of a revoke the peer took", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newGrantRepairEnvFaulty(t, true, openCrypto{}, f)
+			e.held(access.LevelEdit)
+			_, err := e.request.Revoke(e.ctx, e.id, &write.Key{Value: "stale", Fingerprint: "s"}, e.tender, e.user)
+			require.Equal(t, "TENDER_ACL_UNAVAILABLE", codeName(t, err))
+			makeStale(t, e.tenant, "stale")
+			return repair(t, e, "stale", svclc.ResultAccessRevoke)
+		}, nil, nil)
+	})
 }

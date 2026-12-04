@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
@@ -20,7 +22,12 @@ import (
 // twoSlotBid takes a bid decision waiting for the engineering approver and the board.
 func twoSlotBid(t *testing.T) (*decisionEnv, svcseal.Decision) {
 	t.Helper()
-	e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
+	return twoSlotBidWith(t, nil)
+}
+
+func twoSlotBidWith(t *testing.T, f *faults) (*decisionEnv, svcseal.Decision) {
+	t.Helper()
+	e := newDecisionEnvWith(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`, f)
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`, e.id.TenantID,
 		`[{"decision_kind":"bid","min_risk_score":0,"approver_role":"board"}]`)
 	require.NoError(t, err)
@@ -230,4 +237,163 @@ func TestTheLastApprovalMarksTheCitedDocumentVersions(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, sealing.DecisionSealed, got.State)
 	assert.True(t, documentCited(t, cited), "the seal marks the cited versions (§7.4.6 step 12)")
+}
+
+func TestApprovingReturnsEveryStoreAndPeerFailure(t *testing.T) {
+	t.Run("a slot that leaves others open", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e, d := twoSlotBidWith(t, f)
+			eng := e.approver(nil, identity.LevelApprover)
+			return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+				_, err := e.approve(eng, "a1", d, nil)
+				return err
+			}}
+		}, nil, nil)
+	})
+	t.Run("the last slot", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e, d := twoSlotBidWith(t, f)
+			ten := 10
+			e.limit = &ten
+			_, err := e.approve(e.approver(nil, identity.LevelApprover), "a1", d, nil)
+			require.NoError(t, err)
+			board := e.approver([]string{"board"}, identity.LevelNone)
+			return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+				_, err := e.approve(board, "a2", d, nil)
+				return err
+			}}
+		}, map[string]string{
+			"steps.Task": completeStepAbsorbs, "steps.CompleteTask": completeStepAbsorbs, "seal.SetStepTask": completeStepAbsorbs,
+			"seal.SetStepCompleted": completeStepAbsorbs, "tenders.Stage": completeStepAbsorbs, "engine.OpenSteps": completeStepAbsorbs,
+			"TenderStore.Stage": completeStepAbsorbs,
+		}, nil)
+	})
+}
+
+func TestApprovingAnAcceptedValidityExtensionMovesTheOfferValidity(t *testing.T) {
+	setup := func(t *testing.T, f *faults) (*decisionEnv, svcseal.Decision) {
+		e := newDecisionEnvWith(t, `{"validity_extension":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`, f)
+		setTenderState(t, e.tender, "submitted")
+		request := uuid.New()
+		_, err := admin(t).Exec(context.Background(), `
+			INSERT INTO counterparty_response (id, tenant_id, tender_id, kind, received_at, recorded_by_subject_id, requested_valid_until)
+			VALUES ($1, $2, $3, 'validity_extension_request', now(), $4, '2027-05-20')`, request, e.id.TenantID, e.tender, uuid.New())
+		require.NoError(t, err)
+		d, _, err := e.take("v", svcseal.TakeInput{Kind: sealing.KindValidityExtension, Outcome: "accept", ResponseID: &request})
+		require.NoError(t, err)
+		require.Equal(t, sealing.DecisionAwaiting, d.State)
+		return e, d
+	}
+	e, d := setup(t, nil)
+	got, err := e.approve(e.approver(nil, identity.LevelApprover), "a", d, nil)
+	require.NoError(t, err)
+	assert.Equal(t, sealing.DecisionSealed, got.State)
+	var until time.Time
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT offer_valid_until FROM tender WHERE id = $1`, e.tender).Scan(&until))
+	assert.Equal(t, time.Date(2027, 5, 20, 23, 59, 59, 0, time.UTC), until.UTC(), "the sealed acceptance extends the offer validity (§7.4.6 step 8)")
+
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		e, d := setup(t, f)
+		approver := e.approver(nil, identity.LevelApprover)
+		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+			_, err := e.approve(approver, "a", d, nil)
+			return err
+		}}
+	}, map[string]string{
+		"steps.Task": completeStepAbsorbs, "steps.CompleteTask": completeStepAbsorbs, "seal.SetStepTask": completeStepAbsorbs,
+		"seal.SetStepCompleted": completeStepAbsorbs, "tenders.Stage": completeStepAbsorbs, "engine.OpenSteps": completeStepAbsorbs,
+		"TenderStore.Stage": completeStepAbsorbs,
+	}, nil)
+}
+
+func TestApprovalOfABidForASuspendedTenantIsRefused(t *testing.T) {
+	e, d := twoSlotBid(t)
+	_, err := e.approve(e.approver(nil, identity.LevelApprover), "a1", d, nil)
+	require.NoError(t, err)
+	e.inactive = true
+	_, err = e.approve(e.approver([]string{"board"}, identity.LevelNone), "a2", d, nil)
+	assert.Equal(t, "TENANT_NOT_ACTIVE", codeName(t, err), "the last approval of a bid needs an active tenant (§7.4.6 step 8)")
+	got, err := e.svc.Get(e.ctx, e.id, e.tender, d.ID)
+	require.NoError(t, err)
+	assert.Equal(t, sealing.DecisionAwaiting, got.State)
+}
+
+func TestApprovalRacesTheDecisionRowChangesBeforeTheLock(t *testing.T) {
+	t.Run("the author cancels the decision", func(t *testing.T) {
+		e, d := twoSlotBid(t)
+		eng := e.approver(nil, identity.LevelApprover)
+		e.hook.before = func() {
+			_, _, err := e.svc.Cancel(e.ctx, e.id, &write.Key{Value: "cancel", Fingerprint: "cancel"}, e.tender, d.ID, d.RecordVersion)
+			require.NoError(t, err)
+		}
+		_, err := e.approve(eng, "a1", d, nil)
+		assert.Equal(t, "DECISION_NOT_AWAITING_APPROVAL", codeName(t, err), "the locked read finds the decision cancelled (§7.4.6 step 9)")
+	})
+	t.Run("another approver fills the same slot", func(t *testing.T) {
+		e, d := twoSlotBid(t)
+		eng, rival := e.approver(nil, identity.LevelApprover), e.approver(nil, identity.LevelApprover)
+		e.hook.before = func() {
+			_, err := e.approve(rival, "rival", d, &d.Slots[0].ID)
+			require.NoError(t, err)
+		}
+		_, err := e.approve(eng, "a1", d, &d.Slots[0].ID)
+		assert.Equal(t, "APPROVAL_SLOT_FILLED", codeName(t, err))
+		got, err := e.svc.Get(e.ctx, e.id, e.tender, d.ID)
+		require.NoError(t, err)
+		assert.Equal(t, rival.UserID, *got.Slots[0].ApprovedBy, "the first approval stands")
+	})
+	t.Run("another approver fills a different slot", func(t *testing.T) {
+		e, d := twoSlotBid(t)
+		eng, board := e.approver(nil, identity.LevelApprover), e.approver([]string{"board"}, identity.LevelNone)
+		e.hook.before = func() {
+			_, err := e.approve(board, "board", d, nil)
+			require.NoError(t, err)
+		}
+		got, err := e.approve(eng, "a1", d, nil)
+		require.NoError(t, err, "the approval repeats from the read of the decision (§7.4.6 step 10)")
+		assert.Equal(t, sealing.DecisionSealed, got.State, "it now fills the last open slot and seals")
+	})
+	t.Run("the slots keep changing", func(t *testing.T) {
+		e := newDecisionEnv(t, `{"bid":[`+strings.Repeat(`{"department_id":"`+engDept.String()+`","role_level":"reviewer"},`, 4)+
+			`{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
+		d, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+		require.NoError(t, err)
+		require.Len(t, d.Slots, 5)
+		eng := e.approver(nil, identity.LevelApprover)
+		var rival func()
+		fills := 0
+		rival = func() {
+			fills++
+			_, err := e.approve(e.approver(nil, identity.LevelApprover), "rival-"+strings.Repeat("x", fills), d, nil)
+			require.NoError(t, err)
+			e.hook.before = rival
+		}
+		e.hook.before = rival
+		last := d.Slots[0].ID
+		for _, sl := range d.Slots {
+			if sl.ID.String() > last.String() {
+				last = sl.ID
+			}
+		}
+		_, err = e.approve(eng, "a1", d, &last)
+		assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err), "an approval repeats three times and then gives up")
+		assert.Equal(t, 3, fills)
+	})
+}
+
+func TestWaitingOnMeReturnsEveryStoreAndPeerFailure(t *testing.T) {
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		e, _ := twoSlotBidWith(t, f)
+		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+		require.NoError(t, err)
+		e.granted = map[uuid.UUID]bool{e.tender: true}
+		board := e.approver([]string{"board"}, identity.LevelNone)
+		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+			if _, _, err := e.svc.WaitingOnMe(e.ctx, board, nil, 10); err != nil {
+				return err
+			}
+			_, err := e.svc.CountWaitingOnMe(e.ctx, board)
+			return err
+		}}
+	}, nil, map[string]errcode.Code{"grants.BatchCheck": errcode.TenderAclUnavailable})
 }

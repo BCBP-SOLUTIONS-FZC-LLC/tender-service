@@ -19,7 +19,10 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 )
 
@@ -98,4 +101,36 @@ func TestDepartmentShareLimit(t *testing.T) {
 		return err
 	})
 	assert.ErrorIs(t, err, lifecycle.ErrShareLimit, "a 65th share fails the check")
+}
+
+func TestDepartmentSharingReturnsEveryStoreAndPeerFailure(t *testing.T) {
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		tenant, tender := acceptedTender(t)
+		roads := uuid.New()
+		pool := tenantPool(t, postgres.RoleApp)
+		store := wrapped[portlc.Store](t, f, "Store", lifecyclemocks.NewMockStore, portlc.Store(pglc.NewStore(pool)))
+		ctrl := gomock.NewController(t)
+		cache := mocks.NewMockCache(ctrl)
+		cache.EXPECT().Set(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+		grants := mocks.NewMockGrants(ctrl)
+		grants.EXPECT().Check(gomock.Any(), tenant, tender, gomock.Any(), true).Return(access.Grant{Level: access.LevelEdit}, nil).AnyTimes()
+		standing := svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), wrapped[port.Grants](t, f, "Grants", mocks.NewMockGrants, port.Grants(grants)), store)
+		svc := svclc.NewSharing(standing, wrapped[port.Transactor](t, f, "Tx", mocks.NewMockTransactor, port.Transactor(postgres.NewTransactor(pool))), store,
+			wrapped[port.DepartmentDirectory](t, f, "Directory", mocks.NewMockDepartmentDirectory, port.DepartmentDirectory(directory{roads: "Roads"})),
+			wrapped[port.EvidenceLog](t, f, "Evidence", mocks.NewMockEvidenceLog, pgevidence.NewLog()),
+			wrapped[port.Outbox](t, f, "Outbox", mocks.NewMockOutbox, postgres.NewOutbox()), cache)
+		id := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+		// The run shares, lists and unshares, so a failed later change leaves what the earlier one committed.
+		return failureScenario{writes: tenderWrites(t, tender), steps: true, run: func() error {
+			ctx := asTenant(tenant)
+			if _, err := svc.Share(ctx, id, tender, roads); err != nil {
+				return err
+			}
+			if _, err := svc.List(ctx, id, tender); err != nil {
+				return err
+			}
+			_, err := svc.Unshare(ctx, id, tender, roads)
+			return err
+		}}
+	}, nil, nil)
 }

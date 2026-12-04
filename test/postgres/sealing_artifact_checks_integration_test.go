@@ -105,3 +105,27 @@ func TestApprovalChecksOfACompiledOffer(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, got.PriceDecisionRequired, "the check reads the value at the moment of the call (§7.4.12 step 9)")
 }
+
+func TestApprovalChecksReturnEveryStoreFailure(t *testing.T) {
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		e := newArtifactEnv(t)
+		_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`, e.id.TenantID,
+			`[{"decision_kind":"price","min_value":"1000000","approver_role":"cfo"}]`)
+		require.NoError(t, err)
+		_, err = admin(t).Exec(context.Background(), `UPDATE tender SET estimated_value = 2500000, estimated_value_currency = 'AED' WHERE id = $1`, e.tender)
+		require.NoError(t, err)
+		insertPriceDecision(t, e, 1)
+		deps := e.deps
+		deps.Roles = offerRole{}
+		mark := "supplied"
+		deps.Returnables = returnables{fields: []documents.KeyField{
+			{Key: "bid_bond", Group: documents.ReturnablesGroup, Outcome: documents.OutcomeFound},
+			{Key: "power_of_attorney", Group: documents.ReturnablesGroup, Outcome: documents.OutcomeFound, ReturnableMark: &mark},
+		}}
+		svc := faultyArtifacts(t, f, deps)
+		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+			_, err := svc.Checks(e.ctx, e.approver, e.tender, e.deliverable)
+			return err
+		}}
+	}, nil, nil)
+}

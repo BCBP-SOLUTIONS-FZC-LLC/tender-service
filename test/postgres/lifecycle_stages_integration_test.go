@@ -123,3 +123,29 @@ func TestStageStoreInsertsAStageWithNoOverrides(t *testing.T) {
 	_, err = store.InsertStage(ctx, n)
 	assert.Error(t, err, "a Stage id is used once")
 }
+
+func TestStageCancellationReturnsEveryStoreAndPeerFailure(t *testing.T) {
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		svc, id := tenderServiceWith(t, f), tenderAdmin()
+		tender := movedTender(t, svc, id, "assessing")
+		stage := insertStage(t, id.TenantID, tender, "bid_preparation", true)
+		return failureScenario{writes: tenderWrites(t, tender), run: func() error {
+			ctx := asTenant(id.TenantID)
+			if _, err := svc.Stage(ctx, id, tender, stage); err != nil {
+				return err
+			}
+			_, _, err := svc.CancelStage(ctx, id, &write.Key{Value: "cancel", Fingerprint: "x"}, tender, stage, "assigned in error")
+			return err
+		}}
+	}, nil, nil)
+}
+
+func TestStageCancellationOfAClosedTenderIsRefused(t *testing.T) {
+	svc, id := tenderService(t), tenderAdmin()
+	ctx := asTenant(id.TenantID)
+	tender := movedTender(t, svc, id, "assessing")
+	stage := insertStage(t, id.TenantID, tender, "bid_preparation", true)
+	closeTender(t, tender)
+	_, _, err := svc.CancelStage(ctx, id, &write.Key{Value: "closed", Fingerprint: "c"}, tender, stage, "x")
+	assert.Equal(t, "TENDER_CLOSED", codeName(t, err), "a closed Tender's Stages are not cancelled")
+}

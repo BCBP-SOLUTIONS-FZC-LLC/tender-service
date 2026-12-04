@@ -22,8 +22,10 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
@@ -69,6 +71,12 @@ const respProfile = `{"intake_flow":{"response_nodes":{"award":"AwaitAward","qua
 
 func newRespEnv(t *testing.T, state ...string) *respEnv {
 	t.Helper()
+	return newRespEnvWith(t, nil, state...)
+}
+
+// newRespEnvWith builds the service with every port of its dependencies wrapped by f, when f is set.
+func newRespEnvWith(t *testing.T, f *faults, state ...string) *respEnv {
+	t.Helper()
 	tenant, tender := acceptedTender(t)
 	for _, s := range state {
 		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = $2::tender_state WHERE id = $1`, tender, s)
@@ -84,18 +92,26 @@ func newRespEnv(t *testing.T, state ...string) *respEnv {
 	grants.EXPECT().Check(gomock.Any(), tenant, gomock.Any(), gomock.Any(), gomock.Any()).Return(access.Grant{Level: access.LevelEdit}, nil).AnyTimes()
 	tx := postgres.NewTransactor(pool)
 	writes := write.NewRunner(tx, pgidem.NewStore())
-	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), writes, openCrypto{})
+	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store),
+		wrapped[portlc.Store](t, f, "TenderStore", lifecyclemocks.NewMockStore, portlc.Store(store)),
+		wrapped[port.EvidenceLog](t, f, "TenderEvidence", mocks.NewMockEvidenceLog, pgevidence.NewLog()),
+		wrapped[port.Outbox](t, f, "TenderOutbox", mocks.NewMockOutbox, postgres.NewOutbox()), writes, openCrypto{})
 	prof, err := profile.Parse([]byte(respProfile))
 	require.NoError(t, err)
 	profiles := mocks.NewMockProfileSource(ctrl)
 	profiles.EXPECT().Latest(gomock.Any(), tenant).Return(prof, nil).AnyTimes()
 	e := &respEnv{engine: &respEngine{live: map[uuid.UUID][]string{}}, lock: &lockHook{TenderAccess: svclc.NewGate(tenders)}, tender: tender, ctx: asTenant(tenant),
 		id: identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}}
-	e.svc = svcseal.NewResponses(svcseal.ResponseDeps{
+	deps := svcseal.ResponseDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Refs: pgseal.NewStore(pool), Tenders: e.lock, Moves: tenders, Reader: e.engine,
 		Engine: e.engine, Profiles: profiles, Failures: svclc.NewRecorder(store, pgevidence.NewLog(), "counterparty_response"),
 		Crypto: openCrypto{}, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: writes,
-	})
+	}
+	if f != nil {
+		faultDeps(t, f, &deps)
+		deps.Writes = write.NewRunner(deps.Tx, wrapped[port.IdempotencyStore](t, f, "Idem", mocks.NewMockIdempotencyStore, pgidem.NewStore()))
+	}
+	e.svc = svcseal.NewResponses(deps)
 	return e
 }
 
@@ -464,4 +480,85 @@ func TestResponseEventRecipients(t *testing.T) {
 			assert.ElementsMatch(t, tt.want(e.id.UserID), eventRecipients(t, e.tender, "TenderSubmissionResponseReceived"), "§6.2.4.3")
 		})
 	}
+}
+
+// answerAbsorbed is why a failure of the outside answer is not returned: the recorded response stands and the answer
+// is marked failed, with a failure record for repair (§7.4.18 step 15).
+const answerAbsorbed = "the outside answer follows the committed response"
+
+func TestRecordingAResponseReturnsEveryStoreAndPeerFailure(t *testing.T) {
+	absorbed := map[string]string{
+		"Engine.CompleteNode": answerAbsorbed, "Reader.Instance": answerAbsorbed, "Failures.Record": answerAbsorbed,
+		"Profiles.Latest": answerAbsorbed, "Moves.LiveInstances": answerAbsorbed, "Tx.RunInTx#3": answerAbsorbed,
+		"Store.SetWorkflowCompletion": answerAbsorbed, "TenderStore.Stages": answerAbsorbed,
+	}
+	t.Run("a favourable award that answers the workflow", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newRespEnvWith(t, f, "active", "submitted")
+			award := insertStage(t, e.id.TenantID, e.tender, "post_bid_award", true)
+			var instance uuid.UUID
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT workflow_instance_id FROM stage WHERE id = $1`, award).Scan(&instance))
+			e.engine.live[instance] = []string{"AwaitAward"}
+			in := respAward(true)
+			in.Competitors = []sealing.Competitor{{Name: "Rival LLC", Price: new("2900000.00"), Currency: new("AED"), Rank: new(2)}}
+			return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+				_, _, err := e.record("award", in)
+				return err
+			}}
+		}, absorbed, nil)
+	})
+	t.Run("an unfavourable award on a Tender with other Stages", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newRespEnvWith(t, f, "active", "submitted")
+			insertStage(t, e.id.TenantID, e.tender, "post_bid_award", true)
+			insertStage(t, e.id.TenantID, e.tender, "generic", false)
+			return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+				_, _, err := e.record("lost", respAward(false))
+				return err
+			}}
+		}, absorbed, nil)
+	})
+	t.Run("a validity extension request", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newRespEnvWith(t, f, "active", "submitted")
+			return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+				_, _, err := e.record("v", svcseal.ResponseInput{Kind: sealing.ResponseValidityExtensionReq, RequestedValidUntil: new("2027-12-31")})
+				return err
+			}}
+		}, absorbed, nil)
+	})
+	t.Run("a qualification result", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newRespEnvWith(t, f)
+			insertStage(t, e.id.TenantID, e.tender, "prequalification", false)
+			document := insertDocumentVersion(t, e.id.TenantID, e.tender)
+			return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+				_, _, err := e.record("q", svcseal.ResponseInput{Kind: sealing.ResponseQualificationResult, Favourable: new(true),
+					DocumentVersionID: &document, Text: sealing.ResponseText{Notes: new("Called the client.")}})
+				return err
+			}}
+		}, absorbed, nil)
+	})
+}
+
+func TestCorrectingAndReadingResponsesReturnEveryStoreFailure(t *testing.T) {
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		e := newRespEnvWith(t, f, "active", "submitted")
+		first, _, err := e.record("first", respAward(true))
+		require.NoError(t, err)
+		fixed := respAward(true)
+		fixed.ContractValue = new("2600000.00")
+		fixed.Text = sealing.ResponseText{Notes: new("Corrected after the client's call.")}
+		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+			got, _, err := e.correct("fix", first.ID, svcseal.CorrectInput{ResponseInput: fixed})
+			if err != nil {
+				return err
+			}
+			if _, err := e.svc.Get(e.ctx, e.id, e.tender, got.ID); err != nil {
+				return err
+			}
+			_, _, err = e.svc.List(e.ctx, e.id, e.tender, sealing.ResponseFilter{Limit: 10})
+			return err
+		}}
+	}, nil, nil)
 }

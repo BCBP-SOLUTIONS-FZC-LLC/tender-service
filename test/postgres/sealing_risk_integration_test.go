@@ -25,6 +25,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
@@ -60,6 +61,12 @@ type riskEnv struct {
 
 func newRiskEnv(t *testing.T) *riskEnv {
 	t.Helper()
+	return newRiskEnvWith(t, nil)
+}
+
+// newRiskEnvWith builds the service with every port of its dependencies wrapped by f, when f is set.
+func newRiskEnvWith(t *testing.T, f *faults) *riskEnv {
+	t.Helper()
 	tenant, tender := acceptedTender(t)
 	pool := tenantPool(t, postgres.RoleApp)
 	ctrl := gomock.NewController(t)
@@ -78,8 +85,13 @@ func newRiskEnv(t *testing.T) *riskEnv {
 	gate := svclc.NewGate(tenders)
 	e.lock = &lockHook{TenderAccess: gate}
 	keys := svcdoc.NewKeys(tx, gate, svclc.NewDates(store, postgres.NewOutbox()), pgdoc.NewStore(pool), e.profiles, openCrypto{}, pgevidence.NewLog())
-	e.svc = svcseal.NewRisk(svcseal.RiskDeps{Tx: tx, Store: pgseal.NewStore(pool), Keys: keys, Tenders: e.lock, Profiles: e.profiles,
-		Scorer: svcseal.BoundsScorer{}, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: writes})
+	deps := svcseal.RiskDeps{Tx: tx, Store: pgseal.NewStore(pool), Keys: keys, Tenders: e.lock, Profiles: e.profiles,
+		Scorer: svcseal.BoundsScorer{}, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: writes}
+	if f != nil {
+		faultDeps(t, f, &deps)
+		deps.Writes = write.NewRunner(deps.Tx, wrapped[port.IdempotencyStore](t, f, "Idem", mocks.NewMockIdempotencyStore, pgidem.NewStore()))
+	}
+	e.svc = svcseal.NewRisk(deps)
 	_, err = admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, contract_positions) VALUES ($1, $2::jsonb)`, tenant, riskPositions)
 	require.NoError(t, err)
 	return e
@@ -560,4 +572,55 @@ func TestRiskReconcilerEndsTheRunWhenItsClaimFails(t *testing.T) {
 	assert.Equal(t, 1, store.claims)
 	assert.Zero(t, store.reads, "no Tender is read after the failed claim")
 	assert.Zero(t, riskVersions(t, e.tender))
+}
+
+// riskWithOutcomes gives the Tender a key version, a client with an earlier outcome and a contract-review deviation, so a
+// computation reads every input.
+func riskWithOutcomes(t *testing.T, e *riskEnv) {
+	t.Helper()
+	e.key(t, 75.0, 30.0)
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO compliance_item (id, tenant_id, tender_id, from_contract_review, field_key, statement,
+		position_result, handling, recorded_by_subject_id, protected) VALUES ($1, $2, $3, true, 'payment_days', 'deviates', 'within_fallback',
+		'accept', $4, 'vault:v1:x')`, uuid.New(), e.id.TenantID, e.tender, uuid.New())
+	require.NoError(t, err)
+	client := uuid.New()
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO client_copy (id, tenant_id, name, kind, source_version, restore_epoch)
+		VALUES ($1, $2, 'Ministry', 'owner', 1, 0)`, client, e.id.TenantID)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET client_id = $2 WHERE id = $1`, e.tender, client)
+	require.NoError(t, err)
+	earlier := uuid.New()
+	require.NoError(t, insertTender(e.ctx, tenantPool(t, postgres.RoleApp), earlier, e.id.TenantID))
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO tender_outcome (id, tenant_id, tender_id, chain_seq, client_id, final_state, closed_on)
+		VALUES ($1, $2, $3, 1, $4, 'lost', '2026-01-01')`, uuid.New(), e.id.TenantID, earlier, client)
+	require.NoError(t, err)
+}
+
+func TestRiskRecomputeByUserReturnsEveryStoreAndPeerFailure(t *testing.T) {
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		e := newRiskEnvWith(t, f)
+		riskWithOutcomes(t, e)
+		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+			if _, _, err := e.recompute("first"); err != nil {
+				return err
+			}
+			if _, err := e.svc.Get(e.ctx, e.id, e.tender, nil); err != nil {
+				return err
+			}
+			_, _, err := e.svc.Versions(e.ctx, e.id, e.tender, nil, 5)
+			return err
+		}}
+	}, nil, nil)
+}
+
+func TestAutomaticRiskRecomputeReturnsEveryStoreAndPeerFailure(t *testing.T) {
+	const left = "a computation that cannot read its inputs is left to the risk reconciler (§7.4.20 step 3)"
+	sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+		e := newRiskEnvWith(t, f)
+		riskWithOutcomes(t, e)
+		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+			_, err := e.svc.RiskRecompute(e.ctx, e.id.TenantID, e.tender)
+			return err
+		}}
+	}, map[string]string{"Profiles.Latest": left, "Keys.LatestKeyInformation": left}, nil)
 }

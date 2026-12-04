@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"testing"
 	"time"
@@ -176,4 +177,74 @@ func TestDashboardGrantCheckFailureFailsTheRead(t *testing.T) {
 	f.grants.EXPECT().BatchCheck(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, errcode.New(errcode.TenderAclUnavailable, ""))
 	_, err := f.svc.Read(context.Background(), f.id, []uuid.UUID{tid})
 	assert.Equal(t, errcode.TenderAclUnavailable, codeOf(t, err))
+}
+
+// dashRig is a Tender Admin's dashboard over an empty cache and a store the test scripts.
+func dashRig(t *testing.T) (*Dashboard, *lifecyclemocks.MockStore, *lifecyclemocks.MockWorkflowEngine, identity.Identity) {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	store, engine := lifecyclemocks.NewMockStore(ctrl), lifecyclemocks.NewMockWorkflowEngine(ctrl)
+	depts := mocks.NewMockSystemDepartments(ctrl)
+	depts.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(access.SystemDepartments{}, nil).AnyTimes()
+	cache := mocks.NewMockCache(ctrl)
+	cache.EXPECT().HashGet(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[string][]byte{}).AnyTimes()
+	cache.EXPECT().GetMany(gomock.Any(), gomock.Any()).Return(map[string][]byte{}).AnyTimes()
+	cache.EXPECT().HashSet(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+	svc := NewDashboard(NewAccess(depts, mocks.NewMockGrants(ctrl), store), store, engine, cache)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	return svc, store, engine, id
+}
+
+func TestDashboardStoreFailuresAreReturned(t *testing.T) {
+	down := errors.New("database down")
+	tender := lifecycle.Tender{ID: uuid.New(), State: lifecycle.StateAssessing, Title: "Bridge works"}
+	steps := func(engine *lifecyclemocks.MockWorkflowEngine) {
+		engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return(nil, true, nil)
+	}
+	t.Run("the Tenders cannot be read", func(t *testing.T) {
+		svc, store, _, id := dashRig(t)
+		store.EXPECT().TendersByIDs(gomock.Any(), id.TenantID, []uuid.UUID{tender.ID}).Return(nil, down)
+		_, err := svc.Read(context.Background(), id, []uuid.UUID{tender.ID})
+		assert.ErrorIs(t, err, down)
+	})
+	t.Run("the live Stages cannot be read", func(t *testing.T) {
+		svc, store, engine, id := dashRig(t)
+		store.EXPECT().TendersByIDs(gomock.Any(), id.TenantID, gomock.Any()).Return([]lifecycle.Tender{tender}, nil)
+		steps(engine)
+		store.EXPECT().LiveStages(gomock.Any(), id.TenantID, gomock.Any()).Return(nil, down)
+		_, err := svc.Read(context.Background(), id, []uuid.UUID{tender.ID})
+		assert.ErrorIs(t, err, down)
+	})
+	t.Run("the Stages of the open steps cannot be read", func(t *testing.T) {
+		svc, store, engine, id := dashRig(t)
+		store.EXPECT().TendersByIDs(gomock.Any(), id.TenantID, gomock.Any()).Return([]lifecycle.Tender{tender}, nil)
+		steps(engine)
+		store.EXPECT().LiveStages(gomock.Any(), id.TenantID, gomock.Any()).Return(map[uuid.UUID][]lifecycle.LiveStage{}, nil)
+		store.EXPECT().StagesOfInstances(gomock.Any(), id.TenantID, gomock.Any()).Return(nil, down)
+		_, err := svc.Read(context.Background(), id, []uuid.UUID{tender.ID})
+		assert.ErrorIs(t, err, down)
+	})
+}
+
+func TestDashboardListsTheCallersOpenStepsOnEachTender(t *testing.T) {
+	svc, store, engine, id := dashRig(t)
+	tender := lifecycle.Tender{ID: uuid.New(), State: lifecycle.StateActive, Title: "Bridge works"}
+	instance, stage, step := uuid.New(), uuid.New(), uuid.New()
+	store.EXPECT().TendersByIDs(gomock.Any(), id.TenantID, gomock.Any()).Return([]lifecycle.Tender{tender}, nil)
+	engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return([]portlc.Step{
+		{ID: step, InstanceID: instance, NodeKey: "Eng/Prep", Status: "READY"}, {ID: uuid.New(), InstanceID: uuid.New(), NodeKey: "Elsewhere"},
+	}, true, nil)
+	store.EXPECT().LiveStages(gomock.Any(), id.TenantID, gomock.Any()).Return(map[uuid.UUID][]lifecycle.LiveStage{}, nil)
+	store.EXPECT().StagesOfInstances(gomock.Any(), id.TenantID, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, instances []uuid.UUID) (map[uuid.UUID]lifecycle.LiveStage, error) {
+			assert.Contains(t, instances, instance, "the instances of the caller's open steps are asked for")
+			return map[uuid.UUID]lifecycle.LiveStage{instance: {ID: stage, TenderID: tender.ID}}, nil
+		})
+
+	page, err := svc.Read(context.Background(), id, []uuid.UUID{tender.ID})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	require.Len(t, page.Items[0].MyOpenSteps, 1, "a step of an instance no listed Stage holds is left out")
+	assert.Equal(t, OpenStep{StepID: step, StageID: stage, NodeKey: "Eng/Prep", Status: "READY"}, page.Items[0].MyOpenSteps[0])
+	assert.True(t, page.Items[0].StepsComplete)
 }

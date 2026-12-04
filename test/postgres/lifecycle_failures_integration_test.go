@@ -22,6 +22,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
@@ -29,14 +30,25 @@ import (
 
 func failureService(t *testing.T, grants port.Grants) (*svclc.Failures, *pglc.Store, *postgres.Transactor) {
 	t.Helper()
+	return failureServiceWith(t, grants, nil)
+}
+
+// failureServiceWith builds the service with every port it depends on wrapped by f, when f is set.
+func failureServiceWith(t *testing.T, grants port.Grants, f *faults) (*svclc.Failures, *pglc.Store, *postgres.Transactor) {
+	t.Helper()
 	pool := tenantPool(t, postgres.RoleApp)
 	ctrl := gomock.NewController(t)
 	crypto := mocks.NewMockEncrypter(ctrl)
 	crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("vault:v1:note", nil).AnyTimes()
+	crypto.EXPECT().Decrypt(gomock.Any(), gomock.Any(), gomock.Any()).Return([][]byte{[]byte("ASSIGNEE_INELIGIBLE: the assignee holds no licence")}, nil).AnyTimes()
 	store := pglc.NewStore(pool)
 	tx := postgres.NewTransactor(pool)
-	a := svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), grants, store)
-	return svclc.NewFailures(a, store, write.NewRunner(tx, pgidem.NewStore()), pgevidence.NewLog(), crypto), store, tx
+	a := svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), wrapped[port.Grants](t, f, "Grants", mocks.NewMockGrants, grants),
+		wrapped[portlc.Store](t, f, "AccessStore", lifecyclemocks.NewMockStore, portlc.Store(store)))
+	return svclc.NewFailures(a, wrapped[portlc.FailureStore](t, f, "Store", lifecyclemocks.NewMockFailureStore, portlc.FailureStore(store)),
+		write.NewRunner(tx, wrapped[port.IdempotencyStore](t, f, "Idem", mocks.NewMockIdempotencyStore, pgidem.NewStore())),
+		wrapped[port.EvidenceLog](t, f, "Evidence", mocks.NewMockEvidenceLog, pgevidence.NewLog()),
+		wrapped[port.Encrypter](t, f, "Crypto", mocks.NewMockEncrypter, port.Encrypter(crypto))), store, tx
 }
 
 func insertFailure(t *testing.T, tx *postgres.Transactor, store *pglc.Store, tenant uuid.UUID, tender, subject *uuid.UUID, op string) uuid.UUID {
@@ -280,4 +292,95 @@ func TestFailureStorePagesByKeysetAndResolvesOnce(t *testing.T) {
 	assert.Equal(t, by, *resolved.ResolvedBySubjectID)
 	_, err = store.ResolveFailure(ctx, tenant, first, by, lifecycle.ResolutionDismissed)
 	assert.ErrorIs(t, err, lifecycle.ErrStateChanged, "a failure resolves once")
+}
+
+func TestTerminalFailureHandlingReturnsEveryStoreAndPeerFailure(t *testing.T) {
+	scenario := func(t *testing.T, f *faults, parked bool, run func(svc *svclc.Failures, id identity.Identity, failure uuid.UUID) error) failureScenario {
+		tenant, tender := acceptedTender(t)
+		stage := insertStage(t, tenant, tender, "bid_preparation", false)
+		_, err := admin(t).Exec(context.Background(), `UPDATE stage SET engine_next_attempt_at = 'infinity', engine_attempts = 24 WHERE id = $1`, stage)
+		require.NoError(t, err)
+		svc, store, tx := failureServiceWith(t, mocks.NewMockGrants(gomock.NewController(t)), f)
+		op, subject := "archive_expansion", (*uuid.UUID)(nil)
+		if parked {
+			op, subject = "stage_start", &stage
+		}
+		failure := insertFailure(t, tx, store, tenant, &tender, subject, op)
+		id := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+		return failureScenario{writes: tenderWrites(t, tender), run: func() error { return run(svc, id, failure) }}
+	}
+	t.Run("a replay of a parked Stage start", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			return scenario(t, f, true, func(svc *svclc.Failures, id identity.Identity, failure uuid.UUID) error {
+				if _, err := svc.Get(asTenant(id.TenantID), id, failure); err != nil {
+					return err
+				}
+				_, _, err := svc.Replay(asTenant(id.TenantID), id, &write.Key{Value: "replay", Fingerprint: "r"}, failure, new("binding fixed"))
+				return err
+			})
+		}, nil, nil)
+	})
+	t.Run("a dismissal", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			return scenario(t, f, false, func(svc *svclc.Failures, id identity.Identity, failure uuid.UUID) error {
+				if _, err := svc.List(asTenant(id.TenantID), id, lifecycle.FailureFilter{Limit: 10}); err != nil {
+					return err
+				}
+				_, _, err := svc.Dismiss(asTenant(id.TenantID), id, &write.Key{Value: "dismiss", Fingerprint: "d"}, failure, new("not needed"))
+				return err
+			})
+		}, nil, nil)
+	})
+}
+
+func TestTerminalFailureListHidesRestrictedTendersWithoutAGrant(t *testing.T) {
+	tenant, open := acceptedTender(t)
+	restricted := uuid.New()
+	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), restricted, tenant))
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, restricted)
+	require.NoError(t, err)
+	grants := mocks.NewMockGrants(gomock.NewController(t))
+	grants.EXPECT().BatchCheck(gomock.Any(), tenant, gomock.Any()).DoAndReturn(func(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+		return make([]access.Grant, len(pairs)), nil
+	}).AnyTimes()
+	svc, store, tx := failureService(t, grants)
+	id := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(tenant)
+
+	hidden := insertFailure(t, tx, store, tenant, &restricted, nil, "archive_expansion")
+	first := insertFailure(t, tx, store, tenant, &open, nil, "archive_expansion")
+	second := insertFailure(t, tx, store, tenant, &open, nil, "archive_expansion")
+
+	page, err := svc.List(ctx, id, lifecycle.FailureFilter{Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	require.NotNil(t, page.Next, "a second visible failure remains, so the page names its next cursor")
+	rest, err := svc.List(ctx, id, lifecycle.FailureFilter{Limit: 5, After: page.Next})
+	require.NoError(t, err)
+	ids := []uuid.UUID{page.Items[0].ID}
+	for _, f := range rest.Items {
+		ids = append(ids, f.ID)
+	}
+	assert.NotContains(t, ids, hidden, "a restricted Tender's failure is never listed without a view grant")
+	assert.ElementsMatch(t, []uuid.UUID{first, second}, ids)
+
+	_, err = svc.Get(ctx, id, hidden)
+	assert.Equal(t, "TERMINAL_FAILURE_NOT_FOUND", codeName(t, err), "nor read")
+	_, err = svc.Get(ctx, id, uuid.New())
+	assert.Equal(t, "TERMINAL_FAILURE_NOT_FOUND", codeName(t, err))
+	_, _, err = svc.Dismiss(ctx, id, &write.Key{Value: "hidden", Fingerprint: "h"}, hidden, nil)
+	assert.Equal(t, "TERMINAL_FAILURE_NOT_FOUND", codeName(t, err), "nor resolved")
+}
+
+func TestTerminalFailureDetailCarriesThePeerMessage(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	id := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	failure := insertFailure(t, tx, store, tenant, &tender, nil, "archive_expansion")
+	asReplica(t, "UPDATE terminal_failure SET protected = 'vault:v1:peer' WHERE id = '"+failure.String()+"'")
+
+	got, err := svc.Get(asTenant(tenant), id, failure)
+	require.NoError(t, err)
+	require.NotNil(t, got.PeerMessage, "the sealed peer message is opened for the Tender Admin")
+	assert.Equal(t, "ASSIGNEE_INELIGIBLE: the assignee holds no licence", *got.PeerMessage)
 }
