@@ -42,7 +42,7 @@ func ReadBody(c *gin.Context) ([]byte, error) {
 		return nil, errcode.New(errcode.PayloadTooLarge, "")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read body: %w", err)
+		return nil, errcode.Wrap(errcode.ValidationFailed, "the request body could not be read", err)
 	}
 	return body, nil
 }

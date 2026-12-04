@@ -274,14 +274,16 @@ type failingBody struct{}
 
 func (failingBody) Read([]byte) (int, error) { return 0, errors.New("connection reset") }
 
-func TestReadBodyFailureIsNotAClientError(t *testing.T) {
+func TestReadBodyFailureAnswersAProblem(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/x", failingBody{})
 	c.Request.Header.Set("Content-Type", "application/json")
 	_, err := ReadBody(c)
 	require.Error(t, err)
-	_, coded := errcode.As(err)
-	assert.False(t, coded, "a body that cannot be read answers a plain 500, not a validation error")
+	coded, ok := errcode.As(err)
+	require.True(t, ok, "a body that cannot be read answers a coded problem, not a bare 500")
+	assert.Equal(t, errcode.ValidationFailed, coded.Code)
+	assert.EqualError(t, coded.Cause, "connection reset")
 }
 
 func TestCursorRoundTrip(t *testing.T) {
