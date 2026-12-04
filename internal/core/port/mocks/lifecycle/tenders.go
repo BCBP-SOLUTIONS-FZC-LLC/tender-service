@@ -46,6 +46,21 @@ func (m *MockTenderAccess) EXPECT() *MockTenderAccessMockRecorder {
 	return m.recorder
 }
 
+// ContractsLevel mocks base method.
+func (m *MockTenderAccess) ContractsLevel(ctx context.Context, id identity.Identity) (identity.Level, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ContractsLevel", ctx, id)
+	ret0, _ := ret[0].(identity.Level)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ContractsLevel indicates an expected call of ContractsLevel.
+func (mr *MockTenderAccessMockRecorder) ContractsLevel(ctx, id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ContractsLevel", reflect.TypeOf((*MockTenderAccess)(nil).ContractsLevel), ctx, id)
+}
+
 // DepartmentsChanged mocks base method.
 func (m *MockTenderAccess) DepartmentsChanged(ctx context.Context, tenantID, tenderID uuid.UUID, chainSeq int64) (map[string]any, error) {
 	m.ctrl.T.Helper()
@@ -89,6 +104,20 @@ func (m *MockTenderAccess) Lock(ctx context.Context, tenantID, tenderID uuid.UUI
 func (mr *MockTenderAccessMockRecorder) Lock(ctx, tenantID, tenderID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Lock", reflect.TypeOf((*MockTenderAccess)(nil).Lock), ctx, tenantID, tenderID)
+}
+
+// RequireContractsApprover mocks base method.
+func (m *MockTenderAccess) RequireContractsApprover(ctx context.Context, id identity.Identity) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RequireContractsApprover", ctx, id)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RequireContractsApprover indicates an expected call of RequireContractsApprover.
+func (mr *MockTenderAccessMockRecorder) RequireContractsApprover(ctx, id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RequireContractsApprover", reflect.TypeOf((*MockTenderAccess)(nil).RequireContractsApprover), ctx, id)
 }
 
 // RequireTenderBDOrAdmin mocks base method.

@@ -459,7 +459,7 @@ LIMIT sqlc.arg(page_size);
 -- name: ListComplianceItems :many
 -- The compliance matrix and the contract-review deviations. Withdrawn items are hidden unless include_withdrawn is true.
 SELECT id, from_contract_review, field_key, package_id, statement, position_result, handling, section_id, clarification_item_id,
-       recorded_by_subject_id, withdrawn_at, withdrawn_by_subject_id, record_version, updated_at
+       recorded_by_subject_id, withdrawn_at, withdrawn_by_subject_id, protected, record_version, updated_at
 FROM compliance_item
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
   AND (sqlc.arg(include_withdrawn)::boolean OR withdrawn_at IS NULL)
@@ -481,23 +481,28 @@ VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.arg(from_co
 RETURNING id, record_version, created_at;
 
 -- name: UpdateComplianceItem :one
+-- A set flag writes its field, so an explicit null clears it. A statement is never null and protected stays when not sent.
 UPDATE compliance_item
-SET field_key = COALESCE(sqlc.narg(field_key), field_key), package_id = COALESCE(sqlc.narg(package_id), package_id),
-    statement = COALESCE(sqlc.narg(statement), statement), position_result = COALESCE(sqlc.narg(position_result), position_result),
-    handling = COALESCE(sqlc.narg(handling), handling), section_id = COALESCE(sqlc.narg(section_id), section_id),
-    clarification_item_id = COALESCE(sqlc.narg(clarification_item_id), clarification_item_id),
-    protected = COALESCE(sqlc.narg(protected), protected)
+SET field_key = CASE WHEN sqlc.arg(set_field_key)::boolean THEN sqlc.narg(field_key)::text ELSE field_key END,
+    package_id = CASE WHEN sqlc.arg(set_package_id)::boolean THEN sqlc.narg(package_id)::uuid ELSE package_id END,
+    statement = COALESCE(sqlc.narg(statement)::compliance_statement, statement),
+    position_result = CASE WHEN sqlc.arg(set_position_result)::boolean THEN sqlc.narg(position_result)::text ELSE position_result END,
+    handling = CASE WHEN sqlc.arg(set_handling)::boolean THEN sqlc.narg(handling)::text ELSE handling END,
+    section_id = CASE WHEN sqlc.arg(set_section_id)::boolean THEN sqlc.narg(section_id)::uuid ELSE section_id END,
+    clarification_item_id = CASE WHEN sqlc.arg(set_clarification_item_id)::boolean THEN sqlc.narg(clarification_item_id)::uuid
+                                 ELSE clarification_item_id END,
+    protected = COALESCE(sqlc.narg(protected)::text, protected)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND record_version = sqlc.arg(record_version) AND withdrawn_at IS NULL
 RETURNING id, record_version;
 
 -- name: WithdrawComplianceItem :one
 UPDATE compliance_item SET withdrawn_at = sqlc.arg(withdrawn_at), withdrawn_by_subject_id = sqlc.arg(withdrawn_by_subject_id)
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND withdrawn_at IS NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND record_version = sqlc.arg(record_version) AND withdrawn_at IS NULL
 RETURNING id, record_version;
 
 -- name: RestoreComplianceItem :one
 UPDATE compliance_item SET withdrawn_at = NULL, withdrawn_by_subject_id = NULL
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND withdrawn_at IS NOT NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND record_version = sqlc.arg(record_version) AND withdrawn_at IS NOT NULL
 RETURNING id, record_version;
 
 -- ---------- Tender outcome ----------

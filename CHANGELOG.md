@@ -54,3 +54,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - Go 1.27, for the patched BER parser of the CMS and timestamp libraries.
 - Inbound handlers gain an after-commit step: a task reassigned on a restricted Tender and a revoked member's open tasks publish `TenderGrantRequired`, and `MembershipRevoked` removes the user from live Automation run recipients;
   - database triggers for the two-person rule and for the comment, Automation run and addendum assessment machines.
+- Commercial Records, compliance items (phase 1):
+  - the compliance item list, detail, creation, update, withdrawal and return, with the roles of LLD §2.18.8 (a Contracts approver helper joins the Tender gate), the references checked against the Tender, the wording stored as a protected object, and `ComplianceItemWithdrawn` and `ComplianceItemRestored` in the Tender's chain;
+  - an update clears a field on an explicit null, and a withdrawal or return matches the record version;
+  - a caller-side port for the Risk Profile recompute, asked after a deviation write and after a change of a risk-bearing key field (a field a factor of `compliance.risk_rules` names); it is not wired yet.

@@ -21,6 +21,10 @@ type TenderAccess interface {
 	// TenderDepartmentsChanged payload with the full list (§6.2.1.11).
 	DepartmentsChanged(ctx context.Context, tenantID, tenderID uuid.UUID, chainSeq int64) (map[string]any, error)
 	RequireTenderBDOrAdmin(ctx context.Context, id identity.Identity) error
+	// ContractsLevel is the caller's level in the Contracts department, LevelNone for a caller outside it.
+	ContractsLevel(ctx context.Context, id identity.Identity) (identity.Level, error)
+	// RequireContractsApprover admits approver level in the Contracts department (§7.6.14 step 2).
+	RequireContractsApprover(ctx context.Context, id identity.Identity) error
 	// SetCollection stores ingestion's collection id on the Tender once (§7.2.12 step 2).
 	SetCollection(ctx context.Context, tenantID, tenderID, collectionID uuid.UUID) error
 	// Stage reads a Stage of the Tender; another Tender's Stage answers STAGE_NOT_FOUND.

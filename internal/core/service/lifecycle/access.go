@@ -57,6 +57,31 @@ func (a *Access) RequireTenderBDOrAdmin(ctx context.Context, id identity.Identit
 	return nil
 }
 
+// ContractsLevel is the caller's level in the Contracts department, resolved from the system department code
+// (§7.1.0); LevelNone when the caller holds none or the tenant has no such department.
+func (a *Access) ContractsLevel(ctx context.Context, id identity.Identity) (identity.Level, error) {
+	sys, err := a.depts.Resolve(ctx, id.TenantID)
+	if err != nil {
+		return identity.LevelNone, err
+	}
+	if sys.Contracts == uuid.Nil {
+		return identity.LevelNone, nil
+	}
+	return id.LevelIn(sys.Contracts), nil
+}
+
+// RequireContractsApprover admits a caller at approver level in the Contracts department (§7.6.14 step 2).
+func (a *Access) RequireContractsApprover(ctx context.Context, id identity.Identity) error {
+	level, err := a.ContractsLevel(ctx, id)
+	if err != nil {
+		return err
+	}
+	if level != identity.LevelApprover {
+		return errcode.New(errcode.RoleInsufficient, "")
+	}
+	return nil
+}
+
 func (a *Access) broad(ctx context.Context, id identity.Identity) (bool, error) {
 	if id.HasRole(identity.RoleTenderAdmin) || id.IsTenantAdmin() {
 		return true, nil

@@ -53,6 +53,14 @@ func (g Gate) RequireTenderBDOrAdmin(ctx context.Context, id identity.Identity) 
 	return g.t.access.RequireTenderBDOrAdmin(ctx, id)
 }
 
+func (g Gate) ContractsLevel(ctx context.Context, id identity.Identity) (identity.Level, error) {
+	return g.t.access.ContractsLevel(ctx, id)
+}
+
+func (g Gate) RequireContractsApprover(ctx context.Context, id identity.Identity) error {
+	return g.t.access.RequireContractsApprover(ctx, id)
+}
+
 func (g Gate) SetCollection(ctx context.Context, tenantID, tenderID, collectionID uuid.UUID) error {
 	return g.t.store.SetCollection(ctx, tenantID, tenderID, collectionID)
 }

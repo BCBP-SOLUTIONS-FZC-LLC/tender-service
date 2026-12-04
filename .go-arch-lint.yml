@@ -93,6 +93,18 @@ components:
   pg_sealing:
     in: internal/adapter/outbound/postgres/sealing/**
 
+  # Commercial Records module.
+  domain_commercial:
+    in: internal/core/domain/commercial/**
+  port_commercial:
+    in: internal/core/port/commercial/**
+  service_commercial:
+    in: internal/core/service/commercial/**
+  http_commercial:
+    in: internal/adapter/inbound/http/commercial/**
+  pg_commercial:
+    in: internal/adapter/outbound/postgres/commercial/**
+
   # Generated port mocks, for tests only (make mocks).
   mocks:
     in: internal/core/port/mocks/**
@@ -164,6 +176,39 @@ deps:
     anyVendorDeps: true
     mayDependOn:
       - domain_lifecycle
+
+  domain_commercial:
+    anyVendorDeps: true
+
+  port_commercial:
+    mayDependOn:
+      - domain_commercial
+
+  service_commercial:
+    anyVendorDeps: true
+    mayDependOn:
+      - service_shared
+      - domain_commercial
+      - domain_lifecycle
+      - port_shared
+      - port_commercial
+      - port_lifecycle
+
+  http_commercial:
+    mayDependOn:
+      - http
+      - service_commercial
+      - service_shared
+      - port_shared
+      - domain_commercial
+      - port_commercial
+
+  pg_commercial:
+    mayDependOn:
+      - pg
+      - pg_commercial
+      - port_commercial
+      - domain_commercial
 
   port_sealing:
     mayDependOn:
@@ -302,6 +347,8 @@ deps:
       - domain_authoring
       - port_sealing
       - domain_sealing
+      - port_commercial
+      - domain_commercial
 
   config:
     anyVendorDeps: true
@@ -379,6 +426,7 @@ deps:
       - pg_documents
       - pg_authoring
       - pg_sealing
+      - pg_commercial
       - migrations
 
   cmd:
@@ -409,3 +457,6 @@ deps:
       - http_sealing
       - service_sealing
       - pg_sealing
+      - http_commercial
+      - service_commercial
+      - pg_commercial
