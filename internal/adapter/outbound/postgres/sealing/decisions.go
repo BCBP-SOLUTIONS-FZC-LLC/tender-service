@@ -242,6 +242,12 @@ func (s *Store) SetStepCompleted(ctx context.Context, tenantID, id uuid.UUID, at
 	})
 }
 
+func (s *Store) SetStepTask(ctx context.Context, tenantID, id, taskID uuid.UUID) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		return q.SetDecisionStepTask(ctx, sqlcgen.SetDecisionStepTaskParams{StepTaskID: pg.UUID(&taskID), TenantID: tenantID, ID: id})
+	})
+}
+
 func callerDepartments(departments map[uuid.UUID]string) (json.RawMessage, error) {
 	type member struct {
 		DepartmentID uuid.UUID `json:"department_id"`
@@ -347,7 +353,7 @@ func decision(r sqlcgen.DecisionRecord) (sealing.Decision, error) {
 		InvitationID: pg.FromUUID(r.InvitationID), RiskProfileID: pg.FromUUID(r.RiskProfileID), AccountableID: r.AccountableSubjectID,
 		TakenAt: r.TakenAt, AuthTime: r.AuthTime, Inputs: inputs, RationaleHash: r.RationaleHash, Protected: r.Protected,
 		CanonicalHash: pg.FromText(r.CanonicalHash), SealKeyVersion: fromInt4(r.SealKeyVersion), SealedAt: pg.FromTimestamp(r.SealedAt),
-		StepCompletedAt: pg.FromTimestamp(r.StepCompletedAt), CancelledAt: pg.FromTimestamp(r.CancelledAt),
+		StepTaskID: pg.FromUUID(r.StepTaskID), StepCompletedAt: pg.FromTimestamp(r.StepCompletedAt), CancelledAt: pg.FromTimestamp(r.CancelledAt),
 		CancelledBy: pg.FromUUID(r.CancelledBySubjectID), CancelReason: pg.FromText(r.CancelReason), RecordVersion: r.RecordVersion,
 	}, nil
 }

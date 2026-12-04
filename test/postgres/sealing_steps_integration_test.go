@@ -107,6 +107,60 @@ func TestStepTheDeciderAlreadyCompletedIsMarkedCompleted(t *testing.T) {
 	}
 }
 
+func TestStepGoneFromTheOpenListIsReadFromItsStoredTask(t *testing.T) {
+	other := uuid.New()
+	tests := []struct {
+		name string
+		// forgotten clears the stored task id, as a decision sealed before the id was stored; completer is who the engine
+		// records for the task before the next attempt.
+		forgotten bool
+		completer *uuid.UUID
+		completed bool
+		failures  []string
+	}{
+		{"completed by the decider", false, nil, true, nil},
+		{"completed by someone else", false, &other, false, []string{"INVALID_TASK_STATE"}},
+		{"no stored task", true, nil, false, []string{"INVALID_TASK_STATE"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newDecisionEnv(t, "")
+			stage, step := openDecisionStep(t, e)
+			decider := e.id.UserID
+			e.engine.completeAs = &other
+			got, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", StageID: &stage, StepKey: new("BidDecision")})
+			require.NoError(t, err)
+			require.Nil(t, got.StepCompletedAt, "the first attempt's completion is not confirmed")
+			if tt.forgotten {
+				tx, err := admin(t).Begin(context.Background())
+				require.NoError(t, err)
+				_, err = tx.Exec(context.Background(), `SET LOCAL session_replication_role = replica`)
+				require.NoError(t, err)
+				_, err = tx.Exec(context.Background(), `UPDATE decision_record SET step_task_id = NULL WHERE id = $1`, got.ID)
+				require.NoError(t, err)
+				require.NoError(t, tx.Commit(context.Background()))
+			}
+
+			e.engine.completeAs = nil
+			e.engine.completed = map[uuid.UUID]uuid.UUID{step.ID: decider}
+			if tt.completer != nil {
+				e.engine.completed[step.ID] = *tt.completer
+			}
+			done, err := e.svc.RetryStep(e.ctx, e.id, got.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tt.completed, done)
+			again, err := e.svc.Get(e.ctx, e.id, e.tender, got.ID)
+			require.NoError(t, err)
+			assert.Equal(t, tt.completed, again.StepCompletedAt != nil, "the step of a task the decider completed is marked completed (TS-Q61)")
+			if tt.failures == nil {
+				assert.Empty(t, stepFailures(t, e.tender))
+			} else {
+				assert.Equal(t, tt.failures, stepFailures(t, e.tender))
+			}
+		})
+	}
+}
+
 func TestStepCompletionByAnotherPersonEndsOrWaits(t *testing.T) {
 	other := uuid.New()
 	tests := []struct {

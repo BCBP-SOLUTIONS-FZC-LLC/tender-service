@@ -148,6 +148,12 @@ SET step_completed_at = sqlc.arg(step_completed_at)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = 'sealed' AND step_completed_at IS NULL
 RETURNING id;
 
+-- name: SetDecisionStepTask :exec
+-- The open task the decider completes is stored once, so a later attempt can read the task when it is no longer open.
+UPDATE decision_record
+SET step_task_id = sqlc.arg(step_task_id)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = 'sealed' AND step_completed_at IS NULL AND step_task_id IS NULL;
+
 -- name: ListDecisionsPendingStepCompletion :many
 -- The claim of the decision step job, run inside the job claim function across tenants. A decision that already has a terminal-failure record is
 -- skipped. A decision older than the retry window is reported as a terminal failure by the caller.

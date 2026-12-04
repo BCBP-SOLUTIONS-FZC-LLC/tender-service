@@ -822,6 +822,7 @@ CREATE TABLE decision_record (
   timestamp_token bytea,
   sealed_at timestamptz,
   step_lease_until timestamptz,
+  step_task_id uuid,
   step_completed_at timestamptz,
   cancelled_at timestamptz,
   cancelled_by_subject_id uuid,
@@ -1703,10 +1704,11 @@ BEGIN
   IF OLD.state IN ('sealed','cancelled') THEN
     IF current_user = 'tender_purge' THEN RETURN NEW; END IF;
     -- A sealed decision waiting for its step completion changes only its step columns: the decision
-    -- step job's lease and attempts, and the completion time (LLD §7.4.9).
+    -- step job's lease and attempts, the task id (set once) and the completion time (LLD §7.4.9).
     IF OLD.state = 'sealed' AND OLD.step_completed_at IS NULL
-       AND (to_jsonb(NEW) - ARRAY['step_completed_at','step_lease_until','updated_at','record_version'])
-           = (to_jsonb(OLD) - ARRAY['step_completed_at','step_lease_until','updated_at','record_version']) THEN
+       AND (OLD.step_task_id IS NULL OR NEW.step_task_id = OLD.step_task_id)
+       AND (to_jsonb(NEW) - ARRAY['step_completed_at','step_task_id','step_lease_until','updated_at','record_version'])
+           = (to_jsonb(OLD) - ARRAY['step_completed_at','step_task_id','step_lease_until','updated_at','record_version']) THEN
       RETURN NEW;
     END IF;
     RAISE EXCEPTION 'a % decision never changes', OLD.state;

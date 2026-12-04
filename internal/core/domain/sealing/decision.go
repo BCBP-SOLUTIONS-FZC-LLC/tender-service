@@ -115,6 +115,7 @@ type Decision struct {
 	TimestampToken  []byte
 	SealKeyVersion  *int
 	SealedAt        *time.Time
+	StepTaskID      *uuid.UUID
 	StepCompletedAt *time.Time
 	CancelledAt     *time.Time
 	CancelledBy     *uuid.UUID

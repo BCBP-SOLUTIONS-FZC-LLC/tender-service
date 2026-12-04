@@ -396,7 +396,7 @@ func (q *Queries) GetCurrentResponseOfKind(ctx context.Context, arg GetCurrentRe
 }
 
 const getDecision = `-- name: GetDecision :one
-SELECT id, tenant_id, tender_id, kind, outcome, state, stage_id, step_key, deliverable_id, offer_round, package_id, invitation_id, risk_profile_id, accountable_subject_id, taken_at, auth_time, inputs, rationale_hash, canonical_hash, seal, seal_key_version, timestamp_token, sealed_at, step_lease_until, step_completed_at, cancelled_at, cancelled_by_subject_id, cancel_reason, protected, record_version, created_at, updated_at FROM decision_record
+SELECT id, tenant_id, tender_id, kind, outcome, state, stage_id, step_key, deliverable_id, offer_round, package_id, invitation_id, risk_profile_id, accountable_subject_id, taken_at, auth_time, inputs, rationale_hash, canonical_hash, seal, seal_key_version, timestamp_token, sealed_at, step_lease_until, step_task_id, step_completed_at, cancelled_at, cancelled_by_subject_id, cancel_reason, protected, record_version, created_at, updated_at FROM decision_record
 WHERE tenant_id = $1 AND id = $2
 `
 
@@ -433,6 +433,7 @@ func (q *Queries) GetDecision(ctx context.Context, arg GetDecisionParams) (Decis
 		&i.TimestampToken,
 		&i.SealedAt,
 		&i.StepLeaseUntil,
+		&i.StepTaskID,
 		&i.StepCompletedAt,
 		&i.CancelledAt,
 		&i.CancelledBySubjectID,
@@ -446,7 +447,7 @@ func (q *Queries) GetDecision(ctx context.Context, arg GetDecisionParams) (Decis
 }
 
 const getDecisionForUpdate = `-- name: GetDecisionForUpdate :one
-SELECT id, tenant_id, tender_id, kind, outcome, state, stage_id, step_key, deliverable_id, offer_round, package_id, invitation_id, risk_profile_id, accountable_subject_id, taken_at, auth_time, inputs, rationale_hash, canonical_hash, seal, seal_key_version, timestamp_token, sealed_at, step_lease_until, step_completed_at, cancelled_at, cancelled_by_subject_id, cancel_reason, protected, record_version, created_at, updated_at FROM decision_record
+SELECT id, tenant_id, tender_id, kind, outcome, state, stage_id, step_key, deliverable_id, offer_round, package_id, invitation_id, risk_profile_id, accountable_subject_id, taken_at, auth_time, inputs, rationale_hash, canonical_hash, seal, seal_key_version, timestamp_token, sealed_at, step_lease_until, step_task_id, step_completed_at, cancelled_at, cancelled_by_subject_id, cancel_reason, protected, record_version, created_at, updated_at FROM decision_record
 WHERE tenant_id = $1 AND id = $2
 FOR UPDATE
 `
@@ -485,6 +486,7 @@ func (q *Queries) GetDecisionForUpdate(ctx context.Context, arg GetDecisionForUp
 		&i.TimestampToken,
 		&i.SealedAt,
 		&i.StepLeaseUntil,
+		&i.StepTaskID,
 		&i.StepCompletedAt,
 		&i.CancelledAt,
 		&i.CancelledBySubjectID,
@@ -1643,7 +1645,7 @@ func (q *Queries) ListDecisionApprovalsForDecisions(ctx context.Context, arg Lis
 const listDecisionsByTender = `-- name: ListDecisionsByTender :many
 
 
-SELECT id, tenant_id, tender_id, kind, outcome, state, stage_id, step_key, deliverable_id, offer_round, package_id, invitation_id, risk_profile_id, accountable_subject_id, taken_at, auth_time, inputs, rationale_hash, canonical_hash, seal, seal_key_version, timestamp_token, sealed_at, step_lease_until, step_completed_at, cancelled_at, cancelled_by_subject_id, cancel_reason, protected, record_version, created_at, updated_at FROM decision_record
+SELECT id, tenant_id, tender_id, kind, outcome, state, stage_id, step_key, deliverable_id, offer_round, package_id, invitation_id, risk_profile_id, accountable_subject_id, taken_at, auth_time, inputs, rationale_hash, canonical_hash, seal, seal_key_version, timestamp_token, sealed_at, step_lease_until, step_task_id, step_completed_at, cancelled_at, cancelled_by_subject_id, cancel_reason, protected, record_version, created_at, updated_at FROM decision_record
 WHERE tenant_id = $1
   AND tender_id = $2
   AND ($3::decision_kind IS NULL OR kind = $3::decision_kind)
@@ -1710,6 +1712,7 @@ func (q *Queries) ListDecisionsByTender(ctx context.Context, arg ListDecisionsBy
 			&i.TimestampToken,
 			&i.SealedAt,
 			&i.StepLeaseUntil,
+			&i.StepTaskID,
 			&i.StepCompletedAt,
 			&i.CancelledAt,
 			&i.CancelledBySubjectID,
@@ -2679,6 +2682,24 @@ func (q *Queries) SetDecisionStepCompleted(ctx context.Context, arg SetDecisionS
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const setDecisionStepTask = `-- name: SetDecisionStepTask :exec
+UPDATE decision_record
+SET step_task_id = $1
+WHERE tenant_id = $2 AND id = $3 AND state = 'sealed' AND step_completed_at IS NULL AND step_task_id IS NULL
+`
+
+type SetDecisionStepTaskParams struct {
+	StepTaskID pgtype.UUID `db:"step_task_id"`
+	TenantID   uuid.UUID   `db:"tenant_id"`
+	ID         uuid.UUID   `db:"id"`
+}
+
+// The open task the decider completes is stored once, so a later attempt can read the task when it is no longer open.
+func (q *Queries) SetDecisionStepTask(ctx context.Context, arg SetDecisionStepTaskParams) error {
+	_, err := q.db.Exec(ctx, setDecisionStepTask, arg.StepTaskID, arg.TenantID, arg.ID)
+	return err
 }
 
 const voidRenderedArtifact = `-- name: VoidRenderedArtifact :one

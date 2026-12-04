@@ -438,6 +438,20 @@ func (mr *MockDecisionStoreMockRecorder) SetStepCompleted(ctx, tenantID, id, at 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetStepCompleted", reflect.TypeOf((*MockDecisionStore)(nil).SetStepCompleted), ctx, tenantID, id, at)
 }
 
+// SetStepTask mocks base method.
+func (m *MockDecisionStore) SetStepTask(ctx context.Context, tenantID, id, taskID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetStepTask", ctx, tenantID, id, taskID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetStepTask indicates an expected call of SetStepTask.
+func (mr *MockDecisionStoreMockRecorder) SetStepTask(ctx, tenantID, id, taskID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetStepTask", reflect.TypeOf((*MockDecisionStore)(nil).SetStepTask), ctx, tenantID, id, taskID)
+}
+
 // WaitingOnMe mocks base method.
 func (m *MockDecisionStore) WaitingOnMe(ctx context.Context, tenantID uuid.UUID, roles []string, departments map[uuid.UUID]string, after *sealing.WaitingItem, limit int) ([]sealing.WaitingItem, error) {
 	m.ctrl.T.Helper()

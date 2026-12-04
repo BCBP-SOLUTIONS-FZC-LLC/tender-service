@@ -2319,6 +2319,7 @@ type DecisionRecord struct {
 	TimestampToken       []byte             `db:"timestamp_token"`
 	SealedAt             pgtype.Timestamptz `db:"sealed_at"`
 	StepLeaseUntil       pgtype.Timestamptz `db:"step_lease_until"`
+	StepTaskID           pgtype.UUID        `db:"step_task_id"`
 	StepCompletedAt      pgtype.Timestamptz `db:"step_completed_at"`
 	CancelledAt          pgtype.Timestamptz `db:"cancelled_at"`
 	CancelledBySubjectID pgtype.UUID        `db:"cancelled_by_subject_id"`

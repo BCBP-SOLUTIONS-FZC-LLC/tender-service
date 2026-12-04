@@ -62,6 +62,8 @@ type DecisionStore interface {
 	// SetStepCompleted records the confirmed completion of the decision's workflow step; a decision already completed
 	// answers sealing.ErrNotFound.
 	SetStepCompleted(ctx context.Context, tenantID, id uuid.UUID, at time.Time) error
+	// SetStepTask stores the id of the open task the decider completes; it is set once and a later id is ignored.
+	SetStepTask(ctx context.Context, tenantID, id, taskID uuid.UUID) error
 	// WaitingOnMe reads a page of the open slots the caller matches, oldest decision first; After is the last item of
 	// the previous page.
 	WaitingOnMe(ctx context.Context, tenantID uuid.UUID, roles []string, departments map[uuid.UUID]string, after *sealing.WaitingItem,
