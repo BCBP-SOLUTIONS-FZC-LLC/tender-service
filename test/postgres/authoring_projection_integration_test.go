@@ -4,6 +4,8 @@ package postgres_test
 
 import (
 	"context"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"testing"
 
 	"github.com/google/uuid"
@@ -76,4 +78,98 @@ func TestProjectionRecreatesRowsFromTheLog(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, again.Absent, "the re-created rows match their entries")
 	assert.Equal(t, 1, again.Differing)
+}
+
+func TestProjectionPassFailuresAndRefusedRebuilds(t *testing.T) {
+	// The pass reads every chain changed since this time, so rows other tests tampered with are out of its reach.
+	since := dbNow(t)
+	e := newReviewEnv(t)
+	scope, first := e.prepared(t)
+	_, _, err := e.outcome(e.reviewer, "o1", scope, first, authoring.TierReview, true)
+	require.NoError(t, err)
+	method := e.section(t, "method")
+	var methodVersion uuid.UUID
+	var methodKey string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT id, object_key FROM content_version WHERE section_id = $1`, method).Scan(&methodVersion, &methodKey))
+	var outcomeID uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT id FROM review_outcome WHERE section_id = $1`, scope).Scan(&outcomeID))
+
+	loop := tenantPool(t, postgres.RoleLoop)
+	store := pgauth.NewStore(loop)
+	jobDeps := svcauth.Deps{Tx: postgres.NewTransactor(loop), Store: store, Reads: store, Objects: e.objects}
+	pass := func(f *faults, batch int, repair bool) (svcauth.ProjectionReport, error) {
+		return svcauth.New(faultyAuthoringDeps(f, jobDeps)).ProjectionPass(context.Background(), &since, batch, repair)
+	}
+
+	// A failed read ends the pass with the injected error, and the rows stay as they are.
+	before := tenantRows(t, e.id.TenantID)
+	for _, target := range []string{"Store.ClaimProjectionChains", "Tx.RunInTenantTx", "Store.ProjectionEntries", "Store.ContentVersionRow", "Store.OutcomeRow"} {
+		f := newFaults(t)
+		err := failNamedCall(t, f, target, func() error { _, err := pass(f, 50, true); return err })
+		assert.ErrorIs(t, err, f.err, target)
+		assert.Equal(t, before, tenantRows(t, e.id.TenantID), "a failed %s writes nothing", target)
+	}
+
+	// One chain per page: the pass continues from the last chain it read.
+	clean, err := pass(newFaults(t), 1, false)
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, clean.Chains, 1)
+	assert.Zero(t, clean.Absent+clean.Differing+clean.Failed)
+
+	// A re-creation that fails is counted and the pass goes on; the row stays absent for the next pass.
+	asReplica(t, `DELETE FROM content_version WHERE id = '`+methodVersion.String()+`'`)
+	var failedInsert svcauth.ProjectionReport
+	fi := newFaults(t)
+	fi.spare("Tx.RunInTenantTx")
+	err = failNamedCall(t, fi, "Store.InsertContentVersion", func() error {
+		var err error
+		failedInsert, err = pass(fi, 50, true)
+		return err
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, failedInsert.Failed)
+	assert.Zero(t, failedInsert.Inserted)
+
+	// A version whose object is gone is re-created and reported with its missing object.
+	require.NoError(t, e.objects.Delete(context.Background(), methodKey, ""))
+	repaired, err := pass(newFaults(t), 50, true)
+	require.NoError(t, err)
+	assert.Equal(t, 1, repaired.Inserted)
+	assert.Equal(t, 1, repaired.MissingObjects, "the re-created version's object is not in the store (§7.3.26 item 2)")
+
+	// A re-creation the database refuses is counted as failed and the pass goes on.
+	asReplica(t,
+		`DELETE FROM review_outcome WHERE id = '`+outcomeID.String()+`'`,
+		`DELETE FROM content_version WHERE section_id = '`+method.String()+`'`,
+		`DELETE FROM section WHERE id = '`+method.String()+`'`,
+	)
+	refused, err := pass(newFaults(t), 50, true)
+	require.NoError(t, err)
+	assert.Equal(t, 1, refused.Failed, "the version of a Section that is gone cannot be re-created")
+	assert.Equal(t, 1, refused.Inserted, "the outcome of the Section that remains is")
+	var rows int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM content_version WHERE section_id = $1`, method).Scan(&rows))
+	assert.Zero(t, rows)
+}
+
+func TestProjectionPassCountsUnreadableEntries(t *testing.T) {
+	since := dbNow(t)
+	e := newReviewEnv(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	for _, entry := range []string{authoring.EntryContentSubmitted, authoring.EntryReviewRecorded} {
+		require.NoError(t, postgres.NewTransactor(pool).RunInTx(e.ctx, func(ctx context.Context) error {
+			_, err := pgevidence.NewLog().Append(ctx, evidence.Draft{
+				ID: uuid.New(), TenantID: e.id.TenantID, ChainKey: e.tender, OccurredAt: dbNow(t), EntryType: entry,
+				Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: e.id.UserID}, Payload: map[string]any{"id": 7}, TraceID: "projection",
+			})
+			return err
+		}))
+	}
+	loop := tenantPool(t, postgres.RoleLoop)
+	store := pgauth.NewStore(loop)
+	job := svcauth.New(svcauth.Deps{Tx: postgres.NewTransactor(loop), Store: store, Reads: store})
+	report, err := job.ProjectionPass(context.Background(), &since, 50, true)
+	require.NoError(t, err)
+	assert.Equal(t, 2, report.Failed, "an entry that cannot be read is counted and the pass goes on")
+	assert.Zero(t, report.Inserted+report.Absent+report.Differing)
 }
