@@ -43,7 +43,7 @@ func runMain(m *testing.M) int {
 		tcpostgres.WithDatabase("tender"),
 		tcpostgres.WithUsername("postgres"),
 		tcpostgres.WithPassword("postgres"),
-		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(90*time.Second)),
+		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(3*time.Minute)),
 	)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "start postgres: %v\n", err)

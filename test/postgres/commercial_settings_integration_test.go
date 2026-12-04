@@ -340,7 +340,7 @@ func TestContractPositionsReplacement(t *testing.T) {
 	assert.EqualValues(t, 2, same.RecordVersion, "a list equal to the stored one changes nothing")
 	assert.Len(t, e.changes(t), 1)
 	var recomputes int
-	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM evidence_log WHERE entry_type = 'RiskProfileComputed'`).Scan(&recomputes))
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM evidence_log WHERE tenant_id = $1 AND entry_type = 'RiskProfileComputed'`, e.tenant).Scan(&recomputes))
 	assert.Zero(t, recomputes, "the reconciler picks the change up, not this route (§7.6.14 step 14)")
 
 	shorter, err := e.svc.PutPositions(e.ctx, e.owner, 2, list[:1])

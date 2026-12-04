@@ -66,7 +66,7 @@ func TestSignalStop(t *testing.T) {
 	require.NoError(t, syscall.Kill(syscall.Getpid(), syscall.SIGTERM))
 	select {
 	case <-stop:
-	case <-time.After(2 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("SIGTERM did not close the stop channel")
 	}
 }

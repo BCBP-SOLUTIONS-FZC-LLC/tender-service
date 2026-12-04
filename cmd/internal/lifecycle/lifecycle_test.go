@@ -34,15 +34,6 @@ func (l *recLog) has(m string) bool {
 	return false
 }
 
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr := l.Addr().String()
-	require.NoError(t, l.Close())
-	return addr
-}
-
 func zero() *time.Duration { d := time.Duration(0); return &d }
 
 func TestStopDrainsInOrder(t *testing.T) {
@@ -52,14 +43,14 @@ func TestStopDrainsInOrder(t *testing.T) {
 
 	p := &Process{
 		Log:     &recLog{},
-		Servers: []Server{{Name: "http", HTTP: &http.Server{Addr: freeAddr(t), ReadHeaderTimeout: time.Second}}},
+		Servers: []Server{{Name: "http", HTTP: &http.Server{Addr: "127.0.0.1:0", ReadHeaderTimeout: time.Second}}},
 		Background: []func(context.Context) error{func(ctx context.Context) error {
 			<-ctx.Done()
 			note("background")
 			return ctx.Err()
 		}},
 		Closers:    []func(context.Context) error{func(context.Context) error { note("closer"); return errors.New("x") }},
-		Grace:      time.Second,
+		Grace:      30 * time.Second,
 		DrainDelay: zero(),
 	}
 	stop := make(chan struct{})
@@ -80,7 +71,7 @@ func TestFailureStopsTheProcess(t *testing.T) {
 			func(context.Context) error { return errors.New("relay failed") },
 			func(ctx context.Context) error { <-ctx.Done(); return nil },
 		},
-		Grace: time.Second,
+		Grace: 30 * time.Second,
 	}
 	err := p.Run(make(chan struct{}))
 	require.EqualError(t, err, "relay failed")
@@ -94,7 +85,7 @@ func TestListenFailureStopsTheProcess(t *testing.T) {
 	p := &Process{
 		Log:     &recLog{},
 		Servers: []Server{{Name: "http", HTTP: &http.Server{Addr: l.Addr().String(), ReadHeaderTimeout: time.Second}}},
-		Grace:   time.Second,
+		Grace:   30 * time.Second,
 	}
 	err = p.Run(make(chan struct{}))
 	require.Error(t, err)

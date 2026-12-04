@@ -40,7 +40,7 @@ func run(m *testing.M) int {
 		ContainerRequest: testcontainers.ContainerRequest{
 			Image: "pgsty/minio:latest", Cmd: []string{"server", "/data"}, ExposedPorts: []string{"9000/tcp"},
 			Env:        map[string]string{"MINIO_ROOT_USER": "minioadmin", "MINIO_ROOT_PASSWORD": "minioadmin"},
-			WaitingFor: wait.ForHTTP("/minio/health/ready").WithPort("9000/tcp").WithStartupTimeout(time.Minute),
+			WaitingFor: wait.ForHTTP("/minio/health/ready").WithPort("9000/tcp").WithStartupTimeout(3 * time.Minute),
 		},
 		Started: true,
 	})
@@ -78,7 +78,7 @@ func run(m *testing.M) int {
 	v, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
 			Image: "valkey/valkey:8-alpine", ExposedPorts: []string{"6379/tcp"},
-			WaitingFor: wait.ForLog("Ready to accept connections").WithStartupTimeout(time.Minute),
+			WaitingFor: wait.ForLog("Ready to accept connections").WithStartupTimeout(3 * time.Minute),
 		},
 		Started: true,
 	})

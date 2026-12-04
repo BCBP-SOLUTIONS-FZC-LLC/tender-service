@@ -25,7 +25,7 @@ import (
 
 func store() *objectstore.Store {
 	return objectstore.New(s3Client, objectstore.Config{
-		DocumentBucket: documentBucket, IntakeBucket: intakeBucket, CallTimeout: 5 * time.Second, CopyTimeout: 10 * time.Second,
+		DocumentBucket: documentBucket, IntakeBucket: intakeBucket, CallTimeout: 30 * time.Second, CopyTimeout: 60 * time.Second,
 	})
 }
 

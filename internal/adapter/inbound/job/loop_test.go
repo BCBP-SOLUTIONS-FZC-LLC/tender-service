@@ -2,7 +2,6 @@ package job
 
 import (
 	"context"
-	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -50,20 +49,17 @@ func TestLoopRecordsEachPass(t *testing.T) {
 	log := mocks.NewMockLogger(gomock.NewController(t))
 	log.EXPECT().Debug(gomock.Any(), gomock.Any()).AnyTimes()
 	log.EXPECT().Error(gomock.Any(), gomock.Any()).AnyTimes()
-	results := []error{nil, assert.AnError, context.DeadlineExceeded}
 	m := &runs{}
-	l := NewLoop("extraction", func(ctx context.Context) (int, error) {
-		err := results[0]
-		results = results[1:]
-		if errors.Is(err, context.DeadlineExceeded) {
-			<-ctx.Done()
-			return 4, nil
-		}
-		return 2, err
-	}, time.Hour, 20*time.Millisecond, log).WithMetrics(m)
-	for range 3 {
-		l.once(context.Background())
+	// A pass that returns at once gets an hour, so a stalled machine never reads it as out of budget.
+	once := func(budget time.Duration, pass func(context.Context) (int, error)) {
+		NewLoop("extraction", pass, time.Hour, budget, log).WithMetrics(m).once(context.Background())
 	}
+	once(time.Hour, func(context.Context) (int, error) { return 2, nil })
+	once(time.Hour, func(context.Context) (int, error) { return 2, assert.AnError })
+	once(10*time.Millisecond, func(ctx context.Context) (int, error) {
+		<-ctx.Done()
+		return 4, nil
+	})
 	require.Len(t, m.seen, 3)
 	assert.Equal(t, port.JobSuccess, m.seen[0].Outcome)
 	assert.True(t, m.seen[0].Succeeded)

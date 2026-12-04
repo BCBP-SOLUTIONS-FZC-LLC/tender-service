@@ -82,14 +82,18 @@ func TestReadyzFailsWhileDraining(t *testing.T) {
 }
 
 func TestReadyzTimesOutSlowDatabase(t *testing.T) {
+	var budget time.Duration
 	slow := PingFunc(func(ctx context.Context) error {
+		if d, ok := ctx.Deadline(); ok {
+			budget = time.Until(d)
+		}
 		<-ctx.Done()
 		return ctx.Err()
 	})
 	r := newTestRouter(t, slow, Routes{}, nil)
-	start := time.Now()
 	assert.Equal(t, http.StatusServiceUnavailable, serve(r, http.MethodGet, "/readyz").Code)
-	assert.Less(t, time.Since(start), 2*time.Second)
+	assert.Positive(t, budget, "the database ping runs under a deadline")
+	assert.LessOrEqual(t, budget, readyTimeout, "the deadline is the readiness timeout, not the request deadline")
 }
 
 func TestUnknownRouteIsAProblem(t *testing.T) {

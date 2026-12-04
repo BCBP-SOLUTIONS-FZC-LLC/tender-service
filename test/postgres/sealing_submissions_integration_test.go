@@ -110,6 +110,9 @@ func newSubEnv(t *testing.T) *subEnv {
 		Authoring: r.svc, Keys: r.keys, Cited: pgdoc.NewStore(pool), Sealer: svcseal.NewSealer(e.stamps, decisionStamps{}), KeyService: subDataKeys{},
 		Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: r.writes, LockYears: 10, Lease: 10 * time.Second,
 	})
+	// The bodies take sent_at from the host clock, so received_at comes from it too (one clock).
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET received_at = $2 WHERE id = $1`, e.tender, time.Now().Add(-time.Hour))
+	require.NoError(t, err)
 	e.artifact = e.sealedArtifact(t, r.deliverable)
 	e.proof = e.document(t, sealing.RoleProofOfDelivery)
 	return e
@@ -250,7 +253,7 @@ func TestRecordMainOffer(t *testing.T) {
 	assert.Equal(t, "submitted", stageStateOf(t, e.tender, "bid_preparation"))
 	assert.Equal(t, 1, e.stamps.signs)
 	require.Len(t, e.sealed.objects, 1)
-	assert.WithinDuration(t, got.SentAt.AddDate(10, 0, 0), e.sealed.retain[got.SealedObjectKey], time.Second, "locked until ARTIFACT_LOCK_YEARS after sent_at")
+	assert.WithinDuration(t, got.SentAt.UTC().AddDate(10, 0, 0), e.sealed.retain[got.SealedObjectKey], time.Second, "locked until ARTIFACT_LOCK_YEARS after sent_at")
 	rec := e.open(t, got)
 	assert.Equal(t, "main_offer", rec["kind"])
 	assert.Equal(t, e.id.UserID.String(), rec["issuer_id"])

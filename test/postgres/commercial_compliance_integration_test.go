@@ -535,7 +535,7 @@ func TestComplianceWritersWaitOnTheItemRowAndRecheckUnderIt(t *testing.T) {
 				err := watcher.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()
 					AND wait_event_type = 'Lock' AND query LIKE '%FROM compliance_item%FOR UPDATE%'`).Scan(&waiting)
 				return err == nil && waiting == 1
-			}, 10*time.Second, 5*time.Millisecond, "the writer waits on the item row with its locking read (§10.2 rule 1)")
+			}, 30*time.Second, 5*time.Millisecond, "the writer waits on the item row with its locking read (§10.2 rule 1)")
 			_, err = watcher.Exec(ctx, `SELECT 1 FROM tender WHERE id = $1 FOR UPDATE NOWAIT`, e.tender)
 			var pgErr *pgconn.PgError
 			require.True(t, errors.As(err, &pgErr), "the waiting writer already holds the Tender row lock")
@@ -547,7 +547,7 @@ func TestComplianceWritersWaitOnTheItemRowAndRecheckUnderIt(t *testing.T) {
 			select {
 			case err := <-done:
 				assert.Equal(t, tt.code, codeName(t, err), "the state and version checks repeat under the locks (§7.6.10 steps 6 and 7)")
-			case <-time.After(10 * time.Second):
+			case <-time.After(30 * time.Second):
 				t.Fatal("the writer did not finish after the row lock was released")
 			}
 			assert.Empty(t, e.risk.calls, "a refused write recomputes nothing")

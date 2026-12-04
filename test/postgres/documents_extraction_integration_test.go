@@ -71,6 +71,8 @@ func TestExtractionRequestAndJob(t *testing.T) {
 		_, err := admin(t).Exec(ctx, sql, args...)
 		require.NoError(t, err)
 	}
+	// The job claims due requests across every tenant, so the queue starts empty whatever tests ran before.
+	exec(`UPDATE tender SET kti_extraction_due_at = NULL WHERE kti_extraction_due_at IS NOT NULL`)
 	prof, err := profile.Parse([]byte(`{"version":"9","extraction_schemas":{"tender_kti":{"fields":[]}}}`))
 	require.NoError(t, err)
 	ent, ext := &fixedEntitlements{state: "active"}, &fakeExtractor{}
@@ -105,9 +107,10 @@ func TestExtractionRequestAndJob(t *testing.T) {
 	ent.state = "active"
 
 	key := e.key()
+	before := dbNow(t)
 	due, err := route.Request(e.ctx, e.id, key, tid)
 	require.NoError(t, err)
-	assert.WithinDuration(t, time.Now(), due, 5*time.Second, "the first request is due at once")
+	assertDBTimeBetween(t, before, dbNow(t), 0, due, "the first request is due at once")
 	again, err := route.Request(e.ctx, e.id, e.key(), tid)
 	require.NoError(t, err)
 	assert.True(t, due.Equal(again), "a second request joins the pending call")
@@ -115,8 +118,10 @@ func TestExtractionRequestAndJob(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, due.Equal(replay), "a replay answers the pending due time")
 
+	claimBefore := dbNow(t)
 	n, err := job.RunOnce(ctx)
 	require.NoError(t, err)
+	claimAfter := dbNow(t)
 	assert.Equal(t, 1, n)
 	require.Len(t, ext.calls, 1)
 	call := ext.calls[0]
@@ -126,7 +131,7 @@ func TestExtractionRequestAndJob(t *testing.T) {
 	assert.Equal(t, v.ID, *call.TriggerVersion)
 	keyAt, err := time.Parse(time.RFC3339Nano, strings.TrimPrefix(call.IdempotencyKey, tid.String()+":"))
 	require.NoError(t, err, "the key is the Tender and the due time the claim stored")
-	assert.WithinDuration(t, time.Now().Add(time.Minute), keyAt, 5*time.Second, "the claim stores its lease as the due time")
+	assertDBTimeBetween(t, claimBefore, claimAfter, time.Minute, keyAt, "the claim stores its lease as the due time")
 	assert.Equal(t, "pro", call.Plan)
 	s := extractionOf(t, tid)
 	assert.Nil(t, s.Due, "nothing asked for during the call")
@@ -151,12 +156,14 @@ func TestExtractionRequestAndJob(t *testing.T) {
 
 	exec(`UPDATE tender SET kti_extraction_due_at = now() - interval '1 second' WHERE id = $1`, tid)
 	ext.err = errors.New("llm_generation answered 503")
+	failBefore := dbNow(t)
 	_, err = job.RunOnce(ctx)
 	require.NoError(t, err)
+	failAfter := dbNow(t)
 	s = extractionOf(t, tid)
 	assert.Equal(t, 1, s.Attempts)
 	require.NotNil(t, s.Due)
-	assert.WithinDuration(t, time.Now().Add(30*time.Second), *s.Due, 5*time.Second, "a failed call waits the base")
+	assertDBTimeBetween(t, failBefore, failAfter, 30*time.Second, *s.Due, "a failed call waits the base")
 	exec(`UPDATE tender SET kti_extraction_due_at = now() - interval '1 second' WHERE id = $1`, tid)
 	_, err = job.RunOnce(ctx)
 	require.NoError(t, err)

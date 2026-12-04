@@ -76,7 +76,8 @@ func TestFailures(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		if r.URL.Path == "/slow" {
-			time.Sleep(200 * time.Millisecond)
+			<-r.Context().Done()
+			return
 		}
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(`{"errorCode":"DUPLICATE_GRANT"}`))

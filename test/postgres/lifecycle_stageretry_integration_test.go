@@ -236,9 +236,9 @@ func TestStageRetryClaimsOnlyStagesWithWork(t *testing.T) {
 	engine := &fakeEngine{starts: map[uuid.UUID]error{}, started: map[uuid.UUID]uuid.UUID{}}
 	_, err = stageRetry(t, engine).RunOnce(context.Background())
 	require.NoError(t, err)
-	var next time.Time
-	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT engine_next_attempt_at FROM stage WHERE id = $1`, idle).Scan(&next))
-	assert.True(t, next.Before(time.Now()), "a Stage with no instance is not claimed for its base date (§7.1.20 step 19)")
+	var due bool
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT engine_next_attempt_at <= now() FROM stage WHERE id = $1`, idle).Scan(&due))
+	assert.True(t, due, "a Stage with no instance is not claimed for its base date (§7.1.20 step 19)")
 }
 
 func TestClosingTenderCancelsAPendingStart(t *testing.T) {

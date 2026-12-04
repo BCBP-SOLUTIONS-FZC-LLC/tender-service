@@ -428,13 +428,14 @@ func TestComputedMachinesRefuseIllegalMoves(t *testing.T) {
 		var deliverable uuid.UUID
 		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT deliverable_id FROM section WHERE id = $1`, section).Scan(&deliverable))
 		id := uuid.New()
+		generation := "g-" + id.String()
 		refused(t, exec(`INSERT INTO automation_run (id, tenant_id, deliverable_id, generation_id, artefact_id, started_by_subject_id,
 			starter_tenant_roles, starter_departments, plan, residency_mode, principal_id, recipients, auto_release_outline)
-			VALUES ($1, $2, $3, 'g', 'a', $4, '{}', '{}', 'p', 'r', $4, '[]', false)`, id, tenant, deliverable, author))
+			VALUES ($1, $2, $3, $5, 'a', $4, '{}', '{}', 'p', 'r', $4, '[]', false)`, id, tenant, deliverable, author, generation))
 		require.NoError(t, exec(`INSERT INTO automation_run (id, tenant_id, deliverable_id, started_by_subject_id,
 			starter_tenant_roles, starter_departments, plan, residency_mode, principal_id, recipients, auto_release_outline)
 			VALUES ($1, $2, $3, $4, '{}', '{}', 'p', 'r', $4, '[]', false)`, id, tenant, deliverable, author))
-		require.NoError(t, exec(`UPDATE automation_run SET generation_id = 'g', artefact_id = 'a' WHERE id = $1`, id))
+		require.NoError(t, exec(`UPDATE automation_run SET generation_id = $2, artefact_id = 'a' WHERE id = $1`, id, generation))
 		refused(t, exec(`UPDATE automation_run SET generation_id = NULL, artefact_id = NULL WHERE id = $1`, id))
 	})
 

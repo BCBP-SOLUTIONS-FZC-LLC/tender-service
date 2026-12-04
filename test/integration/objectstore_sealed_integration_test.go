@@ -21,7 +21,7 @@ import (
 )
 
 func TestSealedObjectIsWrittenOnceUnderComplianceLock(t *testing.T) {
-	sealed := objectstore.NewSealed(s3Client, artifactBucket, 5*time.Second)
+	sealed := objectstore.NewSealed(s3Client, artifactBucket, 30*time.Second)
 	ctx := context.Background()
 	key := "tenants/" + uuid.NewString() + "/artifacts/" + uuid.NewString() + "/sealed.pdf"
 	body := []byte("%PDF-1.7 sealed")

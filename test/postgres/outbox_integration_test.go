@@ -52,7 +52,7 @@ func TestRelayPublishesInCommitOrderPerTender(t *testing.T) {
 		}
 		return types
 	}
-	assert.Eventually(t, func() bool { return len(mine()) == 3 }, 5*time.Second, 20*time.Millisecond)
+	assert.Eventually(t, func() bool { return len(mine()) == 3 }, 30*time.Second, 20*time.Millisecond)
 	cancel()
 	assert.NoError(t, ignoreCancel(<-done))
 

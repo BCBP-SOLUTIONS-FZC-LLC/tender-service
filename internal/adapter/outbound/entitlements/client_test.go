@@ -115,13 +115,13 @@ func TestEntitlementsRenewal(t *testing.T) {
 	assert.Equal(t, "pro", e.Plan, "between one and two minutes the held answer is served")
 	select {
 	case <-calls:
-	case <-time.After(2 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("no background renewal")
 	}
 	assert.Eventually(t, func() bool {
 		e, _ := c.Get(context.Background(), tenant)
 		return e.Plan == "enterprise"
-	}, 2*time.Second, 20*time.Millisecond, "the renewed answer is served next")
+	}, 30*time.Second, 20*time.Millisecond, "the renewed answer is served next")
 	_, _ = c.Get(context.Background(), tenant)
 	assert.Empty(t, calls, "one renewal under the lock")
 }

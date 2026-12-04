@@ -266,11 +266,11 @@ func TestAutomaticOutlineReleaseUsesThePrincipal(t *testing.T) {
 func TestSubmissionFromAGeneration(t *testing.T) {
 	e := newAutomationEnv(t, nil)
 	scope := e.section(t, "scope")
+	gid := "assist-" + uuid.NewString()
 	require.NoError(t, e.store.UpsertCitation(e.ctx, authoring.Citation{
-		TenantID: e.id.TenantID, GenerationID: "assist-1", SectionID: scope, ArtefactID: "art-9", VersionNo: 2,
+		TenantID: e.id.TenantID, GenerationID: gid, SectionID: scope, ArtefactID: "art-9", VersionNo: 2,
 	}))
 	e.gen.version = portauth.SectionVersion{Text: "Scope with liquidated damages.", Unsupported: 1}
-	gid := "assist-1"
 	s, err := e.reads.Section(e.ctx, e.id, e.tender, scope)
 	require.NoError(t, err)
 	got, _, err := e.svc.SubmitGeneration(e.ctx, e.preparator, &write.Key{Value: "g1", Fingerprint: "g1"}, e.tender, scope,
@@ -295,7 +295,8 @@ func TestSubmissionFromAGeneration(t *testing.T) {
 func TestAssistanceRelayKeepsTheVerdict(t *testing.T) {
 	e := newAutomationEnv(t, nil)
 	scope := e.section(t, "scope")
-	frames := "event: draft\ndata: {\"delta\":\"The scope \"}\n\nevent: verdict\ndata: {\"generation_id\":\"g-7\",\"artefact_id\":\"a-7\",\"version_no\":3}\n\n"
+	gid := "g-" + uuid.NewString()
+	frames := "event: draft\ndata: {\"delta\":\"The scope \"}\n\nevent: verdict\ndata: {\"generation_id\":\"" + gid + "\",\"artefact_id\":\"a-7\",\"version_no\":3}\n\n"
 	e.gen.frames = frames
 	stream, err := e.svc.RequestGeneration(e.ctx, e.preparator, "k1", e.tender, scope, svcauth.GenerationRequest{Prompt: "Write the scope."})
 	require.NoError(t, err)
@@ -303,7 +304,7 @@ func TestAssistanceRelayKeepsTheVerdict(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, stream.Close())
 	assert.Equal(t, frames, string(body), "the frames pass unchanged (§7.3.16 step 6)")
-	c, err := e.store.Citation(e.ctx, e.id.TenantID, "g-7")
+	c, err := e.store.Citation(e.ctx, e.id.TenantID, gid)
 	require.NoError(t, err)
 	assert.Equal(t, scope, c.SectionID)
 	assert.Equal(t, 3, c.VersionNo)
