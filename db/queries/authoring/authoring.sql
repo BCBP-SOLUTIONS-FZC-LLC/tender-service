@@ -1,4 +1,4 @@
--- Queries of the authoring module (LLD section 4). 111 queries.
+-- Queries of the authoring module (LLD section 4).
 -- Row-level security supplies the tenant; every tenant-scoped query still filters by tenant_id.
 
 -- Tender and Stage lookups used by every authoring use case
@@ -31,10 +31,7 @@ LIMIT 1;
 ------------------------------------------------------------------------------------------------
 
 -- name: ListDeliverablesByTender :many
-SELECT id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file,
-       owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key,
-       state, record_version, created_at, updated_at
-FROM deliverable
+SELECT * FROM deliverable
 WHERE tenant_id = sqlc.arg(tenant_id)
   AND tender_id = sqlc.arg(tender_id)
   AND id > sqlc.arg(after_id)::uuid
@@ -47,10 +44,7 @@ ORDER BY id
 LIMIT sqlc.arg(page_size);
 
 -- name: GetDeliverable :one
-SELECT id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file,
-       owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key,
-       state, record_version, created_at, updated_at
-FROM deliverable
+SELECT * FROM deliverable
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(deliverable_id);
 
 -- name: LockDeliverable :one
@@ -81,26 +75,25 @@ FROM (
 
 -- name: ListDeliverablesAwaitingByInstance :many
 -- The work list. The caller's engine tasks give instance ids and node keys; this resolves them to Deliverables.
-SELECT d.id, d.tender_id, d.title, d.state, d.owning_department_id, d.prepare_node_key, d.review_node_key, d.approve_node_key,
-       s.workflow_instance_id
+SELECT sqlc.embed(d), s.workflow_instance_id, t.title AS tender_title, t.restricted
 FROM deliverable d
 JOIN stage s ON s.tenant_id = d.tenant_id AND s.id = d.stage_id
+JOIN tender t ON t.tenant_id = d.tenant_id AND t.id = d.tender_id
 WHERE d.tenant_id = sqlc.arg(tenant_id)
   AND s.workflow_instance_id = ANY (sqlc.arg(instance_ids)::text[]::uuid[])
   AND d.state IN ('in_preparation', 'in_review', 'awaiting_approval')
-  AND d.id > sqlc.arg(after_id)::uuid
-ORDER BY d.id
-LIMIT sqlc.arg(page_size);
+ORDER BY d.id;
 
 -- name: ListDeliverablesAwaitingByDepartment :many
 -- The work list fallback when the engine cannot be read: Deliverables of the caller's departments, visibility only.
-SELECT id, tender_id, title, state, owning_department_id, prepare_node_key, review_node_key, approve_node_key, stage_id
-FROM deliverable
-WHERE tenant_id = sqlc.arg(tenant_id)
-  AND owning_department_id = ANY (sqlc.arg(department_ids)::text[]::uuid[])
-  AND state = ANY (sqlc.arg(states)::text[]::deliverable_state[])
-  AND id > sqlc.arg(after_id)::uuid
-ORDER BY id
+SELECT sqlc.embed(d), t.title AS tender_title, t.restricted
+FROM deliverable d
+JOIN tender t ON t.tenant_id = d.tenant_id AND t.id = d.tender_id
+WHERE d.tenant_id = sqlc.arg(tenant_id)
+  AND d.owning_department_id = ANY (sqlc.arg(department_ids)::text[]::uuid[])
+  AND d.state IN ('in_preparation', 'in_review', 'awaiting_approval')
+  AND t.terminal_at IS NULL
+ORDER BY d.id
 LIMIT sqlc.arg(page_size);
 
 -- name: InsertDeliverable :one
@@ -145,22 +138,15 @@ RETURNING id, state, profile_version, record_version;
 ------------------------------------------------------------------------------------------------
 
 -- name: ListSectionsByDeliverable :many
-SELECT s.id, s.deliverable_id, s.position, s.title, s.skeleton_entry_key, s.section_type, s.mandatory, s.tiers, s.state,
-       s.tier_reached, s.current_content_version_id, s.depends_on_section_ids, s.record_version,
-       cv.version_no AS current_version_no, cv.author_subject_id AS current_author_subject_id,
-       cv.generation_id AS current_generation_id, cv.kti_version_id AS current_kti_version_id, cv.created_at AS current_version_at
-FROM section s
-LEFT JOIN content_version cv ON cv.tenant_id = s.tenant_id AND cv.id = s.current_content_version_id
-WHERE s.tenant_id = sqlc.arg(tenant_id)
-  AND s.deliverable_id = sqlc.arg(deliverable_id)
-  AND s.position > sqlc.arg(after_position)::int
-ORDER BY s.position
+SELECT * FROM section
+WHERE tenant_id = sqlc.arg(tenant_id)
+  AND deliverable_id = sqlc.arg(deliverable_id)
+  AND position > sqlc.arg(after_position)::int
+ORDER BY position
 LIMIT sqlc.arg(page_size);
 
 -- name: GetSection :one
-SELECT id, deliverable_id, tender_id, position, title, skeleton_entry_key, section_type, mandatory, tiers, state, tier_reached,
-       current_content_version_id, depends_on_section_ids, record_version
-FROM section
+SELECT * FROM section
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(section_id) AND tender_id = sqlc.arg(tender_id);
 
 -- name: LockSection :one
@@ -270,18 +256,23 @@ WHERE d.tenant_id = sqlc.arg(tenant)
 ------------------------------------------------------------------------------------------------
 
 -- name: ListContentVersions :many
-SELECT id, section_id, version_no, content_hash, author_subject_id, generation_id, generation_section_version,
-       kti_version_id, caused_by_comment_id, file_name, media_type, created_at
-FROM content_version
+SELECT * FROM content_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = sqlc.arg(section_id) AND version_no < sqlc.arg(before_version_no)::int
 ORDER BY version_no DESC
 LIMIT sqlc.arg(page_size);
 
 -- name: GetContentVersion :one
-SELECT id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version,
-       kti_version_id, caused_by_comment_id, file_name, media_type, created_at
-FROM content_version
+SELECT * FROM content_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = sqlc.arg(section_id) AND id = sqlc.arg(content_version_id);
+
+-- name: ListContentVersionsByIDs :many
+-- The current versions of a page of Sections.
+SELECT * FROM content_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY (sqlc.arg(ids)::text[]::uuid[]);
+
+-- name: ListSectionsWithDraft :many
+SELECT section_id FROM section_draft
+WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = ANY (sqlc.arg(section_ids)::text[]::uuid[]);
 
 -- name: NextContentVersionNo :one
 SELECT (COALESCE(max(version_no), 0) + 1)::int AS next_no
@@ -313,8 +304,7 @@ VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(section_id), sqlc.arg(conten
 RETURNING id, created_at;
 
 -- name: ListReviewOutcomesBySection :many
-SELECT id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key, created_at
-FROM review_outcome
+SELECT * FROM review_outcome
 WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = sqlc.arg(section_id)
 ORDER BY created_at DESC, id DESC
 LIMIT sqlc.arg(page_size);

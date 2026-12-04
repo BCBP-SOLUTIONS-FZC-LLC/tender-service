@@ -23,6 +23,7 @@ type PresignedPut struct {
 // ObjectStore is the document bucket (§16.15). Keys are tenant-prefixed by the caller.
 type ObjectStore interface {
 	PresignPut(ctx context.Context, key, sha256Base64 string, size int64, ttl time.Duration) (PresignedPut, error)
+	PresignGet(ctx context.Context, key, versionID string, ttl time.Duration) (string, error)
 	Head(ctx context.Context, key string) (ObjectInfo, error)
 	Get(ctx context.Context, key, versionID string) (io.ReadCloser, error)
 	GetRange(ctx context.Context, key, versionID string, offset, length int64) ([]byte, error)

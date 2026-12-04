@@ -1141,9 +1141,7 @@ func (q *Queries) GetComment(ctx context.Context, arg GetCommentParams) (GetComm
 }
 
 const getContentVersion = `-- name: GetContentVersion :one
-SELECT id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version,
-       kti_version_id, caused_by_comment_id, file_name, media_type, created_at
-FROM content_version
+SELECT id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at FROM content_version
 WHERE tenant_id = $1 AND section_id = $2 AND id = $3
 `
 
@@ -1153,27 +1151,12 @@ type GetContentVersionParams struct {
 	ContentVersionID uuid.UUID `db:"content_version_id"`
 }
 
-type GetContentVersionRow struct {
-	ID                       uuid.UUID   `db:"id"`
-	SectionID                uuid.UUID   `db:"section_id"`
-	VersionNo                int32       `db:"version_no"`
-	ObjectKey                string      `db:"object_key"`
-	ContentHash              string      `db:"content_hash"`
-	AuthorSubjectID          uuid.UUID   `db:"author_subject_id"`
-	GenerationID             pgtype.Text `db:"generation_id"`
-	GenerationSectionVersion pgtype.Text `db:"generation_section_version"`
-	KtiVersionID             pgtype.UUID `db:"kti_version_id"`
-	CausedByCommentID        pgtype.UUID `db:"caused_by_comment_id"`
-	FileName                 pgtype.Text `db:"file_name"`
-	MediaType                pgtype.Text `db:"media_type"`
-	CreatedAt                time.Time   `db:"created_at"`
-}
-
-func (q *Queries) GetContentVersion(ctx context.Context, arg GetContentVersionParams) (GetContentVersionRow, error) {
+func (q *Queries) GetContentVersion(ctx context.Context, arg GetContentVersionParams) (ContentVersion, error) {
 	row := q.db.QueryRow(ctx, getContentVersion, arg.TenantID, arg.SectionID, arg.ContentVersionID)
-	var i GetContentVersionRow
+	var i ContentVersion
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
 		&i.SectionID,
 		&i.VersionNo,
 		&i.ObjectKey,
@@ -1185,6 +1168,7 @@ func (q *Queries) GetContentVersion(ctx context.Context, arg GetContentVersionPa
 		&i.CausedByCommentID,
 		&i.FileName,
 		&i.MediaType,
+		&i.CitedDocumentVersionIds,
 		&i.CreatedAt,
 	)
 	return i, err
@@ -1257,10 +1241,7 @@ func (q *Queries) GetCurrentContentCitations(ctx context.Context, arg GetCurrent
 }
 
 const getDeliverable = `-- name: GetDeliverable :one
-SELECT id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file,
-       owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key,
-       state, record_version, created_at, updated_at
-FROM deliverable
+SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at FROM deliverable
 WHERE tenant_id = $1 AND tender_id = $2 AND id = $3
 `
 
@@ -1270,33 +1251,12 @@ type GetDeliverableParams struct {
 	DeliverableID uuid.UUID `db:"deliverable_id"`
 }
 
-type GetDeliverableRow struct {
-	ID                        uuid.UUID        `db:"id"`
-	TenderID                  uuid.UUID        `db:"tender_id"`
-	StageID                   uuid.UUID        `db:"stage_id"`
-	PackageID                 pgtype.UUID      `db:"package_id"`
-	DeliverableKey            string           `db:"deliverable_key"`
-	Title                     string           `db:"title"`
-	SkeletonKey               pgtype.Text      `db:"skeleton_key"`
-	ProfileVersion            string           `db:"profile_version"`
-	Eligibility               Eligibility      `db:"eligibility"`
-	NativeFile                bool             `db:"native_file"`
-	OwningDepartmentID        uuid.UUID        `db:"owning_department_id"`
-	ContributingDepartmentIds []uuid.UUID      `db:"contributing_department_ids"`
-	PrepareNodeKey            pgtype.Text      `db:"prepare_node_key"`
-	ReviewNodeKey             pgtype.Text      `db:"review_node_key"`
-	ApproveNodeKey            pgtype.Text      `db:"approve_node_key"`
-	State                     DeliverableState `db:"state"`
-	RecordVersion             int64            `db:"record_version"`
-	CreatedAt                 time.Time        `db:"created_at"`
-	UpdatedAt                 time.Time        `db:"updated_at"`
-}
-
-func (q *Queries) GetDeliverable(ctx context.Context, arg GetDeliverableParams) (GetDeliverableRow, error) {
+func (q *Queries) GetDeliverable(ctx context.Context, arg GetDeliverableParams) (Deliverable, error) {
 	row := q.db.QueryRow(ctx, getDeliverable, arg.TenantID, arg.TenderID, arg.DeliverableID)
-	var i GetDeliverableRow
+	var i Deliverable
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
 		&i.TenderID,
 		&i.StageID,
 		&i.PackageID,
@@ -1312,6 +1272,7 @@ func (q *Queries) GetDeliverable(ctx context.Context, arg GetDeliverableParams) 
 		&i.ReviewNodeKey,
 		&i.ApproveNodeKey,
 		&i.State,
+		&i.AlignmentLeaseUntil,
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -1469,9 +1430,7 @@ func (q *Queries) GetReviewOutcomeRowForReconcile(ctx context.Context, arg GetRe
 }
 
 const getSection = `-- name: GetSection :one
-SELECT id, deliverable_id, tender_id, position, title, skeleton_entry_key, section_type, mandatory, tiers, state, tier_reached,
-       current_content_version_id, depends_on_section_ids, record_version
-FROM section
+SELECT id, tenant_id, deliverable_id, tender_id, position, title, skeleton_entry_key, section_type, mandatory, tiers, state, tier_reached, current_content_version_id, depends_on_section_ids, record_version, created_at, updated_at FROM section
 WHERE tenant_id = $1 AND id = $2 AND tender_id = $3
 `
 
@@ -1481,28 +1440,12 @@ type GetSectionParams struct {
 	TenderID  uuid.UUID `db:"tender_id"`
 }
 
-type GetSectionRow struct {
-	ID                      uuid.UUID       `db:"id"`
-	DeliverableID           uuid.UUID       `db:"deliverable_id"`
-	TenderID                uuid.UUID       `db:"tender_id"`
-	Position                int32           `db:"position"`
-	Title                   string          `db:"title"`
-	SkeletonEntryKey        pgtype.Text     `db:"skeleton_entry_key"`
-	SectionType             NullSectionType `db:"section_type"`
-	Mandatory               bool            `db:"mandatory"`
-	Tiers                   []int16         `db:"tiers"`
-	State                   SectionState    `db:"state"`
-	TierReached             int16           `db:"tier_reached"`
-	CurrentContentVersionID pgtype.UUID     `db:"current_content_version_id"`
-	DependsOnSectionIds     []uuid.UUID     `db:"depends_on_section_ids"`
-	RecordVersion           int64           `db:"record_version"`
-}
-
-func (q *Queries) GetSection(ctx context.Context, arg GetSectionParams) (GetSectionRow, error) {
+func (q *Queries) GetSection(ctx context.Context, arg GetSectionParams) (Section, error) {
 	row := q.db.QueryRow(ctx, getSection, arg.TenantID, arg.SectionID, arg.TenderID)
-	var i GetSectionRow
+	var i Section
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
 		&i.DeliverableID,
 		&i.TenderID,
 		&i.Position,
@@ -1516,6 +1459,8 @@ func (q *Queries) GetSection(ctx context.Context, arg GetSectionParams) (GetSect
 		&i.CurrentContentVersionID,
 		&i.DependsOnSectionIds,
 		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -1652,7 +1597,7 @@ type GetTenderForAuthoringRow struct {
 	Structure             pgtype.Text        `db:"structure"`
 }
 
-// Queries of the authoring module (LLD section 4). 111 queries.
+// Queries of the authoring module (LLD section 4).
 // Row-level security supplies the tenant; every tenant-scoped query still filters by tenant_id.
 // Tender and Stage lookups used by every authoring use case
 // ----------------------------------------------------------------------------------------------
@@ -2782,9 +2727,7 @@ func (q *Queries) ListContentEntriesForReconcile(ctx context.Context, arg ListCo
 
 const listContentVersions = `-- name: ListContentVersions :many
 
-SELECT id, section_id, version_no, content_hash, author_subject_id, generation_id, generation_section_version,
-       kti_version_id, caused_by_comment_id, file_name, media_type, created_at
-FROM content_version
+SELECT id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at FROM content_version
 WHERE tenant_id = $1 AND section_id = $2 AND version_no < $3::int
 ORDER BY version_no DESC
 LIMIT $4
@@ -2797,25 +2740,10 @@ type ListContentVersionsParams struct {
 	PageSize        int32     `db:"page_size"`
 }
 
-type ListContentVersionsRow struct {
-	ID                       uuid.UUID   `db:"id"`
-	SectionID                uuid.UUID   `db:"section_id"`
-	VersionNo                int32       `db:"version_no"`
-	ContentHash              string      `db:"content_hash"`
-	AuthorSubjectID          uuid.UUID   `db:"author_subject_id"`
-	GenerationID             pgtype.Text `db:"generation_id"`
-	GenerationSectionVersion pgtype.Text `db:"generation_section_version"`
-	KtiVersionID             pgtype.UUID `db:"kti_version_id"`
-	CausedByCommentID        pgtype.UUID `db:"caused_by_comment_id"`
-	FileName                 pgtype.Text `db:"file_name"`
-	MediaType                pgtype.Text `db:"media_type"`
-	CreatedAt                time.Time   `db:"created_at"`
-}
-
 // ----------------------------------------------------------------------------------------------
 // Content versions
 // ----------------------------------------------------------------------------------------------
-func (q *Queries) ListContentVersions(ctx context.Context, arg ListContentVersionsParams) ([]ListContentVersionsRow, error) {
+func (q *Queries) ListContentVersions(ctx context.Context, arg ListContentVersionsParams) ([]ContentVersion, error) {
 	rows, err := q.db.Query(ctx, listContentVersions,
 		arg.TenantID,
 		arg.SectionID,
@@ -2826,13 +2754,15 @@ func (q *Queries) ListContentVersions(ctx context.Context, arg ListContentVersio
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListContentVersionsRow{}
+	items := []ContentVersion{}
 	for rows.Next() {
-		var i ListContentVersionsRow
+		var i ContentVersion
 		if err := rows.Scan(
 			&i.ID,
+			&i.TenantID,
 			&i.SectionID,
 			&i.VersionNo,
+			&i.ObjectKey,
 			&i.ContentHash,
 			&i.AuthorSubjectID,
 			&i.GenerationID,
@@ -2841,6 +2771,54 @@ func (q *Queries) ListContentVersions(ctx context.Context, arg ListContentVersio
 			&i.CausedByCommentID,
 			&i.FileName,
 			&i.MediaType,
+			&i.CitedDocumentVersionIds,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listContentVersionsByIDs = `-- name: ListContentVersionsByIDs :many
+SELECT id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id, generation_id, generation_section_version, kti_version_id, caused_by_comment_id, file_name, media_type, cited_document_version_ids, created_at FROM content_version
+WHERE tenant_id = $1 AND id = ANY ($2::text[]::uuid[])
+`
+
+type ListContentVersionsByIDsParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	Ids      []string  `db:"ids"`
+}
+
+// The current versions of a page of Sections.
+func (q *Queries) ListContentVersionsByIDs(ctx context.Context, arg ListContentVersionsByIDsParams) ([]ContentVersion, error) {
+	rows, err := q.db.Query(ctx, listContentVersionsByIDs, arg.TenantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ContentVersion{}
+	for rows.Next() {
+		var i ContentVersion
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.SectionID,
+			&i.VersionNo,
+			&i.ObjectKey,
+			&i.ContentHash,
+			&i.AuthorSubjectID,
+			&i.GenerationID,
+			&i.GenerationSectionVersion,
+			&i.KtiVersionID,
+			&i.CausedByCommentID,
+			&i.FileName,
+			&i.MediaType,
+			&i.CitedDocumentVersionIds,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -2854,45 +2832,32 @@ func (q *Queries) ListContentVersions(ctx context.Context, arg ListContentVersio
 }
 
 const listDeliverablesAwaitingByDepartment = `-- name: ListDeliverablesAwaitingByDepartment :many
-SELECT id, tender_id, title, state, owning_department_id, prepare_node_key, review_node_key, approve_node_key, stage_id
-FROM deliverable
-WHERE tenant_id = $1
-  AND owning_department_id = ANY ($2::text[]::uuid[])
-  AND state = ANY ($3::text[]::deliverable_state[])
-  AND id > $4::uuid
-ORDER BY id
-LIMIT $5
+SELECT d.id, d.tenant_id, d.tender_id, d.stage_id, d.package_id, d.deliverable_key, d.title, d.skeleton_key, d.profile_version, d.eligibility, d.native_file, d.owning_department_id, d.contributing_department_ids, d.prepare_node_key, d.review_node_key, d.approve_node_key, d.state, d.alignment_lease_until, d.record_version, d.created_at, d.updated_at, t.title AS tender_title, t.restricted
+FROM deliverable d
+JOIN tender t ON t.tenant_id = d.tenant_id AND t.id = d.tender_id
+WHERE d.tenant_id = $1
+  AND d.owning_department_id = ANY ($2::text[]::uuid[])
+  AND d.state IN ('in_preparation', 'in_review', 'awaiting_approval')
+  AND t.terminal_at IS NULL
+ORDER BY d.id
+LIMIT $3
 `
 
 type ListDeliverablesAwaitingByDepartmentParams struct {
 	TenantID      uuid.UUID `db:"tenant_id"`
 	DepartmentIds []string  `db:"department_ids"`
-	States        []string  `db:"states"`
-	AfterID       uuid.UUID `db:"after_id"`
 	PageSize      int32     `db:"page_size"`
 }
 
 type ListDeliverablesAwaitingByDepartmentRow struct {
-	ID                 uuid.UUID        `db:"id"`
-	TenderID           uuid.UUID        `db:"tender_id"`
-	Title              string           `db:"title"`
-	State              DeliverableState `db:"state"`
-	OwningDepartmentID uuid.UUID        `db:"owning_department_id"`
-	PrepareNodeKey     pgtype.Text      `db:"prepare_node_key"`
-	ReviewNodeKey      pgtype.Text      `db:"review_node_key"`
-	ApproveNodeKey     pgtype.Text      `db:"approve_node_key"`
-	StageID            uuid.UUID        `db:"stage_id"`
+	Deliverable Deliverable `db:"deliverable"`
+	TenderTitle string      `db:"tender_title"`
+	Restricted  bool        `db:"restricted"`
 }
 
 // The work list fallback when the engine cannot be read: Deliverables of the caller's departments, visibility only.
 func (q *Queries) ListDeliverablesAwaitingByDepartment(ctx context.Context, arg ListDeliverablesAwaitingByDepartmentParams) ([]ListDeliverablesAwaitingByDepartmentRow, error) {
-	rows, err := q.db.Query(ctx, listDeliverablesAwaitingByDepartment,
-		arg.TenantID,
-		arg.DepartmentIds,
-		arg.States,
-		arg.AfterID,
-		arg.PageSize,
-	)
+	rows, err := q.db.Query(ctx, listDeliverablesAwaitingByDepartment, arg.TenantID, arg.DepartmentIds, arg.PageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -2901,15 +2866,29 @@ func (q *Queries) ListDeliverablesAwaitingByDepartment(ctx context.Context, arg 
 	for rows.Next() {
 		var i ListDeliverablesAwaitingByDepartmentRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.TenderID,
-			&i.Title,
-			&i.State,
-			&i.OwningDepartmentID,
-			&i.PrepareNodeKey,
-			&i.ReviewNodeKey,
-			&i.ApproveNodeKey,
-			&i.StageID,
+			&i.Deliverable.ID,
+			&i.Deliverable.TenantID,
+			&i.Deliverable.TenderID,
+			&i.Deliverable.StageID,
+			&i.Deliverable.PackageID,
+			&i.Deliverable.DeliverableKey,
+			&i.Deliverable.Title,
+			&i.Deliverable.SkeletonKey,
+			&i.Deliverable.ProfileVersion,
+			&i.Deliverable.Eligibility,
+			&i.Deliverable.NativeFile,
+			&i.Deliverable.OwningDepartmentID,
+			&i.Deliverable.ContributingDepartmentIds,
+			&i.Deliverable.PrepareNodeKey,
+			&i.Deliverable.ReviewNodeKey,
+			&i.Deliverable.ApproveNodeKey,
+			&i.Deliverable.State,
+			&i.Deliverable.AlignmentLeaseUntil,
+			&i.Deliverable.RecordVersion,
+			&i.Deliverable.CreatedAt,
+			&i.Deliverable.UpdatedAt,
+			&i.TenderTitle,
+			&i.Restricted,
 		); err != nil {
 			return nil, err
 		}
@@ -2922,45 +2901,31 @@ func (q *Queries) ListDeliverablesAwaitingByDepartment(ctx context.Context, arg 
 }
 
 const listDeliverablesAwaitingByInstance = `-- name: ListDeliverablesAwaitingByInstance :many
-SELECT d.id, d.tender_id, d.title, d.state, d.owning_department_id, d.prepare_node_key, d.review_node_key, d.approve_node_key,
-       s.workflow_instance_id
+SELECT d.id, d.tenant_id, d.tender_id, d.stage_id, d.package_id, d.deliverable_key, d.title, d.skeleton_key, d.profile_version, d.eligibility, d.native_file, d.owning_department_id, d.contributing_department_ids, d.prepare_node_key, d.review_node_key, d.approve_node_key, d.state, d.alignment_lease_until, d.record_version, d.created_at, d.updated_at, s.workflow_instance_id, t.title AS tender_title, t.restricted
 FROM deliverable d
 JOIN stage s ON s.tenant_id = d.tenant_id AND s.id = d.stage_id
+JOIN tender t ON t.tenant_id = d.tenant_id AND t.id = d.tender_id
 WHERE d.tenant_id = $1
   AND s.workflow_instance_id = ANY ($2::text[]::uuid[])
   AND d.state IN ('in_preparation', 'in_review', 'awaiting_approval')
-  AND d.id > $3::uuid
 ORDER BY d.id
-LIMIT $4
 `
 
 type ListDeliverablesAwaitingByInstanceParams struct {
 	TenantID    uuid.UUID `db:"tenant_id"`
 	InstanceIds []string  `db:"instance_ids"`
-	AfterID     uuid.UUID `db:"after_id"`
-	PageSize    int32     `db:"page_size"`
 }
 
 type ListDeliverablesAwaitingByInstanceRow struct {
-	ID                 uuid.UUID        `db:"id"`
-	TenderID           uuid.UUID        `db:"tender_id"`
-	Title              string           `db:"title"`
-	State              DeliverableState `db:"state"`
-	OwningDepartmentID uuid.UUID        `db:"owning_department_id"`
-	PrepareNodeKey     pgtype.Text      `db:"prepare_node_key"`
-	ReviewNodeKey      pgtype.Text      `db:"review_node_key"`
-	ApproveNodeKey     pgtype.Text      `db:"approve_node_key"`
-	WorkflowInstanceID pgtype.UUID      `db:"workflow_instance_id"`
+	Deliverable        Deliverable `db:"deliverable"`
+	WorkflowInstanceID pgtype.UUID `db:"workflow_instance_id"`
+	TenderTitle        string      `db:"tender_title"`
+	Restricted         bool        `db:"restricted"`
 }
 
 // The work list. The caller's engine tasks give instance ids and node keys; this resolves them to Deliverables.
 func (q *Queries) ListDeliverablesAwaitingByInstance(ctx context.Context, arg ListDeliverablesAwaitingByInstanceParams) ([]ListDeliverablesAwaitingByInstanceRow, error) {
-	rows, err := q.db.Query(ctx, listDeliverablesAwaitingByInstance,
-		arg.TenantID,
-		arg.InstanceIds,
-		arg.AfterID,
-		arg.PageSize,
-	)
+	rows, err := q.db.Query(ctx, listDeliverablesAwaitingByInstance, arg.TenantID, arg.InstanceIds)
 	if err != nil {
 		return nil, err
 	}
@@ -2969,15 +2934,30 @@ func (q *Queries) ListDeliverablesAwaitingByInstance(ctx context.Context, arg Li
 	for rows.Next() {
 		var i ListDeliverablesAwaitingByInstanceRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.TenderID,
-			&i.Title,
-			&i.State,
-			&i.OwningDepartmentID,
-			&i.PrepareNodeKey,
-			&i.ReviewNodeKey,
-			&i.ApproveNodeKey,
+			&i.Deliverable.ID,
+			&i.Deliverable.TenantID,
+			&i.Deliverable.TenderID,
+			&i.Deliverable.StageID,
+			&i.Deliverable.PackageID,
+			&i.Deliverable.DeliverableKey,
+			&i.Deliverable.Title,
+			&i.Deliverable.SkeletonKey,
+			&i.Deliverable.ProfileVersion,
+			&i.Deliverable.Eligibility,
+			&i.Deliverable.NativeFile,
+			&i.Deliverable.OwningDepartmentID,
+			&i.Deliverable.ContributingDepartmentIds,
+			&i.Deliverable.PrepareNodeKey,
+			&i.Deliverable.ReviewNodeKey,
+			&i.Deliverable.ApproveNodeKey,
+			&i.Deliverable.State,
+			&i.Deliverable.AlignmentLeaseUntil,
+			&i.Deliverable.RecordVersion,
+			&i.Deliverable.CreatedAt,
+			&i.Deliverable.UpdatedAt,
 			&i.WorkflowInstanceID,
+			&i.TenderTitle,
+			&i.Restricted,
 		); err != nil {
 			return nil, err
 		}
@@ -2991,10 +2971,7 @@ func (q *Queries) ListDeliverablesAwaitingByInstance(ctx context.Context, arg Li
 
 const listDeliverablesByTender = `-- name: ListDeliverablesByTender :many
 
-SELECT id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file,
-       owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key,
-       state, record_version, created_at, updated_at
-FROM deliverable
+SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at FROM deliverable
 WHERE tenant_id = $1
   AND tender_id = $2
   AND id > $3::uuid
@@ -3018,32 +2995,10 @@ type ListDeliverablesByTenderParams struct {
 	PageSize     int32                `db:"page_size"`
 }
 
-type ListDeliverablesByTenderRow struct {
-	ID                        uuid.UUID        `db:"id"`
-	TenderID                  uuid.UUID        `db:"tender_id"`
-	StageID                   uuid.UUID        `db:"stage_id"`
-	PackageID                 pgtype.UUID      `db:"package_id"`
-	DeliverableKey            string           `db:"deliverable_key"`
-	Title                     string           `db:"title"`
-	SkeletonKey               pgtype.Text      `db:"skeleton_key"`
-	ProfileVersion            string           `db:"profile_version"`
-	Eligibility               Eligibility      `db:"eligibility"`
-	NativeFile                bool             `db:"native_file"`
-	OwningDepartmentID        uuid.UUID        `db:"owning_department_id"`
-	ContributingDepartmentIds []uuid.UUID      `db:"contributing_department_ids"`
-	PrepareNodeKey            pgtype.Text      `db:"prepare_node_key"`
-	ReviewNodeKey             pgtype.Text      `db:"review_node_key"`
-	ApproveNodeKey            pgtype.Text      `db:"approve_node_key"`
-	State                     DeliverableState `db:"state"`
-	RecordVersion             int64            `db:"record_version"`
-	CreatedAt                 time.Time        `db:"created_at"`
-	UpdatedAt                 time.Time        `db:"updated_at"`
-}
-
 // ----------------------------------------------------------------------------------------------
 // Deliverables
 // ----------------------------------------------------------------------------------------------
-func (q *Queries) ListDeliverablesByTender(ctx context.Context, arg ListDeliverablesByTenderParams) ([]ListDeliverablesByTenderRow, error) {
+func (q *Queries) ListDeliverablesByTender(ctx context.Context, arg ListDeliverablesByTenderParams) ([]Deliverable, error) {
 	rows, err := q.db.Query(ctx, listDeliverablesByTender,
 		arg.TenantID,
 		arg.TenderID,
@@ -3058,11 +3013,12 @@ func (q *Queries) ListDeliverablesByTender(ctx context.Context, arg ListDelivera
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListDeliverablesByTenderRow{}
+	items := []Deliverable{}
 	for rows.Next() {
-		var i ListDeliverablesByTenderRow
+		var i Deliverable
 		if err := rows.Scan(
 			&i.ID,
+			&i.TenantID,
 			&i.TenderID,
 			&i.StageID,
 			&i.PackageID,
@@ -3078,6 +3034,7 @@ func (q *Queries) ListDeliverablesByTender(ctx context.Context, arg ListDelivera
 			&i.ReviewNodeKey,
 			&i.ApproveNodeKey,
 			&i.State,
+			&i.AlignmentLeaseUntil,
 			&i.RecordVersion,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -3530,8 +3487,7 @@ func (q *Queries) ListParticipationStepsDue(ctx context.Context, batchLimit int3
 }
 
 const listReviewOutcomesBySection = `-- name: ListReviewOutcomesBySection :many
-SELECT id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key, created_at
-FROM review_outcome
+SELECT id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key, created_at FROM review_outcome
 WHERE tenant_id = $1 AND section_id = $2
 ORDER BY created_at DESC, id DESC
 LIMIT $3
@@ -3543,28 +3499,18 @@ type ListReviewOutcomesBySectionParams struct {
 	PageSize  int32     `db:"page_size"`
 }
 
-type ListReviewOutcomesBySectionRow struct {
-	ID                  uuid.UUID   `db:"id"`
-	SectionID           uuid.UUID   `db:"section_id"`
-	ContentVersionID    uuid.UUID   `db:"content_version_id"`
-	Tier                int16       `db:"tier"`
-	Approved            bool        `db:"approved"`
-	ActorSubjectID      uuid.UUID   `db:"actor_subject_id"`
-	ReturnTargetNodeKey pgtype.Text `db:"return_target_node_key"`
-	CreatedAt           time.Time   `db:"created_at"`
-}
-
-func (q *Queries) ListReviewOutcomesBySection(ctx context.Context, arg ListReviewOutcomesBySectionParams) ([]ListReviewOutcomesBySectionRow, error) {
+func (q *Queries) ListReviewOutcomesBySection(ctx context.Context, arg ListReviewOutcomesBySectionParams) ([]ReviewOutcome, error) {
 	rows, err := q.db.Query(ctx, listReviewOutcomesBySection, arg.TenantID, arg.SectionID, arg.PageSize)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListReviewOutcomesBySectionRow{}
+	items := []ReviewOutcome{}
 	for rows.Next() {
-		var i ListReviewOutcomesBySectionRow
+		var i ReviewOutcome
 		if err := rows.Scan(
 			&i.ID,
+			&i.TenantID,
 			&i.SectionID,
 			&i.ContentVersionID,
 			&i.Tier,
@@ -3667,16 +3613,11 @@ func (q *Queries) ListSectionVersionsCitingDocument(ctx context.Context, arg Lis
 
 const listSectionsByDeliverable = `-- name: ListSectionsByDeliverable :many
 
-SELECT s.id, s.deliverable_id, s.position, s.title, s.skeleton_entry_key, s.section_type, s.mandatory, s.tiers, s.state,
-       s.tier_reached, s.current_content_version_id, s.depends_on_section_ids, s.record_version,
-       cv.version_no AS current_version_no, cv.author_subject_id AS current_author_subject_id,
-       cv.generation_id AS current_generation_id, cv.kti_version_id AS current_kti_version_id, cv.created_at AS current_version_at
-FROM section s
-LEFT JOIN content_version cv ON cv.tenant_id = s.tenant_id AND cv.id = s.current_content_version_id
-WHERE s.tenant_id = $1
-  AND s.deliverable_id = $2
-  AND s.position > $3::int
-ORDER BY s.position
+SELECT id, tenant_id, deliverable_id, tender_id, position, title, skeleton_entry_key, section_type, mandatory, tiers, state, tier_reached, current_content_version_id, depends_on_section_ids, record_version, created_at, updated_at FROM section
+WHERE tenant_id = $1
+  AND deliverable_id = $2
+  AND position > $3::int
+ORDER BY position
 LIMIT $4
 `
 
@@ -3687,31 +3628,10 @@ type ListSectionsByDeliverableParams struct {
 	PageSize      int32     `db:"page_size"`
 }
 
-type ListSectionsByDeliverableRow struct {
-	ID                      uuid.UUID          `db:"id"`
-	DeliverableID           uuid.UUID          `db:"deliverable_id"`
-	Position                int32              `db:"position"`
-	Title                   string             `db:"title"`
-	SkeletonEntryKey        pgtype.Text        `db:"skeleton_entry_key"`
-	SectionType             NullSectionType    `db:"section_type"`
-	Mandatory               bool               `db:"mandatory"`
-	Tiers                   []int16            `db:"tiers"`
-	State                   SectionState       `db:"state"`
-	TierReached             int16              `db:"tier_reached"`
-	CurrentContentVersionID pgtype.UUID        `db:"current_content_version_id"`
-	DependsOnSectionIds     []uuid.UUID        `db:"depends_on_section_ids"`
-	RecordVersion           int64              `db:"record_version"`
-	CurrentVersionNo        pgtype.Int4        `db:"current_version_no"`
-	CurrentAuthorSubjectID  pgtype.UUID        `db:"current_author_subject_id"`
-	CurrentGenerationID     pgtype.Text        `db:"current_generation_id"`
-	CurrentKtiVersionID     pgtype.UUID        `db:"current_kti_version_id"`
-	CurrentVersionAt        pgtype.Timestamptz `db:"current_version_at"`
-}
-
 // ----------------------------------------------------------------------------------------------
 // Sections
 // ----------------------------------------------------------------------------------------------
-func (q *Queries) ListSectionsByDeliverable(ctx context.Context, arg ListSectionsByDeliverableParams) ([]ListSectionsByDeliverableRow, error) {
+func (q *Queries) ListSectionsByDeliverable(ctx context.Context, arg ListSectionsByDeliverableParams) ([]Section, error) {
 	rows, err := q.db.Query(ctx, listSectionsByDeliverable,
 		arg.TenantID,
 		arg.DeliverableID,
@@ -3722,12 +3642,14 @@ func (q *Queries) ListSectionsByDeliverable(ctx context.Context, arg ListSection
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListSectionsByDeliverableRow{}
+	items := []Section{}
 	for rows.Next() {
-		var i ListSectionsByDeliverableRow
+		var i Section
 		if err := rows.Scan(
 			&i.ID,
+			&i.TenantID,
 			&i.DeliverableID,
+			&i.TenderID,
 			&i.Position,
 			&i.Title,
 			&i.SkeletonEntryKey,
@@ -3739,15 +3661,42 @@ func (q *Queries) ListSectionsByDeliverable(ctx context.Context, arg ListSection
 			&i.CurrentContentVersionID,
 			&i.DependsOnSectionIds,
 			&i.RecordVersion,
-			&i.CurrentVersionNo,
-			&i.CurrentAuthorSubjectID,
-			&i.CurrentGenerationID,
-			&i.CurrentKtiVersionID,
-			&i.CurrentVersionAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSectionsWithDraft = `-- name: ListSectionsWithDraft :many
+SELECT section_id FROM section_draft
+WHERE tenant_id = $1 AND section_id = ANY ($2::text[]::uuid[])
+`
+
+type ListSectionsWithDraftParams struct {
+	TenantID   uuid.UUID `db:"tenant_id"`
+	SectionIds []string  `db:"section_ids"`
+}
+
+func (q *Queries) ListSectionsWithDraft(ctx context.Context, arg ListSectionsWithDraftParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listSectionsWithDraft, arg.TenantID, arg.SectionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var section_id uuid.UUID
+		if err := rows.Scan(&section_id); err != nil {
+			return nil, err
+		}
+		items = append(items, section_id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

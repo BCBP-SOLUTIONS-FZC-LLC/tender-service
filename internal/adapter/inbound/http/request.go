@@ -207,6 +207,24 @@ func Time(t *time.Time) *string {
 	return &s
 }
 
+// EncodeID is the cursor of a list paged by id alone.
+func EncodeID(id uuid.UUID) string {
+	return base64.RawURLEncoding.EncodeToString(id[:])
+}
+
+// DecodeID reads an id cursor; a missing cursor is uuid.Nil.
+func DecodeID(c *gin.Context) (uuid.UUID, error) {
+	s := c.Query("cursor")
+	if s == "" {
+		return uuid.Nil, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil || len(raw) != len(uuid.Nil) {
+		return uuid.Nil, errcode.New(errcode.InvalidCursor, "")
+	}
+	return uuid.UUID(raw), nil
+}
+
 // EncodeOffset is the cursor of a list a peer pages by offset.
 func EncodeOffset(n int) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(n)))

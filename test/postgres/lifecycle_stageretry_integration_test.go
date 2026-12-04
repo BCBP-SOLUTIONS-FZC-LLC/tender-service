@@ -34,6 +34,8 @@ type fakeEngine struct {
 	steps   []portlc.Step
 	// every answers the start of a Stage the test does not name, when set.
 	every *error
+	// down makes the caller's task read fail.
+	down bool
 }
 
 func (e *fakeEngine) OpenSteps(_ context.Context, _ identity.Identity, instanceID, assignee *uuid.UUID) ([]portlc.Step, error) {
@@ -65,6 +67,9 @@ func (e *fakeEngine) Start(_ context.Context, _ uuid.UUID, req portlc.StartReque
 }
 
 func (e *fakeEngine) MyOpenSteps(ctx context.Context, caller identity.Identity) ([]portlc.Step, bool, error) {
+	if e.down {
+		return nil, false, e.unavailable()
+	}
 	steps, err := e.OpenSteps(ctx, caller, nil, &caller.UserID)
 	return steps, true, err
 }

@@ -1,0 +1,56 @@
+// Package authoring holds the HTTP handlers of the Authoring and Review module (LLD §5.2.3).
+package authoring
+
+import (
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+
+	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
+)
+
+type Services struct {
+	Reads *svcauth.Reads
+}
+
+// Routes lists the module's routes. Nil services still list them, for the spec checks.
+func Routes(s Services) web.Routes {
+	r := &readHandlers{reads: s.Reads}
+	return web.Routes{User: r.routes()}
+}
+
+func (h *readHandlers) routes() []web.Route {
+	d := "/tenders/:tender_id/deliverables"
+	sec := "/tenders/:tender_id/sections/:section_id"
+	return []web.Route{
+		{Method: http.MethodGet, Path: d, Phase: 1, Handlers: []gin.HandlerFunc{h.deliverables}},
+		{Method: http.MethodGet, Path: d + "/:deliverable_id", Phase: 1, Handlers: []gin.HandlerFunc{h.deliverable}},
+		{Method: http.MethodGet, Path: d + "/:deliverable_id/sections", Phase: 1, Handlers: []gin.HandlerFunc{h.sections}},
+		{Method: http.MethodGet, Path: sec, Phase: 1, Handlers: []gin.HandlerFunc{h.section}},
+		{Method: http.MethodGet, Path: sec + "/versions", Phase: 1, Handlers: []gin.HandlerFunc{h.versions}},
+		{Method: http.MethodGet, Path: sec + "/versions/:version_id", Phase: 1, Handlers: []gin.HandlerFunc{h.version}},
+		{Method: http.MethodGet, Path: "/deliverable-work-items", Phase: 1, Handlers: []gin.HandlerFunc{h.workItems}},
+	}
+}
+
+// pathIDs reads the named path parameters. A malformed Tender id answers TENDER_NOT_FOUND; any other
+// answers its own not-found code.
+func pathIDs(c *gin.Context, names ...string) ([]uuid.UUID, bool) {
+	codes := map[string]errcode.Code{
+		"tender_id": errcode.TenderNotFound, "deliverable_id": errcode.DeliverableNotFound,
+		"section_id": errcode.SectionNotFound, "version_id": errcode.ContentVersionNotFound,
+	}
+	out := make([]uuid.UUID, len(names))
+	for i, n := range names {
+		id, err := uuid.Parse(c.Param(n))
+		if err != nil {
+			web.AbortWithError(c, errcode.New(codes[n], ""))
+			return nil, false
+		}
+		out[i] = id
+	}
+	return out, true
+}

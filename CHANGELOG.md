@@ -18,4 +18,5 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - Authoring and Review:
   - workflow assignment (`POST /tenders/{id}/workflows`), which creates the Stage's Deliverables, Sections and participation questions from the Domain Profile;
   - abandonment of a Stage's open Deliverables when the Stage is cancelled, refused or finished;
+  - the Deliverable, Section and content version reads and the work list, with a presigned link for file versions;
   - database triggers for the two-person rule and for the comment, Automation run and addendum assessment machines.

@@ -10,6 +10,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
+	authoringhttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/authoring"
 	documentshttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/documents"
 	lifecyclehttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/catalog"
@@ -95,5 +96,11 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Extractions: extraction.Service(cfg, pool, cache, svclc.NewGate(tenders), m, logger),
 		Keys:        svcdoc.NewKeys(tx, svclc.NewGate(tenders), svclc.NewDates(store, postgres.NewOutbox()), docStore, profiles, crypto, log),
 	}
-	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs)), nil
+	authoring := authoringhttp.Services{
+		Reads: svcauth.NewReads(svcauth.ReadsDeps{
+			Store: pgauth.NewStore(pool), Tenders: svclc.NewGate(tenders), Engine: client, Grants: grants, Profiles: profiles,
+			Objects: objects, Crypto: crypto,
+		}),
+	}
+	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs), authoringhttp.Routes(authoring)), nil
 }

@@ -63,6 +63,15 @@ func TestPresignedPutRequiresTheDeclaredChecksum(t *testing.T) {
 
 	_, err = s.Head(ctx, key+"-missing")
 	assert.ErrorIs(t, err, port.ErrObjectMissing)
+
+	url, err := s.PresignGet(ctx, key, info.VersionID, 15*time.Minute)
+	require.NoError(t, err)
+	resp, err := http.Get(url) //nolint:noctx // a test of the presigned link
+	require.NoError(t, err)
+	got, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	require.NoError(t, err)
+	assert.Equal(t, body, got, "a presigned GET serves the stored version (§7.3.5 step 6)")
 }
 
 func TestMultipartUploadCopyGetAndDelete(t *testing.T) {

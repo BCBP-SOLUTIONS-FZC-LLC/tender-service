@@ -49,6 +49,10 @@ func (m *memObjects) PresignPut(_ context.Context, key, _ string, _ int64, _ tim
 	return port.PresignedPut{URL: "https://objects.test/" + key, Headers: map[string]string{"x-amz-checksum-sha256": "x"}}, nil
 }
 
+func (m *memObjects) PresignGet(_ context.Context, key, _ string, _ time.Duration) (string, error) {
+	return "https://objects.test/" + key + "?signed", nil
+}
+
 func (m *memObjects) Head(_ context.Context, key string) (port.ObjectInfo, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

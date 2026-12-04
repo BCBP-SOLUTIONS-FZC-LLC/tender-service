@@ -53,6 +53,18 @@ func (s *Store) PresignPut(ctx context.Context, key, sha256Base64 string, size i
 	return port.PresignedPut{URL: req.URL, Headers: headers}, nil
 }
 
+func (s *Store) PresignGet(ctx context.Context, key, versionID string, ttl time.Duration) (string, error) {
+	in := &s3.GetObjectInput{Bucket: &s.cfg.DocumentBucket, Key: &key}
+	if versionID != "" {
+		in.VersionId = &versionID
+	}
+	req, err := s.presign.PresignGetObject(ctx, in, s3.WithPresignExpires(ttl))
+	if err != nil {
+		return "", unavailable(err)
+	}
+	return req.URL, nil
+}
+
 func (s *Store) Head(ctx context.Context, key string) (port.ObjectInfo, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
 	defer cancel()

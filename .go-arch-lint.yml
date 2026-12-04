@@ -74,6 +74,8 @@ components:
     in: internal/core/port/authoring/**
   service_authoring:
     in: internal/core/service/authoring/**
+  http_authoring:
+    in: internal/adapter/inbound/http/authoring/**
   pg_authoring:
     in: internal/adapter/outbound/postgres/authoring/**
 
@@ -156,6 +158,13 @@ deps:
       - port_shared
       - port_authoring
       - port_lifecycle
+
+  http_authoring:
+    mayDependOn:
+      - http
+      - service_authoring
+      - domain_authoring
+      - port_authoring
 
   pg_authoring:
     mayDependOn:
@@ -338,3 +347,4 @@ deps:
       - pg_documents
       - service_authoring
       - pg_authoring
+      - http_authoring

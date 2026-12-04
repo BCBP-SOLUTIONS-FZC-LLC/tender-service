@@ -147,6 +147,21 @@ func (mr *MockObjectStoreMockRecorder) Head(ctx, key any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Head", reflect.TypeOf((*MockObjectStore)(nil).Head), ctx, key)
 }
 
+// PresignGet mocks base method.
+func (m *MockObjectStore) PresignGet(ctx context.Context, key, versionID string, ttl time.Duration) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PresignGet", ctx, key, versionID, ttl)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PresignGet indicates an expected call of PresignGet.
+func (mr *MockObjectStoreMockRecorder) PresignGet(ctx, key, versionID, ttl any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PresignGet", reflect.TypeOf((*MockObjectStore)(nil).PresignGet), ctx, key, versionID, ttl)
+}
+
 // PresignPut mocks base method.
 func (m *MockObjectStore) PresignPut(ctx context.Context, key, sha256Base64 string, size int64, ttl time.Duration) (port.PresignedPut, error) {
 	m.ctrl.T.Helper()
