@@ -493,7 +493,7 @@ func TestRecordReusesTheObjectOfALostAttempt(t *testing.T) {
 	key := "tenants/" + e.id.TenantID.String() + "/submissions/" + id.String() + "/record.json"
 	stored := []byte("sealed by an attempt that lost its lease")
 	require.NoError(t, e.sealed.PutSealed(context.Background(), key, stored, time.Now().AddDate(10, 0, 0),
-		map[string]string{"seal-key-version": "5", "sealed-at": "2026-12-04T09:00:00Z"}))
+		map[string]string{"key-version": "5", "sealed-at": "2026-12-04T09:00:00Z"}))
 
 	got, _, err := e.record("lost", body)
 	require.NoError(t, err)

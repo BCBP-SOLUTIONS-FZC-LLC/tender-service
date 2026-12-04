@@ -178,10 +178,10 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Keys: docs.Keys, Cited: docStore, Sealer: svcseal.NewSealer(crypto, stamps), KeyService: crypto, Sealed: sealed, Evidence: log,
 		Outbox: postgres.NewOutbox(), Writes: writes, LockYears: int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline,
 	})
-	// Risk stays nil until the Risk Profile service is wired, here and in docs.Keys.WithRisk: a deviation write or a
-	// risk-bearing key change then computes no version and the risk reconciler picks the Tender up (§7.4.20 step 13).
+	docs.Keys.WithRisk(risk, logger)
 	compliance := svccomm.NewCompliance(svccomm.ComplianceDeps{
 		Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Crypto: crypto, Evidence: log, Writes: writes, Log: logger,
+		Risk: risk,
 	})
 	settings := svccomm.NewSettings(svccomm.SettingsDeps{
 		Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Departments: departments, Profiles: profiles, Evidence: log,
