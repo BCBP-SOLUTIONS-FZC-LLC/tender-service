@@ -187,7 +187,7 @@ func (e *Encryption) finish(ctx context.Context, v documents.Version, uploadID, 
 		for _, d := range append([]documents.Version{done}, dups...) {
 			if d.TenderID != nil && d.ArchiveExpansion == nil && d.DeletedAt == nil {
 				events = append(events, port.Event{
-					Type: "TenderDocumentVersionReceived", TenantID: d.TenantID, OrderingKey: *d.TenderID, Subject: d.TenderID.String(),
+					Type: documents.EventDocumentVersionReceived, TenantID: d.TenantID, OrderingKey: *d.TenderID, Subject: d.TenderID.String(),
 					Payload: documents.ReceivedEvent(d, t.Restricted),
 				})
 			}
@@ -211,7 +211,7 @@ func (e *Encryption) quarantine(ctx context.Context, v documents.Version) error 
 			return err
 		}
 		return e.outbox.Enqueue(ctx, port.Event{
-			Type: "TenderDocumentQuarantined", TenantID: q.TenantID, OrderingKey: *q.TenderID, Subject: q.TenderID.String(),
+			Type: documents.EventDocumentQuarantined, TenantID: q.TenantID, OrderingKey: *q.TenderID, Subject: q.TenderID.String(),
 			Payload: map[string]any{
 				"tender_id": *q.TenderID, "document_id": q.DocumentID, "document_version_id": q.ID,
 				"reason": "staging_hash_mismatch", "failure_count": q.IngestFailures,

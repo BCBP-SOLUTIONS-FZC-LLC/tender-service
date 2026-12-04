@@ -272,7 +272,7 @@ func (r *StageRetry) recordFailure(ctx context.Context, st lifecycle.EngineStage
 		return err
 	}
 	return r.outbox.Enqueue(ctx, port.Event{
-		Type: "TenderStageStartFailed", TenantID: st.TenantID, OrderingKey: st.TenderID, Subject: st.TenderID.String(),
+		Type: lifecycle.EventStageStartFailed, TenantID: st.TenantID, OrderingKey: st.TenderID, Subject: st.TenderID.String(),
 		Job: stageRetryJob,
 		Payload: map[string]any{
 			"tender_id": st.TenderID, "stage_id": st.ID, "stage_type": st.Type, "error_code": code,

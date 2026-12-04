@@ -156,7 +156,7 @@ func (s *Grants) Revoke(ctx context.Context, id identity.Identity, key *write.Ke
 				return idempotency.Result{}, err
 			}
 			events = append(events, port.Event{
-				Type: "TenderAccessRevoked", TenantID: id.TenantID, OrderingKey: tenderID, Subject: tenderID.String(),
+				Type: lifecycle.EventAccessRevoked, TenantID: id.TenantID, OrderingKey: tenderID, Subject: tenderID.String(),
 				Payload: map[string]any{"tender_id": tenderID, "user_id": userID, "revoked_by": id.UserID},
 			})
 			return idempotency.Result{Status: 204, Type: resultRevoke, ID: userID}, s.outbox.Enqueue(ctx, events...)
@@ -250,7 +250,7 @@ func grantRequiredEvents(ctx context.Context, store portlc.Store, tenantID, tend
 		for _, holder := range st.Holders {
 			if without[holder] {
 				events = append(events, port.Event{
-					Type: "TenderGrantRequired", TenantID: tenantID, OrderingKey: tenderID, Subject: tenderID.String(),
+					Type: lifecycle.EventGrantRequired, TenantID: tenantID, OrderingKey: tenderID, Subject: tenderID.String(),
 					Payload: map[string]any{"tender_id": tenderID, "stage_id": stage.ID, "step_id": st.ID, "user_id": holder, "reason": reason},
 				})
 			}
@@ -276,7 +276,7 @@ func (s *Grants) enqueueGranted(ctx context.Context, id identity.Identity, tende
 		p["expires_at"] = g.ExpiresAt.UTC().Format(time.RFC3339Nano)
 	}
 	return s.outbox.Enqueue(ctx, port.Event{
-		Type: "TenderAccessGranted", TenantID: id.TenantID, OrderingKey: tenderID, Subject: tenderID.String(), Payload: p,
+		Type: lifecycle.EventAccessGranted, TenantID: id.TenantID, OrderingKey: tenderID, Subject: tenderID.String(), Payload: p,
 	})
 }
 

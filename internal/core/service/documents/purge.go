@@ -105,7 +105,7 @@ func (p *Purge) purge(ctx context.Context, v documents.Version) (bool, error) {
 			return nil
 		}
 		return p.outbox.Enqueue(ctx, port.Event{
-			Type: "TenderDocumentPurged", TenantID: purged.TenantID, OrderingKey: chain, Subject: chain.String(),
+			Type: documents.EventDocumentPurged, TenantID: purged.TenantID, OrderingKey: chain, Subject: chain.String(),
 			Payload: documents.PurgedEvent(purged),
 		})
 	})

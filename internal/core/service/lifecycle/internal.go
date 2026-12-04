@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 )
@@ -48,7 +49,7 @@ func (s *Internal) Republish(ctx context.Context, id identity.Identity) (int, er
 			}
 			seq := tenders[tid]
 			events = append(events, port.Event{
-				Type: "TenderRestricted", TenantID: id.TenantID, OrderingKey: tid, Subject: tid.String(),
+				Type: lifecycle.EventRestricted, TenantID: id.TenantID, OrderingKey: tid, Subject: tid.String(),
 				Payload: map[string]any{"tender_id": tid, "chain_seq": seq},
 			})
 		}

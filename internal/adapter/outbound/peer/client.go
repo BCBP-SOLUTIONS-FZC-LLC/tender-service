@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/problem"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
@@ -145,7 +146,7 @@ func (c *Client) request(ctx context.Context, call Call) (*http.Request, error) 
 func setIdentity(ctx context.Context, h http.Header, call Call) {
 	id, _ := identity.From(ctx)
 	if id.RequestID != "" {
-		h.Set("x-request-id", id.RequestID)
+		h.Set(gincommon.HeaderRequestID, id.RequestID)
 	}
 	if id.CorrelationID != "" {
 		h.Set("x-correlation-id", id.CorrelationID)
@@ -154,14 +155,14 @@ func setIdentity(ctx context.Context, h http.Header, call Call) {
 		return
 	}
 	if call.Caller == System || id.System {
-		h.Set("x-user-id", identity.SystemUser)
-		h.Set("x-tenant-roles", identity.SystemUser)
-		h.Set("x-tenant-id", call.Tenant.String())
+		h.Set(gincommon.HeaderUserID, identity.SystemUser)
+		h.Set(gincommon.HeaderTenantRoles, identity.SystemUser)
+		h.Set(gincommon.HeaderTenantID, call.Tenant.String())
 		return
 	}
-	h.Set("x-user-id", id.UserID.String())
-	h.Set("x-tenant-id", id.TenantID.String())
-	h.Set("x-tenant-roles", strings.Join(id.Roles, ","))
+	h.Set(gincommon.HeaderUserID, id.UserID.String())
+	h.Set(gincommon.HeaderTenantID, id.TenantID.String())
+	h.Set(gincommon.HeaderTenantRoles, strings.Join(id.Roles, ","))
 	if call.Caller == PersonWithDepartments {
 		h.Set("x-departments", departments(id.Departments))
 	}
@@ -179,14 +180,16 @@ func departments(d map[uuid.UUID]identity.Level) string {
 	return strings.Join(parts, ",")
 }
 
+// problemCode reads errorCode from a problem body, or the older code member.
 func problemCode(body io.Reader) string {
-	var p struct {
-		ErrorCode string `json:"errorCode"`
-		Code      string `json:"code"`
+	p, err := problem.Decode(body)
+	if err != nil {
+		return ""
 	}
-	_ = json.NewDecoder(io.LimitReader(body, maxErrorBody)).Decode(&p)
 	if p.ErrorCode != "" {
 		return p.ErrorCode
 	}
-	return p.Code
+	var code string
+	_, _ = p.Extension("code", &code)
+	return code
 }

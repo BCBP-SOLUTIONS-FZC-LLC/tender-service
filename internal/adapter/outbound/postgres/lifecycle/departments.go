@@ -6,7 +6,6 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle/sqlcgen"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -50,7 +49,7 @@ func (s *Store) Restrict(ctx context.Context, tenantID, tenderID uuid.UUID) (lif
 }
 
 func changed(row sqlcgen.Tender, err error) (lifecycle.Tender, bool, error) {
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgcommon.ErrNoRows) {
 		return lifecycle.Tender{}, false, nil
 	}
 	if err != nil {

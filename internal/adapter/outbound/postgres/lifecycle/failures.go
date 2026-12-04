@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle/sqlcgen"
@@ -67,7 +67,7 @@ func (s *Store) ResolveFailure(ctx context.Context, tenantID, id, by uuid.UUID, 
 		})
 		return e
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgcommon.ErrNoRows) {
 		return lifecycle.Failure{}, lifecycle.ErrStateChanged
 	}
 	return failureOrNotFound(row, err)
@@ -93,7 +93,7 @@ func (s *Store) RearmStageCall(ctx context.Context, tenantID, stageID uuid.UUID)
 }
 
 func failureOrNotFound(r sqlcgen.TerminalFailure, err error) (lifecycle.Failure, error) {
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgcommon.ErrNoRows) {
 		return lifecycle.Failure{}, lifecycle.ErrNotFound
 	}
 	if err != nil {

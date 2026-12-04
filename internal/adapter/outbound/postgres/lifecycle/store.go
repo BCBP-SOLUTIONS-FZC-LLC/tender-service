@@ -10,7 +10,6 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle/sqlcgen"
@@ -189,7 +188,7 @@ func (s *Store) Client(ctx context.Context, tenantID, clientID uuid.UUID) (portl
 		row, e = q.GetClientForTender(ctx, sqlcgen.GetClientForTenderParams{TenantID: tenantID, ID: clientID})
 		return e
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgcommon.ErrNoRows) {
 		return portlc.Client{}, lifecycle.ErrNotFound
 	}
 	if err != nil {
@@ -235,7 +234,7 @@ func (s *Store) LiveStages(ctx context.Context, tenantID uuid.UUID, tenderIDs []
 }
 
 func result(row sqlcgen.Tender, err error, noRows error) (lifecycle.Tender, error) {
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgcommon.ErrNoRows) {
 		return lifecycle.Tender{}, noRows
 	}
 	if err != nil {
@@ -310,7 +309,7 @@ func (s *Store) MoveStage(ctx context.Context, tenantID, stageID uuid.UUID, from
 		})
 		return e
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgcommon.ErrNoRows) {
 		return lifecycle.ErrStateChanged
 	}
 	return err

@@ -205,9 +205,9 @@ func (r *Restriction) apply(ctx context.Context, id identity.Identity, key *writ
 		return false, err
 	}
 	return true, g.outbox.Enqueue(ctx, append([]port.Event{
-		{Type: "TenderRestricted", TenantID: id.TenantID, OrderingKey: tenderID, Subject: tenderID.String(),
+		{Type: lifecycle.EventRestricted, TenantID: id.TenantID, OrderingKey: tenderID, Subject: tenderID.String(),
 			Payload: map[string]any{"tender_id": tenderID, "chain_seq": e.Seq}},
-		{Type: "TenderDepartmentsChanged", TenantID: id.TenantID, OrderingKey: tenderID, Subject: tenderID.String(),
+		{Type: lifecycle.EventDepartmentsChanged, TenantID: id.TenantID, OrderingKey: tenderID, Subject: tenderID.String(),
 			Payload: lifecycle.DepartmentsEvent(after, working, e.Seq)},
 	}, required...)...)
 }

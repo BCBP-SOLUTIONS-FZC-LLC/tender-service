@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
@@ -39,7 +39,7 @@ func (s *Store) Claim(ctx context.Context, tenantID uuid.UUID, key, fingerprint 
 	if err == nil {
 		return nil, nil
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	if !errors.Is(err, pgcommon.ErrNoRows) {
 		return nil, fmt.Errorf("insert idempotency key: %w", err)
 	}
 	row, err := q.GetIdempotencyKeyForUpdate(ctx, sqlcgen.GetIdempotencyKeyForUpdateParams{TenantID: tenantID, IdempotencyKey: key})

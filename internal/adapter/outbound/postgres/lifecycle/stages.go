@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle/sqlcgen"
@@ -68,7 +68,7 @@ func (s *Store) StageMoveAllowed(ctx context.Context, stageType, from, to string
 }
 
 func stageOrNotFound(r sqlcgen.Stage, err error) (lifecycle.Stage, error) {
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgcommon.ErrNoRows) {
 		return lifecycle.Stage{}, lifecycle.ErrNotFound
 	}
 	if err != nil {

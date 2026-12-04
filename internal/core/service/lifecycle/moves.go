@@ -81,7 +81,7 @@ func (s *Tenders) Hold(ctx context.Context, id identity.Identity, key *write.Key
 				s.store.SetStagesWanted(ctx, id.TenantID, cur.ID, lifecycle.PosturePaused)
 		},
 		event: func(before, _ lifecycle.Tender) (string, map[string]any) {
-			return "TenderHeld", map[string]any{"at_counterparty_request": in.AtCounterpartyRequest, "held_from_state": string(before.State)}
+			return lifecycle.EventHeld, map[string]any{"at_counterparty_request": in.AtCounterpartyRequest, "held_from_state": string(before.State)}
 		},
 	})
 }
@@ -100,7 +100,7 @@ func (s *Tenders) Resume(ctx context.Context, id identity.Identity, key *write.K
 			return t, nil, s.store.SetStagesWanted(ctx, id.TenantID, cur.ID, lifecycle.PostureRunning)
 		},
 		event: func(_, after lifecycle.Tender) (string, map[string]any) {
-			return "TenderResumed", map[string]any{"resumed_to_state": string(after.State)}
+			return lifecycle.EventResumed, map[string]any{"resumed_to_state": string(after.State)}
 		},
 	})
 }
@@ -120,7 +120,7 @@ func (s *Tenders) CounterpartyWithdrawal(ctx context.Context, id identity.Identi
 			})
 		},
 		event: func(before, _ lifecycle.Tender) (string, map[string]any) {
-			return "TenderWithdrawn", map[string]any{"party_kind": "counterparty", "withdrawn_from_state": string(before.State)}
+			return lifecycle.EventWithdrawn, map[string]any{"party_kind": "counterparty", "withdrawn_from_state": string(before.State)}
 		},
 	})
 }
@@ -153,7 +153,7 @@ func (s *Tenders) ConfirmLapse(ctx context.Context, id identity.Identity, key *w
 			})
 		},
 		event: func(_, _ lifecycle.Tender) (string, map[string]any) {
-			return "TenderLapsed", map[string]any{"basis": basis, "due_at": due.UTC().Format(time.RFC3339Nano)}
+			return lifecycle.EventLapsed, map[string]any{"basis": basis, "due_at": due.UTC().Format(time.RFC3339Nano)}
 		},
 	})
 }
@@ -184,7 +184,7 @@ func (s *Tenders) RecordContractExecution(ctx context.Context, id identity.Ident
 			return t, map[string]any{"document_version_id": in.DocumentVersionID}, err
 		},
 		event: func(_, _ lifecycle.Tender) (string, map[string]any) {
-			return "TenderContracted", map[string]any{"executed_on": in.ExecutedOn, "document_version_id": in.DocumentVersionID}
+			return lifecycle.EventContracted, map[string]any{"executed_on": in.ExecutedOn, "document_version_id": in.DocumentVersionID}
 		},
 	})
 }

@@ -9,7 +9,6 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
@@ -56,7 +55,7 @@ func (s *Store) Insert(ctx context.Context, v documents.Version) (documents.Vers
 		row, e = q.InsertDocumentVersion(ctx, p)
 		return e
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgcommon.ErrNoRows) {
 		return v, false, nil
 	}
 	if err != nil {
@@ -147,7 +146,7 @@ func (s *Store) Versions(ctx context.Context, tenantID, tenderID, documentID uui
 }
 
 func one(r sqlcgen.DocumentVersion, err error) (documents.Version, error) {
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgcommon.ErrNoRows) {
 		return documents.Version{}, documents.ErrNotFound
 	}
 	if err != nil {

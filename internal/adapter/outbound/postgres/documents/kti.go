@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
@@ -82,7 +82,7 @@ func (s *Store) IndexedVersions(ctx context.Context, tenantID, tenderID uuid.UUI
 }
 
 func keyVersion(r sqlcgen.KtiVersion, err error) (documents.KeyVersion, error) {
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgcommon.ErrNoRows) {
 		return documents.KeyVersion{}, documents.ErrNotFound
 	}
 	if err != nil {

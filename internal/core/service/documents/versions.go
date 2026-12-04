@@ -151,7 +151,7 @@ func (s *Versions) Delete(ctx context.Context, id identity.Identity, key *write.
 }
 
 func deletedEvent(t lifecycle.Tender, v documents.Version) port.Event {
-	return port.Event{Type: "TenderDocumentDeleted", TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(), Payload: documents.DeletedEvent(v)}
+	return port.Event{Type: documents.EventDocumentDeleted, TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(), Payload: documents.DeletedEvent(v)}
 }
 
 // Restore restores a version a person deleted, before its purge time (§7.2.6).
@@ -190,7 +190,7 @@ func (s *Versions) Restore(ctx context.Context, id identity.Identity, key *write
 		if err := s.append(ctx, id, tenderID, documents.EntryRestored, documents.RestoredFacts(restored)); err != nil {
 			return idempotency.Result{}, err
 		}
-		ev := port.Event{Type: "TenderDocumentRestored", TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(), Payload: documents.RestoredEvent(restored)}
+		ev := port.Event{Type: documents.EventDocumentRestored, TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(), Payload: documents.RestoredEvent(restored)}
 		if err := s.outbox.Enqueue(ctx, ev); err != nil {
 			return idempotency.Result{}, err
 		}
@@ -356,7 +356,7 @@ func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID
 	// An unencrypted target is announced by the encryption job (§7.2.19).
 	if target.Encrypted() {
 		events = append(events, port.Event{
-			Type: "TenderDocumentVersionReceived", TenantID: tgt.TenantID, OrderingKey: tgt.ID, Subject: tgt.ID.String(),
+			Type: documents.EventDocumentVersionReceived, TenantID: tgt.TenantID, OrderingKey: tgt.ID, Subject: tgt.ID.String(),
 			Payload: documents.ReceivedEvent(target, tgt.Restricted),
 		})
 	}

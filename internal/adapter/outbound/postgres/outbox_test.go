@@ -42,6 +42,7 @@ func TestEnvelope(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"a":1}`, string(env.Payload))
 	assert.Equal(t, "cor-1", env.CorrelationID)
+	assert.Equal(t, "1", env.SchemaVersion, "specversion stays 1 (§6.1)")
 
 	_, err = envelope(ctx, port.Event{Type: "X", Payload: func() {}})
 	assert.ErrorContains(t, err, "encode X")

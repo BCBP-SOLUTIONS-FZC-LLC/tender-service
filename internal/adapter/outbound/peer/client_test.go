@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -123,4 +124,15 @@ func TestNotModified(t *testing.T) {
 	var out map[string]any
 	err := New("profile", srv.URL, nil).Do(context.Background(), Call{Method: http.MethodGet, Path: "/x", Timeout: time.Second, Response: &out})
 	assert.ErrorIs(t, err, ErrNotModified, "a 304 has no body to decode (§16.12)")
+}
+
+func TestProblemCode(t *testing.T) {
+	tests := []struct{ body, want string }{
+		{`{"type":"x","errorCode":"DUPLICATE_GRANT","code":"OLD"}`, "DUPLICATE_GRANT"},
+		{`{"code":"QUOTA_EXHAUSTED"}`, "QUOTA_EXHAUSTED"},
+		{`not json`, ""},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, problemCode(strings.NewReader(tt.body)), tt.body)
+	}
 }

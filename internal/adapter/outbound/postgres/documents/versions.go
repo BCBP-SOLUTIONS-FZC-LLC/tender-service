@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents/sqlcgen"
@@ -35,7 +35,7 @@ func (s *Store) RetentionDays(ctx context.Context, tenantID uuid.UUID) (int, err
 		days, e = q.GetDeletedDocumentRetentionDays(ctx, tenantID)
 		return e
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgcommon.ErrNoRows) {
 		return defaultRetentionDays, nil
 	}
 	return int(days), err

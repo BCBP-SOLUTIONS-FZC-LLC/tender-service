@@ -9,7 +9,6 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
@@ -45,7 +44,7 @@ func (l *Log) Append(ctx context.Context, d evidence.Draft) (evidence.Entry, err
 	switch {
 	case err == nil:
 		head = evidence.Head{LastSeq: row.LastSeq, LastHash: row.LastHash}
-	case !errors.Is(err, pgx.ErrNoRows):
+	case !errors.Is(err, pgcommon.ErrNoRows):
 		return evidence.Entry{}, fmt.Errorf("lock chain head: %w", err)
 	}
 	e, err := evidence.Seal(d, head)

@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle/sqlcgen"
@@ -108,7 +108,7 @@ func (s *Store) RecordEnded(ctx context.Context, tenantID, stageID uuid.UUID) er
 		_, e := q.RecordEngineEnded(ctx, sqlcgen.RecordEngineEndedParams{TenantID: tenantID, ID: stageID})
 		return e
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgcommon.ErrNoRows) {
 		return nil
 	}
 	return err
@@ -139,7 +139,7 @@ func (s *Store) InsertTerminalFailure(ctx context.Context, f portlc.TerminalFail
 }
 
 func engineStage(r sqlcgen.Stage, err error) (lifecycle.EngineStage, error) {
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgcommon.ErrNoRows) {
 		return lifecycle.EngineStage{}, lifecycle.ErrNotFound
 	}
 	if err != nil {

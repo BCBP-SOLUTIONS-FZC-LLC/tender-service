@@ -117,7 +117,7 @@ func (s *Sharing) change(ctx context.Context, id identity.Identity, tenderID, de
 			return err
 		}
 		return s.outbox.Enqueue(ctx, port.Event{
-			Type: "TenderDepartmentsChanged", TenantID: id.TenantID, OrderingKey: tenderID, Subject: tenderID.String(),
+			Type: lifecycle.EventDepartmentsChanged, TenantID: id.TenantID, OrderingKey: tenderID, Subject: tenderID.String(),
 			Payload: lifecycle.DepartmentsEvent(after, working, e.Seq),
 		})
 	})

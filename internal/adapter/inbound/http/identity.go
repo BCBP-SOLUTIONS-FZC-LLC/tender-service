@@ -19,10 +19,10 @@ import (
 )
 
 const (
-	headerTenantID      = "x-tenant-id"
-	headerUserID        = "x-user-id"
+	headerTenantID      = gincommon.HeaderTenantID
+	headerUserID        = gincommon.HeaderUserID
 	headerDepartments   = "x-departments"
-	headerTenantRoles   = "x-tenant-roles"
+	headerTenantRoles   = gincommon.HeaderTenantRoles
 	headerPlan          = "x-plan"
 	headerFeatureFlags  = "x-feature-flags"
 	headerResidency     = "x-residency-mode"

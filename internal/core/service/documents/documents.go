@@ -248,7 +248,7 @@ func (s *Documents) insert(ctx context.Context, actor evidence.Actor, traceID st
 
 func (s *Documents) receivedEvent(t lifecycle.Tender, v documents.Version) port.Event {
 	return port.Event{
-		Type: "TenderDocumentVersionReceived", TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(),
+		Type: documents.EventDocumentVersionReceived, TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(),
 		Payload: documents.ReceivedEvent(v, t.Restricted),
 	}
 }
@@ -266,7 +266,7 @@ func (s *Documents) addendumEvent(ctx context.Context, t lifecycle.Tender, v doc
 		working = []uuid.UUID{}
 	}
 	return port.Event{
-		Type: "TenderAddendumReceived", TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(),
+		Type: documents.EventAddendumReceived, TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(),
 		Payload: map[string]any{
 			"tender_id": t.ID, "document_id": v.DocumentID, "document_version_id": v.ID, "version_number": v.VersionNo,
 			"trigger": trigger, "affected_department_ids": working,

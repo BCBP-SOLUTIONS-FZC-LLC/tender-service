@@ -26,3 +26,12 @@ func TestOperationsIgnoresPathLevelKeysAndRejectsMalformedYAML(t *testing.T) {
 	_, err = operations([]byte("paths: ["))
 	assert.ErrorContains(t, err, "api/openapi.yaml")
 }
+
+func TestMessages(t *testing.T) {
+	got, err := Messages()
+	require.NoError(t, err)
+	assert.True(t, got["TenderReceived"])
+	assert.False(t, got["TenderRecorded"], "an evidence entry is no event")
+	_, err = messages([]byte("components: ["))
+	assert.Error(t, err)
+}

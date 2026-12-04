@@ -31,13 +31,13 @@ func (d *Dates) Correct(ctx context.Context, t lifecycle.Tender, kind string, at
 	if err != nil {
 		return err
 	}
-	events := []port.Event{event(out, "TenderDeadlineMoved",
+	events := []port.Event{event(out, lifecycle.EventDeadlineMoved,
 		lifecycle.DeadlineMovedEvent(out.ID, kind, lifecycle.SourcePersonCorrection, prev, at, d.now()))}
 	if kind == lifecycle.DeadlineSubmission {
 		if err := d.store.SetLiveStageBaseDates(ctx, out.TenantID, out.ID, at); err != nil {
 			return err
 		}
-		events = append(events, event(out, "TenderDetailsChanged", lifecycle.DetailsEvent(out, chainSeq)))
+		events = append(events, event(out, lifecycle.EventDetailsChanged, lifecycle.DetailsEvent(out, chainSeq)))
 	}
 	return d.outbox.Enqueue(ctx, events...)
 }

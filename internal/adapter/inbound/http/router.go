@@ -52,7 +52,7 @@ func NewRouter(cfg Config) (*gin.Engine, error) {
 	r.Use(gincommon.ObservabilityMiddlewares(cfg.Gin)...)
 
 	ready := readyz(cfg.DB, cfg.Info, cfg.ShuttingDown)
-	live := healthz(nil, 0, time.Now)
+	live := gincommon.HealthHandler()
 	r.GET("/healthz", live)
 	r.HEAD("/healthz", live)
 	r.GET("/readyz", ready)

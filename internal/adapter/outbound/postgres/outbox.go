@@ -41,12 +41,15 @@ func (o *Outbox) Enqueue(ctx context.Context, evs ...port.Event) error {
 	return nil
 }
 
+// schemaVersion is the envelope's specversion; the payload schema's version rides dataschema (§6.1).
+const schemaVersion = "1"
+
 func envelope(ctx context.Context, ev port.Event) (events.Envelope[json.RawMessage], error) {
 	payload, err := json.Marshal(ev.Payload)
 	if err != nil {
 		return events.Envelope[json.RawMessage]{}, fmt.Errorf("encode %s: %w", ev.Type, err)
 	}
-	opts := []events.EnvelopeOpt{events.WithTenantID(ev.TenantID.String())}
+	opts := []events.EnvelopeOpt{events.WithTenantID(ev.TenantID.String()), events.WithSchemaVersion(schemaVersion)}
 	if trace := events.TraceIDFromContext(ctx); trace != "" {
 		opts = append(opts, events.WithTraceID(trace))
 	}

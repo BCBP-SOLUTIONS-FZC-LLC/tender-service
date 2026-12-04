@@ -77,7 +77,7 @@ func (r *Roles) Correct(ctx context.Context, id identity.Identity, tenderID, doc
 			return err
 		}
 		return r.outbox.Enqueue(ctx, port.Event{
-			Type: "TenderDocumentRoleCorrected", TenantID: id.TenantID, OrderingKey: t.ID, Subject: t.ID.String(),
+			Type: documents.EventDocumentRoleCorrected, TenantID: id.TenantID, OrderingKey: t.ID, Subject: t.ID.String(),
 			Payload: map[string]any{
 				"tender_id": t.ID, "document_id": out.DocumentID, "document_version_id": out.ID, "document_role": out.Role,
 				"role_version": out.RoleVersion, "corrected_by": id.UserID,

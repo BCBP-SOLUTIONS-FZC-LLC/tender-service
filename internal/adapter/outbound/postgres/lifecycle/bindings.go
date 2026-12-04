@@ -6,7 +6,6 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle/sqlcgen"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -33,7 +32,7 @@ func (s *Store) Binding(ctx context.Context, tenantID, workflowID uuid.UUID) (li
 		row, e = q.GetBinding(ctx, sqlcgen.GetBindingParams{TenantID: tenantID, WorkflowID: workflowID})
 		return e
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgcommon.ErrNoRows) {
 		return lifecycle.Binding{}, lifecycle.ErrNotFound
 	}
 	return binding(row), err

@@ -30,7 +30,7 @@ func documentPurge(ctx context.Context, cfg *config.Config, log port.Logger) err
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
+	defer func() { _ = pool.DrainAndClose(context.Background()) }()
 	objects, err := storage.Objects(ctx, cfg)
 	if err != nil {
 		return err
@@ -52,7 +52,7 @@ func archiveExpansion(ctx context.Context, cfg *config.Config, log port.Logger) 
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
+	defer func() { _ = pool.DrainAndClose(context.Background()) }()
 	objects, err := storage.Objects(ctx, cfg)
 	if err != nil {
 		return err

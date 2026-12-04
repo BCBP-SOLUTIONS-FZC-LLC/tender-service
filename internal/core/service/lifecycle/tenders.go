@@ -100,7 +100,7 @@ func (s *Tenders) Create(ctx context.Context, id identity.Identity, key *write.K
 		ev := lifecycle.LifecycleEvent(t, seq, map[string]any{
 			"origin": "manual", "received_at": t.ReceivedAt.UTC().Format(time.RFC3339Nano),
 		})
-		if err := s.enqueue(ctx, t, "TenderReceived", ev); err != nil {
+		if err := s.enqueue(ctx, t, lifecycle.EventReceived, ev); err != nil {
 			return idempotency.Result{}, err
 		}
 		return idempotency.Result{Status: 201, Type: resultTender, ID: t.ID}, nil
@@ -225,7 +225,7 @@ func (s *Tenders) Edit(ctx context.Context, id identity.Identity, tenderID uuid.
 			return idempotency.Result{}, err
 		}
 		if slices.ContainsFunc(changed, func(f string) bool { return slices.Contains(reportingFields, f) }) {
-			if err := s.enqueue(ctx, t, "TenderDetailsChanged", lifecycle.DetailsEvent(t, seq)); err != nil {
+			if err := s.enqueue(ctx, t, lifecycle.EventDetailsChanged, lifecycle.DetailsEvent(t, seq)); err != nil {
 				return idempotency.Result{}, err
 			}
 		}
@@ -312,7 +312,7 @@ func (s *Tenders) Accept(ctx context.Context, id identity.Identity, key *write.K
 		if err != nil {
 			return idempotency.Result{}, err
 		}
-		if err := s.enqueue(ctx, t, "TenderAccepted", lifecycle.LifecycleEvent(t, e.Seq, nil)); err != nil {
+		if err := s.enqueue(ctx, t, lifecycle.EventAccepted, lifecycle.LifecycleEvent(t, e.Seq, nil)); err != nil {
 			return idempotency.Result{}, err
 		}
 		return idempotency.Result{Status: 200, Type: resultTender, ID: t.ID}, nil

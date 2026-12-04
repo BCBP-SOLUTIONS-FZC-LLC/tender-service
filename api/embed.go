@@ -41,3 +41,24 @@ func operations(doc []byte) (map[string]bool, error) {
 	}
 	return out, nil
 }
+
+// Messages lists the message names of the AsyncAPI file's components.
+func Messages() (map[string]bool, error) {
+	return messages(AsyncAPI)
+}
+
+func messages(doc []byte) (map[string]bool, error) {
+	var spec struct {
+		Components struct {
+			Messages map[string]yaml.Node `yaml:"messages"`
+		} `yaml:"components"`
+	}
+	if err := yaml.Unmarshal(doc, &spec); err != nil {
+		return nil, fmt.Errorf("api/asyncapi.yaml: %w", err)
+	}
+	out := make(map[string]bool, len(spec.Components.Messages))
+	for name := range spec.Components.Messages {
+		out[name] = true
+	}
+	return out, nil
+}
