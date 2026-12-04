@@ -194,3 +194,36 @@ func TestExtractionRequestAndJob(t *testing.T) {
 	_, err = route.Request(e.ctx, e.id, e.key(), tid)
 	assert.Equal(t, "TENDER_CLOSED", codeName(t, err))
 }
+
+func TestUnansweredExtraction(t *testing.T) {
+	e := newVersionsEnv(t)
+	ctx := context.Background()
+	pool := tenantPool(t, postgres.RoleLoop)
+	lc := pglc.NewStore(pool)
+	job := svcdoc.NewExtractions(svcdoc.ExtractionConfig{Batch: 10, Lease: time.Minute, Window: 5 * time.Minute,
+		Policy: lifecycle.RetryPolicy{Base: time.Second, Cap: time.Minute, MaxTries: 24},
+	}, svcdoc.ExtractionDeps{
+		Tx: postgres.NewTransactor(pool), Tenders: svclc.NewLockGate(lc), Requests: lc, Entitlements: &fixedEntitlements{state: "active"},
+		Profiles: fixedProfile{}, Keys: pgdoc.NewStore(pool), Extractor: &fakeExtractor{},
+		Failures: svclc.NewRecorder(lc, pgevidence.NewLog(), "kti_extraction"), Log: nopLog{},
+	})
+	late, answered, recent := e.tender(t), e.tender(t), e.tender(t)
+	for tender, age := range map[uuid.UUID]string{late: "31 minutes", answered: "31 minutes", recent: "5 minutes"} {
+		_, err := admin(t).Exec(ctx, `UPDATE tender SET kti_extraction_called_at = now() - $2::interval WHERE id = $1`, tender, age)
+		require.NoError(t, err)
+	}
+	insertKey(t, e.id.TenantID, answered, 1, keyInfo("15 January"))
+	failuresOf := func(tender uuid.UUID) int {
+		var n int
+		require.NoError(t, admin(t).QueryRow(ctx, `SELECT count(*) FROM terminal_failure WHERE tender_id = $1 AND operation = 'kti_extraction'`, tender).Scan(&n))
+		return n
+	}
+
+	for range 2 {
+		_, err := job.RunOnce(ctx)
+		require.NoError(t, err)
+	}
+	assert.Equal(t, 1, failuresOf(late), "a call unanswered for 30 minutes is recorded once")
+	assert.Zero(t, failuresOf(answered), "a version since the call answers it")
+	assert.Zero(t, failuresOf(recent))
+}

@@ -47,6 +47,13 @@ func (c *Cache) Delete(ctx context.Context, keys ...string) {
 	_ = c.rdb.Del(ctx, keys...).Err()
 }
 
+func (c *Cache) Lock(ctx context.Context, key string, ttl time.Duration) bool {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	ok, err := c.rdb.SetNX(ctx, key, "1", ttl).Result()
+	return err == nil && ok
+}
+
 func (c *Cache) Ping(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()

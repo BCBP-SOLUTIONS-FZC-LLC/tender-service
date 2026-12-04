@@ -48,7 +48,9 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	writes := write.NewRunner(tx, keys)
 	client := engine.Client(cfg)
 	access := svclc.NewAccess(depts, grants, store).WithSteps(client)
-	tenders := svclc.NewTenders(access, store, log, postgres.NewOutbox(), writes, crypto).WithEngine(engine.StageRetry(cfg, pool, logger))
+	trigger := svclc.NewExtractionTrigger(store, extraction.Entitlements(cfg, cache), cfg.Rules.ExtractionCoalesceWindow)
+	tenders := svclc.NewTenders(access, store, log, postgres.NewOutbox(), writes, crypto).
+		WithEngine(engine.StageRetry(cfg, pool, logger)).WithExtractions(trigger)
 	grantSvc := svclc.NewGrants(svclc.GrantDeps{
 		Store: store, ACL: grants, Engine: client, Writes: writes, Tx: tx, Evidence: log,
 		Outbox: postgres.NewOutbox(), Cache: cache, Crypto: crypto, Log: logger,
@@ -59,7 +61,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	lifecycle := lifecyclehttp.Services{
 		Tenders:     tenders,
 		Bindings:    svclc.NewBindings(tx, store, definition, log),
-		Failures:    svclc.NewFailures(access, store, writes, log, crypto),
+		Failures:    svclc.NewFailures(access, store, writes, log, crypto).WithExtractions(trigger),
 		Sharing:     sharing,
 		Grants:      grantSvc,
 		Restriction: svclc.NewRestriction(tenders, grantSvc, sharing, access, keys),
@@ -79,7 +81,8 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 			svcdoc.Config{DocumentMaxBytes: cfg.Rules.DocumentMaxBytes, ArchiveMaxBytes: cfg.Rules.ArchiveMaxBytes},
 			svclc.NewGate(tenders), docStore, objects, profiles, log, postgres.NewOutbox(), writes,
 		).WithKeys(crypto),
-		Versions: svcdoc.NewVersions(svclc.NewGate(tenders), docStore, docStore, objects, log, postgres.NewOutbox(), writes, crypto, cfg.Process.RequestDeadline),
+		Versions: svcdoc.NewVersions(svclc.NewGate(tenders), docStore, docStore, objects, log, postgres.NewOutbox(), writes, crypto, cfg.Process.RequestDeadline).
+			WithExtractions(trigger),
 		Roles: svcdoc.NewRoles(tx, svclc.NewGate(tenders), docStore, profiles,
 			ingestion.New(peer.New("ingestion", ing.BaseURL, nil), ing.Timeout("")), log, postgres.NewOutbox(), writes,
 			cfg.Process.RequestDeadline),

@@ -130,3 +130,70 @@ func (mr *MockExtractionsMockRecorder) Request(ctx, tenantID, tenderID, window a
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Request", reflect.TypeOf((*MockExtractions)(nil).Request), ctx, tenantID, tenderID, window)
 }
+
+// Unanswered mocks base method.
+func (m *MockExtractions) Unanswered(ctx context.Context, batch int, age time.Duration) ([]lifecycle.ExtractionClaim, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Unanswered", ctx, batch, age)
+	ret0, _ := ret[0].([]lifecycle.ExtractionClaim)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Unanswered indicates an expected call of Unanswered.
+func (mr *MockExtractionsMockRecorder) Unanswered(ctx, batch, age any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Unanswered", reflect.TypeOf((*MockExtractions)(nil).Unanswered), ctx, batch, age)
+}
+
+// MockExtractionTrigger is a mock of ExtractionTrigger interface.
+type MockExtractionTrigger struct {
+	ctrl     *gomock.Controller
+	recorder *MockExtractionTriggerMockRecorder
+	isgomock struct{}
+}
+
+// MockExtractionTriggerMockRecorder is the mock recorder for MockExtractionTrigger.
+type MockExtractionTriggerMockRecorder struct {
+	mock *MockExtractionTrigger
+}
+
+// NewMockExtractionTrigger creates a new mock instance.
+func NewMockExtractionTrigger(ctrl *gomock.Controller) *MockExtractionTrigger {
+	mock := &MockExtractionTrigger{ctrl: ctrl}
+	mock.recorder = &MockExtractionTriggerMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockExtractionTrigger) EXPECT() *MockExtractionTriggerMockRecorder {
+	return m.recorder
+}
+
+// Allowed mocks base method.
+func (m *MockExtractionTrigger) Allowed(ctx context.Context, tenantID uuid.UUID) bool {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Allowed", ctx, tenantID)
+	ret0, _ := ret[0].(bool)
+	return ret0
+}
+
+// Allowed indicates an expected call of Allowed.
+func (mr *MockExtractionTriggerMockRecorder) Allowed(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Allowed", reflect.TypeOf((*MockExtractionTrigger)(nil).Allowed), ctx, tenantID)
+}
+
+// Ask mocks base method.
+func (m *MockExtractionTrigger) Ask(ctx context.Context, tenantID, tenderID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Ask", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Ask indicates an expected call of Ask.
+func (mr *MockExtractionTriggerMockRecorder) Ask(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Ask", reflect.TypeOf((*MockExtractionTrigger)(nil).Ask), ctx, tenantID, tenderID)
+}

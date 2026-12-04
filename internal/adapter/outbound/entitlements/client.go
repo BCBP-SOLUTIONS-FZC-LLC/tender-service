@@ -18,9 +18,12 @@ import (
 
 // LLD §11.5.
 const (
-	fresh     = 60 * time.Second
-	lastGood  = 10 * time.Minute
-	keyPrefix = "tnd:ent:"
+	fresh      = 60 * time.Second
+	renewal    = 120 * time.Second
+	lastGood   = 10 * time.Minute
+	lockTTL    = 5 * time.Second
+	keyPrefix  = "tnd:ent:"
+	lockPrefix = "tnd:entlock:"
 )
 
 type Client struct {
@@ -61,7 +64,8 @@ func (a answer) entitlements() port.Entitlements {
 	}
 }
 
-// Get serves a cached answer younger than a minute, jittered by ten percent, then reads again. A failed
+// Get serves a cached answer younger than a minute, jittered by ten percent. Up to two minutes it serves
+// the held answer while one background read under the lock renews it; after that it reads again. A failed
 // read serves the last good answer for ten minutes after it was fetched.
 func (c *Client) Get(ctx context.Context, tenantID uuid.UUID) (port.Entitlements, error) {
 	key := keyPrefix + tenantID.String()
@@ -74,23 +78,39 @@ func (c *Client) Get(ctx context.Context, tenantID uuid.UUID) (port.Entitlements
 	}
 	now := c.now()
 	freshFor := time.Duration(float64(fresh) * (0.9 + 0.2*c.jitter()))
-	if held != nil && now.Sub(held.FetchedAt) < freshFor {
+	switch {
+	case held == nil:
+	case now.Sub(held.FetchedAt) < freshFor:
+		return held.Answer.entitlements(), nil
+	case now.Sub(held.FetchedAt) < renewal:
+		if c.cache.Lock(ctx, lockPrefix+tenantID.String(), lockTTL) {
+			go func() { _, _ = c.read(context.WithoutCancel(ctx), tenantID, key, now) }()
+		}
 		return held.Answer.entitlements(), nil
 	}
-	var a answer
-	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/entitlements",
-		Tenant: tenantID, Caller: peer.System, Timeout: c.timeout, Retries: 1, Response: &a,
-	})
+	a, err := c.read(ctx, tenantID, key, now)
 	if err == nil {
-		raw, _ := json.Marshal(cached{Answer: a, FetchedAt: now})
-		c.cache.Set(ctx, key, raw, lastGood)
 		return a.entitlements(), nil
 	}
 	if errors.Is(err, peer.ErrUnavailable) && held != nil && now.Sub(held.FetchedAt) < lastGood {
 		return held.Answer.entitlements(), nil
 	}
 	return port.Entitlements{}, errcode.Wrap(errcode.EntitlementsUnavailable, "", err)
+}
+
+// read asks the Entitlements service and caches a good answer.
+func (c *Client) read(ctx context.Context, tenantID uuid.UUID, key string, now time.Time) (answer, error) {
+	var a answer
+	err := c.peer.Do(ctx, peer.Call{
+		Method: http.MethodGet, Path: "/api/v1/internal/tenants/" + tenantID.String() + "/entitlements",
+		Tenant: tenantID, Caller: peer.System, Timeout: c.timeout, Retries: 1, Response: &a,
+	})
+	if err != nil {
+		return a, err
+	}
+	raw, _ := json.Marshal(cached{Answer: a, FetchedAt: now})
+	c.cache.Set(ctx, key, raw, lastGood)
+	return a, nil
 }
 
 func (c *Client) Invalidate(ctx context.Context, tenantID uuid.UUID) {

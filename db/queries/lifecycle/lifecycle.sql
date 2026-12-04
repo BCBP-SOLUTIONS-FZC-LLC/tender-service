@@ -585,3 +585,7 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 
 -- name: GetKtiExtractionDue :one
 SELECT kti_extraction_due_at FROM tender WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: ClaimUnansweredExtractions :many
+SELECT tenant_id::uuid AS tenant_id, tender_id::uuid AS tender_id, called_at::timestamptz AS called_at
+FROM claim_unanswered_extractions(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(age_seconds)::int));

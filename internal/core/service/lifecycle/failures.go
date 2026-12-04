@@ -34,13 +34,14 @@ type FailureDetail struct {
 
 // Failures lists, replays and dismisses terminal-failure records (§7.1.30).
 type Failures struct {
-	access   *Access
-	store    portlc.FailureStore
-	writes   *write.Runner
-	evidence port.EvidenceLog
-	crypto   port.Encrypter
-	now      func() time.Time
-	newID    func() uuid.UUID
+	access     *Access
+	store      portlc.FailureStore
+	writes     *write.Runner
+	evidence   port.EvidenceLog
+	crypto     port.Encrypter
+	extraction portlc.ExtractionTrigger
+	now        func() time.Time
+	newID      func() uuid.UUID
 }
 
 func NewFailures(a *Access, store portlc.FailureStore, writes *write.Runner, log port.EvidenceLog, crypto port.Encrypter) *Failures {
@@ -179,10 +180,18 @@ func (s *Failures) lockFailure(ctx context.Context, tenantID, failureID uuid.UUI
 	return f, err
 }
 
-// replay re-arms the Stage call of a Stage operation (§7.1.30 step 4). The
-// operations of modules not built yet answer REPLAY_NOT_SUPPORTED.
+func (s *Failures) WithExtractions(x portlc.ExtractionTrigger) *Failures {
+	s.extraction = x
+	return s
+}
+
+// replay re-arms the Stage call of a Stage operation, or asks for a new extraction (§7.1.30 step 4,
+// §7.2.18 step 14). The operations of modules not built yet answer REPLAY_NOT_SUPPORTED.
 func (s *Failures) replay(ctx context.Context, f lifecycle.Failure) error {
-	if !lifecycle.StageOperation(f.Operation) || f.SubjectID == nil {
+	switch {
+	case f.Operation == lifecycle.OpKTIExtraction && f.TenderID != nil && s.extraction != nil:
+		return s.extraction.Ask(ctx, f.TenantID, *f.TenderID)
+	case !lifecycle.StageOperation(f.Operation) || f.SubjectID == nil:
 		return errcode.New(errcode.ReplayNotSupported, "")
 	}
 	return s.store.RearmStageCall(ctx, f.TenantID, *f.SubjectID)

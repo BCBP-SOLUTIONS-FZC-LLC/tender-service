@@ -38,6 +38,9 @@ type FailureFilter struct {
 }
 
 // StageOperation reports whether a failure is a Stage call that replay re-arms (§7.1.30 step 4).
+// OpKTIExtraction is the operation of a failed or unanswered Key Tender Information extraction (§7.2.18).
+const OpKTIExtraction = "kti_extraction"
+
 func StageOperation(op string) bool {
 	switch op {
 	case "stage_start", "stage_pause", "stage_resume", "stage_cancel", "stage_base_date":

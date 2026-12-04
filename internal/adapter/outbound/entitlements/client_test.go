@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,14 +20,27 @@ import (
 
 func memCache(t *testing.T) *mocks.MockCache {
 	t.Helper()
+	var mu sync.Mutex
 	store := map[string][]byte{}
 	c := mocks.NewMockCache(gomock.NewController(t))
 	c.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, k string) ([]byte, bool) {
+		mu.Lock()
+		defer mu.Unlock()
 		v, ok := store[k]
 		return v, ok
 	}).AnyTimes()
 	c.EXPECT().Set(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Do(func(_ context.Context, k string, v []byte, _ time.Duration) {
+		mu.Lock()
+		defer mu.Unlock()
 		store[k] = v
+	}).AnyTimes()
+	held := map[string]bool{}
+	c.EXPECT().Lock(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, k string, _ time.Duration) bool {
+		if held[k] {
+			return false
+		}
+		held[k] = true
+		return true
 	}).AnyTimes()
 	c.EXPECT().Delete(gomock.Any(), gomock.Any()).Do(func(_ context.Context, keys ...string) {
 		for _, k := range keys {
@@ -78,4 +92,36 @@ func TestEntitlementsCache(t *testing.T) {
 	_, err = c.Get(context.Background(), tenant)
 	ec, _ = errcode.As(err)
 	assert.Equal(t, "ENTITLEMENTS_UNAVAILABLE", ec.Code.Name(), "a tenant with no computed set")
+}
+
+func TestEntitlementsRenewal(t *testing.T) {
+	plan, calls := "pro", make(chan string, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls <- plan
+		_, _ = w.Write([]byte(`{"version":"4","plan":"` + plan + `","state":"active"}`))
+	}))
+	defer srv.Close()
+	c := New(peer.New("entitlements", srv.URL, nil), memCache(t), time.Second)
+	now := time.Now()
+	c.now, c.jitter = func() time.Time { return now }, func() float64 { return 0.5 }
+	tenant := uuid.New()
+	_, err := c.Get(context.Background(), tenant)
+	require.NoError(t, err)
+	<-calls
+
+	plan, now = "enterprise", now.Add(90*time.Second)
+	e, err := c.Get(context.Background(), tenant)
+	require.NoError(t, err)
+	assert.Equal(t, "pro", e.Plan, "between one and two minutes the held answer is served")
+	select {
+	case <-calls:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no background renewal")
+	}
+	assert.Eventually(t, func() bool {
+		e, _ := c.Get(context.Background(), tenant)
+		return e.Plan == "enterprise"
+	}, 2*time.Second, 20*time.Millisecond, "the renewed answer is served next")
+	_, _ = c.Get(context.Background(), tenant)
+	assert.Empty(t, calls, "one renewal under the lock")
 }

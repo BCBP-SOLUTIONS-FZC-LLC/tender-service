@@ -16,8 +16,10 @@ import (
 
 // Dashboard projection bounds (§11.2).
 const (
-	dashboardFresh = 120 * time.Second
-	dashboardTTL   = 180 * time.Second
+	dashboardFresh   = 120 * time.Second
+	dashboardRefresh = 90 * time.Second
+	dashboardTTL     = 180 * time.Second
+	dashboardLockTTL = 5 * time.Second
 )
 
 type OpenStep struct {
@@ -54,10 +56,11 @@ type Dashboard struct {
 	engine portlc.WorkflowEngine
 	cache  port.Cache
 	now    func() time.Time
+	spawn  func(func())
 }
 
 func NewDashboard(a *Access, store portlc.Store, engine portlc.WorkflowEngine, cache port.Cache) *Dashboard {
-	return &Dashboard{access: a, store: store, engine: engine, cache: cache, now: time.Now}
+	return &Dashboard{access: a, store: store, engine: engine, cache: cache, now: time.Now, spawn: func(run func()) { go run() }}
 }
 
 func (d *Dashboard) Read(ctx context.Context, id identity.Identity, ids []uuid.UUID) (DashboardPage, error) {
@@ -75,8 +78,12 @@ func (d *Dashboard) Read(ctx context.Context, id identity.Identity, ids []uuid.U
 	}
 	d.save(ctx, id, built)
 	page := DashboardPage{AsOf: now}
+	var ageing []uuid.UUID
 	for _, tid := range ids {
 		item, ok := cached[tid]
+		if ok && now.Sub(item.BuiltAt) >= dashboardRefresh {
+			ageing = append(ageing, tid)
+		}
 		if !ok {
 			item, ok = built[tid]
 		}
@@ -88,7 +95,22 @@ func (d *Dashboard) Read(ctx context.Context, id identity.Identity, ids []uuid.U
 			page.AsOf = item.BuiltAt
 		}
 	}
+	d.refreshAhead(ctx, id, ageing)
 	return page, nil
+}
+
+// refreshAhead rebuilds in the background the items older than 90 seconds, one rebuild per user under
+// tnd:dashlock, so the next read gets them fresh (§11.2).
+func (d *Dashboard) refreshAhead(ctx context.Context, id identity.Identity, ids []uuid.UUID) {
+	if len(ids) == 0 || !d.cache.Lock(ctx, "tnd:dashlock:"+id.TenantID.String()+":"+id.UserID.String(), dashboardLockTTL) {
+		return
+	}
+	bg := context.WithoutCancel(ctx)
+	d.spawn(func() {
+		if built, err := d.build(bg, id, ids, d.now()); err == nil {
+			d.save(bg, id, built)
+		}
+	})
 }
 
 // cached reads the caller's fresh items. An item older than 120 seconds, or

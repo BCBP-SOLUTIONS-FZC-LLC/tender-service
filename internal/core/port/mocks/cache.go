@@ -113,6 +113,20 @@ func (mr *MockCacheMockRecorder) HashSet(ctx, key, fields, ttl any) *gomock.Call
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HashSet", reflect.TypeOf((*MockCache)(nil).HashSet), ctx, key, fields, ttl)
 }
 
+// Lock mocks base method.
+func (m *MockCache) Lock(ctx context.Context, key string, ttl time.Duration) bool {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Lock", ctx, key, ttl)
+	ret0, _ := ret[0].(bool)
+	return ret0
+}
+
+// Lock indicates an expected call of Lock.
+func (mr *MockCacheMockRecorder) Lock(ctx, key, ttl any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Lock", reflect.TypeOf((*MockCache)(nil).Lock), ctx, key, ttl)
+}
+
 // Set mocks base method.
 func (m *MockCache) Set(ctx context.Context, key string, value []byte, ttl time.Duration) {
 	m.ctrl.T.Helper()

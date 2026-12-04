@@ -75,3 +75,19 @@ func (s *Store) Due(ctx context.Context, tenantID, tenderID uuid.UUID) (*time.Ti
 	})
 	return pg.FromTimestamp(due), err
 }
+
+func (s *Store) Unanswered(ctx context.Context, batch int, age time.Duration) ([]portlc.ExtractionClaim, error) {
+	var rows []sqlcgen.ClaimUnansweredExtractionsRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ClaimUnansweredExtractions(ctx, sqlcgen.ClaimUnansweredExtractionsParams{
+			Batch: int32(batch), AgeSeconds: int32(age.Seconds()), //nolint:gosec // small configured values
+		})
+		return e
+	})
+	out := make([]portlc.ExtractionClaim, len(rows))
+	for i, r := range rows {
+		out[i] = portlc.ExtractionClaim{TenantID: r.TenantID, TenderID: r.TenderID, ClaimedAt: r.CalledAt}
+	}
+	return out, err
+}

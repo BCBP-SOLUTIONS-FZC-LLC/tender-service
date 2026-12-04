@@ -271,6 +271,42 @@ func (q *Queries) ClaimTenderEngineCalls(ctx context.Context, arg ClaimTenderEng
 	return items, nil
 }
 
+const claimUnansweredExtractions = `-- name: ClaimUnansweredExtractions :many
+SELECT tenant_id::uuid AS tenant_id, tender_id::uuid AS tender_id, called_at::timestamptz AS called_at
+FROM claim_unanswered_extractions($1::int, make_interval(secs => $2::int))
+`
+
+type ClaimUnansweredExtractionsParams struct {
+	Batch      int32 `db:"batch"`
+	AgeSeconds int32 `db:"age_seconds"`
+}
+
+type ClaimUnansweredExtractionsRow struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+	CalledAt time.Time `db:"called_at"`
+}
+
+func (q *Queries) ClaimUnansweredExtractions(ctx context.Context, arg ClaimUnansweredExtractionsParams) ([]ClaimUnansweredExtractionsRow, error) {
+	rows, err := q.db.Query(ctx, claimUnansweredExtractions, arg.Batch, arg.AgeSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimUnansweredExtractionsRow{}
+	for rows.Next() {
+		var i ClaimUnansweredExtractionsRow
+		if err := rows.Scan(&i.TenantID, &i.TenderID, &i.CalledAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const clearHandoverText = `-- name: ClearHandoverText :exec
 UPDATE handover SET purged_at = now(), protected = NULL WHERE id = $1 AND purged_at IS NULL
 `

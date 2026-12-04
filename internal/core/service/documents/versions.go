@@ -30,16 +30,17 @@ const (
 
 // Versions deletes, restores, moves and purges document versions (§7.2.5 to §7.2.8).
 type Versions struct {
-	tenders  portlc.TenderAccess
-	store    portdoc.Store
-	writer   portdoc.VersionWriter
-	objects  port.ObjectStore
-	evidence port.EvidenceLog
-	outbox   port.Outbox
-	writes   *write.Runner
-	lease    time.Duration
-	now      func() time.Time
-	crypto   port.Encrypter
+	tenders    portlc.TenderAccess
+	store      portdoc.Store
+	writer     portdoc.VersionWriter
+	objects    port.ObjectStore
+	evidence   port.EvidenceLog
+	outbox     port.Outbox
+	writes     *write.Runner
+	lease      time.Duration
+	now        func() time.Time
+	crypto     port.Encrypter
+	extraction portlc.ExtractionTrigger
 }
 
 func NewVersions(tenders portlc.TenderAccess, store portdoc.Store, writer portdoc.VersionWriter, objects port.ObjectStore,
@@ -101,6 +102,24 @@ func (s *Versions) reasonText(ctx context.Context, id identity.Identity, entryID
 	return write.EntryText(ctx, s.crypto, id, entryID, map[string]string{"reason": reason})
 }
 
+func (s *Versions) WithExtractions(x portlc.ExtractionTrigger) *Versions {
+	s.extraction = x
+	return s
+}
+
+// extractionAllowed is read before the transaction of a delete or move (§7.2.18 step 3).
+func (s *Versions) extractionAllowed(ctx context.Context, tenantID uuid.UUID) bool {
+	return s.extraction != nil && s.extraction.Allowed(ctx, tenantID)
+}
+
+// askExtraction asks for a coalesced extraction of a live Tender in the transaction (§7.2.5 step 6, §7.2.7 step 9).
+func (s *Versions) askExtraction(ctx context.Context, allowed bool, t lifecycle.Tender) error {
+	if !allowed || t.State.Closed() {
+		return nil
+	}
+	return s.extraction.Ask(ctx, t.TenantID, t.ID)
+}
+
 func (s *Versions) read(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
 	return s.store.Get(ctx, tenantID, versionID)
 }
@@ -115,6 +134,7 @@ func (s *Versions) Delete(ctx context.Context, id identity.Identity, key *write.
 	if err != nil {
 		return documents.Version{}, false, err
 	}
+	extract := s.extractionAllowed(ctx, id.TenantID)
 	res, replayed, err := s.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		t, v, err := s.lockVersion(ctx, id.TenantID, tenderID, documentID, versionID)
 		switch {
@@ -139,6 +159,9 @@ func (s *Versions) Delete(ctx context.Context, id identity.Identity, key *write.
 			return idempotency.Result{}, err
 		}
 		if err := s.outbox.Enqueue(ctx, deletedEvent(t, deleted)); err != nil {
+			return idempotency.Result{}, err
+		}
+		if err := s.askExtraction(ctx, extract, t); err != nil {
 			return idempotency.Result{}, err
 		}
 		return idempotency.Result{Status: 200, Type: resultDeleted, ID: versionID}, nil
@@ -239,6 +262,7 @@ func (s *Versions) Move(ctx context.Context, id identity.Identity, key *write.Ke
 	if err != nil {
 		return Moved{}, false, err
 	}
+	extract := s.extractionAllowed(ctx, id.TenantID)
 	var draft documents.Version
 	res, replayed, err := s.writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease: s.lease,
@@ -248,7 +272,7 @@ func (s *Versions) Move(ctx context.Context, id identity.Identity, key *write.Ke
 			return err
 		},
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
-			return s.applyMove(ctx, id, tenderID, documentID, versionID, targetID, draft, entryID, text)
+			return s.applyMove(ctx, id, tenderID, documentID, versionID, targetID, draft, entryID, text, extract)
 		},
 	})
 	if err != nil {
@@ -305,7 +329,7 @@ func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documen
 }
 
 func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID, documentID, versionID, targetID uuid.UUID,
-	draft documents.Version, entryID uuid.UUID, text *evidence.Text,
+	draft documents.Version, entryID uuid.UUID, text *evidence.Text, extract bool,
 ) (idempotency.Result, error) {
 	ids := []uuid.UUID{tenderID, targetID}
 	slices.SortFunc(ids, func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) })
@@ -361,6 +385,9 @@ func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID
 		})
 	}
 	if err := s.outbox.Enqueue(ctx, events...); err != nil {
+		return idempotency.Result{}, err
+	}
+	if err := s.askExtraction(ctx, extract, src); err != nil {
 		return idempotency.Result{}, err
 	}
 	return idempotency.Result{Status: 200, Type: resultMoved, ID: target.ID}, nil

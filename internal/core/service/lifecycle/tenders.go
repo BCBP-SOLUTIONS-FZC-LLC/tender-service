@@ -45,6 +45,7 @@ type Tenders struct {
 	closedHooks []ClosedHook
 	engine      EngineSettler
 	stageHooks  []StageCancelledHook
+	extraction  portlc.ExtractionTrigger
 	now         func() time.Time
 	newID       func() uuid.UUID
 }
@@ -63,6 +64,11 @@ type EngineSettler interface {
 
 func (s *Tenders) WithEngine(e EngineSettler) *Tenders {
 	s.engine = e
+	return s
+}
+
+func (s *Tenders) WithExtractions(x portlc.ExtractionTrigger) *Tenders {
+	s.extraction = x
 	return s
 }
 
@@ -289,6 +295,7 @@ func (s *Tenders) Accept(ctx context.Context, id identity.Identity, key *write.K
 	if err != nil {
 		return Detail{}, false, err
 	}
+	extract := s.extraction != nil && s.extraction.Allowed(ctx, id.TenantID)
 	_, replayed, err := s.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		cur, err := s.lock(ctx, id.TenantID, tenderID)
 		if err != nil {
@@ -314,6 +321,11 @@ func (s *Tenders) Accept(ctx context.Context, id identity.Identity, key *write.K
 		}
 		if err := s.enqueue(ctx, t, lifecycle.EventAccepted, lifecycle.LifecycleEvent(t, e.Seq, nil)); err != nil {
 			return idempotency.Result{}, err
+		}
+		if extract {
+			if err := s.extraction.Ask(ctx, id.TenantID, t.ID); err != nil {
+				return idempotency.Result{}, err
+			}
 		}
 		return idempotency.Result{Status: 200, Type: resultTender, ID: t.ID}, nil
 	})

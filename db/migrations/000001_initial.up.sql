@@ -2223,6 +2223,22 @@ LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
   RETURNING t.tenant_id, t.id, t.kti_extraction_due_at, now();
 $$;
 
+-- Extraction loop, §7.2.18 step 14. Read only: Tenders whose last extraction call is older than p_age with no
+-- Key Tender Information version since and no open kti_extraction failure. A recorded failure leaves the set.
+CREATE FUNCTION claim_unanswered_extractions(p_limit int, p_age interval)
+RETURNS TABLE (tenant_id uuid, tender_id uuid, called_at timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
+  SELECT t.tenant_id, t.id, t.kti_extraction_called_at FROM tender t
+  WHERE t.kti_extraction_called_at < now() - p_age
+    AND NOT EXISTS (SELECT 1 FROM kti_version k
+                    WHERE k.tenant_id = t.tenant_id AND k.tender_id = t.id AND k.created_at > t.kti_extraction_called_at)
+    AND NOT EXISTS (SELECT 1 FROM terminal_failure f
+                    WHERE f.tenant_id = t.tenant_id AND f.tender_id = t.id AND f.operation = 'kti_extraction'
+                      AND (f.resolved_at IS NULL OR f.created_at > t.kti_extraction_called_at))
+  ORDER BY t.kti_extraction_called_at
+  LIMIT p_limit;
+$$;
+
 -- Archive expansion CronJob. Claims pending, encrypted archives by setting archive_claimed_until.
 CREATE FUNCTION claim_archive_expansions(p_limit int, p_lease interval)
 RETURNS TABLE (tenant_id uuid, document_version_id uuid)
@@ -2754,6 +2770,8 @@ ALTER FUNCTION claim_document_encryptions(int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_document_encryptions(int, interval) TO tender_loop;
 ALTER FUNCTION claim_kti_extractions(int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_kti_extractions(int, interval) TO tender_loop;
+ALTER FUNCTION claim_unanswered_extractions(int, interval) OWNER TO tender_system;
+GRANT EXECUTE ON FUNCTION claim_unanswered_extractions(int, interval) TO tender_loop;
 ALTER FUNCTION claim_archive_expansions(int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_archive_expansions(int, interval) TO tender_loop;
 ALTER FUNCTION claim_expired_handovers(int) OWNER TO tender_system;

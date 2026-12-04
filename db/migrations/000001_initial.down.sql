@@ -51,6 +51,7 @@ DROP FUNCTION IF EXISTS claim_lapse_candidates(timestamptz, timestamptz, interva
 DROP FUNCTION IF EXISTS claim_expired_handovers(int);
 DROP FUNCTION IF EXISTS claim_archive_expansions(int, interval);
 DROP FUNCTION IF EXISTS claim_kti_extractions(int, interval);
+DROP FUNCTION IF EXISTS claim_unanswered_extractions(int, interval);
 DROP FUNCTION IF EXISTS claim_document_encryptions(int, interval);
 DROP FUNCTION IF EXISTS claim_stage_engine_calls(int, interval);
 

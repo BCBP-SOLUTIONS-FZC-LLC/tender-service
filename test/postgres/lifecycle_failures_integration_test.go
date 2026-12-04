@@ -82,6 +82,13 @@ func TestTerminalFailureReplayAndDismiss(t *testing.T) {
 	_, _, err = svc.Replay(ctx, id, &write.Key{Value: "other", Fingerprint: "o"}, otherFailure, nil)
 	assert.Equal(t, "REPLAY_NOT_SUPPORTED", codeName(t, err))
 
+	pool := tenantPool(t, postgres.RoleApp)
+	svc.WithExtractions(svclc.NewExtractionTrigger(pglc.NewStore(pool), &fixedEntitlements{state: "active"}, 5*time.Minute))
+	extraction := insertFailure(t, tx, store, tenant, &tender, &tender, lifecycle.OpKTIExtraction)
+	_, _, err = svc.Replay(ctx, id, &write.Key{Value: "kti", Fingerprint: "k"}, extraction, nil)
+	require.NoError(t, err)
+	assert.NotNil(t, extractionOf(t, tender).Due, "replaying an extraction failure asks for a new extraction (§7.2.18 step 14)")
+
 	d, _, err := svc.Dismiss(ctx, id, &write.Key{Value: "dismiss", Fingerprint: "d"}, otherFailure, nil)
 	require.NoError(t, err)
 	assert.Equal(t, lifecycle.ResolutionDismissed, *d.Resolution)
@@ -91,12 +98,12 @@ func TestTerminalFailureReplayAndDismiss(t *testing.T) {
 	assert.Empty(t, open.Items, "open is the default")
 	all, err := svc.List(ctx, id, lifecycle.FailureFilter{Limit: 10, IncludeResolved: true})
 	require.NoError(t, err)
-	assert.Len(t, all.Items, 2)
+	assert.Len(t, all.Items, 3)
 
 	var entries int
 	require.NoError(t, admin(t).QueryRow(context.Background(),
 		`SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'TerminalFailureResolved'`, tender).Scan(&entries))
-	assert.Equal(t, 2, entries)
+	assert.Equal(t, 3, entries)
 }
 
 func TestTerminalFailureOfARestrictedTenderNeedsAGrant(t *testing.T) {

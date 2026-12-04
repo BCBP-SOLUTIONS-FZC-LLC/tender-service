@@ -29,6 +29,7 @@ type dashFixture struct {
 	grants *mocks.MockGrants
 	hash   map[string][]byte
 	epochs map[string][]byte
+	locks  []string
 	id     identity.Identity
 	now    time.Time
 }
@@ -71,12 +72,17 @@ func newDashFixture(t *testing.T, broad bool) *dashFixture {
 		}
 		return out
 	}).AnyTimes()
+	cache.EXPECT().Lock(gomock.Any(), gomock.Any(), 5*time.Second).DoAndReturn(func(_ context.Context, k string, _ time.Duration) bool {
+		f.locks = append(f.locks, k)
+		return len(f.locks) == 1
+	}).AnyTimes()
 	f.store.EXPECT().LiveStages(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[uuid.UUID][]lifecycle.LiveStage{}, nil).AnyTimes()
 	f.store.EXPECT().StagesOfInstances(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[uuid.UUID]lifecycle.LiveStage{}, nil).AnyTimes()
 	a := NewAccess(depts, f.grants, f.store)
 	a.now = func() time.Time { return f.now }
 	f.svc = NewDashboard(a, f.store, f.engine, cache)
 	f.svc.now = func() time.Time { return f.now }
+	f.svc.spawn = func(run func()) { run() }
 	return f
 }
 
@@ -118,7 +124,7 @@ func TestDashboardServesFreshItemsAndRebuildsStaleOnes(t *testing.T) {
 		b, _ := json.Marshal(DashboardItem{TenderID: tid, BuiltAt: f.now.Add(-age)})
 		f.hash[tid.String()] = b
 	}
-	put(fresh, 100*time.Second)
+	put(fresh, 60*time.Second)
 	put(old, 121*time.Second)
 	put(secured, 30*time.Second)
 	f.epochs[epochKey(f.id.TenantID, secured)] = []byte(strconv.FormatInt(f.now.Add(-10*time.Second).UnixMilli(), 10))
@@ -132,7 +138,34 @@ func TestDashboardServesFreshItemsAndRebuildsStaleOnes(t *testing.T) {
 	page, err := f.svc.Read(context.Background(), f.id, []uuid.UUID{fresh, old, secured})
 	require.NoError(t, err)
 	require.Len(t, page.Items, 3)
-	assert.Equal(t, f.now.Add(-100*time.Second), page.AsOf, "as_of is the oldest build time served")
+	assert.Equal(t, f.now.Add(-60*time.Second), page.AsOf, "as_of is the oldest build time served")
+	assert.Empty(t, f.locks, "no item is near its expiry")
+}
+
+func TestDashboardRefreshesAheadOfExpiry(t *testing.T) {
+	f := newDashFixture(t, true)
+	ageing := uuid.New()
+	b, _ := json.Marshal(DashboardItem{TenderID: ageing, Title: "old", BuiltAt: f.now.Add(-100 * time.Second)})
+	f.hash[ageing.String()] = b
+	f.store.EXPECT().TendersByIDs(gomock.Any(), f.id.TenantID, []uuid.UUID{ageing}).
+		Return([]lifecycle.Tender{{ID: ageing, Title: "new", State: lifecycle.StateActive}}, nil).Times(1)
+	f.engine.EXPECT().MyOpenSteps(gomock.Any(), f.id).Return([]portlc.Step{}, true, nil).Times(1)
+
+	page, err := f.svc.Read(context.Background(), f.id, []uuid.UUID{ageing})
+	require.NoError(t, err)
+	assert.Equal(t, "old", page.Items[0].Title, "an item older than 90 seconds is served")
+	var rebuilt DashboardItem
+	require.NoError(t, json.Unmarshal(f.hash[ageing.String()], &rebuilt))
+	assert.Equal(t, "new", rebuilt.Title, "and rebuilt for the next read")
+	assert.Equal(t, []string{"tnd:dashlock:" + f.id.TenantID.String() + ":" + f.id.UserID.String()}, f.locks)
+
+	_, err = f.svc.Read(context.Background(), f.id, []uuid.UUID{ageing})
+	require.NoError(t, err)
+	b, _ = json.Marshal(DashboardItem{TenderID: ageing, BuiltAt: f.now.Add(-100 * time.Second)})
+	f.hash[ageing.String()] = b
+	_, err = f.svc.Read(context.Background(), f.id, []uuid.UUID{ageing})
+	require.NoError(t, err)
+	assert.Len(t, f.locks, 2, "a held lock means another rebuild is running")
 }
 
 func TestDashboardGrantCheckFailureFailsTheRead(t *testing.T) {

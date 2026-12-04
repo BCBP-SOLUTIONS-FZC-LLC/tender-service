@@ -29,6 +29,9 @@ type ExtractionConfig struct {
 	Policy lifecycle.RetryPolicy
 }
 
+// unansweredAfter is the age at which a call with no Key Tender Information version gets a failure record (§7.2.18 step 14).
+const unansweredAfter = 30 * time.Minute
+
 // Extractions takes a person's extraction request and runs the extraction job (§7.2.18).
 type Extractions struct {
 	cfg          ExtractionConfig
@@ -120,7 +123,29 @@ func (x *Extractions) RunOnce(ctx context.Context) (int, error) {
 			})
 		}
 	}
-	return len(claims), nil
+	return len(claims), x.flagUnanswered(ctx)
+}
+
+// flagUnanswered records a failure for each call that produced no version within the bound (§7.2.18 step 14).
+func (x *Extractions) flagUnanswered(ctx context.Context) error {
+	late, err := x.requests.Unanswered(ctx, x.cfg.Batch, unansweredAfter)
+	if err != nil {
+		return err
+	}
+	for _, c := range late {
+		tender := c.TenderID
+		err := x.inTenant(ctx, c, func(ctx context.Context) error {
+			return x.failures.Record(ctx, portlc.TerminalFailure{
+				TenantID: c.TenantID, TenderID: &tender, Operation: extractionJob, SubjectID: &tender,
+				Inputs:   map[string]any{"tender_id": c.TenderID, "called_at": c.ClaimedAt.UTC().Format(time.RFC3339Nano)},
+				Attempts: 1, ErrorCode: "EXTRACTION_UNANSWERED", At: x.now(),
+			})
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (x *Extractions) process(ctx context.Context, c portlc.ExtractionClaim) error {

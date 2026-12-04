@@ -1,7 +1,7 @@
 //go:build integration
 
 // Package integration tests the adapters against real peers in containers:
-// object storage on MinIO.
+// object storage on MinIO and the cache on Valkey.
 package integration
 
 import (
@@ -24,7 +24,10 @@ const (
 	intakeBucket   = "intake"
 )
 
-var s3Client *s3.Client
+var (
+	s3Client   *s3.Client
+	valkeyAddr string
+)
 
 func TestMain(m *testing.M) {
 	os.Exit(run(m))
@@ -65,6 +68,22 @@ func run(m *testing.M) int {
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "versioning:", err)
+		return 1
+	}
+	v, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: testcontainers.ContainerRequest{
+			Image: "valkey/valkey:8-alpine", ExposedPorts: []string{"6379/tcp"},
+			WaitingFor: wait.ForLog("Ready to accept connections").WithStartupTimeout(time.Minute),
+		},
+		Started: true,
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "valkey:", err)
+		return 1
+	}
+	defer func() { _ = v.Terminate(ctx) }()
+	if valkeyAddr, err = v.PortEndpoint(ctx, "6379/tcp", ""); err != nil {
+		fmt.Fprintln(os.Stderr, "valkey endpoint:", err)
 		return 1
 	}
 	return m.Run()

@@ -28,4 +28,16 @@ type Extractions interface {
 	// it returns the failed calls so far.
 	Failed(ctx context.Context, tenantID, tenderID uuid.UUID, base, cap time.Duration) (int, error)
 	Clear(ctx context.Context, tenantID, tenderID uuid.UUID) error
+	// Unanswered lists the Tenders whose last call is older than age with no version since and no open failure.
+	Unanswered(ctx context.Context, batch int, age time.Duration) ([]ExtractionClaim, error)
+}
+
+// ExtractionTrigger asks for a coalesced extraction on behalf of an automatic trigger: accepting a Tender,
+// an indexed version, or a version deleted or moved away (§7.2.18 step 1).
+type ExtractionTrigger interface {
+	// Allowed is read before the transaction: false for a read-only or suspended tenant. A failed
+	// Entitlements read allows the request, because the extraction job checks the tenant again.
+	Allowed(ctx context.Context, tenantID uuid.UUID) bool
+	// Ask runs inside the caller's transaction with the Tender locked.
+	Ask(ctx context.Context, tenantID, tenderID uuid.UUID) error
 }
