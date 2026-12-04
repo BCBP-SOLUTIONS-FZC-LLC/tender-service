@@ -876,7 +876,7 @@ components:
           description: Minimum Risk Profile score, 0 to 100.
         approver_role:
           type: string
-          maxLength: 100
+          maxLength: 64
           description: A tenant role code. Set for a role approver.
         approver_department_id:
           type: string
@@ -1077,10 +1077,13 @@ components:
           example: '2026-12-01T09:30:00Z'
           description: When the record was sealed.
         source_versions:
-          type: object
-          additionalProperties: true
-          description: The Section content versions, or the native file version, the render was built
-            from. A change to any of them voids the Artifact.
+          type: array
+          items:
+            type: string
+            format: uuid
+            example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
+          description: Ids of the content versions, the Section content versions or the native file version,
+            the render was built from. A change to any of them voids the Artifact.
         download_url:
           type: string
           description: Path of the artifact's content route (`GET .../artifacts/{artifact_id}/content`),
@@ -2323,7 +2326,8 @@ components:
         field_key:
           type: string
           maxLength: 200
-          description: The Key Tender Information field the item relates to.
+          description: The Key Tender Information field the item relates to. The field must carry risk,
+            that is, a factor of `compliance.risk_rules` names it.
         direction:
           type: string
           enum:
@@ -2475,7 +2479,8 @@ components:
           - completed
           - none
           - failed
-          description: Whether the matching receive task was completed. Only on the create answer.
+          description: Whether the matching receive task was completed. Null until the call to the engine
+            has been made. On the create answer and on reads.
         created_at:
           type: string
           format: date-time
@@ -7403,6 +7408,11 @@ components:
             format: uuid
             example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: Ids of the deviation records.
+        notes:
+          type: array
+          items:
+            type: string
+          description: Notes on the factor's score, such as a value that could not be read as a number.
       required:
       - key
       - score
@@ -20413,13 +20423,10 @@ paths:
         - TENDER_NOT_FOUND
         '409':
         - COMPLIANCE_ITEM_STATE_INVALID
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - OPTIMISTIC_LOCK_CONFLICT
         - TENDER_CLOSED
         '415':
         - UNSUPPORTED_MEDIA_TYPE
-        '422':
-        - IDEMPOTENCY_KEY_REUSED
         '503':
         - TENDER_ACL_UNAVAILABLE
       parameters:
@@ -20482,13 +20489,10 @@ paths:
         - TENDER_NOT_FOUND
         '409':
         - COMPLIANCE_ITEM_STATE_INVALID
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - OPTIMISTIC_LOCK_CONFLICT
         - TENDER_CLOSED
         '415':
         - UNSUPPORTED_MEDIA_TYPE
-        '422':
-        - IDEMPOTENCY_KEY_REUSED
         '503':
         - TENDER_ACL_UNAVAILABLE
       parameters:

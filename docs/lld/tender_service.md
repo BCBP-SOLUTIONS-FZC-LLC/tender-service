@@ -7,7 +7,7 @@
 | Document Type | Low-Level Design (LLD) |
 | Service | Tender Service (`tender-service`) |
 | Subsystem | Tender |
-| Version | 0.8 |
+| Version | 0.9 |
 | Date | 2026-12-04 |
 | Status | First draft for review |
 | Owner | Tender team |
@@ -1605,7 +1605,7 @@ A counterparty response records a fact the counterparty supplied: what was recei
 
 1. A Tender/BD user or a Tender Admin records a response.
 2. Recording a response needs no fresh authentication and the response is not sealed as a decision, because the company did not decide it.
-3. A response is immutable.
+3. A response is immutable. The one column set after the commit is `workflow_completion`, once, from null.
 4. A response has a kind and an effect.
 
 | Kind | Effect |
@@ -2979,7 +2979,7 @@ erDiagram
 - **One bid decision.** A partial unique index allows one `bid` or `no_bid` decision per Tender that is not cancelled. The serialisable sealing transaction of a `bid` decision counts active Tenders before it commits.
 - **Approval slots.** Slots are inserted with the decision. A trigger refuses a change to a slot whose approver is set, and refuses to fill a slot of a decision that is not awaiting approval. A cancelled decision keeps its slots open. A filled slot records the approver and the authentication time of the approving call. The slot's moves use machine `decision_approval`, which the trigger derives from `approved_at`.
 - **Retry job index.** A partial index on sealed decisions with a workflow step and no completion time serves the decision step job (`decision_step`), which completes steps the engine refused.
-- **Counterparty response.** The row is immutable. Checks tie `favourable` to the kinds that carry a verdict, `award_kind`, `awarded_on` and the contract value to an award, and the requested validity end to a validity extension request. A correction names the row it supersedes in `supersedes_response_id`. A unique partial index allows one superseding response per response. An insert trigger refuses a superseding response whose Tender, kind or `favourable` value differs from the response it supersedes, so an award is never reversed.
+- **Counterparty response.** The row is immutable, except that `workflow_completion` is set once, after the commit, from null. Checks tie `favourable` to the kinds that carry a verdict, `award_kind`, `awarded_on` and the contract value to an award, and the requested validity end to a validity extension request. A correction names the row it supersedes in `supersedes_response_id`. A unique partial index allows one superseding response per response. An insert trigger refuses a superseding response whose Tender, kind or `favourable` value differs from the response it supersedes, so an award is never reversed.
 - **Competitors.** Competitors are a JSON list of organisation names and prices in clear, because the outcome record copies them and reports read them.
 - **Risk Profile.** A version is immutable and numbered per Tender. The latest version is the one with the highest number. The score is checked between 0 and 100.
 - **Read together.** A decision is read with its approval slots. An artifact is read with its Deliverable. A Tender's Submission records and responses are read in time order.
@@ -3051,7 +3051,9 @@ What went to a counterparty: kind, channel, time sent, proof of delivery and the
 | `sealed_at` | `timestamptz NOT NULL` | When the record was signed and timestamped. |
 | `source` | `text NOT NULL DEFAULT 'manual'` | manual for a record a person entered, connector_step for a record of a connector send step that the decision step job sealed. |
 
-Constraints: `CHECK (envelope IS NULL OR envelope IN ('technical', 'commercial'))`; `CHECK (source IN ('manual', 'connector_step'))`; `CHECK ((envelope IS NULL) = (submission_group_id IS NULL))`; `CHECK ((kind = 'revised_offer') = (revises_submission_id IS NOT NULL))`; `CHECK ((kind = 'vendor_package') = (package_id IS NOT NULL))`; `CHECK (kind NOT IN ('main_offer', 'revised_offer') OR proof_document_version_id IS NOT NULL)`; `CHECK (corrects_submission_id IS DISTINCT FROM id)`; `CHECK ((submission_package_id IS NULL) = (submission_package_hash IS NULL))`; `CHECK ((kind IN ('main_offer', 'revised_offer')) = (submission_package_id IS NOT NULL))`; `UNIQUE (corrects_submission_id) WHERE corrects_submission_id IS NOT NULL`.
+Constraints: `CHECK (envelope IS NULL OR envelope IN ('technical', 'commercial'))`; `CHECK (source IN ('manual', 'connector_step'))`; `CHECK ((envelope IS NULL) = (submission_group_id IS NULL))`; `CHECK ((kind = 'revised_offer') = (revises_submission_id IS NOT NULL))`; `CHECK ((kind = 'vendor_package') = (package_id IS NOT NULL))`; `CHECK (kind NOT IN ('main_offer', 'revised_offer') OR proof_document_version_id IS NOT NULL)`; `CHECK (corrects_submission_id IS DISTINCT FROM id)`; `CHECK ((submission_package_id IS NULL) = (submission_package_hash IS NULL))`; `CHECK (submission_package_id IS NULL OR kind IN ('main_offer', 'revised_offer'))`; `UNIQUE (corrects_submission_id) WHERE corrects_submission_id IS NOT NULL`.
+
+Phase 1: a main or revised offer names no submission package, because Client Packaging is phase 2 (§7.4.15 step 9). The check allows a package only on an offer kind.
 
 Indexes: `submission_record_tender_sent_idx` on `(tenant_id, tender_id, sent_at DESC, id DESC)`, ListSubmissionsByTender; `submission_record_main_offer_idx` on `(tenant_id, tender_id, sent_at)` where `kind = 'main_offer'`, GetFirstMainOfferSentAt, ListCurrentMainOfferRecords; `submission_record_vendor_package_idx` on `(tenant_id, package_id, about_document_version_id, sent_at)` where `kind = 'vendor_package'`, ListVendorIssuesForPackage, ListProposedVendorIssuesForTender, ListProposedVendorIssuesForTenant; `submission_record_tender_id_kind_sent_at_idx` on `(tender_id, kind, sent_at)`, the Tender's submissions in order; `submission_record_package_id_about_document_version_id_idx` on `(package_id, about_document_version_id)` where `kind = 'vendor_package'`, which addenda reached a package's vendors.
 
@@ -3167,7 +3169,7 @@ A fact the counterparty supplied: a reply, a qualification result, a client verd
 | `reason_category` | `text` | A Domain-defined category of the counterparty's stated reason. |
 | `competitors` | `jsonb NOT NULL DEFAULT '[]'` | Competitors and their prices where the client disclosed them: a list of name, price, currency and rank. Organisation names only. |
 | `requested_valid_until` | `date` | The new validity end a validity extension request asks for. |
-| `workflow_completion` | `text` | The outside answer to the workflow after recording: `completed`, `none` or `failed` (§7.4.18 steps 13 and 14). Null until the call has been made. |
+| `workflow_completion` | `text` | The outside answer to the workflow after recording: `completed`, `none` or `failed` (§7.4.18 steps 13 and 14). Null until the call has been made. It is the one column set after the commit, once, from null. |
 | `supersedes_response_id` | `uuid` | The response this one corrects. It has the same Tender, kind and favourable value. RESTRICT. |
 | `protected` | `text` | Transit ciphertext holding the counterparty's stated reason and the recorder's notes. NULL when there are none. |
 
@@ -3187,7 +3189,7 @@ One version of a Tender's Risk Profile and the bid/no-bid recommendation compute
 | `kti_version_id` | `uuid NOT NULL` | kti_version the score was computed from. RESTRICT. |
 | `rule_version` | `text NOT NULL` | The rule set that produced the score and recommendation. |
 | `score` | `numeric(5,2) NOT NULL` | 0 to 100. Compared with the risk thresholds of approval limits. |
-| `factors` | `jsonb NOT NULL` | One entry per factor: key, score, weight and the Key Tender Information field keys and deviation ids that drove it. |
+| `factors` | `jsonb NOT NULL` | One entry per factor: key, score, weight, the Key Tender Information field keys and deviation ids that drove it, and optional notes, a list of strings that records a value that could not be read as a number (§7.4.20 step 7). |
 | `recommend_bid` | `boolean NOT NULL` | The recommendation. Advisory. |
 | `inputs` | `jsonb NOT NULL` | What the computation read: the company position set, the deviations and the past outcomes consulted. |
 
@@ -7735,9 +7737,9 @@ The roles, standing rule and body conventions of 5.2.4 apply. Tender-level recor
 | Route and method | `POST /api/v1/tenders/:tender_id/compliance-items/:item_id/withdraw` (operation `withdrawComplianceItem`) |
 | Purpose | Remove an item from the matrix or the contract review. A new Risk Profile version is computed. |
 | Who may call it | Tender/BD user or Tender Admin (a Tender Admin may do everything a Tender/BD user may). Standing on the Tender. On a restricted Tender: a grant at edit level or above. |
-| Request | Path: `tender_id` uuid, `item_id` uuid. Body `ComplianceItemToggle` (* required): `record_version`* (int). |
+| Request | Path: `tender_id` uuid, `item_id` uuid. Body `VersionedRequest` (* required): `record_version`* (int). |
 | Response | `200` `ComplianceItem`: `id`*, `tender_id`*, `from_contract_review`*, `field_key`, `package_id`, `statement`*, `position_result`, `handling`, `section_id`, `clarification_item_id`, `requirement`*, `company_statement`, `qualification_wording`, `recorded_by_user_id`*, `withdrawn_at`, `withdrawn_by_user_id`, `record_version`*, `updated_at`*. |
-| Errors | `COMPLIANCE_ITEM_NOT_FOUND` 404; `COMPLIANCE_ITEM_STATE_INVALID` 409; `OPTIMISTIC_LOCK_CONFLICT` 409; `TENDER_CLOSED` 409; `VALIDATION_FAILED` 400; `UNSUPPORTED_MEDIA_TYPE` 415; `ROLE_INSUFFICIENT` 403; `GRANT_LEVEL_INSUFFICIENT` 403; `TENDER_NOT_FOUND` 404; `TENDER_ACL_UNAVAILABLE` 503; `IDEMPOTENCY_KEY_IN_FLIGHT` 409; `IDEMPOTENCY_KEY_REUSED` 422 |
+| Errors | `COMPLIANCE_ITEM_NOT_FOUND` 404; `COMPLIANCE_ITEM_STATE_INVALID` 409; `OPTIMISTIC_LOCK_CONFLICT` 409; `TENDER_CLOSED` 409; `VALIDATION_FAILED` 400; `UNSUPPORTED_MEDIA_TYPE` 415; `ROLE_INSUFFICIENT` 403; `GRANT_LEVEL_INSUFFICIENT` 403; `TENDER_NOT_FOUND` 404; `TENDER_ACL_UNAVAILABLE` 503 |
 | Idempotency and concurrency | `record_version` required. |
 | Fresh authentication | Not required. |
 | Evidence and events | `ComplianceItemWithdrawn`, `RiskProfileComputed`. Events: `TenderRecommendationReady`. |
@@ -7751,9 +7753,9 @@ The roles, standing rule and body conventions of 5.2.4 apply. Tender-level recor
 | Route and method | `POST /api/v1/tenders/:tender_id/compliance-items/:item_id/restore` (operation `restoreComplianceItem`) |
 | Purpose | Undo a withdrawal. A new Risk Profile version is computed. |
 | Who may call it | Tender/BD user or Tender Admin (a Tender Admin may do everything a Tender/BD user may). Standing on the Tender. On a restricted Tender: a grant at edit level or above. |
-| Request | Path: `tender_id` uuid, `item_id` uuid. Body `ComplianceItemToggle` (* required): `record_version`* (int). |
+| Request | Path: `tender_id` uuid, `item_id` uuid. Body `VersionedRequest` (* required): `record_version`* (int). |
 | Response | `200` `ComplianceItem`: `id`*, `tender_id`*, `from_contract_review`*, `field_key`, `package_id`, `statement`*, `position_result`, `handling`, `section_id`, `clarification_item_id`, `requirement`*, `company_statement`, `qualification_wording`, `recorded_by_user_id`*, `withdrawn_at`, `withdrawn_by_user_id`, `record_version`*, `updated_at`*. |
-| Errors | `COMPLIANCE_ITEM_NOT_FOUND` 404; `COMPLIANCE_ITEM_STATE_INVALID` 409; `OPTIMISTIC_LOCK_CONFLICT` 409; `TENDER_CLOSED` 409; `VALIDATION_FAILED` 400; `UNSUPPORTED_MEDIA_TYPE` 415; `ROLE_INSUFFICIENT` 403; `GRANT_LEVEL_INSUFFICIENT` 403; `TENDER_NOT_FOUND` 404; `TENDER_ACL_UNAVAILABLE` 503; `IDEMPOTENCY_KEY_IN_FLIGHT` 409; `IDEMPOTENCY_KEY_REUSED` 422 |
+| Errors | `COMPLIANCE_ITEM_NOT_FOUND` 404; `COMPLIANCE_ITEM_STATE_INVALID` 409; `OPTIMISTIC_LOCK_CONFLICT` 409; `TENDER_CLOSED` 409; `VALIDATION_FAILED` 400; `UNSUPPORTED_MEDIA_TYPE` 415; `ROLE_INSUFFICIENT` 403; `GRANT_LEVEL_INSUFFICIENT` 403; `TENDER_NOT_FOUND` 404; `TENDER_ACL_UNAVAILABLE` 503 |
 | Idempotency and concurrency | `record_version` required. |
 | Fresh authentication | Not required. |
 | Evidence and events | `ComplianceItemRestored`, `RiskProfileComputed`. Events: `TenderRecommendationReady`. |
@@ -10104,7 +10106,7 @@ Each entry type has a closed payload that forbids unknown fields. A field named 
 
 | Entry type | Payload fields | Text in the entry-text row of §3.9 |
 | :--- | :--- | :--- |
-| `DeliverableMoved` | `deliverable_id`, `from_state`, `to_state`, `cause` (`first_content`, `prepare_completed`, `review_completed`, `approved_without_tier`, `returned`, `forced_back`, `reopened`, `abandoned`, `profile_moved`, `created`, `new_round`, `stage_ended`), `section_ids` (the Sections the move changed, at most 200), `reason_hash` (when a reason exists) | The reason |
+| `DeliverableMoved` | `deliverable_id`, `from_state`, `to_state`, `cause` (`first_content`, `prepare_completed`, `review_completed`, `approved_without_tier`, `approved`, `returned`, `forced_back`, `reopened`, `abandoned`, `profile_moved`, `created`, `new_round`, `stage_ended`), `section_ids` (the Sections the move changed, at most 200), `reason_hash` (when a reason exists) | The reason |
 | `DeliverableProfileMoved` | `deliverable_id`, `from_profile_version`, `to_profile_version`, `moves[]` (`section_id`, `action`, `from_state`, `to_state`, `tier_reached`), `reason_hash` | The reason |
 | `ContentSubmitted` | Every column of the `content_version` row, the Section's state and tier reached after the write, and the draft's `record_version` when the text came from a draft | None |
 | `ReviewRecorded` | Every column of the `review_outcome` row, `comment_ids[]`, the Section's state and tier reached after the write | None |
@@ -10524,7 +10526,7 @@ Checks, in this order:
 6. A `main_offer` needs at least one sealed artifact of the compiled-offer Deliverable among the included artifacts, otherwise `409 OFFER_NOT_APPROVED`. A `revised_offer` needs one sealed after the latest sealed `revised_offer` decision with outcome `make`.
 7. A `revised_offer` names the current `main_offer` or `revised_offer` record it revises, otherwise `422 SUBMISSION_REFERENCE_INVALID`.
 8. Every included artifact is a sealed artifact of a Deliverable of this Tender.
-9. A `main_offer` or `revised_offer` names its submission package, otherwise `422 SUBMISSION_PACKAGE_REQUIRED`. The package is on this Tender and in `assembled`, otherwise `409 SUBMISSION_PACKAGE_NOT_READY`. Its kind, envelope and artifacts equal the record's, otherwise `422 SUBMISSION_PACKAGE_MISMATCH`. A failed check answers `409 SUBMISSION_PACKAGE_CHECKS_FAILED`.
+9. A `main_offer` or `revised_offer` names its submission package, otherwise `422 SUBMISSION_PACKAGE_REQUIRED`. Phase 1: a `main_offer` or `revised_offer` names no submission package, because Client Packaging is phase 2, and a request that names a Package or a submission package answers `422 SUBMISSION_REFERENCE_INVALID`. The package is on this Tender and in `assembled`, otherwise `409 SUBMISSION_PACKAGE_NOT_READY`. Its kind, envelope and artifacts equal the record's, otherwise `422 SUBMISSION_PACKAGE_MISMATCH`. A failed check answers `409 SUBMISSION_PACKAGE_CHECKS_FAILED`.
 10. A `vendor_package` names a Package of this Tender in an open state, and names invitations of the Package's current round in status `invited` or `acknowledged`, otherwise `422 SUBMISSION_REFERENCE_INVALID`. The Package needs an offer due date, otherwise `422 OFFER_DUE_DATE_REQUIRED`. A document named in `about_document_version_id` is a proposed pair for that Package, otherwise `409 ISSUE_NOT_PROPOSED`.
 11. The envelope and the submission group are both present or both absent. A Tender is in two-envelope mode when its latest Key Tender Information version holds the field `submission_envelopes` with value `two` and outcome found. A missing field or another value means single-envelope. A Tender in two-envelope mode takes `main_offer` records that carry an envelope and a group, and each envelope appears once per group among current records. Another combination answers `422 ENVELOPE_INVALID`.
 12. A `clarification` names register items of this Tender in state `drafted`.
@@ -10542,7 +10544,7 @@ Writes, in one transaction at read committed isolation, after locking the Tender
 18. For `clarification` move the named register items from `drafted` to `issued` through the authoring module and set their issuing record.
 19. For `vendor_package` set `issued_submission_id` on the named invitations. When the record names no addendum, move the Package `drafting` to `issued`.
 20. Mark `cited` on the proof document, the attachments and the addendum. Set object lock on the package archive and its converted files until `ARTIFACT_LOCK_YEARS` after `sent_at`. A `client_letter` record that names a document version with role `addendum` marks its `addendum_acknowledged` returnable supplied through the documents module (§2.8.1).
-21. Append `SubmissionRecorded`. Enqueue `TenderSubmissionIssued` and the lifecycle event of any move. Complete the idempotency row.
+21. Append `SubmissionRecorded`. Enqueue `TenderSubmissionIssued` and the lifecycle event of any move. The `TenderMoved` and `StageMoved` entries of steps 16 and 17 carry cause `submission` and the fields `submission_id` and `submission_kind`. Complete the idempotency row.
 
 Result and failures:
 
@@ -10600,7 +10602,7 @@ Writes, in one transaction after locking the Tender row. The handler encrypts th
 8. A favourable `award` of any kind moves the Tender Submitted to Won, moves the `post_bid_award` Stage to `awarded` and writes the outcome record of 7.6.12. When the Tender is already Won, nothing moves.
 9. An unfavourable `award` moves the Tender to Lost, the Stage to `not_awarded` and writes the outcome record.
 10. A favourable `award` with kind `letter_of_award`, where no earlier current award response of that kind exists, creates the post-award security records and marks the bid bonds for release as 7.6.6 states.
-11. Append `CounterpartyResponseRecorded`. Enqueue `TenderSubmissionResponseReceived`, and the lifecycle event of any move. Complete the idempotency row.
+11. Append `CounterpartyResponseRecorded`. Enqueue `TenderSubmissionResponseReceived`, and the lifecycle event of any move. The `TenderMoved` and `StageMoved` entries of steps 7 to 9 carry cause `counterparty_response` and the fields `response_id` and `response_kind`. Complete the idempotency row.
 
 After the commit:
 
@@ -10638,7 +10640,7 @@ The computation runs from four triggers: a Key Tender Information version stored
 9. The recommendation is to bid when the score is at or below the rule version's bid threshold.
 10. In the transaction, the handler inserts the version with the next number, its factors, the recommendation and its inputs with the signature, appends `RiskProfileComputed`, and enqueues `TenderRecommendationReady`.
 11. A version is never updated. A Risk Profile version records the Key Tender Information version it read and the rule version that produced it.
-12. The step that stores a Key Tender Information version calls the computation after its own commit. A deviation write calls it inside its own transaction. A change of the contract positions is picked up by the risk reconciler's next run, because the positions are part of every input signature.
+12. The step that stores a Key Tender Information version, a deviation write and a change of a risk-bearing Key Tender Information field (a field that a factor of `compliance.risk_rules` names) call the computation after their own transaction commits, because the computation makes peer calls to the Domain Profile Service and the platform key service. A failed call leaves the Tender to the risk reconciler. A change of the contract positions is picked up by the risk reconciler's next run, because the positions are part of every input signature.
 13. The risk reconciler (`risk_reconciler`) runs every 5 minutes. It claims, through the job claim function, every Assessing Tender with its tenant, and runs steps 2 to 10 under the loop role `tender_loop` with that tenant set (§10.9) for each Tender whose latest Key Tender Information version or inputs differ.
 14. The latest version's score is the risk score that approval limits compare against.
 
@@ -11015,7 +11017,7 @@ Routes under `.../compliance-items`. Read paths 4.6.6.
 7. The withdraw route sets `withdrawn_at` and the person. The restore route clears both. Each takes `record_version`.
 8. A withdrawn item is left out of the compliance matrix, the deviations schedule and the inputs of the bid or no-bid decision. A withdrawn item with handling `clarify` leaves its Clarification Register item as it is.
 9. A withdrawal appends `ComplianceItemWithdrawn` and a restore appends `ComplianceItemRestored`.
-10. A contract-review deviation or an item that states a deviation, when recorded, changed, withdrawn or restored on an Assessing Tender, runs the Risk Profile computation of 7.4.20 in the same transaction.
+10. A contract-review deviation or an item that states a deviation, when recorded, changed, withdrawn or restored on an Assessing Tender, runs the Risk Profile computation of 7.4.20 after the write's transaction commits, because the computation makes peer calls to the Domain Profile Service and the platform key service. A failed computation leaves the Tender to the risk reconciler.
 11. A Risk Profile version computed earlier keeps citing the item by id.
 12. A compliance item is never deleted. It is purged with the Tender.
 
@@ -11176,7 +11178,7 @@ Every write belongs to one class. The class fixes the order of peer calls, the t
 | Start of an Automation run | Run in Starting (§7.3.17) | Yes | Reconciliation job, with the run id as `Idempotency-Key` (§7.3.26) | Start window of 10 minutes | Run ends as start_failed |
 | Outline release when `auto_release_outline` is true | Run row | Yes, in the `OutlineReady` handler | Reconciliation job (§7.3.26) | None | None |
 | Cancellation of live runs of a closed Tender or abandoned Deliverable | Tender or Deliverable state | No | Reconciliation job | None | None |
-| Risk Profile after a new Key Tender Information version | Key Tender Information version (§7.4.20) | Yes, its own transaction | Risk reconciler every 5 minutes | None | None |
+| Risk Profile after a new Key Tender Information version, a deviation write or a change of a risk-bearing key field | The version or the write (§7.4.20) | Yes, its own transaction | Risk reconciler every 5 minutes | None | None |
 | Seal of a connector Submission record | The handler's inbox transaction inserts an idempotency row of result type `connector_submission`, keyed by the task id and leased, holding the record's fields as transit ciphertext in `pending_protected` (§7.4.17) | No | Decision step job (`decision_step`) every minute: it seals the record, inserts the Submission record with source `connector_step`, appends `SubmissionRecorded` and clears `pending_protected` in one transaction | 24 attempts at one-minute intervals. The pruning job keeps the row until the record exists | `connector_submission_record` |
 | Deletion of a duplicate upload's object | Version linked to the live original (§7.2.2) | Yes | None. The object stays until a purge | One attempt | None |
 | Cache deletion and dashboard security epoch | The write | Yes | None. The key's time to live heals it | One attempt | None |
@@ -11403,7 +11405,7 @@ The timeout of every peer call is in the one table of §16.1.2, and its retry ru
 1. Every mutable table carries `record_version`, which a `BEFORE UPDATE` trigger raises by one when the row changed (§3.2).
 2. A write names the `record_version` it read. The statement matches on the id and the version, and a statement that matches no row answers `409 OPTIMISTIC_LOCK_CONFLICT` with `current_record_version`.
 3. A write whose conflict has a narrower meaning answers that code instead: `KEY_FIELD_REVISION_CONFLICT` for one Key Tender Information field, `ROLE_VERSION_CONFLICT` for a document role, `OUTLINE_VERSION_STALE` for an outline, `KEY_VERSION_SUPERSEDED` for a superseded Key Tender Information version.
-4. Append-only and immutable tables carry no `record_version` and are never updated.
+4. Append-only and immutable tables carry no `record_version` and are never updated. The one exception is `counterparty_response`, whose `workflow_completion` is set once, from null (§7.4.18 step 13).
 5. A sealed decision accepts two writes only: its step completion time and the redaction marker of an erasure (§7.4.3).
 6. A decision approval checks `record_version` and then re-checks the open slot count inside the transaction. A count that changed since signing rolls back and repeats from the checks, at most three times, then answers `409 OPTIMISTIC_LOCK_CONFLICT` (§7.4.6).
 7. The Workflow Engine's own `record_version` of an instance or a task is read just before each engine action and sent with it. It is never cached and never stored as authority.
@@ -15177,3 +15179,4 @@ Each item is an answer the design needs from another team, or Workflow Engine wo
 | 0.6 | 4 December 2026 | The service is Go 1.27 (§1, §17). An artifact seal pins the current sealing key version, embeds its certificate chain read from the OpenBao KV path `SEALING_CHAIN_PATH_TEMPLATE`, and carries the approver's facts in the signature dictionary (§7.4.13 step 13, §16.16, §17.7). A signature link off the object-storage host answers `502 SIGNATURE_INTEGRITY_FAILED` and a failed image fetch `503 USER_PROFILE_UNAVAILABLE` (§16.5). Open item B7 adds the chain path and the certificate's document-signing key usage. |
 | 0.7 | 4 December 2026 | `WaitingDecision.kind` in the OpenAPI file lists every decision kind, because a profile approval entry can make a slot on any kind (§7.4.2 step 14, §7.4.8); it listed only the three kinds approval limits consult. |
 | 0.8 | 4 December 2026 | An artifact's bytes are served by a new phase 1 route `GET .../artifacts/:artifact_id/content` (§5.2.4.2.6); `download_url` names it and `download_expires_at` is null (§5.2.4.2.2, §7.4.11). Sealed artifacts and Submission records are locked in compliance mode. The Domain Profile gains `intake_flow.response_nodes`, which the outside answer of a counterparty response uses with the engine's node-complete route; `counterparty_response` gains `workflow_completion` (§3, §7.4.18, §16.12). §7.4.20 step 7 states a provisional scoring rule. A change of the contract positions is picked up by the risk reconciler, not recomputed at once (§5.2.6.7.6). Phase 1 renders with the built-in plain template only. |
+| 0.9 | 4 December 2026 | A Risk Profile computation runs after the transaction of a deviation write, of a Key Tender Information version and of a risk-bearing key field change commits, and a failure leaves the Tender to the risk reconciler (§7.4.20 step 12, §7.6.10 step 10, §8.5). The Compliance item withdraw and return cards take `VersionedRequest` and list no idempotency errors (§5.2.6.4.5, §5.2.6.4.6). `workflow_completion` is the one column of `counterparty_response` set after the commit, once, from null (§3, §10.1 rule 4, §7.4.18). The `DeliverableMoved` entry gains cause `approved` (§7.3.27). The `TenderMoved` and `StageMoved` entries gain causes `counterparty_response` and `submission` (§7.4.15, §7.4.18). A Risk Profile factor gains optional `notes`. A phase 1 `main_offer` or `revised_offer` names no submission package, and the `submission_record` check allows a package only on an offer kind (§3, §7.4.15 step 9). The OpenAPI file corrects `approver_role` to 64 characters, describes `ContractPosition.field_key`, types `Artifact.source_versions` as a list of ids and adds `RiskFactor.notes`. |
