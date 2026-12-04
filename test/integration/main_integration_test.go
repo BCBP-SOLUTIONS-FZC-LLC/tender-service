@@ -22,6 +22,7 @@ import (
 const (
 	documentBucket = "documents"
 	intakeBucket   = "intake"
+	artifactBucket = "artifacts"
 )
 
 var (
@@ -62,6 +63,10 @@ func run(m *testing.M) int {
 			fmt.Fprintln(os.Stderr, "bucket:", err)
 			return 1
 		}
+	}
+	if _, err := s3Client.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(artifactBucket), ObjectLockEnabledForBucket: aws.Bool(true)}); err != nil {
+		fmt.Fprintln(os.Stderr, "artifact bucket:", err)
+		return 1
 	}
 	_, err = s3Client.PutBucketVersioning(ctx, &s3.PutBucketVersioningInput{
 		Bucket: aws.String(documentBucket), VersioningConfiguration: &types.VersioningConfiguration{Status: types.BucketVersioningStatusEnabled},

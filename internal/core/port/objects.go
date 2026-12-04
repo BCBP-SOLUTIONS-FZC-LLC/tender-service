@@ -34,3 +34,22 @@ type ObjectStore interface {
 	UploadPart(ctx context.Context, key, uploadID string, part int32, body []byte) error
 	CompleteUpload(ctx context.Context, key, uploadID string) (versionID string, err error)
 }
+
+// ErrObjectExists is a conditional put that found an object under the key.
+var ErrObjectExists = errors.New("object exists")
+
+// SealedInfo is what the durability check reads of a sealed object (LLD §7.4.14 step 10).
+type SealedInfo struct {
+	SHA256      string // base64, as S3 reports the checksum
+	RetainUntil time.Time
+	Compliance  bool
+	Metadata    map[string]string
+}
+
+// SealedObjects is the artifact bucket of sealed artifacts and Submission records: a put that refuses an existing
+// object and locks the new one in compliance mode until retainUntil (LLD §7.4.13 step 14, §7.4.15 step 14).
+type SealedObjects interface {
+	PutSealed(ctx context.Context, key string, body []byte, retainUntil time.Time, metadata map[string]string) error
+	GetSealed(ctx context.Context, key string) ([]byte, map[string]string, error)
+	HeadSealed(ctx context.Context, key string) (SealedInfo, error)
+}

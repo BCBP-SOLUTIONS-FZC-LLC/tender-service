@@ -205,3 +205,72 @@ func (mr *MockObjectStoreMockRecorder) UploadPart(ctx, key, uploadID, part, body
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UploadPart", reflect.TypeOf((*MockObjectStore)(nil).UploadPart), ctx, key, uploadID, part, body)
 }
+
+// MockSealedObjects is a mock of SealedObjects interface.
+type MockSealedObjects struct {
+	ctrl     *gomock.Controller
+	recorder *MockSealedObjectsMockRecorder
+	isgomock struct{}
+}
+
+// MockSealedObjectsMockRecorder is the mock recorder for MockSealedObjects.
+type MockSealedObjectsMockRecorder struct {
+	mock *MockSealedObjects
+}
+
+// NewMockSealedObjects creates a new mock instance.
+func NewMockSealedObjects(ctrl *gomock.Controller) *MockSealedObjects {
+	mock := &MockSealedObjects{ctrl: ctrl}
+	mock.recorder = &MockSealedObjectsMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockSealedObjects) EXPECT() *MockSealedObjectsMockRecorder {
+	return m.recorder
+}
+
+// GetSealed mocks base method.
+func (m *MockSealedObjects) GetSealed(ctx context.Context, key string) ([]byte, map[string]string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetSealed", ctx, key)
+	ret0, _ := ret[0].([]byte)
+	ret1, _ := ret[1].(map[string]string)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// GetSealed indicates an expected call of GetSealed.
+func (mr *MockSealedObjectsMockRecorder) GetSealed(ctx, key any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetSealed", reflect.TypeOf((*MockSealedObjects)(nil).GetSealed), ctx, key)
+}
+
+// HeadSealed mocks base method.
+func (m *MockSealedObjects) HeadSealed(ctx context.Context, key string) (port.SealedInfo, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "HeadSealed", ctx, key)
+	ret0, _ := ret[0].(port.SealedInfo)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// HeadSealed indicates an expected call of HeadSealed.
+func (mr *MockSealedObjectsMockRecorder) HeadSealed(ctx, key any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HeadSealed", reflect.TypeOf((*MockSealedObjects)(nil).HeadSealed), ctx, key)
+}
+
+// PutSealed mocks base method.
+func (m *MockSealedObjects) PutSealed(ctx context.Context, key string, body []byte, retainUntil time.Time, metadata map[string]string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PutSealed", ctx, key, body, retainUntil, metadata)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// PutSealed indicates an expected call of PutSealed.
+func (mr *MockSealedObjectsMockRecorder) PutSealed(ctx, key, body, retainUntil, metadata any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PutSealed", reflect.TypeOf((*MockSealedObjects)(nil).PutSealed), ctx, key, body, retainUntil, metadata)
+}
