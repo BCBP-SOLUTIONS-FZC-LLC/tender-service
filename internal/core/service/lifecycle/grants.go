@@ -98,9 +98,14 @@ func (s *Grants) Grant(ctx context.Context, id identity.Identity, key *write.Key
 	if err != nil {
 		return lifecycle.AccessGrant{}, false, err
 	}
+	protected, err := s.sealRequest(ctx, id, requestOf(kindGrant, tenderID, id, g))
+	if err != nil {
+		return lifecycle.AccessGrant{}, false, err
+	}
 	var minted lifecycle.AccessGrant
 	_, replayed, err := s.writes.Remote(ctx, id.TenantID, key, write.Remote{
-		Lease: s.lease,
+		Lease:   s.lease,
+		Pending: &write.Pending{Type: resultGrant, ID: g.UserID, Protected: protected},
 		Claimed: func(ctx context.Context) error {
 			if err := lockTender(ctx, s.store, id.TenantID, tenderID); err != nil {
 				return err

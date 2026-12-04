@@ -10,6 +10,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/engine"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/extraction"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
@@ -17,6 +18,7 @@ import (
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/tenderacl"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -129,10 +131,21 @@ func approvalReconciler(ctx context.Context, cfg *config.Config, m port.Metrics,
 		Sealed: sealed, Crypto: storage.Transit(cfg), Evidence: evidence, Outbox: postgres.NewOutbox(), Idempotency: pgidem.NewStore(),
 	})
 	keys := pgidem.NewStore()
+	password, err := cfg.Cache.PasswordFile.Read()
+	if err != nil {
+		return 0, err
+	}
+	cache := valkey.New(valkey.Dial(cfg.Cache.Addr, password), cfg.Cache.Timeout)
+	acl := cfg.Peers["TENDER_ACL"]
+	grants := svclc.NewGrants(svclc.GrantDeps{
+		Store: lcStore, ACL: tenderacl.New(peer.New("tender_acl", acl.BaseURL, nil), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE")),
+		Engine: client, Writes: write.NewRunner(tx, keys), Tx: tx, Evidence: evidence, Outbox: postgres.NewOutbox(), Cache: cache,
+		Crypto: storage.Transit(cfg), Log: log, Lease: approvalLease,
+	})
 	// The quarantine repair only deletes a row, so it takes neither the ingestion client nor the profile.
 	roles := svcdoc.NewRoles(tx, gate, pgdoc.NewStore(pool), nil, nil, evidence, postgres.NewOutbox(), write.NewRunner(tx, keys), approvalLease)
 	res, err := write.NewSweep(pgidem.NewClaims(pool)).Repair(artifacts, svcseal.ResultArtifactApproval).
-		Repair(roles, svcdoc.ResultQuarantineRetry).Run(ctx, sealingBatch(cfg, approvalBatch), approvalLease)
+		Repair(roles, svcdoc.ResultQuarantineRetry).Repair(grants, svclc.ResultAccessGrant).Run(ctx, sealingBatch(cfg, approvalBatch), approvalLease)
 	log.Info("approval reconciler finished", map[string]any{
 		"job": "approval_reconciler", "repaired": res.Repaired, "released": res.Released, "left": res.Left, "unhandled": res.Unhandled,
 	})

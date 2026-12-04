@@ -148,6 +148,8 @@ type Remote struct {
 type Pending struct {
 	Type string
 	ID   uuid.UUID
+	// Protected is the request a repair needs, encrypted before the claim transaction because encryption calls a peer.
+	Protected string
 }
 
 // Release deletes a key that has no result, in a transaction of its tenant, so a retry with it runs from the start. A
@@ -155,6 +157,54 @@ type Pending struct {
 func (r *Runner) Release(ctx context.Context, tenantID uuid.UUID, key string) error {
 	return r.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error { return r.keys.Release(ctx, tenantID, key) })
 }
+
+// Pending reads a stale row with the request its claim stored, or nil when the row is gone.
+func (r *Runner) Pending(ctx context.Context, tenantID uuid.UUID, key string) (*idempotency.Record, error) {
+	var rec *idempotency.Record
+	err := r.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		var err error
+		rec, err = r.keys.Lookup(ctx, tenantID, key)
+		return err
+	})
+	return rec, err
+}
+
+// Repair runs a stale row's effect and completes the row in one transaction, after locking the row. An effect that
+// answers no result deletes the row instead, so a retry runs from the start. It answers false when another writer
+// completed the row or deleted it first (§8.6 rule 3).
+func (r *Runner) Repair(ctx context.Context, tenantID uuid.UUID, key, fingerprint string,
+	effect func(ctx context.Context) (*idempotency.Result, error),
+) (bool, error) {
+	done := true
+	err := r.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		locked, err := r.keys.Claim(ctx, tenantID, key, fingerprint, nil)
+		if err != nil {
+			return err
+		}
+		switch {
+		case locked == nil:
+			return errRowGone
+		case locked.Result != nil:
+			done = false
+			return nil
+		}
+		res, err := effect(ctx)
+		if err != nil {
+			return err
+		}
+		if res == nil {
+			return r.keys.Release(ctx, tenantID, key)
+		}
+		return r.keys.Complete(ctx, tenantID, key, *res)
+	})
+	if errors.Is(err, errRowGone) {
+		return false, nil
+	}
+	return done && err == nil, err
+}
+
+// errRowGone rolls back the insert a claim of a deleted row made.
+var errRowGone = errors.New("the idempotency row is gone")
 
 func (r *Runner) Remote(ctx context.Context, tenantID uuid.UUID, key *Key, op Remote) (res idempotency.Result, replayed bool, err error) {
 	repeat := false
@@ -170,6 +220,11 @@ func (r *Runner) Remote(ctx context.Context, tenantID uuid.UUID, key *Key, op Re
 			if op.Pending != nil {
 				if err := r.keys.SetPending(ctx, tenantID, key.Value, op.Pending.Type, op.Pending.ID); err != nil {
 					return err
+				}
+				if op.Pending.Protected != "" {
+					if err := r.keys.SetPendingRequest(ctx, tenantID, key.Value, op.Pending.Protected); err != nil {
+						return err
+					}
 				}
 			}
 			if op.Claimed != nil {

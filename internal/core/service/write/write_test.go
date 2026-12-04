@@ -296,6 +296,91 @@ func TestRemoteNamesThePendingRowOfANewKey(t *testing.T) {
 	assert.Error(t, err, "a row that cannot be named fails the claim")
 }
 
+func TestRemoteStoresThePendingRequest(t *testing.T) {
+	tenant, row := uuid.New(), uuid.New()
+	key := &Key{Value: "k", Fingerprint: "fp"}
+	op := Remote{
+		Lease:   time.Minute,
+		Pending: &Pending{Type: "access_grant", ID: row, Protected: "vault:v1:x"},
+		Call:    func(context.Context, bool) error { return nil },
+		Effect:  func(context.Context) (idempotency.Result, error) { return idempotency.Result{Status: 201}, nil },
+	}
+	r, keys := runner(t)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(nil, nil)
+	keys.EXPECT().SetPending(gomock.Any(), tenant, "k", "access_grant", row).Return(nil)
+	keys.EXPECT().SetPendingRequest(gomock.Any(), tenant, "k", "vault:v1:x").Return(nil)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(&idempotency.Record{Fingerprint: "fp"}, nil)
+	keys.EXPECT().Complete(gomock.Any(), tenant, "k", gomock.Any()).Return(nil)
+	_, _, err := r.Remote(context.Background(), tenant, key, op)
+	require.NoError(t, err)
+
+	r, keys = runner(t)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", gomock.Any()).Return(nil, nil)
+	keys.EXPECT().SetPending(gomock.Any(), tenant, "k", "access_grant", row).Return(nil)
+	keys.EXPECT().SetPendingRequest(gomock.Any(), tenant, "k", "vault:v1:x").Return(errors.New("boom"))
+	_, _, err = r.Remote(context.Background(), tenant, key, op)
+	assert.Error(t, err, "a request that cannot be stored fails the claim")
+}
+
+func repairRunner(t *testing.T) (*Runner, *mocks.MockIdempotencyStore) {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	tx := mocks.NewMockTransactor(ctrl)
+	tx.EXPECT().RunInTenantTx(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	keys := mocks.NewMockIdempotencyStore(ctrl)
+	return NewRunner(tx, keys), keys
+}
+
+func TestPendingReadsTheStaleRow(t *testing.T) {
+	tenant := uuid.New()
+	r, keys := repairRunner(t)
+	keys.EXPECT().Lookup(gomock.Any(), tenant, "k").Return(&idempotency.Record{Fingerprint: "fp", Pending: "vault:v1:x"}, nil)
+	rec, err := r.Pending(context.Background(), tenant, "k")
+	require.NoError(t, err)
+	assert.Equal(t, "vault:v1:x", rec.Pending)
+}
+
+func TestRepair(t *testing.T) {
+	tenant := uuid.New()
+	ctx := context.Background()
+	done := idempotency.Result{Status: 201, Type: "access_grant"}
+	effect := func(res *idempotency.Result, err error) func(context.Context) (*idempotency.Result, error) {
+		return func(context.Context) (*idempotency.Result, error) { return res, err }
+	}
+
+	r, keys := repairRunner(t)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", nil).Return(&idempotency.Record{Fingerprint: "fp"}, nil)
+	keys.EXPECT().Complete(gomock.Any(), tenant, "k", done).Return(nil)
+	ok, err := r.Repair(ctx, tenant, "k", "fp", effect(&done, nil))
+	require.NoError(t, err)
+	assert.True(t, ok, "the effect runs and the row completes")
+
+	r, keys = repairRunner(t)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", nil).Return(&idempotency.Record{Fingerprint: "fp"}, nil)
+	keys.EXPECT().Release(gomock.Any(), tenant, "k").Return(nil)
+	ok, err = r.Repair(ctx, tenant, "k", "fp", effect(nil, nil))
+	require.NoError(t, err)
+	assert.True(t, ok, "an effect with no result releases the row")
+
+	r, keys = repairRunner(t)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", nil).Return(&idempotency.Record{Fingerprint: "fp", Result: &done}, nil)
+	ok, err = r.Repair(ctx, tenant, "k", "fp", effect(&done, errors.New("not called")))
+	require.NoError(t, err)
+	assert.False(t, ok, "a completed row ends the case (§8.6 rule 3)")
+
+	r, keys = repairRunner(t)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", nil).Return(nil, nil)
+	ok, err = r.Repair(ctx, tenant, "k", "fp", effect(&done, nil))
+	require.NoError(t, err)
+	assert.False(t, ok, "a deleted row is not recreated")
+
+	r, keys = repairRunner(t)
+	keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", nil).Return(&idempotency.Record{Fingerprint: "fp"}, nil)
+	_, err = r.Repair(ctx, tenant, "k", "fp", effect(nil, errors.New("boom")))
+	assert.Error(t, err)
+}
+
 func TestRelease(t *testing.T) {
 	tenant := uuid.New()
 	ctrl := gomock.NewController(t)

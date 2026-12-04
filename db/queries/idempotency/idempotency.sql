@@ -12,14 +12,14 @@ ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
 RETURNING idempotency_key;
 
 -- name: GetIdempotencyKeyForUpdate :one
-SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version
+SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version, pending_protected
 FROM idempotency_key
 WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key)
 FOR UPDATE;
 
 -- name: GetIdempotencyKey :one
 -- A keyed request reads its key before its checks, so a completed key replays whatever state the checks would see.
-SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version
+SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version, pending_protected
 FROM idempotency_key
 WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key);
 
@@ -41,6 +41,11 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency
 -- A call-then-commit request names the row it acts on at its claim, so a reconciler can find the request when it dies
 -- after its peer call (§7.4.13 step 4).
 UPDATE idempotency_key SET result_type = sqlc.arg(result_type), result_id = sqlc.arg(result_id)
+WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key) AND response_status IS NULL;
+
+-- name: SetIdempotencyKeyPendingRequest :exec
+-- The request a repair needs, encrypted by the caller before the claim transaction (§8.6).
+UPDATE idempotency_key SET pending_protected = sqlc.arg(pending_protected)
 WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key) AND response_status IS NULL;
 
 -- name: ReleaseIdempotencyKey :exec
