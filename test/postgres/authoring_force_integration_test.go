@@ -45,13 +45,14 @@ func (e *reviewEnv) withCatalog(t *testing.T, nodes ...string) {
 		plan[i] = portlc.Node{Key: n}
 	}
 	pool := tenantPool(t, postgres.RoleApp)
-	e.svc = svcauth.New(svcauth.Deps{
+	e.deps = svcauth.Deps{
 		Tx: postgres.NewTransactor(pool), Store: e.store, Reads: e.store, Tenders: svclc.NewGate(e.tenders), Engine: e.engine,
 		Steps: e.engine, Catalog: planCatalog{nodes: plan}, Failures: svclc.NewRecorder(pglc.NewStore(pool), pgevidence.NewLog(), "authoring"),
 		Grants: e.grants, Profiles: e.profiles, Objects: e.objects, Crypto: openCrypto{}, Cache: e.cache, Evidence: pgevidence.NewLog(),
 		Outbox: postgres.NewOutbox(), Writes: e.writes, Lease: 10 * time.Second, FileMaxBytes: 1 << 30,
 		Artifacts: svcseal.NewArtifacts(pgseal.NewStore(pool), e.objects, openCrypto{}, pgevidence.NewLog()),
-	})
+	}
+	e.svc = svcauth.New(e.deps)
 }
 
 func (e *reviewEnv) recordVersion(t *testing.T) int64 {
