@@ -192,6 +192,21 @@ func (mr *MockIdempotencyStoreMockRecorder) Complete(ctx, tenantID, key, result 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Complete", reflect.TypeOf((*MockIdempotencyStore)(nil).Complete), ctx, tenantID, key, result)
 }
 
+// Lookup mocks base method.
+func (m *MockIdempotencyStore) Lookup(ctx context.Context, tenantID uuid.UUID, key string) (*idempotency.Record, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Lookup", ctx, tenantID, key)
+	ret0, _ := ret[0].(*idempotency.Record)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Lookup indicates an expected call of Lookup.
+func (mr *MockIdempotencyStoreMockRecorder) Lookup(ctx, tenantID, key any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Lookup", reflect.TypeOf((*MockIdempotencyStore)(nil).Lookup), ctx, tenantID, key)
+}
+
 // TakeOver mocks base method.
 func (m *MockIdempotencyStore) TakeOver(ctx context.Context, tenantID uuid.UUID, key string, leaseUntil time.Time) error {
 	m.ctrl.T.Helper()

@@ -99,6 +99,31 @@ func decide(rec idempotency.Record, fingerprint string, now time.Time) (idempote
 	return idempotency.Result{}, errcode.New(errcode.IdempotencyKeyInFlight, "")
 }
 
+// Replay answers a completed key before a request's checks run, so a repeat replays its first answer whatever
+// state the checks would now see (§10.3 rule 4). A key used with another body answers IDEMPOTENCY_KEY_REUSED;
+// a missing or unfinished key reports false.
+func (r *Runner) Replay(ctx context.Context, tenantID uuid.UUID, key *Key) (idempotency.Result, bool, error) {
+	if key == nil {
+		return idempotency.Result{}, false, nil
+	}
+	var rec *idempotency.Record
+	err := r.tx.RunInTx(ctx, func(ctx context.Context) error {
+		var err error
+		rec, err = r.keys.Lookup(ctx, tenantID, key.Value)
+		return err
+	})
+	switch {
+	case err != nil || rec == nil:
+		return idempotency.Result{}, false, err
+	case idempotency.Decide(*rec, key.Fingerprint, r.now()) == idempotency.Reused:
+		return idempotency.Result{}, false, errcode.New(errcode.IdempotencyKeyReused, "")
+	case rec.Result == nil:
+		return idempotency.Result{}, false, nil
+	}
+	r.observe(true, false, nil)
+	return *rec.Result, true, nil
+}
+
 // Remote is the call-then-commit write (§10.3 rules 5 to 7). The key row is
 // claimed with a lease in its own transaction, together with claimed when the
 // key is new; the peer call runs outside any transaction; effect writes the

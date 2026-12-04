@@ -101,6 +101,36 @@ func (mr *MockStoreMockRecorder) Draft(ctx, tenantID, sectionID any) *gomock.Cal
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Draft", reflect.TypeOf((*MockStore)(nil).Draft), ctx, tenantID, sectionID)
 }
 
+// HasApprove mocks base method.
+func (m *MockStore) HasApprove(ctx context.Context, tenantID, versionID uuid.UUID, tier authoring.Tier) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "HasApprove", ctx, tenantID, versionID, tier)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// HasApprove indicates an expected call of HasApprove.
+func (mr *MockStoreMockRecorder) HasApprove(ctx, tenantID, versionID, tier any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HasApprove", reflect.TypeOf((*MockStore)(nil).HasApprove), ctx, tenantID, versionID, tier)
+}
+
+// InsertComment mocks base method.
+func (m *MockStore) InsertComment(ctx context.Context, c authoring.Comment) (authoring.Comment, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InsertComment", ctx, c)
+	ret0, _ := ret[0].(authoring.Comment)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// InsertComment indicates an expected call of InsertComment.
+func (mr *MockStoreMockRecorder) InsertComment(ctx, c any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertComment", reflect.TypeOf((*MockStore)(nil).InsertComment), ctx, c)
+}
+
 // InsertContentVersion mocks base method.
 func (m *MockStore) InsertContentVersion(ctx context.Context, v authoring.ContentVersion) (authoring.ContentVersion, error) {
 	m.ctrl.T.Helper()
@@ -160,6 +190,21 @@ func (m *MockStore) InsertGap(ctx context.Context, g authoring.Gap) (authoring.G
 func (mr *MockStoreMockRecorder) InsertGap(ctx, g any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertGap", reflect.TypeOf((*MockStore)(nil).InsertGap), ctx, g)
+}
+
+// InsertOutcome mocks base method.
+func (m *MockStore) InsertOutcome(ctx context.Context, o authoring.ReviewOutcome) (authoring.ReviewOutcome, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InsertOutcome", ctx, o)
+	ret0, _ := ret[0].(authoring.ReviewOutcome)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// InsertOutcome indicates an expected call of InsertOutcome.
+func (mr *MockStoreMockRecorder) InsertOutcome(ctx, o any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertOutcome", reflect.TypeOf((*MockStore)(nil).InsertOutcome), ctx, o)
 }
 
 // InsertQuestion mocks base method.
@@ -339,6 +384,21 @@ func (m *MockStore) OpenGapsOfSection(ctx context.Context, tenantID, sectionID u
 func (mr *MockStoreMockRecorder) OpenGapsOfSection(ctx, tenantID, sectionID, source any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OpenGapsOfSection", reflect.TypeOf((*MockStore)(nil).OpenGapsOfSection), ctx, tenantID, sectionID, source)
+}
+
+// PendingReview mocks base method.
+func (m *MockStore) PendingReview(ctx context.Context, tenantID, deliverableID, except uuid.UUID) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PendingReview", ctx, tenantID, deliverableID, except)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PendingReview indicates an expected call of PendingReview.
+func (mr *MockStoreMockRecorder) PendingReview(ctx, tenantID, deliverableID, except any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PendingReview", reflect.TypeOf((*MockStore)(nil).PendingReview), ctx, tenantID, deliverableID, except)
 }
 
 // RecordContent mocks base method.

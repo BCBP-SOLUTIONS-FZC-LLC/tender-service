@@ -62,6 +62,41 @@ func (q *Queries) DeleteExpiredIdempotencyKeys(ctx context.Context, batchLimit i
 	return result.RowsAffected(), nil
 }
 
+const getIdempotencyKey = `-- name: GetIdempotencyKey :one
+SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version
+FROM idempotency_key
+WHERE tenant_id = $1 AND idempotency_key = $2
+`
+
+type GetIdempotencyKeyParams struct {
+	TenantID       uuid.UUID `db:"tenant_id"`
+	IdempotencyKey string    `db:"idempotency_key"`
+}
+
+type GetIdempotencyKeyRow struct {
+	Fingerprint    string             `db:"fingerprint"`
+	ResponseStatus pgtype.Int2        `db:"response_status"`
+	LeaseUntil     pgtype.Timestamptz `db:"lease_until"`
+	ResultType     pgtype.Text        `db:"result_type"`
+	ResultID       pgtype.UUID        `db:"result_id"`
+	RecordVersion  int64              `db:"record_version"`
+}
+
+// A keyed request reads its key before its checks, so a completed key replays whatever state the checks would see.
+func (q *Queries) GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyParams) (GetIdempotencyKeyRow, error) {
+	row := q.db.QueryRow(ctx, getIdempotencyKey, arg.TenantID, arg.IdempotencyKey)
+	var i GetIdempotencyKeyRow
+	err := row.Scan(
+		&i.Fingerprint,
+		&i.ResponseStatus,
+		&i.LeaseUntil,
+		&i.ResultType,
+		&i.ResultID,
+		&i.RecordVersion,
+	)
+	return i, err
+}
+
 const getIdempotencyKeyForUpdate = `-- name: GetIdempotencyKeyForUpdate :one
 SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version
 FROM idempotency_key

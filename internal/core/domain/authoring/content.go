@@ -1,6 +1,7 @@
 package authoring
 
 import (
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -44,6 +45,27 @@ type ReviewOutcome struct {
 	ReturnTargetNodeKey *string
 	CreatedAt           time.Time
 }
+
+// Comment attaches to a passage of one content version; its body, quoted passage and position are one protected
+// value (§2.10.4).
+type Comment struct {
+	ID               uuid.UUID
+	TenantID         uuid.UUID
+	SectionID        uuid.UUID
+	ContentVersionID uuid.UUID
+	ParentID         *uuid.UUID
+	OutcomeID        *uuid.UUID
+	AuthorID         uuid.UUID
+	SystemAuthored   bool
+	ResolvedBy       *uuid.UUID
+	ResolvedAt       *time.Time
+	Protected        string
+	RecordVersion    int64
+	CreatedAt        time.Time
+}
+
+// ErrTwoPersonRule is the database's refusal of an outcome that breaks the two-person rule (§7.3.24 rule 4).
+var ErrTwoPersonRule = errors.New("authoring: two-person rule")
 
 // FileObjectKey is where an uploaded file version is stored, under the tenant prefix (§7.3.7 step 4).
 func FileObjectKey(tenantID, sectionID, uploadID uuid.UUID) string {

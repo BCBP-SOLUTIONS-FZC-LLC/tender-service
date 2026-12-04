@@ -79,6 +79,16 @@ components:
   pg_authoring:
     in: internal/adapter/outbound/postgres/authoring/**
 
+  # Sealing and Decisions module.
+  domain_sealing:
+    in: internal/core/domain/sealing/**
+  port_sealing:
+    in: internal/core/port/sealing/**
+  service_sealing:
+    in: internal/core/service/sealing/**
+  pg_sealing:
+    in: internal/adapter/outbound/postgres/sealing/**
+
   # Generated port mocks, for tests only (make mocks).
   mocks:
     in: internal/core/port/mocks/**
@@ -146,6 +156,30 @@ deps:
   domain_authoring:
     anyVendorDeps: true
 
+  domain_sealing:
+    anyVendorDeps: true
+
+  port_sealing:
+    mayDependOn:
+      - domain_sealing
+
+  service_sealing:
+    anyVendorDeps: true
+    mayDependOn:
+      - service_shared
+      - domain_sealing
+      - domain_authoring
+      - port_shared
+      - port_sealing
+      - port_authoring
+
+  pg_sealing:
+    mayDependOn:
+      - pg
+      - pg_sealing
+      - port_sealing
+      - domain_sealing
+
   port_authoring:
     mayDependOn:
       - domain_authoring
@@ -163,6 +197,7 @@ deps:
     mayDependOn:
       - http
       - service_authoring
+      - service_shared
       - domain_authoring
       - port_authoring
 
@@ -246,6 +281,8 @@ deps:
       - domain_documents
       - port_authoring
       - domain_authoring
+      - port_sealing
+      - domain_sealing
 
   config:
     anyVendorDeps: true
@@ -308,6 +345,7 @@ deps:
       - service_lifecycle
       - service_documents
       - service_authoring
+      - service_sealing
       - domain_lifecycle
       - config
       - apispec
@@ -321,6 +359,7 @@ deps:
       - pg_lifecycle
       - pg_documents
       - pg_authoring
+      - pg_sealing
       - migrations
 
   cmd:
@@ -348,3 +387,5 @@ deps:
       - service_authoring
       - pg_authoring
       - http_authoring
+      - service_sealing
+      - pg_sealing

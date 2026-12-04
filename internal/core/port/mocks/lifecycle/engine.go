@@ -21,6 +21,116 @@ import (
 	gomock "go.uber.org/mock/gomock"
 )
 
+// MockStepActions is a mock of StepActions interface.
+type MockStepActions struct {
+	ctrl     *gomock.Controller
+	recorder *MockStepActionsMockRecorder
+	isgomock struct{}
+}
+
+// MockStepActionsMockRecorder is the mock recorder for MockStepActions.
+type MockStepActionsMockRecorder struct {
+	mock *MockStepActions
+}
+
+// NewMockStepActions creates a new mock instance.
+func NewMockStepActions(ctrl *gomock.Controller) *MockStepActions {
+	mock := &MockStepActions{ctrl: ctrl}
+	mock.recorder = &MockStepActionsMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockStepActions) EXPECT() *MockStepActionsMockRecorder {
+	return m.recorder
+}
+
+// CompleteTask mocks base method.
+func (m *MockStepActions) CompleteTask(ctx context.Context, caller identity.Identity, task lifecycle0.Task, result map[string]any, key string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CompleteTask", ctx, caller, task, result, key)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CompleteTask indicates an expected call of CompleteTask.
+func (mr *MockStepActionsMockRecorder) CompleteTask(ctx, caller, task, result, key any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CompleteTask", reflect.TypeOf((*MockStepActions)(nil).CompleteTask), ctx, caller, task, result, key)
+}
+
+// DeferTask mocks base method.
+func (m *MockStepActions) DeferTask(ctx context.Context, caller identity.Identity, task lifecycle0.Task, reason, key string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DeferTask", ctx, caller, task, reason, key)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// DeferTask indicates an expected call of DeferTask.
+func (mr *MockStepActionsMockRecorder) DeferTask(ctx, caller, task, reason, key any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeferTask", reflect.TypeOf((*MockStepActions)(nil).DeferTask), ctx, caller, task, reason, key)
+}
+
+// ForceBack mocks base method.
+func (m *MockStepActions) ForceBack(ctx context.Context, caller identity.Identity, inst lifecycle0.InstanceView, key string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ForceBack", ctx, caller, inst, key)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ForceBack indicates an expected call of ForceBack.
+func (mr *MockStepActionsMockRecorder) ForceBack(ctx, caller, inst, key any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ForceBack", reflect.TypeOf((*MockStepActions)(nil).ForceBack), ctx, caller, inst, key)
+}
+
+// ForceForward mocks base method.
+func (m *MockStepActions) ForceForward(ctx context.Context, caller identity.Identity, inst lifecycle0.InstanceView, target, key string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ForceForward", ctx, caller, inst, target, key)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ForceForward indicates an expected call of ForceForward.
+func (mr *MockStepActionsMockRecorder) ForceForward(ctx, caller, inst, target, key any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ForceForward", reflect.TypeOf((*MockStepActions)(nil).ForceForward), ctx, caller, inst, target, key)
+}
+
+// InstanceView mocks base method.
+func (m *MockStepActions) InstanceView(ctx context.Context, caller identity.Identity, instanceID uuid.UUID) (lifecycle0.InstanceView, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InstanceView", ctx, caller, instanceID)
+	ret0, _ := ret[0].(lifecycle0.InstanceView)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// InstanceView indicates an expected call of InstanceView.
+func (mr *MockStepActionsMockRecorder) InstanceView(ctx, caller, instanceID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InstanceView", reflect.TypeOf((*MockStepActions)(nil).InstanceView), ctx, caller, instanceID)
+}
+
+// Task mocks base method.
+func (m *MockStepActions) Task(ctx context.Context, caller identity.Identity, taskID uuid.UUID) (lifecycle0.Task, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Task", ctx, caller, taskID)
+	ret0, _ := ret[0].(lifecycle0.Task)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Task indicates an expected call of Task.
+func (mr *MockStepActionsMockRecorder) Task(ctx, caller, taskID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Task", reflect.TypeOf((*MockStepActions)(nil).Task), ctx, caller, taskID)
+}
+
 // MockWorkflowEngine is a mock of WorkflowEngine interface.
 type MockWorkflowEngine struct {
 	ctrl     *gomock.Controller

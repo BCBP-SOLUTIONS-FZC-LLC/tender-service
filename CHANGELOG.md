@@ -21,4 +21,6 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - the Deliverable, Section and content version reads and the work list, with a presigned link for file versions;
   - Section drafts and their submission as content versions, with the required-fact gaps and `TenderSectionSubmitted`;
   - file versions: a presigned upload URL and its confirm, with the receipt-and-file approval;
+  - the review chain: review submission and review outcomes with step completion, deferral and read-back, the two-person rule, and the rendered PDF artifact and its void (sealing module's internal render);
+  - a keyed request replays its first answer before its checks run;
   - database triggers for the two-person rule and for the comment, Automation run and addendum assessment machines.

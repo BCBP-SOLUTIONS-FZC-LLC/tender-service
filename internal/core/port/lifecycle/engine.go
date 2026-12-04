@@ -58,12 +58,60 @@ func EngineErrorKindOf(err error) (EngineErrorKind, bool) {
 
 // Step is an open task of an instance with its active holders.
 type Step struct {
-	ID         uuid.UUID
-	InstanceID uuid.UUID
-	NodeKey    string
-	Status     string
-	DueAt      *time.Time
-	Holders    []uuid.UUID
+	ID            uuid.UUID
+	InstanceID    uuid.UUID
+	NodeKey       string
+	Status        string
+	RecordVersion int64
+	DueAt         *time.Time
+	Holders       []uuid.UUID
+}
+
+// Task is one task as the engine's task read returns it, with every assignment (§16.2.1).
+type Task struct {
+	ID            uuid.UUID
+	InstanceID    uuid.UUID
+	NodeKey       string
+	Status        string
+	RecordVersion int64
+	Assignments   []Assignment
+}
+
+type Assignment struct {
+	UserID      uuid.UUID
+	Active      bool
+	CompletedAt *time.Time
+}
+
+// CompletedBy is true when the task is completed and the assignment of user records the completion (§7.3.1 rule 10).
+func (t Task) CompletedBy(user uuid.UUID) bool {
+	if t.Status != "COMPLETED" {
+		return false
+	}
+	for _, a := range t.Assignments {
+		if a.UserID == user && a.CompletedAt != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// InstanceView is an instance read with the person's identity: its record version and the nodes of its open tasks.
+type InstanceView struct {
+	ID            uuid.UUID
+	Status        string
+	RecordVersion int64
+	LiveNodes     []string
+}
+
+// StepActions are the task and instance actions a person takes through the service (§7.3.1 rules 8 to 10).
+type StepActions interface {
+	Task(ctx context.Context, caller identity.Identity, taskID uuid.UUID) (Task, error)
+	CompleteTask(ctx context.Context, caller identity.Identity, task Task, result map[string]any, key string) error
+	DeferTask(ctx context.Context, caller identity.Identity, task Task, reason, key string) error
+	InstanceView(ctx context.Context, caller identity.Identity, instanceID uuid.UUID) (InstanceView, error)
+	ForceBack(ctx context.Context, caller identity.Identity, inst InstanceView, key string) error
+	ForceForward(ctx context.Context, caller identity.Identity, inst InstanceView, target, key string) error
 }
 
 type WorkflowEngine interface {

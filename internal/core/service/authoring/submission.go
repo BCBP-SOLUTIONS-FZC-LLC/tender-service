@@ -43,6 +43,12 @@ type factGap struct {
 
 // SubmitDraft records the draft as the Section's new current version (§7.3.6 with source draft).
 func (a *Authoring) SubmitDraft(ctx context.Context, id identity.Identity, key *write.Key, tenderID, sectionID uuid.UUID, in Submission) (Submitted, bool, error) {
+	if res, done, err := a.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err != nil {
+			return Submitted{}, false, err
+		}
+		return a.submitted(ctx, id, tenderID, sectionID, res.ID)
+	}
 	tg, err := a.target(ctx, id, tenderID, sectionID, access.LevelEdit)
 	if err != nil {
 		return Submitted{}, false, err

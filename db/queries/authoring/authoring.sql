@@ -313,7 +313,7 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND generation_id = sqlc.arg(generation_id
 INSERT INTO review_outcome (id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(section_id), sqlc.arg(content_version_id), sqlc.arg(tier), sqlc.arg(approved),
         sqlc.arg(actor_subject_id), sqlc.narg(return_target_node_key))
-RETURNING id, created_at;
+RETURNING *;
 
 -- name: ListReviewOutcomesBySection :many
 SELECT * FROM review_outcome
@@ -346,7 +346,7 @@ SELECT EXISTS (
 INSERT INTO comment (id, tenant_id, section_id, content_version_id, parent_comment_id, review_outcome_id, author_subject_id, system_authored, protected)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(section_id), sqlc.arg(content_version_id), sqlc.narg(parent_comment_id),
         sqlc.narg(review_outcome_id), sqlc.arg(author_subject_id), sqlc.arg(system_authored), sqlc.arg(protected))
-RETURNING id, record_version, created_at;
+RETURNING *;
 
 -- name: GetComment :one
 SELECT id, section_id, content_version_id, parent_comment_id, review_outcome_id, author_subject_id, system_authored,

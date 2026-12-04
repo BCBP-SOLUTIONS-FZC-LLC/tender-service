@@ -17,6 +17,12 @@ FROM idempotency_key
 WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key)
 FOR UPDATE;
 
+-- name: GetIdempotencyKey :one
+-- A keyed request reads its key before its checks, so a completed key replays whatever state the checks would see.
+SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version
+FROM idempotency_key
+WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key);
+
 -- name: TakeOverIdempotencyKey :exec
 -- A duplicate that arrives after the lease passed takes the request over (§10.3 rule 7).
 UPDATE idempotency_key SET lease_until = sqlc.arg(lease_until)

@@ -1,0 +1,45 @@
+package authoring
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+)
+
+func TestUnappliedStepIsRecorded(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	tx := mocks.NewMockTransactor(ctrl)
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	failures := lifecyclemocks.NewMockFailureRecorder(ctrl)
+	a := New(Deps{Tx: tx, Failures: failures})
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	d := authoring.Deliverable{ID: uuid.New(), TenderID: uuid.New()}
+	step := portlc.Step{ID: uuid.New(), NodeKey: "Eng/Prep"}
+
+	refusal := errcode.New(errcode.OptimisticLockConflict, "")
+	assert.Same(t, refusal, a.unapplied(context.Background(), id, OpStepCompletionUnapplied, d, step, refusal),
+		"a refusal of the transaction's own checks is answered as it is")
+
+	failures.EXPECT().Record(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, f portlc.TerminalFailure) error {
+		assert.Equal(t, OpStepCompletionUnapplied, f.Operation)
+		assert.Equal(t, d.ID, *f.SubjectID)
+		return nil
+	})
+	err := a.unapplied(context.Background(), id, OpStepCompletionUnapplied, d, step, errors.New("connection reset"))
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.InternalError, e.Code, "a failed transaction after the engine moved answers INTERNAL_ERROR (§7.3.1 rule 11)")
+}

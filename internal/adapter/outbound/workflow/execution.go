@@ -99,21 +99,89 @@ func (e *Execution) FindByBusinessKey(ctx context.Context, tenantID, tenderID, s
 }
 
 type taskJSON struct {
-	ID          uuid.UUID  `json:"id"`
-	InstanceID  uuid.UUID  `json:"workflow_instance_id"`
-	NodeKey     string     `json:"node_key"`
-	Status      string     `json:"status"`
-	DueAt       *time.Time `json:"due_at"`
-	Assignments []struct {
-		UserID   uuid.UUID `json:"user_id"`
-		IsActive bool      `json:"is_active"`
+	ID            uuid.UUID  `json:"id"`
+	InstanceID    uuid.UUID  `json:"workflow_instance_id"`
+	NodeKey       string     `json:"node_key"`
+	Status        string     `json:"status"`
+	RecordVersion int64      `json:"record_version"`
+	DueAt         *time.Time `json:"due_at"`
+	Assignments   []struct {
+		UserID      uuid.UUID  `json:"user_id"`
+		IsActive    bool       `json:"is_active"`
+		CompletedAt *time.Time `json:"completed_at"`
 	} `json:"assignments"`
 }
 
 func (j taskJSON) open() bool { return j.Status == "READY" || j.Status == "IN_PROGRESS" }
 
 func (j taskJSON) step() portlc.Step {
-	return portlc.Step{ID: j.ID, InstanceID: j.InstanceID, NodeKey: j.NodeKey, Status: j.Status, DueAt: j.DueAt}
+	return portlc.Step{ID: j.ID, InstanceID: j.InstanceID, NodeKey: j.NodeKey, Status: j.Status, RecordVersion: j.RecordVersion, DueAt: j.DueAt}
+}
+
+func (j taskJSON) task() portlc.Task {
+	t := portlc.Task{ID: j.ID, InstanceID: j.InstanceID, NodeKey: j.NodeKey, Status: j.Status, RecordVersion: j.RecordVersion}
+	for _, a := range j.Assignments {
+		t.Assignments = append(t.Assignments, portlc.Assignment{UserID: a.UserID, Active: a.IsActive, CompletedAt: a.CompletedAt})
+	}
+	return t
+}
+
+// Task reads one task with every assignment, with the caller's identity.
+func (e *Execution) Task(ctx context.Context, caller identity.Identity, taskID uuid.UUID) (portlc.Task, error) {
+	var out taskJSON
+	err := e.get(identity.With(ctx, caller), caller.TenantID, "/api/v1/tasks/"+taskID.String(), &out)
+	return out.task(), err
+}
+
+// CompleteTask sends a completion, which the engine answers 202 when it accepts the signal. It is never repeated
+// blind: the caller reads the task back (§16.2.1).
+func (e *Execution) CompleteTask(ctx context.Context, caller identity.Identity, task portlc.Task, result map[string]any, k string) error {
+	return e.act(ctx, caller, "/api/v1/tasks/"+task.ID.String()+"/complete", map[string]any{
+		"record_version": task.RecordVersion, "result_json": result,
+	}, k)
+}
+
+func (e *Execution) DeferTask(ctx context.Context, caller identity.Identity, task portlc.Task, reason, k string) error {
+	return e.act(ctx, caller, "/api/v1/tasks/"+task.ID.String()+"/defer", map[string]any{
+		"record_version": task.RecordVersion, "reason": reason,
+	}, k)
+}
+
+// InstanceView reads an instance with the caller's identity; its live nodes are the nodes of its open tasks.
+func (e *Execution) InstanceView(ctx context.Context, caller identity.Identity, instanceID uuid.UUID) (portlc.InstanceView, error) {
+	var out struct {
+		ID            uuid.UUID  `json:"id"`
+		Status        string     `json:"status"`
+		RecordVersion int64      `json:"record_version"`
+		Tasks         []taskJSON `json:"tasks"`
+	}
+	if err := e.get(identity.With(ctx, caller), caller.TenantID, "/api/v1/instances/"+instanceID.String(), &out); err != nil {
+		return portlc.InstanceView{}, err
+	}
+	v := portlc.InstanceView{ID: out.ID, Status: out.Status, RecordVersion: out.RecordVersion}
+	for _, t := range out.Tasks {
+		if t.open() {
+			v.LiveNodes = append(v.LiveNodes, t.NodeKey)
+		}
+	}
+	return v, nil
+}
+
+func (e *Execution) ForceBack(ctx context.Context, caller identity.Identity, inst portlc.InstanceView, k string) error {
+	return e.act(ctx, caller, "/api/v1/instances/"+inst.ID.String()+"/force-back", map[string]any{"record_version": inst.RecordVersion}, k)
+}
+
+func (e *Execution) ForceForward(ctx context.Context, caller identity.Identity, inst portlc.InstanceView, target, k string) error {
+	return e.act(ctx, caller, "/api/v1/instances/"+inst.ID.String()+"/force-forward", map[string]any{
+		"record_version": inst.RecordVersion, "target_node_key": target,
+	}, k)
+}
+
+func (e *Execution) act(ctx context.Context, caller identity.Identity, path string, body map[string]any, k string) error {
+	err := e.peer.Do(identity.With(ctx, caller), peer.Call{
+		Method: http.MethodPost, Path: path, Tenant: caller.TenantID, Caller: peer.Person, Body: body, Header: key(k), Timeout: e.writes,
+	})
+	return classify(err)
 }
 
 const (

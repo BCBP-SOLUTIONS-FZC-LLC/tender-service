@@ -195,3 +195,54 @@ func TestMyOpenSteps(t *testing.T) {
 	assert.Len(t, steps, 101)
 	assert.False(t, complete, "a full page marks the list incomplete (§7.1.4 step 8)")
 }
+
+func TestStepActions(t *testing.T) {
+	caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{"tender_admin"}}
+	task, inst := uuid.New(), uuid.New()
+	done := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	seen := map[string]map[string]any{}
+	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, caller.UserID.String(), r.Header.Get("x-user-id"), "step actions carry the acting person (§7.3.1 rule 8)")
+		if r.Method == http.MethodPost {
+			var body map[string]any
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			body["idempotency_key"] = r.Header.Get("Idempotency-Key")
+			seen[r.URL.Path] = body
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v1/tasks/" + task.String():
+			_, _ = w.Write([]byte(`{"id":"` + task.String() + `","workflow_instance_id":"` + inst.String() + `","node_key":"Eng/Review",
+				"status":"COMPLETED","record_version":4,"assignments":[{"user_id":"` + caller.UserID.String() + `","is_active":true,
+				"completed_at":"` + done.Format(time.RFC3339) + `"}]}`))
+		case "/api/v1/instances/" + inst.String():
+			_, _ = w.Write([]byte(`{"id":"` + inst.String() + `","status":"RUNNING","record_version":9,"tasks":[
+				{"id":"` + uuid.NewString() + `","node_key":"Eng/Prep","status":"READY"},
+				{"id":"` + uuid.NewString() + `","node_key":"Eng/Review","status":"COMPLETED"}]}`))
+		}
+	})
+	ctx := context.Background()
+	got, err := e.Task(ctx, caller, task)
+	require.NoError(t, err)
+	assert.Equal(t, "Eng/Review", got.NodeKey)
+	assert.Equal(t, int64(4), got.RecordVersion)
+	require.Len(t, got.Assignments, 1)
+	assert.Equal(t, &done, got.Assignments[0].CompletedAt)
+
+	require.NoError(t, e.CompleteTask(ctx, caller, got, map[string]any{"outcome": "reviewed"}, "k1"))
+	assert.Equal(t, map[string]any{"record_version": float64(4), "result_json": map[string]any{"outcome": "reviewed"}, "idempotency_key": "k1"},
+		seen["/api/v1/tasks/"+task.String()+"/complete"])
+	require.NoError(t, e.DeferTask(ctx, caller, got, "Rework the scope.", "k2"))
+	assert.Equal(t, "Rework the scope.", seen["/api/v1/tasks/"+task.String()+"/defer"]["reason"])
+
+	view, err := e.InstanceView(ctx, caller, inst)
+	require.NoError(t, err)
+	assert.Equal(t, int64(9), view.RecordVersion)
+	assert.Equal(t, []string{"Eng/Prep"}, view.LiveNodes, "the live nodes are the open tasks' nodes")
+
+	require.NoError(t, e.ForceBack(ctx, caller, view, "k3"))
+	assert.Equal(t, float64(9), seen["/api/v1/instances/"+inst.String()+"/force-back"]["record_version"])
+	require.NoError(t, e.ForceForward(ctx, caller, view, "Eng/Next", "k4"))
+	assert.Equal(t, "Eng/Next", seen["/api/v1/instances/"+inst.String()+"/force-forward"]["target_node_key"])
+}

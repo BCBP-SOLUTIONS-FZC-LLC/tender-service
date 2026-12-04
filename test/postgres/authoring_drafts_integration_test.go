@@ -69,8 +69,11 @@ func (c *memCache) Lock(context.Context, string, time.Duration) bool            
 
 type authoringEnv struct {
 	*readsEnv
-	svc   *svcauth.Authoring
-	cache *memCache
+	svc      *svcauth.Authoring
+	cache    *memCache
+	store    *pgauth.Store
+	profiles *mocks.MockProfileSource
+	writes   *write.Runner
 	// preparator holds the prepare step and the owning department's preparator level.
 	preparator identity.Identity
 }
@@ -88,10 +91,11 @@ func newAuthoringEnv(t *testing.T) *authoringEnv {
 	store := pgauth.NewStore(pool)
 	tx := postgres.NewTransactor(pool)
 	cache := &memCache{m: map[string][]byte{}}
+	writes := write.NewRunner(tx, pgidem.NewStore())
 	svc := svcauth.New(svcauth.Deps{
 		Tx: tx, Store: store, Reads: store, Tenders: svclc.NewGate(r.tenders), Engine: r.engine, Grants: r.grants,
 		Profiles: profiles, Objects: r.objects, Crypto: openCrypto{}, Cache: cache, Evidence: pgevidence.NewLog(),
-		Outbox: postgres.NewOutbox(), Writes: write.NewRunner(tx, pgidem.NewStore()), Lease: 10 * time.Second,
+		Outbox: postgres.NewOutbox(), Writes: writes, Lease: 10 * time.Second,
 		FileMaxBytes: 1 << 30,
 	})
 	r.reads = svcauth.NewReads(svcauth.ReadsDeps{
@@ -100,7 +104,7 @@ func newAuthoringEnv(t *testing.T) *authoringEnv {
 	})
 	prep := identity.Identity{TenantID: r.id.TenantID, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{engDept: identity.LevelPreparator}}
 	r.engine.steps = []portlc.Step{{ID: uuid.New(), InstanceID: r.instance, NodeKey: "Eng/Prep", Status: "READY", Holders: []uuid.UUID{prep.UserID}}}
-	return &authoringEnv{readsEnv: r, svc: svc, cache: cache, preparator: prep}
+	return &authoringEnv{readsEnv: r, svc: svc, cache: cache, store: store, profiles: profiles, writes: writes, preparator: prep}
 }
 
 func TestDraftSaveReadAndDiscard(t *testing.T) {

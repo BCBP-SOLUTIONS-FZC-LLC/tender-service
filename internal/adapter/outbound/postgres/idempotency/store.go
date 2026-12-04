@@ -46,6 +46,26 @@ func (s *Store) Claim(ctx context.Context, tenantID uuid.UUID, key, fingerprint 
 	if err != nil {
 		return nil, fmt.Errorf("read idempotency key: %w", err)
 	}
+	return record(sqlcgen.GetIdempotencyKeyRow(row)), nil
+}
+
+// Lookup reads a key without claiming it; a missing key is nil.
+func (s *Store) Lookup(ctx context.Context, tenantID uuid.UUID, key string) (*idempotency.Record, error) {
+	tx, ok := postgres.TxFrom(ctx)
+	if !ok {
+		return nil, postgres.ErrNoTx
+	}
+	row, err := sqlcgen.New(tx).GetIdempotencyKey(ctx, sqlcgen.GetIdempotencyKeyParams{TenantID: tenantID, IdempotencyKey: key})
+	if errors.Is(err, pgcommon.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("look up idempotency key: %w", err)
+	}
+	return record(row), nil
+}
+
+func record(row sqlcgen.GetIdempotencyKeyRow) *idempotency.Record {
 	rec := &idempotency.Record{Fingerprint: row.Fingerprint}
 	if row.LeaseUntil.Valid {
 		lease := row.LeaseUntil.Time
@@ -57,7 +77,7 @@ func (s *Store) Claim(ctx context.Context, tenantID uuid.UUID, key, fingerprint 
 			rec.Result.ID = row.ResultID.Bytes
 		}
 	}
-	return rec, nil
+	return rec
 }
 
 func (s *Store) TakeOver(ctx context.Context, tenantID uuid.UUID, key string, leaseUntil time.Time) error {

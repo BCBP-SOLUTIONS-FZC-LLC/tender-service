@@ -1797,7 +1797,7 @@ const insertComment = `-- name: InsertComment :one
 INSERT INTO comment (id, tenant_id, section_id, content_version_id, parent_comment_id, review_outcome_id, author_subject_id, system_authored, protected)
 VALUES ($1, $2, $3, $4, $5,
         $6, $7, $8, $9)
-RETURNING id, record_version, created_at
+RETURNING id, tenant_id, section_id, content_version_id, parent_comment_id, review_outcome_id, author_subject_id, system_authored, resolved_by_subject_id, resolved_at, protected, record_version, created_at, updated_at
 `
 
 type InsertCommentParams struct {
@@ -1812,16 +1812,10 @@ type InsertCommentParams struct {
 	Protected        string      `db:"protected"`
 }
 
-type InsertCommentRow struct {
-	ID            uuid.UUID `db:"id"`
-	RecordVersion int64     `db:"record_version"`
-	CreatedAt     time.Time `db:"created_at"`
-}
-
 // ----------------------------------------------------------------------------------------------
 // Comments
 // ----------------------------------------------------------------------------------------------
-func (q *Queries) InsertComment(ctx context.Context, arg InsertCommentParams) (InsertCommentRow, error) {
+func (q *Queries) InsertComment(ctx context.Context, arg InsertCommentParams) (Comment, error) {
 	row := q.db.QueryRow(ctx, insertComment,
 		arg.ID,
 		arg.TenantID,
@@ -1833,8 +1827,23 @@ func (q *Queries) InsertComment(ctx context.Context, arg InsertCommentParams) (I
 		arg.SystemAuthored,
 		arg.Protected,
 	)
-	var i InsertCommentRow
-	err := row.Scan(&i.ID, &i.RecordVersion, &i.CreatedAt)
+	var i Comment
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.SectionID,
+		&i.ContentVersionID,
+		&i.ParentCommentID,
+		&i.ReviewOutcomeID,
+		&i.AuthorSubjectID,
+		&i.SystemAuthored,
+		&i.ResolvedBySubjectID,
+		&i.ResolvedAt,
+		&i.Protected,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -2070,7 +2079,7 @@ const insertReviewOutcome = `-- name: InsertReviewOutcome :one
 INSERT INTO review_outcome (id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key)
 VALUES ($1, $2, $3, $4, $5, $6,
         $7, $8)
-RETURNING id, created_at
+RETURNING id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key, created_at
 `
 
 type InsertReviewOutcomeParams struct {
@@ -2084,15 +2093,10 @@ type InsertReviewOutcomeParams struct {
 	ReturnTargetNodeKey pgtype.Text `db:"return_target_node_key"`
 }
 
-type InsertReviewOutcomeRow struct {
-	ID        uuid.UUID `db:"id"`
-	CreatedAt time.Time `db:"created_at"`
-}
-
 // ----------------------------------------------------------------------------------------------
 // Review outcomes
 // ----------------------------------------------------------------------------------------------
-func (q *Queries) InsertReviewOutcome(ctx context.Context, arg InsertReviewOutcomeParams) (InsertReviewOutcomeRow, error) {
+func (q *Queries) InsertReviewOutcome(ctx context.Context, arg InsertReviewOutcomeParams) (ReviewOutcome, error) {
 	row := q.db.QueryRow(ctx, insertReviewOutcome,
 		arg.ID,
 		arg.TenantID,
@@ -2103,8 +2107,18 @@ func (q *Queries) InsertReviewOutcome(ctx context.Context, arg InsertReviewOutco
 		arg.ActorSubjectID,
 		arg.ReturnTargetNodeKey,
 	)
-	var i InsertReviewOutcomeRow
-	err := row.Scan(&i.ID, &i.CreatedAt)
+	var i ReviewOutcome
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.SectionID,
+		&i.ContentVersionID,
+		&i.Tier,
+		&i.Approved,
+		&i.ActorSubjectID,
+		&i.ReturnTargetNodeKey,
+		&i.CreatedAt,
+	)
 	return i, err
 }
 

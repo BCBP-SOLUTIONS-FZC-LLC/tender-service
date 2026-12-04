@@ -36,6 +36,12 @@ type Store interface {
 	InsertContentVersion(ctx context.Context, v authoring.ContentVersion) (authoring.ContentVersion, error)
 	RecordContent(ctx context.Context, s authoring.Section, versionID uuid.UUID, to authoring.SectionState, tier authoring.Tier) (authoring.Section, error)
 
+	InsertOutcome(ctx context.Context, o authoring.ReviewOutcome) (authoring.ReviewOutcome, error)
+	HasApprove(ctx context.Context, tenantID, versionID uuid.UUID, tier authoring.Tier) (bool, error)
+	InsertComment(ctx context.Context, c authoring.Comment) (authoring.Comment, error)
+	// PendingReview counts the Deliverable's Sections that declare tier 2 and have not reached it, but one.
+	PendingReview(ctx context.Context, tenantID, deliverableID, except uuid.UUID) (int, error)
+
 	OpenGap(ctx context.Context, tenantID, tenderID uuid.UUID, source authoring.GapSource, subject *string, sectionID *uuid.UUID) (authoring.Gap, error)
 	InsertGap(ctx context.Context, g authoring.Gap) (authoring.Gap, error)
 	CloseGap(ctx context.Context, g authoring.Gap, resolution authoring.GapResolution, by *uuid.UUID, protected *string) (authoring.Gap, error)

@@ -173,6 +173,12 @@ type FileConfirm struct {
 // (§7.3.7 steps 5 to 10).
 func (a *Authoring) ConfirmFile(ctx context.Context, id identity.Identity, key *write.Key, tenderID, deliverableID uuid.UUID, in FileConfirm) (Submitted, bool, error) {
 	rec, err := a.upload(ctx, id.TenantID, in.UploadID)
+	if res, done, rerr := a.d.Writes.Replay(ctx, id.TenantID, key); done || rerr != nil {
+		if rerr != nil || err != nil {
+			return Submitted{}, false, errors.Join(rerr, err)
+		}
+		return a.submitted(ctx, id, tenderID, rec.SectionID, res.ID)
+	}
 	if err != nil {
 		return Submitted{}, false, err
 	}

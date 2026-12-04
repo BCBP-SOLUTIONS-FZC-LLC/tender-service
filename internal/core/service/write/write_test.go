@@ -27,6 +27,46 @@ func runner(t *testing.T) (*Runner, *mocks.MockIdempotencyStore) {
 	return NewRunner(tx, keys), keys
 }
 
+func TestReplay(t *testing.T) {
+	tenant := uuid.New()
+	key := &Key{Value: "k", Fingerprint: "fp"}
+	done := idempotency.Result{Status: 200, Type: "deliverable", ID: uuid.New()}
+	ctx := context.Background()
+	cases := []struct {
+		name     string
+		rec      *idempotency.Record
+		replayed bool
+		code     *errcode.Code
+	}{
+		{"missing key", nil, false, nil},
+		{"completed key replays", &idempotency.Record{Fingerprint: "fp", Result: &done}, true, nil},
+		{"unfinished key runs the request", &idempotency.Record{Fingerprint: "fp"}, false, nil},
+		{"another body is refused", &idempotency.Record{Fingerprint: "other", Result: &done}, false, &errcode.IdempotencyKeyReused},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r, keys := runner(t)
+			keys.EXPECT().Lookup(gomock.Any(), tenant, "k").Return(c.rec, nil)
+			res, replayed, err := r.Replay(ctx, tenant, key)
+			assert.Equal(t, c.replayed, replayed)
+			if c.code != nil {
+				e, ok := errcode.As(err)
+				require.True(t, ok)
+				assert.Equal(t, *c.code, e.Code)
+				return
+			}
+			require.NoError(t, err)
+			if replayed {
+				assert.Equal(t, done, res)
+			}
+		})
+	}
+	res, replayed, err := (&Runner{}).Replay(ctx, tenant, nil)
+	require.NoError(t, err)
+	assert.False(t, replayed, "a request with no key never replays")
+	assert.Zero(t, res)
+}
+
 func TestLocal(t *testing.T) {
 	tenant := uuid.New()
 	key := &Key{Value: "k", Fingerprint: "fp"}

@@ -36,6 +36,12 @@ type fakeEngine struct {
 	every *error
 	// down makes the caller's task read fail.
 	down bool
+	// completed records who completed each task; afterComplete, afterDefer and afterForce are the open tasks after
+	// each step action.
+	completed     map[uuid.UUID]uuid.UUID
+	afterComplete []portlc.Step
+	afterDefer    []portlc.Step
+	afterForce    []portlc.Step
 }
 
 func (e *fakeEngine) OpenSteps(_ context.Context, _ identity.Identity, instanceID, assignee *uuid.UUID) ([]portlc.Step, error) {

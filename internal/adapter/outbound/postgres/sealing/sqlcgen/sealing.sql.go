@@ -1023,7 +1023,7 @@ const insertRenderedArtifact = `-- name: InsertRenderedArtifact :one
 INSERT INTO artifact (id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash)
 VALUES ($1, $2, $3, $4, 'rendered',
         $5::jsonb, $6, $7)
-RETURNING id, record_version, created_at
+RETURNING id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash, sealed_object_key, sealed_hash, embedded_file_hash, approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, protected, record_version, created_at, updated_at
 `
 
 type InsertRenderedArtifactParams struct {
@@ -1036,13 +1036,7 @@ type InsertRenderedArtifactParams struct {
 	RenderedHash      string          `db:"rendered_hash"`
 }
 
-type InsertRenderedArtifactRow struct {
-	ID            uuid.UUID `db:"id"`
-	RecordVersion int64     `db:"record_version"`
-	CreatedAt     time.Time `db:"created_at"`
-}
-
-func (q *Queries) InsertRenderedArtifact(ctx context.Context, arg InsertRenderedArtifactParams) (InsertRenderedArtifactRow, error) {
+func (q *Queries) InsertRenderedArtifact(ctx context.Context, arg InsertRenderedArtifactParams) (Artifact, error) {
 	row := q.db.QueryRow(ctx, insertRenderedArtifact,
 		arg.ID,
 		arg.TenantID,
@@ -1052,8 +1046,30 @@ func (q *Queries) InsertRenderedArtifact(ctx context.Context, arg InsertRendered
 		arg.RenderedObjectKey,
 		arg.RenderedHash,
 	)
-	var i InsertRenderedArtifactRow
-	err := row.Scan(&i.ID, &i.RecordVersion, &i.CreatedAt)
+	var i Artifact
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.DeliverableID,
+		&i.RenderingTemplate,
+		&i.State,
+		&i.SourceVersions,
+		&i.RenderedObjectKey,
+		&i.RenderedHash,
+		&i.SealedObjectKey,
+		&i.SealedHash,
+		&i.EmbeddedFileHash,
+		&i.ApproverSubjectID,
+		&i.ApproverDepartmentID,
+		&i.SignatureImageHash,
+		&i.AuthTime,
+		&i.SealingKeyVersion,
+		&i.SealedAt,
+		&i.Protected,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -2634,7 +2650,7 @@ func (q *Queries) SetDecisionStepCompleted(ctx context.Context, arg SetDecisionS
 const voidRenderedArtifact = `-- name: VoidRenderedArtifact :one
 UPDATE artifact SET state = 'voided'
 WHERE tenant_id = $1 AND deliverable_id = $2 AND state = 'rendered'
-RETURNING id, rendered_hash
+RETURNING id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash, sealed_object_key, sealed_hash, embedded_file_hash, approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, protected, record_version, created_at, updated_at
 `
 
 type VoidRenderedArtifactParams struct {
@@ -2642,15 +2658,32 @@ type VoidRenderedArtifactParams struct {
 	DeliverableID uuid.UUID `db:"deliverable_id"`
 }
 
-type VoidRenderedArtifactRow struct {
-	ID           uuid.UUID `db:"id"`
-	RenderedHash string    `db:"rendered_hash"`
-}
-
 // Runs first in a new render, and in the transaction of a return, an abandon or a content change.
-func (q *Queries) VoidRenderedArtifact(ctx context.Context, arg VoidRenderedArtifactParams) (VoidRenderedArtifactRow, error) {
+func (q *Queries) VoidRenderedArtifact(ctx context.Context, arg VoidRenderedArtifactParams) (Artifact, error) {
 	row := q.db.QueryRow(ctx, voidRenderedArtifact, arg.TenantID, arg.DeliverableID)
-	var i VoidRenderedArtifactRow
-	err := row.Scan(&i.ID, &i.RenderedHash)
+	var i Artifact
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.DeliverableID,
+		&i.RenderingTemplate,
+		&i.State,
+		&i.SourceVersions,
+		&i.RenderedObjectKey,
+		&i.RenderedHash,
+		&i.SealedObjectKey,
+		&i.SealedHash,
+		&i.EmbeddedFileHash,
+		&i.ApproverSubjectID,
+		&i.ApproverDepartmentID,
+		&i.SignatureImageHash,
+		&i.AuthTime,
+		&i.SealingKeyVersion,
+		&i.SealedAt,
+		&i.Protected,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }

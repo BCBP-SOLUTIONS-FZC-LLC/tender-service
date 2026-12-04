@@ -15,6 +15,8 @@ const (
 	EntryContentSubmitted   = "ContentSubmitted"
 	EntryGapOpened          = "GapOpened"
 	EntryGapClosed          = "GapClosed"
+	EntryReviewRecorded     = "ReviewRecorded"
+	EntryCommentAdded       = "CommentAdded"
 )
 
 // Causes of DeliverableMoved (§7.3.27).
@@ -22,11 +24,16 @@ const (
 	CauseCreated             = "created"
 	CauseFirstContent        = "first_content"
 	CauseApprovedWithoutTier = "approved_without_tier"
+	CausePrepareCompleted    = "prepare_completed"
+	CauseReviewCompleted     = "review_completed"
+	CauseReturned            = "returned"
 	CauseAbandoned           = "abandoned"
 	CauseStageEnd            = "stage_ended"
 )
 
 func init() {
+	evidence.RegisterShape(EntryReviewRecorded, "id", "tenant_id", "section_id", "content_version_id", "tier", "approved",
+		"actor_subject_id", "return_target_node_key", "created_at", "comment_ids", "section_state", "tier_reached")
 	evidence.RegisterShape(EntryContentSubmitted, "id", "tenant_id", "section_id", "version_no", "object_key", "content_hash",
 		"author_subject_id", "generation_id", "generation_section_version", "kti_version_id", "caused_by_comment_id", "file_name",
 		"media_type", "cited_document_version_ids", "created_at", "section_state", "tier_reached", "draft_record_version")
@@ -63,6 +70,25 @@ func MovedFacts(d Deliverable, from *DeliverableState, cause string, sections []
 	return p
 }
 
+// ReviewedFacts is the ReviewRecorded payload: every column of the outcome row, its comments, and the Section's state
+// and tier reached after the write (§7.3.27).
+func ReviewedFacts(o ReviewOutcome, comments []uuid.UUID, s Section) map[string]any {
+	return map[string]any{
+		"id": o.ID, "tenant_id": o.TenantID, "section_id": o.SectionID, "content_version_id": o.ContentVersionID, "tier": int(o.Tier),
+		"approved": o.Approved, "actor_subject_id": o.ActorID, "return_target_node_key": OptString(o.ReturnTargetNodeKey),
+		"created_at": o.CreatedAt.UTC().Format(time.RFC3339Nano), "comment_ids": idStrings(comments), "section_state": string(s.State),
+		"tier_reached": int(s.TierReached),
+	}
+}
+
+// CommentFacts is the CommentAdded payload, identifiers only (§7.3.27).
+func CommentFacts(c Comment) map[string]any {
+	return map[string]any{
+		"comment_id": c.ID, "section_id": c.SectionID, "content_version_id": c.ContentVersionID, "parent_comment_id": optID(c.ParentID),
+		"review_outcome_id": optID(c.OutcomeID), "author_id": c.AuthorID, "system_authored": c.SystemAuthored,
+	}
+}
+
 // ChangedEvent is the payload of TenderDeliverableChanged (§6.2.3.16).
 func ChangedEvent(d Deliverable, chainSeq int64, at time.Time) map[string]any {
 	return map[string]any{
@@ -73,6 +99,9 @@ func ChangedEvent(d Deliverable, chainSeq int64, at time.Time) map[string]any {
 		"record_version": d.RecordVersion, "chain_seq": chainSeq, "occurred_at": at.UTC().Format(time.RFC3339Nano),
 	}
 }
+
+// IDStrings are ids as payload strings.
+func IDStrings(ids []uuid.UUID) []string { return idStrings(ids) }
 
 func idStrings(ids []uuid.UUID) []string {
 	out := make([]string, 0, len(ids))

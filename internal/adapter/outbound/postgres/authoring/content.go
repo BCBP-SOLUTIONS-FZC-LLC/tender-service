@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
@@ -146,6 +147,65 @@ func (s *Store) RecordContent(ctx context.Context, sec authoring.Section, versio
 		return e
 	})
 	return section(row), err
+}
+
+func (s *Store) InsertOutcome(ctx context.Context, o authoring.ReviewOutcome) (authoring.ReviewOutcome, error) {
+	var row sqlcgen.ReviewOutcome
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.InsertReviewOutcome(ctx, sqlcgen.InsertReviewOutcomeParams{
+			ID: o.ID, TenantID: o.TenantID, SectionID: o.SectionID, ContentVersionID: o.ContentVersionID, Tier: int16(o.Tier),
+			Approved: o.Approved, ActorSubjectID: o.ActorID, ReturnTargetNodeKey: pg.Text(o.ReturnTargetNodeKey),
+		})
+		return e
+	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.ConstraintName == "review_outcome_two_person_rule" {
+		return o, authoring.ErrTwoPersonRule
+	}
+	return outcome(row), err
+}
+
+func (s *Store) HasApprove(ctx context.Context, tenantID, versionID uuid.UUID, tier authoring.Tier) (bool, error) {
+	var has bool
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		has, e = q.HasApproveOutcome(ctx, sqlcgen.HasApproveOutcomeParams{TenantID: tenantID, ContentVersionID: versionID, Tier: int16(tier)})
+		return e
+	})
+	return has, err
+}
+
+func (s *Store) InsertComment(ctx context.Context, c authoring.Comment) (authoring.Comment, error) {
+	var row sqlcgen.Comment
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.InsertComment(ctx, sqlcgen.InsertCommentParams{
+			ID: c.ID, TenantID: c.TenantID, SectionID: c.SectionID, ContentVersionID: c.ContentVersionID, ParentCommentID: pg.UUID(c.ParentID),
+			ReviewOutcomeID: pg.UUID(c.OutcomeID), AuthorSubjectID: c.AuthorID, SystemAuthored: c.SystemAuthored, Protected: c.Protected,
+		})
+		return e
+	})
+	return comment(row), err
+}
+
+func (s *Store) PendingReview(ctx context.Context, tenantID, deliverableID, except uuid.UUID) (int, error) {
+	var n int32
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		n, e = q.CountPendingReviewSections(ctx, sqlcgen.CountPendingReviewSectionsParams{TenantID: tenantID, DeliverableID: deliverableID, ExceptSectionID: except})
+		return e
+	})
+	return int(n), err
+}
+
+func comment(r sqlcgen.Comment) authoring.Comment {
+	return authoring.Comment{
+		ID: r.ID, TenantID: r.TenantID, SectionID: r.SectionID, ContentVersionID: r.ContentVersionID, ParentID: pg.FromUUID(r.ParentCommentID),
+		OutcomeID: pg.FromUUID(r.ReviewOutcomeID), AuthorID: r.AuthorSubjectID, SystemAuthored: r.SystemAuthored,
+		ResolvedBy: pg.FromUUID(r.ResolvedBySubjectID), ResolvedAt: pg.FromTimestamp(r.ResolvedAt), Protected: r.Protected,
+		RecordVersion: r.RecordVersion, CreatedAt: r.CreatedAt,
+	}
 }
 
 func (s *Store) OpenGap(ctx context.Context, tenantID, tenderID uuid.UUID, source authoring.GapSource, subject *string, sectionID *uuid.UUID) (authoring.Gap, error) {

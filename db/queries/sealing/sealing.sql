@@ -223,13 +223,13 @@ LIMIT 1;
 -- Runs first in a new render, and in the transaction of a return, an abandon or a content change.
 UPDATE artifact SET state = 'voided'
 WHERE tenant_id = sqlc.arg(tenant_id) AND deliverable_id = sqlc.arg(deliverable_id) AND state = 'rendered'
-RETURNING id, rendered_hash;
+RETURNING *;
 
 -- name: InsertRenderedArtifact :one
 INSERT INTO artifact (id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(deliverable_id), sqlc.arg(rendering_template), 'rendered',
         sqlc.arg(source_versions)::jsonb, sqlc.arg(rendered_object_key), sqlc.arg(rendered_hash))
-RETURNING id, record_version, created_at;
+RETURNING *;
 
 -- name: SealArtifact :one
 -- The approval transaction after the Workflow Engine completed the step.

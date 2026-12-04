@@ -25,4 +25,6 @@ type IdempotencyStore interface {
 	Claim(ctx context.Context, tenantID uuid.UUID, key, fingerprint string, leaseUntil *time.Time) (existing *idempotency.Record, err error)
 	TakeOver(ctx context.Context, tenantID uuid.UUID, key string, leaseUntil time.Time) error
 	Complete(ctx context.Context, tenantID uuid.UUID, key string, result idempotency.Result) error
+	// Lookup reads a key without claiming it; a missing key is nil.
+	Lookup(ctx context.Context, tenantID uuid.UUID, key string) (*idempotency.Record, error)
 }
