@@ -93,3 +93,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - Evidence integrity, partition maintenance:
   - the `partition_maintenance` CronJob, which calls `create_evidence_partitions(3)` as the loop role and creates only absent partitions;
   - the schema function `evidence_default_partition_rows()`, a security-definer count of the default partition's rows that the loop role cannot read through the log's row-level security, and the gauge `..._evidence_default_partition_rows`, which the job sets on each run.
+- Lifecycle background jobs (LLD 0.10):
+  - the `deadline` CronJob publishes `TenderDeadlineApproaching` for the submission deadline, the clarification deadline and the offer validity end at the tenant's warning offsets, under an envelope id derived from the Tender, the kind, the offset and the date, and observes the warning lag; held handover expiry, Package closes and security expiry belong to release phase 2;
+  - the `deadline_daily` CronJob proposes lapses and Won reviews, derived from the kind, the Tender and the repeat number, and sets `lapse_proposed_at` with a lapse proposal;
+  - the `retention_purge` CronJob deletes the Tenders past their record retention with every object version in the document and artifact buckets (a version under an unexpired lock stays), their rows, children first, and their evidence chain, then appends `TenderPurged` to the tenant chain and publishes it;
+  - the `restore_reconciliation` Job, started with `RESTORE_POINT`, appends `RestoreApplied`, requests a Company Records copy resynchronisation and re-reads each live engine instance for the tenants written after the restore point, and reports the reconciliations that need peer reads the service lacks.
