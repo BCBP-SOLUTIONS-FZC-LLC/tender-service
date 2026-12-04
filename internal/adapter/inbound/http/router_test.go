@@ -160,6 +160,19 @@ func TestRegisterSkipsLaterPhaseAndRefusesUnknownRoute(t *testing.T) {
 	assert.Equal(t, []string{"GET /api/v1/tenders"}, appRoutes(r))
 }
 
+func TestRoutersRefuseAnInternalRouteOutsideTheSpecAndRunInProductionMode(t *testing.T) {
+	ok := func(c *gin.Context) { c.Status(http.StatusNoContent) }
+	stray := Route{Method: http.MethodGet, Path: "/tenants/:tenant_id/packages", Phase: 1, Callers: []string{"a/b"}, Handlers: []gin.HandlerFunc{ok}}
+	_, err := NewRouter(Config{Gin: ginConfig(), AppEnv: "prod", DeployedPhase: 1, DB: okPing(), Routes: Routes{Internal: []Route{stray}}})
+	require.ErrorContains(t, err, "GET /api/v1/internal/tenants/{tenant_id}/packages is not an operation")
+
+	r, err := NewRouter(Config{Gin: ginConfig(), AppEnv: "prod", DeployedPhase: 1, DB: okPing()})
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, serve(r, http.MethodGet, "/healthz").Code)
+	worker := NewWorkerRouter(Config{Gin: ginConfig(), AppEnv: "prod", DB: okPing()}, nil, time.Minute)
+	assert.Equal(t, http.StatusOK, serve(worker, http.MethodGet, "/healthz").Code)
+}
+
 func specOpWith(t *testing.T, prefix string, keep func(*openapi3.Operation) bool) (method, ginPath string) {
 	t.Helper()
 	doc := specDoc(t)
