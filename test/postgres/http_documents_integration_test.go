@@ -1,0 +1,503 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	documentshttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
+	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+)
+
+const documentsHTTPProfile = `{"version":"7","taxonomy":{"document_roles":["drawings","specification","bill_of_quantities"]},
+	"fact_keys":{"submission_deadline":"closing_date"},"extraction_schemas":{"tender_kti":{"fields":[]}},
+	"classification_rules":{"regimes":[{"key":"public","expected_roles":["drawings","specification"]},{"key":"private","expected_roles":[]}],
+	"structures":[{"key":"design_build"}]}}`
+
+// docsHTTP is the Documents module's real services behind the real router.
+type docsHTTP struct {
+	*addendaEnv
+	api *httpAPI
+	ing *fakeIngestion
+}
+
+func newDocsHTTP(t *testing.T) *docsHTTP {
+	t.Helper()
+	e := newAddendaEnv(t)
+	prof, err := profile.Parse([]byte(documentsHTTPProfile))
+	require.NoError(t, err)
+	pool := tenantPool(t, postgres.RoleApp)
+	tx, lc, store := postgres.NewTransactor(pool), pglc.NewStore(pool), pgdoc.NewStore(pool)
+	ing := &fakeIngestion{}
+	writes := write.NewRunner(tx, pgidem.NewStore())
+	roles := svcdoc.NewRoles(tx, svclc.NewGate(e.tenders), store, fixedProfile{prof}, ing, pgevidence.NewLog(), postgres.NewOutbox(), writes, 30*time.Second)
+	keys := svcdoc.NewKeys(tx, svclc.NewGate(e.tenders), svclc.NewDates(lc, postgres.NewOutbox()), store, fixedProfile{prof}, openCrypto{}, pgevidence.NewLog())
+	extractions := svcdoc.NewExtractions(svcdoc.ExtractionConfig{
+		Batch: 10, Lease: time.Minute, Window: 5 * time.Minute,
+		Policy: lifecycle.RetryPolicy{Base: 30 * time.Second, Cap: 15 * time.Minute, MaxTries: 2},
+	}, svcdoc.ExtractionDeps{
+		Tx: tx, Tenders: svclc.NewGate(e.tenders), Requests: lc, Entitlements: &fixedEntitlements{state: "active"}, Profiles: fixedProfile{prof}, Keys: store,
+		Extractor: &fakeExtractor{}, Failures: svclc.NewRecorder(lc, pgevidence.NewLog(), "kti_extraction"), Writes: writes, Log: nopLog{},
+	})
+	api := newHTTPAPI(t, documentshttp.Routes(documentshttp.Services{
+		Documents: e.docs, Versions: e.vers, Roles: roles, Keys: keys, Extractions: extractions, Addenda: e.addenda,
+	}))
+	return &docsHTTP{addendaEnv: e, api: api, ing: ing}
+}
+
+func (e *docsHTTP) path(parts ...string) string {
+	p := "/api/v1/tenders/" + e.tender.String()
+	for _, s := range parts {
+		p += "/" + s
+	}
+	return p
+}
+
+func (e *docsHTTP) fileBody(name string, content []byte) map[string]any {
+	u := upload(name, content)
+	return map[string]any{"client_file_id": u.ClientFileID, "name": u.Name, "size_bytes": u.SizeBytes, "media_type": u.MediaType, "sha256": u.SHA256}
+}
+
+// recordOver uploads and records one file through the routes and returns the recorded version.
+func (e *docsHTTP) recordOver(t *testing.T, name string, content []byte, extra map[string]any) map[string]any {
+	t.Helper()
+	slot := e.api.do(e.id, http.MethodPost, e.path("documents", "upload-urls"), map[string]any{"files": []any{e.fileBody(name, content)}}).
+		ok(t, http.StatusOK).JSON(t)["slots"].([]any)[0].(map[string]any)
+	uploadID := uuid.MustParse(slot["upload_id"].(string))
+	e.objects.put(documents.StagingKey(e.id.TenantID, uploadID), content)
+	doc := e.fileBody(name, content)
+	delete(doc, "client_file_id")
+	doc["upload_id"] = uploadID
+	for k, v := range extra {
+		doc[k] = v
+	}
+	got := e.api.keyed(e.id, http.MethodPost, e.path("documents"), map[string]any{"documents": []any{doc}}).ok(t, http.StatusCreated)
+	versions := got.JSON(t)["versions"].([]any)
+	require.Len(t, versions, 1)
+	v := versions[0].(map[string]any)
+	e.objects.put(documents.StagingKey(e.id.TenantID, uuid.MustParse(v["version_id"].(string))), content)
+	return v
+}
+
+func TestDocumentRoutesUploadRecordAndList(t *testing.T) {
+	e := newDocsHTTP(t)
+	boq, drawing := []byte("bill of quantities"), []byte("drawing sheet")
+
+	slots := e.api.do(e.id, http.MethodPost, e.path("documents", "upload-urls"),
+		map[string]any{"files": []any{e.fileBody("boq.pdf", boq), e.fileBody("site.pdf", drawing)}}).ok(t, http.StatusOK).JSON(t)["slots"].([]any)
+	require.Len(t, slots, 2)
+	first := slots[0].(map[string]any)
+	assert.Equal(t, "boq.pdf", first["client_file_id"])
+	assert.Contains(t, first["put_url"], "https://objects.test/")
+	assert.NotEmpty(t, first["required_headers"])
+	assert.Nil(t, first["duplicate_of_version_id"])
+	expires, err := time.Parse(time.RFC3339, first["expires_at"].(string))
+	require.NoError(t, err)
+	assert.True(t, expires.After(time.Time{}))
+
+	archive := e.api.do(e.id, http.MethodPost, e.path("documents", "archive-upload-urls"), e.fileBody("bundle.zip", []byte("zip bytes"))).ok(t, http.StatusOK)
+	assert.Len(t, archive.JSON(t)["slots"], 1, "an archive upload names its own slot")
+	tooBig := e.fileBody("huge.zip", []byte("x"))
+	tooBig["size_bytes"] = int64(1 << 40)
+	e.api.do(e.id, http.MethodPost, e.path("documents", "archive-upload-urls"), tooBig).refused(t, http.StatusRequestEntityTooLarge, "ARCHIVE_TOO_LARGE")
+	e.api.do(e.id, http.MethodPost, e.path("documents", "upload-urls"), map[string]any{"files": []any{tooBig}}).
+		refused(t, http.StatusRequestEntityTooLarge, "UPLOAD_TOO_LARGE")
+
+	// The recording is a command: it needs a key, and the same key answers the same versions.
+	for _, s := range slots {
+		uploadID := uuid.MustParse(s.(map[string]any)["upload_id"].(string))
+		content := boq
+		if s.(map[string]any)["client_file_id"] == "site.pdf" {
+			content = drawing
+		}
+		e.objects.put(documents.StagingKey(e.id.TenantID, uploadID), content)
+	}
+	boqDoc, siteDoc := e.fileBody("boq.pdf", boq), e.fileBody("site.pdf", drawing)
+	delete(boqDoc, "client_file_id")
+	delete(siteDoc, "client_file_id")
+	boqDoc["upload_id"] = slots[0].(map[string]any)["upload_id"]
+	siteDoc["upload_id"] = slots[1].(map[string]any)["upload_id"]
+	siteDoc["document_role"] = "drawings"
+	body := map[string]any{"documents": []any{boqDoc, siteDoc}}
+	e.api.do(e.id, http.MethodPost, e.path("documents"), body).refused(t, http.StatusBadRequest, "IDEMPOTENCY_KEY_REQUIRED")
+	key := uuid.NewString()
+	created := e.api.do(e.id, http.MethodPost, e.path("documents"), body, "Idempotency-Key", key).ok(t, http.StatusCreated)
+	versions := created.JSON(t)["versions"].([]any)
+	require.Len(t, versions, 2)
+	site := versions[1].(map[string]any)
+	assert.Equal(t, "drawings", site["document_role"])
+	assert.Equal(t, "person", site["role_source"])
+	assert.Equal(t, "site.pdf", site["name"])
+	assert.EqualValues(t, 1, site["version_no"])
+	assert.Equal(t, "received", site["ingest_state"])
+	assert.NotContains(t, created.JSON(t), "archive_expansion")
+	replay := e.api.do(e.id, http.MethodPost, e.path("documents"), body, "Idempotency-Key", key).ok(t, http.StatusCreated)
+	assert.Equal(t, site["version_id"], replay.JSON(t)["versions"].([]any)[1].(map[string]any)["version_id"], "a replay answers the stored versions")
+
+	// An archive recording tells the caller its expansion is pending.
+	zip := []byte("zip bytes")
+	slot := e.api.do(e.id, http.MethodPost, e.path("documents", "archive-upload-urls"), e.fileBody("bundle.zip", zip)).ok(t, http.StatusOK).
+		JSON(t)["slots"].([]any)[0].(map[string]any)
+	zipID := uuid.MustParse(slot["upload_id"].(string))
+	e.objects.put(documents.StagingKey(e.id.TenantID, zipID), zip)
+	zipDoc := e.fileBody("bundle.zip", zip)
+	delete(zipDoc, "client_file_id")
+	zipDoc["upload_id"], zipDoc["kind"] = zipID, "archive"
+	archived := e.api.keyed(e.id, http.MethodPost, e.path("documents"), map[string]any{"documents": []any{zipDoc}}).ok(t, http.StatusCreated)
+	assert.Equal(t, "pending", archived.JSON(t)["archive_expansion"])
+
+	// The list is the current view, newest first by received time, paged by a cursor that carries the keyset.
+	all := e.api.do(e.id, http.MethodGet, e.path("documents"), nil).ok(t, http.StatusOK)
+	assert.Len(t, all.Items(t), 3)
+	assert.Empty(t, all.Next(t))
+	page := e.api.do(e.id, http.MethodGet, e.path("documents")+"?limit=2", nil).ok(t, http.StatusOK)
+	require.Len(t, page.Items(t), 2)
+	require.NotEmpty(t, page.Next(t), "a full page names the next one")
+	rest := e.api.do(e.id, http.MethodGet, e.path("documents")+"?limit=2&cursor="+url.QueryEscape(page.Next(t)), nil).ok(t, http.StatusOK)
+	require.Len(t, rest.Items(t), 1)
+	assert.Empty(t, rest.Next(t))
+	seen := map[any]bool{}
+	for _, it := range append(page.Items(t), rest.Items(t)...) {
+		seen[it["version_id"]] = true
+	}
+	assert.Len(t, seen, 3, "the pages hold each version once")
+
+	named := e.api.do(e.id, http.MethodGet, e.path("documents")+"?name=SITE", nil).ok(t, http.StatusOK)
+	require.Len(t, named.Items(t), 1, "the name filter ignores case")
+	assert.Equal(t, "site.pdf", named.Items(t)[0]["name"])
+	byRole := e.api.do(e.id, http.MethodGet, e.path("documents")+"?document_role=drawings", nil).ok(t, http.StatusOK)
+	require.Len(t, byRole.Items(t), 1)
+	byState := e.api.do(e.id, http.MethodGet, e.path("documents")+"?ingest_state=indexed", nil).ok(t, http.StatusOK)
+	assert.Empty(t, byState.Items(t))
+	assert.Empty(t, e.api.do(e.id, http.MethodGet, e.path("documents")+"?addendum_pending=true", nil).ok(t, http.StatusOK).Items(t))
+	assert.Empty(t, e.api.do(e.id, http.MethodGet, e.path("documents")+"?view=quarantined", nil).ok(t, http.StatusOK).Items(t))
+
+	for query, field := range map[string]string{"view=archive": "view", "ingest_state=lost": "ingest_state", "name=a": "name", "limit=0": "limit"} {
+		refused := e.api.do(e.id, http.MethodGet, e.path("documents")+"?"+query, nil)
+		refused.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+		assert.Contains(t, string(refused.Body), field)
+	}
+	e.api.do(e.id, http.MethodGet, e.path("documents")+"?cursor=@@", nil).refused(t, http.StatusBadRequest, "INVALID_CURSOR")
+	e.api.do(e.id, http.MethodGet, "/api/v1/tenders/not-a-uuid/documents", nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+}
+
+func TestDocumentRoutesListDeletedAndNamePages(t *testing.T) {
+	e := newDocsHTTP(t)
+	a := e.recordOver(t, "Alpha.pdf", []byte("alpha"), nil)
+	b := e.recordOver(t, "Alpine.pdf", []byte("alpine"), nil)
+
+	// A name page keys its cursor by the lower-cased name, then the id.
+	page := e.api.do(e.id, http.MethodGet, e.path("documents")+"?name=alp&limit=1", nil).ok(t, http.StatusOK)
+	require.Len(t, page.Items(t), 1)
+	require.NotEmpty(t, page.Next(t))
+	raw, err := base64.RawURLEncoding.DecodeString(page.Next(t))
+	require.NoError(t, err)
+	var cursor map[string]any
+	require.NoError(t, json.Unmarshal(raw, &cursor))
+	assert.Equal(t, strings.ToLower(page.Items(t)[0]["name"].(string)), cursor["n"])
+	assert.Equal(t, page.Items(t)[0]["version_id"], cursor["i"])
+	next := e.api.do(e.id, http.MethodGet, e.path("documents")+"?name=alp&limit=1&cursor="+url.QueryEscape(page.Next(t)), nil).ok(t, http.StatusOK)
+	require.Len(t, next.Items(t), 1)
+	assert.NotEqual(t, page.Items(t)[0]["version_id"], next.Items(t)[0]["version_id"])
+	assert.ElementsMatch(t, []any{a["version_id"], b["version_id"]}, []any{page.Items(t)[0]["version_id"], next.Items(t)[0]["version_id"]})
+
+	deleted := e.api.keyed(e.id, http.MethodDelete, e.path("documents", a["document_id"].(string), "versions", a["version_id"].(string)),
+		map[string]any{"reason": "filed in error"}).ok(t, http.StatusOK).JSON(t)
+	assert.NotNil(t, deleted["deleted_at"])
+	assert.Equal(t, "person", deleted["deleted_reason"])
+	assert.NotNil(t, deleted["purge_due_at"])
+
+	view := e.api.do(e.id, http.MethodGet, e.path("documents")+"?view=deleted", nil).ok(t, http.StatusOK)
+	require.Len(t, view.Items(t), 1, "the deleted view lists the removed version")
+	assert.Equal(t, a["version_id"], view.Items(t)[0]["version_id"])
+	assert.Len(t, e.api.do(e.id, http.MethodGet, e.path("documents"), nil).ok(t, http.StatusOK).Items(t), 1, "the current view no longer holds it")
+}
+
+func TestDocumentRoutesVersionsAndContent(t *testing.T) {
+	e := newDocsHTTP(t)
+	first := e.recordOver(t, "plan.pdf", []byte("plan, first issue"), map[string]any{"document_role": "drawings"})
+	doc := first["document_id"].(string)
+	second := e.recordOver(t, "plan-b.pdf", []byte("plan, second issue"), map[string]any{"replaces_document_id": doc})
+	assert.EqualValues(t, 2, second["version_no"])
+	assert.Equal(t, doc, second["document_id"])
+
+	page := e.api.do(e.id, http.MethodGet, e.path("documents", doc, "versions")+"?limit=1", nil).ok(t, http.StatusOK)
+	require.Len(t, page.Items(t), 1)
+	require.NotEmpty(t, page.Next(t))
+	more := e.api.do(e.id, http.MethodGet, e.path("documents", doc, "versions")+"?limit=1&cursor="+url.QueryEscape(page.Next(t)), nil).ok(t, http.StatusOK)
+	require.Len(t, more.Items(t), 1)
+	assert.NotEqual(t, page.Items(t)[0]["version_id"], more.Items(t)[0]["version_id"])
+	e.api.do(e.id, http.MethodGet, e.path("documents", doc, "versions")+"?cursor=@@", nil).refused(t, http.StatusBadRequest, "INVALID_CURSOR")
+	e.api.do(e.id, http.MethodGet, e.path("documents", "nope", "versions"), nil).refused(t, http.StatusNotFound, "DOCUMENT_NOT_FOUND")
+
+	content := e.api.do(e.id, http.MethodGet, e.path("documents", doc, "versions", first["version_id"].(string), "content"), nil).ok(t, http.StatusOK)
+	assert.Equal(t, "plan, first issue", string(content.Body))
+	assert.Equal(t, `attachment; filename=plan.pdf`, content.Header.Get("Content-Disposition"))
+	assert.Equal(t, "17", content.Header.Get("Content-Length"))
+	assert.Equal(t, "application/pdf", content.Header.Get("Content-Type"))
+	e.api.do(e.id, http.MethodGet, e.path("documents", doc, "versions", uuid.NewString(), "content"), nil).
+		refused(t, http.StatusNotFound, "DOCUMENT_VERSION_NOT_FOUND")
+	e.api.do(e.id, http.MethodGet, e.path("documents", doc, "versions", "x", "content"), nil).refused(t, http.StatusNotFound, "DOCUMENT_VERSION_NOT_FOUND")
+}
+
+func TestDocumentRoutesDeleteRestoreMoveAndPurge(t *testing.T) {
+	e := newDocsHTTP(t)
+	v := e.recordOver(t, "site.pdf", []byte("site drawing"), nil)
+	version := e.path("documents", v["document_id"].(string), "versions", v["version_id"].(string))
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, deleted_document_retention_days) VALUES ($1, 7)`, e.id.TenantID)
+	require.NoError(t, err)
+
+	key := uuid.NewString()
+	gone := e.api.do(e.id, http.MethodDelete, version, nil, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+	assert.NotNil(t, gone["deleted_at"])
+	assert.Equal(t, "person", gone["deleted_reason"], "a deletion with no body is the person's")
+	again := e.api.do(e.id, http.MethodDelete, version, nil, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, gone["deleted_at"], again["deleted_at"], "the same key replays the deletion")
+	e.api.do(e.id, http.MethodDelete, version, map[string]any{"reason": ""}, "Idempotency-Key", uuid.NewString()).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	e.api.do(e.id, http.MethodDelete, version, nil).refused(t, http.StatusBadRequest, "IDEMPOTENCY_KEY_REQUIRED")
+
+	restored := e.api.keyed(e.id, http.MethodPost, version+"/restore", nil).ok(t, http.StatusOK).JSON(t)
+	assert.Nil(t, restored["deleted_at"], "a restore brings the version back")
+	e.api.do(e.id, http.MethodPost, version+"/restore", nil).refused(t, http.StatusBadRequest, "IDEMPOTENCY_KEY_REQUIRED")
+
+	other, _, err := e.tenders.Create(e.ctx, e.id, e.key(), lifecycle.NewTender{Title: "Second works"})
+	require.NoError(t, err)
+	e.api.keyed(e.id, http.MethodPost, version+"/move", map[string]any{"reason": "no target"}).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	e.api.keyed(e.id, http.MethodPost, version+"/move", map[string]any{"target_tender_id": e.tender}).refused(t, http.StatusUnprocessableEntity, "MOVE_TARGET_INVALID")
+	moveBody := map[string]any{"target_tender_id": other.ID, "reason": "filed on the wrong Tender"}
+	key = uuid.NewString()
+	moved := e.api.do(e.id, http.MethodPost, version+"/move", moveBody, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+	source, target := moved["source"].(map[string]any), moved["target"].(map[string]any)
+	assert.Equal(t, "moved", source["deleted_reason"], "the source version is deleted as moved")
+	assert.NotEqual(t, v["document_id"], target["document_id"], "the target version is a new Document")
+	assert.Equal(t, "site.pdf", target["name"])
+	replay := e.api.do(e.id, http.MethodPost, version+"/move", moveBody, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, target["version_id"], replay["target"].(map[string]any)["version_id"])
+
+	// An immediate purge is the Tenant Admin's, and only for a version no Tender holds.
+	tenantAdmin := e.id
+	tenantAdmin.Roles = []string{"tenant_admin"}
+	purgePath := func(doc, ver any) string {
+		return "/api/v1/documents/" + doc.(string) + "/versions/" + ver.(string) + "/purge"
+	}
+	e.api.keyed(e.id, http.MethodPost, purgePath(target["document_id"], target["version_id"]), nil).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+	e.api.keyed(tenantAdmin, http.MethodPost, purgePath(target["document_id"], target["version_id"]), nil).
+		refused(t, http.StatusConflict, "PURGE_NOT_ALLOWED")
+	e.api.do(tenantAdmin, http.MethodPost, purgePath(target["document_id"], target["version_id"]), nil).refused(t, http.StatusBadRequest, "IDEMPOTENCY_KEY_REQUIRED")
+	e.api.keyed(tenantAdmin, http.MethodPost, purgePath(target["document_id"], target["version_id"]), map[string]any{"reason": ""}).
+		refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	e.api.keyed(tenantAdmin, http.MethodPost, "/api/v1/documents/x/versions/y/purge", nil).refused(t, http.StatusNotFound, "DOCUMENT_VERSION_NOT_FOUND")
+	e.api.keyed(tenantAdmin, http.MethodPost, "/api/v1/documents/"+uuid.NewString()+"/versions/y/purge", nil).refused(t, http.StatusNotFound, "DOCUMENT_VERSION_NOT_FOUND")
+
+	handover := uuid.New()
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)
+		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x')`, handover, e.id.TenantID)
+	require.NoError(t, err)
+	foreign, foreignDoc := uuid.New(), uuid.New()
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key, content_hash,
+		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
+		VALUES ($1, $2, $3, $4, 1, $5, 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'foreign.pdf')`,
+		foreign, e.id.TenantID, handover, foreignDoc, "foreign-"+foreign.String())
+	require.NoError(t, err)
+	e.objects.put(documents.StagingKey(e.id.TenantID, foreign), []byte("foreign"))
+	purged := e.api.keyed(tenantAdmin, http.MethodPost, purgePath(foreignDoc.String(), foreign.String()), map[string]any{"reason": "not ours"}).
+		ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, true, purged["purged"])
+	assert.Nil(t, purged["name"], "a purged version keeps no name")
+}
+
+func TestDocumentRoutesAnswerAnUnknownTenderAndVersion(t *testing.T) {
+	e := newDocsHTTP(t)
+	ghost := "/api/v1/tenders/" + uuid.NewString()
+	version := ghost + "/documents/" + uuid.NewString() + "/versions/" + uuid.NewString()
+	for _, c := range []struct{ method, path string }{
+		{http.MethodGet, ghost + "/documents"},
+		{http.MethodGet, ghost + "/documents/" + uuid.NewString() + "/versions"},
+		{http.MethodGet, ghost + "/key-information/versions"},
+		{http.MethodGet, ghost + "/returnables"},
+		{http.MethodDelete, version},
+		{http.MethodPost, version + "/restore"},
+	} {
+		e.api.keyed(e.id, c.method, c.path, nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	}
+	put := e.api.keyed(e.id, http.MethodPut, ghost+"/returnables/bid_bond/mark", map[string]any{"kti_version_no": 1, "field_revision": 0, "status": "supplied"})
+	put.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+
+	// A recording whose bytes never arrived is refused after the request passed validation.
+	content := []byte("never uploaded")
+	doc := e.fileBody("lost.pdf", content)
+	delete(doc, "client_file_id")
+	doc["upload_id"] = uuid.New()
+	e.api.keyed(e.id, http.MethodPost, e.path("documents"), map[string]any{"documents": []any{doc}}).refused(t, http.StatusUnprocessableEntity, "UPLOAD_OBJECT_MISSING")
+}
+
+func TestDocumentRoutesRoleCorrectionAndQuarantineRetry(t *testing.T) {
+	e := newDocsHTTP(t)
+	v := e.recordOver(t, "sheet.pdf", []byte("sheet"), nil)
+	version := e.path("documents", v["document_id"].(string), "versions", v["version_id"].(string))
+	roleVersion := v["role_version"]
+
+	corrected := e.api.do(e.id, http.MethodPut, version+"/role", map[string]any{"document_role": "drawings", "expected_role_version": roleVersion}).
+		ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "drawings", corrected["document_role"])
+	assert.Equal(t, "person", corrected["role_source"])
+	assert.EqualValues(t, roleVersion.(float64)+1, corrected["role_version"], "every change of role raises the role number")
+	e.api.do(e.id, http.MethodPut, version+"/role", map[string]any{"document_role": "specification", "expected_role_version": roleVersion}).
+		refused(t, http.StatusConflict, "ROLE_VERSION_CONFLICT")
+	e.api.do(e.id, http.MethodPut, version+"/role", map[string]any{"document_role": "nonsense", "expected_role_version": corrected["role_version"]}).
+		refused(t, http.StatusUnprocessableEntity, "ROLE_NOT_IN_TAXONOMY")
+	e.api.do(e.id, http.MethodPut, version+"/role", map[string]any{"document_role": "drawings"}).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+
+	e.api.keyed(e.id, http.MethodPost, version+"/retry", nil).refused(t, http.StatusConflict, "VERSION_NOT_QUARANTINED")
+	e.api.do(e.id, http.MethodPost, version+"/retry", nil).refused(t, http.StatusBadRequest, "IDEMPOTENCY_KEY_REQUIRED")
+	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = 'parse_failed',
+		ingest_failure_count = 2 WHERE id = $1`, v["version_id"])
+	require.NoError(t, err)
+	retried := e.api.keyed(e.id, http.MethodPost, version+"/retry", nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "received", retried["ingest_state"])
+	assert.Nil(t, retried["quarantine_reason"], "the retry clears the reason")
+	assert.EqualValues(t, 2, retried["ingest_failure_count"], "and keeps the failure count")
+	assert.Equal(t, 1, e.ing.calls, "ingestion is asked to index the bytes again")
+}
+
+func TestKeyInformationRoutes(t *testing.T) {
+	e := newDocsHTTP(t)
+	key := e.path("key-information")
+	e.api.do(e.id, http.MethodGet, key, nil).refused(t, http.StatusNotFound, "KEY_INFORMATION_NOT_FOUND")
+	insertKey(t, e.id.TenantID, e.tender, 1, keyInfo("15 January"))
+	insertKey(t, e.id.TenantID, e.tender, 2, keyInfo("15 Jan 2027, noon"))
+
+	latest := e.api.do(e.id, http.MethodGet, key+"?compare=true&group=returnables", nil).ok(t, http.StatusOK).JSON(t)
+	assert.EqualValues(t, 2, latest["version_no"])
+	assert.Equal(t, true, latest["is_latest"])
+	assert.Equal(t, "B", latest["evidence_grade"])
+	assert.Len(t, latest["fields"], 3, "the group filter keeps the returnables")
+	assert.Equal(t, []any{"closing_date"}, latest["changed_field_keys"], "the comparison names the field whose extract changed")
+	plain := e.api.do(e.id, http.MethodGet, key+"?version_no=1&field_key=bid_bond&compare=false", nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, false, plain["is_latest"])
+	assert.Len(t, plain["fields"], 1)
+	assert.NotContains(t, plain, "changed_field_keys")
+	for _, query := range []string{"version_no=0", "version_no=x", "compare=maybe"} {
+		e.api.do(e.id, http.MethodGet, key+"?"+query, nil).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	}
+
+	page := e.api.do(e.id, http.MethodGet, key+"/versions?limit=1", nil).ok(t, http.StatusOK)
+	require.Len(t, page.Items(t), 1)
+	assert.EqualValues(t, 2, page.Items(t)[0]["version_no"], "newest first")
+	require.NotEmpty(t, page.Next(t))
+	older := e.api.do(e.id, http.MethodGet, key+"/versions?limit=1&cursor="+url.QueryEscape(page.Next(t)), nil).ok(t, http.StatusOK)
+	require.Len(t, older.Items(t), 1)
+	assert.EqualValues(t, 1, older.Items(t)[0]["version_no"])
+	assert.Empty(t, older.Next(t))
+	e.api.do(e.id, http.MethodGet, key+"/versions?cursor=@@", nil).refused(t, http.StatusBadRequest, "INVALID_CURSOR")
+	e.api.do(e.id, http.MethodGet, key+"/versions?limit=0", nil).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+
+	confirmed := e.api.do(e.id, http.MethodPatch, key+"/fields/closing_date",
+		map[string]any{"kti_version_no": 2, "field_revision": 0, "change": "confirm", "note": "checked against the invitation letter"}).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "closing_date", confirmed["field_key"])
+	assert.Equal(t, "verified", confirmed["verification"])
+	assert.EqualValues(t, 1, confirmed["field_revision"])
+	assert.Equal(t, e.id.UserID.String(), confirmed["verified_by"])
+	e.api.do(e.id, http.MethodPatch, key+"/fields/closing_date", map[string]any{"kti_version_no": 2, "field_revision": 0, "change": "confirm"}).
+		refused(t, http.StatusConflict, "KEY_FIELD_REVISION_CONFLICT")
+	chosen := e.api.do(e.id, http.MethodPatch, key+"/fields/bid_bond",
+		map[string]any{"kti_version_no": 2, "field_revision": 0, "change": "choose_extract", "extract_id": "b1"}).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "b1", chosen["chosen_extract_id"], "the person's choice of extract is recorded")
+	e.api.do(e.id, http.MethodPatch, key+"/fields/missing", map[string]any{"kti_version_no": 2, "field_revision": 0, "change": "confirm"}).
+		refused(t, http.StatusNotFound, "KEY_FIELD_NOT_FOUND")
+	e.api.do(e.id, http.MethodPatch, key+"/fields/closing_date", map[string]any{"kti_version_no": 1, "field_revision": 1, "change": "confirm"}).
+		refused(t, http.StatusConflict, "KEY_VERSION_SUPERSEDED")
+	e.api.do(e.id, http.MethodPatch, key+"/fields/closing_date", map[string]any{"change": "erase"}).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+
+	returnables := e.api.do(e.id, http.MethodGet, e.path("returnables"), nil).ok(t, http.StatusOK).JSON(t)
+	assert.EqualValues(t, 2, returnables["kti_version_no"])
+	require.Len(t, returnables["items"], 2, "a field with no support is no returnable")
+	assert.EqualValues(t, 1, returnables["outstanding_count"], "the bid bond waits to be supplied")
+	marked := e.api.do(e.id, http.MethodPut, e.path("returnables", "bid_bond", "mark"),
+		map[string]any{"kti_version_no": 2, "field_revision": 1, "status": "supplied"}).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "bid_bond", marked["field_key"])
+	assert.Equal(t, "supplied", marked["status"])
+	assert.EqualValues(t, 2, marked["field_revision"])
+	assert.Equal(t, e.id.UserID.String(), marked["marked_by"])
+	assert.EqualValues(t, 0, e.api.do(e.id, http.MethodGet, e.path("returnables"), nil).ok(t, http.StatusOK).JSON(t)["outstanding_count"])
+	e.api.do(e.id, http.MethodPut, e.path("returnables", "bid_bond", "mark"), map[string]any{"kti_version_no": 2, "field_revision": 0, "status": "lost"}).
+		refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+}
+
+func TestExtractionRequestRoute(t *testing.T) {
+	e := newDocsHTTP(t)
+	v := e.recordOver(t, "itt.pdf", []byte("invitation to tender"), nil)
+	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET ingest_state = 'indexed' WHERE id = $1`, v["version_id"])
+	require.NoError(t, err)
+	path := e.path("extractions")
+
+	e.api.do(e.id, http.MethodPost, path, nil).refused(t, http.StatusBadRequest, "IDEMPOTENCY_KEY_REQUIRED")
+	before := dbNow(t)
+	accepted := e.api.keyed(e.id, http.MethodPost, path, nil).ok(t, http.StatusAccepted).JSON(t)
+	after := dbNow(t)
+	assert.Equal(t, e.tender.String(), accepted["tender_id"])
+	due, err := time.Parse(time.RFC3339Nano, accepted["due_at"].(string))
+	require.NoError(t, err)
+	assertDBTimeBetween(t, before, after, 0, due, "the first request is due at once")
+	joined := e.api.keyed(e.id, http.MethodPost, path, nil).ok(t, http.StatusAccepted).JSON(t)
+	assert.Equal(t, accepted["due_at"], joined["due_at"], "a second request joins the pending call")
+	viewer := e.id
+	viewer.Roles = nil
+	e.api.keyed(viewer, http.MethodPost, path, nil).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+}
+
+func TestAddendumDecisionRoute(t *testing.T) {
+	e := newDocsHTTP(t)
+	dismissed := e.recordOver(t, "addendum1.pdf", []byte("%PDF-1.7 a1"), nil)
+	confirmed := e.recordOver(t, "addendum2.pdf", []byte("%PDF-1.7 a2"), nil)
+	plain := e.recordOver(t, "letter.pdf", []byte("%PDF-1.7 letter"), nil)
+	for id, reason := range map[any]string{dismissed["version_id"]: "regime_or_structure_changed", confirmed["version_id"]: "deadline_moved"} {
+		_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET addendum_reasons = ARRAY[$2] WHERE id = $1`, id, reason)
+		require.NoError(t, err)
+	}
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET submission_deadline = '2031-01-01T00:00:00Z' WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	path := func(v map[string]any) string {
+		return e.path("documents", v["document_id"].(string), "versions", v["version_id"].(string), "materiality")
+	}
+
+	pending := e.api.do(e.id, http.MethodGet, e.path("documents")+"?addendum_pending=true", nil).ok(t, http.StatusOK).Items(t)
+	assert.Len(t, pending, 2, "the two flagged versions wait for a decision")
+	member := e.id
+	member.Roles = nil
+	e.api.keyed(member, http.MethodPost, path(dismissed), map[string]any{"material": false}).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+	e.api.keyed(e.id, http.MethodPost, path(plain), map[string]any{"material": false}).refused(t, http.StatusConflict, "ADDENDUM_NOT_PENDING")
+	e.api.keyed(e.id, http.MethodPost, path(dismissed), map[string]any{}).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	e.api.do(e.id, http.MethodPost, path(dismissed), map[string]any{"material": false}).refused(t, http.StatusBadRequest, "IDEMPOTENCY_KEY_REQUIRED")
+
+	got := e.api.keyed(e.id, http.MethodPost, path(dismissed), map[string]any{"material": false}).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, false, got["version"].(map[string]any)["addendum_material"], "a dismissal records material false")
+	assert.Nil(t, got["stage_id"], "and starts no Stage")
+	e.api.keyed(e.id, http.MethodPost, path(dismissed), map[string]any{"material": true}).refused(t, http.StatusConflict, "ADDENDUM_ALREADY_DECIDED")
+
+	got = e.api.keyed(e.id, http.MethodPost, path(confirmed), map[string]any{"material": true}).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, true, got["version"].(map[string]any)["addendum_material"])
+	assert.NotEmpty(t, got["stage_id"], "a confirmation starts the generic Stage")
+	assert.Equal(t, 1, e.generic.starts)
+}

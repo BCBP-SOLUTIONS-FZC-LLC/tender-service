@@ -82,3 +82,11 @@ func TestApproveRequestRefusals(t *testing.T) {
 		})
 	}
 }
+
+func TestArtifactApprovalRefusedBeforeTheService(t *testing.T) {
+	path := "/api/v1/tenders/" + uuid.NewString() + "/deliverables/" + uuid.NewString() + "/approval"
+	serveRefusals(t, []refusal{
+		{name: "an approval with a body that is not JSON", method: http.MethodPost, path: path, body: `x`, status: 415,
+			code: "UNSUPPORTED_MEDIA_TYPE", headers: []string{"Content-Type", "text/plain"}},
+	})
+}

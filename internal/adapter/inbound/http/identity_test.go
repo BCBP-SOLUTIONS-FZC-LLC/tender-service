@@ -156,6 +156,12 @@ func TestCallerAdmitted(t *testing.T) {
 	require.True(t, callerAdmitted(forged, []string{"c/d"}))
 }
 
+func TestSplitOutsideQuotesHonoursEscapes(t *testing.T) {
+	assert.Equal(t, []string{`a\;b`, `c`}, splitOutsideQuotes(`a\;b;c`, ';'), "an escaped separator does not split")
+	assert.Equal(t, []string{`"x\"y;z"`, `c`}, splitOutsideQuotes(`"x\"y;z";c`, ';'), "an escaped quote does not close the quoted value")
+	assert.Equal(t, []string{`a`, `b`, ``}, splitOutsideQuotes(`a;b;`, ';'))
+}
+
 func TestPathTenantNeedsAnIdentity(t *testing.T) {
 	log := mocks.NewMockLogger(gomock.NewController(t))
 	log.EXPECT().Warn("tenant path mismatch", gomock.Any()).Do(func(_ string, f map[string]any) {

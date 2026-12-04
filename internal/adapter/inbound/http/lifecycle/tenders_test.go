@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -165,6 +166,13 @@ func TestListTenderRoute(t *testing.T) {
 	assert.NotEmpty(t, *body.NextCursor)
 }
 
+func TestListTenderRouteAnswersAStoreFailureAsAServerError(t *testing.T) {
+	a := newTenderAPI(t)
+	a.store.EXPECT().List(gomock.Any(), gomock.Any()).Return(nil, errors.New("database down"))
+	w := a.do(http.MethodGet, "/api/v1/tenders", "", nil)
+	assert.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
+}
+
 func TestDecodePatch(t *testing.T) {
 	p, err := decodePatch([]byte(`{"record_version":3,"client_id":null,"sector":"roads","win_probability_pct":40}`))
 	require.NoError(t, err)
@@ -177,4 +185,24 @@ func TestDecodePatch(t *testing.T) {
 
 	_, err = decodePatch([]byte(`{"record_version":"three"}`))
 	assert.Error(t, err)
+}
+
+func TestTenderPathAndBodyRefusals(t *testing.T) {
+	var rows []refusal
+	rows = append(rows, refusal{name: "a read of a malformed Tender", method: http.MethodGet, path: "/api/v1/tenders/x", status: 404, code: "TENDER_NOT_FOUND"})
+	rows = append(rows, pathRefusals("an edit", http.MethodPatch, "/api/v1/tenders/%s", false, `{}`)...)
+	rows = append(rows, pathRefusals("a bid cost", http.MethodPut, "/api/v1/tenders/%s/bid-cost", false, `{}`)...)
+	rows = append(rows, pathRefusals("a classification", http.MethodPut, "/api/v1/tenders/%s/classification", false, `{}`)...)
+	rows = append(rows, pathRefusals("an acceptance", http.MethodPost, "/api/v1/tenders/%s/acceptance", true, `{}`)...)
+	rows = append(rows,
+		refusal{name: "a filing with a body that is not JSON", method: http.MethodPost, path: "/api/v1/tenders", body: "x", status: 415,
+			code: "UNSUPPORTED_MEDIA_TYPE", headers: []string{"Content-Type", "text/plain"}},
+		refusal{name: "a filing without a key", method: http.MethodPost, path: "/api/v1/tenders", body: `{"title":"Bridge"}`, status: 400,
+			code: "IDEMPOTENCY_KEY_REQUIRED"},
+		refusal{name: "an edit whose body is not an object", method: http.MethodPatch, path: "/api/v1/tenders/" + uuid.NewString(), body: `[]`, status: 400,
+			code: "VALIDATION_FAILED"},
+		refusal{name: "an acceptance without a key", method: http.MethodPost, path: "/api/v1/tenders/" + uuid.NewString() + "/acceptance", body: `{}`,
+			status: 400, code: "IDEMPOTENCY_KEY_REQUIRED"},
+	)
+	serveRefusals(t, rows)
 }

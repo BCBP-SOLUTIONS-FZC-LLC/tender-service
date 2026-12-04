@@ -46,3 +46,14 @@ func TestRejectionNeedsAFreshAuthentication(t *testing.T) {
 		map[string]string{"Idempotency-Key": "k"})
 	assert.Equal(t, "FRESH_AUTHENTICATION_REQUIRED", errorCode(w), "§7.1.6 step 1")
 }
+
+func TestRejectionPathAndBodyRefusals(t *testing.T) {
+	rows := pathRefusals("a rejection", http.MethodPost, "/api/v1/tenders/%s/rejection", true, `{}`)
+	rows = append(rows,
+		refusal{name: "a rejection without a key", method: http.MethodPost, path: "/api/v1/tenders/" + uuid.NewString() + "/rejection", body: `{}`,
+			status: 400, code: "IDEMPOTENCY_KEY_REQUIRED"},
+		refusal{name: "a rejection with no sealing module to take it", method: http.MethodPost, path: "/api/v1/tenders/" + uuid.NewString() + "/rejection",
+			body: `{"rationale":"Not our trade."}`, status: 500, code: "INTERNAL_ERROR", headers: []string{"Idempotency-Key", "k1"}},
+	)
+	serveRefusals(t, rows)
+}

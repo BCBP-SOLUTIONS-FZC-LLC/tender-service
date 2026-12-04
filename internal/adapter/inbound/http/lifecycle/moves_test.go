@@ -62,3 +62,13 @@ func TestMoveRouteRefusals(t *testing.T) {
 		})
 	}
 }
+
+func TestMovePathAndBodyRefusals(t *testing.T) {
+	var rows []refusal
+	for _, move := range []string{"hold", "resume", "counterparty-withdrawal", "lapse", "contract-execution"} {
+		rows = append(rows, pathRefusals("a "+move, http.MethodPost, "/api/v1/tenders/%s/"+move, true, `{}`)...)
+		rows = append(rows, refusal{name: "a " + move + " without a key", method: http.MethodPost, path: "/api/v1/tenders/" + uuid.NewString() + "/" + move,
+			body: `{}`, status: 400, code: "IDEMPOTENCY_KEY_REQUIRED"})
+	}
+	serveRefusals(t, rows)
+}

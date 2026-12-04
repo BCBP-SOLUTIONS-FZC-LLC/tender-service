@@ -3,6 +3,7 @@ package authoring
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -56,4 +57,37 @@ func TestRegisterRequestValidation(t *testing.T) {
 			assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 		})
 	}
+}
+
+func TestRegisterRouteRefusals(t *testing.T) {
+	gaps := "/tenders/{tender_id}/gaps"
+	list := "/tenders/{tender_id}/clarifications"
+	item := list + "/{clarification_id}"
+	serveRefusals(t, slices.Concat(
+		family(http.MethodGet, gaps, false, false),
+		family(http.MethodPost, gaps+"/{gap_id}/resolution", true, true),
+		family(http.MethodGet, list, false, false),
+		family(http.MethodPost, list, true, true),
+		family(http.MethodGet, item, false, false),
+		family(http.MethodPatch, item, true, false),
+		family(http.MethodDelete, item, false, false),
+		family(http.MethodPost, item+"/acceptance", true, true),
+		family(http.MethodPost, item+"/follow-up", true, true),
+		family(http.MethodPost, item+"/issue", true, true),
+		family(http.MethodPost, item+"/response", true, true),
+		[]refusal{
+			badCursor(gaps),
+			invalid("a gap list for a Section that is no id", http.MethodGet, gaps, "?section_id=x", "", "section_id"),
+			invalid("a gap list with an open flag that is no boolean", http.MethodGet, gaps, "?open_only=maybe", "", "open_only"),
+			badCursor(list),
+			invalid("an item list in no state", http.MethodGet, list, "?state=lost", "", "state"),
+			invalid("an item list for a Package that is no id", http.MethodGet, list, "?package_id=x", "", "package_id"),
+			invalid("an item list with a limit out of range", http.MethodGet, list, "?limit=0", "", "limit"),
+			invalid("an item with a reference that is too long", http.MethodPost, list, "", `{"kind":"company_question","question":"Q?","reference":"`+strings.Repeat("r", 201)+`"}`, "reference", jsonKey...),
+			invalid("a patch with a question that is too long", http.MethodPatch, item, "", `{"record_version":1,"question":"`+strings.Repeat("q", 20001)+`"}`, "question"),
+			invalid("a follow-up with no question", http.MethodPost, item+"/follow-up", "", `{"raised_by_department_id":"`+uuid.NewString()+`","record_version":1}`, "question", jsonKey...),
+			invalid("a response with an impact that is none of the four", http.MethodPost, item+"/response", "", `{"response":"x","impact":"cost","record_version":1}`, "impact", jsonKey...),
+			invalid("a discard with a record version that is no number", http.MethodDelete, item, "?record_version=x", "", "record_version"),
+		},
+	))
 }

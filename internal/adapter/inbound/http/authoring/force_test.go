@@ -3,6 +3,7 @@ package authoring
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,4 +37,21 @@ func TestForceRequestValidation(t *testing.T) {
 			assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 		})
 	}
+}
+
+func TestForceRouteRefusals(t *testing.T) {
+	d := "/tenders/{tender_id}/deliverables/{deliverable_id}"
+	serveRefusals(t, slices.Concat(
+		family(http.MethodPost, d+"/abandon", true, true),
+		family(http.MethodPost, d+"/reopen", true, true),
+		family(http.MethodPost, d+"/force-back", true, true),
+		family(http.MethodPut, d+"/profile-version", true, true),
+		[]refusal{
+			invalid("an abandon with no reason", http.MethodPost, d+"/abandon", "", `{"record_version":1}`, "reason", jsonKey...),
+			invalid("a reopen with no record version", http.MethodPost, d+"/reopen", "", `{"reason":"x"}`, "record_version", jsonKey...),
+			invalid("a force-back with a reason that is too long", http.MethodPost, d+"/force-back", "",
+				`{"reason":"`+strings.Repeat("r", 501)+`","record_version":1}`, "reason", jsonKey...),
+			invalid("a profile move with no version", http.MethodPut, d+"/profile-version", "", `{"reason":"x","record_version":1}`, "profile_version", jsonKey...),
+		},
+	))
 }

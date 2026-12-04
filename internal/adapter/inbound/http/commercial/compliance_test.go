@@ -33,6 +33,26 @@ func code(w *httptest.ResponseRecorder) string {
 	return s
 }
 
+func TestComplianceBodyRefusals(t *testing.T) {
+	item := "/api/v1/tenders/" + uuid.NewString() + "/compliance-items/" + uuid.NewString()
+	list := "/api/v1/tenders/" + uuid.NewString() + "/compliance-items"
+	text := []string{"Content-Type", "text/plain"}
+	serveRefusals(t, []refusal{
+		{name: "create with a body that is not JSON", method: http.MethodPost, path: list, body: `x`, status: 415,
+			code: "UNSUPPORTED_MEDIA_TYPE", headers: append([]string{"Idempotency-Key", "k1"}, text...)},
+		{name: "update with a body that is not JSON", method: http.MethodPatch, path: item, body: `x`, status: 415,
+			code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
+		{name: "update with an unknown field", method: http.MethodPatch, path: item, body: `{"record_version":1,"colour":"red"}`, status: 400,
+			code: "VALIDATION_FAILED", field: "colour"},
+		{name: "withdraw with a body that is not JSON", method: http.MethodPost, path: item + "/withdraw", body: `x`, status: 415,
+			code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
+		{name: "withdraw of a malformed item", method: http.MethodPost, path: "/api/v1/tenders/" + uuid.NewString() + "/compliance-items/x/withdraw",
+			body: `{"record_version":1}`, status: 404, code: "COMPLIANCE_ITEM_NOT_FOUND"},
+		{name: "restore of a malformed Tender", method: http.MethodPost, path: "/api/v1/tenders/x/compliance-items/" + uuid.NewString() + "/restore",
+			body: `{"record_version":1}`, status: 404, code: "TENDER_NOT_FOUND"},
+	})
+}
+
 func TestComplianceRouteRefusals(t *testing.T) {
 	h := &complianceHandlers{}
 	tender := gin.Param{Key: "tender_id", Value: uuid.NewString()}

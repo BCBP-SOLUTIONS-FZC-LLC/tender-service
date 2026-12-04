@@ -8,6 +8,23 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestSettingsBodyRefusals(t *testing.T) {
+	text := []string{"Content-Type", "text/plain"}
+	serveRefusals(t, []refusal{
+		{name: "an update with a body that is not JSON", method: http.MethodPatch, path: "/api/v1/tenant-settings", body: `x`, status: 415,
+			code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
+		{name: "limits with a body that is not JSON", method: http.MethodPut, path: "/api/v1/approval-limits", body: `x`, status: 415,
+			code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
+		{name: "positions with a body that is not JSON", method: http.MethodPut, path: "/api/v1/company-positions", body: `x`, status: 415,
+			code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
+	})
+}
+
+func TestEmptyListsAnswerAsLists(t *testing.T) {
+	assert.Equal(t, []int{}, orEmpty[int](nil), "no list is an empty list, never null")
+	assert.Equal(t, []int{1}, orEmpty([]int{1}))
+}
+
 func TestSettingsRouteRefusals(t *testing.T) {
 	h := &settingsHandlers{}
 	tests := []struct {

@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -144,6 +145,143 @@ func TestIdempotencyKey(t *testing.T) {
 	require.NoError(t, errs[2])
 	assert.Equal(t, "k1", got[2].Value)
 	assert.NotEqual(t, got[2].Fingerprint, got[3].Fingerprint, "a key reused on another Tender is a different request (§10.3 rule 3)")
+}
+
+func queryContext(query string) *gin.Context {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/?"+query, nil)
+	return c
+}
+
+func TestIdempotencyKeyOfASystemCaller(t *testing.T) {
+	user, tender := uuid.New(), "t1"
+	key := func(id identity.Identity) *write.Key {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/", nil).WithContext(identity.With(context.Background(), id))
+		c.Request.Header.Set(headerIdempotencyKey, "k1")
+		c.Params = gin.Params{{Key: "tender_id", Value: tender}}
+		k, err := IdempotencyKey(c, nil)
+		require.NoError(t, err)
+		return k
+	}
+	person := key(identity.Identity{UserID: user})
+	other := key(identity.Identity{UserID: uuid.New()})
+	system := key(identity.Identity{UserID: uuid.New(), System: true})
+	again := key(identity.Identity{UserID: uuid.New(), System: true})
+	assert.NotEqual(t, person.Fingerprint, other.Fingerprint, "a key is a person's own")
+	assert.NotEqual(t, person.Fingerprint, system.Fingerprint)
+	assert.Equal(t, system.Fingerprint, again.Fingerprint, "every system caller is one caller, whatever the user header says")
+}
+
+func TestIdempotencyKeyNamesEveryPathParameter(t *testing.T) {
+	key := func(params ...gin.Param) string {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/", nil).WithContext(identity.With(context.Background(), identity.Identity{}))
+		c.Request.Header.Set(headerIdempotencyKey, "k1")
+		c.Params = params
+		k, err := IdempotencyKey(c, nil)
+		require.NoError(t, err)
+		return k.Fingerprint
+	}
+	forward := key(gin.Param{Key: "tender_id", Value: "t1"}, gin.Param{Key: "document_id", Value: "d1"})
+	reversed := key(gin.Param{Key: "document_id", Value: "d1"}, gin.Param{Key: "tender_id", Value: "t1"})
+	other := key(gin.Param{Key: "tender_id", Value: "t1"}, gin.Param{Key: "document_id", Value: "d2"})
+	assert.Equal(t, forward, reversed, "the order the router lists parameters in does not change the request")
+	assert.NotEqual(t, forward, other, "a key reused on another document is a different request (§10.3 rule 3)")
+}
+
+func TestCallerReadsTheIdentityOfTheRequest(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	assert.Equal(t, identity.Identity{}, Caller(c), "a request with no identity is the zero caller")
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	c.Request = c.Request.WithContext(identity.With(context.Background(), id))
+	assert.Equal(t, id, Caller(c))
+}
+
+func TestRequiredAndOptionalText(t *testing.T) {
+	empty, word, long := "", "tender", strings.Repeat("a", 11)
+	assert.Equal(t, "is required", Required("title", nil, 10).Message)
+	assert.Equal(t, "is required", Required("title", &empty, 10).Message)
+	assert.Nil(t, Required("title", &word, 10))
+	assert.Equal(t, "title", Required("title", &long, 10).Field, "the length limit is the text check's")
+	assert.Nil(t, Optional("title", nil, 10), "an absent optional text passes")
+	assert.Equal(t, "is required", Optional("title", &empty, 10).Message, "a present optional text is not empty")
+	assert.Nil(t, Optional("title", &word, 10))
+}
+
+func TestQueryUUID(t *testing.T) {
+	id := uuid.New()
+	var bad []*errcode.FieldError
+	assert.Nil(t, QueryUUID(queryContext(""), "stage_id", &bad))
+	assert.Empty(t, bad, "an absent parameter is no error")
+	got := QueryUUID(queryContext("stage_id="+id.String()), "stage_id", &bad)
+	require.NotNil(t, got)
+	assert.Equal(t, id, *got)
+	assert.Nil(t, QueryUUID(queryContext("stage_id=x"), "stage_id", &bad))
+	require.Len(t, bad, 1)
+	assert.Equal(t, "stage_id", bad[0].Field)
+}
+
+func TestParseLimit(t *testing.T) {
+	for query, want := range map[string]int{"": 50, "limit=1": 1, "limit=100": 100, "limit=25": 25} {
+		var bad []*errcode.FieldError
+		assert.Equal(t, want, ParseLimit(queryContext(query), &bad), query)
+		assert.Empty(t, bad, query)
+	}
+	for _, query := range []string{"limit=0", "limit=101", "limit=-1", "limit=ten"} {
+		var bad []*errcode.FieldError
+		ParseLimit(queryContext(query), &bad)
+		require.Len(t, bad, 1, query)
+		assert.Equal(t, "limit", bad[0].Field, query)
+	}
+}
+
+func TestTimeIsRFC3339InUTC(t *testing.T) {
+	assert.Nil(t, Time(nil))
+	at := time.Date(2026, 12, 3, 9, 30, 0, 5, time.FixedZone("plus3", 3*3600))
+	got := Time(&at)
+	require.NotNil(t, got)
+	assert.Equal(t, "2026-12-03T06:30:00.000000005Z", *got)
+}
+
+func TestIDAndOffsetCursors(t *testing.T) {
+	id := uuid.New()
+	got, err := DecodeID(queryContext("cursor=" + EncodeID(id)))
+	require.NoError(t, err)
+	assert.Equal(t, id, got)
+	none, err := DecodeID(queryContext(""))
+	require.NoError(t, err)
+	assert.Equal(t, uuid.Nil, none, "no cursor is the start of the list")
+	for _, bad := range []string{"@@", EncodeOffset(7)} {
+		_, err = DecodeID(queryContext("cursor=" + bad))
+		assert.Equal(t, "INVALID_CURSOR", codeOf(t, err), bad)
+	}
+
+	n, err := DecodeOffset(queryContext("cursor=" + EncodeOffset(40)))
+	require.NoError(t, err)
+	assert.Equal(t, 40, n)
+	n, err = DecodeOffset(queryContext(""))
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	for _, bad := range []string{"@@", EncodeID(id), EncodeOffset(-1)} {
+		_, err = DecodeOffset(queryContext("cursor=" + bad))
+		assert.Equal(t, "INVALID_CURSOR", codeOf(t, err), bad)
+	}
+}
+
+type failingBody struct{}
+
+func (failingBody) Read([]byte) (int, error) { return 0, errors.New("connection reset") }
+
+func TestReadBodyFailureIsNotAClientError(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/x", failingBody{})
+	c.Request.Header.Set("Content-Type", "application/json")
+	_, err := ReadBody(c)
+	require.Error(t, err)
+	_, coded := errcode.As(err)
+	assert.False(t, coded, "a body that cannot be read answers a plain 500, not a validation error")
 }
 
 func TestCursorRoundTrip(t *testing.T) {
