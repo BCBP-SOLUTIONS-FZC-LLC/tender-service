@@ -14,17 +14,20 @@ import (
 
 type Services struct {
 	Decisions *svcseal.Decisions
+	Artifacts *svcseal.ArtifactService
 }
 
 // Routes lists the module's routes. Nil services still list them, for the spec checks.
 func Routes(s Services) web.Routes {
 	d := &decisionHandlers{svc: s.Decisions}
-	return web.Routes{User: slices.Concat(d.routes())}
+	a := &artifactHandlers{svc: s.Artifacts}
+	return web.Routes{User: slices.Concat(d.routes(), a.routes())}
 }
 
 // pathIDs reads the named path parameters; a malformed one answers its not-found code.
 func pathIDs(c *gin.Context, names ...string) ([]uuid.UUID, bool) {
-	codes := map[string]errcode.Code{"tender_id": errcode.TenderNotFound, "decision_id": errcode.DecisionNotFound}
+	codes := map[string]errcode.Code{"tender_id": errcode.TenderNotFound, "decision_id": errcode.DecisionNotFound,
+		"deliverable_id": errcode.DeliverableNotFound, "artifact_id": errcode.ArtifactNotFound}
 	out := make([]uuid.UUID, len(names))
 	for i, n := range names {
 		id, err := uuid.Parse(c.Param(n))

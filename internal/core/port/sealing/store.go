@@ -16,6 +16,18 @@ type ArtifactStore interface {
 	InsertRendered(ctx context.Context, a sealing.Artifact) (sealing.Artifact, error)
 	// VoidRendered voids the Deliverable's rendered artifact and returns it; with none it answers sealing.ErrNotFound.
 	VoidRendered(ctx context.Context, tenantID, deliverableID uuid.UUID) (sealing.Artifact, error)
+	Artifact(ctx context.Context, tenantID, id uuid.UUID) (sealing.Artifact, error)
+	// ArtifactForUpdate locks the artifact row (§10.2).
+	ArtifactForUpdate(ctx context.Context, tenantID, id uuid.UUID) (sealing.Artifact, error)
+	// Artifacts reads a page of the Deliverable's artifacts, newest first; after is the id of the last one read.
+	Artifacts(ctx context.Context, tenantID, deliverableID uuid.UUID, state *sealing.ArtifactState, after *uuid.UUID, limit int) ([]sealing.Artifact, error)
+	// SealArtifact seals a rendered artifact; MarkUnattached records a seal whose workflow step had moved.
+	SealArtifact(ctx context.Context, tenantID, id uuid.UUID, seal sealing.ArtifactSeal) error
+	MarkUnattached(ctx context.Context, tenantID, id uuid.UUID, seal sealing.ArtifactSeal) error
+	// LatestSealedPriceDecision reads the Deliverable's sealed price decision of the offer round, or nil.
+	LatestSealedPriceDecision(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID, round int) (*sealing.PriceDecisionRef, error)
+	// SealedRevisedOfferMakes counts the Tender's sealed revised-offer decisions with outcome make.
+	SealedRevisedOfferMakes(ctx context.Context, tenantID, tenderID uuid.UUID) (int, error)
 }
 
 // DecisionFilter narrows a Tender's decision list; After is the last decision of the previous page.

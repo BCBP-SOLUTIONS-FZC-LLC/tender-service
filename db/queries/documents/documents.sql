@@ -362,3 +362,9 @@ SELECT EXISTS (SELECT 1 FROM state_transition WHERE machine = 'document_ingest'
 -- The role number ingestion last indexed. It never goes back.
 UPDATE document_version SET role_reindexed_version = GREATEST(role_reindexed_version, sqlc.arg(role_version)::int)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: MarkDocumentVersionsCited :exec
+-- Sets cited on the named versions, in the transaction of the citing record (a sealed decision or artifact). A cited
+-- version is never purged.
+UPDATE document_version SET cited = true
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::text[]::uuid[]) AND NOT cited;

@@ -43,7 +43,66 @@ type Artifact struct {
 	RenderedHash      string
 	RecordVersion     int64
 	CreatedAt         time.Time
+
+	// The columns a seal or an unattached attempt sets.
+	SealedObjectKey      *string
+	SealedHash           *string
+	EmbeddedFileHash     *string
+	ApproverID           *uuid.UUID
+	ApproverDepartmentID *uuid.UUID
+	SignatureImageHash   *string
+	AuthTime             *time.Time
+	SealingKeyVersion    *int
+	SealedAt             *time.Time
+	Protected            *string
 }
+
+// ArtifactSeal is what a sealed or unattached artifact records (§7.4.13 steps 22 and 28).
+type ArtifactSeal struct {
+	ObjectKey          string
+	Hash               string
+	EmbeddedFileHash   *string
+	ApproverID         uuid.UUID
+	DepartmentID       uuid.UUID
+	SignatureImageHash string
+	AuthTime           time.Time
+	KeyVersion         int
+	SealedAt           time.Time
+	Protected          string
+}
+
+// PriceDecisionRef is a sealed price decision that satisfies the price rule of an approval (§7.4.12 step 4).
+type PriceDecisionRef struct {
+	ID       uuid.UUID
+	SealedAt time.Time
+}
+
+// Live reports whether the artifact serves bytes: a voided artifact has none (§7.4.11 step 3).
+func (a Artifact) Live() bool { return a.State != ArtifactVoided }
+
+// ContentKey is the object the content route reads: the sealed object once sealed or unattached, else the rendered one.
+func (a Artifact) ContentKey() string {
+	if a.SealedObjectKey != nil {
+		return *a.SealedObjectKey
+	}
+	return a.RenderedObjectKey
+}
+
+// SealedObjectKey is where a sealed artifact is stored (§7.4.13 step 14).
+func SealedKey(tenantID, artifactID uuid.UUID) string {
+	return "tenants/" + tenantID.String() + "/artifacts/" + artifactID.String() + "/sealed.pdf"
+}
+
+// EmbeddedObjectKey is where the native file of a sealed wrapper is locked beside it (§7.4.13 step 14).
+func EmbeddedKey(tenantID, artifactID uuid.UUID) string {
+	return "tenants/" + tenantID.String() + "/artifacts/" + artifactID.String() + "/native"
+}
+
+const (
+	EntryArtifactSealed            = "ArtifactSealed"
+	EntryApprovalAttemptUnattached = "ApprovalAttemptUnattached"
+	EventDeliverableApproved       = "TenderDeliverableApproved"
+)
 
 const EntryArtifactVoided = "ArtifactVoided"
 
@@ -51,6 +110,10 @@ func init() {
 	evidence.RegisterShape(EntryArtifactVoided, "artifact_id", "deliverable_id", "rendered_hash", "cause")
 	evidence.RegisterShape(EntryDecisionRecorded, "decision_id", "kind", "outcome", "state", "rationale_hash", "risk_profile_id",
 		"slot_count", "canonical_hash")
+	evidence.RegisterShape(EntryArtifactSealed, "artifact_id", "deliverable_id", "approver_id", "rendered_hash", "sealed_hash",
+		"embedded_file_hash", "signature_image_hash", "auth_time", "key_version")
+	evidence.RegisterShape(EntryApprovalAttemptUnattached, "artifact_id", "deliverable_id", "approver_id", "rendered_hash", "sealed_hash",
+		"signature_image_hash", "auth_time", "key_version")
 	evidence.RegisterShape(EntryDecisionApprovalFilled, "decision_id", "slot_id", "approver_id", "approved_at", "auth_time", "warnings",
 		"canonical_hash")
 	evidence.RegisterShape(EntryDecisionCancelled, "decision_id", "reason")

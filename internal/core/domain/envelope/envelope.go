@@ -66,6 +66,22 @@ func OpenPart(key []byte, part uint64, sealed []byte) ([]byte, error) {
 	return plain, nil
 }
 
+// SealAll seals a whole object as consecutive parts of PartSize, the layout NewDecryptReader opens.
+func SealAll(key, plain []byte) ([]byte, error) {
+	var out []byte
+	for part := uint64(1); ; part++ {
+		n := min(len(plain), PartSize)
+		sealed, err := SealPart(key, part, plain[:n])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sealed...)
+		if plain = plain[n:]; len(plain) == 0 {
+			return out, nil
+		}
+	}
+}
+
 type decryptReader struct {
 	key  []byte
 	r    io.Reader

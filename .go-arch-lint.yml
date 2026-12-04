@@ -176,10 +176,12 @@ deps:
       - domain_sealing
       - domain_authoring
       - domain_lifecycle
+      - domain_documents
       - port_shared
       - port_sealing
       - port_authoring
       - port_lifecycle
+      - port_documents
 
   http_sealing:
     mayDependOn:

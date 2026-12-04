@@ -44,6 +44,51 @@ func (m *MockArtifactStore) EXPECT() *MockArtifactStoreMockRecorder {
 	return m.recorder
 }
 
+// Artifact mocks base method.
+func (m *MockArtifactStore) Artifact(ctx context.Context, tenantID, id uuid.UUID) (sealing.Artifact, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Artifact", ctx, tenantID, id)
+	ret0, _ := ret[0].(sealing.Artifact)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Artifact indicates an expected call of Artifact.
+func (mr *MockArtifactStoreMockRecorder) Artifact(ctx, tenantID, id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Artifact", reflect.TypeOf((*MockArtifactStore)(nil).Artifact), ctx, tenantID, id)
+}
+
+// ArtifactForUpdate mocks base method.
+func (m *MockArtifactStore) ArtifactForUpdate(ctx context.Context, tenantID, id uuid.UUID) (sealing.Artifact, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ArtifactForUpdate", ctx, tenantID, id)
+	ret0, _ := ret[0].(sealing.Artifact)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ArtifactForUpdate indicates an expected call of ArtifactForUpdate.
+func (mr *MockArtifactStoreMockRecorder) ArtifactForUpdate(ctx, tenantID, id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ArtifactForUpdate", reflect.TypeOf((*MockArtifactStore)(nil).ArtifactForUpdate), ctx, tenantID, id)
+}
+
+// Artifacts mocks base method.
+func (m *MockArtifactStore) Artifacts(ctx context.Context, tenantID, deliverableID uuid.UUID, state *sealing.ArtifactState, after *uuid.UUID, limit int) ([]sealing.Artifact, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Artifacts", ctx, tenantID, deliverableID, state, after, limit)
+	ret0, _ := ret[0].([]sealing.Artifact)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Artifacts indicates an expected call of Artifacts.
+func (mr *MockArtifactStoreMockRecorder) Artifacts(ctx, tenantID, deliverableID, state, after, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Artifacts", reflect.TypeOf((*MockArtifactStore)(nil).Artifacts), ctx, tenantID, deliverableID, state, after, limit)
+}
+
 // InsertRendered mocks base method.
 func (m *MockArtifactStore) InsertRendered(ctx context.Context, a sealing.Artifact) (sealing.Artifact, error) {
 	m.ctrl.T.Helper()
@@ -59,6 +104,35 @@ func (mr *MockArtifactStoreMockRecorder) InsertRendered(ctx, a any) *gomock.Call
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertRendered", reflect.TypeOf((*MockArtifactStore)(nil).InsertRendered), ctx, a)
 }
 
+// LatestSealedPriceDecision mocks base method.
+func (m *MockArtifactStore) LatestSealedPriceDecision(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID, round int) (*sealing.PriceDecisionRef, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LatestSealedPriceDecision", ctx, tenantID, tenderID, deliverableID, round)
+	ret0, _ := ret[0].(*sealing.PriceDecisionRef)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LatestSealedPriceDecision indicates an expected call of LatestSealedPriceDecision.
+func (mr *MockArtifactStoreMockRecorder) LatestSealedPriceDecision(ctx, tenantID, tenderID, deliverableID, round any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LatestSealedPriceDecision", reflect.TypeOf((*MockArtifactStore)(nil).LatestSealedPriceDecision), ctx, tenantID, tenderID, deliverableID, round)
+}
+
+// MarkUnattached mocks base method.
+func (m *MockArtifactStore) MarkUnattached(ctx context.Context, tenantID, id uuid.UUID, seal sealing.ArtifactSeal) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MarkUnattached", ctx, tenantID, id, seal)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// MarkUnattached indicates an expected call of MarkUnattached.
+func (mr *MockArtifactStoreMockRecorder) MarkUnattached(ctx, tenantID, id, seal any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkUnattached", reflect.TypeOf((*MockArtifactStore)(nil).MarkUnattached), ctx, tenantID, id, seal)
+}
+
 // Rendered mocks base method.
 func (m *MockArtifactStore) Rendered(ctx context.Context, tenantID, deliverableID uuid.UUID) (sealing.Artifact, error) {
 	m.ctrl.T.Helper()
@@ -72,6 +146,35 @@ func (m *MockArtifactStore) Rendered(ctx context.Context, tenantID, deliverableI
 func (mr *MockArtifactStoreMockRecorder) Rendered(ctx, tenantID, deliverableID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Rendered", reflect.TypeOf((*MockArtifactStore)(nil).Rendered), ctx, tenantID, deliverableID)
+}
+
+// SealArtifact mocks base method.
+func (m *MockArtifactStore) SealArtifact(ctx context.Context, tenantID, id uuid.UUID, seal sealing.ArtifactSeal) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SealArtifact", ctx, tenantID, id, seal)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SealArtifact indicates an expected call of SealArtifact.
+func (mr *MockArtifactStoreMockRecorder) SealArtifact(ctx, tenantID, id, seal any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SealArtifact", reflect.TypeOf((*MockArtifactStore)(nil).SealArtifact), ctx, tenantID, id, seal)
+}
+
+// SealedRevisedOfferMakes mocks base method.
+func (m *MockArtifactStore) SealedRevisedOfferMakes(ctx context.Context, tenantID, tenderID uuid.UUID) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SealedRevisedOfferMakes", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SealedRevisedOfferMakes indicates an expected call of SealedRevisedOfferMakes.
+func (mr *MockArtifactStoreMockRecorder) SealedRevisedOfferMakes(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SealedRevisedOfferMakes", reflect.TypeOf((*MockArtifactStore)(nil).SealedRevisedOfferMakes), ctx, tenantID, tenderID)
 }
 
 // VoidRendered mocks base method.

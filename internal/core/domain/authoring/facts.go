@@ -32,6 +32,7 @@ const (
 	CauseApprovedWithoutTier = "approved_without_tier"
 	CausePrepareCompleted    = "prepare_completed"
 	CauseReviewCompleted     = "review_completed"
+	CauseApproved            = "approved"
 	CauseReturned            = "returned"
 	CauseForcedBack          = "forced_back"
 	CauseReopened            = "reopened"
