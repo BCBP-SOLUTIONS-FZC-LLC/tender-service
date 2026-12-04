@@ -15,3 +15,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - Makefile, CI workflows, Helm chart and local Docker Compose stack.
 - Initial schema: one migration with all 47 tables, triggers, the legal-move table, roles, forced row-level security and the claim functions. The events library's outbox and inbox tables are created before it. Includes a database test suite on PostgreSQL 18.
 - sqlc query packages for each of the six modules, generated from the 374 verified LLD queries.
+- Authoring and Review:
+  - workflow assignment (`POST /tenders/{id}/workflows`), which creates the Stage's Deliverables, Sections and participation questions from the Domain Profile;
+  - abandonment of a Stage's open Deliverables when the Stage is cancelled, refused or finished;
+  - database triggers for the two-person rule and for the comment, Automation run and addendum assessment machines.

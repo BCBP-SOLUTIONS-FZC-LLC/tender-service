@@ -45,6 +45,21 @@ func (m *MockTenderAccess) EXPECT() *MockTenderAccessMockRecorder {
 	return m.recorder
 }
 
+// DepartmentsChanged mocks base method.
+func (m *MockTenderAccess) DepartmentsChanged(ctx context.Context, tenantID, tenderID uuid.UUID, chainSeq int64) (map[string]any, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DepartmentsChanged", ctx, tenantID, tenderID, chainSeq)
+	ret0, _ := ret[0].(map[string]any)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DepartmentsChanged indicates an expected call of DepartmentsChanged.
+func (mr *MockTenderAccessMockRecorder) DepartmentsChanged(ctx, tenantID, tenderID, chainSeq any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DepartmentsChanged", reflect.TypeOf((*MockTenderAccess)(nil).DepartmentsChanged), ctx, tenantID, tenderID, chainSeq)
+}
+
 // Load mocks base method.
 func (m *MockTenderAccess) Load(ctx context.Context, id identity.Identity, tenderID uuid.UUID, need access.Level, strong bool) (lifecycle.Tender, error) {
 	m.ctrl.T.Helper()

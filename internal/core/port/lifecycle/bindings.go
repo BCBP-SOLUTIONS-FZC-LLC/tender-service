@@ -21,7 +21,16 @@ type Workflow struct {
 	PublishedVersion *uuid.UUID
 }
 
-// WorkflowCatalog reads workflows from the Definition Service with the caller's identity (§16.3).
+// Node is a human task of a published workflow version. Tier is prepare, review, approve or
+// participation, or empty for a node that serves no tier (§16.2.2).
+type Node struct {
+	Key          string
+	DepartmentID *uuid.UUID
+	Tier         string
+}
+
+// WorkflowCatalog reads workflows from the Definition Service with the caller's identity (§16.2.2).
 type WorkflowCatalog interface {
 	Workflow(ctx context.Context, caller identity.Identity, workflowID uuid.UUID) (Workflow, error)
+	Nodes(ctx context.Context, caller identity.Identity, workflowID, versionID uuid.UUID) ([]Node, error)
 }

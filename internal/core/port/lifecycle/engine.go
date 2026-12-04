@@ -104,6 +104,7 @@ type TerminalFailure struct {
 type EngineStore interface {
 	ClaimEngineCalls(ctx context.Context, batch int, lease time.Duration) ([]StageRef, error)
 	ClaimTenderEngineCalls(ctx context.Context, tenantID, tenderID uuid.UUID, lease time.Duration) ([]uuid.UUID, error)
+	ClaimStageStart(ctx context.Context, tenantID, stageID uuid.UUID, lease time.Duration) (bool, error)
 	EngineStage(ctx context.Context, tenantID, stageID uuid.UUID) (lifecycle.EngineStage, error)
 	LockEngineStage(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (lifecycle.EngineStage, error)
 	RecordStartAccepted(ctx context.Context, tenantID, stageID, instanceID uuid.UUID, baseDateSent *time.Time) error

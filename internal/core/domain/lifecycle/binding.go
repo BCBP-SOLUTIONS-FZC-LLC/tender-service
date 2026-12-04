@@ -15,6 +15,7 @@ var (
 
 const (
 	StageGeneric                  = "generic"
+	StageTenderStrategy           = "tender_strategy"
 	StageSubcontractorProcurement = "subcontractor_procurement"
 	StageVendorBidEvaluation      = "vendor_bid_evaluation"
 )

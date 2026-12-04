@@ -91,6 +91,8 @@ DROP FUNCTION IF EXISTS handover_freeze() CASCADE;
 DROP FUNCTION IF EXISTS chain_head_keep() CASCADE;
 DROP FUNCTION IF EXISTS chain_append() CASCADE;
 DROP FUNCTION IF EXISTS stage_move() CASCADE;
+DROP FUNCTION IF EXISTS review_outcome_two_person() CASCADE;
+DROP FUNCTION IF EXISTS enforce_computed_move() CASCADE;
 DROP FUNCTION IF EXISTS tender_move() CASCADE;
 
 -- 000001_schema: reverses the up migration.

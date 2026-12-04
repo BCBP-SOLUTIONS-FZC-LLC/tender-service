@@ -33,6 +33,18 @@ func (g Gate) WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.UU
 	return g.t.store.WorkingDepartments(ctx, tenantID, tenderID)
 }
 
+func (g Gate) DepartmentsChanged(ctx context.Context, tenantID, tenderID uuid.UUID, chainSeq int64) (map[string]any, error) {
+	t, err := g.t.store.RaiseDepartmentsVersion(ctx, tenantID, tenderID)
+	if err != nil {
+		return nil, err
+	}
+	working, err := g.t.store.WorkingDepartments(ctx, tenantID, tenderID)
+	if err != nil {
+		return nil, err
+	}
+	return lifecycle.DepartmentsEvent(t, working, chainSeq), nil
+}
+
 func (g Gate) RequireTenderBDOrAdmin(ctx context.Context, id identity.Identity) error {
 	return g.t.access.RequireTenderBDOrAdmin(ctx, id)
 }

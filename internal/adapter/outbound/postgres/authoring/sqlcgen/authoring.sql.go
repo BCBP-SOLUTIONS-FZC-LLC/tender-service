@@ -1924,9 +1924,9 @@ INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, package_id, deliver
                          native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key)
 VALUES ($1, $2, $3, $4, $5, $6, $7,
         $8, $9, $10, $11,
-        $12, $13, $14,
+        $12, $13::text[]::uuid[], $14,
         $15, $16)
-RETURNING id, state, record_version
+RETURNING id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at
 `
 
 type InsertDeliverableParams struct {
@@ -1942,19 +1942,13 @@ type InsertDeliverableParams struct {
 	Eligibility               Eligibility `db:"eligibility"`
 	NativeFile                bool        `db:"native_file"`
 	OwningDepartmentID        uuid.UUID   `db:"owning_department_id"`
-	ContributingDepartmentIds []uuid.UUID `db:"contributing_department_ids"`
+	ContributingDepartmentIds []string    `db:"contributing_department_ids"`
 	PrepareNodeKey            pgtype.Text `db:"prepare_node_key"`
 	ReviewNodeKey             pgtype.Text `db:"review_node_key"`
 	ApproveNodeKey            pgtype.Text `db:"approve_node_key"`
 }
 
-type InsertDeliverableRow struct {
-	ID            uuid.UUID        `db:"id"`
-	State         DeliverableState `db:"state"`
-	RecordVersion int64            `db:"record_version"`
-}
-
-func (q *Queries) InsertDeliverable(ctx context.Context, arg InsertDeliverableParams) (InsertDeliverableRow, error) {
+func (q *Queries) InsertDeliverable(ctx context.Context, arg InsertDeliverableParams) (Deliverable, error) {
 	row := q.db.QueryRow(ctx, insertDeliverable,
 		arg.ID,
 		arg.TenantID,
@@ -1973,8 +1967,30 @@ func (q *Queries) InsertDeliverable(ctx context.Context, arg InsertDeliverablePa
 		arg.ReviewNodeKey,
 		arg.ApproveNodeKey,
 	)
-	var i InsertDeliverableRow
-	err := row.Scan(&i.ID, &i.State, &i.RecordVersion)
+	var i Deliverable
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.StageID,
+		&i.PackageID,
+		&i.DeliverableKey,
+		&i.Title,
+		&i.SkeletonKey,
+		&i.ProfileVersion,
+		&i.Eligibility,
+		&i.NativeFile,
+		&i.OwningDepartmentID,
+		&i.ContributingDepartmentIds,
+		&i.PrepareNodeKey,
+		&i.ReviewNodeKey,
+		&i.ApproveNodeKey,
+		&i.State,
+		&i.AlignmentLeaseUntil,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -2101,8 +2117,8 @@ func (q *Queries) InsertReviewOutcome(ctx context.Context, arg InsertReviewOutco
 const insertSection = `-- name: InsertSection :one
 INSERT INTO section (id, tenant_id, deliverable_id, tender_id, position, title, skeleton_entry_key, section_type, mandatory, tiers, depends_on_section_ids)
 VALUES ($1, $2, $3, $4, $5, $6,
-        $7, $8, $9, $10, $11)
-RETURNING id, state, record_version
+        $7, $8, $9, $10, $11::text[]::uuid[])
+RETURNING id, tenant_id, deliverable_id, tender_id, position, title, skeleton_entry_key, section_type, mandatory, tiers, state, tier_reached, current_content_version_id, depends_on_section_ids, record_version, created_at, updated_at
 `
 
 type InsertSectionParams struct {
@@ -2116,16 +2132,10 @@ type InsertSectionParams struct {
 	SectionType         NullSectionType `db:"section_type"`
 	Mandatory           bool            `db:"mandatory"`
 	Tiers               []int16         `db:"tiers"`
-	DependsOnSectionIds []uuid.UUID     `db:"depends_on_section_ids"`
+	DependsOnSectionIds []string        `db:"depends_on_section_ids"`
 }
 
-type InsertSectionRow struct {
-	ID            uuid.UUID    `db:"id"`
-	State         SectionState `db:"state"`
-	RecordVersion int64        `db:"record_version"`
-}
-
-func (q *Queries) InsertSection(ctx context.Context, arg InsertSectionParams) (InsertSectionRow, error) {
+func (q *Queries) InsertSection(ctx context.Context, arg InsertSectionParams) (Section, error) {
 	row := q.db.QueryRow(ctx, insertSection,
 		arg.ID,
 		arg.TenantID,
@@ -2139,8 +2149,26 @@ func (q *Queries) InsertSection(ctx context.Context, arg InsertSectionParams) (I
 		arg.Tiers,
 		arg.DependsOnSectionIds,
 	)
-	var i InsertSectionRow
-	err := row.Scan(&i.ID, &i.State, &i.RecordVersion)
+	var i Section
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.DeliverableID,
+		&i.TenderID,
+		&i.Position,
+		&i.Title,
+		&i.SkeletonEntryKey,
+		&i.SectionType,
+		&i.Mandatory,
+		&i.Tiers,
+		&i.State,
+		&i.TierReached,
+		&i.CurrentContentVersionID,
+		&i.DependsOnSectionIds,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -3985,8 +4013,7 @@ func (q *Queries) LockDeliverable(ctx context.Context, arg LockDeliverableParams
 }
 
 const lockOpenDeliverablesOfStage = `-- name: LockOpenDeliverablesOfStage :many
-SELECT id, state, owning_department_id, contributing_department_ids, record_version
-FROM deliverable
+SELECT id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at FROM deliverable
 WHERE tenant_id = $1 AND stage_id = $2 AND state NOT IN ('approved', 'abandoned')
 ORDER BY id
 FOR UPDATE
@@ -3997,30 +4024,38 @@ type LockOpenDeliverablesOfStageParams struct {
 	StageID  uuid.UUID `db:"stage_id"`
 }
 
-type LockOpenDeliverablesOfStageRow struct {
-	ID                        uuid.UUID        `db:"id"`
-	State                     DeliverableState `db:"state"`
-	OwningDepartmentID        uuid.UUID        `db:"owning_department_id"`
-	ContributingDepartmentIds []uuid.UUID      `db:"contributing_department_ids"`
-	RecordVersion             int64            `db:"record_version"`
-}
-
 // The Deliverables an ended Stage abandons: neither Approved nor Abandoned, locked in id order.
-func (q *Queries) LockOpenDeliverablesOfStage(ctx context.Context, arg LockOpenDeliverablesOfStageParams) ([]LockOpenDeliverablesOfStageRow, error) {
+func (q *Queries) LockOpenDeliverablesOfStage(ctx context.Context, arg LockOpenDeliverablesOfStageParams) ([]Deliverable, error) {
 	rows, err := q.db.Query(ctx, lockOpenDeliverablesOfStage, arg.TenantID, arg.StageID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []LockOpenDeliverablesOfStageRow{}
+	items := []Deliverable{}
 	for rows.Next() {
-		var i LockOpenDeliverablesOfStageRow
+		var i Deliverable
 		if err := rows.Scan(
 			&i.ID,
-			&i.State,
+			&i.TenantID,
+			&i.TenderID,
+			&i.StageID,
+			&i.PackageID,
+			&i.DeliverableKey,
+			&i.Title,
+			&i.SkeletonKey,
+			&i.ProfileVersion,
+			&i.Eligibility,
+			&i.NativeFile,
 			&i.OwningDepartmentID,
 			&i.ContributingDepartmentIds,
+			&i.PrepareNodeKey,
+			&i.ReviewNodeKey,
+			&i.ApproveNodeKey,
+			&i.State,
+			&i.AlignmentLeaseUntil,
 			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -4141,8 +4176,7 @@ func (q *Queries) LockSection(ctx context.Context, arg LockSectionParams) (LockS
 }
 
 const lockSectionsOfDeliverable = `-- name: LockSectionsOfDeliverable :many
-SELECT id, state, tier_reached, tiers, current_content_version_id, record_version, mandatory, skeleton_entry_key, position
-FROM section
+SELECT id, tenant_id, deliverable_id, tender_id, position, title, skeleton_entry_key, section_type, mandatory, tiers, state, tier_reached, current_content_version_id, depends_on_section_ids, record_version, created_at, updated_at FROM section
 WHERE tenant_id = $1 AND deliverable_id = $2
 ORDER BY position
 FOR UPDATE
@@ -4153,37 +4187,33 @@ type LockSectionsOfDeliverableParams struct {
 	DeliverableID uuid.UUID `db:"deliverable_id"`
 }
 
-type LockSectionsOfDeliverableRow struct {
-	ID                      uuid.UUID    `db:"id"`
-	State                   SectionState `db:"state"`
-	TierReached             int16        `db:"tier_reached"`
-	Tiers                   []int16      `db:"tiers"`
-	CurrentContentVersionID pgtype.UUID  `db:"current_content_version_id"`
-	RecordVersion           int64        `db:"record_version"`
-	Mandatory               bool         `db:"mandatory"`
-	SkeletonEntryKey        pgtype.Text  `db:"skeleton_entry_key"`
-	Position                int32        `db:"position"`
-}
-
-func (q *Queries) LockSectionsOfDeliverable(ctx context.Context, arg LockSectionsOfDeliverableParams) ([]LockSectionsOfDeliverableRow, error) {
+func (q *Queries) LockSectionsOfDeliverable(ctx context.Context, arg LockSectionsOfDeliverableParams) ([]Section, error) {
 	rows, err := q.db.Query(ctx, lockSectionsOfDeliverable, arg.TenantID, arg.DeliverableID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []LockSectionsOfDeliverableRow{}
+	items := []Section{}
 	for rows.Next() {
-		var i LockSectionsOfDeliverableRow
+		var i Section
 		if err := rows.Scan(
 			&i.ID,
+			&i.TenantID,
+			&i.DeliverableID,
+			&i.TenderID,
+			&i.Position,
+			&i.Title,
+			&i.SkeletonEntryKey,
+			&i.SectionType,
+			&i.Mandatory,
+			&i.Tiers,
 			&i.State,
 			&i.TierReached,
-			&i.Tiers,
 			&i.CurrentContentVersionID,
+			&i.DependsOnSectionIds,
 			&i.RecordVersion,
-			&i.Mandatory,
-			&i.SkeletonEntryKey,
-			&i.Position,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -4252,7 +4282,7 @@ const moveDeliverable = `-- name: MoveDeliverable :one
 UPDATE deliverable
 SET state = $1
 WHERE tenant_id = $2 AND id = $3 AND record_version = $4
-RETURNING id, state, record_version
+RETURNING id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at
 `
 
 type MoveDeliverableParams struct {
@@ -4262,21 +4292,37 @@ type MoveDeliverableParams struct {
 	RecordVersion int64            `db:"record_version"`
 }
 
-type MoveDeliverableRow struct {
-	ID            uuid.UUID        `db:"id"`
-	State         DeliverableState `db:"state"`
-	RecordVersion int64            `db:"record_version"`
-}
-
-func (q *Queries) MoveDeliverable(ctx context.Context, arg MoveDeliverableParams) (MoveDeliverableRow, error) {
+func (q *Queries) MoveDeliverable(ctx context.Context, arg MoveDeliverableParams) (Deliverable, error) {
 	row := q.db.QueryRow(ctx, moveDeliverable,
 		arg.NewState,
 		arg.TenantID,
 		arg.DeliverableID,
 		arg.RecordVersion,
 	)
-	var i MoveDeliverableRow
-	err := row.Scan(&i.ID, &i.State, &i.RecordVersion)
+	var i Deliverable
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.StageID,
+		&i.PackageID,
+		&i.DeliverableKey,
+		&i.Title,
+		&i.SkeletonKey,
+		&i.ProfileVersion,
+		&i.Eligibility,
+		&i.NativeFile,
+		&i.OwningDepartmentID,
+		&i.ContributingDepartmentIds,
+		&i.PrepareNodeKey,
+		&i.ReviewNodeKey,
+		&i.ApproveNodeKey,
+		&i.State,
+		&i.AlignmentLeaseUntil,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -4316,7 +4362,7 @@ const moveSection = `-- name: MoveSection :one
 UPDATE section
 SET state = $1, tier_reached = $2
 WHERE tenant_id = $3 AND id = $4 AND record_version = $5
-RETURNING id, state, tier_reached, record_version
+RETURNING id, tenant_id, deliverable_id, tender_id, position, title, skeleton_entry_key, section_type, mandatory, tiers, state, tier_reached, current_content_version_id, depends_on_section_ids, record_version, created_at, updated_at
 `
 
 type MoveSectionParams struct {
@@ -4327,14 +4373,7 @@ type MoveSectionParams struct {
 	RecordVersion  int64        `db:"record_version"`
 }
 
-type MoveSectionRow struct {
-	ID            uuid.UUID    `db:"id"`
-	State         SectionState `db:"state"`
-	TierReached   int16        `db:"tier_reached"`
-	RecordVersion int64        `db:"record_version"`
-}
-
-func (q *Queries) MoveSection(ctx context.Context, arg MoveSectionParams) (MoveSectionRow, error) {
+func (q *Queries) MoveSection(ctx context.Context, arg MoveSectionParams) (Section, error) {
 	row := q.db.QueryRow(ctx, moveSection,
 		arg.NewState,
 		arg.NewTierReached,
@@ -4342,12 +4381,25 @@ func (q *Queries) MoveSection(ctx context.Context, arg MoveSectionParams) (MoveS
 		arg.SectionID,
 		arg.RecordVersion,
 	)
-	var i MoveSectionRow
+	var i Section
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
+		&i.DeliverableID,
+		&i.TenderID,
+		&i.Position,
+		&i.Title,
+		&i.SkeletonEntryKey,
+		&i.SectionType,
+		&i.Mandatory,
+		&i.Tiers,
 		&i.State,
 		&i.TierReached,
+		&i.CurrentContentVersionID,
+		&i.DependsOnSectionIds,
 		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -4820,7 +4872,7 @@ UPDATE section
 SET title = $1, section_type = $2, mandatory = $3, tiers = $4,
     state = $5, tier_reached = $6
 WHERE tenant_id = $7 AND id = $8 AND record_version = $9
-RETURNING id, state, tier_reached, record_version
+RETURNING id, tenant_id, deliverable_id, tender_id, position, title, skeleton_entry_key, section_type, mandatory, tiers, state, tier_reached, current_content_version_id, depends_on_section_ids, record_version, created_at, updated_at
 `
 
 type UpdateSectionFromProfileParams struct {
@@ -4835,14 +4887,7 @@ type UpdateSectionFromProfileParams struct {
 	RecordVersion  int64           `db:"record_version"`
 }
 
-type UpdateSectionFromProfileRow struct {
-	ID            uuid.UUID    `db:"id"`
-	State         SectionState `db:"state"`
-	TierReached   int16        `db:"tier_reached"`
-	RecordVersion int64        `db:"record_version"`
-}
-
-func (q *Queries) UpdateSectionFromProfile(ctx context.Context, arg UpdateSectionFromProfileParams) (UpdateSectionFromProfileRow, error) {
+func (q *Queries) UpdateSectionFromProfile(ctx context.Context, arg UpdateSectionFromProfileParams) (Section, error) {
 	row := q.db.QueryRow(ctx, updateSectionFromProfile,
 		arg.Title,
 		arg.SectionType,
@@ -4854,12 +4899,25 @@ func (q *Queries) UpdateSectionFromProfile(ctx context.Context, arg UpdateSectio
 		arg.SectionID,
 		arg.RecordVersion,
 	)
-	var i UpdateSectionFromProfileRow
+	var i Section
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
+		&i.DeliverableID,
+		&i.TenderID,
+		&i.Position,
+		&i.Title,
+		&i.SkeletonEntryKey,
+		&i.SectionType,
+		&i.Mandatory,
+		&i.Tiers,
 		&i.State,
 		&i.TierReached,
+		&i.CurrentContentVersionID,
+		&i.DependsOnSectionIds,
 		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }

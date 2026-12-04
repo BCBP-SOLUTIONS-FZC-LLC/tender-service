@@ -141,6 +141,12 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
   AND sqlc.arg(department_id)::uuid = ANY(shared_department_ids)
 RETURNING *;
 
+-- name: RaiseDepartmentsVersion :one
+-- A Deliverable created or abandoned changes the working departments (§7.3.2 step 5, §7.3.13 step 7).
+UPDATE tender SET departments_version = departments_version + 1
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
+RETURNING *;
+
 -- name: ListWorkingDepartments :many
 -- Owning and contributing departments of the Deliverables that are not abandoned.
 SELECT DISTINCT dep AS department_id FROM (
@@ -473,6 +479,13 @@ LIMIT sqlc.arg(page_limit);
 -- name: GetTerminalFailure :one
 SELECT * FROM terminal_failure WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 
+-- name: GetStartRefusalCode :one
+-- The engine's code of a person's refused start, which the refusal recorded (§7.1.21 step 16).
+SELECT error_code FROM terminal_failure
+WHERE tenant_id = sqlc.arg(tenant_id) AND operation = 'stage_start' AND subject_id = sqlc.arg(stage_id)
+ORDER BY created_at DESC
+LIMIT 1;
+
 -- name: GetTerminalFailureForUpdate :one
 SELECT * FROM terminal_failure WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) FOR UPDATE;
 
@@ -542,6 +555,13 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
 UPDATE stage SET engine_next_attempt_at = now() + make_interval(secs => sqlc.arg(lease_seconds)::int)
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND workflow_instance_id IS NOT NULL
   AND engine_ended_at IS NULL AND engine_wanted IS DISTINCT FROM engine_applied AND engine_next_attempt_at <= now()
+RETURNING id;
+
+-- name: ClaimStageStart :many
+-- A person's start is sent inline after its commit, under the lease the Stage retry job also honours (§7.1.21 step 13).
+UPDATE stage SET engine_next_attempt_at = now() + make_interval(secs => sqlc.arg(lease_seconds)::int)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND workflow_instance_id IS NULL
+  AND engine_ended_at IS NULL AND engine_wanted <> 'cancelled' AND engine_next_attempt_at <= now()
 RETURNING id;
 
 -- name: IsLiveDocumentVersionOfTender :one

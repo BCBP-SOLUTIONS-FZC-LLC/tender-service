@@ -49,6 +49,18 @@ func (s *Store) ClaimTenderEngineCalls(ctx context.Context, tenantID, tenderID u
 	return ids, err
 }
 
+func (s *Store) ClaimStageStart(ctx context.Context, tenantID, stageID uuid.UUID, lease time.Duration) (bool, error) {
+	var ids []uuid.UUID
+	err := s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {
+		var e error
+		ids, e = q.ClaimStageStart(ctx, sqlcgen.ClaimStageStartParams{
+			LeaseSeconds: int32(lease.Seconds()), TenantID: tenantID, ID: stageID, //nolint:gosec // a small configured lease
+		})
+		return e
+	})
+	return len(ids) == 1, err
+}
+
 func (s *Store) EngineStage(ctx context.Context, tenantID, stageID uuid.UUID) (lifecycle.EngineStage, error) {
 	var row sqlcgen.Stage
 	err := s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {

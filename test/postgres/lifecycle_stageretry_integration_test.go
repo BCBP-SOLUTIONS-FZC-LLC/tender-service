@@ -32,6 +32,8 @@ type fakeEngine struct {
 	starts  map[uuid.UUID]error
 	started map[uuid.UUID]uuid.UUID
 	steps   []portlc.Step
+	// every answers the start of a Stage the test does not name, when set.
+	every *error
 }
 
 func (e *fakeEngine) OpenSteps(_ context.Context, _ identity.Identity, instanceID, assignee *uuid.UUID) ([]portlc.Step, error) {
@@ -48,6 +50,9 @@ func (e *fakeEngine) Start(_ context.Context, _ uuid.UUID, req portlc.StartReque
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	err, ok := e.starts[req.StageID]
+	if !ok && e.every != nil {
+		err, ok = *e.every, true
+	}
 	if !ok {
 		return portlc.Instance{}, &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
 	}

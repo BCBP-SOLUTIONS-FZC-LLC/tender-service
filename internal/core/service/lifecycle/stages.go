@@ -12,6 +12,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -72,8 +73,12 @@ func (s *Tenders) CancelStage(ctx context.Context, id identity.Identity, key *wr
 		if err := s.store.MoveStage(ctx, id.TenantID, st.ID, st.State, lifecycle.StageCancelled); err != nil {
 			return idempotency.Result{}, err
 		}
-		for _, h := range s.stageHooks {
-			if err := h.OnStageCancelled(ctx, id.TenantID, tenderID, st.ID); err != nil {
+		if s.stages != nil {
+			err := s.stages.Ended(ctx, portauth.StageEnd{
+				TenantID: id.TenantID, TenderID: tenderID, StageID: st.ID, Cause: lifecycle.CauseStageCancelled,
+				Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, TraceID: id.RequestID,
+			})
+			if err != nil {
 				return idempotency.Result{}, err
 			}
 		}

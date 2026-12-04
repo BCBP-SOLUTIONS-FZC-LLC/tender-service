@@ -128,6 +128,21 @@ func (m *MockWorkflowCatalog) EXPECT() *MockWorkflowCatalogMockRecorder {
 	return m.recorder
 }
 
+// Nodes mocks base method.
+func (m *MockWorkflowCatalog) Nodes(ctx context.Context, caller identity.Identity, workflowID, versionID uuid.UUID) ([]lifecycle0.Node, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Nodes", ctx, caller, workflowID, versionID)
+	ret0, _ := ret[0].([]lifecycle0.Node)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Nodes indicates an expected call of Nodes.
+func (mr *MockWorkflowCatalogMockRecorder) Nodes(ctx, caller, workflowID, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Nodes", reflect.TypeOf((*MockWorkflowCatalog)(nil).Nodes), ctx, caller, workflowID, versionID)
+}
+
 // Workflow mocks base method.
 func (m *MockWorkflowCatalog) Workflow(ctx context.Context, caller identity.Identity, workflowID uuid.UUID) (lifecycle0.Workflow, error) {
 	m.ctrl.T.Helper()

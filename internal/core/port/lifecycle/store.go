@@ -39,6 +39,7 @@ type Store interface {
 	Move(ctx context.Context, tenantID, id uuid.UUID, from, to lifecycle.State) (lifecycle.Tender, error)
 	Client(ctx context.Context, tenantID, clientID uuid.UUID) (Client, error)
 	WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error)
+	RaiseDepartmentsVersion(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle.Tender, error)
 	LiveStages(ctx context.Context, tenantID uuid.UUID, tenderIDs []uuid.UUID) (map[uuid.UUID][]lifecycle.LiveStage, error)
 
 	SetStagesWanted(ctx context.Context, tenantID, tenderID uuid.UUID, posture lifecycle.Posture) error
@@ -51,6 +52,9 @@ type Store interface {
 	Stages(ctx context.Context, tenantID, tenderID uuid.UUID, liveOnly bool, after *lifecycle.Cursor, limit int) ([]lifecycle.Stage, error)
 	Stage(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (lifecycle.Stage, error)
 	LockStage(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (lifecycle.Stage, error)
+	InsertStage(ctx context.Context, n lifecycle.NewStage) (lifecycle.Stage, error)
+	LiveStageLevelRows(ctx context.Context, tenantID, tenderID uuid.UUID, stageType string) (int, error)
+	StartRefusalCode(ctx context.Context, tenantID, stageID uuid.UUID) (string, error)
 	StageMoveAllowed(ctx context.Context, stageType, from, to string) (bool, error)
 	ShareDepartment(ctx context.Context, tenantID, tenderID, departmentID uuid.UUID) (lifecycle.Tender, bool, error)
 	UnshareDepartment(ctx context.Context, tenantID, tenderID, departmentID uuid.UUID) (lifecycle.Tender, bool, error)

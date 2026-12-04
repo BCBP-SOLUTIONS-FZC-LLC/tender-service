@@ -12,6 +12,7 @@ const (
 	EntryTenderRecorded = "TenderRecorded"
 	EntryTenderUpdated  = "TenderUpdated"
 	EntryTenderMoved    = "TenderMoved"
+	EntryStageStarted   = "StageStarted"
 	EntryStageMoved     = "StageMoved"
 	EntryStageCancelled = "StageCancelled"
 	EntryStartRefused   = "StageStartRefused"
@@ -36,6 +37,8 @@ const (
 	CauseStartRefused           = "start_refused"
 	CauseStageCancelled         = "cancelled_by_admin"
 	CauseWorkflowFinished       = "workflow_finished"
+	CauseWorkflowAssignment     = "workflow_assignment"
+	CauseStrategyRevision       = "strategy_revision"
 )
 
 func init() {
@@ -44,6 +47,8 @@ func init() {
 	evidence.RegisterShape(EntryTenderUpdated, "tender_id", "fields", "record_version")
 	evidence.RegisterShape(EntryTenderMoved, "tender_id", "from_state", "to_state", "cause", "text_sha256",
 		"at_counterparty_request", "document_version_id")
+	evidence.RegisterShape(EntryStageStarted, "stage_id", "tender_id", "stage_type", "package_id", "workflow_id",
+		"workflow_version_id", "started_by", "cause")
 	evidence.RegisterShape(EntryStageMoved, "stage_id", "tender_id", "stage_type", "from_state", "to_state", "cause")
 	evidence.RegisterShape(EntryStageCancelled, "stage_id", "tender_id", "stage_type", "from_state", "cause", "text_sha256")
 	evidence.RegisterShape(EntryStartRefused, "stage_id", "tender_id", "stage_type", "error_code", "attempts")
@@ -115,6 +120,17 @@ func DetailsEvent(t Tender, chainSeq int64) map[string]any {
 func setOpt(p map[string]any, k string, v *string) {
 	if v != nil {
 		p[k] = *v
+	}
+}
+
+func StageStartedFacts(s Stage, cause string) map[string]any {
+	var pkg any
+	if s.PackageID != nil {
+		pkg = s.PackageID.String()
+	}
+	return map[string]any{
+		"stage_id": s.ID, "tender_id": s.TenderID, "stage_type": s.Type, "package_id": pkg, "workflow_id": s.WorkflowID,
+		"workflow_version_id": s.WorkflowVersionID, "started_by": s.StartedBySubjectID, "cause": cause,
 	}
 }
 

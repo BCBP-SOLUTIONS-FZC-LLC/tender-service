@@ -1,0 +1,232 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+)
+
+var (
+	engDept = uuid.MustParse("0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a10")
+	finDept = uuid.MustParse("0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a11")
+)
+
+const assignmentProfile = `{"version":"v7",
+	"intake_flow":{"stage_types":{"bid_preparation":{"deliverables":[
+		{"key":"offer","title":"Technical offer","owning_department":"0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a10",
+		 "contributing_departments":["0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a11"],"eligibility":"generatable","regimes":["public"],
+		 "skeletons":{"design_build":"offer_db"}},
+		{"key":"hse","title":"HSE plan","owning_department":"0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a11","eligibility":"generatable",
+		 "regimes":["public"],"ask_participation":true}]}}},
+	"outline_skeletons":{"offer_db":{"entries":[
+		{"entry_key":"scope","title":"Scope","position":1,"section_type":"descriptive","tiers":["prepare","review"],"mandatory":true},
+		{"entry_key":"method","title":"Method","position":2,"section_type":"procedural","tiers":["prepare"],"mandatory":false,"dependencies":["scope"]}]}}}`
+
+type assignEnv struct {
+	assign   *svclc.Assignment
+	tenders  *svclc.Tenders
+	engine   *fakeEngine
+	id       identity.Identity
+	tender   uuid.UUID
+	workflow uuid.UUID
+	ctx      context.Context
+}
+
+func newAssignEnv(t *testing.T) *assignEnv {
+	t.Helper()
+	return newAssignEnvFor(t, "bid_preparation")
+}
+
+func newAssignEnvFor(t *testing.T, stageType string) *assignEnv {
+	t.Helper()
+	tenant, tender := acceptedTender(t)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET regime = 'public', structure = 'design_build' WHERE id = $1`, tender)
+	require.NoError(t, err)
+	workflow, version := uuid.New(), uuid.New()
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO stage_workflow_binding (id, tenant_id, workflow_id, stage_type)
+		VALUES ($1, $2, $3, $4)`, uuid.New(), tenant, workflow, stageType)
+	require.NoError(t, err)
+
+	pool := tenantPool(t, postgres.RoleApp)
+	ctrl := gomock.NewController(t)
+	crypto := mocks.NewMockEncrypter(ctrl)
+	crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("vault:v1:test", nil).AnyTimes()
+	store := pglc.NewStore(pool)
+	access := svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), mocks.NewMockGrants(ctrl), store)
+	tx := postgres.NewTransactor(pool)
+	writes := write.NewRunner(tx, pgidem.NewStore())
+	tenders := svclc.NewTenders(access, store, pgevidence.NewLog(), postgres.NewOutbox(), writes, crypto)
+	stages := svcauth.NewStages(pgauth.NewStore(pool), svclc.NewGate(tenders), pgevidence.NewLog(), postgres.NewOutbox())
+	tenders.WithDeliverables(stages)
+
+	catalog := lifecyclemocks.NewMockWorkflowCatalog(ctrl)
+	catalog.EXPECT().Workflow(gomock.Any(), gomock.Any(), workflow).Return(portlc.Workflow{ID: workflow, PublishedVersion: &version}, nil).AnyTimes()
+	catalog.EXPECT().Nodes(gomock.Any(), gomock.Any(), workflow, version).Return([]portlc.Node{
+		{Key: "Eng/Prep", DepartmentID: &engDept, Tier: "prepare"},
+		{Key: "Eng/Review", DepartmentID: &engDept, Tier: "review"},
+		{Key: "Fin/Ask", DepartmentID: &finDept, Tier: "participation"},
+	}, nil).AnyTimes()
+	prof, err := profile.Parse([]byte(assignmentProfile))
+	require.NoError(t, err)
+	profiles := mocks.NewMockProfileSource(ctrl)
+	profiles.EXPECT().Latest(gomock.Any(), tenant).Return(prof, nil).AnyTimes()
+	ents := mocks.NewMockEntitlementSource(ctrl)
+	ents.EXPECT().Get(gomock.Any(), tenant).Return(port.Entitlements{State: "active"}, nil).AnyTimes()
+
+	engine := &fakeEngine{starts: map[uuid.UUID]error{}, started: map[uuid.UUID]uuid.UUID{}}
+	logger := mocks.NewMockLogger(ctrl)
+	logger.EXPECT().Warn(gomock.Any(), gomock.Any()).AnyTimes()
+	retry := svclc.NewStageRetry(svclc.StageRetryConfig{
+		Policy: lifecycle.RetryPolicy{Base: 15 * time.Second, Cap: 15 * time.Minute, Jitter: 0.2, MaxTries: 24},
+		Lease:  2 * time.Minute, Batch: 50,
+	}, tx, store, engine, pgevidence.NewLog(), postgres.NewOutbox(), logger).WithDeliverables(stages)
+
+	id := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	return &assignEnv{
+		assign:  svclc.NewAssignment(tenders, store, catalog, profiles, ents, stages, retry, 10*time.Second),
+		tenders: tenders, engine: engine, id: id, tender: tender, workflow: workflow, ctx: asTenant(tenant),
+	}
+}
+
+func (e *assignEnv) run(key string) (svclc.Assigned, bool, error) {
+	return e.assign.Assign(e.ctx, e.id, &write.Key{Value: key, Fingerprint: key}, e.tender, svclc.AssignInput{WorkflowID: e.workflow})
+}
+
+func TestAssignWorkflowCreatesTheStageAndItsDeliverables(t *testing.T) {
+	e := newAssignEnv(t)
+	var ok error
+	e.engine.every = &ok
+
+	got, replayed, err := e.run("assign-1")
+	require.NoError(t, err)
+	assert.False(t, replayed)
+	assert.True(t, got.Accepted, "the engine accepted the start inline (§7.1.21 step 13)")
+	require.NotNil(t, got.Stage.InstanceID)
+	assert.Equal(t, "bid_preparation", got.Stage.Type)
+
+	ctx := context.Background()
+	var deliverable, owning uuid.UUID
+	var contributing []uuid.UUID
+	var state, review string
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT id, owning_department_id, contributing_department_ids, state::text, review_node_key
+		FROM deliverable WHERE stage_id = $1`, got.Stage.ID).Scan(&deliverable, &owning, &contributing, &state, &review))
+	assert.Equal(t, engDept, owning)
+	assert.Equal(t, []uuid.UUID{finDept}, contributing)
+	assert.Equal(t, "not_started", state)
+	assert.Equal(t, "Eng/Review", review)
+
+	var scope, method uuid.UUID
+	var deps []uuid.UUID
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT id FROM section WHERE deliverable_id = $1 AND skeleton_entry_key = 'scope'`, deliverable).Scan(&scope))
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT id, depends_on_section_ids FROM section WHERE deliverable_id = $1 AND skeleton_entry_key = 'method'`,
+		deliverable).Scan(&method, &deps))
+	assert.Equal(t, []uuid.UUID{scope}, deps, "a dependency names the Section of its entry key")
+
+	var questions int
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT count(*) FROM participation_question WHERE stage_id = $1 AND node_key = 'Fin/Ask'`,
+		got.Stage.ID).Scan(&questions))
+	assert.Equal(t, 1, questions, "the HSE plan waits for its department's answer (§7.3.29 step 1)")
+
+	var version int64
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT departments_version FROM tender WHERE id = $1`, e.tender).Scan(&version))
+	assert.Equal(t, int64(1), version)
+	assert.Equal(t, []string{"DeliverableMoved", "StageStarted"}, entryTypes(t, e.tender))
+	assert.Equal(t, []string{"TenderDeliverableChanged", "TenderDepartmentsChanged"}, outboxTypes(t, e.tender.String()))
+
+	_, replayed, err = e.run("assign-1")
+	require.NoError(t, err)
+	assert.True(t, replayed, "the same key replays the Stage")
+
+	_, _, err = e.run("assign-2")
+	assert.Equal(t, "STAGE_ALREADY_LIVE", codeName(t, err))
+}
+
+func TestAssignWorkflowWithTheEngineDownLeavesTheStartPending(t *testing.T) {
+	e := newAssignEnv(t)
+	got, _, err := e.run("assign-1")
+	require.NoError(t, err)
+	assert.False(t, got.Accepted, "a timeout or 503 answers 202 and the job finishes the start (§7.1.21 step 14)")
+	assert.Nil(t, got.Stage.InstanceID)
+}
+
+func TestAssignWorkflowRefusedEndsTheStageAndItsDeliverables(t *testing.T) {
+	e := newAssignEnv(t)
+	refused := error(&portlc.EngineError{Kind: portlc.EngineRefused, Code: "ASSIGNEE_INELIGIBLE"})
+	e.engine.every = &refused
+
+	_, _, err := e.run("assign-1")
+	assert.Equal(t, "ASSIGNEE_INELIGIBLE", codeName(t, err), "a person's start ends at once (§7.1.21 step 15)")
+	var stageState, deliverableState string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT s.state::text, d.state::text FROM stage s
+		JOIN deliverable d ON d.stage_id = s.id WHERE s.tender_id = $1`, e.tender).Scan(&stageState, &deliverableState))
+	assert.Equal(t, "cancelled", stageState)
+	assert.Equal(t, "abandoned", deliverableState, "a Stage ended by a refused start abandons its Deliverables (§7.3.31)")
+	assert.Contains(t, outboxTypes(t, e.tender.String()), "TenderDeliverableAbandoned")
+
+	_, replayed, err := e.run("assign-1")
+	assert.True(t, replayed)
+	assert.Equal(t, "ASSIGNEE_INELIGIBLE", codeName(t, err), "a replay answers the stored refusal (§7.1.21 step 16)")
+}
+
+func TestAssignWorkflowNeedsAClassifiedTender(t *testing.T) {
+	e := newAssignEnv(t)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET regime = NULL WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	_, _, err = e.run("assign-1")
+	assert.Equal(t, "CLASSIFICATION_REQUIRED", codeName(t, err))
+}
+
+func TestCancelledStageAbandonsItsOpenDeliverables(t *testing.T) {
+	e := newAssignEnv(t)
+	got, _, err := e.run("assign-1")
+	require.NoError(t, err)
+
+	_, _, err = e.tenders.CancelStage(e.ctx, e.id, &write.Key{Value: "cancel", Fingerprint: "c"}, e.tender, got.Stage.ID, "wrong workflow")
+	require.NoError(t, err)
+	var state string
+	var version int64
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT d.state::text, t.departments_version FROM deliverable d
+		JOIN tender t ON t.id = d.tender_id WHERE d.stage_id = $1`, got.Stage.ID).Scan(&state, &version))
+	assert.Equal(t, "abandoned", state, "a Tender Admin's cancellation abandons the open Deliverables (§7.3.31)")
+	assert.Equal(t, int64(2), version, "the abandon announces the working departments again")
+	var sections int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM section s JOIN deliverable d ON d.id = s.deliverable_id
+		WHERE d.stage_id = $1 AND s.state <> 'abandoned'`, got.Stage.ID).Scan(&sections))
+	assert.Zero(t, sections)
+	assert.Equal(t, []string{"DeliverableMoved", "StageStarted", "DeliverableMoved", "StageCancelled"}, entryTypes(t, e.tender))
+}
+
+func TestStrategyAssignmentSupersedesTheApprovedStrategy(t *testing.T) {
+	e := newAssignEnvFor(t, "tender_strategy")
+	old := insertStage(t, e.id.TenantID, e.tender, "tender_strategy", false)
+	_, err := admin(t).Exec(context.Background(), `UPDATE stage SET state = 'approved' WHERE id = $1`, old)
+	require.NoError(t, err)
+
+	_, _, err = e.run("assign-1")
+	require.NoError(t, err)
+	assert.Equal(t, "superseded", readStage(t, old).state, "a new strategy workflow starts the strategy revision (§7.1.21 step 9)")
+	assert.Equal(t, []string{"StageMoved", "StageStarted"}, entryTypes(t, e.tender))
+}

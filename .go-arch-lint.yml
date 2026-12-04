@@ -67,6 +67,16 @@ components:
   pg_documents:
     in: internal/adapter/outbound/postgres/documents/**
 
+  # Authoring and Review module.
+  domain_authoring:
+    in: internal/core/domain/authoring/**
+  port_authoring:
+    in: internal/core/port/authoring/**
+  service_authoring:
+    in: internal/core/service/authoring/**
+  pg_authoring:
+    in: internal/adapter/outbound/postgres/authoring/**
+
   # Generated port mocks, for tests only (make mocks).
   mocks:
     in: internal/core/port/mocks/**
@@ -131,6 +141,29 @@ deps:
   domain_documents:
     anyVendorDeps: true
 
+  domain_authoring:
+    anyVendorDeps: true
+
+  port_authoring:
+    mayDependOn:
+      - domain_authoring
+
+  service_authoring:
+    mayDependOn:
+      - service_shared
+      - domain_authoring
+      - domain_lifecycle
+      - port_shared
+      - port_authoring
+      - port_lifecycle
+
+  pg_authoring:
+    mayDependOn:
+      - pg
+      - pg_authoring
+      - port_authoring
+      - domain_authoring
+
   port_documents:
     mayDependOn:
       - domain_documents
@@ -174,8 +207,10 @@ deps:
       - service_lifecycle
       - service_shared
       - domain_lifecycle
+      - domain_authoring
       - port_shared
       - port_lifecycle
+      - port_authoring
 
   http:
     mayDependOn:
@@ -200,6 +235,8 @@ deps:
       - domain_lifecycle
       - port_documents
       - domain_documents
+      - port_authoring
+      - domain_authoring
 
   config:
     anyVendorDeps: true
@@ -212,6 +249,7 @@ deps:
       - port_shared
       - service_lifecycle
       - service_documents
+      - service_authoring
 
   peer:
     anyVendorDeps: true
@@ -224,6 +262,8 @@ deps:
       - domain_lifecycle
       - port_documents
       - domain_documents
+      - port_authoring
+      - domain_authoring
       - config
 
   pg:
@@ -258,6 +298,7 @@ deps:
       - service_shared
       - service_lifecycle
       - service_documents
+      - service_authoring
       - domain_lifecycle
       - config
       - apispec
@@ -270,6 +311,7 @@ deps:
       - pg_idempotency
       - pg_lifecycle
       - pg_documents
+      - pg_authoring
       - migrations
 
   cmd:
@@ -294,3 +336,5 @@ deps:
       - http_documents
       - service_documents
       - pg_documents
+      - service_authoring
+      - pg_authoring

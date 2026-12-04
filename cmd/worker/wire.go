@@ -13,24 +13,26 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/generation"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 )
 
 func loops(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, m port.Metrics, log port.Logger) ([]*job.Loop, error) {
 	r := cfg.Rules
-	retry := engine.StageRetry(cfg, pool, m, log)
+	lcStore := pglc.NewStore(pool)
+	retry := engine.StageRetry(cfg, pool, m, log).WithDeliverables(stages(pool, lcStore, m))
 	objects, err := storage.Objects(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
-	lcStore := pglc.NewStore(pool)
 	encryption := svcdoc.NewEncryption(svcdoc.EncryptionConfig{
 		Batch: int(r.EncryptionBatch), Lease: r.EncryptionLease,
 		Policy: lifecycle.RetryPolicy{Base: r.EngineRetryBase, Cap: r.EngineRetryCap, Jitter: r.EngineRetryJitter, MaxTries: int(r.EngineRetryMaxAttempts)},
@@ -42,6 +44,10 @@ func loops(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache p
 		job.NewLoop("document_encryption", encryption.RunOnce, r.LoopInterval, r.LoopPassBudget, log).WithMetrics(m),
 		job.NewLoop("extraction", extractions.RunOnce, r.LoopInterval, r.LoopPassBudget, log).WithMetrics(m),
 	}, nil
+}
+
+func stages(pool *pgcommon.Pool, lcStore *pglc.Store, m port.Metrics) *svcauth.Stages {
+	return svcauth.NewStages(pgauth.NewStore(pool), svclc.NewLockGate(lcStore), pgevidence.NewLog().WithMetrics(m), postgres.NewOutbox())
 }
 
 // moduleEventHandlers builds the modules' inbound handlers; their stores write through the inbox transaction.
@@ -58,7 +64,8 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 		Profiles: extraction.Profiles(cfg, cache), Crypto: storage.Transit(cfg), Evidence: pgevidence.NewLog().WithMetrics(m),
 		Outbox: postgres.NewOutbox(), Metrics: m, Log: log,
 	})
-	workflow := svclc.NewWorkflowEvents(lcStore, lcStore, pgevidence.NewLog().WithMetrics(m), m, log)
+	workflow := svclc.NewWorkflowEvents(lcStore, lcStore, pgevidence.NewLog().WithMetrics(m), m, log).
+		WithDeliverables(stages(pool, lcStore, m))
 	return moduleHandlers{
 		"wf_workflow":    consumer.WorkflowHandlers(workflow),
 		"membership":     consumer.MembershipHandlers(),

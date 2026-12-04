@@ -17,6 +17,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/orgmembership"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
@@ -25,6 +26,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/workflow"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
@@ -49,8 +51,10 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	client := engine.Client(cfg)
 	access := svclc.NewAccess(depts, grants, store).WithSteps(client)
 	trigger := svclc.NewExtractionTrigger(store, extraction.Entitlements(cfg, cache), cfg.Rules.ExtractionCoalesceWindow)
-	tenders := svclc.NewTenders(access, store, log, postgres.NewOutbox(), writes, crypto).
-		WithEngine(engine.StageRetry(cfg, pool, m, logger)).WithExtractions(trigger).WithMetrics(m)
+	tenders := svclc.NewTenders(access, store, log, postgres.NewOutbox(), writes, crypto)
+	stages := svcauth.NewStages(pgauth.NewStore(pool), svclc.NewGate(tenders), log, postgres.NewOutbox())
+	retry := engine.StageRetry(cfg, pool, m, logger).WithDeliverables(stages)
+	tenders.WithEngine(retry).WithExtractions(trigger).WithMetrics(m).WithDeliverables(stages)
 	grantSvc := svclc.NewGrants(svclc.GrantDeps{
 		Store: store, ACL: grants, Engine: client, Writes: writes, Tx: tx, Evidence: log,
 		Outbox: postgres.NewOutbox(), Cache: cache, Crypto: crypto, Log: logger,
@@ -58,8 +62,11 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	})
 	departments := orgmembership.NewDepartments(peer.New("org_membership", org.BaseURL, nil), cache, org.Timeout(""))
 	sharing := svclc.NewSharing(access, tx, store, departments, log, postgres.NewOutbox(), cache)
+	profiles := extraction.Profiles(cfg, cache)
 	lifecycle := lifecyclehttp.Services{
-		Tenders:     tenders,
+		Tenders: tenders,
+		Assignment: svclc.NewAssignment(tenders, store, definition, profiles, extraction.Entitlements(cfg, cache), stages, retry,
+			cfg.Process.RequestDeadline),
 		Bindings:    svclc.NewBindings(tx, store, definition, log),
 		Failures:    svclc.NewFailures(access, store, writes, log, crypto).WithExtractions(trigger),
 		Sharing:     sharing,
@@ -74,7 +81,6 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		return httpadapter.Routes{}, err
 	}
 	ing := cfg.Peers["INGESTION"]
-	profiles := extraction.Profiles(cfg, cache)
 	docStore := pgdoc.NewStore(pool)
 	docs := documentshttp.Services{
 		Documents: svcdoc.New(

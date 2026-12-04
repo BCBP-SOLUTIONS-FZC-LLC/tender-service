@@ -16,7 +16,8 @@ import (
 )
 
 type tenderHandlers struct {
-	Tenders *svclc.Tenders
+	Tenders    *svclc.Tenders
+	Assignment *svclc.Assignment
 }
 
 func (h *tenderHandlers) routes() []web.Route {

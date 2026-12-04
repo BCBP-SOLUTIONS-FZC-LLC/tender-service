@@ -149,6 +149,21 @@ func (mr *MockStoreMockRecorder) Insert(ctx, id, tenantID, in, receivedAt any) *
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Insert", reflect.TypeOf((*MockStore)(nil).Insert), ctx, id, tenantID, in, receivedAt)
 }
 
+// InsertStage mocks base method.
+func (m *MockStore) InsertStage(ctx context.Context, n lifecycle.NewStage) (lifecycle.Stage, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InsertStage", ctx, n)
+	ret0, _ := ret[0].(lifecycle.Stage)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// InsertStage indicates an expected call of InsertStage.
+func (mr *MockStoreMockRecorder) InsertStage(ctx, n any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertStage", reflect.TypeOf((*MockStore)(nil).InsertStage), ctx, n)
+}
+
 // IsLiveDocumentVersion mocks base method.
 func (m *MockStore) IsLiveDocumentVersion(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (bool, error) {
 	m.ctrl.T.Helper()
@@ -177,6 +192,21 @@ func (m *MockStore) List(ctx context.Context, f lifecycle0.ListFilter) ([]lifecy
 func (mr *MockStoreMockRecorder) List(ctx, f any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "List", reflect.TypeOf((*MockStore)(nil).List), ctx, f)
+}
+
+// LiveStageLevelRows mocks base method.
+func (m *MockStore) LiveStageLevelRows(ctx context.Context, tenantID, tenderID uuid.UUID, stageType string) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LiveStageLevelRows", ctx, tenantID, tenderID, stageType)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LiveStageLevelRows indicates an expected call of LiveStageLevelRows.
+func (mr *MockStoreMockRecorder) LiveStageLevelRows(ctx, tenantID, tenderID, stageType any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LiveStageLevelRows", reflect.TypeOf((*MockStore)(nil).LiveStageLevelRows), ctx, tenantID, tenderID, stageType)
 }
 
 // LiveStages mocks base method.
@@ -281,6 +311,21 @@ func (m *MockStore) PendingEngineCalls(ctx context.Context, tenantID, tenderID u
 func (mr *MockStoreMockRecorder) PendingEngineCalls(ctx, tenantID, tenderID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PendingEngineCalls", reflect.TypeOf((*MockStore)(nil).PendingEngineCalls), ctx, tenantID, tenderID)
+}
+
+// RaiseDepartmentsVersion mocks base method.
+func (m *MockStore) RaiseDepartmentsVersion(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle.Tender, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RaiseDepartmentsVersion", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].(lifecycle.Tender)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RaiseDepartmentsVersion indicates an expected call of RaiseDepartmentsVersion.
+func (mr *MockStoreMockRecorder) RaiseDepartmentsVersion(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RaiseDepartmentsVersion", reflect.TypeOf((*MockStore)(nil).RaiseDepartmentsVersion), ctx, tenantID, tenderID)
 }
 
 // Restrict mocks base method.
@@ -459,6 +504,21 @@ func (m *MockStore) StagesOfInstances(ctx context.Context, tenantID uuid.UUID, i
 func (mr *MockStoreMockRecorder) StagesOfInstances(ctx, tenantID, instanceIDs any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StagesOfInstances", reflect.TypeOf((*MockStore)(nil).StagesOfInstances), ctx, tenantID, instanceIDs)
+}
+
+// StartRefusalCode mocks base method.
+func (m *MockStore) StartRefusalCode(ctx context.Context, tenantID, stageID uuid.UUID) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StartRefusalCode", ctx, tenantID, stageID)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// StartRefusalCode indicates an expected call of StartRefusalCode.
+func (mr *MockStoreMockRecorder) StartRefusalCode(ctx, tenantID, stageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartRefusalCode", reflect.TypeOf((*MockStore)(nil).StartRefusalCode), ctx, tenantID, stageID)
 }
 
 // TendersByIDs mocks base method.

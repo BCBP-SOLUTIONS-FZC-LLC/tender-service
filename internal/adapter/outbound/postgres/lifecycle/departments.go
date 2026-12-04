@@ -48,6 +48,19 @@ func (s *Store) Restrict(ctx context.Context, tenantID, tenderID uuid.UUID) (lif
 	return changed(row, err)
 }
 
+func (s *Store) RaiseDepartmentsVersion(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle.Tender, error) {
+	var row sqlcgen.Tender
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.RaiseDepartmentsVersion(ctx, sqlcgen.RaiseDepartmentsVersionParams{TenantID: tenantID, ID: tenderID})
+		return e
+	})
+	if err != nil {
+		return lifecycle.Tender{}, err
+	}
+	return tender(row), nil
+}
+
 func changed(row sqlcgen.Tender, err error) (lifecycle.Tender, bool, error) {
 	if errors.Is(err, pgcommon.ErrNoRows) {
 		return lifecycle.Tender{}, false, nil

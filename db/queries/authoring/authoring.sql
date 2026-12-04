@@ -108,15 +108,15 @@ INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, package_id, deliver
                          native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.arg(stage_id), sqlc.narg(package_id), sqlc.arg(deliverable_key), sqlc.arg(title),
         sqlc.narg(skeleton_key), sqlc.arg(profile_version), sqlc.arg(eligibility), sqlc.arg(native_file),
-        sqlc.arg(owning_department_id), sqlc.arg(contributing_department_ids), sqlc.narg(prepare_node_key),
+        sqlc.arg(owning_department_id), sqlc.arg(contributing_department_ids)::text[]::uuid[], sqlc.narg(prepare_node_key),
         sqlc.narg(review_node_key), sqlc.narg(approve_node_key))
-RETURNING id, state, record_version;
+RETURNING *;
 
 -- name: MoveDeliverable :one
 UPDATE deliverable
 SET state = sqlc.arg(new_state)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(deliverable_id) AND record_version = sqlc.arg(record_version)
-RETURNING id, state, record_version;
+RETURNING *;
 
 -- name: StartDeliverableRound :one
 -- A revised offer starts a new round: an Approved Deliverable joins the new bid preparation Stage with the node keys of
@@ -129,8 +129,7 @@ RETURNING id, state, record_version;
 
 -- name: LockOpenDeliverablesOfStage :many
 -- The Deliverables an ended Stage abandons: neither Approved nor Abandoned, locked in id order.
-SELECT id, state, owning_department_id, contributing_department_ids, record_version
-FROM deliverable
+SELECT * FROM deliverable
 WHERE tenant_id = sqlc.arg(tenant_id) AND stage_id = sqlc.arg(stage_id) AND state NOT IN ('approved', 'abandoned')
 ORDER BY id
 FOR UPDATE;
@@ -171,8 +170,7 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(section_id) AND tender_i
 FOR UPDATE;
 
 -- name: LockSectionsOfDeliverable :many
-SELECT id, state, tier_reached, tiers, current_content_version_id, record_version, mandatory, skeleton_entry_key, position
-FROM section
+SELECT * FROM section
 WHERE tenant_id = sqlc.arg(tenant_id) AND deliverable_id = sqlc.arg(deliverable_id)
 ORDER BY position
 FOR UPDATE;
@@ -185,14 +183,14 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND deliverable_id = sqlc.arg(deliverable_
 -- name: InsertSection :one
 INSERT INTO section (id, tenant_id, deliverable_id, tender_id, position, title, skeleton_entry_key, section_type, mandatory, tiers, depends_on_section_ids)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(deliverable_id), sqlc.arg(tender_id), sqlc.arg(position), sqlc.arg(title),
-        sqlc.narg(skeleton_entry_key), sqlc.narg(section_type), sqlc.arg(mandatory), sqlc.arg(tiers), sqlc.arg(depends_on_section_ids))
-RETURNING id, state, record_version;
+        sqlc.narg(skeleton_entry_key), sqlc.narg(section_type), sqlc.arg(mandatory), sqlc.arg(tiers), sqlc.arg(depends_on_section_ids)::text[]::uuid[])
+RETURNING *;
 
 -- name: MoveSection :one
 UPDATE section
 SET state = sqlc.arg(new_state), tier_reached = sqlc.arg(new_tier_reached)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(section_id) AND record_version = sqlc.arg(record_version)
-RETURNING id, state, tier_reached, record_version;
+RETURNING *;
 
 -- name: ReopenApprovedSectionsForRound :many
 -- A new round of a Deliverable: its Approved Sections return to Drafting with tier reached 0 and keep their versions.
@@ -212,7 +210,7 @@ UPDATE section
 SET title = sqlc.arg(title), section_type = sqlc.narg(section_type), mandatory = sqlc.arg(mandatory), tiers = sqlc.arg(tiers),
     state = sqlc.arg(new_state), tier_reached = sqlc.arg(new_tier_reached)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(section_id) AND record_version = sqlc.arg(record_version)
-RETURNING id, state, tier_reached, record_version;
+RETURNING *;
 
 -- name: CountUnsubmittedMandatorySections :many
 SELECT id, title

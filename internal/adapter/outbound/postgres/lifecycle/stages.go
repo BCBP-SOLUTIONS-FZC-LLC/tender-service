@@ -67,6 +67,49 @@ func (s *Store) StageMoveAllowed(ctx context.Context, stageType, from, to string
 	return ok, err
 }
 
+func (s *Store) InsertStage(ctx context.Context, n lifecycle.NewStage) (lifecycle.Stage, error) {
+	overrides := n.AssigneeOverrides
+	if len(overrides) == 0 {
+		overrides = []byte("{}")
+	}
+	var row sqlcgen.Stage
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.InsertStage(ctx, sqlcgen.InsertStageParams{
+			ID: n.ID, TenantID: n.TenantID, TenderID: n.TenderID, PackageID: pg.UUID(n.PackageID),
+			StageType: sqlcgen.StageType(n.Type), WorkflowID: n.WorkflowID, WorkflowVersionID: n.WorkflowVersionID,
+			AssigneeOverrides: overrides, StartedBySubjectID: n.StartedBy,
+		})
+		return e
+	})
+	return stageOrNotFound(row, err)
+}
+
+func (s *Store) LiveStageLevelRows(ctx context.Context, tenantID, tenderID uuid.UUID, stageType string) (int, error) {
+	var n int64
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		n, e = q.CountLiveStageLevelRows(ctx, sqlcgen.CountLiveStageLevelRowsParams{
+			TenantID: tenantID, TenderID: tenderID, StageType: sqlcgen.StageType(stageType),
+		})
+		return e
+	})
+	return int(n), err
+}
+
+func (s *Store) StartRefusalCode(ctx context.Context, tenantID, stageID uuid.UUID) (string, error) {
+	var code string
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		code, e = q.GetStartRefusalCode(ctx, sqlcgen.GetStartRefusalCodeParams{TenantID: tenantID, StageID: pg.UUID(&stageID)})
+		return e
+	})
+	if errors.Is(err, pgcommon.ErrNoRows) {
+		return "", nil
+	}
+	return code, err
+}
+
 func stageOrNotFound(r sqlcgen.Stage, err error) (lifecycle.Stage, error) {
 	if errors.Is(err, pgcommon.ErrNoRows) {
 		return lifecycle.Stage{}, lifecycle.ErrNotFound

@@ -1765,6 +1765,52 @@ END $$;
 -- trigger sets from a state change also re-arms the call.
 CREATE TRIGGER stage_rearm BEFORE UPDATE ON stage FOR EACH ROW EXECUTE FUNCTION stage_rearm();
 
+-- Machines whose state is computed from the row's columns (§2.10.4, §2.15.6, §2.7).
+-- The schema revokes EXECUTE on its functions, so the state is computed inline rather than by a helper.
+CREATE FUNCTION enforce_computed_move() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE mach text := TG_ARGV[0]; rows jsonb[]; states text[] := '{}'; r jsonb; s text;
+BEGIN
+  rows := CASE WHEN TG_OP = 'INSERT' THEN ARRAY[NULL::jsonb, to_jsonb(NEW)] ELSE ARRAY[to_jsonb(OLD), to_jsonb(NEW)] END;
+  FOREACH r IN ARRAY rows LOOP
+    s := CASE
+      WHEN r IS NULL THEN '(none)'
+      WHEN mach = 'comment' THEN CASE WHEN r ->> 'resolved_at' IS NULL THEN 'open' ELSE 'resolved' END
+      WHEN mach = 'automation_run' THEN CASE WHEN r ->> 'ended_at' IS NOT NULL THEN 'ended'
+        WHEN r ->> 'outline_version' IS NOT NULL THEN 'outline_released'
+        WHEN r ->> 'generation_id' IS NOT NULL THEN 'started' ELSE 'starting' END
+      WHEN mach = 'addendum_assessment' THEN CASE WHEN (r ->> 'addendum_material')::boolean THEN 'material'
+        WHEN NOT (r ->> 'addendum_material')::boolean THEN 'dismissed'
+        WHEN jsonb_typeof(r -> 'addendum_reasons') = 'array' AND jsonb_array_length(r -> 'addendum_reasons') > 0 THEN 'pending'
+        ELSE 'not_flagged' END
+    END;
+    states := states || s;
+  END LOOP;
+  IF states[1] IS DISTINCT FROM states[2] AND NOT EXISTS (
+       SELECT 1 FROM state_transition WHERE machine = mach AND from_state = states[1] AND to_state = states[2]) THEN
+    RAISE EXCEPTION 'illegal move % to % in machine %', states[1], states[2], mach USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER comment_move BEFORE INSERT OR UPDATE ON comment FOR EACH ROW EXECUTE FUNCTION enforce_computed_move('comment');
+CREATE TRIGGER automation_run_move BEFORE INSERT OR UPDATE ON automation_run FOR EACH ROW EXECUTE FUNCTION enforce_computed_move('automation_run');
+CREATE TRIGGER document_version_addendum_move BEFORE INSERT OR UPDATE ON document_version FOR EACH ROW EXECUTE FUNCTION enforce_computed_move('addendum_assessment');
+
+-- §7.3.24 rule 4: with the tenant's rule on, the actor differs from every author of a content
+-- version of the Section and from every actor of an outcome at a lower tier on it.
+CREATE FUNCTION review_outcome_two_person() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT coalesce((SELECT two_person_rule FROM tenant_settings WHERE tenant_id = NEW.tenant_id), true) THEN
+    RETURN NEW;
+  END IF;
+  IF EXISTS (SELECT 1 FROM content_version WHERE section_id = NEW.section_id AND author_subject_id = NEW.actor_subject_id)
+     OR EXISTS (SELECT 1 FROM review_outcome WHERE section_id = NEW.section_id AND tier < NEW.tier
+                AND actor_subject_id = NEW.actor_subject_id) THEN
+    RAISE EXCEPTION 'two-person rule' USING ERRCODE = '23514', CONSTRAINT = 'review_outcome_two_person_rule';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER review_outcome_two_person BEFORE INSERT ON review_outcome FOR EACH ROW EXECUTE FUNCTION review_outcome_two_person();
+
 -- 000003_transitions: generated from the verified SQL of Tender Service LLD 0.3 (transitions.sql).
 -- The schema is changed in the LLD generator and regenerated, never edited here.
 

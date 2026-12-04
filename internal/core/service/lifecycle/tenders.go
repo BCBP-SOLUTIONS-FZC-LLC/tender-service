@@ -15,6 +15,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
@@ -44,7 +45,7 @@ type Tenders struct {
 	crypto      port.Encrypter
 	closedHooks []ClosedHook
 	engine      EngineSettler
-	stageHooks  []StageCancelledHook
+	stages      portauth.StageDeliverables
 	extraction  portlc.ExtractionTrigger
 	metrics     port.Metrics
 	now         func() time.Time
@@ -78,8 +79,9 @@ func (s *Tenders) WithExtractions(x portlc.ExtractionTrigger) *Tenders {
 	return s
 }
 
-func (s *Tenders) WithStageHooks(hooks ...StageCancelledHook) *Tenders {
-	s.stageHooks = hooks
+// WithDeliverables names the module that creates and abandons a Stage's Deliverables (§7.3.2, §7.3.31).
+func (s *Tenders) WithDeliverables(d portauth.StageDeliverables) *Tenders {
+	s.stages = d
 	return s
 }
 

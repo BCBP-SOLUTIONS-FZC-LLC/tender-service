@@ -12,6 +12,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 )
 
@@ -24,12 +25,6 @@ const (
 	OpStageCancel   = "stage_cancel"
 	OpStageBaseDate = "stage_base_date"
 )
-
-// StageCancelledHook runs another module's effects of a cancelled Stage in the
-// cancelling transaction (§7.1.23 step 5).
-type StageCancelledHook interface {
-	OnStageCancelled(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) error
-}
 
 type StageRetryConfig struct {
 	Policy lifecycle.RetryPolicy
@@ -46,10 +41,16 @@ type StageRetry struct {
 	evidence port.EvidenceLog
 	outbox   port.Outbox
 	log      port.Logger
-	hooks    []StageCancelledHook
+	stages   portauth.StageDeliverables
 	metrics  port.Metrics
 	now      func() time.Time
 	newID    func() uuid.UUID
+}
+
+// WithDeliverables names the module that abandons a cancelled Stage's Deliverables (§7.3.31).
+func (r *StageRetry) WithDeliverables(d portauth.StageDeliverables) *StageRetry {
+	r.stages = d
+	return r
 }
 
 func (r *StageRetry) WithMetrics(m port.Metrics) *StageRetry {
@@ -63,10 +64,10 @@ func (r *StageRetry) engineCall(op, result string) {
 }
 
 func NewStageRetry(cfg StageRetryConfig, tx port.Transactor, store portlc.EngineStore, engine portlc.WorkflowEngine,
-	log port.EvidenceLog, out port.Outbox, logger port.Logger, hooks ...StageCancelledHook,
+	log port.EvidenceLog, out port.Outbox, logger port.Logger,
 ) *StageRetry {
 	return &StageRetry{
-		cfg: cfg, tx: tx, store: store, engine: engine, evidence: log, outbox: out, log: logger, hooks: hooks,
+		cfg: cfg, tx: tx, store: store, engine: engine, evidence: log, outbox: out, log: logger,
 		metrics: port.NopMetrics{}, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) },
 	}
 }
@@ -79,7 +80,7 @@ func (r *StageRetry) RunOnce(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	for _, ref := range refs {
-		if err := r.process(ctx, ref); err != nil {
+		if _, err := r.process(ctx, ref); err != nil {
 			r.log.Error("stage engine call failed", map[string]any{
 				"job": stageRetryJob, "tenant_id": ref.TenantID.String(), "stage_id": ref.StageID.String(), "error": err.Error(),
 			})
@@ -91,6 +92,23 @@ func (r *StageRetry) RunOnce(ctx context.Context) (int, error) {
 // Settle makes the pending calls of a Tender's Stages that have an instance,
 // in parallel, each within its own timeout and all within the budget. A call
 // not finished stays for the job (§7.1.8 step 7, §7.1.9 step 7).
+// StartInline sends a person's start of a Stage inline after its commit (§7.1.21 step 13). It returns the
+// engine's code when the start was refused and the Stage ended, else an empty string. A start the Stage retry
+// job holds, or one that fails, is left to the job.
+func (r *StageRetry) StartInline(ctx context.Context, tenantID, _, stageID uuid.UUID, timeout time.Duration) string {
+	claimed, err := r.store.ClaimStageStart(ctx, tenantID, stageID, r.cfg.Lease)
+	if err != nil || !claimed {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	defer cancel()
+	code, err := r.process(ctx, portlc.StageRef{TenantID: tenantID, StageID: stageID})
+	if err != nil {
+		r.log.Warn("inline start left to the job", map[string]any{"stage_id": stageID.String(), "error": err.Error()})
+	}
+	return code
+}
+
 func (r *StageRetry) Settle(ctx context.Context, tenantID, tenderID uuid.UUID, each, budget time.Duration) {
 	ids, err := r.store.ClaimTenderEngineCalls(ctx, tenantID, tenderID, r.cfg.Lease)
 	if err != nil {
@@ -104,7 +122,7 @@ func (r *StageRetry) Settle(ctx context.Context, tenantID, tenderID uuid.UUID, e
 		wg.Go(func() {
 			cctx, done := context.WithTimeout(ctx, each)
 			defer done()
-			if err := r.process(cctx, portlc.StageRef{TenantID: tenantID, StageID: id}); err != nil {
+			if _, err := r.process(cctx, portlc.StageRef{TenantID: tenantID, StageID: id}); err != nil {
 				r.log.Warn("inline engine call left to the job", map[string]any{"stage_id": id.String(), "error": err.Error()})
 			}
 		})
@@ -112,23 +130,32 @@ func (r *StageRetry) Settle(ctx context.Context, tenantID, tenderID uuid.UUID, e
 	wg.Wait()
 }
 
-func (r *StageRetry) process(ctx context.Context, ref portlc.StageRef) error {
+// process makes the one engine call a Stage needs. It returns the engine's code when it refused a start
+// that then ended.
+func (r *StageRetry) process(ctx context.Context, ref portlc.StageRef) (string, error) {
 	st, err := r.store.EngineStage(ctx, ref.TenantID, ref.StageID)
 	if errors.Is(err, lifecycle.ErrNotFound) {
-		return nil
+		return "", nil
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	var inst portlc.Instance
 	if st.InstanceID != nil {
 		if inst, err = r.engine.Instance(ctx, st.TenantID, *st.InstanceID); err != nil {
-			return r.failed(ctx, st, operation(st), err)
+			return "", r.failed(ctx, st, operation(st), err)
 		}
 	}
-	switch lifecycle.NextEngineAction(st, inst.Status) {
-	case lifecycle.ActionStart:
+	action := lifecycle.NextEngineAction(st, inst.Status)
+	if action == lifecycle.ActionStart {
 		return r.start(ctx, st)
+	}
+	return "", r.call(ctx, st, inst, action)
+}
+
+func (r *StageRetry) call(ctx context.Context, st lifecycle.EngineStage, inst portlc.Instance, action lifecycle.EngineAction) error {
+	switch action {
+	case lifecycle.ActionStart, lifecycle.ActionNone:
 	case lifecycle.ActionApplyCancelled:
 		return r.applied(ctx, st, lifecycle.PostureCancelled)
 	case lifecycle.ActionApplyPaused:
@@ -145,12 +172,11 @@ func (r *StageRetry) process(ctx context.Context, ref portlc.StageRef) error {
 		return r.signal(ctx, st, OpStageCancel, r.engine.Cancel(ctx, st.TenantID, inst))
 	case lifecycle.ActionMoveBaseDate:
 		return r.moveBaseDate(ctx, st, inst)
-	case lifecycle.ActionNone:
 	}
 	return nil
 }
 
-func (r *StageRetry) start(ctx context.Context, st lifecycle.EngineStage) error {
+func (r *StageRetry) start(ctx context.Context, st lifecycle.EngineStage) (string, error) {
 	inst, err := r.engine.Start(ctx, st.TenantID, portlc.StartRequest{
 		WorkflowVersionID: st.WorkflowVersionID, TenderID: st.TenderID, StageID: st.ID,
 		OverrideMap: st.AssigneeOverrides, BaseDate: st.BaseDate, StartedBy: st.StartedBySubjectID,
@@ -164,17 +190,18 @@ func (r *StageRetry) start(ctx context.Context, st lifecycle.EngineStage) error 
 	}
 	if err == nil {
 		r.engineCall(OpStageStart, "applied")
-		return r.result(ctx, st, func(ctx context.Context) error {
+		return "", r.result(ctx, st, func(ctx context.Context) error {
 			return r.store.RecordStartAccepted(ctx, st.TenantID, st.ID, inst.ID, st.BaseDate)
 		})
 	}
 	if kind, _ := portlc.EngineErrorKindOf(err); kind == portlc.EngineRefused &&
 		(!st.StartedByService || st.Attempts+1 >= r.cfg.Policy.MaxTries) {
 		r.engineCall(OpStageStart, "refused")
-		return r.endStart(ctx, st, errorCode(err))
+		code := errorCode(err)
+		return code, r.endStart(ctx, st, code)
 	}
 	r.engineCall(OpStageStart, "retry")
-	return r.failed(ctx, st, OpStageStart, err)
+	return "", r.failed(ctx, st, OpStageStart, err)
 }
 
 func (r *StageRetry) signal(ctx context.Context, st lifecycle.EngineStage, op string, err error) error {
@@ -261,8 +288,12 @@ func (r *StageRetry) cancelRefused(ctx context.Context, locked lifecycle.EngineS
 	if err := r.store.CancelStage(ctx, locked.TenantID, locked.ID, locked.State); err != nil {
 		return err
 	}
-	for _, h := range r.hooks {
-		if err := h.OnStageCancelled(ctx, locked.TenantID, locked.TenderID, locked.ID); err != nil {
+	if r.stages != nil {
+		err := r.stages.Ended(ctx, portauth.StageEnd{
+			TenantID: locked.TenantID, TenderID: locked.TenderID, StageID: locked.ID, Cause: lifecycle.CauseStartRefused,
+			Actor: evidence.JobActor(stageRetryJob),
+		})
+		if err != nil {
 			return err
 		}
 	}

@@ -11,6 +11,7 @@ import (
 
 type Services struct {
 	Tenders     *svclc.Tenders
+	Assignment  *svclc.Assignment
 	Bindings    *svclc.Bindings
 	Failures    *svclc.Failures
 	Sharing     *svclc.Sharing
@@ -23,7 +24,7 @@ type Services struct {
 
 // Routes lists the module's routes. Nil services still list them, for the spec checks.
 func Routes(s Services) web.Routes {
-	t := &tenderHandlers{Tenders: s.Tenders}
+	t := &tenderHandlers{Tenders: s.Tenders, Assignment: s.Assignment}
 	b := &bindingHandlers{Bindings: s.Bindings}
 	f := &failureHandlers{Failures: s.Failures}
 	d := &departmentHandlers{Sharing: s.Sharing}

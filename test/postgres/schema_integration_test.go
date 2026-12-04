@@ -339,3 +339,115 @@ func TestTenderInsertIsAMoveFromNone(t *testing.T) {
 	require.True(t, errors.As(err, &pgErr))
 	assert.Equal(t, "23514", pgErr.Code)
 }
+
+// reviewFixture inserts a Tender, a Stage, a Deliverable and an In review Section declaring tiers 1 and 2
+// whose one content version is authored by author.
+func reviewFixture(t *testing.T, tenant, author uuid.UUID) (section, version uuid.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	tender := uuid.New()
+	_, err := admin(t).Exec(ctx, `INSERT INTO tender (id, tenant_id, title, received_at) VALUES ($1, $2, 'Bridge works', now())`, tender, tenant)
+	require.NoError(t, err)
+	stage := insertStage(t, tenant, tender, "bid_preparation", false)
+	deliverable := uuid.New()
+	section, version = uuid.New(), uuid.New()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, deliverable_key, title, profile_version, eligibility,
+			owning_department_id, prepare_node_key, review_node_key) VALUES ($1, $2, $3, $4, 'offer', 'Offer', 'v1', 'generatable', $5, 'p', 'r')`,
+			[]any{deliverable, tenant, tender, stage, uuid.New()}},
+		{`INSERT INTO section (id, tenant_id, deliverable_id, tender_id, position, title, skeleton_entry_key, section_type, tiers)
+			VALUES ($1, $2, $3, $4, 1, 'Scope', 'scope', 'descriptive', '{1,2}')`, []any{section, tenant, deliverable, tender}},
+		{`INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash, author_subject_id)
+			VALUES ($1, $2, $3, 1, 'k', 'h', $4)`, []any{version, tenant, section, author}},
+		{`UPDATE section SET state = 'drafting', tier_reached = 1, current_content_version_id = $2 WHERE id = $1`, []any{section, version}},
+		{`UPDATE section SET state = 'in_review' WHERE id = $1`, []any{section}},
+	} {
+		_, err := admin(t).Exec(ctx, q.sql, q.args...)
+		require.NoError(t, err, q.sql)
+	}
+	return section, version
+}
+
+func TestTwoPersonRuleRefusesAnOutcomeByTheAuthor(t *testing.T) {
+	pool := tenantPool(t, postgres.RoleApp)
+	tenant, author := uuid.New(), uuid.New()
+	ctx := asTenant(tenant)
+	section, version := reviewFixture(t, tenant, author)
+	outcome := func(actor uuid.UUID) error {
+		return pgcommon.RunInTx(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `INSERT INTO review_outcome (id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id)
+				VALUES ($1, $2, $3, $4, 2, true, $5)`, uuid.New(), tenant, section, version, actor)
+			return err
+		})
+	}
+
+	err := outcome(author)
+	require.Error(t, err, "the author of a content version may not act at a later tier (§7.3.24 rule 4)")
+	var pgErr *pgconn.PgError
+	require.True(t, errors.As(err, &pgErr))
+	assert.Equal(t, "23514", pgErr.Code)
+	assert.Equal(t, "review_outcome_two_person_rule", pgErr.ConstraintName)
+
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, two_person_rule) VALUES ($1, false)`, tenant)
+	require.NoError(t, err)
+	require.NoError(t, outcome(author), "with the rule off one person may act at several tiers (§7.3.24 rule 5)")
+}
+
+func TestComputedMachinesRefuseIllegalMoves(t *testing.T) {
+	pool := tenantPool(t, postgres.RoleApp)
+	tenant, author := uuid.New(), uuid.New()
+	ctx := asTenant(tenant)
+	section, version := reviewFixture(t, tenant, author)
+	exec := func(sql string, args ...any) error {
+		return pgcommon.RunInTx(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, sql, args...)
+			return err
+		})
+	}
+	refused := func(t *testing.T, err error) {
+		t.Helper()
+		var pgErr *pgconn.PgError
+		require.True(t, errors.As(err, &pgErr), "%v", err)
+		assert.Equal(t, "23514", pgErr.Code)
+	}
+
+	t.Run("comment", func(t *testing.T) {
+		id := uuid.New()
+		refused(t, exec(`INSERT INTO comment (id, tenant_id, section_id, content_version_id, author_subject_id, protected, resolved_by_subject_id, resolved_at)
+			VALUES ($1, $2, $3, $4, $5, 'p', $5, now())`, id, tenant, section, version, author))
+		require.NoError(t, exec(`INSERT INTO comment (id, tenant_id, section_id, content_version_id, author_subject_id, protected)
+			VALUES ($1, $2, $3, $4, $5, 'p')`, id, tenant, section, version, author))
+		require.NoError(t, exec(`UPDATE comment SET resolved_by_subject_id = $2, resolved_at = now() WHERE id = $1`, id, author))
+		require.NoError(t, exec(`UPDATE comment SET resolved_by_subject_id = NULL, resolved_at = NULL WHERE id = $1`, id))
+	})
+
+	t.Run("automation run", func(t *testing.T) {
+		var deliverable uuid.UUID
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT deliverable_id FROM section WHERE id = $1`, section).Scan(&deliverable))
+		id := uuid.New()
+		refused(t, exec(`INSERT INTO automation_run (id, tenant_id, deliverable_id, generation_id, artefact_id, started_by_subject_id,
+			starter_tenant_roles, starter_departments, plan, residency_mode, principal_id, recipients, auto_release_outline)
+			VALUES ($1, $2, $3, 'g', 'a', $4, '{}', '{}', 'p', 'r', $4, '[]', false)`, id, tenant, deliverable, author))
+		require.NoError(t, exec(`INSERT INTO automation_run (id, tenant_id, deliverable_id, started_by_subject_id,
+			starter_tenant_roles, starter_departments, plan, residency_mode, principal_id, recipients, auto_release_outline)
+			VALUES ($1, $2, $3, $4, '{}', '{}', 'p', 'r', $4, '[]', false)`, id, tenant, deliverable, author))
+		require.NoError(t, exec(`UPDATE automation_run SET generation_id = 'g', artefact_id = 'a' WHERE id = $1`, id))
+		refused(t, exec(`UPDATE automation_run SET generation_id = NULL, artefact_id = NULL WHERE id = $1`, id))
+	})
+
+	t.Run("addendum assessment", func(t *testing.T) {
+		var tender uuid.UUID
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT tender_id FROM section WHERE id = $1`, section).Scan(&tender))
+		id := uuid.New()
+		require.NoError(t, exec(`INSERT INTO document_version (id, tenant_id, tender_id, document_id, version_no, object_key, content_hash,
+			size_bytes, media_type, received_at, document_role, role_source, role_confidence, addendum_reasons)
+			VALUES ($1, $2, $3, $4, 1, 'k', 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, '{deadline_moved}')`,
+			id, tenant, tender, uuid.New()))
+		require.NoError(t, exec(`UPDATE document_version SET addendum_material = false, addendum_decided_at = now(),
+			addendum_decided_by_subject_id = $2 WHERE id = $1`, id, author))
+		refused(t, exec(`UPDATE document_version SET addendum_material = true WHERE id = $1`, id))
+	})
+}

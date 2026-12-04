@@ -11,12 +11,14 @@ import (
 	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 )
 
 func (h *tenderHandlers) stageRoutes() []web.Route {
 	base := "/tenders/:tender_id/workflows"
 	return []web.Route{
 		{Method: http.MethodGet, Path: base, Phase: 1, Handlers: []gin.HandlerFunc{h.listStages}},
+		{Method: http.MethodPost, Path: base, Phase: 1, Handlers: []gin.HandlerFunc{h.assignWorkflow}},
 		{Method: http.MethodGet, Path: base + "/:stage_id", Phase: 1, Handlers: []gin.HandlerFunc{h.getStage}},
 		{Method: http.MethodPost, Path: base + "/:stage_id/cancel", Phase: 1, Handlers: []gin.HandlerFunc{h.cancelStage}},
 	}
@@ -102,6 +104,46 @@ func (h *tenderHandlers) cancelStage(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, stageJSON(s))
+}
+
+func (h *tenderHandlers) assignWorkflow(c *gin.Context) {
+	tid, ok := tenderID(c)
+	if !ok {
+		return
+	}
+	body, err := web.ReadBody(c)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	key, err := web.IdempotencyKey(c, body)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	var req struct {
+		WorkflowID        *uuid.UUID           `json:"workflow_id"`
+		AssigneeOverrides map[string]uuid.UUID `json:"assignee_overrides"`
+	}
+	if err := web.DecodeJSON(body, &req); err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	if req.WorkflowID == nil {
+		web.AbortWithError(c, web.Fields(&errcode.FieldError{Field: "workflow_id", Message: "is required"}))
+		return
+	}
+	got, _, err := h.Assignment.Assign(c.Request.Context(), web.Caller(c), key, tid,
+		svclc.AssignInput{WorkflowID: *req.WorkflowID, AssigneeOverrides: req.AssigneeOverrides})
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	status, start := http.StatusAccepted, "pending"
+	if got.Accepted {
+		status, start = http.StatusCreated, "accepted"
+	}
+	c.JSON(status, gin.H{"stage": stageJSON(got.Stage), "engine_start": start})
 }
 
 func stagePath(c *gin.Context) (uuid.UUID, uuid.UUID, bool) {

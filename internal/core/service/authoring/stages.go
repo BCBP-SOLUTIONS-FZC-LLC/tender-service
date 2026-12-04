@@ -1,0 +1,181 @@
+// Package authoring is the service layer of the Authoring and Review module (LLD §7.3).
+package authoring
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+)
+
+// Stages creates the Deliverables of a starting Stage and abandons those of an ended one (§7.3.2, §7.3.31).
+type Stages struct {
+	store    portauth.Store
+	tenders  portlc.TenderAccess
+	evidence port.EvidenceLog
+	outbox   port.Outbox
+	now      func() time.Time
+	newID    func() uuid.UUID
+}
+
+var _ portauth.StageDeliverables = (*Stages)(nil)
+
+func NewStages(store portauth.Store, tenders portlc.TenderAccess, log port.EvidenceLog, out port.Outbox) *Stages {
+	return &Stages{store: store, tenders: tenders, evidence: log, outbox: out, now: time.Now,
+		newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
+}
+
+func (s *Stages) Created(ctx context.Context, in portauth.StageStart) error {
+	var last int64
+	for _, plan := range in.Set.Deliverables {
+		_, seq, err := s.create(ctx, in.Actor, in.TraceID, in.TenantID, in.TenderID, in.StageID, in.PackageID, in.ProfileVersion, plan)
+		if err != nil {
+			return err
+		}
+		last = seq
+	}
+	for _, q := range in.Set.Questions {
+		err := s.store.InsertQuestion(ctx, authoring.Question{
+			ID: s.newID(), TenantID: in.TenantID, TenderID: in.TenderID, StageID: in.StageID, PackageID: in.PackageID,
+			DeliverableKey: q.Key, DepartmentID: q.Department, NodeKey: q.NodeKey, ProfileVersion: in.ProfileVersion, Plan: q.Plan,
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if len(in.Set.Deliverables) == 0 {
+		return nil
+	}
+	return s.departmentsChanged(ctx, in.TenantID, in.TenderID, last)
+}
+
+// create inserts one Deliverable in Not started with its Sections, appends DeliverableMoved and enqueues
+// TenderDeliverableChanged (§7.3.2 steps 3 to 5).
+func (s *Stages) create(ctx context.Context, actor evidence.Actor, trace string, tenantID, tenderID, stageID uuid.UUID,
+	packageID *uuid.UUID, profileVersion string, plan authoring.Plan,
+) (authoring.Deliverable, int64, error) {
+	d, err := s.store.InsertDeliverable(ctx, authoring.Deliverable{
+		ID: s.newID(), TenantID: tenantID, TenderID: tenderID, StageID: stageID, PackageID: packageID, Key: plan.Key,
+		Title: plan.Title, SkeletonKey: plan.SkeletonKey, ProfileVersion: profileVersion, Eligibility: plan.Eligibility,
+		NativeFile: plan.NativeFile, OwningDepartmentID: plan.Owning, ContributingDepartments: plan.Contributing,
+		Nodes: plan.Nodes.Keys(),
+	})
+	if err != nil {
+		return d, 0, err
+	}
+	ids := make(map[string]uuid.UUID, len(plan.Sections))
+	for _, sp := range plan.Sections {
+		if sp.EntryKey != nil {
+			ids[*sp.EntryKey] = s.newID()
+		}
+	}
+	for _, sp := range plan.Sections {
+		id := s.newID()
+		if sp.EntryKey != nil {
+			id = ids[*sp.EntryKey]
+		}
+		var deps []uuid.UUID
+		for _, k := range sp.Dependencies {
+			if dep, ok := ids[k]; ok && dep != id {
+				deps = append(deps, dep)
+			}
+		}
+		_, err := s.store.InsertSection(ctx, authoring.Section{
+			ID: id, TenantID: tenantID, DeliverableID: d.ID, TenderID: tenderID, Position: sp.Position, Title: sp.Title,
+			EntryKey: sp.EntryKey, Type: sp.Type, Mandatory: sp.Mandatory, Tiers: sp.Tiers, DependsOn: deps,
+		})
+		if err != nil {
+			return d, 0, err
+		}
+	}
+	seq, err := s.moved(ctx, actor, trace, d, nil, authoring.CauseCreated, nil, nil)
+	return d, seq, err
+}
+
+func (s *Stages) Ended(ctx context.Context, in portauth.StageEnd) error {
+	open, err := s.store.LockOpenDeliverablesOfStage(ctx, in.TenantID, in.StageID)
+	if err != nil || len(open) == 0 {
+		return err
+	}
+	hash := evidence.HashText(in.Cause)
+	var last int64
+	for _, d := range open {
+		after, moved, err := s.abandon(ctx, d)
+		if err != nil {
+			return err
+		}
+		seq, err := s.moved(ctx, in.Actor, in.TraceID, after, &d.State, authoring.CauseStageEnd, moved, &hash)
+		if err != nil {
+			return err
+		}
+		last = seq
+		err = s.outbox.Enqueue(ctx, s.event(after.TenantID, after.TenderID, authoring.EventDeliverableAbandoned, map[string]any{
+			"tender_id": after.TenderID, "deliverable_id": after.ID, "stage_id": after.StageID,
+			"owning_department_id": after.OwningDepartmentID, "abandoned_by": in.Actor.SubjectID, "section_count": len(moved),
+			"artifact_voided": false, "reason_hash": hash, "cause": "stage_ended", "chain_seq": seq,
+			"occurred_at": s.now().UTC().Format(time.RFC3339Nano),
+		}))
+		if err != nil {
+			return err
+		}
+	}
+	return s.departmentsChanged(ctx, in.TenantID, in.TenderID, last)
+}
+
+// abandon moves a locked Deliverable and its Sections that are not Abandoned to Abandoned and deletes the
+// Sections' drafts (§7.3.13 steps 4 and 5). It returns the Sections it moved.
+func (s *Stages) abandon(ctx context.Context, d authoring.Deliverable) (authoring.Deliverable, []uuid.UUID, error) {
+	sections, err := s.store.LockSections(ctx, d.TenantID, d.ID)
+	if err != nil {
+		return d, nil, err
+	}
+	var moved []uuid.UUID
+	for _, sec := range sections {
+		if sec.State == authoring.SectionAbandoned {
+			continue
+		}
+		if _, err := s.store.MoveSection(ctx, sec, authoring.SectionAbandoned, sec.TierReached); err != nil {
+			return d, nil, err
+		}
+		moved = append(moved, sec.ID)
+	}
+	if err := s.store.DeleteDrafts(ctx, d.TenantID, d.ID); err != nil {
+		return d, nil, err
+	}
+	after, err := s.store.MoveDeliverable(ctx, d, authoring.DeliverableAbandoned)
+	return after, moved, err
+}
+
+// moved appends DeliverableMoved and enqueues TenderDeliverableChanged beside it (§6.2.3.16).
+func (s *Stages) moved(ctx context.Context, actor evidence.Actor, trace string, d authoring.Deliverable,
+	from *authoring.DeliverableState, cause string, sections []uuid.UUID, reasonHash *string,
+) (int64, error) {
+	now := s.now()
+	e, err := s.evidence.Append(ctx, evidence.Draft{
+		ID: s.newID(), TenantID: d.TenantID, ChainKey: d.TenderID, OccurredAt: now, EntryType: authoring.EntryDeliverableMoved,
+		Actor: actor, Payload: authoring.MovedFacts(d, from, cause, sections, reasonHash), TraceID: trace,
+	})
+	if err != nil {
+		return 0, err
+	}
+	return e.Seq, s.outbox.Enqueue(ctx, s.event(d.TenantID, d.TenderID, authoring.EventDeliverableChanged, authoring.ChangedEvent(d, e.Seq, now)))
+}
+
+func (s *Stages) departmentsChanged(ctx context.Context, tenantID, tenderID uuid.UUID, chainSeq int64) error {
+	payload, err := s.tenders.DepartmentsChanged(ctx, tenantID, tenderID, chainSeq)
+	if err != nil {
+		return err
+	}
+	return s.outbox.Enqueue(ctx, s.event(tenantID, tenderID, lifecycle.EventDepartmentsChanged, payload))
+}
+
+func (s *Stages) event(tenantID, tenderID uuid.UUID, typ string, payload map[string]any) port.Event {
+	return port.Event{Type: typ, TenantID: tenantID, OrderingKey: tenderID, Subject: tenderID.String(), Payload: payload}
+}

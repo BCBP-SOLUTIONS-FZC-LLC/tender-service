@@ -231,6 +231,21 @@ func (mr *MockEngineStoreMockRecorder) ClaimEngineCalls(ctx, batch, lease any) *
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimEngineCalls", reflect.TypeOf((*MockEngineStore)(nil).ClaimEngineCalls), ctx, batch, lease)
 }
 
+// ClaimStageStart mocks base method.
+func (m *MockEngineStore) ClaimStageStart(ctx context.Context, tenantID, stageID uuid.UUID, lease time.Duration) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClaimStageStart", ctx, tenantID, stageID, lease)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClaimStageStart indicates an expected call of ClaimStageStart.
+func (mr *MockEngineStoreMockRecorder) ClaimStageStart(ctx, tenantID, stageID, lease any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimStageStart", reflect.TypeOf((*MockEngineStore)(nil).ClaimStageStart), ctx, tenantID, stageID, lease)
+}
+
 // ClaimTenderEngineCalls mocks base method.
 func (m *MockEngineStore) ClaimTenderEngineCalls(ctx context.Context, tenantID, tenderID uuid.UUID, lease time.Duration) ([]uuid.UUID, error) {
 	m.ctrl.T.Helper()

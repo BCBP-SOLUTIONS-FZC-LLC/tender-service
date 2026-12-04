@@ -237,6 +237,40 @@ func (q *Queries) ClaimStageEngineCalls(ctx context.Context, arg ClaimStageEngin
 	return items, nil
 }
 
+const claimStageStart = `-- name: ClaimStageStart :many
+UPDATE stage SET engine_next_attempt_at = now() + make_interval(secs => $1::int)
+WHERE tenant_id = $2 AND id = $3 AND workflow_instance_id IS NULL
+  AND engine_ended_at IS NULL AND engine_wanted <> 'cancelled' AND engine_next_attempt_at <= now()
+RETURNING id
+`
+
+type ClaimStageStartParams struct {
+	LeaseSeconds int32     `db:"lease_seconds"`
+	TenantID     uuid.UUID `db:"tenant_id"`
+	ID           uuid.UUID `db:"id"`
+}
+
+// A person's start is sent inline after its commit, under the lease the Stage retry job also honours (§7.1.21 step 13).
+func (q *Queries) ClaimStageStart(ctx context.Context, arg ClaimStageStartParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, claimStageStart, arg.LeaseSeconds, arg.TenantID, arg.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimTenderEngineCalls = `-- name: ClaimTenderEngineCalls :many
 UPDATE stage SET engine_next_attempt_at = now() + make_interval(secs => $1::int)
 WHERE tenant_id = $2 AND tender_id = $3 AND workflow_instance_id IS NOT NULL
@@ -999,6 +1033,26 @@ func (q *Queries) GetStageForUpdate(ctx context.Context, arg GetStageForUpdatePa
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const getStartRefusalCode = `-- name: GetStartRefusalCode :one
+SELECT error_code FROM terminal_failure
+WHERE tenant_id = $1 AND operation = 'stage_start' AND subject_id = $2
+ORDER BY created_at DESC
+LIMIT 1
+`
+
+type GetStartRefusalCodeParams struct {
+	TenantID uuid.UUID   `db:"tenant_id"`
+	StageID  pgtype.UUID `db:"stage_id"`
+}
+
+// The engine's code of a person's refused start, which the refusal recorded (§7.1.21 step 16).
+func (q *Queries) GetStartRefusalCode(ctx context.Context, arg GetStartRefusalCodeParams) (string, error) {
+	row := q.db.QueryRow(ctx, getStartRefusalCode, arg.TenantID, arg.StageID)
+	var error_code string
+	err := row.Scan(&error_code)
+	return error_code, err
 }
 
 const getTenantDocumentVersion = `-- name: GetTenantDocumentVersion :one
@@ -2803,6 +2857,70 @@ type ParkEngineCallParams struct {
 func (q *Queries) ParkEngineCall(ctx context.Context, arg ParkEngineCallParams) error {
 	_, err := q.db.Exec(ctx, parkEngineCall, arg.TenantID, arg.ID)
 	return err
+}
+
+const raiseDepartmentsVersion = `-- name: RaiseDepartmentsVersion :one
+UPDATE tender SET departments_version = departments_version + 1
+WHERE tenant_id = $1 AND id = $2
+RETURNING id, tenant_id, state, held_from_state, title, client_id, client_reference, reissues_tender_id, restricted, shared_department_ids, departments_version, submission_deadline, offer_valid_until, contract_executed_on, clarification_deadline, packaging_rules, sector, region, bid_cost_hours, bid_cost_amount, bid_cost_currency, expected_issue_date, estimated_value, estimated_value_currency, bd_owner_user_id, win_probability_pct, regime, structure, collection_id, kti_extraction_due_at, risk_lease_until, kti_extraction_requested_at, kti_extraction_called_at, kti_extraction_attempts, kti_extraction_source_version_id, received_at, state_changed_at, lapse_proposed_at, terminal_at, counts_toward_limit, protected, record_version, created_at, updated_at
+`
+
+type RaiseDepartmentsVersionParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+// A Deliverable created or abandoned changes the working departments (§7.3.2 step 5, §7.3.13 step 7).
+func (q *Queries) RaiseDepartmentsVersion(ctx context.Context, arg RaiseDepartmentsVersionParams) (Tender, error) {
+	row := q.db.QueryRow(ctx, raiseDepartmentsVersion, arg.TenantID, arg.ID)
+	var i Tender
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.State,
+		&i.HeldFromState,
+		&i.Title,
+		&i.ClientID,
+		&i.ClientReference,
+		&i.ReissuesTenderID,
+		&i.Restricted,
+		&i.SharedDepartmentIds,
+		&i.DepartmentsVersion,
+		&i.SubmissionDeadline,
+		&i.OfferValidUntil,
+		&i.ContractExecutedOn,
+		&i.ClarificationDeadline,
+		&i.PackagingRules,
+		&i.Sector,
+		&i.Region,
+		&i.BidCostHours,
+		&i.BidCostAmount,
+		&i.BidCostCurrency,
+		&i.ExpectedIssueDate,
+		&i.EstimatedValue,
+		&i.EstimatedValueCurrency,
+		&i.BdOwnerUserID,
+		&i.WinProbabilityPct,
+		&i.Regime,
+		&i.Structure,
+		&i.CollectionID,
+		&i.KtiExtractionDueAt,
+		&i.RiskLeaseUntil,
+		&i.KtiExtractionRequestedAt,
+		&i.KtiExtractionCalledAt,
+		&i.KtiExtractionAttempts,
+		&i.KtiExtractionSourceVersionID,
+		&i.ReceivedAt,
+		&i.StateChangedAt,
+		&i.LapseProposedAt,
+		&i.TerminalAt,
+		&i.CountsTowardLimit,
+		&i.Protected,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const rearmEngineCall = `-- name: RearmEngineCall :exec

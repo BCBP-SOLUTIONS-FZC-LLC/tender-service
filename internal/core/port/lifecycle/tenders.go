@@ -17,6 +17,9 @@ type TenderAccess interface {
 	Load(ctx context.Context, id identity.Identity, tenderID uuid.UUID, need access.Level, strong bool) (lifecycle.Tender, error)
 	Lock(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle.Tender, error)
 	WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error)
+	// DepartmentsChanged raises departments_version of a Tender the caller has locked and returns the
+	// TenderDepartmentsChanged payload with the full list (§6.2.1.11).
+	DepartmentsChanged(ctx context.Context, tenantID, tenderID uuid.UUID, chainSeq int64) (map[string]any, error)
 	RequireTenderBDOrAdmin(ctx context.Context, id identity.Identity) error
 	// SetCollection stores ingestion's collection id on the Tender once (§7.2.12 step 2).
 	SetCollection(ctx context.Context, tenantID, tenderID, collectionID uuid.UUID) error

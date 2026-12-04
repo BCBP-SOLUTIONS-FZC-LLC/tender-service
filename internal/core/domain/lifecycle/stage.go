@@ -8,6 +8,12 @@ import (
 
 const StageCancelled = "cancelled"
 
+// States of a Tender Strategy Stage that a strategy revision moves (§7.1.21 step 9).
+const (
+	StrategyApproved   = "approved"
+	StrategySuperseded = "superseded"
+)
+
 type Stage struct {
 	ID                 uuid.UUID
 	TenantID           uuid.UUID
@@ -27,6 +33,19 @@ type Stage struct {
 	EndedAt            *time.Time
 	CreatedAt          time.Time
 	RecordVersion      int64
+}
+
+// NewStage is a Stage to insert. Its base date and wanted posture come from the locked Tender row (§7.1.21 step 17).
+type NewStage struct {
+	ID                uuid.UUID
+	TenantID          uuid.UUID
+	TenderID          uuid.UUID
+	PackageID         *uuid.UUID
+	Type              string
+	WorkflowID        uuid.UUID
+	WorkflowVersionID uuid.UUID
+	AssigneeOverrides []byte
+	StartedBy         uuid.UUID
 }
 
 type Cursor struct {
