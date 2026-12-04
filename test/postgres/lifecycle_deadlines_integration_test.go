@@ -79,7 +79,7 @@ func seedTender(t *testing.T, db *pgx.Conn, tenant uuid.UUID, state string, date
 
 type lagRecorder struct{ lags []time.Duration }
 
-func (l *lagRecorder) DeadlineWarningLag(d time.Duration) { l.lags = append(l.lags, d) }
+func (l *lagRecorder) DeadlineWarningLag(_ string, d time.Duration) { l.lags = append(l.lags, d) }
 
 func TestDeadlineJob(t *testing.T) {
 	ctx := context.Background()

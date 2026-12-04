@@ -31,7 +31,7 @@ type Deadlines struct {
 
 type noDeadlineMetrics struct{}
 
-func (noDeadlineMetrics) DeadlineWarningLag(time.Duration) {}
+func (noDeadlineMetrics) DeadlineWarningLag(string, time.Duration) {}
 
 func NewDeadlines(tx port.Transactor, store portlc.DeadlineStore, out port.OnceOutbox, log port.Logger, batch int) *Deadlines {
 	if batch <= 0 {
@@ -123,7 +123,7 @@ func (d *Deadlines) warn(ctx context.Context, due []portlc.DateWarning) (int, er
 		return 0, err
 	}
 	for _, w := range fresh {
-		d.metrics.DeadlineWarningLag(d.now().Sub(w.DueAt.Add(-time.Duration(w.WarnDays) * 24 * time.Hour)))
+		d.metrics.DeadlineWarningLag(w.Kind, d.now().Sub(w.DueAt.Add(-time.Duration(w.WarnDays)*24*time.Hour)))
 	}
 	return len(fresh), nil
 }

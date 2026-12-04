@@ -41,7 +41,7 @@ type DeadlineStore interface {
 	MarkLapseProposed(ctx context.Context, tenantID, tenderID uuid.UUID) error
 }
 
-// DeadlineMetrics records the lag of a date warning, from its due time to its outbox row (§7.1.33 rule 11).
+// DeadlineMetrics records the lag of a date warning by its deadline kind, from its due time to its outbox row (§7.1.33 rule 11).
 type DeadlineMetrics interface {
-	DeadlineWarningLag(d time.Duration)
+	DeadlineWarningLag(kind string, d time.Duration)
 }

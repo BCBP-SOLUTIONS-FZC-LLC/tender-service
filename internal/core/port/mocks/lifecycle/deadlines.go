@@ -143,13 +143,13 @@ func (m *MockDeadlineMetrics) EXPECT() *MockDeadlineMetricsMockRecorder {
 }
 
 // DeadlineWarningLag mocks base method.
-func (m *MockDeadlineMetrics) DeadlineWarningLag(d time.Duration) {
+func (m *MockDeadlineMetrics) DeadlineWarningLag(kind string, d time.Duration) {
 	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "DeadlineWarningLag", d)
+	m.ctrl.Call(m, "DeadlineWarningLag", kind, d)
 }
 
 // DeadlineWarningLag indicates an expected call of DeadlineWarningLag.
-func (mr *MockDeadlineMetricsMockRecorder) DeadlineWarningLag(d any) *gomock.Call {
+func (mr *MockDeadlineMetricsMockRecorder) DeadlineWarningLag(kind, d any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeadlineWarningLag", reflect.TypeOf((*MockDeadlineMetrics)(nil).DeadlineWarningLag), d)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeadlineWarningLag", reflect.TypeOf((*MockDeadlineMetrics)(nil).DeadlineWarningLag), kind, d)
 }

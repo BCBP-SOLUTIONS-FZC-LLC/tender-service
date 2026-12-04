@@ -18,10 +18,10 @@ var _ portlc.DeadlineMetrics = (*Deadline)(nil)
 // NewDeadline registers the lag histogram on reg (nil is the library's registerer).
 func NewDeadline(reg gincommon.Registerer) (*Deadline, error) {
 	lag, err := reuse(gincommon.NewHistogramVec(reg, "tender_management_tender_service_deadline_warning_lag_seconds",
-		"From a date warning's due time to its outbox row.", buckets))
+		"From a date warning's due time to its outbox row.", buckets, "kind"))
 	return &Deadline{lag: lag}, err
 }
 
-func (d *Deadline) DeadlineWarningLag(lag time.Duration) {
-	d.lag.WithLabelValues().Observe(lag.Seconds())
+func (d *Deadline) DeadlineWarningLag(kind string, lag time.Duration) {
+	d.lag.WithLabelValues(kind).Observe(lag.Seconds())
 }

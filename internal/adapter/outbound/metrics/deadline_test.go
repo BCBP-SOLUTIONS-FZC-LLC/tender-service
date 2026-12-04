@@ -13,7 +13,7 @@ func TestDeadlineWarningLagIsObserved(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	d, err := NewDeadline(reg)
 	require.NoError(t, err)
-	d.DeadlineWarningLag(5 * time.Minute)
+	d.DeadlineWarningLag("submission_deadline", 5*time.Minute)
 
 	families, err := reg.Gather()
 	require.NoError(t, err)
