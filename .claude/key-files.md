@@ -19,4 +19,8 @@ The files that carry the critical logic of `tender-service`. [ARCHITECTURE.md](.
 - **`api/openapi.yaml`**, **`api/asyncapi.yaml`**, **`api/embed.go`**: the contracts and their embedding for the parity tests.
 - **`deploy/helm/tender-service/`**: the chart; `files/tender_alerts.yaml` and `files/tender_alerts_test.yaml` are the alert rules.
 - **`.github/scripts/check-*.sh`**: the platform-library guards CI runs. **`.claude/hooks/guard-invariants.sh`** blocks the same violations at edit time.
+- **`internal/core/service/authoring/`**: the Authoring and Review use cases. `authoring.go` holds the dependencies and the step-holder cache; `submission.go`, `review.go` and `outcomes.go` the version and review chain; `force.go`, `abandon.go` and `profilemove.go` the force routes; `gaps.go`, `clarifications.go` and `documents.go` the gaps, the Register and the Documents hooks; `automation.go`, `assistance.go`, `generation_events.go` and `runs_job.go` generation and Automation runs; `participation.go` participation, preferences and the addendum queue; `projection.go` the projection jobs.
+- **`internal/core/service/write/write.go`**: the keyed write runner (`Local`, `Remote`, `Replay`). **`ratelimit/`**: the generation limiter.
+- **`internal/adapter/inbound/consumer/dispatcher.go`**: the inbound dispatcher with its after-commit step; `authoring.go` and `workflow.go` the module handler maps.
+- **`internal/adapter/outbound/generation/`**: the LLM Retrieval and Generation client, including the draft stream; **`token/`**: the automation principal; **`peer/client.go`**: the shared peer client and its `Stream`.
 - **`test/postgres/`**: schema, row-level security, trigger and repository tests on PostgreSQL 18.

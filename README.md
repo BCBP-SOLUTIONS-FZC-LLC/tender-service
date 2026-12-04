@@ -123,7 +123,7 @@ The service is one module with four binaries and six modules: Lifecycle (with th
 - Each route names its release phase. A route of a later phase than the build's is absent.
 - A CronJob whose logic is not built yet exits with `job is not built` ([cmd/reconciler/main.go](cmd/reconciler/main.go)).
 - Six routes require a recent sign-in through `x-auth-time` (LLD §12.8).
-- Each module lists its routes in `internal/adapter/inbound/http/<module>/`, and [cmd/server/wire.go](cmd/server/wire.go) joins the lists. The Lifecycle routes of Tenders, moves, Stages, bindings and terminal failures are built.
+- Each module lists its routes in `internal/adapter/inbound/http/<module>/`, and [cmd/server/wire.go](cmd/server/wire.go) joins the lists. Of the 138 release phase 1 routes, the Lifecycle (32), Documents (19) and Authoring and Review (46) routes are built; Sealing, Procurement and Commercial are not.
 
 ## Input validation
 
@@ -147,8 +147,8 @@ Every error is an RFC 9457 problem built by the platform HTTP library.
 
 ## Integrating with other services
 
-- **Events out.** The service publishes to the `tender-events` SNS topic through the outbox, ordered per Tender. Payloads are in `api/asyncapi.yaml` and are registered in the `tender-events` Glue schema registry. The outbox relay is not built yet.
-- **Events in.** The worker consumes the SQS queues of LLD §6.3.1 (Workflow Engine, Org & Membership, the LLM subsystem, Entitlements, service accounts, Domain Profile, Company Records). Each message is claimed once in the inbox. The consumers are not built yet.
+- **Events out.** The service publishes to the `tender-events` SNS topic through the outbox and its relay, ordered per Tender. Payloads are in `api/asyncapi.yaml` and are registered in the `tender-events` Glue schema registry.
+- **Events in.** The worker consumes the SQS queues of LLD §6.3.1 (Workflow Engine, Org & Membership, the LLM subsystem, Entitlements, service accounts, Domain Profile, Company Records). Each message is claimed once in the inbox, and one dispatcher runs every module's handlers for a message in that transaction. A handler may add an after step that runs once a new claim has committed ([internal/adapter/inbound/consumer](internal/adapter/inbound/consumer)).
 - **Internal routes.** A service calls `/api/v1/internal` over the mesh as the system caller. Each route names its admitted callers in the route table and in the chart's authorization policy.
 
 ## Configuration

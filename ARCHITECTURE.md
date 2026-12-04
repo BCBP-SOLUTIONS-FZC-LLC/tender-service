@@ -1,6 +1,6 @@
 # Architecture
 
-The Tender Service is one Go module with four binaries. Its design is the Tender Service LLD, version 0.3 (`docs/lld/tender_service.md`).
+The Tender Service is one Go module with four binaries. Its design is the Tender Service LLD, version 0.5 (`docs/lld/tender_service.md`).
 
 ## Binaries
 
@@ -23,7 +23,9 @@ internal/adapter/inbound/http/<module>/        handlers
 internal/adapter/outbound/postgres/<module>/   repositories, with sqlc output in sqlcgen/
 ```
 
-The modules are `lifecycle` (including the evidence log), `documents`, `authoring`, `sealing`, `procurement` and `commercial`.
+The modules are `lifecycle` (including the evidence log), `documents`, `authoring`, `sealing`, `procurement` and `commercial`. Lifecycle, Documents and Authoring are built for release phase 1; `sealing` holds only the internal render and void of a Deliverable's artifact so far.
+
+Where a module needs another inside its transaction it calls a port the other implements, wired in `cmd/`: Documents calls Authoring's required-document check and citation notice (`port/documents/hooks.go`), Lifecycle calls Documents' addendum flag and Authoring's Stage Deliverables (`port/lifecycle`, `port/authoring`), and Authoring calls Documents' key-field supply and term check (`port/authoring/documents.go`).
 
 Their boundaries:
 
@@ -41,6 +43,9 @@ Their boundaries:
 | `internal/core/domain/errcode` | The error catalogue of LLD Appendix A. A test checks it against the LLD |
 | `internal/adapter/inbound/http` | The router, problem responses (RFC 9457), probes, and route registration by phase |
 | `internal/adapter/outbound/postgres` | The pools, with the start-up check of each pool's role (§17.4), and the migrations |
+| `internal/core/service/write` | The keyed write runner of §10.3: `Local`, `Remote` (call then commit, with a lease) and `Replay` before the checks |
+| `internal/core/service/ratelimit` | The service's own limiters of §14.5 over Valkey counters |
+| `internal/adapter/inbound/consumer` | The inbound dispatcher: one inbox claim per message, every module's handlers in that transaction, and after-commit steps |
 | `cmd/internal/{boot,lifecycle}` | Start-up and the drain-then-stop shutdown |
 
 ## Phases
