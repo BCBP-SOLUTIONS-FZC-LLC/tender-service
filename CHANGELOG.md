@@ -86,3 +86,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - the `chain_verification` CronJob, which recomputes the chains changed over the last interval and an hour of overlap, and the `chain_verification_full` CronJob, which recomputes every chain; both read 10,000 entries a page, stop at a chain's first bad entry and write one `integrity_check` row per chain and run;
   - the chain head is read before the entries, so entries appended during the walk never read as a break;
   - the gauge `..._chain_verification_broken` with `run` `daily` or `full`, set when the run finished or found a break.
+- Evidence integrity, tenant checkpoints:
+  - the `tenant_checkpoint` CronJob, which hashes every chain head of each tenant that has a chain in `chain_key` order (one `chain_key:last_seq:last_hash` line per head), anchors the hash with an RFC 3161 token whose message imprint is the hash itself, and then writes an `integrity_check` row with the hash, the chain count, the token's serial and the token;
+  - a failed anchor writes no row and fails the run after the other tenants, so the last-success time goes stale; `..._checkpoint_anchors_total{outcome}` counts each anchor;
+  - the timestamp client's `Anchor`, which stamps a digest as it is.
