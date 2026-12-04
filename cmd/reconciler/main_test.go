@@ -33,7 +33,9 @@ func TestUnknownAndLaterPhaseJobsAreUsageErrors(t *testing.T) {
 }
 
 func TestNotBuiltJobFails(t *testing.T) {
-	assert.Equal(t, exitFailed, run([]string{"--job", "deadline"}, env(), &bytes.Buffer{}))
+	jobs["not_built"] = Job{Phase: 1}
+	t.Cleanup(func() { delete(jobs, "not_built") })
+	assert.Equal(t, exitFailed, run([]string{"--job", "not_built"}, env(), &bytes.Buffer{}))
 }
 
 func TestBadConfigurationFails(t *testing.T) {

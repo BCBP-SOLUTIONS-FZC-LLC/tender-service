@@ -27,6 +27,7 @@ var Events = []string{
 	EventAccessRevoked,
 	EventClassified,
 	EventContracted,
+	EventDeadlineApproaching,
 	EventDeadlineMoved,
 	EventDepartmentsChanged,
 	EventDetailsChanged,
