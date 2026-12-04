@@ -25,6 +25,8 @@ const (
 
 	kindGrant  = "grant"
 	kindRevoke = "revoke"
+	// kindRetained is a grant kept at a restriction (§7.1.27).
+	kindRetained = "retained"
 )
 
 var _ port.StaleRepair = (*Grants)(nil)
@@ -117,6 +119,9 @@ func (s *Grants) repairGrant(ctx context.Context, row port.StaleRow, rec *idempo
 	held, err := s.find(ctx, row.TenantID, req.TenderID, req.UserID)
 	switch {
 	case notFoundGrant(err), err == nil && held.Level != access.ParseLevel(req.Level):
+		if req.Kind == kindRetained {
+			return s.repairRetainedAbsent(ctx, row, rec, req)
+		}
 		return s.release(ctx, row)
 	case err != nil:
 		return port.StaleLeft, err
@@ -136,6 +141,31 @@ func (s *Grants) repairGrant(ctx context.Context, row port.StaleRow, rec *idempo
 	}
 	s.cache.Delete(ctx, DashboardKey(row.TenantID, req.UserID))
 	return port.StaleRepaired, nil
+}
+
+// repairRetainedAbsent deletes the row of a retained grant the Tender ACL Service does not hold and tells its holder to
+// ask for access, as a restriction does for a holder it keeps no grant for (§7.1.27).
+func (s *Grants) repairRetainedAbsent(ctx context.Context, row port.StaleRow, rec *idempotency.Record, req grantRequest) (port.StaleOutcome, error) {
+	actor := req.Actor.identity(row.TenantID)
+	steps, err := s.engine.OpenSteps(ctx, actor, nil, &req.UserID)
+	if err != nil {
+		return port.StaleLeft, err
+	}
+	done, err := s.writes.Repair(ctx, row.TenantID, row.Key, rec.Fingerprint, func(ctx context.Context) (*idempotency.Result, error) {
+		if err := lockTender(ctx, s.store, row.TenantID, req.TenderID); err != nil {
+			return nil, err
+		}
+		events, err := grantRequiredEvents(ctx, s.store, row.TenantID, req.TenderID, steps, map[uuid.UUID]bool{req.UserID: true}, "restricted_without_grant")
+		if err != nil {
+			return nil, err
+		}
+		return nil, s.outbox.Enqueue(ctx, events...)
+	})
+	if err != nil || !done {
+		return port.StaleLeft, err
+	}
+	s.cache.Delete(ctx, DashboardKey(row.TenantID, req.UserID))
+	return port.StaleReleased, nil
 }
 
 // repairRevoke runs the second transaction of a revoke whose grant is gone from the Tender ACL Service, and releases the

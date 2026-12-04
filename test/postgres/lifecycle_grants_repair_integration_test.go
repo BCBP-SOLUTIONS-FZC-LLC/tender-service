@@ -20,6 +20,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
@@ -63,24 +64,26 @@ type grantRepairEnv struct {
 	request              *svclc.Grants
 	repair               *svclc.Grants
 	id                   identity.Identity
+	steps                []portlc.Step
 	ctx                  context.Context
 	sweep                *write.Sweep
 }
 
-func newGrantRepairEnv(t *testing.T) *grantRepairEnv {
+func newGrantRepairEnv(t *testing.T, restricted bool) *grantRepairEnv {
 	t.Helper()
 	tenant, tender := acceptedTender(t)
 	stage := insertStage(t, tenant, tender, "bid_preparation", true)
 	var instance uuid.UUID
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT workflow_instance_id FROM stage WHERE id = $1`, stage).Scan(&instance))
-	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, tender)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = $2 WHERE id = $1`, tender, restricted)
 	require.NoError(t, err)
 	user := uuid.New()
 	unavailable := errcode.New(errcode.TenderAclUnavailable, "")
 	e := &grantRepairEnv{tenant: tenant, tender: tender, user: user, ctx: asTenant(tenant),
 		acl: &crashingACL{fakeACL: &fakeACL{grants: map[uuid.UUID]lifecycle.AccessGrant{}}, grantErr: unavailable, revokeErr: unavailable},
 		id:  identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}}
-	engine := &fakeEngine{steps: []portlc.Step{{ID: uuid.New(), InstanceID: instance, NodeKey: "prep", Holders: []uuid.UUID{user}}}}
+	e.steps = []portlc.Step{{ID: uuid.New(), InstanceID: instance, NodeKey: "prep", Holders: []uuid.UUID{user}}}
+	engine := &fakeEngine{steps: e.steps}
 	ctrl := gomock.NewController(t)
 	cache := mocks.NewMockCache(ctrl)
 	cache.EXPECT().Delete(gomock.Any(), gomock.Any()).AnyTimes()
@@ -109,7 +112,7 @@ func (e *grantRepairEnv) outbox(t *testing.T, eventType string) int {
 }
 
 func TestStaleGrantIsFinishedWhenTheGrantIsHeld(t *testing.T) {
-	e := newGrantRepairEnv(t)
+	e := newGrantRepairEnv(t, true)
 	key := &write.Key{Value: "stale-grant", Fingerprint: "g"}
 	expires := time.Now().Add(time.Hour)
 	grant := lifecycle.AccessGrant{UserID: e.user, Level: access.LevelEdit, ExpiresAt: &expires}
@@ -136,7 +139,7 @@ func TestStaleGrantIsFinishedWhenTheGrantIsHeld(t *testing.T) {
 }
 
 func TestStaleGrantIsReleasedWhenTheGrantWasNeverTaken(t *testing.T) {
-	e := newGrantRepairEnv(t)
+	e := newGrantRepairEnv(t, true)
 	key := &write.Key{Value: "never-taken", Fingerprint: "n"}
 	// The first call failed before the peer took the grant: the row is pending and the list holds nothing.
 	e.acl.beforeErr = errcode.New(errcode.TenderAclUnavailable, "")
@@ -158,7 +161,7 @@ func (e *grantRepairEnv) held(level access.Level) {
 }
 
 func TestStaleRevokeIsFinishedWhenTheGrantIsGone(t *testing.T) {
-	e := newGrantRepairEnv(t)
+	e := newGrantRepairEnv(t, true)
 	e.held(access.LevelEdit)
 	key := &write.Key{Value: "stale-revoke", Fingerprint: "r"}
 	_, err := e.request.Revoke(e.ctx, e.id, key, e.tender, e.user)
@@ -188,7 +191,7 @@ func TestStaleRevokeIsFinishedWhenTheGrantIsGone(t *testing.T) {
 }
 
 func TestStaleRevokeIsReleasedWhenTheGrantIsStillHeld(t *testing.T) {
-	e := newGrantRepairEnv(t)
+	e := newGrantRepairEnv(t, true)
 	e.held(access.LevelEdit)
 	e.acl.beforeErr = errcode.New(errcode.TenderAclUnavailable, "")
 	key := &write.Key{Value: "never-revoked", Fingerprint: "n"}
@@ -202,4 +205,76 @@ func TestStaleRevokeIsReleasedWhenTheGrantIsStillHeld(t *testing.T) {
 	_, found := keyRow(t, e.tenant, key.Value)
 	assert.False(t, found)
 	assert.Zero(t, e.outbox(t, "TenderAccessRevoked"))
+}
+
+// restrictWithCrash restricts a Tender that is not restricted yet, retaining the env's user, and answers the key of the
+// retained grant's row.
+func (e *grantRepairEnv) restrictWithCrash(t *testing.T) string {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	tx := postgres.NewTransactor(pool)
+	store := pglc.NewStore(pool)
+	ctrl := gomock.NewController(t)
+	cache := mocks.NewMockCache(ctrl)
+	cache.EXPECT().Delete(gomock.Any(), gomock.Any()).AnyTimes()
+	cache.EXPECT().Set(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+	grants := mocks.NewMockGrants(ctrl)
+	grants.EXPECT().BatchCheck(gomock.Any(), e.tenant, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+			out := make([]access.Grant, len(pairs))
+			for i, p := range pairs {
+				if g, ok := e.acl.grants[p.UserID]; ok {
+					out[i] = access.Grant{Level: g.Level}
+				}
+			}
+			return out, nil
+		}).AnyTimes()
+	standing := svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), grants, store)
+	keys := pgidem.NewStore()
+	writes := write.NewRunner(tx, keys)
+	log := pgevidence.NewLog()
+	tenders := svclc.NewTenders(standing, store, log, postgres.NewOutbox(), writes, openCrypto{})
+	engine := &fakeEngine{steps: e.steps}
+	grantSvc := svclc.NewGrants(svclc.GrantDeps{
+		Store: store, ACL: e.acl, Engine: engine, Writes: writes, Tx: tx, Evidence: log, Outbox: postgres.NewOutbox(),
+		Cache: cache, Crypto: openCrypto{}, Log: mocks.NewMockLogger(ctrl), Lease: 30 * time.Second,
+	})
+	svc := svclc.NewRestriction(tenders, grantSvc, svclc.NewSharing(standing, tx, store, directory{}, log, postgres.NewOutbox(), cache), standing, keys)
+	key := &write.Key{Value: "restrict-" + e.user.String(), Fingerprint: "r"}
+	_, _, err := svc.Restrict(e.ctx, e.id, key, e.tender, []lifecycle.AccessGrant{{UserID: e.user, Level: access.LevelEdit}})
+	require.NoError(t, err, "a retained grant's failure is an outcome of the answer, not an error")
+	return key.Value + ":" + e.user.String()
+}
+
+func TestStaleRetainedGrantIsFinishedWhenTheGrantIsHeld(t *testing.T) {
+	e := newGrantRepairEnv(t, false)
+	key := e.restrictWithCrash(t)
+	require.Contains(t, e.acl.grants, e.user, "the peer took the retained grant")
+	require.Zero(t, e.outbox(t, "TenderAccessGranted"))
+	makeStale(t, e.tenant, key)
+
+	res, err := e.sweep.Run(context.Background(), 100, time.Minute)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Repaired, "the second transaction of the retained grant runs (§7.1.27)")
+	assert.Equal(t, 1, e.outbox(t, "TenderAccessGranted"))
+	status, _ := keyRow(t, e.tenant, key)
+	require.NotNil(t, status)
+	assert.Equal(t, 201, *status)
+}
+
+func TestStaleRetainedGrantThatIsAbsentIsReleasedAndItsHolderToldToAsk(t *testing.T) {
+	e := newGrantRepairEnv(t, false)
+	e.acl.beforeErr = errcode.New(errcode.TenderAclUnavailable, "")
+	key := e.restrictWithCrash(t)
+	require.Empty(t, e.acl.grants)
+	require.Zero(t, e.outbox(t, "TenderGrantRequired"))
+	makeStale(t, e.tenant, key)
+
+	res, err := e.sweep.Run(context.Background(), 100, time.Minute)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Released, "a retained grant that is absent has its row deleted (§7.1.27)")
+	_, found := keyRow(t, e.tenant, key)
+	assert.False(t, found)
+	assert.Equal(t, 1, e.outbox(t, "TenderGrantRequired"), "its holder gets TenderGrantRequired")
+	assert.Zero(t, e.outbox(t, "TenderAccessGranted"))
 }
