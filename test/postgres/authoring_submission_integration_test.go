@@ -4,6 +4,8 @@ package postgres_test
 
 import (
 	"context"
+	"fmt"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	"testing"
 
 	"github.com/google/uuid"
@@ -111,4 +113,142 @@ func TestDraftSubmissionRefusals(t *testing.T) {
 
 	require.NoError(t, e.svc.DiscardDraft(e.ctx, e.id, e.tender, scope, draft.RecordVersion))
 	assert.Equal(t, "DRAFT_NOT_FOUND", codeName(t, submit(e.preparator, 1, 1)))
+}
+
+func TestDraftSubmissionFailsWholeOnAnyDependencyFailure(t *testing.T) {
+	e := newAuthoringEnv(t)
+	tenant := e.id.TenantID
+	scope := e.section(t, "scope")
+	f := newFaults(t)
+	svc := e.failing(f)
+	submit := func(key string, draft int64) func(int) error {
+		return func(attempt int) error {
+			e.cache.m = map[string][]byte{}
+			s, err := e.reads.Section(e.ctx, e.id, e.tender, scope)
+			require.NoError(t, err)
+			_, _, err = svc.SubmitDraft(e.ctx, e.preparator, &write.Key{Value: fmt.Sprintf("%s-%d", key, attempt), Fingerprint: key}, e.tender, scope,
+				svcauth.Submission{SectionRecordVersion: s.RecordVersion, DraftRecordVersion: draft})
+			return err
+		}
+	}
+
+	_, err := e.svc.SaveDraft(e.ctx, e.preparator, e.tender, scope, "Scope of works without the damages clause.", 0)
+	require.NoError(t, err)
+	failed := sweepInSubtest(t, "first", f, tenant, submit("first", 1))
+	for _, call := range []string{"Engine.OpenSteps", "Crypto.Encrypt", "Objects.CompleteUpload", "Store.InsertContentVersion", "Evidence.Append", "Outbox.Enqueue"} {
+		assert.Contains(t, failed, call)
+	}
+	var versions int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM content_version WHERE section_id = $1`, scope).Scan(&versions))
+	assert.Equal(t, 1, versions, "the failed runs recorded no version")
+	var gaps int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM gap WHERE section_id = $1 AND source = 'required_fact' AND state = 'open'`,
+		scope).Scan(&gaps))
+	assert.Equal(t, 1, gaps)
+
+	// A second version that names the missing fact closes its gap in the same transaction.
+	_, err = admin(t).Exec(context.Background(), `UPDATE deliverable SET state = 'in_preparation' WHERE id = $1`, e.deliverable)
+	require.NoError(t, err)
+	_, err = e.svc.SaveDraft(e.ctx, e.preparator, e.tender, scope, "Liquidated damages are capped at 10%.", 0)
+	require.NoError(t, err)
+	failed = sweepInSubtest(t, "second", f, tenant, submit("second", 1))
+	assert.Contains(t, failed, "Store.OpenGapsOfSection")
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM gap WHERE section_id = $1 AND state = 'closed'`, scope).Scan(&gaps))
+	assert.Equal(t, 1, gaps)
+
+	// A repeat of the key answers from the stored version, whose reads can fail.
+	replay := newFaults(t)
+	svcR := e.failing(replay)
+	var replayed bool
+	failed = sweepInSubtest(t, "replay", replay, tenant, func(int) error {
+		var err error
+		_, replayed, err = svcR.SubmitDraft(e.ctx, e.preparator, &write.Key{Value: fmt.Sprintf("second-%d", len(failed)+1), Fingerprint: "second"}, e.tender, scope,
+			svcauth.Submission{SectionRecordVersion: 1, DraftRecordVersion: 1})
+		return err
+	})
+	assert.True(t, replayed)
+}
+
+func TestGenerationSubmissionFailsWholeOnAnyDependencyFailure(t *testing.T) {
+	e := newAutomationEnv(t, nil)
+	tenant := e.id.TenantID
+	scope := e.section(t, "scope")
+	gid := "assist-" + uuid.NewString()
+	require.NoError(t, e.store.UpsertCitation(e.ctx, authoring.Citation{
+		TenantID: tenant, GenerationID: gid, SectionID: scope, ArtefactID: "art-9", VersionNo: 2,
+	}))
+	e.gen.version = portauth.SectionVersion{Text: "Scope with liquidated damages.", Unsupported: 2}
+	kti := insertKey(t, tenant, e.tender, 1, keyInfo("noon"))
+	f := newFaults(t)
+	svc := e.failing(f)
+	submit := func(in svcauth.Submission, key string) func(int) error {
+		return func(attempt int) error {
+			e.cache.m = map[string][]byte{}
+			s, err := e.reads.Section(e.ctx, e.id, e.tender, scope)
+			require.NoError(t, err)
+			in.SectionRecordVersion = s.RecordVersion
+			_, _, err = svc.SubmitGeneration(e.ctx, e.preparator, &write.Key{Value: fmt.Sprintf("%s-%d", key, attempt), Fingerprint: key}, e.tender, scope, in)
+			return err
+		}
+	}
+
+	failed := sweepInSubtest(t, "draft", f, tenant, submit(svcauth.Submission{GenerationID: &gid, KTIVersionID: &kti}, "draft"))
+	for _, call := range []string{"Store.GenerationRecorded", "Store.Citation", "Generation.SectionVersion", "Reads.LatestKTI", "Store.KTIVersionOfTender", "Crypto.Encrypt",
+		"Store.InsertContentVersion", "Evidence.Append"} {
+		assert.Contains(t, failed, call)
+	}
+	var kept *uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT kti_version_id FROM content_version WHERE section_id = $1 AND generation_id = $2`,
+		scope, gid).Scan(&kept))
+	require.NotNil(t, kept)
+	assert.Equal(t, kti, *kept, "a requested key information version of the Tender is kept")
+
+	// An Automation run names its version by the generation's Section version.
+	started, _, err := e.start(e.preparator, "run")
+	require.NoError(t, err)
+	e.gen.version = portauth.SectionVersion{Text: "Method statement."}
+	method := e.section(t, "method")
+	version := "4"
+	run := newFaults(t)
+	svcRun := e.failing(run)
+	failed = sweepInSubtest(t, "run", run, tenant, func(attempt int) error {
+		s, err := e.reads.Section(e.ctx, e.id, e.tender, method)
+		require.NoError(t, err)
+		_, _, err = svcRun.SubmitGeneration(e.ctx, e.preparator, &write.Key{Value: fmt.Sprintf("run-%d", attempt), Fingerprint: "run"}, e.tender, method,
+			svcauth.Submission{SectionRecordVersion: s.RecordVersion, GenerationID: started.GenerationID, GenerationSectionVersion: &version})
+		return err
+	})
+	assert.Contains(t, failed, "Store.RunByGeneration")
+	assert.NotContains(t, failed, "Store.Citation", "a run's version needs no citation row")
+	e.endRuns(t)
+}
+
+func TestGenerationSubmissionRefusals(t *testing.T) {
+	e := newAutomationEnv(t, nil)
+	scope := e.section(t, "scope")
+	gid := "assist-" + uuid.NewString()
+	require.NoError(t, e.store.UpsertCitation(e.ctx, authoring.Citation{TenantID: e.id.TenantID, GenerationID: gid, SectionID: scope, ArtefactID: "art-9", VersionNo: 2}))
+	submit := func(id identity.Identity, in svcauth.Submission) error {
+		in.SectionRecordVersion = 1
+		_, _, err := e.svc.SubmitGeneration(e.ctx, id, &write.Key{Value: uuid.NewString(), Fingerprint: "f"}, e.tender, scope, in)
+		return err
+	}
+	outsider := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{finDept: identity.LevelApprover}}
+	assert.Equal(t, "ROLE_INSUFFICIENT", codeName(t, submit(outsider, svcauth.Submission{GenerationID: &gid})), "a preparator of the owning department (§7.3.6 step 2)")
+	other := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Departments: e.preparator.Departments}
+	assert.Equal(t, "NOT_STEP_HOLDER", codeName(t, submit(other, svcauth.Submission{GenerationID: &gid})))
+
+	version := "1"
+	unknown := "no-such-generation"
+	assert.Equal(t, "GENERATION_VERSION_NOT_FOUND", codeName(t, submit(e.preparator, svcauth.Submission{GenerationID: &unknown, GenerationSectionVersion: &version})),
+		"a run's generation that no run holds")
+	_, _, err := e.start(e.preparator, "run")
+	require.NoError(t, err)
+	require.NoError(t, e.store.UpsertCitation(e.ctx, authoring.Citation{TenantID: e.id.TenantID, GenerationID: "of-method", SectionID: e.section(t, "method"), ArtefactID: "art-1", VersionNo: 1}))
+	ofMethod := "of-method"
+	assert.Equal(t, "GENERATION_VERSION_NOT_FOUND", codeName(t, submit(e.preparator, svcauth.Submission{GenerationID: &ofMethod})), "a draft of another Section")
+	e.endRuns(t)
+
+	closeTender(t, e.tender)
+	assert.Equal(t, "TENDER_CLOSED", codeName(t, submit(e.preparator, svcauth.Submission{GenerationID: &gid})))
 }
