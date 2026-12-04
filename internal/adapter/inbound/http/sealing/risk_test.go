@@ -67,3 +67,9 @@ func TestRiskResponseBody(t *testing.T) {
 		})
 	}
 }
+
+func TestRiskVersionsOfAMalformedTenderAreRefused(t *testing.T) {
+	serveRefusals(t, []refusal{
+		{name: "the versions of a malformed Tender", method: http.MethodGet, path: "/api/v1/tenders/x/risk-profile/versions", status: 404, code: "TENDER_NOT_FOUND"},
+	})
+}

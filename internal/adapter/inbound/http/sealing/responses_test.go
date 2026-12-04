@@ -48,3 +48,14 @@ func TestResponseRouteRefusals(t *testing.T) {
 		})
 	}
 }
+
+func TestResponseRequestsRefusedBeforeTheService(t *testing.T) {
+	serveRefusals(t, []refusal{
+		{name: "a list for a malformed Tender", method: http.MethodGet, path: "/api/v1/tenders/x/counterparty-responses", status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a correction of a malformed Tender", method: http.MethodPost, path: "/api/v1/tenders/x/counterparty-responses/" + uuid.NewString() + "/correction",
+			body: `{}`, status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a correction with a body that is not JSON", method: http.MethodPost,
+			path:   "/api/v1/tenders/" + uuid.NewString() + "/counterparty-responses/" + uuid.NewString() + "/correction",
+			status: 415, code: "UNSUPPORTED_MEDIA_TYPE", body: `x`, headers: []string{"Content-Type", "text/plain"}},
+	})
+}

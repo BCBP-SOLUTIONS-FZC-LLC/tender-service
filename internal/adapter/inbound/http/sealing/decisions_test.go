@@ -10,6 +10,10 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+
+	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 )
 
 func call(fn gin.HandlerFunc, method, query, body string, key bool, params ...gin.Param) *httptest.ResponseRecorder {
@@ -65,4 +69,36 @@ func TestDecisionRouteRefusals(t *testing.T) {
 			assert.Equal(t, tt.code, code(tt.w), tt.w.Body.String())
 		})
 	}
+}
+
+func TestDecisionRequestsRefusedBeforeTheService(t *testing.T) {
+	tender := "/api/v1/tenders/" + uuid.NewString() + "/decisions"
+	decision := tender + "/" + uuid.NewString()
+	text := []string{"Content-Type", "text/plain"}
+	key := []string{"Idempotency-Key", "k1"}
+	refs := strings.TrimSuffix(strings.Repeat(`{"kind":"document_version","id":"`+uuid.NewString()+`"},`, 101), ",")
+	serveRefusals(t, []refusal{
+		{name: "a list for a malformed Tender", method: http.MethodGet, path: "/api/v1/tenders/x/decisions", status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a decision with a body that is not JSON", method: http.MethodPost, path: tender, body: `x`, status: 415, code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
+		{name: "a decision citing more than 100 inputs", method: http.MethodPost, path: tender, status: 400, code: "VALIDATION_FAILED", field: "input_refs",
+			body: `{"kind":"bid","outcome":"bid","rationale":"r","input_refs":[` + refs + `]}`, headers: key},
+		{name: "a cancellation of a malformed Tender", method: http.MethodPost, path: "/api/v1/tenders/x/decisions/" + uuid.NewString() + "/cancel",
+			body: `{}`, status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a cancellation of a malformed decision", method: http.MethodPost, path: tender + "/x/cancel", body: `{}`, status: 404, code: "DECISION_NOT_FOUND"},
+		{name: "a cancellation with a body that is not JSON", method: http.MethodPost, path: decision + "/cancel", body: `x`, status: 415,
+			code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
+		{name: "a cancellation without a key", method: http.MethodPost, path: decision + "/cancel", body: `{"record_version":1}`, status: 400,
+			code: "IDEMPOTENCY_KEY_REQUIRED"},
+		{name: "a cancellation with an unknown field", method: http.MethodPost, path: decision + "/cancel", body: `{"extra":1}`, status: 400,
+			code: "VALIDATION_FAILED", field: "extra", headers: key},
+		{name: "an approval of a malformed decision", method: http.MethodPost, path: tender + "/x/approvals", body: `{}`, status: 404, code: "DECISION_NOT_FOUND"},
+		{name: "an approval with a body that is not JSON", method: http.MethodPost, path: decision + "/approvals", body: `x`, status: 415,
+			code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
+	})
+}
+
+func TestDecisionSlotWithoutWarningsListsNone(t *testing.T) {
+	d := svcseal.Decision{Decision: sealing.Decision{ID: uuid.New(), TenantID: uuid.New(), Slots: []sealing.Slot{{ID: uuid.New()}}}}
+	out := decisionJSON(d)
+	assert.Equal(t, []string{}, out["slots"].([]gin.H)[0]["warnings"], "a slot with no warning answers an empty list, not null")
 }

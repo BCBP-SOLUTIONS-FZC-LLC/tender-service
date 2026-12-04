@@ -9,6 +9,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 )
 
 func TestSubmissionRouteRefusals(t *testing.T) {
@@ -52,4 +54,20 @@ func TestSubmissionRouteRefusals(t *testing.T) {
 			assert.Equal(t, tt.code, code(tt.w), tt.w.Body.String())
 		})
 	}
+}
+
+func TestSubmissionRequestsRefusedBeforeTheService(t *testing.T) {
+	serveRefusals(t, []refusal{
+		{name: "a list for a malformed Tender", method: http.MethodGet, path: "/api/v1/tenders/x/submissions", status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a correction of a malformed Tender", method: http.MethodPost, path: "/api/v1/tenders/x/submissions/" + uuid.NewString() + "/correction",
+			body: `{}`, status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a correction with a body that is not JSON", method: http.MethodPost,
+			path:   "/api/v1/tenders/" + uuid.NewString() + "/submissions/" + uuid.NewString() + "/correction",
+			status: 415, code: "UNSUPPORTED_MEDIA_TYPE", body: `x`, headers: []string{"Content-Type", "text/plain"}},
+	})
+}
+
+func TestSubmissionWithoutArtifactsListsNone(t *testing.T) {
+	out := submissionJSON(sealing.Submission{ID: uuid.New()})
+	assert.Equal(t, []uuid.UUID{}, out["included_artifact_ids"], "a record with no artifact answers an empty list, not null")
 }
