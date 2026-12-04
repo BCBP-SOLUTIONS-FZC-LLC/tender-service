@@ -3,6 +3,7 @@ package authoring
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -21,7 +22,8 @@ type Services struct {
 func Routes(s Services) web.Routes {
 	r := &readHandlers{reads: s.Reads}
 	sec := &sectionHandlers{svc: s.Authoring}
-	return web.Routes{User: append(r.routes(), sec.routes()...)}
+	files := &fileHandlers{svc: s.Authoring}
+	return web.Routes{User: slices.Concat(r.routes(), sec.routes(), files.routes())}
 }
 
 func (h *readHandlers) routes() []web.Route {

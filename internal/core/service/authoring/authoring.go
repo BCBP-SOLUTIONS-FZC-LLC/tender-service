@@ -46,6 +46,8 @@ type Deps struct {
 	Outbox   port.Outbox
 	Writes   *write.Runner
 	Lease    time.Duration
+	// FileMaxBytes is the native-file limit of an uploaded file version (§7.3.7 step 1).
+	FileMaxBytes int64
 }
 
 // Authoring holds the module's write use cases (§7.3).

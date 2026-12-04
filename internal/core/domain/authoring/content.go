@@ -45,6 +45,11 @@ type ReviewOutcome struct {
 	CreatedAt           time.Time
 }
 
+// FileObjectKey is where an uploaded file version is stored, under the tenant prefix (§7.3.7 step 4).
+func FileObjectKey(tenantID, sectionID, uploadID uuid.UUID) string {
+	return "tenants/" + tenantID.String() + "/sections/" + sectionID.String() + "/files/" + uploadID.String()
+}
+
 // ContentObjectKey is where the text of a content version is stored, under the tenant prefix (§7.3.6 step 9).
 func ContentObjectKey(tenantID, sectionID, versionID uuid.UUID) string {
 	return "tenants/" + tenantID.String() + "/sections/" + sectionID.String() + "/versions/" + versionID.String()

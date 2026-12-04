@@ -73,7 +73,7 @@ func (a *Authoring) SubmitDraft(ctx context.Context, id identity.Identity, key *
 			return idempotency.Result{}, prepErr
 		}
 		var err error
-		out, err = a.record(ctx, id, tenderID, in.SectionRecordVersion, prep.version, &prep.draftVersion, prep.recipients, prep.text, prep.missing)
+		out, err = a.record(ctx, id, tenderID, tg.deliverable.ID, in.SectionRecordVersion, prep, &prep.draftVersion)
 		return idempotency.Result{Status: 201, Type: resultContentVersion, ID: prep.version.ID}, err
 	})
 	if err != nil || !replayed {
@@ -151,17 +151,18 @@ func (a *Authoring) SubmitGeneration(_ context.Context, _ identity.Identity, _ *
 
 // record writes a content version in one transaction: locks, the version, the Section and Deliverable moves, the
 // draft deletion, the required-fact gaps, ContentSubmitted and TenderSectionSubmitted (§7.3.6 steps 10 to 14).
-func (a *Authoring) record(ctx context.Context, id identity.Identity, tenderID uuid.UUID, sectionVersion int64, v authoring.ContentVersion,
-	draftVersion *int64, recipients []map[string]any, text string, missing []factGap,
+func (a *Authoring) record(ctx context.Context, id identity.Identity, tenderID, deliverableID uuid.UUID, sectionVersion int64,
+	p prepared, draftVersion *int64,
 ) (Submitted, error) {
+	v := p.version
 	if _, err := a.d.Tenders.Lock(ctx, id.TenantID, tenderID); err != nil {
 		return Submitted{}, err
 	}
-	sec, err := a.d.Store.LockSection(ctx, id.TenantID, tenderID, v.SectionID)
+	d, err := a.d.Store.LockDeliverable(ctx, id.TenantID, tenderID, deliverableID)
 	if err != nil {
 		return Submitted{}, err
 	}
-	d, err := a.d.Store.LockDeliverable(ctx, id.TenantID, tenderID, sec.DeliverableID)
+	sec, err := a.d.Store.LockSection(ctx, id.TenantID, tenderID, v.SectionID)
 	if err != nil {
 		return Submitted{}, err
 	}
@@ -191,12 +192,10 @@ func (a *Authoring) record(ctx context.Context, id identity.Identity, tenderID u
 			return Submitted{}, err
 		}
 	}
-	if d.State == authoring.DeliverableNotStarted {
-		if d, err = a.moveDeliverable(ctx, id, d, authoring.DeliverableInPreparation, authoring.CauseFirstContent, []uuid.UUID{sec.ID}); err != nil {
-			return Submitted{}, err
-		}
+	if d, err = a.afterFirstContent(ctx, id, d, sec); err != nil {
+		return Submitted{}, err
 	}
-	if err := a.factGaps(ctx, id, d, sec, text, missing); err != nil {
+	if err := a.factGaps(ctx, id, d, sec, p.text, p.missing); err != nil {
 		return Submitted{}, err
 	}
 	seq, err := a.append(ctx, id, tenderID, authoring.EntryContentSubmitted, authoring.SubmittedFacts(v, sec, draftVersion))
@@ -207,9 +206,31 @@ func (a *Authoring) record(ctx context.Context, id identity.Identity, tenderID u
 		"tender_id": tenderID, "deliverable_id": d.ID, "section_id": sec.ID, "content_version_id": v.ID, "version_no": v.VersionNo,
 		"author_id": v.AuthorID, "tier_reached": int(sec.TierReached), "section_state": string(sec.State),
 		"from_generation": v.GenerationID != nil, "is_file": v.IsFile(), "kti_version_id": optID(v.KTIVersionID),
-		"recipients": recipients, "occurred_at": a.at(), "chain_seq": seq,
+		"recipients": p.recipients, "occurred_at": a.at(), "chain_seq": seq,
 	})
 	return Submitted{Version: v, SectionState: sec.State, TierReached: sec.TierReached, DeliverableState: d.State}, err
+}
+
+// afterFirstContent moves a Not started Deliverable to In preparation on its first content version. A Deliverable
+// whose Sections declare no tier stays Not started until every mandatory Section holds its filed version, and then
+// moves to Approved (§7.3.6 step 13, §7.3.7 step 8).
+func (a *Authoring) afterFirstContent(ctx context.Context, id identity.Identity, d authoring.Deliverable, sec authoring.Section) (authoring.Deliverable, error) {
+	if d.State != authoring.DeliverableNotStarted {
+		return d, nil
+	}
+	if d.Nodes.Prepare != nil {
+		return a.moveDeliverable(ctx, id, d, authoring.DeliverableInPreparation, authoring.CauseFirstContent, []uuid.UUID{sec.ID})
+	}
+	sections, err := a.d.Store.LockSections(ctx, id.TenantID, d.ID)
+	if err != nil {
+		return d, err
+	}
+	for _, s := range sections {
+		if s.Mandatory && s.State != authoring.SectionApproved && s.State != authoring.SectionAbandoned {
+			return d, nil
+		}
+	}
+	return a.moveDeliverable(ctx, id, d, authoring.DeliverableApproved, authoring.CauseApprovedWithoutTier, []uuid.UUID{sec.ID})
 }
 
 // factGaps raises a required-fact gap for each fact the version does not name and closes, as re-extracted, an open

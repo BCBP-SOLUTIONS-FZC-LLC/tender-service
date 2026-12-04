@@ -30,6 +30,9 @@ type Store interface {
 	LockSection(ctx context.Context, tenantID, tenderID, sectionID uuid.UUID) (authoring.Section, error)
 	NextVersionNo(ctx context.Context, tenantID, sectionID uuid.UUID) (int, error)
 	KTIVersionOfTender(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (bool, error)
+	// SetUploadRecord stores a file upload's protected record on the idempotency row of its key.
+	SetUploadRecord(ctx context.Context, tenantID uuid.UUID, key, protected string) error
+	UploadRecord(ctx context.Context, tenantID, uploadID uuid.UUID) (string, error)
 	InsertContentVersion(ctx context.Context, v authoring.ContentVersion) (authoring.ContentVersion, error)
 	RecordContent(ctx context.Context, s authoring.Section, versionID uuid.UUID, to authoring.SectionState, tier authoring.Tier) (authoring.Section, error)
 

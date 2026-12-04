@@ -272,6 +272,16 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY (sqlc.arg(ids)::text[]::uuid[
 SELECT section_id FROM section_draft
 WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = ANY (sqlc.arg(section_ids)::text[]::uuid[]);
 
+-- name: SetUploadRecord :exec
+-- The upload record of a file version lives in the idempotency row of the upload-URL request (§7.3.7 step 4).
+UPDATE idempotency_key SET pending_protected = sqlc.arg(protected)
+WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key);
+
+-- name: GetUploadRecord :one
+SELECT pending_protected FROM idempotency_key
+WHERE tenant_id = sqlc.arg(tenant_id) AND result_type = 'file_upload' AND result_id = sqlc.arg(upload_id)
+  AND pending_protected IS NOT NULL AND expires_at > now();
+
 -- name: KtiVersionOfTender :one
 SELECT EXISTS (SELECT 1 FROM kti_version WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(id)) AS found;
 

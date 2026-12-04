@@ -105,7 +105,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Authoring: svcauth.New(svcauth.Deps{
 			Tx: tx, Store: authStore, Reads: authStore, Tenders: svclc.NewGate(tenders), Engine: client, Grants: grants,
 			Profiles: profiles, Objects: objects, Crypto: crypto, Cache: cache, Evidence: log, Outbox: postgres.NewOutbox(),
-			Writes: writes, Lease: cfg.Process.RequestDeadline,
+			Writes: writes, Lease: cfg.Process.RequestDeadline, FileMaxBytes: cfg.Rules.DocumentMaxBytes,
 		}),
 	}
 	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs), authoringhttp.Routes(authoring)), nil

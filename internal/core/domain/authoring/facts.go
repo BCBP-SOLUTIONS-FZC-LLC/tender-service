@@ -19,10 +19,11 @@ const (
 
 // Causes of DeliverableMoved (§7.3.27).
 const (
-	CauseCreated      = "created"
-	CauseFirstContent = "first_content"
-	CauseAbandoned    = "abandoned"
-	CauseStageEnd     = "stage_ended"
+	CauseCreated             = "created"
+	CauseFirstContent        = "first_content"
+	CauseApprovedWithoutTier = "approved_without_tier"
+	CauseAbandoned           = "abandoned"
+	CauseStageEnd            = "stage_ended"
 )
 
 func init() {

@@ -103,6 +103,22 @@ func (s *Store) KTIVersionOfTender(ctx context.Context, tenantID, tenderID, vers
 	return found, err
 }
 
+func (s *Store) SetUploadRecord(ctx context.Context, tenantID uuid.UUID, key, protected string) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		return q.SetUploadRecord(ctx, sqlcgen.SetUploadRecordParams{Protected: pg.Text(&protected), TenantID: tenantID, IdempotencyKey: key})
+	})
+}
+
+func (s *Store) UploadRecord(ctx context.Context, tenantID, uploadID uuid.UUID) (string, error) {
+	var t pgtype.Text
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		t, e = q.GetUploadRecord(ctx, sqlcgen.GetUploadRecordParams{TenantID: tenantID, UploadID: pg.UUID(&uploadID)})
+		return e
+	})
+	return t.String, err
+}
+
 func (s *Store) InsertContentVersion(ctx context.Context, v authoring.ContentVersion) (authoring.ContentVersion, error) {
 	var row sqlcgen.ContentVersion
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

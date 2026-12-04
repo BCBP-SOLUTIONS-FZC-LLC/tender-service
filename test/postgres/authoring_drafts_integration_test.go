@@ -92,6 +92,7 @@ func newAuthoringEnv(t *testing.T) *authoringEnv {
 		Tx: tx, Store: store, Reads: store, Tenders: svclc.NewGate(r.tenders), Engine: r.engine, Grants: r.grants,
 		Profiles: profiles, Objects: r.objects, Crypto: openCrypto{}, Cache: cache, Evidence: pgevidence.NewLog(),
 		Outbox: postgres.NewOutbox(), Writes: write.NewRunner(tx, pgidem.NewStore()), Lease: 10 * time.Second,
+		FileMaxBytes: 1 << 30,
 	})
 	r.reads = svcauth.NewReads(svcauth.ReadsDeps{
 		Store: store, Tenders: svclc.NewGate(r.tenders), Engine: r.engine, Grants: r.grants, Profiles: profiles, Objects: r.objects,

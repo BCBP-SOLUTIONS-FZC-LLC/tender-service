@@ -1639,6 +1639,24 @@ func (q *Queries) GetTwoPersonRule(ctx context.Context, tenantID uuid.UUID) (boo
 	return two_person_rule, err
 }
 
+const getUploadRecord = `-- name: GetUploadRecord :one
+SELECT pending_protected FROM idempotency_key
+WHERE tenant_id = $1 AND result_type = 'file_upload' AND result_id = $2
+  AND pending_protected IS NOT NULL AND expires_at > now()
+`
+
+type GetUploadRecordParams struct {
+	TenantID uuid.UUID   `db:"tenant_id"`
+	UploadID pgtype.UUID `db:"upload_id"`
+}
+
+func (q *Queries) GetUploadRecord(ctx context.Context, arg GetUploadRecordParams) (pgtype.Text, error) {
+	row := q.db.QueryRow(ctx, getUploadRecord, arg.TenantID, arg.UploadID)
+	var pending_protected pgtype.Text
+	err := row.Scan(&pending_protected)
+	return pending_protected, err
+}
+
 const hasApproveOutcome = `-- name: HasApproveOutcome :one
 SELECT EXISTS (
   SELECT 1 FROM review_outcome
@@ -4825,6 +4843,23 @@ func (q *Queries) SetRunGeneration(ctx context.Context, arg SetRunGenerationPara
 	var i SetRunGenerationRow
 	err := row.Scan(&i.ID, &i.GenerationID, &i.RecordVersion)
 	return i, err
+}
+
+const setUploadRecord = `-- name: SetUploadRecord :exec
+UPDATE idempotency_key SET pending_protected = $1
+WHERE tenant_id = $2 AND idempotency_key = $3
+`
+
+type SetUploadRecordParams struct {
+	Protected      pgtype.Text `db:"protected"`
+	TenantID       uuid.UUID   `db:"tenant_id"`
+	IdempotencyKey string      `db:"idempotency_key"`
+}
+
+// The upload record of a file version lives in the idempotency row of the upload-URL request (§7.3.7 step 4).
+func (q *Queries) SetUploadRecord(ctx context.Context, arg SetUploadRecordParams) error {
+	_, err := q.db.Exec(ctx, setUploadRecord, arg.Protected, arg.TenantID, arg.IdempotencyKey)
+	return err
 }
 
 const startDeliverableRound = `-- name: StartDeliverableRound :one

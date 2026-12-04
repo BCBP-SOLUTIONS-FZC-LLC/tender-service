@@ -1,0 +1,225 @@
+package authoring
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+)
+
+const (
+	resultFileUpload = "file_upload"
+	tableUpload      = "idempotency_key"
+	// uploadTTL is how long a file version's presigned PUT lives (§7.3.7 step 4).
+	uploadTTL = 15 * time.Minute
+)
+
+type FileUpload struct {
+	SectionID *uuid.UUID
+	FileName  string
+	MediaType string
+	SizeBytes int64
+	SHA256    string
+}
+
+// uploadRecord is what the upload-URL route keeps for the confirm (§7.3.7 step 4).
+type uploadRecord struct {
+	DeliverableID uuid.UUID `json:"deliverable_id"`
+	SectionID     uuid.UUID `json:"section_id"`
+	FileName      string    `json:"file_name"`
+	MediaType     string    `json:"media_type"`
+	SizeBytes     int64     `json:"size_bytes"`
+	SHA256        string    `json:"sha256"`
+	ObjectKey     string    `json:"object_key"`
+}
+
+type UploadURL struct {
+	ID        uuid.UUID
+	Put       port.PresignedPut
+	ExpiresAt time.Time
+	MaxBytes  int64
+}
+
+// FileTarget resolves the Section a file is recorded on and checks the file rule, the role and the state (§7.3.7 steps 1 to 3).
+func (a *Authoring) fileTarget(ctx context.Context, id identity.Identity, tenderID, deliverableID uuid.UUID, sectionID *uuid.UUID) (target, []portlc.Step, error) {
+	t, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, true)
+	if err != nil {
+		return target{}, nil, err
+	}
+	if err := open(t); err != nil {
+		return target{}, nil, err
+	}
+	d, err := a.d.Reads.Deliverable(ctx, id.TenantID, tenderID, deliverableID)
+	if errors.Is(err, authoring.ErrNotFound) {
+		return target{}, nil, errcode.New(errcode.DeliverableNotFound, "")
+	}
+	if err != nil {
+		return target{}, nil, err
+	}
+	sections, err := a.d.Reads.Sections(ctx, id.TenantID, d.ID, 0, sectionReadLimit)
+	if err != nil {
+		return target{}, nil, err
+	}
+	var s *authoring.Section
+	for i := range sections {
+		if (sectionID == nil && d.NativeFile) || (sectionID != nil && sections[i].ID == *sectionID) {
+			s = &sections[i]
+			break
+		}
+	}
+	if s == nil || (!d.NativeFile && len(s.Tiers) > 0) {
+		return target{}, nil, errcode.New(errcode.FileUploadNotAllowed, "")
+	}
+	tg := target{tender: t, section: *s, deliverable: d}
+	var steps []portlc.Step
+	if len(s.Tiers) == 0 {
+		if id.LevelIn(d.OwningDepartmentID) == identity.LevelNone {
+			return target{}, nil, errcode.New(errcode.RoleInsufficient, "")
+		}
+	} else {
+		if steps, err = a.steps(ctx, id, d); err != nil {
+			return target{}, nil, err
+		}
+		if !holds(steps, d, authoring.TierPrepare, id.UserID) {
+			return target{}, nil, errcode.New(errcode.NotStepHolder, "")
+		}
+	}
+	if d.State != authoring.DeliverableNotStarted && d.State != authoring.DeliverableInPreparation {
+		return target{}, nil, errcode.New(errcode.DeliverableStateConflict, "")
+	}
+	if s.State == authoring.SectionAbandoned {
+		return target{}, nil, errcode.New(errcode.SectionStateConflict, "")
+	}
+	return tg, steps, nil
+}
+
+// FileUploadURL stores the upload record on the idempotency row of its key and returns a presigned PUT (§7.3.7 steps 1 to 4).
+func (a *Authoring) FileUploadURL(ctx context.Context, id identity.Identity, key *write.Key, tenderID, deliverableID uuid.UUID, in FileUpload) (UploadURL, error) {
+	if in.SizeBytes > a.d.FileMaxBytes {
+		return UploadURL{}, errcode.New(errcode.UploadTooLarge, "").With("max_bytes", a.d.FileMaxBytes)
+	}
+	tg, _, err := a.fileTarget(ctx, id, tenderID, deliverableID, in.SectionID)
+	if err != nil {
+		return UploadURL{}, err
+	}
+	res, _, err := a.d.Writes.Local(ctx, id.TenantID, key, func(context.Context) (idempotency.Result, error) {
+		return idempotency.Result{Status: 201, Type: resultFileUpload, ID: a.newID()}, nil
+	})
+	if err != nil {
+		return UploadURL{}, err
+	}
+	rec := uploadRecord{
+		DeliverableID: deliverableID, SectionID: tg.section.ID, FileName: in.FileName, MediaType: in.MediaType, SizeBytes: in.SizeBytes,
+		SHA256: in.SHA256, ObjectKey: authoring.FileObjectKey(id.TenantID, tg.section.ID, res.ID),
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return UploadURL{}, err
+	}
+	protected, err := a.d.Crypto.Encrypt(ctx, id.TenantID, tableUpload, res.ID, raw)
+	if err != nil {
+		return UploadURL{}, err
+	}
+	// The key's completion clears its protected column, and the fingerprint makes a replay's request identical, so
+	// the record is written after the completion and again on a replay.
+	if err := a.d.Store.SetUploadRecord(ctx, id.TenantID, key.Value, protected); err != nil {
+		return UploadURL{}, err
+	}
+	put, err := a.d.Objects.PresignPut(ctx, rec.ObjectKey, base64SHA256(rec.SHA256), rec.SizeBytes, uploadTTL)
+	if err != nil {
+		return UploadURL{}, errcode.Wrap(errcode.ObjectStoreUnavailable, "", err)
+	}
+	return UploadURL{ID: res.ID, Put: put, ExpiresAt: a.now().Add(uploadTTL), MaxBytes: a.d.FileMaxBytes}, nil
+}
+
+func (a *Authoring) upload(ctx context.Context, tenantID, uploadID uuid.UUID) (uploadRecord, error) {
+	protected, err := a.d.Store.UploadRecord(ctx, tenantID, uploadID)
+	if errors.Is(err, authoring.ErrNotFound) {
+		return uploadRecord{}, errcode.New(errcode.UploadNotFound, "")
+	}
+	if err != nil {
+		return uploadRecord{}, err
+	}
+	raw, err := a.decrypt(ctx, tenantID, tableUpload, uploadID, protected)
+	if err != nil {
+		return uploadRecord{}, err
+	}
+	var rec uploadRecord
+	return rec, json.Unmarshal([]byte(raw), &rec)
+}
+
+type FileConfirm struct {
+	UploadID             uuid.UUID
+	SectionID            *uuid.UUID
+	SHA256               string
+	CausedByCommentID    *uuid.UUID
+	SectionRecordVersion int64
+}
+
+// ConfirmFile records the uploaded file as the Section's new version once its stored size and checksum match
+// (§7.3.7 steps 5 to 10).
+func (a *Authoring) ConfirmFile(ctx context.Context, id identity.Identity, key *write.Key, tenderID, deliverableID uuid.UUID, in FileConfirm) (Submitted, bool, error) {
+	rec, err := a.upload(ctx, id.TenantID, in.UploadID)
+	if err != nil {
+		return Submitted{}, false, err
+	}
+	if rec.DeliverableID != deliverableID || (in.SectionID != nil && *in.SectionID != rec.SectionID) {
+		return Submitted{}, false, errcode.New(errcode.UploadNotFound, "")
+	}
+	tg, steps, err := a.fileTarget(ctx, id, tenderID, deliverableID, &rec.SectionID)
+	if err != nil {
+		return Submitted{}, false, err
+	}
+	info, err := a.d.Objects.Head(ctx, rec.ObjectKey)
+	switch {
+	case errors.Is(err, port.ErrObjectMissing):
+		return Submitted{}, false, errcode.New(errcode.UploadNotFound, "")
+	case err != nil:
+		return Submitted{}, false, errcode.Wrap(errcode.ObjectStoreUnavailable, "", err)
+	case info.SHA256 != base64SHA256(in.SHA256) || in.SHA256 != rec.SHA256 || info.Size != rec.SizeBytes:
+		return Submitted{}, false, errcode.New(errcode.UploadHashMismatch, "")
+	}
+	kti, err := a.d.Reads.LatestKTI(ctx, id.TenantID, tenderID)
+	if err != nil {
+		return Submitted{}, false, err
+	}
+	p := prepared{
+		version: authoring.ContentVersion{
+			ID: a.newID(), TenantID: id.TenantID, SectionID: rec.SectionID, ObjectKey: rec.ObjectKey, ContentHash: rec.SHA256,
+			AuthorID: id.UserID, KTIVersionID: kti, CausedByCommentID: in.CausedByCommentID, FileName: &rec.FileName, MediaType: &rec.MediaType,
+		},
+		recipients: a.recipients(ctx, id, tg.tender, tg.deliverable, steps),
+	}
+	var out Submitted
+	res, replayed, err := a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+		var err error
+		out, err = a.record(ctx, id, tenderID, deliverableID, in.SectionRecordVersion, p, nil)
+		return idempotency.Result{Status: 201, Type: resultContentVersion, ID: p.version.ID}, err
+	})
+	if err != nil || !replayed {
+		return out, replayed, err
+	}
+	return a.submitted(ctx, id, tenderID, rec.SectionID, res.ID)
+}
+
+// base64SHA256 turns a hex SHA-256 into the base64 form object storage reports.
+func base64SHA256(hexSum string) string {
+	b, err := hex.DecodeString(hexSum)
+	if err != nil {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(b)
+}

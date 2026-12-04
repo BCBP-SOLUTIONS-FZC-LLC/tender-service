@@ -356,6 +356,20 @@ func (mr *MockStoreMockRecorder) RecordContent(ctx, s, versionID, to, tier any) 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordContent", reflect.TypeOf((*MockStore)(nil).RecordContent), ctx, s, versionID, to, tier)
 }
 
+// SetUploadRecord mocks base method.
+func (m *MockStore) SetUploadRecord(ctx context.Context, tenantID uuid.UUID, key, protected string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetUploadRecord", ctx, tenantID, key, protected)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetUploadRecord indicates an expected call of SetUploadRecord.
+func (mr *MockStoreMockRecorder) SetUploadRecord(ctx, tenantID, key, protected any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetUploadRecord", reflect.TypeOf((*MockStore)(nil).SetUploadRecord), ctx, tenantID, key, protected)
+}
+
 // UpdateDraft mocks base method.
 func (m *MockStore) UpdateDraft(ctx context.Context, d authoring.Draft) (authoring.Draft, error) {
 	m.ctrl.T.Helper()
@@ -369,4 +383,19 @@ func (m *MockStore) UpdateDraft(ctx context.Context, d authoring.Draft) (authori
 func (mr *MockStoreMockRecorder) UpdateDraft(ctx, d any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateDraft", reflect.TypeOf((*MockStore)(nil).UpdateDraft), ctx, d)
+}
+
+// UploadRecord mocks base method.
+func (m *MockStore) UploadRecord(ctx context.Context, tenantID, uploadID uuid.UUID) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UploadRecord", ctx, tenantID, uploadID)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UploadRecord indicates an expected call of UploadRecord.
+func (mr *MockStoreMockRecorder) UploadRecord(ctx, tenantID, uploadID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UploadRecord", reflect.TypeOf((*MockStore)(nil).UploadRecord), ctx, tenantID, uploadID)
 }
