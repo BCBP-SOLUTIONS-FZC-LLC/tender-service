@@ -312,8 +312,8 @@ func (e *reviewEnv) failEveryStepCall(t *testing.T, f *faults, name string, op f
 			failed = append(failed, failedCall)
 			require.Error(t, err, "a failed %s must refuse the operation", failedCall)
 			assert.ErrorIs(t, err, f.err, "a failed %s is the cause", failedCall)
-			// A failed read-back of the completed task is no unapplied step: the retry reads it back (§7.3.1 rule 8).
-			moved := e.engine.state() != engineBefore && failedCall != "Steps.Task"
+			// A failed read-back of the task or of the instance is no unapplied step: the retry reads it back (§7.3.1 rule 8).
+			moved := e.engine.state() != engineBefore && failedCall != "Steps.Task" && failedCall != "Steps.InstanceView"
 			restore()
 			var failures int
 			require.NoError(t, digestConn(t).QueryRow(context.Background(), `SELECT count(*) FROM terminal_failure WHERE tenant_id = $1`, tenant).Scan(&failures))
