@@ -29,7 +29,7 @@ func engine(t *testing.T, h http.HandlerFunc) *Execution {
 func TestStart(t *testing.T) {
 	tenant, tender, stage, starter := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	inst := uuid.New()
-	base := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	base := time.Date(2026, 12, 20, 9, 0, 0, 123456789, time.UTC)
 	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/api/v1/instances", r.URL.Path)
 		assert.Equal(t, starter.String(), r.Header.Get("x-user-id"), "the person who started the Stage")
@@ -38,7 +38,7 @@ func TestStart(t *testing.T) {
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 		assert.Equal(t, tender.String(), body["subject_id"])
 		assert.Equal(t, stage.String(), body["business_key"])
-		assert.Equal(t, "2026-12-20T09:00:00Z", body["base_date"])
+		assert.Equal(t, "2026-12-20T09:00:00.123456Z", body["base_date"], "cut to microseconds")
 		assert.NotContains(t, body, "override_map")
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"id":"` + inst.String() + `","status":"RUNNING","record_version":1}`))
@@ -48,54 +48,72 @@ func TestStart(t *testing.T) {
 	assert.Equal(t, portlc.Instance{ID: inst, Status: lifecycle.InstanceRunning, RecordVersion: 1}, got)
 }
 
+// internalCaller checks the system-caller headers of an internal route, which take the tenant in tenant_id.
+func internalCaller(t *testing.T, r *http.Request) {
+	t.Helper()
+	assert.Equal(t, "iam-system", r.Header.Get("x-user-id"))
+	assert.Equal(t, "iam-system", r.Header.Get("x-tenant-roles"))
+	assert.Empty(t, r.Header.Get("x-tenant-id"), "the tenant travels in tenant_id")
+}
+
 func TestFindByBusinessKey(t *testing.T) {
-	tender, stage, inst := uuid.New(), uuid.New(), uuid.New()
+	tenant, tender, stage, inst := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/api/v1/internal/instances", r.URL.Path)
 		assert.Equal(t, tender.String(), r.URL.Query().Get("subject_id"))
-		assert.Equal(t, "iam-system", r.Header.Get("x-user-id"))
+		assert.Equal(t, tenant.String(), r.URL.Query().Get("tenant_id"))
+		internalCaller(t, r)
 		if r.URL.Query().Get("business_key") != stage.String() {
 			_, _ = w.Write([]byte(`{"items":[]}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"items":[{"id":"` + inst.String() + `","business_key":"` + stage.String() + `","status":"PAUSED","record_version":4}]}`))
 	})
-	got, ok, err := e.FindByBusinessKey(context.Background(), uuid.New(), tender, stage)
+	got, ok, err := e.FindByBusinessKey(context.Background(), tenant, tender, stage)
 	require.NoError(t, err)
 	require.True(t, ok)
 	assert.Equal(t, inst, got.ID)
 
-	_, ok, err = e.FindByBusinessKey(context.Background(), uuid.New(), tender, uuid.New())
+	_, ok, err = e.FindByBusinessKey(context.Background(), tenant, tender, uuid.New())
 	require.NoError(t, err)
 	assert.False(t, ok)
 }
 
 func TestSignals(t *testing.T) {
 	inst := portlc.Instance{ID: uuid.New(), RecordVersion: 7}
+	tenant := uuid.New()
 	var seen []string
+	var baseDate any
 	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		assert.Equal(t, float64(7), body["record_version"])
-		assert.Equal(t, "iam-system", r.Header.Get("x-user-id"))
+		assert.Equal(t, tenant.String(), body["tenant_id"])
+		internalCaller(t, r)
+		if strings.HasSuffix(r.URL.Path, "/base-date") {
+			baseDate = body["base_date"]
+		}
 		seen = append(seen, r.URL.Path)
 		w.WriteHeader(http.StatusAccepted)
 	})
-	ctx, tenant := context.Background(), uuid.New()
+	ctx := context.Background()
 	require.NoError(t, e.Pause(ctx, tenant, inst))
 	require.NoError(t, e.Resume(ctx, tenant, inst))
 	require.NoError(t, e.Cancel(ctx, tenant, inst))
-	require.NoError(t, e.MoveBaseDate(ctx, tenant, inst, time.Now()))
+	require.NoError(t, e.MoveBaseDate(ctx, tenant, inst, time.Date(2027, 1, 22, 12, 0, 0, 999, time.UTC)))
 	p := "/api/v1/internal/instances/" + inst.ID.String()
 	assert.Equal(t, []string{p + "/pause", p + "/resume", p + "/cancel", p + "/base-date"}, seen)
+	assert.Equal(t, "2027-01-22T12:00:00Z", baseDate, "cut to microseconds")
 }
 
 func TestInstanceRead(t *testing.T) {
-	id := uuid.New()
-	e := engine(t, func(w http.ResponseWriter, _ *http.Request) {
+	id, tenant := uuid.New(), uuid.New()
+	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, tenant.String(), r.URL.Query().Get("tenant_id"))
+		internalCaller(t, r)
 		_, _ = w.Write([]byte(`{"id":"` + id.String() + `","status":"COMPLETED","record_version":9}`))
 	})
-	got, err := e.Instance(context.Background(), uuid.New(), id)
+	got, err := e.Instance(context.Background(), tenant, id)
 	require.NoError(t, err)
 	assert.True(t, got.Status.Ended())
 }

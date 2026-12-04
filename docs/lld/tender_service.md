@@ -7,8 +7,8 @@
 | Document Type | Low-Level Design (LLD) |
 | Service | Tender Service (`tender-service`) |
 | Subsystem | Tender |
-| Version | 0.3 |
-| Date | 2026-12-03 |
+| Version | 0.4 |
+| Date | 2026-12-04 |
 | Status | First draft for review |
 | Owner | Tender team |
 | Audience | Tender team, Workflow Engine, IAM, LLM/AI, Commercial, Platform, Frontend |
@@ -9042,7 +9042,7 @@ A move of state names its machine in the move table of §3.3.
 **Peer identity.**
 1. A call to the Workflow Engine for a user action carries the `x-user-id`, `x-tenant-id`, `x-tenant-roles` and `x-departments` of the acting person.
 2. A call to start a Stage that the Stage retry job repeats carries `x-user-id` equal to `stage.started_by_subject_id` and the `x-tenant-id`.
-3. A call to pause, resume or cancel an instance carries the identity that the engine's internal action route admits for the Tender Service.
+3. A call to pause, resume or cancel an instance goes through the engine's internal instance routes, which admit the Tender Service as the system caller (§16.2.1).
 4. A call to the Tender ACL Service for a grant or a revoke carries the acting person's `x-user-id`, `x-tenant-id` and `x-tenant-roles`. A call to its grant list carries the system-caller headers.
 5. A call to the grant check or the batch grant check carries the system-caller headers `x-user-id: iam-system`, `x-tenant-roles: iam-system` and `x-tenant-id`.
 6. A call to the Catalog's department read, the department list of Org & Membership, the signature read and the Entitlements read carries the system-caller headers `x-user-id: iam-system`, `x-tenant-roles: iam-system` and `x-tenant-id`.
@@ -11154,7 +11154,7 @@ Every write belongs to one class. The class fixes the order of peer calls, the t
 | Cache deletion and dashboard security epoch | The write | Yes | None. The key's time to live heals it | One attempt | None |
 
 1. A retry job reads the peer state before it repeats a call, and treats a peer state that already shows the effect as success (§7.1.20 steps 9 to 12, §7.4.9 step 2).
-2. A retry job calls the Workflow Engine with the identity named in §7.1.0 and §7.4.1. A pause, resume or cancel uses the Workflow Engine's internal action route for service callers (§16.2.1).
+2. A retry job calls the Workflow Engine with the identity named in §7.1.0 and §7.4.1. A pause, resume, cancel or base-date move uses the Workflow Engine's internal instance routes for the system caller (§16.2.1).
 3. A terminal-failure record is written as §7.1.0 states and is replayed or dismissed through §7.1.30.
 
 ### 8.6 Call-then-commit repair
@@ -11802,7 +11802,7 @@ Outbound calls follow the same convention. The service sends `x-user-id: iam-sys
 4. Retrieval and Generation takes the acting person's headers.
 5. A call made for an Automation run carries the starter's own identity headers, stored on the run at start (§7.3.17).
 
-Background jobs pause, resume and cancel a workflow through the Workflow Engine's internal action route for service callers (§16.2.1).
+Background jobs find, read, pause, resume and cancel a workflow, and move its base date, through the Workflow Engine's internal instance routes for the system caller (§16.2.1).
 
 ### 12.10 Input limits
 
@@ -12618,7 +12618,7 @@ Every outbound client sits behind a port of its own (Tender HLD §17.3, Dependen
 | Every other call | The system-caller headers |
 | Transit engine, timestamp service, object storage | The workload identity of the Tender Service only. No user header |
 
-A pause, resume or cancel made by the Stage retry job (`stage_retry`) goes through the Workflow Engine's internal action route for service callers, which admits the Tender Service by mesh identity with the system-caller headers and no person (§16.2.1).
+The Stage retry job (`stage_retry`) finds, reads, pauses, resumes and cancels a Stage's instance, and moves its base date, through the Workflow Engine's internal instance routes. They admit the Tender Service by mesh identity with the system-caller headers and no person, and take the tenant as `tenant_id` in the query or the body (§16.2.1).
 
 #### 16.1.2 Timeouts
 
@@ -12722,7 +12722,7 @@ A pause, resume or cancel made by the Stage retry job (`stage_retry`) goes throu
 
 | Peer | Admission the peer grants | Egress the Tender Service opens |
 | :--- | :--- | :--- |
-| Workflow Execution | User routes of §16.2.1 and the internal action route for service callers | Execution service, TCP 8080 |
+| Workflow Execution | User routes and internal instance routes of §16.2.1 | Execution service, TCP 8080 |
 | Workflow Definition | Read routes of §16.2.2 | Definition service, TCP 8080 |
 | Tender ACL Service | The five routes of §16.3 | Tender ACL service, TCP 8080 |
 | Org & Membership | The department list and the Tenant Owner contact read | Org & Membership service |
@@ -12770,6 +12770,7 @@ The Workflow Engine is the Workflow team's three services: Execution, Definition
 3. Every admin write and every task action sends the `record_version` read from the instance or the task just before the call.
 4. The engine answers a step action with `202` when it accepts the signal. The service reads the task back before it treats the step as done (§7.3.1).
 5. A `subject_id` is the Tender id and a `business_key` is the Stage id, both canonical lowercase UUIDs.
+6. The internal instance routes, under `/api/v1/internal/instances`, take the system-caller headers and no `x-tenant-id`: the tenant is `tenant_id` in the query of a read and in the body of a write. The engine keys their `Idempotency-Key` by that tenant and the system caller, so each key names one action.
 
 | Route | Request essentials | Response essentials | Timeout, retry | Use cases |
 | :--- | :--- | :--- | :--- | :--- |
@@ -12780,10 +12781,12 @@ The Workflow Engine is the Workflow team's three services: Execution, Definition
 | `GET /tasks?assignee_user_id=&status=` | `status` READY or IN_PROGRESS, `limit` at most 100 | `items[]`, `next_cursor` | 300 ms on the dashboard, else 2 s; one retry | §7.1.4, §7.1.29, §7.3.11 |
 | `POST /tasks/{id}/complete` | `result_json` with the outcome, `record_version` | `202` with the task as it stood before | 2 s; never repeated blind | §7.1.24, §7.3.8, §7.3.9, §7.3.29, §7.4.9, §7.4.13 |
 | `POST /tasks/{id}/defer` | `reason`, `record_version` | `200` with the deferred task | 2 s; read back before any repeat | §7.3.9 |
-| `POST /instances/{id}/pause` | `reason`, `record_version` | `202` | 2 s; the Stage retry job repeats | §7.1.8 through §7.1.20 |
-| `POST /instances/{id}/resume` | `record_version` | `202` | 2 s; the Stage retry job repeats | §7.1.9 through §7.1.20 |
-| `POST /instances/{id}/cancel` | `reason` (fixed text), `record_version` | `202` | 2 s; the Stage retry job repeats | §7.1.13, §7.1.23, §7.5.5 through §7.1.20 |
-| `POST /instances/{id}/base-date` | `base_date`, `record_version` | `202` | 2 s; the Stage retry job repeats | §7.1.20 step 19, §7.2.13, §7.2.14, §7.2.16 |
+| `GET /internal/instances?tenant_id=&subject_id=&business_key=` | None | `items[]` with `id`, `status`, `record_version`, `base_date` | 2 s; one retry | §7.1.20, §7.1.22 |
+| `GET /internal/instances/{id}?tenant_id=` | None | `status`, `record_version`, `base_date`, `current_node_keys`, `tasks[]` | 2 s; one retry | §7.1.20 |
+| `POST /internal/instances/{id}/pause` | `tenant_id`, `reason`, `record_version` | `202` | 2 s; the Stage retry job repeats | §7.1.8 through §7.1.20 |
+| `POST /internal/instances/{id}/resume` | `tenant_id`, `record_version` | `202` | 2 s; the Stage retry job repeats | §7.1.9 through §7.1.20 |
+| `POST /internal/instances/{id}/cancel` | `tenant_id`, `reason` (fixed text), `record_version` | `202` | 2 s; the Stage retry job repeats | §7.1.13, §7.1.23, §7.5.5 through §7.1.20 |
+| `POST /internal/instances/{id}/base-date` | `tenant_id`, `base_date`, `record_version` | `202` | 2 s; the Stage retry job repeats | §7.1.20 step 19, §7.2.13, §7.2.14, §7.2.16 |
 | `POST /instances/{id}/force-forward` | `target_node_key`, `record_version` | `202` | 2 s; read back before any repeat | §7.3.13 |
 | `POST /instances/{id}/force-back` | `record_version` | `202` | 2 s; read back before any repeat | §7.3.12 |
 | `POST /instances/{id}/nodes/{node}/override` | `new_user_id`, `reason`, `record_version` of the task | `200` with `previous_user_id`, `new_user_id` | 2 s; one retry with the same key | §7.1.24 |
@@ -12795,7 +12798,7 @@ The mapping below covers every Workflow Engine answer from the Execution and Def
 | :--- | :--- | :--- | :--- |
 | `409 RECORD_VERSION_CONFLICT`, `INVALID_TASK_STATE`, `TASK_ALREADY_CLAIMED`, `NODE_ALREADY_RESOLVED`, `INSTANCE_ALREADY_TERMINAL` | Step completion, defer, force, override | `409 WORKFLOW_STEP_CONFLICT`. At Deliverable approval, `409 STEP_ALREADY_COMPLETED` with the unattached artifact (§7.4.13) | Re-read and decide on the next attempt |
 | `409 INVALID_INSTANCE_STATE` | Step actions | `409 STEP_NOT_OPEN` at approval and decision (§7.4.9, §7.4.13), `409 WORKFLOW_STEP_CONFLICT` elsewhere | Re-read and decide on the next attempt |
-| `409 INVALID_INSTANCE_STATE` | Pause, resume | Not sent inside a request | The instance is already in the wanted status: applied, no further call |
+| `409 INVALID_INSTANCE_STATE` | Pause, resume, base-date move | Not sent inside a request | Pause and resume: the instance is already in the wanted status, applied, no further call. Base-date move: the instance is neither running nor paused; re-read and decide on the next attempt |
 | `409 INSTANCE_ALREADY_TERMINAL` | Cancel | Not sent inside a request | Applied |
 | `403 NOT_ASSIGNEE` | Step actions | `403 NOT_STEP_HOLDER`. At Deliverable approval after sealing, `409 STEP_ALREADY_COMPLETED` | Terminal-failure record |
 | `403 FORBIDDEN`, `403 NOT_AUTHORIZED_FOR_RESOURCE`, `401` | Any call | `500 INTERNAL_ERROR`, logged as a configuration fault, because the service's own rights are wrong | `500 INTERNAL_ERROR` logged, and a terminal-failure record at once |
@@ -12805,18 +12808,18 @@ The mapping below covers every Workflow Engine answer from the Execution and Def
 | `422 ASSIGNEE_INELIGIBLE`, `OVERRIDE_MAP_INVALID` | Start, step actions | The same code with the offending nodes. A person's start ends at once (§7.1.21) | On a Stage the service started: retried with backoff, then the terminal-failure record `stage_start` at the bound (§7.1.22) |
 | `404 VERSION_NOT_FOUND`, `409 VERSION_NOT_PUBLISHED`, `VERSION_INVALID` | Start | `404 WORKFLOW_NOT_FOUND`, `409 WORKFLOW_NOT_PUBLISHED`, `422 WORKFLOW_BINDING_INVALID`. A person's start ends at once | On a Stage the service started: retried with backoff, then the terminal-failure record `stage_start` at the bound |
 | `409 TENANT_NOT_ACTIVE` | Start | `403 TENANT_NOT_ACTIVE` | Retried |
-| `409 DUPLICATE_BUSINESS_KEY` | Start | Success. An instance already exists for this Stage. The service reads it by subject and business key and records it as the Stage's instance | Success, as inside a request |
+| `409 DUPLICATE_BUSINESS_KEY` | Start | Success. An instance already exists for this Stage. The service finds it with `GET /internal/instances` by subject and business key and records it as the Stage's instance | Success, as inside a request |
 | `409 IDEMPOTENCY_KEY_REPLAY` | Any write | `409 IDEMPOTENCY_KEY_IN_FLIGHT` | Retried |
 | `404` from Definition, a version neither published nor archived | Workflow read | `404 WORKFLOW_NOT_FOUND`, `409 WORKFLOW_NOT_PUBLISHED` | Not applicable |
 | `503`, timeout, connection refused | Any call | `503 WORKFLOW_ENGINE_UNAVAILABLE` | Retried |
 
 Engine behaviour the Tender Service relies on:
 
-1. The engine's admin routes admit a Tender Admin, a holder of `tender_admin`, for an instance whose subject is a Tender. No other role implies it. The internal action route admits the Tender Service as a service caller with no person, for pause, resume and cancel.
+1. The engine's admin routes admit a Tender Admin, a holder of `tender_admin`, for an instance whose subject is a Tender. No other role implies it. The internal instance routes admit the Tender Service as the system caller with no person. The engine records their pause, resume and cancel with initiator `service` and no actor, and a `service` resume lifts only a `service` pause, so the Stage retry job never lifts a pause an administrator set.
 2. A receive step accepts an outside answer from a caller who holds no assignment on the instance: a Tender/BD user or the automation principal.
 3. A decision step accepts its completion from the person who took the decision when another approver sealed it.
 4. A gateway placed right after a receive step reads the answer variables.
-5. The start carries the submission deadline as `base_date`, and a published step may state its due date relative to it. The base-date move recomputes the due dates of the instance's open and future steps (§7.1.20, §7.1.21, §7.2.13). An instance started with no base date has no due date on a relative step until its first move.
+5. The start carries the submission deadline as `base_date`, and a published step may state its due date relative to it, as a signed ISO 8601 duration such as `-P5D`. The base-date move recomputes the due dates of the instance's open and future steps (§7.1.20, §7.1.21, §7.2.13). An instance started with no base date has no due date on a relative step until its first move.
 6. A connector step's completion is recognised by `connector_type` on `WorkflowTaskCompleted`, and its record is read from the mapped outputs (§6.2.4.7). The Tender Service keeps the record as a pending `connector_submission` idempotency row, and the `decision_step` job seals it and inserts the Submission record with `source` `connector_step` (§6.3.2 step 5, §15.3).
 7. The Execution and Definition charts admit `tender-app/tender-service` and `tender-app/tender-worker` (§16.1.6).
 8. A published node may carry the tier `participation`, declared as a `zeebe:property` named `tier` that the compiler keeps in the node's extras. The published nodes read returns the extras with the department. The participation step's completion carries `{"input_required": true|false}`, which a gateway after it reads as the previous task's result, and a Tender Admin may complete it in the department's place (§7.3.29).
@@ -12826,7 +12829,7 @@ Engine behaviour the Tender Service relies on:
 12. Task and instance status events of a restricted Tender reach only the persons the Tender Service names in `recipients`, never every tenant admin or the whole department.
 13. The engine refuses an action that a browser sends directly on an instance whose subject is a Tender, so every Tender workflow action passes the Tender Service's checks (§12.15).
 
-Rule 9, the compiler's extras and the branch on the previous task's result hold in the engine. The rest of rules 1 to 8, and rules 10 to 13, are requirements on the Workflow Engine. Open item B15: Workflow Engine, the requirements of this list: admin routes for a Tender Admin, the service-caller action route, outside answers, completion by the decider, relative due dates and the base date, `connector_type` and mapped outputs, admission, restricted event recipients, the stream gateway Tender queue, the plan edges read and the job task read.
+Rules 5 and 9, the internal instance routes of rule 1, the compiler's extras and the branch on the previous task's result hold in the engine. The rest of rules 1 to 8, and rules 10 to 13, are requirements on the Workflow Engine. Open item B15: Workflow Engine, the requirements of this list: admin routes for a Tender Admin, outside answers, completion by the decider, `connector_type` and mapped outputs, admission, restricted event recipients, the stream gateway Tender queue, the plan edges read and the job task read.
 
 #### 16.2.2 Definition
 
@@ -15126,7 +15129,7 @@ Each item is an answer the design needs from another team, or Workflow Engine wo
 | B12 | Ingestion | The upload path, document encryption and the data-key handover, malware scanning, the handover contract, ingestion events and size limits; all ingestion and intake items stay open until the Ingestion HLD is final | The staged upload and re-encryption of §7.2 and the handover of §16.14 | §2.7, §3.4, §7.2, §16.11, §16.14 |
 | B13 | Commercial | The meaning of an Entitlements `404`, and admission of the Tender Service to the entitlements read | A `404` means no computed set yet and answers `503`; the read admits the Tender Service's mesh identity | §16.9 |
 | B14 | Business | Whether a letter of intent moves a Tender to Won; the Risk Profile's factors, weights and bid threshold; the source of sector and region; the estimating interface | Any favourable award moves to Won; the rule set lives in the Domain Profile; sector from the profile, region free; pricing by file | §2.18.11 |
-| B15 | Workflow Engine (built by the same team as this service) | The engine behaviour §16.2.1 lists as requirements: admin routes for a Tender Admin, the service-caller action route, outside answers on receive steps, completion by the decider, relative due dates and the base date, `connector_type` and mapped outputs, admission of the Tender Service, recipients of restricted events, the stream gateway's Tender queue, the plan edges read and the job task read | The engine behaves as §16.2.1 states | §7.1.20 to §7.1.25, §7.4.9, §12.15, §16.2 |
+| B15 | Workflow Engine (built by the same team as this service) | The engine behaviour §16.2.1 lists as requirements: admin routes for a Tender Admin, outside answers on receive steps, completion by the decider, `connector_type` and mapped outputs, admission of the Tender Service, recipients of restricted events, the stream gateway's Tender queue, the plan edges read and the job task read | The engine behaves as §16.2.1 states | §7.1.20 to §7.1.25, §7.4.9, §12.15, §16.2 |
 | B16 | Company Records Service, Tender Reporting Service (their own LLDs) | Each service's LLD adopts its boundary contract: `contracts/tender_company_records_contract.md` (the `companyrecords.events` types, `record_version` and `restore_epoch`, the library creation, client match, records read and deletion routes, the document-version check) and `contracts/tender_reporting_contract.md` (the events read, the ordering rule on `chain_seq`, the reporting export, the deletion route) | Both services meet their contracts: Company Records version 0.5, Tender Reporting version 0.3 | §2.18.14, §5.2.1.12.6, §6.2.3.16, §6.2.6.4, §6.3.3, §7.6.1, §7.6.9, §7.6.13, §16.19, §16.20 |
 
 ## Revision history
@@ -15136,3 +15139,4 @@ Each item is an answer the design needs from another team, or Workflow Engine wo
 | 0.1 | 1 December 2026 | First draft, from Tender HLD v0.14. All sections and Appendices A and B, with `tender_openapi.yaml`, `tender_asyncapi.yaml`, `tender_alerts.yaml`, `tender_alerts_test.yaml`, `tender_deployment_notes.md`, the per-module DBML files in `db/`, and the decisions and compared options in `tender_service_decisions.md`. |
 | 0.2 | 3 December 2026 | From Tender HLD v0.15 (TND-D142 to TND-D149). Clients, vendors and the content library move to the Company Records Service: their tables, routes, events, error codes and tenant-chain facts leave, and the copy tables `client_copy`, `vendor_copy` and `library_item_copy` arrive with their consumer (§6.3.3), the tenant-documents routes (§5.2.2.3), synchronous library promotion refused on a restricted Tender (§5.2.3.2.10, §7.6.9) and the `tenant_purpose` column. The analytics, progress and workload routes move to the Tender Reporting Service, which reads `chain_seq` and the record fields added to its events, the new `TenderDeliverableChanged` and `TenderOutcomeRecorded`, and the reporting export (§5.2.1.12.6, §6.1). Tenant override authoring moves to the Domain Profile Service. §1.3 states the six modules and the release phases. §16.19 and §16.20 add the two peers, and open item B16 holds their contracts. A restore of Company Records is repaired by the `company_copy_resync` job over the new `company_copy_state` table, with backoff and a terminal failure (§6.3.3, §15). The purge job deletes tenant-level document versions that no copy names once the tenant's deleted-document retention has passed (§7.2.9), and a purged library version that ingestion saw publishes `TenderDocumentPurged` with no Tender. `tender_outcome` stores its `chain_seq`, `TenderDepartmentsChanged` carries `restricted`, and a restore of this database requests a copy resynchronisation and a Reporting rebuild (§20.6). A library item's current version is its highest version that is not withdrawn, the tenant chain accepts `DuplicateArrivalRecorded` for a document with no Tender, and §1.3 lets a read query join another module's table. The boundary contracts with Company Records and Tender Reporting (`contracts/`) fix the routes and events of §6.3.3, §16.19 and §16.20; the reporting export's items are typed, and the library creation body carries `source_tender_id` and `requested_by_user_id`. Reporting orders events by a `chain_seq` per field group (§6.1), and the new `TenderDetailsChanged` (§6.2.1.35) with four added lifecycle fields keeps the live feed equal to the export, which also carries Sections and records. A stale library promotion is repaired by the approval reconciler's sweep. |
 | 0.3 | 3 December 2026 | Aligned with Tender HLD v0.15 as amended by TND-D150 and TND-D151. A generation run's start carries its starter; the automatic outline release and the closure cancel carry the tenant's automation principal; a manual release or cancel carries the person making it (§2.15, §7.3.17, §7.3.18, §7.3.26, §16.10). Each content version stores the document versions it cites (`cited_document_version_ids`), from the verification frame of an Assistance draft, kept from the relayed stream in the new table `generation_citation`, or from an Automation run's grounding report, carried forward through a person's edit; deleting a document version flags the Section versions citing it from that set (§3.5, §7.2.5, §7.3.6, §7.3.16). Open item B11 drops the citation read. |
+| 0.4 | 4 December 2026 | The Workflow Engine calls of the Stage retry job as the engine builds them (§7.1.0, §8, §12, §16.1.1, §16.2.1, Appendix B). The job finds a Stage's instance with `GET /api/v1/internal/instances` by subject and business key, reads it, and pauses, resumes, cancels it and moves its base date on the internal instance routes, as the system caller with `tenant_id` in the query or body and no `x-tenant-id`. The engine records those actions with initiator `service`, and a `service` resume lifts only a `service` pause. A step's relative due date is a signed ISO 8601 duration from the base date. A `409 DUPLICATE_BUSINESS_KEY` start is resolved through the lookup, and a base-date move refused `409 INVALID_INSTANCE_STATE` is re-read on the next attempt. Open item B15 no longer lists the service-caller route, relative due dates or the base date. |

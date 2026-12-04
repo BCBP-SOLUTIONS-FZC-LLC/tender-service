@@ -50,6 +50,8 @@ const (
 	PersonWithDepartments
 	// Workload sends no identity header: the transit engine, timestamp service and object storage (§16.1.1).
 	Workload
+	// SystemInternal is the system caller of a route that takes the tenant in tenant_id, without x-tenant-id (§16.2.1).
+	SystemInternal
 )
 
 type Call struct {
@@ -154,10 +156,12 @@ func setIdentity(ctx context.Context, h http.Header, call Call) {
 	if call.Caller == Workload {
 		return
 	}
-	if call.Caller == System || id.System {
+	if call.Caller == System || call.Caller == SystemInternal || id.System {
 		h.Set(gincommon.HeaderUserID, identity.SystemUser)
 		h.Set(gincommon.HeaderTenantRoles, identity.SystemUser)
-		h.Set(gincommon.HeaderTenantID, call.Tenant.String())
+		if call.Caller != SystemInternal {
+			h.Set(gincommon.HeaderTenantID, call.Tenant.String())
+		}
 		return
 	}
 	h.Set(gincommon.HeaderUserID, id.UserID.String())

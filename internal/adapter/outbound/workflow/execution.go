@@ -51,7 +51,7 @@ func (e *Execution) Start(ctx context.Context, tenantID uuid.UUID, req portlc.St
 		body["override_map"] = req.OverrideMap
 	}
 	if req.BaseDate != nil {
-		body["base_date"] = req.BaseDate.UTC().Format(time.RFC3339)
+		body["base_date"] = engineTime(*req.BaseDate)
 	}
 	var out instanceJSON
 	err := e.peer.Do(ctx, peer.Call{
@@ -67,7 +67,8 @@ func (e *Execution) Start(ctx context.Context, tenantID uuid.UUID, req portlc.St
 func (e *Execution) Instance(ctx context.Context, tenantID, instanceID uuid.UUID) (portlc.Instance, error) {
 	var out instanceJSON
 	err := e.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: "/api/v1/internal/instances/" + instanceID.String(), Tenant: tenantID, Caller: peer.System,
+		Method: http.MethodGet, Path: "/api/v1/internal/instances/" + instanceID.String() + "?tenant_id=" + tenantID.String(),
+		Tenant: tenantID, Caller: peer.SystemInternal,
 		Timeout: e.read, Retries: 1, Response: &out,
 	})
 	if err != nil {
@@ -78,12 +79,12 @@ func (e *Execution) Instance(ctx context.Context, tenantID, instanceID uuid.UUID
 
 // FindByBusinessKey reads the instance started for the Stage (§7.1.20 step 8).
 func (e *Execution) FindByBusinessKey(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (portlc.Instance, bool, error) {
-	q := url.Values{"subject_id": {tenderID.String()}, "business_key": {stageID.String()}}
+	q := url.Values{"tenant_id": {tenantID.String()}, "subject_id": {tenderID.String()}, "business_key": {stageID.String()}}
 	var page struct {
 		Items []instanceJSON `json:"items"`
 	}
 	err := e.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: "/api/v1/internal/instances?" + q.Encode(), Tenant: tenantID, Caller: peer.System,
+		Method: http.MethodGet, Path: "/api/v1/internal/instances?" + q.Encode(), Tenant: tenantID, Caller: peer.SystemInternal,
 		Timeout: e.read, Retries: 1, Response: &page,
 	})
 	if err != nil {
@@ -237,16 +238,22 @@ func (e *Execution) Cancel(ctx context.Context, tenantID uuid.UUID, inst portlc.
 }
 
 func (e *Execution) MoveBaseDate(ctx context.Context, tenantID uuid.UUID, inst portlc.Instance, baseDate time.Time) error {
-	return e.signal(ctx, tenantID, inst, "base-date", map[string]any{"record_version": inst.RecordVersion, "base_date": baseDate.UTC().Format(time.RFC3339)})
+	return e.signal(ctx, tenantID, inst, "base-date", map[string]any{"record_version": inst.RecordVersion, "base_date": engineTime(baseDate)})
 }
 
 func (e *Execution) signal(ctx context.Context, tenantID uuid.UUID, inst portlc.Instance, action string, body map[string]any) error {
+	body["tenant_id"] = tenantID
 	err := e.peer.Do(ctx, peer.Call{
 		Method: http.MethodPost, Path: fmt.Sprintf("/api/v1/internal/instances/%s/%s", inst.ID, action), Tenant: tenantID,
-		Caller: peer.System, Body: body, Timeout: e.writes,
+		Caller: peer.SystemInternal, Body: body, Timeout: e.writes,
 		Header: key(fmt.Sprintf("stage-%s-%s-%d", action, inst.ID, inst.RecordVersion)),
 	})
 	return classify(err)
+}
+
+// engineTime is a base date as the engine stores it, cut to microseconds (§16.2.1).
+func engineTime(t time.Time) string {
+	return t.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
 }
 
 func key(k string) http.Header {
