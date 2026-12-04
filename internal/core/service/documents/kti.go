@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
@@ -301,6 +302,38 @@ func (k *Keys) commit(ctx context.Context, id identity.Identity, tenderID uuid.U
 		return err
 	}
 	return after(ctx, t, written, *w.field)
+}
+
+// Present names the key-information gaps whose field the latest Key Tender Information version now supports, for the
+// Authoring module's re-evaluation; a Tender with no version supports none (§7.3.20 step 11).
+func (k *Keys) Present(ctx context.Context, tenantID, tenderID uuid.UUID, gaps []authoring.Gap) ([]uuid.UUID, error) {
+	var wanted []authoring.Gap
+	for _, g := range gaps {
+		if g.Source == authoring.GapKeyInformationField && g.SubjectKey != nil {
+			wanted = append(wanted, g)
+		}
+	}
+	if len(wanted) == 0 {
+		return nil, nil
+	}
+	v, err := k.store.LatestKey(ctx, tenantID, tenderID)
+	if errors.Is(err, documents.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	info, err := k.open(ctx, v)
+	if err != nil {
+		return nil, err
+	}
+	var out []uuid.UUID
+	for _, g := range wanted {
+		if f, ok := info.Field(*g.SubjectKey); ok && f.Outcome != documents.OutcomeNoSupport {
+			out = append(out, g.ID)
+		}
+	}
+	return out, nil
 }
 
 func (k *Keys) open(ctx context.Context, v documents.KeyVersion) (documents.KeyInformation, error) {

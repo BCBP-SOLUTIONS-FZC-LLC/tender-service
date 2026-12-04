@@ -18,6 +18,7 @@ import (
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/tenderacl"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -58,7 +59,7 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 	trigger := svclc.NewExtractionTrigger(lcStore, extraction.Entitlements(cfg, cache), cfg.Rules.ExtractionCoalesceWindow)
 	ingest := svcdoc.NewIngestEvents(svclc.NewLockGate(lcStore), pgdoc.NewStore(pool), pgevidence.NewLog().WithMetrics(m),
 		postgres.NewOutbox(), trigger, m, log)
-	gen := cfg.Peers["LLM_GENERATION"]
+	gen, acl := cfg.Peers["LLM_GENERATION"], cfg.Peers["TENDER_ACL"]
 	completions := svcdoc.NewCompletions(svcdoc.CompletionDeps{
 		Tx: postgres.NewTransactor(pool), Tenders: svclc.NewLockGate(lcStore), Dates: svclc.NewDates(lcStore, postgres.NewOutbox()),
 		Keys:     pgdoc.NewStore(pool),
@@ -68,6 +69,9 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 	})
 	workflow := svclc.NewWorkflowEvents(lcStore, lcStore, pgevidence.NewLog().WithMetrics(m), m, log).
 		WithDeliverables(stages(pool, lcStore, m))
+	wfChecks, memberChecks := consumer.GrantCheckHandlers(svclc.NewGrantChecks(postgres.NewTransactor(pool), lcStore,
+		tenderacl.New(peer.New("tender_acl", acl.BaseURL, nil), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE")),
+		engine.Client(cfg), postgres.NewOutbox()))
 	authStore := pgauth.NewStore(pool)
 	authoring := svcauth.New(svcauth.Deps{
 		Tx: postgres.NewTransactor(pool), Store: authStore, Reads: authStore, Tenders: svclc.NewLockGate(lcStore),
@@ -78,8 +82,8 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 		Artifacts:  svcseal.NewArtifacts(pgseal.NewStore(pool), nil, nil, pgevidence.NewLog().WithMetrics(m)),
 	})
 	return moduleHandlers{
-		"wf_workflow":  consumer.Merge(consumer.WorkflowHandlers(workflow), consumer.AuthoringWorkflowHandlers(authoring)),
-		"membership":   consumer.Merge(consumer.MembershipHandlers(), consumer.AuthoringMembershipHandlers(authoring)),
+		"wf_workflow":  consumer.Merge(consumer.WorkflowHandlers(workflow), consumer.AuthoringWorkflowHandlers(authoring), wfChecks),
+		"membership":   consumer.Merge(consumer.MembershipHandlers(), consumer.AuthoringMembershipHandlers(authoring), memberChecks),
 		"llm_document": consumer.IngestHandlers(ingest),
 		"llm_generation": consumer.Merge(consumer.CompletionHandlers(completions.WithDependents(authoring)),
 			consumer.AuthoringGenerationHandlers(authoring)),

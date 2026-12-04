@@ -36,4 +36,6 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - the addendum flag for all three reasons with `AddendumFlagged`, and the addendum decision (`POST .../materiality`), whose confirmation starts the generic Stage;
   - the required-document check on classification, recording, role correction, deletion, restore and move;
   - `TenderSectionSourceRemoved`, the citation notice of a deleted or moved document version (LLD 0.5);
+  - key-information gaps raised and closed by an extraction, and the key-field term check of a Register response;
+- Inbound handlers gain an after-commit step: a task reassigned on a restricted Tender and a revoked member's open tasks publish `TenderGrantRequired`, and `MembershipRevoked` removes the user from live Automation run recipients;
   - database triggers for the two-person rule and for the comment, Automation run and addendum assessment machines.

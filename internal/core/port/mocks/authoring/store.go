@@ -1152,6 +1152,20 @@ func (mr *MockStoreMockRecorder) ReleaseOutline(ctx, r, version, by, automatic a
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReleaseOutline", reflect.TypeOf((*MockStore)(nil).ReleaseOutline), ctx, r, version, by, automatic)
 }
 
+// RemoveRunRecipient mocks base method.
+func (m *MockStore) RemoveRunRecipient(ctx context.Context, tenantID, userID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RemoveRunRecipient", ctx, tenantID, userID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RemoveRunRecipient indicates an expected call of RemoveRunRecipient.
+func (mr *MockStoreMockRecorder) RemoveRunRecipient(ctx, tenantID, userID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RemoveRunRecipient", reflect.TypeOf((*MockStore)(nil).RemoveRunRecipient), ctx, tenantID, userID)
+}
+
 // ReopenComment mocks base method.
 func (m *MockStore) ReopenComment(ctx context.Context, c authoring.Comment) (authoring.Comment, error) {
 	m.ctrl.T.Helper()

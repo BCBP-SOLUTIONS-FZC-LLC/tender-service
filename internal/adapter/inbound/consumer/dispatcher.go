@@ -50,10 +50,13 @@ type Event struct {
 }
 
 // Handler handles one event type for one module. Prepare runs before the transaction and makes the peer
-// reads; Apply runs in the transaction and names the cache keys to delete after the commit.
+// reads; Apply runs in the transaction and names the cache keys to delete after the commit. After runs once a new
+// claim has committed, never for a repeated envelope, for a peer read and a write of its own; its failure is logged,
+// since the claim stands.
 type Handler struct {
 	Prepare func(ctx context.Context, ev Event) (any, error)
 	Apply   func(ctx context.Context, ev Event, prepared any) (cacheKeys []string, err error)
+	After   func(ctx context.Context, ev Event, prepared any) error
 }
 
 // Claimer runs fn once per envelope and consumer key, with the claim in fn's transaction.
@@ -108,14 +111,18 @@ func (d *Dispatcher) Handle(ctx context.Context, env events.Envelope[json.RawMes
 		}
 	}
 	var keys []string
+	claimed := false
 	err = d.inbox.Process(ctx, d.queue.Consumer, env, func(ctx context.Context) error {
-		keys = keys[:0]
+		keys, claimed = keys[:0], true
 		if len(handlers) == 0 {
 			d.metrics.InboundUnknownType(d.queue.Name, env.Type)
 			d.log.Warn("inbound event of an unknown type", map[string]any{"queue": d.queue.Name, "type": env.Type, "event_id": env.ID})
 			return nil
 		}
 		for i, h := range handlers {
+			if h.Apply == nil {
+				continue
+			}
 			k, err := h.Apply(ctx, ev, prepared[i])
 			if err != nil {
 				return err
@@ -129,6 +136,16 @@ func (d *Dispatcher) Handle(ctx context.Context, env events.Envelope[json.RawMes
 	}
 	if len(keys) > 0 {
 		d.cache.Delete(ctx, keys...)
+	}
+	for i, h := range handlers {
+		if h.After == nil || !claimed {
+			continue
+		}
+		if err := h.After(ctx, ev, prepared[i]); err != nil {
+			d.log.Warn("after-commit step of an inbound event failed", map[string]any{
+				"queue": d.queue.Name, "type": env.Type, "event_id": env.ID, "error": err.Error(),
+			})
+		}
 	}
 	return nil
 }

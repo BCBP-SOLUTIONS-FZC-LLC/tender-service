@@ -123,6 +123,13 @@ func (s *Store) EndStartingRuns(ctx context.Context, tenantID, tenderID uuid.UUI
 	return mapAll(rows, run), err
 }
 
+func (s *Store) RemoveRunRecipient(ctx context.Context, tenantID, userID uuid.UUID) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		_, err := q.RemoveRunRecipient(ctx, sqlcgen.RemoveRunRecipientParams{TenantID: tenantID, UserID: userID.String()})
+		return err
+	})
+}
+
 func (s *Store) StartingRunOfTender(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error) {
 	var ok bool
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

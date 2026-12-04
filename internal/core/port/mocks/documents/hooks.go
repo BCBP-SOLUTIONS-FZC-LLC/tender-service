@@ -95,6 +95,20 @@ func (m *MockKeyDependents) EXPECT() *MockKeyDependentsMockRecorder {
 	return m.recorder
 }
 
+// KeyFieldsExtracted mocks base method.
+func (m *MockKeyDependents) KeyFieldsExtracted(ctx context.Context, tenantID, tenderID uuid.UUID, missing, present []string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "KeyFieldsExtracted", ctx, tenantID, tenderID, missing, present)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// KeyFieldsExtracted indicates an expected call of KeyFieldsExtracted.
+func (mr *MockKeyDependentsMockRecorder) KeyFieldsExtracted(ctx, tenantID, tenderID, missing, present any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "KeyFieldsExtracted", reflect.TypeOf((*MockKeyDependents)(nil).KeyFieldsExtracted), ctx, tenantID, tenderID, missing, present)
+}
+
 // SectionsDependOn mocks base method.
 func (m *MockKeyDependents) SectionsDependOn(ctx context.Context, tenantID, tenderID, ktiVersionID uuid.UUID) (bool, error) {
 	m.ctrl.T.Helper()

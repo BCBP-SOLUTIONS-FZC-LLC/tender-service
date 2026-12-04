@@ -5234,6 +5234,30 @@ func (q *Queries) ReleaseRunOutline(ctx context.Context, arg ReleaseRunOutlinePa
 	return i, err
 }
 
+const removeRunRecipient = `-- name: RemoveRunRecipient :execrows
+UPDATE automation_run
+SET recipients = COALESCE((
+  SELECT jsonb_agg(r) FROM jsonb_array_elements(recipients) r
+  WHERE NOT (r ->> 'kind' = 'user' AND r ->> 'id' = $1::text)
+), '[]'::jsonb)
+WHERE tenant_id = $2 AND ended_at IS NULL
+  AND recipients @> jsonb_build_array(jsonb_build_object('kind', 'user', 'id', $1::text))
+`
+
+type RemoveRunRecipientParams struct {
+	UserID   string    `db:"user_id"`
+	TenantID uuid.UUID `db:"tenant_id"`
+}
+
+// MembershipRevoked: the user leaves the stored recipients of every live run of the tenant (§6.2.1.32).
+func (q *Queries) RemoveRunRecipient(ctx context.Context, arg RemoveRunRecipientParams) (int64, error) {
+	result, err := q.db.Exec(ctx, removeRunRecipient, arg.UserID, arg.TenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const reopenApprovedSectionsForRound = `-- name: ReopenApprovedSectionsForRound :many
 UPDATE section
 SET state = 'drafting', tier_reached = 0

@@ -218,6 +218,7 @@ deps:
     mayDependOn:
       - service_shared
       - domain_documents
+      - domain_authoring
       - domain_lifecycle
       - port_shared
       - port_documents

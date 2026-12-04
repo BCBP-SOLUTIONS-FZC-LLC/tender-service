@@ -45,6 +45,8 @@ type PreparedCompletion struct {
 	changed  int
 	// dependent is true when Sections were written against the previous version (§7.2.13 step 1).
 	dependent bool
+	// gapOnMissing are the schema's fields whose missing evidence raises a gap (§7.2.14 step 10).
+	gapOnMissing map[string]bool
 }
 
 // Completions records a finished extraction as the next Key Tender Information version (§7.2.14).
@@ -135,10 +137,12 @@ func (c *Completions) Prepare(ctx context.Context, tenantID uuid.UUID, e Complet
 		}
 	}
 	groups := map[string]string{}
+	p.gapOnMissing = map[string]bool{}
 	if ref, ok := prof.ExtractionSchemaRef(); ok {
 		if s, ok := prof.ExtractionSchema(ref); ok {
 			for _, f := range s.Fields {
 				groups[f.FieldKey] = f.Group
+				p.gapOnMissing[f.FieldKey] = f.GapOnMissing
 			}
 		}
 	}
@@ -241,7 +245,22 @@ func (c *Completions) Apply(ctx context.Context, p *PreparedCompletion, recipien
 			return err
 		}
 	}
-	if p.dependent && v.SourceDocumentVersionID != nil {
+	terminal := t.TerminalAt != nil || t.State.Closed()
+	if !terminal && c.dependents != nil {
+		var missing, present []string
+		for _, f := range p.info.Fields {
+			switch {
+			case f.Outcome != documents.OutcomeNoSupport:
+				present = append(present, f.Key)
+			case p.gapOnMissing[f.Key]:
+				missing = append(missing, f.Key)
+			}
+		}
+		if err := c.dependents.KeyFieldsExtracted(ctx, t.TenantID, t.ID, missing, present); err != nil {
+			return err
+		}
+	}
+	if !terminal && p.dependent && v.SourceDocumentVersionID != nil {
 		if err := flagVersion(ctx, c.keys, c.evidence, actor, completionConsumer, t.TenantID, t.ID, *v.SourceDocumentVersionID, c.now(),
 			documents.ReasonKeyFieldChanged); err != nil {
 			return err

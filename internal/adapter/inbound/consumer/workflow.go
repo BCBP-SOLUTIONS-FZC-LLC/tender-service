@@ -63,6 +63,35 @@ func WorkflowHandlers(s *svclc.WorkflowEvents) map[string][]Handler {
 	return out
 }
 
+// GrantCheckHandlers are the after-commit grant checks of the wf_workflow and membership queues: a task reassigned on a
+// restricted Tender, and the open tasks of a revoked member (§6.2.1.30, §6.2.1.32).
+func GrantCheckHandlers(g *svclc.GrantChecks) (workflow, membership map[string][]Handler) {
+	reassigned := Handler{After: func(ctx context.Context, ev Event, _ any) error {
+		in, err := Decode[struct {
+			workflowEvent
+			TaskID uuid.UUID `json:"task_id"`
+		}](ev)
+		if err != nil || in.NewUserID == nil || ev.TenantID == uuid.Nil {
+			return err
+		}
+		stageID, tenderID, ok := in.stage()
+		if !ok {
+			return nil
+		}
+		return g.Reassigned(ctx, ev.TenantID, tenderID, stageID, in.TaskID, *in.NewUserID)
+	}}
+	revoked := Handler{After: func(ctx context.Context, ev Event, _ any) error {
+		in, err := Decode[struct {
+			UserID uuid.UUID `json:"user_id"`
+		}](ev)
+		if err != nil || in.UserID == uuid.Nil || ev.TenantID == uuid.Nil {
+			return err
+		}
+		return g.MembershipRevoked(ctx, ev.TenantID, in.UserID)
+	}}
+	return map[string][]Handler{"WorkflowTaskReassigned": {reassigned}}, map[string][]Handler{"MembershipRevoked": {revoked}}
+}
+
 // MembershipHandlers are the Lifecycle handlers of the membership queue (§6.2.1.31).
 func MembershipHandlers() map[string][]Handler {
 	return map[string][]Handler{"MembershipRevoked": {{Apply: func(_ context.Context, ev Event, _ any) ([]string, error) {

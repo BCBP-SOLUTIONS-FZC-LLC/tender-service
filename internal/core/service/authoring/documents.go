@@ -130,6 +130,37 @@ func (a *Authoring) SourceRemoved(ctx context.Context, id identity.Identity, ten
 	return nil
 }
 
+// KeyFieldsExtracted raises a key-information gap for each field the extraction found no supporting evidence for, and
+// closes as re-extracted an open one whose field now has an outcome, in the completion's transaction (§7.2.14 step 10,
+// §7.3.20 step 11).
+func (a *Authoring) KeyFieldsExtracted(ctx context.Context, tenantID, tenderID uuid.UUID, missing, present []string) error {
+	id := systemIdentity(tenantID, generationConsumer)
+	for _, key := range missing {
+		g, err := a.sealGap(ctx, tenantID, authoring.GapText{Description: "The extraction found no supporting evidence for " + key + "."})
+		if err != nil {
+			return err
+		}
+		k := key
+		if err := a.raiseGap(ctx, id, tenderID, nil, authoring.NewGap{
+			ID: g.id, Source: authoring.GapKeyInformationField, SubjectKey: &k, Protected: g.protected,
+		}); err != nil {
+			return err
+		}
+	}
+	open, err := a.openGaps(ctx, tenantID, tenderID, authoring.GapKeyInformationField)
+	if err != nil {
+		return err
+	}
+	for _, g := range open {
+		if g.SubjectKey != nil && slices.Contains(present, *g.SubjectKey) {
+			if err := a.closeReExtracted(ctx, id, g); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // SectionsDependOn reports whether a Section of the Tender holds a current version written against the Key Tender
 // Information version, so a change of its fields may make a new version an addendum (§7.2.13 step 1).
 func (a *Authoring) SectionsDependOn(ctx context.Context, tenantID, tenderID, ktiVersionID uuid.UUID) (bool, error) {

@@ -697,6 +697,16 @@ WHERE r.tenant_id = sqlc.arg(tenant_id) AND d.tenant_id = r.tenant_id AND d.id =
   AND r.generation_id IS NULL AND r.ended_at IS NULL
 RETURNING r.*;
 
+-- name: RemoveRunRecipient :execrows
+-- MembershipRevoked: the user leaves the stored recipients of every live run of the tenant (§6.2.1.32).
+UPDATE automation_run
+SET recipients = COALESCE((
+  SELECT jsonb_agg(r) FROM jsonb_array_elements(recipients) r
+  WHERE NOT (r ->> 'kind' = 'user' AND r ->> 'id' = sqlc.arg(user_id)::text)
+), '[]'::jsonb)
+WHERE tenant_id = sqlc.arg(tenant_id) AND ended_at IS NULL
+  AND recipients @> jsonb_build_array(jsonb_build_object('kind', 'user', 'id', sqlc.arg(user_id)::text));
+
 -- name: ClaimStartingRuns :many
 SELECT tenant_id::uuid AS tenant_id, run_id::uuid AS run_id
 FROM claim_starting_runs(make_interval(secs => sqlc.arg(older_seconds)::int), sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));

@@ -16,10 +16,12 @@ type AuthoringHooks interface {
 	SourceRemoved(ctx context.Context, id identity.Identity, tenderID, versionID uuid.UUID, cause string) error
 }
 
-// KeyDependents reports whether Sections of the Tender were written against a Key Tender Information version (§7.2.13
-// step 1).
+// KeyDependents is the Authoring module's part of an extraction completion: whether Sections were written against a
+// Key Tender Information version (§7.2.13 step 1), and the gaps of the fields with no supporting evidence, raised and
+// closed in the completion's transaction (§7.2.14 step 10).
 type KeyDependents interface {
 	SectionsDependOn(ctx context.Context, tenantID, tenderID, ktiVersionID uuid.UUID) (bool, error)
+	KeyFieldsExtracted(ctx context.Context, tenantID, tenderID uuid.UUID, missing, present []string) error
 }
 
 // AddendumStore reads the version a Regime change flags and records a decision (§7.1.7 step 6, §7.2.13).

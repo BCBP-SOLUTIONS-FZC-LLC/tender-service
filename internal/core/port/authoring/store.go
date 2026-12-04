@@ -106,6 +106,7 @@ type Store interface {
 	SetRunGeneration(ctx context.Context, r authoring.Run, generationID, artefactID string) (authoring.Run, error)
 	ReleaseOutline(ctx context.Context, r authoring.Run, version int, by uuid.UUID, automatic bool) (authoring.Run, error)
 	EndRun(ctx context.Context, r authoring.Run, at time.Time, reason string) (authoring.Run, error)
+	RemoveRunRecipient(ctx context.Context, tenantID, userID uuid.UUID) error
 	EndStartingRuns(ctx context.Context, tenantID, tenderID uuid.UUID) ([]authoring.Run, error)
 	StartingRunOfTender(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error)
 	ClaimStartingRuns(ctx context.Context, older, lease time.Duration, batch int) ([]Ref, error)
