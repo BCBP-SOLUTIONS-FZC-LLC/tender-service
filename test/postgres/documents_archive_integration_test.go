@@ -69,6 +69,13 @@ func TestArchiveExpansionJob(t *testing.T) {
 	keys := fixedKeys{key: []byte("0123456789abcdef0123456789abcdef")}
 	e.docs.WithKeys(keys)
 	tid := e.tender(t)
+	// The jobs claim across tenants, so the documents other tests left waiting to be encrypted or expanded are leased
+	// away from them for the hour.
+	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET
+		archive_claimed_until = CASE WHEN archive_expansion = 'pending' THEN now() + interval '1 hour' ELSE archive_claimed_until END,
+		encryption_next_attempt_at = CASE WHEN wrapped_data_key IS NULL THEN now() + interval '1 hour' ELSE encryption_next_attempt_at END
+		WHERE tenant_id <> $1`, e.id.TenantID)
+	require.NoError(t, err)
 	recordArchive := func(name string, body []byte) documents.Version {
 		u := upload(name, body)
 		u.MediaType = "application/zip"
