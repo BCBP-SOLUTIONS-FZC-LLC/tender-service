@@ -125,6 +125,45 @@ type Slot struct {
 // Open reports whether no one has filled the slot.
 func (s Slot) Open() bool { return s.ApprovedAt == nil }
 
+// Matches reports whether the person fills the slot: by holding its role, or its level or a higher one in its
+// department (§7.4.6 step 6).
+func (s Slot) Matches(roles []string, departments map[uuid.UUID]int) bool {
+	if s.ApproverRole != nil {
+		return slices.Contains(roles, *s.ApproverRole)
+	}
+	if s.DepartmentID == nil || s.RoleLevel == nil {
+		return false
+	}
+	return departments[*s.DepartmentID] >= levelRank[*s.RoleLevel]
+}
+
+var levelRank = map[string]int{"preparator": 1, "reviewer": 2, "approver": 3}
+
+// Slot warnings (§7.4.6 step 7).
+const (
+	WarnSamePersonMultipleSlots = "same_person_multiple_slots"
+	WarnApproverIsDecider       = "approver_is_decider"
+)
+
+// WaitingItem is one open slot an approver matches, with its decision and Tender (§7.4.8).
+type WaitingItem struct {
+	DecisionID             uuid.UUID
+	TenderID               uuid.UUID
+	TenderTitle            string
+	TenderRestricted       bool
+	Kind                   DecisionKind
+	Outcome                string
+	TakenAt                time.Time
+	AccountableID          uuid.UUID
+	SlotID                 uuid.UUID
+	ApproverRole           *string
+	DepartmentID           *uuid.UUID
+	RoleLevel              *string
+	EstimatedValue         *string
+	EstimatedValueCurrency *string
+	DeliverableID          *uuid.UUID
+}
+
 // ApprovalLimit is a tenant setting that names a further approver for a decision kind above a value or a risk score
 // (§2.18.9).
 type ApprovalLimit struct {

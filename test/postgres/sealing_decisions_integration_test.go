@@ -62,13 +62,15 @@ func (noRoles) DeliverableRole(context.Context, uuid.UUID, uuid.UUID, uuid.UUID)
 }
 
 type decisionEnv struct {
-	svc    *svcseal.Decisions
-	keys   *decisionKeys
-	limit  *int
-	id     identity.Identity
-	tender uuid.UUID
-	ctx    context.Context
-	engine *fakeEngine
+	svc *svcseal.Decisions
+	// granted names the restricted Tenders the batch grant check gives approve level.
+	granted map[uuid.UUID]bool
+	keys    *decisionKeys
+	limit   *int
+	id      identity.Identity
+	tender  uuid.UUID
+	ctx     context.Context
+	engine  *fakeEngine
 }
 
 // decisionProfile adds approval entries to the assignment profile: bid decisions wait for the engineering approver.
@@ -93,20 +95,38 @@ func newDecisionEnv(t *testing.T, approvals string) *decisionEnv {
 	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
 	tx := postgres.NewTransactor(pool)
 	writes := write.NewRunner(tx, pgidem.NewStore())
-	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, mocks.NewMockGrants(ctrl), store), store, pgevidence.NewLog(), postgres.NewOutbox(),
-		writes, openCrypto{})
-	profiles := mocks.NewMockProfileSource(ctrl)
-	profiles.EXPECT().Latest(gomock.Any(), tenant).Return(decisionProfile(t, approvals), nil).AnyTimes()
-	e := &decisionEnv{keys: &decisionKeys{}, tender: tender, ctx: asTenant(tenant),
+	e := &decisionEnv{keys: &decisionKeys{}, tender: tender, ctx: asTenant(tenant), granted: map[uuid.UUID]bool{},
 		engine: &fakeEngine{starts: map[uuid.UUID]error{}, started: map[uuid.UUID]uuid.UUID{}},
 		id: identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin},
 			AuthTime: time.Now().UTC().Format(time.RFC3339)}}
+	grants := mocks.NewMockGrants(ctrl)
+	grants.EXPECT().Check(gomock.Any(), tenant, gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _, tender, _ uuid.UUID, _ bool) (access.Grant, error) {
+			if e.granted[tender] {
+				return access.Grant{Level: access.LevelApprove}, nil
+			}
+			return access.Grant{}, nil
+		}).AnyTimes()
+	grants.EXPECT().BatchCheck(gomock.Any(), tenant, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+			out := make([]access.Grant, len(pairs))
+			for i, p := range pairs {
+				if e.granted[p.TenderID] {
+					out[i] = access.Grant{Level: access.LevelApprove}
+				}
+			}
+			return out, nil
+		}).AnyTimes()
+	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), writes, openCrypto{})
+	profiles := mocks.NewMockProfileSource(ctrl)
+	profiles.EXPECT().Latest(gomock.Any(), tenant).Return(decisionProfile(t, approvals), nil).AnyTimes()
 	ents := mocks.NewMockEntitlementSource(ctrl)
 	ents.EXPECT().Get(gomock.Any(), tenant).DoAndReturn(func(context.Context, uuid.UUID) (port.Entitlements, error) {
 		return port.Entitlements{State: "active", ConcurrentTenderLimit: e.limit}, nil
 	}).AnyTimes()
 	e.svc = svcseal.NewDecisions(svcseal.DecisionDeps{
-		Tx: tx, Store: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: noRoles{}, Engine: e.engine,
+		Grants: grants,
+		Tx:     tx, Store: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: noRoles{}, Engine: e.engine,
 		Entitlements: ents, Profiles: profiles, Sealer: svcseal.NewSealer(e.keys, decisionStamps{}), Crypto: openCrypto{},
 		Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: writes, Lease: 10 * time.Second,
 	})

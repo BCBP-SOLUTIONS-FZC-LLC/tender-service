@@ -34,6 +34,16 @@ var levelNames = map[string]Level{
 	"approver":   LevelApprover,
 }
 
+// String names the level as x-departments does; LevelNone is empty.
+func (l Level) String() string {
+	for name, v := range levelNames {
+		if v == l {
+			return name
+		}
+	}
+	return ""
+}
+
 func ParseLevel(s string) Level {
 	return levelNames[s]
 }

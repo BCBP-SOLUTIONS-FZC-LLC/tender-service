@@ -49,6 +49,7 @@ type DecisionDeps struct {
 	Roles        portauth.RoledDeliverables
 	Engine       portlc.WorkflowEngine
 	Entitlements port.EntitlementSource
+	Grants       port.Grants
 	Profiles     port.ProfileSource
 	Sealer       *Sealer
 	Crypto       port.Encrypter
@@ -178,7 +179,8 @@ func (s *Decisions) Reject(ctx context.Context, id identity.Identity, key *write
 func refusedInTx(err error) bool {
 	e, ok := errcode.As(err)
 	return ok && slices.Contains([]errcode.Code{errcode.TenderClosed, errcode.TenderOnHold, errcode.DecisionNotAllowedInState,
-		errcode.DecisionAlreadyTaken, errcode.TenderLimitReached, errcode.AcceptanceNotReceived}, e.Code)
+		errcode.DecisionAlreadyTaken, errcode.TenderLimitReached, errcode.AcceptanceNotReceived, errcode.DecisionNotAwaitingApproval,
+		errcode.ApprovalSlotFilled}, e.Code)
 }
 
 // check runs steps 1 to 16 of §7.4.2 before anything is sealed.

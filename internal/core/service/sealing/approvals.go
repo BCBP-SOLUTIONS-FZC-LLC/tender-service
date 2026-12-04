@@ -1,0 +1,342 @@
+package sealing
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+)
+
+// approvalAttempts bounds the repeats of an approval whose open slots changed after it signed (§7.4.6 step 10).
+const approvalAttempts = 3
+
+// errSlotsChanged rolls an approval back to repeat it from the read of the decision.
+var errSlotsChanged = errors.New("sealing: the open slots changed since the approval read them")
+
+// approval is a slot ready to fill, and for the last open slot what sealing the decision needs.
+type approval struct {
+	d          sealing.Decision
+	slot       sealing.Slot
+	open       int
+	last       bool
+	risk       *sealing.RiskRef
+	limit      *int
+	validUntil *time.Time
+}
+
+// Approve fills one open slot the caller matches. The approval that fills the last open slot signs the decision with
+// every approval in it, seals it and applies its effects (§7.4.6).
+func (s *Decisions) Approve(ctx context.Context, id identity.Identity, key *write.Key, tenderID, decisionID uuid.UUID, slotID *uuid.UUID,
+	recordVersion int64,
+) (Decision, bool, error) {
+	if res, done, err := s.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err != nil {
+			return Decision{}, false, err
+		}
+		got, err := s.Get(ctx, id, tenderID, res.ID)
+		return got, true, err
+	}
+	authTime, err := time.Parse(time.RFC3339, id.AuthTime)
+	if err != nil {
+		return Decision{}, false, errcode.New(errcode.FreshAuthenticationRequired, "")
+	}
+	if _, err := s.d.Tenders.Load(ctx, id, tenderID, access.LevelApprove, true); err != nil {
+		return Decision{}, false, err
+	}
+	for range approvalAttempts {
+		a, err := s.prepareApproval(ctx, id, tenderID, decisionID, slotID, recordVersion, authTime)
+		if err != nil {
+			return Decision{}, false, err
+		}
+		var seal sealing.Seal
+		res, replayed, err := s.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
+			Lease:        s.d.Lease,
+			Serializable: a.last && a.d.Kind == sealing.KindBid,
+			Release:      func(err error) bool { return errors.Is(err, errSlotsChanged) || refusedInTx(err) },
+			Call: func(ctx context.Context, _ bool) error {
+				if !a.last {
+					return nil
+				}
+				var err error
+				seal, err = s.d.Sealer.Record(ctx, id.TenantID, canonicalRecord(a.d, a.risk))
+				return err
+			},
+			Effect: func(ctx context.Context) (idempotency.Result, error) { return s.commitApproval(ctx, id, a, seal) },
+		})
+		if errors.Is(err, errSlotsChanged) {
+			continue
+		}
+		if err != nil {
+			return Decision{}, false, err
+		}
+		got, err := s.Get(ctx, id, tenderID, res.ID)
+		return got, replayed, err
+	}
+	return Decision{}, false, errcode.New(errcode.OptimisticLockConflict, "")
+}
+
+// prepareApproval reads the decision and picks the slot (§7.4.6 steps 3 to 8). For the last open slot it reads what
+// the seal and the effects need, and the decision it returns carries the filled slot.
+func (s *Decisions) prepareApproval(ctx context.Context, id identity.Identity, tenderID, decisionID uuid.UUID, slotID *uuid.UUID,
+	recordVersion int64, authTime time.Time,
+) (approval, error) {
+	d, err := s.d.Store.Decision(ctx, id.TenantID, decisionID)
+	switch {
+	case errors.Is(err, sealing.ErrNotFound) || (err == nil && d.TenderID != tenderID):
+		return approval{}, errcode.New(errcode.DecisionNotFound, "")
+	case err != nil:
+		return approval{}, err
+	case d.State != sealing.DecisionAwaiting:
+		return approval{}, errcode.New(errcode.DecisionNotAwaitingApproval, "")
+	case d.RecordVersion != recordVersion:
+		return approval{}, errcode.New(errcode.OptimisticLockConflict, "")
+	}
+	idx, err := pickSlot(d, id, slotID)
+	if err != nil {
+		return approval{}, err
+	}
+	a := approval{d: d}
+	for _, sl := range d.Slots {
+		if sl.Open() {
+			a.open++
+		}
+	}
+	a.last = a.open == 1
+	at := s.now()
+	slot := d.Slots[idx]
+	slot.ApprovedBy, slot.ApprovedAt, slot.AuthTime = &id.UserID, &at, &authTime
+	for _, sl := range d.Slots {
+		if sl.ApprovedBy != nil && *sl.ApprovedBy == id.UserID {
+			slot.Warnings = append(slot.Warnings, sealing.WarnSamePersonMultipleSlots)
+			break
+		}
+	}
+	if d.AccountableID == id.UserID {
+		slot.Warnings = append(slot.Warnings, sealing.WarnApproverIsDecider)
+	}
+	a.slot = slot
+	a.d.Slots = slices.Clone(d.Slots)
+	a.d.Slots[idx] = slot
+	if !a.last {
+		return a, nil
+	}
+	return a, s.prepareSeal(ctx, id, &a)
+}
+
+// pickSlot finds the named slot, or the open slot with the lowest id the caller matches (§7.4.6 steps 5 and 6).
+func pickSlot(d sealing.Decision, id identity.Identity, slotID *uuid.UUID) (int, error) {
+	ranks := map[uuid.UUID]int{}
+	for dept, level := range id.Departments {
+		ranks[dept] = int(level)
+	}
+	best := -1
+	for i, sl := range d.Slots {
+		if slotID != nil {
+			if sl.ID != *slotID {
+				continue
+			}
+			if !sl.Matches(id.Roles, ranks) {
+				return 0, errcode.New(errcode.NotAnApprover, "")
+			}
+			if !sl.Open() {
+				return 0, errcode.New(errcode.ApprovalSlotFilled, "")
+			}
+			return i, nil
+		}
+		if sl.Open() && sl.Matches(id.Roles, ranks) && (best < 0 || sl.ID.String() < d.Slots[best].ID.String()) {
+			best = i
+		}
+	}
+	if best < 0 {
+		return 0, errcode.New(errcode.NotAnApprover, "")
+	}
+	return best, nil
+}
+
+// prepareSeal reads, for the approval that seals, the Tender's state, the Risk Profile version the decision cites,
+// the entitlements of a bid and the validity end of an accepted extension (§7.4.6 step 8).
+func (s *Decisions) prepareSeal(ctx context.Context, id identity.Identity, a *approval) error {
+	t, err := s.d.Tenders.Load(ctx, id, a.d.TenderID, access.LevelApprove, false)
+	if err != nil {
+		return err
+	}
+	if err := stateRefusal(t, a.d.Kind); err != nil {
+		return err
+	}
+	if a.d.RiskProfileID != nil {
+		ref, err := s.d.Store.RiskProfile(ctx, id.TenantID, a.d.TenderID, *a.d.RiskProfileID)
+		if err != nil {
+			return err
+		}
+		a.risk = &ref
+	}
+	switch {
+	case a.d.Kind == sealing.KindBid:
+		ent, err := s.d.Entitlements.Get(ctx, id.TenantID)
+		if err != nil {
+			return err
+		}
+		if !ent.Active() {
+			return errcode.New(errcode.TenantNotActive, "")
+		}
+		a.limit = ent.ConcurrentTenderLimit
+	case a.d.Kind == sealing.KindValidityExtension && a.d.Outcome == "accept":
+		req, err := s.d.Store.CurrentValidityRequest(ctx, id.TenantID, a.d.TenderID)
+		if err != nil {
+			return err
+		}
+		if req != nil {
+			end := time.Date(req.ValidUntil.Year(), req.ValidUntil.Month(), req.ValidUntil.Day(), 23, 59, 59, 0, time.UTC)
+			a.validUntil = &end
+		}
+	}
+	return nil
+}
+
+// commitApproval runs §7.4.6 steps 9 to 13 under the Tender row lock, then the decision row lock.
+func (s *Decisions) commitApproval(ctx context.Context, id identity.Identity, a approval, seal sealing.Seal) (idempotency.Result, error) {
+	cur, err := s.d.Tenders.Lock(ctx, id.TenantID, a.d.TenderID)
+	if err != nil {
+		return idempotency.Result{}, err
+	}
+	d, err := s.d.Store.DecisionForUpdate(ctx, id.TenantID, a.d.ID)
+	if err != nil {
+		return idempotency.Result{}, err
+	}
+	if d.State != sealing.DecisionAwaiting {
+		return idempotency.Result{}, errcode.New(errcode.DecisionNotAwaitingApproval, "")
+	}
+	open := 0
+	for _, sl := range d.Slots {
+		if sl.Open() {
+			open++
+		} else if sl.ID == a.slot.ID {
+			return idempotency.Result{}, errcode.New(errcode.ApprovalSlotFilled, "")
+		}
+	}
+	if open != a.open {
+		return idempotency.Result{}, errSlotsChanged
+	}
+	if a.last {
+		if err := stateRefusal(cur, d.Kind); err != nil {
+			return idempotency.Result{}, err
+		}
+		if d.Kind == sealing.KindBid && a.limit != nil {
+			n, err := s.d.Moves.CountTowardLimit(ctx, id.TenantID)
+			if err != nil {
+				return idempotency.Result{}, err
+			}
+			if n >= *a.limit {
+				return idempotency.Result{}, errcode.New(errcode.TenderLimitReached, "")
+			}
+		}
+	}
+	filled, err := s.d.Store.FillSlot(ctx, id.TenantID, d.ID, a.slot)
+	if err != nil {
+		return idempotency.Result{}, err
+	}
+	if !filled {
+		return idempotency.Result{}, errcode.New(errcode.ApprovalSlotFilled, "")
+	}
+	facts := map[string]any{"decision_id": d.ID, "slot_id": a.slot.ID, "approver_id": id.UserID,
+		"approved_at": a.slot.ApprovedAt.UTC().Format(time.RFC3339Nano), "auth_time": a.slot.AuthTime.UTC().Format(time.RFC3339Nano)}
+	if len(a.slot.Warnings) > 0 {
+		facts["warnings"] = a.slot.Warnings
+	}
+	if a.last {
+		facts["canonical_hash"] = seal.Hash
+	}
+	e, err := s.d.Evidence.Append(ctx, evidence.Draft{
+		ID: s.newID(), TenantID: id.TenantID, ChainKey: d.TenderID, OccurredAt: s.now(), EntryType: sealing.EntryDecisionApprovalFilled,
+		Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, Payload: facts, TraceID: id.RequestID,
+	})
+	if err != nil {
+		return idempotency.Result{}, err
+	}
+	result := idempotency.Result{Status: 200, Type: resultDecision, ID: d.ID}
+	if !a.last {
+		return result, nil
+	}
+	if err := s.d.Store.SealAwaiting(ctx, id.TenantID, d.ID, seal); err != nil {
+		return idempotency.Result{}, err
+	}
+	if err := s.d.Moves.ApplyDecision(ctx, id, cur, portlc.DecisionMove{DecisionID: d.ID, Kind: string(d.Kind), Outcome: d.Outcome,
+		OfferValidUntil: a.validUntil}); err != nil {
+		return idempotency.Result{}, err
+	}
+	sealed, err := s.d.Store.Decision(ctx, id.TenantID, d.ID)
+	if err != nil {
+		return idempotency.Result{}, err
+	}
+	return result, s.d.Outbox.Enqueue(ctx, recordedEvent(sealed, e.Seq, s.now()))
+}
+
+// WaitingOnMe reads a page of the open slots the caller matches, keeping a restricted Tender's item only when the
+// batch grant check gives the caller approve level. next is the last row read, so a page that lost rows to the check
+// still advances (§7.4.8).
+func (s *Decisions) WaitingOnMe(ctx context.Context, id identity.Identity, after *sealing.WaitingItem, limit int) (
+	items []sealing.WaitingItem, next *sealing.WaitingItem, err error,
+) {
+	rows, err := s.d.Store.WaitingOnMe(ctx, id.TenantID, id.Roles, departmentNames(id), after, limit+1)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(rows) > limit {
+		rows = rows[:limit]
+		last := rows[limit-1]
+		next = &last
+	}
+	var pairs []port.GrantPair
+	for _, r := range rows {
+		if r.TenderRestricted {
+			pairs = append(pairs, port.GrantPair{TenderID: r.TenderID, UserID: id.UserID})
+		}
+	}
+	allowed := map[uuid.UUID]bool{}
+	for start := 0; start < len(pairs); start += grantBatch {
+		batch := pairs[start:min(start+grantBatch, len(pairs))]
+		grants, err := s.d.Grants.BatchCheck(ctx, id.TenantID, batch)
+		if err != nil {
+			return nil, nil, errcode.Wrap(errcode.TenderAclUnavailable, "", err)
+		}
+		for i, g := range grants {
+			if g.Allows(access.LevelApprove, s.now()) {
+				allowed[batch[i].TenderID] = true
+			}
+		}
+	}
+	for _, r := range rows {
+		if !r.TenderRestricted || allowed[r.TenderID] {
+			items = append(items, r)
+		}
+	}
+	return items, next, nil
+}
+
+// grantBatch is the most pairs one batch grant check carries (§7.4.8 step 3).
+const grantBatch = 50
+
+// CountWaitingOnMe counts the open slots the caller matches on Tenders that are not restricted (§7.4.8 step 7).
+func (s *Decisions) CountWaitingOnMe(ctx context.Context, id identity.Identity) (int, error) {
+	return s.d.Store.CountWaitingOnMe(ctx, id.TenantID, id.Roles, departmentNames(id))
+}
+
+func departmentNames(id identity.Identity) map[uuid.UUID]string {
+	out := make(map[uuid.UUID]string, len(id.Departments))
+	for dept, level := range id.Departments {
+		out[dept] = level.String()
+	}
+	return out
+}

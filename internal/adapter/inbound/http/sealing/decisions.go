@@ -25,6 +25,9 @@ func (h *decisionHandlers) routes() []web.Route {
 		{Method: http.MethodPost, Path: base, Phase: 1, FreshAuth: true, Handlers: []gin.HandlerFunc{h.take}},
 		{Method: http.MethodGet, Path: base + "/:decision_id", Phase: 1, Handlers: []gin.HandlerFunc{h.get}},
 		{Method: http.MethodPost, Path: base + "/:decision_id/cancel", Phase: 1, Handlers: []gin.HandlerFunc{h.cancel}},
+		{Method: http.MethodPost, Path: base + "/:decision_id/approvals", Phase: 1, FreshAuth: true, Handlers: []gin.HandlerFunc{h.approve}},
+		{Method: http.MethodGet, Path: "/decisions/waiting-on-me", Phase: 1, Handlers: []gin.HandlerFunc{h.waiting}},
+		{Method: http.MethodGet, Path: "/decisions/waiting-on-me/count", Phase: 1, Handlers: []gin.HandlerFunc{h.waitingCount}},
 	}
 }
 
@@ -214,4 +217,85 @@ func decisionJSON(d svcseal.Decision) gin.H {
 		"cancelled_at": web.Time(d.CancelledAt), "cancelled_by_user_id": d.CancelledBy, "cancel_reason": d.CancelReason,
 		"record_version": d.RecordVersion,
 	}
+}
+
+func (h *decisionHandlers) approve(c *gin.Context) {
+	ids, ok := pathIDs(c, "tender_id", "decision_id")
+	if !ok {
+		return
+	}
+	body, err := web.ReadBody(c)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	key, err := web.IdempotencyKey(c, body)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	var req struct {
+		SlotID        *uuid.UUID `json:"slot_id"`
+		RecordVersion *int64     `json:"record_version"`
+	}
+	if err := web.DecodeJSON(body, &req); err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	if req.RecordVersion == nil {
+		web.AbortWithError(c, web.Validation("record_version", "is required"))
+		return
+	}
+	d, _, err := h.svc.Approve(c.Request.Context(), web.Caller(c), key, ids[0], ids[1], req.SlotID, *req.RecordVersion)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, decisionJSON(d))
+}
+
+func (h *decisionHandlers) waiting(c *gin.Context) {
+	var bad []*errcode.FieldError
+	limit := web.ParseLimit(c, &bad)
+	after, err := web.DecodeCursor(c)
+	if err == nil {
+		err = web.Fields(bad...)
+	}
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	var from *sealing.WaitingItem
+	if after != nil {
+		from = &sealing.WaitingItem{TakenAt: after.At, SlotID: after.ID}
+	}
+	items, next, err := h.svc.WaitingOnMe(c.Request.Context(), web.Caller(c), from, limit)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	out := make([]gin.H, len(items))
+	for i, it := range items {
+		out[i] = gin.H{
+			"decision_id": it.DecisionID, "tender_id": it.TenderID, "tender_title": it.TenderTitle, "kind": it.Kind, "outcome": it.Outcome,
+			"taken_at": it.TakenAt.UTC().Format(time.RFC3339Nano), "accountable_user_id": it.AccountableID, "slot_id": it.SlotID,
+			"approver_role": it.ApproverRole, "department_id": it.DepartmentID, "role_level": it.RoleLevel, "estimated_value": it.EstimatedValue,
+			"estimated_value_currency": it.EstimatedValueCurrency, "deliverable_id": it.DeliverableID,
+			"approve_path": "/api/v1/tenders/" + it.TenderID.String() + "/decisions/" + it.DecisionID.String() + "/approvals",
+		}
+	}
+	cursor := ""
+	if next != nil {
+		cursor = web.EncodeCursor(next.TakenAt, next.SlotID)
+	}
+	c.JSON(http.StatusOK, gin.H{"items": out, "next_cursor": cursor})
+}
+
+func (h *decisionHandlers) waitingCount(c *gin.Context) {
+	n, err := h.svc.CountWaitingOnMe(c.Request.Context(), web.Caller(c))
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"waiting": n})
 }

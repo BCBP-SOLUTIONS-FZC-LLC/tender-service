@@ -41,6 +41,18 @@ type DecisionStore interface {
 	LatestRiskProfile(ctx context.Context, tenantID, tenderID uuid.UUID) (*sealing.RiskRef, error)
 	RiskProfile(ctx context.Context, tenantID, tenderID, id uuid.UUID) (sealing.RiskRef, error)
 	ApprovalLimits(ctx context.Context, tenantID uuid.UUID) ([]sealing.ApprovalLimit, error)
+	// DecisionForUpdate locks the decision row and reads it with its slots.
+	DecisionForUpdate(ctx context.Context, tenantID, id uuid.UUID) (sealing.Decision, error)
+	// FillSlot fills an open slot and reports false when it was already filled.
+	FillSlot(ctx context.Context, tenantID, decisionID uuid.UUID, slot sealing.Slot) (bool, error)
+	// SealAwaiting seals an awaiting decision with the seal.
+	SealAwaiting(ctx context.Context, tenantID, id uuid.UUID, seal sealing.Seal) error
+	// WaitingOnMe reads a page of the open slots the caller matches, oldest decision first; After is the last item of
+	// the previous page.
+	WaitingOnMe(ctx context.Context, tenantID uuid.UUID, roles []string, departments map[uuid.UUID]string, after *sealing.WaitingItem,
+		limit int) ([]sealing.WaitingItem, error)
+	// CountWaitingOnMe counts the open slots the caller matches on Tenders that are not restricted.
+	CountWaitingOnMe(ctx context.Context, tenantID uuid.UUID, roles []string, departments map[uuid.UUID]string) (int, error)
 	// CurrentValidityRequest reads the current validity extension request of the Tender, or nil.
 	CurrentValidityRequest(ctx context.Context, tenantID, tenderID uuid.UUID) (*sealing.ValidityRequest, error)
 }

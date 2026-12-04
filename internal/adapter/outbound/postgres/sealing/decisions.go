@@ -189,6 +189,112 @@ func (s *Store) CurrentValidityRequest(ctx context.Context, tenantID, tenderID u
 	return out, err
 }
 
+func (s *Store) DecisionForUpdate(ctx context.Context, tenantID, id uuid.UUID) (sealing.Decision, error) {
+	var out sealing.Decision
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		row, err := q.GetDecisionForUpdate(ctx, sqlcgen.GetDecisionForUpdateParams{TenantID: tenantID, ID: id})
+		if err != nil {
+			return err
+		}
+		withSlots, err := slotsOf(ctx, q, tenantID, []sqlcgen.DecisionRecord{row})
+		if err != nil {
+			return err
+		}
+		out = withSlots[0]
+		return nil
+	})
+	return out, err
+}
+
+func (s *Store) FillSlot(ctx context.Context, tenantID, decisionID uuid.UUID, slot sealing.Slot) (bool, error) {
+	warnings := slot.Warnings
+	if warnings == nil {
+		warnings = []string{}
+	}
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		_, err := q.FillDecisionApproval(ctx, sqlcgen.FillDecisionApprovalParams{
+			ApproverSubjectID: pg.UUID(slot.ApprovedBy), ApprovedAt: pg.Timestamp(slot.ApprovedAt), AuthTime: pg.Timestamp(slot.AuthTime),
+			Warnings: warnings, TenantID: tenantID, ID: slot.ID, DecisionID: decisionID,
+		})
+		return err
+	})
+	if errors.Is(err, sealing.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (s *Store) SealAwaiting(ctx context.Context, tenantID, id uuid.UUID, seal sealing.Seal) error {
+	version := seal.KeyVersion
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		_, err := q.SealAwaitingDecision(ctx, sqlcgen.SealAwaitingDecisionParams{
+			CanonicalHash: pg.Text(&seal.Hash), Seal: seal.Signature, SealKeyVersion: int4(&version), TimestampToken: seal.Token,
+			SealedAt: pg.Timestamp(&seal.SealedAt), TenantID: tenantID, ID: id,
+		})
+		return err
+	})
+}
+
+func callerDepartments(departments map[uuid.UUID]string) (json.RawMessage, error) {
+	type member struct {
+		DepartmentID uuid.UUID `json:"department_id"`
+		Level        string    `json:"level"`
+	}
+	list := make([]member, 0, len(departments))
+	for d, l := range departments {
+		list = append(list, member{DepartmentID: d, Level: l})
+	}
+	return json.Marshal(list)
+}
+
+func (s *Store) WaitingOnMe(ctx context.Context, tenantID uuid.UUID, roles []string, departments map[uuid.UUID]string,
+	after *sealing.WaitingItem, limit int,
+) ([]sealing.WaitingItem, error) {
+	depts, err := callerDepartments(departments)
+	if err != nil {
+		return nil, err
+	}
+	if roles == nil {
+		roles = []string{}
+	}
+	p := sqlcgen.ListDecisionsWaitingOnMeParams{TenantID: tenantID, Roles: roles, CallerDepartments: depts, PageSize: int32(limit)} //nolint:gosec // a page size
+	if after != nil {
+		p.CursorTakenAt, p.CursorSlotID = pg.Timestamp(&after.TakenAt), pg.UUID(&after.SlotID)
+	}
+	var out []sealing.WaitingItem
+	err = s.q(ctx, func(q *sqlcgen.Queries) error {
+		rows, err := q.ListDecisionsWaitingOnMe(ctx, p)
+		for _, r := range rows {
+			out = append(out, sealing.WaitingItem{
+				DecisionID: r.DecisionID, TenderID: r.TenderID, TenderTitle: r.TenderTitle, TenderRestricted: r.TenderRestricted,
+				Kind: sealing.DecisionKind(r.Kind), Outcome: r.Outcome, TakenAt: r.TakenAt, AccountableID: r.AccountableSubjectID, SlotID: r.SlotID,
+				ApproverRole: pg.FromText(r.ApproverRole), DepartmentID: pg.FromUUID(r.DepartmentID), RoleLevel: pg.FromText(r.RoleLevel),
+				EstimatedValue: pg.FromNumeric(r.EstimatedValue), EstimatedValueCurrency: pg.FromText(r.EstimatedValueCurrency),
+				DeliverableID: pg.FromUUID(r.DeliverableID),
+			})
+		}
+		return err
+	})
+	return out, err
+}
+
+func (s *Store) CountWaitingOnMe(ctx context.Context, tenantID uuid.UUID, roles []string, departments map[uuid.UUID]string) (int, error) {
+	depts, err := callerDepartments(departments)
+	if err != nil {
+		return 0, err
+	}
+	if roles == nil {
+		roles = []string{}
+	}
+	var n int64
+	err = s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		n, e = q.CountDecisionsWaitingOnMe(ctx, sqlcgen.CountDecisionsWaitingOnMeParams{TenantID: tenantID, Roles: roles, CallerDepartments: depts})
+		return e
+	})
+	return int(n), err
+}
+
 // slotsOf reads the slots of the decisions in one query and maps the rows.
 func slotsOf(ctx context.Context, q *sqlcgen.Queries, tenantID uuid.UUID, rows []sqlcgen.DecisionRecord) ([]sealing.Decision, error) {
 	ids := make([]uuid.UUID, len(rows))

@@ -10270,10 +10270,19 @@ components:
         kind:
           type: string
           enum:
+          - reject
           - bid
+          - no_bid
+          - withdraw
+          - eoi_response
+          - prequalification_pursuit
+          - strategy_approval
+          - vendor_selection
           - price
+          - validity_extension
+          - revised_offer
           - contract_acceptance
-          description: The kind of record.
+          description: The decision's kind. Any kind whose profile approval entries or approval limits make slots can wait.
         outcome:
           type: string
           description: The outcome the workflow step receives.

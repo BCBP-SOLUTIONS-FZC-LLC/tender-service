@@ -157,6 +157,21 @@ func (mr *MockDecisionStoreMockRecorder) CancelOnClose(ctx, tenantID, tenderID, 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CancelOnClose", reflect.TypeOf((*MockDecisionStore)(nil).CancelOnClose), ctx, tenantID, tenderID, at)
 }
 
+// CountWaitingOnMe mocks base method.
+func (m *MockDecisionStore) CountWaitingOnMe(ctx context.Context, tenantID uuid.UUID, roles []string, departments map[uuid.UUID]string) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CountWaitingOnMe", ctx, tenantID, roles, departments)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CountWaitingOnMe indicates an expected call of CountWaitingOnMe.
+func (mr *MockDecisionStoreMockRecorder) CountWaitingOnMe(ctx, tenantID, roles, departments any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CountWaitingOnMe", reflect.TypeOf((*MockDecisionStore)(nil).CountWaitingOnMe), ctx, tenantID, roles, departments)
+}
+
 // CurrentValidityRequest mocks base method.
 func (m *MockDecisionStore) CurrentValidityRequest(ctx context.Context, tenantID, tenderID uuid.UUID) (*sealing.ValidityRequest, error) {
 	m.ctrl.T.Helper()
@@ -187,6 +202,21 @@ func (mr *MockDecisionStoreMockRecorder) Decision(ctx, tenantID, id any) *gomock
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Decision", reflect.TypeOf((*MockDecisionStore)(nil).Decision), ctx, tenantID, id)
 }
 
+// DecisionForUpdate mocks base method.
+func (m *MockDecisionStore) DecisionForUpdate(ctx context.Context, tenantID, id uuid.UUID) (sealing.Decision, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DecisionForUpdate", ctx, tenantID, id)
+	ret0, _ := ret[0].(sealing.Decision)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DecisionForUpdate indicates an expected call of DecisionForUpdate.
+func (mr *MockDecisionStoreMockRecorder) DecisionForUpdate(ctx, tenantID, id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DecisionForUpdate", reflect.TypeOf((*MockDecisionStore)(nil).DecisionForUpdate), ctx, tenantID, id)
+}
+
 // Decisions mocks base method.
 func (m *MockDecisionStore) Decisions(ctx context.Context, tenantID, tenderID uuid.UUID, f sealing0.DecisionFilter) ([]sealing.Decision, error) {
 	m.ctrl.T.Helper()
@@ -200,6 +230,21 @@ func (m *MockDecisionStore) Decisions(ctx context.Context, tenantID, tenderID uu
 func (mr *MockDecisionStoreMockRecorder) Decisions(ctx, tenantID, tenderID, f any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Decisions", reflect.TypeOf((*MockDecisionStore)(nil).Decisions), ctx, tenantID, tenderID, f)
+}
+
+// FillSlot mocks base method.
+func (m *MockDecisionStore) FillSlot(ctx context.Context, tenantID, decisionID uuid.UUID, slot sealing.Slot) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FillSlot", ctx, tenantID, decisionID, slot)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FillSlot indicates an expected call of FillSlot.
+func (mr *MockDecisionStoreMockRecorder) FillSlot(ctx, tenantID, decisionID, slot any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FillSlot", reflect.TypeOf((*MockDecisionStore)(nil).FillSlot), ctx, tenantID, decisionID, slot)
 }
 
 // InsertDecision mocks base method.
@@ -260,4 +305,33 @@ func (m *MockDecisionStore) RiskProfile(ctx context.Context, tenantID, tenderID,
 func (mr *MockDecisionStoreMockRecorder) RiskProfile(ctx, tenantID, tenderID, id any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RiskProfile", reflect.TypeOf((*MockDecisionStore)(nil).RiskProfile), ctx, tenantID, tenderID, id)
+}
+
+// SealAwaiting mocks base method.
+func (m *MockDecisionStore) SealAwaiting(ctx context.Context, tenantID, id uuid.UUID, seal sealing.Seal) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SealAwaiting", ctx, tenantID, id, seal)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SealAwaiting indicates an expected call of SealAwaiting.
+func (mr *MockDecisionStoreMockRecorder) SealAwaiting(ctx, tenantID, id, seal any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SealAwaiting", reflect.TypeOf((*MockDecisionStore)(nil).SealAwaiting), ctx, tenantID, id, seal)
+}
+
+// WaitingOnMe mocks base method.
+func (m *MockDecisionStore) WaitingOnMe(ctx context.Context, tenantID uuid.UUID, roles []string, departments map[uuid.UUID]string, after *sealing.WaitingItem, limit int) ([]sealing.WaitingItem, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WaitingOnMe", ctx, tenantID, roles, departments, after, limit)
+	ret0, _ := ret[0].([]sealing.WaitingItem)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// WaitingOnMe indicates an expected call of WaitingOnMe.
+func (mr *MockDecisionStoreMockRecorder) WaitingOnMe(ctx, tenantID, roles, departments, after, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WaitingOnMe", reflect.TypeOf((*MockDecisionStore)(nil).WaitingOnMe), ctx, tenantID, roles, departments, after, limit)
 }

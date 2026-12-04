@@ -7,7 +7,7 @@
 | Document Type | Low-Level Design (LLD) |
 | Service | Tender Service (`tender-service`) |
 | Subsystem | Tender |
-| Version | 0.6 |
+| Version | 0.7 |
 | Date | 2026-12-04 |
 | Status | First draft for review |
 | Owner | Tender team |
@@ -15157,3 +15157,4 @@ Each item is an answer the design needs from another team, or Workflow Engine wo
 | 0.4 | 4 December 2026 | The Workflow Engine calls of the Stage retry job as the engine builds them (§7.1.0, §7.1.20, §8, §12, §16.1.1, §16.2.1, Appendix B). The job finds a Stage's instance with `GET /api/v1/internal/instances` by subject and business key, reads it, and pauses, resumes, cancels it and moves its base date on the internal instance routes, as the system caller with `tenant_id` in the query or body and no `x-tenant-id`. The engine records those actions with initiator `service`, and a `service` resume lifts only a `service` pause. A step's relative due date is a signed ISO 8601 duration from the base date. A `409 DUPLICATE_BUSINESS_KEY` start is resolved through the lookup, and a base-date move refused `409 INVALID_INSTANCE_STATE` is re-read on the next attempt. Open item B15 no longer lists the service-caller route, relative due dates or the base date. |
 | 0.5 | 4 December 2026 | The citation notice of a deleted or moved document version is the relayed event `TenderSectionSourceRemoved` (§6.2.3.17), enqueued in the deleting or moving transaction with the recipients of §6.2.3.1 (§7.2.5 step 6, §7.2.7 step 9). |
 | 0.6 | 4 December 2026 | The service is Go 1.27 (§1, §17). An artifact seal pins the current sealing key version, embeds its certificate chain read from the OpenBao KV path `SEALING_CHAIN_PATH_TEMPLATE`, and carries the approver's facts in the signature dictionary (§7.4.13 step 13, §16.16, §17.7). A signature link off the object-storage host answers `502 SIGNATURE_INTEGRITY_FAILED` and a failed image fetch `503 USER_PROFILE_UNAVAILABLE` (§16.5). Open item B7 adds the chain path and the certificate's document-signing key usage. |
+| 0.7 | 4 December 2026 | `WaitingDecision.kind` in the OpenAPI file lists every decision kind, because a profile approval entry can make a slot on any kind (§7.4.2 step 14, §7.4.8); it listed only the three kinds approval limits consult. |

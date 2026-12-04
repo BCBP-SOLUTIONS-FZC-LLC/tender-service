@@ -3,6 +3,7 @@ package sealing
 import (
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -59,4 +60,18 @@ func TestKindStates(t *testing.T) {
 			assert.Equal(t, want, AllowedIn(c.kind, s), "%s in %s (§7.4.2 step 9)", c.kind, s)
 		}
 	}
+}
+
+func TestSlotMatching(t *testing.T) {
+	dept := uuid.New()
+	role, reviewer := "board", "reviewer"
+	bySlot := Slot{ApproverRole: &role}
+	byDept := Slot{DepartmentID: &dept, RoleLevel: &reviewer}
+	assert.True(t, bySlot.Matches([]string{"tender_admin", "board"}, nil), "a role slot matches the role")
+	assert.False(t, bySlot.Matches([]string{"tender_admin"}, map[uuid.UUID]int{dept: 3}))
+	assert.True(t, byDept.Matches(nil, map[uuid.UUID]int{dept: 2}), "the named level")
+	assert.True(t, byDept.Matches(nil, map[uuid.UUID]int{dept: 3}), "a higher level (§7.4.6 step 6)")
+	assert.False(t, byDept.Matches(nil, map[uuid.UUID]int{dept: 1}), "a lower level")
+	assert.False(t, byDept.Matches([]string{"board"}, map[uuid.UUID]int{uuid.New(): 3}), "another department")
+	assert.False(t, Slot{}.Matches([]string{"board"}, nil), "a slot with neither")
 }

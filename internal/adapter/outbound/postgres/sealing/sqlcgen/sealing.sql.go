@@ -161,8 +161,9 @@ func (q *Queries) CountSealedRevisedOfferMakes(ctx context.Context, arg CountSea
 
 const fillDecisionApproval = `-- name: FillDecisionApproval :one
 UPDATE decision_approval
-SET approved_by_subject_id = $1, approved_at = $2, auth_time = $3
-WHERE tenant_id = $4 AND id = $5 AND decision_id = $6 AND approved_at IS NULL
+SET approved_by_subject_id = $1, approved_at = $2, auth_time = $3,
+    warnings = $4::text[]
+WHERE tenant_id = $5 AND id = $6 AND decision_id = $7 AND approved_at IS NULL
 RETURNING id, record_version
 `
 
@@ -170,6 +171,7 @@ type FillDecisionApprovalParams struct {
 	ApproverSubjectID pgtype.UUID        `db:"approver_subject_id"`
 	ApprovedAt        pgtype.Timestamptz `db:"approved_at"`
 	AuthTime          pgtype.Timestamptz `db:"auth_time"`
+	Warnings          []string           `db:"warnings"`
 	TenantID          uuid.UUID          `db:"tenant_id"`
 	ID                uuid.UUID          `db:"id"`
 	DecisionID        uuid.UUID          `db:"decision_id"`
@@ -186,6 +188,7 @@ func (q *Queries) FillDecisionApproval(ctx context.Context, arg FillDecisionAppr
 		arg.ApproverSubjectID,
 		arg.ApprovedAt,
 		arg.AuthTime,
+		arg.Warnings,
 		arg.TenantID,
 		arg.ID,
 		arg.DecisionID,

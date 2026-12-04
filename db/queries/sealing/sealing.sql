@@ -109,7 +109,8 @@ VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(decision_id), sqlc.narg(appr
 -- name: FillDecisionApproval :one
 -- Fills one open slot. No row comes back when the slot is already filled.
 UPDATE decision_approval
-SET approved_by_subject_id = sqlc.arg(approver_subject_id), approved_at = sqlc.arg(approved_at), auth_time = sqlc.arg(auth_time)
+SET approved_by_subject_id = sqlc.arg(approver_subject_id), approved_at = sqlc.arg(approved_at), auth_time = sqlc.arg(auth_time),
+    warnings = sqlc.arg(warnings)::text[]
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND decision_id = sqlc.arg(decision_id) AND approved_at IS NULL
 RETURNING id, record_version;
 

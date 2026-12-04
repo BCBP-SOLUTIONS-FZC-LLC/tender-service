@@ -53,6 +53,11 @@ func TestDecisionRouteRefusals(t *testing.T) {
 		{"get a malformed decision", call(h.get, http.MethodGet, "", "", false, tender, gin.Param{Key: "decision_id", Value: "x"}), "DECISION_NOT_FOUND"},
 		{"list with an unknown kind", call(h.list, http.MethodGet, "?kind=maybe", "", false, tender), "VALIDATION_FAILED"},
 		{"list with an unknown state", call(h.list, http.MethodGet, "?state=open", "", false, tender), "VALIDATION_FAILED"},
+		{"approve without a key", call(h.approve, http.MethodPost, "", `{"record_version":1}`, false, tender, decision), "IDEMPOTENCY_KEY_REQUIRED"},
+		{"approve without a version", call(h.approve, http.MethodPost, "", `{}`, true, tender, decision), "VALIDATION_FAILED"},
+		{"approve a malformed slot", call(h.approve, http.MethodPost, "", `{"slot_id":"x","record_version":1}`, true, tender, decision), "VALIDATION_FAILED"},
+		{"waiting with a bad cursor", call(h.waiting, http.MethodGet, "?cursor=@@", "", false), "INVALID_CURSOR"},
+		{"waiting with a bad limit", call(h.waiting, http.MethodGet, "?limit=0", "", false), "VALIDATION_FAILED"},
 		{"list with a bad cursor", call(h.list, http.MethodGet, "?cursor=@@", "", false, tender), "INVALID_CURSOR"},
 	}
 	for _, tt := range tests {
