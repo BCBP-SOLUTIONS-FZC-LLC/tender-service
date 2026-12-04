@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -60,9 +61,11 @@ func (h *sectionHandlers) saveDraft(c *gin.Context) {
 	var bad []*errcode.FieldError
 	if req.Text == nil {
 		bad = append(bad, &errcode.FieldError{Field: "text", Message: "is required"})
-	} else if fe := web.CheckText("text", *req.Text, draftMaxRunes); fe != nil {
-		web.AbortWithError(c, errcode.New(errcode.PayloadTooLarge, fe.Message))
+	} else if utf8.RuneCountInString(*req.Text) > draftMaxRunes {
+		web.AbortWithError(c, errcode.New(errcode.PayloadTooLarge, "text is longer than the draft bound"))
 		return
+	} else {
+		bad = append(bad, web.CheckText("text", *req.Text, draftMaxRunes))
 	}
 	if req.RecordVersion == nil || *req.RecordVersion < 0 {
 		bad = append(bad, &errcode.FieldError{Field: "record_version", Message: "is required"})
