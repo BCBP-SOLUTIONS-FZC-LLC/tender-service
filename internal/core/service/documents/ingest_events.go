@@ -1,0 +1,205 @@
+package documents
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+)
+
+const ingestConsumer = "llm_document"
+
+// IngestEvents applies ingestion's events to the document versions (§6.2.2.13, §7.2.12). Each method runs in
+// the inbox transaction. An event for a missing or purged version, or a move the table refuses, changes
+// nothing and returns no error, because a redelivery cannot make it apply.
+type IngestEvents struct {
+	tenders    portlc.TenderAccess
+	store      portdoc.IngestStore
+	evidence   port.EvidenceLog
+	outbox     port.Outbox
+	extraction portlc.ExtractionTrigger
+	metrics    port.Metrics
+	log        port.Logger
+	now        func() time.Time
+}
+
+func NewIngestEvents(tenders portlc.TenderAccess, store portdoc.IngestStore, log port.EvidenceLog, out port.Outbox,
+	extraction portlc.ExtractionTrigger, m port.Metrics, logger port.Logger,
+) *IngestEvents {
+	return &IngestEvents{tenders: tenders, store: store, evidence: log, outbox: out, extraction: extraction, metrics: m, log: logger, now: time.Now}
+}
+
+// Received stores ingestion's collection on the Tender once (§7.2.12 step 2).
+func (s *IngestEvents) Received(ctx context.Context, tenantID, versionID, collectionID uuid.UUID) error {
+	v, ok, err := s.version(ctx, tenantID, versionID, "DocumentReceived")
+	if err != nil || !ok || v.TenderID == nil {
+		return err
+	}
+	return s.tenders.SetCollection(ctx, tenantID, *v.TenderID, collectionID)
+}
+
+// Proposed reconciles a proposed role; a role a person set stays (§7.2.10 steps 5 and 6).
+func (s *IngestEvents) Proposed(ctx context.Context, tenantID, versionID uuid.UUID, role string, confidence float64) error {
+	v, ok, err := s.version(ctx, tenantID, versionID, "DocumentClassificationProposed")
+	if err != nil || !ok || v.RoleSource == documents.RolePerson || v.TenderID == nil {
+		return err
+	}
+	t, err := s.tenders.Lock(ctx, tenantID, *v.TenderID)
+	if err != nil {
+		return err
+	}
+	out, err := s.store.SetRoleByProposal(ctx, tenantID, versionID, role, confidence)
+	if errors.Is(err, documents.ErrNotFound) || (err == nil && out.Role == v.Role) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := s.append(ctx, out, documents.EntryRoleChanged, map[string]any{
+		"document_version_id": out.ID, "document_id": out.DocumentID, "document_role": out.Role,
+		"role_source": string(out.RoleSource), "role_version": out.RoleVersion,
+	}); err != nil {
+		return err
+	}
+	return s.outbox.Enqueue(ctx, port.Event{
+		Type: documents.EventDocumentClassified, TenantID: tenantID, OrderingKey: t.ID, Subject: t.ID.String(),
+		Payload: map[string]any{
+			"tender_id": t.ID, "document_id": out.DocumentID, "document_version_id": out.ID, "document_role": out.Role,
+			"role_source": string(out.RoleSource), "role_confidence": out.RoleConfidence, "role_version": out.RoleVersion,
+		},
+	})
+}
+
+// Indexed moves the version to Indexed, records the role number ingestion indexed, and asks for an extraction
+// on a live Tender (§7.2.12 step 3).
+func (s *IngestEvents) Indexed(ctx context.Context, tenantID, versionID uuid.UUID, roleVersion int, allowExtraction bool) error {
+	t, v, ok, err := s.move(ctx, tenantID, versionID, "DocumentIndexed", portdoc.IngestMove{To: documents.IngestIndexed})
+	if err != nil || !ok {
+		return err
+	}
+	if roleVersion > 0 {
+		if err := s.store.RaiseRoleReindexed(ctx, tenantID, versionID, roleVersion); err != nil {
+			return err
+		}
+	}
+	if err := s.announce(ctx, t, documents.EventDocumentIndexed, map[string]any{
+		"tender_id": t.ID, "document_id": v.DocumentID, "document_version_id": v.ID,
+	}); err != nil {
+		return err
+	}
+	if !allowExtraction || t.State.Closed() || s.extraction == nil {
+		return nil
+	}
+	return s.extraction.Ask(ctx, tenantID, t.ID)
+}
+
+// Quarantined moves the version to Quarantined with the reason, the stage and the failure count (§7.2.12 step 4).
+func (s *IngestEvents) Quarantined(ctx context.Context, tenantID, versionID uuid.UUID, reason, stage *string, failures int) error {
+	t, v, ok, err := s.move(ctx, tenantID, versionID, "DocumentQuarantined", portdoc.IngestMove{
+		To: documents.IngestQuarantined, Reason: reason, Stage: stage, Failures: &failures,
+	})
+	if err != nil || !ok {
+		return err
+	}
+	payload := map[string]any{
+		"tender_id": t.ID, "document_id": v.DocumentID, "document_version_id": v.ID, "failure_count": v.IngestFailures,
+	}
+	if reason != nil {
+		payload["reason"] = *reason
+	}
+	if stage != nil {
+		payload["stage"] = *stage
+	}
+	return s.announce(ctx, t, documents.EventDocumentQuarantined, payload)
+}
+
+// Purged records that ingestion removed a purged version's derived data; no row changes (§6.2.2.13).
+func (s *IngestEvents) Purged(_ context.Context, tenantID, versionID uuid.UUID) {
+	s.log.Info("ingestion purge acknowledged", map[string]any{
+		"consumer": ingestConsumer, "tenant_id": tenantID.String(), "document_version_id": versionID.String(),
+	})
+}
+
+// AllowExtraction is read before the transaction, for the extraction an indexed version asks for.
+func (s *IngestEvents) AllowExtraction(ctx context.Context, tenantID uuid.UUID) bool {
+	return s.extraction != nil && s.extraction.Allowed(ctx, tenantID)
+}
+
+// move locks the Tender, checks the move against document_ingest, applies it and appends DocumentIngestMoved.
+func (s *IngestEvents) move(ctx context.Context, tenantID, versionID uuid.UUID, eventType string, m portdoc.IngestMove,
+) (lifecycle.Tender, documents.Version, bool, error) {
+	v, ok, err := s.version(ctx, tenantID, versionID, eventType)
+	if err != nil || !ok || v.TenderID == nil {
+		return lifecycle.Tender{}, v, false, err
+	}
+	t, err := s.tenders.Lock(ctx, tenantID, *v.TenderID)
+	if err != nil {
+		return t, v, false, err
+	}
+	m.From = v.IngestState
+	allowed, err := s.store.IngestMoveAllowed(ctx, m.From, m.To)
+	if err != nil {
+		return t, v, false, err
+	}
+	if !allowed {
+		s.log.Warn("ingestion move refused by the move table", map[string]any{
+			"event_type": eventType, "document_version_id": versionID.String(), "from": string(m.From), "to": string(m.To),
+		})
+		return t, v, false, nil
+	}
+	out, err := s.store.MoveIngest(ctx, tenantID, versionID, m)
+	if errors.Is(err, documents.ErrNotFound) {
+		return t, v, false, nil
+	}
+	if err != nil {
+		return t, v, false, err
+	}
+	err = s.append(ctx, out, documents.EntryIngestMoved, map[string]any{
+		"document_version_id": out.ID, "from_state": string(m.From), "to_state": string(out.IngestState),
+	})
+	return t, out, err == nil, err
+}
+
+// version reads the version an event names. A missing version is counted and ignored; a purged one is ignored.
+func (s *IngestEvents) version(ctx context.Context, tenantID, versionID uuid.UUID, eventType string) (documents.Version, bool, error) {
+	v, err := s.store.Get(ctx, tenantID, versionID)
+	if errors.Is(err, documents.ErrNotFound) {
+		s.metrics.InboundUnmatched(eventType)
+		s.log.Warn("ingestion event for an unknown version", map[string]any{"event_type": eventType, "document_version_id": versionID.String()})
+		return v, false, nil
+	}
+	if err != nil {
+		return v, false, err
+	}
+	return v, v.PurgedAt == nil, nil
+}
+
+// announce enqueues an event with the Tender's working departments as recipients (§6.2.2).
+func (s *IngestEvents) announce(ctx context.Context, t lifecycle.Tender, eventType string, payload map[string]any) error {
+	working, err := s.tenders.WorkingDepartments(ctx, t.TenantID, t.ID)
+	if err != nil {
+		return err
+	}
+	recipients := make([]map[string]any, len(working))
+	for i, d := range working {
+		recipients[i] = map[string]any{"kind": "department", "id": d}
+	}
+	payload["recipients"] = recipients
+	return s.outbox.Enqueue(ctx, port.Event{Type: eventType, TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(), Payload: payload})
+}
+
+func (s *IngestEvents) append(ctx context.Context, v documents.Version, entry string, facts map[string]any) error {
+	_, err := s.evidence.Append(ctx, evidence.Draft{
+		ID: uuid.Must(uuid.NewV7()), TenantID: v.TenantID, ChainKey: *v.TenderID, OccurredAt: s.now(), EntryType: entry,
+		Actor: evidence.JobActor(ingestConsumer), Payload: facts,
+	})
+	return err
+}

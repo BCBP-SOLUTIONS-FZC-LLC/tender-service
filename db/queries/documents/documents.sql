@@ -339,3 +339,15 @@ RETURNING *;
 SELECT id FROM document_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND ingest_state = 'indexed' AND deleted_at IS NULL
 ORDER BY received_at DESC, id DESC;
+
+-- ---------- Ingestion events (§7.2.12) ----------
+
+-- name: IngestMoveAllowed :one
+-- Read before a move, so that a move with no row is acknowledged instead of failing the inbox transaction.
+SELECT EXISTS (SELECT 1 FROM state_transition WHERE machine = 'document_ingest'
+               AND from_state = sqlc.arg(from_state)::text AND to_state = sqlc.arg(to_state)::text) AS allowed;
+
+-- name: RaiseRoleReindexed :exec
+-- The role number ingestion last indexed. It never goes back.
+UPDATE document_version SET role_reindexed_version = GREATEST(role_reindexed_version, sqlc.arg(role_version)::int)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);

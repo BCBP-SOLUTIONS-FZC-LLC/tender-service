@@ -89,6 +89,20 @@ func (mr *MockTenderAccessMockRecorder) RequireTenderBDOrAdmin(ctx, id any) *gom
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RequireTenderBDOrAdmin", reflect.TypeOf((*MockTenderAccess)(nil).RequireTenderBDOrAdmin), ctx, id)
 }
 
+// SetCollection mocks base method.
+func (m *MockTenderAccess) SetCollection(ctx context.Context, tenantID, tenderID, collectionID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetCollection", ctx, tenantID, tenderID, collectionID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetCollection indicates an expected call of SetCollection.
+func (mr *MockTenderAccessMockRecorder) SetCollection(ctx, tenantID, tenderID, collectionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetCollection", reflect.TypeOf((*MockTenderAccess)(nil).SetCollection), ctx, tenantID, tenderID, collectionID)
+}
+
 // WorkingDepartments mocks base method.
 func (m *MockTenderAccess) WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error) {
 	m.ctrl.T.Helper()

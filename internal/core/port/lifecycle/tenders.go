@@ -18,6 +18,8 @@ type TenderAccess interface {
 	Lock(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle.Tender, error)
 	WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error)
 	RequireTenderBDOrAdmin(ctx context.Context, id identity.Identity) error
+	// SetCollection stores ingestion's collection id on the Tender once (§7.2.12 step 2).
+	SetCollection(ctx context.Context, tenantID, tenderID, collectionID uuid.UUID) error
 }
 
 // KeyDates copies a corrected Key Tender Information date onto a Tender the caller has locked (§7.2.16 step 8).

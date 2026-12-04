@@ -966,6 +966,26 @@ func (q *Queries) GetLatestKtiVersion(ctx context.Context, arg GetLatestKtiVersi
 	return i, err
 }
 
+const ingestMoveAllowed = `-- name: IngestMoveAllowed :one
+
+SELECT EXISTS (SELECT 1 FROM state_transition WHERE machine = 'document_ingest'
+               AND from_state = $1::text AND to_state = $2::text) AS allowed
+`
+
+type IngestMoveAllowedParams struct {
+	FromState string `db:"from_state"`
+	ToState   string `db:"to_state"`
+}
+
+// ---------- Ingestion events (§7.2.12) ----------
+// Read before a move, so that a move with no row is acknowledged instead of failing the inbox transaction.
+func (q *Queries) IngestMoveAllowed(ctx context.Context, arg IngestMoveAllowedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, ingestMoveAllowed, arg.FromState, arg.ToState)
+	var allowed bool
+	err := row.Scan(&allowed)
+	return allowed, err
+}
+
 const insertDocumentVersion = `-- name: InsertDocumentVersion :one
 
 INSERT INTO document_version (id, tenant_id, tender_id, handover_id, tenant_level, document_id, version_no, archive_version_id,
@@ -2053,6 +2073,23 @@ func (q *Queries) QuarantineStagingMismatch(ctx context.Context, arg QuarantineS
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const raiseRoleReindexed = `-- name: RaiseRoleReindexed :exec
+UPDATE document_version SET role_reindexed_version = GREATEST(role_reindexed_version, $1::int)
+WHERE tenant_id = $2 AND id = $3
+`
+
+type RaiseRoleReindexedParams struct {
+	RoleVersion int32     `db:"role_version"`
+	TenantID    uuid.UUID `db:"tenant_id"`
+	ID          uuid.UUID `db:"id"`
+}
+
+// The role number ingestion last indexed. It never goes back.
+func (q *Queries) RaiseRoleReindexed(ctx context.Context, arg RaiseRoleReindexedParams) error {
+	_, err := q.db.Exec(ctx, raiseRoleReindexed, arg.RoleVersion, arg.TenantID, arg.ID)
+	return err
 }
 
 const restoreVersion = `-- name: RestoreVersion :one

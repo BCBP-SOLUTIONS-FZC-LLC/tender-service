@@ -67,7 +67,8 @@ func consumerKeys(cfg *config.Config) []string {
 }
 
 // eventDelivery builds the outbox relay on the relay pool and the consumers on the inbox pool (§6.3, §8.4).
-func eventDelivery(cfg *config.Config, inboxPool, relayPool *pgcommon.Pool, cache port.Cache, m port.Metrics, log port.Logger,
+func eventDelivery(cfg *config.Config, inboxPool, relayPool *pgcommon.Pool, cache port.Cache, modules moduleHandlers, m port.Metrics,
+	log port.Logger,
 ) ([]func(context.Context) error, error) {
 	runner, err := relay(cfg, relayPool, log)
 	if err != nil {
@@ -77,7 +78,7 @@ func eventDelivery(cfg *config.Config, inboxPool, relayPool *pgcommon.Pool, cach
 	if err != nil {
 		return nil, err
 	}
-	runs, err := consumers(cfg, inbox, cache, handlers(), m, log)
+	runs, err := consumers(cfg, inbox, cache, handlers(modules), m, log)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +86,10 @@ func eventDelivery(cfg *config.Config, inboxPool, relayPool *pgcommon.Pool, cach
 }
 
 // handlers lists each consumer key's handlers by event type, in module order (§6.3.1, §6.3.2 step 6).
-func handlers() map[string]map[string][]consumer.Handler {
+// moduleHandlers are the handlers each module registers, keyed by consumer key.
+type moduleHandlers map[string]map[string][]consumer.Handler
+
+func handlers(modules moduleHandlers) map[string]map[string][]consumer.Handler {
 	entitlementKey := func(ev consumer.Event) []string {
 		if ev.TenantID == uuid.Nil {
 			return nil
@@ -98,10 +102,19 @@ func handlers() map[string]map[string][]consumer.Handler {
 		}
 		return []string{domainprofile.LatestKey(ev.TenantID)}
 	}
-	return map[string]map[string][]consumer.Handler{
+	out := map[string]map[string][]consumer.Handler{
 		"entitlements":       {"TenantEntitlementsChanged": {consumer.Invalidate(entitlementKey)}},
 		"domainprofile":      {"DomainProfilePublished": {consumer.Invalidate(profileKey)}},
 		"iam_serviceaccount": {"ServiceAccountRegistered": {consumer.Acknowledge()}},
 		"membership":         {"TenantStateChanged": {consumer.Invalidate(entitlementKey)}},
 	}
+	for key, byType := range modules {
+		if out[key] == nil {
+			out[key] = map[string][]consumer.Handler{}
+		}
+		for eventType, hs := range byType {
+			out[key][eventType] = append(out[key][eventType], hs...)
+		}
+	}
+	return out
 }

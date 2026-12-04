@@ -299,6 +299,20 @@ func (mr *MockStoreMockRecorder) RestrictedForRepublish(ctx, tenantID any) *gomo
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RestrictedForRepublish", reflect.TypeOf((*MockStore)(nil).RestrictedForRepublish), ctx, tenantID)
 }
 
+// SetCollection mocks base method.
+func (m *MockStore) SetCollection(ctx context.Context, tenantID, tenderID, collectionID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetCollection", ctx, tenantID, tenderID, collectionID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetCollection indicates an expected call of SetCollection.
+func (mr *MockStoreMockRecorder) SetCollection(ctx, tenantID, tenderID, collectionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetCollection", reflect.TypeOf((*MockStore)(nil).SetCollection), ctx, tenantID, tenderID, collectionID)
+}
+
 // SetKeyDates mocks base method.
 func (m *MockStore) SetKeyDates(ctx context.Context, t lifecycle.Tender) (lifecycle.Tender, error) {
 	m.ctrl.T.Helper()

@@ -36,3 +36,7 @@ func (g Gate) WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.UU
 func (g Gate) RequireTenderBDOrAdmin(ctx context.Context, id identity.Identity) error {
 	return g.t.access.RequireTenderBDOrAdmin(ctx, id)
 }
+
+func (g Gate) SetCollection(ctx context.Context, tenantID, tenderID, collectionID uuid.UUID) error {
+	return g.t.store.SetCollection(ctx, tenantID, tenderID, collectionID)
+}

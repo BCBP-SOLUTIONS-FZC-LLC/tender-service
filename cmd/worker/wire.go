@@ -8,6 +8,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/engine"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/extraction"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/consumer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/job"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
@@ -39,4 +40,13 @@ func loops(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache p
 		job.NewLoop("document_encryption", encryption.RunOnce, r.LoopInterval, r.LoopPassBudget, log).WithMetrics(m),
 		job.NewLoop("extraction", extractions.RunOnce, r.LoopInterval, r.LoopPassBudget, log).WithMetrics(m),
 	}, nil
+}
+
+// moduleEventHandlers builds the modules' inbound handlers; their stores write through the inbox transaction.
+func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, m port.Metrics, log port.Logger) moduleHandlers {
+	lcStore := pglc.NewStore(pool)
+	trigger := svclc.NewExtractionTrigger(lcStore, extraction.Entitlements(cfg, cache), cfg.Rules.ExtractionCoalesceWindow)
+	ingest := svcdoc.NewIngestEvents(svclc.NewLockGate(lcStore), pgdoc.NewStore(pool), pgevidence.NewLog().WithMetrics(m),
+		postgres.NewOutbox(), trigger, m, log)
+	return moduleHandlers{"llm_document": consumer.IngestHandlers(ingest)}
 }
