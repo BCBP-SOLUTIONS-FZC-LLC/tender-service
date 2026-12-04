@@ -36,6 +36,7 @@ var Events = []string{
 	EventLapsed,
 	EventReceived,
 	EventRestricted,
+	EventPurged,
 	EventResumed,
 	EventStageStartFailed,
 	EventWithdrawn,

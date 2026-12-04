@@ -1,0 +1,244 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+)
+
+// purgeObjects records the deletes of the purge and answers the keys a test names as kept under their lock or as failing.
+type purgeObjects struct {
+	mu     sync.Mutex
+	docs   []string
+	sealed []string
+	keep   map[string]bool
+	fail   map[string]bool
+}
+
+func (o *purgeObjects) DeleteDocumentObject(_ context.Context, key string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.fail[key] {
+		return errors.New("object store unavailable")
+	}
+	o.docs = append(o.docs, key)
+	return nil
+}
+
+func (o *purgeObjects) DeleteSealedObject(_ context.Context, key string) (bool, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.sealed = append(o.sealed, key)
+	return o.keep[key], nil
+}
+
+func (o *purgeObjects) has(key string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Contains(o.docs, key) || slices.Contains(o.sealed, key)
+}
+
+// tenderRows counts the rows a Tender has in the tables the purge removes.
+func tenderRows(t *testing.T, db *pgx.Conn, tender uuid.UUID) map[string]int {
+	t.Helper()
+	queries := map[string]string{
+		"tender":           `SELECT count(*) FROM tender WHERE id = $1`,
+		"stage":            `SELECT count(*) FROM stage WHERE tender_id = $1`,
+		"deliverable":      `SELECT count(*) FROM deliverable WHERE tender_id = $1`,
+		"section":          `SELECT count(*) FROM section WHERE tender_id = $1`,
+		"content_version":  `SELECT count(*) FROM content_version WHERE section_id IN (SELECT id FROM section WHERE tender_id = $1)`,
+		"comment":          `SELECT count(*) FROM comment WHERE section_id IN (SELECT id FROM section WHERE tender_id = $1)`,
+		"review_outcome":   `SELECT count(*) FROM review_outcome WHERE section_id IN (SELECT id FROM section WHERE tender_id = $1)`,
+		"document_version": `SELECT count(*) FROM document_version WHERE tender_id = $1`,
+		"submission":       `SELECT count(*) FROM submission_record WHERE tender_id = $1`,
+		"risk_profile":     `SELECT count(*) FROM risk_profile WHERE tender_id = $1`,
+		"kti_version":      `SELECT count(*) FROM kti_version WHERE tender_id = $1`,
+		"handover":         `SELECT count(*) FROM handover WHERE tender_id = $1 OR matched_tender_id = $1`,
+		"privacy_request":  `SELECT count(*) FROM privacy_request WHERE tender_id = $1`,
+		"evidence_log":     `SELECT count(*) FROM evidence_log WHERE chain_key = $1`,
+		"chain_head":       `SELECT count(*) FROM chain_head WHERE chain_key = $1`,
+	}
+	out := map[string]int{}
+	for name, q := range queries {
+		var n int
+		require.NoError(t, db.QueryRow(context.Background(), q, tender).Scan(&n), name)
+		out[name] = n
+	}
+	return out
+}
+
+func purgeJob(t *testing.T, objects *purgeObjects, batch int) *svclc.Retention {
+	t.Helper()
+	pool := tenantPool(t, postgres.RolePurge)
+	store := pglc.NewStore(pool)
+	return svclc.NewRetention(postgres.NewTransactor(pool), store, objects, pgevidence.NewLog(), postgres.NewOutbox(), nopLog{}, batch)
+}
+
+func TestRetentionPurgeJob(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+
+	// A Tender with rows in every module's tables, including the cycles of Sections, content versions and
+	// comments, a duplicate document version, a handover's document and an erasure request that names a version.
+	e := newReviewEnv(t)
+	scope, version := e.prepared(t)
+	e.engine.afterDefer = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	_, _, err := e.outcome(e.reviewer, "return", scope, version, authoring.TierReview, false)
+	require.NoError(t, err)
+	tenant, old := e.id.TenantID, e.tender
+	docA, docB := insertDocumentVersion(t, tenant, old), insertDocumentVersion(t, tenant, old)
+	_, err = db.Exec(ctx, `UPDATE document_version SET duplicate_of_id = $2 WHERE id = $1`, docB, docA)
+	require.NoError(t, err)
+	handover, handed := uuid.New(), uuid.New()
+	_, err = db.Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)
+		VALUES ($1, $2, $3, now(), now() + interval '1 day', 'p')`, handover, tenant, "m-"+handover.String())
+	require.NoError(t, err)
+	_, err = db.Exec(ctx, `UPDATE handover SET state = 'attached', decided_at = now(), decided_by_subject_id = $2, matched_tender_id = $3,
+		tender_id = $3 WHERE id = $1`, handover, uuid.New(), old)
+	require.NoError(t, err)
+	_, err = db.Exec(ctx, `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key, content_hash, size_bytes,
+		media_type, received_at, document_role, role_source, role_confidence)
+		VALUES ($1, $2, $3, $4, 1, $5, $6, 4, 'application/pdf', now(), 'unknown', 'claim', 0)`,
+		handed, tenant, handover, uuid.New(), "handover-"+handed.String(), handed.String())
+	require.NoError(t, err)
+	_, err = db.Exec(ctx, `INSERT INTO privacy_request (id, tenant_id, kind, subject_kind, tender_id, document_version_id, legal_determination_ref,
+		basis, reference, requested_by_subject_id) VALUES ($1, $2, 'erasure', 'document_version', $3, $4, 'ref', 'legal_instruction', 'r', $5)`,
+		uuid.New(), tenant, old, docA, uuid.New())
+	require.NoError(t, err)
+	insertRiskProfile(t, tenant, old, "1")
+	var contentKey, objKey string
+	require.NoError(t, db.QueryRow(ctx, `SELECT object_key FROM content_version WHERE id = $1`, version).Scan(&contentKey))
+	require.NoError(t, db.QueryRow(ctx, `SELECT object_key FROM document_version WHERE id = $1`, docA).Scan(&objKey))
+	sealedKey := "tenants/" + tenant.String() + "/artifacts/" + uuid.NewString() + "/sealed.pdf"
+	_, err = db.Exec(ctx, `INSERT INTO submission_record (id, tenant_id, tender_id, kind, channel, sent_at, issued_by_subject_id,
+		sealed_object_key, sealed_hash, seal_key_version, sealed_at) VALUES ($1, $2, $3, 'clarification', 'email', now(), $4, $5, 'h', 1, now())`,
+		uuid.New(), tenant, old, uuid.New(), sealedKey)
+	require.NoError(t, err)
+
+	terminal := func(id uuid.UUID, interval string) {
+		_, err := db.Exec(ctx, `UPDATE tender SET state = 'withdrawn' WHERE id = $1`, id)
+		require.NoError(t, err)
+		_, err = db.Exec(ctx, `UPDATE tender SET terminal_at = now() - $2::interval WHERE id = $1`, id, interval)
+		require.NoError(t, err)
+	}
+	terminal(old, "10 years")
+	recent := seedTender(t, db, tenant, "assessing", nil)
+	terminal(recent, "3 years")
+	running := seedTender(t, db, tenant, "active", nil)
+	short := uuid.New()
+	_, err = db.Exec(ctx, `INSERT INTO tenant_settings (tenant_id, record_retention_years) VALUES ($1, 1)`, short)
+	require.NoError(t, err)
+	shortOld, shortNew := seedTender(t, db, short, "assessing", nil), seedTender(t, db, short, "assessing", nil)
+	terminal(shortOld, "2 years")
+	terminal(shortNew, "6 months")
+	older := seedTender(t, db, tenant, "assessing", nil)
+	terminal(older, "9 years")
+
+	before := tenderRows(t, db, old)
+	for _, table := range []string{"tender", "stage", "deliverable", "section", "content_version", "comment", "review_outcome", "document_version",
+		"submission", "risk_profile", "kti_version", "handover", "privacy_request", "evidence_log", "chain_head"} {
+		assert.Positive(t, before[table], "the seed holds a %s row", table)
+	}
+
+	objects := &purgeObjects{keep: map[string]bool{sealedKey: true}, fail: map[string]bool{objKey: true}}
+	job := purgeJob(t, objects, 1)
+	n, err := job.RunOnce(ctx)
+	require.Error(t, err, "a failed object delete is reported")
+	assert.Zero(t, n)
+	assert.Equal(t, 1, tenderRows(t, db, old)["tender"], "the Tender stays for the next run, with its rows")
+
+	delete(objects.fail, objKey)
+	for _, step := range []struct {
+		purged uuid.UUID
+		others []uuid.UUID
+	}{{old, []uuid.UUID{older, shortOld}}, {older, []uuid.UUID{shortOld}}, {shortOld, nil}} {
+		n, err = job.RunOnce(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, 1, n, "the batch is one Tender, the oldest terminal one first")
+		assert.Zero(t, tenderRows(t, db, step.purged)["tender"])
+		for _, id := range step.others {
+			assert.Equal(t, 1, tenderRows(t, db, id)["tender"])
+		}
+	}
+	for table, n := range tenderRows(t, db, old) {
+		assert.Zero(t, n, "%s rows of a purged Tender", table)
+	}
+	assert.Equal(t, 1, tenderRows(t, db, shortNew)["tender"])
+	assert.Equal(t, 1, tenderRows(t, db, recent)["tender"], "inside the default 7 years")
+	assert.Equal(t, 1, tenderRows(t, db, running)["tender"], "a Tender with no terminal_at is never purged")
+
+	for _, key := range []string{contentKey, objKey, "handover-" + handed.String()} {
+		assert.True(t, objects.has(key), "object %s is deleted", key)
+	}
+	assert.True(t, objects.has(sealedKey), "a sealed object is offered for deletion; the store keeps it under its lock")
+
+	var counts map[string]any
+	require.NoError(t, db.QueryRow(ctx, `SELECT payload -> 'counts' FROM evidence_log
+		WHERE chain_key = $1 AND entry_type = 'TenderPurged' AND payload ->> 'tender_id' = $2`, tenant, old.String()).Scan(&counts))
+	assert.EqualValues(t, 1, counts["tender"], "the entry holds the counts removed")
+	assert.EqualValues(t, before["document_version"]+1, counts["document_version"], "the Tender's versions and the handover's")
+	var published int
+	require.NoError(t, db.QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderPurged'`,
+		old.String()).Scan(&published))
+	assert.Equal(t, 1, published, "the event is ordered by the Tender id")
+
+	again, err := job.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, again, "a purged Tender matches no row")
+	var entries int
+	require.NoError(t, db.QueryRow(ctx, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'TenderPurged'
+		AND payload ->> 'tender_id' = $2`, tenant, old.String()).Scan(&entries))
+	assert.Equal(t, 1, entries, "TenderPurged in the tenant chain, once")
+
+	t.Run("the delete order follows the foreign keys", func(t *testing.T) {
+		order := map[string]int{}
+		for i, table := range pglc.PurgeTables() {
+			order[table] = i
+		}
+		rows, err := db.Query(ctx, `SELECT c.conrelid::regclass::text, c.confrelid::regclass::text, c.condeferrable
+			FROM pg_constraint c WHERE c.contype = 'f' AND c.connamespace = 'public'::regnamespace`)
+		require.NoError(t, err)
+		defer rows.Close()
+		for rows.Next() {
+			var child, parent string
+			var deferrable bool
+			require.NoError(t, rows.Scan(&child, &parent, &deferrable))
+			ci, childPurged := order[child]
+			pi, parentPurged := order[parent]
+			switch {
+			case parentPurged && !childPurged:
+				t.Errorf("%s names %s, which the purge deletes, and the purge does not delete %s", child, parent, child)
+			case parentPurged && childPurged && child != parent && !deferrable:
+				assert.Less(t, ci, pi, "%s names %s and goes first", child, parent)
+			}
+		}
+		require.NoError(t, rows.Err())
+
+		tables, err := db.Query(ctx, `SELECT table_name FROM information_schema.columns
+			WHERE table_schema = 'public' AND column_name = 'tender_id' ORDER BY table_name`)
+		require.NoError(t, err)
+		defer tables.Close()
+		for tables.Next() {
+			var name string
+			require.NoError(t, tables.Scan(&name))
+			assert.Contains(t, order, name, "%s holds a tender_id and is purged with its Tender", name)
+		}
+		require.NoError(t, tables.Err())
+	})
+}

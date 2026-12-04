@@ -43,7 +43,7 @@ var jobs = map[string]Job{
 	"chain_verification_full":   {Phase: 1},
 	"tenant_checkpoint":         {Phase: 1},
 	"document_purge":            {Phase: 1, Run: documentPurge},
-	"retention_purge":           {Phase: 1},
+	"retention_purge":           {Phase: 1, Run: retentionPurge},
 	"pruning":                   {Phase: 1, Run: pruning},
 	"partition_maintenance":     {Phase: 1},
 	"restore_reconciliation":    {Phase: 1},

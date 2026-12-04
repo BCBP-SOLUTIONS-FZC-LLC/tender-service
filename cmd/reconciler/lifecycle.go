@@ -5,8 +5,10 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -45,5 +47,25 @@ func deadlineDaily(ctx context.Context, cfg *config.Config, _ port.Metrics, log 
 	n, err := svclc.NewProposals(postgres.NewTransactor(pool), pglc.NewStore(pool), postgres.NewOutbox(), log,
 		int(cfg.Database.ReconcilerBatch)).RunOnce(ctx)
 	log.Info("deadline_daily finished", map[string]any{"job": "deadline_daily", "proposals": n})
+	return n, err
+}
+
+// retentionPurge removes the Tenders whose record retention has ended, with their objects, under the retention purge
+// role (§19.2). The replica bucket is not configured and its objects follow the bucket's own replication.
+func retentionPurge(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
+	pool, err := postgres.Open(ctx, postgres.PoolSpec{
+		Name: "purge", URLFile: cfg.Database.PurgeURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RolePurge,
+	}, cfg.Database, log)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = pool.DrainAndClose(context.Background()) }()
+	objects, err := storage.Retention(ctx, cfg)
+	if err != nil {
+		return 0, err
+	}
+	n, err := svclc.NewRetention(postgres.NewTransactor(pool), pglc.NewStore(pool), objects, pgevidence.NewLog().WithMetrics(m),
+		postgres.NewOutbox(), log, int(cfg.Database.ReconcilerBatch)).RunOnce(ctx)
+	log.Info("retention purge finished", map[string]any{"job": "retention_purge", "purged": n})
 	return n, err
 }
