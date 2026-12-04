@@ -11,6 +11,7 @@ import (
 	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring/sqlcgen"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 )
 
 func (s *Store) Draft(ctx context.Context, tenantID, sectionID uuid.UUID) (authoring.Draft, error) {
@@ -197,6 +198,52 @@ func (s *Store) PendingReview(ctx context.Context, tenantID, deliverableID, exce
 		return e
 	})
 	return int(n), err
+}
+
+func (s *Store) Comments(ctx context.Context, tenantID, sectionID uuid.UUID, f portauth.CommentFilter) ([]authoring.Comment, error) {
+	p := sqlcgen.ListCommentsParams{TenantID: tenantID, SectionID: sectionID, AfterID: f.After, ContentVersionID: pg.UUID(f.ContentVersionID),
+		PageSize: int32(f.Limit)} //nolint:gosec // bounded by the route
+	if f.Resolved != nil {
+		p.Resolved = pgtype.Bool{Bool: *f.Resolved, Valid: true}
+	}
+	var rows []sqlcgen.Comment
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ListComments(ctx, p)
+		return e
+	})
+	return mapAll(rows, comment), err
+}
+
+func (s *Store) Comment(ctx context.Context, tenantID, sectionID, commentID uuid.UUID) (authoring.Comment, error) {
+	var row sqlcgen.Comment
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.GetComment(ctx, sqlcgen.GetCommentParams{TenantID: tenantID, SectionID: sectionID, CommentID: commentID})
+		return e
+	})
+	return comment(row), err
+}
+
+func (s *Store) ResolveComment(ctx context.Context, c authoring.Comment, by uuid.UUID) (authoring.Comment, error) {
+	var row sqlcgen.Comment
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.ResolveComment(ctx, sqlcgen.ResolveCommentParams{ResolvedBySubjectID: pg.UUID(&by), TenantID: c.TenantID, CommentID: c.ID,
+			RecordVersion: c.RecordVersion})
+		return e
+	})
+	return comment(row), err
+}
+
+func (s *Store) ReopenComment(ctx context.Context, c authoring.Comment) (authoring.Comment, error) {
+	var row sqlcgen.Comment
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.ReopenComment(ctx, sqlcgen.ReopenCommentParams{TenantID: c.TenantID, CommentID: c.ID, RecordVersion: c.RecordVersion})
+		return e
+	})
+	return comment(row), err
 }
 
 func comment(r sqlcgen.Comment) authoring.Comment {

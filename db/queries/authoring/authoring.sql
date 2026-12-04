@@ -349,15 +349,11 @@ VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(section_id), sqlc.arg(conten
 RETURNING *;
 
 -- name: GetComment :one
-SELECT id, section_id, content_version_id, parent_comment_id, review_outcome_id, author_subject_id, system_authored,
-       resolved_by_subject_id, resolved_at, protected, record_version, created_at, updated_at
-FROM comment
+SELECT * FROM comment
 WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = sqlc.arg(section_id) AND id = sqlc.arg(comment_id);
 
 -- name: ListComments :many
-SELECT id, section_id, content_version_id, parent_comment_id, review_outcome_id, author_subject_id, system_authored,
-       resolved_by_subject_id, resolved_at, protected, record_version, created_at
-FROM comment
+SELECT * FROM comment
 WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = sqlc.arg(section_id)
   AND id > sqlc.arg(after_id)::uuid
   AND (sqlc.narg(content_version_id)::uuid IS NULL OR content_version_id = sqlc.narg(content_version_id)::uuid)
@@ -375,13 +371,13 @@ ORDER BY id;
 UPDATE comment
 SET resolved_by_subject_id = sqlc.arg(resolved_by_subject_id), resolved_at = now()
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(comment_id) AND record_version = sqlc.arg(record_version) AND resolved_at IS NULL
-RETURNING id, resolved_by_subject_id, resolved_at, record_version;
+RETURNING *;
 
 -- name: ReopenComment :one
 UPDATE comment
 SET resolved_by_subject_id = NULL, resolved_at = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(comment_id) AND record_version = sqlc.arg(record_version) AND resolved_at IS NOT NULL
-RETURNING id, record_version;
+RETURNING *;
 
 -- name: CountOpenCommentsBySection :many
 SELECT section_id, count(*)::int AS open_comments

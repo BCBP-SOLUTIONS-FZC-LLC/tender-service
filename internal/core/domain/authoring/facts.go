@@ -17,6 +17,8 @@ const (
 	EntryGapClosed          = "GapClosed"
 	EntryReviewRecorded     = "ReviewRecorded"
 	EntryCommentAdded       = "CommentAdded"
+	EntryCommentResolved    = "CommentResolved"
+	EntryCommentReopened    = "CommentReopened"
 )
 
 // Causes of DeliverableMoved (§7.3.27).

@@ -1106,9 +1106,7 @@ func (q *Queries) GetClarificationItem(ctx context.Context, arg GetClarification
 }
 
 const getComment = `-- name: GetComment :one
-SELECT id, section_id, content_version_id, parent_comment_id, review_outcome_id, author_subject_id, system_authored,
-       resolved_by_subject_id, resolved_at, protected, record_version, created_at, updated_at
-FROM comment
+SELECT id, tenant_id, section_id, content_version_id, parent_comment_id, review_outcome_id, author_subject_id, system_authored, resolved_by_subject_id, resolved_at, protected, record_version, created_at, updated_at FROM comment
 WHERE tenant_id = $1 AND section_id = $2 AND id = $3
 `
 
@@ -1118,27 +1116,12 @@ type GetCommentParams struct {
 	CommentID uuid.UUID `db:"comment_id"`
 }
 
-type GetCommentRow struct {
-	ID                  uuid.UUID          `db:"id"`
-	SectionID           uuid.UUID          `db:"section_id"`
-	ContentVersionID    uuid.UUID          `db:"content_version_id"`
-	ParentCommentID     pgtype.UUID        `db:"parent_comment_id"`
-	ReviewOutcomeID     pgtype.UUID        `db:"review_outcome_id"`
-	AuthorSubjectID     uuid.UUID          `db:"author_subject_id"`
-	SystemAuthored      bool               `db:"system_authored"`
-	ResolvedBySubjectID pgtype.UUID        `db:"resolved_by_subject_id"`
-	ResolvedAt          pgtype.Timestamptz `db:"resolved_at"`
-	Protected           string             `db:"protected"`
-	RecordVersion       int64              `db:"record_version"`
-	CreatedAt           time.Time          `db:"created_at"`
-	UpdatedAt           time.Time          `db:"updated_at"`
-}
-
-func (q *Queries) GetComment(ctx context.Context, arg GetCommentParams) (GetCommentRow, error) {
+func (q *Queries) GetComment(ctx context.Context, arg GetCommentParams) (Comment, error) {
 	row := q.db.QueryRow(ctx, getComment, arg.TenantID, arg.SectionID, arg.CommentID)
-	var i GetCommentRow
+	var i Comment
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
 		&i.SectionID,
 		&i.ContentVersionID,
 		&i.ParentCommentID,
@@ -2619,9 +2602,7 @@ func (q *Queries) ListClarificationItems(ctx context.Context, arg ListClarificat
 }
 
 const listComments = `-- name: ListComments :many
-SELECT id, section_id, content_version_id, parent_comment_id, review_outcome_id, author_subject_id, system_authored,
-       resolved_by_subject_id, resolved_at, protected, record_version, created_at
-FROM comment
+SELECT id, tenant_id, section_id, content_version_id, parent_comment_id, review_outcome_id, author_subject_id, system_authored, resolved_by_subject_id, resolved_at, protected, record_version, created_at, updated_at FROM comment
 WHERE tenant_id = $1 AND section_id = $2
   AND id > $3::uuid
   AND ($4::uuid IS NULL OR content_version_id = $4::uuid)
@@ -2639,22 +2620,7 @@ type ListCommentsParams struct {
 	PageSize         int32       `db:"page_size"`
 }
 
-type ListCommentsRow struct {
-	ID                  uuid.UUID          `db:"id"`
-	SectionID           uuid.UUID          `db:"section_id"`
-	ContentVersionID    uuid.UUID          `db:"content_version_id"`
-	ParentCommentID     pgtype.UUID        `db:"parent_comment_id"`
-	ReviewOutcomeID     pgtype.UUID        `db:"review_outcome_id"`
-	AuthorSubjectID     uuid.UUID          `db:"author_subject_id"`
-	SystemAuthored      bool               `db:"system_authored"`
-	ResolvedBySubjectID pgtype.UUID        `db:"resolved_by_subject_id"`
-	ResolvedAt          pgtype.Timestamptz `db:"resolved_at"`
-	Protected           string             `db:"protected"`
-	RecordVersion       int64              `db:"record_version"`
-	CreatedAt           time.Time          `db:"created_at"`
-}
-
-func (q *Queries) ListComments(ctx context.Context, arg ListCommentsParams) ([]ListCommentsRow, error) {
+func (q *Queries) ListComments(ctx context.Context, arg ListCommentsParams) ([]Comment, error) {
 	rows, err := q.db.Query(ctx, listComments,
 		arg.TenantID,
 		arg.SectionID,
@@ -2667,11 +2633,12 @@ func (q *Queries) ListComments(ctx context.Context, arg ListCommentsParams) ([]L
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListCommentsRow{}
+	items := []Comment{}
 	for rows.Next() {
-		var i ListCommentsRow
+		var i Comment
 		if err := rows.Scan(
 			&i.ID,
+			&i.TenantID,
 			&i.SectionID,
 			&i.ContentVersionID,
 			&i.ParentCommentID,
@@ -2683,6 +2650,7 @@ func (q *Queries) ListComments(ctx context.Context, arg ListCommentsParams) ([]L
 			&i.Protected,
 			&i.RecordVersion,
 			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -4687,7 +4655,7 @@ const reopenComment = `-- name: ReopenComment :one
 UPDATE comment
 SET resolved_by_subject_id = NULL, resolved_at = NULL
 WHERE tenant_id = $1 AND id = $2 AND record_version = $3 AND resolved_at IS NOT NULL
-RETURNING id, record_version
+RETURNING id, tenant_id, section_id, content_version_id, parent_comment_id, review_outcome_id, author_subject_id, system_authored, resolved_by_subject_id, resolved_at, protected, record_version, created_at, updated_at
 `
 
 type ReopenCommentParams struct {
@@ -4696,15 +4664,25 @@ type ReopenCommentParams struct {
 	RecordVersion int64     `db:"record_version"`
 }
 
-type ReopenCommentRow struct {
-	ID            uuid.UUID `db:"id"`
-	RecordVersion int64     `db:"record_version"`
-}
-
-func (q *Queries) ReopenComment(ctx context.Context, arg ReopenCommentParams) (ReopenCommentRow, error) {
+func (q *Queries) ReopenComment(ctx context.Context, arg ReopenCommentParams) (Comment, error) {
 	row := q.db.QueryRow(ctx, reopenComment, arg.TenantID, arg.CommentID, arg.RecordVersion)
-	var i ReopenCommentRow
-	err := row.Scan(&i.ID, &i.RecordVersion)
+	var i Comment
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.SectionID,
+		&i.ContentVersionID,
+		&i.ParentCommentID,
+		&i.ReviewOutcomeID,
+		&i.AuthorSubjectID,
+		&i.SystemAuthored,
+		&i.ResolvedBySubjectID,
+		&i.ResolvedAt,
+		&i.Protected,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 
@@ -4738,7 +4716,7 @@ const resolveComment = `-- name: ResolveComment :one
 UPDATE comment
 SET resolved_by_subject_id = $1, resolved_at = now()
 WHERE tenant_id = $2 AND id = $3 AND record_version = $4 AND resolved_at IS NULL
-RETURNING id, resolved_by_subject_id, resolved_at, record_version
+RETURNING id, tenant_id, section_id, content_version_id, parent_comment_id, review_outcome_id, author_subject_id, system_authored, resolved_by_subject_id, resolved_at, protected, record_version, created_at, updated_at
 `
 
 type ResolveCommentParams struct {
@@ -4748,26 +4726,29 @@ type ResolveCommentParams struct {
 	RecordVersion       int64       `db:"record_version"`
 }
 
-type ResolveCommentRow struct {
-	ID                  uuid.UUID          `db:"id"`
-	ResolvedBySubjectID pgtype.UUID        `db:"resolved_by_subject_id"`
-	ResolvedAt          pgtype.Timestamptz `db:"resolved_at"`
-	RecordVersion       int64              `db:"record_version"`
-}
-
-func (q *Queries) ResolveComment(ctx context.Context, arg ResolveCommentParams) (ResolveCommentRow, error) {
+func (q *Queries) ResolveComment(ctx context.Context, arg ResolveCommentParams) (Comment, error) {
 	row := q.db.QueryRow(ctx, resolveComment,
 		arg.ResolvedBySubjectID,
 		arg.TenantID,
 		arg.CommentID,
 		arg.RecordVersion,
 	)
-	var i ResolveCommentRow
+	var i Comment
 	err := row.Scan(
 		&i.ID,
+		&i.TenantID,
+		&i.SectionID,
+		&i.ContentVersionID,
+		&i.ParentCommentID,
+		&i.ReviewOutcomeID,
+		&i.AuthorSubjectID,
+		&i.SystemAuthored,
 		&i.ResolvedBySubjectID,
 		&i.ResolvedAt,
+		&i.Protected,
 		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }

@@ -23,4 +23,5 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - file versions: a presigned upload URL and its confirm, with the receipt-and-file approval;
   - the review chain: review submission and review outcomes with step completion, deferral and read-back, the two-person rule, and the rendered PDF artifact and its void (sealing module's internal render);
   - a keyed request replays its first answer before its checks run;
+  - Section comments: threads, resolve and reopen;
   - database triggers for the two-person rule and for the comment, Automation run and addendum assessment machines.

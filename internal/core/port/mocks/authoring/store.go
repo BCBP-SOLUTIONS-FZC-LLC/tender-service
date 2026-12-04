@@ -14,6 +14,7 @@ import (
 	reflect "reflect"
 
 	authoring "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	authoring0 "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -55,6 +56,36 @@ func (m *MockStore) CloseGap(ctx context.Context, g authoring.Gap, resolution au
 func (mr *MockStoreMockRecorder) CloseGap(ctx, g, resolution, by, protected any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CloseGap", reflect.TypeOf((*MockStore)(nil).CloseGap), ctx, g, resolution, by, protected)
+}
+
+// Comment mocks base method.
+func (m *MockStore) Comment(ctx context.Context, tenantID, sectionID, commentID uuid.UUID) (authoring.Comment, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Comment", ctx, tenantID, sectionID, commentID)
+	ret0, _ := ret[0].(authoring.Comment)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Comment indicates an expected call of Comment.
+func (mr *MockStoreMockRecorder) Comment(ctx, tenantID, sectionID, commentID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Comment", reflect.TypeOf((*MockStore)(nil).Comment), ctx, tenantID, sectionID, commentID)
+}
+
+// Comments mocks base method.
+func (m *MockStore) Comments(ctx context.Context, tenantID, sectionID uuid.UUID, f authoring0.CommentFilter) ([]authoring.Comment, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Comments", ctx, tenantID, sectionID, f)
+	ret0, _ := ret[0].([]authoring.Comment)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Comments indicates an expected call of Comments.
+func (mr *MockStoreMockRecorder) Comments(ctx, tenantID, sectionID, f any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Comments", reflect.TypeOf((*MockStore)(nil).Comments), ctx, tenantID, sectionID, f)
 }
 
 // DeleteDraft mocks base method.
@@ -414,6 +445,36 @@ func (m *MockStore) RecordContent(ctx context.Context, s authoring.Section, vers
 func (mr *MockStoreMockRecorder) RecordContent(ctx, s, versionID, to, tier any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordContent", reflect.TypeOf((*MockStore)(nil).RecordContent), ctx, s, versionID, to, tier)
+}
+
+// ReopenComment mocks base method.
+func (m *MockStore) ReopenComment(ctx context.Context, c authoring.Comment) (authoring.Comment, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ReopenComment", ctx, c)
+	ret0, _ := ret[0].(authoring.Comment)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ReopenComment indicates an expected call of ReopenComment.
+func (mr *MockStoreMockRecorder) ReopenComment(ctx, c any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReopenComment", reflect.TypeOf((*MockStore)(nil).ReopenComment), ctx, c)
+}
+
+// ResolveComment mocks base method.
+func (m *MockStore) ResolveComment(ctx context.Context, c authoring.Comment, by uuid.UUID) (authoring.Comment, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ResolveComment", ctx, c, by)
+	ret0, _ := ret[0].(authoring.Comment)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ResolveComment indicates an expected call of ResolveComment.
+func (mr *MockStoreMockRecorder) ResolveComment(ctx, c, by any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ResolveComment", reflect.TypeOf((*MockStore)(nil).ResolveComment), ctx, c, by)
 }
 
 // SetUploadRecord mocks base method.

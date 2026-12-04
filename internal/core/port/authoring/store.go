@@ -8,6 +8,13 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 )
 
+type CommentFilter struct {
+	ContentVersionID *uuid.UUID
+	Resolved         *bool
+	After            uuid.UUID
+	Limit            int
+}
+
 // Store holds the rows of the module. A write that names a record version and matches no row
 // answers authoring.ErrNotFound.
 type Store interface {
@@ -39,6 +46,10 @@ type Store interface {
 	InsertOutcome(ctx context.Context, o authoring.ReviewOutcome) (authoring.ReviewOutcome, error)
 	HasApprove(ctx context.Context, tenantID, versionID uuid.UUID, tier authoring.Tier) (bool, error)
 	InsertComment(ctx context.Context, c authoring.Comment) (authoring.Comment, error)
+	Comments(ctx context.Context, tenantID, sectionID uuid.UUID, f CommentFilter) ([]authoring.Comment, error)
+	Comment(ctx context.Context, tenantID, sectionID, commentID uuid.UUID) (authoring.Comment, error)
+	ResolveComment(ctx context.Context, c authoring.Comment, by uuid.UUID) (authoring.Comment, error)
+	ReopenComment(ctx context.Context, c authoring.Comment) (authoring.Comment, error)
 	// PendingReview counts the Deliverable's Sections that declare tier 2 and have not reached it, but one.
 	PendingReview(ctx context.Context, tenantID, deliverableID, except uuid.UUID) (int, error)
 

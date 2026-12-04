@@ -85,12 +85,15 @@ type commentJSON struct {
 
 func comments(field string, in []commentJSON, bad *[]*errcode.FieldError) []svcauth.CommentInput {
 	out := make([]svcauth.CommentInput, 0, len(in))
+	if field != "" {
+		field += "."
+	}
 	for _, c := range in {
-		if fe := web.Required(field+".body", c.Body, 20000); fe != nil {
+		if fe := web.Required(field+"body", c.Body, 20000); fe != nil {
 			*bad = append(*bad, fe)
 			continue
 		}
-		if fe := web.Optional(field+".quoted_passage", c.Quote, 2000); fe != nil {
+		if fe := web.Optional(field+"quoted_passage", c.Quote, 2000); fe != nil {
 			*bad = append(*bad, fe)
 		}
 		out = append(out, svcauth.CommentInput{Body: *c.Body, Quote: c.Quote, Position: c.Position})
