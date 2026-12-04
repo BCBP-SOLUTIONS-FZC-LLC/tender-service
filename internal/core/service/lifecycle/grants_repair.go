@@ -23,7 +23,8 @@ const (
 	// pendingTable binds the encrypted request to the idempotency row kind.
 	pendingTable = "idempotency_key"
 
-	kindGrant = "grant"
+	kindGrant  = "grant"
+	kindRevoke = "revoke"
 )
 
 var _ port.StaleRepair = (*Grants)(nil)
@@ -96,6 +97,8 @@ func (s *Grants) RepairStale(ctx context.Context, row port.StaleRow) (port.Stale
 	switch row.ResultType {
 	case resultGrant:
 		return s.repairGrant(ctx, row, rec, req)
+	case resultRevoke:
+		return s.repairRevoke(ctx, row, rec, req)
 	default:
 		return port.StaleLeft, nil
 	}
@@ -131,6 +134,33 @@ func (s *Grants) repairGrant(ctx context.Context, row port.StaleRow, rec *idempo
 	if err != nil || !done {
 		return port.StaleLeft, err
 	}
+	s.cache.Delete(ctx, DashboardKey(row.TenantID, req.UserID))
+	return port.StaleRepaired, nil
+}
+
+// repairRevoke runs the second transaction of a revoke whose grant is gone from the Tender ACL Service, and releases the
+// row of one still held. The holder's open steps are read now, as the request read them before its call (§7.1.29).
+func (s *Grants) repairRevoke(ctx context.Context, row port.StaleRow, rec *idempotency.Record, req grantRequest) (port.StaleOutcome, error) {
+	_, err := s.find(ctx, row.TenantID, req.TenderID, req.UserID)
+	switch {
+	case err == nil:
+		return s.release(ctx, row)
+	case !notFoundGrant(err):
+		return port.StaleLeft, err
+	}
+	actor := req.Actor.identity(row.TenantID)
+	steps, err := s.engine.OpenSteps(ctx, actor, nil, &req.UserID)
+	if err != nil {
+		return port.StaleLeft, err
+	}
+	done, err := s.writes.Repair(ctx, row.TenantID, row.Key, rec.Fingerprint, func(ctx context.Context) (*idempotency.Result, error) {
+		res, err := s.revoked(ctx, actor, req.TenderID, req.UserID, steps)
+		return &res, err
+	})
+	if err != nil || !done {
+		return port.StaleLeft, err
+	}
+	setSecurityEpoch(ctx, s.cache, s.now(), row.TenantID, req.TenderID)
 	s.cache.Delete(ctx, DashboardKey(row.TenantID, req.UserID))
 	return port.StaleRepaired, nil
 }

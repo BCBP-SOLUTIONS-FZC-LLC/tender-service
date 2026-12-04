@@ -96,7 +96,7 @@ func newGrantRepairEnv(t *testing.T) *grantRepairEnv {
 		})
 	}
 	e.request, e.repair = build(postgres.RoleApp), build(postgres.RoleLoop)
-	e.sweep = write.NewSweep(pgidem.NewClaims(tenantPool(t, postgres.RoleLoop))).Repair(e.repair, svclc.ResultAccessGrant)
+	e.sweep = write.NewSweep(pgidem.NewClaims(tenantPool(t, postgres.RoleLoop))).Repair(e.repair, svclc.ResultAccessGrant, svclc.ResultAccessRevoke)
 	return e
 }
 
@@ -151,4 +151,55 @@ func TestStaleGrantIsReleasedWhenTheGrantWasNeverTaken(t *testing.T) {
 	_, found := keyRow(t, e.tenant, key.Value)
 	assert.False(t, found)
 	assert.Zero(t, e.outbox(t, "TenderAccessGranted"))
+}
+
+func (e *grantRepairEnv) held(level access.Level) {
+	e.acl.grants[e.user] = lifecycle.AccessGrant{UserID: e.user, Level: level, RecordVersion: 1}
+}
+
+func TestStaleRevokeIsFinishedWhenTheGrantIsGone(t *testing.T) {
+	e := newGrantRepairEnv(t)
+	e.held(access.LevelEdit)
+	key := &write.Key{Value: "stale-revoke", Fingerprint: "r"}
+	_, err := e.request.Revoke(e.ctx, e.id, key, e.tender, e.user)
+	require.Equal(t, "TENDER_ACL_UNAVAILABLE", codeName(t, err))
+	require.Empty(t, e.acl.grants, "the peer took the revoke")
+	require.Zero(t, e.outbox(t, "TenderAccessRevoked"))
+	makeStale(t, e.tenant, key.Value)
+
+	res, err := e.sweep.Run(context.Background(), 100, time.Minute)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Repaired, "the second transaction of the revoke runs (§8.6)")
+	assert.Equal(t, 1, e.outbox(t, "TenderAccessRevoked"))
+	assert.Equal(t, 1, e.outbox(t, "TenderGrantRequired"), "the revoked user holds an open step (§7.1.29 step 9)")
+	var entries int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'GrantRevoked'`,
+		e.tender).Scan(&entries))
+	assert.Equal(t, 1, entries)
+	status, _ := keyRow(t, e.tenant, key.Value)
+	require.NotNil(t, status)
+	assert.Equal(t, 204, *status)
+
+	e.acl.revokeErr = nil
+	replayed, err := e.request.Revoke(e.ctx, e.id, key, e.tender, e.user)
+	require.NoError(t, err)
+	assert.True(t, replayed)
+	assert.Equal(t, 1, e.outbox(t, "TenderAccessRevoked"), "the event is published once")
+}
+
+func TestStaleRevokeIsReleasedWhenTheGrantIsStillHeld(t *testing.T) {
+	e := newGrantRepairEnv(t)
+	e.held(access.LevelEdit)
+	e.acl.beforeErr = errcode.New(errcode.TenderAclUnavailable, "")
+	key := &write.Key{Value: "never-revoked", Fingerprint: "n"}
+	_, err := e.request.Revoke(e.ctx, e.id, key, e.tender, e.user)
+	require.Error(t, err)
+	makeStale(t, e.tenant, key.Value)
+
+	res, err := e.sweep.Run(context.Background(), 100, time.Minute)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Released, "the peer shows no effect: the row goes so a retry runs from the start")
+	_, found := keyRow(t, e.tenant, key.Value)
+	assert.False(t, found)
+	assert.Zero(t, e.outbox(t, "TenderAccessRevoked"))
 }
