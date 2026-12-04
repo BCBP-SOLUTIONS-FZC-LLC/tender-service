@@ -108,13 +108,14 @@ func newReviewEnv(t *testing.T) *reviewEnv {
 	t.Helper()
 	e := newAuthoringEnv(t)
 	pool := tenantPool(t, postgres.RoleApp)
-	e.svc = svcauth.New(svcauth.Deps{
+	e.deps = svcauth.Deps{
 		Tx: postgres.NewTransactor(pool), Store: e.store, Reads: e.store, Tenders: svclc.NewGate(e.tenders), Engine: e.engine,
 		Steps: e.engine, Failures: svclc.NewRecorder(pglc.NewStore(pool), pgevidence.NewLog(), "authoring"), Grants: e.grants,
 		Profiles: e.profiles, Objects: e.objects, Crypto: openCrypto{}, Cache: e.cache, Evidence: pgevidence.NewLog(),
 		Outbox: postgres.NewOutbox(), Writes: e.writes, Lease: 10 * time.Second, FileMaxBytes: 1 << 30,
 		Artifacts: svcseal.NewArtifacts(pgseal.NewStore(pool), e.objects, openCrypto{}, pgevidence.NewLog()),
-	})
+	}
+	e.svc = svcauth.New(e.deps)
 	return &reviewEnv{
 		authoringEnv: e,
 		reviewer:     identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{engDept: identity.LevelReviewer}},

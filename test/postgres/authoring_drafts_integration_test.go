@@ -70,6 +70,7 @@ func (c *memCache) Lock(context.Context, string, time.Duration) bool            
 type authoringEnv struct {
 	*readsEnv
 	svc      *svcauth.Authoring
+	deps     svcauth.Deps
 	cache    *memCache
 	store    *pgauth.Store
 	profiles *mocks.MockProfileSource
@@ -92,19 +93,20 @@ func newAuthoringEnv(t *testing.T) *authoringEnv {
 	tx := postgres.NewTransactor(pool)
 	cache := &memCache{m: map[string][]byte{}}
 	writes := write.NewRunner(tx, pgidem.NewStore())
-	svc := svcauth.New(svcauth.Deps{
+	deps := svcauth.Deps{
 		Tx: tx, Store: store, Reads: store, Tenders: svclc.NewGate(r.tenders), Engine: r.engine, Grants: r.grants,
 		Profiles: profiles, Objects: r.objects, Crypto: openCrypto{}, Cache: cache, Evidence: pgevidence.NewLog(),
 		Outbox: postgres.NewOutbox(), Writes: writes, Lease: 10 * time.Second,
 		FileMaxBytes: 1 << 30,
-	})
+	}
+	svc := svcauth.New(deps)
 	r.reads = svcauth.NewReads(svcauth.ReadsDeps{
 		Store: store, Tenders: svclc.NewGate(r.tenders), Engine: r.engine, Grants: r.grants, Profiles: profiles, Objects: r.objects,
 		Crypto: openCrypto{},
 	})
 	prep := identity.Identity{TenantID: r.id.TenantID, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{engDept: identity.LevelPreparator}}
 	r.engine.steps = []portlc.Step{{ID: uuid.New(), InstanceID: r.instance, NodeKey: "Eng/Prep", Status: "READY", Holders: []uuid.UUID{prep.UserID}}}
-	return &authoringEnv{readsEnv: r, svc: svc, cache: cache, store: store, profiles: profiles, writes: writes, preparator: prep}
+	return &authoringEnv{readsEnv: r, svc: svc, deps: deps, cache: cache, store: store, profiles: profiles, writes: writes, preparator: prep}
 }
 
 func TestDraftSaveReadAndDiscard(t *testing.T) {
@@ -158,4 +160,42 @@ func TestDraftSaveRefusals(t *testing.T) {
 	require.NoError(t, err)
 	_, err = e.svc.SaveDraft(e.ctx, e.preparator, e.tender, scope, "x", 0)
 	assert.Equal(t, "DELIVERABLE_STATE_CONFLICT", codeName(t, err), "a Deliverable past preparation (§7.3.3 step 4)")
+}
+
+func TestDraftWritesFailWholeOnAnyDependencyFailure(t *testing.T) {
+	e := newAuthoringEnv(t)
+	scope := e.section(t, "scope")
+	f := newFaults(t)
+	svc := e.failing(f)
+
+	save := failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
+		e.cache.m = map[string][]byte{}
+		_, err := svc.SaveDraft(e.ctx, e.preparator, e.tender, scope, "First thoughts.", 0)
+		return err
+	})
+	assert.Contains(t, save, "Crypto.Encrypt")
+	assert.Contains(t, save, "Store.InsertDraft")
+	got, err := e.svc.Draft(e.ctx, e.id, e.tender, scope)
+	require.NoError(t, err)
+	assert.Equal(t, "First thoughts.", got.Text, "the run no failure reached saved the draft")
+
+	update := failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
+		e.cache.m = map[string][]byte{}
+		_, err := svc.SaveDraft(e.ctx, e.preparator, e.tender, scope, "Second thoughts.", 1)
+		return err
+	})
+	assert.Contains(t, update, "Store.UpdateDraft")
+
+	read := failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
+		_, err := svc.Draft(e.ctx, e.id, e.tender, scope)
+		return err
+	})
+	assert.Contains(t, read, "Crypto.Decrypt")
+
+	discard := failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
+		return svc.DiscardDraft(e.ctx, e.preparator, e.tender, scope, 2)
+	})
+	assert.Contains(t, discard, "Store.DeleteDraft")
+	_, err = e.svc.Draft(e.ctx, e.id, e.tender, scope)
+	assert.Equal(t, "DRAFT_NOT_FOUND", codeName(t, err), "the run no failure reached discarded the draft")
 }

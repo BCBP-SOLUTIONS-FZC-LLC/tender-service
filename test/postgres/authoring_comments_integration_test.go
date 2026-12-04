@@ -3,6 +3,7 @@
 package postgres_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/google/uuid"
@@ -67,4 +68,37 @@ func TestCommentsThreadResolveAndReopen(t *testing.T) {
 	open, err := e.svc.Comments(e.ctx, e.id, e.tender, scope, portauth.CommentFilter{Limit: 50, Resolved: &unresolved})
 	require.NoError(t, err)
 	assert.Len(t, open.Items, 2)
+}
+
+func TestCommentWritesFailWholeOnAnyDependencyFailure(t *testing.T) {
+	e := newReviewEnv(t)
+	scope := e.section(t, "scope")
+	_, _, err := e.submitDraft(t, scope, "Scope.", "s1")
+	require.NoError(t, err)
+	f := newFaults(t)
+	svc := e.failing(f)
+	quote := "Scope"
+
+	var first svcauth.CommentView
+	failed := failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
+		var err error
+		first, err = svc.AddComment(e.ctx, e.reviewer, &write.Key{Value: fmt.Sprintf("c1-%d", attempt), Fingerprint: "c1"}, e.tender, scope,
+			svcauth.NewComment{CommentInput: svcauth.CommentInput{Body: "Name the bridge.", Quote: &quote}})
+		return err
+	})
+	assert.Contains(t, failed, "Crypto.Encrypt")
+	assert.Contains(t, failed, "Evidence.Append")
+
+	failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
+		_, err := svc.Comments(e.ctx, e.id, e.tender, scope, portauth.CommentFilter{Limit: 50})
+		return err
+	})
+	failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
+		_, err := svc.SetResolved(e.ctx, e.reviewer, e.tender, scope, first.ID, true, first.RecordVersion)
+		return err
+	})
+	page, err := e.svc.Comments(e.ctx, e.id, e.tender, scope, portauth.CommentFilter{Limit: 50})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.NotNil(t, page.Items[0].ResolvedAt, "the run no failure reached resolved the comment")
 }
