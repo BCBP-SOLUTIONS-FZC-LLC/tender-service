@@ -6,6 +6,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- A role proposal that moves a version from Received to Classified checks the move against the `document_ingest` move table and appends `DocumentIngestMoved`, also when the proposal keeps the role (LLD §7.2.10 step 5, §7.2.12 step 6).
+- `TenderDocumentIndexed` and `TenderDocumentQuarantined` on an ordinary Tender also name the departments that hold a share, once each beside the working departments (LLD §6.2.2.7, §6.2.2.8).
 - The name search page cursor carries the last name as stored and the query lower-cases it, so a page boundary no longer skips or repeats a name whose characters Go and the database lower-case differently (LLD §4.2.1).
 - `AddendumFlagged` entries that an extraction completion writes carry no trace id, instead of the consumer's name.
 - An immediate purge of a tender-less version that a job already deleted purges it and keeps its deletion and entry, instead of an unmapped error after the stored object was deleted (LLD §7.2.8).

@@ -2859,8 +2859,7 @@ func (q *Queries) SetRoleByPerson(ctx context.Context, arg SetRoleByPersonParams
 
 const setRoleByProposal = `-- name: SetRoleByProposal :one
 UPDATE document_version SET document_role = $1, role_source = 'proposal',
-                            role_confidence = $2, role_version = role_version + 1,
-                            ingest_state = CASE WHEN ingest_state = 'received' THEN 'classified'::ingest_state ELSE ingest_state END
+                            role_confidence = $2, role_version = role_version + 1
 WHERE tenant_id = $3 AND id = $4 AND role_source <> 'person'
 RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, content_hash, malware_scan_verdict, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, duplicate_of_id, record_version, created_at, updated_at
 `
@@ -2872,7 +2871,8 @@ type SetRoleByProposalParams struct {
 	ID             uuid.UUID      `db:"id"`
 }
 
-// Reconciliation of an ingestion proposal. A role set by a person is never replaced.
+// Reconciliation of an ingestion proposal. A role set by a person is never replaced. The ingestion state moves
+// through SetIngestState, which the move table checks.
 func (q *Queries) SetRoleByProposal(ctx context.Context, arg SetRoleByProposalParams) (DocumentVersion, error) {
 	row := q.db.QueryRow(ctx, setRoleByProposal,
 		arg.DocumentRole,

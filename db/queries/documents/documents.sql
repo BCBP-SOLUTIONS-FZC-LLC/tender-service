@@ -173,10 +173,10 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND role_version = s
 RETURNING *;
 
 -- name: SetRoleByProposal :one
--- Reconciliation of an ingestion proposal. A role set by a person is never replaced.
+-- Reconciliation of an ingestion proposal. A role set by a person is never replaced. The ingestion state moves
+-- through SetIngestState, which the move table checks.
 UPDATE document_version SET document_role = sqlc.arg(document_role), role_source = 'proposal',
-                            role_confidence = sqlc.arg(role_confidence), role_version = role_version + 1,
-                            ingest_state = CASE WHEN ingest_state = 'received' THEN 'classified'::ingest_state ELSE ingest_state END
+                            role_confidence = sqlc.arg(role_confidence), role_version = role_version + 1
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND role_source <> 'person'
 RETURNING *;
 

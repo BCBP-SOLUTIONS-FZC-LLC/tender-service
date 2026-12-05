@@ -274,6 +274,90 @@ func TestIngestionEventsOnAnOrdinaryTenderNameTheOwnerAndTheWorkingDepartments(t
 	assert.Contains(t, got, "department:"+department.String(), "and the working departments; the grant list mock fails the test if it is read")
 }
 
+func TestIngestionEventsOnAnOrdinaryTenderNameTheSharedDepartments(t *testing.T) {
+	e := newVersionsEnv(t)
+	send := ingestSender(t, e, lifecyclemocks.NewMockGrantAdmin(gomock.NewController(t)))
+	tid := e.tender(t)
+	working := workingDepartment(t, e.id.TenantID, tid)
+	shared := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET shared_department_ids = $2 WHERE id = $1`, tid, []uuid.UUID{shared, working})
+	require.NoError(t, err)
+	v := e.record(t, tid, "boq.xlsx", []byte("quantities"))
+
+	send("DocumentIndexed", map[string]any{"document_version_id": v.ID, "role_version": 1})
+
+	got := recipientsOf(t, tid, "TenderDocumentIndexed")
+	assert.Contains(t, got, "department:"+shared.String(), "a department that holds a share is named")
+	assert.Equal(t, 1, occurrences(got, "department:"+working.String()), "a department that works and holds a share is named once")
+}
+
+// claimed records a file with no chosen role, so that its role is a claim from the file name.
+func claimed(t *testing.T, e *versionsEnv, tender uuid.UUID, name string, content []byte) documents.Version {
+	t.Helper()
+	slots, err := e.docs.UploadURLs(e.ctx, e.id, tender, []documents.Upload{upload(name, content)}, false)
+	require.NoError(t, err)
+	e.objects.put(documents.StagingKey(e.id.TenantID, slots[0].UploadID), content)
+	got, _, err := e.docs.Record(e.ctx, e.id, e.key(), tender, []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload(name, content)}})
+	require.NoError(t, err)
+	return got[0]
+}
+
+// entriesOfVersion counts the evidence entries of the type that name the version.
+func entriesOfVersion(t *testing.T, tender uuid.UUID, entryType string, version uuid.UUID) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM evidence_log
+		WHERE chain_key = $1 AND entry_type = $2 AND payload->>'document_version_id' = $3`, tender, entryType, version.String()).Scan(&n))
+	return n
+}
+
+func TestRoleProposalMovesTheVersionToClassifiedWithAnEntry(t *testing.T) {
+	e := newVersionsEnv(t)
+	send := ingestSender(t, e, lifecyclemocks.NewMockGrantAdmin(gomock.NewController(t)))
+	tid := e.tender(t)
+	changed := claimed(t, e, tid, "boq.xlsx", []byte("quantities"))
+	same := claimed(t, e, tid, "boq-2.xlsx", []byte("more quantities"))
+
+	send("DocumentClassificationProposed", map[string]any{"document_version_id": changed.ID, "document_role": "drawings", "role_confidence": 0.8})
+	send("DocumentClassificationProposed", map[string]any{"document_version_id": same.ID, "document_role": "bill_of_quantities", "role_confidence": 0.8})
+
+	for _, v := range []documents.Version{changed, same} {
+		assert.Equal(t, "classified", ingestOf(t, v.ID).State)
+		assert.Equal(t, 1, entriesOfVersion(t, tid, documents.EntryIngestMoved, v.ID), "the move is recorded once")
+	}
+	assert.Equal(t, 1, entriesOfVersion(t, tid, documents.EntryRoleChanged, changed.ID))
+	assert.Zero(t, entriesOfVersion(t, tid, documents.EntryRoleChanged, same.ID), "a proposal that keeps the role records no role change")
+	var from, to string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload->>'from_state', payload->>'to_state' FROM evidence_log
+		WHERE chain_key = $1 AND entry_type = $2 AND payload->>'document_version_id' = $3`, tid, documents.EntryIngestMoved, changed.ID.String()).Scan(&from, &to))
+	assert.Equal(t, []string{"received", "classified"}, []string{from, to})
+}
+
+// refusedClassification answers that the move table has no move from Received to Classified.
+type refusedClassification struct{ portdoc.IngestStore }
+
+func (refusedClassification) IngestMoveAllowed(context.Context, documents.IngestState, documents.IngestState) (bool, error) {
+	return false, nil
+}
+
+func TestRoleProposalKeepsTheStateTheMoveTableRefuses(t *testing.T) {
+	e := newVersionsEnv(t)
+	pool := tenantPool(t, postgres.RoleLoop)
+	lc := pglc.NewStore(pool)
+	svc := svcdoc.NewIngestEvents(postgres.NewTransactor(pool), svclc.NewLockGate(lc), refusedClassification{pgdoc.NewStore(pool)},
+		lifecyclemocks.NewMockGrantAdmin(gomock.NewController(t)), pgevidence.NewLog(), postgres.NewOutbox(), nil, &unknownTypes{}, nopLog{})
+	tid := e.tender(t)
+	v := claimed(t, e, tid, "boq.xlsx", []byte("quantities"))
+
+	require.NoError(t, postgres.NewTransactor(pool).RunInTenantTx(context.Background(), e.id.TenantID, func(ctx context.Context) error {
+		return svc.Proposed(ctx, e.id.TenantID, v.ID, "drawings", 0.8)
+	}))
+
+	r := ingestOf(t, v.ID)
+	assert.Equal(t, ingestRow{State: "received", Role: "drawings", Source: "proposal", Reindexed: 1}, r, "the role is proposed and the state stays")
+	assert.Zero(t, entriesOfVersion(t, tid, documents.EntryIngestMoved, v.ID))
+}
+
 func filter(all []string, keep ...string) []string {
 	var out []string
 	for _, s := range all {
