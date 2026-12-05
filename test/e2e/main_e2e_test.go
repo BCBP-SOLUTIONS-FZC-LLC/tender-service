@@ -45,6 +45,9 @@ var e2eSuite struct {
 }
 
 func TestMain(m *testing.M) {
+	if mode := os.Getenv(e2eHelperEnv); mode != "" {
+		os.Exit(e2eHelper(mode))
+	}
 	os.Exit(e2eMain(m))
 }
 
