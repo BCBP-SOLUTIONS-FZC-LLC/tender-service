@@ -36,6 +36,7 @@ import (
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/ratelimit"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -585,4 +586,38 @@ func TestDocumentRecordingReplayReadsTheStoredVersions(t *testing.T) {
 	name, err := failCall(t, f, 0, 1, replay)
 	assert.Equal(t, "Store.Get", name, "a replay reads the stored versions last")
 	assert.ErrorIs(t, err, f.err)
+}
+
+func TestUploadURLsAreLimitedPerUserAndPerTenant(t *testing.T) {
+	svc, tenders, _ := documentsService(t)
+	svc.WithLimiter(ratelimit.New(&memCounter{n: map[string]int64{}}), ratelimit.Limit{PerUser: 2, PerTenant: 3})
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	ended, _, err := tenders.Create(ctx, id, &write.Key{Value: "e", Fingerprint: "e"}, lifecycle.NewTender{Title: "Closed works"})
+	require.NoError(t, err)
+	closeTender(t, ended.ID)
+	files := []documents.Upload{upload("a.pdf", []byte("a"))}
+
+	big := upload("big.pdf", []byte("b"))
+	big.SizeBytes = 1<<20 + 1
+	_, err = svc.UploadURLs(ctx, id, d.ID, []documents.Upload{big}, false)
+	assert.Equal(t, "UPLOAD_TOO_LARGE", codeName(t, err))
+	_, err = svc.UploadURLs(ctx, id, ended.ID, files, false)
+	assert.Equal(t, "TENDER_CLOSED", codeName(t, err))
+
+	_, err = svc.UploadURLs(ctx, id, d.ID, files, false)
+	require.NoError(t, err, "a refusal of steps 2 and 3 counts nothing against the limiter")
+	_, err = svc.UploadURLs(ctx, id, d.ID, files, true)
+	require.NoError(t, err, "the archive route shares the limiter")
+	_, err = svc.UploadURLs(ctx, id, d.ID, files, false)
+	assert.Equal(t, "RATE_LIMITED", codeName(t, err), "a third call of the user in the window is refused (§7.2.1 step 4)")
+
+	other := id
+	other.UserID = uuid.New()
+	_, err = svc.UploadURLs(ctx, other, d.ID, files, false)
+	require.NoError(t, err, "another user has a window of their own")
+	_, err = svc.UploadURLs(ctx, other, d.ID, files, false)
+	assert.Equal(t, "RATE_LIMITED", codeName(t, err), "the tenant's window is full")
 }

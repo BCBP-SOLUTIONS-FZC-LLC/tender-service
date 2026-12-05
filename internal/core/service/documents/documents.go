@@ -23,12 +23,14 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/ratelimit"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 const (
 	resultVersion = "document_version"
 	presignTTL    = 15 * time.Minute
+	uploadLimiter = "upload_url"
 )
 
 type Config struct {
@@ -48,6 +50,8 @@ type Documents struct {
 	outbox   port.Outbox
 	writes   *write.Runner
 	keys     port.KeyService
+	limiter  *ratelimit.Limiter
+	limit    ratelimit.Limit
 	now      func() time.Time
 	newID    func() uuid.UUID
 }
@@ -64,6 +68,12 @@ func (s *Documents) WithKeys(k port.KeyService) *Documents {
 	return s
 }
 
+// WithLimiter names the upload-URL limiter and its calls per user and per tenant (§7.2.1 step 4).
+func (s *Documents) WithLimiter(l *ratelimit.Limiter, lim ratelimit.Limit) *Documents {
+	s.limiter, s.limit = l, lim
+	return s
+}
+
 // UploadURLs mints one staging slot per file. It writes no row (§7.2.1).
 func (s *Documents) UploadURLs(ctx context.Context, id identity.Identity, tenderID uuid.UUID, files []documents.Upload, archive bool) ([]documents.Slot, error) {
 	if err := s.openTender(ctx, id, tenderID); err != nil {
@@ -72,11 +82,16 @@ func (s *Documents) UploadURLs(ctx context.Context, id identity.Identity, tender
 	if len(files) > documents.MaxBatch {
 		return nil, errcode.New(errcode.UploadBatchTooLarge, "")
 	}
-	slots := make([]documents.Slot, len(files))
-	for i, f := range files {
+	for _, f := range files {
 		if err := s.checkSize(f.SizeBytes, archive); err != nil {
 			return nil, err
 		}
+	}
+	if err := s.limiter.Allow(ctx, id.TenantID, id.UserID, uploadLimiter, s.limit); err != nil {
+		return nil, err
+	}
+	slots := make([]documents.Slot, len(files))
+	for i, f := range files {
 		vid := s.newID()
 		put, err := s.objects.PresignPut(ctx, documents.StagingKey(id.TenantID, vid), b64(f.SHA256), f.SizeBytes, presignTTL)
 		if err != nil {

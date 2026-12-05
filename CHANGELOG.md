@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- The upload-URL routes apply the upload-URL limiter per user and per tenant (`RATE_LIMIT_UPLOAD_URL_PER_USER` and `_PER_TENANT`) and answer `429 RATE_LIMITED` when it refuses (LLD §7.2.1 step 4, §14.5).
 - A moved encrypted document version opens in the target Tender: the move unwraps the source's data key and wraps it for the copy's row id before the transaction, because transit binds a wrapped key to its row (LLD §7.2.7 step 3, §16.16).
 - A client letter that names an addendum marks the addendum's `addendum_acknowledged` returnable supplied, each live addendum version adds one required returnable to the returnables list and the approval checks, and the key-field mark route accepts `addendum_acknowledged:{version_id}` (LLD §2.8.1, §7.4.15 step 20).
 - A Section draft with a control character or invalid UTF-8 answers `400 VALIDATION_FAILED`; only an oversize text answers `413 PAYLOAD_TOO_LARGE`.
