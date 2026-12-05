@@ -321,6 +321,15 @@ func TestTrustedTimestampRefusals(t *testing.T) {
 	})
 }
 
+func TestTimestampTokenReturnsASignatureIterationError(t *testing.T) {
+	failing := func(yield func(*pdfsign.Signature, error) bool) { yield(nil, errors.New("malformed signature")) }
+	assert.NotPanics(t, func() {
+		token, err := timestampToken(failing)
+		assert.Nil(t, token)
+		assert.EqualError(t, err, "malformed signature")
+	})
+}
+
 func TestMustPanicsOnAnImpossibleError(t *testing.T) {
 	assert.Equal(t, 7, must(7, nil))
 	assert.PanicsWithValue(t, "pades: impossible error: boom", func() { must(0, errors.New("boom")) })

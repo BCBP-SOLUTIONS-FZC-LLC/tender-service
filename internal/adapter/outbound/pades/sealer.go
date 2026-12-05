@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"time"
 
 	"github.com/digitorus/pdfsign"
@@ -100,11 +101,36 @@ func (s *Sealer) trustedTimestamp(sealed []byte) error {
 	if err != nil {
 		return err
 	}
+	token, err := timestampToken(doc.Signatures())
+	if err != nil {
+		return err
+	}
+	if token == nil {
+		return errors.New("the sealed PDF carries no timestamp token")
+	}
+	ts, err := tsp.Parse(token)
+	if err != nil {
+		return err
+	}
+	p7, err := pkcs7.Parse(token)
+	if err != nil {
+		return err
+	}
+	return p7.VerifyWithOpts(x509.VerifyOptions{
+		Roots: s.roots, CurrentTime: ts.Time, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageTimeStamping},
+	})
+}
+
+// timestampToken reads the timestamp token of the signatures' CMS envelopes, nil when none carries one.
+func timestampToken(signatures iter.Seq2[*pdfsign.Signature, error]) ([]byte, error) {
 	var token []byte
-	for sig, err := range doc.Signatures() {
-		p7, err := pkcs7.Parse(must(sig, err).Contents())
+	for sig, err := range signatures {
 		if err != nil {
-			return err
+			return nil, err
+		}
+		p7, err := pkcs7.Parse(sig.Contents())
+		if err != nil {
+			return nil, err
 		}
 		for _, si := range p7.Signers {
 			for _, a := range si.UnauthenticatedAttributes {
@@ -114,20 +140,10 @@ func (s *Sealer) trustedTimestamp(sealed []byte) error {
 			}
 		}
 	}
-	if token == nil {
-		return errors.New("the sealed PDF carries no timestamp token")
-	}
-	ts, err := tsp.Parse(token)
-	if err != nil {
-		return err
-	}
-	return must(pkcs7.Parse(token)).VerifyWithOpts(x509.VerifyOptions{
-		Roots: s.roots, CurrentTime: ts.Time, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageTimeStamping},
-	})
+	return token, nil
 }
 
-// must unwraps a call that cannot fail: a map of strings marshals and canonicalises, the PDF just opened yields its
-// signatures, and a token that tsp.Parse read is read again by pkcs7.Parse.
+// must unwraps a call that cannot fail: a map of strings marshals and canonicalises.
 func must[T any](v T, err error) T {
 	if err != nil {
 		panic("pades: impossible error: " + err.Error())
