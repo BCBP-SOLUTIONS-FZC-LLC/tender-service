@@ -29,12 +29,19 @@ type Client struct {
 	cache   port.Cache
 	timeout time.Duration
 	now     func() time.Time
+	metrics port.Metrics
 }
 
 var _ portauth.Principals = (*Client)(nil)
 
 func New(p *peer.Client, cache port.Cache, timeout time.Duration) *Client {
-	return &Client{peer: p, cache: cache, timeout: timeout, now: time.Now}
+	return &Client{peer: p, cache: cache, timeout: timeout, now: time.Now, metrics: port.NopMetrics{}}
+}
+
+// WithMetrics sets where the client counts its cache requests (§11.1 rule 8).
+func (c *Client) WithMetrics(m port.Metrics) *Client {
+	c.metrics = m
+	return c
 }
 
 // Key is the cache key of a tenant's principal, which ServiceAccountRegistered deletes.
@@ -52,14 +59,17 @@ type cached struct {
 // an hour. A missing or revoked principal is never cached.
 func (c *Client) Principal(ctx context.Context, tenantID uuid.UUID) (portauth.Principal, error) {
 	var last *cached
-	if raw, ok := c.cache.Get(ctx, Key(tenantID)); ok {
+	raw, result := port.Lookup(ctx, c.cache, Key(tenantID))
+	if result == port.CacheHit {
 		var v cached
 		if json.Unmarshal(raw, &v) == nil {
 			if c.now().Sub(v.FetchedAt) < fresh {
+				c.metrics.CacheRequest(port.CachePrincipal, port.CacheHit)
 				return portauth.Principal{ID: v.PrincipalID, Status: v.Status}, nil
 			}
 			last = &v
 		}
+		result = port.CacheMiss
 	}
 	var got cached
 	h := http.Header{}
@@ -70,6 +80,10 @@ func (c *Client) Principal(ctx context.Context, tenantID uuid.UUID) (portauth.Pr
 		Tenant: tenantID, Caller: peer.Workload, Timeout: c.timeout, Retries: 1, Header: h, Response: &got,
 	})
 	var se *peer.StatusError
+	if err != nil && !errors.As(err, &se) && last != nil && c.now().Sub(last.FetchedAt) < stale {
+		result = port.CacheStale
+	}
+	c.metrics.CacheRequest(port.CachePrincipal, result)
 	switch {
 	case errors.As(err, &se) && se.Status == http.StatusNotFound:
 		c.cache.Delete(ctx, Key(tenantID))

@@ -143,6 +143,57 @@ func TestDashboardServesFreshItemsAndRebuildsStaleOnes(t *testing.T) {
 	assert.Empty(t, f.locks, "no item is near its expiry")
 }
 
+// Each requested item is counted once: a hit under 90 seconds, a stale when it is served older than that and rebuilt
+// ahead of expiry, a miss when it is absent, expired or built before its Tender's security epoch.
+func TestDashboardCountsEachItemByResult(t *testing.T) {
+	f := newDashFixture(t, true)
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	f.svc.WithMetrics(m)
+	fresh, ageing, old, secured, absent := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	put := func(tid uuid.UUID, age time.Duration) {
+		b, _ := json.Marshal(DashboardItem{TenderID: tid, BuiltAt: f.now.Add(-age)})
+		f.hash[tid.String()] = b
+	}
+	put(fresh, 60*time.Second)
+	put(ageing, 100*time.Second)
+	put(old, 121*time.Second)
+	put(secured, 30*time.Second)
+	f.epochs[epochKey(f.id.TenantID, secured)] = []byte(strconv.FormatInt(f.now.Add(-10*time.Second).UnixMilli(), 10))
+	f.store.EXPECT().TendersByIDs(gomock.Any(), f.id.TenantID, gomock.Any()).Return([]lifecycle.Tender{}, nil).AnyTimes()
+	f.engine.EXPECT().MyOpenSteps(gomock.Any(), f.id).Return([]portlc.Step{}, true, nil).AnyTimes()
+	m.EXPECT().CacheRequest(port.CacheDashboard, port.CacheHit).Times(1)
+	m.EXPECT().CacheRequest(port.CacheDashboard, port.CacheStale).Times(1)
+	m.EXPECT().CacheRequest(port.CacheDashboard, port.CacheMiss).Times(3)
+
+	_, err := f.svc.Read(context.Background(), f.id, []uuid.UUID{fresh, ageing, old, secured, absent})
+	require.NoError(t, err)
+}
+
+// failingCache is a cache whose reads fail.
+type failingCache struct{ port.Cache }
+
+func (failingCache) GetChecked(context.Context, string) ([]byte, error) { return nil, assert.AnError }
+func (failingCache) HashGetChecked(context.Context, string, []string) (map[string][]byte, error) {
+	return nil, assert.AnError
+}
+
+func TestDashboardCountsEachItemAsAnErrorWhenTheCacheFails(t *testing.T) {
+	f := newDashFixture(t, true)
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	f.svc.WithMetrics(m)
+	f.svc.cache = failingCache{f.svc.cache}
+	a, b := uuid.New(), uuid.New()
+	f.store.EXPECT().TendersByIDs(gomock.Any(), f.id.TenantID, []uuid.UUID{a, b}).Return([]lifecycle.Tender{
+		{ID: a, State: lifecycle.StateActive}, {ID: b, State: lifecycle.StateActive},
+	}, nil)
+	f.engine.EXPECT().MyOpenSteps(gomock.Any(), f.id).Return([]portlc.Step{}, true, nil)
+	m.EXPECT().CacheRequest(port.CacheDashboard, port.CacheError).Times(2)
+
+	page, err := f.svc.Read(context.Background(), f.id, []uuid.UUID{a, b})
+	require.NoError(t, err, "a cache failure assembles the items from the database (§11.2)")
+	assert.Len(t, page.Items, 2)
+}
+
 func TestDashboardRefreshesAheadOfExpiry(t *testing.T) {
 	f := newDashFixture(t, true)
 	ageing := uuid.New()

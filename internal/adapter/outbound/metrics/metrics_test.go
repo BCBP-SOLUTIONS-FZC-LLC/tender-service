@@ -144,6 +144,21 @@ func TestDecryptFailuresCountByReason(t *testing.T) {
 	assert.InDelta(t, 1, got[`tender_management_tender_service_decrypt_failures_total{reason="engine_unavailable"}`], 0)
 }
 
+func TestCacheRequestsCountByFamilyAndResult(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m, err := New(reg, LabelWorkload)
+	require.NoError(t, err)
+	m.CacheRequest(port.CacheProfile, port.CacheStale)
+	m.CacheRequest(port.CacheProfile, port.CacheStale)
+	m.CacheRequest(port.CacheProfile, port.CacheHit)
+	m.CacheRequest(port.CacheRateLimit, port.CacheError)
+
+	got := series(t, reg)
+	assert.InDelta(t, 2, got[`tender_management_tender_service_cache_requests_total{family="profile",result="stale"}`], 0)
+	assert.InDelta(t, 1, got[`tender_management_tender_service_cache_requests_total{family="profile",result="hit"}`], 0)
+	assert.InDelta(t, 1, got[`tender_management_tender_service_cache_requests_total{family="ratelimit",result="error"}`], 0)
+}
+
 func TestPeerUnmappedCodeIsCapped(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m, err := New(reg, LabelWorkload)

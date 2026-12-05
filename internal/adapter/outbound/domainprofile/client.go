@@ -30,12 +30,19 @@ type Client struct {
 	cache   port.Cache
 	timeout time.Duration
 	now     func() time.Time
+	metrics port.Metrics
 }
 
 var _ port.ProfileSource = (*Client)(nil)
 
 func New(p *peer.Client, cache port.Cache, timeout time.Duration) *Client {
-	return &Client{peer: p, cache: cache, timeout: timeout, now: time.Now}
+	return &Client{peer: p, cache: cache, timeout: timeout, now: time.Now, metrics: port.NopMetrics{}}
+}
+
+// WithMetrics sets where the client counts its cache requests (§11.1 rule 8).
+func (c *Client) WithMetrics(m port.Metrics) *Client {
+	c.metrics = m
+	return c
 }
 
 type latest struct {
@@ -56,21 +63,30 @@ func LatestKey(tenant uuid.UUID) string { return "tnd:profile:" + tenant.String(
 func (c *Client) Latest(ctx context.Context, tenantID uuid.UUID) (profile.Profile, error) {
 	key := LatestKey(tenantID)
 	var held *latest
-	if raw, ok := c.cache.Get(ctx, key); ok {
+	raw, result := port.Lookup(ctx, c.cache, key)
+	if result == port.CacheHit {
 		var l latest
 		if json.Unmarshal(raw, &l) == nil {
 			held = &l
+		} else {
+			result = port.CacheMiss
 		}
 	}
 	now := c.now()
 	if held != nil && now.Sub(held.FetchedAt) < softTTL {
+		c.metrics.CacheRequest(port.CacheProfile, port.CacheHit)
 		return profile.Parse(held.Body)
 	}
 	query := ""
 	if held != nil {
 		query = "?held_version=" + url.QueryEscape(held.Version)
+		result = port.CacheMiss
 	}
 	body, err := c.fetch(ctx, tenantID, query)
+	if errors.Is(err, peer.ErrUnavailable) && held != nil && now.Sub(held.FetchedAt) < hardTTL {
+		result = port.CacheStale
+	}
+	c.metrics.CacheRequest(port.CacheProfile, result)
 	switch {
 	case err == nil:
 		p, perr := profile.Parse(body)
@@ -92,12 +108,16 @@ func (c *Client) Latest(ctx context.Context, tenantID uuid.UUID) (profile.Profil
 // Pinned serves a published version from the cache, which never changes, and renews its time to live.
 func (c *Client) Pinned(ctx context.Context, tenantID uuid.UUID, version string) (profile.Profile, error) {
 	key := pinnedKey(tenantID, version)
-	if raw, ok := c.cache.Get(ctx, key); ok {
+	raw, result := port.Lookup(ctx, c.cache, key)
+	if result == port.CacheHit {
 		if p, err := profile.Parse(raw); err == nil {
+			c.metrics.CacheRequest(port.CacheProfile, port.CacheHit)
 			c.cache.Set(ctx, key, raw, pinnedTTL)
 			return p, nil
 		}
+		result = port.CacheMiss
 	}
+	c.metrics.CacheRequest(port.CacheProfile, result)
 	body, err := c.fetch(ctx, tenantID, "?version="+url.QueryEscape(version))
 	if err != nil {
 		return profile.Profile{}, c.answer(err, true)

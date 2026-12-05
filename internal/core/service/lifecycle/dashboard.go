@@ -51,16 +51,23 @@ type DashboardPage struct {
 
 // Dashboard is the batch read of the caller's dashboard (§7.1.4).
 type Dashboard struct {
-	access *Access
-	store  portlc.Store
-	engine portlc.WorkflowEngine
-	cache  port.Cache
-	now    func() time.Time
-	spawn  func(func())
+	access  *Access
+	store   portlc.Store
+	engine  portlc.WorkflowEngine
+	cache   port.Cache
+	metrics port.Metrics
+	now     func() time.Time
+	spawn   func(func())
 }
 
 func NewDashboard(a *Access, store portlc.Store, engine portlc.WorkflowEngine, cache port.Cache) *Dashboard {
-	return &Dashboard{access: a, store: store, engine: engine, cache: cache, now: time.Now, spawn: func(run func()) { go run() }}
+	return &Dashboard{access: a, store: store, engine: engine, cache: cache, metrics: port.NopMetrics{}, now: time.Now, spawn: func(run func()) { go run() }}
+}
+
+// WithMetrics sets where the read counts its cache requests, one per requested item (§11.1 rule 8).
+func (d *Dashboard) WithMetrics(m port.Metrics) *Dashboard {
+	d.metrics = m
+	return d
 }
 
 func (d *Dashboard) Read(ctx context.Context, id identity.Identity, ids []uuid.UUID) (DashboardPage, error) {
@@ -123,22 +130,34 @@ func (d *Dashboard) cached(ctx context.Context, id identity.Identity, ids []uuid
 		fields[i] = tid.String()
 		epochKeys[i] = epochKey(id.TenantID, tid)
 	}
-	raw := d.cache.HashGet(ctx, DashboardKey(id.TenantID, id.UserID), fields)
+	raw, read := port.LookupFields(ctx, d.cache, DashboardKey(id.TenantID, id.UserID), fields)
 	epochs := d.cache.GetMany(ctx, epochKeys)
 	for i, tid := range ids {
+		if read == port.CacheError {
+			d.metrics.CacheRequest(port.CacheDashboard, port.CacheError)
+			continue
+		}
 		b, ok := raw[fields[i]]
 		if !ok {
+			d.metrics.CacheRequest(port.CacheDashboard, port.CacheMiss)
 			continue
 		}
 		var item DashboardItem
 		if json.Unmarshal(b, &item) != nil || now.Sub(item.BuiltAt) >= dashboardFresh {
+			d.metrics.CacheRequest(port.CacheDashboard, port.CacheMiss)
 			continue
 		}
 		if e, ok := epochs[epochKeys[i]]; ok {
 			if ms, err := strconv.ParseInt(string(e), 10, 64); err == nil && !item.BuiltAt.After(time.UnixMilli(ms)) {
+				d.metrics.CacheRequest(port.CacheDashboard, port.CacheMiss)
 				continue
 			}
 		}
+		result := port.CacheHit
+		if now.Sub(item.BuiltAt) >= dashboardRefresh {
+			result = port.CacheStale
+		}
+		d.metrics.CacheRequest(port.CacheDashboard, result)
 		out[tid] = item
 	}
 	return out

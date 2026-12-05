@@ -15,6 +15,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
@@ -92,6 +93,97 @@ func TestEntitlementsCache(t *testing.T) {
 	_, err = c.Get(context.Background(), tenant)
 	ec, _ = errcode.As(err)
 	assert.Equal(t, "ENTITLEMENTS_UNAVAILABLE", ec.Code.Name(), "a tenant with no computed set")
+}
+
+// A request is counted once: a miss when the source is asked, a hit while the answer is fresh, a stale when the held
+// answer is served past that, through the renewal or through an outage, an error when the cache read fails.
+func TestEntitlementCacheRequestsAreCounted(t *testing.T) {
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			return
+		}
+		_, _ = w.Write([]byte(`{"version":"4","plan":"pro","state":"active"}`))
+	}))
+	defer srv.Close()
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	c := New(peer.New("entitlements", srv.URL, nil), memCache(t), time.Second).WithMetrics(m)
+	now := time.Now()
+	c.now, c.jitter = func() time.Time { return now }, func() float64 { return 0.5 }
+	tenant := uuid.New()
+	gomock.InOrder(
+		m.EXPECT().CacheRequest(port.CacheEntitlements, port.CacheMiss),  // nothing held
+		m.EXPECT().CacheRequest(port.CacheEntitlements, port.CacheHit),   // fresh
+		m.EXPECT().CacheRequest(port.CacheEntitlements, port.CacheMiss),  // past the renewal, the source answers
+		m.EXPECT().CacheRequest(port.CacheEntitlements, port.CacheStale), // past the renewal, the source is down
+		m.EXPECT().CacheRequest(port.CacheEntitlements, port.CacheMiss),  // past the last good answer
+	)
+
+	_, err := c.Get(context.Background(), tenant)
+	require.NoError(t, err)
+	_, err = c.Get(context.Background(), tenant)
+	require.NoError(t, err)
+	now = now.Add(5 * time.Minute)
+	_, err = c.Get(context.Background(), tenant)
+	require.NoError(t, err)
+	now = now.Add(5 * time.Minute)
+	status = http.StatusServiceUnavailable
+	_, err = c.Get(context.Background(), tenant)
+	require.NoError(t, err)
+	now = now.Add(6 * time.Minute)
+	_, err = c.Get(context.Background(), tenant)
+	require.Error(t, err)
+}
+
+func TestEntitlementRenewalWindowServesStale(t *testing.T) {
+	calls := make(chan struct{}, 4)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls <- struct{}{}
+		_, _ = w.Write([]byte(`{"version":"4","plan":"pro","state":"active"}`))
+	}))
+	defer srv.Close()
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().CacheRequest(port.CacheEntitlements, port.CacheMiss)
+	m.EXPECT().CacheRequest(port.CacheEntitlements, port.CacheStale)
+	c := New(peer.New("entitlements", srv.URL, nil), memCache(t), time.Second).WithMetrics(m)
+	now := time.Now()
+	c.now, c.jitter = func() time.Time { return now }, func() float64 { return 0.5 }
+	tenant := uuid.New()
+
+	_, err := c.Get(context.Background(), tenant)
+	require.NoError(t, err)
+	<-calls
+	now = now.Add(90 * time.Second)
+	_, err = c.Get(context.Background(), tenant)
+	require.NoError(t, err, "between one and two minutes the held answer is served")
+	select {
+	case <-calls:
+	case <-time.After(30 * time.Second):
+		t.Fatal("no background renewal")
+	}
+}
+
+// errorCache is a cache whose reads fail.
+type errorCache struct{ *mocks.MockCache }
+
+func (errorCache) GetChecked(context.Context, string) ([]byte, error) { return nil, assert.AnError }
+func (errorCache) HashGetChecked(context.Context, string, []string) (map[string][]byte, error) {
+	return nil, assert.AnError
+}
+
+func TestEntitlementFailedCacheReadIsCountedAsAnError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"version":"4","plan":"pro","state":"active"}`))
+	}))
+	defer srv.Close()
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().CacheRequest(port.CacheEntitlements, port.CacheError)
+	c := New(peer.New("entitlements", srv.URL, nil), errorCache{memCache(t)}, time.Second).WithMetrics(m)
+
+	e, err := c.Get(context.Background(), uuid.New())
+	require.NoError(t, err, "a cache failure falls through to the source (§11.1 rule 3)")
+	assert.Equal(t, "pro", e.Plan)
 }
 
 // A 404 is the mapped answer of a tenant with no computed set (§16.9). Any other refusal is unmapped.

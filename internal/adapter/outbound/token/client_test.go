@@ -15,6 +15,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
@@ -67,6 +68,63 @@ func TestPrincipalRefusalsAreCountedWhenUnmapped(t *testing.T) {
 			assert.Equal(t, tt.want, e.Code)
 		})
 	}
+}
+
+// A request is counted once: a miss when the Token Service is asked, a hit within five minutes, a stale when the last
+// good answer is served through an outage, an error when the cache read fails.
+func TestPrincipalCacheRequestsAreCounted(t *testing.T) {
+	tenant, principal := uuid.New(), uuid.New()
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"principal_id": principal, "status": "active", "record_version": 1})
+	}))
+	defer srv.Close()
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	gomock.InOrder(
+		m.EXPECT().CacheRequest(port.CachePrincipal, port.CacheMiss),
+		m.EXPECT().CacheRequest(port.CachePrincipal, port.CacheHit),
+		m.EXPECT().CacheRequest(port.CachePrincipal, port.CacheStale),
+		m.EXPECT().CacheRequest(port.CachePrincipal, port.CacheMiss),
+	)
+	c := New(peer.New("token_service", srv.URL, nil), &memCache{m: map[string][]byte{}}, time.Second).WithMetrics(m)
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	c.now = func() time.Time { return now }
+
+	_, err := c.Principal(context.Background(), tenant)
+	require.NoError(t, err)
+	_, err = c.Principal(context.Background(), tenant)
+	require.NoError(t, err)
+	now, status = now.Add(10*time.Minute), http.StatusServiceUnavailable
+	_, err = c.Principal(context.Background(), tenant)
+	require.NoError(t, err)
+	now = now.Add(time.Hour)
+	_, err = c.Principal(context.Background(), tenant)
+	require.Error(t, err)
+}
+
+// errorCache is a cache whose reads fail.
+type errorCache struct{ memCache }
+
+func (*errorCache) GetChecked(context.Context, string) ([]byte, error) { return nil, assert.AnError }
+func (*errorCache) HashGetChecked(context.Context, string, []string) (map[string][]byte, error) {
+	return nil, assert.AnError
+}
+
+func TestPrincipalFailedCacheReadIsCountedAsAnError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"principal_id": uuid.New(), "status": "active"})
+	}))
+	defer srv.Close()
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().CacheRequest(port.CachePrincipal, port.CacheError)
+	c := New(peer.New("token_service", srv.URL, nil), &errorCache{memCache{m: map[string][]byte{}}}, time.Second).WithMetrics(m)
+
+	_, err := c.Principal(context.Background(), uuid.New())
+	require.NoError(t, err, "a cache failure falls through to the source (§11.1 rule 3)")
 }
 
 func TestPrincipalCachesAndFallsBack(t *testing.T) {

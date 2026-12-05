@@ -8,8 +8,12 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
 type counter struct {
@@ -51,6 +55,30 @@ func TestAllowCountsUserAndTenantWindows(t *testing.T) {
 	err = l.Allow(context.Background(), tenant, other, "generation", lim)
 	e, _ = errcode.As(err)
 	assert.Equal(t, errcode.RateLimited, e.Code, "the tenant's window is full too")
+}
+
+// Each count is a cache request: a miss when it creates its window's key, a hit when the key was there, an error when
+// the cache fails (§14.5 rule 4).
+func TestAllowCountsItsCacheRequests(t *testing.T) {
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	l := New(&counter{n: map[string]int64{}}).WithMetrics(m)
+	l.now = func() time.Time { return time.Date(2026, 12, 4, 10, 30, 45, 0, time.UTC) }
+	tenant, user := uuid.New(), uuid.New()
+	gomock.InOrder(
+		m.EXPECT().CacheRequest(port.CacheRateLimit, port.CacheMiss).Times(2), // the first call opens both windows
+		m.EXPECT().CacheRequest(port.CacheRateLimit, port.CacheHit).Times(2),  // the second finds them
+	)
+
+	require.NoError(t, l.Allow(context.Background(), tenant, user, "generation", Limit{PerUser: 5, PerTenant: 5}))
+	require.NoError(t, l.Allow(context.Background(), tenant, user, "generation", Limit{PerUser: 5, PerTenant: 5}))
+}
+
+func TestAllowCountsAFailedCountAsAnError(t *testing.T) {
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().CacheRequest(port.CacheRateLimit, port.CacheError).Times(2)
+	l := New(&counter{n: map[string]int64{}, err: errors.New("down")}).WithMetrics(m)
+
+	assert.NoError(t, l.Allow(context.Background(), uuid.New(), uuid.New(), "generation", Limit{PerUser: 1, PerTenant: 1}))
 }
 
 func TestAllowAdmitsOnCacheFailure(t *testing.T) {

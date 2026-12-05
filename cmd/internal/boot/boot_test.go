@@ -106,6 +106,9 @@ func TestStandard_LibrariesShareRegistryCollectors(t *testing.T) {
 	m.SecurityEvent("tenancy_violation")
 	m.AutomationRunsQuiet(0)
 	m.ApprovalStage("total", time.Second)
+	m.PeerUnmapped("tender-acl", "GRANT_FROZEN")
+	m.DecryptFailure("key_missing")
+	m.CacheRequest("profile", "stale")
 	failures, err := metrics.NewFailureGauges(gincommon.MetricsRegisterer())
 	require.NoError(t, err)
 	failures.OpenFailures([]portlc.FailureStat{{Operation: "stage_start", Open: 1, OldestAge: time.Minute}})
@@ -122,7 +125,9 @@ func TestStandard_LibrariesShareRegistryCollectors(t *testing.T) {
 		names[f.GetName()] = true
 	}
 	for _, want := range []string{"platform_build_info", "tender_management_tender_service_stage_engine_calls_total",
-		"tender_management_tender_service_loop_last_tick_timestamp_seconds"} {
+		"tender_management_tender_service_loop_last_tick_timestamp_seconds",
+		"tender_management_tender_service_peer_unmapped_errors_total", "tender_management_tender_service_decrypt_failures_total",
+		"tender_management_tender_service_cache_requests_total"} {
 		assert.True(t, names[want], "%s must be exported", want)
 	}
 	rep, err := obsregistry.Validate(gincommon.MetricsGatherer(), obsregistry.Options{})

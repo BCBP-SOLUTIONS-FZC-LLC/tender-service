@@ -15,6 +15,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
@@ -30,6 +31,60 @@ func mapCache(t *testing.T) *mocks.MockCache {
 		store[k] = v
 	}).AnyTimes()
 	return c
+}
+
+// A names read is counted once: a miss when the source is asked, a hit while the names are fresh, a stale when the last
+// good map serves after a failed read, an error when the cache read fails.
+func TestNamesCacheRequestsAreCounted(t *testing.T) {
+	tenant, roads := uuid.New(), uuid.New()
+	var down atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if down.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"items":[{"department_id":"` + roads.String() + `","name":"Roads","is_active":true}]}`))
+	}))
+	defer srv.Close()
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	gomock.InOrder(
+		m.EXPECT().CacheRequest(port.CacheDepartments, port.CacheMiss),
+		m.EXPECT().CacheRequest(port.CacheDepartments, port.CacheHit),
+		m.EXPECT().CacheRequest(port.CacheDepartments, port.CacheStale),
+		m.EXPECT().CacheRequest(port.CacheDepartments, port.CacheMiss),
+	)
+	d := NewDepartments(peer.New("org_membership", srv.URL, nil), mapCache(t), time.Second).WithMetrics(m)
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	d.now = func() time.Time { return now }
+
+	d.Names(context.Background(), tenant)
+	d.Names(context.Background(), tenant)
+	now = now.Add(5 * time.Minute)
+	down.Store(true)
+	assert.Equal(t, "Roads", d.Names(context.Background(), tenant)[roads])
+	now = now.Add(10 * time.Minute)
+	assert.Empty(t, d.Names(context.Background(), tenant))
+}
+
+// errorCache is a cache whose reads fail.
+type errorCache struct{ *mocks.MockCache }
+
+func (errorCache) GetChecked(context.Context, string) ([]byte, error) { return nil, assert.AnError }
+func (errorCache) HashGetChecked(context.Context, string, []string) (map[string][]byte, error) {
+	return nil, assert.AnError
+}
+
+func TestNamesFailedCacheReadIsCountedAsAnError(t *testing.T) {
+	roads := uuid.New()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[{"department_id":"` + roads.String() + `","name":"Roads","is_active":true}]}`))
+	}))
+	defer srv.Close()
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().CacheRequest(port.CacheDepartments, port.CacheError)
+	d := NewDepartments(peer.New("org_membership", srv.URL, nil), errorCache{mapCache(t)}, time.Second).WithMetrics(m)
+
+	assert.Equal(t, "Roads", d.Names(context.Background(), uuid.New())[roads], "a cache failure falls through to the source (§11.1 rule 3)")
 }
 
 // A refusal is no outage: the share check answers 500 INTERNAL_ERROR and the names read counts it and degrades.

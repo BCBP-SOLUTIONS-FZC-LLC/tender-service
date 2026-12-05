@@ -49,7 +49,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	org := cfg.Peers["ORG_MEMBERSHIP"]
 	withM := peer.WithMetrics(m)
 	grants := tenderacl.New(peer.New("tender-acl", acl.BaseURL, nil, withM), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE"))
-	depts := catalog.NewDepartments(peer.New("catalog", cat.BaseURL, nil, withM), cache, cat.Timeout(""))
+	depts := catalog.NewDepartments(peer.New("catalog", cat.BaseURL, nil, withM), cache, cat.Timeout("")).WithMetrics(m)
 
 	crypto := storage.Transit(cfg, m)
 	def := cfg.Peers["WORKFLOW_DEFINITION"]
@@ -72,7 +72,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Outbox: postgres.NewOutbox(), Cache: cache, Crypto: crypto, Log: logger,
 		Lease: cfg.Process.RequestDeadline,
 	})
-	departments := orgmembership.NewDepartments(peer.New("org-membership", org.BaseURL, nil, withM), cache, org.Timeout(""))
+	departments := orgmembership.NewDepartments(peer.New("org-membership", org.BaseURL, nil, withM), cache, org.Timeout("")).WithMetrics(m)
 	sharing := svclc.NewSharing(access, tx, store, departments, log, postgres.NewOutbox(), cache)
 	profiles := extraction.Profiles(cfg, cache, m)
 	lifecycle := lifecyclehttp.Services{
@@ -85,7 +85,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Grants:      grantSvc,
 		Restriction: svclc.NewRestriction(tenders, grantSvc, sharing, access, keys),
 		Internal:    svclc.NewInternal(tx, store, postgres.NewOutbox()),
-		Dashboard:   svclc.NewDashboard(access, store, client, cache),
+		Dashboard:   svclc.NewDashboard(access, store, client, cache).WithMetrics(m),
 		Callers:     lifecyclehttp.Callers{Delegation: cfg.Callers.Delegation, Operator: cfg.Callers.Operator},
 	}
 	objects, err := storage.Objects(ctx, cfg)
@@ -124,15 +124,15 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 			Steps: client, Catalog: definition, Failures: svclc.NewRecorder(store, log, "authoring"), Artifacts: artifacts,
 			Keys: docs.Keys, Terms: docs.Keys,
 			Generation:   generation.New(peer.New("llm-generation", gen.BaseURL, nil, withM), gen.Timeout("START"), gen.Timeout("READ")),
-			Principals:   token.New(peer.New("token-service", tok.BaseURL, nil, withM), cache, tok.Timeout("")),
-			Entitlements: extraction.Entitlements(cfg, cache, m), Limiter: ratelimit.New(counter),
+			Principals:   token.New(peer.New("token-service", tok.BaseURL, nil, withM), cache, tok.Timeout("")).WithMetrics(m),
+			Entitlements: extraction.Entitlements(cfg, cache, m), Limiter: ratelimit.New(counter).WithMetrics(m),
 			GenerationLimit: ratelimit.Limit{PerUser: cfg.Limits.Generation.PerUser, PerTenant: cfg.Limits.Generation.PerTenant},
 		}),
 	}
 	stageTriggers := svclc.NewStageTriggers(tx, store, profiles, postgres.NewOutbox(), logger)
 	docs.Roles.WithStageTriggers(stageTriggers)
 	docs.Documents.WithAuthoring(authoring.Authoring).WithStageTriggers(stageTriggers).
-		WithLimiter(ratelimit.New(counter), ratelimit.Limit{PerUser: cfg.Limits.UploadURL.PerUser, PerTenant: cfg.Limits.UploadURL.PerTenant})
+		WithLimiter(ratelimit.New(counter).WithMetrics(m), ratelimit.Limit{PerUser: cfg.Limits.UploadURL.PerUser, PerTenant: cfg.Limits.UploadURL.PerTenant})
 	docs.Roles.WithAuthoring(authoring.Authoring)
 	docs.Versions.WithAuthoring(authoring.Authoring)
 	docs.Addenda = svcdoc.NewAddenda(svclc.NewGate(tenders), docStore, docStore, docStore, lifecycle.Assignment,
@@ -163,7 +163,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Tx: tx, Store: sealStore, Decisions: sealStore, Tenders: svclc.NewGate(tenders), Handoff: authoring.Authoring, Roles: authoring.Authoring,
 		Artifacts: artifacts, Returnables: docs.Keys, Cited: docStore, Engine: client, Steps: client, Objects: objects, Sealed: sealed,
 		Crypto: crypto, Keys: crypto, Signatures: storage.Signatures(cfg, m), PDF: pdfSealer, Evidence: log, Outbox: postgres.NewOutbox(),
-		Writes: writes, Limiter: ratelimit.New(counter),
+		Writes: writes, Limiter: ratelimit.New(counter).WithMetrics(m),
 		RenderLimit: ratelimit.Limit{PerUser: cfg.Limits.Render.PerUser, PerTenant: cfg.Limits.Render.PerTenant},
 		LockYears:   int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline, Metrics: m,
 	})

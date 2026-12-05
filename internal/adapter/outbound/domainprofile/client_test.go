@@ -15,6 +15,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
@@ -121,6 +122,69 @@ func TestLatest(t *testing.T) {
 	p, _ = c.Latest(ctx, tenant)
 	assert.Equal(t, "v2", p.Version)
 	assert.Len(t, stub.queries, 3)
+}
+
+// errorCache is a cache whose reads fail.
+type errorCache struct{ *mocks.MockCache }
+
+func (errorCache) GetChecked(context.Context, string) ([]byte, error) { return nil, assert.AnError }
+func (errorCache) HashGetChecked(context.Context, string, []string) (map[string][]byte, error) {
+	return nil, assert.AnError
+}
+
+// A request is counted once: a hit inside the soft time to live, a miss when the source is asked, a stale when the held
+// body is served past the soft time to live because the source is down, an error when the cache read fails.
+func TestCacheRequestsAreCounted(t *testing.T) {
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	c, stub, _, now, tenant := setup(t)
+	c.WithMetrics(m)
+	ctx := context.Background()
+	gomock.InOrder(
+		m.EXPECT().CacheRequest(port.CacheProfile, port.CacheMiss),  // nothing held
+		m.EXPECT().CacheRequest(port.CacheProfile, port.CacheHit),   // within the soft time to live
+		m.EXPECT().CacheRequest(port.CacheProfile, port.CacheMiss),  // past it, the source answers 304
+		m.EXPECT().CacheRequest(port.CacheProfile, port.CacheStale), // past it, the source is down
+		m.EXPECT().CacheRequest(port.CacheProfile, port.CacheMiss),  // past the hard time to live, nothing is served
+		m.EXPECT().CacheRequest(port.CacheProfile, port.CacheMiss),  // a pinned version not held
+		m.EXPECT().CacheRequest(port.CacheProfile, port.CacheHit),   // the pinned version held
+	)
+
+	_, err := c.Latest(ctx, tenant)
+	require.NoError(t, err)
+	_, err = c.Latest(ctx, tenant)
+	require.NoError(t, err)
+	*now = now.Add(softTTL + time.Second)
+	stub.set(http.StatusNotModified, "")
+	_, err = c.Latest(ctx, tenant)
+	require.NoError(t, err)
+	*now = now.Add(softTTL + time.Second)
+	stub.set(http.StatusServiceUnavailable, "")
+	_, err = c.Latest(ctx, tenant)
+	require.NoError(t, err)
+	*now = now.Add(hardTTL)
+	_, err = c.Latest(ctx, tenant)
+	require.Error(t, err)
+
+	stub.set(http.StatusOK, "v2")
+	_, err = c.Pinned(ctx, tenant, "v2")
+	require.NoError(t, err)
+	_, err = c.Pinned(ctx, tenant, "v2")
+	require.NoError(t, err)
+}
+
+func TestFailedCacheReadIsCountedAsAnError(t *testing.T) {
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().CacheRequest(port.CacheProfile, port.CacheError).Times(2)
+	c, _, _, _, tenant := setup(t)
+	cache, _ := mapCache(t)
+	c.cache = errorCache{cache}
+	c.WithMetrics(m)
+
+	p, err := c.Latest(context.Background(), tenant)
+	require.NoError(t, err, "a cache failure falls through to the source (§11.1 rule 3)")
+	assert.Equal(t, "v1", p.Version)
+	_, err = c.Pinned(context.Background(), tenant, "v1")
+	require.NoError(t, err)
 }
 
 func TestLatestOutage(t *testing.T) {

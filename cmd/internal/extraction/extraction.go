@@ -26,13 +26,13 @@ const job = "kti_extraction"
 // Entitlements is the cached Entitlements client of §11.5.
 func Entitlements(cfg *config.Config, cache port.Cache, m port.Metrics) *entitlements.Client {
 	p := cfg.Peers["ENTITLEMENTS"]
-	return entitlements.New(peer.New("entitlements", p.BaseURL, nil, peer.WithMetrics(m)), cache, p.Timeout(""))
+	return entitlements.New(peer.New("entitlements", p.BaseURL, nil, peer.WithMetrics(m)), cache, p.Timeout("")).WithMetrics(m)
 }
 
 // Profiles is the cached Domain Profile client of §11.3.
 func Profiles(cfg *config.Config, cache port.Cache, m port.Metrics) *domainprofile.Client {
 	p := cfg.Peers["DOMAIN_PROFILE"]
-	return domainprofile.New(peer.New("domain-profile", p.BaseURL, nil, peer.WithMetrics(m)), cache, p.Timeout("READ"))
+	return domainprofile.New(peer.New("domain-profile", p.BaseURL, nil, peer.WithMetrics(m)), cache, p.Timeout("READ")).WithMetrics(m)
 }
 
 // Service serves the request route through tenders, and the loop when tenders is a lock gate.

@@ -15,6 +15,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
@@ -75,6 +76,64 @@ func TestResolve(t *testing.T) {
 	e, ok := errcode.As(err)
 	require.True(t, ok)
 	assert.Equal(t, errcode.DepartmentsUnavailable, e.Code, "past the stale window (§11.11)")
+}
+
+// A resolve is counted once: a miss when the Catalog is asked, a hit while the ids are fresh, a stale when the last good
+// ids serve after a failed read, an error when the cache read fails.
+func TestResolveCacheRequestsAreCounted(t *testing.T) {
+	var down atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if down.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"items":[{"id":"` + uuid.NewString() + `","code":"TENDER_BD"}]}`))
+	}))
+	defer srv.Close()
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	gomock.InOrder(
+		m.EXPECT().CacheRequest(port.CacheSystemDepartments, port.CacheMiss),
+		m.EXPECT().CacheRequest(port.CacheSystemDepartments, port.CacheHit),
+		m.EXPECT().CacheRequest(port.CacheSystemDepartments, port.CacheStale),
+		m.EXPECT().CacheRequest(port.CacheSystemDepartments, port.CacheMiss),
+	)
+	d := NewDepartments(peer.New("catalog", srv.URL, nil), mapCache(t), time.Second).WithMetrics(m)
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	d.now = func() time.Time { return now }
+	tenant := uuid.New()
+
+	_, err := d.Resolve(context.Background(), tenant)
+	require.NoError(t, err)
+	_, err = d.Resolve(context.Background(), tenant)
+	require.NoError(t, err)
+	now = now.Add(11 * time.Minute)
+	down.Store(true)
+	_, err = d.Resolve(context.Background(), tenant)
+	require.NoError(t, err)
+	now = now.Add(25 * time.Hour)
+	_, err = d.Resolve(context.Background(), tenant)
+	require.Error(t, err)
+}
+
+// errorCache is a cache whose reads fail.
+type errorCache struct{ *mocks.MockCache }
+
+func (errorCache) GetChecked(context.Context, string) ([]byte, error) { return nil, assert.AnError }
+func (errorCache) HashGetChecked(context.Context, string, []string) (map[string][]byte, error) {
+	return nil, assert.AnError
+}
+
+func TestResolveFailedCacheReadIsCountedAsAnError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[{"id":"` + uuid.NewString() + `","code":"TENDER_BD"}]}`))
+	}))
+	defer srv.Close()
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().CacheRequest(port.CacheSystemDepartments, port.CacheError)
+	d := NewDepartments(peer.New("catalog", srv.URL, nil), errorCache{mapCache(t)}, time.Second).WithMetrics(m)
+
+	_, err := d.Resolve(context.Background(), uuid.New())
+	require.NoError(t, err, "a cache failure falls through to the source (§11.1 rule 3)")
 }
 
 func TestResolveCountsARefusalThatIsNotMapped(t *testing.T) {
