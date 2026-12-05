@@ -1,7 +1,6 @@
 package authoring
 
 import (
-	"encoding/json"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -11,7 +10,6 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 type reviewHandlers struct {
@@ -24,25 +22,6 @@ func (h *reviewHandlers) routes() []web.Route {
 			Handlers: []gin.HandlerFunc{h.submit}},
 		{Method: http.MethodPost, Path: "/tenders/:tender_id/sections/:section_id/reviews", Phase: 1, Handlers: []gin.HandlerFunc{h.outcome}},
 	}
-}
-
-// keyed reads the path ids, the body and its Idempotency-Key.
-func keyed(c *gin.Context, names ...string) ([]uuid.UUID, []byte, *write.Key, bool) {
-	ids, ok := pathIDs(c, names...)
-	if !ok {
-		return nil, nil, nil, false
-	}
-	body, err := web.ReadBody(c)
-	if err != nil {
-		web.AbortWithError(c, err)
-		return nil, nil, nil, false
-	}
-	key, err := web.IdempotencyKey(c, body)
-	if err != nil {
-		web.AbortWithError(c, err)
-		return nil, nil, nil, false
-	}
-	return ids, body, key, true
 }
 
 func (h *reviewHandlers) submit(c *gin.Context) {
@@ -74,30 +53,6 @@ func movedJSON(m svcauth.Moved) gin.H {
 	delete(out, "section_counts")
 	out["artifact_id"] = m.ArtifactID
 	out["artifact_voided"] = m.ArtifactVoided
-	return out
-}
-
-type commentJSON struct {
-	Body     *string         `json:"body"`
-	Quote    *string         `json:"quoted_passage"`
-	Position json.RawMessage `json:"passage_position"`
-}
-
-func comments(field string, in []commentJSON, bad *[]*errcode.FieldError) []svcauth.CommentInput {
-	out := make([]svcauth.CommentInput, 0, len(in))
-	if field != "" {
-		field += "."
-	}
-	for _, c := range in {
-		if fe := web.Required(field+"body", c.Body, 20000); fe != nil {
-			*bad = append(*bad, fe)
-			continue
-		}
-		if fe := web.Optional(field+"quoted_passage", c.Quote, 2000); fe != nil {
-			*bad = append(*bad, fe)
-		}
-		out = append(out, svcauth.CommentInput{Body: *c.Body, Quote: c.Quote, Position: c.Position})
-	}
 	return out
 }
 
