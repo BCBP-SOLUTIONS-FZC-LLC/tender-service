@@ -104,9 +104,11 @@ func (s signatureImage) Signature(context.Context, uuid.UUID, uuid.UUID) ([]byte
 // marker appends a mark to the PDF, as a seal would, and keeps what it was asked to seal.
 type marker struct{ last port.PDFSeal }
 
+var markerSealedAt = time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
 func (m *marker) SealPDF(_ context.Context, _ uuid.UUID, in port.PDFSeal) (port.PDFSealed, error) {
 	m.last = in
-	return port.PDFSealed{PDF: append(bytes.Clone(in.PDF), []byte("\n%SEALED")...), KeyVersion: 3, SealedAt: time.Now().UTC()}, nil
+	return port.PDFSealed{PDF: append(bytes.Clone(in.PDF), []byte("\n%SEALED")...), KeyVersion: 3, SealedAt: markerSealedAt}, nil
 }
 
 // rivalSealed lets a competing approval store its object under the artifact's key just before the caller's conditional put,
@@ -316,7 +318,7 @@ func TestDeliverableApprovalSealsTheArtifactAndAdvancesTheWorkflow(t *testing.T)
 	require.NoError(t, err)
 	assert.Equal(t, plain, sealedObject.body)
 	assert.Equal(t, e.signer().UserID.String(), sealedObject.meta["approver"])
-	assert.True(t, sealedObject.retain.After(time.Now().AddDate(9, 11, 0)), "locked for ARTIFACT_LOCK_YEARS after the seal")
+	assert.True(t, sealedObject.retain.Equal(markerSealedAt.AddDate(10, 0, 0)), "locked for ARTIFACT_LOCK_YEARS after the seal")
 }
 
 func TestApprovalOfAStepThatMovedLeavesTheArtifactUnattached(t *testing.T) {

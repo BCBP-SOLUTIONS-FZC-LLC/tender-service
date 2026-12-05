@@ -25,6 +25,12 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 )
 
+var (
+	issuedAt  = time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	validFrom = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	validTo   = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+)
+
 type authority struct {
 	root    *x509.Certificate
 	cert    *x509.Certificate
@@ -49,14 +55,13 @@ func newAuthority(t *testing.T) *authority {
 	t.Helper()
 	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	now := time.Now()
-	rootTmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test root"}, NotBefore: now.Add(-time.Hour),
-		NotAfter: now.Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	rootTmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test root"}, NotBefore: validFrom,
+		NotAfter: validTo, IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
 	root := certificate(t, rootTmpl, rootTmpl, &rootKey.PublicKey, rootKey)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	cert := certificate(t, &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "test tsa"}, NotBefore: now.Add(-time.Hour),
-		NotAfter: now.Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageTimeStamping}},
+	cert := certificate(t, &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "test tsa"}, NotBefore: validFrom,
+		NotAfter: validTo, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageTimeStamping}},
 		root, &key.PublicKey, rootKey)
 	return &authority{root: root, cert: cert, key: key}
 }
@@ -80,7 +85,7 @@ func (a *authority) serve(t *testing.T) *httptest.Server {
 			_, _ = w.Write(resp)
 			return
 		}
-		ts := &tsp.Timestamp{HashAlgorithm: req.HashAlgorithm, HashedMessage: req.HashedMessage, Nonce: req.Nonce, Time: time.Now(),
+		ts := &tsp.Timestamp{HashAlgorithm: req.HashAlgorithm, HashedMessage: req.HashedMessage, Nonce: req.Nonce, Time: issuedAt,
 			Policy: []int{1, 2, 3}, AddTSACertificate: true}
 		if a.tamper != nil {
 			a.tamper(ts)
@@ -114,7 +119,7 @@ func TestStampGrantsAMatchingToken(t *testing.T) {
 	token, at, err := a.client(t, a.root).Stamp(context.Background(), sig)
 	require.NoError(t, err)
 	assert.Equal(t, "application/timestamp-query", a.gotType)
-	assert.WithinDuration(t, time.Now(), at, time.Minute)
+	assert.Equal(t, issuedAt.Unix(), at.Unix(), "the time is the token's own")
 	parsed, err := tsp.Parse(token)
 	require.NoError(t, err, "the token is the DER TimeStampToken")
 	want := sha256.Sum256(sig)
@@ -153,7 +158,7 @@ func TestAnchorTimestampsTheDigestItself(t *testing.T) {
 	digest := sha256.Sum256([]byte("heads"))
 	got, err := a.client(t, a.root).Anchor(context.Background(), digest[:])
 	require.NoError(t, err)
-	assert.WithinDuration(t, time.Now(), got.At, time.Minute)
+	assert.Equal(t, issuedAt.Unix(), got.At.Unix(), "the time is the token's own")
 	parsed, err := tsp.Parse(got.Token)
 	require.NoError(t, err)
 	assert.Equal(t, parsed.SerialNumber.String(), got.Serial, "the anchor reference is the token's serial number")

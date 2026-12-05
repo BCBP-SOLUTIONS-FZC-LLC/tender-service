@@ -80,12 +80,10 @@ func TestRetentionKeepsASealedObjectUnderItsLock(t *testing.T) {
 	ctx := context.Background()
 	r := objectstore.NewRetention(s3Client, documentBucket, artifactBucket, 30*time.Second)
 	prefix := "tenants/" + uuid.NewString() + "/artifacts/" + uuid.NewString()
-	locked, unlocked, ending := prefix+"/sealed.pdf", prefix+"/native", prefix+"/ending"
+	locked, unlocked := prefix+"/sealed.pdf", prefix+"/native"
 	until := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
-	soon := time.Now().Add(3 * time.Second).UTC().Truncate(time.Second)
 	put(t, artifactBucket, locked, &until)
 	put(t, artifactBucket, unlocked, nil)
-	put(t, artifactBucket, ending, &soon)
 
 	kept, err := r.DeleteSealedObject(ctx, locked)
 	require.NoError(t, err)
@@ -100,12 +98,41 @@ func TestRetentionKeepsASealedObjectUnderItsLock(t *testing.T) {
 	kept, err = r.DeleteSealedObject(ctx, prefix+"/absent")
 	require.NoError(t, err)
 	assert.False(t, kept, "an absent object counts as done")
+}
 
-	require.Eventually(t, func() bool {
-		kept, err := r.DeleteSealedObject(ctx, ending)
-		return err == nil && !kept
-	}, 30*time.Second, 250*time.Millisecond, "the object goes once its lock has ended")
-	assert.Zero(t, versionsOf(t, artifactBucket, ending))
+func TestRetentionDeletesASealedVersionOnceItsLockHasEnded(t *testing.T) {
+	const key = "tenants/t/tenders/x/artifacts/a/sealed.pdf"
+	cases := []struct {
+		name      string
+		until     string
+		wantKept  bool
+		wantCalls []string
+	}{
+		{"a lock that ended", "2000-01-01T00:00:00Z", false, []string{"list", "head", "delete", "head", "delete"}},
+		{"a lock that has not ended", "2999-01-01T00:00:00Z", true, []string{"list", "head", "head"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &scriptedStore{}
+			store.answer = func(name string, _ *http.Request) (*http.Response, error) {
+				switch name {
+				case "list":
+					return xmlAnswer(http.StatusOK, twoVersions(key)), nil
+				case "head":
+					return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: http.Header{
+						"X-Amz-Object-Lock-Mode":              {"COMPLIANCE"},
+						"X-Amz-Object-Lock-Retain-Until-Date": {tc.until},
+					}}, nil
+				}
+				return noContent(), nil
+			}
+			kept, err := objectstore.NewRetention(scriptedClient(store), "documents", "artifacts", 30*time.Second).
+				DeleteSealedObject(context.Background(), key)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantKept, kept)
+			assert.Equal(t, tc.wantCalls, store.made(), "a version under a lock is not deleted")
+		})
+	}
 }
 
 func TestRetentionOfTheReplicaBucketsDeletesThereAndLeavesThePrimaryBuckets(t *testing.T) {

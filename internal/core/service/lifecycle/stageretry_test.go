@@ -298,14 +298,18 @@ func TestStageRetrySettlesATendersStagesInline(t *testing.T) {
 	f.store.EXPECT().ClaimTenderEngineCalls(gomock.Any(), f.stage.TenantID, f.stage.TenderID, 2*time.Minute).Return([]uuid.UUID{f.stage.ID}, nil)
 	f.store.EXPECT().EngineStage(gomock.Any(), f.stage.TenantID, f.stage.ID).Return(f.stage, nil)
 	f.store.EXPECT().LockEngineStage(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(f.stage, nil)
+	const each, budget = 2 * time.Second, 40 * time.Second
+	started := time.Now()
 	f.engine.EXPECT().Pause(gomock.Any(), f.stage.TenantID, inst).DoAndReturn(func(ctx context.Context, _ uuid.UUID, _ portlc.Instance) error {
 		deadline, ok := ctx.Deadline()
 		require.True(t, ok)
-		assert.LessOrEqual(t, time.Until(deadline), 2*time.Second, "each call has its own timeout")
+		granted := deadline.Sub(started)
+		assert.GreaterOrEqual(t, granted, each, "the call's deadline is set from its own timeout")
+		assert.Less(t, granted, 10*each, "the call's deadline is its own timeout, not the whole budget")
 		return nil
 	})
 	f.store.EXPECT().RecordApplied(gomock.Any(), f.stage.TenantID, f.stage.ID, lifecycle.PosturePaused).Return(nil)
-	f.job.Settle(context.Background(), f.stage.TenantID, f.stage.TenderID, 2*time.Second, 4*time.Second)
+	f.job.Settle(context.Background(), f.stage.TenantID, f.stage.TenderID, each, budget)
 }
 
 func TestStageRetrySettleLeavesFailuresToTheJob(t *testing.T) {
