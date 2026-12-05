@@ -160,6 +160,7 @@ func (s *ArtifactService) prepare(ctx context.Context, id identity.Identity, ten
 	if r.authTime, err = time.Parse(time.RFC3339, id.AuthTime); err != nil {
 		return r, errcode.New(errcode.FreshAuthenticationRequired, "")
 	}
+	r.authTime = micro(r.authTime)
 	if r.t, err = s.d.Tenders.Load(ctx, id, tenderID, access.LevelApprove, true); err != nil {
 		return r, err
 	}

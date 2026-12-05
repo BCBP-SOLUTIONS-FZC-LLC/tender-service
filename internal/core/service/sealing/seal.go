@@ -19,6 +19,9 @@ type Sealer struct {
 	now    func() time.Time
 }
 
+// micro is t in UTC at the precision the database keeps, so that a time a seal covers equals the time read back from its row.
+func micro(t time.Time) time.Time { return t.UTC().Truncate(time.Microsecond) }
+
 func NewSealer(keys port.SigningKeys, stamps port.Timestamps) *Sealer {
 	return &Sealer{keys: keys, stamps: stamps, now: time.Now}
 }

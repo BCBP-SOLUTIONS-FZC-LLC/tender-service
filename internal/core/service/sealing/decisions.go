@@ -77,6 +77,11 @@ func NewDecisions(d DecisionDeps) *Decisions {
 	return &Decisions{d: d, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
 }
 
+func (s *Decisions) WithClock(now func() time.Time) *Decisions {
+	s.now = now
+	return s
+}
+
 type PriceTerms struct {
 	Margin      string `json:"margin"`
 	Contingency string `json:"contingency"`
@@ -148,7 +153,7 @@ func (s *Decisions) Take(ctx context.Context, id identity.Identity, key *write.K
 				return nil
 			}
 			var err error
-			seal, err = s.d.Sealer.Record(ctx, id.TenantID, canonicalRecord(dr.rec, dr.risk))
+			seal, err = s.d.Sealer.Record(ctx, id.TenantID, CanonicalRecord(dr.rec, dr.risk))
 			return err
 		},
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
@@ -202,6 +207,7 @@ func (s *Decisions) check(ctx context.Context, id identity.Identity, tenderID uu
 	if err != nil {
 		return draft{}, errcode.New(errcode.FreshAuthenticationRequired, "")
 	}
+	authTime = micro(authTime)
 	t, err := s.d.Tenders.Load(ctx, id, tenderID, access.LevelApprove, true)
 	if err != nil {
 		return draft{}, err
@@ -223,7 +229,7 @@ func (s *Decisions) check(ctx context.Context, id identity.Identity, tenderID uu
 	}
 	dr := draft{t: t, rec: sealing.Decision{
 		ID: s.newID(), TenantID: id.TenantID, TenderID: tenderID, Kind: in.Kind, Outcome: in.Outcome, State: sealing.DecisionAwaiting,
-		StageID: in.StageID, StepKey: in.StepKey, AccountableID: id.UserID, TakenAt: s.now(), AuthTime: authTime,
+		StageID: in.StageID, StepKey: in.StepKey, AccountableID: id.UserID, TakenAt: micro(s.now()), AuthTime: authTime,
 	}}
 	inputs := map[string]any{}
 	stageType, err := s.references(ctx, id, &dr, in, inputs)
@@ -510,8 +516,9 @@ func (s *Decisions) fillInputs(inputs map[string]any, t lifecycle.Tender, dr dra
 	}
 }
 
-// canonicalRecord is the serialisation a decision's seal covers (§7.4.3 step 1). The rationale is outside it, by hash.
-func canonicalRecord(d sealing.Decision, risk *sealing.RiskRef) map[string]any {
+// CanonicalRecord is the serialisation a decision's seal covers (§7.4.3 step 1), the one a verifier rebuilds from the
+// stored decision. The rationale is outside it, by hash.
+func CanonicalRecord(d sealing.Decision, risk *sealing.RiskRef) map[string]any {
 	approvals := []map[string]any{}
 	for _, sl := range d.Slots {
 		if sl.Open() {

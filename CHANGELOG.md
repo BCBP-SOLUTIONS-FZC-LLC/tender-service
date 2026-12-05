@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- A decision's `taken_at`, approval `approved_at` and `auth_time`, and a Submission record's `sent_at`, are truncated to microseconds before they are sealed, so the stored decision rebuilds to the sealed bytes and `canonical_hash`.
 - A client letter that names an addendum marks the addendum's `addendum_acknowledged` returnable supplied, each live addendum version adds one required returnable to the returnables list and the approval checks, and the key-field mark route accepts `addendum_acknowledged:{version_id}` (LLD §2.8.1, §7.4.15 step 20).
 - A Section draft with a control character or invalid UTF-8 answers `400 VALIDATION_FAILED`; only an oversize text answers `413 PAYLOAD_TOO_LARGE`.
 - A replayed review outcome answers the first answer's outcomes and step action.

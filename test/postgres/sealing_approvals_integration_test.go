@@ -96,6 +96,24 @@ func TestTheLastApprovalSealsTheDecision(t *testing.T) {
 	assert.Equal(t, "DECISION_NOT_AWAITING_APPROVAL", codeName(t, err))
 }
 
+func TestSealedApprovalRebuildsFromItsRow(t *testing.T) {
+	e, d := twoSlotBid(t)
+	e.svc.WithClock(func() time.Time { return subMicrosecond })
+	eng := e.approver(nil, identity.LevelApprover)
+	board := e.approver([]string{"board"}, identity.LevelNone)
+	eng.AuthTime = subMicrosecond.Add(-time.Minute).Format(time.RFC3339Nano)
+	board.AuthTime = subMicrosecond.Add(-2 * time.Minute).Format(time.RFC3339Nano)
+
+	_, err := e.approve(eng, "a1", d, nil)
+	require.NoError(t, err)
+	got, err := e.approve(board, "a2", d, nil)
+	require.NoError(t, err)
+	require.Equal(t, sealing.DecisionSealed, got.State)
+	var risk sealing.RiskRef
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT version_no FROM risk_profile WHERE tender_id = $1`, e.tender).Scan(&risk.Version))
+	requireSealRebuilds(t, e, got, &risk)
+}
+
 func TestApprovalRefusals(t *testing.T) {
 	e, d := twoSlotBid(t)
 	nobody := e.approver(nil, identity.LevelPreparator)
