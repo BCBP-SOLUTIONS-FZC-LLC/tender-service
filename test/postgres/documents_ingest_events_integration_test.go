@@ -453,12 +453,11 @@ func TestIngestionEventsFailWholeOnAnyDependencyFailure(t *testing.T) {
 
 // pagedACL answers a grant list one grant per page and records the offsets it was asked for.
 type pagedACL struct {
-	fakeACL
 	pages   [][]lifecycle.AccessGrant
 	offsets []int
 }
 
-func (p *pagedACL) Grants(_ context.Context, _, _ uuid.UUID, _, offset int) ([]lifecycle.AccessGrant, bool, error) {
+func (p *pagedACL) SystemGrants(_ context.Context, _, _ uuid.UUID, _, offset int) ([]lifecycle.AccessGrant, bool, error) {
 	p.offsets = append(p.offsets, offset)
 	i := len(p.offsets) - 1
 	return p.pages[i], i < len(p.pages)-1, nil
