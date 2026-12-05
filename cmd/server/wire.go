@@ -32,6 +32,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/token"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/workflow"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
+	domlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
@@ -163,7 +164,9 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		LockYears:   int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline,
 	})
 	tenders.WithDecisions(decisions)
-	lifecycle.Failures.WithDecisionSteps(decisions)
+	lifecycle.Failures.WithDecisionSteps(decisions).
+		WithReplay(domlc.OpDocumentEncryption, svcdoc.NewEncryptionReplay(docStore)).
+		WithReplay(domlc.OpArchiveExpansion, svcdoc.NewArchiveReplay(docStore))
 	lifecycle.Reject = decisions.Reject
 	responses := svcseal.NewResponses(svcseal.ResponseDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Refs: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), Moves: tenders, Reader: client,

@@ -134,6 +134,20 @@ func (mr *MockEncryptionStoreMockRecorder) QuarantineMismatch(ctx, tenantID, ver
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "QuarantineMismatch", reflect.TypeOf((*MockEncryptionStore)(nil).QuarantineMismatch), ctx, tenantID, versionID)
 }
 
+// ResetEncryption mocks base method.
+func (m *MockEncryptionStore) ResetEncryption(ctx context.Context, tenantID, versionID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ResetEncryption", ctx, tenantID, versionID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ResetEncryption indicates an expected call of ResetEncryption.
+func (mr *MockEncryptionStoreMockRecorder) ResetEncryption(ctx, tenantID, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ResetEncryption", reflect.TypeOf((*MockEncryptionStore)(nil).ResetEncryption), ctx, tenantID, versionID)
+}
+
 // StartEncryption mocks base method.
 func (m *MockEncryptionStore) StartEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID, wrappedKey string) error {
 	m.ctrl.T.Helper()

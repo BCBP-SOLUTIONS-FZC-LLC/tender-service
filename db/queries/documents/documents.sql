@@ -351,6 +351,11 @@ UPDATE document_version SET encryption_attempts = encryption_attempts + 1, encry
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
 RETURNING encryption_attempts;
 
+-- name: ResetEncryptionAttempts :exec
+-- Replay of a document_encryption terminal failure (§7.2.19 step 9): the version is claimable at once.
+UPDATE document_version SET encryption_attempts = 0, encryption_next_attempt_at = NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND wrapped_data_key IS NULL;
+
 -- name: QuarantineStagingMismatch :one
 UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = 'staging_hash_mismatch',
   encryption_upload_id = NULL, encryption_next_part = NULL, encryption_wrapped_key_pending = NULL

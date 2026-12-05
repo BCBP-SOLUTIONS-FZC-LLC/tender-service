@@ -131,6 +131,44 @@ func (mr *MockFailureStoreMockRecorder) RestrictedTenders(ctx, tenantID, ids any
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RestrictedTenders", reflect.TypeOf((*MockFailureStore)(nil).RestrictedTenders), ctx, tenantID, ids)
 }
 
+// MockOperationReplay is a mock of OperationReplay interface.
+type MockOperationReplay struct {
+	ctrl     *gomock.Controller
+	recorder *MockOperationReplayMockRecorder
+	isgomock struct{}
+}
+
+// MockOperationReplayMockRecorder is the mock recorder for MockOperationReplay.
+type MockOperationReplayMockRecorder struct {
+	mock *MockOperationReplay
+}
+
+// NewMockOperationReplay creates a new mock instance.
+func NewMockOperationReplay(ctrl *gomock.Controller) *MockOperationReplay {
+	mock := &MockOperationReplay{ctrl: ctrl}
+	mock.recorder = &MockOperationReplayMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockOperationReplay) EXPECT() *MockOperationReplayMockRecorder {
+	return m.recorder
+}
+
+// Replay mocks base method.
+func (m *MockOperationReplay) Replay(ctx context.Context, tenantID, subjectID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Replay", ctx, tenantID, subjectID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Replay indicates an expected call of Replay.
+func (mr *MockOperationReplayMockRecorder) Replay(ctx, tenantID, subjectID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Replay", reflect.TypeOf((*MockOperationReplay)(nil).Replay), ctx, tenantID, subjectID)
+}
+
 // MockDecisionStepReplay is a mock of DecisionStepReplay interface.
 type MockDecisionStepReplay struct {
 	ctrl     *gomock.Controller

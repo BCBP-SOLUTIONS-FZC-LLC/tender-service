@@ -22,5 +22,7 @@ type EncryptionStore interface {
 	AdvanceEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID string, nextPart int) error
 	CompleteEncryption(ctx context.Context, tenantID, versionID uuid.UUID, uploadID, objectVersionID string, keyVersion int) (documents.Version, []documents.Version, error)
 	FailEncryption(ctx context.Context, tenantID, versionID uuid.UUID, next time.Time) (int, error)
+	// ResetEncryption zeroes the attempt count and the next attempt time, in the caller's transaction (§7.2.19 step 9).
+	ResetEncryption(ctx context.Context, tenantID, versionID uuid.UUID) error
 	QuarantineMismatch(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error)
 }

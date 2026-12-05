@@ -81,6 +81,12 @@ func (s *Store) FailEncryption(ctx context.Context, tenantID, versionID uuid.UUI
 	return int(n), err
 }
 
+func (s *Store) ResetEncryption(ctx context.Context, tenantID, versionID uuid.UUID) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		return q.ResetEncryptionAttempts(ctx, sqlcgen.ResetEncryptionAttemptsParams{TenantID: tenantID, ID: versionID})
+	})
+}
+
 func (s *Store) QuarantineMismatch(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
 	var row sqlcgen.DocumentVersion
 	err := s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {

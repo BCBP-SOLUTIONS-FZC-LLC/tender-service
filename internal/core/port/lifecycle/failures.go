@@ -17,6 +17,12 @@ type FailureStore interface {
 	RearmStageCall(ctx context.Context, tenantID, stageID uuid.UUID) error
 }
 
+// OperationReplay re-arms the retry of a failed operation that another module owns, for a Tender Admin's replay of its
+// terminal failure (§7.1.30 step 4). It runs in the replay's transaction, with the failure's Tender locked.
+type OperationReplay interface {
+	Replay(ctx context.Context, tenantID, subjectID uuid.UUID) error
+}
+
 // DecisionStepReplay makes the one attempt at a sealed decision's step completion that a Tender Admin's replay of its
 // terminal failure asks for (§7.4.9 step 10). It runs before the replay's transaction, because it calls the engine.
 type DecisionStepReplay interface {
