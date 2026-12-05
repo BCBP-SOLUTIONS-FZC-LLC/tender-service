@@ -16,6 +16,7 @@ import (
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	svcevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/evidence"
 )
 
 type restoreRig struct {
@@ -161,4 +162,80 @@ func TestRestoreOfATenantStopsAtTheFirstStoreFailure(t *testing.T) {
 			assert.False(t, reports[0].RestoreApplied, "nothing is reported as applied")
 		})
 	}
+}
+
+// chainsOf is a ChainVerifier that answers each tenant a fixed report and records the order of its calls.
+type chainsOf struct {
+	report svcevidence.Report
+	err    error
+	calls  *[]string
+}
+
+func (c chainsOf) Tenant(context.Context, uuid.UUID) (svcevidence.Report, error) {
+	*c.calls = append(*c.calls, "chains")
+	return c.report, c.err
+}
+
+// repaired expects a tenant whose RestoreApplied entry is already recorded and that has no live instance, so a run
+// reaches only the steps after the repairs.
+func (r *restoreRig) repaired() {
+	r.claims(r.tenant)
+	r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), r.point, &r.tenant, gomock.Any()).Return(nil, nil).AnyTimes()
+	r.store.EXPECT().LiveInstances(gomock.Any(), r.tenant).Return(nil, nil)
+	r.store.EXPECT().RestoreAppliedRecorded(gomock.Any(), r.tenant, gomock.Any()).Return(true, nil)
+}
+
+func TestRestoreRecomputesTheChainsAfterTheSealedRepairsAndReportsBrokenOnes(t *testing.T) {
+	r := newRestoreRig(t, 5)
+	r.repaired()
+	var order []string
+	sealed := lifecyclemocks.NewMockSealedRecoverer(gomock.NewController(t))
+	sealed.EXPECT().RecoverSealed(gomock.Any(), r.tenant, r.point).DoAndReturn(func(context.Context, uuid.UUID, time.Time) (portlc.SealedRecovery, error) {
+		order = append(order, "sealed")
+		return portlc.SealedRecovery{Recreated: 1, NotRecreated: 2, Listed: []portlc.UnrecreatedObject{{Key: "tenants/t/artifacts/a/sealed.pdf", Reason: "no deliverable"}}}, nil
+	})
+	r.job.WithSealed(sealed).WithChains(chainsOf{report: svcevidence.Report{Chains: 4, Broken: 1}, calls: &order})
+
+	reports, err := r.job.RunOnce(context.Background(), r.point)
+	require.NoError(t, err)
+	require.Len(t, reports, 1)
+	got := reports[0]
+	assert.Equal(t, []string{"sealed", "chains"}, order, "the chains are recomputed after the rows the run recreated")
+	assert.Equal(t, 4, got.ChainsVerified)
+	assert.Equal(t, 1, got.ChainsBroken, "a broken chain is in the report")
+	assert.Equal(t, 1, got.SealedRecreated)
+	assert.Equal(t, 2, got.SealedNotRecreated)
+	assert.Equal(t, []portlc.UnrecreatedObject{{Key: "tenants/t/artifacts/a/sealed.pdf", Reason: "no deliverable"}}, got.SealedListed)
+}
+
+func TestRestoreFailsATenantWhoseSealedOrChainStepFails(t *testing.T) {
+	down := errors.New("object store down")
+	t.Run("the sealed objects cannot be reconciled", func(t *testing.T) {
+		r := newRestoreRig(t, 5)
+		r.repaired()
+		sealed := lifecyclemocks.NewMockSealedRecoverer(gomock.NewController(t))
+		sealed.EXPECT().RecoverSealed(gomock.Any(), r.tenant, r.point).Return(portlc.SealedRecovery{}, down)
+		r.job.WithSealed(sealed)
+		reports, err := r.job.RunOnce(context.Background(), r.point)
+		require.Error(t, err, "the tenant is left for another run")
+		require.Len(t, reports, 1)
+	})
+	t.Run("the chains cannot be recomputed", func(t *testing.T) {
+		r := newRestoreRig(t, 5)
+		r.repaired()
+		var calls []string
+		r.job.WithChains(chainsOf{report: svcevidence.Report{Chains: 1}, err: down, calls: &calls})
+		reports, err := r.job.RunOnce(context.Background(), r.point)
+		require.Error(t, err)
+		require.Len(t, reports, 1)
+		assert.Equal(t, 1, reports[0].ChainsVerified, "what the run did verify is reported")
+	})
+}
+
+func TestRestoreWithoutTheOptionalStepsReportsTheRest(t *testing.T) {
+	r := newRestoreRig(t, 5)
+	r.repaired()
+	reports, err := r.job.RunOnce(context.Background(), r.point)
+	require.NoError(t, err)
+	assert.Zero(t, reports[0].ChainsVerified+reports[0].SealedRecreated)
 }

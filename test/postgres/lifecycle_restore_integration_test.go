@@ -16,7 +16,9 @@ import (
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	svcevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/evidence"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 )
 
@@ -134,4 +136,58 @@ func TestRestoreReconciliationJob(t *testing.T) {
 	}
 	require.NoError(t, db.QueryRow(ctx, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'RestoreApplied'`, withCopy).Scan(&entries))
 	assert.Equal(t, 1, entries)
+}
+
+// TestRestoreReconciliationRecomputesTheChainsOfEachRestoredTenantOnly recomputes through the claim of every chain, starting
+// at the tenant. The tenant's own chain is intact after the run's RestoreApplied entry. A chain head with no entries behind
+// it, as a restore leaves, is broken and in the report.
+func TestRestoreReconciliationRecomputesTheChainsOfEachRestoredTenantOnly(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	// A restore point past the heads other tests wrote, so the claim sees only this test's tenants.
+	point := dbNow(t).Add(36 * time.Hour)
+	headless := func(tenant uuid.UUID) uuid.UUID {
+		chain := uuid.New()
+		_, err := db.Exec(ctx, `INSERT INTO chain_head (tenant_id, chain_key, last_seq, last_hash, updated_at)
+			VALUES ($1, $2, 1, repeat('0', 64), now() + interval '2 days')`, tenant, chain)
+		require.NoError(t, err)
+		return chain
+	}
+	restored, neighbour := uuid.New(), uuid.New()
+	brokenChain := headless(restored)
+	headless(neighbour)
+
+	pool := tenantPool(t, postgres.RoleLoop)
+	store := pglc.NewStore(pool)
+	integrity := pgevidence.NewIntegrity(pool)
+	tx := postgres.NewTransactor(pool)
+	job := svclc.NewRestore(tx, store, store, &restoreEngine{}, pgevidence.NewLog(), nopLog{}, 2).
+		WithChains(svcevidence.NewVerification(tx, integrity, integrity, port.NopMetrics{}, nopLog{}, 1))
+
+	reports, err := job.RunOnce(ctx, point)
+	require.NoError(t, err, "a broken chain is a finding, not a failure of the run")
+	byTenant := map[uuid.UUID]svclc.RestoreReport{}
+	for _, r := range reports {
+		byTenant[r.TenantID] = r
+	}
+	require.Contains(t, byTenant, restored)
+	require.Contains(t, byTenant, neighbour)
+	assert.Equal(t, 2, byTenant[restored].ChainsVerified, "the headless chain, and the tenant chain the RestoreApplied entry started")
+	assert.Equal(t, 1, byTenant[restored].ChainsBroken)
+	assert.Equal(t, 2, byTenant[neighbour].ChainsVerified)
+	assert.Equal(t, 1, byTenant[neighbour].ChainsBroken)
+
+	rows, err := db.Query(ctx, `SELECT chain_key, result::text FROM integrity_check WHERE tenant_id = $1 AND kind = 'chain_verification'`, restored)
+	require.NoError(t, err)
+	defer rows.Close()
+	verdicts := map[uuid.UUID]string{}
+	for rows.Next() {
+		var chain uuid.UUID
+		var result string
+		require.NoError(t, rows.Scan(&chain, &result))
+		verdicts[chain] = result
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, map[uuid.UUID]string{brokenChain: "broken", restored: "intact"}, verdicts,
+		"one verdict per chain of the tenant, recorded in the tenant's own rows")
 }

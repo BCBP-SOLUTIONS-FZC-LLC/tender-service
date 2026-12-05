@@ -2,6 +2,8 @@ package sealing
 
 import (
 	"context"
+	"fmt"
+	"slices"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
@@ -12,7 +14,10 @@ import (
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
 )
 
-var _ portseal.SubmissionStore = (*Store)(nil)
+var (
+	_ portseal.SubmissionStore = (*Store)(nil)
+	_ portseal.RestoreStore    = (*Store)(nil)
+)
 
 func (s *Store) InsertSubmission(ctx context.Context, r sealing.Submission) error {
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
@@ -120,4 +125,42 @@ func submission(r sqlcgen.ListSubmissionsWithSealRow) sealing.Submission {
 		SubmissionPackageHash: pg.FromText(r.SubmissionPackageHash), SealedObjectKey: r.SealedObjectKey, SealedHash: r.SealedHash,
 		SealKeyVersion: int(r.SealKeyVersion), SealedAt: r.SealedAt, Source: r.Source, Corrected: r.Corrected, CreatedAt: r.CreatedAt,
 	}
+}
+
+func (s *Store) SealedRowExists(ctx context.Context, tenantID uuid.UUID, table string, id uuid.UUID) (bool, error) {
+	var present bool
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		switch table {
+		case sealing.TableSubmission:
+			present, e = q.SubmissionRowExists(ctx, sqlcgen.SubmissionRowExistsParams{TenantID: tenantID, ID: id})
+		case sealing.TableArtifact:
+			present, e = q.ArtifactRowExists(ctx, sqlcgen.ArtifactRowExistsParams{TenantID: tenantID, ID: id})
+		default:
+			e = fmt.Errorf("no sealed objects of table %q", table)
+		}
+		return e
+	})
+	return present, err
+}
+
+func (s *Store) MissingSubmissionReferences(ctx context.Context, r sealing.Submission) ([]string, error) {
+	var row sqlcgen.SubmissionReferencesMissingRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.SubmissionReferencesMissing(ctx, sqlcgen.SubmissionReferencesMissingParams{
+			TenantID: r.TenantID, TenderID: r.TenderID, ProofDocumentVersionID: pg.UUID(r.ProofDocumentVersionID),
+			AboutDocumentVersionID: pg.UUID(r.AboutDocumentVersionID), CorrectsSubmissionID: pg.UUID(r.CorrectsID),
+		})
+		return e
+	})
+	var missing []string
+	for name, absent := range map[string]bool{"tender": row.TenderMissing, "proof_document_version": row.ProofMissing,
+		"about_document_version": row.AboutMissing, "corrected_submission": row.CorrectsMissing} {
+		if absent {
+			missing = append(missing, name)
+		}
+	}
+	slices.Sort(missing)
+	return missing, err
 }

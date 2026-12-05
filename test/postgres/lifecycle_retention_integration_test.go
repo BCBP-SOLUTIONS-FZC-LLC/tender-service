@@ -323,6 +323,14 @@ func TestRetentionPurgeSkipsATenderAnotherTransactionHoldsAndTakesItNextRun(t *t
 	assert.Zero(t, tenderRows(t, db, held)["document_version"])
 }
 
+// notDue ends a test Tender's wait for purge, so the cross-tenant purge of a later test does not take it. A terminal
+// Tender keeps its terminal_at, so the date moves to now.
+func notDue(t *testing.T, id uuid.UUID) {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET terminal_at = now() WHERE id = $1`, id)
+	require.NoError(t, err)
+}
+
 // TestRetentionPurgeJobDeletesInTheReplicaBucketsToo checks that a Tender is purged only once its objects are gone from the
 // replica as well as the primary, and that a replica failure leaves the Tender with its rows for the next run (LLD §19.2
 // steps 3 and 8).
@@ -335,9 +343,7 @@ func TestRetentionPurgeJobDeletesInTheReplicaBucketsToo(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.Exec(ctx, `UPDATE tender SET terminal_at = now() - interval '10 years' WHERE id = $1`, id)
 	require.NoError(t, err)
-	t.Cleanup(func() {
-		_, _ = admin(t).Exec(context.Background(), `UPDATE tender SET terminal_at = NULL WHERE id = $1`, id)
-	})
+	t.Cleanup(func() { notDue(t, id) })
 	var docKey string
 	require.NoError(t, db.QueryRow(ctx, `SELECT object_key FROM document_version WHERE id = $1`, insertDocumentVersion(t, tenant, id)).Scan(&docKey))
 	sealedKey := "tenants/" + tenant.String() + "/artifacts/" + uuid.NewString() + "/sealed.pdf"
@@ -379,9 +385,7 @@ func TestOldestPurgeDueAgeCoversAtLeastTheTendersOfTheTestsOwnTenant(t *testing.
 		require.NoError(t, err)
 		_, err = db.Exec(ctx, `UPDATE tender SET terminal_at = now() - $2::interval WHERE id = $1`, id, interval)
 		require.NoError(t, err)
-		t.Cleanup(func() {
-			_, _ = admin(t).Exec(context.Background(), `UPDATE tender SET terminal_at = NULL WHERE id = $1`, id)
-		})
+		t.Cleanup(func() { notDue(t, id) })
 		return id
 	}
 	oldest := terminal("5 years")

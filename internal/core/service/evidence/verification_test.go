@@ -135,6 +135,28 @@ func TestFullVerifiesEveryChainAndCountsTheBrokenOnes(t *testing.T) {
 	assert.Equal(t, map[string]int{"full": 1}, f.metrics.broken)
 }
 
+func TestTenantVerifiesOnlyItsOwnChainsAndSetsNoGauge(t *testing.T) {
+	f := newVerifyFixture(t, 2)
+	other := port.ChainRef{TenantID: uuid.MustParse("0190a000-0000-7000-8000-0000000000bb"), ChainKey: uuid.MustParse("0190a000-0000-7000-8000-000000000009")}
+	start := port.ChainRef{TenantID: tenantA}
+	f.claims.EXPECT().ClaimAllChains(gomock.Any(), &start, 2).Return([]port.ChainRef{chain1, chain2}, nil)
+	f.claims.EXPECT().ClaimAllChains(gomock.Any(), &chain2, 2).Return([]port.ChainRef{other}, nil)
+	for _, ref := range []port.ChainRef{chain1, chain2} {
+		entries, head := rows(t, ref, 1)
+		if ref == chain2 {
+			entries[0].Hash = evidence.ZeroHash
+		}
+		f.store.EXPECT().ChainHead(gomock.Any(), ref.TenantID, ref.ChainKey).Return(head, true, nil)
+		f.store.EXPECT().ChainEntries(gomock.Any(), ref.TenantID, ref.ChainKey, int64(0), entriesPage).Return(entries, nil)
+	}
+	f.store.EXPECT().RecordVerification(gomock.Any(), gomock.Any()).Times(2)
+
+	report, err := f.svc.Tenant(context.Background(), tenantA)
+	require.NoError(t, err)
+	assert.Equal(t, Report{Chains: 2, Broken: 1}, report, "the other tenant's chain is neither read nor counted")
+	assert.Empty(t, f.metrics.broken, "a tenant run leaves the gauge to the daily and full runs")
+}
+
 func TestVerificationReadsALongChainInPages(t *testing.T) {
 	f := newVerifyFixture(t, 10)
 	f.claims.EXPECT().ClaimAllChains(gomock.Any(), nil, 10).Return([]port.ChainRef{chain1}, nil)

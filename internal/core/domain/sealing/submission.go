@@ -52,6 +52,7 @@ const (
 	FieldEnvelopes       = "submission_envelopes"
 	EnvelopesTwo         = "two"
 	TableSubmission      = "submission_record"
+	TableArtifact        = "artifact"
 	sentAtFuture         = 5 * time.Minute
 	maxIncluded          = 100
 	maxExternalInputs    = 100

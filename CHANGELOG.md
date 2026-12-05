@@ -20,6 +20,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 - The worker pods export `purge_oldest_due_age_seconds`, the age of the oldest Tender due for purge, from one query every 30 seconds through the system-role pool, so `TenderPurgeBacklog` has its series (LLD §19.2 rule 9).
 
+- The restore reconciliation recomputes every chain of each restored tenant after its repairs and reports the broken ones, and recreates the Submission records whose sealed object, written after the restore point, has no row. An artifact object, or a record that names a revised record or a Package, is listed as found and not recreated (LLD §20.6).
+
 ### Changed
 
 - CI runs a smoke-test job for the four binaries in the image (startup gate and image size), and the release smoke-tests the pushed digest before signing it. The CI graph matches the IAM services.
