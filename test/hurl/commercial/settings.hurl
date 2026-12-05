@@ -1,0 +1,305 @@
+# Tenant settings, approval limits and the company's contract positions. The
+# settings are tenant-wide, so this file works in a tenant of its own (the id
+# of an upload slot it asks for, unique per run and never an evidence chain
+# key) and changes nothing other files read.
+#
+# GET   /api/v1/tenant-settings
+# PATCH /api/v1/tenant-settings
+# GET   /api/v1/approval-limits
+# PUT   /api/v1/approval-limits
+# GET   /api/v1/company-positions
+# PUT   /api/v1/company-positions
+
+POST {{base_url}}/api/v1/tenders
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{auth_time}}
+Idempotency-Key: {{newUuid}}
+{"title": "Settings tenant id"}
+HTTP 201
+[Captures]
+tender_id: jsonpath "$.id"
+
+POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/upload-urls
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{auth_time}}
+{"files": [{"client_file_id": "id.pdf", "name": "id.pdf", "size_bytes": 9, "media_type": "application/pdf", "sha256": "9e17a1740064b46bca419f06916da2576fa030fbbb0b161afde5738acd1ccf6a"}]}
+HTTP 200
+[Captures]
+settings_tenant: jsonpath "$.slots[0].upload_id"
+
+# The defaults, read by a Tenant Admin.
+GET {{base_url}}/api/v1/tenant-settings
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{auth_time}}
+HTTP 200
+[Asserts]
+jsonpath "$.two_person_rule" == true
+jsonpath "$.handover_hold_days" == 14
+jsonpath "$.deleted_document_retention_days" == 30
+jsonpath "$.record_retention_years" == 7
+jsonpath "$.won_review_days" == 90
+jsonpath "$.deadline_warning_days" count == 3
+jsonpath "$.approval_limits" count == 0
+jsonpath "$.contract_positions" count == 0
+jsonpath "$.record_version" == 1
+
+GET {{base_url}}/api/v1/tenant-settings
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{plain_user}}
+x-auth-time: {{auth_time}}
+HTTP 403
+[Asserts]
+jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"
+
+PATCH {{base_url}}/api/v1/tenant-settings
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{auth_time}}
+{"record_version": 1, "two_person_rule": false, "handover_hold_days": 30, "deadline_warning_days": [30, 14]}
+HTTP 200
+[Asserts]
+jsonpath "$.two_person_rule" == false
+jsonpath "$.handover_hold_days" == 30
+jsonpath "$.deadline_warning_days[0]" == 30
+jsonpath "$.deleted_document_retention_days" == 30
+jsonpath "$.record_version" == 2
+
+PATCH {{base_url}}/api/v1/tenant-settings
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{auth_time}}
+{"record_version": 1, "won_review_days": 60}
+HTTP 409
+[Asserts]
+jsonpath "$.errorCode" == "OPTIMISTIC_LOCK_CONFLICT"
+
+PATCH {{base_url}}/api/v1/tenant-settings
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{auth_time}}
+{"record_version": 2, "handover_hold_days": 0}
+HTTP 422
+[Asserts]
+jsonpath "$.errorCode" == "SETTING_OUT_OF_RANGE"
+
+PATCH {{base_url}}/api/v1/tenant-settings
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin
+x-auth-time: {{auth_time}}
+{"record_version": 2, "won_review_days": 60}
+HTTP 403
+[Asserts]
+jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"
+
+PATCH {{base_url}}/api/v1/tenant-settings
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{auth_time}}
+{"won_review_days": 60}
+HTTP 400
+[Asserts]
+jsonpath "$.errorCode" == "VALIDATION_FAILED"
+
+# Approval limits: read by a Tender Admin, replaced whole by a Tenant Admin.
+GET {{base_url}}/api/v1/approval-limits
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin
+x-auth-time: {{auth_time}}
+HTTP 200
+[Asserts]
+jsonpath "$.limits" count == 0
+jsonpath "$.record_version" == 2
+
+GET {{base_url}}/api/v1/approval-limits
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{eng_approver}}
+x-departments: {{dept_contracts}}:approver
+x-auth-time: {{auth_time}}
+HTTP 403
+[Asserts]
+jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"
+
+PUT {{base_url}}/api/v1/approval-limits
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{auth_time}}
+{"record_version": 2, "limits": [
+  {"decision_kind": "bid", "min_value": "5000000.50", "approver_role": "board-member_1"},
+  {"decision_kind": "price", "min_risk_score": 70.0, "approver_department_id": "{{dept_fin}}", "approver_role_level": "approver"}
+]}
+HTTP 200
+[Asserts]
+jsonpath "$.limits" count == 2
+jsonpath "$.limits[0].approver_role" == "board-member_1"
+jsonpath "$.limits[1].approver_department_id" == "{{dept_fin}}"
+jsonpath "$.record_version" == 3
+
+GET {{base_url}}/api/v1/approval-limits
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin
+x-auth-time: {{auth_time}}
+HTTP 200
+[Asserts]
+jsonpath "$.limits" count == 2
+
+PUT {{base_url}}/api/v1/approval-limits
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{auth_time}}
+{"record_version": 2, "limits": []}
+HTTP 409
+[Asserts]
+jsonpath "$.errorCode" == "OPTIMISTIC_LOCK_CONFLICT"
+
+PUT {{base_url}}/api/v1/approval-limits
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin
+x-auth-time: {{auth_time}}
+{"record_version": 3, "limits": []}
+HTTP 403
+[Asserts]
+jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"
+
+PUT {{base_url}}/api/v1/approval-limits
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{auth_time}}
+{"record_version": 3, "limits": [{"decision_kind": "reject", "min_value": "1", "approver_role": "cfo"}]}
+HTTP 422
+[Asserts]
+jsonpath "$.errorCode" == "APPROVAL_LIMIT_INVALID"
+
+PUT {{base_url}}/api/v1/approval-limits
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{auth_time}}
+{"record_version": 3, "limits": [{"decision_kind": "price", "min_value": "1", "approver_department_id": "{{dept_inactive}}", "approver_role_level": "approver"}]}
+HTTP 422
+[Asserts]
+jsonpath "$.errorCode" == "APPROVAL_LIMIT_INVALID"
+
+PUT {{base_url}}/api/v1/approval-limits
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{auth_time}}
+{"record_version": 3}
+HTTP 400
+[Asserts]
+jsonpath "$.errorCode" == "VALIDATION_FAILED"
+
+PUT {{base_url}}/api/v1/approval-limits
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tenant_owner
+x-auth-time: {{auth_time}}
+{"record_version": 3, "limits": []}
+HTTP 200
+[Asserts]
+jsonpath "$.limits" count == 0
+jsonpath "$.record_version" == 4
+
+# Contract positions: read by a Contracts member, replaced by a Contracts approver.
+GET {{base_url}}/api/v1/company-positions
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{eng_reviewer}}
+x-departments: {{dept_contracts}}:reviewer
+x-auth-time: {{auth_time}}
+HTTP 200
+[Asserts]
+jsonpath "$.positions" count == 0
+jsonpath "$.record_version" == 4
+
+GET {{base_url}}/api/v1/company-positions
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{plain_user}}
+x-auth-time: {{auth_time}}
+HTTP 403
+[Asserts]
+jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"
+
+PUT {{base_url}}/api/v1/company-positions
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{contracts_approver}}
+x-departments: {{dept_contracts}}:approver
+x-auth-time: {{auth_time}}
+{"record_version": 4, "positions": [
+  {"field_key": "payment_days", "direction": "at_most", "accepted_bound": 60, "fallback_bound": 90, "unit": "days"},
+  {"field_key": "warranty_months", "direction": "at_least", "accepted_bound": 24}
+]}
+HTTP 200
+[Asserts]
+jsonpath "$.positions" count == 2
+jsonpath "$.positions[0].field_key" == "payment_days"
+jsonpath "$.positions[0].fallback_bound" == 90
+jsonpath "$.positions[0].unit" == "days"
+jsonpath "$.positions[1].fallback_bound" not exists
+jsonpath "$.record_version" == 5
+
+GET {{base_url}}/api/v1/company-positions
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{eng_reviewer}}
+x-departments: {{dept_contracts}}:reviewer
+x-auth-time: {{auth_time}}
+HTTP 200
+[Asserts]
+jsonpath "$.positions" count == 2
+
+PUT {{base_url}}/api/v1/company-positions
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{contracts_approver}}
+x-departments: {{dept_contracts}}:approver
+x-auth-time: {{auth_time}}
+{"record_version": 4, "positions": []}
+HTTP 409
+[Asserts]
+jsonpath "$.errorCode" == "OPTIMISTIC_LOCK_CONFLICT"
+
+PUT {{base_url}}/api/v1/company-positions
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{eng_reviewer}}
+x-departments: {{dept_contracts}}:reviewer
+x-auth-time: {{auth_time}}
+{"record_version": 5, "positions": []}
+HTTP 403
+[Asserts]
+jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"
+
+PUT {{base_url}}/api/v1/company-positions
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{contracts_approver}}
+x-departments: {{dept_contracts}}:approver
+x-auth-time: {{auth_time}}
+{"record_version": 5, "positions": [{"field_key": "liability_cap", "direction": "at_most", "accepted_bound": 1}]}
+HTTP 422
+[Asserts]
+jsonpath "$.errorCode" == "CONTRACT_POSITION_INVALID"
+
+PUT {{base_url}}/api/v1/company-positions
+x-tenant-id: {{settings_tenant}}
+x-user-id: {{contracts_approver}}
+x-departments: {{dept_contracts}}:approver
+x-auth-time: {{auth_time}}
+{"record_version": 5, "positions": [{"unit": "days"}]}
+HTTP 400
+[Asserts]
+jsonpath "$.errorCode" == "VALIDATION_FAILED"
+body contains "positions[0].field_key"

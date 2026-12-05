@@ -43,6 +43,7 @@ APP_ENV=dev
 SERVICE_NAME=tender-service
 OBSERVABILITY_DOMAIN=tender_management
 LOG_LEVEL=info
+LOOP_INTERVAL=2s
 OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
 OTEL_TRACES_SAMPLER_ARG=0
 PROMETHEUS_PUSHGATEWAY_URL=http://localhost:$PUSHGATEWAY_PORT
@@ -127,15 +128,23 @@ up() {
   mkdir -p "$DIR"
   if ready; then echo "blackbox stack already up at $(url)"; return 0; fi
   [ -x bin/server ] && [ -x bin/worker ] && [ -x bin/migrate ] || { echo "bin/server, bin/worker or bin/migrate is missing: run make build" >&2; exit 1; }
-  compose up -d --wait --wait-timeout 300 postgres pgbouncer valkey floci minio openbao tsa pushgateway wiremock
-  compose up --exit-code-from minio-init minio-init >/dev/null
-  compose up --exit-code-from openbao-init openbao-init >/dev/null
+  local services=(postgres pgbouncer valkey floci minio openbao tsa pushgateway wiremock)
+  # Floci has exited during its first start on a fresh volume; one more start settles it.
+  compose up -d --wait --wait-timeout 300 "${services[@]}" ||
+    { echo "a dependency did not become healthy; starting once more" >&2; compose up -d --wait --wait-timeout 300 "${services[@]}"; }
+  compose up --exit-code-from minio-init minio-init >/dev/null 2>&1
+  compose up --exit-code-from openbao-init openbao-init >/dev/null 2>&1
   PGBOUNCER_ADDR="localhost:$PGBOUNCER_PORT" POSTGRES_ADDR="localhost:$POSTGRES_PORT" \
     TSA_CERTCHAIN_URL="http://localhost:$TSA_PORT/api/v1/timestamp/certchain" bash scripts/dev-secrets.sh "$DIR/secrets" >/dev/null
   [ -s "$DIR/secrets/tsa-trust-bundle.pem" ] || { echo "the timestamp authority gave no certificate chain" >&2; exit 1; }
   write_env
   env -i PATH="$PATH" HOME="$HOME" bash -c "set -a; . '$DIR/env'; set +a; exec bin/migrate" >"$DIR/migrate.log" 2>&1 ||
     { echo "migration failed; see $DIR/migrate.log" >&2; exit 1; }
+  # The platform grants the outbox relay's role on the events library's tables
+  # (000001_initial); locally this stands in for it, so the worker publishes.
+  compose exec -T postgres psql -q -U postgres -d tender -v ON_ERROR_STOP=1 \
+    -c 'GRANT SELECT, INSERT, UPDATE, DELETE ON outbox_events, outbox_dead_letters TO tender_relay' \
+    -c 'GRANT USAGE ON SEQUENCE outbox_events_ordering_seq TO tender_relay' >/dev/null
   run_bin server "$HTTP_PORT" "$METRICS_PORT"
   run_bin worker "$WORKER_METRICS_PORT" "$WORKER_METRICS_PORT"
   for _ in $(seq 1 "$READY_TRIES"); do

@@ -24,12 +24,15 @@ rm -f "$JUNIT" "$VARS"
 
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 stale=$(date -u -v-1d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%SZ)
+future=$(date -u -v+1H +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d '1 hour' +%Y-%m-%dT%H:%M:%SZ)
 
 cat > "$VARS" <<EOF
 base_url=${BLACKBOX_URL:-http://localhost:28080}
 openbao_url=http://localhost:${BLACKBOX_OPENBAO_PORT:-28202}
 openbao_token=dev-root-token
 minio_url=http://localhost:${BLACKBOX_MINIO_PORT:-29002}
+floci_url=http://localhost:${BLACKBOX_FLOCI_PORT:-24568}
+wiremock_url=http://localhost:${BLACKBOX_WIREMOCK_PORT:-28089}
 tenant=$(uuid)
 other_tenant=$(uuid)
 steps_tenant=$(uuid)
@@ -43,6 +46,7 @@ contracts_approver=$(uuid)
 plain_user=$(uuid)
 auth_time=$now
 stale_auth_time=$stale
+future_auth_time=$future
 dept_bd=0198c0a2-0000-7000-8000-0000000000b1
 dept_procurement=0198c0a2-0000-7000-8000-0000000000b2
 dept_contracts=0198c0a2-0000-7000-8000-0000000000b3
