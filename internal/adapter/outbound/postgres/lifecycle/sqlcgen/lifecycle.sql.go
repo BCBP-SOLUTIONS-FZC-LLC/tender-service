@@ -2846,6 +2846,41 @@ func (q *Queries) MoveTender(ctx context.Context, arg MoveTenderParams) (Tender,
 	return i, err
 }
 
+const openFailureStats = `-- name: OpenFailureStats :many
+SELECT operation, count(*)::bigint AS open_count, EXTRACT(EPOCH FROM now() - min(created_at))::float8 AS oldest_age_seconds
+FROM terminal_failure
+WHERE resolved_at IS NULL
+GROUP BY operation
+`
+
+type OpenFailureStatsRow struct {
+	Operation        string  `db:"operation"`
+	OpenCount        int64   `db:"open_count"`
+	OldestAgeSeconds float64 `db:"oldest_age_seconds"`
+}
+
+// The open terminal-failure records of every tenant by operation, with the age in seconds of the oldest. It runs
+// under the system role.
+func (q *Queries) OpenFailureStats(ctx context.Context) ([]OpenFailureStatsRow, error) {
+	rows, err := q.db.Query(ctx, openFailureStats)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []OpenFailureStatsRow{}
+	for rows.Next() {
+		var i OpenFailureStatsRow
+		if err := rows.Scan(&i.Operation, &i.OpenCount, &i.OldestAgeSeconds); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const parkEngineCall = `-- name: ParkEngineCall :exec
 UPDATE stage SET engine_next_attempt_at = 'infinity'
 WHERE tenant_id = $1 AND id = $2

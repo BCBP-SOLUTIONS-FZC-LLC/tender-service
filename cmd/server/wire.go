@@ -161,7 +161,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Crypto: crypto, Keys: crypto, Signatures: storage.Signatures(cfg), PDF: pdfSealer, Evidence: log, Outbox: postgres.NewOutbox(),
 		Writes: writes, Limiter: ratelimit.New(counter),
 		RenderLimit: ratelimit.Limit{PerUser: cfg.Limits.Render.PerUser, PerTenant: cfg.Limits.Render.PerTenant},
-		LockYears:   int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline,
+		LockYears:   int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline, Metrics: m,
 	})
 	tenders.WithDecisions(decisions)
 	lifecycle.Failures.WithDecisionSteps(decisions).

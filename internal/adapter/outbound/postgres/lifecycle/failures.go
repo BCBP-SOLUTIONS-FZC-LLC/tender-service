@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
@@ -10,6 +11,7 @@ import (
 	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle/sqlcgen"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 )
 
 func (s *Store) Failures(ctx context.Context, tenantID uuid.UUID, f lifecycle.FailureFilter) ([]lifecycle.Failure, error) {
@@ -100,6 +102,20 @@ func failureOrNotFound(r sqlcgen.TerminalFailure, err error) (lifecycle.Failure,
 		return lifecycle.Failure{}, err
 	}
 	return failure(r), nil
+}
+
+func (s *Store) OpenFailureStats(ctx context.Context) ([]portlc.FailureStat, error) {
+	var rows []sqlcgen.OpenFailureStatsRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.OpenFailureStats(ctx)
+		return e
+	})
+	out := make([]portlc.FailureStat, len(rows))
+	for i, r := range rows {
+		out[i] = portlc.FailureStat{Operation: r.Operation, Open: int(r.OpenCount), OldestAge: time.Duration(r.OldestAgeSeconds * float64(time.Second))}
+	}
+	return out, err
 }
 
 func failure(r sqlcgen.TerminalFailure) lifecycle.Failure {

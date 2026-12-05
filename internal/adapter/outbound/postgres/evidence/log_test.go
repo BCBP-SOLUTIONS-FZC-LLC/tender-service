@@ -11,6 +11,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
 func TestRefused(t *testing.T) {
@@ -35,6 +36,33 @@ func TestRefused(t *testing.T) {
 				assert.Equal(t, e.ChainKey.String(), ec.Extensions["chain_key"])
 				assert.Equal(t, int64(4), ec.Extensions["seq"])
 			}
+		})
+	}
+}
+
+type refusalCounter struct {
+	port.NopMetrics
+	refusals int
+}
+
+func (r *refusalCounter) ChainAppendRefused() { r.refusals++ }
+
+func TestCountRefusal(t *testing.T) {
+	e := evidence.Entry{Draft: evidence.Draft{ChainKey: uuid.New()}, Seq: 4}
+	tests := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{name: "a fork or gap is counted", err: &pgconn.PgError{Code: "P0001"}, want: 1},
+		{name: "a lost first-append race is retried, not counted", err: &pgconn.PgError{Code: "40001"}},
+		{name: "another error is not counted", err: errors.New("boom")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := &refusalCounter{}
+			NewLog().WithMetrics(m).countRefusal(refused(tt.err, e))
+			assert.Equal(t, tt.want, m.refusals)
 		})
 	}
 }

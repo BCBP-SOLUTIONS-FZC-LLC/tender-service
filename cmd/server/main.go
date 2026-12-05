@@ -77,6 +77,7 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		FreshAuthMaxAge: cfg.Rules.FreshAuthMaxAge,
 		RestoreHold:     cfg.Process.RestoreHold,
 		Log:             log,
+		Metrics:         m,
 	})
 	if err != nil {
 		pool.Close()

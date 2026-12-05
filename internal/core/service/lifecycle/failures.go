@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -49,6 +50,27 @@ type Failures struct {
 func NewFailures(a *Access, store portlc.FailureStore, writes *write.Runner, log port.EvidenceLog, crypto port.Encrypter) *Failures {
 	return &Failures{access: a, store: store, writes: writes, evidence: log, crypto: crypto, now: time.Now,
 		newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
+}
+
+// FailureGauges exports the open terminal-failure records by operation (§13.4 failed_operations and
+// terminal_failure_oldest_age_seconds).
+type FailureGauges struct {
+	store   portlc.FailureGaugeStore
+	metrics portlc.FailureGaugeMetrics
+}
+
+func NewFailureGauges(store portlc.FailureGaugeStore, metrics portlc.FailureGaugeMetrics) *FailureGauges {
+	return &FailureGauges{store: store, metrics: metrics}
+}
+
+// Refresh reads the open records with one query and sets the gauges. A failed read leaves them at their last value.
+func (g *FailureGauges) Refresh(ctx context.Context) error {
+	stats, err := g.store.OpenFailureStats(ctx)
+	if err != nil {
+		return fmt.Errorf("open failure stats: %w", err)
+	}
+	g.metrics.OpenFailures(stats)
+	return nil
 }
 
 func (s *Failures) List(ctx context.Context, id identity.Identity, f lifecycle.FailureFilter) (FailurePage, error) {

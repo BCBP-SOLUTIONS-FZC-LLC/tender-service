@@ -18,6 +18,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 )
 
 func TestStartNamesMissingVariables(t *testing.T) {
@@ -93,6 +94,17 @@ func TestStandard_LibrariesShareRegistryCollectors(t *testing.T) {
 	m.IdempotencyOutcome("new")
 	m.InboundUnmatched("DocumentIndexed")
 	m.InboundUnknownType("llm_document", "DocumentRenamed")
+	m.ChainAppendRefused()
+	m.SecurityEvent("tenancy_violation")
+	m.AutomationRunsQuiet(0)
+	m.ApprovalStage("total", time.Second)
+	failures, err := metrics.NewFailureGauges(gincommon.MetricsRegisterer())
+	require.NoError(t, err)
+	failures.OpenFailures([]portlc.FailureStat{{Operation: "stage_start", Open: 1, OldestAge: time.Minute}})
+	backlog, err := metrics.NewPurgeBacklog(gincommon.MetricsRegisterer())
+	require.NoError(t, err)
+	backlog.PurgeOldestDueAge(time.Hour)
+	require.NoError(t, metrics.NewRestoreHold(gincommon.MetricsRegisterer(), false))
 	m.JobRun("extraction", port.JobRun{Outcome: port.JobSuccess, Items: map[string]int{"done": 1}, Succeeded: true, At: time.Now(), StaleAfter: time.Minute})
 
 	gathered, err := gincommon.MetricsGatherer().Gather()

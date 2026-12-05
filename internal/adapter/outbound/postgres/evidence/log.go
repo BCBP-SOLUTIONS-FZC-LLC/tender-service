@@ -68,6 +68,7 @@ func (l *Log) Append(ctx context.Context, d evidence.Draft) (evidence.Entry, err
 		return evidence.Entry{}, err
 	}
 	if err := insert(ctx, q, e); err != nil {
+		l.countRefusal(err)
 		return evidence.Entry{}, err
 	}
 	l.metrics.EvidenceAppend(chainKind(d))
@@ -102,6 +103,13 @@ func insert(ctx context.Context, q *sqlcgen.Queries, e evidence.Entry) error {
 		return fmt.Errorf("insert entry text: %w", err)
 	}
 	return nil
+}
+
+// countRefusal counts the refusal of the chain trigger, the fork or gap of §10.5 rule 7.
+func (l *Log) countRefusal(err error) {
+	if pgcommon.SQLState(err) == "P0001" {
+		l.metrics.ChainAppendRefused()
+	}
 }
 
 func refused(err error, e evidence.Entry) error {

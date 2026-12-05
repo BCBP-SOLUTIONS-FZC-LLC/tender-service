@@ -56,12 +56,23 @@ func toProblem(e *errcode.Error) *problem.Error {
 	return p
 }
 
+// refusalKey holds the code name of the refusal a request answered.
+const refusalKey = "tender.refusal_code"
+
+// securityEventOf names the security event a refusal code is (§12.16 rule 9).
+var securityEventOf = map[string]string{
+	errcode.CallerNotAdmitted.Name():           "caller_not_admitted",
+	errcode.FreshAuthenticationRequired.Name(): "fresh_auth_refused",
+	errcode.TenantPathMismatch.Name():          "tenancy_violation",
+}
+
 func AbortWithError(c *gin.Context, err error) {
 	e, ok := errcode.As(err)
 	if !ok {
 		gincommon.AbortWithProblem(c, err)
 		return
 	}
+	c.Set(refusalKey, e.Code.Name())
 	status := e.Code.Status()
 	if e.RetryAfter > 0 && (status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable) {
 		secs := int(math.Ceil(e.RetryAfter.Seconds()))

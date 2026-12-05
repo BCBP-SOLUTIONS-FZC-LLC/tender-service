@@ -195,6 +195,33 @@ func documentCited(t *testing.T, id uuid.UUID) bool {
 	return cited
 }
 
+// approvalStages records the stages an approval times, in order.
+type approvalStages struct {
+	port.NopMetrics
+	stages []string
+}
+
+func (a *approvalStages) ApprovalStage(stage string, _ time.Duration) {
+	a.stages = append(a.stages, stage)
+}
+
+func TestDeliverableApprovalRecordsItsStageDurations(t *testing.T) {
+	e := newApprovalEnv(t)
+	rec := &approvalStages{}
+	e.deps.Metrics = rec
+	e.svc = svcseal.NewArtifactService(e.deps)
+
+	_, _, err := e.approve(e.signer(), "timed")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"step_read", "checks", "data_key", "object_put", "completion", "total"}, rec.stages,
+		"each timed step is recorded as it ends and the whole call last (§14.2 rule 3)")
+
+	rec.stages = nil
+	_, _, err = e.approve(e.signer(), "timed")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"total"}, rec.stages, "a replayed key does no step and still records its total")
+}
+
 func TestDeliverableApprovalSealsTheArtifactAndAdvancesTheWorkflow(t *testing.T) {
 	e := newApprovalEnv(t)
 	stepID := e.approveStep().ID

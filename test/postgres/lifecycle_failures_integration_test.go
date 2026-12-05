@@ -121,6 +121,34 @@ func TestTerminalFailureReplayAndDismiss(t *testing.T) {
 	assert.Equal(t, 3, entries)
 }
 
+func TestOpenFailureStatsCountOnlyOpenRecordsByOperation(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	id := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	// The query reads every tenant, so the test counts only an operation no other test writes.
+	op := "stats_" + uuid.NewString()
+	first := insertFailure(t, tx, store, tenant, &tender, nil, op)
+	insertFailure(t, tx, store, tenant, &tender, nil, op)
+	resolved := insertFailure(t, tx, store, tenant, &tender, nil, op)
+	_, _, err := svc.Dismiss(asTenant(tenant), id, &write.Key{Value: "stats", Fingerprint: "s"}, resolved, nil)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE terminal_failure SET created_at = now() - interval '2 hours' WHERE id = $1`, first)
+	require.NoError(t, err)
+
+	stats, err := pglc.NewStore(tenantPool(t, postgres.RoleSystem)).OpenFailureStats(context.Background())
+	require.NoError(t, err)
+	var mine []portlc.FailureStat
+	for _, s := range stats {
+		if s.Operation == op {
+			mine = append(mine, s)
+		}
+	}
+	require.Len(t, mine, 1)
+	assert.Equal(t, 2, mine[0].Open, "the dismissed record is not open")
+	assert.Greater(t, mine[0].OldestAge, 2*time.Hour, "the age is the oldest open record's")
+	assert.Less(t, mine[0].OldestAge, 3*time.Hour)
+}
+
 func TestReplayOfADocumentJobFailureRearmsTheJob(t *testing.T) {
 	tenant, tender := acceptedTender(t)
 	svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))

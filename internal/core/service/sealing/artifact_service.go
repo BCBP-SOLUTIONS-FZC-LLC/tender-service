@@ -60,6 +60,8 @@ type ArtifactDeps struct {
 	RenderLimit ratelimit.Limit
 	LockYears   int
 	Lease       time.Duration
+	// Metrics records the approval's stage durations; nil records nothing.
+	Metrics port.Metrics
 }
 
 // ArtifactService reads, renders and approves the artifacts of a Deliverable (§7.4.10 to §7.4.13).
@@ -70,6 +72,9 @@ type ArtifactService struct {
 }
 
 func NewArtifactService(d ArtifactDeps) *ArtifactService {
+	if d.Metrics == nil {
+		d.Metrics = port.NopMetrics{}
+	}
 	return &ArtifactService{d: d, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
 }
 

@@ -463,6 +463,14 @@ VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.narg(tender_id), sqlc.arg(operat
         sqlc.arg(attempts), sqlc.arg(error_code), sqlc.arg(last_attempt_at), sqlc.narg(protected))
 RETURNING *;
 
+-- name: OpenFailureStats :many
+-- The open terminal-failure records of every tenant by operation, with the age in seconds of the oldest. It runs
+-- under the system role.
+SELECT operation, count(*)::bigint AS open_count, EXTRACT(EPOCH FROM now() - min(created_at))::float8 AS oldest_age_seconds
+FROM terminal_failure
+WHERE resolved_at IS NULL
+GROUP BY operation;
+
 -- name: ListTerminalFailures :many
 -- Open failures first by default. Newest first.
 SELECT id, tender_id, operation, subject_id, attempts, error_code, last_attempt_at, resolved_at, resolution, created_at, record_version
