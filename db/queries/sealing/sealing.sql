@@ -1,4 +1,4 @@
--- Queries of the sealing module (LLD section 4). 56 queries.
+-- Queries of the sealing module (LLD section 4).
 -- Row-level security supplies the tenant; every tenant-scoped query still filters by tenant_id.
 
 -- ---------- Decisions ----------
@@ -24,12 +24,6 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 SELECT * FROM decision_record
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
 FOR UPDATE;
-
--- name: ListDecisionApprovals :many
-SELECT id, decision_id, approver_role, department_id, role_level, approved_by_subject_id, approved_at, auth_time, warnings
-FROM decision_approval
-WHERE tenant_id = sqlc.arg(tenant_id) AND decision_id = sqlc.arg(decision_id)
-ORDER BY id;
 
 -- name: ListDecisionApprovalsForDecisions :many
 -- One read for the slots of a page of decisions.
@@ -114,11 +108,6 @@ SET approved_by_subject_id = sqlc.arg(approver_subject_id), approved_at = sqlc.a
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND decision_id = sqlc.arg(decision_id) AND approved_at IS NULL
 RETURNING id, record_version;
 
--- name: CountOpenDecisionApprovals :one
-SELECT count(*) AS open_slots
-FROM decision_approval
-WHERE tenant_id = sqlc.arg(tenant_id) AND decision_id = sqlc.arg(decision_id) AND approved_at IS NULL;
-
 -- name: SealAwaitingDecision :one
 -- The last approval seals the decision. The trigger freezes the row afterwards.
 UPDATE decision_record
@@ -158,19 +147,6 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = 'sealed'
 -- The decision step job's claim (§7.4.9 step 8): sealed decisions older than 30 seconds with no completion time and no terminal failure.
 SELECT tenant_id::uuid AS tenant_id, decision_id::uuid AS decision_id
 FROM claim_decision_steps(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
-
--- name: ListDecisionsPendingStepCompletion :many
--- The claim of the decision step job, run inside the job claim function across tenants. A decision that already has a terminal-failure record is
--- skipped. A decision older than the retry window is reported as a terminal failure by the caller.
-SELECT d.tenant_id, d.id, d.tender_id, d.kind, d.outcome, d.stage_id, d.step_key, d.accountable_subject_id, d.sealed_at
-FROM decision_record d
-WHERE d.state = 'sealed' AND d.step_completed_at IS NULL AND d.stage_id IS NOT NULL AND d.step_key IS NOT NULL
-  AND d.sealed_at <= sqlc.arg(not_after)::timestamptz
-  AND NOT EXISTS (SELECT 1 FROM terminal_failure f
-                  WHERE f.tenant_id = d.tenant_id AND f.operation = 'decision_step_completion' AND f.subject_id = d.id)
-  AND (sqlc.narg(cursor_sealed_at)::timestamptz IS NULL OR (d.sealed_at, d.id) > (sqlc.narg(cursor_sealed_at)::timestamptz, sqlc.narg(cursor_id)::uuid))
-ORDER BY d.sealed_at, d.id
-LIMIT sqlc.arg(page_size);
 
 -- name: RedactDecisionRationale :exec
 -- Retention purge role only. Replaces protected with the redaction marker on a person's erasure request.
@@ -231,13 +207,6 @@ LIMIT sqlc.arg(page_size);
 SELECT * FROM artifact
 WHERE tenant_id = sqlc.arg(tenant_id) AND deliverable_id = sqlc.arg(deliverable_id) AND state = 'rendered';
 
--- name: GetSealedArtifactForDeliverable :one
--- The latest sealed artifact of a Deliverable.
-SELECT * FROM artifact
-WHERE tenant_id = sqlc.arg(tenant_id) AND deliverable_id = sqlc.arg(deliverable_id) AND state = 'sealed'
-ORDER BY sealed_at DESC, id DESC
-LIMIT 1;
-
 -- name: VoidRenderedArtifact :one
 -- Runs first in a new render, and in the transaction of a return, an abandon or a content change.
 UPDATE artifact SET state = 'voided'
@@ -271,21 +240,6 @@ SET state = 'unattached', sealed_object_key = sqlc.arg(sealed_object_key), seale
     protected = sqlc.arg(protected)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = 'rendered'
 RETURNING id, record_version;
-
--- name: ListStaleApprovalAttempts :many
--- The claim of the approval reconciler's stale-lease sweep, run inside the job claim function across tenants. The job then
--- repairs each row under the loop role `tender_loop` with the row's tenant set. A call-then-commit request inserts its
--- idempotency row first with a lease, its result type and the id of the row it acts on as result_id. A row whose lease
--- passed with no response status is a request that may have reached its peer and died before the database write.
-SELECT tenant_id, idempotency_key, result_type, result_id, lease_until
-FROM idempotency_key
-WHERE result_type IN ('artifact_approval', 'step_completion', 'step_deferral', 'access_grant', 'access_revoke', 'quarantine_retry')
-  AND response_status IS NULL AND lease_until IS NOT NULL
-  AND lease_until < sqlc.arg(lease_before)::timestamptz
-  AND expires_at > now()
-ORDER BY lease_until
-LIMIT sqlc.arg(page_size);
-
 
 -- name: ListSealedArtifactsForDurabilityCheck :many
 -- The durability reconciler walks one tenant of its shard at a time, under the loop role `tender_loop` with that tenant set,
@@ -351,36 +305,10 @@ WHERE p.tenant_id = sqlc.arg(tenant_id) AND p.chain_key = sqlc.arg(tenant_id) AN
 
 -- ---------- Submissions ----------
 
--- name: ListSubmissionsByTender :many
--- The Tender's Submission records, newest sent first. Corrected records are hidden unless include_corrected is true.
-SELECT s.id, s.kind, s.channel, s.sent_at, s.issued_by_subject_id, s.envelope, s.submission_group_id, s.revises_submission_id,
-       s.corrects_submission_id, s.package_id, s.about_document_version_id, s.proof_document_version_id,
-       s.included_artifact_ids, s.sealed_hash, s.created_at,
-       EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id) AS corrected
-FROM submission_record s
-WHERE s.tenant_id = sqlc.arg(tenant_id) AND s.tender_id = sqlc.arg(tender_id)
-  AND (sqlc.narg(kind)::submission_kind IS NULL OR s.kind = sqlc.narg(kind)::submission_kind)
-  AND (sqlc.narg(package_id)::uuid IS NULL OR s.package_id = sqlc.narg(package_id)::uuid)
-  AND (sqlc.arg(include_corrected)::boolean OR NOT EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id))
-  AND (sqlc.narg(cursor_sent_at)::timestamptz IS NULL
-       OR (s.sent_at, s.id) < (sqlc.narg(cursor_sent_at)::timestamptz, sqlc.narg(cursor_id)::uuid))
-ORDER BY s.sent_at DESC, s.id DESC
-LIMIT sqlc.arg(page_size);
-
 -- name: GetSubmission :one
 SELECT s.*, EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id) AS corrected
 FROM submission_record s
 WHERE s.tenant_id = sqlc.arg(tenant_id) AND s.id = sqlc.arg(id);
-
--- name: ResolveCurrentSubmission :one
--- Follows the correction line from any record to the current one: the record that no later record corrects.
-WITH RECURSIVE line AS (
-  SELECT s0.id, 0 AS depth FROM submission_record s0 WHERE s0.tenant_id = sqlc.arg(tenant_id) AND s0.id = sqlc.arg(id)
-  UNION ALL
-  SELECT c.id, line.depth + 1
-  FROM line JOIN submission_record c ON c.tenant_id = sqlc.arg(tenant_id) AND c.corrects_submission_id = line.id
-)
-SELECT id FROM line ORDER BY depth DESC LIMIT 1;
 
 -- name: GetFirstMainOfferSentAt :one
 -- The Tender's first submission time: the earliest sent time among current main-offer records.
@@ -424,21 +352,6 @@ WHERE dv.tenant_id = sqlc.arg(tenant_id) AND dv.tender_id = sqlc.arg(tender_id)
 ORDER BY dv.received_at, dv.id, p.id;
 
 -- ---------- Counterparty responses ----------
-
--- name: ListResponsesByTender :many
--- Responses newest received first. Superseded responses are hidden unless include_superseded is true.
-SELECT r.id, r.kind, r.submission_id, r.document_version_id, r.received_at, r.recorded_by_subject_id, r.favourable,
-       r.award_kind, r.awarded_on, r.contract_value, r.currency, r.reason_category, r.competitors, r.requested_valid_until,
-       r.supersedes_response_id, r.created_at,
-       EXISTS (SELECT 1 FROM counterparty_response c WHERE c.supersedes_response_id = r.id) AS superseded
-FROM counterparty_response r
-WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.tender_id = sqlc.arg(tender_id)
-  AND (sqlc.narg(kind)::response_kind IS NULL OR r.kind = sqlc.narg(kind)::response_kind)
-  AND (sqlc.arg(include_superseded)::boolean OR NOT EXISTS (SELECT 1 FROM counterparty_response c WHERE c.supersedes_response_id = r.id))
-  AND (sqlc.narg(cursor_received_at)::timestamptz IS NULL
-       OR (r.received_at, r.id) < (sqlc.narg(cursor_received_at)::timestamptz, sqlc.narg(cursor_id)::uuid))
-ORDER BY r.received_at DESC, r.id DESC
-LIMIT sqlc.arg(page_size);
 
 -- name: GetResponse :one
 SELECT r.*, EXISTS (SELECT 1 FROM counterparty_response c WHERE c.supersedes_response_id = r.id) AS superseded
@@ -506,21 +419,6 @@ SELECT id, version_no FROM kti_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
 ORDER BY version_no DESC
 LIMIT 1;
-
--- name: ListAssessingTendersForRiskCheck :many
--- The claim across tenants, run inside the job claim function. The risk reconciler: Assessing Tenders with their latest Key Tender Information version and
--- the inputs of their latest Risk Profile. The caller recomputes the input signature and inserts a version when it differs.
-SELECT t.tenant_id, t.id AS tender_id, t.client_id, k.id AS latest_kti_version_id,
-       rp.id AS latest_risk_profile_id, rp.kti_version_id AS risk_kti_version_id, rp.rule_version AS risk_rule_version,
-       rp.inputs AS risk_inputs
-FROM tender t
-JOIN LATERAL (SELECT id FROM kti_version k WHERE k.tenant_id = t.tenant_id AND k.tender_id = t.id ORDER BY version_no DESC LIMIT 1) k ON true
-LEFT JOIN LATERAL (SELECT id, kti_version_id, rule_version, inputs FROM risk_profile r
-                   WHERE r.tenant_id = t.tenant_id AND r.tender_id = t.id ORDER BY version_no DESC LIMIT 1) rp ON true
-WHERE t.state = 'assessing'
-  AND (sqlc.narg(cursor_tenant_id)::uuid IS NULL OR (t.tenant_id, t.id) > (sqlc.narg(cursor_tenant_id)::uuid, sqlc.narg(cursor_tender_id)::uuid))
-ORDER BY t.tenant_id, t.id
-LIMIT sqlc.arg(page_size);
 
 -- name: ListActiveDeviationsForRisk :many
 -- Items that are not withdrawn and are contract-review deviations or matrix items stating a deviation: the deviation input of
