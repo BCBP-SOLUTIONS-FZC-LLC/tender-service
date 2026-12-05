@@ -96,6 +96,38 @@ func TestReadyzTimesOutSlowDatabase(t *testing.T) {
 	assert.LessOrEqual(t, budget, readyTimeout, "the deadline is the readiness timeout, not the request deadline")
 }
 
+func TestRestoreHoldRefusesEveryRouteButTheProbes(t *testing.T) {
+	reached := 0
+	ok := func(c *gin.Context) { reached++; c.Status(http.StatusNoContent) }
+	routes := Routes{
+		User:     []Route{{Method: http.MethodGet, Path: "/tenders", Phase: 1, Handlers: []gin.HandlerFunc{ok}}},
+		Internal: []Route{{Method: http.MethodGet, Path: "/tenants/:tenant_id/tenders/:tender_id/exists", Phase: 1, Callers: []string{"a/b"}, Handlers: []gin.HandlerFunc{ok}}},
+	}
+	build := func(hold bool) *gin.Engine {
+		r, err := NewRouter(Config{Gin: ginConfig(), AppEnv: "dev", DeployedPhase: 1, DB: okPing(), Routes: routes, RestoreHold: hold})
+		require.NoError(t, err)
+		return r
+	}
+	userPath := UserPrefix + "/tenders"
+	internalPath := InternalPrefix + "/tenants/" + uuid.NewString() + "/tenders/" + uuid.NewString() + "/exists"
+
+	held := build(true)
+	for _, path := range []string{userPath, internalPath} {
+		w := serve(held, http.MethodGet, path)
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code, path)
+		assert.NotEmpty(t, w.Header().Get("Retry-After"), "the caller is told to try again")
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+		assert.Equal(t, "SERVICE_RESTORING", body["errorCode"], path)
+	}
+	assert.Zero(t, reached, "no handler runs under the hold")
+	assert.Equal(t, http.StatusOK, serve(held, http.MethodGet, "/healthz").Code)
+	assert.Equal(t, http.StatusOK, serve(held, http.MethodGet, "/readyz").Code, "readiness stays true under the hold (§17.2 rule 7)")
+
+	free := build(false)
+	assert.NotEqual(t, http.StatusServiceUnavailable, serve(free, http.MethodGet, userPath).Code, "without the hold the route is served by its chain")
+}
+
 func TestUnknownRouteIsAProblem(t *testing.T) {
 	r := newTestRouter(t, okPing(), Routes{}, nil)
 	w := serve(r, http.MethodGet, "/api/v1/nowhere")

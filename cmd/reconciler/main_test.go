@@ -29,12 +29,17 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
-func env() config.Source {
+func env() config.Source { return envWith(nil) }
+
+func envWith(extra map[string]string) config.Source {
 	m := map[string]string{
 		"APP_ENV": "dev", "OTEL_EXPORTER_OTLP_ENDPOINT": "x", "VALKEY_ADDR": "x", "VALKEY_PASSWORD_FILE": "/x",
 		"AWS_REGION": "x", "DOCUMENT_BUCKET": "x", "ARTIFACT_BUCKET": "x", "INTAKE_STAGING_BUCKET": "x",
 		"OBJECT_STORE_SIGNATURE_HOST": "x", "OPENBAO_ADDR": "x", "TRANSIT_MOUNT": "x",
 		"TRANSIT_ERASURE_KEY_TEMPLATE": "x", "TRANSIT_SEALING_KEY_TEMPLATE": "x", "TSA_URL": "x", "SEALING_CHAIN_PATH_TEMPLATE": "x", "TSA_TRUST_BUNDLE_FILE": "/x",
+	}
+	for k, v := range extra {
+		m[k] = v
 	}
 	return config.MapSource(m)
 }
@@ -72,6 +77,54 @@ func TestJobRunResult(t *testing.T) {
 		return 0, errors.New("x")
 	}}
 	assert.Equal(t, exitFailed, run([]string{"--job", "deadline"}, env(), &bytes.Buffer{}))
+}
+
+// pushes counts the requests a Pushgateway stand-in receives.
+type pushes struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (p *pushes) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	p.mu.Lock()
+	p.n++
+	p.mu.Unlock()
+	w.WriteHeader(http.StatusOK)
+}
+
+func (p *pushes) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.n
+}
+
+func TestRestoreHoldRunsOnlyTheRestoreReconciliation(t *testing.T) {
+	gateway := &pushes{}
+	server := httptest.NewServer(gateway)
+	t.Cleanup(server.Close)
+	held := envWith(map[string]string{"RESTORE_HOLD": "true", "PROMETHEUS_PUSHGATEWAY_URL": server.URL})
+	ran := map[string]int{}
+	for _, name := range []string{"deadline", "retention_purge", "restore_reconciliation"} {
+		orig := jobs[name]
+		t.Cleanup(func() { jobs[name] = orig })
+		jobs[name] = Job{Phase: 1, Run: func(context.Context, *config.Config, port.Metrics, port.Logger) (int, error) {
+			ran[name]++
+			return 1, nil
+		}}
+	}
+
+	assert.Equal(t, exitOK, run([]string{"--job", "deadline"}, held, &bytes.Buffer{}), "a held job exits with success")
+	assert.Equal(t, exitOK, run([]string{"--job", "retention_purge"}, held, &bytes.Buffer{}))
+	assert.Zero(t, ran["deadline"]+ran["retention_purge"], "no other job runs while the service is held")
+	assert.Zero(t, gateway.count(), "and a held job pushes nothing")
+
+	assert.Equal(t, exitOK, run([]string{"--job", "restore_reconciliation"}, held, &bytes.Buffer{}))
+	assert.Equal(t, 1, ran["restore_reconciliation"], "the restore reconciliation runs under the hold")
+	assert.Equal(t, 1, gateway.count(), "and pushes its run")
+
+	free := envWith(map[string]string{"PROMETHEUS_PUSHGATEWAY_URL": server.URL})
+	assert.Equal(t, exitOK, run([]string{"--job", "deadline"}, free, &bytes.Buffer{}))
+	assert.Equal(t, 1, ran["deadline"], "without the hold the job runs")
 }
 
 func TestEveryJobOfTheInventoryIsListed(t *testing.T) {

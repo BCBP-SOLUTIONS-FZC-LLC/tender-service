@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/api"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
@@ -34,8 +35,10 @@ type Config struct {
 	ShuttingDown    func() bool
 	Routes          Routes
 	FreshAuthMaxAge time.Duration
-	Now             func() time.Time
-	Log             port.Logger
+	// RestoreHold answers every route but the probes with 503 SERVICE_RESTORING (§20.3 rule 3).
+	RestoreHold bool
+	Now         func() time.Time
+	Log         port.Logger
 }
 
 func NewRouter(cfg Config) (*gin.Engine, error) {
@@ -72,12 +75,12 @@ func NewRouter(cfg Config) (*gin.Engine, error) {
 	// codes of §12.4; the platform's protected chain then builds its request
 	// context for logging and propagation.
 	internalChain := func(rt Route) []gin.HandlerFunc {
-		chain := []gin.HandlerFunc{SystemIdentity(rt.Callers...), PathTenant("tenant_id", cfg.Log)}
+		chain := []gin.HandlerFunc{restoreHold(cfg.RestoreHold), SystemIdentity(rt.Callers...), PathTenant("tenant_id", cfg.Log)}
 		chain = append(chain, protected...)
 		return append(chain, rt.Handlers...)
 	}
 	userChain := func(rt Route) []gin.HandlerFunc {
-		chain := append([]gin.HandlerFunc{UserIdentity()}, protected...)
+		chain := append([]gin.HandlerFunc{restoreHold(cfg.RestoreHold), UserIdentity()}, protected...)
 		if rt.FreshAuth {
 			chain = append(chain, FreshAuthentication(cfg.FreshAuthMaxAge, now))
 		}
@@ -90,6 +93,20 @@ func NewRouter(cfg Config) (*gin.Engine, error) {
 		return nil, err
 	}
 	return r, nil
+}
+
+// restoreRetryAfter is the delay a refused caller is told to wait; the hold ends when an operator clears it.
+const restoreRetryAfter = 30 * time.Second
+
+// restoreHold refuses the request before any identity check, so every caller gets the same answer (§20.3 rule 3).
+func restoreHold(held bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !held {
+			return
+		}
+		AbortWithError(c, errcode.New(errcode.ServiceRestoring, "The service is restoring after a database restore and refuses requests until the hold is lifted.").
+			WithRetryAfter(restoreRetryAfter))
+	}
 }
 
 func NewWorkerRouter(cfg Config, beats []Heartbeat, maxAge time.Duration) *gin.Engine {

@@ -20,6 +20,7 @@ type Loop struct {
 	budget   time.Duration
 	log      port.Logger
 	metrics  port.Metrics
+	held     bool
 	last     atomic.Int64
 }
 
@@ -31,6 +32,13 @@ func NewLoop(name string, pass Pass, interval, budget time.Duration, log port.Lo
 
 func (l *Loop) WithMetrics(m port.Metrics) *Loop {
 	l.metrics = m
+	return l
+}
+
+// WithHold keeps the loop from claiming while the service runs under RESTORE_HOLD (§15.1 rule 10). The loop still
+// ticks, so the liveness check does not restart a held pod.
+func (l *Loop) WithHold(held bool) *Loop {
+	l.held = held
 	return l
 }
 
@@ -52,6 +60,10 @@ func (l *Loop) Run(ctx context.Context) error {
 }
 
 func (l *Loop) once(ctx context.Context) {
+	if l.held {
+		l.last.Store(time.Now().UnixNano())
+		return
+	}
 	pctx, cancel := context.WithTimeout(ctx, l.budget)
 	defer cancel()
 	start := time.Now()

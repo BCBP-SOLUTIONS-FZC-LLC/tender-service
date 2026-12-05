@@ -46,7 +46,7 @@ var jobs = map[string]Job{
 	"retention_purge":           {Phase: 1, Run: retentionPurge},
 	"pruning":                   {Phase: 1, Run: pruning},
 	"partition_maintenance":     {Phase: 1, Run: partitionMaintenance},
-	"restore_reconciliation":    {Phase: 1, Run: restoreReconciliation},
+	restoreJob:                  {Phase: 1, Run: restoreReconciliation},
 	"company_copy_resync":       {Phase: 2},
 	"erasure":                   {Phase: 2},
 	"subject_access":            {Phase: 2},
@@ -54,6 +54,9 @@ var jobs = map[string]Job{
 	"destruction_reconciler":    {Phase: 2},
 	"packaging":                 {Phase: 2},
 }
+
+// restoreJob is the one job that runs while RESTORE_HOLD is set (§15.1 rule 10).
+const restoreJob = "restore_reconciliation"
 
 const (
 	exitOK     = 0
@@ -93,6 +96,10 @@ func run(args []string, src config.Source, stderr io.Writer) int {
 	cfg, log, ok := boot.Start(config.Reconciler, src, stderr)
 	if !ok {
 		return exitFailed
+	}
+	if cfg.Process.RestoreHold && *name != restoreJob {
+		log.Info("job skipped under the restore hold", map[string]any{"job": *name})
+		return exitOK
 	}
 	if job.Run == nil {
 		log.Error("job failed", map[string]any{"job": *name, "error": ErrNotBuilt.Error()})

@@ -5,13 +5,16 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
 func TestRunRefusesMissingConfiguration(t *testing.T) {
@@ -42,6 +45,52 @@ func TestBuildFailsWhenTheDatabaseIsUnreachable(t *testing.T) {
 	_, err := build(context.Background(), cfg, nopLog{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "loop pool")
+}
+
+// jobRuns counts the passes a loop records.
+type jobRuns struct {
+	port.NopMetrics
+	n atomic.Int32
+}
+
+func (j *jobRuns) JobRun(string, port.JobRun) { j.n.Add(1) }
+
+func TestLoopsClaimNothingUnderTheRestoreHold(t *testing.T) {
+	cfg := &config.Config{
+		Process: config.Process{AppEnv: "dev", RestoreHold: true},
+		Storage: config.Storage{AWSRegion: "ap-south-1"},
+		Rules:   config.Rules{LoopInterval: time.Hour, LoopPassBudget: time.Hour},
+	}
+	m := &jobRuns{}
+	built, err := loops(context.Background(), cfg, nil, nil, m, nopLog{})
+	require.NoError(t, err)
+	require.Len(t, built, 3, "stage_retry, document_encryption and extraction")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, l := range built {
+		// A pass that ran would claim through the nil pool and fail, and the loop would record the run.
+		require.NoError(t, l.Run(ctx), l.Name())
+	}
+	assert.Zero(t, m.n.Load(), "no loop ran a pass while the service is held")
+}
+
+func TestConsumersDoNotStartUnderTheRestoreHold(t *testing.T) {
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	cfg := &config.Config{
+		Storage: config.Storage{AWSRegion: "ap-south-1"},
+		Events: config.Events{Queues: map[string]string{
+			"QUEUE_URL_WF_WORKFLOW": "https://sqs.ap-south-1.amazonaws.com/1/wf", "QUEUE_URL_MEMBERSHIP": "https://sqs.ap-south-1.amazonaws.com/1/m",
+		}},
+	}
+	free, err := consumers(cfg, nil, nil, handlers(moduleHandlers{}), port.NopMetrics{}, nopLog{})
+	require.NoError(t, err)
+	assert.Len(t, free, 2, "a consumer per queue")
+
+	cfg.Process.RestoreHold = true
+	held, err := consumers(cfg, nil, nil, handlers(moduleHandlers{}), port.NopMetrics{}, nopLog{})
+	require.NoError(t, err)
+	assert.Empty(t, held, "no consumer starts under the hold")
 }
 
 type nopLog struct{}
