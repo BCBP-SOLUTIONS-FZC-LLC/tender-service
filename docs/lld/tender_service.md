@@ -7,8 +7,8 @@
 | Document Type | Low-Level Design (LLD) |
 | Service | Tender Service (`tender-service`) |
 | Subsystem | Tender |
-| Version | 0.11 |
-| Date | 2026-12-04 |
+| Version | 0.12 |
+| Date | 2026-12-05 |
 | Status | First draft for review |
 | Owner | Tender team |
 | Audience | Tender team, Workflow Engine, IAM, LLM/AI, Commercial, Platform, Frontend |
@@ -4548,12 +4548,11 @@ surface is Tender HLD §5.5.
 - Rate limits. The gateway's plan limits apply to everything. Generation, extraction, upload-URL
   minting and artifact rendering add per-tenant and per-user limiters returning `429 RATE_LIMITED`
   with `Retry-After`, with thresholds set in configuration (§17).
-- Published contracts. The REST surface is OpenAPI 3.0.3 (`api/openapi.yaml`), kept identical to
-  `Tender/tender_openapi.yaml` in the design repository and served at `/swagger/*`. A test compares
-  its operations with the registered routes, and each operation's `x-error-codes` lists the error
-  codes it returns by status. The event surface is AsyncAPI 3.0.0 (`api/asyncapi.yaml`), kept
-  identical to `Tender/tender_asyncapi.yaml`; the payload schemas are derived from it and checked
-  against it in continuous integration.
+- Published contracts. The REST surface is OpenAPI 3.0.3 (`api/openapi.yaml`), served at
+  `/swagger/*`. A test compares its operations with the registered routes, and each operation's
+  `x-error-codes` lists the error codes it returns by status. The event surface is AsyncAPI 3.0.0
+  (`api/asyncapi.yaml`). Every message has its own open payload schema, and the payload schemas are
+  derived from it and checked against it in continuous integration.
 
 #### 5.1.1 Identity headers
 
@@ -13358,7 +13357,7 @@ The `packaging` CronJob runs the PDF and PDF/A conversion of §12.11 rule 11 in 
 
 ### 17.5 Pipeline Gates
 
-1. The pipeline runs build, unit and integration tests, coverage, the architecture lint, the container scan, schema-registry validation and the Go vulnerability check.
+1. The pipeline runs build, unit and integration tests, coverage, the architecture lint, the container scan, schema-registry validation and the Go vulnerability check. A smoke test starts each binary of the image with no configuration, expects a prompt non-zero exit, and checks the image size; the release repeats it on the pushed digest before signing.
 2. It then runs the metrics lint of the HTTP library in strict mode, with the platform libraries' own metrics allowed, which enforces the label rules of §13.1.
 3. It runs the log-redaction gate and its canary test (§12.16 rule 10).
 4. It runs static security analysis, and the OpenAPI and AsyncAPI drift checks.
@@ -13644,7 +13643,7 @@ Each obligation runs in continuous integration. Each obligation names the LLD se
 | Database | Row-level security, roles, triggers, move tables, chain appends, idempotency rows, locks and races | Real PostgreSQL in a container with the release migrations applied | Every commit |
 | Outbound contract | The client of each port sends what the peer accepts and maps every peer answer as §16 states | WireMock stubs built from the peer's published specification, and the real Workflow Engine services in the local stack | Every commit (stubs), every merge to main (real services) |
 | Provider | The routes peers call answer what each caller expects | The real service and database, driven by each caller's recorded expectations | Every commit |
-| Published contract | The OpenAPI and AsyncAPI files equal the code, and each design copy equals the repository copy | The repository and a checkout of the design repository | Every commit |
+| Published contract | The OpenAPI and AsyncAPI files equal the code, and the payload schemas equal the AsyncAPI file | The repository | Every commit |
 | Event consumer | Dispatch, deduplication, redelivery, dead-letter rules and ordering rules | Real PostgreSQL and the AWS emulator | Every commit |
 | Evidence chain | Determinism, tamper detection, rebuild equivalence | Real PostgreSQL and golden vectors | Every commit |
 | Fault injection | Every compound case of §21.3 and every store and peer row of §21.1 and §21.2 | The local stack with fault points and stub faults | Every merge to main |
@@ -13787,15 +13786,14 @@ Out-of-order cases, one per source of §10.7:
 ### 18.8 Published contract checks
 
 1. The OpenAPI file generated from the handlers equals the committed `api/openapi.yaml`, and the build fails on a difference.
-2. The committed `api/openapi.yaml` and `api/asyncapi.yaml` equal `Tender/tender_openapi.yaml` and `Tender/tender_asyncapi.yaml` in the design repository, checked by `make design-sync-check` with `DESIGN_DIR` set to a checkout of that repository.
-3. The payload schemas derived from `api/asyncapi.yaml` equal the embedded schemas, and the schema-governance tool validates structure, drift and lifecycle before merge (§6.1).
-4. Every event type the code enqueues has a message in `api/asyncapi.yaml`, and every message there is enqueued by some code path.
-5. Every consumed schema copied from a publisher equals the publisher's current copy, checked by a contract-copy check against the publisher's repository.
-6. Every `errorCode` the code can return appears in Appendix A and in the OpenAPI responses of the routes that return it.
-7. The six operations of §12.8 carry `x-fresh-auth: true`, and the gateway configuration marks the same six routes approver-level.
-8. A breaking change to a published contract against the previous release fails the build unless the lifecycle mechanism of §6.1 carries it.
-9. The metrics lint of §17.5 rejects a metric with an unbounded label (§13.1).
-10. Every alert rule of §13.3 is unit-tested with recorded series that fire and that stay quiet.
+2. The payload schemas derived from `api/asyncapi.yaml` equal the embedded schemas, and the schema-governance tool validates structure, drift and lifecycle before merge (§6.1).
+3. Every event type the code enqueues has a message in `api/asyncapi.yaml`, and every message there is enqueued by some code path.
+4. Every consumed schema copied from a publisher equals the publisher's current copy, checked by a contract-copy check against the publisher's repository.
+5. Every `errorCode` the code can return appears in Appendix A and in the OpenAPI responses of the routes that return it.
+6. The six operations of §12.8 carry `x-fresh-auth: true`, and the gateway configuration marks the same six routes approver-level.
+7. A breaking change to a published contract against the previous release fails the build unless the lifecycle mechanism of §6.1 carries it.
+8. The metrics lint of §17.5 rejects a metric with an unbounded label (§13.1).
+9. Every alert rule of §13.3 is unit-tested with recorded series that fire and that stay quiet.
 
 ### 18.9 Evidence chain tests
 
@@ -15186,3 +15184,4 @@ Each item is an answer the design needs from another team, or Workflow Engine wo
 | 0.9 | 4 December 2026 | A Risk Profile computation runs after the transaction of a deviation write, of a Key Tender Information version and of a risk-bearing key field change commits, and a failure leaves the Tender to the risk reconciler (§7.4.20 step 12, §7.6.10 step 10, §8.5). The Compliance item withdraw and return cards take `VersionedRequest` and list no idempotency errors (§5.2.6.4.5, §5.2.6.4.6). `workflow_completion` is the one column of `counterparty_response` set after the commit, once, from null (§3, §10.1 rule 4, §7.4.18). The `DeliverableMoved` entry gains cause `approved` (§7.3.27). The `TenderMoved` and `StageMoved` entries gain causes `counterparty_response` and `submission` (§7.4.15, §7.4.18). A Risk Profile factor gains optional `notes`. A phase 1 `main_offer` or `revised_offer` names no submission package, and the `submission_record` check allows a package only on an offer kind (§3, §7.4.15 step 9). The OpenAPI file corrects `approver_role` to 64 characters, describes `ContractPosition.field_key`, types `Artifact.source_versions` as a list of ids and adds `RiskFactor.notes`. |
 | 0.10 | 4 December 2026 | `sealed_hash` on an artifact and on a Submission record is the SHA-256 of the plaintext, and each sealed object carries the SHA-256 of its stored bytes as `stored-hash` metadata, which the durability reconciler compares with the store's checksum (§3, §7.4.14 step 10). A decision step found completed by the accountable person counts as done, and `decision_record.step_task_id` keeps the task the completion was posted to (§3, §7.4.9 step 6). A profile approval entry for `reject` applies to an intake rejection (§7.1.6 step 11). |
 | 0.11 | 4 December 2026 | The daily chain verification covers the chains changed within the job interval plus one hour of overlap and the weekly full run covers any missed day, the heads hash is SHA-256 over one `chain_key:last_seq:last_hash` line per chain head and is the token's message imprint, `partition_maintenance` also calls `evidence_default_partition_rows()`, and the pushed counter `..._checkpoint_anchors_total` holds the run's count (§3.9, §13.4, §15.2, §15.3, §16.17). The retention purge keeps privacy requests, whose `tender_id` and `document_version_id` keys are `ON DELETE SET NULL`, sets `reissues_tender_id` of other Tenders to null, and leaves a version under an unexpired lock to the bucket lifecycle rule (§3.9, §19.1, §19.2). The restore Job takes the restore point as `RESTORE_POINT` (§17.7, §20.6). A Won review is proposed from the first repeat boundary after the Tender is won, and a lapse proposal counts from the later of the date and the last state change (§7.1.32). A grant, a revoke and a grant kept at a restriction store their request encrypted in `pending_protected`, the sweep finishes or releases the row from it, a quarantine retry row is deleted, and the orphan count includes `SubmissionCorrected` (§3.9, §7.1.27, §7.1.29, §7.4.14, §8.6, §15.3). The durability gauges take `shard` from the push group, and `RECONCILER_SHARD_COUNT` is fixed at 24 (§13.5, §15.1). A replayed decision step that stays open writes a `STEP_FAILED` record (§7.4.9). |
+| 0.12 | 5 December 2026 | The published contracts are the repository's own files: the check that compared them with another copy is removed (§5.1, §18.2, §18.8). Every AsyncAPI message has its own open payload schema (§5.1). The pipeline smoke-tests each binary of the image, and the release repeats it on the pushed digest before signing (§17.5). |
