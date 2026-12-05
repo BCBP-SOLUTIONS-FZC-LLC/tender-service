@@ -2,7 +2,6 @@
 package commercial
 
 import (
-	"fmt"
 	"slices"
 
 	"github.com/gin-gonic/gin"
@@ -37,8 +36,4 @@ func pathIDs(c *gin.Context, names ...string) ([]uuid.UUID, bool) {
 		out[i] = id
 	}
 	return out, true
-}
-
-func fieldAt(list string, i int, field string) string {
-	return fmt.Sprintf("%s[%d].%s", list, i, field)
 }

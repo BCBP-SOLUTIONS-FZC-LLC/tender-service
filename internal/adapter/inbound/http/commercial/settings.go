@@ -94,7 +94,7 @@ func (h *settingsHandlers) putLimits(c *gin.Context) {
 	} else {
 		for i, l := range *req.Limits {
 			if l.DecisionKind == nil {
-				bad = append(bad, &errcode.FieldError{Field: fieldAt("limits", i, "decision_kind"), Message: "is required"})
+				bad = append(bad, &errcode.FieldError{Field: commercial.FieldAt("limits", i, "decision_kind"), Message: "is required"})
 				continue
 			}
 			limits = append(limits, commercial.ApprovalLimit{DecisionKind: commercial.DecisionKind(*l.DecisionKind), MinValue: l.MinValue,
@@ -152,7 +152,7 @@ func (h *settingsHandlers) putPositions(c *gin.Context) {
 				field  string
 			}{{p.FieldKey == nil, "field_key"}, {p.Direction == nil, "direction"}, {p.AcceptedBound == nil, "accepted_bound"}} {
 				if r.absent {
-					bad = append(bad, &errcode.FieldError{Field: fieldAt("positions", i, r.field), Message: "is required"})
+					bad = append(bad, &errcode.FieldError{Field: commercial.FieldAt("positions", i, r.field), Message: "is required"})
 					missing = true
 				}
 			}
@@ -184,22 +184,15 @@ func settingsJSON(s commercial.Settings) gin.H {
 		"two_person_rule": s.TwoPersonRule, "handover_hold_days": s.HandoverHoldDays,
 		"deleted_document_retention_days": s.DeletedDocumentRetentionDays, "record_retention_years": s.RecordRetentionYears,
 		"won_review_days": s.WonReviewDays, "deadline_warning_days": s.DeadlineWarningDays,
-		"approval_limits": orEmpty(s.ApprovalLimits), "contract_positions": orEmpty(s.ContractPositions),
+		"approval_limits": commercial.OrEmpty(s.ApprovalLimits), "contract_positions": commercial.OrEmpty(s.ContractPositions),
 		"record_version": s.RecordVersion, "updated_at": web.Time(&s.UpdatedAt),
 	}
 }
 
 func limitsJSON(s commercial.Settings) gin.H {
-	return gin.H{"limits": orEmpty(s.ApprovalLimits), "record_version": s.RecordVersion}
+	return gin.H{"limits": commercial.OrEmpty(s.ApprovalLimits), "record_version": s.RecordVersion}
 }
 
 func positionsJSON(s commercial.Settings) gin.H {
-	return gin.H{"positions": orEmpty(s.ContractPositions), "record_version": s.RecordVersion}
-}
-
-func orEmpty[T any](l []T) []T {
-	if l == nil {
-		return []T{}
-	}
-	return l
+	return gin.H{"positions": commercial.OrEmpty(s.ContractPositions), "record_version": s.RecordVersion}
 }

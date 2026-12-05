@@ -44,7 +44,7 @@ func (s *Store) UpdateScalars(ctx context.Context, tenantID uuid.UUID, recordVer
 }
 
 func (s *Store) ReplaceLimits(ctx context.Context, tenantID uuid.UUID, recordVersion int64, limits []commercial.ApprovalLimit) (commercial.Settings, error) {
-	raw, err := json.Marshal(nonNil(limits))
+	raw, err := json.Marshal(commercial.OrEmpty(limits))
 	if err != nil {
 		return commercial.Settings{}, err
 	}
@@ -54,7 +54,7 @@ func (s *Store) ReplaceLimits(ctx context.Context, tenantID uuid.UUID, recordVer
 }
 
 func (s *Store) ReplacePositions(ctx context.Context, tenantID uuid.UUID, recordVersion int64, positions []commercial.ContractPosition) (commercial.Settings, error) {
-	raw, err := json.Marshal(nonNil(positions))
+	raw, err := json.Marshal(commercial.OrEmpty(positions))
 	if err != nil {
 		return commercial.Settings{}, err
 	}
@@ -97,11 +97,4 @@ func int4(v *int) pgtype.Int4 {
 		return pgtype.Int4{}
 	}
 	return pgtype.Int4{Int32: int32(*v), Valid: true} //nolint:gosec // a range the domain checked
-}
-
-func nonNil[T any](l []T) []T {
-	if l == nil {
-		return []T{}
-	}
-	return l
 }

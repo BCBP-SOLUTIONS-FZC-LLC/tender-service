@@ -3,7 +3,6 @@ package commercial
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -156,7 +155,7 @@ func (s *Settings) unknownDepartments(ctx context.Context, tenantID uuid.UUID, l
 	var bad []errcode.FieldError
 	for i, l := range limits {
 		if _, ok := active[derefUUID(l.ApproverDepartmentID)]; l.ApproverDepartmentID != nil && !ok {
-			bad = append(bad, errcode.FieldError{Field: fieldAt("limits", i, "approver_department_id"), Message: "is not an active department of the tenant"})
+			bad = append(bad, errcode.FieldError{Field: commercial.FieldAt("limits", i, "approver_department_id"), Message: "is not an active department of the tenant"})
 		}
 	}
 	return bad, nil
@@ -174,7 +173,7 @@ func (s *Settings) positionsWithoutRisk(ctx context.Context, tenantID uuid.UUID,
 	var bad []errcode.FieldError
 	for i, p := range positions {
 		if !prof.CarriesRisk(p.FieldKey) {
-			bad = append(bad, errcode.FieldError{Field: fieldAt("positions", i, "field_key"), Message: "is not a field that carries risk"})
+			bad = append(bad, errcode.FieldError{Field: commercial.FieldAt("positions", i, "field_key"), Message: "is not a field that carries risk"})
 		}
 	}
 	return bad, nil
@@ -257,10 +256,6 @@ func (s *Settings) load(ctx context.Context, tenantID uuid.UUID) (commercial.Set
 		return err
 	})
 	return out, err
-}
-
-func fieldAt(list string, i int, field string) string {
-	return fmt.Sprintf("%s[%d].%s", list, i, field)
 }
 
 func derefUUID(id *uuid.UUID) uuid.UUID {
