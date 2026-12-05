@@ -15973,7 +15973,7 @@ paths:
       operationId: resolveGap
       x-error-codes:
         '400':
-        - IDEMPOTENCY_KEY_REQUIRED
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
@@ -16340,7 +16340,7 @@ paths:
       operationId: acceptClarification
       x-error-codes:
         '400':
-        - IDEMPOTENCY_KEY_REQUIRED
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
@@ -16513,7 +16513,7 @@ paths:
       operationId: recordClarificationResponse
       x-error-codes:
         '400':
-        - IDEMPOTENCY_KEY_REQUIRED
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':

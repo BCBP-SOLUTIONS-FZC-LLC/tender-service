@@ -385,16 +385,17 @@ HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "CLARIFICATION_NOT_FOUND"
 
-# A counterparty item is accepted with a note.
-POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{bulletin}}/acceptance
+# A counterparty item is accepted with a note. The Idempotency-Key is optional
+# (LLD §5.2.3.6.8): an acceptance without one reaches the state check.
+POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q2}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
 x-auth-time: {{auth_time}}
-{"record_version": {{bulletin_rv}}}
-HTTP 400
+{"record_version": {{q2_rv}}}
+HTTP 409
 [Asserts]
-jsonpath "$.errorCode" == "IDEMPOTENCY_KEY_REQUIRED"
+jsonpath "$.errorCode" == "CLARIFICATION_STATE_CONFLICT"
 
 POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q2}}/acceptance
 x-tenant-id: {{tenant}}

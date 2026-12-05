@@ -65,17 +65,22 @@ func TestRegisterRouteRefusals(t *testing.T) {
 	item := list + "/{clarification_id}"
 	serveRefusals(t, slices.Concat(
 		family(http.MethodGet, gaps, false, false),
-		family(http.MethodPost, gaps+"/{gap_id}/resolution", true, true),
+		family(http.MethodPost, gaps+"/{gap_id}/resolution", true, false),
 		family(http.MethodGet, list, false, false),
 		family(http.MethodPost, list, true, true),
 		family(http.MethodGet, item, false, false),
 		family(http.MethodPatch, item, true, false),
 		family(http.MethodDelete, item, false, false),
-		family(http.MethodPost, item+"/acceptance", true, true),
+		family(http.MethodPost, item+"/acceptance", true, false),
 		family(http.MethodPost, item+"/follow-up", true, true),
 		family(http.MethodPost, item+"/issue", true, true),
-		family(http.MethodPost, item+"/response", true, true),
+		family(http.MethodPost, item+"/response", true, false),
 		[]refusal{
+			// The Idempotency-Key is optional on these three (LLD §5.2.3.5.2, §5.2.3.6.7, §5.2.3.6.8): a request without
+			// one reaches the body checks.
+			invalid("a gap resolution without a key or a record version", http.MethodPost, gaps+"/{gap_id}/resolution", "", `{"action":"reopen"}`, "record_version"),
+			invalid("an acceptance without a key or a record version", http.MethodPost, item+"/acceptance", "", `{}`, "record_version"),
+			invalid("a response record without a key or a record version", http.MethodPost, item+"/response", "", `{"response":"R"}`, "record_version"),
 			badCursor(gaps),
 			invalid("a gap list for a Section that is no id", http.MethodGet, gaps, "?section_id=x", "", "section_id"),
 			invalid("a gap list with an open flag that is no boolean", http.MethodGet, gaps, "?open_only=maybe", "", "open_only"),

@@ -201,15 +201,17 @@ HTTP 409
 [Asserts]
 jsonpath "$.errorCode" == "GAP_STATE_CONFLICT"
 
+# The Idempotency-Key is optional (LLD §5.2.3.5.2): a resolution without one
+# reaches the domain rules.
 POST {{base_url}}/api/v1/tenders/{{tender}}/gaps/{{gap}}/resolution
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
 x-auth-time: {{auth_time}}
-{"action": "not_in_scope", "record_version": {{gap_rv}}}
-HTTP 400
+{"action": "accepted", "record_version": {{gap_rv}}}
+HTTP 422
 [Asserts]
-jsonpath "$.errorCode" == "IDEMPOTENCY_KEY_REQUIRED"
+jsonpath "$.errorCode" == "GAP_ASSUMPTION_REQUIRED"
 
 POST {{base_url}}/api/v1/tenders/{{tender}}/gaps/{{newUuid}}/resolution
 x-tenant-id: {{tenant}}

@@ -723,16 +723,6 @@
       "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
     },
     {
-      "id": "4aeb08",
-      "operation": "POST /api/v1/tenders/{tender_id}/clarifications/{clarification_id}/acceptance",
-      "check": "positive_data_acceptance",
-      "failure": "RejectedPositiveData",
-      "signature": "400",
-      "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
-      "reason": "The code requires Idempotency-Key (400 IDEMPOTENCY_KEY_REQUIRED) where the spec and the LLD make it optional, and validates the body more strictly than the spec."
-    },
-    {
       "id": "599fed",
       "operation": "POST /api/v1/tenders/{tender_id}/clarifications/{clarification_id}/acceptance",
       "check": "status_code_conformance",
@@ -791,16 +781,6 @@
       "first_seen": "2026-12-05",
       "last_seen": "2026-12-05",
       "reason": "The operation answers 422 (a domain rule, or IDEMPOTENCY_KEY_REUSED for a key the spec's length bounds exclude); the spec lists no 422 for it."
-    },
-    {
-      "id": "248468",
-      "operation": "POST /api/v1/tenders/{tender_id}/clarifications/{clarification_id}/response",
-      "check": "positive_data_acceptance",
-      "failure": "RejectedPositiveData",
-      "signature": "400",
-      "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
-      "reason": "The code requires Idempotency-Key (400 IDEMPOTENCY_KEY_REQUIRED) where the spec and the LLD make it optional, and validates the body more strictly than the spec."
     },
     {
       "id": "19d5d9",
@@ -1341,16 +1321,6 @@
       "first_seen": "2026-12-05",
       "last_seen": "2026-12-05",
       "reason": "The code accepts an Idempotency-Key of 1 to 255 characters; the spec bounds it to 8 to 128."
-    },
-    {
-      "id": "0ca2fc",
-      "operation": "POST /api/v1/tenders/{tender_id}/gaps/{gap_id}/resolution",
-      "check": "positive_data_acceptance",
-      "failure": "RejectedPositiveData",
-      "signature": "400",
-      "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
-      "reason": "The code requires Idempotency-Key (400 IDEMPOTENCY_KEY_REQUIRED) where the spec and the LLD make it optional, and validates the body more strictly than the spec."
     },
     {
       "id": "e786d1",

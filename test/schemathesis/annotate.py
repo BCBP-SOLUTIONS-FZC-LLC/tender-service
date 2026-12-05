@@ -16,9 +16,6 @@ ROOT = Path(__file__).resolve().parents[2]
 BASELINE = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "test/schemathesis/baseline.json"
 
 KEY_REQUIRED = {
-    "POST /api/v1/tenders/{tender_id}/clarifications/{clarification_id}/acceptance",
-    "POST /api/v1/tenders/{tender_id}/clarifications/{clarification_id}/response",
-    "POST /api/v1/tenders/{tender_id}/gaps/{gap_id}/resolution",
     "PUT /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/profile-version",
 }
 

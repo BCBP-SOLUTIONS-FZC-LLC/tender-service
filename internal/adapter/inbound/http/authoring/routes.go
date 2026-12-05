@@ -68,8 +68,17 @@ func pathIDs(c *gin.Context, names ...string) ([]uuid.UUID, bool) {
 	return out, true
 }
 
-// keyed reads the path ids, the body and its Idempotency-Key.
+// keyed reads the path ids, the body and its required Idempotency-Key.
 func keyed(c *gin.Context, names ...string) ([]uuid.UUID, []byte, *write.Key, bool) {
+	return readKeyed(c, web.IdempotencyKey, names...)
+}
+
+// optionalKeyed reads the path ids, the body and an Idempotency-Key the route does not require; without one the key is nil.
+func optionalKeyed(c *gin.Context, names ...string) ([]uuid.UUID, []byte, *write.Key, bool) {
+	return readKeyed(c, web.OptionalIdempotencyKey, names...)
+}
+
+func readKeyed(c *gin.Context, readKey func(*gin.Context, []byte) (*write.Key, error), names ...string) ([]uuid.UUID, []byte, *write.Key, bool) {
 	ids, ok := pathIDs(c, names...)
 	if !ok {
 		return nil, nil, nil, false
@@ -79,7 +88,7 @@ func keyed(c *gin.Context, names ...string) ([]uuid.UUID, []byte, *write.Key, bo
 		web.AbortWithError(c, err)
 		return nil, nil, nil, false
 	}
-	key, err := web.IdempotencyKey(c, body)
+	key, err := readKey(c, body)
 	if err != nil {
 		web.AbortWithError(c, err)
 		return nil, nil, nil, false
