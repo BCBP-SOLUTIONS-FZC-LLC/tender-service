@@ -71,6 +71,7 @@ type Version struct {
 	NextPart         *int
 	PendingKey       *string
 	Attempts         int
+	ArchiveAttempts  int
 	ContentHash      string
 	SizeBytes        int64
 	MediaType        string

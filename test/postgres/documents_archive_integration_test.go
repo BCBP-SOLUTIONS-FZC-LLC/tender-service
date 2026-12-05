@@ -105,7 +105,7 @@ func TestArchiveExpansionJob(t *testing.T) {
 		e.objects, fixedProfile{testProfile(t)}, pgevidence.NewLog(), postgres.NewOutbox(), nil).WithKeys(keys)
 	job := svcdoc.NewArchives(svcdoc.ArchiveConfig{
 		MaxEntries: 10, MaxExpandedBytes: 1 << 20, MaxRatio: 100, Lease: time.Minute,
-	}, tx, store, docs, nopLog{})
+	}, tx, store, docs, svclc.NewRecorder(lcStore, pgevidence.NewLog(), "archive_expansion"), nopLog{})
 	ctx := context.Background()
 
 	n, err := job.RunOnce(ctx)
@@ -216,7 +216,8 @@ func newArchiveEnv(t *testing.T, f *armedFaults, cfg svcdoc.ArchiveConfig) *arch
 		store: store, lc: lc, tx: tx}
 	x.job = svcdoc.NewArchives(cfg, faulty[port.Transactor](f, "Tx", mocks.NewMockTransactor(c), port.Transactor(tx)),
 		faulty[portdoc.ArchiveStore](f, "Archives", documentsmocks.NewMockArchiveStore(c), portdoc.ArchiveStore(ownedArchives{ArchiveStore: store, ref: x.ref})),
-		docs, x.log).WithMetrics(x.metrics)
+		docs, faulty[portlc.FailureRecorder](f, "Failures", lifecyclemocks.NewMockFailureRecorder(c), svclc.NewRecorder(lc, pgevidence.NewLog(), "archive_expansion")),
+		x.log).WithMetrics(x.metrics)
 	return x
 }
 
@@ -299,6 +300,59 @@ func TestArchiveExpansionRecoversFromAnyDependencyFailure(t *testing.T) {
 		"Archives.FinishArchive"} {
 		assert.Contains(t, failed, call)
 	}
+}
+
+func TestArchiveExpansionBacksOffAndFailsForGood(t *testing.T) {
+	f := newArmedFaults(t)
+	cfg := archiveLimits
+	cfg.Policy = lifecycle.RetryPolicy{Base: time.Hour, Cap: 48 * time.Hour, MaxTries: 3}
+	x := newArchiveEnv(t, f, cfg)
+	ctx := context.Background()
+	archive := x.record(t, "bundle.zip", orderedZip(t, zipEntry{"boq.xlsx", "quantities"}))
+	require.NoError(t, x.objects.Delete(ctx, archive.ObjectKey, ""), "the archive's object is gone, so every pass fails")
+	claim := func() (attempts int, until time.Time) {
+		var held *time.Time
+		require.NoError(t, admin(t).QueryRow(ctx, `SELECT archive_attempts, archive_claimed_until FROM document_version WHERE id = $1`,
+			archive.ID).Scan(&attempts, &held))
+		if held != nil {
+			until = *held
+		}
+		return attempts, until
+	}
+
+	for pass, wait := range []time.Duration{time.Hour, 2 * time.Hour} {
+		before := time.Now()
+		_, err := x.job.RunOnce(ctx)
+		require.NoError(t, err)
+		attempts, until := claim()
+		assert.Equal(t, pass+1, attempts)
+		assert.GreaterOrEqual(t, until.Sub(before), wait, "the next attempt waits the backoff of §7.1.20 step 14")
+		assert.Less(t, until.Sub(before), wait+10*time.Minute)
+		expansion, ingest, _ := x.state(t, archive.ID)
+		assert.Equal(t, []string{"pending", "received"}, []string{expansion, ingest})
+	}
+
+	_, err := x.job.RunOnce(ctx)
+	require.NoError(t, err)
+	expansion, ingest, reason := x.state(t, archive.ID)
+	require.NotNil(t, reason)
+	assert.Equal(t, []string{"failed", "quarantined", documents.ArchiveFailed}, []string{expansion, ingest, *reason})
+	assert.Equal(t, 3, x.log.count(), "each failed pass is logged")
+	assert.Equal(t, []string{documents.ArchiveFailed}, x.metrics.archives)
+	var operation, errorCode string
+	var subject, tender uuid.UUID
+	var attempts int
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT operation, subject_id, tender_id, attempts, error_code FROM terminal_failure WHERE tenant_id = $1`,
+		x.id.TenantID).Scan(&operation, &subject, &tender, &attempts, &errorCode))
+	assert.Equal(t, []any{"archive_expansion", archive.ID, x.tender, 3, "UNAVAILABLE"}, []any{operation, subject, tender, attempts, errorCode})
+
+	require.NoError(t, svcdoc.NewArchiveReplay(x.store).Replay(x.ctx, x.id.TenantID, archive.ID))
+	expansion, ingest, reason = x.state(t, archive.ID)
+	assert.Equal(t, []string{"pending", "received"}, []string{expansion, ingest})
+	assert.Nil(t, reason)
+	count, until := claim()
+	assert.Zero(t, count, "a replay starts the count again")
+	assert.True(t, until.IsZero(), "and releases the claim")
 }
 
 func TestArchiveExpansionRunsTheRequiredDocumentCheck(t *testing.T) {

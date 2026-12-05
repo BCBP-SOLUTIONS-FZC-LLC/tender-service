@@ -2408,6 +2408,7 @@ type DocumentVersion struct {
 	FolderPath                  pgtype.Text               `db:"folder_path"`
 	ArchiveExpansion            NullArchiveExpansionState `db:"archive_expansion"`
 	ArchiveClaimedUntil         pgtype.Timestamptz        `db:"archive_claimed_until"`
+	ArchiveAttempts             int32                     `db:"archive_attempts"`
 	DuplicateOfID               pgtype.UUID               `db:"duplicate_of_id"`
 	RecordVersion               int64                     `db:"record_version"`
 	CreatedAt                   time.Time                 `db:"created_at"`

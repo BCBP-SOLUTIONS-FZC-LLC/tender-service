@@ -74,6 +74,21 @@ func (mr *MockArchiveStoreMockRecorder) EntryRecorded(ctx, tenantID, archiveID, 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EntryRecorded", reflect.TypeOf((*MockArchiveStore)(nil).EntryRecorded), ctx, tenantID, archiveID, folder, name)
 }
 
+// FailArchive mocks base method.
+func (m *MockArchiveStore) FailArchive(ctx context.Context, tenantID, archiveID uuid.UUID, next time.Time) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FailArchive", ctx, tenantID, archiveID, next)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FailArchive indicates an expected call of FailArchive.
+func (mr *MockArchiveStoreMockRecorder) FailArchive(ctx, tenantID, archiveID, next any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FailArchive", reflect.TypeOf((*MockArchiveStore)(nil).FailArchive), ctx, tenantID, archiveID, next)
+}
+
 // FinishArchive mocks base method.
 func (m *MockArchiveStore) FinishArchive(ctx context.Context, tenantID, archiveID uuid.UUID) error {
 	m.ctrl.T.Helper()

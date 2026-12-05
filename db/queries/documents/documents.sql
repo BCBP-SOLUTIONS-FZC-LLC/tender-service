@@ -258,6 +258,12 @@ LIMIT 1;
 UPDATE document_version SET archive_expansion = sqlc.arg(state)::archive_expansion_state
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 
+-- name: FailArchive :one
+-- A failed expansion pass counts the attempt and moves the claim to the next attempt time (§7.2.3 step 8).
+UPDATE document_version SET archive_attempts = archive_attempts + 1, archive_claimed_until = sqlc.arg(next_attempt_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
+RETURNING archive_attempts;
+
 -- name: QuarantineArchive :exec
 UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = sqlc.arg(reason), archive_expansion = 'failed',
                             ingest_failure_count = ingest_failure_count + 1
@@ -353,8 +359,10 @@ RETURNING *;
 -- ---------- Role correction and quarantine retry (§7.2.10, §7.2.11) ----------
 
 -- name: SetArchiveRetry :one
--- A quarantined archive returns to Received and its expansion is pending again (§7.2.11 step 7).
-UPDATE document_version SET ingest_state = 'received', quarantine_reason = NULL, archive_expansion = 'pending'
+-- A quarantined archive returns to Received and its expansion is pending again, with no attempt counted and
+-- no claim held (§7.2.11 step 7).
+UPDATE document_version SET ingest_state = 'received', quarantine_reason = NULL, archive_expansion = 'pending',
+                            archive_attempts = 0, archive_claimed_until = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND ingest_state = 'quarantined' AND deleted_at IS NULL
 RETURNING *;
 

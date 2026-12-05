@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- A failed archive expansion pass counts the attempt in `archive_attempts` and moves the claim out by the Stage retry backoff, and at the bound it records a terminal failure with operation `archive_expansion` and quarantines the archive with reason `archive_expansion_failed`; a replay or a quarantine retry resets the count and the claim (LLD §7.2.3 step 8).
 - Each batch of files the archive expansion job records runs the required-document check in the batch's transaction as the system actor `archive_expansion`, so an expanded file closes a `required_document` gap and a missing role raises one (LLD §7.2.20 step 2).
 - A role proposal that moves a version from Received to Classified checks the move against the `document_ingest` move table and appends `DocumentIngestMoved`, also when the proposal keeps the role (LLD §7.2.10 step 5, §7.2.12 step 6).
 - `TenderDocumentIndexed` and `TenderDocumentQuarantined` on an ordinary Tender also name the departments that hold a share, once each beside the working departments (LLD §6.2.2.7, §6.2.2.8).
