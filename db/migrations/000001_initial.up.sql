@@ -2171,7 +2171,20 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   library_item_copy, package, participation_question, post_bid_item, pricing_handoff, privacy_request,
   section, section_draft, security_record, stage, stage_workflow_binding, submission_package, tenant_settings,
   tender, tender_outcome, terminal_failure, vendor_copy
-TO tender_app, tender_loop, tender_purge;
+TO tender_purge;
+GRANT SELECT, INSERT, UPDATE, DELETE ON
+  artifact, automation_run, clarification_item, client_copy, comment, company_copy_state,
+  compliance_item, decision_approval, decision_record, deliverable, document_version, drafting_preference,
+  evidence_entry_text, gap, generation_citation, handover, idempotency_key, invitation, kti_version,
+  library_item_copy, package, participation_question, post_bid_item, pricing_handoff, privacy_request,
+  section, section_draft, security_record, stage, stage_workflow_binding, submission_package, tenant_settings,
+  tender, tender_outcome, terminal_failure, vendor_copy
+TO tender_app, tender_loop;
+-- The chain trigger advances chain_head as its definer, so the application and loop roles never update last_seq or
+-- last_hash. SELECT ... FOR UPDATE needs UPDATE on at least one column, which the append's head lock uses;
+-- record_version is rewritten by the touch trigger on any change.
+GRANT SELECT, INSERT, DELETE ON chain_head TO tender_app, tender_loop;
+GRANT UPDATE (record_version) ON chain_head TO tender_app, tender_loop;
 GRANT SELECT ON
   artifact, automation_run, chain_head, clarification_item, client_copy, comment, company_copy_state,
   compliance_item, decision_approval, decision_record, deliverable, document_version, drafting_preference,

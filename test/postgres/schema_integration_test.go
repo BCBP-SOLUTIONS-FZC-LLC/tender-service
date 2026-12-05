@@ -452,3 +452,36 @@ func TestComputedMachinesRefuseIllegalMoves(t *testing.T) {
 		refused(t, exec(`UPDATE document_version SET addendum_material = true WHERE id = $1`, id))
 	})
 }
+
+// The chain trigger advances the head as its definer, so the application and loop roles never change last_seq or
+// last_hash themselves; they still lock the head row to read it (LLD §3.9, §10.5).
+func TestChainHeadIsAdvancedOnlyByTheTrigger(t *testing.T) {
+	tenant, chain := uuid.New(), uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO chain_head (tenant_id, chain_key, last_seq, last_hash)
+		VALUES ($1, $2, 1, repeat('1', 64))`, tenant, chain)
+	require.NoError(t, err)
+
+	for _, role := range []string{postgres.RoleApp, postgres.RoleLoop} {
+		t.Run(role, func(t *testing.T) {
+			pool := tenantPool(t, role)
+			ctx := asTenant(tenant)
+			for _, set := range []string{"last_seq = 9", "last_hash = repeat('9', 64)", "updated_at = now()"} {
+				err := pgcommon.RunInTx(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := tx.Exec(ctx, `UPDATE chain_head SET `+set+` WHERE chain_key = $1`, chain)
+					return err
+				})
+				var pgErr *pgconn.PgError
+				require.ErrorAs(t, err, &pgErr, set)
+				assert.Equal(t, "42501", pgErr.Code, set)
+			}
+			var last int64
+			require.NoError(t, pgcommon.RunInTx(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+				return tx.QueryRow(ctx, `SELECT last_seq FROM chain_head WHERE chain_key = $1 FOR UPDATE`, chain).Scan(&last)
+			}), "the append still locks the head")
+			assert.Equal(t, int64(1), last)
+		})
+	}
+	var seq int64
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT last_seq FROM chain_head WHERE chain_key = $1`, chain).Scan(&seq))
+	assert.Equal(t, int64(1), seq)
+}
