@@ -234,7 +234,8 @@ HTTP 200
 [Asserts]
 jsonpath "$.items" count == 3
 
-GET {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses?include_superseded=true&limit=1
+# Three responses on pages of two: the second page is the last.
+GET {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses?include_superseded=true&limit=2
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
@@ -243,9 +244,10 @@ HTTP 200
 [Captures]
 next: jsonpath "$.next_cursor"
 [Asserts]
-jsonpath "$.items" count == 1
+jsonpath "$.items" count == 2
+jsonpath "$.next_cursor" isString
 
-GET {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses?include_superseded=true&limit=1&cursor={{next}}
+GET {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses?include_superseded=true&limit=2&cursor={{next}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
