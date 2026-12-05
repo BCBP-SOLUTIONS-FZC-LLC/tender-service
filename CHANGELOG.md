@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- `AddendumFlagged` entries that an extraction completion writes carry no trace id, instead of the consumer's name.
 - An immediate purge of a tender-less version that a job already deleted purges it and keeps its deletion and entry, instead of an unmapped error after the stored object was deleted (LLD §7.2.8).
 - Recording an upload id that already made a version of another Tender answers `404 UPLOAD_NOT_FOUND` instead of returning that version's metadata (LLD §7.2.2).
 - Purging the last unpurged unencrypted duplicate of a version deletes the staging object it shares with its original, which an earlier purge of the original had left behind (LLD §7.2.9 step 4).

@@ -119,6 +119,16 @@ func TestExtractionCompletion(t *testing.T) {
 	var reasons []string
 	require.NoError(t, admin(t).QueryRow(ctx, `SELECT addendum_reasons::text[] FROM document_version WHERE id = $1`, source.ID).Scan(&reasons))
 	assert.Equal(t, []string{"deadline_moved"}, reasons, "a moved deadline flags the extraction's source version")
+	var flaggedTraces []string
+	flagRows, err := admin(t).Query(ctx, `SELECT COALESCE(trace_id, '') FROM evidence_log WHERE chain_key = $1 AND entry_type = $2`, tid, documents.EntryAddendumFlagged)
+	require.NoError(t, err)
+	for flagRows.Next() {
+		var trace string
+		require.NoError(t, flagRows.Scan(&trace))
+		flaggedTraces = append(flaggedTraces, trace)
+	}
+	flagRows.Close()
+	assert.Equal(t, []string{""}, flaggedTraces, "an extraction handler has no request, so the entry carries no trace id")
 	types := filter(outboxTypes(t, tid.String()), "TenderKeyInformationExtracted", "TenderKeyInformationReExtracted", "TenderDeadlineMoved", "TenderDetailsChanged")
 	assert.Equal(t, []string{"TenderDetailsChanged", "TenderKeyInformationExtracted", "TenderDetailsChanged", "TenderKeyInformationReExtracted"}, types,
 		"each new deadline changes the reported details, and an extracted deadline announces no deadline move")

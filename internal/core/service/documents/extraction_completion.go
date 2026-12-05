@@ -241,7 +241,7 @@ func (c *Completions) Apply(ctx context.Context, p *PreparedCompletion, recipien
 	}
 	actor := evidence.JobActor(completionConsumer)
 	if flag != nil {
-		if err := flagVersion(ctx, c.keys, c.evidence, actor, completionConsumer, t.TenantID, t.ID, *flag, c.now(), documents.ReasonDeadlineMoved); err != nil {
+		if err := flagVersion(ctx, c.keys, c.evidence, actor, "", t.TenantID, t.ID, *flag, c.now(), documents.ReasonDeadlineMoved); err != nil {
 			return err
 		}
 	}
@@ -261,7 +261,7 @@ func (c *Completions) Apply(ctx context.Context, p *PreparedCompletion, recipien
 		}
 	}
 	if !terminal && p.dependent && v.SourceDocumentVersionID != nil {
-		if err := flagVersion(ctx, c.keys, c.evidence, actor, completionConsumer, t.TenantID, t.ID, *v.SourceDocumentVersionID, c.now(),
+		if err := flagVersion(ctx, c.keys, c.evidence, actor, "", t.TenantID, t.ID, *v.SourceDocumentVersionID, c.now(),
 			documents.ReasonKeyFieldChanged); err != nil {
 			return err
 		}
