@@ -565,7 +565,7 @@ func purgeable(v documents.Version) error {
 type sharersFunc func(ctx context.Context, tenantID, versionID uuid.UUID, objectKey string) (int, error)
 
 // removeObject deletes the stored object version when no other unpurged row shares it. A missing object
-// counts as deleted (§7.2.8 step 3, §7.2.9 step 4).
+// counts as deleted (§7.2.8 step 3, §7.2.9 step 4). An unencrypted duplicate shares its original's staging object.
 func removeObject(ctx context.Context, objects port.ObjectStore, sharers sharersFunc, v documents.Version) error {
 	n, err := sharers(ctx, v.TenantID, v.ID, v.ObjectKey)
 	if err != nil || n > 0 {
@@ -576,7 +576,7 @@ func removeObject(ctx context.Context, objects port.ObjectStore, sharers sharers
 	case v.Encrypted():
 		key, versionID = v.ObjectKey, *v.ObjectVersionID
 	case v.DuplicateOfID != nil:
-		return nil
+		key = documents.StagingKey(v.TenantID, *v.DuplicateOfID)
 	}
 	if err := objects.Delete(ctx, key, versionID); err != nil && !errors.Is(err, port.ErrObjectMissing) {
 		return err
