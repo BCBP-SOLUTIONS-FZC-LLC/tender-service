@@ -125,11 +125,30 @@ func (c *Client) DataKey(ctx context.Context, tenantID uuid.UUID, table string, 
 	if err != nil {
 		return nil, "", 0, unavailable(err)
 	}
-	var version int
-	if _, err := fmt.Sscanf(resp.Data.Ciphertext, "vault:v%d:", &version); err != nil {
-		return nil, "", 0, unavailable(fmt.Errorf("transit datakey ciphertext has no key version: %w", err))
+	version, err := keyVersion(resp.Data.Ciphertext)
+	if err != nil {
+		return nil, "", 0, err
 	}
 	return plain, resp.Data.Ciphertext, version, nil
+}
+
+func keyVersion(ciphertext string) (int, error) {
+	var version int
+	if _, err := fmt.Sscanf(ciphertext, "vault:v%d:", &version); err != nil {
+		return 0, unavailable(fmt.Errorf("transit ciphertext has no key version: %w", err))
+	}
+	return version, nil
+}
+
+// WrapDataKey encrypts a data key under the context of another row, which transit's encrypt allows the request role
+// (§16.16 rule 3), where a rewrap it does not.
+func (c *Client) WrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, plain []byte) (string, int, error) {
+	wrapped, err := c.Encrypt(ctx, tenantID, table, rowID, plain)
+	if err != nil {
+		return "", 0, err
+	}
+	version, err := keyVersion(wrapped)
+	return wrapped, version, err
 }
 
 func (c *Client) UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) ([]byte, error) {

@@ -195,6 +195,38 @@ func TestDataKeyRoundTrip(t *testing.T) {
 	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err), "a wrapped key opens for its own row only (§16.16 rule 2)")
 }
 
+func TestWrapDataKeyBindsTheKeyToTheNewRow(t *testing.T) {
+	logins := 0
+	srv := fakeTransit(t, &logins)
+	defer srv.Close()
+	c := New(peer.New("transit", srv.URL, nil), Config{Mount: "transit", ErasureKeyTemplate: "erasure-{tenant_id}", Timeout: time.Second})
+	c.login = func(context.Context) (string, time.Duration, error) { return "t", time.Hour, nil }
+
+	tenant, source, copied := uuid.New(), uuid.New(), uuid.New()
+	plain, wrappedForSource, _, err := c.DataKey(context.Background(), tenant, "document_version", source)
+	require.NoError(t, err)
+
+	wrapped, version, err := c.WrapDataKey(context.Background(), tenant, "document_version", copied, plain)
+	require.NoError(t, err)
+	assert.Equal(t, 1, version, "the key version is read from the ciphertext")
+	got, err := c.UnwrapDataKey(context.Background(), tenant, "document_version", copied, wrapped)
+	require.NoError(t, err)
+	assert.Equal(t, plain, got)
+	_, err = c.UnwrapDataKey(context.Background(), tenant, "document_version", copied, wrappedForSource)
+	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err), "the key wrapped for the source does not open for the copy")
+}
+
+func TestWrapDataKeyRefusesCiphertextWithoutAKeyVersion(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"ciphertext":"garbage"}}`))
+	}))
+	defer srv.Close()
+	c := New(peer.New("transit", srv.URL, nil), Config{Mount: "transit", ErasureKeyTemplate: "k", Timeout: time.Second})
+	c.login = func(context.Context) (string, time.Duration, error) { return "t", time.Hour, nil }
+	_, _, err := c.WrapDataKey(context.Background(), uuid.New(), "t", uuid.New(), []byte("key"))
+	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err))
+}
+
 func TestDataKeyFailures(t *testing.T) {
 	bad := func(body string) *Client {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))

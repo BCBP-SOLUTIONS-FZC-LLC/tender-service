@@ -24,6 +24,8 @@ type Encrypter interface {
 type KeyService interface {
 	DataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID) (plain []byte, wrapped string, keyVersion int, err error)
 	UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, wrapped string) ([]byte, error)
+	// WrapDataKey wraps an existing data key for another row, because a wrapped key opens for its own row id only.
+	WrapDataKey(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, plain []byte) (wrapped string, keyVersion int, err error)
 }
 
 // SigningKeys signs a SHA-256 digest with the tenant's sealing key in the key service and reads the public key of a

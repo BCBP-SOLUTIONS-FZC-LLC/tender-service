@@ -36,6 +36,7 @@ import (
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/ratelimit"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -563,6 +564,30 @@ func TestDocumentRecordingOnAClosedTender(t *testing.T) {
 	assert.Equal(t, "UPLOAD_TOO_LARGE", codeName(t, err), "the declared size is checked again at the recording")
 }
 
+func TestDocumentRecordingReplaysAfterTheTenderCloses(t *testing.T) {
+	svc, tenders, objects := documentsService(t)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	body := []byte("sheet")
+	slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload("a.pdf", body)}, false)
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+	items := []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("a.pdf", body)}}
+	key := &write.Key{Value: "r", Fingerprint: "r"}
+	first, replayed, err := svc.Record(ctx, id, key, d.ID, items)
+	require.NoError(t, err)
+	require.False(t, replayed)
+
+	closeTender(t, d.ID)
+	again, replayed, err := svc.Record(ctx, id, key, d.ID, items)
+	require.NoError(t, err, "a repeated key replays its first answer before the closed check (§10.3 rule 4)")
+	assert.True(t, replayed)
+	require.Len(t, again, 1)
+	assert.Equal(t, first[0].ID, again[0].ID)
+}
+
 func TestDocumentRecordingReplayReadsTheStoredVersions(t *testing.T) {
 	f := newArmedFaults(t)
 	replay := func(t *testing.T) func() error {
@@ -589,4 +614,77 @@ func TestDocumentRecordingReplayReadsTheStoredVersions(t *testing.T) {
 	name, err := failCall(t, f, 0, 1, replay)
 	assert.Equal(t, "Store.Get", name, "a replay reads the stored versions last")
 	assert.ErrorIs(t, err, f.err)
+}
+
+func TestDocumentRecordingRunsTheStageTriggerCheck(t *testing.T) {
+	svc, tenders, objects := documentsService(t)
+	svc.WithStageTriggers(stageTriggers(t))
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	create := func(key string) uuid.UUID {
+		d, _, err := tenders.Create(ctx, id, &write.Key{Value: key, Fingerprint: key}, lifecycle.NewTender{Title: "Bridge works"})
+		require.NoError(t, err)
+		return d.ID
+	}
+	live, received := create("live"), create("received")
+	startedTender(t, live)
+	record := func(tender uuid.UUID, key, name string, role *string) (documents.Version, []documents.Recording) {
+		t.Helper()
+		body := []byte(name)
+		slots, err := svc.UploadURLs(ctx, id, tender, []documents.Upload{upload(name, body)}, false)
+		require.NoError(t, err)
+		objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+		items := []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload(name, body), Role: role}}
+		got, _, err := svc.Record(ctx, id, &write.Key{Value: key, Fingerprint: key}, tender, items)
+		require.NoError(t, err)
+		return got[0], items
+	}
+	drawings := "drawings"
+
+	v, items := record(live, "r1", "dwg.pdf", &drawings)
+	record(live, "r2", "note.pdf", nil)
+	want := []triggerNotice{{"bid_no_bid", "document_role", v.ID.String()}, {"bid_preparation", "document_role", v.ID.String()}}
+	assert.Equal(t, want, triggerNotices(t, live), "a version whose role a stage type names as its trigger tells the Tender Admin (§7.1.34), a role no type names does not")
+
+	_, replayed, err := svc.Record(ctx, id, &write.Key{Value: "r1", Fingerprint: "r1"}, live, items)
+	require.NoError(t, err)
+	assert.True(t, replayed)
+	assert.Equal(t, want, triggerNotices(t, live), "a replay checks nothing again")
+
+	record(received, "r3", "dwg2.pdf", &drawings)
+	assert.Empty(t, triggerNotices(t, received), "a Tender that is Received gets no notice (§7.1.34 step 5)")
+}
+
+func TestUploadURLsAreLimitedPerUserAndPerTenant(t *testing.T) {
+	svc, tenders, _ := documentsService(t)
+	svc.WithLimiter(ratelimit.New(&memCounter{n: map[string]int64{}}), ratelimit.Limit{PerUser: 2, PerTenant: 3})
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	ended, _, err := tenders.Create(ctx, id, &write.Key{Value: "e", Fingerprint: "e"}, lifecycle.NewTender{Title: "Closed works"})
+	require.NoError(t, err)
+	closeTender(t, ended.ID)
+	files := []documents.Upload{upload("a.pdf", []byte("a"))}
+
+	big := upload("big.pdf", []byte("b"))
+	big.SizeBytes = 1<<20 + 1
+	_, err = svc.UploadURLs(ctx, id, d.ID, []documents.Upload{big}, false)
+	assert.Equal(t, "UPLOAD_TOO_LARGE", codeName(t, err))
+	_, err = svc.UploadURLs(ctx, id, ended.ID, files, false)
+	assert.Equal(t, "TENDER_CLOSED", codeName(t, err))
+
+	_, err = svc.UploadURLs(ctx, id, d.ID, files, false)
+	require.NoError(t, err, "a refusal of steps 2 and 3 counts nothing against the limiter")
+	_, err = svc.UploadURLs(ctx, id, d.ID, files, true)
+	require.NoError(t, err, "the archive route shares the limiter")
+	_, err = svc.UploadURLs(ctx, id, d.ID, files, false)
+	assert.Equal(t, "RATE_LIMITED", codeName(t, err), "a third call of the user in the window is refused (§7.2.1 step 4)")
+
+	other := id
+	other.UserID = uuid.New()
+	_, err = svc.UploadURLs(ctx, other, d.ID, files, false)
+	require.NoError(t, err, "another user has a window of their own")
+	_, err = svc.UploadURLs(ctx, other, d.ID, files, false)
+	assert.Equal(t, "RATE_LIMITED", codeName(t, err), "the tenant's window is full")
 }

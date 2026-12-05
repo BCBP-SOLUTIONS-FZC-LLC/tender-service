@@ -67,6 +67,21 @@ func TestParse(t *testing.T) {
 	assert.Empty(t, p.Approvals("none"))
 }
 
+func TestStageTypesTriggeredByRole(t *testing.T) {
+	p, err := Parse([]byte(`{"intake_flow": {"stage_types": {
+		"bid_preparation": {"trigger": {"kind": "document_role", "value": "itt"}},
+		"bid_no_bid": {"trigger": {"kind": "document_role", "value": "itt"}},
+		"prequalification": {"trigger": {"kind": "document_role", "value": "pqq"}},
+		"tender_strategy": {"trigger": {"kind": "key_field", "value": "itt"}},
+		"generic": {}
+	}}}`))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"bid_no_bid", "bid_preparation"}, p.StageTypesTriggeredByRole("itt"), "a stage type whose trigger is the role, in key order")
+	assert.Equal(t, []string{"prequalification"}, p.StageTypesTriggeredByRole("pqq"))
+	assert.Empty(t, p.StageTypesTriggeredByRole("drawings"))
+	assert.Empty(t, p.StageTypesTriggeredByRole(""), "an empty role names no trigger")
+}
+
 func TestParseFailures(t *testing.T) {
 	_, err := Parse([]byte(`{`))
 	assert.Error(t, err)

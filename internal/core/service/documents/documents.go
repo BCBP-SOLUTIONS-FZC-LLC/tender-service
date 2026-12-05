@@ -23,12 +23,14 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/ratelimit"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 const (
 	resultVersion = "document_version"
 	presignTTL    = 15 * time.Minute
+	uploadLimiter = "upload_url"
 )
 
 type Config struct {
@@ -48,6 +50,9 @@ type Documents struct {
 	outbox   port.Outbox
 	writes   *write.Runner
 	keys     port.KeyService
+	limiter  *ratelimit.Limiter
+	limit    ratelimit.Limit
+	triggers portlc.StageTriggers
 	now      func() time.Time
 	newID    func() uuid.UUID
 }
@@ -64,6 +69,18 @@ func (s *Documents) WithKeys(k port.KeyService) *Documents {
 	return s
 }
 
+// WithStageTriggers names the stage trigger check, run after a recording commits (§7.1.34).
+func (s *Documents) WithStageTriggers(t portlc.StageTriggers) *Documents {
+	s.triggers = t
+	return s
+}
+
+// WithLimiter names the upload-URL limiter and its calls per user and per tenant (§7.2.1 step 4).
+func (s *Documents) WithLimiter(l *ratelimit.Limiter, lim ratelimit.Limit) *Documents {
+	s.limiter, s.limit = l, lim
+	return s
+}
+
 // UploadURLs mints one staging slot per file. It writes no row (§7.2.1).
 func (s *Documents) UploadURLs(ctx context.Context, id identity.Identity, tenderID uuid.UUID, files []documents.Upload, archive bool) ([]documents.Slot, error) {
 	if err := s.openTender(ctx, id, tenderID); err != nil {
@@ -72,11 +89,16 @@ func (s *Documents) UploadURLs(ctx context.Context, id identity.Identity, tender
 	if len(files) > documents.MaxBatch {
 		return nil, errcode.New(errcode.UploadBatchTooLarge, "")
 	}
-	slots := make([]documents.Slot, len(files))
-	for i, f := range files {
+	for _, f := range files {
 		if err := s.checkSize(f.SizeBytes, archive); err != nil {
 			return nil, err
 		}
+	}
+	if err := s.limiter.Allow(ctx, id.TenantID, id.UserID, uploadLimiter, s.limit); err != nil {
+		return nil, err
+	}
+	slots := make([]documents.Slot, len(files))
+	for i, f := range files {
 		vid := s.newID()
 		put, err := s.objects.PresignPut(ctx, documents.StagingKey(id.TenantID, vid), b64(f.SHA256), f.SizeBytes, presignTTL)
 		if err != nil {
@@ -94,6 +116,13 @@ func (s *Documents) UploadURLs(ctx context.Context, id identity.Identity, tender
 
 // Record confirms uploaded files as versions of the Tender (§7.2.2).
 func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID, items []documents.Recording) ([]documents.Version, bool, error) {
+	if _, done, err := s.writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err != nil {
+			return nil, false, err
+		}
+		recorded, err := s.stored(ctx, id.TenantID, items)
+		return recorded, true, err
+	}
 	if err := s.openTender(ctx, id, tenderID); err != nil {
 		return nil, false, err
 	}
@@ -165,17 +194,31 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 	for _, k := range dupObjects {
 		_ = s.objects.Delete(ctx, k, "")
 	}
+	if !replayed && s.triggers != nil {
+		for _, v := range recorded {
+			s.triggers.DocumentRole(ctx, id.TenantID, tenderID, v.ID, v.Role)
+		}
+	}
 	if replayed {
-		recorded = recorded[:0]
-		for _, d := range drafts {
-			v, err := s.store.Get(ctx, id.TenantID, d.ID)
-			if err != nil {
-				return nil, true, err
-			}
-			recorded = append(recorded, v)
+		recorded, err = s.stored(ctx, id.TenantID, items)
+		if err != nil {
+			return nil, true, err
 		}
 	}
 	return recorded, replayed, nil
+}
+
+// stored reads the versions a recording made; an upload id is its version's id.
+func (s *Documents) stored(ctx context.Context, tenantID uuid.UUID, items []documents.Recording) ([]documents.Version, error) {
+	out := make([]documents.Version, 0, len(items))
+	for _, it := range items {
+		v, err := s.store.Get(ctx, tenantID, it.UploadID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
 }
 
 // claimRole is the role the profile's file name and format rules give, or unknown (§7.2.2 step 4).

@@ -22,6 +22,13 @@ type ingestEvent struct {
 	FailureCount      int        `json:"failure_count"`
 }
 
+// ingestPrepared is what an event's handler reads before its transaction: whether an extraction may be asked for, and the
+// users a restricted Tender's notice names.
+type ingestPrepared struct {
+	allowExtraction bool
+	audience        []uuid.UUID
+}
+
 func decodeIngest(ev Event) (ingestEvent, error) {
 	in, err := Decode[ingestEvent](ev)
 	if err == nil && in.DocumentVersionID == uuid.Nil {
@@ -41,11 +48,43 @@ func IngestHandlers(s *svcdoc.IngestEvents) map[string][]Handler {
 			return nil, fn(ctx, ev, in, prepared)
 		}}
 	}
-	indexed := apply(func(ctx context.Context, ev Event, in ingestEvent, prepared any) error {
-		allowed, _ := prepared.(bool)
-		return s.Indexed(ctx, ev.TenantID, in.DocumentVersionID, in.RoleVersion, allowed)
+	indexed := apply(func(ctx context.Context, ev Event, in ingestEvent, p any) error {
+		pre, _ := p.(ingestPrepared)
+		return s.Indexed(ctx, ev.TenantID, in.DocumentVersionID, in.RoleVersion, pre.allowExtraction, pre.audience)
 	})
-	indexed.Prepare = func(ctx context.Context, ev Event) (any, error) { return s.AllowExtraction(ctx, ev.TenantID), nil }
+	indexed.Prepare = func(ctx context.Context, ev Event) (any, error) {
+		in, err := decodeIngest(ev)
+		if err != nil {
+			return nil, err
+		}
+		audience, err := s.Audience(ctx, ev.TenantID, in.DocumentVersionID)
+		return ingestPrepared{allowExtraction: s.AllowExtraction(ctx, ev.TenantID), audience: audience}, err
+	}
+	quarantined := apply(func(ctx context.Context, ev Event, in ingestEvent, p any) error {
+		pre, _ := p.(ingestPrepared)
+		return s.Quarantined(ctx, ev.TenantID, in.DocumentVersionID, in.Reason, in.Stage, in.FailureCount, pre.audience)
+	})
+	quarantined.Prepare = func(ctx context.Context, ev Event) (any, error) {
+		in, err := decodeIngest(ev)
+		if err != nil {
+			return nil, err
+		}
+		audience, err := s.Audience(ctx, ev.TenantID, in.DocumentVersionID)
+		return ingestPrepared{audience: audience}, err
+	}
+	proposed := apply(func(ctx context.Context, ev Event, in ingestEvent, _ any) error {
+		if in.DocumentRole == "" {
+			return ErrPoison
+		}
+		return s.Proposed(ctx, ev.TenantID, in.DocumentVersionID, in.DocumentRole, in.RoleConfidence)
+	})
+	proposed.After = func(ctx context.Context, ev Event, _ any) error {
+		in, err := decodeIngest(ev)
+		if err != nil {
+			return err
+		}
+		return s.AfterProposed(ctx, ev.TenantID, in.DocumentVersionID)
+	}
 	return map[string][]Handler{
 		"DocumentReceived": {apply(func(ctx context.Context, ev Event, in ingestEvent, _ any) error {
 			if in.CollectionID == nil {
@@ -53,16 +92,9 @@ func IngestHandlers(s *svcdoc.IngestEvents) map[string][]Handler {
 			}
 			return s.Received(ctx, ev.TenantID, in.DocumentVersionID, *in.CollectionID)
 		})},
-		"DocumentClassificationProposed": {apply(func(ctx context.Context, ev Event, in ingestEvent, _ any) error {
-			if in.DocumentRole == "" {
-				return ErrPoison
-			}
-			return s.Proposed(ctx, ev.TenantID, in.DocumentVersionID, in.DocumentRole, in.RoleConfidence)
-		})},
-		"DocumentIndexed": {indexed},
-		"DocumentQuarantined": {apply(func(ctx context.Context, ev Event, in ingestEvent, _ any) error {
-			return s.Quarantined(ctx, ev.TenantID, in.DocumentVersionID, in.Reason, in.Stage, in.FailureCount)
-		})},
+		"DocumentClassificationProposed": {proposed},
+		"DocumentIndexed":                {indexed},
+		"DocumentQuarantined":            {quarantined},
 		"DocumentPurged": {apply(func(ctx context.Context, ev Event, in ingestEvent, _ any) error {
 			s.Purged(ctx, ev.TenantID, in.DocumentVersionID)
 			return nil

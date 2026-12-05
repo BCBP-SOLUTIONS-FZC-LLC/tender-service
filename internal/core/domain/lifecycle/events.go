@@ -39,5 +39,6 @@ var Events = []string{
 	EventPurged,
 	EventResumed,
 	EventStageStartFailed,
+	EventStageTriggerMet,
 	EventWithdrawn,
 }
