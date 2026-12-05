@@ -1,0 +1,111 @@
+//go:build e2e
+
+package e2e_test
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// TestTenderLifeFromReceiptToWonThenPurgeAndRestore takes one Tender through its whole life on the running processes:
+// filed, accepted, given the bid-preparation workflow and its Deliverable, drafted, reviewed, approved and sealed, the
+// bid decision, the main offer's Submission record and the client's award, which makes it Won. A deleted document
+// version is restored, deleted again and purged by the reconciler, and the restore reconciliation then records the
+// restore point on the tenant's chain. It is not parallel: the restore reconciliation reads every tenant.
+func TestTenderLifeFromReceiptToWonThenPurgeAndRestore(t *testing.T) {
+	tn := e2eNewTenant(t, e2eProfile)
+	f := tn.prepared("Metro line extension")
+	version := tn.drafted(f, "Scope: six stations and the depot.")
+	tn.reviewed(f, version)
+	approved := tn.approved(f)
+	require.Equal(t, "sealed", approved["state"])
+	artifact := approved["artifact_id"].(string)
+	tn.keyed(tn.admin, http.MethodPost, f.path("decisions"), map[string]any{
+		"kind": "bid", "outcome": "bid", "rationale": "Within our rail capacity.",
+	}).ok(t, http.StatusCreated)
+	assert.Equal(t, "active", tn.state(f.tender))
+
+	proof := tn.uploaded(f.tender, "portal-receipt.pdf", []byte("%PDF-1.4 portal receipt"), "proof_of_delivery")["version_id"].(string)
+	submission := tn.keyed(tn.admin, http.MethodPost, f.path("submissions"), map[string]any{
+		"kind": "main_offer", "channel": "portal", "sent_at": e2eDBNow(t), "proof_document_version_id": proof,
+		"included_artifact_ids": []any{artifact}, "external_inputs": []any{map[string]any{"name": "Price book", "hash": strings.Repeat("0", 64)}},
+	}).ok(t, http.StatusCreated).JSON(t)
+	assert.Len(t, submission["sealed_hash"], 64, "the Submission record is sealed")
+	assert.Equal(t, "submitted", tn.state(f.tender))
+	award := tn.keyed(tn.admin, http.MethodPost, f.path("counterparty-responses"), map[string]any{
+		"kind": "award", "received_at": e2eDBNow(t), "favourable": true, "award_kind": "letter_of_award", "awarded_on": "2026-12-03",
+		"contract_value": "48000000.00", "currency": "AED", "reason_category": "best_value",
+		"competitors":         []any{map[string]any{"name": "Rival LLC", "price": "51000000.00", "currency": "AED", "rank": 2}},
+		"counterparty_reason": "Best technical score.",
+	}).ok(t, http.StatusCreated).JSON(t)
+	assert.Equal(t, "award", award["kind"])
+	assert.Equal(t, "won", tn.state(f.tender), "a favourable award makes the submitted Tender Won")
+	tn.published("TenderSubmissionIssued", "TenderSubmitted", "TenderSubmissionResponseReceived", "TenderWon")
+
+	restorePoint := e2eDBNow(t)
+	tn.purgedAndRestored(f)
+
+	out := e2eRunJob(t, "restore_reconciliation", map[string]string{"RESTORE_HOLD": "true", "RESTORE_POINT": restorePoint})
+	assert.Contains(t, out, "restore reconciliation finished")
+	assert.Equal(t, 1, e2eSuite.db.count(t, `SELECT count(*) FROM evidence_log WHERE tenant_id = $1 AND chain_key = $1 AND entry_type = 'RestoreApplied'`,
+		tn.id), "the restore point is recorded once on the tenant's chain")
+	e2eRunJob(t, "restore_reconciliation", map[string]string{"RESTORE_HOLD": "true", "RESTORE_POINT": restorePoint})
+	assert.Equal(t, 1, e2eSuite.db.count(t, `SELECT count(*) FROM evidence_log WHERE tenant_id = $1 AND chain_key = $1 AND entry_type = 'RestoreApplied'`,
+		tn.id), "a second run for the same restore point appends nothing")
+	assert.Empty(t, tn.fake.unhandledCalls())
+}
+
+// purgedAndRestored deletes a document version, restores it inside its retention, deletes it again, makes its purge
+// due and runs the reconciler's document purge, which removes the encrypted object and marks the version purged.
+func (tn *e2eTenant) purgedAndRestored(f e2eFlow) {
+	t := tn.t
+	t.Helper()
+	v := tn.uploaded(f.tender, "superseded-drawing.pdf", []byte("%PDF-1.4 drawing rev A"), "drawings")
+	id, doc := v["version_id"].(string), v["document_id"].(string)
+	path := f.path("documents", doc, "versions", id)
+	e2eEventually(t, 30*time.Second, "the worker's encryption loop encrypts the version", func() bool {
+		return e2eSuite.db.count(t, `SELECT count(*) FROM document_version WHERE tenant_id = $1 AND id = $2 AND encrypted_at IS NOT NULL`,
+			tn.id, id) == 1
+	})
+
+	tn.keyed(tn.admin, http.MethodDelete, path, map[string]any{"reason": "filed in error"}).ok(t, http.StatusOK)
+	tn.keyed(tn.admin, http.MethodPost, path+"/restore", nil).ok(t, http.StatusOK)
+	assert.Equal(t, 0, e2eSuite.db.count(t, `SELECT count(*) FROM document_version WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NOT NULL`,
+		tn.id, id), "the restore undoes the deletion")
+	tn.keyed(tn.admin, http.MethodDelete, path, map[string]any{"reason": "superseded"}).ok(t, http.StatusOK)
+
+	var key, objectVersion string
+	e2eSuite.db.scan(t, `SELECT object_key, object_version_id FROM document_version WHERE tenant_id = $1 AND id = $2`,
+		[]any{tn.id, id}, &key, &objectVersion)
+	e2eSuite.db.exec(t, `UPDATE document_version SET deleted_at = now() - interval '2 minutes', purge_due_at = now() - interval '1 minute' WHERE tenant_id = $1 AND id = $2`, tn.id, id)
+	e2eRunJob(t, "document_purge", nil)
+	assert.Equal(t, 1, e2eSuite.db.count(t, `SELECT count(*) FROM document_version WHERE tenant_id = $1 AND id = $2 AND purged_at IS NOT NULL`,
+		tn.id, id), "the reconciler purges the version whose retention ended")
+	_, err := e2eSuite.infra.s3.HeadObject(context.Background(), &s3.HeadObjectInput{
+		Bucket: aws.String(e2eDocuments), Key: aws.String(key), VersionId: aws.String(objectVersion),
+	})
+	require.Error(t, err, "the purge removes the encrypted object version")
+	assert.Subset(t, e2eSuite.db.strings(t, `SELECT entry_type FROM evidence_log WHERE tenant_id = $1 ORDER BY entry_type`, tn.id),
+		[]string{"DocumentVersionDeleted", "DocumentVersionRestored", "DocumentVersionPurged"})
+	tn.published("TenderDocumentDeleted", "TenderDocumentRestored", "TenderDocumentPurged")
+}
+
+// state reads a Tender's state through the API.
+func (tn *e2eTenant) state(tender string) string {
+	tn.t.Helper()
+	return tn.call(tn.admin, http.MethodGet, "/api/v1/tenders/"+tender, nil).ok(tn.t, http.StatusOK).JSON(tn.t)["state"].(string)
+}
+
+// e2eDBNow is the database's clock as RFC 3339, so a time the server checks against a row's time comes from one clock.
+func e2eDBNow(t *testing.T) string {
+	t.Helper()
+	return e2eSuite.db.text(t, `SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`)
+}
