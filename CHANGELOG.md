@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- Updating, withdrawing or restoring a compliance item matches the Tender id as well as the item id and record version (LLD §10.2 rule 1).
 - The PAdES sealer returns a malformed-signature error from its timestamp check as `TIMESTAMP_UNAVAILABLE` instead of panicking.
 - A profile approval entry whose `department_id` is not a UUID answers `503 PROFILE_UNRESOLVABLE` when a decision is taken, instead of being skipped so that the decision sealed with fewer approvers (LLD §7.4.2 step 14).
 - A decision's step completion that the engine refused (`INVALID_TASK_STATE`, `TASK_NOT_FOUND`) and whose confirming task read fails with a 503 or a timeout stays for the next attempt; only a read that shows the task gone or not completed by the decider writes the `decision_step_completion` terminal failure (LLD §7.4.9 steps 6 and 7).

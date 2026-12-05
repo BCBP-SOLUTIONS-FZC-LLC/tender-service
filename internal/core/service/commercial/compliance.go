@@ -175,7 +175,7 @@ func (s *Compliance) Update(ctx context.Context, id identity.Identity, tenderID,
 		if err := guard(row, version, false); err != nil {
 			return err
 		}
-		return conflicting(s.d.Store.Update(ctx, id.TenantID, itemID, version, p, protected))
+		return conflicting(s.d.Store.Update(ctx, id.TenantID, tenderID, itemID, version, p, protected))
 	})
 	if err != nil {
 		return commercial.Item{}, err
@@ -220,15 +220,15 @@ func (s *Compliance) toggle(ctx context.Context, id identity.Identity, tenderID,
 		}
 		at := s.now()
 		if withdraw {
-			err = s.d.Store.Withdraw(ctx, id.TenantID, itemID, version, id.UserID, at)
+			err = s.d.Store.Withdraw(ctx, id.TenantID, tenderID, itemID, version, id.UserID, at)
 		} else {
-			err = s.d.Store.Restore(ctx, id.TenantID, itemID, version)
+			err = s.d.Store.Restore(ctx, id.TenantID, tenderID, itemID, version)
 		}
 		if err := conflicting(err); err != nil {
 			return err
 		}
 		_, err = s.d.Evidence.Append(ctx, evidence.Draft{
-			ID: uuid.Must(uuid.NewV7()), TenantID: id.TenantID, ChainKey: tenderID, OccurredAt: at, EntryType: entry,
+			ID: s.newID(), TenantID: id.TenantID, ChainKey: tenderID, OccurredAt: at, EntryType: entry,
 			Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, Payload: commercial.ToggleFacts(row, id.UserID, at),
 			TraceID: id.RequestID,
 		})

@@ -34,10 +34,10 @@ type ComplianceStore interface {
 	// References checks the Package, Section and Clarification item an item names; an id that is nil passes.
 	References(ctx context.Context, tenantID, tenderID uuid.UUID, packageID, sectionID, clarificationID *uuid.UUID) (References, error)
 	Insert(ctx context.Context, i commercial.Item) error
-	// Update writes the patch's fields and the new protected text, matching the record version of an item that is not
-	// withdrawn; no match answers commercial.ErrNotFound.
-	Update(ctx context.Context, tenantID, id uuid.UUID, recordVersion int64, p commercial.ItemPatch, protected *string) error
-	// Withdraw and Restore match the record version and the item's state; no match answers commercial.ErrNotFound.
-	Withdraw(ctx context.Context, tenantID, id uuid.UUID, recordVersion int64, by uuid.UUID, at time.Time) error
-	Restore(ctx context.Context, tenantID, id uuid.UUID, recordVersion int64) error
+	// Update writes the patch's fields and the new protected text, matching the Tender and the record version of an item
+	// that is not withdrawn; no match answers commercial.ErrNotFound.
+	Update(ctx context.Context, tenantID, tenderID, id uuid.UUID, recordVersion int64, p commercial.ItemPatch, protected *string) error
+	// Withdraw and Restore match the Tender, the record version and the item's state; no match answers commercial.ErrNotFound.
+	Withdraw(ctx context.Context, tenantID, tenderID, id uuid.UUID, recordVersion int64, by uuid.UUID, at time.Time) error
+	Restore(ctx context.Context, tenantID, tenderID, id uuid.UUID, recordVersion int64) error
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -278,4 +279,23 @@ func TestComplianceUpdateAndToggleStopAtTheFirstFailure(t *testing.T) {
 		_, err := r.svc.Withdraw(context.Background(), r.id, r.tender, r.item, 1)
 		assertCode(t, err, errcode.TenderClosed)
 	})
+}
+
+func TestComplianceToggleEntryTakesItsIDFromTheMinter(t *testing.T) {
+	r := newComplianceRig(t)
+	log := mocks.NewMockEvidenceLog(gomock.NewController(t))
+	r.svc.d.Evidence = log
+	r.loads(lifecycle.StateActive)
+	r.holds(commercial.Item{RecordVersion: 1})
+	r.tenders.EXPECT().Lock(gomock.Any(), r.id.TenantID, r.tender).Return(lifecycle.Tender{ID: r.tender, State: lifecycle.StateActive}, nil)
+	r.store.EXPECT().GetForUpdate(gomock.Any(), r.id.TenantID, r.tender, r.item).Return(commercial.Item{ID: r.item, RecordVersion: 1}, nil)
+	r.store.EXPECT().Withdraw(gomock.Any(), r.id.TenantID, r.tender, r.item, int64(1), r.id.UserID, gomock.Any()).Return(nil)
+	var got uuid.UUID
+	log.EXPECT().Append(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, d evidence.Draft) (evidence.Entry, error) {
+		got = d.ID
+		return evidence.Entry{}, nil
+	})
+	_, err := r.svc.Withdraw(context.Background(), r.id, r.tender, r.item, 1)
+	require.NoError(t, err)
+	assert.Equal(t, r.item, got, "the entry id comes from the injected minter, as every other id of the service does")
 }
