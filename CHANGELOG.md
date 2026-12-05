@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- Recording an upload id that already made a version of another Tender answers `404 UPLOAD_NOT_FOUND` instead of returning that version's metadata (LLD §7.2.2).
 - Purging the last unpurged unencrypted duplicate of a version deletes the staging object it shares with its original, which an earlier purge of the original had left behind (LLD §7.2.9 step 4).
 - The service emits `chain_append_refusals_total`, `security_events_total` (`tenancy_violation`, `caller_not_admitted`, `fresh_auth_refused`), `approval_stage_duration_seconds` (`step_read`, `checks`, `data_key`, `object_put`, `completion`, `total`), `automation_runs_quiet` (pushed by `authoring_runs`), and, from the worker pods, `failed_operations` and `terminal_failure_oldest_age_seconds`, so `TenderChainAppendRefused`, `TenderCrossTenantViolation`, `TenderGatewayMarkingMissing`, `TenderApprovalLatency`, `TenderGenerationSilent` and `TenderTerminalFailuresOpen` have their series (LLD §13.4).
 - The metric registry has a Built column (`yes`, `phase 2`, `phase 3`, `not built`) that `make metrics-lint` checks against the collectors in the source, and the README and observability guide no longer say the metrics adapter is not built.
