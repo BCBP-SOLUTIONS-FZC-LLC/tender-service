@@ -497,7 +497,23 @@ HTTP 200
 
 # A document event on the restricted Tender names the grant holders. No person
 # acts on the event, so the grant list is read on the internal list route as
-# the system caller, never on the person route.
+# the system caller, never on the person route. The admin records the
+# document under an approve grant on this Tender, through a mapping keyed by
+# the Tender id that this file removes at the end.
+POST {{wiremock_url}}/__admin/mappings
+{
+  "priority": 1,
+  "request": { "method": "GET", "urlPath": "/tender-acl/internal/tenants/{{tenant}}/tenders/{{tender_id}}/acl/{{admin_user}}" },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": { "has_access": true, "access_level": "approve", "expires_at": null }
+  }
+}
+HTTP 201
+[Captures]
+admin_grant_mapping: jsonpath "$.id"
+
 POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/upload-urls
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
@@ -555,3 +571,6 @@ POST {{wiremock_url}}/__admin/requests/count
 HTTP 200
 [Asserts]
 jsonpath "$.count" == 0
+
+DELETE {{wiremock_url}}/__admin/mappings/{{admin_grant_mapping}}
+HTTP 200
