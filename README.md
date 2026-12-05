@@ -123,7 +123,7 @@ The service is one module with four binaries and six modules: Lifecycle (with th
 - Each route names its release phase. A route of a later phase than the build's is absent.
 - Every release phase 1 job is built. A later-phase CronJob whose logic is not built yet exits with `job is not built` ([cmd/reconciler/main.go](cmd/reconciler/main.go)).
 - Six routes require a recent sign-in through `x-auth-time` (LLD §12.8).
-- Each module lists its routes in `internal/adapter/inbound/http/<module>/`, and [cmd/server/wire.go](cmd/server/wire.go) joins the lists. All 139 release phase 1 routes are built: Lifecycle 38, Documents 19, Authoring and Review 46, Sealing and Decisions 24 and Commercial Records 12.
+- Each module lists its routes in `internal/adapter/inbound/http/<module>/`, and [cmd/server/wire.go](cmd/server/wire.go) joins the lists. All 140 release phase 1 routes are built: Lifecycle 38, Documents 19, Authoring and Review 46, Sealing and Decisions 25 and Commercial Records 12.
 
 ## Input validation
 
