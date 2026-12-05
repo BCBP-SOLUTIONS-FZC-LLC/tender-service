@@ -48,6 +48,10 @@ func (k fixedKeys) UnwrapDataKey(_ context.Context, _ uuid.UUID, _ string, _ uui
 	return k.key, nil
 }
 
+func (k fixedKeys) WrapDataKey(context.Context, uuid.UUID, string, uuid.UUID, []byte) (string, int, error) {
+	return "vault:v3:wrapped", 3, nil
+}
+
 func TestDocumentEncryptionJob(t *testing.T) {
 	svc, tenders, objects := documentsService(t)
 	keys := fixedKeys{key: []byte("0123456789abcdef0123456789abcdef")}

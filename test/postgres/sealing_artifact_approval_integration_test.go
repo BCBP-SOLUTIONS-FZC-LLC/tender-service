@@ -86,6 +86,10 @@ func (dataKeys) UnwrapDataKey(context.Context, uuid.UUID, string, uuid.UUID, str
 	return bytes.Repeat([]byte{9}, 32), nil
 }
 
+func (dataKeys) WrapDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, _ []byte) (string, int, error) {
+	return "vault:v2:" + row.String(), 2, nil
+}
+
 // signatureImage answers one image, or the error a test sets.
 type signatureImage struct{ err error }
 

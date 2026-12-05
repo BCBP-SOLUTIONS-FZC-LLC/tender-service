@@ -98,7 +98,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 			svclc.NewGate(tenders), docStore, objects, profiles, log, postgres.NewOutbox(), writes,
 		).WithKeys(crypto),
 		Versions: svcdoc.NewVersions(svclc.NewGate(tenders), docStore, docStore, objects, log, postgres.NewOutbox(), writes, crypto, cfg.Process.RequestDeadline).
-			WithExtractions(trigger),
+			WithExtractions(trigger).WithKeys(crypto),
 		Roles: svcdoc.NewRoles(tx, svclc.NewGate(tenders), docStore, profiles,
 			ingestion.New(peer.New("ingestion", ing.BaseURL, nil), ing.Timeout("")), log, postgres.NewOutbox(), writes,
 			cfg.Process.RequestDeadline).WithMetrics(m),

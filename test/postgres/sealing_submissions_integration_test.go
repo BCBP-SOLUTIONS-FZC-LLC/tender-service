@@ -79,6 +79,10 @@ func (subDataKeys) UnwrapDataKey(context.Context, uuid.UUID, string, uuid.UUID, 
 	return subKey, nil
 }
 
+func (subDataKeys) WrapDataKey(context.Context, uuid.UUID, string, uuid.UUID, []byte) (string, int, error) {
+	return "wrapped-key", 2, nil
+}
+
 // subRoles gives each Deliverable the role a test names.
 type subRoles map[uuid.UUID]string
 

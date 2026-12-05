@@ -4,11 +4,15 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +26,7 @@ import (
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	sealenv "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -57,6 +62,7 @@ type versionsEnv struct {
 	id      identity.Identity
 	ctx     context.Context
 	keys    int
+	dataKey rowKeys
 }
 
 func newVersionsEnv(t *testing.T) *versionsEnv {
@@ -67,10 +73,12 @@ func newVersionsEnv(t *testing.T) *versionsEnv {
 	store := pgdoc.NewStore(pool)
 	crypto := mocks.NewMockEncrypter(gomock.NewController(t))
 	crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("vault:v1:test", nil).AnyTimes()
+	dk := rowKeys{key: []byte("0123456789abcdef0123456789abcdef")}
 	vers := svcdoc.NewVersions(svclc.NewGate(tenders), store, store, bucket, pgevidence.NewLog(), postgres.NewOutbox(),
-		write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), crypto, time.Minute)
+		write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), crypto, time.Minute).WithKeys(dk)
+	docs.WithKeys(dk)
 	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
-	return &versionsEnv{docs: docs, vers: vers, tenders: tenders, objects: bucket, id: id, ctx: asTenant(id.TenantID)}
+	return &versionsEnv{docs: docs, vers: vers, tenders: tenders, objects: bucket, id: id, ctx: asTenant(id.TenantID), dataKey: dk}
 }
 
 func (e *versionsEnv) key() *write.Key {
@@ -277,15 +285,11 @@ func TestVersionMoveOfEncryptedAndDuplicateBytes(t *testing.T) {
 	e := newVersionsEnv(t)
 	src, dst := e.tender(t), e.tender(t)
 	v := e.record(t, src, "site.pdf", []byte("site drawing"))
-	objectKey := documents.ObjectKey(e.id.TenantID, src, v.ID)
-	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET object_key = $2, object_version_id = 'ov1',
-		wrapped_data_key = 'vault:v1:k', data_key_version = 1, encrypted_at = now() WHERE id = $1`, v.ID, objectKey)
-	require.NoError(t, err)
-	e.objects.put(objectKey, []byte("sealed"))
+	e.encrypt(t, src, v, []byte("site drawing"))
 
 	moved, _, err := e.vers.Move(e.ctx, e.id, e.key(), src, v.DocumentID, v.ID, dst, "")
 	require.NoError(t, err)
-	assert.Equal(t, "vault:v1:k", *moved.Target.WrappedDataKey, "the copy keeps the wrapped data key")
+	assert.Equal(t, e.dataKey.wrap(moved.Target.ID, e.dataKey.key), *moved.Target.WrappedDataKey, "the copy's data key is wrapped for its own row")
 	assert.Equal(t, documents.ObjectKey(e.id.TenantID, dst, moved.Target.ID), moved.Target.ObjectKey)
 	assert.Equal(t, []string{"TenderReceived", "TenderDocumentVersionReceived"}, outboxTypes(t, dst.String()))
 
@@ -298,6 +302,74 @@ func TestVersionMoveOfEncryptedAndDuplicateBytes(t *testing.T) {
 	require.NotNil(t, dup.Target.DuplicateOfID)
 	assert.Equal(t, orig.ID, *dup.Target.DuplicateOfID)
 	assert.Len(t, e.objects.copies, before, "no copy when the target holds a live original of the same bytes")
+}
+
+// rowKeys wraps a data key for the row it is issued to and unwraps it for that row only, as transit's derived
+// context does.
+type rowKeys struct{ key []byte }
+
+func (rowKeys) wrap(row uuid.UUID, plain []byte) string {
+	return "vault:v1:" + row.String() + ":" + hex.EncodeToString(plain)
+}
+
+func (k rowKeys) DataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID) ([]byte, string, int, error) {
+	return k.key, k.wrap(row, k.key), 1, nil
+}
+
+func (k rowKeys) WrapDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, plain []byte) (string, int, error) {
+	return k.wrap(row, plain), 1, nil
+}
+
+func (k rowKeys) UnwrapDataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID, wrapped string) ([]byte, error) {
+	rest, ok := strings.CutPrefix(wrapped, "vault:v1:"+row.String()+":")
+	if !ok {
+		return nil, errors.New("context mismatch")
+	}
+	return hex.DecodeString(rest)
+}
+
+// encrypt makes a recorded version an encrypted one: its object sealed under the key, the key wrapped for its row.
+func (e *versionsEnv) encrypt(t *testing.T, tender uuid.UUID, v documents.Version, content []byte) {
+	t.Helper()
+	objectKey := documents.ObjectKey(e.id.TenantID, tender, v.ID)
+	sealed, err := sealenv.SealAll(e.dataKey.key, content)
+	require.NoError(t, err)
+	e.objects.put(objectKey, sealed)
+	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET object_key = $2, object_version_id = 'ov1',
+		wrapped_data_key = $3, data_key_version = 1, encrypted_at = now() WHERE id = $1`, v.ID, objectKey, e.dataKey.wrap(v.ID, e.dataKey.key))
+	require.NoError(t, err)
+}
+
+func TestVersionMoveWrapsTheDataKeyForTheNewRow(t *testing.T) {
+	e := newVersionsEnv(t)
+	src, dst := e.tender(t), e.tender(t)
+	content := []byte("site drawing")
+	original := e.record(t, src, "site.pdf", content)
+	e.encrypt(t, src, original, content)
+	twin := e.record(t, src, "twin.pdf", content)
+	require.NotNil(t, twin.DuplicateOfID, "the twin shares the original's object and wrapped key")
+
+	read := func(version uuid.UUID, document uuid.UUID) []byte {
+		t.Helper()
+		_, body, err := e.docs.Content(e.ctx, e.id, dst, document, version)
+		require.NoError(t, err)
+		defer body.Close()
+		plain, err := io.ReadAll(body)
+		require.NoError(t, err)
+		return plain
+	}
+	moved, _, err := e.vers.Move(e.ctx, e.id, e.key(), src, original.DocumentID, original.ID, dst, "")
+	require.NoError(t, err)
+	assert.Equal(t, content, read(moved.Target.ID, moved.Target.DocumentID), "a moved copy opens under its own row (§16.16 rule 2)")
+
+	other := e.tender(t)
+	again, _, err := e.vers.Move(e.ctx, e.id, e.key(), src, twin.DocumentID, twin.ID, other, "")
+	require.NoError(t, err)
+	_, body, err := e.docs.Content(e.ctx, e.id, other, again.Target.DocumentID, again.Target.ID)
+	require.NoError(t, err, "a duplicate's key is the original's, so the move unwraps with the original's row")
+	plain, err := io.ReadAll(body)
+	require.NoError(t, err)
+	assert.Equal(t, content, plain)
 }
 
 func TestVersionImmediatePurge(t *testing.T) {
@@ -387,6 +459,7 @@ func (e *versionsEnv) failing(t *testing.T, f *armedFaults) *svcdoc.Versions {
 		faulty[port.Outbox](f, "Outbox", mocks.NewMockOutbox(c), postgres.NewOutbox()),
 		write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()),
 		faulty[port.Encrypter](f, "Crypto", mocks.NewMockEncrypter(c), port.Encrypter(openCrypto{})), time.Minute)
+	vers.WithKeys(faulty[port.KeyService](f, "Keys", mocks.NewMockKeyService(c), port.KeyService(e.dataKey)))
 	vers.WithAuthoring(faulty[portdoc.AuthoringHooks](f, "Hooks", documentsmocks.NewMockAuthoringHooks(c), portdoc.AuthoringHooks(permissiveHooks{})))
 	vers.WithExtractions(faulty[portlc.ExtractionTrigger](f, "Extractions", lifecyclemocks.NewMockExtractionTrigger(c), portlc.ExtractionTrigger(allowingExtractions{})))
 	return vers
@@ -516,16 +589,14 @@ func TestEncryptedVersionMoveFailsWholeOnAnyDependencyFailure(t *testing.T) {
 	f.spare("Store.Get")
 	src, dst := e.tender(t), e.tender(t)
 	v := e.record(t, src, "site.pdf", []byte("site drawing"))
-	objectKey := documents.ObjectKey(e.id.TenantID, src, v.ID)
-	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET object_key = $2, object_version_id = 'ov1',
-		wrapped_data_key = 'vault:v1:k', data_key_version = 1, encrypted_at = now() WHERE id = $1`, v.ID, objectKey)
-	require.NoError(t, err)
-	e.objects.put(objectKey, []byte("sealed"))
+	e.encrypt(t, src, v, []byte("site drawing"))
 
 	failed := failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
 		_, _, err := vers.Move(e.ctx, e.id, e.keyOf(attempt, "mov"), src, v.DocumentID, v.ID, dst, "")
 		return err
 	})
+	assert.Contains(t, failed, "Keys.UnwrapDataKey")
+	assert.Contains(t, failed, "Keys.WrapDataKey")
 	assert.Contains(t, failed, "Objects.Copy")
 	assert.Contains(t, failed, "Outbox.Enqueue")
 	assert.Equal(t, []string{"TenderReceived", "TenderDocumentVersionReceived"}, outboxTypes(t, dst.String()),
@@ -597,7 +668,7 @@ func (e *versionsEnv) versionsOn(t *testing.T, gate portlc.TenderAccess, wrap fu
 		writer = wrap(store)
 	}
 	return svcdoc.NewVersions(gate, store, writer, e.objects, pgevidence.NewLog(), postgres.NewOutbox(),
-		write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), openCrypto{}, time.Minute)
+		write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), openCrypto{}, time.Minute).WithKeys(e.dataKey)
 }
 
 func TestVersionWritesRefusedAfterAnotherRequestChangedTheRows(t *testing.T) {

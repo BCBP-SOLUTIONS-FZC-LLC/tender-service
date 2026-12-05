@@ -41,6 +41,7 @@ type Versions struct {
 	lease      time.Duration
 	now        func() time.Time
 	crypto     port.Encrypter
+	keys       port.KeyService
 	extraction portlc.ExtractionTrigger
 }
 
@@ -49,6 +50,12 @@ func NewVersions(tenders portlc.TenderAccess, store portdoc.Store, writer portdo
 ) *Versions {
 	return &Versions{tenders: tenders, store: store, writer: writer, objects: objects, evidence: log, outbox: out, writes: writes,
 		crypto: crypto, lease: lease, now: time.Now}
+}
+
+// WithKeys names the key service that wraps the data key of a moved encrypted version for its new row.
+func (s *Versions) WithKeys(k port.KeyService) *Versions {
+	s.keys = k
+	return s
 }
 
 func (s *Versions) newID() uuid.UUID { return uuid.Must(uuid.NewV7()) }
@@ -320,7 +327,8 @@ func (s *Versions) Move(ctx context.Context, id identity.Identity, key *write.Ke
 }
 
 // copyToTarget reads the live source and, unless the target holds a live original of the same bytes, copies its
-// object into the target Tender (§7.2.7 step 3). It returns the new version, not yet inserted.
+// object into the target Tender with its data key wrapped for the new row (§7.2.7 step 3). It returns the new version,
+// not yet inserted.
 func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documentID, versionID, targetID, newID, newDocID uuid.UUID) (documents.Version, error) {
 	v, err := s.store.Get(ctx, tenantID, versionID)
 	if err = belongs(v, err, tenderID, documentID); err != nil {
@@ -346,11 +354,15 @@ func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documen
 		return nv, err
 	}
 	if v.Encrypted() {
+		wrapped, keyVersion, err := s.wrapForCopy(ctx, v, newID)
+		if err != nil {
+			return nv, err
+		}
 		info, err := s.objects.Copy(ctx, v.ObjectKey, *v.ObjectVersionID, nv.ObjectKey)
 		if err != nil {
 			return nv, err
 		}
-		nv.ObjectVersionID, nv.WrappedDataKey, nv.DataKeyVersion, nv.EncryptedAt = &info.VersionID, v.WrappedDataKey, v.DataKeyVersion, v.EncryptedAt
+		nv.ObjectVersionID, nv.WrappedDataKey, nv.DataKeyVersion, nv.EncryptedAt = &info.VersionID, &wrapped, &keyVersion, v.EncryptedAt
 		return nv, nil
 	}
 	staged := v.ID
@@ -359,6 +371,21 @@ func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documen
 	}
 	_, err = s.objects.Copy(ctx, documents.StagingKey(tenantID, staged), "", documents.StagingKey(tenantID, newID))
 	return nv, err
+}
+
+// wrapForCopy unwraps the source's data key and wraps it for the copy's row id, because transit binds a wrapped key to
+// its row and the request role may not rewrap (§16.16 rules 2 and 3). A duplicate's key is wrapped for its original.
+func (s *Versions) wrapForCopy(ctx context.Context, v documents.Version, newID uuid.UUID) (string, int, error) {
+	keyRow := v.ID
+	if v.DuplicateOfID != nil {
+		keyRow = *v.DuplicateOfID
+	}
+	plain, err := s.keys.UnwrapDataKey(ctx, v.TenantID, versionTable, keyRow, *v.WrappedDataKey)
+	if err != nil {
+		return "", 0, err
+	}
+	defer clear(plain)
+	return s.keys.WrapDataKey(ctx, v.TenantID, versionTable, newID, plain)
 }
 
 func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID, documentID, versionID, targetID uuid.UUID,
