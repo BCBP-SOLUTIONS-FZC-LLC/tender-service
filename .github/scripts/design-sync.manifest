@@ -1,7 +1,0 @@
-# <kind> <repo path> <design path>; see .github/scripts/design-sync-check.sh
-# Design paths are relative to the service's folder in tender-hld-docs (LLD/tender_service).
-raw docs/lld/tender_service.md tender_service.md
-raw api/openapi.yaml tender_openapi.yaml
-raw api/asyncapi.yaml tender_asyncapi.yaml
-raw deploy/helm/tender-service/files/tender_alerts.yaml tender_alerts.yaml
-raw deploy/helm/tender-service/files/tender_alerts_test.yaml tender_alerts_test.yaml

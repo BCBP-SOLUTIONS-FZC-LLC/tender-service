@@ -14,7 +14,7 @@ Documents and what each must stay true about:
 - `docs/observability/metric-registry.md`: every metric the code emits, with its labels; `docs/observability/runbooks.md`: every alert of `deploy/helm/tender-service/files/tender_alerts.yaml` under its runbook anchor
 - `Makefile` help lines and `.env-example`
 - `.claude/CLAUDE.md` and `.claude/key-files.md`
-- `docs/lld/tender_service.md` is a copy of the design repository and is never edited here; a mismatch between it and the code is a question for the design repository
+- `docs/lld/tender_service.md` is the published design and is never edited here; a mismatch between it and the code is a question for the design owners
 
 ## What to check
 

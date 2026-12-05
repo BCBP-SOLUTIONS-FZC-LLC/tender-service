@@ -3,7 +3,7 @@
 # Exit 2 = block; stderr is fed back to Claude as the reason.
 #   1. .env               local secrets and config; edit .env-example instead.
 #   2. Generated code     sqlcgen packages and the port mocks are regenerated (make sqlc, make mocks).
-#   3. Design copies      docs/lld is a copy of tender-hld-docs, checked by make design-sync-check.
+#   3. LLD                docs/lld is the published design and is not edited by hand.
 #   4. Migrations         a migration already on origin/main is immutable; add a new NNNNNN_<name>.{up,down}.sql.
 #   5. Tenant setting     a session-level `SET app.tenant_id` leaks the tenant across PgBouncer backends.
 #   6. check-outbox-access.sh            SQL that writes outbox_events or outbox_dead_letters.
@@ -67,9 +67,9 @@ if [[ "$rel" == internal/core/port/mocks/* ]]; then
   block "generated" "the port mocks are generated. Change the port interface and run make mocks."
 fi
 
-# 3. Design copies
+# 3. LLD
 if [[ "$rel" == docs/lld/* ]]; then
-  block "design-copy" "docs/lld is a copy of tender-hld-docs/LLD/tender_service, checked by make design-sync-check. Change the LLD in the design repository, then copy it here in the same change."
+  block "lld" "docs/lld is the published design and is not edited by hand. A design change arrives as a new LLD version."
 fi
 
 # 4. A migration that exists on origin/main is immutable.

@@ -1,5 +1,5 @@
 // Package apispec embeds the service's published contracts: the OpenAPI and
-// AsyncAPI files copied from the LLD folder of the design repository.
+// AsyncAPI files.
 package apispec
 
 import (

@@ -2,7 +2,7 @@
 
 This index holds one section per runbook anchor of LLD §13.8. Every alert of `deploy/helm/tender-service/files/tender_alerts.yaml` carries a `runbook_url` that names one of these anchors. Severity `page` pages the on-call engineer, and `ticket` opens a ticket (LLD §13.3).
 
-The procedures are in the Tender deployment notes, section Runbook procedures, in the design repository (`tender-hld-docs`, `LLD/tender_service/tender_deployment_notes.md`). Each section below names what its procedure covers.
+Each section below names what its procedure covers.
 
 ## Anchor index
 

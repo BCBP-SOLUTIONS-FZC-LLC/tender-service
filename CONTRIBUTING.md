@@ -32,7 +32,7 @@ The layout is in [README.md](README.md#project-layout), and the layers and modul
 
 ### Design first
 
-Every change implements a section of the LLD ([docs/lld/tender_service.md](docs/lld/tender_service.md)). The LLD here is a copy of `tender-hld-docs/LLD/tender_service`. A change to the design is made in the design repository first, then copied here in the same change, and `make design-sync-check` compares the two. When the LLD is silent or contradicts itself, record the question in the build tracking of the design repository (`testing/tender_service/`) with the choice the code makes.
+Every change implements a section of the LLD ([docs/lld/tender_service.md](docs/lld/tender_service.md)). The LLD is not edited by hand here: a design change comes as a new LLD version. When the LLD is silent or contradicts itself, raise the question with the design owners and note the choice the code makes in the pull request.
 
 ### A route
 
@@ -43,7 +43,7 @@ Every change implements a section of the LLD ([docs/lld/tender_service.md](docs/
 
 ### An error code
 
-Error codes come from LLD Appendix A. A new code is added to the LLD in the design repository first, then to `internal/core/domain/errcode` and to the `errorCode` values of `api/openapi.yaml`. The catalogue test compares the code list with the LLD.
+Error codes come from LLD Appendix A. A new code is added to the LLD first, then to `internal/core/domain/errcode` and to the `errorCode` values of `api/openapi.yaml`. The catalogue test compares the code list with the LLD.
 
 ### An event
 
@@ -69,7 +69,7 @@ An outbound client records `platform_dependency_request_seconds` with its `depen
 
 ### A metric or an alert
 
-A metric is built in `internal/adapter/outbound/metrics` with a gincommon constructor and listed in `docs/observability/metric-registry.md`. An alert is added to the LLD's rule file in the design repository, copied to `deploy/helm/tender-service/files/`, and listed in `docs/runbooks.md`.
+A metric is built in `internal/adapter/outbound/metrics` with a gincommon constructor and listed in `docs/observability/metric-registry.md`. An alert is added to the rule file in `deploy/helm/tender-service/files/`, with its promtool test, and listed in `docs/runbooks.md`.
 
 ### A CronJob or a loop
 
@@ -126,13 +126,13 @@ Also forbidden, and caught by `.golangci.yml`, `.go-arch-lint.yml` or the qualit
 
 | Change | Update |
 | :--- | :--- |
-| Route | `api/openapi.yaml` (and its design copy), the route table, `CHANGELOG.md` |
-| Error code | LLD Appendix A (design repository), `errcode`, `api/openapi.yaml` |
-| Event | `api/asyncapi.yaml` (and its design copy), `CHANGELOG.md` |
+| Route | `api/openapi.yaml`, the route table, `CHANGELOG.md` |
+| Error code | LLD Appendix A, `errcode`, `api/openapi.yaml` |
+| Event | `api/asyncapi.yaml`, the schemas from `make extract-schemas`, `CHANGELOG.md` |
 | Environment variable | `internal/config`, `.env-example`, the Helm values, the README variable groups |
 | Migration | `CHANGELOG.md`; the LLD's table section if the design changed |
 | Metric | `docs/observability/metric-registry.md` |
-| Alert | The rule files in the design repository and `deploy/helm/tender-service/files/`, `docs/runbooks.md` |
+| Alert | The rule files in `deploy/helm/tender-service/files/`, `docs/runbooks.md` |
 | Package or binary | `ARCHITECTURE.md`, `docs/architecture/README.md`, `.claude/key-files.md` |
 | Makefile target | `make help`, the README tables |
 | Convention | This file, `.claude/CLAUDE.md` |
@@ -147,7 +147,7 @@ The [pull request template](.github/pull_request_template.md) holds the checklis
 
 - `make check` passes, and `make test-postgres` when the database is involved;
 - the platform guards pass;
-- the contracts and their design copies agree (`make design-sync-check`);
+- the event schemas validate (`make schema-validate`);
 - `CHANGELOG.md` has an entry under `Unreleased` for a change under `cmd/`, `internal/`, `db/`, `api/` or `deploy/` (`changelog-check.yml` enforces it).
 
 ## Commit style
@@ -159,4 +159,4 @@ The [pull request template](.github/pull_request_template.md) holds the checklis
 - A release is a tag `vMAJOR.MINOR.PATCH` on `main`, chosen under [VERSIONING.md](VERSIONING.md).
 - Before tagging, move the `Unreleased` entries of `CHANGELOG.md` under a heading for the version. The release fails when the tag has no section.
 - The release workflow runs both validation workflows, checks that every produced event schema is registered, then pushes, scans, signs and attests the image and creates the GitHub Release.
-- Deployment is the Helm chart in `deploy/helm/tender-service`. The steps are in the Tender deployment notes in the design repository.
+- Deployment is the Helm chart in `deploy/helm/tender-service`, described in LLD §17.

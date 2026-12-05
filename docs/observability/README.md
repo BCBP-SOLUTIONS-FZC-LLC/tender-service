@@ -11,7 +11,7 @@ The Tender Service follows the Enterprise Platform Observability Standard. Its d
 | `deploy/helm/tender-service/files/tender_alerts.yaml` | The alert and recording rules, shipped by the chart's PrometheusRule |
 | `deploy/helm/tender-service/files/tender_alerts_test.yaml` | The promtool tests of those rules |
 
-Both rule files are copies of the design repository's files and are checked by `make design-sync-check`.
+`make alerts-check` checks the rules and runs their tests.
 
 ## Platform libraries
 

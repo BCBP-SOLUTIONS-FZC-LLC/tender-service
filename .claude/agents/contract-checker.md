@@ -1,6 +1,6 @@
 ---
 name: contract-checker
-description: Read-only reviewer that checks a diff in tender-service for contract drift: routes and their phases, request and response schemas, error codes, produced and consumed events, environment variables, Helm values, and the copies kept in the design repository. Use it before opening a pull request that touches a handler, a route, an event, an error code, a variable or a spec.
+description: Read-only reviewer that checks a diff in tender-service for contract drift: routes and their phases, request and response schemas, error codes, produced and consumed events, environment variables, Helm values, and the generated event schemas. Use it before opening a pull request that touches a handler, a route, an event, an error code, a variable or a spec.
 tools: Read
 ---
 
@@ -20,7 +20,7 @@ Ground truth:
 2. **Error codes.** A new or changed code is in the catalogue, in Appendix A of the LLD and in the `errorCode` values of `api/openapi.yaml`, with the same status. The catalogue test against the LLD would pass.
 3. **Backward compatibility.** Under `VERSIONING.md`, a removed or renamed route, field, status, error code, event type or payload field, or a new required variable, is a breaking change. Name who is affected (the frontend, the Workflow Engine, IAM, the Company Records Service, the Tender Reporting Service) and check that `CHANGELOG.md` says so.
 4. **Events.** A produced event is a message of the `tender/events` channel with its payload schema, and its schema file is under `internal/adapter/outbound/eventbus/schemas/` once that directory exists. It is enqueued through `port.Outbox` in the transaction of its state change. A consumed event has its queue, its inbox consumer key and its handler (LLD §6.3).
-5. **Copies of design documents.** `docs/lld/tender_service.md`, `api/openapi.yaml`, `api/asyncapi.yaml` and the alert rules in `deploy/helm/tender-service/files/` equal their copies in `tender-hld-docs/LLD/tender_service` (`.github/scripts/design-sync.manifest`). A change to one needs the same change in the design repository and a passing `make design-sync-check`.
+5. **Generated event schemas.** A change to `api/asyncapi.yaml` is followed by `make extract-schemas`, every message has its own open payload schema, and `make schema-validate` would pass.
 6. **Configuration surface.** A new variable is read in `internal/config` with its default and a validation error that names it, documented in `.env-example`, and set in the Helm values or secrets when the chart sets it. A Helm value an operator sets is never renamed silently.
 
 ## How to report

@@ -12,7 +12,7 @@ The problem, and who meets it: the frontend, a peer service, an operator.
 
 ## Proposed change
 
-The route, event or behaviour, and the LLD section it belongs to (`docs/lld/tender_service.md` §...). A change the LLD does not describe starts in `tender-hld-docs`.
+The route, event or behaviour, and the LLD section it belongs to (`docs/lld/tender_service.md` §...). A change the LLD does not describe needs a design change first.
 
 ```yaml
 # a path or a field of api/openapi.yaml, or a message of api/asyncapi.yaml

@@ -56,7 +56,7 @@ The change, and the LLD section it implements (`docs/lld/tender_service.md` §..
 ### Contracts and documents
 
 - [ ] A route change matches `api/openapi.yaml`, and an event change matches `api/asyncapi.yaml`; the parity tests pass
-- [ ] A change to a design copy (`docs/lld/`, `api/openapi.yaml`, `api/asyncapi.yaml`, the alert rules) is made in `tender-hld-docs` in the same change, and `make design-sync-check` passes
+- [ ] An event change is followed by `make extract-schemas`, and `make schema-validate` passes
 - [ ] A new metric is listed in `docs/observability/metric-registry.md`, and a new alert in `docs/observability/runbooks.md`
 - [ ] `CHANGELOG.md` has an entry under `Unreleased`
 - [ ] README, CONTRIBUTING and `.claude/` updated when the change affects what they describe

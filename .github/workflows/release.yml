@@ -167,6 +167,37 @@ jobs:
           exit-code: '0'
           cache-dir: /tmp/trivy-cache
 
+      # The digest is smoke-tested before it is signed: a signature means it passed every gate.
+      - name: Pull published image for smoke tests
+        run: docker pull "${{ env.IMAGE_NAME }}@${{ steps.pushed.outputs.digest }}"
+
+      - name: Smoke tests (server)
+        env:
+          IMAGE_TAG: ${{ env.IMAGE_NAME }}@${{ steps.pushed.outputs.digest }}
+          BINARY: server
+        run: bash .github/scripts/smoke-tests.sh
+
+      - name: Smoke tests (worker)
+        env:
+          IMAGE_TAG: ${{ env.IMAGE_NAME }}@${{ steps.pushed.outputs.digest }}
+          BINARY: worker
+          ENTRYPOINT: /worker
+        run: bash .github/scripts/smoke-tests.sh
+
+      - name: Smoke tests (reconciler)
+        env:
+          IMAGE_TAG: ${{ env.IMAGE_NAME }}@${{ steps.pushed.outputs.digest }}
+          BINARY: reconciler
+          ENTRYPOINT: /reconciler
+        run: bash .github/scripts/smoke-tests.sh
+
+      - name: Smoke tests (migrate)
+        env:
+          IMAGE_TAG: ${{ env.IMAGE_NAME }}@${{ steps.pushed.outputs.digest }}
+          BINARY: migrate
+          ENTRYPOINT: /migrate
+        run: bash .github/scripts/smoke-tests.sh
+
       - name: Install Cosign
         uses: sigstore/cosign-installer@v4.1.2
 

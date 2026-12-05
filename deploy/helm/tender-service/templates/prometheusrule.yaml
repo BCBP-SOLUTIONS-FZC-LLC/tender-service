@@ -1,7 +1,6 @@
 {{- /*
 The alert and recording rules of LLD §13.3, shipped verbatim from
-files/tender_alerts.yaml. make design-sync-check keeps it equal to the design
-repository's copy, and make alerts-check runs its promtool tests.
+files/tender_alerts.yaml. make alerts-check runs its promtool tests.
 */ -}}
 {{- if .Values.prometheusRule.enabled }}
 apiVersion: monitoring.coreos.com/v1

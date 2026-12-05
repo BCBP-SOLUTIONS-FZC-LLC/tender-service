@@ -13,7 +13,7 @@
 
 ## Critical Rules — Never Break These
 
-- Never edit `docs/lld/`. It is a copy of `tender-hld-docs/LLD/tender_service`, checked by `make design-sync-check`. A design change starts in the design repository and is copied here in the same change.
+- Never edit `docs/lld/` by hand. A design change arrives as a new LLD version; a mismatch between the code and the LLD is raised with the design owners.
 - Never add a `replace` directive to `go.mod`, and never import a local path.
 - Logs, metrics and traces go through `platform-gincommon` only. Every database connection, setting and transaction goes through `platform-pgcommon` only. Every event, envelope, outbox write and dedup goes through `platform-events` only. The service uses no audit library (LLD §17.1 rule 2).
 - A schema change is a new numbered migration pair in `db/migrations/`. Never edit a migration already on `main`. Queries live in `db/queries/<module>/`, and `make sqlc` regenerates the `sqlcgen` packages.
@@ -40,7 +40,8 @@
 
 - CI is `.github/workflows/ci.yml`, which calls `validate-test.yml` and `validate-quality.yml`. The quality job runs the guard scripts in `.github/scripts/check-*.sh` directly.
 - Every Dockerfile `FROM` is pinned by digest; `.docker-digests` tracks the digests.
-- The alert rules and their tests live in `deploy/helm/tender-service/files/` and are copies of the design repository's files.
+- The alert rules and their tests live in `deploy/helm/tender-service/files/` (`make alerts-check`).
+- Event schemas are generated from `api/asyncapi.yaml` by `make extract-schemas` into `internal/adapter/outbound/eventbus/schemas`.
 - Event schemas are registered in the `tender-events` Glue registry by `schema-registry.yml`. A release verifies them first (`make schema-verify`).
 - Release tags are `vMAJOR.MINOR.PATCH`, and each needs a `CHANGELOG.md` section (`VERSIONING.md`).
 
@@ -52,5 +53,4 @@
 
 ## Local Development Context
 
-- Build tracking lives outside this repository, in the design repository under `testing/tender_service/`: the route phase map, the open questions and the devflow test tracker.
-- `.claude/CLAUDE.local.md` (not committed) holds this machine's paths, such as sibling repositories and design checkouts.
+- `.claude/CLAUDE.local.md` (not committed) holds this machine's paths, such as sibling repositories.

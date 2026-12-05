@@ -96,7 +96,7 @@ internal/adapter/  inbound HTTP per module and worker loops; outbound PostgreSQL
 api/               openapi.yaml and asyncapi.yaml
 db/                migrations and sqlc queries per module
 deploy/helm/       the chart, with the alert rules in files/
-docs/lld/          the LLD, a copy of the design repository
+docs/lld/          the LLD
 docs/architecture/ workloads, modules and boundaries
 docs/observability/ metric registry and runbooks
 test/postgres/     database tests on PostgreSQL 18
@@ -200,7 +200,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 - It deploys the API and worker Deployments, one CronJob per reconciler job, the migration Job as a pre-install and pre-upgrade hook, the service monitor, the PrometheusRule, network policies and the mesh authorization policies.
 - The chart requires a digest-pinned image.
 - `make helm-check` lints the chart and validates the rendered manifests for every environment.
-- Deployment steps are in the Tender deployment notes in the design repository.
+- Workloads, configuration, migrations and pipeline gates are in LLD §17.
 
 ## Observability
 
@@ -271,7 +271,7 @@ Private and proprietary to BCBP Solutions, with no `LICENSE` file. Code owners a
 
 ## See also
 
-- [docs/lld/tender_service.md](docs/lld/tender_service.md): the design, a copy of `tender-hld-docs/LLD/tender_service`
+- [docs/lld/tender_service.md](docs/lld/tender_service.md): the design
 - [ARCHITECTURE.md](ARCHITECTURE.md), [docs/architecture/README.md](docs/architecture/README.md)
 - [docs/observability/README.md](docs/observability/README.md)
 - [CHANGELOG.md](CHANGELOG.md), [VERSIONING.md](VERSIONING.md)

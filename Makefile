@@ -27,8 +27,6 @@ ALL_TEST_TAGS := integration,e2e
 COVER_PKG_LIST := $(shell $(GO) list ./internal/... 2>/dev/null | grep -v -e /sqlcgen -e /port/mocks | tr '\n' ',' | sed 's/,$$//')
 COVERAGE_THRESHOLD ?= 95
 
-# The LLD folder of the design repository; the LLD, contracts and alert rules must equal it.
-DESIGN_DIR ?= ../../tender-hld-docs/LLD/tender_service
 # The alert rules of LLD §13.3 and their promtool tests, shipped by the chart.
 ALERTS_DIR := deploy/helm/tender-service/files
 
@@ -58,7 +56,6 @@ help:
 	@echo "make extract-schemas   write the event schemas from the AsyncAPI file"
 	@echo "make schema-validate   validate the AsyncAPI file and event schemas"
 	@echo "make schema-verify     check each produced schema is registered (AWS)"
-	@echo "make design-sync-check compare the LLD, contracts and alerts with DESIGN_DIR"
 	@echo "make vuln-check        govulncheck"
 	@echo "make build             build server, worker, reconciler and migrate"
 	@echo "make docker-up | down  start | stop the local stack"
@@ -154,10 +151,6 @@ platform-guards:
 	@bash .github/scripts/check-outbox-access.sh
 	@bash .github/scripts/check-metric-naming.sh
 
-.PHONY: design-sync-check-test
-design-sync-check-test:
-	@bash .github/scripts/design-sync-check_test.sh
-
 .PHONY: lint-workflows
 lint-workflows:
 	$(GO) run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
@@ -237,10 +230,6 @@ metrics-lint:
 .PHONY: helm-check
 helm-check:
 	bash .github/scripts/helm-check.sh
-
-.PHONY: design-sync-check
-design-sync-check:
-	bash .github/scripts/design-sync-check.sh "$(DESIGN_DIR)"
 
 .PHONY: schema-pull
 schema-pull:
