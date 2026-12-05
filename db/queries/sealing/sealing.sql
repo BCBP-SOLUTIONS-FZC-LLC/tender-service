@@ -382,25 +382,6 @@ WITH RECURSIVE line AS (
 )
 SELECT id FROM line ORDER BY depth DESC LIMIT 1;
 
--- name: InsertSubmissionRecord :one
-INSERT INTO submission_record (
-  id, tenant_id, tender_id, kind, channel, sent_at, issued_by_subject_id, envelope, submission_group_id,
-  revises_submission_id, corrects_submission_id, package_id, about_document_version_id, proof_document_version_id,
-  included_artifact_ids, submission_package_id, submission_package_hash, sealed_object_key, sealed_hash, source
-) SELECT
-  sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.arg(kind), sqlc.arg(channel), sqlc.arg(sent_at),
-  sqlc.arg(issued_by_subject_id), sqlc.narg(envelope), sqlc.narg(submission_group_id), sqlc.narg(revises_submission_id),
-  sqlc.narg(corrects_submission_id), sqlc.narg(package_id), sqlc.narg(about_document_version_id),
-  sqlc.narg(proof_document_version_id), sqlc.arg(included_artifact_ids)::text[]::uuid[],
-  sqlc.narg(submission_package_id), sqlc.narg(submission_package_hash), sqlc.arg(sealed_object_key), sqlc.arg(sealed_hash),
-  sqlc.arg(source)
--- A main or revised offer inserts nothing when its package is no longer assembled.
-WHERE sqlc.narg(submission_package_id)::uuid IS NULL OR EXISTS (
-  SELECT 1 FROM submission_package p
-  WHERE p.tenant_id = sqlc.arg(tenant_id) AND p.tender_id = sqlc.arg(tender_id)
-    AND p.id = sqlc.narg(submission_package_id) AND p.state = 'assembled')
-RETURNING id, created_at;
-
 -- name: GetFirstMainOfferSentAt :one
 -- The Tender's first submission time: the earliest sent time among current main-offer records.
 SELECT min(s.sent_at)::timestamptz AS first_sent_at
