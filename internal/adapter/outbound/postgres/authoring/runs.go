@@ -212,6 +212,16 @@ func (s *Store) Citation(ctx context.Context, tenantID uuid.UUID, generationID s
 	}, err
 }
 
+// DeleteExpiredCitations removes up to limit generation_citation rows past expires_at in the caller's
+// transaction (§15.2 pruning).
+func (s *Store) DeleteExpiredCitations(ctx context.Context, limit int) (int64, error) {
+	tx, ok := pg.TxFrom(ctx)
+	if !ok {
+		return 0, pg.ErrNoTx
+	}
+	return sqlcgen.New(tx).DeleteExpiredGenerationCitations(ctx, int32(limit)) //nolint:gosec // a configured batch size
+}
+
 func (s *Store) GenerationRecorded(ctx context.Context, tenantID, sectionID uuid.UUID, generationID string, sectionVersion *string) (bool, error) {
 	var ok bool
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

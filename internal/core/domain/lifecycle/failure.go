@@ -44,6 +44,12 @@ const OpKTIExtraction = "kti_extraction"
 // OpDecisionStep is the operation of a sealed decision whose workflow step could not be completed (§7.4.9 step 6).
 const OpDecisionStep = "decision_step_completion"
 
+// OpDocumentEncryption is the operation of a document version the encryption job gave up on (§7.2.19 step 9).
+const OpDocumentEncryption = "document_encryption"
+
+// OpArchiveExpansion is the operation of an archive the expansion job gave up on (§7.2.3 step 8).
+const OpArchiveExpansion = "archive_expansion"
+
 func StageOperation(op string) bool {
 	switch op {
 	case "stage_start", "stage_pause", "stage_resume", "stage_cancel", "stage_base_date":

@@ -146,16 +146,26 @@ func TestConfirmLapse(t *testing.T) {
 	assert.Equal(t, "submission_deadline", ev.Payload.(map[string]any)["basis"])
 }
 
-func TestContractExecutionKeepsThePostBidStage(t *testing.T) {
-	c := newMoveCase(t, lifecycle.Tender{State: lifecycle.StateWon}, false)
-	c.succeedsContracted(t)
-	doc := uuid.New()
-	c.f.store.EXPECT().IsLiveDocumentVersion(gomock.Any(), c.id.TenantID, c.tid, doc).Return(true, nil)
-	postBid := lifecycle.LiveStage{ID: uuid.New(), Type: "post_bid_award", State: "awarded"}
-	c.f.store.EXPECT().LockLiveStages(gomock.Any(), c.id.TenantID, c.tid).Return([]lifecycle.LiveStage{postBid}, nil)
-	c.f.store.EXPECT().CancelInstancesOfEndedStages(gomock.Any(), c.id.TenantID, c.tid).Return(nil)
-	_, _, err := c.f.svc.RecordContractExecution(context.Background(), c.id, moveKey, c.tid, ContractExecution{ExecutedOn: "2026-12-01", DocumentVersionID: &doc})
-	require.NoError(t, err, "no MoveStage call for the post-bid Stage (§7.1.12 step 5)")
+func TestContractExecutionMovesThePostBidStageToContracted(t *testing.T) {
+	for _, tc := range []struct {
+		state string
+		moved bool
+	}{{"awarded", true}, {"in_progress", true}, {"contracted", false}} {
+		t.Run(tc.state, func(t *testing.T) {
+			c := newMoveCase(t, lifecycle.Tender{State: lifecycle.StateWon}, false)
+			c.succeedsContracted(t)
+			doc := uuid.New()
+			c.f.store.EXPECT().IsLiveDocumentVersion(gomock.Any(), c.id.TenantID, c.tid, doc).Return(true, nil)
+			postBid := lifecycle.LiveStage{ID: uuid.New(), Type: "post_bid_award", State: tc.state}
+			c.f.store.EXPECT().LockLiveStages(gomock.Any(), c.id.TenantID, c.tid).Return([]lifecycle.LiveStage{postBid}, nil)
+			if tc.moved {
+				c.f.store.EXPECT().MoveStage(gomock.Any(), c.id.TenantID, postBid.ID, tc.state, "contracted").Return(nil)
+			}
+			c.f.store.EXPECT().CancelInstancesOfEndedStages(gomock.Any(), c.id.TenantID, c.tid).Return(nil)
+			_, _, err := c.f.svc.RecordContractExecution(context.Background(), c.id, moveKey, c.tid, ContractExecution{ExecutedOn: "2026-12-01", DocumentVersionID: &doc})
+			require.NoError(t, err, "the post-bid Stage moves to Contracted from Awarded or In progress and is never cancelled (§7.1.12 steps 5 and 7)")
+		})
+	}
 }
 
 func TestMoveRefusals(t *testing.T) {

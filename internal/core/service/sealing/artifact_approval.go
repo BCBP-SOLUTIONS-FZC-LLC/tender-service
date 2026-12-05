@@ -87,6 +87,7 @@ type sealState struct {
 func (s *ArtifactService) Approve(ctx context.Context, id identity.Identity, key *write.Key, tenderID, deliverableID uuid.UUID,
 	in ApproveInput,
 ) (Approved, bool, error) {
+	defer s.stage("total")()
 	if res, done, err := s.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
 		if err != nil {
 			return Approved{}, false, err
@@ -118,6 +119,12 @@ func (s *ArtifactService) Approve(ctx context.Context, id identity.Identity, key
 		return Approved{}, false, err
 	}
 	return s.answer(ctx, id, res, replayed, r.checks)
+}
+
+// stage starts timing a step of §14.2. Calling the returned function records it on approval_stage_duration_seconds.
+func (s *ArtifactService) stage(name string) func() {
+	start := s.now()
+	return func() { s.d.Metrics.ApprovalStage(name, s.now().Sub(start)) }
 }
 
 // answer turns the stored result into the response, or into the conflict an unattached artifact answers.
@@ -180,13 +187,19 @@ func (s *ArtifactService) prepare(ctx context.Context, id identity.Identity, ten
 	if in.ArtifactID != r.artifact.ID || in.RenderedHash != r.artifact.RenderedHash {
 		return r, errcode.New(errcode.ArtifactNotCurrent, "")
 	}
-	if r.step, err = s.approvalStep(ctx, id, r.d); err != nil {
+	done := s.stage("step_read")
+	r.step, err = s.approvalStep(ctx, id, r.d)
+	done()
+	if err != nil {
 		return r, err
 	}
 	if r.reuse, err = s.existingSeal(ctx, id, r); err != nil {
 		return r, err
 	}
-	if r.checks, err = s.checks(ctx, id, r.t, r.d); err != nil {
+	done = s.stage("checks")
+	r.checks, err = s.checks(ctx, id, r.t, r.d)
+	done()
+	if err != nil {
 		return r, err
 	}
 	if !r.checks.Satisfied() {
@@ -309,7 +322,9 @@ func (s *ArtifactService) build(ctx context.Context, id identity.Identity, r rea
 	}
 	sum := sha256.Sum256(sealed.PDF)
 	seal.Hash, seal.SignatureImageHash, seal.KeyVersion, seal.SealedAt = hex.EncodeToString(sum[:]), r.imageHex, sealed.KeyVersion, sealed.SealedAt
+	done := s.stage("data_key")
 	dataKey, wrapped, _, err := s.d.Keys.DataKey(ctx, id.TenantID, tableArtifact, r.artifact.ID)
+	done()
 	if err != nil {
 		return seal, err
 	}
@@ -340,7 +355,9 @@ func (s *ArtifactService) put(ctx context.Context, key string, dataKey, plain []
 	stored := sha256.Sum256(object)
 	meta = maps.Clone(meta)
 	meta[metaStoredHash] = hex.EncodeToString(stored[:])
+	done := s.stage("object_put")
 	err = s.d.Sealed.PutSealed(ctx, key, object, retain, meta)
+	done()
 	if errors.Is(err, port.ErrObjectExists) {
 		return errcode.New(errcode.ArtifactSealPending, "")
 	}
@@ -432,6 +449,7 @@ func (s *ArtifactService) advance(ctx context.Context, id identity.Identity, r r
 	if outcome == "" {
 		outcome = defaultOutcome
 	}
+	defer s.stage("completion")()
 	task := portlc.Task{ID: r.step.ID, RecordVersion: r.step.RecordVersion}
 	err := s.d.Steps.CompleteTask(ctx, id, task, map[string]any{"outcome": outcome}, "artifact-approval-"+r.artifact.ID.String())
 	if err != nil {

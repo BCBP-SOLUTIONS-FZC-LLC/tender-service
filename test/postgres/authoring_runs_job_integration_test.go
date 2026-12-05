@@ -184,6 +184,29 @@ func TestRunsPassKeepsARunWithRecentProgress(t *testing.T) {
 	assert.Equal(t, authoring.EndCompleted, *j.reload(t, again.ID).EndReason)
 }
 
+func TestRunsPassCountsTheQuietRunsItLeavesLive(t *testing.T) {
+	j := newJobEnv(t)
+	var quiet []int
+	j.cfg.OnQuiet = func(n int) { quiet = append(quiet, n) }
+	run := j.run(t, "silent", false)
+	j.age(t, run.ID, "2 hours")
+
+	j.gen.state = portauth.RunState{Status: "running"}
+	j.pass(t)
+	assert.Equal(t, []int{1}, quiet, "a live run with no event past the bound is quiet (§7.3.26 item 4)")
+
+	fresh, err := json.Marshal(map[string]any{"seq": 3, "at": time.Now()})
+	require.NoError(t, err)
+	j.cache.Set(j.ctx, svcauth.ProgressKey(j.id.TenantID, run.ID), fresh, time.Hour)
+	j.pass(t)
+	assert.Equal(t, []int{1, 0}, quiet, "a run with recent progress is not quiet, and the gauge is set again")
+
+	j.cache.Set(j.ctx, svcauth.ProgressKey(j.id.TenantID, run.ID), []byte("not json"), time.Hour)
+	j.gen.state = portauth.RunState{Status: "complete"}
+	j.pass(t)
+	assert.Equal(t, []int{1, 0, 0}, quiet, "a run the read ended is not left quiet")
+}
+
 func TestRunsPassCancelsTheRunsOfAClosedTender(t *testing.T) {
 	j := newJobEnv(t)
 	started := j.run(t, "started", false)

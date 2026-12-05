@@ -83,7 +83,7 @@ func authoringRuns(ctx context.Context, cfg *config.Config, m port.Metrics, log 
 	}
 	n, err := svc.RunsPass(ctx, svcauth.RunsConfig{
 		Batch: batch, Lease: runsLease, Interval: runsInterval, StartWindow: cfg.Rules.AutomationStartWindow,
-		QuietBound: cfg.Rules.AutomationQuietBound,
+		QuietBound: cfg.Rules.AutomationQuietBound, OnQuiet: m.AutomationRunsQuiet,
 	})
 	log.Info("authoring runs finished", map[string]any{"job": "authoring_runs", "changed": n})
 	return n, err

@@ -18,11 +18,12 @@ const deleteOldIntegrityChecks = `-- name: DeleteOldIntegrityChecks :execrows
 DELETE FROM integrity_check
 WHERE id IN (
   SELECT id FROM integrity_check
-  WHERE finished_at < now() - interval '13 months' AND result IS DISTINCT FROM 'broken'
+  WHERE kind = 'chain_verification' AND finished_at < now() - interval '13 months' AND result IS DISTINCT FROM 'broken'
   LIMIT $1)
 `
 
-// Pruning job (§15.2), retention purge role across tenants: checks older than 13 months that found no break.
+// Pruning job (§15.2), retention purge role across tenants: chain verifications older than 13 months that found
+// no break. A tenant checkpoint stays for the life of the tenant (§19.1).
 func (q *Queries) DeleteOldIntegrityChecks(ctx context.Context, batchLimit int32) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteOldIntegrityChecks, batchLimit)
 	if err != nil {

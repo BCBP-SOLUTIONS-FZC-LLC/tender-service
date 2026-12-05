@@ -14,6 +14,7 @@ import (
 	reflect "reflect"
 
 	lifecycle "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	lifecycle0 "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -129,6 +130,119 @@ func (m *MockFailureStore) RestrictedTenders(ctx context.Context, tenantID uuid.
 func (mr *MockFailureStoreMockRecorder) RestrictedTenders(ctx, tenantID, ids any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RestrictedTenders", reflect.TypeOf((*MockFailureStore)(nil).RestrictedTenders), ctx, tenantID, ids)
+}
+
+// MockFailureGaugeStore is a mock of FailureGaugeStore interface.
+type MockFailureGaugeStore struct {
+	ctrl     *gomock.Controller
+	recorder *MockFailureGaugeStoreMockRecorder
+	isgomock struct{}
+}
+
+// MockFailureGaugeStoreMockRecorder is the mock recorder for MockFailureGaugeStore.
+type MockFailureGaugeStoreMockRecorder struct {
+	mock *MockFailureGaugeStore
+}
+
+// NewMockFailureGaugeStore creates a new mock instance.
+func NewMockFailureGaugeStore(ctrl *gomock.Controller) *MockFailureGaugeStore {
+	mock := &MockFailureGaugeStore{ctrl: ctrl}
+	mock.recorder = &MockFailureGaugeStoreMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockFailureGaugeStore) EXPECT() *MockFailureGaugeStoreMockRecorder {
+	return m.recorder
+}
+
+// OpenFailureStats mocks base method.
+func (m *MockFailureGaugeStore) OpenFailureStats(ctx context.Context) ([]lifecycle0.FailureStat, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "OpenFailureStats", ctx)
+	ret0, _ := ret[0].([]lifecycle0.FailureStat)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// OpenFailureStats indicates an expected call of OpenFailureStats.
+func (mr *MockFailureGaugeStoreMockRecorder) OpenFailureStats(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OpenFailureStats", reflect.TypeOf((*MockFailureGaugeStore)(nil).OpenFailureStats), ctx)
+}
+
+// MockFailureGaugeMetrics is a mock of FailureGaugeMetrics interface.
+type MockFailureGaugeMetrics struct {
+	ctrl     *gomock.Controller
+	recorder *MockFailureGaugeMetricsMockRecorder
+	isgomock struct{}
+}
+
+// MockFailureGaugeMetricsMockRecorder is the mock recorder for MockFailureGaugeMetrics.
+type MockFailureGaugeMetricsMockRecorder struct {
+	mock *MockFailureGaugeMetrics
+}
+
+// NewMockFailureGaugeMetrics creates a new mock instance.
+func NewMockFailureGaugeMetrics(ctrl *gomock.Controller) *MockFailureGaugeMetrics {
+	mock := &MockFailureGaugeMetrics{ctrl: ctrl}
+	mock.recorder = &MockFailureGaugeMetricsMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockFailureGaugeMetrics) EXPECT() *MockFailureGaugeMetricsMockRecorder {
+	return m.recorder
+}
+
+// OpenFailures mocks base method.
+func (m *MockFailureGaugeMetrics) OpenFailures(stats []lifecycle0.FailureStat) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "OpenFailures", stats)
+}
+
+// OpenFailures indicates an expected call of OpenFailures.
+func (mr *MockFailureGaugeMetricsMockRecorder) OpenFailures(stats any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OpenFailures", reflect.TypeOf((*MockFailureGaugeMetrics)(nil).OpenFailures), stats)
+}
+
+// MockOperationReplay is a mock of OperationReplay interface.
+type MockOperationReplay struct {
+	ctrl     *gomock.Controller
+	recorder *MockOperationReplayMockRecorder
+	isgomock struct{}
+}
+
+// MockOperationReplayMockRecorder is the mock recorder for MockOperationReplay.
+type MockOperationReplayMockRecorder struct {
+	mock *MockOperationReplay
+}
+
+// NewMockOperationReplay creates a new mock instance.
+func NewMockOperationReplay(ctrl *gomock.Controller) *MockOperationReplay {
+	mock := &MockOperationReplay{ctrl: ctrl}
+	mock.recorder = &MockOperationReplayMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockOperationReplay) EXPECT() *MockOperationReplayMockRecorder {
+	return m.recorder
+}
+
+// Replay mocks base method.
+func (m *MockOperationReplay) Replay(ctx context.Context, tenantID, subjectID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Replay", ctx, tenantID, subjectID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Replay indicates an expected call of Replay.
+func (mr *MockOperationReplayMockRecorder) Replay(ctx, tenantID, subjectID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Replay", reflect.TypeOf((*MockOperationReplay)(nil).Replay), ctx, tenantID, subjectID)
 }
 
 // MockDecisionStepReplay is a mock of DecisionStepReplay interface.

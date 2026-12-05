@@ -206,7 +206,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 
 - Logs, metrics and traces go through `platform-gincommon`. Metrics are served on port 9090.
 - [docs/observability/README.md](docs/observability/README.md) describes the tiers and the checks.
-- [docs/observability/metric-registry.md](docs/observability/metric-registry.md) lists every metric. The service metrics are not built yet.
+- [docs/observability/metric-registry.md](docs/observability/metric-registry.md) lists every metric, with a Built column that says which series the metrics adapter emits and which belong to a later phase.
 - [docs/runbooks.md](docs/runbooks.md) indexes the runbooks by alert.
 - The alert rules ship in the chart and are tested with `make alerts-check`.
 

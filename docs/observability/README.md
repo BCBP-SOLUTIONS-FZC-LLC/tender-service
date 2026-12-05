@@ -30,7 +30,7 @@ Every log, metric and trace goes through `platform-gincommon` (LLD §17.1 rule 1
 | 2, domain | `tender_management_*` | Shared with the Domain Profile Service; none defined yet |
 | 3, service | `tender_management_tender_service_*` | This service, with gincommon constructors |
 
-Service collectors are built only in `internal/adapter/outbound/metrics`, which is not built yet. The worker exports the gauges computed from database state. Each CronJob pushes its run metrics to the Pushgateway under the job name `tender-service-reconciler`, grouped by `cronjob` (LLD §15.5).
+Service collectors are built only in `internal/adapter/outbound/metrics`. The worker exports the gauges computed from database state: the age of the oldest Tender due for purge, the open terminal-failure records by operation, and `restore_hold`. The registry's Built column says which series the code emits. Each CronJob pushes its run metrics to the Pushgateway under the job name `tender-service-reconciler`, grouped by `cronjob` (LLD §15.5).
 
 ## Endpoints
 

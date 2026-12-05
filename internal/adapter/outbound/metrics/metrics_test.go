@@ -59,6 +59,22 @@ func TestMetricsAreRegisteredAndRecorded(t *testing.T) {
 	}
 }
 
+func TestSecurityApprovalAndQuietRunSeries(t *testing.T) {
+	m, err := New(prometheus.NewRegistry(), LabelCronJob)
+	require.NoError(t, err)
+	m.SecurityEvent("tenancy_violation")
+	m.SecurityEvent("tenancy_violation")
+	m.SecurityEvent("fresh_auth_refused")
+	m.ApprovalStage("total", 2*time.Second)
+	m.AutomationRunsQuiet(3)
+	m.AutomationRunsQuiet(1)
+
+	assert.InDelta(t, 2, testutil.ToFloat64(m.securityEvents.WithLabelValues("tenancy_violation")), 0)
+	assert.InDelta(t, 1, testutil.ToFloat64(m.securityEvents.WithLabelValues("fresh_auth_refused")), 0)
+	assert.InDelta(t, 1, testutil.ToFloat64(m.quietRuns.WithLabelValues()), 0, "a run of the job sets the gauge, not adds to it")
+	assert.Equal(t, 1, testutil.CollectAndCount(m.approvalStages))
+}
+
 func TestCronJobMetricsHaveNoLoopSeries(t *testing.T) {
 	m, err := New(prometheus.NewRegistry(), LabelCronJob)
 	require.NoError(t, err)

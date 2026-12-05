@@ -24,6 +24,8 @@ type RunsConfig struct {
 	Interval    time.Duration
 	StartWindow time.Duration
 	QuietBound  time.Duration
+	// OnQuiet receives the live runs a pass found with no generation event past QuietBound. Nil reports nothing.
+	OnQuiet func(runs int)
 }
 
 // RunsPass repeats unanswered starts, reads quiet runs, releases ready outlines automatically and cancels the runs
@@ -45,12 +47,16 @@ func (a *Authoring) RunsPass(ctx context.Context, cfg RunsConfig) (int, error) {
 	if err != nil {
 		return changed, err
 	}
+	quiet := 0
 	for _, ref := range started {
-		ok, err := a.readQuiet(ctx, ref, cfg)
+		ok, err := a.readQuiet(ctx, ref, cfg, &quiet)
 		if err != nil {
 			return changed, err
 		}
 		changed += count(ok)
+	}
+	if cfg.OnQuiet != nil {
+		cfg.OnQuiet(quiet)
 	}
 	closing, err := a.d.Store.ClaimRunsToCancel(ctx, cfg.Lease, cfg.Batch)
 	if err != nil {
@@ -118,7 +124,7 @@ func (a *Authoring) retryStart(ctx context.Context, ref portauth.Ref, cfg RunsCo
 // readQuiet reads a started run that has gone quiet, or that waits for an automatic outline release. A complete,
 // failed or cancelled run ends with its mapped reason; a ready outline is released under the automation principal
 // (§7.3.26 items 4 and 5).
-func (a *Authoring) readQuiet(ctx context.Context, ref portauth.Ref, cfg RunsConfig) (bool, error) {
+func (a *Authoring) readQuiet(ctx context.Context, ref portauth.Ref, cfg RunsConfig, quiet *int) (bool, error) {
 	r, d, _, err := a.runTarget(ctx, ref)
 	if err != nil || r.EndedAt != nil || r.GenerationID == nil {
 		return false, err
@@ -129,6 +135,7 @@ func (a *Authoring) readQuiet(ctx context.Context, ref portauth.Ref, cfg RunsCon
 	}
 	s, err := a.d.Generation.Run(ctx, ref.TenantID, *r.GenerationID)
 	if err != nil {
+		*quiet += count(!waiting)
 		return false, nil //nolint:nilerr // the run stays live and the next pass reads it again
 	}
 	actor := evidence.JobActor(runsJob)
@@ -149,6 +156,7 @@ func (a *Authoring) readQuiet(ctx context.Context, ref portauth.Ref, cfg RunsCon
 			return a.endRun(ctx, actor, runsJob, d.TenderID, r, a.now(), reason, sourceJob)
 		})
 	}
+	*quiet += count(!waiting)
 	if !waiting || s.OutlineState != "ready" || s.OutlineVersion == nil {
 		return false, nil
 	}

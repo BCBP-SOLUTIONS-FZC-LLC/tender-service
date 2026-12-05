@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -15,6 +16,29 @@ type FailureStore interface {
 	ResolveFailure(ctx context.Context, tenantID, id, by uuid.UUID, resolution string) (lifecycle.Failure, error)
 	RestrictedTenders(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error)
 	RearmStageCall(ctx context.Context, tenantID, stageID uuid.UUID) error
+}
+
+// FailureStat is the open terminal-failure records of one operation (§13.4 failed_operations).
+type FailureStat struct {
+	Operation string
+	Open      int
+	OldestAge time.Duration
+}
+
+// FailureGaugeStore reads the open terminal-failure records of every tenant by operation, under the system role.
+type FailureGaugeStore interface {
+	OpenFailureStats(ctx context.Context) ([]FailureStat, error)
+}
+
+// FailureGaugeMetrics exports the open terminal-failure records. An operation not in stats has none open.
+type FailureGaugeMetrics interface {
+	OpenFailures(stats []FailureStat)
+}
+
+// OperationReplay re-arms the retry of a failed operation that another module owns, for a Tender Admin's replay of its
+// terminal failure (§7.1.30 step 4). It runs in the replay's transaction, with the failure's Tender locked.
+type OperationReplay interface {
+	Replay(ctx context.Context, tenantID, subjectID uuid.UUID) error
 }
 
 // DecisionStepReplay makes the one attempt at a sealed decision's step completion that a Tender Admin's replay of its

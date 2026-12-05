@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -41,6 +42,7 @@ type Failures struct {
 	crypto     port.Encrypter
 	extraction portlc.ExtractionTrigger
 	steps      portlc.DecisionStepReplay
+	replays    map[string]portlc.OperationReplay
 	now        func() time.Time
 	newID      func() uuid.UUID
 }
@@ -48,6 +50,27 @@ type Failures struct {
 func NewFailures(a *Access, store portlc.FailureStore, writes *write.Runner, log port.EvidenceLog, crypto port.Encrypter) *Failures {
 	return &Failures{access: a, store: store, writes: writes, evidence: log, crypto: crypto, now: time.Now,
 		newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
+}
+
+// FailureGauges exports the open terminal-failure records by operation (§13.4 failed_operations and
+// terminal_failure_oldest_age_seconds).
+type FailureGauges struct {
+	store   portlc.FailureGaugeStore
+	metrics portlc.FailureGaugeMetrics
+}
+
+func NewFailureGauges(store portlc.FailureGaugeStore, metrics portlc.FailureGaugeMetrics) *FailureGauges {
+	return &FailureGauges{store: store, metrics: metrics}
+}
+
+// Refresh reads the open records with one query and sets the gauges. A failed read leaves them at their last value.
+func (g *FailureGauges) Refresh(ctx context.Context) error {
+	stats, err := g.store.OpenFailureStats(ctx)
+	if err != nil {
+		return fmt.Errorf("open failure stats: %w", err)
+	}
+	g.metrics.OpenFailures(stats)
+	return nil
 }
 
 func (s *Failures) List(ctx context.Context, id identity.Identity, f lifecycle.FailureFilter) (FailurePage, error) {
@@ -201,14 +224,26 @@ func (s *Failures) replayDecisionStep(ctx context.Context, f lifecycle.Failure) 
 	return s.steps.ReplayStep(ctx, f.TenantID, *f.SubjectID)
 }
 
+// WithReplay sets the replay of the operation a module owns.
+func (s *Failures) WithReplay(operation string, r portlc.OperationReplay) *Failures {
+	if s.replays == nil {
+		s.replays = map[string]portlc.OperationReplay{}
+	}
+	s.replays[operation] = r
+	return s
+}
+
 func (s *Failures) WithExtractions(x portlc.ExtractionTrigger) *Failures {
 	s.extraction = x
 	return s
 }
 
-// replay re-arms the Stage call of a Stage operation, or asks for a new extraction (§7.1.30 step 4,
-// §7.2.18 step 14). The operations of modules not built yet answer REPLAY_NOT_SUPPORTED.
+// replay re-arms the Stage call of a Stage operation, asks for a new extraction, or calls the replay of the module
+// that owns the operation (§7.1.30 step 4, §7.2.18 step 14). An operation with none answers REPLAY_NOT_SUPPORTED.
 func (s *Failures) replay(ctx context.Context, f lifecycle.Failure) error {
+	if r, ok := s.replays[f.Operation]; ok && f.SubjectID != nil {
+		return r.Replay(ctx, f.TenantID, *f.SubjectID)
+	}
 	switch {
 	case f.Operation == lifecycle.OpKTIExtraction && f.TenderID != nil && s.extraction != nil:
 		return s.extraction.Ask(ctx, f.TenantID, *f.TenderID)

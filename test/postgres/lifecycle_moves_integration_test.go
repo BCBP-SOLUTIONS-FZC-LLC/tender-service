@@ -122,29 +122,42 @@ func TestHoldThenCounterpartyWithdrawal(t *testing.T) {
 	assert.Equal(t, []string{"TenderReceived", "TenderAccepted", "TenderHeld", "TenderWithdrawn"}, types, "ordered by the Tender")
 }
 
-func TestContractExecutionKeepsThePostBidStageRunning(t *testing.T) {
-	svc := tenderService(t)
-	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
-	ctx := asTenant(id.TenantID)
-	d, _, err := svc.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Plant"})
-	require.NoError(t, err)
-	for _, s := range []string{"assessing", "active", "submitted", "won"} {
-		_, err = admin(t).Exec(context.Background(), `UPDATE tender SET state = $2::tender_state WHERE id = $1`, d.ID, s)
-		require.NoError(t, err)
+func TestContractExecutionMovesThePostBidStageToContracted(t *testing.T) {
+	for _, from := range []string{"in_progress", "awarded"} {
+		t.Run(from, func(t *testing.T) {
+			svc := tenderService(t)
+			id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+			ctx := asTenant(id.TenantID)
+			d, _, err := svc.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Plant"})
+			require.NoError(t, err)
+			for _, s := range []string{"assessing", "active", "submitted", "won"} {
+				_, err = admin(t).Exec(context.Background(), `UPDATE tender SET state = $2::tender_state WHERE id = $1`, d.ID, s)
+				require.NoError(t, err)
+			}
+			postBid := insertStage(t, id.TenantID, d.ID, "post_bid_award", true)
+			_, err = admin(t).Exec(context.Background(), `UPDATE stage SET state = $2::stage_state WHERE id = $1`, postBid, from)
+			require.NoError(t, err)
+			strategy := insertStage(t, id.TenantID, d.ID, "tender_strategy", true)
+
+			res, _, err := svc.RecordContractExecution(ctx, id, &write.Key{Value: "x", Fingerprint: "x"}, d.ID, svclc.ContractExecution{ExecutedOn: "2026-12-01"})
+			require.NoError(t, err)
+			assert.Equal(t, lifecycle.StateContracted, res.State)
+			assert.Equal(t, "2026-12-01", *res.ContractExecutedOn)
+
+			var postState, strategyState string
+			var postEnded bool
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text, ended_at IS NOT NULL FROM stage WHERE id = $1`, postBid).Scan(&postState, &postEnded))
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM stage WHERE id = $1`, strategy).Scan(&strategyState))
+			assert.Equal(t, "contracted", postState, "the live post-bid Stage moves to Contracted (§7.1.12 step 7)")
+			assert.False(t, postEnded, "the post-bid Stage keeps running (§7.1.12 step 5)")
+			assert.Equal(t, "cancelled", strategyState)
+
+			var cause string
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload->>'cause' FROM evidence_log
+				WHERE chain_key = $1 AND entry_type = 'StageMoved' AND payload->>'stage_id' = $2`, d.ID, postBid.String()).Scan(&cause))
+			assert.Equal(t, lifecycle.CauseContractExecuted, cause)
+		})
 	}
-	postBid := insertStage(t, id.TenantID, d.ID, "post_bid_award", true)
-	strategy := insertStage(t, id.TenantID, d.ID, "tender_strategy", true)
-
-	res, _, err := svc.RecordContractExecution(ctx, id, &write.Key{Value: "x", Fingerprint: "x"}, d.ID, svclc.ContractExecution{ExecutedOn: "2026-12-01"})
-	require.NoError(t, err)
-	assert.Equal(t, lifecycle.StateContracted, res.State)
-	assert.Equal(t, "2026-12-01", *res.ContractExecutedOn)
-
-	var postState, strategyState string
-	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM stage WHERE id = $1`, postBid).Scan(&postState))
-	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM stage WHERE id = $1`, strategy).Scan(&strategyState))
-	assert.Equal(t, "in_progress", postState, "§7.1.12 step 5")
-	assert.Equal(t, "cancelled", strategyState)
 }
 
 // movedTender creates a Tender and sets its state through the states, as the moves before it would.

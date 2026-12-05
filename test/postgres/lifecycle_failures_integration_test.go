@@ -13,6 +13,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
@@ -23,6 +24,7 @@ import (
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
@@ -117,6 +119,66 @@ func TestTerminalFailureReplayAndDismiss(t *testing.T) {
 	require.NoError(t, admin(t).QueryRow(context.Background(),
 		`SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'TerminalFailureResolved'`, tender).Scan(&entries))
 	assert.Equal(t, 3, entries)
+}
+
+func TestOpenFailureStatsCountOnlyOpenRecordsByOperation(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	id := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	// The query reads every tenant, so the test counts only an operation no other test writes.
+	op := "stats_" + uuid.NewString()
+	first := insertFailure(t, tx, store, tenant, &tender, nil, op)
+	insertFailure(t, tx, store, tenant, &tender, nil, op)
+	resolved := insertFailure(t, tx, store, tenant, &tender, nil, op)
+	_, _, err := svc.Dismiss(asTenant(tenant), id, &write.Key{Value: "stats", Fingerprint: "s"}, resolved, nil)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE terminal_failure SET created_at = now() - interval '2 hours' WHERE id = $1`, first)
+	require.NoError(t, err)
+
+	stats, err := pglc.NewStore(tenantPool(t, postgres.RoleSystem)).OpenFailureStats(context.Background())
+	require.NoError(t, err)
+	var mine []portlc.FailureStat
+	for _, s := range stats {
+		if s.Operation == op {
+			mine = append(mine, s)
+		}
+	}
+	require.Len(t, mine, 1)
+	assert.Equal(t, 2, mine[0].Open, "the dismissed record is not open")
+	assert.Greater(t, mine[0].OldestAge, 2*time.Hour, "the age is the oldest open record's")
+	assert.Less(t, mine[0].OldestAge, 3*time.Hour)
+}
+
+func TestReplayOfADocumentJobFailureRearmsTheJob(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	docs := pgdoc.NewStore(tenantPool(t, postgres.RoleApp))
+	svc.WithReplay(lifecycle.OpDocumentEncryption, svcdoc.NewEncryptionReplay(docs)).
+		WithReplay(lifecycle.OpArchiveExpansion, svcdoc.NewArchiveReplay(docs))
+	id := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(tenant)
+
+	encrypting := insertDocumentVersion(t, tenant, tender)
+	_, err := admin(t).Exec(ctx, `UPDATE document_version SET encryption_attempts = 24, encryption_next_attempt_at = 'infinity' WHERE id = $1`, encrypting)
+	require.NoError(t, err)
+	got, _, err := svc.Replay(ctx, id, &write.Key{Value: "encryption", Fingerprint: "e"}, insertFailure(t, tx, store, tenant, &tender, &encrypting, lifecycle.OpDocumentEncryption), nil)
+	require.NoError(t, err, "a document_encryption failure is replayable (§7.2.19 step 9)")
+	assert.Equal(t, lifecycle.ResolutionReplayed, *got.Resolution)
+	var attempts int
+	var next *time.Time
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT encryption_attempts, encryption_next_attempt_at FROM document_version WHERE id = $1`, encrypting).Scan(&attempts, &next))
+	assert.Equal(t, 0, attempts, "the replay resets the count")
+	assert.Nil(t, next, "the version is claimable at once")
+
+	archive := insertDocumentVersion(t, tenant, tender)
+	_, err = admin(t).Exec(ctx, `UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = 'too_many_entries', archive_expansion = 'done' WHERE id = $1`, archive)
+	require.NoError(t, err)
+	_, _, err = svc.Replay(ctx, id, &write.Key{Value: "archive", Fingerprint: "a"}, insertFailure(t, tx, store, tenant, &tender, &archive, lifecycle.OpArchiveExpansion), nil)
+	require.NoError(t, err, "an archive_expansion failure is replayable (§7.1.30 step 4)")
+	var ingest, expansion string
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT ingest_state::text, archive_expansion::text FROM document_version WHERE id = $1`, archive).Scan(&ingest, &expansion))
+	assert.Equal(t, "received", ingest)
+	assert.Equal(t, "pending", expansion)
 }
 
 // refusedDecisionStep leaves a decision whose step completion the engine refused, so the job wrote its terminal failure.

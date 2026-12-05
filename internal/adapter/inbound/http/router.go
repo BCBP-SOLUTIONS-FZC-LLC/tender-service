@@ -39,6 +39,8 @@ type Config struct {
 	RestoreHold bool
 	Now         func() time.Time
 	Log         port.Logger
+	// Metrics counts the security events of §12.16 rule 9. Nil counts nothing.
+	Metrics port.Metrics
 }
 
 func NewRouter(cfg Config) (*gin.Engine, error) {
@@ -71,16 +73,20 @@ func NewRouter(cfg Config) (*gin.Engine, error) {
 		now = time.Now
 	}
 
+	metrics := cfg.Metrics
+	if metrics == nil {
+		metrics = port.NopMetrics{}
+	}
 	// The service's own identity checks run first, so a refusal carries the
 	// codes of §12.4; the platform's protected chain then builds its request
 	// context for logging and propagation.
 	internalChain := func(rt Route) []gin.HandlerFunc {
-		chain := []gin.HandlerFunc{restoreHold(cfg.RestoreHold), SystemIdentity(rt.Callers...), PathTenant("tenant_id", cfg.Log)}
+		chain := []gin.HandlerFunc{securityEvents(metrics), restoreHold(cfg.RestoreHold), SystemIdentity(rt.Callers...), PathTenant("tenant_id", cfg.Log)}
 		chain = append(chain, protected...)
 		return append(chain, rt.Handlers...)
 	}
 	userChain := func(rt Route) []gin.HandlerFunc {
-		chain := append([]gin.HandlerFunc{restoreHold(cfg.RestoreHold), UserIdentity()}, protected...)
+		chain := append([]gin.HandlerFunc{securityEvents(metrics), restoreHold(cfg.RestoreHold), UserIdentity()}, protected...)
 		if rt.FreshAuth {
 			chain = append(chain, FreshAuthentication(cfg.FreshAuthMaxAge, now))
 		}
@@ -93,6 +99,19 @@ func NewRouter(cfg Config) (*gin.Engine, error) {
 		return nil, err
 	}
 	return r, nil
+}
+
+// securityEvents counts, once the chain has answered, a refusal that is a security event of §12.16 rule 9, whichever
+// layer refused it.
+func securityEvents(m port.Metrics) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Next()
+		if code, ok := c.Get(refusalKey); ok {
+			if event, ok := securityEventOf[code.(string)]; ok {
+				m.SecurityEvent(event)
+			}
+		}
+	}
 }
 
 // restoreRetryAfter is the delay a refused caller is told to wait; the hold ends when an operator clears it.

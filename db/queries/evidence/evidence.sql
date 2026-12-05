@@ -45,9 +45,10 @@ SELECT last_seq, last_hash FROM chain_head
 WHERE tenant_id = sqlc.arg(tenant_id) AND chain_key = sqlc.arg(chain_key);
 
 -- name: DeleteOldIntegrityChecks :execrows
--- Pruning job (§15.2), retention purge role across tenants: checks older than 13 months that found no break.
+-- Pruning job (§15.2), retention purge role across tenants: chain verifications older than 13 months that found
+-- no break. A tenant checkpoint stays for the life of the tenant (§19.1).
 DELETE FROM integrity_check
 WHERE id IN (
   SELECT id FROM integrity_check
-  WHERE finished_at < now() - interval '13 months' AND result IS DISTINCT FROM 'broken'
+  WHERE kind = 'chain_verification' AND finished_at < now() - interval '13 months' AND result IS DISTINCT FROM 'broken'
   LIMIT sqlc.arg(batch_limit));

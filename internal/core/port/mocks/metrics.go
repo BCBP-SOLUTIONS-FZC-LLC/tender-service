@@ -41,6 +41,18 @@ func (m *MockMetrics) EXPECT() *MockMetricsMockRecorder {
 	return m.recorder
 }
 
+// ApprovalStage mocks base method.
+func (m *MockMetrics) ApprovalStage(stage string, d time.Duration) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ApprovalStage", stage, d)
+}
+
+// ApprovalStage indicates an expected call of ApprovalStage.
+func (mr *MockMetricsMockRecorder) ApprovalStage(stage, d any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ApprovalStage", reflect.TypeOf((*MockMetrics)(nil).ApprovalStage), stage, d)
+}
+
 // ArchiveExpansion mocks base method.
 func (m *MockMetrics) ArchiveExpansion(result string) {
 	m.ctrl.T.Helper()
@@ -51,6 +63,30 @@ func (m *MockMetrics) ArchiveExpansion(result string) {
 func (mr *MockMetricsMockRecorder) ArchiveExpansion(result any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ArchiveExpansion", reflect.TypeOf((*MockMetrics)(nil).ArchiveExpansion), result)
+}
+
+// AutomationRunsQuiet mocks base method.
+func (m *MockMetrics) AutomationRunsQuiet(runs int) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "AutomationRunsQuiet", runs)
+}
+
+// AutomationRunsQuiet indicates an expected call of AutomationRunsQuiet.
+func (mr *MockMetricsMockRecorder) AutomationRunsQuiet(runs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AutomationRunsQuiet", reflect.TypeOf((*MockMetrics)(nil).AutomationRunsQuiet), runs)
+}
+
+// ChainAppendRefused mocks base method.
+func (m *MockMetrics) ChainAppendRefused() {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ChainAppendRefused")
+}
+
+// ChainAppendRefused indicates an expected call of ChainAppendRefused.
+func (mr *MockMetricsMockRecorder) ChainAppendRefused() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ChainAppendRefused", reflect.TypeOf((*MockMetrics)(nil).ChainAppendRefused))
 }
 
 // ChainVerificationBroken mocks base method.
@@ -207,6 +243,18 @@ func (m *MockMetrics) JobRun(name string, r port.JobRun) {
 func (mr *MockMetricsMockRecorder) JobRun(name, r any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "JobRun", reflect.TypeOf((*MockMetrics)(nil).JobRun), name, r)
+}
+
+// SecurityEvent mocks base method.
+func (m *MockMetrics) SecurityEvent(event string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "SecurityEvent", event)
+}
+
+// SecurityEvent indicates an expected call of SecurityEvent.
+func (mr *MockMetricsMockRecorder) SecurityEvent(event any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SecurityEvent", reflect.TypeOf((*MockMetrics)(nil).SecurityEvent), event)
 }
 
 // StageEngineCall mocks base method.

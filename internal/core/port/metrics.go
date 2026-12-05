@@ -22,6 +22,14 @@ type Metrics interface {
 	CheckpointAnchor(outcome string)
 	// EvidenceDefaultPartitionRows sets the rows found in the default partition of the evidence log (§13.4).
 	EvidenceDefaultPartitionRows(rows int)
+	// ChainAppendRefused counts an evidence append the chain trigger refused (§10.5 rule 7).
+	ChainAppendRefused()
+	// SecurityEvent counts a security event of §12.16 rule 9 by its fixed name.
+	SecurityEvent(event string)
+	// AutomationRunsQuiet sets the live Automation runs found with no generation event past the quiet bound (§7.3.26 item 4).
+	AutomationRunsQuiet(runs int)
+	// ApprovalStage records the time of one step of a Deliverable approval, or of the whole call as stage total (§14.2).
+	ApprovalStage(stage string, d time.Duration)
 	// DurabilityRun sets the gauges of one durability reconciler run for its shard: the mismatches by check, the orphan
 	// sealed objects, and the shard's last success when the run read every tenant (§7.4.14 step 12).
 	DurabilityRun(shard int, mismatches map[string]int, orphans int, finished bool)
@@ -68,6 +76,10 @@ func (NopMetrics) InboundUnmatched(string)           {}
 func (NopMetrics) InboundUnknownType(string, string) {}
 func (NopMetrics) JobRun(string, JobRun)             {}
 
+func (NopMetrics) ChainAppendRefused()                          {}
+func (NopMetrics) SecurityEvent(string)                         {}
+func (NopMetrics) AutomationRunsQuiet(int)                      {}
+func (NopMetrics) ApprovalStage(string, time.Duration)          {}
 func (NopMetrics) ChainVerificationBroken(string, int)          {}
 func (NopMetrics) CheckpointAnchor(string)                      {}
 func (NopMetrics) EvidenceDefaultPartitionRows(int)             {}

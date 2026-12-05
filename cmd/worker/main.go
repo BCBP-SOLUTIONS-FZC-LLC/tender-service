@@ -102,8 +102,16 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		closeAll()
 		return nil, err
 	}
+	failureGauges, err := metrics.NewFailureGauges(gincommon.MetricsRegisterer())
+	if err != nil {
+		closeAll()
+		return nil, err
+	}
 	purgeBacklog := svclc.NewPurgeBacklog(pglc.NewStore(pools[2]), backlog)
-	proc.Background = append(proc.Background, refreshGauge("purge_oldest_due_age", gaugeInterval, purgeBacklog.Refresh, log))
+	openFailures := svclc.NewFailureGauges(pglc.NewStore(pools[2]), failureGauges)
+	proc.Background = append(proc.Background,
+		refreshGauge("purge_oldest_due_age", gaugeInterval, purgeBacklog.Refresh, log),
+		refreshGauge("open_failures", gaugeInterval, openFailures.Refresh, log))
 	beats := make([]httpadapter.Heartbeat, len(loops))
 	for i, l := range loops {
 		beats[i] = l

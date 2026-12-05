@@ -68,6 +68,7 @@ func (l *Log) Append(ctx context.Context, d evidence.Draft) (evidence.Entry, err
 		return evidence.Entry{}, err
 	}
 	if err := insert(ctx, q, e); err != nil {
+		l.countRefusal(err)
 		return evidence.Entry{}, err
 	}
 	l.metrics.EvidenceAppend(chainKind(d))
@@ -104,6 +105,13 @@ func insert(ctx context.Context, q *sqlcgen.Queries, e evidence.Entry) error {
 	return nil
 }
 
+// countRefusal counts the refusal of the chain trigger, the fork or gap of §10.5 rule 7.
+func (l *Log) countRefusal(err error) {
+	if pgcommon.SQLState(err) == "P0001" {
+		l.metrics.ChainAppendRefused()
+	}
+}
+
 func refused(err error, e evidence.Entry) error {
 	if pgcommon.SQLState(err) == "P0001" {
 		return errcode.Wrap(errcode.InternalError, "", err).
@@ -123,7 +131,7 @@ func optionalUUID(id *uuid.UUID) pgtype.UUID {
 	return pgtype.UUID{Bytes: *id, Valid: true}
 }
 
-// DeleteOldIntegrityChecks removes up to limit checks older than 13 months that found no break, in the
+// DeleteOldIntegrityChecks removes up to limit chain verifications older than 13 months that found no break, in the
 // caller's transaction (§15.2 pruning).
 func (l *Log) DeleteOldIntegrityChecks(ctx context.Context, limit int) (int64, error) {
 	tx, ok := postgres.TxFrom(ctx)

@@ -29,7 +29,9 @@ const (
 
 type Metrics struct {
 	engineCalls, moves, archives, ingestionRetries, extractionCalls, extractionOutcomes *gincommon.CounterVec
-	evidence, idempotency, unmatched, unknownType                                       *gincommon.CounterVec
+	evidence, idempotency, unmatched, unknownType, securityEvents                       *gincommon.CounterVec
+	approvalStages                                                                      *gincommon.HistogramVec
+	quietRuns                                                                           *gincommon.GaugeVec
 	stagingMismatches                                                                   gincommon.Counter
 	recorded                                                                            *gincommon.HistogramVec
 	lastSuccess, lastOutcome, lastItems, lastDuration, lastTick, backlog                *gincommon.GaugeVec
@@ -75,6 +77,14 @@ func New(reg gincommon.Registerer, jobLabel string) (*Metrics, error) {
 	m.unmatched, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_inbound_unmatched_total", "Inbound events that name no row.", "event_type"))
 	add(err)
 	m.unknownType, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_inbound_unknown_type_total", "Inbound events of a type no handler takes.", "queue", "type"))
+	add(err)
+	m.securityEvents, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_security_events_total", "Security events by name.", "event"))
+	add(err)
+	m.approvalStages, err = reuse(gincommon.NewHistogramVec(reg, "tender_management_tender_service_approval_stage_duration_seconds",
+		"Time of each step of a Deliverable approval, and of the whole call.", buckets, "stage"))
+	add(err)
+	m.quietRuns, err = reuse(gincommon.NewGaugeVec(reg, "tender_management_tender_service_automation_runs_quiet",
+		"Live Automation runs with no generation event past the quiet bound."))
 	add(err)
 	m.stagingMismatches, err = reuse(gincommon.NewCounter(reg, "tender_management_tender_service_staging_hash_mismatches_total",
 		"Staging objects that differ from their declared hash."))
@@ -125,6 +135,12 @@ func (m *Metrics) StagingHashMismatch()              { m.stagingMismatches.Inc()
 func (m *Metrics) EvidenceAppend(chain string)       { m.evidence.WithLabelValues(chain).Inc() }
 func (m *Metrics) IdempotencyOutcome(result string)  { m.idempotency.WithLabelValues(result).Inc() }
 func (m *Metrics) InboundUnmatched(eventType string) { m.unmatched.WithLabelValues(eventType).Inc() }
+
+func (m *Metrics) SecurityEvent(event string)   { m.securityEvents.WithLabelValues(event).Inc() }
+func (m *Metrics) AutomationRunsQuiet(runs int) { m.quietRuns.WithLabelValues().Set(float64(runs)) }
+func (m *Metrics) ApprovalStage(stage string, d time.Duration) {
+	m.approvalStages.WithLabelValues(stage).Observe(d.Seconds())
+}
 
 func (m *Metrics) ExtractionOutcome(outcome string, n int) {
 	m.extractionOutcomes.WithLabelValues(outcome).Add(float64(n))

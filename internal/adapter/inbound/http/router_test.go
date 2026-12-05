@@ -21,6 +21,7 @@ import (
 	apispec "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/api"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
 func ginConfig() gincommon.Config {
@@ -229,14 +230,23 @@ func freshAuth(op *openapi3.Operation) bool {
 	return v
 }
 
+// eventCounter records the security events the router counts.
+type eventCounter struct {
+	port.NopMetrics
+	events []string
+}
+
+func (s *eventCounter) SecurityEvent(event string) { s.events = append(s.events, event) }
+
 func TestRouteChainsApplyIdentityChecks(t *testing.T) {
 	ok := func(c *gin.Context) { c.Status(http.StatusNoContent) }
 	fm, fresh := specOpWith(t, UserPrefix+"/", freshAuth)
 	im, internal := specOpWith(t, InternalPrefix+"/tenants/{tenant_id}", func(*openapi3.Operation) bool { return true })
 	const principal = "cluster.local/ns/delegation/sa/delegation"
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	counted := &eventCounter{}
 	r, err := NewRouter(Config{
-		Gin: ginConfig(), AppEnv: "dev", DeployedPhase: 1, DB: okPing(),
+		Gin: ginConfig(), AppEnv: "dev", DeployedPhase: 1, DB: okPing(), Metrics: counted,
 		FreshAuthMaxAge: 15 * time.Minute, Now: func() time.Time { return now },
 		Routes: Routes{
 			User:     []Route{{Method: fm, Path: strings.TrimPrefix(fresh, UserPrefix), Phase: 1, FreshAuth: true, Handlers: []gin.HandlerFunc{ok}}},
@@ -253,15 +263,19 @@ func TestRouteChainsApplyIdentityChecks(t *testing.T) {
 		headers            map[string]string
 		status             int
 		code               string
+		// event is the security event the refusal counts, if any (§12.16 rule 9).
+		event string
 	}{
 		{name: "user route without identity", method: fm, path: freshPath, status: 401, code: "IDENTITY_MISSING"},
-		{name: "fresh route without x-auth-time", method: fm, path: freshPath, headers: map[string]string{headerTenantID: tenant, headerUserID: user}, status: 401, code: "FRESH_AUTHENTICATION_REQUIRED"},
+		{name: "fresh route without x-auth-time", method: fm, path: freshPath, headers: map[string]string{headerTenantID: tenant, headerUserID: user}, status: 401, code: "FRESH_AUTHENTICATION_REQUIRED", event: "fresh_auth_refused"},
 		{name: "fresh route with a recent x-auth-time", method: fm, path: freshPath, headers: map[string]string{headerTenantID: tenant, headerUserID: user, headerAuthTime: "2026-12-03T11:59:00Z"}, status: 204},
-		{name: "internal route from another caller", method: im, path: internalPath, headers: map[string]string{headerTenantID: tenant, headerUserID: "iam-system", headerTenantRoles: "iam-system", headerClientCert: "URI=spiffe://x/y"}, status: 403, code: "CALLER_NOT_ADMITTED"},
+		{name: "internal route from another caller", method: im, path: internalPath, headers: map[string]string{headerTenantID: tenant, headerUserID: "iam-system", headerTenantRoles: "iam-system", headerClientCert: "URI=spiffe://x/y"}, status: 403, code: "CALLER_NOT_ADMITTED", event: "caller_not_admitted"},
+		{name: "internal route for another tenant than the header's", method: im, path: internalPath, headers: map[string]string{headerTenantID: uuid.NewString(), headerUserID: "iam-system", headerTenantRoles: "iam-system", headerClientCert: "URI=spiffe://" + principal}, status: 403, code: "TENANT_PATH_MISMATCH", event: "tenancy_violation"},
 		{name: "internal route from its caller", method: im, path: internalPath, headers: map[string]string{headerTenantID: tenant, headerUserID: "iam-system", headerTenantRoles: "iam-system", headerClientCert: "URI=spiffe://" + principal}, status: 204},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			counted.events = nil
 			req := httptest.NewRequest(tt.method, tt.path, nil)
 			for k, v := range tt.headers {
 				req.Header.Set(k, v)
@@ -271,6 +285,11 @@ func TestRouteChainsApplyIdentityChecks(t *testing.T) {
 			assert.Equal(t, tt.status, w.Code, w.Body.String())
 			if tt.code != "" {
 				assert.Contains(t, w.Body.String(), `"errorCode":"`+tt.code+`"`)
+			}
+			if tt.event == "" {
+				assert.Empty(t, counted.events)
+			} else {
+				assert.Equal(t, []string{tt.event}, counted.events)
 			}
 		})
 	}

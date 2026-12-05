@@ -1012,12 +1012,14 @@ func (q *Queries) DeleteDraftsOfDeliverable(ctx context.Context, arg DeleteDraft
 }
 
 const deleteExpiredGenerationCitations = `-- name: DeleteExpiredGenerationCitations :execrows
-DELETE FROM generation_citation WHERE expires_at <= now()
+DELETE FROM generation_citation
+WHERE generation_id IN (
+  SELECT generation_id FROM generation_citation WHERE expires_at <= now() LIMIT $1)
 `
 
-// Pruning job: generation_citation rows past expires_at.
-func (q *Queries) DeleteExpiredGenerationCitations(ctx context.Context) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteExpiredGenerationCitations)
+// Pruning job (§15.2), retention purge role across tenants: generation_citation rows past expires_at.
+func (q *Queries) DeleteExpiredGenerationCitations(ctx context.Context, batchLimit int32) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredGenerationCitations, batchLimit)
 	if err != nil {
 		return 0, err
 	}

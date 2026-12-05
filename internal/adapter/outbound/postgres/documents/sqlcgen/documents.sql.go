@@ -2301,6 +2301,22 @@ func (q *Queries) RaiseRoleReindexed(ctx context.Context, arg RaiseRoleReindexed
 	return err
 }
 
+const resetEncryptionAttempts = `-- name: ResetEncryptionAttempts :exec
+UPDATE document_version SET encryption_attempts = 0, encryption_next_attempt_at = NULL
+WHERE tenant_id = $1 AND id = $2 AND wrapped_data_key IS NULL
+`
+
+type ResetEncryptionAttemptsParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+// Replay of a document_encryption terminal failure (§7.2.19 step 9): the version is claimable at once.
+func (q *Queries) ResetEncryptionAttempts(ctx context.Context, arg ResetEncryptionAttemptsParams) error {
+	_, err := q.db.Exec(ctx, resetEncryptionAttempts, arg.TenantID, arg.ID)
+	return err
+}
+
 const restoreVersion = `-- name: RestoreVersion :one
 UPDATE document_version SET deleted_at = NULL, deleted_reason = NULL, purge_due_at = NULL,
                             duplicate_of_id = COALESCE($1, duplicate_of_id)
