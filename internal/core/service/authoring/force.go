@@ -63,15 +63,7 @@ func (a *Authoring) instance(ctx context.Context, id identity.Identity, d author
 }
 
 // liveTier is the highest tier of the Deliverable whose node is live, or 0.
-func liveTier(d authoring.Deliverable, live []string) authoring.Tier {
-	var held authoring.Tier
-	for _, n := range live {
-		if t := d.Nodes.TierOf(n); t > held {
-			held = t
-		}
-	}
-	return held
-}
+func liveTier(d authoring.Deliverable, live []string) authoring.Tier { return d.Nodes.HeldTier(live) }
 
 // ForceBack moves the workflow one completed step back and aligns the Deliverable and its Sections; Reopen does the
 // same from Approved and needs the prepare node live after it (§7.3.12).

@@ -81,6 +81,17 @@ func (n NodeKeys) TierOf(key string) Tier {
 	return 0
 }
 
+// HeldTier is the highest tier whose node is among the live nodes, or 0 when none is.
+func (n NodeKeys) HeldTier(live []string) Tier {
+	var held Tier
+	for _, k := range live {
+		if t := n.TierOf(k); t > held {
+			held = t
+		}
+	}
+	return held
+}
+
 type Deliverable struct {
 	ID                      uuid.UUID
 	TenantID                uuid.UUID

@@ -33,6 +33,14 @@ func LandingState(t Tier) DeliverableState {
 	return DeliverableInPreparation
 }
 
+// BehindStep is true when a Deliverable that is under way is in an earlier state than the live step holds, as after a
+// restore that lost the Deliverable's moves while the engine kept the step.
+func BehindStep(state DeliverableState, held Tier) bool {
+	order := []DeliverableState{DeliverableInPreparation, DeliverableInReview, DeliverableAwaitingApproval}
+	at := slices.Index(order, state)
+	return held != 0 && at >= 0 && at < slices.Index(order, LandingState(held))
+}
+
 var landings = map[DeliverableState][]DeliverableState{
 	DeliverableInReview:         {DeliverableInPreparation},
 	DeliverableAwaitingApproval: {DeliverableInReview, DeliverableInPreparation},

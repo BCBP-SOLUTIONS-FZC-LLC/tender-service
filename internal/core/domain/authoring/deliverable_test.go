@@ -30,3 +30,14 @@ func TestDeliverableIsOpenUntilApprovedOrAbandoned(t *testing.T) {
 		assert.Equal(t, open, authoring.Deliverable{State: state}.Open(), state)
 	}
 }
+
+func TestNodeKeysHeldTier(t *testing.T) {
+	key := func(s string) *string { return &s }
+	nodes := authoring.NodeKeys{Prepare: key("p"), Review: key("r"), Approve: key("a")}
+
+	assert.Equal(t, authoring.TierReview, nodes.HeldTier([]string{"other", "r"}))
+	assert.Equal(t, authoring.TierApprove, nodes.HeldTier([]string{"p", "a"}), "the highest live tier is held")
+	assert.Equal(t, authoring.Tier(0), nodes.HeldTier([]string{"other"}), "no node of the Deliverable is live")
+	assert.Equal(t, authoring.Tier(0), nodes.HeldTier(nil))
+	assert.Equal(t, authoring.Tier(0), authoring.NodeKeys{Prepare: key("p")}.HeldTier([]string{"r"}), "a tier with no node key is never held")
+}

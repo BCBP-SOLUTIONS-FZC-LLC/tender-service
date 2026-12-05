@@ -25,6 +25,31 @@ func TestLandingStateOfTheReviewStep(t *testing.T) {
 	assert.Equal(t, authoring.DeliverableInPreparation, authoring.LandingState(authoring.Tier(9)), "an unknown tier lands in preparation")
 }
 
+func TestBehindStep(t *testing.T) {
+	tests := []struct {
+		name  string
+		state authoring.DeliverableState
+		held  authoring.Tier
+		want  bool
+	}{
+		{"in preparation, the engine at review", authoring.DeliverableInPreparation, authoring.TierReview, true},
+		{"in preparation, the engine at approve", authoring.DeliverableInPreparation, authoring.TierApprove, true},
+		{"in review, the engine at approve", authoring.DeliverableInReview, authoring.TierApprove, true},
+		{"in preparation, the engine at prepare", authoring.DeliverableInPreparation, authoring.TierPrepare, false},
+		{"awaiting approval, the engine at review", authoring.DeliverableAwaitingApproval, authoring.TierReview, false},
+		{"in review, the engine at review", authoring.DeliverableInReview, authoring.TierReview, false},
+		{"approved is never behind", authoring.DeliverableApproved, authoring.TierApprove, false},
+		{"not started is not under way", authoring.DeliverableNotStarted, authoring.TierApprove, false},
+		{"abandoned is not under way", authoring.DeliverableAbandoned, authoring.TierApprove, false},
+		{"no live node of the Deliverable", authoring.DeliverableInPreparation, 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, authoring.BehindStep(tt.state, tt.held))
+		})
+	}
+}
+
 func TestAlignSectionsApprovesWhatReachedTheHighestTierBelowTheStep(t *testing.T) {
 	two := authoring.Section{ID: uuid.New(), State: authoring.SectionApproved, TierReached: 2, Tiers: []authoring.Tier{1, 2}}
 	moves := authoring.AlignSections([]authoring.Section{two}, authoring.TierApprove)
