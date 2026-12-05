@@ -5,7 +5,6 @@ package postgres_test
 import (
 	"context"
 	"encoding/json"
-	"sync"
 	"testing"
 	"time"
 
@@ -96,32 +95,124 @@ func TestEvidenceTenantChainStartsOnFirstAppendAndKeepsText(t *testing.T) {
 	assert.Equal(t, evidence.HashText("why"), sha)
 }
 
-func TestEvidenceConcurrentFirstAppendsBothLand(t *testing.T) {
+// insertSealed inserts e as it is, so a test can append against a head it chose.
+func insertSealed(ctx context.Context, e evidence.Entry) error {
+	dbtx, _ := postgres.TxFrom(ctx)
+	return sqlcgen.New(dbtx).InsertEvidenceEntry(ctx, sqlcgen.InsertEvidenceEntryParams{
+		ID: e.ID, TenantID: e.TenantID, OccurredAt: e.OccurredAt, ChainKey: e.ChainKey, Seq: e.Seq,
+		EntryType: e.EntryType, ActorKind: sqlcgen.ActorKindPerson, ActorSubjectID: e.Actor.SubjectID,
+		Payload: []byte(`{}`), PrevHash: e.PrevHash, Hash: e.Hash,
+	})
+}
+
+func chainLastSeq(t *testing.T, chain uuid.UUID) int64 {
+	t.Helper()
+	var last int64
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT last_seq FROM chain_head WHERE chain_key = $1`, chain).Scan(&last))
+	return last
+}
+
+// The loser read no head, and the winner committed before the loser's insert: the loser's
+// first append meets a committed head and runs once more (§10.5 rule 8).
+func TestEvidenceFirstAppendAfterACommittedFirstAppendRunsAgain(t *testing.T) {
+	tx := postgres.NewTransactor(tenantPool(t, postgres.RoleApp))
+	log := pgevidence.NewLog()
+	tenant := uuid.New()
+	ctx := asTenant(tenant)
+	require.NoError(t, tx.RunInTx(ctx, func(ctx context.Context) error {
+		_, err := log.Append(ctx, gapDraft(tenant, tenant))
+		return err
+	}))
+
+	attempts := 0
+	err := tx.RunInTx(ctx, func(ctx context.Context) error {
+		attempts++
+		if attempts == 1 {
+			e, err := evidence.Seal(gapDraft(tenant, tenant), evidence.Head{LastHash: evidence.ZeroHash})
+			require.NoError(t, err)
+			return insertSealed(ctx, e)
+		}
+		_, err := log.Append(ctx, gapDraft(tenant, tenant))
+		return err
+	})
+	require.NoError(t, err, "the stale first append is a serialization failure, so the transaction runs again")
+	assert.Equal(t, 2, attempts)
+	assert.Equal(t, int64(2), chainLastSeq(t, tenant))
+}
+
+// The winner has inserted the head and not committed: the loser's insert waits on the head's
+// key, then finds it taken and runs once more (§10.5 rule 8).
+func TestEvidenceFirstAppendWaitingOnAnUncommittedHeadRunsAgain(t *testing.T) {
 	pool := tenantPool(t, postgres.RoleApp)
 	tx := postgres.NewTransactor(pool)
 	log := pgevidence.NewLog()
 	tenant := uuid.New()
 	ctx := asTenant(tenant)
 
-	var wg sync.WaitGroup
-	errs := make([]error, 2)
-	for i := range 2 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			errs[i] = tx.RunInTx(ctx, func(ctx context.Context) error {
-				_, err := log.Append(ctx, gapDraft(tenant, tenant))
+	appended := make(chan struct{})
+	release := make(chan struct{})
+	winner := make(chan error, 1)
+	go func() {
+		winner <- tx.RunInTx(ctx, func(ctx context.Context) error {
+			if _, err := log.Append(ctx, gapDraft(tenant, tenant)); err != nil {
 				return err
-			})
-		}()
+			}
+			close(appended)
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-appended:
+	case err := <-winner:
+		t.Fatalf("the winner ended before holding its head: %v", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the winner did not append")
 	}
-	wg.Wait()
-	require.NoError(t, errs[0])
-	require.NoError(t, errs[1], "the loser of the first-append race runs once more (§10.5 rule 8)")
 
-	var last int64
-	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT last_seq FROM chain_head WHERE chain_key = $1`, tenant).Scan(&last))
-	assert.Equal(t, int64(2), last)
+	pid := make(chan int32, 1)
+	attempts := 0
+	loser := make(chan error, 1)
+	go func() {
+		loser <- tx.RunInTx(ctx, func(ctx context.Context) error {
+			attempts++
+			if attempts == 1 {
+				dbtx, _ := postgres.TxFrom(ctx)
+				var p int32
+				if err := dbtx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&p); err != nil {
+					return err
+				}
+				pid <- p
+			}
+			_, err := log.Append(ctx, gapDraft(tenant, tenant))
+			return err
+		})
+	}()
+	var loserPID int32
+	select {
+	case loserPID = <-pid:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the loser did not start")
+	}
+	watcher := admin(t)
+	require.Eventually(t, func() bool {
+		var waiting bool
+		err := watcher.QueryRow(context.Background(),
+			`SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = $1`, loserPID).Scan(&waiting)
+		return err == nil && waiting
+	}, 30*time.Second, 5*time.Millisecond, "the loser waits on the winner's uncommitted head")
+
+	close(release)
+	for name, ch := range map[string]chan error{"winner": winner, "loser": loser} {
+		select {
+		case err := <-ch:
+			require.NoError(t, err, name)
+		case <-time.After(30 * time.Second):
+			t.Fatalf("the %s did not finish", name)
+		}
+	}
+	assert.Equal(t, 2, attempts, "the loser ran once more")
+	assert.Equal(t, int64(2), chainLastSeq(t, tenant))
 }
 
 func TestEvidenceRefusedAppendIsAFault(t *testing.T) {

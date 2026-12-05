@@ -1639,6 +1639,11 @@ BEGIN
       RAISE EXCEPTION 'chain fork or gap at chain %', NEW.chain_key USING ERRCODE = 'serialization_failure';
     END IF;
   ELSE
+    -- A first append that meets a head another transaction committed after the append read
+    -- none lost the same race, and is retried the same way.
+    IF NEW.seq = 1 AND NEW.prev_hash = repeat('0', 64) AND h.last_seq >= 1 THEN
+      RAISE EXCEPTION 'chain fork or gap at chain %', NEW.chain_key USING ERRCODE = 'serialization_failure';
+    END IF;
     IF NEW.seq <> h.last_seq + 1 OR NEW.prev_hash <> h.last_hash THEN
       RAISE EXCEPTION 'chain fork or gap at chain %', NEW.chain_key;
     END IF;
