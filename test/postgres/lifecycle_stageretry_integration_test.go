@@ -248,6 +248,39 @@ func TestStageRetryRefusedStartCancelsTheStage(t *testing.T) {
 	assert.Equal(t, 1, events)
 }
 
+func TestStageRetryRefusedServiceStartBacksOffAndEndsAtTheBound(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	stage := insertStage(t, tenant, tender, "bid_preparation", false)
+	ctx := context.Background()
+	_, err := admin(t).Exec(ctx, `UPDATE stage SET started_by_service = true WHERE id = $1`, stage)
+	require.NoError(t, err)
+	refused := &portlc.EngineError{Kind: portlc.EngineRefused, Code: "VERSION_NOT_PUBLISHED"}
+	engine := &fakeEngine{starts: map[uuid.UUID]error{stage: refused}, started: map[uuid.UUID]uuid.UUID{}}
+
+	_, err = stageRetry(t, engine).RunOnce(ctx)
+	require.NoError(t, err)
+	row := readStage(t, stage)
+	assert.Equal(t, []any{"in_progress", 1}, []any{row.state, row.attempts}, "a refusal of a start by the service is retried (§7.1.20 step 15)")
+	var later bool
+	require.NoError(t, admin(t).QueryRow(ctx,
+		`SELECT engine_next_attempt_at > clock_timestamp() + interval '5 seconds' FROM stage WHERE id = $1`, stage).Scan(&later))
+	assert.True(t, later, "the next attempt waits the backoff of step 14")
+	var failures int
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT count(*) FROM terminal_failure WHERE subject_id = $1`, stage).Scan(&failures))
+	assert.Zero(t, failures)
+
+	_, err = admin(t).Exec(ctx, `UPDATE stage SET engine_attempts = 23, engine_next_attempt_at = now() WHERE id = $1`, stage)
+	require.NoError(t, err)
+	_, err = stageRetry(t, engine).RunOnce(ctx)
+	require.NoError(t, err)
+	row = readStage(t, stage)
+	assert.Equal(t, "cancelled", row.state, "the start ends at the 24th failed attempt")
+	var attempts int
+	require.NoError(t, admin(t).QueryRow(ctx,
+		`SELECT attempts FROM terminal_failure WHERE subject_id = $1 AND operation = 'stage_start'`, stage).Scan(&attempts))
+	assert.Equal(t, 24, attempts)
+}
+
 func TestStageRetryClaimsOnlyStagesWithWork(t *testing.T) {
 	tenant, tender := acceptedTender(t)
 	idle := insertStage(t, tenant, tender, "bid_preparation", false)

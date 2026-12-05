@@ -178,7 +178,7 @@ func engineStage(r sqlcgen.Stage, err error) (lifecycle.EngineStage, error) {
 		WorkflowVersionID: r.WorkflowVersionID, InstanceID: pg.FromUUID(r.WorkflowInstanceID),
 		Wanted: lifecycle.Posture(r.EngineWanted), StartSent: r.EngineStartSentAt.Valid,
 		BaseDate: pg.FromTimestamp(r.BaseDate), BaseDateApplied: pg.FromTimestamp(r.BaseDateApplied),
-		Attempts: int(r.EngineAttempts), StartedBySubjectID: r.StartedBySubjectID, AssigneeOverrides: r.AssigneeOverrides,
+		Attempts: int(r.EngineAttempts), StartedBySubjectID: r.StartedBySubjectID, StartedByService: r.StartedByService, AssigneeOverrides: r.AssigneeOverrides,
 	}
 	if r.EngineApplied.Valid {
 		p := lifecycle.Posture(r.EngineApplied.EnginePosture)

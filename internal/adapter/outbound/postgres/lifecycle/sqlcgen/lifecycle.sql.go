@@ -862,7 +862,7 @@ func (q *Queries) GetKtiExtractionSource(ctx context.Context, arg GetKtiExtracti
 }
 
 const getStage = `-- name: GetStage :one
-SELECT id, tenant_id, tender_id, package_id, stage_type, state, workflow_id, workflow_version_id, workflow_instance_id, assignee_overrides, engine_wanted, engine_applied, engine_ended_at, engine_status, engine_status_at, engine_attempts, engine_next_attempt_at, base_date, base_date_applied, engine_start_sent_at, started_by_subject_id, started_at, ended_at, record_version, created_at, updated_at FROM stage WHERE tenant_id = $1 AND tender_id = $2 AND id = $3
+SELECT id, tenant_id, tender_id, package_id, stage_type, state, workflow_id, workflow_version_id, workflow_instance_id, assignee_overrides, engine_wanted, engine_applied, engine_ended_at, engine_status, engine_status_at, engine_attempts, engine_next_attempt_at, base_date, base_date_applied, engine_start_sent_at, started_by_subject_id, started_by_service, started_at, ended_at, record_version, created_at, updated_at FROM stage WHERE tenant_id = $1 AND tender_id = $2 AND id = $3
 `
 
 type GetStageParams struct {
@@ -896,6 +896,7 @@ func (q *Queries) GetStage(ctx context.Context, arg GetStageParams) (Stage, erro
 		&i.BaseDateApplied,
 		&i.EngineStartSentAt,
 		&i.StartedBySubjectID,
+		&i.StartedByService,
 		&i.StartedAt,
 		&i.EndedAt,
 		&i.RecordVersion,
@@ -906,7 +907,7 @@ func (q *Queries) GetStage(ctx context.Context, arg GetStageParams) (Stage, erro
 }
 
 const getStageByInstance = `-- name: GetStageByInstance :one
-SELECT id, tenant_id, tender_id, package_id, stage_type, state, workflow_id, workflow_version_id, workflow_instance_id, assignee_overrides, engine_wanted, engine_applied, engine_ended_at, engine_status, engine_status_at, engine_attempts, engine_next_attempt_at, base_date, base_date_applied, engine_start_sent_at, started_by_subject_id, started_at, ended_at, record_version, created_at, updated_at FROM stage WHERE tenant_id = $1 AND workflow_instance_id = $2
+SELECT id, tenant_id, tender_id, package_id, stage_type, state, workflow_id, workflow_version_id, workflow_instance_id, assignee_overrides, engine_wanted, engine_applied, engine_ended_at, engine_status, engine_status_at, engine_attempts, engine_next_attempt_at, base_date, base_date_applied, engine_start_sent_at, started_by_subject_id, started_by_service, started_at, ended_at, record_version, created_at, updated_at FROM stage WHERE tenant_id = $1 AND workflow_instance_id = $2
 `
 
 type GetStageByInstanceParams struct {
@@ -939,6 +940,7 @@ func (q *Queries) GetStageByInstance(ctx context.Context, arg GetStageByInstance
 		&i.BaseDateApplied,
 		&i.EngineStartSentAt,
 		&i.StartedBySubjectID,
+		&i.StartedByService,
 		&i.StartedAt,
 		&i.EndedAt,
 		&i.RecordVersion,
@@ -949,7 +951,7 @@ func (q *Queries) GetStageByInstance(ctx context.Context, arg GetStageByInstance
 }
 
 const getStageForEngineCall = `-- name: GetStageForEngineCall :one
-SELECT id, tenant_id, tender_id, package_id, stage_type, state, workflow_id, workflow_version_id, workflow_instance_id, assignee_overrides, engine_wanted, engine_applied, engine_ended_at, engine_status, engine_status_at, engine_attempts, engine_next_attempt_at, base_date, base_date_applied, engine_start_sent_at, started_by_subject_id, started_at, ended_at, record_version, created_at, updated_at FROM stage WHERE tenant_id = $1 AND id = $2
+SELECT id, tenant_id, tender_id, package_id, stage_type, state, workflow_id, workflow_version_id, workflow_instance_id, assignee_overrides, engine_wanted, engine_applied, engine_ended_at, engine_status, engine_status_at, engine_attempts, engine_next_attempt_at, base_date, base_date_applied, engine_start_sent_at, started_by_subject_id, started_by_service, started_at, ended_at, record_version, created_at, updated_at FROM stage WHERE tenant_id = $1 AND id = $2
 `
 
 type GetStageForEngineCallParams struct {
@@ -983,6 +985,7 @@ func (q *Queries) GetStageForEngineCall(ctx context.Context, arg GetStageForEngi
 		&i.BaseDateApplied,
 		&i.EngineStartSentAt,
 		&i.StartedBySubjectID,
+		&i.StartedByService,
 		&i.StartedAt,
 		&i.EndedAt,
 		&i.RecordVersion,
@@ -993,7 +996,7 @@ func (q *Queries) GetStageForEngineCall(ctx context.Context, arg GetStageForEngi
 }
 
 const getStageForUpdate = `-- name: GetStageForUpdate :one
-SELECT id, tenant_id, tender_id, package_id, stage_type, state, workflow_id, workflow_version_id, workflow_instance_id, assignee_overrides, engine_wanted, engine_applied, engine_ended_at, engine_status, engine_status_at, engine_attempts, engine_next_attempt_at, base_date, base_date_applied, engine_start_sent_at, started_by_subject_id, started_at, ended_at, record_version, created_at, updated_at FROM stage WHERE tenant_id = $1 AND id = $2 FOR UPDATE
+SELECT id, tenant_id, tender_id, package_id, stage_type, state, workflow_id, workflow_version_id, workflow_instance_id, assignee_overrides, engine_wanted, engine_applied, engine_ended_at, engine_status, engine_status_at, engine_attempts, engine_next_attempt_at, base_date, base_date_applied, engine_start_sent_at, started_by_subject_id, started_by_service, started_at, ended_at, record_version, created_at, updated_at FROM stage WHERE tenant_id = $1 AND id = $2 FOR UPDATE
 `
 
 type GetStageForUpdateParams struct {
@@ -1026,6 +1029,7 @@ func (q *Queries) GetStageForUpdate(ctx context.Context, arg GetStageForUpdatePa
 		&i.BaseDateApplied,
 		&i.EngineStartSentAt,
 		&i.StartedBySubjectID,
+		&i.StartedByService,
 		&i.StartedAt,
 		&i.EndedAt,
 		&i.RecordVersion,
@@ -1481,13 +1485,14 @@ func (q *Queries) InsertHandover(ctx context.Context, arg InsertHandoverParams) 
 
 const insertStage = `-- name: InsertStage :one
 INSERT INTO stage (id, tenant_id, tender_id, package_id, stage_type, workflow_id, workflow_version_id,
-                   assignee_overrides, started_by_subject_id, base_date, engine_wanted)
+                   assignee_overrides, started_by_subject_id, started_by_service, base_date, engine_wanted)
 SELECT $1, $2, $3, $4, $5,
        $6, $7, $8, $9,
+       $10,
        t.submission_deadline,
        CASE WHEN t.state = 'on_hold' THEN 'paused'::engine_posture ELSE 'running'::engine_posture END
 FROM tender t WHERE t.tenant_id = $2 AND t.id = $3
-RETURNING id, tenant_id, tender_id, package_id, stage_type, state, workflow_id, workflow_version_id, workflow_instance_id, assignee_overrides, engine_wanted, engine_applied, engine_ended_at, engine_status, engine_status_at, engine_attempts, engine_next_attempt_at, base_date, base_date_applied, engine_start_sent_at, started_by_subject_id, started_at, ended_at, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, package_id, stage_type, state, workflow_id, workflow_version_id, workflow_instance_id, assignee_overrides, engine_wanted, engine_applied, engine_ended_at, engine_status, engine_status_at, engine_attempts, engine_next_attempt_at, base_date, base_date_applied, engine_start_sent_at, started_by_subject_id, started_by_service, started_at, ended_at, record_version, created_at, updated_at
 `
 
 type InsertStageParams struct {
@@ -1500,6 +1505,7 @@ type InsertStageParams struct {
 	WorkflowVersionID  uuid.UUID       `db:"workflow_version_id"`
 	AssigneeOverrides  json.RawMessage `db:"assignee_overrides"`
 	StartedBySubjectID uuid.UUID       `db:"started_by_subject_id"`
+	StartedByService   bool            `db:"started_by_service"`
 }
 
 // The base date is the Tender's submission deadline as the locked Tender row holds it. A Stage the service starts on a
@@ -1515,6 +1521,7 @@ func (q *Queries) InsertStage(ctx context.Context, arg InsertStageParams) (Stage
 		arg.WorkflowVersionID,
 		arg.AssigneeOverrides,
 		arg.StartedBySubjectID,
+		arg.StartedByService,
 	)
 	var i Stage
 	err := row.Scan(
@@ -1539,6 +1546,7 @@ func (q *Queries) InsertStage(ctx context.Context, arg InsertStageParams) (Stage
 		&i.BaseDateApplied,
 		&i.EngineStartSentAt,
 		&i.StartedBySubjectID,
+		&i.StartedByService,
 		&i.StartedAt,
 		&i.EndedAt,
 		&i.RecordVersion,
@@ -2295,7 +2303,7 @@ func (q *Queries) ListStagesByInstanceIds(ctx context.Context, arg ListStagesByI
 }
 
 const listStagesForTender = `-- name: ListStagesForTender :many
-SELECT id, tenant_id, tender_id, package_id, stage_type, state, workflow_id, workflow_version_id, workflow_instance_id, assignee_overrides, engine_wanted, engine_applied, engine_ended_at, engine_status, engine_status_at, engine_attempts, engine_next_attempt_at, base_date, base_date_applied, engine_start_sent_at, started_by_subject_id, started_at, ended_at, record_version, created_at, updated_at FROM stage
+SELECT id, tenant_id, tender_id, package_id, stage_type, state, workflow_id, workflow_version_id, workflow_instance_id, assignee_overrides, engine_wanted, engine_applied, engine_ended_at, engine_status, engine_status_at, engine_attempts, engine_next_attempt_at, base_date, base_date_applied, engine_start_sent_at, started_by_subject_id, started_by_service, started_at, ended_at, record_version, created_at, updated_at FROM stage
 WHERE tenant_id = $1 AND tender_id = $2
   AND ($3::boolean IS NOT TRUE OR ended_at IS NULL)
   AND ($4::timestamptz IS NULL
@@ -2352,6 +2360,7 @@ func (q *Queries) ListStagesForTender(ctx context.Context, arg ListStagesForTend
 			&i.BaseDateApplied,
 			&i.EngineStartSentAt,
 			&i.StartedBySubjectID,
+			&i.StartedByService,
 			&i.StartedAt,
 			&i.EndedAt,
 			&i.RecordVersion,
@@ -2732,7 +2741,7 @@ func (q *Queries) MarkLapseProposed(ctx context.Context, arg MarkLapseProposedPa
 const moveStage = `-- name: MoveStage :one
 UPDATE stage SET state = $1
 WHERE tenant_id = $2 AND id = $3 AND state = $4 AND ended_at IS NULL
-RETURNING id, tenant_id, tender_id, package_id, stage_type, state, workflow_id, workflow_version_id, workflow_instance_id, assignee_overrides, engine_wanted, engine_applied, engine_ended_at, engine_status, engine_status_at, engine_attempts, engine_next_attempt_at, base_date, base_date_applied, engine_start_sent_at, started_by_subject_id, started_at, ended_at, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, package_id, stage_type, state, workflow_id, workflow_version_id, workflow_instance_id, assignee_overrides, engine_wanted, engine_applied, engine_ended_at, engine_status, engine_status_at, engine_attempts, engine_next_attempt_at, base_date, base_date_applied, engine_start_sent_at, started_by_subject_id, started_by_service, started_at, ended_at, record_version, created_at, updated_at
 `
 
 type MoveStageParams struct {
@@ -2773,6 +2782,7 @@ func (q *Queries) MoveStage(ctx context.Context, arg MoveStageParams) (Stage, er
 		&i.BaseDateApplied,
 		&i.EngineStartSentAt,
 		&i.StartedBySubjectID,
+		&i.StartedByService,
 		&i.StartedAt,
 		&i.EndedAt,
 		&i.RecordVersion,
@@ -3043,7 +3053,7 @@ func (q *Queries) RecordEngineBaseDateApplied(ctx context.Context, arg RecordEng
 const recordEngineEnded = `-- name: RecordEngineEnded :one
 UPDATE stage SET engine_ended_at = now(), engine_applied = engine_wanted
 WHERE tenant_id = $1 AND id = $2 AND workflow_instance_id IS NOT NULL AND engine_ended_at IS NULL
-RETURNING id, tenant_id, tender_id, package_id, stage_type, state, workflow_id, workflow_version_id, workflow_instance_id, assignee_overrides, engine_wanted, engine_applied, engine_ended_at, engine_status, engine_status_at, engine_attempts, engine_next_attempt_at, base_date, base_date_applied, engine_start_sent_at, started_by_subject_id, started_at, ended_at, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, package_id, stage_type, state, workflow_id, workflow_version_id, workflow_instance_id, assignee_overrides, engine_wanted, engine_applied, engine_ended_at, engine_status, engine_status_at, engine_attempts, engine_next_attempt_at, base_date, base_date_applied, engine_start_sent_at, started_by_subject_id, started_by_service, started_at, ended_at, record_version, created_at, updated_at
 `
 
 type RecordEngineEndedParams struct {
@@ -3077,6 +3087,7 @@ func (q *Queries) RecordEngineEnded(ctx context.Context, arg RecordEngineEndedPa
 		&i.BaseDateApplied,
 		&i.EngineStartSentAt,
 		&i.StartedBySubjectID,
+		&i.StartedByService,
 		&i.StartedAt,
 		&i.EndedAt,
 		&i.RecordVersion,

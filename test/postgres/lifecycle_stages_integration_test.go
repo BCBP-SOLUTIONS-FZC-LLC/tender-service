@@ -122,6 +122,17 @@ func TestStageStoreInsertsAStageWithNoOverrides(t *testing.T) {
 
 	_, err = store.InsertStage(ctx, n)
 	assert.Error(t, err, "a Stage id is used once")
+
+	byService := n
+	byService.ID, byService.StartedByService = uuid.New(), true
+	_, err = store.InsertStage(ctx, byService)
+	require.NoError(t, err)
+	loop := pglc.NewStore(tenantPool(t, postgres.RoleLoop))
+	for id, want := range map[uuid.UUID]bool{n.ID: false, byService.ID: true} {
+		st, err := loop.EngineStage(asTenant(tenant), tenant, id)
+		require.NoError(t, err)
+		assert.Equal(t, want, st.StartedByService, "the marker is stored as inserted and read back")
+	}
 }
 
 func TestStageCancellationReturnsEveryStoreAndPeerFailure(t *testing.T) {

@@ -335,6 +335,13 @@ func TestIndexesKeepTheirLLDShape(t *testing.T) {
 		"a lookup by entry type reads the entries of one type in a chain, not the whole chain")
 }
 
+func TestArtifactKeepsOnlyIndexesAQueryReads(t *testing.T) {
+	var present bool
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT to_regclass('artifact_deliverable_sealed_idx') IS NOT NULL`).Scan(&present))
+	assert.False(t, present, "no query reads the sealed artifacts of a Deliverable by seal time")
+}
+
 func TestTenderInsertIsAMoveFromNone(t *testing.T) {
 	pool := tenantPool(t, postgres.RoleApp)
 	tenant := uuid.New()
