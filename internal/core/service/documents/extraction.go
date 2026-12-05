@@ -128,6 +128,7 @@ func (x *Extractions) RunOnce(ctx context.Context) (int, error) {
 				"job": extractionJob, "tenant_id": c.TenantID.String(), "tender_id": c.TenderID.String(), "error": err.Error(),
 			})
 		}
+		port.Tick(ctx)
 	}
 	return len(claims), x.flagUnanswered(ctx)
 }

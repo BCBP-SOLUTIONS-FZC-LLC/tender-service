@@ -180,9 +180,11 @@ func TestStageRetryStartsTheStage(t *testing.T) {
 	stage := insertStage(t, tenant, tender, "bid_preparation", false)
 	engine := &fakeEngine{starts: map[uuid.UUID]error{stage: nil}, started: map[uuid.UUID]uuid.UUID{}}
 
-	n, err := stageRetry(t, engine).RunOnce(context.Background())
+	ticks := 0
+	n, err := stageRetry(t, engine).RunOnce(port.WithTick(context.Background(), func() { ticks++ }))
 	require.NoError(t, err)
 	assert.Positive(t, n)
+	assert.Equal(t, n, ticks, "the pass ticks the loop after each claimed Stage (§15.4 rule 5)")
 
 	row := readStage(t, stage)
 	require.NotNil(t, row.instance)

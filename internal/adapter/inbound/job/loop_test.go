@@ -31,6 +31,7 @@ func TestLoopRunsUntilCancelledAndTicks(t *testing.T) {
 		}
 		return 1, nil
 	}, time.Millisecond, time.Second, log)
+	l.jitter = func() time.Duration { return 0 }
 	before := l.LastTick()
 	assert.NoError(t, l.Run(ctx))
 	assert.Equal(t, "stage_retry", l.Name())
@@ -85,4 +86,59 @@ func TestHeldLoopClaimsNothingButKeepsTicking(t *testing.T) {
 
 	l.WithHold(false).once(context.Background())
 	assert.Equal(t, 1, calls, "without the hold the pass runs")
+}
+
+func TestLoopWaitsItsIntervalPlusJitterBetweenPasses(t *testing.T) {
+	log := mocks.NewMockLogger(gomock.NewController(t))
+	log.EXPECT().Debug(gomock.Any(), gomock.Any()).AnyTimes()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	passes := 0
+	l := NewLoop("extraction", func(context.Context) (int, error) { passes++; return 0, nil }, 15*time.Second, time.Hour, log)
+	jitters := []time.Duration{2 * time.Second, 700 * time.Millisecond}
+	l.jitter = func() time.Duration {
+		j := jitters[0]
+		jitters = jitters[1:]
+		return j
+	}
+	var waits []time.Duration
+	l.after = func(d time.Duration) <-chan time.Time {
+		waits = append(waits, d)
+		if len(waits) == 2 {
+			cancel()
+			return nil
+		}
+		ready := make(chan time.Time, 1)
+		ready <- time.Time{}
+		return ready
+	}
+	require.NoError(t, l.Run(ctx))
+	assert.Equal(t, []time.Duration{17 * time.Second, 15*time.Second + 700*time.Millisecond}, waits)
+	assert.Equal(t, 2, passes)
+}
+
+func TestDefaultJitterStaysWithinThreeSeconds(t *testing.T) {
+	seen := map[time.Duration]bool{}
+	for range 200 {
+		j := defaultJitter()
+		require.GreaterOrEqual(t, j, time.Duration(0))
+		require.Less(t, j, maxJitter)
+		seen[j] = true
+	}
+	assert.Greater(t, len(seen), 1, "the jitter varies between passes")
+}
+
+func TestLoopTicksAfterEachItem(t *testing.T) {
+	log := mocks.NewMockLogger(gomock.NewController(t))
+	log.EXPECT().Debug(gomock.Any(), gomock.Any()).AnyTimes()
+	var l *Loop
+	var during int64
+	l = NewLoop("document_encryption", func(ctx context.Context) (int, error) {
+		port.Tick(ctx)
+		during = l.last.Load()
+		return 1, nil
+	}, time.Hour, time.Hour, log)
+	l.last.Store(0)
+	l.once(context.Background())
+	assert.NotZero(t, during, "an item's tick reaches the loop before the pass ends")
 }

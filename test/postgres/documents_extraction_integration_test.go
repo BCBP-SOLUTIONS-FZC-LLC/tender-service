@@ -122,10 +122,12 @@ func TestExtractionRequestAndJob(t *testing.T) {
 	assert.True(t, due.Equal(replay), "a replay answers the pending due time")
 
 	claimBefore := dbNow(t)
-	n, err := job.RunOnce(ctx)
+	ticks := 0
+	n, err := job.RunOnce(port.WithTick(ctx, func() { ticks++ }))
 	require.NoError(t, err)
 	claimAfter := dbNow(t)
 	assert.Equal(t, 1, n)
+	assert.Equal(t, 1, ticks, "the pass ticks the loop after each claimed Tender (§15.4 rule 5)")
 	require.Len(t, ext.calls, 1)
 	call := ext.calls[0]
 	assert.Equal(t, "tender_kti", call.SchemaRef)

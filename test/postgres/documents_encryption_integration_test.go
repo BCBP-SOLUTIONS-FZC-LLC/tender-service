@@ -375,9 +375,11 @@ func TestEncryptionJobPassesAndRefusals(t *testing.T) {
 	x = newEncryptionFixture(t, f, 24, nil)
 	_, err = admin(t).Exec(ctx, `DELETE FROM document_version WHERE id = $1`, x.version.ID)
 	require.NoError(t, err)
-	n, err := x.job.RunOnce(ctx)
+	ticks := 0
+	n, err := x.job.RunOnce(port.WithTick(ctx, func() { ticks++ }))
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
+	assert.Equal(t, 1, ticks, "a skipped version still ticks the loop (§15.4 rule 5)")
 	assert.Zero(t, x.log.count(), "a claimed version that is gone is skipped")
 
 	x = newEncryptionFixture(t, f, 24, nil)

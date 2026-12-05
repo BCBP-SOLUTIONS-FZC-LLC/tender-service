@@ -71,6 +71,7 @@ func (e *Encryption) RunOnce(ctx context.Context) (int, error) {
 				"job": encryptionJob, "tenant_id": ref.TenantID.String(), "document_version_id": ref.VersionID.String(), "error": err.Error(),
 			})
 		}
+		port.Tick(ctx)
 	}
 	return len(refs), nil
 }

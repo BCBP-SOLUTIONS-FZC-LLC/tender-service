@@ -86,6 +86,7 @@ func (r *StageRetry) RunOnce(ctx context.Context) (int, error) {
 				"job": stageRetryJob, "tenant_id": ref.TenantID.String(), "stage_id": ref.StageID.String(), "error": err.Error(),
 			})
 		}
+		port.Tick(ctx)
 	}
 	return len(refs), nil
 }

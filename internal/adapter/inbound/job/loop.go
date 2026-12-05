@@ -3,6 +3,7 @@ package job
 
 import (
 	"context"
+	"math/rand/v2"
 	"sync/atomic"
 	"time"
 
@@ -22,10 +23,18 @@ type Loop struct {
 	metrics  port.Metrics
 	held     bool
 	last     atomic.Int64
+	jitter   func() time.Duration
+	after    func(time.Duration) <-chan time.Time
 }
 
+// maxJitter spreads the replicas' claims so they do not run in step (§15.4 rule 4).
+const maxJitter = 3 * time.Second
+
+func defaultJitter() time.Duration { return rand.N(maxJitter) }
+
 func NewLoop(name string, pass Pass, interval, budget time.Duration, log port.Logger) *Loop {
-	l := &Loop{name: name, pass: pass, interval: interval, budget: budget, log: log, metrics: port.NopMetrics{}}
+	l := &Loop{name: name, pass: pass, interval: interval, budget: budget, log: log, metrics: port.NopMetrics{},
+		jitter: defaultJitter, after: time.After}
 	l.last.Store(time.Now().UnixNano())
 	return l
 }
@@ -47,17 +56,17 @@ func (l *Loop) Name() string { return l.name }
 func (l *Loop) LastTick() time.Time { return time.Unix(0, l.last.Load()) }
 
 func (l *Loop) Run(ctx context.Context) error {
-	t := time.NewTicker(l.interval)
-	defer t.Stop()
 	for {
 		l.once(ctx)
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-t.C:
+		case <-l.after(l.interval + l.jitter()):
 		}
 	}
 }
+
+func (l *Loop) tick() { l.last.Store(time.Now().UnixNano()) }
 
 func (l *Loop) once(ctx context.Context) {
 	if l.held {
@@ -66,6 +75,7 @@ func (l *Loop) once(ctx context.Context) {
 	}
 	pctx, cancel := context.WithTimeout(ctx, l.budget)
 	defer cancel()
+	pctx = port.WithTick(pctx, l.tick)
 	start := time.Now()
 	n, err := l.pass(pctx)
 	now := time.Now()
