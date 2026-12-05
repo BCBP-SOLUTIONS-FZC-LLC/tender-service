@@ -55,11 +55,15 @@ func GinConfig(cfg *config.Config, log port.Logger) gincommon.Config {
 	}
 }
 
+// NewServer reads a whole request within 30 s: every body is at most 1 MiB of JSON. It sets no WriteTimeout, which
+// would cut off the document, artifact and Submission record downloads that stream a large object.
 func NewServer(port int, h http.Handler) *http.Server {
 	return &http.Server{
 		Addr:              ":" + strconv.Itoa(port),
 		Handler:           h,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 }
 
