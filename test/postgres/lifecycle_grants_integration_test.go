@@ -6,6 +6,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,13 +28,39 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
-// fakeACL keeps one Tender's grants in memory and answers as the Tender ACL Service does.
+// fakeACL keeps one Tender's grants in memory and answers as the Tender ACL Service does. It records who read the
+// grant list: the person of each person list, and a count of the system lists.
 type fakeACL struct {
 	grants map[uuid.UUID]lifecycle.AccessGrant
 	calls  int
+
+	mu          sync.Mutex
+	listedBy    []uuid.UUID
+	systemLists int
 }
 
-func (a *fakeACL) Grants(context.Context, uuid.UUID, uuid.UUID, int, int) ([]lifecycle.AccessGrant, bool, error) {
+func (a *fakeACL) Grants(_ context.Context, caller identity.Identity, _ uuid.UUID, _, _ int) ([]lifecycle.AccessGrant, bool, error) {
+	a.mu.Lock()
+	a.listedBy = append(a.listedBy, caller.UserID)
+	a.mu.Unlock()
+	return a.list()
+}
+
+func (a *fakeACL) SystemGrants(context.Context, uuid.UUID, uuid.UUID, int, int) ([]lifecycle.AccessGrant, bool, error) {
+	a.mu.Lock()
+	a.systemLists++
+	a.mu.Unlock()
+	return a.list()
+}
+
+// personListers answers the people who read the grant list, and the number of system lists.
+func (a *fakeACL) personListers() ([]uuid.UUID, int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.listedBy), a.systemLists
+}
+
+func (a *fakeACL) list() ([]lifecycle.AccessGrant, bool, error) {
 	var out []lifecycle.AccessGrant
 	for _, g := range a.grants {
 		out = append(out, g)
@@ -117,6 +144,12 @@ func TestAccessGrantAndRevoke(t *testing.T) {
 	_, err = svc.Revoke(ctx, id, &write.Key{Value: "r1", Fingerprint: "r1"}, tender, user)
 	require.NoError(t, err)
 	assert.Empty(t, acl.grants)
+	listers, systemLists := acl.personListers()
+	require.NotEmpty(t, listers, "the list, the duplicate check and the revoke lookup read the grant list")
+	for _, u := range listers {
+		assert.Equal(t, id.UserID, u, "the grant list is read as the acting person, whom the Tender ACL Service admits by role (§16.3)")
+	}
+	assert.Zero(t, systemLists, "a person's request never reads the grant list as the system caller")
 
 	types := map[string]int{}
 	rows, err := admin(t).Query(context.Background(), `SELECT event_type FROM outbox_events WHERE ordering_key = $1`, tender.String())

@@ -89,8 +89,8 @@ type httpACL struct {
 	refuse map[uuid.UUID]error
 }
 
-func (a *httpACL) Grants(ctx context.Context, tenantID, tenderID uuid.UUID, limit, offset int) ([]lifecycle.AccessGrant, bool, error) {
-	out, _, err := a.fakeACL.Grants(ctx, tenantID, tenderID, limit, offset)
+func (a *httpACL) Grants(ctx context.Context, caller identity.Identity, tenderID uuid.UUID, limit, offset int) ([]lifecycle.AccessGrant, bool, error) {
+	out, _, err := a.fakeACL.Grants(ctx, caller, tenderID, limit, offset)
 	return out, a.more, err
 }
 

@@ -380,11 +380,17 @@ HTTP 404
 jsonpath "$.errorCode" == "GRANT_NOT_FOUND"
 
 # The ACL lists the view grant on this Tender alone, through a mapping this
-# file adds to WireMock and removes after the revoke.
+# file adds to WireMock and removes after the revoke. The list route admits
+# the acting Tender Admin, not the system caller, so the mapping answers the
+# admin only: the list and the revoke lookup are read as that person.
 POST {{wiremock_url}}/__admin/mappings
 {
   "priority": 1,
-  "request": { "method": "GET", "urlPath": "/tender-acl/api/v1/tenants/{{tenant}}/tenders/{{tender_id}}/acl" },
+  "request": {
+    "method": "GET",
+    "urlPath": "/tender-acl/api/v1/tenants/{{tenant}}/tenders/{{tender_id}}/acl",
+    "headers": { "x-user-id": { "equalTo": "{{admin_user}}" } }
+  },
   "response": {
     "status": 200,
     "headers": { "Content-Type": "application/json" },
@@ -488,3 +494,64 @@ jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
 
 DELETE {{wiremock_url}}/__admin/mappings/{{scoped_mapping}}
 HTTP 200
+
+# A document event on the restricted Tender names the grant holders. No person
+# acts on the event, so the grant list is read on the internal list route as
+# the system caller, never on the person route.
+POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/upload-urls
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+{"files": [{"client_file_id": "sheet.pdf", "name": "sheet.pdf", "size_bytes": 9, "media_type": "application/pdf", "sha256": "9e17a1740064b46bca419f06916da2576fa030fbbb0b161afde5738acd1ccf6a"}]}
+HTTP 200
+[Captures]
+put_url: jsonpath "$.slots[0].put_url"
+upload_id: jsonpath "$.slots[0].upload_id"
+
+PUT {{put_url}}
+X-Amz-Checksum-Sha256: nhehdABktGvKQZ8GkW2iV2+gMPu7CxYa/eVzis0cz2o=
+`sheet one`
+HTTP 200
+
+POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+Idempotency-Key: {{newUuid}}
+{"documents": [{"upload_id": "{{upload_id}}", "name": "sheet.pdf", "size_bytes": 9, "media_type": "application/pdf", "sha256": "9e17a1740064b46bca419f06916da2576fa030fbbb0b161afde5738acd1ccf6a"}]}
+HTTP 201
+[Captures]
+restricted_version: jsonpath "$.versions[0].version_id"
+
+POST {{floci_url}}/000000000000/llm-document-tender-q
+[FormParams]
+Action: SendMessage
+MessageBody: {"id":"{{newUuid}}","type":"DocumentQuarantined","source":"llm-ingestion","specversion":"1.0","tenant_id":"{{tenant}}","time":"{{event_time}}","data":{"document_version_id":"{{restricted_version}}","reason":"parse_failed","stage":"parse","failure_count":1}}
+HTTP 200
+
+GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents?view=quarantined
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+[Options]
+retry: 30
+retry-interval: 1000
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 1
+jsonpath "$.items[0].version_id" == "{{restricted_version}}"
+
+POST {{wiremock_url}}/__admin/requests/count
+{"method": "GET", "urlPath": "/tender-acl/internal/tenants/{{tenant}}/tenders/{{tender_id}}/acl", "headers": {"x-user-id": {"equalTo": "iam-system"}}}
+HTTP 200
+[Asserts]
+jsonpath "$.count" == 1
+
+POST {{wiremock_url}}/__admin/requests/count
+{"method": "GET", "urlPath": "/tender-acl/api/v1/tenants/{{tenant}}/tenders/{{tender_id}}/acl", "headers": {"x-user-id": {"equalTo": "iam-system"}}}
+HTTP 200
+[Asserts]
+jsonpath "$.count" == 0

@@ -28,7 +28,7 @@ type IngestEvents struct {
 	tx         port.Transactor
 	tenders    portlc.TenderAccess
 	store      portdoc.IngestStore
-	grants     portlc.GrantAdmin
+	grants     portlc.SystemGrantList
 	evidence   port.EvidenceLog
 	outbox     port.Outbox
 	extraction portlc.ExtractionTrigger
@@ -37,7 +37,7 @@ type IngestEvents struct {
 	now        func() time.Time
 }
 
-func NewIngestEvents(tx port.Transactor, tenders portlc.TenderAccess, store portdoc.IngestStore, grants portlc.GrantAdmin,
+func NewIngestEvents(tx port.Transactor, tenders portlc.TenderAccess, store portdoc.IngestStore, grants portlc.SystemGrantList,
 	log port.EvidenceLog, out port.Outbox, extraction portlc.ExtractionTrigger, m port.Metrics, logger port.Logger,
 ) *IngestEvents {
 	return &IngestEvents{tx: tx, tenders: tenders, store: store, grants: grants, evidence: log, outbox: out, extraction: extraction,
@@ -82,7 +82,7 @@ func (s *IngestEvents) Audience(ctx context.Context, tenantID, versionID uuid.UU
 	var users []uuid.UUID
 	now := s.now()
 	for offset := 0; ; offset += grantPage {
-		page, more, err := s.grants.Grants(ctx, tenantID, t.ID, grantPage, offset)
+		page, more, err := s.grants.SystemGrants(ctx, tenantID, t.ID, grantPage, offset)
 		if err != nil {
 			return nil, err
 		}

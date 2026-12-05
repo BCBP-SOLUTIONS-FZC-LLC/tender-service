@@ -276,7 +276,7 @@ func (r *Restriction) outcomesFromList(ctx context.Context, id identity.Identity
 ) []GrantOutcome {
 	out := make([]GrantOutcome, len(retained))
 	for i, grant := range retained {
-		_, err := r.grants.find(ctx, id.TenantID, tenderID, grant.UserID)
+		_, err := r.grants.find(ctx, id, tenderID, grant.UserID)
 		out[i] = GrantOutcome{UserID: grant.UserID, Granted: err == nil}
 		if err != nil {
 			out[i].ErrorCode = errcode.InternalError.Name()

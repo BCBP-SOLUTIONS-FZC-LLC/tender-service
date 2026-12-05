@@ -540,8 +540,22 @@ func (f *e2eFakes) aclRoutes(mux *http.ServeMux) {
 			}
 			e2eWrite(w, http.StatusOK, map[string]any{"results": results})
 		}))
+	// The person list admits a Tender Admin, Tenant Admin or Tenant Owner and refuses the system caller; the internal
+	// list admits only the system caller.
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/tenders/{tender}/acl", f.locked("TENDER_ACL",
-		func(w http.ResponseWriter, _ *http.Request, _ *e2eTenantFake) {
+		func(w http.ResponseWriter, r *http.Request, _ *e2eTenantFake) {
+			if r.Header.Get("x-user-id") == "iam-system" {
+				e2eWrite(w, http.StatusForbidden, map[string]any{"errorCode": "INSUFFICIENT_ROLE"})
+				return
+			}
+			e2eWrite(w, http.StatusOK, map[string]any{"entries": []any{}, "has_more": false})
+		}))
+	mux.HandleFunc("GET /internal/tenants/{tenant}/tenders/{tender}/acl", f.locked("TENDER_ACL",
+		func(w http.ResponseWriter, r *http.Request, _ *e2eTenantFake) {
+			if r.Header.Get("x-user-id") != "iam-system" {
+				e2eWrite(w, http.StatusForbidden, map[string]any{"errorCode": "FORBIDDEN"})
+				return
+			}
 			e2eWrite(w, http.StatusOK, map[string]any{"entries": []any{}, "has_more": false})
 		}))
 }

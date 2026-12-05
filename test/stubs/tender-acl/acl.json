@@ -31,8 +31,34 @@
       }
     },
     {
-      "name": "tender-acl: the grant list is empty",
-      "request": { "method": "GET", "urlPathPattern": "/tender-acl/api/v1/tenants/[0-9a-f-]{36}/tenders/[0-9a-f-]{36}/acl" },
+      "name": "tender-acl: the grant list is empty for the acting person",
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/tender-acl/api/v1/tenants/[0-9a-f-]{36}/tenders/[0-9a-f-]{36}/acl",
+        "headers": { "x-user-id": { "doesNotMatch": "iam-system" } }
+      },
+      "response": { "status": 200, "headers": { "Content-Type": "application/json" }, "jsonBody": { "entries": [], "has_more": false } }
+    },
+    {
+      "name": "tender-acl: the person grant list refuses the system caller",
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/tender-acl/api/v1/tenants/[0-9a-f-]{36}/tenders/[0-9a-f-]{36}/acl",
+        "headers": { "x-user-id": { "equalTo": "iam-system" } }
+      },
+      "response": {
+        "status": 403,
+        "headers": { "Content-Type": "application/problem+json" },
+        "jsonBody": { "type": "about:blank", "title": "Forbidden", "status": 403, "errorCode": "INSUFFICIENT_ROLE" }
+      }
+    },
+    {
+      "name": "tender-acl: the system grant list is empty",
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/tender-acl/internal/tenants/[0-9a-f-]{36}/tenders/[0-9a-f-]{36}/acl",
+        "headers": { "x-user-id": { "equalTo": "iam-system" } }
+      },
       "response": { "status": 200, "headers": { "Content-Type": "application/json" }, "jsonBody": { "entries": [], "has_more": false } }
     },
     {

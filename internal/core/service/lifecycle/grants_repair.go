@@ -116,7 +116,7 @@ func (s *Grants) release(ctx context.Context, row port.StaleRow) (port.StaleOutc
 // repairGrant runs the second transaction of a grant the Tender ACL Service holds at the requested level, and releases
 // the row of one it does not hold (§7.1.29).
 func (s *Grants) repairGrant(ctx context.Context, row port.StaleRow, rec *idempotency.Record, req grantRequest) (port.StaleOutcome, error) {
-	held, err := s.find(ctx, row.TenantID, req.TenderID, req.UserID)
+	held, err := s.find(ctx, req.Actor.identity(row.TenantID), req.TenderID, req.UserID)
 	switch {
 	case notFoundGrant(err), err == nil && held.Level != access.ParseLevel(req.Level):
 		if req.Kind == kindRetained {
@@ -171,7 +171,7 @@ func (s *Grants) repairRetainedAbsent(ctx context.Context, row port.StaleRow, re
 // repairRevoke runs the second transaction of a revoke whose grant is gone from the Tender ACL Service, and releases the
 // row of one still held. The holder's open steps are read now, as the request read them before its call (§7.1.29).
 func (s *Grants) repairRevoke(ctx context.Context, row port.StaleRow, rec *idempotency.Record, req grantRequest) (port.StaleOutcome, error) {
-	_, err := s.find(ctx, row.TenantID, req.TenderID, req.UserID)
+	_, err := s.find(ctx, req.Actor.identity(row.TenantID), req.TenderID, req.UserID)
 	switch {
 	case err == nil:
 		return s.release(ctx, row)

@@ -59,9 +59,9 @@ func (mr *MockGrantAdminMockRecorder) Grant(ctx, caller, tenderID, g any) *gomoc
 }
 
 // Grants mocks base method.
-func (m *MockGrantAdmin) Grants(ctx context.Context, tenantID, tenderID uuid.UUID, limit, offset int) ([]lifecycle.AccessGrant, bool, error) {
+func (m *MockGrantAdmin) Grants(ctx context.Context, caller identity.Identity, tenderID uuid.UUID, limit, offset int) ([]lifecycle.AccessGrant, bool, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Grants", ctx, tenantID, tenderID, limit, offset)
+	ret := m.ctrl.Call(m, "Grants", ctx, caller, tenderID, limit, offset)
 	ret0, _ := ret[0].([]lifecycle.AccessGrant)
 	ret1, _ := ret[1].(bool)
 	ret2, _ := ret[2].(error)
@@ -69,9 +69,9 @@ func (m *MockGrantAdmin) Grants(ctx context.Context, tenantID, tenderID uuid.UUI
 }
 
 // Grants indicates an expected call of Grants.
-func (mr *MockGrantAdminMockRecorder) Grants(ctx, tenantID, tenderID, limit, offset any) *gomock.Call {
+func (mr *MockGrantAdminMockRecorder) Grants(ctx, caller, tenderID, limit, offset any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Grants", reflect.TypeOf((*MockGrantAdmin)(nil).Grants), ctx, tenantID, tenderID, limit, offset)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Grants", reflect.TypeOf((*MockGrantAdmin)(nil).Grants), ctx, caller, tenderID, limit, offset)
 }
 
 // Revoke mocks base method.
@@ -86,4 +86,44 @@ func (m *MockGrantAdmin) Revoke(ctx context.Context, caller identity.Identity, t
 func (mr *MockGrantAdminMockRecorder) Revoke(ctx, caller, tenderID, userID, version any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Revoke", reflect.TypeOf((*MockGrantAdmin)(nil).Revoke), ctx, caller, tenderID, userID, version)
+}
+
+// MockSystemGrantList is a mock of SystemGrantList interface.
+type MockSystemGrantList struct {
+	ctrl     *gomock.Controller
+	recorder *MockSystemGrantListMockRecorder
+	isgomock struct{}
+}
+
+// MockSystemGrantListMockRecorder is the mock recorder for MockSystemGrantList.
+type MockSystemGrantListMockRecorder struct {
+	mock *MockSystemGrantList
+}
+
+// NewMockSystemGrantList creates a new mock instance.
+func NewMockSystemGrantList(ctrl *gomock.Controller) *MockSystemGrantList {
+	mock := &MockSystemGrantList{ctrl: ctrl}
+	mock.recorder = &MockSystemGrantListMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockSystemGrantList) EXPECT() *MockSystemGrantListMockRecorder {
+	return m.recorder
+}
+
+// SystemGrants mocks base method.
+func (m *MockSystemGrantList) SystemGrants(ctx context.Context, tenantID, tenderID uuid.UUID, limit, offset int) ([]lifecycle.AccessGrant, bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SystemGrants", ctx, tenantID, tenderID, limit, offset)
+	ret0, _ := ret[0].([]lifecycle.AccessGrant)
+	ret1, _ := ret[1].(bool)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// SystemGrants indicates an expected call of SystemGrants.
+func (mr *MockSystemGrantListMockRecorder) SystemGrants(ctx, tenantID, tenderID, limit, offset any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SystemGrants", reflect.TypeOf((*MockSystemGrantList)(nil).SystemGrants), ctx, tenantID, tenderID, limit, offset)
 }
