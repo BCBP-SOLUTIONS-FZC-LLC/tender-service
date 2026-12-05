@@ -33,19 +33,47 @@ func NewStageTriggers(tx port.Transactor, store portlc.Store, profiles port.Prof
 
 // DocumentRole enqueues TenderStageTriggerMet for each stage type the role triggers and the Tender holds no Stage of.
 func (s *StageTriggers) DocumentRole(ctx context.Context, tenantID, tenderID, versionID uuid.UUID, role string) {
-	if err := s.documentRole(ctx, tenantID, tenderID, versionID, role); err != nil {
+	s.check(ctx, tenantID, tenderID, versionID, profile.TriggerDocumentRole, func(p profile.Profile) []string {
+		return p.StageTypesTriggeredByRole(role)
+	})
+}
+
+// KeyFields enqueues TenderStageTriggerMet for each stage type a found field of the Key Tender Information version
+// triggers and the Tender holds no Stage of.
+func (s *StageTriggers) KeyFields(ctx context.Context, tenantID, tenderID, versionID uuid.UUID, found []portlc.KeyFieldValue) {
+	s.check(ctx, tenantID, tenderID, versionID, profile.TriggerKeyField, func(p profile.Profile) []string {
+		var types []string
+		for _, f := range found {
+			types = append(types, p.StageTypesTriggeredByField(f.Key, f.Value)...)
+		}
+		slices.Sort(types)
+		return slices.Compact(types)
+	})
+}
+
+// Decision enqueues TenderStageTriggerMet for each stage type the kind of a sealed decision triggers and the Tender holds
+// no Stage of.
+func (s *StageTriggers) Decision(ctx context.Context, tenantID, tenderID, decisionID uuid.UUID, kind string) {
+	s.check(ctx, tenantID, tenderID, decisionID, profile.TriggerDecision, func(p profile.Profile) []string {
+		return p.StageTypesTriggeredByDecision(kind)
+	})
+}
+
+// check enqueues the notice of each stage type the fact meets and the Tender holds no Stage of, logging a failure.
+func (s *StageTriggers) check(ctx context.Context, tenantID, tenderID, factID uuid.UUID, kind string, pick func(profile.Profile) []string) {
+	if err := s.enqueue(ctx, tenantID, tenderID, factID, kind, pick); err != nil {
 		s.log.Error("stage trigger check failed", map[string]any{
-			"tenant_id": tenantID.String(), "tender_id": tenderID.String(), "fact_id": versionID.String(), "error": err.Error(),
+			"tenant_id": tenantID.String(), "tender_id": tenderID.String(), "fact_id": factID.String(), "trigger_kind": kind, "error": err.Error(),
 		})
 	}
 }
 
-func (s *StageTriggers) documentRole(ctx context.Context, tenantID, tenderID, versionID uuid.UUID, role string) error {
+func (s *StageTriggers) enqueue(ctx context.Context, tenantID, tenderID, factID uuid.UUID, kind string, pick func(profile.Profile) []string) error {
 	prof, err := s.profiles.Latest(ctx, tenantID)
 	if err != nil {
 		return err
 	}
-	types := prof.StageTypesTriggeredByRole(role)
+	types := pick(prof)
 	if len(types) == 0 {
 		return nil
 	}
@@ -65,9 +93,9 @@ func (s *StageTriggers) documentRole(ctx context.Context, tenantID, tenderID, ve
 			if slices.ContainsFunc(held, func(st lifecycle.Stage) bool { return st.Type == stageType }) {
 				continue
 			}
-			_, err := s.outbox.EnqueueOnce(ctx, lifecycle.StageTriggerEnvelopeID(tenderID, stageType, versionID), port.Event{
+			_, err := s.outbox.EnqueueOnce(ctx, lifecycle.StageTriggerEnvelopeID(tenderID, stageType, factID), port.Event{
 				Type: lifecycle.EventStageTriggerMet, TenantID: tenantID, OrderingKey: tenderID, Subject: tenderID.String(),
-				Payload: lifecycle.StageTriggerPayload(tenderID, stageType, profile.TriggerDocumentRole, versionID),
+				Payload: lifecycle.StageTriggerPayload(tenderID, stageType, kind, factID),
 			})
 			if err != nil {
 				return err

@@ -47,6 +47,8 @@ type PreparedCompletion struct {
 	dependent bool
 	// gapOnMissing are the schema's fields whose missing evidence raises a gap (§7.2.14 step 10).
 	gapOnMissing map[string]bool
+	// recorded is true when Apply inserted the version, so that the stage trigger check runs for it after the commit.
+	recorded bool
 }
 
 // Completions records a finished extraction as the next Key Tender Information version (§7.2.14).
@@ -65,6 +67,13 @@ type Completions struct {
 	now      func() time.Time
 	// dependents is the Authoring module's key-field dependence; nil flags no key-field change.
 	dependents portdoc.KeyDependents
+	triggers   portlc.StageTriggers
+}
+
+// WithStageTriggers names the stage trigger check, run after a version is recorded (§7.1.34).
+func (c *Completions) WithStageTriggers(t portlc.StageTriggers) *Completions {
+	c.triggers = t
+	return c
 }
 
 // WithDependents names the Authoring module that reports Sections written against a Key Tender Information version.
@@ -204,6 +213,7 @@ func (c *Completions) Apply(ctx context.Context, p *PreparedCompletion, recipien
 	if p == nil {
 		return nil
 	}
+	p.recorded = false
 	t, err := c.tenders.Lock(ctx, p.version.TenantID, p.tenderID)
 	if isNotFound(err) {
 		c.metrics.InboundUnmatched("ExtractionCompleted")
@@ -228,6 +238,7 @@ func (c *Completions) Apply(ctx context.Context, p *PreparedCompletion, recipien
 	if err != nil || !inserted {
 		return err
 	}
+	p.recorded = true
 	entry, err := c.evidence.Append(ctx, evidence.Draft{
 		ID: uuid.Must(uuid.NewV7()), TenantID: t.TenantID, ChainKey: t.ID, OccurredAt: c.now(), EntryType: documents.EntryKeyExtracted,
 		Actor: evidence.JobActor(completionConsumer), Payload: documents.ExtractedFacts(v, p.info),
@@ -270,6 +281,20 @@ func (c *Completions) Apply(ctx context.Context, p *PreparedCompletion, recipien
 		c.metrics.ExtractionOutcome(outcome, n)
 	}
 	return c.outbox.Enqueue(ctx, c.announcement(v, p, recipients))
+}
+
+// AfterApply runs the stage trigger check for the version Apply recorded, once its transaction has committed (§7.1.34).
+func (c *Completions) AfterApply(ctx context.Context, p *PreparedCompletion) {
+	if p == nil || !p.recorded || c.triggers == nil {
+		return
+	}
+	var found []portlc.KeyFieldValue
+	for _, f := range p.info.Fields {
+		if f.Outcome == documents.OutcomeFound {
+			found = append(found, portlc.KeyFieldValue{Key: f.Key, Value: f.Interpretation["value"]})
+		}
+	}
+	c.triggers.KeyFields(ctx, p.version.TenantID, p.tenderID, p.version.ID, found)
 }
 
 func (c *Completions) announcement(v documents.KeyVersion, p *PreparedCompletion, recipients json.RawMessage) port.Event {

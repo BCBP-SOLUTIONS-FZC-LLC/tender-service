@@ -58,6 +58,7 @@ func stages(pool *pgcommon.Pool, lcStore *pglc.Store, m port.Metrics) *svcauth.S
 func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, m port.Metrics, log port.Logger) moduleHandlers {
 	lcStore := pglc.NewStore(pool)
 	trigger := svclc.NewExtractionTrigger(lcStore, extraction.Entitlements(cfg, cache), cfg.Rules.ExtractionCoalesceWindow)
+	stageTriggers := svclc.NewStageTriggers(postgres.NewTransactor(pool), lcStore, extraction.Profiles(cfg, cache), postgres.NewOutbox(), log)
 	gen, acl := cfg.Peers["LLM_GENERATION"], cfg.Peers["TENDER_ACL"]
 	grants := tenderacl.New(peer.New("tender_acl", acl.BaseURL, nil), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE"))
 	ingest := svcdoc.NewIngestEvents(postgres.NewTransactor(pool), svclc.NewLockGate(lcStore), pgdoc.NewStore(pool), grants,
@@ -82,8 +83,8 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 		Failures:   svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), "authoring"),
 		Artifacts:  svcseal.NewArtifacts(pgseal.NewStore(pool), nil, nil, pgevidence.NewLog().WithMetrics(m)),
 	})
-	ingest.WithAuthoring(authoring).WithStageTriggers(
-		svclc.NewStageTriggers(postgres.NewTransactor(pool), lcStore, extraction.Profiles(cfg, cache), postgres.NewOutbox(), log))
+	ingest.WithAuthoring(authoring).WithStageTriggers(stageTriggers)
+	completions.WithStageTriggers(stageTriggers)
 	return moduleHandlers{
 		"wf_workflow":  consumer.Merge(consumer.WorkflowHandlers(workflow), consumer.AuthoringWorkflowHandlers(authoring), wfChecks),
 		"membership":   consumer.Merge(consumer.MembershipHandlers(), consumer.AuthoringMembershipHandlers(authoring), memberChecks),

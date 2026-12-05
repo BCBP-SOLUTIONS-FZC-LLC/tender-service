@@ -226,6 +226,34 @@ func TestBidDecisionSealsAndActivatesTheTender(t *testing.T) {
 	assert.Equal(t, "DECISION_NOT_ALLOWED_IN_STATE", codeName(t, err), "an Active Tender takes no bid decision")
 }
 
+// decisionTriggerProfile names the stage type a sealed bid decision triggers.
+const decisionTriggerProfile = `{"version":"7","intake_flow":{"stage_types":{"post_bid_award":{"trigger":{"kind":"decision","value":"bid"}}}}}`
+
+func TestDecisionSealedAtCreationRunsTheStageTriggerCheck(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	e.svc.WithStageTriggers(stageTriggersOf(t, decisionTriggerProfile))
+
+	got, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NoError(t, err)
+	assert.Equal(t, []triggerNotice{{"post_bid_award", "decision", got.ID.String()}}, triggerNotices(t, e.tender),
+		"a decision sealed at creation names the stage type its kind triggers (§7.1.34 step 2)")
+
+	_, replayed, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NoError(t, err)
+	assert.True(t, replayed)
+	assert.Len(t, triggerNotices(t, e.tender), 1, "a replay checks nothing")
+}
+
+func TestDecisionAwaitingApprovalRunsNoStageTriggerCheck(t *testing.T) {
+	e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`)
+	e.svc.WithStageTriggers(stageTriggersOf(t, decisionTriggerProfile))
+
+	got, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NoError(t, err)
+	require.Equal(t, sealing.DecisionAwaiting, got.State)
+	assert.Empty(t, triggerNotices(t, e.tender), "a decision that waits for approval is not sealed")
+}
+
 // subMicrosecond is an instant whose nanoseconds the database cannot keep.
 var subMicrosecond = time.Date(2026, 6, 1, 12, 0, 0, 123456789, time.UTC)
 

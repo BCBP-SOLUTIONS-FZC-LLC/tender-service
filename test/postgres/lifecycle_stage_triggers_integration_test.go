@@ -29,9 +29,18 @@ const triggerProfile = `{"version":"7","taxonomy":{"document_roles":["bill_of_qu
 		"prequalification":{"trigger":{"kind":"document_role","value":"bill_of_quantities"}},
 		"tender_strategy":{"trigger":{"kind":"key_field","value":"drawings"}}}}}`
 
-func stageTriggers(t *testing.T) *svclc.StageTriggers {
+// factTriggerProfile has a key-field trigger with no condition, one that needs a value, and two decision triggers.
+const factTriggerProfile = `{"version":"7","intake_flow":{"stage_types":{
+	"expression_of_interest":{"trigger":{"kind":"key_field","value":"bid_bond"}},
+	"prequalification":{"trigger":{"kind":"key_field","value":"bid_bond","condition":{"equals":"required"}}},
+	"bid_no_bid":{"trigger":{"kind":"decision","value":"bid"}},
+	"bid_preparation":{"trigger":{"kind":"decision","value":"strategy_approval"}}}}}`
+
+func stageTriggers(t *testing.T) *svclc.StageTriggers { return stageTriggersOf(t, triggerProfile) }
+
+func stageTriggersOf(t *testing.T, body string) *svclc.StageTriggers {
 	t.Helper()
-	prof, err := profile.Parse([]byte(triggerProfile))
+	prof, err := profile.Parse([]byte(body))
 	require.NoError(t, err)
 	pool := tenantPool(t, postgres.RoleApp)
 	return svclc.NewStageTriggers(postgres.NewTransactor(pool), pglc.NewStore(pool), fixedProfile{prof}, postgres.NewOutbox(), nopLog{})
@@ -82,6 +91,81 @@ func TestStageTriggerCheckNamesEachStageTypeTheRoleTriggers(t *testing.T) {
 	trig.DocumentRole(ctx, tenant, tender, uuid.New(), "addendum")
 	trig.DocumentRole(ctx, tenant, tender, uuid.New(), "")
 	assert.Len(t, triggerNotices(t, tender), 4, "a role no stage type names, and no role, name nothing")
+}
+
+func TestStageTriggerCheckNamesEachStageTypeTheFoundFieldsTrigger(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	trig := stageTriggersOf(t, factTriggerProfile)
+	ctx := asTenant(tenant)
+	fact := uuid.New()
+
+	trig.KeyFields(ctx, tenant, tender, fact, []portlc.KeyFieldValue{{Key: "bid_bond", Value: "2%"}, {Key: "closing_date", Value: "2027-01-15"}})
+	assert.Equal(t, []triggerNotice{{"expression_of_interest", "key_field", fact.String()}}, triggerNotices(t, tender),
+		"a found field meets a trigger with no condition; a condition that wants another value is not met (§7.1.34 step 3)")
+
+	required := uuid.New()
+	trig.KeyFields(ctx, tenant, tender, required, []portlc.KeyFieldValue{{Key: "bid_bond", Value: "required"}})
+	assert.ElementsMatch(t, []triggerNotice{
+		{"expression_of_interest", "key_field", fact.String()}, {"expression_of_interest", "key_field", required.String()},
+		{"prequalification", "key_field", required.String()},
+	}, triggerNotices(t, tender), "the value the condition names meets it, and another version is a fact of its own")
+
+	trig.KeyFields(ctx, tenant, tender, required, []portlc.KeyFieldValue{{Key: "bid_bond", Value: "required"}})
+	trig.KeyFields(ctx, tenant, tender, uuid.New(), []portlc.KeyFieldValue{{Key: "closing_date", Value: "required"}})
+	trig.KeyFields(ctx, tenant, tender, uuid.New(), nil)
+	assert.Len(t, triggerNotices(t, tender), 3, "a repeated version, a field no stage type names, and no found field enqueue nothing (§7.1.34 step 4)")
+}
+
+func TestStageTriggerCheckNamesEachStageTypeTheSealedDecisionTriggers(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	trig := stageTriggersOf(t, factTriggerProfile)
+	ctx := asTenant(tenant)
+	fact := uuid.New()
+
+	trig.Decision(ctx, tenant, tender, fact, "bid")
+	assert.Equal(t, []triggerNotice{{"bid_no_bid", "decision", fact.String()}}, triggerNotices(t, tender), "the kind the trigger names, no other")
+	trig.Decision(ctx, tenant, tender, fact, "bid")
+	trig.Decision(ctx, tenant, tender, uuid.New(), "price")
+	trig.Decision(ctx, tenant, tender, uuid.New(), "")
+	assert.Len(t, triggerNotices(t, tender), 1, "a repeated decision and a kind no stage type names enqueue nothing")
+}
+
+func TestStageTriggerCheckHoldsEveryKindBackForAStageTheTenderHolds(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	insertStage(t, tenant, tender, "expression_of_interest", false)
+	ended := insertStage(t, tenant, tender, "bid_no_bid", false)
+	_, err := admin(t).Exec(context.Background(), `UPDATE stage SET state = 'cancelled', engine_wanted = 'cancelled', engine_applied = 'cancelled' WHERE id = $1`, ended)
+	require.NoError(t, err)
+	trig := stageTriggersOf(t, factTriggerProfile)
+	ctx := asTenant(tenant)
+	fact := uuid.New()
+
+	trig.KeyFields(ctx, tenant, tender, fact, []portlc.KeyFieldValue{{Key: "bid_bond", Value: "required"}})
+	trig.Decision(ctx, tenant, tender, fact, "bid")
+	assert.Equal(t, []triggerNotice{{"prequalification", "key_field", fact.String()}}, triggerNotices(t, tender),
+		"a live Stage and an ended Stage of the type each stop the notice")
+}
+
+func TestStageTriggerCheckGivesNoNoticeOfAnyKindToAReceivedOnHoldOrClosedTender(t *testing.T) {
+	db := admin(t)
+	tenant := uuid.New()
+	closed := seedTender(t, db, tenant, "assessing", nil)
+	closeTender(t, closed)
+	cases := map[string]uuid.UUID{
+		"received": seedTender(t, db, tenant, "received", nil),
+		"on hold":  seedTender(t, db, tenant, "on_hold", nil),
+		"closed":   closed,
+	}
+	trig := stageTriggersOf(t, factTriggerProfile)
+	for name, tender := range cases {
+		trig.KeyFields(asTenant(tenant), tenant, tender, uuid.New(), []portlc.KeyFieldValue{{Key: "bid_bond", Value: "required"}})
+		trig.Decision(asTenant(tenant), tenant, tender, uuid.New(), "bid")
+		assert.Empty(t, triggerNotices(t, tender), name)
+	}
+	live := seedTender(t, db, tenant, "submitted", nil)
+	trig.KeyFields(asTenant(tenant), tenant, live, uuid.New(), []portlc.KeyFieldValue{{Key: "bid_bond", Value: "required"}})
+	trig.Decision(asTenant(tenant), tenant, live, uuid.New(), "bid")
+	assert.Len(t, triggerNotices(t, live), 3, "a Submitted Tender takes the notices (§7.1.34 step 5)")
 }
 
 func TestStageTriggerCheckSkipsAStageTypeTheTenderHolds(t *testing.T) {

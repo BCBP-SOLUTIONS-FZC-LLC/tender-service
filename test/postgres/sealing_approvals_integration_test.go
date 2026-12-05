@@ -96,6 +96,25 @@ func TestTheLastApprovalSealsTheDecision(t *testing.T) {
 	assert.Equal(t, "DECISION_NOT_AWAITING_APPROVAL", codeName(t, err))
 }
 
+func TestTheLastApprovalRunsTheStageTriggerCheck(t *testing.T) {
+	e, d := twoSlotBid(t)
+	e.svc.WithStageTriggers(stageTriggersOf(t, decisionTriggerProfile))
+
+	_, err := e.approve(e.approver(nil, identity.LevelApprover), "a1", d, nil)
+	require.NoError(t, err)
+	assert.Empty(t, triggerNotices(t, e.tender), "an approval that leaves a slot open seals nothing")
+
+	board := e.approver([]string{"board"}, identity.LevelNone)
+	_, err = e.approve(board, "a2", d, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []triggerNotice{{"post_bid_award", "decision", d.ID.String()}}, triggerNotices(t, e.tender),
+		"the approval that seals the decision runs the check for its kind (§7.1.34 step 2)")
+
+	_, err = e.approve(board, "a2", d, nil)
+	require.NoError(t, err)
+	assert.Len(t, triggerNotices(t, e.tender), 1, "a replay of the sealing approval checks nothing")
+}
+
 func TestSealedApprovalRebuildsFromItsRow(t *testing.T) {
 	e, d := twoSlotBid(t)
 	e.svc.WithClock(func() time.Time { return subMicrosecond })
