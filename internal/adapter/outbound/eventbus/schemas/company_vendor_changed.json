@@ -1,0 +1,63 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CompanyVendorChangedPayload",
+  "type": "object",
+  "required": [
+    "vendor_id",
+    "record_version",
+    "restore_epoch",
+    "name",
+    "client_approvals",
+    "prequalification_document_ids"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "vendor_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "record_version": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "restore_epoch": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "name": {
+      "type": "string"
+    },
+    "client_approvals": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "enum": [
+          "approved",
+          "not_approved",
+          "pending_prequalification"
+        ]
+      }
+    },
+    "prequalified_until": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date"
+    },
+    "prequalification_document_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "uuid"
+      }
+    },
+    "archived_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    }
+  }
+}

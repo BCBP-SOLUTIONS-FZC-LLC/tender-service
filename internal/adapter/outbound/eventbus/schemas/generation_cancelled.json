@@ -1,0 +1,21 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "GenerationCancelledPayload",
+  "type": "object",
+  "required": [
+    "generation_id"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "generation_id": {
+      "type": "string"
+    },
+    "tender_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    }
+  }
+}

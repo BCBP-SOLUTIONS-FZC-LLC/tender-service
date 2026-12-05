@@ -10,6 +10,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - A replayed review outcome answers the first answer's outcomes and step action.
 - A request body that cannot be read answers `400 VALIDATION_FAILED`, not a bare 500.
 - Discarding a clarification another row names answers `CLARIFICATION_NOT_DISCARDABLE` (the restrict violation, SQLSTATE 23001, is recognised).
+- The service builds with Go 1.27.4, which carries the standard library security fixes govulncheck reports for 1.27.0.
+- Every event message in `api/asyncapi.yaml` has its own open payload schema, and the generated event schemas are committed under `internal/adapter/outbound/eventbus/schemas` (`make extract-schemas`), so schema validation passes.
 
 ### Added
 

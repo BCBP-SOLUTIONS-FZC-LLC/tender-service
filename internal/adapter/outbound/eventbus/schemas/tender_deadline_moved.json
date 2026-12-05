@@ -1,0 +1,58 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderDeadlineMovedPayload",
+  "type": "object",
+  "required": [
+    "tender_id",
+    "deadline_kind",
+    "source",
+    "new_at",
+    "occurred_at"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "deadline_kind": {
+      "type": "string",
+      "enum": [
+        "submission_deadline",
+        "offer_validity",
+        "clarification_deadline",
+        "security_validity"
+      ]
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "addendum_confirmation",
+        "person_correction",
+        "validity_extension",
+        "revised_offer",
+        "security_amendment"
+      ]
+    },
+    "subject_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "caused_by_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "previous_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "new_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

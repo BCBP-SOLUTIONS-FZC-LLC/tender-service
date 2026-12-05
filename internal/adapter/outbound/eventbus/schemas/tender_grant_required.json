@@ -1,0 +1,40 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderGrantRequiredPayload",
+  "type": "object",
+  "required": [
+    "tender_id",
+    "stage_id",
+    "step_id",
+    "user_id",
+    "reason"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "stage_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "step_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "user_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "reason": {
+      "type": "string",
+      "enum": [
+        "restricted_without_grant",
+        "grant_revoked",
+        "reassigned_without_grant",
+        "membership_revoked"
+      ]
+    }
+  }
+}

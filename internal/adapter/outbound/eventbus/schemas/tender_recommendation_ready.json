@@ -1,0 +1,46 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderRecommendationReadyPayload",
+  "type": "object",
+  "required": [
+    "tender_id",
+    "risk_profile_id",
+    "version_no",
+    "kti_version_id",
+    "rule_version",
+    "score",
+    "recommend_bid",
+    "occurred_at"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "risk_profile_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "version_no": {
+      "type": "integer"
+    },
+    "kti_version_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "rule_version": {
+      "type": "string"
+    },
+    "score": {
+      "type": "number"
+    },
+    "recommend_bid": {
+      "type": "boolean"
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

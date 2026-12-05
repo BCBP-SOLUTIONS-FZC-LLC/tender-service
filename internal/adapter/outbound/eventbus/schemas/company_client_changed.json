@@ -1,0 +1,51 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CompanyClientChangedPayload",
+  "type": "object",
+  "required": [
+    "client_id",
+    "record_version",
+    "restore_epoch",
+    "name",
+    "kind"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "client_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "record_version": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "restore_epoch": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "name": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "owner",
+        "consultant"
+      ]
+    },
+    "packaging_rules": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": true
+    },
+    "archived_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    }
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderClarificationAnsweredPayload",
+  "type": "object",
+  "required": [
+    "tender_id",
+    "clarification_id",
+    "round",
+    "confidential",
+    "occurred_at"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "clarification_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "round": {
+      "type": "integer"
+    },
+    "package_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "vendor_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "impact": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "price",
+        "programme",
+        "scope",
+        "none"
+      ]
+    },
+    "confidential": {
+      "type": "boolean"
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

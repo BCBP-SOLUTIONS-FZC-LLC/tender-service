@@ -1,0 +1,44 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "WorkflowInstanceForceRoutedPayload",
+  "type": "object",
+  "required": [
+    "workflow_instance_id",
+    "subject_id",
+    "direction"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "workflow_instance_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "subject_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "business_key": {
+      "type": "string"
+    },
+    "direction": {
+      "type": "string",
+      "enum": [
+        "forward",
+        "back"
+      ]
+    },
+    "from_node_keys": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "to_node_key": {
+      "type": "string"
+    },
+    "actor_user_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  }
+}

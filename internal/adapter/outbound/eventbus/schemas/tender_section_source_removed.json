@@ -1,0 +1,61 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderSectionSourceRemovedPayload",
+  "type": "object",
+  "required": [
+    "chain_seq",
+    "tender_id",
+    "deliverable_id",
+    "section_id",
+    "content_version_id",
+    "document_version_id",
+    "cause",
+    "recipients",
+    "occurred_at"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "chain_seq": {
+      "type": "integer",
+      "format": "int64",
+      "minimum": 1
+    },
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "deliverable_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "section_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "content_version_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "document_version_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "cause": {
+      "type": "string",
+      "enum": [
+        "deleted",
+        "moved"
+      ]
+    },
+    "recipients": {
+      "type": "array",
+      "items": {
+        "$ref": "#/components/schemas/Recipient"
+      }
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

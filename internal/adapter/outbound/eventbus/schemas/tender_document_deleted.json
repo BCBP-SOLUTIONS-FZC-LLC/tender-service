@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderDocumentDeletedPayload",
+  "type": "object",
+  "required": [
+    "tender_id",
+    "document_id",
+    "document_version_id",
+    "deleted_reason"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "document_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "document_version_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "deleted_reason": {
+      "type": "string",
+      "enum": [
+        "person",
+        "moved",
+        "handover_rejected",
+        "handover_expired"
+      ]
+    }
+  }
+}

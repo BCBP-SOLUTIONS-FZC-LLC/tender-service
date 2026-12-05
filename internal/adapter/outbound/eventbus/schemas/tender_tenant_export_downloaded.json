@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderTenantExportDownloadedPayload",
+  "type": "object",
+  "required": [
+    "export_id",
+    "part_name",
+    "channel"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "export_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "part_name": {
+      "type": "string"
+    },
+    "channel": {
+      "type": "string",
+      "enum": [
+        "interface",
+        "emailed_link"
+      ]
+    }
+  }
+}

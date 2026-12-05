@@ -1,0 +1,124 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderOutcomeRecordedPayload",
+  "type": "object",
+  "required": [
+    "tender_id",
+    "outcome_id",
+    "final_state",
+    "closed_on",
+    "competitors",
+    "restricted",
+    "record_version",
+    "chain_seq",
+    "occurred_at"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "outcome_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "client_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "sector": {
+      "type": "string"
+    },
+    "region": {
+      "type": "string"
+    },
+    "final_state": {
+      "type": "string",
+      "enum": [
+        "rejected",
+        "declined",
+        "won",
+        "contracted",
+        "lost",
+        "lapsed",
+        "withdrawn"
+      ]
+    },
+    "submitted_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "closed_on": {
+      "type": "string",
+      "format": "date"
+    },
+    "reason_category": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "estimated_value": {
+      "type": "string",
+      "pattern": "^-?[0-9]{1,16}(\\.[0-9]{1,2})?$"
+    },
+    "awarded_value": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^-?[0-9]{1,16}(\\.[0-9]{1,2})?$"
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "bid_cost_hours": {
+      "type": "string",
+      "pattern": "^[0-9]{1,7}(\\.[0-9]{1,2})?$"
+    },
+    "bid_cost_amount": {
+      "type": "string",
+      "pattern": "^-?[0-9]{1,16}(\\.[0-9]{1,2})?$"
+    },
+    "competitors": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "price": {
+            "type": "string",
+            "pattern": "^-?[0-9]{1,16}(\\.[0-9]{1,2})?$"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "rank": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "restricted": {
+      "type": "boolean"
+    },
+    "record_version": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "chain_seq": {
+      "type": "integer",
+      "format": "int64",
+      "minimum": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

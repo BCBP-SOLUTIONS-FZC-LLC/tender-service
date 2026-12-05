@@ -1,0 +1,139 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderDecisionRecordedPayload",
+  "type": "object",
+  "required": [
+    "chain_seq",
+    "tender_id",
+    "decision_id",
+    "kind",
+    "outcome",
+    "state",
+    "accountable_user_id",
+    "taken_at",
+    "occurred_at"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "chain_seq": {
+      "type": "integer",
+      "format": "int64",
+      "minimum": 1
+    },
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "decision_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "reject",
+        "bid",
+        "no_bid",
+        "withdraw",
+        "eoi_response",
+        "prequalification_pursuit",
+        "strategy_approval",
+        "vendor_selection",
+        "price",
+        "validity_extension",
+        "revised_offer",
+        "contract_acceptance"
+      ]
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "awaiting_approval",
+        "sealed"
+      ]
+    },
+    "accountable_user_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "taken_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sealed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "canonical_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "risk_profile_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "stage_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "package_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "invitation_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "deliverable_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "offer_round": {
+      "type": "integer"
+    },
+    "approver_user_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "uuid"
+      }
+    },
+    "approval_slots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "slot_id"
+        ],
+        "properties": {
+          "slot_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "approver_role": {
+            "type": "string"
+          },
+          "department_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "role_level": {
+            "type": "string",
+            "enum": [
+              "preparator",
+              "reviewer",
+              "approver"
+            ]
+          }
+        }
+      }
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

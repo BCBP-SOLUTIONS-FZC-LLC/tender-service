@@ -1,0 +1,32 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "DomainProfilePublishedPayload",
+  "type": "object",
+  "required": [
+    "domain",
+    "concern",
+    "version"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "domain": {
+      "type": "string"
+    },
+    "concern": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    },
+    "language": {
+      "type": "string"
+    },
+    "tenant_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    }
+  }
+}

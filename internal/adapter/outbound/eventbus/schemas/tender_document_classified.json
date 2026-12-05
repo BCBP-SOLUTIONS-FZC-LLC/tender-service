@@ -1,0 +1,46 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderDocumentClassifiedPayload",
+  "type": "object",
+  "required": [
+    "tender_id",
+    "document_id",
+    "document_version_id",
+    "document_role",
+    "role_source",
+    "role_confidence",
+    "role_version"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "document_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "document_version_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "document_role": {
+      "type": "string"
+    },
+    "role_source": {
+      "type": "string",
+      "enum": [
+        "claim",
+        "proposal",
+        "person"
+      ]
+    },
+    "role_confidence": {
+      "type": "number"
+    },
+    "role_version": {
+      "type": "integer"
+    }
+  }
+}

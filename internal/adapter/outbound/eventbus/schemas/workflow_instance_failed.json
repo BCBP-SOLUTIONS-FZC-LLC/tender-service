@@ -1,0 +1,59 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "WorkflowInstanceFailedPayload",
+  "type": "object",
+  "required": [
+    "workflow_instance_id",
+    "subject_id",
+    "business_key",
+    "workflow_version_id",
+    "started_by_user_id"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "workflow_instance_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "subject_id": {
+      "type": "string"
+    },
+    "business_key": {
+      "type": "string"
+    },
+    "workflow_version_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "started_by_user_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "error_class": {
+      "type": "string"
+    },
+    "recipients": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user",
+              "department"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      }
+    }
+  }
+}

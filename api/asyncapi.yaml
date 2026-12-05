@@ -1790,7 +1790,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/WorkflowInstanceEndedPayload'
+              $ref: '#/components/schemas/WorkflowInstancePausedPayload'
     WorkflowInstanceResumed:
       name: WorkflowInstanceResumed
       title: Workflow instance resumed
@@ -1801,7 +1801,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/WorkflowInstanceEndedPayload'
+              $ref: '#/components/schemas/WorkflowInstanceResumedPayload'
     WorkflowInstanceDegraded:
       name: WorkflowInstanceDegraded
       title: Workflow instance degraded
@@ -1812,7 +1812,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/WorkflowInstanceEndedPayload'
+              $ref: '#/components/schemas/WorkflowInstanceDegradedPayload'
     WorkflowInstanceFinished:
       name: WorkflowInstanceFinished
       title: Workflow instance finished
@@ -1823,7 +1823,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/WorkflowInstanceEndedPayload'
+              $ref: '#/components/schemas/WorkflowInstanceFinishedPayload'
     WorkflowInstanceCancelled:
       name: WorkflowInstanceCancelled
       title: Workflow instance cancelled
@@ -1870,7 +1870,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/WorkflowInstanceForceRoutedConsumed'
+              $ref: '#/components/schemas/WorkflowInstanceForceRoutedPayload'
     WorkflowTaskCreated:
       name: WorkflowTaskCreated
       title: Workflow task created
@@ -1941,7 +1941,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/WorkflowTaskSlaConsumed'
+              $ref: '#/components/schemas/WorkflowTaskSlaWarningPayload'
     WorkflowTaskSlaBreached:
       name: WorkflowTaskSlaBreached
       title: Workflow task sla breached
@@ -1952,7 +1952,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/WorkflowTaskSlaConsumed'
+              $ref: '#/components/schemas/WorkflowTaskSlaBreachedPayload'
     MembershipRevoked:
       name: MembershipRevoked
       title: Membership revoked
@@ -1963,7 +1963,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/MembershipEventPayload'
+              $ref: '#/components/schemas/MembershipRevokedPayload'
     TenantStateChanged:
       name: TenantStateChanged
       title: Tenant state changed
@@ -1974,7 +1974,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/MembershipEventPayload'
+              $ref: '#/components/schemas/TenantStateChangedPayload'
     TenantMembershipsPurged:
       name: TenantMembershipsPurged
       title: Tenant memberships purged
@@ -1985,7 +1985,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/MembershipEventPayload'
+              $ref: '#/components/schemas/TenantMembershipsPurgedPayload'
     DocumentReceived:
       name: DocumentReceived
       title: Document received
@@ -1996,7 +1996,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/DocumentEventPayload'
+              $ref: '#/components/schemas/DocumentReceivedPayload'
     DocumentClassificationProposed:
       name: DocumentClassificationProposed
       title: Document classification proposed
@@ -2007,7 +2007,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/DocumentEventPayload'
+              $ref: '#/components/schemas/DocumentClassificationProposedPayload'
     DocumentIndexed:
       name: DocumentIndexed
       title: Document indexed
@@ -2018,7 +2018,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/DocumentEventPayload'
+              $ref: '#/components/schemas/DocumentIndexedPayload'
     DocumentQuarantined:
       name: DocumentQuarantined
       title: Document quarantined
@@ -2029,7 +2029,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/DocumentEventPayload'
+              $ref: '#/components/schemas/DocumentQuarantinedPayload'
     DocumentPurged:
       name: DocumentPurged
       title: Document purged
@@ -2040,7 +2040,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/DocumentEventPayload'
+              $ref: '#/components/schemas/DocumentPurgedPayload'
     DocumentSuperseded:
       name: DocumentSuperseded
       title: Document superseded
@@ -2051,7 +2051,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/InboxOnlyConsumed'
+              $ref: '#/components/schemas/DocumentSupersededPayload'
     GenerationProgressed:
       name: GenerationProgressed
       title: Generation progressed
@@ -2062,7 +2062,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/GenerationProgressedConsumed'
+              $ref: '#/components/schemas/GenerationProgressedPayload'
     OutlineReady:
       name: OutlineReady
       title: Outline ready
@@ -2073,7 +2073,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/OutlineReadyConsumed'
+              $ref: '#/components/schemas/OutlineReadyPayload'
     SectionCompleted:
       name: SectionCompleted
       title: Section completed
@@ -2084,7 +2084,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/SectionCompletedConsumed'
+              $ref: '#/components/schemas/SectionCompletedPayload'
     GenerationCompleted:
       name: GenerationCompleted
       title: Generation completed
@@ -2095,7 +2095,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/GenerationCompletedConsumed'
+              $ref: '#/components/schemas/GenerationCompletedPayload'
     GenerationFailed:
       name: GenerationFailed
       title: Generation failed
@@ -2106,7 +2106,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/GenerationFailedConsumed'
+              $ref: '#/components/schemas/GenerationFailedPayload'
     GenerationCancelled:
       name: GenerationCancelled
       title: Generation cancelled
@@ -2117,7 +2117,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/GenerationCancelledConsumed'
+              $ref: '#/components/schemas/GenerationCancelledPayload'
     ExtractionCompleted:
       name: ExtractionCompleted
       title: Extraction completed
@@ -2139,7 +2139,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/InboxOnlyConsumed'
+              $ref: '#/components/schemas/GenerationStartedPayload'
     GenerationGapReported:
       name: GenerationGapReported
       title: Generation gap reported
@@ -2150,7 +2150,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/InboxOnlyConsumed'
+              $ref: '#/components/schemas/GenerationGapReportedPayload'
     ArtefactRegenerated:
       name: ArtefactRegenerated
       title: Artefact regenerated
@@ -2161,7 +2161,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/InboxOnlyConsumed'
+              $ref: '#/components/schemas/ArtefactRegeneratedPayload'
     TenantEntitlementsChanged:
       name: TenantEntitlementsChanged
       title: Tenant entitlements changed
@@ -2194,7 +2194,7 @@ components:
         - type: object
           properties:
             data:
-              $ref: '#/components/schemas/DomainProfilePublishedConsumed'
+              $ref: '#/components/schemas/DomainProfilePublishedPayload'
     CompanyClientChanged:
       name: CompanyClientChanged
       title: Company client changed
@@ -2404,51 +2404,6 @@ components:
           format: date-time
           description: When the record was archived.
       description: Payload of `CompanyVendorChanged`.
-    DocumentEventPayload:
-      type: object
-      properties:
-        tenant_id:
-          type: string
-          format: uuid
-          description: Id of the tenant.
-        tender_id:
-          type: string
-          format: uuid
-          description: Id of the Tender.
-        document_version_id:
-          type: string
-          format: uuid
-          description: Id of the Document version.
-        collection_id:
-          type: string
-          format: uuid
-          description: Id of the collection.
-        stage:
-          type: string
-          description: Last ingestion stage the version reached. The service stores it when ingestion
-            quarantines the version.
-        failure_count:
-          type: integer
-          description: Number of failure.
-        reason:
-          type: string
-          description: Why the person took the action, in their own words.
-        proposed_role:
-          type: string
-          description: Document role ingestion proposes on `DocumentClassificationProposed`. The service
-            reconciles it against the stored role, and a role set by a person stays.
-        confidence:
-          type: number
-          description: Ingestion's confidence in `proposed_role`, from 0 to 1.
-        role_version:
-          type: integer
-          description: Grows on every change of role.
-      required:
-      - tenant_id
-      - tender_id
-      - document_version_id
-      additionalProperties: true
-      description: Payload of `DocumentReceived`.
     DomainProfilePublishedConsumed:
       type: object
       required:
@@ -2677,33 +2632,6 @@ components:
           description: Why the person took the action, in their own words.
         tender_id: *id001
       description: Payload of `GenerationProgressed`.
-    InboxOnlyConsumed:
-      type: object
-      additionalProperties: true
-      description: A consumed type the Tender Service records in its inbox for deduplication and reads
-        nothing from (LLD §6.3.1).
-    MembershipEventPayload:
-      type: object
-      properties:
-        tenant_id:
-          type: string
-          format: uuid
-          description: Id of the tenant.
-        user_id:
-          type: string
-          format: uuid
-          description: Id of the user.
-        status:
-          type: string
-          description: The current status.
-        changed_at:
-          type: string
-          format: date-time
-          description: When the record was changed.
-      required:
-      - tenant_id
-      additionalProperties: true
-      description: Payload of `MembershipRevoked`.
     OutlineReadyConsumed:
       type: object
       required:
@@ -3343,6 +3271,7 @@ components:
       additionalProperties: true
       description: Payload of `TenderDeadlineMoved`.
     TenderDecisionRecordedPayload:
+      additionalProperties: true
       type: object
       properties:
         chain_seq:
@@ -3600,6 +3529,7 @@ components:
         occurred_at: *id003
       description: Payload of `TenderDeliverableAbandoned`.
     TenderDeliverableApprovedPayload:
+      additionalProperties: true
       type: object
       properties:
         chain_seq:
@@ -3664,6 +3594,7 @@ components:
       - occurred_at
       description: Payload of `TenderDeliverableApproved`.
     TenderDeliverableChangedPayload:
+      additionalProperties: true
       type: object
       required:
       - chain_seq
@@ -4712,6 +4643,7 @@ components:
       additionalProperties: true
       description: Payload of `TenderLost`.
     TenderOutcomeRecordedPayload:
+      additionalProperties: true
       type: object
       properties:
         tender_id:
@@ -4931,6 +4863,7 @@ components:
       additionalProperties: true
       description: Payload of `TenderReceived`.
     TenderRecommendationReadyPayload:
+      additionalProperties: true
       type: object
       properties:
         tender_id:
@@ -5522,6 +5455,7 @@ components:
       additionalProperties: true
       description: Payload of `TenderStageTriggerMet`.
     TenderSubmissionIssuedPayload:
+      additionalProperties: true
       type: object
       properties:
         chain_seq:
@@ -5639,6 +5573,7 @@ components:
       - occurred_at
       description: Payload of `TenderSubmissionIssued`.
     TenderSubmissionResponseReceivedPayload:
+      additionalProperties: true
       type: object
       properties:
         chain_seq:
@@ -6066,6 +6001,7 @@ components:
       additionalProperties: true
       description: Payload of `TenderWon`.
     WorkflowInstanceCancelledPayload:
+      additionalProperties: true
       type: object
       properties:
         workflow_instance_id:
@@ -6119,39 +6055,8 @@ components:
       - started_by_user_id
       - actor_user_id
       description: Payload of `WorkflowInstanceCancelled`.
-    WorkflowInstanceEndedPayload:
-      type: object
-      properties:
-        workflow_instance_id:
-          type: string
-          format: uuid
-          description: Id of the workflow instance.
-        subject_id:
-          type: string
-          description: Id of the subject.
-        business_key:
-          type: string
-          description: The Stage id the instance runs for. The service maps the event to its Stage by
-            it.
-        workflow_version_id:
-          type: string
-          format: uuid
-          description: Id of the workflow version.
-        initiator:
-          type: string
-          description: Who ended the instance, as the Workflow Engine reports it.
-        actor_user_id:
-          type: string
-          format: uuid
-          description: Id of the actor user.
-      required:
-      - workflow_instance_id
-      - subject_id
-      - business_key
-      - workflow_version_id
-      additionalProperties: true
-      description: Payload of `WorkflowInstancePaused`.
     WorkflowInstanceFailedPayload:
+      additionalProperties: true
       type: object
       properties:
         workflow_instance_id:
@@ -6232,6 +6137,7 @@ components:
         actor_user_id: *id002
       description: Payload of `WorkflowInstanceForceRouted`.
     WorkflowInstanceTerminatedPayload:
+      additionalProperties: true
       type: object
       properties:
         workflow_instance_id:
@@ -6292,6 +6198,7 @@ components:
       - initiator
       description: Payload of `WorkflowInstanceTerminated`.
     WorkflowTaskCompletedPayload:
+      additionalProperties: true
       type: object
       properties:
         workflow_instance_id:
@@ -6357,6 +6264,7 @@ components:
       - completed_by_user_id
       description: Payload of `WorkflowTaskCompleted`.
     WorkflowTaskCreatedPayload:
+      additionalProperties: true
       type: object
       properties:
         workflow_instance_id:
@@ -6440,6 +6348,7 @@ components:
       - node_key
       description: Payload of `WorkflowTaskCreated`.
     WorkflowTaskFailedPayload:
+      additionalProperties: true
       type: object
       properties:
         workflow_instance_id:
@@ -6506,6 +6415,7 @@ components:
       - node_key
       description: Payload of `WorkflowTaskFailed`.
     WorkflowTaskReassignedPayload:
+      additionalProperties: true
       type: object
       properties:
         workflow_instance_id:
@@ -6618,6 +6528,7 @@ components:
             type: string
           description: The users whose dashboard cache entry is deleted.
     WorkflowTaskSupersededPayload:
+      additionalProperties: true
       type: object
       properties:
         workflow_instance_id:
@@ -6681,3 +6592,697 @@ components:
       - task_id
       - node_key
       description: Payload of `WorkflowTaskSuperseded`.
+    WorkflowInstancePausedPayload:
+      type: object
+      properties:
+        workflow_instance_id:
+          type: string
+          format: uuid
+          description: Id of the workflow instance.
+        subject_id:
+          type: string
+          description: Id of the subject.
+        business_key:
+          type: string
+          description: The Stage id the instance runs for. The service maps the event to its Stage by
+            it.
+        workflow_version_id:
+          type: string
+          format: uuid
+          description: Id of the workflow version.
+        initiator:
+          type: string
+          description: Who ended the instance, as the Workflow Engine reports it.
+        actor_user_id:
+          type: string
+          format: uuid
+          description: Id of the actor user.
+      required:
+      - workflow_instance_id
+      - subject_id
+      - business_key
+      - workflow_version_id
+      additionalProperties: true
+      description: Payload of `WorkflowInstancePaused`.
+    WorkflowInstanceResumedPayload:
+      type: object
+      properties:
+        workflow_instance_id:
+          type: string
+          format: uuid
+          description: Id of the workflow instance.
+        subject_id:
+          type: string
+          description: Id of the subject.
+        business_key:
+          type: string
+          description: The Stage id the instance runs for. The service maps the event to its Stage by
+            it.
+        workflow_version_id:
+          type: string
+          format: uuid
+          description: Id of the workflow version.
+        initiator:
+          type: string
+          description: Who ended the instance, as the Workflow Engine reports it.
+        actor_user_id:
+          type: string
+          format: uuid
+          description: Id of the actor user.
+      required:
+      - workflow_instance_id
+      - subject_id
+      - business_key
+      - workflow_version_id
+      additionalProperties: true
+      description: Payload of `WorkflowInstancePaused`.
+    WorkflowInstanceDegradedPayload:
+      type: object
+      properties:
+        workflow_instance_id:
+          type: string
+          format: uuid
+          description: Id of the workflow instance.
+        subject_id:
+          type: string
+          description: Id of the subject.
+        business_key:
+          type: string
+          description: The Stage id the instance runs for. The service maps the event to its Stage by
+            it.
+        workflow_version_id:
+          type: string
+          format: uuid
+          description: Id of the workflow version.
+        initiator:
+          type: string
+          description: Who ended the instance, as the Workflow Engine reports it.
+        actor_user_id:
+          type: string
+          format: uuid
+          description: Id of the actor user.
+      required:
+      - workflow_instance_id
+      - subject_id
+      - business_key
+      - workflow_version_id
+      additionalProperties: true
+      description: Payload of `WorkflowInstancePaused`.
+    WorkflowInstanceFinishedPayload:
+      type: object
+      properties:
+        workflow_instance_id:
+          type: string
+          format: uuid
+          description: Id of the workflow instance.
+        subject_id:
+          type: string
+          description: Id of the subject.
+        business_key:
+          type: string
+          description: The Stage id the instance runs for. The service maps the event to its Stage by
+            it.
+        workflow_version_id:
+          type: string
+          format: uuid
+          description: Id of the workflow version.
+        initiator:
+          type: string
+          description: Who ended the instance, as the Workflow Engine reports it.
+        actor_user_id:
+          type: string
+          format: uuid
+          description: Id of the actor user.
+      required:
+      - workflow_instance_id
+      - subject_id
+      - business_key
+      - workflow_version_id
+      additionalProperties: true
+      description: Payload of `WorkflowInstancePaused`.
+    WorkflowInstanceForceRoutedPayload:
+      type: object
+      required:
+      - workflow_instance_id
+      - subject_id
+      - direction
+      additionalProperties: true
+      properties:
+        workflow_instance_id: *id002
+        subject_id: *id002
+        business_key:
+          type: string
+          description: The Stage id the instance runs for. The service maps the event to its Stage by
+            it.
+        direction:
+          type: string
+          enum:
+          - forward
+          - back
+          description: '`back` or `forward`. Only a move back aligns the Stage''s Deliverables, and a
+            move forward changes nothing.'
+        from_node_keys:
+          type: array
+          items:
+            type: string
+          description: Node keys the instance was routed away from.
+        to_node_key:
+          type: string
+          description: Node key the instance was routed to.
+        actor_user_id: *id002
+      description: Payload of `WorkflowInstanceForceRouted`.
+    WorkflowTaskSlaWarningPayload:
+      type: object
+      additionalProperties: true
+      description: The fields the Tender Service reads from the engine SLA events (the engine owns the
+        contract).
+      required:
+      - subject_id
+      - business_key
+      - task_id
+      properties:
+        subject_id:
+          type: string
+          description: The Tender id.
+        business_key:
+          type: string
+          description: The Stage id.
+        task_id:
+          type: string
+          format: uuid
+          description: Id of the task.
+        assignee_user_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: Ids of the assignee users.
+        recipients:
+          type: array
+          items:
+            type: string
+          description: The users whose dashboard cache entry is deleted.
+    WorkflowTaskSlaBreachedPayload:
+      type: object
+      additionalProperties: true
+      description: The fields the Tender Service reads from the engine SLA events (the engine owns the
+        contract).
+      required:
+      - subject_id
+      - business_key
+      - task_id
+      properties:
+        subject_id:
+          type: string
+          description: The Tender id.
+        business_key:
+          type: string
+          description: The Stage id.
+        task_id:
+          type: string
+          format: uuid
+          description: Id of the task.
+        assignee_user_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: Ids of the assignee users.
+        recipients:
+          type: array
+          items:
+            type: string
+          description: The users whose dashboard cache entry is deleted.
+    MembershipRevokedPayload:
+      type: object
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+          description: Id of the tenant.
+        user_id:
+          type: string
+          format: uuid
+          description: Id of the user.
+        status:
+          type: string
+          description: The current status.
+        changed_at:
+          type: string
+          format: date-time
+          description: When the record was changed.
+      required:
+      - tenant_id
+      additionalProperties: true
+      description: Payload of `MembershipRevoked`.
+    TenantStateChangedPayload:
+      type: object
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+          description: Id of the tenant.
+        user_id:
+          type: string
+          format: uuid
+          description: Id of the user.
+        status:
+          type: string
+          description: The current status.
+        changed_at:
+          type: string
+          format: date-time
+          description: When the record was changed.
+      required:
+      - tenant_id
+      additionalProperties: true
+      description: Payload of `MembershipRevoked`.
+    TenantMembershipsPurgedPayload:
+      type: object
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+          description: Id of the tenant.
+        user_id:
+          type: string
+          format: uuid
+          description: Id of the user.
+        status:
+          type: string
+          description: The current status.
+        changed_at:
+          type: string
+          format: date-time
+          description: When the record was changed.
+      required:
+      - tenant_id
+      additionalProperties: true
+      description: Payload of `MembershipRevoked`.
+    DocumentReceivedPayload:
+      type: object
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+          description: Id of the tenant.
+        tender_id:
+          type: string
+          format: uuid
+          description: Id of the Tender.
+        document_version_id:
+          type: string
+          format: uuid
+          description: Id of the Document version.
+        collection_id:
+          type: string
+          format: uuid
+          description: Id of the collection.
+        stage:
+          type: string
+          description: Last ingestion stage the version reached. The service stores it when ingestion
+            quarantines the version.
+        failure_count:
+          type: integer
+          description: Number of failure.
+        reason:
+          type: string
+          description: Why the person took the action, in their own words.
+        proposed_role:
+          type: string
+          description: Document role ingestion proposes on `DocumentClassificationProposed`. The service
+            reconciles it against the stored role, and a role set by a person stays.
+        confidence:
+          type: number
+          description: Ingestion's confidence in `proposed_role`, from 0 to 1.
+        role_version:
+          type: integer
+          description: Grows on every change of role.
+      required:
+      - tenant_id
+      - tender_id
+      - document_version_id
+      additionalProperties: true
+      description: Payload of `DocumentReceived`.
+    DocumentClassificationProposedPayload:
+      type: object
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+          description: Id of the tenant.
+        tender_id:
+          type: string
+          format: uuid
+          description: Id of the Tender.
+        document_version_id:
+          type: string
+          format: uuid
+          description: Id of the Document version.
+        collection_id:
+          type: string
+          format: uuid
+          description: Id of the collection.
+        stage:
+          type: string
+          description: Last ingestion stage the version reached. The service stores it when ingestion
+            quarantines the version.
+        failure_count:
+          type: integer
+          description: Number of failure.
+        reason:
+          type: string
+          description: Why the person took the action, in their own words.
+        proposed_role:
+          type: string
+          description: Document role ingestion proposes on `DocumentClassificationProposed`. The service
+            reconciles it against the stored role, and a role set by a person stays.
+        confidence:
+          type: number
+          description: Ingestion's confidence in `proposed_role`, from 0 to 1.
+        role_version:
+          type: integer
+          description: Grows on every change of role.
+      required:
+      - tenant_id
+      - tender_id
+      - document_version_id
+      additionalProperties: true
+      description: Payload of `DocumentReceived`.
+    DocumentIndexedPayload:
+      type: object
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+          description: Id of the tenant.
+        tender_id:
+          type: string
+          format: uuid
+          description: Id of the Tender.
+        document_version_id:
+          type: string
+          format: uuid
+          description: Id of the Document version.
+        collection_id:
+          type: string
+          format: uuid
+          description: Id of the collection.
+        stage:
+          type: string
+          description: Last ingestion stage the version reached. The service stores it when ingestion
+            quarantines the version.
+        failure_count:
+          type: integer
+          description: Number of failure.
+        reason:
+          type: string
+          description: Why the person took the action, in their own words.
+        proposed_role:
+          type: string
+          description: Document role ingestion proposes on `DocumentClassificationProposed`. The service
+            reconciles it against the stored role, and a role set by a person stays.
+        confidence:
+          type: number
+          description: Ingestion's confidence in `proposed_role`, from 0 to 1.
+        role_version:
+          type: integer
+          description: Grows on every change of role.
+      required:
+      - tenant_id
+      - tender_id
+      - document_version_id
+      additionalProperties: true
+      description: Payload of `DocumentReceived`.
+    DocumentQuarantinedPayload:
+      type: object
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+          description: Id of the tenant.
+        tender_id:
+          type: string
+          format: uuid
+          description: Id of the Tender.
+        document_version_id:
+          type: string
+          format: uuid
+          description: Id of the Document version.
+        collection_id:
+          type: string
+          format: uuid
+          description: Id of the collection.
+        stage:
+          type: string
+          description: Last ingestion stage the version reached. The service stores it when ingestion
+            quarantines the version.
+        failure_count:
+          type: integer
+          description: Number of failure.
+        reason:
+          type: string
+          description: Why the person took the action, in their own words.
+        proposed_role:
+          type: string
+          description: Document role ingestion proposes on `DocumentClassificationProposed`. The service
+            reconciles it against the stored role, and a role set by a person stays.
+        confidence:
+          type: number
+          description: Ingestion's confidence in `proposed_role`, from 0 to 1.
+        role_version:
+          type: integer
+          description: Grows on every change of role.
+      required:
+      - tenant_id
+      - tender_id
+      - document_version_id
+      additionalProperties: true
+      description: Payload of `DocumentReceived`.
+    DocumentPurgedPayload:
+      type: object
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+          description: Id of the tenant.
+        tender_id:
+          type: string
+          format: uuid
+          description: Id of the Tender.
+        document_version_id:
+          type: string
+          format: uuid
+          description: Id of the Document version.
+        collection_id:
+          type: string
+          format: uuid
+          description: Id of the collection.
+        stage:
+          type: string
+          description: Last ingestion stage the version reached. The service stores it when ingestion
+            quarantines the version.
+        failure_count:
+          type: integer
+          description: Number of failure.
+        reason:
+          type: string
+          description: Why the person took the action, in their own words.
+        proposed_role:
+          type: string
+          description: Document role ingestion proposes on `DocumentClassificationProposed`. The service
+            reconciles it against the stored role, and a role set by a person stays.
+        confidence:
+          type: number
+          description: Ingestion's confidence in `proposed_role`, from 0 to 1.
+        role_version:
+          type: integer
+          description: Grows on every change of role.
+      required:
+      - tenant_id
+      - tender_id
+      - document_version_id
+      additionalProperties: true
+      description: Payload of `DocumentReceived`.
+    DocumentSupersededPayload:
+      type: object
+      additionalProperties: true
+      description: A consumed type the Tender Service records in its inbox for deduplication and reads
+        nothing from (LLD §6.3.1).
+    GenerationProgressedPayload:
+      type: object
+      required:
+      - generation_id
+      - progress_seq
+      - run_status
+      additionalProperties: true
+      properties:
+        generation_id:
+          type: string
+          description: Id of the generation.
+        progress_seq:
+          type: integer
+          description: Sequence number of the progress event within the run. An event at or below the
+            stored number is skipped, and the stored number tells the reconciliation job whether a run
+            has gone quiet.
+        run_status:
+          type: string
+          description: Status of the generation run. A `suspended` run shows as paused, and the event
+            changes no row.
+        reason:
+          type:
+          - string
+          - 'null'
+          description: Why the person took the action, in their own words.
+        tender_id: *id001
+      description: Payload of `GenerationProgressed`.
+    OutlineReadyPayload:
+      type: object
+      required:
+      - generation_id
+      - outline_version
+      additionalProperties: true
+      properties:
+        generation_id:
+          type: string
+          description: Id of the generation.
+        outline_version:
+          type: integer
+          description: The outline version released. Null until released.
+        section_count:
+          type: integer
+          description: Number of Section.
+        gate_expires_at: *id003
+        tender_id: *id001
+      description: Payload of `OutlineReady`.
+    SectionCompletedPayload:
+      type: object
+      required:
+      - generation_id
+      - section_ref
+      - state
+      additionalProperties: true
+      properties:
+        generation_id:
+          type: string
+          description: Id of the generation.
+        section_ref:
+          type: string
+          description: Skeleton entry key of the Section. The service finds the Section by the run's Deliverable
+            and this key.
+        state:
+          type: string
+          enum:
+          - complete
+          - gap
+          - failed
+          description: The current state.
+        origin:
+          type: string
+          enum:
+          - original
+          - regeneration
+          - coherence_repair
+          description: 'How the Section was produced: `original`, `regeneration` or `coherence_repair`.'
+        section_version_id:
+          type: string
+          description: Id of the Section version.
+        evidence_tier:
+          type: string
+          description: Evidence tier of the generated Section, as the generation subsystem reports it.
+        tender_id: *id001
+      description: Payload of `SectionCompleted`.
+    GenerationCompletedPayload:
+      type: object
+      required:
+      - generation_id
+      - kind
+      additionalProperties: true
+      properties:
+        generation_id:
+          type: string
+          description: Id of the generation.
+        kind:
+          type: string
+          enum:
+          - answer
+          - section_draft
+          - document
+          - extraction
+          description: The kind of record.
+        sections_failed:
+          type: integer
+          description: Number of Sections the run failed to generate. The service ends the run without
+            reading it.
+        sections_gap:
+          type: integer
+          description: Number of Sections the run could not write for lack of evidence. The service ends
+            the run without reading it.
+        tender_id: *id001
+      description: Payload of `GenerationCompleted`.
+    GenerationFailedPayload:
+      type: object
+      required:
+      - generation_id
+      - reason
+      additionalProperties: true
+      properties:
+        generation_id:
+          type: string
+          description: Id of the generation.
+        reason:
+          type: string
+          description: Why the person took the action, in their own words.
+        tender_id: *id001
+      description: Payload of `GenerationFailed`.
+    GenerationCancelledPayload:
+      type: object
+      required:
+      - generation_id
+      additionalProperties: true
+      properties:
+        generation_id:
+          type: string
+          description: Id of the generation.
+        tender_id: *id001
+      description: Payload of `GenerationCancelled`.
+    GenerationStartedPayload:
+      type: object
+      additionalProperties: true
+      description: A consumed type the Tender Service records in its inbox for deduplication and reads
+        nothing from (LLD §6.3.1).
+    GenerationGapReportedPayload:
+      type: object
+      additionalProperties: true
+      description: A consumed type the Tender Service records in its inbox for deduplication and reads
+        nothing from (LLD §6.3.1).
+    ArtefactRegeneratedPayload:
+      type: object
+      additionalProperties: true
+      description: A consumed type the Tender Service records in its inbox for deduplication and reads
+        nothing from (LLD §6.3.1).
+    DomainProfilePublishedPayload:
+      type: object
+      required:
+      - domain
+      - concern
+      - version
+      additionalProperties: true
+      properties:
+        domain:
+          type: string
+          description: Domain the profile belongs to. An event for a Domain other than `tender` is skipped.
+        concern:
+          type: string
+          description: The profile concern the publication covers. The service reads only the Domain and
+            tenant to evict its cached latest profile.
+        version:
+          type: string
+          description: The published profile version. A pinned version stays cached because a published
+            version never changes.
+        language:
+          type: string
+          description: Language of the published profile. The service evicts its cache without reading
+            it.
+        tenant_id: *id001
+      description: Payload of `DomainProfilePublished`.

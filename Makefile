@@ -55,6 +55,7 @@ help:
 	@echo "make alerts-check      promtool check and test of the alert rules"
 	@echo "make metrics-lint      the HTTP library's metrics lint over a real scrape"
 	@echo "make helm-check        helm lint, render and kubeconform"
+	@echo "make extract-schemas   write the event schemas from the AsyncAPI file"
 	@echo "make schema-validate   validate the AsyncAPI file and event schemas"
 	@echo "make schema-verify     check each produced schema is registered (AWS)"
 	@echo "make design-sync-check compare the LLD, contracts and alerts with DESIGN_DIR"
@@ -244,6 +245,11 @@ design-sync-check:
 .PHONY: schema-pull
 schema-pull:
 	docker pull --platform "$(SCHEMA_GOV_PLATFORM)" "$(SCHEMA_GOV_IMAGE)"
+
+.PHONY: extract-schemas
+extract-schemas:
+	docker run --rm --platform "$(SCHEMA_GOV_PLATFORM)" -v "$(CURDIR)":/workspace "$(SCHEMA_GOV_IMAGE)" \
+	  extract --asyncapi api/asyncapi.yaml --schema-dir internal/adapter/outbound/eventbus/schemas
 
 .PHONY: schema-validate
 schema-validate:
