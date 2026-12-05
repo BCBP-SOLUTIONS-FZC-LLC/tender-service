@@ -15,6 +15,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
@@ -76,13 +77,13 @@ func (s *peerStub) set(status int, version string) {
 	s.status, s.version = status, version
 }
 
-func setup(t *testing.T) (*Client, *peerStub, *fakeCache, *time.Time, uuid.UUID) {
+func setup(t *testing.T, opts ...peer.Option) (*Client, *peerStub, *fakeCache, *time.Time, uuid.UUID) {
 	t.Helper()
 	stub := &peerStub{status: http.StatusOK, version: "v1"}
 	srv := httptest.NewServer(stub)
 	t.Cleanup(srv.Close)
 	cache, fake := mapCache(t)
-	c := New(peer.New("domain_profile", srv.URL, nil), cache, time.Second)
+	c := New(peer.New("domain_profile", srv.URL, nil, opts...), cache, time.Second)
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	c.now = func() time.Time { return now }
 	return c, stub, fake, &now, uuid.New()
@@ -123,6 +124,69 @@ func TestLatest(t *testing.T) {
 	assert.Len(t, stub.queries, 3)
 }
 
+// errorCache is a cache whose reads fail.
+type errorCache struct{ *mocks.MockCache }
+
+func (errorCache) GetChecked(context.Context, string) ([]byte, error) { return nil, assert.AnError }
+func (errorCache) HashGetChecked(context.Context, string, []string) (map[string][]byte, error) {
+	return nil, assert.AnError
+}
+
+// A request is counted once: a hit inside the soft time to live, a miss when the source is asked, a stale when the held
+// body is served past the soft time to live because the source is down, an error when the cache read fails.
+func TestCacheRequestsAreCounted(t *testing.T) {
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	c, stub, _, now, tenant := setup(t)
+	c.WithMetrics(m)
+	ctx := context.Background()
+	gomock.InOrder(
+		m.EXPECT().CacheRequest(port.CacheProfile, port.CacheMiss),  // nothing held
+		m.EXPECT().CacheRequest(port.CacheProfile, port.CacheHit),   // within the soft time to live
+		m.EXPECT().CacheRequest(port.CacheProfile, port.CacheMiss),  // past it, the source answers 304
+		m.EXPECT().CacheRequest(port.CacheProfile, port.CacheStale), // past it, the source is down
+		m.EXPECT().CacheRequest(port.CacheProfile, port.CacheMiss),  // past the hard time to live, nothing is served
+		m.EXPECT().CacheRequest(port.CacheProfile, port.CacheMiss),  // a pinned version not held
+		m.EXPECT().CacheRequest(port.CacheProfile, port.CacheHit),   // the pinned version held
+	)
+
+	_, err := c.Latest(ctx, tenant)
+	require.NoError(t, err)
+	_, err = c.Latest(ctx, tenant)
+	require.NoError(t, err)
+	*now = now.Add(softTTL + time.Second)
+	stub.set(http.StatusNotModified, "")
+	_, err = c.Latest(ctx, tenant)
+	require.NoError(t, err)
+	*now = now.Add(softTTL + time.Second)
+	stub.set(http.StatusServiceUnavailable, "")
+	_, err = c.Latest(ctx, tenant)
+	require.NoError(t, err)
+	*now = now.Add(hardTTL)
+	_, err = c.Latest(ctx, tenant)
+	require.Error(t, err)
+
+	stub.set(http.StatusOK, "v2")
+	_, err = c.Pinned(ctx, tenant, "v2")
+	require.NoError(t, err)
+	_, err = c.Pinned(ctx, tenant, "v2")
+	require.NoError(t, err)
+}
+
+func TestFailedCacheReadIsCountedAsAnError(t *testing.T) {
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().CacheRequest(port.CacheProfile, port.CacheError).Times(2)
+	c, _, _, _, tenant := setup(t)
+	cache, _ := mapCache(t)
+	c.cache = errorCache{cache}
+	c.WithMetrics(m)
+
+	p, err := c.Latest(context.Background(), tenant)
+	require.NoError(t, err, "a cache failure falls through to the source (§11.1 rule 3)")
+	assert.Equal(t, "v1", p.Version)
+	_, err = c.Pinned(context.Background(), tenant, "v1")
+	require.NoError(t, err)
+}
+
 func TestLatestOutage(t *testing.T) {
 	c, stub, _, now, tenant := setup(t)
 	ctx := context.Background()
@@ -160,6 +224,30 @@ func TestLatestUncached(t *testing.T) {
 	_, err = c.Latest(context.Background(), tenant)
 	e, _ = errcode.As(err)
 	assert.Equal(t, errcode.InternalError, e.Code, "a 404 on a latest read is not a missing version")
+}
+
+// §16.12 maps a 400 and a 404 on a pinned read. A 404 on a latest read is a code no mapping covers.
+func TestRefusalsAreCountedWhenUnmapped(t *testing.T) {
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().PeerUnmapped("domain_profile", "TENANT_UNKNOWN")
+	c, stub, _, _, tenant := setup(t, peer.WithMetrics(m))
+
+	stub.set(http.StatusBadRequest, "")
+	stub.code = "BAD"
+	_, err := c.Latest(context.Background(), tenant)
+	e, _ := errcode.As(err)
+	assert.Equal(t, errcode.InternalError, e.Code, "a 400 is mapped, so it is not counted")
+
+	stub.set(http.StatusNotFound, "")
+	stub.code = "PROFILE_VERSION_NOT_FOUND"
+	_, err = c.Pinned(context.Background(), tenant, "v9")
+	e, _ = errcode.As(err)
+	assert.Equal(t, errcode.ProfileVersionNotFound, e.Code, "a missing pinned version is mapped, so it is not counted")
+
+	stub.code = "TENANT_UNKNOWN"
+	_, err = c.Latest(context.Background(), tenant)
+	e, _ = errcode.As(err)
+	assert.Equal(t, errcode.InternalError, e.Code)
 }
 
 func TestLatestUndecodable(t *testing.T) {

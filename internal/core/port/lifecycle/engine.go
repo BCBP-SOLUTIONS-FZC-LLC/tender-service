@@ -41,6 +41,8 @@ const (
 	EngineDuplicate
 	EngineAlreadyTerminal
 	EngineInvalidState
+	// EngineUnmapped is an answer §16.2.1 does not map. It answers 500 INTERNAL_ERROR in a request (§16.1.5 rule 4).
+	EngineUnmapped
 )
 
 type EngineError struct {

@@ -31,6 +31,8 @@ func (c *Client) Reindex(ctx context.Context, tenantID, versionID uuid.UUID) err
 		return nil
 	case errors.As(err, &se) && se.Status == http.StatusConflict:
 		return errcode.Wrap(errcode.IngestionRefused, "", err)
+	case errors.As(err, &se):
+		return c.peer.Unmapped(se)
 	}
 	return errcode.Wrap(errcode.IngestionUnavailable, "", err)
 }

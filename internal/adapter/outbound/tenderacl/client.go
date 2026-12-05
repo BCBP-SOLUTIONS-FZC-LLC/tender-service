@@ -51,7 +51,7 @@ func (c *Client) Check(ctx context.Context, tenantID, tenderID, userID uuid.UUID
 		Timeout: c.check, Retries: 1, Response: &a,
 	})
 	if err != nil {
-		return access.Grant{}, mapError(err)
+		return access.Grant{}, c.mapError(err)
 	}
 	return a.grant(), nil
 }
@@ -81,7 +81,7 @@ func (c *Client) BatchCheck(ctx context.Context, tenantID uuid.UUID, pairs []por
 		Tenant: tenantID, Caller: peer.System, Body: req, Timeout: c.check, Retries: 1, Response: &resp,
 	})
 	if err != nil {
-		return nil, mapError(err)
+		return nil, c.mapError(err)
 	}
 	if len(resp.Results) != len(pairs) {
 		return nil, errcode.New(errcode.InternalError, "").With("peer", "tender_acl")
@@ -93,10 +93,14 @@ func (c *Client) BatchCheck(ctx context.Context, tenantID uuid.UUID, pairs []por
 	return out, nil
 }
 
-func mapError(err error) error {
+// mapError gives a failed check its Tender answer. A 400 is the one refusal §16.3 maps; any other is unmapped.
+func (c *Client) mapError(err error) error {
 	var se *peer.StatusError
-	if errors.As(err, &se) {
+	switch {
+	case !errors.As(err, &se):
+		return errcode.Wrap(errcode.TenderAclUnavailable, "", err)
+	case se.Status == http.StatusBadRequest:
 		return errcode.Wrap(errcode.InternalError, "", err)
 	}
-	return errcode.Wrap(errcode.TenderAclUnavailable, "", err)
+	return c.peer.Unmapped(se)
 }

@@ -11,11 +11,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
 func TestStartExtraction(t *testing.T) {
@@ -109,6 +111,33 @@ func TestStartExtractionRefusals(t *testing.T) {
 		e, ok := errcode.As(c.StartExtraction(context.Background(), call))
 		require.True(t, ok, answer)
 		assert.Equal(t, want, e.Code, answer)
+	}
+}
+
+func TestStartExtractionCountsOnlyACodeNoMappingCovers(t *testing.T) {
+	tests := []struct {
+		status  int
+		code    string
+		counted bool
+	}{
+		{status: http.StatusConflict, code: "SOMETHING_NEW", counted: true},
+		{status: http.StatusConflict, code: "IDEMPOTENCY_KEY_CONFLICT"},
+		{status: http.StatusConflict, code: "TENDER_CLOSED"},
+		{status: http.StatusTooManyRequests, code: "QUOTA_EXHAUSTED"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.code, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { problem(w, tt.status, tt.code) }))
+			defer srv.Close()
+			m := mocks.NewMockMetrics(gomock.NewController(t))
+			if tt.counted {
+				m.EXPECT().PeerUnmapped("llm_generation", tt.code)
+			}
+			c := New(peer.New("llm_generation", srv.URL, nil, peer.WithMetrics(m)), time.Second, time.Second)
+
+			err := c.StartExtraction(context.Background(), portdoc.ExtractionCall{TenantID: uuid.New(), TenderID: uuid.New(), IdempotencyKey: "k"})
+			require.Error(t, err)
+		})
 	}
 }
 

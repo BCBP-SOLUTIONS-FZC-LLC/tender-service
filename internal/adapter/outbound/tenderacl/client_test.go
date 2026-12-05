@@ -12,18 +12,20 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
-func server(t *testing.T, h http.HandlerFunc) *Client {
+func server(t *testing.T, h http.HandlerFunc, opts ...peer.Option) *Client {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return New(peer.New("tender_acl", srv.URL, nil), time.Second, time.Second, time.Second)
+	return New(peer.New("tender_acl", srv.URL, nil, opts...), time.Second, time.Second, time.Second)
 }
 
 func codeOf(t *testing.T, err error) errcode.Code {
@@ -85,6 +87,37 @@ func TestBatchCheckCountMismatch(t *testing.T) {
 	c := server(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"results":[]}`)) })
 	_, err := c.BatchCheck(context.Background(), uuid.New(), []port.GrantPair{{}})
 	assert.Equal(t, errcode.InternalError, codeOf(t, err))
+}
+
+// A refusal no mapping of §16.3 covers answers 500 INTERNAL_ERROR and is counted. The 400 on the batch check is mapped.
+func TestUnmappedAnswersAreCounted(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		code    string
+		counted string
+	}{
+		{name: "an unknown code", status: http.StatusForbidden, code: "GRANT_FROZEN", counted: "GRANT_FROZEN"},
+		{name: "no code", status: http.StatusNotFound, counted: "404"},
+		{name: "400 on the batch check", status: http.StatusBadRequest, code: "BAD"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := mocks.NewMockMetrics(gomock.NewController(t))
+			if tt.counted != "" {
+				m.EXPECT().PeerUnmapped("tender_acl", tt.counted).Times(2)
+			}
+			c := server(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(`{"errorCode":"` + tt.code + `"}`))
+			}, peer.WithMetrics(m))
+
+			_, err := c.Check(context.Background(), uuid.New(), uuid.New(), uuid.New(), false)
+			assert.Equal(t, errcode.InternalError, codeOf(t, err))
+			_, err = c.BatchCheck(context.Background(), uuid.New(), []port.GrantPair{{}})
+			assert.Equal(t, errcode.InternalError, codeOf(t, err))
+		})
+	}
 }
 
 func TestAnswerMapping(t *testing.T) {

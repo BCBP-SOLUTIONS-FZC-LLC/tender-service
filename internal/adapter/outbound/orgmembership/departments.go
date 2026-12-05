@@ -4,6 +4,7 @@ package orgmembership
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -25,10 +26,17 @@ type Departments struct {
 	cache   port.Cache
 	timeout time.Duration
 	now     func() time.Time
+	metrics port.Metrics
 }
 
 func NewDepartments(p *peer.Client, cache port.Cache, timeout time.Duration) *Departments {
-	return &Departments{peer: p, cache: cache, timeout: timeout, now: time.Now}
+	return &Departments{peer: p, cache: cache, timeout: timeout, now: time.Now, metrics: port.NopMetrics{}}
+}
+
+// WithMetrics sets where the client counts its cache requests (§11.1 rule 8).
+func (d *Departments) WithMetrics(m port.Metrics) *Departments {
+	d.metrics = m
+	return d
 }
 
 type names struct {
@@ -42,34 +50,51 @@ func key(tenant uuid.UUID) string { return "tnd:dept:" + tenant.String() }
 func (d *Departments) Active(ctx context.Context, tenantID uuid.UUID) (map[uuid.UUID]string, error) {
 	out, err := d.fetch(ctx, tenantID)
 	if err != nil {
-		return nil, errcode.Wrap(errcode.DepartmentsUnavailable, "", err)
+		return nil, d.failure(err)
 	}
 	return out, nil
+}
+
+// failure answers a failed read. A refusal is no outage: no mapping of §16.4 covers it, so it answers 500
+// INTERNAL_ERROR and is counted.
+func (d *Departments) failure(err error) error {
+	var se *peer.StatusError
+	if errors.As(err, &se) {
+		return d.peer.Unmapped(se)
+	}
+	return errcode.Wrap(errcode.DepartmentsUnavailable, "", err)
 }
 
 // Names serves the cached names. After a failed read the last good map serves
 // for at most 10 minutes, then the names are unknown.
 func (d *Departments) Names(ctx context.Context, tenantID uuid.UUID) map[uuid.UUID]string {
 	var cached *names
-	if raw, ok := d.cache.Get(ctx, key(tenantID)); ok {
+	raw, result := port.Lookup(ctx, d.cache, key(tenantID))
+	if result == port.CacheHit {
 		var n names
 		if json.Unmarshal(raw, &n) == nil {
 			cached = &n
 		}
+		result = port.CacheMiss
 	}
 	now := d.now()
 	if cached != nil && now.Sub(cached.FetchedAt) < namesFresh {
+		d.metrics.CacheRequest(port.CacheDepartments, port.CacheHit)
 		return cached.Names
 	}
 	fresh, err := d.fetch(ctx, tenantID)
 	if err == nil {
+		d.metrics.CacheRequest(port.CacheDepartments, result)
 		raw, _ := json.Marshal(names{Names: fresh, FetchedAt: now})
 		d.cache.Set(ctx, key(tenantID), raw, namesFresh+namesStale)
 		return fresh
 	}
+	_ = d.failure(err)
 	if cached != nil && now.Sub(cached.FetchedAt) < namesFresh+namesStale {
+		d.metrics.CacheRequest(port.CacheDepartments, port.CacheStale)
 		return cached.Names
 	}
+	d.metrics.CacheRequest(port.CacheDepartments, result)
 	return map[uuid.UUID]string{}
 }
 

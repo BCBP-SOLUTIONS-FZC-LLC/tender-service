@@ -51,7 +51,7 @@ func (c *Client) Grants(ctx context.Context, tenantID, tenderID uuid.UUID, limit
 		Timeout: c.list, Retries: 1, Response: &resp,
 	})
 	if err != nil {
-		return nil, false, mapGrantError(err)
+		return nil, false, c.mapGrantError(err)
 	}
 	out := make([]lifecycle.AccessGrant, len(resp.Entries))
 	for i, e := range resp.Entries {
@@ -70,7 +70,7 @@ func (c *Client) Grant(ctx context.Context, caller identity.Identity, tenderID u
 		Body: body, Timeout: c.writes, Response: &out,
 	})
 	if err != nil {
-		return lifecycle.AccessGrant{}, mapGrantError(err)
+		return lifecycle.AccessGrant{}, c.mapGrantError(err)
 	}
 	return out.grant(), nil
 }
@@ -80,10 +80,10 @@ func (c *Client) Revoke(ctx context.Context, caller identity.Identity, tenderID,
 		Method: http.MethodDelete, Path: aclPath(caller.TenantID, tenderID) + "/" + userID.String(), Tenant: caller.TenantID,
 		Caller: peer.Person, Body: map[string]any{"record_version": version}, Timeout: c.writes,
 	})
-	return mapGrantError(err)
+	return c.mapGrantError(err)
 }
 
-func mapGrantError(err error) error {
+func (c *Client) mapGrantError(err error) error {
 	if err == nil {
 		return nil
 	}
@@ -106,5 +106,5 @@ func mapGrantError(err error) error {
 	if se.Status >= http.StatusInternalServerError {
 		return errcode.Wrap(errcode.TenderAclUnavailable, "", err)
 	}
-	return errcode.Wrap(errcode.InternalError, "", err)
+	return c.peer.Unmapped(se)
 }

@@ -2,6 +2,7 @@ package port
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
@@ -20,4 +21,64 @@ type Cache interface {
 // live.
 type Counter interface {
 	Incr(ctx context.Context, key string, ttl time.Duration) (int64, error)
+}
+
+// ErrCacheMiss is the answer of a checked read for a key the cache does not hold.
+var ErrCacheMiss = errors.New("cache miss")
+
+// CheckedCache is a cache that tells a failed read from a missing key, which Cache cannot. The Valkey cache is one.
+type CheckedCache interface {
+	GetChecked(ctx context.Context, key string) ([]byte, error)
+	HashGetChecked(ctx context.Context, key string, fields []string) (map[string][]byte, error)
+}
+
+// Results of a cache read of §11.1 rule 8.
+const (
+	CacheHit   = "hit"
+	CacheMiss  = "miss"
+	CacheStale = "stale"
+	CacheError = "error"
+)
+
+// Families of §11.1 rule 8.
+const (
+	CacheDashboard         = "dashboard"
+	CacheProfile           = "profile"
+	CacheEntitlements      = "entitlements"
+	CacheDepartments       = "departments"
+	CacheSystemDepartments = "system_departments"
+	CachePrincipal         = "principal"
+	CacheRateLimit         = "ratelimit"
+)
+
+// Lookup reads key and says how the read ended: CacheHit, CacheMiss or CacheError. A cache that cannot tell a failed
+// read from a missing key answers CacheMiss.
+func Lookup(ctx context.Context, c Cache, key string) ([]byte, string) {
+	if cc, ok := c.(CheckedCache); ok {
+		v, err := cc.GetChecked(ctx, key)
+		switch {
+		case err == nil:
+			return v, CacheHit
+		case errors.Is(err, ErrCacheMiss):
+			return nil, CacheMiss
+		}
+		return nil, CacheError
+	}
+	if v, ok := c.Get(ctx, key); ok {
+		return v, CacheHit
+	}
+	return nil, CacheMiss
+}
+
+// LookupFields reads the fields of a hash and says whether the read failed. A cache that cannot tell answers
+// CacheHit, and the caller counts each field it finds or misses.
+func LookupFields(ctx context.Context, c Cache, key string, fields []string) (map[string][]byte, string) {
+	if cc, ok := c.(CheckedCache); ok {
+		v, err := cc.HashGetChecked(ctx, key, fields)
+		if err != nil {
+			return map[string][]byte{}, CacheError
+		}
+		return v, CacheHit
+	}
+	return c.HashGet(ctx, key, fields), CacheHit
 }

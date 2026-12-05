@@ -10,10 +10,41 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
+
+func TestReindexCountsARefusalThatIsNotMapped(t *testing.T) {
+	tests := []struct {
+		status  int
+		counted string
+	}{
+		{status: http.StatusBadRequest, counted: "400"},
+		{status: http.StatusConflict},
+	}
+	for _, tt := range tests {
+		t.Run(http.StatusText(tt.status), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tt.status) }))
+			defer srv.Close()
+			m := mocks.NewMockMetrics(gomock.NewController(t))
+			if tt.counted != "" {
+				m.EXPECT().PeerUnmapped("ingestion", tt.counted)
+			}
+			c := New(peer.New("ingestion", srv.URL, nil, peer.WithMetrics(m)), time.Second)
+
+			e, ok := errcode.As(c.Reindex(context.Background(), uuid.New(), uuid.New()))
+			require.True(t, ok)
+			if tt.counted != "" {
+				assert.Equal(t, errcode.InternalError, e.Code)
+			} else {
+				assert.Equal(t, errcode.IngestionRefused, e.Code)
+			}
+		})
+	}
+}
 
 func TestReindex(t *testing.T) {
 	version := uuid.New()

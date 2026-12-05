@@ -39,7 +39,7 @@ func loops(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache p
 	encryption := svcdoc.NewEncryption(svcdoc.EncryptionConfig{
 		Batch: int(r.EncryptionBatch), Lease: r.EncryptionLease,
 		Policy: lifecycle.RetryPolicy{Base: r.EngineRetryBase, Cap: r.EngineRetryCap, Jitter: r.EngineRetryJitter, MaxTries: int(r.EngineRetryMaxAttempts)},
-	}, postgres.NewTransactor(pool), pgdoc.NewStore(pool), svclc.NewLockGate(lcStore), objects, storage.Transit(cfg),
+	}, postgres.NewTransactor(pool), pgdoc.NewStore(pool), svclc.NewLockGate(lcStore), objects, storage.Transit(cfg, m),
 		postgres.NewOutbox(), svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), "document_encryption"), log).WithMetrics(m)
 	extractions := extraction.Service(cfg, pool, cache, svclc.NewLockGate(lcStore), m, log)
 	held := cfg.Process.RestoreHold
@@ -57,33 +57,34 @@ func stages(pool *pgcommon.Pool, lcStore *pglc.Store, m port.Metrics) *svcauth.S
 // moduleEventHandlers builds the modules' inbound handlers; their stores write through the inbox transaction.
 func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, m port.Metrics, log port.Logger) moduleHandlers {
 	lcStore := pglc.NewStore(pool)
-	trigger := svclc.NewExtractionTrigger(lcStore, extraction.Entitlements(cfg, cache), cfg.Rules.ExtractionCoalesceWindow)
+	trigger := svclc.NewExtractionTrigger(lcStore, extraction.Entitlements(cfg, cache, m), cfg.Rules.ExtractionCoalesceWindow)
 	gen, acl := cfg.Peers["LLM_GENERATION"], cfg.Peers["TENDER_ACL"]
-	grants := tenderacl.New(peer.New("tender_acl", acl.BaseURL, nil), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE"))
+	withM := peer.WithMetrics(m)
+	grants := tenderacl.New(peer.New("tender-acl", acl.BaseURL, nil, withM), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE"))
 	ingest := svcdoc.NewIngestEvents(postgres.NewTransactor(pool), svclc.NewLockGate(lcStore), pgdoc.NewStore(pool), grants,
 		pgevidence.NewLog().WithMetrics(m), postgres.NewOutbox(), trigger, m, log)
 	completions := svcdoc.NewCompletions(svcdoc.CompletionDeps{
 		Tx: postgres.NewTransactor(pool), Tenders: svclc.NewLockGate(lcStore), Dates: svclc.NewDates(lcStore, postgres.NewOutbox()),
 		Keys:     pgdoc.NewStore(pool),
-		Reader:   generation.New(peer.New("llm_generation", gen.BaseURL, nil), gen.Timeout("START"), gen.Timeout("READ")),
-		Profiles: extraction.Profiles(cfg, cache), Crypto: storage.Transit(cfg), Evidence: pgevidence.NewLog().WithMetrics(m),
+		Reader:   generation.New(peer.New("llm-generation", gen.BaseURL, nil, withM), gen.Timeout("START"), gen.Timeout("READ")),
+		Profiles: extraction.Profiles(cfg, cache, m), Crypto: storage.Transit(cfg, m), Evidence: pgevidence.NewLog().WithMetrics(m),
 		Outbox: postgres.NewOutbox(), Metrics: m, Log: log,
 	})
 	workflow := svclc.NewWorkflowEvents(lcStore, lcStore, pgevidence.NewLog().WithMetrics(m), m, log).
 		WithDeliverables(stages(pool, lcStore, m))
 	wfChecks, memberChecks := consumer.GrantCheckHandlers(svclc.NewGrantChecks(postgres.NewTransactor(pool), lcStore, grants,
-		engine.Client(cfg), postgres.NewOutbox()))
+		engine.Client(cfg, m), postgres.NewOutbox()))
 	authStore := pgauth.NewStore(pool)
 	authoring := svcauth.New(svcauth.Deps{
 		Tx: postgres.NewTransactor(pool), Store: authStore, Reads: authStore, Tenders: svclc.NewLockGate(lcStore),
-		Engine: engine.Client(cfg), Evidence: pgevidence.NewLog().WithMetrics(m), Outbox: postgres.NewOutbox(),
-		Cache: cache, Crypto: storage.Transit(cfg), Profiles: extraction.Profiles(cfg, cache),
-		Generation: generation.New(peer.New("llm_generation", gen.BaseURL, nil), gen.Timeout("START"), gen.Timeout("READ")),
+		Engine: engine.Client(cfg, m), Evidence: pgevidence.NewLog().WithMetrics(m), Outbox: postgres.NewOutbox(),
+		Cache: cache, Crypto: storage.Transit(cfg, m), Profiles: extraction.Profiles(cfg, cache, m),
+		Generation: generation.New(peer.New("llm-generation", gen.BaseURL, nil, withM), gen.Timeout("START"), gen.Timeout("READ")),
 		Failures:   svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), "authoring"),
 		Artifacts:  svcseal.NewArtifacts(pgseal.NewStore(pool), nil, nil, pgevidence.NewLog().WithMetrics(m)),
 	})
 	ingest.WithAuthoring(authoring).WithStageTriggers(
-		svclc.NewStageTriggers(postgres.NewTransactor(pool), lcStore, extraction.Profiles(cfg, cache), postgres.NewOutbox(), log))
+		svclc.NewStageTriggers(postgres.NewTransactor(pool), lcStore, extraction.Profiles(cfg, cache, m), postgres.NewOutbox(), log))
 	return moduleHandlers{
 		"wf_workflow":  consumer.Merge(consumer.WorkflowHandlers(workflow), consumer.AuthoringWorkflowHandlers(authoring), wfChecks),
 		"membership":   consumer.Merge(consumer.MembershipHandlers(), consumer.AuthoringMembershipHandlers(authoring), memberChecks),
@@ -99,8 +100,8 @@ func riskProfile(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, m po
 	tx := postgres.NewTransactor(pool)
 	evlog := pgevidence.NewLog().WithMetrics(m)
 	gate := svclc.NewLockGate(lcStore)
-	profiles := extraction.Profiles(cfg, cache)
-	keys := svcdoc.NewKeys(tx, gate, svclc.NewDates(lcStore, postgres.NewOutbox()), pgdoc.NewStore(pool), profiles, storage.Transit(cfg), evlog)
+	profiles := extraction.Profiles(cfg, cache, m)
+	keys := svcdoc.NewKeys(tx, gate, svclc.NewDates(lcStore, postgres.NewOutbox()), pgdoc.NewStore(pool), profiles, storage.Transit(cfg, m), evlog)
 	return svcseal.NewRisk(svcseal.RiskDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Keys: keys, Tenders: gate, Profiles: profiles, Scorer: svcseal.BoundsScorer{},
 		Evidence: evlog, Outbox: postgres.NewOutbox(),

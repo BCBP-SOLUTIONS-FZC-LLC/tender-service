@@ -114,10 +114,10 @@ func restoreReconciliation(ctx context.Context, cfg *config.Config, m port.Metri
 	tx, store, sealingStore := postgres.NewTransactor(pool), pglc.NewStore(pool), pgseal.NewStore(pool)
 	chains := svcevidence.NewVerification(tx, pgevidence.NewIntegrity(pool), pgevidence.NewIntegrity(pool), port.NopMetrics{}, log, evidenceBatchOf(cfg))
 	objects := svcseal.NewRestoreObjects(svcseal.RestoreDeps{
-		Tx: tx, Store: sealingStore, Submissions: sealingStore, Sealed: sealed, Listing: sealed, Keys: storage.Transit(cfg),
+		Tx: tx, Store: sealingStore, Submissions: sealingStore, Sealed: sealed, Listing: sealed, Keys: storage.Transit(cfg, m),
 		Evidence: pgevidence.NewLog().WithMetrics(m),
 	})
-	reports, err := svclc.NewRestore(tx, store, store, engine.Client(cfg), pgevidence.NewLog().WithMetrics(m), log,
+	reports, err := svclc.NewRestore(tx, store, store, engine.Client(cfg, m), pgevidence.NewLog().WithMetrics(m), log,
 		int(cfg.Database.ReconcilerBatch)).WithChains(chains).WithSealed(objects).RunOnce(ctx, point)
 	log.Info("restore reconciliation finished", map[string]any{"job": "restore_reconciliation", "tenants": len(reports)})
 	return len(reports), err

@@ -47,21 +47,22 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	acl := cfg.Peers["TENDER_ACL"]
 	cat := cfg.Peers["CATALOG"]
 	org := cfg.Peers["ORG_MEMBERSHIP"]
-	grants := tenderacl.New(peer.New("tender_acl", acl.BaseURL, nil), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE"))
-	depts := catalog.NewDepartments(peer.New("catalog", cat.BaseURL, nil), cache, cat.Timeout(""))
+	withM := peer.WithMetrics(m)
+	grants := tenderacl.New(peer.New("tender-acl", acl.BaseURL, nil, withM), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE"))
+	depts := catalog.NewDepartments(peer.New("catalog", cat.BaseURL, nil, withM), cache, cat.Timeout("")).WithMetrics(m)
 
-	crypto := storage.Transit(cfg)
+	crypto := storage.Transit(cfg, m)
 	def := cfg.Peers["WORKFLOW_DEFINITION"]
-	definition := workflow.NewDefinition(peer.New("workflow_definition", def.BaseURL, nil), def.Timeout(""))
+	definition := workflow.NewDefinition(peer.New("workflow-definition", def.BaseURL, nil, withM), def.Timeout(""))
 
 	tx := postgres.NewTransactor(pool)
 	log := pgevidence.NewLog().WithMetrics(m)
 	store := pglc.NewStore(pool)
 	keys := pgidem.NewStore()
 	writes := write.NewRunner(tx, keys).WithMetrics(m)
-	client := engine.Client(cfg)
+	client := engine.Client(cfg, m)
 	access := svclc.NewAccess(depts, grants, store).WithSteps(client)
-	trigger := svclc.NewExtractionTrigger(store, extraction.Entitlements(cfg, cache), cfg.Rules.ExtractionCoalesceWindow)
+	trigger := svclc.NewExtractionTrigger(store, extraction.Entitlements(cfg, cache, m), cfg.Rules.ExtractionCoalesceWindow)
 	tenders := svclc.NewTenders(access, store, log, postgres.NewOutbox(), writes, crypto)
 	stages := svcauth.NewStages(pgauth.NewStore(pool), svclc.NewGate(tenders), log, postgres.NewOutbox())
 	retry := engine.StageRetry(cfg, pool, m, logger).WithDeliverables(stages)
@@ -71,12 +72,12 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Outbox: postgres.NewOutbox(), Cache: cache, Crypto: crypto, Log: logger,
 		Lease: cfg.Process.RequestDeadline,
 	})
-	departments := orgmembership.NewDepartments(peer.New("org_membership", org.BaseURL, nil), cache, org.Timeout(""))
+	departments := orgmembership.NewDepartments(peer.New("org-membership", org.BaseURL, nil, withM), cache, org.Timeout("")).WithMetrics(m)
 	sharing := svclc.NewSharing(access, tx, store, departments, log, postgres.NewOutbox(), cache)
-	profiles := extraction.Profiles(cfg, cache)
+	profiles := extraction.Profiles(cfg, cache, m)
 	lifecycle := lifecyclehttp.Services{
 		Tenders: tenders,
-		Assignment: svclc.NewAssignment(tenders, store, definition, profiles, extraction.Entitlements(cfg, cache), stages, retry,
+		Assignment: svclc.NewAssignment(tenders, store, definition, profiles, extraction.Entitlements(cfg, cache, m), stages, retry,
 			cfg.Process.RequestDeadline),
 		Bindings:    svclc.NewBindings(tx, store, definition, log),
 		Failures:    svclc.NewFailures(access, store, writes, log, crypto).WithExtractions(trigger),
@@ -84,7 +85,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Grants:      grantSvc,
 		Restriction: svclc.NewRestriction(tenders, grantSvc, sharing, access, keys),
 		Internal:    svclc.NewInternal(tx, store, postgres.NewOutbox()),
-		Dashboard:   svclc.NewDashboard(access, store, client, cache),
+		Dashboard:   svclc.NewDashboard(access, store, client, cache).WithMetrics(m),
 		Callers:     lifecyclehttp.Callers{Delegation: cfg.Callers.Delegation, Operator: cfg.Callers.Operator},
 	}
 	objects, err := storage.Objects(ctx, cfg)
@@ -101,7 +102,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Versions: svcdoc.NewVersions(svclc.NewGate(tenders), docStore, docStore, objects, log, postgres.NewOutbox(), writes, crypto, cfg.Process.RequestDeadline).
 			WithExtractions(trigger).WithKeys(crypto),
 		Roles: svcdoc.NewRoles(tx, svclc.NewGate(tenders), docStore, profiles,
-			ingestion.New(peer.New("ingestion", ing.BaseURL, nil), ing.Timeout("")), log, postgres.NewOutbox(), writes,
+			ingestion.New(peer.New("ingestion", ing.BaseURL, nil, withM), ing.Timeout("")), log, postgres.NewOutbox(), writes,
 			cfg.Process.RequestDeadline).WithMetrics(m),
 		Extractions: extraction.Service(cfg, pool, cache, svclc.NewGate(tenders), m, logger),
 		Keys:        svcdoc.NewKeys(tx, svclc.NewGate(tenders), svclc.NewDates(store, postgres.NewOutbox()), docStore, profiles, crypto, log),
@@ -122,30 +123,30 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 			Writes: writes, Lease: cfg.Process.RequestDeadline, FileMaxBytes: cfg.Rules.DocumentMaxBytes,
 			Steps: client, Catalog: definition, Failures: svclc.NewRecorder(store, log, "authoring"), Artifacts: artifacts,
 			Keys: docs.Keys, Terms: docs.Keys,
-			Generation:   generation.New(peer.New("llm_generation", gen.BaseURL, nil), gen.Timeout("START"), gen.Timeout("READ")),
-			Principals:   token.New(peer.New("token_service", tok.BaseURL, nil), cache, tok.Timeout("")),
-			Entitlements: extraction.Entitlements(cfg, cache), Limiter: ratelimit.New(counter),
+			Generation:   generation.New(peer.New("llm-generation", gen.BaseURL, nil, withM), gen.Timeout("START"), gen.Timeout("READ")),
+			Principals:   token.New(peer.New("token-service", tok.BaseURL, nil, withM), cache, tok.Timeout("")).WithMetrics(m),
+			Entitlements: extraction.Entitlements(cfg, cache, m), Limiter: ratelimit.New(counter).WithMetrics(m),
 			GenerationLimit: ratelimit.Limit{PerUser: cfg.Limits.Generation.PerUser, PerTenant: cfg.Limits.Generation.PerTenant},
 		}),
 	}
 	stageTriggers := svclc.NewStageTriggers(tx, store, profiles, postgres.NewOutbox(), logger)
 	docs.Roles.WithStageTriggers(stageTriggers)
 	docs.Documents.WithAuthoring(authoring.Authoring).WithStageTriggers(stageTriggers).
-		WithLimiter(ratelimit.New(counter), ratelimit.Limit{PerUser: cfg.Limits.UploadURL.PerUser, PerTenant: cfg.Limits.UploadURL.PerTenant})
+		WithLimiter(ratelimit.New(counter).WithMetrics(m), ratelimit.Limit{PerUser: cfg.Limits.UploadURL.PerUser, PerTenant: cfg.Limits.UploadURL.PerTenant})
 	docs.Roles.WithAuthoring(authoring.Authoring)
 	docs.Versions.WithAuthoring(authoring.Authoring)
 	docs.Addenda = svcdoc.NewAddenda(svclc.NewGate(tenders), docStore, docStore, docStore, lifecycle.Assignment,
 		svclc.NewDates(store, postgres.NewOutbox()), log, writes)
 	tenders.WithClassification(profiles, docs.Addenda, authoring.Authoring)
 	lifecycle.Steps = svclc.NewSteps(tenders, client, client, authoring.Authoring, profiles, cache, cfg.Process.RequestDeadline)
-	stamps, err := storage.Timestamps(cfg)
+	stamps, err := storage.Timestamps(cfg, m)
 	if err != nil {
 		return httpadapter.Routes{}, err
 	}
 	decisions := svcseal.NewDecisions(svcseal.DecisionDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: authoring.Authoring, Engine: client,
 		Steps: client, Failures: svclc.NewRecorder(store, log, "sealing"), Cited: docStore,
-		Entitlements: extraction.Entitlements(cfg, cache), Grants: grants, Profiles: profiles, Sealer: svcseal.NewSealer(crypto, stamps),
+		Entitlements: extraction.Entitlements(cfg, cache, m), Grants: grants, Profiles: profiles, Sealer: svcseal.NewSealer(crypto, stamps),
 		Crypto:   crypto,
 		Evidence: log, Outbox: postgres.NewOutbox(), Writes: writes, Lease: cfg.Process.SealingRequestDeadline,
 	})
@@ -161,8 +162,8 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	artifactSvc := svcseal.NewArtifactService(svcseal.ArtifactDeps{
 		Tx: tx, Store: sealStore, Decisions: sealStore, Tenders: svclc.NewGate(tenders), Handoff: authoring.Authoring, Roles: authoring.Authoring,
 		Artifacts: artifacts, Returnables: docs.Keys, Cited: docStore, Engine: client, Steps: client, Objects: objects, Sealed: sealed,
-		Crypto: crypto, Keys: crypto, Signatures: storage.Signatures(cfg), PDF: pdfSealer, Evidence: log, Outbox: postgres.NewOutbox(),
-		Writes: writes, Limiter: ratelimit.New(counter),
+		Crypto: crypto, Keys: crypto, Signatures: storage.Signatures(cfg, m), PDF: pdfSealer, Evidence: log, Outbox: postgres.NewOutbox(),
+		Writes: writes, Limiter: ratelimit.New(counter).WithMetrics(m),
 		RenderLimit: ratelimit.Limit{PerUser: cfg.Limits.Render.PerUser, PerTenant: cfg.Limits.Render.PerTenant},
 		LockYears:   int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline, Metrics: m,
 	})

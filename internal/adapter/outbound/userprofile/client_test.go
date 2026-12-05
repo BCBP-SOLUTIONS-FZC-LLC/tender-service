@@ -14,9 +14,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
 var image = []byte("png bytes")
@@ -31,7 +33,7 @@ type profileFake struct {
 }
 
 // profileEnv serves the profile read over plain HTTP and the image over TLS, as the object store does.
-func profileEnv(t *testing.T, f *profileFake) *Client {
+func profileEnv(t *testing.T, f *profileFake, opts ...peer.Option) *Client {
 	t.Helper()
 	img := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/sig/u1.png" {
@@ -61,7 +63,7 @@ func profileEnv(t *testing.T, f *profileFake) *Client {
 			"signature_url": f.url, "signature_image_hash": f.hash, "updated_at": time.Now().Format(time.RFC3339)})
 	}))
 	t.Cleanup(prof.Close)
-	return New(peer.New("user_profile", prof.URL, nil), peer.New("signature_image", "https://"+host, img.Client().Transport), host,
+	return New(peer.New("user_profile", prof.URL, nil, opts...), peer.New("signature_image", "https://"+host, img.Client().Transport), host,
 		time.Second, time.Second)
 }
 
@@ -104,6 +106,29 @@ func TestSignatureRefusals(t *testing.T) {
 			_, _, err := profileEnv(t, &f).Signature(context.Background(), uuid.New(), uuid.New())
 			assert.Equal(t, tt.want, profileCode(t, err), "§16.5")
 			assert.NotContains(t, err.Error(), "X-Amz-Signature", "the link is never logged")
+		})
+	}
+}
+
+// A refusal §16.5 does not map answers 500 INTERNAL_ERROR and is counted. The mapped 403 answers the same and is not.
+func TestSignatureCountsARefusalThatIsNotMapped(t *testing.T) {
+	tests := []struct {
+		name    string
+		fake    profileFake
+		counted string
+	}{
+		{name: "an unknown code", fake: profileFake{status: 422, code: "PROFILE_LOCKED"}, counted: "PROFILE_LOCKED"},
+		{name: "403 is mapped", fake: profileFake{status: 403, code: "FORBIDDEN"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := mocks.NewMockMetrics(gomock.NewController(t))
+			if tt.counted != "" {
+				m.EXPECT().PeerUnmapped("user_profile", tt.counted)
+			}
+			f := tt.fake
+			_, _, err := profileEnv(t, &f, peer.WithMetrics(m)).Signature(context.Background(), uuid.New(), uuid.New())
+			assert.Equal(t, errcode.InternalError, profileCode(t, err))
 		})
 	}
 }

@@ -18,6 +18,26 @@ import (
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 )
 
+func TestStepErrorAnswersTheEngineAnswers(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want errcode.Code
+	}{
+		{name: "an answer the table does not name", err: &portlc.EngineError{Kind: portlc.EngineUnmapped, Code: "BAD_QUERY"}, want: errcode.InternalError},
+		{name: "the service's rights", err: &portlc.EngineError{Kind: portlc.EngineForbidden, Code: "FORBIDDEN"}, want: errcode.InternalError},
+		{name: "a step that moved", err: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "INVALID_TASK_STATE"}, want: errcode.WorkflowStepConflict},
+		{name: "an outage", err: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}, want: errcode.WorkflowEngineUnavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, ok := errcode.As(stepError(tt.err))
+			require.True(t, ok)
+			assert.Equal(t, tt.want, e.Code)
+		})
+	}
+}
+
 func TestUnappliedStepIsRecorded(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	tx := mocks.NewMockTransactor(ctrl)

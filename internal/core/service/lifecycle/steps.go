@@ -233,6 +233,8 @@ func stepFailure(err error) error {
 		return errcode.New(errcode.AssigneeIneligible, "")
 	case e.Kind == portlc.EngineForbidden:
 		return errcode.Wrap(errcode.InternalError, "the service's rights at the Workflow Engine are wrong", err)
+	case e.Kind == portlc.EngineUnmapped:
+		return errcode.Wrap(errcode.InternalError, "", err)
 	}
 	return errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)
 }

@@ -177,3 +177,57 @@ func (mr *MockCounterMockRecorder) Incr(ctx, key, ttl any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Incr", reflect.TypeOf((*MockCounter)(nil).Incr), ctx, key, ttl)
 }
+
+// MockCheckedCache is a mock of CheckedCache interface.
+type MockCheckedCache struct {
+	ctrl     *gomock.Controller
+	recorder *MockCheckedCacheMockRecorder
+	isgomock struct{}
+}
+
+// MockCheckedCacheMockRecorder is the mock recorder for MockCheckedCache.
+type MockCheckedCacheMockRecorder struct {
+	mock *MockCheckedCache
+}
+
+// NewMockCheckedCache creates a new mock instance.
+func NewMockCheckedCache(ctrl *gomock.Controller) *MockCheckedCache {
+	mock := &MockCheckedCache{ctrl: ctrl}
+	mock.recorder = &MockCheckedCacheMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockCheckedCache) EXPECT() *MockCheckedCacheMockRecorder {
+	return m.recorder
+}
+
+// GetChecked mocks base method.
+func (m *MockCheckedCache) GetChecked(ctx context.Context, key string) ([]byte, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetChecked", ctx, key)
+	ret0, _ := ret[0].([]byte)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetChecked indicates an expected call of GetChecked.
+func (mr *MockCheckedCacheMockRecorder) GetChecked(ctx, key any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetChecked", reflect.TypeOf((*MockCheckedCache)(nil).GetChecked), ctx, key)
+}
+
+// HashGetChecked mocks base method.
+func (m *MockCheckedCache) HashGetChecked(ctx context.Context, key string, fields []string) (map[string][]byte, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "HashGetChecked", ctx, key, fields)
+	ret0, _ := ret[0].(map[string][]byte)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// HashGetChecked indicates an expected call of HashGetChecked.
+func (mr *MockCheckedCacheMockRecorder) HashGetChecked(ctx, key, fields any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HashGetChecked", reflect.TypeOf((*MockCheckedCache)(nil).HashGetChecked), ctx, key, fields)
+}

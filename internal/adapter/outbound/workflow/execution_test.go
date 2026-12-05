@@ -12,18 +12,21 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
-func engine(t *testing.T, h http.HandlerFunc) *Execution {
+func engine(t *testing.T, h http.HandlerFunc, opts ...peer.Option) *Execution {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return NewExecution(peer.New("workflow_execution", srv.URL, nil), time.Second, time.Second, time.Second)
+	return NewExecution(peer.New("workflow_execution", srv.URL, nil, opts...), time.Second, time.Second, time.Second)
 }
 
 func TestStart(t *testing.T) {
@@ -227,6 +230,48 @@ func TestAnswerKinds(t *testing.T) {
 	}
 	_, ok := portlc.EngineErrorKindOf(nil)
 	assert.False(t, ok)
+}
+
+// An answer §16.2.1 does not map is unmapped: it answers 500 INTERNAL_ERROR in a request and is counted. A mapped answer
+// is not counted, and a 401 is counted once, by the client.
+func TestUnmappedAnswersAreCounted(t *testing.T) {
+	tests := []struct {
+		status  int
+		code    string
+		counted string
+		want    portlc.EngineErrorKind
+	}{
+		{status: 400, code: "BAD_QUERY", counted: "BAD_QUERY", want: portlc.EngineUnmapped},
+		{status: 404, code: "", counted: "404", want: portlc.EngineUnmapped},
+		{status: 401, code: "", counted: "401", want: portlc.EngineForbidden},
+		{status: 403, code: "NOT_ASSIGNEE", want: portlc.EngineForbidden},
+		{status: 404, code: "TASK_NOT_FOUND", want: portlc.EngineUnavailable},
+		{status: 409, code: "RECORD_VERSION_CONFLICT", want: portlc.EngineUnavailable},
+		{status: 400, code: "OVERRIDE_NO_OP", want: portlc.EngineUnavailable},
+		{status: 409, code: "IDEMPOTENCY_KEY_REPLAY", want: portlc.EngineUnavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.code+"_"+http.StatusText(tt.status), func(t *testing.T) {
+			m := mocks.NewMockMetrics(gomock.NewController(t))
+			if tt.counted != "" {
+				m.EXPECT().PeerUnmapped("workflow_execution", tt.counted)
+			}
+			e := engine(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(`{"errorCode":"` + tt.code + `"}`))
+			}, peer.WithMetrics(m))
+
+			err := e.Cancel(context.Background(), uuid.New(), portlc.Instance{ID: uuid.New(), RecordVersion: 1})
+			kind, ok := portlc.EngineErrorKindOf(err)
+			require.True(t, ok)
+			assert.Equal(t, tt.want, kind)
+			if tt.want == portlc.EngineUnmapped {
+				ec, ok := errcode.As(err)
+				require.True(t, ok)
+				assert.Equal(t, errcode.InternalError, ec.Code, "the unmapped answer carries its 500")
+			}
+		})
+	}
 }
 
 func TestOpenSteps(t *testing.T) {

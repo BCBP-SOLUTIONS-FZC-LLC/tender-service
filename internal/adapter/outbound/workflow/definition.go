@@ -39,7 +39,20 @@ func (d *Definition) Workflow(ctx context.Context, caller identity.Identity, wor
 	case errors.As(err, &se) && se.Status == http.StatusNotFound:
 		return portlc.Workflow{}, errcode.New(errcode.WorkflowNotFound, "")
 	}
-	return portlc.Workflow{}, errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)
+	return portlc.Workflow{}, d.failure(err)
+}
+
+// failure answers a failed read: a refusal that §16.2.1 does not map is a 500 INTERNAL_ERROR and is counted, and
+// the 403 it maps as a configuration fault is the same answer.
+func (d *Definition) failure(err error) error {
+	var se *peer.StatusError
+	switch {
+	case !errors.As(err, &se):
+		return errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)
+	case se.Status == http.StatusForbidden && (se.Code == "FORBIDDEN" || se.Code == "NOT_AUTHORIZED_FOR_RESOURCE"):
+		return errcode.Wrap(errcode.InternalError, "", err)
+	}
+	return d.peer.Unmapped(se)
 }
 
 // roleTiers gives a node with no tier extra the tier of its role level.
@@ -69,7 +82,7 @@ func (d *Definition) Nodes(ctx context.Context, caller identity.Identity, workfl
 	case errors.As(err, &se) && se.Status == http.StatusConflict:
 		return nil, errcode.New(errcode.WorkflowNotPublished, "")
 	case err != nil:
-		return nil, errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)
+		return nil, d.failure(err)
 	}
 	nodes := make([]portlc.Node, 0, len(out.Nodes))
 	for _, n := range out.Nodes {

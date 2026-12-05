@@ -62,8 +62,8 @@ func riskReconciler(ctx context.Context, cfg *config.Config, m port.Metrics, log
 	}
 	cache := valkey.New(valkey.Dial(cfg.Cache.Addr, password), cfg.Cache.Timeout)
 	tx, lcStore, evidence := postgres.NewTransactor(pool), pglc.NewStore(pool), pgevidence.NewLog().WithMetrics(m)
-	gate, profiles := svclc.NewLockGate(lcStore), extraction.Profiles(cfg, cache)
-	keys := svcdoc.NewKeys(tx, gate, svclc.NewDates(lcStore, postgres.NewOutbox()), pgdoc.NewStore(pool), profiles, storage.Transit(cfg), evidence)
+	gate, profiles := svclc.NewLockGate(lcStore), extraction.Profiles(cfg, cache, m)
+	keys := svcdoc.NewKeys(tx, gate, svclc.NewDates(lcStore, postgres.NewOutbox()), pgdoc.NewStore(pool), profiles, storage.Transit(cfg, m), evidence)
 	risk := svcseal.NewRisk(svcseal.RiskDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Keys: keys, Tenders: gate, Profiles: profiles, Scorer: svcseal.BoundsScorer{},
 		Evidence: evidence, Outbox: postgres.NewOutbox(),
@@ -121,14 +121,14 @@ func approvalReconciler(ctx context.Context, cfg *config.Config, m port.Metrics,
 		return 0, err
 	}
 	tx, lcStore, evidence := postgres.NewTransactor(pool), pglc.NewStore(pool), pgevidence.NewLog().WithMetrics(m)
-	gate, client := svclc.NewLockGate(lcStore), engine.Client(cfg)
+	gate, client := svclc.NewLockGate(lcStore), engine.Client(cfg, m)
 	authStore := pgauth.NewStore(pool)
 	handoff := svcauth.New(svcauth.Deps{
 		Tx: tx, Store: authStore, Reads: authStore, Tenders: gate, Evidence: evidence, Outbox: postgres.NewOutbox(),
 	})
 	artifacts := svcseal.NewArtifactService(svcseal.ArtifactDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Tenders: gate, Handoff: handoff, Cited: pgdoc.NewStore(pool), Engine: client, Steps: client,
-		Sealed: sealed, Crypto: storage.Transit(cfg), Evidence: evidence, Outbox: postgres.NewOutbox(), Idempotency: pgidem.NewStore(),
+		Sealed: sealed, Crypto: storage.Transit(cfg, m), Evidence: evidence, Outbox: postgres.NewOutbox(), Idempotency: pgidem.NewStore(),
 	})
 	keys := pgidem.NewStore()
 	password, err := cfg.Cache.PasswordFile.Read()
@@ -138,9 +138,9 @@ func approvalReconciler(ctx context.Context, cfg *config.Config, m port.Metrics,
 	cache := valkey.New(valkey.Dial(cfg.Cache.Addr, password), cfg.Cache.Timeout)
 	acl := cfg.Peers["TENDER_ACL"]
 	grants := svclc.NewGrants(svclc.GrantDeps{
-		Store: lcStore, ACL: tenderacl.New(peer.New("tender_acl", acl.BaseURL, nil), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE")),
+		Store: lcStore, ACL: tenderacl.New(peer.New("tender-acl", acl.BaseURL, nil, peer.WithMetrics(m)), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE")),
 		Engine: client, Writes: write.NewRunner(tx, keys), Tx: tx, Evidence: evidence, Outbox: postgres.NewOutbox(), Cache: cache,
-		Crypto: storage.Transit(cfg), Log: log, Lease: approvalLease,
+		Crypto: storage.Transit(cfg, m), Log: log, Lease: approvalLease,
 	})
 	// The quarantine repair only deletes a row, so it takes neither the ingestion client nor the profile.
 	roles := svcdoc.NewRoles(tx, gate, pgdoc.NewStore(pool), nil, nil, evidence, postgres.NewOutbox(), write.NewRunner(tx, keys), approvalLease)

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
 type Cache struct {
@@ -93,6 +95,37 @@ func (c *Cache) HashGet(ctx context.Context, key string, fields []string) map[st
 		}
 	}
 	return out
+}
+
+// GetChecked reads a key and tells a failed read from a missing key.
+func (c *Cache) GetChecked(ctx context.Context, key string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	v, err := c.rdb.Get(ctx, key).Bytes()
+	if errors.Is(err, redis.Nil) {
+		return nil, port.ErrCacheMiss
+	}
+	return v, err
+}
+
+// HashGetChecked reads the fields of a hash and tells a failed read from missing fields, which are left out.
+func (c *Cache) HashGetChecked(ctx context.Context, key string, fields []string) (map[string][]byte, error) {
+	out := map[string][]byte{}
+	if len(fields) == 0 {
+		return out, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	vals, err := c.rdb.HMGet(ctx, key, fields...).Result()
+	if err != nil {
+		return nil, err
+	}
+	for i, v := range vals {
+		if s, ok := v.(string); ok {
+			out[fields[i]] = []byte(s)
+		}
+	}
+	return out, nil
 }
 
 // HashSet writes fields of a hash and renews the key's time to live.

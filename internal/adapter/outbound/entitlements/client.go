@@ -32,12 +32,19 @@ type Client struct {
 	timeout time.Duration
 	now     func() time.Time
 	jitter  func() float64
+	metrics port.Metrics
 }
 
 var _ port.EntitlementSource = (*Client)(nil)
 
 func New(p *peer.Client, cache port.Cache, timeout time.Duration) *Client {
-	return &Client{peer: p, cache: cache, timeout: timeout, now: time.Now, jitter: rand.Float64}
+	return &Client{peer: p, cache: cache, timeout: timeout, now: time.Now, jitter: rand.Float64, metrics: port.NopMetrics{}}
+}
+
+// WithMetrics sets where the client counts its cache requests (§11.1 rule 8).
+func (c *Client) WithMetrics(m port.Metrics) *Client {
+	c.metrics = m
+	return c
 }
 
 type answer struct {
@@ -70,10 +77,13 @@ func (a answer) entitlements() port.Entitlements {
 func (c *Client) Get(ctx context.Context, tenantID uuid.UUID) (port.Entitlements, error) {
 	key := Key(tenantID)
 	var held *cached
-	if raw, ok := c.cache.Get(ctx, key); ok {
+	raw, result := port.Lookup(ctx, c.cache, key)
+	if result == port.CacheHit {
 		var h cached
 		if json.Unmarshal(raw, &h) == nil {
 			held = &h
+		} else {
+			result = port.CacheMiss
 		}
 	}
 	now := c.now()
@@ -81,19 +91,32 @@ func (c *Client) Get(ctx context.Context, tenantID uuid.UUID) (port.Entitlements
 	switch {
 	case held == nil:
 	case now.Sub(held.FetchedAt) < freshFor:
+		c.metrics.CacheRequest(port.CacheEntitlements, port.CacheHit)
 		return held.Answer.entitlements(), nil
 	case now.Sub(held.FetchedAt) < renewal:
+		c.metrics.CacheRequest(port.CacheEntitlements, port.CacheStale)
 		if c.cache.Lock(ctx, lockPrefix+tenantID.String(), lockTTL) {
 			go func() { _, _ = c.read(context.WithoutCancel(ctx), tenantID, key, now) }()
 		}
 		return held.Answer.entitlements(), nil
 	}
+	if held != nil {
+		result = port.CacheMiss
+	}
 	a, err := c.read(ctx, tenantID, key, now)
 	if err == nil {
+		c.metrics.CacheRequest(port.CacheEntitlements, result)
 		return a.entitlements(), nil
 	}
 	if errors.Is(err, peer.ErrUnavailable) && held != nil && now.Sub(held.FetchedAt) < lastGood {
+		c.metrics.CacheRequest(port.CacheEntitlements, port.CacheStale)
 		return held.Answer.entitlements(), nil
+	}
+	c.metrics.CacheRequest(port.CacheEntitlements, result)
+	// A 404 is a tenant with no computed set (§16.9); any other refusal is unmapped.
+	var se *peer.StatusError
+	if errors.As(err, &se) && se.Status != http.StatusNotFound {
+		return port.Entitlements{}, c.peer.Unmapped(se)
 	}
 	return port.Entitlements{}, errcode.Wrap(errcode.EntitlementsUnavailable, "", err)
 }

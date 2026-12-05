@@ -13,11 +13,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
 func problem(w http.ResponseWriter, status int, code string) {
@@ -74,6 +76,40 @@ func TestStartRunCarriesTheStarterAndMapsRefusals(t *testing.T) {
 		require.True(t, ok, tc.code)
 		assert.Equal(t, tc.want, e.Code, tc.code)
 		assert.Equal(t, tc.definitive, errors.Is(err, portauth.ErrRefused), tc.code)
+	}
+}
+
+// §16.10 answers any other failure 503 LLM_UNAVAILABLE, and §16.1.5 rule 5 answers a 401 500 INTERNAL_ERROR. Each answer
+// that no row of §16.10 names is counted.
+func TestRunAnswersCountACodeNoMappingCovers(t *testing.T) {
+	tests := []struct {
+		status  int
+		code    string
+		counted string
+		want    errcode.Code
+	}{
+		{status: http.StatusBadRequest, code: "VALIDATION_FAILED", counted: "VALIDATION_FAILED", want: errcode.LlmUnavailable},
+		{status: http.StatusUnauthorized, code: "MISSING_IDENTITY_HEADERS", counted: "MISSING_IDENTITY_HEADERS", want: errcode.InternalError},
+		{status: http.StatusForbidden, code: "PLAN_NOT_RECOGNISED", want: errcode.InternalError},
+		{status: http.StatusTooManyRequests, code: "QUOTA_EXHAUSTED", want: errcode.GenerationQuotaExhausted},
+		{status: http.StatusNotFound, code: "ARTEFACT_NOT_FOUND", want: errcode.LlmUnavailable},
+		{status: http.StatusTooManyRequests, code: "", want: errcode.LlmUnavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.code, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { problem(w, tt.status, tt.code) }))
+			defer srv.Close()
+			m := mocks.NewMockMetrics(gomock.NewController(t))
+			if tt.counted != "" {
+				m.EXPECT().PeerUnmapped("llm_generation", tt.counted)
+			}
+			c := New(peer.New("llm_generation", srv.URL, nil, peer.WithMetrics(m)), time.Second, time.Second)
+
+			err := c.CancelRun(context.Background(), uuid.New(), portauth.Caller{UserID: uuid.New()}, "g1", "k")
+			e, ok := errcode.As(err)
+			require.True(t, ok)
+			assert.Equal(t, tt.want, e.Code)
+		})
 	}
 }
 

@@ -35,6 +35,14 @@ type Metrics interface {
 	DurabilityRun(shard int, mismatches map[string]int, orphans int, finished bool)
 	// JobRun records one pass of a loop or one CronJob run under name.
 	JobRun(name string, r JobRun)
+	// PeerUnmapped counts a peer answer that no mapping covers. dependency is the §13.1 peer name and code the peer's
+	// errorCode, else its HTTP status (§16.1.5 rule 4).
+	PeerUnmapped(dependency, code string)
+	// DecryptFailure counts a failed decrypt or data key unwrap by reason: engine_unavailable, key_missing or
+	// context_mismatch (§13.4).
+	DecryptFailure(reason string)
+	// CacheRequest counts one cache read of a family by result: hit, miss, stale or error (§11.1 rule 8).
+	CacheRequest(family, result string)
 }
 
 type JobRun struct {
@@ -75,6 +83,9 @@ func (NopMetrics) IdempotencyOutcome(string)         {}
 func (NopMetrics) InboundUnmatched(string)           {}
 func (NopMetrics) InboundUnknownType(string, string) {}
 func (NopMetrics) JobRun(string, JobRun)             {}
+func (NopMetrics) PeerUnmapped(string, string)       {}
+func (NopMetrics) DecryptFailure(string)             {}
+func (NopMetrics) CacheRequest(string, string)       {}
 
 func (NopMetrics) ChainAppendRefused()                          {}
 func (NopMetrics) SecurityEvent(string)                         {}

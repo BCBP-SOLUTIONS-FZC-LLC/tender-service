@@ -69,7 +69,7 @@ func (c *Client) Draft(ctx context.Context, tenantID uuid.UUID, who portauth.Cal
 		}
 	}
 	body, err := c.peer.Stream(ctx, p)
-	return body, generationError(err, errcode.LlmUnavailable)
+	return body, c.generationError(err, errcode.LlmUnavailable)
 }
 
 func optional(s string) any {
@@ -95,7 +95,7 @@ func (c *Client) StartRun(ctx context.Context, tenantID uuid.UUID, who portauth.
 			"regime": call.Regime, "structure": call.Structure,
 		},
 	})
-	return portauth.RunStarted{GenerationID: out.GenerationID, ArtefactID: out.ArtefactID}, generationError(err, errcode.LlmUnavailable)
+	return portauth.RunStarted{GenerationID: out.GenerationID, ArtefactID: out.ArtefactID}, c.generationError(err, errcode.LlmUnavailable)
 }
 
 // Run reads a run's state (§16.10, GET /generations/{id}).
@@ -121,7 +121,7 @@ func (c *Client) Run(ctx context.Context, tenantID uuid.UUID, generationID strin
 		Timeout: c.read, Retries: 1, Response: &out,
 	})
 	if err != nil {
-		return portauth.RunState{}, generationError(err, errcode.GenerationNotFound)
+		return portauth.RunState{}, c.generationError(err, errcode.GenerationNotFound)
 	}
 	return portauth.RunState{
 		GenerationID: out.GenerationID, ArtefactID: out.ArtefactID, Status: out.Status, OutlineState: out.Outline.State,
@@ -144,7 +144,7 @@ func (c *Client) ApproveOutline(ctx context.Context, tenantID uuid.UUID, who por
 		}
 		return errcode.Wrap(errcode.OutlineNotReady, "", err)
 	}
-	return generationError(err, errcode.LlmUnavailable)
+	return c.generationError(err, errcode.LlmUnavailable)
 }
 
 // CancelRun asks the generation subsystem to cancel a run (§7.3.19 step 3).
@@ -153,7 +153,7 @@ func (c *Client) CancelRun(ctx context.Context, tenantID uuid.UUID, who portauth
 		Method: http.MethodPost, Path: "/api/v1/generations/" + url.PathEscape(generationID) + "/cancel", Tenant: tenantID,
 		Caller: peer.Workload, Timeout: c.timeout, Retries: 1, Header: headers(tenantID, who, key), Body: map[string]any{},
 	})
-	return generationError(err, errcode.LlmUnavailable)
+	return c.generationError(err, errcode.LlmUnavailable)
 }
 
 // SectionVersion reads a generated Section version's text and its version's groundedness for the Section
@@ -168,7 +168,7 @@ func (c *Client) SectionVersion(ctx context.Context, tenantID uuid.UUID, artefac
 		Tenant: tenantID, Caller: peer.System, Timeout: c.read, Retries: 1, Response: &content,
 	})
 	if err != nil {
-		return portauth.SectionVersion{}, generationError(err, errcode.GenerationVersionNotFound)
+		return portauth.SectionVersion{}, c.generationError(err, errcode.GenerationVersionNotFound)
 	}
 	var version struct {
 		Sections []struct {
@@ -183,7 +183,7 @@ func (c *Client) SectionVersion(ctx context.Context, tenantID uuid.UUID, artefac
 		Timeout: c.read, Retries: 1, Response: &version,
 	})
 	if err != nil {
-		return portauth.SectionVersion{}, generationError(err, errcode.GenerationVersionNotFound)
+		return portauth.SectionVersion{}, c.generationError(err, errcode.GenerationVersionNotFound)
 	}
 	out := portauth.SectionVersion{Text: content.Content}
 	for _, s := range version.Sections {
@@ -195,13 +195,21 @@ func (c *Client) SectionVersion(ctx context.Context, tenantID uuid.UUID, artefac
 }
 
 // generationError maps a refused call to its Tender answer (§16.10); notFound is the answer for a missing artefact.
-func generationError(err error, notFound errcode.Code) error {
+// A 401 answers 500 INTERNAL_ERROR (§16.1.5 rule 5). §16.10 answers any other failure 503 LLM_UNAVAILABLE, and a
+// refusal with a code the table does not name is counted before it does.
+func (c *Client) generationError(err error, notFound errcode.Code) error {
 	if err == nil {
 		return nil
 	}
 	var se *peer.StatusError
 	if !errors.As(err, &se) {
 		return errcode.Wrap(errcode.LlmUnavailable, "", err)
+	}
+	if se.Status == http.StatusUnauthorized {
+		return c.peer.Unmapped(se)
+	}
+	if !knownCodes[se.Code] && se.Status != http.StatusTooManyRequests {
+		c.peer.CountUnmapped(se)
 	}
 	if definitive(se) {
 		err = errors.Join(portauth.ErrRefused, err)

@@ -182,20 +182,20 @@ Source: LLD §13.4.
 | Metric | Type | Labels | Values | Why it matters | Built |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `..._security_events_total` | counter | `event` | `event`: the names of §12.16 rule 9 | The cross-tenant and identity alerts | yes |
-| `..._decrypt_failures_total` | counter | `reason` | `reason`: `engine_unavailable`, `key_missing`, `context_mismatch` | A missing key is a page. A context mismatch is a defect | not built |
+| `..._decrypt_failures_total` | counter | `reason` | `reason`: `engine_unavailable`, `key_missing`, `context_mismatch` | A missing key is a page. A context mismatch is a defect. Counted by `Decrypt` and `UnwrapDataKey` of the transit client, once per failed call, classified from the engine's error text | yes |
 | `..._rate_limited_total` | counter | `limiter`, `scope` | `limiter`: `generation`, `extraction`, `upload_url`, `render`, `export_download`; `scope`: `tenant`, `user`, `export` | Limiter pressure per class (§14.5) | not built |
 
 ### Peers
 
 | Metric | Type | Labels | Values | Why it matters | Built |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `..._peer_unmapped_errors_total` | counter | `dependency`, `code` | `code`: the peer's `errorCode`, else its HTTP status | A peer code no mapping covers (§16.1.5 rule 4) | not built |
+| `..._peer_unmapped_errors_total` | counter | `dependency`, `code` | `code`: the peer's `errorCode`, else its HTTP status | A peer code no mapping covers (§16.1.5 rule 4). A 401 counts whichever mapping follows it (rule 5). `dependency` is a value of the closed list above; the Catalog peer reports `catalog`, which the list lacks | yes |
 
 ### Cache
 
 | Metric | Type | Labels | Values | Why it matters | Built |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `..._cache_requests_total` | counter | `family`, `result` | `family`: `dashboard`, `profile`, `idempotency`, `entitlements`, `departments`, `principal`, `ratelimit`; `result`: `hit`, `miss`, `stale`, `error` | Cache effect and failure (§11.1 rule 8) | not built |
+| `..._cache_requests_total` | counter | `family`, `result` | `family`: `dashboard`, `profile`, `idempotency`, `entitlements`, `departments`, `system_departments`, `principal`, `ratelimit`; `result`: `hit`, `miss`, `stale`, `error` | Cache effect and failure (§11.1 rule 8). The dashboard counts each requested item. `idempotency` has no cache use, so it has no series. A read that goes to the source counts `miss`, a read of a held value past its fresh window counts `stale`, a failed cache read counts `error`. The rate limiter counts `miss` for the first count of a window, `hit` for the next and `error` for a failed count | yes |
 
 ### Profile
 
@@ -208,7 +208,7 @@ Source: LLD §13.4.
 | Metric | Type | Labels | Values | Why it matters | Built |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `..._inbound_unmatched_total` | counter | `event_type` | `event_type`: the consumed types of §6.3.1 | An event that names no row (§10.6 rule 8) | yes |
-| `..._dlq_oldest_age_seconds` | gauge | `queue` | `queue`: the eight queues of §6.3.1 | Age of the oldest message of the queue's dead-letter queue, read by the worker pods from the queue's `ApproximateAgeOfOldestMessage` attribute once a scrape interval; drives `TenderDeadLetterAging` | not built |
+| `..._dlq_oldest_age_seconds` | gauge | `queue` | `queue`: the eight queues of §6.3.1 | Age of the oldest message of the queue's dead-letter queue, read by the worker pods from the queue's `ApproximateAgeOfOldestMessage` attribute once a scrape interval; drives `TenderDeadLetterAging`. Not built: platform-events reads no queue age, and the service may not import the SQS client | not built |
 | `..._inbound_unknown_type_total` | counter | `queue`, `type` | `queue`: the eight queues of §6.3.1; `type`: the envelope type, at most 50 values per process (§13.1 label rule 4) | A type no row of §6.3.1 handles, claimed and acknowledged (§6.3.5) | yes |
 
 ### Privacy

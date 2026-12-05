@@ -9,10 +9,9 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/outbox"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/extraction"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/consumer"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/domainprofile"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
@@ -72,17 +71,16 @@ func archiveExpansion(ctx context.Context, cfg *config.Config, m port.Metrics, l
 		return 0, err
 	}
 	cache := valkey.New(valkey.Dial(cfg.Cache.Addr, password), cfg.Cache.Timeout)
-	dp := cfg.Peers["DOMAIN_PROFILE"]
-	profiles := domainprofile.New(peer.New("domain_profile", dp.BaseURL, nil), cache, dp.Timeout("READ"))
+	profiles := extraction.Profiles(cfg, cache, m)
 	lcStore := pglc.NewStore(pool)
 	tx, store, authStore, gate := postgres.NewTransactor(pool), pgdoc.NewStore(pool), pgauth.NewStore(pool), svclc.NewLockGate(lcStore)
 	authoring := svcauth.New(svcauth.Deps{
-		Tx: tx, Store: authStore, Reads: authStore, Tenders: gate, Profiles: profiles, Crypto: storage.Transit(cfg),
+		Tx: tx, Store: authStore, Reads: authStore, Tenders: gate, Profiles: profiles, Crypto: storage.Transit(cfg, m),
 		Evidence: pgevidence.NewLog().WithMetrics(m), Outbox: postgres.NewOutbox(),
 	})
 	docs := svcdoc.New(svcdoc.Config{DocumentMaxBytes: cfg.Rules.DocumentMaxBytes, ArchiveMaxBytes: cfg.Rules.ArchiveMaxBytes},
 		gate, store, objects, profiles, pgevidence.NewLog().WithMetrics(m), postgres.NewOutbox(), nil,
-	).WithKeys(storage.Transit(cfg)).WithAuthoring(authoring)
+	).WithKeys(storage.Transit(cfg, m)).WithAuthoring(authoring)
 	n, err := svcdoc.NewArchives(svcdoc.ArchiveConfig{
 		MaxEntries: cfg.Rules.ArchiveMaxEntries, MaxExpandedBytes: cfg.Rules.ArchiveMaxExpandedBytes, MaxRatio: cfg.Rules.ArchiveMaxRatio,
 		Lease: archiveLease, Policy: lifecycle.RetryPolicy{

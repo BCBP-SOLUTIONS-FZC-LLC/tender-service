@@ -29,7 +29,8 @@ const (
 
 type Metrics struct {
 	engineCalls, moves, archives, ingestionRetries, extractionCalls, extractionOutcomes *gincommon.CounterVec
-	evidence, idempotency, unmatched, unknownType, securityEvents                       *gincommon.CounterVec
+	evidence, idempotency, unmatched, unknownType, securityEvents, peerUnmapped         *gincommon.CounterVec
+	decryptFailures, cacheRequests                                                      *gincommon.CounterVec
 	approvalStages                                                                      *gincommon.HistogramVec
 	quietRuns                                                                           *gincommon.GaugeVec
 	stagingMismatches                                                                   gincommon.Counter
@@ -40,8 +41,10 @@ type Metrics struct {
 	integrityMetrics
 	durability *durabilityGauges
 
+	// Each label that carries a peer's values keeps its own set of the first maxLabelValues values.
 	mu    sync.Mutex
 	types map[string]bool
+	codes map[string]bool
 }
 
 var _ port.Metrics = (*Metrics)(nil)
@@ -50,7 +53,7 @@ var _ port.Metrics = (*Metrics)(nil)
 // worker. In the reconciler it is LabelCronJob, and the job series carry no label of their own: the
 // Pushgateway's grouping key adds cronjob to every pushed series.
 func New(reg gincommon.Registerer, jobLabel string) (*Metrics, error) {
-	m := &Metrics{loops: jobLabel == LabelWorkload, types: map[string]bool{}}
+	m := &Metrics{loops: jobLabel == LabelWorkload, types: map[string]bool{}, codes: map[string]bool{}}
 	var jobLabels []string
 	if m.loops {
 		jobLabels = []string{jobLabel}
@@ -79,6 +82,12 @@ func New(reg gincommon.Registerer, jobLabel string) (*Metrics, error) {
 	m.unknownType, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_inbound_unknown_type_total", "Inbound events of a type no handler takes.", "queue", "type"))
 	add(err)
 	m.securityEvents, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_security_events_total", "Security events by name.", "event"))
+	add(err)
+	m.peerUnmapped, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_peer_unmapped_errors_total", "Peer answers that no mapping covers.", "dependency", "code"))
+	add(err)
+	m.decryptFailures, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_decrypt_failures_total", "Failed decrypts and data key unwraps by reason.", "reason"))
+	add(err)
+	m.cacheRequests, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_cache_requests_total", "Cache requests by family and result.", "family", "result"))
 	add(err)
 	m.approvalStages, err = reuse(gincommon.NewHistogramVec(reg, "tender_management_tender_service_approval_stage_duration_seconds",
 		"Time of each step of a Deliverable approval, and of the whole call.", buckets, "stage"))
@@ -136,6 +145,15 @@ func (m *Metrics) EvidenceAppend(chain string)       { m.evidence.WithLabelValue
 func (m *Metrics) IdempotencyOutcome(result string)  { m.idempotency.WithLabelValues(result).Inc() }
 func (m *Metrics) InboundUnmatched(eventType string) { m.unmatched.WithLabelValues(eventType).Inc() }
 
+func (m *Metrics) PeerUnmapped(dependency, code string) {
+	m.peerUnmapped.WithLabelValues(dependency, m.capped(m.codes, code)).Inc()
+}
+
+func (m *Metrics) DecryptFailure(reason string) { m.decryptFailures.WithLabelValues(reason).Inc() }
+func (m *Metrics) CacheRequest(family, result string) {
+	m.cacheRequests.WithLabelValues(family, result).Inc()
+}
+
 func (m *Metrics) SecurityEvent(event string)   { m.securityEvents.WithLabelValues(event).Inc() }
 func (m *Metrics) AutomationRunsQuiet(runs int) { m.quietRuns.WithLabelValues().Set(float64(runs)) }
 func (m *Metrics) ApprovalStage(stage string, d time.Duration) {
@@ -147,20 +165,20 @@ func (m *Metrics) ExtractionOutcome(outcome string, n int) {
 }
 
 func (m *Metrics) InboundUnknownType(queue, eventType string) {
-	m.unknownType.WithLabelValues(queue, m.capped(eventType)).Inc()
+	m.unknownType.WithLabelValues(queue, m.capped(m.types, eventType)).Inc()
 }
 
-// capped keeps the first 50 values of a peer-supplied label and folds the rest into __other__.
-func (m *Metrics) capped(v string) string {
+// capped keeps the first 50 values of a peer-supplied label, tracked in seen, and folds the rest into __other__.
+func (m *Metrics) capped(seen map[string]bool, v string) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.types[v] {
+	if seen[v] {
 		return v
 	}
-	if len(m.types) >= maxLabelValues {
+	if len(seen) >= maxLabelValues {
 		return "__other__"
 	}
-	m.types[v] = true
+	seen[v] = true
 	return v
 }
 
