@@ -30,6 +30,8 @@ type Result struct {
 	Status int
 	Type   string
 	ID     uuid.UUID
+	// ArtifactID is the artifact the request rendered, kept so a replay answers with it (LLD §10.3 rule 4).
+	ArtifactID uuid.UUID
 }
 
 type Record struct {

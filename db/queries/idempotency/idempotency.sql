@@ -12,14 +12,14 @@ ON CONFLICT (tenant_id, idempotency_key) DO NOTHING
 RETURNING idempotency_key;
 
 -- name: GetIdempotencyKeyForUpdate :one
-SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version, pending_protected
+SELECT fingerprint, response_status, lease_until, result_type, result_id, result_artifact_id, record_version, pending_protected
 FROM idempotency_key
 WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key)
 FOR UPDATE;
 
 -- name: GetIdempotencyKey :one
 -- A keyed request reads its key before its checks, so a completed key replays whatever state the checks would see.
-SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version, pending_protected
+SELECT fingerprint, response_status, lease_until, result_type, result_id, result_artifact_id, record_version, pending_protected
 FROM idempotency_key
 WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key);
 
@@ -33,7 +33,7 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency
 -- The effect transaction stores the result, so a replay re-reads it (§10.3 rules 4, 5, 8 and 9).
 UPDATE idempotency_key
 SET response_status = sqlc.arg(response_status), result_type = sqlc.narg(result_type),
-    result_id = sqlc.narg(result_id), lease_until = NULL, pending_protected = NULL
+    result_id = sqlc.narg(result_id), result_artifact_id = sqlc.narg(result_artifact_id), lease_until = NULL, pending_protected = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND idempotency_key = sqlc.arg(idempotency_key)
   AND response_status IS NULL;
 

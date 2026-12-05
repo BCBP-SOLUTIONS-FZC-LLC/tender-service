@@ -456,14 +456,17 @@ func cutRefusal(resultType string) (string, bool) {
 	return strings.CutPrefix(resultType, resultRefusal)
 }
 
-// storedOutcome is the answer kept under a key: the first outcome, and the step action in the result type, because a
-// replay re-reads the outcomes and cannot derive it (§10.3).
+// storedOutcome is the answer kept under a key: the first outcome, the artifact it rendered, and the step action in
+// the result type, because a replay re-reads the outcomes and cannot derive them (§10.3).
 func storedOutcome(out OutcomeResult) idempotency.Result {
-	id := uuid.Nil
+	id, artifact := uuid.Nil, uuid.Nil
 	if len(out.Outcomes) > 0 {
 		id = out.Outcomes[0].ID
 	}
-	return idempotency.Result{Status: 200, Type: resultOutcome + ":" + out.StepAction, ID: id}
+	if out.ArtifactID != nil {
+		artifact = *out.ArtifactID
+	}
+	return idempotency.Result{Status: 200, Type: resultOutcome + ":" + out.StepAction, ID: id, ArtifactID: artifact}
 }
 
 // replayWindow bounds the outcomes read per Section to find the ones a replayed request recorded.
@@ -477,6 +480,9 @@ func (a *Authoring) replayedOutcome(ctx context.Context, id identity.Identity, d
 		return OutcomeResult{}, err
 	}
 	out := OutcomeResult{StepAction: StepNone}
+	if res.ArtifactID != uuid.Nil {
+		out.ArtifactID = &res.ArtifactID
+	}
 	if action, ok := strings.CutPrefix(res.Type, resultOutcome+":"); ok {
 		out.StepAction = action
 	}

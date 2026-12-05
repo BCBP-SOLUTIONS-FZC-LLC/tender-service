@@ -423,6 +423,32 @@ func TestSubmitForReviewReplaysAndRefuses(t *testing.T) {
 	assert.Equal(t, authoring.DeliverableInReview, moved.State)
 }
 
+func TestSubmitForReviewReplayAnswersTheArtifact(t *testing.T) {
+	e := newApproveNodeEnv(t)
+	_, err := admin(t).Exec(context.Background(), `UPDATE deliverable SET review_node_key = NULL WHERE id = $1`, e.deliverable)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE section SET tiers = '{1,3}' WHERE deliverable_id = $1 AND skeleton_entry_key = 'scope'`, e.deliverable)
+	require.NoError(t, err)
+	_, _, err = e.submitDraft(t, e.section(t, "scope"), "Scope, with liquidated damages.", "s1")
+	require.NoError(t, err)
+	_, _, err = e.submitDraft(t, e.section(t, "method"), "Method.", "s2")
+	require.NoError(t, err)
+	e.engine.afterComplete = []portlc.Step{e.step("Eng/Approve", e.approver.UserID)}
+	d, err := e.reads.Deliverable(e.ctx, e.id, e.tender, e.deliverable)
+	require.NoError(t, err)
+	key := &write.Key{Value: "submit-artifact", Fingerprint: "r"}
+
+	first, replayed, err := e.svc.SubmitForReview(e.ctx, e.preparator, key, e.tender, e.deliverable, d.RecordVersion)
+	require.NoError(t, err)
+	require.False(t, replayed)
+	require.NotNil(t, first.ArtifactID, "a submission that reaches Awaiting approval renders an artifact (§5.2.3.1.7)")
+
+	again, replayed, err := e.svc.SubmitForReview(e.ctx, e.preparator, key, e.tender, e.deliverable, d.RecordVersion)
+	require.NoError(t, err)
+	require.True(t, replayed)
+	assert.Equal(t, first.ArtifactID, again.ArtifactID, "a replay answers as the first request did (§10.3 rule 4)")
+}
+
 func TestStepErrorsMapToTheirCodes(t *testing.T) {
 	e := newReviewEnv(t)
 	scope, version := e.prepared(t)
