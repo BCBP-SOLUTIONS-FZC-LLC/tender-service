@@ -1,4 +1,4 @@
--- Queries of the documents module (LLD section 4). 36 queries.
+-- Queries of the documents module (LLD section 4).
 -- Row-level security supplies the tenant; every tenant-scoped query still filters by tenant_id.
 
 -- name: InsertDocumentVersion :one
@@ -252,18 +252,6 @@ WHERE dv.tenant_id = sqlc.arg(tenant_id) AND dv.tender_id = sqlc.arg(tender_id) 
     WHERE e.tenant_id = sqlc.arg(tenant_id) AND e.chain_key = sqlc.arg(tender_id) AND e.entry_type = 'TenderMoved'
       AND e.payload ->> 'from_state' = 'received')
 ORDER BY dv.received_at DESC, dv.id DESC
-LIMIT 1;
-
--- name: SetCollectionFromAcknowledgement :exec
-UPDATE tender SET collection_id = sqlc.arg(collection_id)
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND collection_id IS NULL;
-
--- name: GetLatestArrivedVersion :one
--- Used by the Regime and Structure change flag: the live versions received since the Tender left received.
-SELECT id, received_at FROM document_version
-WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND deleted_at IS NULL
-  AND received_at >= sqlc.arg(received_since)::timestamptz AND archive_version_id IS NULL
-ORDER BY received_at DESC, id DESC
 LIMIT 1;
 
 -- name: SetArchiveExpansion :exec

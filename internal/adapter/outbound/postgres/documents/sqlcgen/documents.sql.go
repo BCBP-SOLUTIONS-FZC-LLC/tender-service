@@ -1001,33 +1001,6 @@ func (q *Queries) GetKtiVersionByNumber(ctx context.Context, arg GetKtiVersionBy
 	return i, err
 }
 
-const getLatestArrivedVersion = `-- name: GetLatestArrivedVersion :one
-SELECT id, received_at FROM document_version
-WHERE tenant_id = $1 AND tender_id = $2 AND deleted_at IS NULL
-  AND received_at >= $3::timestamptz AND archive_version_id IS NULL
-ORDER BY received_at DESC, id DESC
-LIMIT 1
-`
-
-type GetLatestArrivedVersionParams struct {
-	TenantID      uuid.UUID   `db:"tenant_id"`
-	TenderID      pgtype.UUID `db:"tender_id"`
-	ReceivedSince time.Time   `db:"received_since"`
-}
-
-type GetLatestArrivedVersionRow struct {
-	ID         uuid.UUID `db:"id"`
-	ReceivedAt time.Time `db:"received_at"`
-}
-
-// Used by the Regime and Structure change flag: the live versions received since the Tender left received.
-func (q *Queries) GetLatestArrivedVersion(ctx context.Context, arg GetLatestArrivedVersionParams) (GetLatestArrivedVersionRow, error) {
-	row := q.db.QueryRow(ctx, getLatestArrivedVersion, arg.TenantID, arg.TenderID, arg.ReceivedSince)
-	var i GetLatestArrivedVersionRow
-	err := row.Scan(&i.ID, &i.ReceivedAt)
-	return i, err
-}
-
 const getLatestKtiVersion = `-- name: GetLatestKtiVersion :one
 SELECT id, tenant_id, tender_id, version_no, source_document_version_id, extraction_ref, profile_version, protected, record_version, created_at, updated_at FROM kti_version
 WHERE tenant_id = $1 AND tender_id = $2
@@ -1124,7 +1097,7 @@ type InsertDocumentVersionParams struct {
 	ArchiveExpansion NullArchiveExpansionState `db:"archive_expansion"`
 }
 
-// Queries of the documents module (LLD section 4). 36 queries.
+// Queries of the documents module (LLD section 4).
 // Row-level security supplies the tenant; every tenant-scoped query still filters by tenant_id.
 // The id is the upload id minted with the upload URL. A repeated confirm inserts nothing.
 func (q *Queries) InsertDocumentVersion(ctx context.Context, arg InsertDocumentVersionParams) (DocumentVersion, error) {
@@ -2704,22 +2677,6 @@ func (q *Queries) SetArchiveRetry(ctx context.Context, arg SetArchiveRetryParams
 		&i.UpdatedAt,
 	)
 	return i, err
-}
-
-const setCollectionFromAcknowledgement = `-- name: SetCollectionFromAcknowledgement :exec
-UPDATE tender SET collection_id = $1
-WHERE tenant_id = $2 AND id = $3 AND collection_id IS NULL
-`
-
-type SetCollectionFromAcknowledgementParams struct {
-	CollectionID pgtype.UUID `db:"collection_id"`
-	TenantID     uuid.UUID   `db:"tenant_id"`
-	ID           uuid.UUID   `db:"id"`
-}
-
-func (q *Queries) SetCollectionFromAcknowledgement(ctx context.Context, arg SetCollectionFromAcknowledgementParams) error {
-	_, err := q.db.Exec(ctx, setCollectionFromAcknowledgement, arg.CollectionID, arg.TenantID, arg.ID)
-	return err
 }
 
 const setIngestState = `-- name: SetIngestState :one
