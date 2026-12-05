@@ -43,7 +43,10 @@ APP_ENV=dev
 SERVICE_NAME=tender-service
 OBSERVABILITY_DOMAIN=tender_management
 LOG_LEVEL=info
+# Short loop and coalescing windows, so an extraction a test asks for is sent
+# within seconds instead of after the five-minute production window.
 LOOP_INTERVAL=2s
+EXTRACTION_COALESCE_WINDOW=1s
 OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317
 OTEL_TRACES_SAMPLER_ARG=0
 PROMETHEUS_PUSHGATEWAY_URL=http://localhost:$PUSHGATEWAY_PORT
