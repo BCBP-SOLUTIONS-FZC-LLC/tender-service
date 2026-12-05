@@ -70,11 +70,12 @@ help:
 	@echo "make blackbox | blackbox-down  start | stop the blackbox stack (compose, WireMock peers, server and worker) at BLACKBOX_URL"
 	@echo "make hurl              run the Hurl suite of test/hurl against the blackbox stack (JUnit in build/hurl)"
 	@echo "make hurl-coverage     count the phase-1 operations the Hurl suite calls"
+	@echo "make schemathesis      Schemathesis over api/openapi.yaml against the blackbox stack (JUnit in build/schemathesis)"
 	@echo "make image             build the image as CI does (GO_PRIVATE_TOKEN or the gh login)"
 	@echo "make image-scan        Trivy scan of the image with CI's severity gate"
 	@echo "make image-smoke       image size and startup gate for the four binaries"
 	@echo "make ci                the CI gate"
-	@echo "make ci-local          every CI check that needs no AWS, image scan and smoke tests included"
+	@echo "make ci-local          every CI check that needs no AWS: e2e, Hurl, Schemathesis, image scan and smoke tests included"
 
 # ---------------------------------------------------------------- setup
 
@@ -340,6 +341,19 @@ hurl:
 hurl-coverage:
 	@python3 test/hurl/coverage.py
 
+# Schemathesis over api/openapi.yaml against the blackbox stack: schemathesis.toml
+# (seed, one worker, phases, expected statuses) and test/schemathesis (run script,
+# hooks, the baseline of recorded findings). JUnit in build/schemathesis.
+SCHEMATHESIS_VERSION    ?= 4.33.2
+SCHEMATHESIS_REPORT_DIR ?= build/schemathesis
+export SCHEMATHESIS_VERSION SCHEMATHESIS_REPORT_DIR
+
+.PHONY: schemathesis
+schemathesis:
+	@command -v uvx >/dev/null || { echo "uvx is not installed: brew install uv, or https://docs.astral.sh/uv/getting-started/installation/"; exit 1; }
+	@bash scripts/blackbox.sh status >/dev/null || $(MAKE) --no-print-directory blackbox
+	bash test/schemathesis/run.sh
+
 # The image as CI builds, scans and smoke-tests it. The private module token
 # comes from GO_PRIVATE_TOKEN, or from the GitHub CLI's login.
 IMAGE_TAG     ?= tender-service-local
@@ -381,4 +395,4 @@ ci: tidy fmt-check vet lint arch-lint platform-guards sqlc-check mocks-check tes
 # Every CI check that needs no AWS access, run before a push so CI does not
 # fail on something a local run would have caught.
 .PHONY: ci-local
-ci-local: mod-verify lint-workflows vuln-check ci test-stable metrics-lint helm-check schema-validate image-scan image-smoke
+ci-local: mod-verify lint-workflows vuln-check ci test-stable test-e2e hurl schemathesis metrics-lint helm-check schema-validate image-scan image-smoke
