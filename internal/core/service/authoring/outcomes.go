@@ -123,7 +123,9 @@ func (a *Authoring) RecordOutcome(ctx context.Context, id identity.Identity, key
 			out, err = a.approve(ctx, id, d, in, targets[0], recipients, nil, nil)
 			return storedOutcome(out), err
 		})
-		return a.outcomeAnswer(ctx, id, d, []uuid.UUID{sectionID}, out, res, replayed, err)
+		if !errors.Is(err, errLastApprove) {
+			return a.outcomeAnswer(ctx, id, d, []uuid.UUID{sectionID}, out, res, replayed, err)
+		}
 	}
 	return a.completeReview(ctx, id, key, d, step, in, targets[0], recipients)
 }
@@ -194,6 +196,10 @@ func reviewable(s authoring.Section, tier authoring.Tier) error {
 	return nil
 }
 
+// errLastApprove is the answer of a plain approve that finds, under the Deliverable lock, no other Section waiting for
+// review: the request runs again as the approve that completes the step.
+var errLastApprove = errors.New("no other Section is waiting for review")
+
 // approve records a tier 2 approve and the Section's move; with a target state it also moves the Deliverable after
 // the completed review step (§7.3.9 steps 9 and 13).
 func (a *Authoring) approve(ctx context.Context, id identity.Identity, d authoring.Deliverable, in OutcomeInput, r reviewed,
@@ -209,6 +215,15 @@ func (a *Authoring) approve(ctx context.Context, id identity.Identity, d authori
 	sec, err := a.lockReviewed(ctx, id, d, r.section.ID, in.SectionRecordVersion, in.Tier)
 	if err != nil {
 		return OutcomeResult{}, err
+	}
+	if target == nil {
+		pending, err := a.d.Store.PendingReview(ctx, id.TenantID, d.ID, sec.ID)
+		if err != nil {
+			return OutcomeResult{}, err
+		}
+		if pending == 0 {
+			return OutcomeResult{}, errLastApprove
+		}
 	}
 	o, err := a.insertOutcome(ctx, id, sec, r.version, in.Tier, true, nil)
 	if err != nil {
@@ -379,12 +394,14 @@ func (a *Authoring) returned(ctx context.Context, id identity.Identity, d author
 	if err != nil {
 		return OutcomeResult{}, err
 	}
+	named := targets[0].section.ID
+	targets = slices.Clone(targets)
 	slices.SortFunc(targets, func(x, y reviewed) int { return x.section.Position - y.section.Position })
 	out := OutcomeResult{StepAction: StepDeferred}
 	var moved []uuid.UUID
-	for i, r := range targets {
+	for _, r := range targets {
 		rv := int64(0)
-		if r.section.ID == targets[0].section.ID && i == 0 {
+		if r.section.ID == named {
 			rv = in.SectionRecordVersion
 		}
 		sec, err := a.lockReviewed(ctx, id, d, r.section.ID, rv, in.Tier)

@@ -6,6 +6,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- A tier 2 approve recounts the Sections waiting for review under the Deliverable lock and runs as the approve that completes the step when it finds none, so two concurrent approves of the last two Sections no longer leave the Deliverable In review.
+- A return that names further Sections checks the `section_record_version` against the Section named in the route, not the lowest-position Section, and no longer reorders the caller's list.
 - A retried approval of a native-file Deliverable keeps the embedded file an earlier failed attempt stored under object lock and seals the wrapper, instead of answering `ARTIFACT_SEAL_PENDING` on every retry.
 - A decision's `taken_at`, approval `approved_at` and `auth_time`, and a Submission record's `sent_at`, are truncated to microseconds before they are sealed, so the stored decision rebuilds to the sealed bytes and `canonical_hash`.
 - A client letter that names an addendum marks the addendum's `addendum_acknowledged` returnable supplied, each live addendum version adds one required returnable to the returnables list and the approval checks, and the key-field mark route accepts `addendum_acknowledged:{version_id}` (LLD §2.8.1, §7.4.15 step 20).
