@@ -281,8 +281,9 @@ func (s *Documents) insert(ctx context.Context, actor evidence.Actor, traceID st
 	case dup:
 		v.DuplicateOfID, v.ObjectKey, v.ObjectVersionID = &orig.ID, orig.ObjectKey, orig.ObjectVersionID
 		v.WrappedDataKey, v.DataKeyVersion, v.EncryptedAt = orig.WrappedDataKey, orig.DataKeyVersion, orig.EncryptedAt
-		if v.ArchiveExpansion != nil {
-			// The original's expansion records the files; the job claims only pending archives.
+		if v.ArchiveExpansion != nil && orig.ArchiveExpansion != nil {
+			// An archive original's expansion records the files; the job claims only pending archives. A plain original
+			// has recorded none, so its duplicate stays pending and is expanded.
 			done := "done"
 			v.ArchiveExpansion = &done
 		}
