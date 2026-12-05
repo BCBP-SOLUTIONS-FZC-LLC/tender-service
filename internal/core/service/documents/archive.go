@@ -279,26 +279,28 @@ func (a *Archives) flush(ctx context.Context, archive documents.Version, batch [
 		return nil
 	}
 	var dups []string
-	err := a.tx.RunInTenantTx(ctx, archive.TenantID, func(ctx context.Context) error {
-		dups = nil
-		t, err := a.docs.tenders.Lock(ctx, archive.TenantID, *archive.TenderID)
-		if err != nil {
-			return err
-		}
-		for _, v := range batch {
-			_, dup, err := a.docs.insert(ctx, evidence.JobActor(archiveJob), "", t, v, nil)
+	err := rerunOnOriginal(func() error {
+		return a.tx.RunInTenantTx(ctx, archive.TenantID, func(ctx context.Context) error {
+			dups = nil
+			t, err := a.docs.tenders.Lock(ctx, archive.TenantID, *archive.TenderID)
 			if err != nil {
 				return err
 			}
-			if dup {
-				dups = append(dups, documents.StagingKey(v.TenantID, v.ID))
+			for _, v := range batch {
+				_, dup, err := a.docs.insert(ctx, evidence.JobActor(archiveJob), "", t, v, nil)
+				if err != nil {
+					return err
+				}
+				if dup {
+					dups = append(dups, documents.StagingKey(v.TenantID, v.ID))
+				}
 			}
-		}
-		if a.docs.hooks == nil {
-			return nil
-		}
-		system := identity.Identity{TenantID: archive.TenantID, System: true, RequestID: archiveJob}
-		return a.docs.hooks.CheckRequiredDocuments(ctx, system, *archive.TenderID)
+			if a.docs.hooks == nil {
+				return nil
+			}
+			system := identity.Identity{TenantID: archive.TenantID, System: true, RequestID: archiveJob}
+			return a.docs.hooks.CheckRequiredDocuments(ctx, system, *archive.TenderID)
+		})
 	})
 	for _, k := range dups {
 		_ = a.docs.objects.Delete(ctx, k, "")

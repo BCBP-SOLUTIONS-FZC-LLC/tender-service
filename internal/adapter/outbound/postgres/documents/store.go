@@ -17,6 +17,9 @@ import (
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 )
 
+// liveOriginalIndex is the unique index of one live original of identical bytes per Tender.
+const liveOriginalIndex = "document_tender_hash_uq"
+
 type Store struct {
 	pool *pgcommon.Pool
 }
@@ -37,7 +40,8 @@ func (s *Store) MarkCited(ctx context.Context, tenantID uuid.UUID, versionIDs []
 	})
 }
 
-// Insert records a version. A repeated upload id inserts nothing and reports false.
+// Insert records a version. A repeated upload id inserts nothing and reports false. A second live original of the same
+// bytes in the Tender answers ErrOriginalExists.
 func (s *Store) Insert(ctx context.Context, v documents.Version) (documents.Version, bool, error) {
 	conf, err := pg.Numeric(ptr(strconv.FormatFloat(v.RoleConfidence, 'f', 3, 64)))
 	if err != nil {
@@ -65,10 +69,12 @@ func (s *Store) Insert(ctx context.Context, v documents.Version) (documents.Vers
 		row, e = q.InsertDocumentVersion(ctx, p)
 		return e
 	})
-	if errors.Is(err, pgcommon.ErrNoRows) {
+	switch {
+	case errors.Is(err, pgcommon.ErrNoRows):
 		return v, false, nil
-	}
-	if err != nil {
+	case pgcommon.IsUniqueViolation(err) && pgcommon.ConstraintName(err) == liveOriginalIndex:
+		return v, false, documents.ErrOriginalExists
+	case err != nil:
 		return v, false, err
 	}
 	return version(row), true, nil
