@@ -21,7 +21,9 @@
 #      - a file in test/postgres or test/integration is named <module>_<source>_integration_test.go after a
 #        source file <source>.go (or a package directory <source>) under a directory named <module>, or
 #        <source>_integration_test.go after a source file anywhere under cmd/ and internal/. The names in
-#        LAYOUT_ALLOW hold the shared files that have no single source.
+#        LAYOUT_ALLOW hold the shared files that have no single source;
+#      - a file in test/e2e follows the same rule with the suffix _e2e_test.go, and E2E_LAYOUT_ALLOW holds its
+#        shared files.
 #
 # Limits: the scan reads one physical line at a time. A time.Now() stored in a variable and compared on a later
 # line (now := time.Now(); assert.WithinDuration(t, now, got, d)), an assertion that spans lines, a port built by
@@ -42,6 +44,8 @@ errors = []
 # (file, literal) pairs that look like a fixed port but are only compared, never bound or dialled.
 PORT_ALLOW = {
     ("cmd/internal/boot/boot_test.go", ":8080"): "asserts the address NewServer derives from its port argument",
+    ("test/e2e/harness_e2e_test.go", "http://localhost:4566/"): "the queue URL inside the Floci container, read by the AWS CLI run "
+                                                                 "there; the host reaches Floci on a mapped port",
 }
 
 # Shared test files with no single source file, by name without the _integration_test.go suffix.
@@ -50,6 +54,13 @@ LAYOUT_ALLOW = {
     "helpers": "shared fixtures and helpers of the package",
     "schema": "the migrated schema as a whole: tables, policies, triggers and the up/down round trip",
     "http_harness": "the in-process router and request helpers the http_* files share",
+}
+
+# Shared files of the end-to-end suite, by name without the _e2e_test.go suffix.
+E2E_LAYOUT_ALLOW = {
+    "main": "TestMain: builds the binaries, starts the containers, the worker and the server for the whole suite",
+    "harness": "process control, the HTTP client, the database reads and the event sender every e2e file shares",
+    "fakes": "the httptest fakes of the HTTP peers, keyed by tenant",
 }
 
 ASSERTION = re.compile(
@@ -132,20 +143,22 @@ def check_layout(posix, number=1):
     if name.endswith("_internal_test.go"):
         add(posix, number, "no _internal_test split: put the tests in the file named after the source file")
         return
-    if directory in ("test/postgres", "test/integration"):
-        suffix = "_integration_test.go"
+    if directory in ("test/postgres", "test/integration", "test/e2e"):
+        suffix, allow, allow_name = "_integration_test.go", LAYOUT_ALLOW, "LAYOUT_ALLOW"
+        if directory == "test/e2e":
+            suffix, allow, allow_name = "_e2e_test.go", E2E_LAYOUT_ALLOW, "E2E_LAYOUT_ALLOW"
         if not name.endswith(suffix):
             add(posix, number, f"a file in {directory} is named <module>_<source>{suffix}")
             return
         stem = name[: -len(suffix)]
-        if stem in LAYOUT_ALLOW:
+        if stem in allow:
             return
         module, _, source = stem.partition("_")
         if source == "":
             module, source = None, stem
         if not has_source(module, source):
             wanted = f"{source}.go under a directory named {module}" if module else f"{source}.go under cmd/ or internal/"
-            add(posix, number, f"{name} has no source file: expected {wanted}, or add the name to LAYOUT_ALLOW "
+            add(posix, number, f"{name} has no source file: expected {wanted}, or add the name to {allow_name} "
                                "in .github/scripts/check-test-rules.sh with its reason")
         return
     stem = name[: -len("_test.go")]
