@@ -21,7 +21,6 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
 var ErrUnavailable = errors.New("peer unavailable")
@@ -111,14 +110,23 @@ type Client struct {
 	name    string
 	base    string
 	http    *http.Client
-	metrics port.Metrics
+	metrics Metrics
 }
+
+// Metrics counts the answers that no mapping covers. port.Metrics is one.
+type Metrics interface {
+	PeerUnmapped(dependency, code string)
+}
+
+type nopMetrics struct{}
+
+func (nopMetrics) PeerUnmapped(string, string) {}
 
 // Option sets a part of a Client that has a default.
 type Option func(*Client)
 
 // WithMetrics sets where the client counts the answers that no mapping covers.
-func WithMetrics(m port.Metrics) Option { return func(c *Client) { c.metrics = m } }
+func WithMetrics(m Metrics) Option { return func(c *Client) { c.metrics = m } }
 
 // New builds the client of one peer. name is the peer's `dependency` value of LLD §13.1.
 func New(name, baseURL string, transport http.RoundTripper, opts ...Option) *Client {
@@ -128,7 +136,7 @@ func New(name, baseURL string, transport http.RoundTripper, opts ...Option) *Cli
 	c := &Client{name: name, base: strings.TrimRight(baseURL, "/"), http: &http.Client{
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}, metrics: port.NopMetrics{}}
+	}, metrics: nopMetrics{}}
 	for _, o := range opts {
 		o(c)
 	}
