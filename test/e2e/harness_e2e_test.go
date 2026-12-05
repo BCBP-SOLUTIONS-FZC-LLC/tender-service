@@ -9,8 +9,10 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -406,6 +408,8 @@ func e2eEventually(t *testing.T, bound time.Duration, what string, cond func() b
 // document roles the flows record.
 var e2eProfile = `{"version":"e2e-1",
 	"taxonomy":{"document_roles":["specification","drawings","proof_of_delivery","unknown"]},
+	"fact_keys":{"submission_deadline":"closing_date"},
+	"extraction_schemas":{"tender_kti":{"fields":[{"field_key":"closing_date","group":"dates"},{"field_key":"bid_bond","group":"terms"}]}},
 	"classification_rules":{"regimes":[{"key":"public"}],"structures":[{"key":"design_build"}]},
 	"intake_flow":{"stage_types":{"bid_preparation":{
 		"deliverables":[{"key":"offer","title":"Technical offer","owning_department":"` + e2eEngDept.String() + `",
@@ -523,6 +527,14 @@ func (f e2eFlow) path(parts ...string) string {
 	return strings.Join(append([]string{"/api/v1/tenders", f.tender}, parts...), "/")
 }
 
+// accepted files and accepts a Tender and answers its id.
+func (tn *e2eTenant) accepted(title string) string {
+	tn.t.Helper()
+	id := tn.keyed(tn.admin, http.MethodPost, "/api/v1/tenders", map[string]any{"title": title}).ok(tn.t, http.StatusCreated).JSON(tn.t)["id"].(string)
+	tn.keyed(tn.admin, http.MethodPost, "/api/v1/tenders/"+id+"/acceptance", map[string]any{}).ok(tn.t, http.StatusOK)
+	return id
+}
+
 // prepared files, classifies and accepts a Tender and assigns the bid-preparation workflow.
 func (tn *e2eTenant) prepared(title string) e2eFlow {
 	tn.t.Helper()
@@ -584,6 +596,37 @@ func (tn *e2eTenant) approved(f e2eFlow) map[string]any {
 	return tn.keyed(f.team.approver, http.MethodPost, f.path("deliverables", f.deliverable, "approval"), map[string]any{
 		"artifact_id": checks["artifact_id"], "rendered_hash": checks["rendered_hash"], "outcome": "approved",
 	}).ok(tn.t, http.StatusOK).JSON(tn.t)
+}
+
+// uploaded uploads a file to the presigned staging URL the server hands out, records it on the Tender with the role
+// given, and answers the recorded version.
+func (tn *e2eTenant) uploaded(tender, name string, content []byte, role string) map[string]any {
+	tn.t.Helper()
+	sum := sha256.Sum256(content)
+	file := map[string]any{"name": name, "size_bytes": len(content), "media_type": "application/pdf", "sha256": hex.EncodeToString(sum[:])}
+	slotReq := maps.Clone(file)
+	slotReq["client_file_id"] = name
+	slots := tn.call(tn.admin, http.MethodPost, "/api/v1/tenders/"+tender+"/documents/upload-urls", map[string]any{"files": []any{slotReq}}).
+		ok(tn.t, http.StatusOK).JSON(tn.t)["slots"].([]any)
+	require.Len(tn.t, slots, 1)
+	slot := slots[0].(map[string]any)
+	h := http.Header{}
+	if headers, ok := slot["required_headers"].(map[string]any); ok {
+		for k, v := range headers {
+			h.Set(k, fmt.Sprint(v))
+		}
+	}
+	put := e2eSend(tn.t, h, http.MethodPut, slot["put_url"].(string), content)
+	require.Equal(tn.t, http.StatusOK, put.Status, "staging put: %s", put.Body)
+	doc := maps.Clone(file)
+	doc["upload_id"] = slot["upload_id"]
+	if role != "" {
+		doc["document_role"] = role
+	}
+	got := tn.keyed(tn.admin, http.MethodPost, "/api/v1/tenders/"+tender+"/documents", map[string]any{"documents": []any{doc}}).
+		ok(tn.t, http.StatusCreated).JSON(tn.t)["versions"].([]any)
+	require.Len(tn.t, got, 1)
+	return got[0].(map[string]any)
 }
 
 // e2eUser is a person as the gateway presents them: tenant roles and department levels.
@@ -653,7 +696,11 @@ func (r *e2eResponse) ok(t *testing.T, status int) *e2eResponse {
 // written; anything else as JSON. The pairs after the body are extra headers.
 func (tn *e2eTenant) call(u e2eUser, method, path string, body any, pairs ...string) *e2eResponse {
 	tn.t.Helper()
-	return e2eSend(tn.t, u.headers(), method, e2eSuite.server.base+path, body, pairs...)
+	h := u.headers()
+	if method != http.MethodGet && method != http.MethodHead {
+		h.Set("Content-Type", "application/json")
+	}
+	return e2eSend(tn.t, h, method, e2eSuite.server.base+path, body, pairs...)
 }
 
 // keyed sends a command with a fresh Idempotency-Key.
@@ -665,16 +712,18 @@ func (tn *e2eTenant) keyed(u e2eUser, method, path string, body any) *e2eRespons
 func e2eSend(t *testing.T, h http.Header, method, target string, body any, pairs ...string) *e2eResponse {
 	t.Helper()
 	var raw []byte
+	isJSON := false
 	switch b := body.(type) {
 	case nil:
 	case string:
-		raw = []byte(b)
+		raw, isJSON = []byte(b), true
 	case []byte:
 		raw = b
 	default:
 		var err error
 		raw, err = json.Marshal(b)
 		require.NoError(t, err)
+		isJSON = true
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -683,7 +732,7 @@ func e2eSend(t *testing.T, h http.Header, method, target string, body any, pairs
 	for k, v := range h {
 		req.Header[k] = v
 	}
-	if body != nil && req.Header.Get("Content-Type") == "" {
+	if isJSON && req.Header.Get("Content-Type") == "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	for i := 0; i+1 < len(pairs); i += 2 {
