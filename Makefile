@@ -50,7 +50,7 @@ help:
 	@echo "make test-postgres     schema, row-level security, trigger and repository tests, and the server wiring test (Docker)"
 	@echo "make test-integration  cross-layer tests against containers (Docker)"
 	@echo "make test-stable       repeat the test packages changed since origin/main five times with -race (Docker)"
-	@echo "make test-e2e          end-to-end tests (Docker; no suite yet)"
+	@echo "make test-e2e          end-to-end tests of the built server, worker and reconciler (Docker)"
 	@echo "make test-ci           every tier with -race and merged coverage"
 	@echo "make cover-check-pkg   fail when a package is below $(COVERAGE_THRESHOLD)% (after test-ci)"
 	@echo "make alerts-check      promtool check and test of the alert rules"

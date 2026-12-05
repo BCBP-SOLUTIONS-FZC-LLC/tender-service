@@ -57,7 +57,6 @@ type e2eTenantFake struct {
 	principal   uuid.UUID
 	extractions map[string]json.RawMessage
 	requested   []map[string]any
-	reindexed   []string
 	unhandled   []string
 }
 
@@ -300,12 +299,6 @@ func (tf *e2eTenantFake) extractionRequests() []map[string]any {
 	tf.f.mu.Lock()
 	defer tf.f.mu.Unlock()
 	return slices.Clone(tf.requested)
-}
-
-func (tf *e2eTenantFake) reindexCalls() []string {
-	tf.f.mu.Lock()
-	defer tf.f.mu.Unlock()
-	return slices.Clone(tf.reindexed)
 }
 
 // open opens the task of the instance's next node, or completes the instance after its last node.
@@ -597,8 +590,7 @@ func (f *e2eFakes) generationRoutes(mux *http.ServeMux) {
 }
 
 func (f *e2eFakes) ingestionRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /internal/reindex/{version}", f.locked("INGESTION", func(w http.ResponseWriter, r *http.Request, tf *e2eTenantFake) {
-		tf.reindexed = append(tf.reindexed, r.PathValue("version"))
+	mux.HandleFunc("POST /internal/reindex/{version}", f.locked("INGESTION", func(w http.ResponseWriter, _ *http.Request, _ *e2eTenantFake) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 }
