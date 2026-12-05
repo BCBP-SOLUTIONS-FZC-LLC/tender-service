@@ -13,7 +13,12 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 )
@@ -60,14 +65,13 @@ func TestSectionSourceNoticesFailWholeOnAnyDependencyFailure(t *testing.T) {
 	require.NoError(t, err)
 	removed := uuid.New()
 	asReplica(t, `UPDATE content_version SET cited_document_version_ids = ARRAY['`+removed.String()+`'::uuid] WHERE id = '`+got.Version.ID.String()+`'`)
+	notice := removalNotice(t, e, e.svc, removed)
 	f := newArmedFaults(t)
-	// The step holders only decide who is told: a failed read leaves the department alone.
-	f.spare("Reads.StageInstance", "Engine.OpenSteps", "Grants.BatchCheck")
 	svc := e.failing(f)
 
 	failed := sweepInSubtest(t, "removed", f, e.id.TenantID, func(int) error {
 		return e.deps.Tx.RunInTx(e.ctx, func(ctx context.Context) error {
-			return svc.SourceRemoved(ctx, e.id, e.tender, removed, svcauth.SourceMoved)
+			return svc.SourceRemoved(ctx, e.id, e.tender, removed, svcauth.SourceMoved, notice)
 		})
 	})
 	for _, call := range []string{"Store.CitingVersions", "Tenders.Lock", "Store.ChainSeq", "Store.DeliverableByID", "Outbox.Enqueue"} {
@@ -81,9 +85,95 @@ func TestSectionSourceNoticesFailWholeOnAnyDependencyFailure(t *testing.T) {
 	none := uuid.New()
 	before := tenantRows(t, e.id.TenantID)
 	require.NoError(t, e.deps.Tx.RunInTx(e.ctx, func(ctx context.Context) error {
-		return e.svc.SourceRemoved(ctx, e.id, e.tender, none, svcauth.SourceDeleted)
+		return e.svc.SourceRemoved(ctx, e.id, e.tender, none, svcauth.SourceDeleted, removalNotice(t, e, e.svc, none))
 	}))
 	assert.Equal(t, before, tenantRows(t, e.id.TenantID), "a version no Section cites notifies nobody")
+}
+
+// removalNotice reads the citation notice of a removed version as a delete does, before its transaction.
+func removalNotice(t *testing.T, e *reviewEnv, svc *svcauth.Authoring, removed uuid.UUID) portdoc.SourceRecipients {
+	t.Helper()
+	tender, err := e.deps.Tenders.Load(e.ctx, e.id, e.tender, access.LevelEdit, false)
+	require.NoError(t, err)
+	notice, err := svc.RemovalNotice(e.ctx, e.id, tender.ID, tender.Restricted, removed)
+	require.NoError(t, err)
+	return notice
+}
+
+// txPeers is the workflow engine and the grant check, noting whether each call ran inside a transaction.
+type txPeers struct {
+	portlc.WorkflowEngine
+	inTx []bool
+}
+
+func (p *txPeers) note(ctx context.Context) {
+	_, in := postgres.TxFrom(ctx)
+	p.inTx = append(p.inTx, in)
+}
+
+func (p *txPeers) OpenSteps(ctx context.Context, id identity.Identity, instanceID, assignee *uuid.UUID) ([]portlc.Step, error) {
+	p.note(ctx)
+	return p.WorkflowEngine.OpenSteps(ctx, id, instanceID, assignee)
+}
+
+func (p *txPeers) Check(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
+	return access.Grant{Level: access.LevelView}, nil
+}
+
+func (p *txPeers) BatchCheck(ctx context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+	p.note(ctx)
+	out := make([]access.Grant, len(pairs))
+	for i := range out {
+		out[i] = access.Grant{Level: access.LevelView}
+	}
+	return out, nil
+}
+
+func TestSectionSourceNoticeMakesItsPeerCallsOutsideTheTransaction(t *testing.T) {
+	e := newReviewEnv(t)
+	scope := e.section(t, "scope")
+	got, _, err := e.submitDraft(t, scope, "Scope.", "s1")
+	require.NoError(t, err)
+	removed := uuid.New()
+	asReplica(t, `UPDATE content_version SET cited_document_version_ids = ARRAY['`+removed.String()+`'::uuid] WHERE id = '`+got.Version.ID.String()+`'`)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	peers := &txPeers{WorkflowEngine: e.engine}
+	deps := e.deps
+	deps.Engine, deps.Grants = peers, peers
+	svc := svcauth.New(deps)
+
+	notice, err := svc.RemovalNotice(e.ctx, e.id, e.tender, true, removed)
+	require.NoError(t, err)
+	require.NoError(t, e.deps.Tx.RunInTx(e.ctx, func(ctx context.Context) error {
+		return svc.SourceRemoved(ctx, e.id, e.tender, removed, svcauth.SourceDeleted, notice)
+	}))
+	require.NotEmpty(t, peers.inTx, "the notice reads the step holders and checks their grants")
+	assert.Equal(t, []bool{false, false}, peers.inTx, "one step read and one grant check, both before the transaction (§10.1 rule 2)")
+	var recipients string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload::jsonb -> 'data' ->> 'recipients' FROM outbox_events
+		WHERE ordering_key = $1 AND event_type = 'TenderSectionSourceRemoved'`, e.tender.String()).Scan(&recipients))
+	assert.Contains(t, recipients, e.preparator.UserID.String(), "a restricted Tender's notice names the step holders its grant check confirms")
+	assert.NotContains(t, recipients, "department")
+}
+
+func TestSectionSourceNoticeOfATenderRestrictedSinceItWasReadNamesNoHolder(t *testing.T) {
+	e := newReviewEnv(t)
+	got, _, err := e.submitDraft(t, e.section(t, "scope"), "Scope.", "s1")
+	require.NoError(t, err)
+	removed := uuid.New()
+	asReplica(t, `UPDATE content_version SET cited_document_version_ids = ARRAY['`+removed.String()+`'::uuid] WHERE id = '`+got.Version.ID.String()+`'`)
+	notice := removalNotice(t, e, e.svc, removed)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+
+	require.NoError(t, e.deps.Tx.RunInTx(e.ctx, func(ctx context.Context) error {
+		return e.svc.SourceRemoved(ctx, e.id, e.tender, removed, svcauth.SourceDeleted, notice)
+	}))
+	var recipients string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload::jsonb -> 'data' ->> 'recipients' FROM outbox_events
+		WHERE ordering_key = $1 AND event_type = 'TenderSectionSourceRemoved'`, e.tender.String()).Scan(&recipients))
+	assert.JSONEq(t, `[]`, recipients, "the department and the unchecked holders are left out of a notice on a restricted Tender")
 }
 
 func TestKeyFieldGapsFailWholeOnAnyDependencyFailure(t *testing.T) {

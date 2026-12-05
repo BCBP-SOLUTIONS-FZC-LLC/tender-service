@@ -239,3 +239,64 @@ func TestReplayedOutcomeAnswersTheFirstAnswer(t *testing.T) {
 	replays(r, "a return of two Sections", "return-two", scope, scopeVersion, false,
 		svcauth.ReturnedSection{SectionID: method, ContentVersionID: methodVersion, Comments: []svcauth.CommentInput{{Body: "And the method."}}})
 }
+
+func TestLastApproveRacingAnotherApproveCompletesTheReview(t *testing.T) {
+	e := newReviewEnv(t)
+	scope, method, scopeVersion, methodVersion := e.twoReviewed(t)
+	raced := false
+	deps := e.deps
+	deps.Tenders = &lockHook{TenderAccess: e.deps.Tenders, before: func() {
+		raced = true
+		_, _, err := e.record(t, e.svc, e.reviewer, "method-approve", method, methodVersion, authoring.TierReview, true)
+		require.NoError(t, err)
+	}}
+
+	res, _, err := e.record(t, svcauth.New(deps), e.reviewer, "scope-approve", scope, scopeVersion, authoring.TierReview, true)
+	require.NoError(t, err)
+	require.True(t, raced, "the other approve committed between the first request's count and its lock")
+	assert.Equal(t, svcauth.StepCompleted, res.StepAction, "the request that approves the last Section completes the review step (§7.3.9 step 8)")
+	assert.Equal(t, authoring.DeliverableApproved, res.DeliverableState)
+	var state string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM deliverable WHERE id = $1`, e.deliverable).Scan(&state))
+	assert.Equal(t, "approved", state)
+}
+
+func TestReturnChecksTheRecordVersionOfTheNamedSection(t *testing.T) {
+	tests := []struct {
+		name string
+		// version is the record version sent for the named Section, given the Sections' real versions.
+		version func(named, other int64) int64
+		want    string
+	}{
+		{"the named Section's version returns both", func(named, _ int64) int64 { return named }, ""},
+		{"another Section's version is stale for the named Section", func(_, other int64) int64 { return other }, "OPTIMISTIC_LOCK_CONFLICT"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newReviewEnv(t)
+			scope, method, scopeVersion, methodVersion := e.twoReviewed(t)
+			e.engine.afterDefer = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+			for range 2 {
+				_, err := admin(t).Exec(context.Background(), `UPDATE section SET updated_at = now() WHERE id = $1`, scope)
+				require.NoError(t, err)
+			}
+			named, err := e.reads.Section(e.ctx, e.id, e.tender, method)
+			require.NoError(t, err)
+			other, err := e.reads.Section(e.ctx, e.id, e.tender, scope)
+			require.NoError(t, err)
+			require.Greater(t, named.Position, other.Position)
+			require.NotEqual(t, named.RecordVersion, other.RecordVersion)
+
+			_, _, err = e.svc.RecordOutcome(e.ctx, e.reviewer, &write.Key{Value: "return", Fingerprint: "return"}, e.tender, method, svcauth.OutcomeInput{
+				Tier: authoring.TierReview, ContentVersionID: methodVersion, SectionRecordVersion: tt.version(named.RecordVersion, other.RecordVersion),
+				Comments:          []svcauth.CommentInput{{Body: "Add the programme."}},
+				AdditionalReturns: []svcauth.ReturnedSection{{SectionID: scope, ContentVersionID: scopeVersion, Comments: []svcauth.CommentInput{{Body: "And the scope."}}}},
+			})
+			if tt.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			assert.Equal(t, tt.want, codeName(t, err))
+		})
+	}
+}

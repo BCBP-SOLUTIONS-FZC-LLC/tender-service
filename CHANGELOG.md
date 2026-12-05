@@ -12,6 +12,12 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - Replaying a `document_encryption` terminal failure resets the version's attempt count and next attempt time, and replaying an `archive_expansion` failure returns the archive to Received with its expansion pending, instead of answering `REPLAY_NOT_SUPPORTED` (LLD §7.1.30 step 4, §7.2.19 step 9).
 - The pruning job deletes only `chain_verification` integrity checks older than 13 months; a `tenant_checkpoint` row stays for the life of the tenant (LLD §15.2, §19.1).
 - The pruning job deletes `generation_citation` rows past `expires_at`, in batches under the purge role (LLD §15.2).
+- Deleting or moving a document version reads the step holders of the citing Deliverables and their grants before the transaction opens, so the notice no longer makes peer calls per citing Section while the Tender lock is held.
+- The work list, the addendum queue and the Section event recipients split their batch grant checks into batches of 50 pairs (one pair per Tender), so a restricted item no longer disappears once more than 50 pairs are checked.
+- A tier 2 approve recounts the Sections waiting for review under the Deliverable lock and runs as the approve that completes the step when it finds none, so two concurrent approves of the last two Sections no longer leave the Deliverable In review.
+- A return that names further Sections checks the `section_record_version` against the Section named in the route, not the lowest-position Section, and no longer reorders the caller's list.
+- A retried approval of a native-file Deliverable keeps the embedded file an earlier failed attempt stored under object lock and seals the wrapper, instead of answering `ARTIFACT_SEAL_PENDING` on every retry.
+- A decision's `taken_at`, approval `approved_at` and `auth_time`, and a Submission record's `sent_at`, are truncated to microseconds before they are sealed, so the stored decision rebuilds to the sealed bytes and `canonical_hash`.
 - A client letter that names an addendum marks the addendum's `addendum_acknowledged` returnable supplied, each live addendum version adds one required returnable to the returnables list and the approval checks, and the key-field mark route accepts `addendum_acknowledged:{version_id}` (LLD §2.8.1, §7.4.15 step 20).
 - A Section draft with a control character or invalid UTF-8 answers `400 VALIDATION_FAILED`; only an oversize text answers `413 PAYLOAD_TOO_LARGE`.
 - A replayed review outcome answers the first answer's outcomes and step action.

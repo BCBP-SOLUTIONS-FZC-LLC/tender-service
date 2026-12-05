@@ -189,6 +189,7 @@ func (s *Submissions) find(ctx context.Context, tenantID, tenderID, submissionID
 func (s *Submissions) prepare(ctx context.Context, id identity.Identity, key *write.Key, t lifecycle.Tender, body sealing.SubmissionBody,
 	corrects *sealing.Submission,
 ) (preparedRecord, error) {
+	body.SentAt = micro(body.SentAt)
 	p := preparedRecord{body: body, corrects: corrects, recordedBy: id, documents: map[uuid.UUID]sealing.DocumentRef{}}
 	if corrects == nil {
 		if !slices.Contains(sealing.SubmissionKinds, body.Kind) {

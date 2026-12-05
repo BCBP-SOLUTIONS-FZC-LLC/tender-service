@@ -563,6 +563,17 @@ func TestClientLetterMarksTheAddendumItNames(t *testing.T) {
 	assert.Equal(t, 3, marked())
 }
 
+func TestSealedRecordCarriesTheSentTimeTheRowKeeps(t *testing.T) {
+	e := newSubEnv(t)
+	sent := time.Now().UTC().Add(time.Minute).Truncate(time.Second).Add(123456789 * time.Nanosecond)
+	rec, _, err := e.record("micro", sealing.SubmissionBody{Kind: sealing.SubmissionClientLetter, Channel: "email", SentAt: sent})
+	require.NoError(t, err)
+
+	row, err := e.submissions.Get(e.ctx, e.id, e.tender, rec.ID)
+	require.NoError(t, err)
+	assert.Equal(t, row.SentAt.UTC().Format(time.RFC3339Nano), e.open(t, rec)["sent_at"], "the sealed record and the row agree on sent_at (§7.4.15 step 14)")
+}
+
 func TestSubmissionContentDecryptsTheSealedRecord(t *testing.T) {
 	e := newSubEnv(t)
 	letter, _, err := e.record("content", sealing.SubmissionBody{Kind: sealing.SubmissionClientLetter, Channel: "email", SentAt: time.Now().UTC()})

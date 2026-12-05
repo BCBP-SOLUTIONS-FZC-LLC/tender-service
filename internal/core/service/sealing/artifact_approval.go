@@ -167,6 +167,7 @@ func (s *ArtifactService) prepare(ctx context.Context, id identity.Identity, ten
 	if r.authTime, err = time.Parse(time.RFC3339, id.AuthTime); err != nil {
 		return r, errcode.New(errcode.FreshAuthenticationRequired, "")
 	}
+	r.authTime = micro(r.authTime)
 	if r.t, err = s.d.Tenders.Load(ctx, id, tenderID, access.LevelApprove, true); err != nil {
 		return r, err
 	}
@@ -342,11 +343,15 @@ func (s *ArtifactService) build(ctx context.Context, id identity.Identity, r rea
 			return seal, err
 		}
 	}
-	return seal, s.put(ctx, seal.ObjectKey, dataKey, sealed.PDF, retain, meta)
+	err = s.put(ctx, seal.ObjectKey, dataKey, sealed.PDF, retain, meta)
+	if errors.Is(err, port.ErrObjectExists) {
+		err = errcode.New(errcode.ArtifactSealPending, "")
+	}
+	return seal, err
 }
 
-// put encrypts the bytes under the data key and stores them under object lock; an existing object is the seal pending.
-// The object's metadata carries the hash of its stored bytes for the durability reconciler.
+// put encrypts the bytes under the data key and stores them under object lock, and returns port.ErrObjectExists when
+// the key holds an object. The object's metadata carries the hash of its stored bytes for the durability reconciler.
 func (s *ArtifactService) put(ctx context.Context, key string, dataKey, plain []byte, retain time.Time, meta map[string]string) error {
 	object, err := envelope.SealAll(dataKey, plain)
 	if err != nil {
@@ -358,9 +363,6 @@ func (s *ArtifactService) put(ctx context.Context, key string, dataKey, plain []
 	done := s.stage("object_put")
 	err = s.d.Sealed.PutSealed(ctx, key, object, retain, meta)
 	done()
-	if errors.Is(err, port.ErrObjectExists) {
-		return errcode.New(errcode.ArtifactSealPending, "")
-	}
 	return err
 }
 

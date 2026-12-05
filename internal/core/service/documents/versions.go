@@ -61,14 +61,23 @@ const (
 
 // afterRemoval sends the citation notice of a removed version and re-runs the required-document check without it, in
 // the removing transaction (§7.2.5 step 6, §7.2.7 step 9).
-func (s *Versions) afterRemoval(ctx context.Context, id identity.Identity, tenderID, versionID uuid.UUID, cause string) error {
+func (s *Versions) afterRemoval(ctx context.Context, id identity.Identity, tenderID, versionID uuid.UUID, cause string, notice portdoc.SourceRecipients) error {
 	if s.hooks == nil {
 		return nil
 	}
-	if err := s.hooks.SourceRemoved(ctx, id, tenderID, versionID, cause); err != nil {
+	if err := s.hooks.SourceRemoved(ctx, id, tenderID, versionID, cause, notice); err != nil {
 		return err
 	}
 	return s.hooks.CheckRequiredDocuments(ctx, id, tenderID)
+}
+
+// removalNotice reads the recipients of the citation notice with the peer calls it needs, before the removing
+// transaction opens.
+func (s *Versions) removalNotice(ctx context.Context, id identity.Identity, t lifecycle.Tender, versionID uuid.UUID) (portdoc.SourceRecipients, error) {
+	if s.hooks == nil {
+		return nil, nil
+	}
+	return s.hooks.RemovalNotice(ctx, id, t.ID, t.Restricted, versionID)
 }
 
 // WithAuthoring names the Authoring module's hooks of the version writes.
@@ -151,7 +160,8 @@ func (s *Versions) read(ctx context.Context, tenantID, versionID uuid.UUID) (doc
 
 // Delete soft-deletes a version with reason person (§7.2.5).
 func (s *Versions) Delete(ctx context.Context, id identity.Identity, key *write.Key, tenderID, documentID, versionID uuid.UUID, reason string) (documents.Version, bool, error) {
-	if _, err := s.authorize(ctx, id, tenderID); err != nil {
+	tender, err := s.authorize(ctx, id, tenderID)
+	if err != nil {
 		return documents.Version{}, false, err
 	}
 	entryID := s.newID()
@@ -160,6 +170,10 @@ func (s *Versions) Delete(ctx context.Context, id identity.Identity, key *write.
 		return documents.Version{}, false, err
 	}
 	extract := s.extractionAllowed(ctx, id.TenantID)
+	notice, err := s.removalNotice(ctx, id, tender, versionID)
+	if err != nil {
+		return documents.Version{}, false, err
+	}
 	res, replayed, err := s.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		t, v, err := s.lockVersion(ctx, id.TenantID, tenderID, documentID, versionID)
 		switch {
@@ -189,7 +203,7 @@ func (s *Versions) Delete(ctx context.Context, id identity.Identity, key *write.
 		if err := s.askExtraction(ctx, extract, t); err != nil {
 			return idempotency.Result{}, err
 		}
-		if err := s.afterRemoval(ctx, id, tenderID, versionID, removedDeleted); err != nil {
+		if err := s.afterRemoval(ctx, id, tenderID, versionID, removedDeleted, notice); err != nil {
 			return idempotency.Result{}, err
 		}
 		return idempotency.Result{Status: 200, Type: resultDeleted, ID: versionID}, nil
@@ -297,15 +311,19 @@ func (s *Versions) Move(ctx context.Context, id identity.Identity, key *write.Ke
 	}
 	extract := s.extractionAllowed(ctx, id.TenantID)
 	var draft documents.Version
+	var notice portdoc.SourceRecipients
 	res, replayed, err := s.writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease: s.lease,
 		Call: func(ctx context.Context, _ bool) error {
 			var err error
-			draft, err = s.copyToTarget(ctx, id.TenantID, tenderID, documentID, versionID, targetID, newID, newDocID)
+			if draft, err = s.copyToTarget(ctx, id.TenantID, tenderID, documentID, versionID, targetID, newID, newDocID); err != nil {
+				return err
+			}
+			notice, err = s.removalNotice(ctx, id, src, versionID)
 			return err
 		},
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
-			return s.applyMove(ctx, id, tenderID, documentID, versionID, targetID, draft, entryID, text, extract)
+			return s.applyMove(ctx, id, tenderID, documentID, versionID, targetID, draft, entryID, text, extract, notice)
 		},
 	})
 	if err != nil {
@@ -362,7 +380,7 @@ func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documen
 }
 
 func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID, documentID, versionID, targetID uuid.UUID,
-	draft documents.Version, entryID uuid.UUID, text *evidence.Text, extract bool,
+	draft documents.Version, entryID uuid.UUID, text *evidence.Text, extract bool, notice portdoc.SourceRecipients,
 ) (idempotency.Result, error) {
 	ids := []uuid.UUID{tenderID, targetID}
 	slices.SortFunc(ids, func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) })
@@ -423,7 +441,7 @@ func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID
 	if err := s.askExtraction(ctx, extract, src); err != nil {
 		return idempotency.Result{}, err
 	}
-	if err := s.afterRemoval(ctx, id, tenderID, versionID, removedMoved); err != nil {
+	if err := s.afterRemoval(ctx, id, tenderID, versionID, removedMoved, notice); err != nil {
 		return idempotency.Result{}, err
 	}
 	if s.hooks != nil {

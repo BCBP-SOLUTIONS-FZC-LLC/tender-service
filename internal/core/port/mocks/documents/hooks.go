@@ -15,6 +15,7 @@ import (
 
 	documents "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	identity "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	documents0 "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -57,18 +58,33 @@ func (mr *MockAuthoringHooksMockRecorder) CheckRequiredDocuments(ctx, id, tender
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckRequiredDocuments", reflect.TypeOf((*MockAuthoringHooks)(nil).CheckRequiredDocuments), ctx, id, tenderID)
 }
 
-// SourceRemoved mocks base method.
-func (m *MockAuthoringHooks) SourceRemoved(ctx context.Context, id identity.Identity, tenderID, versionID uuid.UUID, cause string) error {
+// RemovalNotice mocks base method.
+func (m *MockAuthoringHooks) RemovalNotice(ctx context.Context, id identity.Identity, tenderID uuid.UUID, restricted bool, versionID uuid.UUID) (documents0.SourceRecipients, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "SourceRemoved", ctx, id, tenderID, versionID, cause)
+	ret := m.ctrl.Call(m, "RemovalNotice", ctx, id, tenderID, restricted, versionID)
+	ret0, _ := ret[0].(documents0.SourceRecipients)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RemovalNotice indicates an expected call of RemovalNotice.
+func (mr *MockAuthoringHooksMockRecorder) RemovalNotice(ctx, id, tenderID, restricted, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RemovalNotice", reflect.TypeOf((*MockAuthoringHooks)(nil).RemovalNotice), ctx, id, tenderID, restricted, versionID)
+}
+
+// SourceRemoved mocks base method.
+func (m *MockAuthoringHooks) SourceRemoved(ctx context.Context, id identity.Identity, tenderID, versionID uuid.UUID, cause string, recipients documents0.SourceRecipients) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SourceRemoved", ctx, id, tenderID, versionID, cause, recipients)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // SourceRemoved indicates an expected call of SourceRemoved.
-func (mr *MockAuthoringHooksMockRecorder) SourceRemoved(ctx, id, tenderID, versionID, cause any) *gomock.Call {
+func (mr *MockAuthoringHooksMockRecorder) SourceRemoved(ctx, id, tenderID, versionID, cause, recipients any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SourceRemoved", reflect.TypeOf((*MockAuthoringHooks)(nil).SourceRemoved), ctx, id, tenderID, versionID, cause)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SourceRemoved", reflect.TypeOf((*MockAuthoringHooks)(nil).SourceRemoved), ctx, id, tenderID, versionID, cause, recipients)
 }
 
 // MockKeyDependents is a mock of KeyDependents interface.

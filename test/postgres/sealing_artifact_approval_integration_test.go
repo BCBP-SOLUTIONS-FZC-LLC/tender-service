@@ -432,8 +432,9 @@ func TestApprovalOfAStepThatIsNotOpenIsRefused(t *testing.T) {
 	}
 }
 
-func TestApprovalOfANativeFileLocksTheFileBesideTheSeal(t *testing.T) {
-	e := newApprovalEnv(t)
+// useNativeFile turns the Deliverable's artifact into a native file and returns the file's hash.
+func useNativeFile(t *testing.T, e *approvalEnv) string {
+	t.Helper()
 	native := []byte("PK native file bytes")
 	sum := sha256.Sum256(native)
 	hash := hex.EncodeToString(sum[:])
@@ -448,7 +449,26 @@ func TestApprovalOfANativeFileLocksTheFileBesideTheSeal(t *testing.T) {
 	_, err = admin(t).Exec(context.Background(), `UPDATE artifact SET rendering_template = 'native_file', rendered_object_key = $2, rendered_hash = $3,
 		source_versions = jsonb_build_array($4::text) WHERE id = $1`, e.artifact, key, hash, file)
 	require.NoError(t, err)
+	return hash
+}
 
+func TestApprovalOfANativeFileKeepsTheEmbeddedFileOfALostAttempt(t *testing.T) {
+	e := newApprovalEnv(t)
+	hash := useNativeFile(t, e)
+	embedded := sealing.EmbeddedKey(e.id.TenantID, e.artifact)
+	e.sealed.seed(embedded, map[string]string{"approver": e.signer().UserID.String(), "task-id": e.approveStep().ID.String()})
+
+	got, _, err := e.approve(e.signer(), "native-retry")
+	require.NoError(t, err, "an embedded file stored by a failed attempt does not hold the seal pending (§7.4.13 steps 13 and 14)")
+	assert.Equal(t, hash, *got.Artifact.EmbeddedFileHash)
+	assert.Equal(t, "sealed by another caller", string(e.sealed.objects[embedded].body), "the locked object is left as it is")
+	assert.Contains(t, e.sealed.objects, sealing.SealedKey(e.id.TenantID, e.artifact))
+	assert.Equal(t, 1, e.sealed.puts, "only the wrapper is stored")
+}
+
+func TestApprovalOfANativeFileLocksTheFileBesideTheSeal(t *testing.T) {
+	e := newApprovalEnv(t)
+	hash := useNativeFile(t, e)
 	got, _, err := e.approve(e.signer(), "native")
 	require.NoError(t, err)
 	assert.Equal(t, hash, *got.Artifact.EmbeddedFileHash)

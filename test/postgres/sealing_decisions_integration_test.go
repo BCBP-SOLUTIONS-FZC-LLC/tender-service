@@ -5,7 +5,9 @@ package postgres_test
 import (
 	"context"
 	"crypto"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"testing"
@@ -44,10 +46,15 @@ import (
 )
 
 // decisionKeys signs with a fixed signature; decisionStamps answers a fixed token.
-type decisionKeys struct{ signs int }
+type decisionKeys struct {
+	signs int
+	// digest is the last digest signed.
+	digest []byte
+}
 
-func (k *decisionKeys) Sign(context.Context, uuid.UUID, int, []byte) ([]byte, int, error) {
+func (k *decisionKeys) Sign(_ context.Context, _ uuid.UUID, _ int, digest []byte) ([]byte, int, error) {
 	k.signs++
+	k.digest = digest
 	return []byte("signature"), 3, nil
 }
 func (k *decisionKeys) LatestVersion(context.Context, uuid.UUID) (int, error) { return 3, nil }
@@ -217,6 +224,33 @@ func TestBidDecisionSealsAndActivatesTheTender(t *testing.T) {
 
 	_, _, err = e.take("bid-2", svcseal.TakeInput{Kind: sealing.KindNoBid, Outcome: "no_bid"})
 	assert.Equal(t, "DECISION_NOT_ALLOWED_IN_STATE", codeName(t, err), "an Active Tender takes no bid decision")
+}
+
+// subMicrosecond is an instant whose nanoseconds the database cannot keep.
+var subMicrosecond = time.Date(2026, 6, 1, 12, 0, 0, 123456789, time.UTC)
+
+// requireSealRebuilds rebuilds the canonical record from the stored decision, as a verifier does, and requires the
+// hash and the digest the sealing key signed to match it.
+func requireSealRebuilds(t *testing.T, e *decisionEnv, got svcseal.Decision, risk *sealing.RiskRef) {
+	t.Helper()
+	require.NotNil(t, got.CanonicalHash)
+	rebuilt, err := sealing.Canonical(svcseal.CanonicalRecord(got.Decision, risk))
+	require.NoError(t, err)
+	sum := sha256.Sum256(rebuilt)
+	assert.Equal(t, hex.EncodeToString(sum[:]), *got.CanonicalHash, "the stored decision reproduces the sealed bytes (§7.4.3 step 1)")
+	assert.Equal(t, sum[:], e.keys.digest)
+}
+
+func TestSealedDecisionRebuildsFromItsRow(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	e.svc.WithClock(func() time.Time { return subMicrosecond })
+	e.id.AuthTime = subMicrosecond.Add(-time.Minute).Format(time.RFC3339Nano)
+
+	got, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NoError(t, err)
+	read, err := e.svc.Get(e.ctx, e.id, e.tender, got.ID)
+	require.NoError(t, err)
+	requireSealRebuilds(t, e, read, nil)
 }
 
 func TestBidDecisionAtTheLimitReleasesItsKey(t *testing.T) {

@@ -217,8 +217,9 @@ func TestSourceRemovedNotifiesTheCitingSections(t *testing.T) {
 	require.NoError(t, err)
 	removed := uuid.New()
 	asReplica(t, `UPDATE content_version SET cited_document_version_ids = ARRAY['`+removed.String()+`'::uuid] WHERE id = '`+got.Version.ID.String()+`'`)
+	notice := removalNotice(t, e, e.svc, removed)
 	require.NoError(t, postgres.NewTransactor(tenantPool(t, postgres.RoleApp)).RunInTx(e.ctx, func(ctx context.Context) error {
-		return e.svc.SourceRemoved(ctx, e.id, e.tender, removed, svcauth.SourceDeleted)
+		return e.svc.SourceRemoved(ctx, e.id, e.tender, removed, svcauth.SourceDeleted, notice)
 	}))
 	var section, cause string
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload::jsonb -> 'data' ->> 'section_id', payload::jsonb -> 'data' ->> 'cause'

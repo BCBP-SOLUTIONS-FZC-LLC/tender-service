@@ -52,6 +52,7 @@ func (s *Decisions) Approve(ctx context.Context, id identity.Identity, key *writ
 	if err != nil {
 		return Decision{}, false, errcode.New(errcode.FreshAuthenticationRequired, "")
 	}
+	authTime = micro(authTime)
 	if _, err := s.d.Tenders.Load(ctx, id, tenderID, access.LevelApprove, true); err != nil {
 		return Decision{}, false, err
 	}
@@ -70,7 +71,7 @@ func (s *Decisions) Approve(ctx context.Context, id identity.Identity, key *writ
 					return nil
 				}
 				var err error
-				seal, err = s.d.Sealer.Record(ctx, id.TenantID, canonicalRecord(a.d, a.risk))
+				seal, err = s.d.Sealer.Record(ctx, id.TenantID, CanonicalRecord(a.d, a.risk))
 				return err
 			},
 			Effect: func(ctx context.Context) (idempotency.Result, error) { return s.commitApproval(ctx, id, a, seal) },
@@ -118,7 +119,7 @@ func (s *Decisions) prepareApproval(ctx context.Context, id identity.Identity, t
 		}
 	}
 	a.last = a.open == 1
-	at := s.now()
+	at := micro(s.now())
 	slot := d.Slots[idx]
 	slot.ApprovedBy, slot.ApprovedAt, slot.AuthTime = &id.UserID, &at, &authTime
 	for _, sl := range d.Slots {
