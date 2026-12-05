@@ -12,6 +12,7 @@ package lifecyclemocks
 import (
 	context "context"
 	reflect "reflect"
+	time "time"
 
 	lifecycle "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	uuid "github.com/google/uuid"
@@ -86,4 +87,79 @@ func (m *MockRetentionStore) Purge(ctx context.Context, tenantID, tenderID uuid.
 func (mr *MockRetentionStoreMockRecorder) Purge(ctx, tenantID, tenderID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Purge", reflect.TypeOf((*MockRetentionStore)(nil).Purge), ctx, tenantID, tenderID)
+}
+
+// MockPurgeBacklogStore is a mock of PurgeBacklogStore interface.
+type MockPurgeBacklogStore struct {
+	ctrl     *gomock.Controller
+	recorder *MockPurgeBacklogStoreMockRecorder
+	isgomock struct{}
+}
+
+// MockPurgeBacklogStoreMockRecorder is the mock recorder for MockPurgeBacklogStore.
+type MockPurgeBacklogStoreMockRecorder struct {
+	mock *MockPurgeBacklogStore
+}
+
+// NewMockPurgeBacklogStore creates a new mock instance.
+func NewMockPurgeBacklogStore(ctrl *gomock.Controller) *MockPurgeBacklogStore {
+	mock := &MockPurgeBacklogStore{ctrl: ctrl}
+	mock.recorder = &MockPurgeBacklogStoreMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockPurgeBacklogStore) EXPECT() *MockPurgeBacklogStoreMockRecorder {
+	return m.recorder
+}
+
+// OldestPurgeDueAge mocks base method.
+func (m *MockPurgeBacklogStore) OldestPurgeDueAge(ctx context.Context) (time.Duration, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "OldestPurgeDueAge", ctx)
+	ret0, _ := ret[0].(time.Duration)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// OldestPurgeDueAge indicates an expected call of OldestPurgeDueAge.
+func (mr *MockPurgeBacklogStoreMockRecorder) OldestPurgeDueAge(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OldestPurgeDueAge", reflect.TypeOf((*MockPurgeBacklogStore)(nil).OldestPurgeDueAge), ctx)
+}
+
+// MockPurgeBacklogMetrics is a mock of PurgeBacklogMetrics interface.
+type MockPurgeBacklogMetrics struct {
+	ctrl     *gomock.Controller
+	recorder *MockPurgeBacklogMetricsMockRecorder
+	isgomock struct{}
+}
+
+// MockPurgeBacklogMetricsMockRecorder is the mock recorder for MockPurgeBacklogMetrics.
+type MockPurgeBacklogMetricsMockRecorder struct {
+	mock *MockPurgeBacklogMetrics
+}
+
+// NewMockPurgeBacklogMetrics creates a new mock instance.
+func NewMockPurgeBacklogMetrics(ctrl *gomock.Controller) *MockPurgeBacklogMetrics {
+	mock := &MockPurgeBacklogMetrics{ctrl: ctrl}
+	mock.recorder = &MockPurgeBacklogMetricsMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockPurgeBacklogMetrics) EXPECT() *MockPurgeBacklogMetricsMockRecorder {
+	return m.recorder
+}
+
+// PurgeOldestDueAge mocks base method.
+func (m *MockPurgeBacklogMetrics) PurgeOldestDueAge(age time.Duration) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "PurgeOldestDueAge", age)
+}
+
+// PurgeOldestDueAge indicates an expected call of PurgeOldestDueAge.
+func (mr *MockPurgeBacklogMetricsMockRecorder) PurgeOldestDueAge(age any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PurgeOldestDueAge", reflect.TypeOf((*MockPurgeBacklogMetrics)(nil).PurgeOldestDueAge), age)
 }

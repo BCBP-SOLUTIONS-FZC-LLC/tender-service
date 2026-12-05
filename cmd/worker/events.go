@@ -33,10 +33,15 @@ func relay(cfg *config.Config, pool *pgcommon.Pool, log port.Logger) (*outbox.Ru
 	})
 }
 
-// consumers builds one SQS consumer per configured queue, each with its dispatcher (§6.3.2, §6.3.4).
+// consumers builds one SQS consumer per configured queue, each with its dispatcher (§6.3.2, §6.3.4). Under RESTORE_HOLD
+// it builds none (§20.3 rule 3).
 func consumers(cfg *config.Config, inbox *postgres.Inbox, cache port.Cache, handlers map[string]map[string][]consumer.Handler,
 	m port.Metrics, log port.Logger,
 ) ([]func(context.Context) error, error) {
+	if cfg.Process.RestoreHold {
+		log.Info("inbound consumers stopped under the restore hold", nil)
+		return nil, nil
+	}
 	var runs []func(context.Context) error
 	for name, url := range cfg.Events.Queues {
 		key := consumer.QueueKeys[name]

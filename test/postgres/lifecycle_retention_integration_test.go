@@ -322,3 +322,84 @@ func TestRetentionPurgeSkipsATenderAnotherTransactionHoldsAndTakesItNextRun(t *t
 	assert.Zero(t, tenderRows(t, db, held)["tender"], "the next run takes the Tender once its row is free")
 	assert.Zero(t, tenderRows(t, db, held)["document_version"])
 }
+
+// notDue ends a test Tender's wait for purge, so the cross-tenant purge of a later test does not take it. A terminal
+// Tender keeps its terminal_at, so the date moves to now.
+func notDue(t *testing.T, id uuid.UUID) {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET terminal_at = now() WHERE id = $1`, id)
+	require.NoError(t, err)
+}
+
+// TestRetentionPurgeJobDeletesInTheReplicaBucketsToo checks that a Tender is purged only once its objects are gone from the
+// replica as well as the primary, and that a replica failure leaves the Tender with its rows for the next run (LLD §19.2
+// steps 3 and 8).
+func TestRetentionPurgeJobDeletesInTheReplicaBucketsToo(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	tenant := uuid.New()
+	id := seedTender(t, db, tenant, "assessing", nil)
+	_, err := db.Exec(ctx, `UPDATE tender SET state = 'withdrawn' WHERE id = $1`, id)
+	require.NoError(t, err)
+	_, err = db.Exec(ctx, `UPDATE tender SET terminal_at = now() - interval '10 years' WHERE id = $1`, id)
+	require.NoError(t, err)
+	t.Cleanup(func() { notDue(t, id) })
+	var docKey string
+	require.NoError(t, db.QueryRow(ctx, `SELECT object_key FROM document_version WHERE id = $1`, insertDocumentVersion(t, tenant, id)).Scan(&docKey))
+	sealedKey := "tenants/" + tenant.String() + "/artifacts/" + uuid.NewString() + "/sealed.pdf"
+	_, err = db.Exec(ctx, `INSERT INTO submission_record (id, tenant_id, tender_id, kind, channel, sent_at, issued_by_subject_id,
+		sealed_object_key, sealed_hash, seal_key_version, sealed_at) VALUES ($1, $2, $3, 'clarification', 'email', now(), $4, $5, 'h', 1, now())`,
+		uuid.New(), tenant, id, uuid.New(), sealedKey)
+	require.NoError(t, err)
+
+	primary, replica := &purgeObjects{}, &purgeObjects{fail: map[string]bool{docKey: true}}
+	pool := tenantPool(t, postgres.RolePurge)
+	job := svclc.NewRetention(postgres.NewTransactor(pool), pglc.NewStore(pool), primary, pgevidence.NewLog(), postgres.NewOutbox(), nopLog{}, 100).
+		WithReplica(replica)
+
+	_, err = job.RunOnce(ctx)
+	require.Error(t, err, "a replica failure is reported")
+	assert.True(t, primary.has(docKey), "the primary delete ran before the replica's")
+	assert.Equal(t, 1, tenderRows(t, db, id)["tender"], "the Tender stays for the next run")
+	assert.Equal(t, 1, tenderRows(t, db, id)["document_version"], "with its rows")
+
+	delete(replica.fail, docKey)
+	_, err = job.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.True(t, replica.has(docKey), "the document is deleted in the replica")
+	assert.True(t, replica.has(sealedKey), "the sealed object is offered for deletion in the replica")
+	assert.Zero(t, tenderRows(t, db, id)["tender"], "the Tender is purged once both buckets are done")
+}
+
+// TestOldestPurgeDueAgeCoversAtLeastTheTendersOfTheTestsOwnTenant reads the age through the system role. The query scans every
+// tenant, so the test asserts a floor from its own Tender, measured on the database's clock, and not an exact value.
+func TestOldestPurgeDueAgeCoversAtLeastTheTendersOfTheTestsOwnTenant(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	tenant := uuid.New()
+	_, err := db.Exec(ctx, `INSERT INTO tenant_settings (tenant_id, record_retention_years) VALUES ($1, 1)`, tenant)
+	require.NoError(t, err)
+	terminal := func(interval string) uuid.UUID {
+		id := seedTender(t, db, tenant, "assessing", nil)
+		_, err := db.Exec(ctx, `UPDATE tender SET state = 'withdrawn' WHERE id = $1`, id)
+		require.NoError(t, err)
+		_, err = db.Exec(ctx, `UPDATE tender SET terminal_at = now() - $2::interval WHERE id = $1`, id, interval)
+		require.NoError(t, err)
+		t.Cleanup(func() { notDue(t, id) })
+		return id
+	}
+	oldest := terminal("5 years")
+	terminal("2 years")
+	terminal("3 months")
+
+	// The Tender fell due when its one year of retention ended, four years before now.
+	var floor float64
+	require.NoError(t, db.QueryRow(ctx, `SELECT extract(epoch FROM clock_timestamp() - (terminal_at + interval '1 year')) FROM tender WHERE id = $1`,
+		oldest).Scan(&floor))
+	require.Positive(t, floor)
+
+	store := pglc.NewStore(tenantPool(t, postgres.RoleSystem))
+	age, err := store.OldestPurgeDueAge(ctx)
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, age.Seconds(), floor, "the oldest due Tender of every tenant is at least as old as this tenant's")
+}

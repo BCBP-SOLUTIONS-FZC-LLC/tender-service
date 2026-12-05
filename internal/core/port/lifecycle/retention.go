@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -29,4 +30,16 @@ type RetentionStore interface {
 	// children first, in the caller's transaction. It returns the rows removed per table, and false when the Tender
 	// is no longer due, is gone, or is locked.
 	Purge(ctx context.Context, tenantID, tenderID uuid.UUID) (counts map[string]int64, purged bool, err error)
+}
+
+// PurgeBacklogStore reads how long the oldest Tender due for purge has been due (§19.2 rule 9), across tenants, under
+// the system role.
+type PurgeBacklogStore interface {
+	// OldestPurgeDueAge is the time since the oldest Tender fell due for purge, or zero when none is due.
+	OldestPurgeDueAge(ctx context.Context) (time.Duration, error)
+}
+
+// PurgeBacklogMetrics exports the age of the oldest Tender due for purge.
+type PurgeBacklogMetrics interface {
+	PurgeOldestDueAge(age time.Duration)
 }

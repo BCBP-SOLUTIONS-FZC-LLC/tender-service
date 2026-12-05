@@ -14,6 +14,14 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - Every event message in `api/asyncapi.yaml` has its own open payload schema, and the generated event schemas are committed under `internal/adapter/outbound/eventbus/schemas` (`make extract-schemas`), so schema validation passes.
 - Two first appends to a new evidence chain no longer fail when the winner commits before the loser's insert: the loser's insert is a serialization failure and its transaction runs again.
 
+- The retention purge deletes each object in the replica buckets as well when `REPLICA_REGION`, `REPLICA_DOCUMENT_BUCKET` and `REPLICA_ARTIFACT_BUCKET` are set (all three or none), and logs once per run that no replica is configured when they are not (LLD §19.2 step 3).
+
+- `RESTORE_HOLD` takes effect: every reconciler job but `restore_reconciliation` exits at start with success and pushes nothing, the worker loops claim nothing and the inbound consumers do not start, and the API answers `503 SERVICE_RESTORING` with `Retry-After` on every route but the probes (LLD §15.1 rule 10, §20.3).
+
+- The worker pods export `purge_oldest_due_age_seconds`, the age of the oldest Tender due for purge, from one query every 30 seconds through the system-role pool, so `TenderPurgeBacklog` has its series (LLD §19.2 rule 9).
+
+- The restore reconciliation recomputes every chain of each restored tenant after its repairs and reports the broken ones, and recreates the Submission records whose sealed object, written after the restore point, has no row. An artifact object, or a record that names a revised record or a Package, is listed as found and not recreated (LLD §20.6).
+
 ### Changed
 
 - CI runs a smoke-test job for the four binaries in the image (startup gate and image size), and the release smoke-tests the pushed digest before signing it. The CI graph matches the IAM services.

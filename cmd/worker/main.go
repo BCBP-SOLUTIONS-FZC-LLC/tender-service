@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/boot"
@@ -16,9 +17,11 @@ import (
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 )
 
 const relayMaxConns = 2
@@ -90,6 +93,13 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		return nil, err
 	}
 	proc.Background = append(proc.Background, delivery...)
+	backlog, err := metrics.NewPurgeBacklog(gincommon.MetricsRegisterer())
+	if err != nil {
+		closeAll()
+		return nil, err
+	}
+	purgeBacklog := svclc.NewPurgeBacklog(pglc.NewStore(pools[2]), backlog)
+	proc.Background = append(proc.Background, refreshGauge("purge_oldest_due_age", gaugeInterval, purgeBacklog.Refresh, log))
 	beats := make([]httpadapter.Heartbeat, len(loops))
 	for i, l := range loops {
 		beats[i] = l

@@ -157,6 +157,43 @@ func TestLoadRefusals(t *testing.T) {
 	}
 }
 
+func TestReplicaBucketsAreAllSetOrNone(t *testing.T) {
+	replica := map[string]string{
+		"REPLICA_REGION": "eu-central-1", "REPLICA_DOCUMENT_BUCKET": "docs-replica", "REPLICA_ARTIFACT_BUCKET": "artifacts-replica",
+	}
+	t.Run("none set leaves the replica unconfigured", func(t *testing.T) {
+		cfg, err := Load(Reconciler, MapSource(apiEnv()))
+		require.NoError(t, err)
+		assert.Empty(t, cfg.Storage.ReplicaRegion)
+		assert.Empty(t, cfg.Storage.ReplicaDocumentBucket)
+		assert.Empty(t, cfg.Storage.ReplicaArtifactBucket)
+	})
+	t.Run("all three set are read", func(t *testing.T) {
+		env := apiEnv()
+		for k, v := range replica {
+			env[k] = v
+		}
+		cfg, err := Load(Reconciler, MapSource(env))
+		require.NoError(t, err)
+		assert.Equal(t, "eu-central-1", cfg.Storage.ReplicaRegion)
+		assert.Equal(t, "docs-replica", cfg.Storage.ReplicaDocumentBucket)
+		assert.Equal(t, "artifacts-replica", cfg.Storage.ReplicaArtifactBucket)
+	})
+	for omitted := range replica {
+		t.Run("without "+omitted, func(t *testing.T) {
+			env := apiEnv()
+			for k, v := range replica {
+				if k != omitted {
+					env[k] = v
+				}
+			}
+			_, err := Load(Reconciler, MapSource(env))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "REPLICA_REGION, REPLICA_DOCUMENT_BUCKET and REPLICA_ARTIFACT_BUCKET")
+		})
+	}
+}
+
 func TestLoadUnknownWorkload(t *testing.T) {
 	_, err := Load(Workload("cron"), MapSource(apiEnv()))
 	require.ErrorIs(t, err, ErrInvalid)

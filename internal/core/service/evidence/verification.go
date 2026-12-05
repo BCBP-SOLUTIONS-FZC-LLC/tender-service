@@ -41,22 +41,39 @@ type Report struct {
 
 // Daily verifies the chains whose head changed at or after since (`claim_changed_chains`).
 func (v *Verification) Daily(ctx context.Context, since time.Time) (Report, error) {
-	return v.run(ctx, "daily", func(ctx context.Context, after *port.ChainRef) ([]port.ChainRef, error) {
+	return v.run(ctx, "daily", true, func(ctx context.Context, after *port.ChainRef) ([]port.ChainRef, error) {
 		return v.claims.ClaimChangedChains(ctx, since, after, v.batch)
 	})
 }
 
 // Full verifies every chain (`claim_all_chains`).
 func (v *Verification) Full(ctx context.Context) (Report, error) {
-	return v.run(ctx, "full", func(ctx context.Context, after *port.ChainRef) ([]port.ChainRef, error) {
+	return v.run(ctx, "full", true, func(ctx context.Context, after *port.ChainRef) ([]port.ChainRef, error) {
 		return v.claims.ClaimAllChains(ctx, after, v.batch)
+	})
+}
+
+// Tenant verifies every chain of one tenant through the claim of every chain, starting after the tenant's first possible
+// chain and stopping where the next tenant begins (§20.6). It sets no gauge: the gauge belongs to the daily and full
+// runs.
+func (v *Verification) Tenant(ctx context.Context, tenantID uuid.UUID) (Report, error) {
+	return v.run(ctx, "tenant", false, func(ctx context.Context, after *port.ChainRef) ([]port.ChainRef, error) {
+		if after == nil {
+			after = &port.ChainRef{TenantID: tenantID}
+		}
+		chains, err := v.claims.ClaimAllChains(ctx, after, v.batch)
+		own := 0
+		for own < len(chains) && chains[own].TenantID == tenantID {
+			own++
+		}
+		return chains[:own], err
 	})
 }
 
 // run verifies each claimed chain. A chain it cannot read or record does not stop the others, and the run fails so
 // its last-success time goes stale. A run that found breaks sets the gauge even when it failed; one that found none
 // sets it only when it finished, so a failed run never pushes a zero that hides an earlier break.
-func (v *Verification) run(ctx context.Context, run string, claim func(context.Context, *port.ChainRef) ([]port.ChainRef, error)) (Report, error) {
+func (v *Verification) run(ctx context.Context, run string, gauge bool, claim func(context.Context, *port.ChainRef) ([]port.ChainRef, error)) (Report, error) {
 	var report Report
 	var failures []error
 	var after *port.ChainRef
@@ -85,7 +102,7 @@ func (v *Verification) run(ctx context.Context, run string, claim func(context.C
 		}
 		after = &chains[len(chains)-1]
 	}
-	if len(failures) == 0 || report.Broken > 0 {
+	if gauge && (len(failures) == 0 || report.Broken > 0) {
 		v.metrics.ChainVerificationBroken(run, report.Broken)
 	}
 	return report, errors.Join(failures...)

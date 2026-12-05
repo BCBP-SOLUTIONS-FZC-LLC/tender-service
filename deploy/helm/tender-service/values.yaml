@@ -381,6 +381,10 @@ env:
   AWS_REGION: ""
   DOCUMENT_BUCKET: ""
   ARTIFACT_BUCKET: ""
+  # Replica buckets and region the retention purge deletes from as well: all three, or none
+  REPLICA_REGION: ""
+  REPLICA_DOCUMENT_BUCKET: ""
+  REPLICA_ARTIFACT_BUCKET: ""
   INTAKE_STAGING_BUCKET: ""
   OBJECT_STORE_SIGNATURE_HOST: ""
   PRESIGN_PUT_TTL: 15m

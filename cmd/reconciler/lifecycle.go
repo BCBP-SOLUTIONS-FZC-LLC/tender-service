@@ -15,9 +15,12 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	svcevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/evidence"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 )
 
 // deadline publishes the date warnings due before the next pass (§7.1.33). Handovers, Packages and securities
@@ -56,7 +59,7 @@ func deadlineDaily(ctx context.Context, cfg *config.Config, _ port.Metrics, log 
 }
 
 // retentionPurge removes the Tenders whose record retention has ended, with their objects, under the retention purge
-// role (§19.2). The replica bucket is not configured and its objects follow the bucket's own replication.
+// role (§19.2). It deletes in the replica buckets as well when they are configured.
 func retentionPurge(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
 	pool, err := postgres.Open(ctx, postgres.PoolSpec{
 		Name: "purge", URLFile: cfg.Database.PurgeURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RolePurge,
@@ -69,8 +72,16 @@ func retentionPurge(ctx context.Context, cfg *config.Config, m port.Metrics, log
 	if err != nil {
 		return 0, err
 	}
-	n, err := svclc.NewRetention(postgres.NewTransactor(pool), pglc.NewStore(pool), objects, pgevidence.NewLog().WithMetrics(m),
-		postgres.NewOutbox(), log, int(cfg.Database.ReconcilerBatch)).RunOnce(ctx)
+	job := svclc.NewRetention(postgres.NewTransactor(pool), pglc.NewStore(pool), objects, pgevidence.NewLog().WithMetrics(m),
+		postgres.NewOutbox(), log, int(cfg.Database.ReconcilerBatch))
+	replica, err := storage.ReplicaRetention(ctx, cfg)
+	if err != nil {
+		return 0, err
+	}
+	if replica != nil {
+		job.WithReplica(replica)
+	}
+	n, err := job.RunOnce(ctx)
 	log.Info("retention purge finished", map[string]any{"job": "retention_purge", "purged": n})
 	return n, err
 }
@@ -96,9 +107,18 @@ func restoreReconciliation(ctx context.Context, cfg *config.Config, m port.Metri
 		return 0, err
 	}
 	defer func() { _ = pool.DrainAndClose(context.Background()) }()
-	store := pglc.NewStore(pool)
-	reports, err := svclc.NewRestore(postgres.NewTransactor(pool), store, store, engine.Client(cfg), pgevidence.NewLog().WithMetrics(m), log,
-		int(cfg.Database.ReconcilerBatch)).RunOnce(ctx, point)
+	sealed, err := storage.SealedAudit(ctx, cfg)
+	if err != nil {
+		return 0, err
+	}
+	tx, store, sealingStore := postgres.NewTransactor(pool), pglc.NewStore(pool), pgseal.NewStore(pool)
+	chains := svcevidence.NewVerification(tx, pgevidence.NewIntegrity(pool), pgevidence.NewIntegrity(pool), port.NopMetrics{}, log, evidenceBatchOf(cfg))
+	objects := svcseal.NewRestoreObjects(svcseal.RestoreDeps{
+		Tx: tx, Store: sealingStore, Submissions: sealingStore, Sealed: sealed, Listing: sealed, Keys: storage.Transit(cfg),
+		Evidence: pgevidence.NewLog().WithMetrics(m),
+	})
+	reports, err := svclc.NewRestore(tx, store, store, engine.Client(cfg), pgevidence.NewLog().WithMetrics(m), log,
+		int(cfg.Database.ReconcilerBatch)).WithChains(chains).WithSealed(objects).RunOnce(ctx, point)
 	log.Info("restore reconciliation finished", map[string]any{"job": "restore_reconciliation", "tenants": len(reports)})
 	return len(reports), err
 }

@@ -69,3 +69,20 @@ func TestLoopRecordsEachPass(t *testing.T) {
 	assert.True(t, m.seen[2].Backlog, "a pass that ran out of budget leaves a backlog")
 	assert.False(t, m.seen[2].Succeeded)
 }
+
+func TestHeldLoopClaimsNothingButKeepsTicking(t *testing.T) {
+	log := mocks.NewMockLogger(gomock.NewController(t))
+	log.EXPECT().Debug(gomock.Any(), gomock.Any()).AnyTimes()
+	m := &runs{}
+	calls := 0
+	l := NewLoop("stage_retry", func(context.Context) (int, error) { calls++; return 1, nil }, time.Hour, time.Hour, log).WithMetrics(m).WithHold(true)
+	l.last.Store(0)
+
+	l.once(context.Background())
+	assert.Zero(t, calls, "a held loop runs no pass, so it claims nothing")
+	assert.Empty(t, m.seen, "and records no run")
+	assert.NotZero(t, l.last.Load(), "but it ticks, so the liveness check keeps the pod")
+
+	l.WithHold(false).once(context.Background())
+	assert.Equal(t, 1, calls, "without the hold the pass runs")
+}

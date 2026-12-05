@@ -11,6 +11,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	svcevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/evidence"
 )
 
 const (
@@ -23,7 +24,7 @@ const (
 // notCovered names the reconciliations of §20.6 that need a read the service's clients lack. A tenant's report
 // carries the list, so the operator finishes them by the runbook.
 var notCovered = []string{
-	"sealed objects newer than the restore point (no listing of the artifact bucket)",
+	"state moves, Register issues and events of a recreated Submission record (the row and its evidence entry are recreated)",
 	"engine instances with no Stage and Deliverables behind their step (no read of a tenant's instances)",
 	"LLM subsystem versions and runs (no read of version states or of a tenant's runs)",
 	"Audit Log entries after the restore point: restrictions, erasure requests and applications, departures (no tenant entry read)",
@@ -39,7 +40,20 @@ type RestoreReport struct {
 	InstancesEnded      int
 	InstancesUnreadable int
 	UnreadableStages    []uuid.UUID
-	NotCovered          []string
+	// ChainsVerified and ChainsBroken count the tenant's chains recomputed after the repairs, and those that failed.
+	ChainsVerified int
+	ChainsBroken   int
+	// SealedRecreated counts the sealed objects whose row was recreated, SealedNotRecreated those found with no row and
+	// left, and SealedListed names the first of them with the reason.
+	SealedRecreated    int
+	SealedNotRecreated int
+	SealedListed       []portlc.UnrecreatedObject
+	NotCovered         []string
+}
+
+// ChainVerifier recomputes every chain of one tenant and records the verdicts (§3.9).
+type ChainVerifier interface {
+	Tenant(ctx context.Context, tenantID uuid.UUID) (svcevidence.Report, error)
 }
 
 // Restore is the post-restore reconciliation job (§20.6). It runs once after a database restore, one tenant at a
@@ -50,6 +64,8 @@ type Restore struct {
 	engineStore portlc.EngineStore
 	engine      portlc.WorkflowEngine
 	evidence    port.EvidenceLog
+	chains      ChainVerifier
+	sealed      portlc.SealedRecoverer
 	log         port.Logger
 	batch       int
 	now         func() time.Time
@@ -64,6 +80,18 @@ func NewRestore(tx port.Transactor, store portlc.RestoreStore, engineStore portl
 	return &Restore{
 		tx: tx, store: store, engineStore: engineStore, engine: engine, evidence: log, log: logger, batch: batch, now: time.Now,
 	}
+}
+
+// WithChains recomputes the tenant's chains after the repairs (§20.6 row Evidence chains).
+func (r *Restore) WithChains(v ChainVerifier) *Restore {
+	r.chains = v
+	return r
+}
+
+// WithSealed recreates the rows of the sealed objects written after the restore point (§20.6 row Object storage).
+func (r *Restore) WithSealed(s portlc.SealedRecoverer) *Restore {
+	r.sealed = s
+	return r
 }
 
 // RunOnce reconciles every tenant whose chains changed at or after the restore point and returns a report for each.
@@ -123,12 +151,42 @@ func (r *Restore) tenant(ctx context.Context, id uuid.UUID, point time.Time) (Re
 		rep.RestoreApplied, rep.SupersededAnchors = true, len(anchors)
 		return nil
 	})
+	if err == nil {
+		err = r.reconcileObjects(ctx, &rep, point)
+	}
+	if err == nil {
+		err = r.verifyChains(ctx, &rep)
+	}
 	r.log.Info("restore reconciliation report", map[string]any{
 		"job": restoreJob, "tenant_id": id.String(), "restore_applied": rep.RestoreApplied, "superseded_anchors": rep.SupersededAnchors,
 		"copy_resync_requested": rep.CopyResyncRequested, "instances_checked": rep.InstancesChecked, "instances_ended": rep.InstancesEnded,
-		"instances_unreadable": rep.InstancesUnreadable, "unreadable_stages": rep.UnreadableStages, "not_covered": rep.NotCovered,
+		"instances_unreadable": rep.InstancesUnreadable, "unreadable_stages": rep.UnreadableStages, "chains_verified": rep.ChainsVerified,
+		"chains_broken": rep.ChainsBroken, "sealed_recreated": rep.SealedRecreated, "sealed_not_recreated": rep.SealedNotRecreated,
+		"sealed_listed": rep.SealedListed, "not_covered": rep.NotCovered,
 	})
 	return rep, err
+}
+
+// reconcileObjects recreates the rows of the sealed objects written after the restore point that the object carries
+// enough to rebuild, and lists the others (§20.6 row Object storage).
+func (r *Restore) reconcileObjects(ctx context.Context, rep *RestoreReport, point time.Time) error {
+	if r.sealed == nil {
+		return nil
+	}
+	got, err := r.sealed.RecoverSealed(ctx, rep.TenantID, point)
+	rep.SealedRecreated, rep.SealedNotRecreated, rep.SealedListed = got.Recreated, got.NotRecreated, got.Listed
+	return err
+}
+
+// verifyChains recomputes every chain of the tenant after the repairs, so the verdicts cover the entries the run appended
+// (§20.6 row Evidence chains).
+func (r *Restore) verifyChains(ctx context.Context, rep *RestoreReport) error {
+	if r.chains == nil {
+		return nil
+	}
+	got, err := r.chains.Tenant(ctx, rep.TenantID)
+	rep.ChainsVerified, rep.ChainsBroken = got.Chains, got.Broken
+	return err
 }
 
 // instances reads each live instance of the tenant from the engine and records what the engine's events would have:
