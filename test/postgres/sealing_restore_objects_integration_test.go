@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,7 @@ func (l listedSealed) ListSealed(_ context.Context, prefix string, fn func(port.
 		}
 	}
 	l.mu.Unlock()
+	slices.Sort(keys)
 	for _, k := range keys {
 		if err := fn(port.SealedObject{Key: k, ModifiedAt: l.modified}); err != nil {
 			return err

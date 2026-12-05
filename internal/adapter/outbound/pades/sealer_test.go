@@ -64,12 +64,18 @@ func (k *padesKeys) Chain(context.Context, uuid.UUID, int) ([]*x509.Certificate,
 	return k.chain, k.chainErr
 }
 
+var (
+	fixedTime = time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	validFrom = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	validTo   = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+)
+
 func padesCA(t *testing.T, name string) (*x509.Certificate, *ecdsa.PrivateKey) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name}, NotBefore: time.Now().Add(-time.Hour),
-		NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name}, NotBefore: validFrom,
+		NotAfter: validTo, IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	require.NoError(t, err)
 	cert, err := x509.ParseCertificate(der)
@@ -83,7 +89,7 @@ var oidDocumentSigning = asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 3, 36}
 func padesLeaf(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey, pub any, eku []x509.ExtKeyUsage) *x509.Certificate {
 	t.Helper()
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "leaf"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: eku}
+		NotBefore: validFrom, NotAfter: validTo, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: eku}
 	if eku == nil {
 		tmpl.UnknownExtKeyUsage = []asn1.ObjectIdentifier{oidDocumentSigning}
 	}
@@ -114,7 +120,7 @@ func padesTSA(t *testing.T) (*httptest.Server, *x509.Certificate) {
 		require.NoError(t, err)
 		req, err := tsp.ParseRequest(raw)
 		require.NoError(t, err)
-		ts := &tsp.Timestamp{HashAlgorithm: req.HashAlgorithm, HashedMessage: req.HashedMessage, Nonce: req.Nonce, Time: time.Now(),
+		ts := &tsp.Timestamp{HashAlgorithm: req.HashAlgorithm, HashedMessage: req.HashedMessage, Nonce: req.Nonce, Time: fixedTime,
 			Policy: []int{1, 2, 3}, AddTSACertificate: true}
 		resp, err := ts.CreateResponseWithOpts(cert, key, crypto.SHA256)
 		require.NoError(t, err)
@@ -158,11 +164,13 @@ func TestSealPDFMakesAVerifiableTimestampedSignature(t *testing.T) {
 	tsa, root := padesTSA(t)
 	in := padesInput(t)
 
-	got, err := New(keys, tsa.URL, pool(root), 5*time.Second).SealPDF(context.Background(), uuid.New(), in)
+	sealer := New(keys, tsa.URL, pool(root), 5*time.Second)
+	sealer.now = func() time.Time { return fixedTime }
+	got, err := sealer.SealPDF(context.Background(), uuid.New(), in)
 	require.NoError(t, err)
 	assert.Equal(t, 4, got.KeyVersion)
 	assert.Equal(t, 4, keys.used, "the signature uses the key version whose chain is embedded")
-	assert.WithinDuration(t, time.Now(), got.SealedAt, time.Minute)
+	assert.Equal(t, fixedTime, got.SealedAt, "the seal time is the sealer's clock")
 
 	doc, err := pdfsign.Open(bytes.NewReader(got.PDF), int64(len(got.PDF)))
 	require.NoError(t, err)

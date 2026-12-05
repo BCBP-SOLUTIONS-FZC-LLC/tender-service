@@ -6,6 +6,9 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- Tests no longer read the host clock against a time another clock set: the timestamp authority and PAdES sealer tests use a fixed token time and an injected sealer clock, the stage retry test bounds each call's own timeout with a 10x margin, the artifact approval test derives the lock end from the seal time, the document delete test brackets the service clock, and the object store retention test asserts the lock decision with a scripted store instead of waiting for a 3 second lock to expire.
+- The database tests survive five repeats with `-race`: the PostgreSQL container allows 500 connections instead of 100, and the automation runs test reads who started its own tenant's run instead of the last run the cross-tenant job touched.
+- The grant, restore listing and identity header fakes of the database tests return their items in a fixed order instead of map order.
 - A force-back with no completed step to return to, or a force target the workflow cannot run, answers `409 WORKFLOW_STEP_CONFLICT` instead of an unmapped `500` that pages; the engine's `FORCE_BACK_NO_SAVED_BRANCH` and `TARGET_NODE_NOT_FOUND` are mapped, and the two codes the engine never sends are no longer listed (LLD §16.2.1).
 - The restore reconciliation reads every live instance of each tenant from the Workflow Engine and lists, in the tenant's report, the instances whose business key matches no Stage of the tenant and the Deliverables in an earlier state than the step their instance holds (for a Tender Admin's force-back). It changes nothing in the engine or in the Deliverables, and the engine row is no longer in the report's not-covered list. A list the engine cannot answer (an outage, or more than 100,000 live instances) is reported as `EngineUnreadable` with its reason and does not stop `RestoreApplied` or the copy resync for the tenant (LLD §20.6, Workflow Engine row).
 - The restore reconciliation visits every tenant that has a chain head, once, and appends `RestoreApplied` to its tenant chain, instead of only the tenants whose chains changed after the restore point; a repeated run still appends nothing for a tenant whose entry for the point exists. `claim_restore_tenants` takes the keyset and the limit only, and `RESTORE_POINT` still names the point (LLD §20.6, Evidence chains row).
@@ -91,6 +94,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Added
 
+- `make test-stable` runs the packages whose test files differ from `origin/main` five times with `-race`, in `make ci-local` and in the test workflow.
+- Guard scripts for the test rules (`check-test-rules.sh`: no sleep, no `os.Setenv`, no fixed port, no host-clock assertion, test files named after their source), for `go.mod` (`check-go-mod.sh`: no `replace` directive) and for documentation headings (`check-doc-headings.sh`: noun phrases), run by `make platform-guards`, the quality workflow and the pre-push hook. golangci-lint enables `usetesting` and forbids `time.Sleep`, `os.Unsetenv` and `os.Clearenv` in tests.
 - `GET /api/v1/tenders/{tender_id}/submissions/{submission_id}/content` decrypts and streams the sealed Submission record, and the single-record read names it in `sealed_download_url` (LLD §7.4.23 step 5).
 - A test checks that every job of the reconciler has one `cronjobs` entry with a schedule in the Helm values, and no entry names a job outside the table.
 - A database test builds the server's real wiring and replays a decision step failure through the router, so a missing step replay in the wiring fails it.

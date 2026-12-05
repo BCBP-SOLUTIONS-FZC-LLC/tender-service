@@ -43,6 +43,9 @@ func runMain(m *testing.M) int {
 		tcpostgres.WithDatabase("tender"),
 		tcpostgres.WithUsername("postgres"),
 		tcpostgres.WithPassword("postgres"),
+		// A sweep holds one administrator connection per reading until its test ends, and the backends of a closed
+		// connection leave after the next test has started, so the default of 100 runs out under -race.
+		testcontainers.WithCmd("postgres", "-c", "max_connections=500"),
 		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(3*time.Minute)),
 	)
 	if err != nil {
