@@ -15,9 +15,12 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 )
 
 const (
@@ -30,6 +33,7 @@ type ArchiveConfig struct {
 	MaxExpandedBytes int64
 	MaxRatio         int64
 	Lease            time.Duration
+	Policy           lifecycle.RetryPolicy
 }
 
 func (c ArchiveConfig) limits() documents.ArchiveLimits {
@@ -41,17 +45,21 @@ func (c ArchiveConfig) limits() documents.ArchiveLimits {
 // Archives is the archive expansion job (§7.2.3). It records each file of an encrypted archive as a
 // new version of the archive's Tender, which the document encryption job then encrypts.
 type Archives struct {
-	cfg     ArchiveConfig
-	tx      port.Transactor
-	store   portdoc.ArchiveStore
-	docs    *Documents
-	log     port.Logger
-	metrics port.Metrics
+	cfg      ArchiveConfig
+	tx       port.Transactor
+	store    portdoc.ArchiveStore
+	docs     *Documents
+	failures portlc.FailureRecorder
+	log      port.Logger
+	metrics  port.Metrics
+	now      func() time.Time
 }
 
 // NewArchives records through docs, which needs its key service and a Tender gate that locks without a caller.
-func NewArchives(cfg ArchiveConfig, tx port.Transactor, store portdoc.ArchiveStore, docs *Documents, log port.Logger) *Archives {
-	return &Archives{cfg: cfg, tx: tx, store: store, docs: docs, log: log, metrics: port.NopMetrics{}}
+func NewArchives(cfg ArchiveConfig, tx port.Transactor, store portdoc.ArchiveStore, docs *Documents, failures portlc.FailureRecorder,
+	log port.Logger,
+) *Archives {
+	return &Archives{cfg: cfg, tx: tx, store: store, docs: docs, failures: failures, log: log, metrics: port.NopMetrics{}, now: time.Now}
 }
 
 func (a *Archives) WithMetrics(m port.Metrics) *Archives {
@@ -85,6 +93,43 @@ func (a *Archives) expand(ctx context.Context, ref portdoc.VersionRef) error {
 	if err != nil || v.TenderID == nil || v.ArchiveExpansion == nil || *v.ArchiveExpansion != "pending" || !v.Encrypted() {
 		return err
 	}
+	err = a.process(ctx, v)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	return a.fail(ctx, v, err)
+}
+
+// fail counts the failed pass, moves the next attempt out with the backoff of §7.1.20 step 14, and at the bound records a
+// terminal failure and quarantines the archive (§7.2.3 step 8).
+func (a *Archives) fail(ctx context.Context, v documents.Version, cause error) error {
+	terminal := false
+	err := a.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
+		terminal = false
+		n, err := a.store.FailArchive(ctx, v.TenantID, v.ID, a.cfg.Policy.NextAttempt(a.now(), v.ArchiveAttempts))
+		if err != nil || n != a.cfg.Policy.MaxTries {
+			return err
+		}
+		id := v.ID
+		if err := a.failures.Record(ctx, portlc.TerminalFailure{
+			TenantID: v.TenantID, TenderID: v.TenderID, Operation: archiveJob, SubjectID: &id,
+			Inputs: map[string]any{"document_version_id": v.ID}, Attempts: n, ErrorCode: codeOf(cause), At: a.now(),
+		}); err != nil {
+			return err
+		}
+		terminal = true
+		return a.store.QuarantineArchive(ctx, v.TenantID, v.ID, documents.ArchiveFailed)
+	})
+	if err != nil {
+		return err
+	}
+	if terminal {
+		a.metrics.ArchiveExpansion(documents.ArchiveFailed)
+	}
+	return cause
+}
+
+func (a *Archives) process(ctx context.Context, v documents.Version) error {
 	zr, err := a.open(ctx, v)
 	if errors.Is(err, zip.ErrFormat) || errors.Is(err, envelope.ErrTampered) {
 		return a.quarantine(ctx, v, documents.ArchiveUnreadable)
@@ -249,7 +294,11 @@ func (a *Archives) flush(ctx context.Context, archive documents.Version, batch [
 				dups = append(dups, documents.StagingKey(v.TenantID, v.ID))
 			}
 		}
-		return nil
+		if a.docs.hooks == nil {
+			return nil
+		}
+		system := identity.Identity{TenantID: archive.TenantID, System: true, RequestID: archiveJob}
+		return a.docs.hooks.CheckRequiredDocuments(ctx, system, *archive.TenderID)
 	})
 	for _, k := range dups {
 		_ = a.docs.objects.Delete(ctx, k, "")

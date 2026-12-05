@@ -15,5 +15,7 @@ type ArchiveStore interface {
 	Get(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error)
 	EntryRecorded(ctx context.Context, tenantID, archiveID uuid.UUID, folder *string, name string) (bool, error)
 	FinishArchive(ctx context.Context, tenantID, archiveID uuid.UUID) error
+	// FailArchive counts a failed pass, sets the next attempt time and returns the count so far.
+	FailArchive(ctx context.Context, tenantID, archiveID uuid.UUID, next time.Time) (int, error)
 	QuarantineArchive(ctx context.Context, tenantID, archiveID uuid.UUID, reason string) error
 }

@@ -1,4 +1,4 @@
--- Queries of the documents module (LLD section 4). 36 queries.
+-- Queries of the documents module (LLD section 4).
 -- Row-level security supplies the tenant; every tenant-scoped query still filters by tenant_id.
 
 -- name: InsertDocumentVersion :one
@@ -57,7 +57,7 @@ FROM document_version v
 WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.tender_id = sqlc.arg(tender_id) AND v.deleted_at IS NULL
   AND (lower(v.name) LIKE '%' || lower(sqlc.arg(name_contains)::text) || '%' ESCAPE '\'
        OR lower(v.folder_path) LIKE '%' || lower(sqlc.arg(name_contains)::text) || '%' ESCAPE '\')
-  AND (sqlc.narg(after_name)::text IS NULL OR (lower(v.name), v.id) > (sqlc.narg(after_name)::text, sqlc.narg(after_id)::uuid))
+  AND (sqlc.narg(after_name)::text IS NULL OR (lower(v.name), v.id) > (lower(sqlc.narg(after_name)::text), sqlc.narg(after_id)::uuid))
 ORDER BY lower(v.name), v.id
 LIMIT sqlc.arg(page_limit);
 
@@ -173,10 +173,10 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND role_version = s
 RETURNING *;
 
 -- name: SetRoleByProposal :one
--- Reconciliation of an ingestion proposal. A role set by a person is never replaced.
+-- Reconciliation of an ingestion proposal. A role set by a person is never replaced. The ingestion state moves
+-- through SetIngestState, which the move table checks.
 UPDATE document_version SET document_role = sqlc.arg(document_role), role_source = 'proposal',
-                            role_confidence = sqlc.arg(role_confidence), role_version = role_version + 1,
-                            ingest_state = CASE WHEN ingest_state = 'received' THEN 'classified'::ingest_state ELSE ingest_state END
+                            role_confidence = sqlc.arg(role_confidence), role_version = role_version + 1
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND role_source <> 'person'
 RETURNING *;
 
@@ -254,21 +254,15 @@ WHERE dv.tenant_id = sqlc.arg(tenant_id) AND dv.tender_id = sqlc.arg(tender_id) 
 ORDER BY dv.received_at DESC, dv.id DESC
 LIMIT 1;
 
--- name: SetCollectionFromAcknowledgement :exec
-UPDATE tender SET collection_id = sqlc.arg(collection_id)
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND collection_id IS NULL;
-
--- name: GetLatestArrivedVersion :one
--- Used by the Regime and Structure change flag: the live versions received since the Tender left received.
-SELECT id, received_at FROM document_version
-WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND deleted_at IS NULL
-  AND received_at >= sqlc.arg(received_since)::timestamptz AND archive_version_id IS NULL
-ORDER BY received_at DESC, id DESC
-LIMIT 1;
-
 -- name: SetArchiveExpansion :exec
 UPDATE document_version SET archive_expansion = sqlc.arg(state)::archive_expansion_state
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: FailArchive :one
+-- A failed expansion pass counts the attempt and moves the claim to the next attempt time (§7.2.3 step 8).
+UPDATE document_version SET archive_attempts = archive_attempts + 1, archive_claimed_until = sqlc.arg(next_attempt_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
+RETURNING archive_attempts;
 
 -- name: QuarantineArchive :exec
 UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = sqlc.arg(reason), archive_expansion = 'failed',
@@ -365,8 +359,10 @@ RETURNING *;
 -- ---------- Role correction and quarantine retry (§7.2.10, §7.2.11) ----------
 
 -- name: SetArchiveRetry :one
--- A quarantined archive returns to Received and its expansion is pending again (§7.2.11 step 7).
-UPDATE document_version SET ingest_state = 'received', quarantine_reason = NULL, archive_expansion = 'pending'
+-- A quarantined archive returns to Received and its expansion is pending again, with no attempt counted and
+-- no claim held (§7.2.11 step 7).
+UPDATE document_version SET ingest_state = 'received', quarantine_reason = NULL, archive_expansion = 'pending',
+                            archive_attempts = 0, archive_claimed_until = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND ingest_state = 'quarantined' AND deleted_at IS NULL
 RETURNING *;
 

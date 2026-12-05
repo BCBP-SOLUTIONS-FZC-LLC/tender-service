@@ -216,3 +216,37 @@ func TestPurgeJobRecoversFromAnyDependencyFailure(t *testing.T) {
 		assert.Contains(t, failed, call)
 	}
 }
+
+func TestPurgeJobDeletesTheSharedStagingObjectWithTheLastUnencryptedDuplicate(t *testing.T) {
+	e := newVersionsEnv(t)
+	ctx := context.Background()
+	pool := tenantPool(t, postgres.RolePurge)
+	job := svcdoc.NewPurge(postgres.NewTransactor(pool), ownedPurges{PurgeStore: pgdoc.NewStore(pool), tenant: e.id.TenantID}, e.objects,
+		pgevidence.NewLog(), postgres.NewOutbox(), nopLog{}, 50)
+	tid := e.tender(t)
+	original := e.record(t, tid, "original.pdf", []byte("same bytes"))
+	duplicate := e.record(t, tid, "copy.pdf", []byte("same bytes"))
+	require.NotNil(t, duplicate.DuplicateOfID)
+	for _, v := range []documents.Version{original, duplicate} {
+		_, _, err := e.vers.Delete(e.ctx, e.id, e.key(), tid, v.DocumentID, v.ID, "")
+		require.NoError(t, err)
+	}
+	// The original is due first, so its purge finds the duplicate sharing the object and leaves it.
+	_, err := admin(t).Exec(ctx, `UPDATE document_version SET deleted_at = now() - interval '8 days',
+		purge_due_at = now() - interval '2 days' WHERE id = $1`, original.ID)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(ctx, `UPDATE document_version SET deleted_at = now() - interval '8 days',
+		purge_due_at = now() - interval '1 day' WHERE id = $1`, duplicate.ID)
+	require.NoError(t, err)
+
+	n, err := job.RunOnce(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 2, n)
+	var originalFirst bool
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT o.purged_at < d.purged_at FROM document_version o, document_version d
+		WHERE o.id = $1 AND d.id = $2`, original.ID, duplicate.ID).Scan(&originalFirst))
+	require.True(t, originalFirst, "the original was purged while the duplicate still shared its object")
+
+	_, err = e.objects.Head(ctx, documents.StagingKey(e.id.TenantID, original.ID))
+	assert.ErrorIs(t, err, port.ErrObjectMissing, "the duplicate's purge deletes the staging object it shared")
+}

@@ -410,6 +410,7 @@ CREATE TABLE document_version (
   folder_path text,
   archive_expansion archive_expansion_state,
   archive_claimed_until timestamptz,
+  archive_attempts int NOT NULL DEFAULT 0,
   duplicate_of_id uuid,
   record_version bigint NOT NULL DEFAULT 1,
   created_at timestamptz NOT NULL DEFAULT now(),

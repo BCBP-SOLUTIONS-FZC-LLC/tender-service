@@ -264,9 +264,14 @@ func (s *Documents) insert(ctx context.Context, actor evidence.Actor, traceID st
 		return v, false, err
 	}
 	out, inserted, err := s.store.Insert(ctx, v)
-	if err != nil || !inserted {
-		if err == nil {
-			out, err = s.store.Get(ctx, t.TenantID, v.ID)
+	if err != nil {
+		return out, false, err
+	}
+	if !inserted {
+		// A repeated upload id of this Tender returns the version it made; another Tender's version stays hidden.
+		out, err = s.store.Get(ctx, t.TenantID, v.ID)
+		if err == nil && (out.TenderID == nil || *out.TenderID != t.ID || out.ContentHash != v.ContentHash) {
+			return documents.Version{}, false, errcode.New(errcode.UploadNotFound, "")
 		}
 		return out, false, err
 	}

@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents/sqlcgen"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 )
@@ -46,6 +47,16 @@ func (s *Store) FinishArchive(ctx context.Context, tenantID, archiveID uuid.UUID
 			State: sqlcgen.ArchiveExpansionStateDone, TenantID: tenantID, ID: archiveID,
 		})
 	})
+}
+
+func (s *Store) FailArchive(ctx context.Context, tenantID, archiveID uuid.UUID, next time.Time) (int, error) {
+	var n int32
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		n, e = q.FailArchive(ctx, sqlcgen.FailArchiveParams{NextAttemptAt: pg.Timestamp(&next), TenantID: tenantID, ID: archiveID})
+		return e
+	})
+	return int(n), err
 }
 
 func (s *Store) QuarantineArchive(ctx context.Context, tenantID, archiveID uuid.UUID, reason string) error {

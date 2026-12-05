@@ -528,8 +528,12 @@ func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.K
 		if err := purgeable(locked); err != nil {
 			return idempotency.Result{}, err
 		}
-		if _, err := s.writer.SoftDeleteAtOnce(ctx, id.TenantID, versionID, documents.ReasonForeignPurge); err != nil {
-			return idempotency.Result{}, err
+		// A version a job deleted already keeps that deletion and its entry.
+		deleted := locked.DeletedAt != nil
+		if !deleted {
+			if _, err := s.writer.SoftDeleteAtOnce(ctx, id.TenantID, versionID, documents.ReasonForeignPurge); err != nil {
+				return idempotency.Result{}, err
+			}
 		}
 		purged, err := s.writer.MarkPurged(ctx, id.TenantID, versionID)
 		if err != nil {
@@ -537,8 +541,10 @@ func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.K
 		}
 		// A tenant-level library_item version handed to ingestion also enqueues TenderDocumentPurged (§7.2.8 step 5).
 		// Tenant-level documents arrive in release phase 2.
-		if err := s.append(ctx, id, id.TenantID, documents.EntryDeleted, documents.DeletedFacts(purged)); err != nil {
-			return idempotency.Result{}, err
+		if !deleted {
+			if err := s.append(ctx, id, id.TenantID, documents.EntryDeleted, documents.DeletedFacts(purged)); err != nil {
+				return idempotency.Result{}, err
+			}
 		}
 		if err := s.append(ctx, id, id.TenantID, documents.EntryPurged, documents.PurgedFacts(purged)); err != nil {
 			return idempotency.Result{}, err
@@ -565,7 +571,7 @@ func purgeable(v documents.Version) error {
 type sharersFunc func(ctx context.Context, tenantID, versionID uuid.UUID, objectKey string) (int, error)
 
 // removeObject deletes the stored object version when no other unpurged row shares it. A missing object
-// counts as deleted (§7.2.8 step 3, §7.2.9 step 4).
+// counts as deleted (§7.2.8 step 3, §7.2.9 step 4). An unencrypted duplicate shares its original's staging object.
 func removeObject(ctx context.Context, objects port.ObjectStore, sharers sharersFunc, v documents.Version) error {
 	n, err := sharers(ctx, v.TenantID, v.ID, v.ObjectKey)
 	if err != nil || n > 0 {
@@ -576,7 +582,7 @@ func removeObject(ctx context.Context, objects port.ObjectStore, sharers sharers
 	case v.Encrypted():
 		key, versionID = v.ObjectKey, *v.ObjectVersionID
 	case v.DuplicateOfID != nil:
-		return nil
+		key = documents.StagingKey(v.TenantID, *v.DuplicateOfID)
 	}
 	if err := objects.Delete(ctx, key, versionID); err != nil && !errors.Is(err, port.ErrObjectMissing) {
 		return err

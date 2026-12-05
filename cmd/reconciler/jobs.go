@@ -21,7 +21,9 @@ import (
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 )
@@ -72,14 +74,22 @@ func archiveExpansion(ctx context.Context, cfg *config.Config, m port.Metrics, l
 	cache := valkey.New(valkey.Dial(cfg.Cache.Addr, password), cfg.Cache.Timeout)
 	dp := cfg.Peers["DOMAIN_PROFILE"]
 	profiles := domainprofile.New(peer.New("domain_profile", dp.BaseURL, nil), cache, dp.Timeout("READ"))
-	tx, store := postgres.NewTransactor(pool), pgdoc.NewStore(pool)
+	lcStore := pglc.NewStore(pool)
+	tx, store, authStore, gate := postgres.NewTransactor(pool), pgdoc.NewStore(pool), pgauth.NewStore(pool), svclc.NewLockGate(lcStore)
+	authoring := svcauth.New(svcauth.Deps{
+		Tx: tx, Store: authStore, Reads: authStore, Tenders: gate, Profiles: profiles, Crypto: storage.Transit(cfg),
+		Evidence: pgevidence.NewLog().WithMetrics(m), Outbox: postgres.NewOutbox(),
+	})
 	docs := svcdoc.New(svcdoc.Config{DocumentMaxBytes: cfg.Rules.DocumentMaxBytes, ArchiveMaxBytes: cfg.Rules.ArchiveMaxBytes},
-		svclc.NewLockGate(pglc.NewStore(pool)), store, objects, profiles, pgevidence.NewLog().WithMetrics(m), postgres.NewOutbox(), nil,
-	).WithKeys(storage.Transit(cfg))
+		gate, store, objects, profiles, pgevidence.NewLog().WithMetrics(m), postgres.NewOutbox(), nil,
+	).WithKeys(storage.Transit(cfg)).WithAuthoring(authoring)
 	n, err := svcdoc.NewArchives(svcdoc.ArchiveConfig{
 		MaxEntries: cfg.Rules.ArchiveMaxEntries, MaxExpandedBytes: cfg.Rules.ArchiveMaxExpandedBytes, MaxRatio: cfg.Rules.ArchiveMaxRatio,
-		Lease: archiveLease,
-	}, tx, store, docs, log).WithMetrics(m).RunOnce(ctx)
+		Lease: archiveLease, Policy: lifecycle.RetryPolicy{
+			Base: cfg.Rules.EngineRetryBase, Cap: cfg.Rules.EngineRetryCap, Jitter: cfg.Rules.EngineRetryJitter,
+			MaxTries: int(cfg.Rules.EngineRetryMaxAttempts),
+		},
+	}, tx, store, docs, svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), "archive_expansion"), log).WithMetrics(m).RunOnce(ctx)
 	log.Info("archive expansion finished", map[string]any{"job": "archive_expansion", "archives": n})
 	return n, err
 }

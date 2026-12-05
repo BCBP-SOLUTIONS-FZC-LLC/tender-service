@@ -21,11 +21,15 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
+	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 )
@@ -101,7 +105,7 @@ func TestArchiveExpansionJob(t *testing.T) {
 		e.objects, fixedProfile{testProfile(t)}, pgevidence.NewLog(), postgres.NewOutbox(), nil).WithKeys(keys)
 	job := svcdoc.NewArchives(svcdoc.ArchiveConfig{
 		MaxEntries: 10, MaxExpandedBytes: 1 << 20, MaxRatio: 100, Lease: time.Minute,
-	}, tx, store, docs, nopLog{})
+	}, tx, store, docs, svclc.NewRecorder(lcStore, pgevidence.NewLog(), "archive_expansion"), nopLog{})
 	ctx := context.Background()
 
 	n, err := job.RunOnce(ctx)
@@ -182,6 +186,7 @@ func (o ownedArchives) ClaimArchives(context.Context, int, time.Duration) ([]por
 type archiveEnv struct {
 	*versionsEnv
 	job     *svcdoc.Archives
+	jobDocs *svcdoc.Documents
 	log     *recordLog
 	metrics *countedMetrics
 	keys    fixedKeys
@@ -207,11 +212,12 @@ func newArchiveEnv(t *testing.T, f *armedFaults, cfg svcdoc.ArchiveConfig) *arch
 		faulty[port.EvidenceLog](f, "Evidence", mocks.NewMockEvidenceLog(c), pgevidence.NewLog()),
 		faulty[port.Outbox](f, "Outbox", mocks.NewMockOutbox(c), postgres.NewOutbox()), nil)
 	docs.WithKeys(faulty[port.KeyService](f, "Keys", mocks.NewMockKeyService(c), port.KeyService(keys)))
-	x := &archiveEnv{versionsEnv: e, log: &recordLog{}, metrics: &countedMetrics{}, keys: keys, tender: e.tender(t), ref: &portdoc.VersionRef{},
+	x := &archiveEnv{versionsEnv: e, jobDocs: docs, log: &recordLog{}, metrics: &countedMetrics{}, keys: keys, tender: e.tender(t), ref: &portdoc.VersionRef{},
 		store: store, lc: lc, tx: tx}
 	x.job = svcdoc.NewArchives(cfg, faulty[port.Transactor](f, "Tx", mocks.NewMockTransactor(c), port.Transactor(tx)),
 		faulty[portdoc.ArchiveStore](f, "Archives", documentsmocks.NewMockArchiveStore(c), portdoc.ArchiveStore(ownedArchives{ArchiveStore: store, ref: x.ref})),
-		docs, x.log).WithMetrics(x.metrics)
+		docs, faulty[portlc.FailureRecorder](f, "Failures", lifecyclemocks.NewMockFailureRecorder(c), svclc.NewRecorder(lc, pgevidence.NewLog(), "archive_expansion")),
+		x.log).WithMetrics(x.metrics)
 	return x
 }
 
@@ -294,6 +300,93 @@ func TestArchiveExpansionRecoversFromAnyDependencyFailure(t *testing.T) {
 		"Archives.FinishArchive"} {
 		assert.Contains(t, failed, call)
 	}
+}
+
+func TestArchiveExpansionBacksOffAndFailsForGood(t *testing.T) {
+	f := newArmedFaults(t)
+	cfg := archiveLimits
+	cfg.Policy = lifecycle.RetryPolicy{Base: time.Hour, Cap: 48 * time.Hour, MaxTries: 3}
+	x := newArchiveEnv(t, f, cfg)
+	ctx := context.Background()
+	archive := x.record(t, "bundle.zip", orderedZip(t, zipEntry{"boq.xlsx", "quantities"}))
+	require.NoError(t, x.objects.Delete(ctx, archive.ObjectKey, ""), "the archive's object is gone, so every pass fails")
+	claim := func() (attempts int, until time.Time) {
+		var held *time.Time
+		require.NoError(t, admin(t).QueryRow(ctx, `SELECT archive_attempts, archive_claimed_until FROM document_version WHERE id = $1`,
+			archive.ID).Scan(&attempts, &held))
+		if held != nil {
+			until = *held
+		}
+		return attempts, until
+	}
+
+	for pass, wait := range []time.Duration{time.Hour, 2 * time.Hour} {
+		before := time.Now()
+		_, err := x.job.RunOnce(ctx)
+		require.NoError(t, err)
+		attempts, until := claim()
+		assert.Equal(t, pass+1, attempts)
+		assert.GreaterOrEqual(t, until.Sub(before), wait, "the next attempt waits the backoff of §7.1.20 step 14")
+		assert.Less(t, until.Sub(before), wait+10*time.Minute)
+		expansion, ingest, _ := x.state(t, archive.ID)
+		assert.Equal(t, []string{"pending", "received"}, []string{expansion, ingest})
+	}
+
+	_, err := x.job.RunOnce(ctx)
+	require.NoError(t, err)
+	expansion, ingest, reason := x.state(t, archive.ID)
+	require.NotNil(t, reason)
+	assert.Equal(t, []string{"failed", "quarantined", documents.ArchiveFailed}, []string{expansion, ingest, *reason})
+	assert.Equal(t, 3, x.log.count(), "each failed pass is logged")
+	assert.Equal(t, []string{documents.ArchiveFailed}, x.metrics.archives)
+	var operation, errorCode string
+	var subject, tender uuid.UUID
+	var attempts int
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT operation, subject_id, tender_id, attempts, error_code FROM terminal_failure WHERE tenant_id = $1`,
+		x.id.TenantID).Scan(&operation, &subject, &tender, &attempts, &errorCode))
+	assert.Equal(t, []any{"archive_expansion", archive.ID, x.tender, 3, "UNAVAILABLE"}, []any{operation, subject, tender, attempts, errorCode})
+
+	require.NoError(t, svcdoc.NewArchiveReplay(x.store).Replay(x.ctx, x.id.TenantID, archive.ID))
+	expansion, ingest, reason = x.state(t, archive.ID)
+	assert.Equal(t, []string{"pending", "received"}, []string{expansion, ingest})
+	assert.Nil(t, reason)
+	count, until := claim()
+	assert.Zero(t, count, "a replay starts the count again")
+	assert.True(t, until.IsZero(), "and releases the claim")
+}
+
+func TestArchiveExpansionRunsTheRequiredDocumentCheck(t *testing.T) {
+	f := newArmedFaults(t)
+	x := newArchiveEnv(t, f, archiveLimits)
+	prof, err := profile.Parse([]byte(`{"version":"7","taxonomy":{"document_roles":["bill_of_quantities","drawings","unknown"]},
+		"classification_rules":{"regimes":[{"key":"public","expected_roles":["bill_of_quantities","drawings"]}]}}`))
+	require.NoError(t, err)
+	authStore := pgauth.NewStore(tenantPool(t, postgres.RoleLoop))
+	auth := svcauth.New(svcauth.Deps{Tx: x.tx, Store: authStore, Reads: authStore, Tenders: svclc.NewLockGate(x.lc), Profiles: fixedProfile{prof},
+		Crypto: openCrypto{}, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox()})
+	x.jobDocs.WithAuthoring(auth)
+	ctx := context.Background()
+	_, err = admin(t).Exec(ctx, `UPDATE tender SET regime = 'public' WHERE id = $1`, x.tender)
+	require.NoError(t, err)
+	system := identity.Identity{TenantID: x.id.TenantID, System: true, RequestID: "test"}
+	require.NoError(t, x.tx.RunInTenantTx(ctx, x.id.TenantID, func(ctx context.Context) error {
+		return auth.CheckRequiredDocuments(ctx, system, x.tender)
+	}))
+	open := func(role string) int {
+		var n int
+		require.NoError(t, admin(t).QueryRow(ctx, `SELECT count(*) FROM gap WHERE tender_id = $1 AND source = 'required_document'
+			AND subject_key = $2 AND state <> 'closed'`, x.tender, role).Scan(&n))
+		return n
+	}
+	require.Equal(t, 1, open("bill_of_quantities"))
+	require.Equal(t, 1, open("drawings"))
+
+	x.record(t, "bundle.zip", orderedZip(t, zipEntry{"boq.xlsx", "quantities"}))
+	_, err = x.job.RunOnce(ctx)
+	require.NoError(t, err)
+
+	assert.Zero(t, open("bill_of_quantities"), "an expanded file whose role the Regime expects closes its gap (§7.2.20 step 2)")
+	assert.Equal(t, 1, open("drawings"), "a role no file holds stays open")
 }
 
 func TestArchiveExpansionRefusals(t *testing.T) {

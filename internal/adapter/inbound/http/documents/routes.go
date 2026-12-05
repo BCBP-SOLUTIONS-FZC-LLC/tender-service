@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -309,7 +308,7 @@ func encodeListCursor(f portdoc.ListFilter, last documents.Version) string {
 	case f.NameContains != nil:
 		n := ""
 		if last.Name != nil {
-			n = lowered(*last.Name)
+			n = *last.Name
 		}
 		cur.Name = &n
 	case f.View == documents.ViewDeleted:
@@ -428,5 +427,3 @@ func pathID(c *gin.Context, name string, notFound errcode.Code) (uuid.UUID, bool
 	}
 	return id, true
 }
-
-func lowered(s string) string { return strings.ToLower(s) }

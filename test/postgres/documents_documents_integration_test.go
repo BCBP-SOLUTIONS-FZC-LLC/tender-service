@@ -564,6 +564,26 @@ func TestDocumentRecordingOnAClosedTender(t *testing.T) {
 	assert.Equal(t, "UPLOAD_TOO_LARGE", codeName(t, err), "the declared size is checked again at the recording")
 }
 
+func TestDocumentRecordingKeepsAnotherTendersVersionHidden(t *testing.T) {
+	svc, tenders, objects := documentsService(t)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	own, _, err := tenders.Create(ctx, id, &write.Key{Value: "own", Fingerprint: "own"}, lifecycle.NewTender{Title: "Own"})
+	require.NoError(t, err)
+	other, _, err := tenders.Create(ctx, id, &write.Key{Value: "other", Fingerprint: "other"}, lifecycle.NewTender{Title: "Other"})
+	require.NoError(t, err)
+	body := []byte("bill of quantities")
+	slots, err := svc.UploadURLs(ctx, id, other.ID, []documents.Upload{upload("boq.pdf", body)}, false)
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+	item := []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("boq.pdf", body)}}
+	_, _, err = svc.Record(ctx, id, &write.Key{Value: "r1", Fingerprint: "r1"}, other.ID, item)
+	require.NoError(t, err)
+
+	_, _, err = svc.Record(ctx, id, &write.Key{Value: "r2", Fingerprint: "r2"}, own.ID, item)
+	assert.Equal(t, "UPLOAD_NOT_FOUND", codeName(t, err), "an upload id that made a version of another Tender answers as unknown")
+}
+
 func TestDocumentRecordingReplaysAfterTheTenderCloses(t *testing.T) {
 	svc, tenders, objects := documentsService(t)
 	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}

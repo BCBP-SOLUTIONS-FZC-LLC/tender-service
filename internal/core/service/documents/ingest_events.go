@@ -117,11 +117,19 @@ func (s *IngestEvents) Proposed(ctx context.Context, tenantID, versionID uuid.UU
 		return err
 	}
 	out, err := s.store.SetRoleByProposal(ctx, tenantID, versionID, role, confidence)
-	if errors.Is(err, documents.ErrNotFound) || (err == nil && out.Role == v.Role) {
+	if errors.Is(err, documents.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if v.IngestState == documents.IngestReceived {
+		if _, _, _, err := s.move(ctx, tenantID, versionID, "DocumentClassificationProposed", portdoc.IngestMove{To: documents.IngestClassified}); err != nil {
+			return err
+		}
+	}
+	if out.Role == v.Role {
+		return nil
 	}
 	if err := s.append(ctx, out, documents.EntryRoleChanged, map[string]any{
 		"document_version_id": out.ID, "document_id": out.DocumentID, "document_role": out.Role,
@@ -267,8 +275,8 @@ func (s *IngestEvents) version(ctx context.Context, tenantID, versionID uuid.UUI
 	return v, v.PurgedAt == nil, nil
 }
 
-// announce enqueues an event for the people who may see the Tender: the business-development owner and the working
-// departments of an ordinary Tender, and on a restricted Tender only the audience read before the transaction. A Tender
+// announce enqueues an event for the people who may see the Tender: the business-development owner and the working and
+// shared departments of an ordinary Tender, and on a restricted Tender only the audience read before the transaction. A Tender
 // restricted since that read has an empty audience, so it names no one (§6.2.2.7, §6.2.2.8).
 func (s *IngestEvents) announce(ctx context.Context, t lifecycle.Tender, audience []uuid.UUID, eventType string, payload map[string]any) error {
 	recipients := []map[string]any{}
@@ -281,8 +289,8 @@ func (s *IngestEvents) announce(ctx context.Context, t lifecycle.Tender, audienc
 		if err != nil {
 			return err
 		}
-		for _, d := range working {
-			recipients = append(recipients, map[string]any{"kind": "department", "id": d})
+		for _, d := range lifecycle.Departments(working, t.SharedDepartmentIDs) {
+			recipients = append(recipients, map[string]any{"kind": "department", "id": d.ID})
 		}
 		if t.BDOwnerUserID != nil {
 			recipients = append(recipients, map[string]any{"kind": "user", "id": *t.BDOwnerUserID})
