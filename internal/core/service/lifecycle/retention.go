@@ -119,3 +119,23 @@ func (r *Retention) purge(ctx context.Context, d portlc.PurgeDue) (bool, error) 
 	})
 	return purged && err == nil, err
 }
+
+// PurgeBacklog exports the age of the oldest Tender due for purge (§19.2 rule 9).
+type PurgeBacklog struct {
+	store   portlc.PurgeBacklogStore
+	metrics portlc.PurgeBacklogMetrics
+}
+
+func NewPurgeBacklog(store portlc.PurgeBacklogStore, metrics portlc.PurgeBacklogMetrics) *PurgeBacklog {
+	return &PurgeBacklog{store: store, metrics: metrics}
+}
+
+// Refresh reads the age with one query and sets the gauge. A failed read leaves the gauge at its last value.
+func (b *PurgeBacklog) Refresh(ctx context.Context) error {
+	age, err := b.store.OldestPurgeDueAge(ctx)
+	if err != nil {
+		return fmt.Errorf("oldest purge due age: %w", err)
+	}
+	b.metrics.PurgeOldestDueAge(age)
+	return nil
+}

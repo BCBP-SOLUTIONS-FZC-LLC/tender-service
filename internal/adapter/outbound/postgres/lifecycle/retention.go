@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
@@ -13,7 +14,10 @@ import (
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 )
 
-var _ portlc.RetentionStore = (*Store)(nil)
+var (
+	_ portlc.RetentionStore    = (*Store)(nil)
+	_ portlc.PurgeBacklogStore = (*Store)(nil)
+)
 
 type purgeStep struct {
 	table string
@@ -145,6 +149,16 @@ func (s *Store) DueForPurge(ctx context.Context, limit int) ([]portlc.PurgeDue, 
 		out = append(out, portlc.PurgeDue{TenantID: r.TenantID, TenderID: r.TenderID})
 	}
 	return out, err
+}
+
+func (s *Store) OldestPurgeDueAge(ctx context.Context) (time.Duration, error) {
+	var seconds float64
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		seconds, e = q.OldestPurgeDueAge(ctx)
+		return e
+	})
+	return time.Duration(seconds * float64(time.Second)), err
 }
 
 func (s *Store) ObjectsOf(ctx context.Context, tenantID, tenderID uuid.UUID) (portlc.PurgeObjects, error) {

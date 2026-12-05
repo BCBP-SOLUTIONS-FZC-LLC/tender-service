@@ -11,6 +11,14 @@ WHERE t.terminal_at IS NOT NULL
 ORDER BY t.terminal_at, t.id
 LIMIT sqlc.arg(batch)::int;
 
+-- name: OldestPurgeDueAge :one
+-- Seconds since the Tender that fell due for purge first did, 0 when none is due. It scans every tenant, under the system role.
+SELECT COALESCE(EXTRACT(EPOCH FROM now() - MIN(t.terminal_at + make_interval(years => COALESCE(s.record_retention_years, 7)))), 0)::float8 AS age_seconds
+FROM tender t
+LEFT JOIN tenant_settings s ON s.tenant_id = t.tenant_id
+WHERE t.terminal_at IS NOT NULL
+  AND t.terminal_at < now() - make_interval(years => COALESCE(s.record_retention_years, 7));
+
 -- name: LockDueTenderForPurge :one
 SELECT t.id FROM tender t
 LEFT JOIN tenant_settings s ON s.tenant_id = t.tenant_id

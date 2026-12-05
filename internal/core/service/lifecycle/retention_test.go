@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -84,4 +85,21 @@ func TestRetentionLogsOncePerRunThatNoReplicaIsConfigured(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 1, noReplica, "one line for the run, not one per Tender: %v", *info)
+}
+
+func TestPurgeBacklogSetsTheGaugeFromOneQuery(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store, gauge := lifecyclemocks.NewMockPurgeBacklogStore(ctrl), lifecyclemocks.NewMockPurgeBacklogMetrics(ctrl)
+	store.EXPECT().OldestPurgeDueAge(gomock.Any()).Return(36*time.Hour, nil)
+	gauge.EXPECT().PurgeOldestDueAge(36 * time.Hour)
+	require.NoError(t, NewPurgeBacklog(store, gauge).Refresh(context.Background()))
+}
+
+func TestPurgeBacklogKeepsTheGaugeWhenTheReadFails(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store, gauge := lifecyclemocks.NewMockPurgeBacklogStore(ctrl), lifecyclemocks.NewMockPurgeBacklogMetrics(ctrl)
+	down := errors.New("database down")
+	store.EXPECT().OldestPurgeDueAge(gomock.Any()).Return(time.Duration(0), down)
+	err := NewPurgeBacklog(store, gauge).Refresh(context.Background())
+	require.ErrorIs(t, err, down, "the gauge is not set, so gomock fails the test if it is")
 }

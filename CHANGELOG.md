@@ -18,6 +18,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 - `RESTORE_HOLD` takes effect: every reconciler job but `restore_reconciliation` exits at start with success and pushes nothing, the worker loops claim nothing and the inbound consumers do not start, and the API answers `503 SERVICE_RESTORING` with `Retry-After` on every route but the probes (LLD §15.1 rule 10, §20.3).
 
+- The worker pods export `purge_oldest_due_age_seconds`, the age of the oldest Tender due for purge, from one query every 30 seconds through the system-role pool, so `TenderPurgeBacklog` has its series (LLD §19.2 rule 9).
+
 ### Changed
 
 - CI runs a smoke-test job for the four binaries in the image (startup gate and image size), and the release smoke-tests the pushed digest before signing it. The CI graph matches the IAM services.
