@@ -193,7 +193,8 @@ func TestDocumentRoutesUploadRecordAndList(t *testing.T) {
 	assert.Empty(t, e.api.do(e.id, http.MethodGet, e.path("documents")+"?addendum_pending=true", nil).ok(t, http.StatusOK).Items(t))
 	assert.Empty(t, e.api.do(e.id, http.MethodGet, e.path("documents")+"?view=quarantined", nil).ok(t, http.StatusOK).Items(t))
 
-	for query, field := range map[string]string{"view=archive": "view", "ingest_state=lost": "ingest_state", "name=a": "name", "limit=0": "limit"} {
+	for query, field := range map[string]string{"view=archive": "view", "ingest_state=lost": "ingest_state", "name=a": "name", "limit=0": "limit",
+		"addendum_pending=null": "addendum_pending"} {
 		refused := e.api.do(e.id, http.MethodGet, e.path("documents")+"?"+query, nil)
 		refused.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
 		assert.Contains(t, string(refused.Body), field)
