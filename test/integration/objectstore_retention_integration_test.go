@@ -100,6 +100,20 @@ func TestRetentionKeepsASealedObjectUnderItsLock(t *testing.T) {
 	assert.False(t, kept, "an absent object counts as done")
 }
 
+func TestRetentionDeletesFromTheRealStoreOnceTheLockHasEnded(t *testing.T) {
+	ctx := context.Background()
+	r := objectstore.NewRetention(s3Client, documentBucket, artifactBucket, 30*time.Second)
+	key := "tenants/" + uuid.NewString() + "/artifacts/" + uuid.NewString() + "/ending"
+	soon := time.Now().Add(3 * time.Second).UTC().Truncate(time.Second)
+	put(t, artifactBucket, key, &soon)
+
+	require.Eventually(t, func() bool {
+		kept, err := r.DeleteSealedObject(ctx, key)
+		return err == nil && !kept
+	}, 60*time.Second, 250*time.Millisecond, "the store releases the object once its lock has ended")
+	assert.Zero(t, versionsOf(t, artifactBucket, key))
+}
+
 func TestRetentionDeletesASealedVersionOnceItsLockHasEnded(t *testing.T) {
 	const key = "tenants/t/tenders/x/artifacts/a/sealed.pdf"
 	cases := []struct {

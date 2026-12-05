@@ -19,9 +19,9 @@ import re
 import sys
 from pathlib import Path
 
-HEADING = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t#]*$")
+HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+?)[ \t#]*$")
 OPENING = re.compile(r"^(what|when|how|who|why|which)\b", re.IGNORECASE)
-NUMBERING = re.compile(r"^(?:§\s*)?(?:[A-Z]\.|\d+(?:\.\d+)*\.?)?\s*")
+NUMBERING = re.compile(r"^(?:§\s*)?(?:[A-Z][.)])?(?:\d+(?:\.\d+)*[.)]?)?\s*")
 errors = []
 
 for path in sorted(Path("docs").rglob("*.md")):

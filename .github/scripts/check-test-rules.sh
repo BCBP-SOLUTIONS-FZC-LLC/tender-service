@@ -67,16 +67,19 @@ BARE_PORT = re.compile(r'^":(\d+)"$')
 
 
 def strip_comment(line):
-    in_string = False
+    quote = None
     i = 0
     while i < len(line):
         c = line[i]
-        if c == "\\" and in_string:
-            i += 2
-            continue
-        if c == '"':
-            in_string = not in_string
-        elif not in_string and line.startswith("//", i):
+        if quote is not None:
+            if c == "\\" and quote != "`":
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+        elif c in "\"'`":
+            quote = c
+        elif line.startswith("//", i):
             return line[:i]
         i += 1
     return line
