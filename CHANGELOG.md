@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- The cross-tenant purge and pruning reads use their indexes: `document_purge_due_idx` and `generation_citation_expires_idx` no longer lead with `tenant_id` (as LLD §3.5 and §3.8 state), `integrity_check_prune_idx` serves the verification pruning, and `evidence_log_entry_type_idx` serves the lookups of sealing and move entries by type in a chain.
 - The `TenderUpdated` entry of a Tender edit and of a bid cost change carries `new_values_sha256`, the SHA-256 of the changed fields' new values as one JSON object with sorted keys (LLD §7.1.2 step 5).
 - The whole-Tender purge deletes the `integrity_check` verification rows of the Tender's chain, a `broken` one included (LLD §19.1, §19.2 step 5).
 - An inbound event whose payload cannot be processed is dead-lettered with `DLQReason` `schema_violation`, the name the LLD gives, instead of `unreadable_payload` (LLD §6.3.2 step 2).

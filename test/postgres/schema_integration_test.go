@@ -325,6 +325,14 @@ func TestIndexesKeepTheirLLDShape(t *testing.T) {
 		"a claim across tenants reads its index in due order, so the due column leads (§10.9)")
 	assert.Contains(t, def("deliverable_tender_live_idx"), "INCLUDE (owning_department_id, contributing_department_ids) WHERE",
 		"the covering columns and the predicate of §3.5 are kept")
+	assert.Contains(t, def("document_purge_due_idx"), "(purge_due_at) WHERE",
+		"the purge job reads versions across tenants in due order, so no tenant column leads (§3.5)")
+	assert.Contains(t, def("generation_citation_expires_idx"), "(expires_at)",
+		"the pruning job deletes expired rows across tenants, so no tenant column leads (§3.8)")
+	assert.Contains(t, def("integrity_check_prune_idx"), "(finished_at) WHERE",
+		"the pruning job reads old verifications across tenants (§15.2)")
+	assert.Contains(t, def("evidence_log_entry_type_idx"), "(tenant_id, chain_key, entry_type)",
+		"a lookup by entry type reads the entries of one type in a chain, not the whole chain")
 }
 
 func TestTenderInsertIsAMoveFromNone(t *testing.T) {
