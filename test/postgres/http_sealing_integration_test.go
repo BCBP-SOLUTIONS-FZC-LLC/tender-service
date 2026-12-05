@@ -144,7 +144,7 @@ func TestDecisionRoutesCancelAndPage(t *testing.T) {
 	require.NotEmpty(t, page.Next(t), "a full page names the next one")
 	rest := e.api.do(e.id, http.MethodGet, e.path()+"?limit=1&cursor="+url.QueryEscape(page.Next(t)), nil).ok(t, http.StatusOK)
 	require.Len(t, rest.Items(t), 1)
-	assert.Empty(t, rest.Next(t))
+	rest.lastPage(t)
 	assert.ElementsMatch(t, []any{id, again["id"]}, []any{page.Items(t)[0]["id"], rest.Items(t)[0]["id"]})
 
 	waiting := e.api.do(e.approver(nil, identity.LevelApprover), http.MethodGet, "/api/v1/decisions/waiting-on-me?limit=1", nil).ok(t, http.StatusOK)
@@ -209,7 +209,7 @@ func TestArtifactRoutesListRenderAndRead(t *testing.T) {
 	assert.Equal(t, "rendered", live["state"])
 	assert.Equal(t, "/api/v1/tenders/"+e.tender.String()+"/artifacts/"+e.artifact.String()+"/content", live["download_url"], "a live artifact names its content route")
 	assert.NotEmpty(t, live["source_versions"])
-	assert.Empty(t, list.Next(t))
+	list.lastPage(t)
 	assert.Empty(t, e.api.do(e.id, http.MethodGet, e.deliverablePath("artifacts")+"?state=voided", nil).ok(t, http.StatusOK).Items(t))
 	e.api.do(e.id, http.MethodGet, e.deliverablePath("artifacts")+"?state=lost", nil).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
 	e.api.do(e.id, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/deliverables/"+uuid.NewString()+"/artifacts", nil).
@@ -362,6 +362,7 @@ func TestResponseRoutesRecordCorrectAndRead(t *testing.T) {
 	require.NotEmpty(t, page.Next(t))
 	rest := e.api.do(e.id, http.MethodGet, e.path()+"?include_superseded=true&limit=1&cursor="+url.QueryEscape(page.Next(t)), nil).ok(t, http.StatusOK)
 	require.Len(t, rest.Items(t), 1)
+	rest.lastPage(t)
 	assert.NotEqual(t, page.Items(t)[0]["id"], rest.Items(t)[0]["id"])
 }
 
@@ -444,7 +445,7 @@ func TestRiskProfileRoutes(t *testing.T) {
 	older := e.api.do(e.id, http.MethodGet, e.path("versions")+"?limit=1&cursor="+url.QueryEscape(versions.Next(t)), nil).ok(t, http.StatusOK)
 	require.Len(t, older.Items(t), 1)
 	assert.EqualValues(t, 1, older.Items(t)[0]["version_no"])
-	assert.Empty(t, older.Next(t))
+	older.lastPage(t)
 	e.api.do(e.id, http.MethodGet, "/api/v1/tenders/"+uuid.NewString()+"/risk-profile/versions", nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
 }
 
@@ -532,6 +533,7 @@ func TestSubmissionRoutesRecordCorrectAndRead(t *testing.T) {
 	require.NotEmpty(t, page.Next(t))
 	rest := e.api.do(e.id, http.MethodGet, e.path()+"?include_corrected=true&limit=1&cursor="+url.QueryEscape(page.Next(t)), nil).ok(t, http.StatusOK)
 	require.Len(t, rest.Items(t), 1)
+	rest.lastPage(t)
 	assert.NotEqual(t, page.Items(t)[0]["id"], rest.Items(t)[0]["id"])
 }
 

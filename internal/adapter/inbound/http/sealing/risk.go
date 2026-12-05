@@ -78,10 +78,7 @@ func (h *riskHandlers) versions(c *gin.Context) {
 		items[i] = gin.H{"id": v.ID, "version_no": v.VersionNo, "kti_version_id": v.KTIVersionID, "rule_version": v.RuleVersion,
 			"score": scoreValue(v.Score), "recommend_bid": v.RecommendBid, "created_at": v.CreatedAt.UTC().Format(time.RFC3339Nano)}
 	}
-	next := ""
-	if more {
-		next = web.EncodeOffset(page[len(page)-1].VersionNo)
-	}
+	next := nextCursor(more, func() string { return web.EncodeOffset(page[len(page)-1].VersionNo) })
 	c.JSON(http.StatusOK, gin.H{"items": items, "next_cursor": next})
 }
 

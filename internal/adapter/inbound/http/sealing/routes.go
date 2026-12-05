@@ -46,3 +46,12 @@ func pathIDs(c *gin.Context, names ...string) ([]uuid.UUID, bool) {
 	}
 	return out, true
 }
+
+// nextCursor is the next_cursor of a page: the encoded cursor when more rows follow, JSON null on the last page (§5.1).
+func nextCursor(more bool, encode func() string) *string {
+	if !more {
+		return nil
+	}
+	s := encode()
+	return &s
+}

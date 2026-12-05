@@ -79,11 +79,10 @@ func (h *decisionHandlers) list(c *gin.Context) {
 	for i, d := range page {
 		items[i] = decisionJSON(d)
 	}
-	next := ""
-	if more {
+	next := nextCursor(more, func() string {
 		last := page[len(page)-1]
-		next = web.EncodeCursor(last.TakenAt, last.ID)
-	}
+		return web.EncodeCursor(last.TakenAt, last.ID)
+	})
 	c.JSON(http.StatusOK, gin.H{"items": items, "next_cursor": next})
 }
 

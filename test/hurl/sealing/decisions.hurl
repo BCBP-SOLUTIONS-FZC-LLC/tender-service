@@ -532,3 +532,4 @@ x-auth-time: {{auth_time}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
+jsonpath "$.next_cursor" == null

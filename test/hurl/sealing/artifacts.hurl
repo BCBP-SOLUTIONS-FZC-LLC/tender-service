@@ -67,6 +67,7 @@ x-auth-time: {{auth_time}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
+jsonpath "$.next_cursor" == null
 
 GET {{base_url}}/api/v1/tenders/{{tender_id}}/deliverables/{{deliverable_id}}/artifacts?state=voided
 x-tenant-id: {{tenant}}
