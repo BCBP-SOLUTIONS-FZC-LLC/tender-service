@@ -215,6 +215,21 @@ func (mr *MockWorkflowEngineMockRecorder) Instance(ctx, tenantID, instanceID any
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Instance", reflect.TypeOf((*MockWorkflowEngine)(nil).Instance), ctx, tenantID, instanceID)
 }
 
+// ListLiveInstances mocks base method.
+func (m *MockWorkflowEngine) ListLiveInstances(ctx context.Context, tenantID uuid.UUID) ([]lifecycle0.Instance, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListLiveInstances", ctx, tenantID)
+	ret0, _ := ret[0].([]lifecycle0.Instance)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListLiveInstances indicates an expected call of ListLiveInstances.
+func (mr *MockWorkflowEngineMockRecorder) ListLiveInstances(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListLiveInstances", reflect.TypeOf((*MockWorkflowEngine)(nil).ListLiveInstances), ctx, tenantID)
+}
+
 // MoveBaseDate mocks base method.
 func (m *MockWorkflowEngine) MoveBaseDate(ctx context.Context, tenantID uuid.UUID, inst lifecycle0.Instance, baseDate time.Time) error {
 	m.ctrl.T.Helper()

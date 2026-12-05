@@ -79,6 +79,82 @@ func TestFindByBusinessKey(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestListLiveInstancesFollowsTheCursorAndKeepsTheLiveOnes(t *testing.T) {
+	tenant, tender := uuid.New(), uuid.New()
+	running, paused, degraded, done, killed := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	item := func(id uuid.UUID, status, key, nodes string) string {
+		return `{"id":"` + id.String() + `","subject_id":"` + tender.String() + `","business_key":"` + key + `","status":"` + status +
+			`","record_version":3,"current_node_keys":[` + nodes + `]}`
+	}
+	var cursors []string
+	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		assert.Equal(t, "/api/v1/internal/instances", r.URL.Path)
+		assert.Equal(t, tenant.String(), q.Get("tenant_id"))
+		assert.Equal(t, "100", q.Get("limit"), "the engine's largest page")
+		internalCaller(t, r)
+		cursors = append(cursors, q.Get("cursor"))
+		switch q.Get("cursor") {
+		case "":
+			_, _ = w.Write([]byte(`{"items":[` + item(running, "RUNNING", "k1", `"Eng/Prep"`) + `,` + item(done, "COMPLETED", "k2", "") + `],"next_cursor":"c1"}`))
+		case "c1":
+			_, _ = w.Write([]byte(`{"items":[` + item(paused, "PAUSED", "no-stage", `"Eng/Review","Eng/Prep"`) + `,` + item(killed, "TERMINATED", "k3", "") + `],"next_cursor":"c2"}`))
+		default:
+			_, _ = w.Write([]byte(`{"items":[` + item(degraded, "DEGRADED", "k4", `"Eng/Approve"`) + `],"next_cursor":null}`))
+		}
+	})
+	got, err := e.ListLiveInstances(context.Background(), tenant)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"", "c1", "c2"}, cursors, "each read names the cursor of the answer before it, and the last answer ends the read")
+	assert.Equal(t, []portlc.Instance{
+		{ID: running, SubjectID: tender.String(), BusinessKey: "k1", Status: lifecycle.InstanceRunning, RecordVersion: 3, LiveNodes: []string{"Eng/Prep"}},
+		{ID: paused, SubjectID: tender.String(), BusinessKey: "no-stage", Status: lifecycle.InstancePaused, RecordVersion: 3, LiveNodes: []string{"Eng/Review", "Eng/Prep"}},
+		{ID: degraded, SubjectID: tender.String(), BusinessKey: "k4", Status: lifecycle.InstanceDegraded, RecordVersion: 3, LiveNodes: []string{"Eng/Approve"}},
+	}, got, "an ended instance is dropped and the nodes come from current_node_keys")
+}
+
+func TestListLiveInstancesOfAnEmptyTenantAndOfAnEmptyCursor(t *testing.T) {
+	e := engine(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"items":[],"next_cursor":""}`)) })
+	got, err := e.ListLiveInstances(context.Background(), uuid.New())
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
+
+func TestListLiveInstancesBoundsThePagesAndMapsAnswers(t *testing.T) {
+	var reads int
+	endless := engine(t, func(w http.ResponseWriter, _ *http.Request) {
+		reads++
+		_, _ = w.Write([]byte(`{"items":[],"next_cursor":"more"}`))
+	})
+	got, err := endless.ListLiveInstances(context.Background(), uuid.New())
+	var ee *portlc.EngineError
+	require.ErrorAs(t, err, &ee)
+	assert.Equal(t, portlc.EngineUnavailable, ee.Kind)
+	assert.Equal(t, "TOO_MANY_INSTANCES", ee.Code)
+	assert.Nil(t, got)
+	assert.Equal(t, maxInstancePages, reads, "the read stops at its page bound")
+
+	for _, tt := range []struct {
+		status int
+		want   portlc.EngineErrorKind
+	}{{http.StatusForbidden, portlc.EngineForbidden}, {http.StatusServiceUnavailable, portlc.EngineUnavailable}} {
+		var calls int
+		e := engine(t, func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			if calls == 1 {
+				_, _ = w.Write([]byte(`{"items":[{"id":"` + uuid.NewString() + `","status":"RUNNING"}],"next_cursor":"c1"}`))
+				return
+			}
+			w.WriteHeader(tt.status)
+		})
+		got, err := e.ListLiveInstances(context.Background(), uuid.New())
+		kind, ok := portlc.EngineErrorKindOf(err)
+		require.True(t, ok, tt.status)
+		assert.Equal(t, tt.want, kind, "a later page that fails fails the read")
+		assert.Nil(t, got, "a half-read list is never returned")
+	}
+}
+
 func TestSignals(t *testing.T) {
 	inst := portlc.Instance{ID: uuid.New(), RecordVersion: 7}
 	tenant := uuid.New()

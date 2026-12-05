@@ -30,20 +30,29 @@ func NewExecution(p *peer.Client, read, write, dashboard time.Duration) *Executi
 }
 
 type instanceJSON struct {
-	ID            uuid.UUID  `json:"id"`
-	BusinessKey   string     `json:"business_key"`
-	Status        string     `json:"status"`
-	RecordVersion int64      `json:"record_version"`
-	Tasks         []taskJSON `json:"tasks"`
+	ID              uuid.UUID  `json:"id"`
+	SubjectID       string     `json:"subject_id"`
+	BusinessKey     string     `json:"business_key"`
+	Status          string     `json:"status"`
+	RecordVersion   int64      `json:"record_version"`
+	CurrentNodeKeys []string   `json:"current_node_keys"`
+	Tasks           []taskJSON `json:"tasks"`
 }
 
 func (j instanceJSON) instance() portlc.Instance {
-	inst := portlc.Instance{ID: j.ID, BusinessKey: j.BusinessKey, Status: lifecycle.InstanceStatus(j.Status), RecordVersion: j.RecordVersion}
+	inst := portlc.Instance{ID: j.ID, SubjectID: j.SubjectID, BusinessKey: j.BusinessKey, Status: lifecycle.InstanceStatus(j.Status), RecordVersion: j.RecordVersion}
 	for _, t := range j.Tasks {
 		if t.open() {
 			inst.LiveNodes = append(inst.LiveNodes, t.NodeKey)
 		}
 	}
+	return inst
+}
+
+// listed is an instance as a list returns it, which carries the nodes it holds and no tasks.
+func (j instanceJSON) listed() portlc.Instance {
+	inst := j.instance()
+	inst.LiveNodes = j.CurrentNodeKeys
 	return inst
 }
 
@@ -103,6 +112,43 @@ func (e *Execution) FindByBusinessKey(ctx context.Context, tenantID, tenderID, s
 		}
 	}
 	return portlc.Instance{}, false, nil
+}
+
+const (
+	// instancePage is the engine's largest page.
+	instancePage = 100
+	// maxInstancePages bounds the read of a tenant's instances at 100,000.
+	maxInstancePages = 1000
+)
+
+// ListLiveInstances reads the tenant's instances page by page and keeps those that have not ended. The engine's status
+// filter takes one status, so the filter runs here.
+func (e *Execution) ListLiveInstances(ctx context.Context, tenantID uuid.UUID) ([]portlc.Instance, error) {
+	q := url.Values{"tenant_id": {tenantID.String()}, "limit": {strconv.Itoa(instancePage)}}
+	var out []portlc.Instance
+	for range maxInstancePages {
+		var page struct {
+			Items      []instanceJSON `json:"items"`
+			NextCursor string         `json:"next_cursor"`
+		}
+		err := e.peer.Do(ctx, peer.Call{
+			Method: http.MethodGet, Path: "/api/v1/internal/instances?" + q.Encode(), Tenant: tenantID, Caller: peer.SystemInternal,
+			Timeout: e.read, Retries: 1, Response: &page,
+		})
+		if err != nil {
+			return nil, classify(err)
+		}
+		for _, it := range page.Items {
+			if !lifecycle.InstanceStatus(it.Status).Ended() {
+				out = append(out, it.listed())
+			}
+		}
+		if page.NextCursor == "" {
+			return out, nil
+		}
+		q.Set("cursor", page.NextCursor)
+	}
+	return nil, &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "TOO_MANY_INSTANCES"}
 }
 
 type taskJSON struct {

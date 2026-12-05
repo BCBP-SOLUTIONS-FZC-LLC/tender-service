@@ -13,7 +13,9 @@ import (
 )
 
 type Instance struct {
-	ID            uuid.UUID
+	ID uuid.UUID
+	// SubjectID is the caller's identifier of what the instance is about, as the engine returns it in a list.
+	SubjectID     string
 	BusinessKey   string
 	Status        lifecycle.InstanceStatus
 	RecordVersion int64
@@ -129,6 +131,9 @@ type WorkflowEngine interface {
 	Start(ctx context.Context, tenantID uuid.UUID, req StartRequest) (Instance, error)
 	Instance(ctx context.Context, tenantID, instanceID uuid.UUID) (Instance, error)
 	FindByBusinessKey(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (Instance, bool, error)
+	// ListLiveInstances reads every RUNNING, PAUSED or DEGRADED instance of the tenant, with the nodes the instance
+	// holds, page by page until the engine names no next page.
+	ListLiveInstances(ctx context.Context, tenantID uuid.UUID) ([]Instance, error)
 	Pause(ctx context.Context, tenantID uuid.UUID, inst Instance) error
 	Resume(ctx context.Context, tenantID uuid.UUID, inst Instance) error
 	Cancel(ctx context.Context, tenantID uuid.UUID, inst Instance) error
