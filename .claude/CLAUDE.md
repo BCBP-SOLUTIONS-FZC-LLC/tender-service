@@ -8,7 +8,7 @@
 
 - `README.md` is the setup walkthrough, and `make help` lists every target.
 - Run checks through the Makefile targets. They carry the tags, the race detector and the coverage scope CI uses.
-- `make check` runs before a commit, `make test-postgres` for anything touching the database, and `make ci` for the full gate.
+- `make check` runs before a commit, `make test-postgres` for anything touching the database, and `make ci` for the full gate. `make ci-local` runs before a push, so CI does not fail on what a local run catches.
 - `ARCHITECTURE.md` and `docs/architecture/README.md` describe the binaries, the six modules and their boundaries.
 
 ## Critical Rules — Never Break These

@@ -66,7 +66,11 @@ help:
 	@echo "make dev-secrets       write the local secret files the stack and .env point at"
 	@echo "make migrate           apply the outbox, inbox and service migrations (reads .env)"
 	@echo "make run               migrate, then start the server (reads .env)"
+	@echo "make image             build the image as CI does (GO_PRIVATE_TOKEN or the gh login)"
+	@echo "make image-scan        Trivy scan of the image with CI's severity gate"
+	@echo "make image-smoke       image size and startup gate for the four binaries"
 	@echo "make ci                the CI gate"
+	@echo "make ci-local          every CI check that needs no AWS, image scan and smoke tests included"
 
 # ---------------------------------------------------------------- setup
 
@@ -283,6 +287,32 @@ migrate:
 run: migrate
 	bash -c 'set -a && source .env && set +a && $(GO) run ./cmd/server'
 
+# The image as CI builds, scans and smoke-tests it. The private module token
+# comes from GO_PRIVATE_TOKEN, or from the GitHub CLI's login.
+IMAGE_TAG     ?= tender-service-local
+TRIVY_VERSION ?= 0.70.0
+
+.PHONY: image
+image:
+	@token="$${GO_PRIVATE_TOKEN:-$$(gh auth token 2>/dev/null)}"; \
+	if [ -z "$$token" ]; then echo "set GO_PRIVATE_TOKEN or log in with gh auth login"; exit 1; fi; \
+	GO_PRIVATE_TOKEN="$$token" docker build --secret id=go_private_token,env=GO_PRIVATE_TOKEN \
+		--build-arg BUILD_VERSION=$(BUILD_VERSION) -t $(IMAGE_TAG) .
+
+.PHONY: image-scan
+image-scan: image
+	docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$(CURDIR)/.trivyignore:/.trivyignore:ro" \
+		-v trivy-cache:/root/.cache/trivy aquasec/trivy:$(TRIVY_VERSION) image \
+		--severity CRITICAL,HIGH,UNKNOWN --ignore-unfixed --pkg-types os,library \
+		--ignorefile /.trivyignore --exit-code 1 $(IMAGE_TAG)
+
+.PHONY: image-smoke
+image-smoke: image
+	IMAGE_TAG=$(IMAGE_TAG) BINARY=server bash .github/scripts/smoke-tests.sh
+	IMAGE_TAG=$(IMAGE_TAG) BINARY=worker ENTRYPOINT=/worker bash .github/scripts/smoke-tests.sh
+	IMAGE_TAG=$(IMAGE_TAG) BINARY=reconciler ENTRYPOINT=/reconciler bash .github/scripts/smoke-tests.sh
+	IMAGE_TAG=$(IMAGE_TAG) BINARY=migrate ENTRYPOINT=/migrate bash .github/scripts/smoke-tests.sh
+
 .PHONY: clean
 clean:
 	rm -rf bin .coverage coverage.out
@@ -294,3 +324,8 @@ check: fmt-check vet lint arch-lint platform-guards sqlc-check mocks-check test-
 
 .PHONY: ci
 ci: tidy fmt-check vet lint arch-lint platform-guards sqlc-check mocks-check test-ci cover-check-pkg alerts-check build
+
+# Every CI check that needs no AWS access, run before a push so CI does not
+# fail on something a local run would have caught.
+.PHONY: ci-local
+ci-local: mod-verify lint-workflows vuln-check ci metrics-lint helm-check schema-validate image-scan image-smoke

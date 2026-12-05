@@ -6,6 +6,9 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- The runtime image is distroless `static-debian13`, which ships current `tzdata` and `ca-certificates`, so the Trivy gate passes; the stage that copied a newer CA bundle into the Debian 12 image is gone.
+- `make image`, `make image-scan` and `make image-smoke` build, scan and smoke-test the image as CI does, and `make ci-local` runs every CI check that needs no AWS access before a push. The smoke script runs under the macOS bash.
+
 - The worker loops wait their interval plus up to 3 seconds of jitter between passes, so replicas do not claim in step, and the Stage retry, document encryption and extraction passes tick the loop after every item (LLD §15.4 rules 4 and 5).
 - The HTTP servers close a connection that has not delivered a whole request within 30 seconds (`ReadTimeout`) and a keep-alive connection idle for 60 seconds; response writes have no deadline, so the document, artifact and Submission record downloads stream to the end.
 - The cross-tenant purge and pruning reads use their indexes: `document_purge_due_idx` and `generation_citation_expires_idx` no longer lead with `tenant_id` (as LLD §3.5 and §3.8 state), `integrity_check_prune_idx` serves the verification pruning, and `evidence_log_entry_type_idx` serves the lookups of sealing and move entries by type in a chain.

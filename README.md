@@ -71,6 +71,7 @@ make run         # apply the migrations, then start the API on port 8080
 | Before a commit | `make check`: format, vet, lint, architecture lint, sqlc drift, unit tests |
 | Database tests | `make test-postgres` (Docker) |
 | Full CI gate | `make ci` |
+| Before a push | `make ci-local`: the CI gate plus module verify, workflow lint, govulncheck, metrics lint, Helm, schemas, the image Trivy scan and smoke tests |
 | Regenerate query code | `make sqlc` |
 | Regenerate port mocks | `make mocks` |
 | Apply migrations only | `make migrate` |

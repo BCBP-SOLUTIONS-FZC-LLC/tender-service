@@ -28,7 +28,7 @@ echo "::group::Startup gate (${BINARY})"
 # configuration check runs. A hang until the timeout (124, or 137 after KILL)
 # is a failure: that binary never reached the check.
 exit_code=0
-timeout 10s docker run --rm "${ENTRYPOINT_ARGS[@]}" "${IMAGE_TAG}" 2>/dev/null || exit_code=$?
+timeout 10s docker run --rm ${ENTRYPOINT_ARGS[@]+"${ENTRYPOINT_ARGS[@]}"} "${IMAGE_TAG}" 2>/dev/null || exit_code=$?
 echo "Container exit code: ${exit_code} (expected non-zero)"
 start_ok=0
 if [ "${exit_code}" -eq 0 ] || [ "${exit_code}" -eq 124 ] || [ "${exit_code}" -eq 137 ]; then
