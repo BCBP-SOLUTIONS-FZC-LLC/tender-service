@@ -89,7 +89,7 @@ func (r *restoreObjectsRig) object(t *testing.T, id uuid.UUID, record map[string
 	stored, err := envelope.SealAll(r.dataKey, body)
 	require.NoError(t, err)
 	meta := map[string]string{
-		metaWrappedKey: "wrapped", metaTenderID: record["tender_id"].(uuid.UUID).String(), metaKeyVersion: "3",
+		metaWrappedKey: "wrapped", metaTender: record["tender_id"].(uuid.UUID).String(), metaKeyVersion: "3",
 		metaSealedAt: r.after().Format(time.RFC3339Nano), metaSealedHash: plainHash,
 	}
 	r.sealed.EXPECT().GetSealed(gomock.Any(), r.submissionKey(id)).Return(stored, meta, nil)
