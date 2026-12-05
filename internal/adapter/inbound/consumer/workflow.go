@@ -51,13 +51,7 @@ func WorkflowHandlers(s *svclc.WorkflowEvents) map[string][]Handler {
 			if err != nil {
 				return nil, err
 			}
-			users := append([]uuid.UUID{}, in.AssigneeUserIDs...)
-			for _, u := range []*uuid.UUID{in.OldUserID, in.NewUserID} {
-				if u != nil {
-					users = append(users, *u)
-				}
-			}
-			return dashboardKeys(ev.TenantID, users), nil
+			return dashboardKeys(ev.TenantID, in.users()), nil
 		}}}
 	}
 	return out
@@ -110,6 +104,17 @@ func (w workflowEvent) stage() (stageID, tenderID uuid.UUID, ok bool) {
 	stageID, errStage := uuid.Parse(w.BusinessKey)
 	tenderID, errTender := uuid.Parse(w.SubjectID)
 	return stageID, tenderID, errStage == nil && errTender == nil
+}
+
+// users names the assignees, the old user and the new user of a task event.
+func (w workflowEvent) users() []uuid.UUID {
+	users := append([]uuid.UUID{}, w.AssigneeUserIDs...)
+	for _, u := range []*uuid.UUID{w.OldUserID, w.NewUserID} {
+		if u != nil {
+			users = append(users, *u)
+		}
+	}
+	return users
 }
 
 func decodeWorkflow(ev Event) (workflowEvent, error) {
