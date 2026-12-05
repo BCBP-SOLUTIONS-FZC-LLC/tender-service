@@ -180,7 +180,7 @@ func (a *Authoring) SubmitForReview(ctx context.Context, id identity.Identity, k
 			return Moved{}, false, err
 		}
 		d, err := a.deliverable(ctx, id.TenantID, tenderID, res.ID)
-		return Moved{Deliverable: d}, true, err
+		return replayedMove(d, res), true, err
 	}
 	t, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, true)
 	if err != nil {
@@ -236,7 +236,11 @@ func (a *Authoring) SubmitForReview(ctx context.Context, id identity.Identity, k
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
 			var err error
 			out, err = a.prepared(ctx, id, d, recordVersion, target, rendered)
-			return idempotency.Result{Status: 200, Type: resultDeliverable, ID: d.ID}, err
+			stored := idempotency.Result{Status: 200, Type: resultDeliverable, ID: d.ID}
+			if out.ArtifactID != nil {
+				stored.ArtifactID = *out.ArtifactID
+			}
+			return stored, err
 		},
 	})
 	if err != nil && called {
@@ -246,7 +250,16 @@ func (a *Authoring) SubmitForReview(ctx context.Context, id identity.Identity, k
 		return out, replayed, err
 	}
 	d, err = a.deliverable(ctx, id.TenantID, tenderID, res.ID)
-	return Moved{Deliverable: d}, true, err
+	return replayedMove(d, res), true, err
+}
+
+// replayedMove answers a replayed submission with the Deliverable as it is now and the artifact the first request rendered.
+func replayedMove(d authoring.Deliverable, res idempotency.Result) Moved {
+	m := Moved{Deliverable: d}
+	if res.ArtifactID != uuid.Nil {
+		m.ArtifactID = &res.ArtifactID
+	}
+	return m
 }
 
 func (a *Authoring) render(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable) (*portauth.Rendered, error) {

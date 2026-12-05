@@ -23,6 +23,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
@@ -392,4 +393,34 @@ func TestObjectStoreClientsOfTheJobsReachTheConfiguredBuckets(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "HEAD /artifact-bucket/sealed/t", requests.last())
 	})
+}
+
+// restoreJob is the one job that is a one-off Job and not a CronJob (templates/restore-job.yaml).
+const restoreJob = "restore_reconciliation"
+
+func TestHelmValuesHaveOneCronJobPerJob(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "helm", "tender-service", "values.yaml"))
+	require.NoError(t, err)
+	var values struct {
+		CronJobs map[string]struct {
+			Enabled  bool   `yaml:"enabled"`
+			Schedule string `yaml:"schedule"`
+		} `yaml:"cronjobs"`
+	}
+	require.NoError(t, yaml.Unmarshal(raw, &values))
+
+	for name, job := range jobs {
+		entry, ok := values.CronJobs[name]
+		if !assert.True(t, ok, "job %s has no cronjobs entry (§15.1 rule 3)", name) || name == restoreJob {
+			continue
+		}
+		assert.NotEmpty(t, entry.Schedule, "job %s has no schedule", name)
+		if job.Phase > 1 {
+			assert.False(t, entry.Enabled, "phase %d job %s is disabled by default", job.Phase, name)
+		}
+	}
+	for name := range values.CronJobs {
+		assert.Contains(t, jobs, name, "cronjobs entry %s names no job", name)
+	}
+	assert.Empty(t, values.CronJobs[restoreJob].Schedule, "the restore job is a one-off Job, not a CronJob")
 }

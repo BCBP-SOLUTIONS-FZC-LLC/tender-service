@@ -59,17 +59,18 @@ func (q *Queries) ClaimStaleApprovalAttempts(ctx context.Context, arg ClaimStale
 const completeIdempotencyKey = `-- name: CompleteIdempotencyKey :execrows
 UPDATE idempotency_key
 SET response_status = $1, result_type = $2,
-    result_id = $3, lease_until = NULL, pending_protected = NULL
-WHERE tenant_id = $4 AND idempotency_key = $5
+    result_id = $3, result_artifact_id = $4, lease_until = NULL, pending_protected = NULL
+WHERE tenant_id = $5 AND idempotency_key = $6
   AND response_status IS NULL
 `
 
 type CompleteIdempotencyKeyParams struct {
-	ResponseStatus pgtype.Int2 `db:"response_status"`
-	ResultType     pgtype.Text `db:"result_type"`
-	ResultID       pgtype.UUID `db:"result_id"`
-	TenantID       uuid.UUID   `db:"tenant_id"`
-	IdempotencyKey string      `db:"idempotency_key"`
+	ResponseStatus   pgtype.Int2 `db:"response_status"`
+	ResultType       pgtype.Text `db:"result_type"`
+	ResultID         pgtype.UUID `db:"result_id"`
+	ResultArtifactID pgtype.UUID `db:"result_artifact_id"`
+	TenantID         uuid.UUID   `db:"tenant_id"`
+	IdempotencyKey   string      `db:"idempotency_key"`
 }
 
 // The effect transaction stores the result, so a replay re-reads it (§10.3 rules 4, 5, 8 and 9).
@@ -78,6 +79,7 @@ func (q *Queries) CompleteIdempotencyKey(ctx context.Context, arg CompleteIdempo
 		arg.ResponseStatus,
 		arg.ResultType,
 		arg.ResultID,
+		arg.ResultArtifactID,
 		arg.TenantID,
 		arg.IdempotencyKey,
 	)
@@ -106,7 +108,7 @@ func (q *Queries) DeleteExpiredIdempotencyKeys(ctx context.Context, batchLimit i
 }
 
 const getIdempotencyKey = `-- name: GetIdempotencyKey :one
-SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version, pending_protected
+SELECT fingerprint, response_status, lease_until, result_type, result_id, result_artifact_id, record_version, pending_protected
 FROM idempotency_key
 WHERE tenant_id = $1 AND idempotency_key = $2
 `
@@ -122,6 +124,7 @@ type GetIdempotencyKeyRow struct {
 	LeaseUntil       pgtype.Timestamptz `db:"lease_until"`
 	ResultType       pgtype.Text        `db:"result_type"`
 	ResultID         pgtype.UUID        `db:"result_id"`
+	ResultArtifactID pgtype.UUID        `db:"result_artifact_id"`
 	RecordVersion    int64              `db:"record_version"`
 	PendingProtected pgtype.Text        `db:"pending_protected"`
 }
@@ -136,6 +139,7 @@ func (q *Queries) GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyPa
 		&i.LeaseUntil,
 		&i.ResultType,
 		&i.ResultID,
+		&i.ResultArtifactID,
 		&i.RecordVersion,
 		&i.PendingProtected,
 	)
@@ -143,7 +147,7 @@ func (q *Queries) GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyPa
 }
 
 const getIdempotencyKeyForUpdate = `-- name: GetIdempotencyKeyForUpdate :one
-SELECT fingerprint, response_status, lease_until, result_type, result_id, record_version, pending_protected
+SELECT fingerprint, response_status, lease_until, result_type, result_id, result_artifact_id, record_version, pending_protected
 FROM idempotency_key
 WHERE tenant_id = $1 AND idempotency_key = $2
 FOR UPDATE
@@ -160,6 +164,7 @@ type GetIdempotencyKeyForUpdateRow struct {
 	LeaseUntil       pgtype.Timestamptz `db:"lease_until"`
 	ResultType       pgtype.Text        `db:"result_type"`
 	ResultID         pgtype.UUID        `db:"result_id"`
+	ResultArtifactID pgtype.UUID        `db:"result_artifact_id"`
 	RecordVersion    int64              `db:"record_version"`
 	PendingProtected pgtype.Text        `db:"pending_protected"`
 }
@@ -173,6 +178,7 @@ func (q *Queries) GetIdempotencyKeyForUpdate(ctx context.Context, arg GetIdempot
 		&i.LeaseUntil,
 		&i.ResultType,
 		&i.ResultID,
+		&i.ResultArtifactID,
 		&i.RecordVersion,
 		&i.PendingProtected,
 	)

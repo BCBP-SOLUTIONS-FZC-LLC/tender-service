@@ -9,6 +9,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - A client letter that names an addendum marks the addendum's `addendum_acknowledged` returnable supplied, each live addendum version adds one required returnable to the returnables list and the approval checks, and the key-field mark route accepts `addendum_acknowledged:{version_id}` (LLD §2.8.1, §7.4.15 step 20).
 - A Section draft with a control character or invalid UTF-8 answers `400 VALIDATION_FAILED`; only an oversize text answers `413 PAYLOAD_TOO_LARGE`.
 - A replayed review outcome answers the first answer's outcomes and step action.
+- A replayed review outcome or submission for review answers the `artifact_id` the first request rendered; the idempotency key stores it in `result_artifact_id`.
 - A request body that cannot be read answers `400 VALIDATION_FAILED`, not a bare 500.
 - Discarding a clarification another row names answers `CLARIFICATION_NOT_DISCARDABLE` (the restrict violation, SQLSTATE 23001, is recognised).
 - The service builds with Go 1.27.4, which carries the standard library security fixes govulncheck reports for 1.27.0.
@@ -35,6 +36,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 ### Added
 
 - `GET /api/v1/tenders/{tender_id}/submissions/{submission_id}/content` decrypts and streams the sealed Submission record, and the single-record read names it in `sealed_download_url` (LLD §7.4.23 step 5).
+- A test checks that every job of the reconciler has one `cronjobs` entry with a schedule in the Helm values, and no entry names a job outside the table.
+- A database test builds the server's real wiring and replays a decision step failure through the router, so a missing step replay in the wiring fails it.
 - Tests that meet the 95% per-package coverage gate: database-backed route tests through the real router, fault-injection sweeps over the services' real stores, and adapter failure tests.
 
 - Service skeleton:

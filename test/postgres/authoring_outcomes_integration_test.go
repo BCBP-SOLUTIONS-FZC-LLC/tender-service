@@ -186,6 +186,22 @@ func TestOutcomeOfADeliverableNotInReviewIsRefused(t *testing.T) {
 	assert.Equal(t, before, tenantRows(t, e.id.TenantID))
 }
 
+func TestReplayedOutcomeAnswersTheArtifact(t *testing.T) {
+	e := newApproveNodeEnv(t)
+	scope, version := e.prepared(t)
+	e.engine.afterComplete = []portlc.Step{e.step("Eng/Approve", e.approver.UserID)}
+
+	first, replayed, err := e.record(t, e.svc, e.reviewer, "approve-artifact", scope, version, authoring.TierReview, true)
+	require.NoError(t, err)
+	require.False(t, replayed)
+	require.NotNil(t, first.ArtifactID, "the review that reaches Awaiting approval renders an artifact (§5.2.3.2.9)")
+
+	again, replayed, err := e.record(t, e.svc, e.reviewer, "approve-artifact", scope, version, authoring.TierReview, true)
+	require.NoError(t, err)
+	require.True(t, replayed)
+	assert.Equal(t, first.ArtifactID, again.ArtifactID, "a replay answers as the first request did (§10.3 rule 4)")
+}
+
 func TestReplayedOutcomeAnswersTheFirstAnswer(t *testing.T) {
 	ids := func(res svcauth.OutcomeResult) (outcomes, sections []uuid.UUID) {
 		for _, o := range res.Outcomes {

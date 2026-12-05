@@ -76,6 +76,9 @@ func record(row sqlcgen.GetIdempotencyKeyRow) *idempotency.Record {
 		if row.ResultID.Valid {
 			rec.Result.ID = row.ResultID.Bytes
 		}
+		if row.ResultArtifactID.Valid {
+			rec.Result.ArtifactID = row.ResultArtifactID.Bytes
+		}
 	}
 	return rec
 }
@@ -100,11 +103,12 @@ func (s *Store) Complete(ctx context.Context, tenantID uuid.UUID, key string, r 
 		return postgres.ErrNoTx
 	}
 	n, err := sqlcgen.New(tx).CompleteIdempotencyKey(ctx, sqlcgen.CompleteIdempotencyKeyParams{
-		ResponseStatus: pgtype.Int2{Int16: int16(r.Status), Valid: true}, //nolint:gosec // an HTTP status fits
-		ResultType:     pgtype.Text{String: r.Type, Valid: r.Type != ""},
-		ResultID:       pgtype.UUID{Bytes: r.ID, Valid: r.ID != uuid.Nil},
-		TenantID:       tenantID,
-		IdempotencyKey: key,
+		ResponseStatus:   pgtype.Int2{Int16: int16(r.Status), Valid: true}, //nolint:gosec // an HTTP status fits
+		ResultType:       pgtype.Text{String: r.Type, Valid: r.Type != ""},
+		ResultID:         pgtype.UUID{Bytes: r.ID, Valid: r.ID != uuid.Nil},
+		ResultArtifactID: pgtype.UUID{Bytes: r.ArtifactID, Valid: r.ArtifactID != uuid.Nil},
+		TenantID:         tenantID,
+		IdempotencyKey:   key,
 	})
 	if err != nil {
 		return fmt.Errorf("complete idempotency key: %w", err)
