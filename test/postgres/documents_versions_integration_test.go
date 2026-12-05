@@ -360,7 +360,7 @@ func TestVersionMoveWrapsTheDataKeyForTheNewRow(t *testing.T) {
 		t.Helper()
 		_, body, err := e.docs.Content(e.ctx, e.id, dst, document, version)
 		require.NoError(t, err)
-		defer body.Close()
+		defer func() { _ = body.Close() }()
 		plain, err := io.ReadAll(body)
 		require.NoError(t, err)
 		return plain
