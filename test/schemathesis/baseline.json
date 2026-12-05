@@ -183,6 +183,16 @@
       "reason": "A new access grant refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
+      "id": "0ace8c",
+      "operation": "POST /api/v1/tenders/{tender_id}/access-grants",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A grantee who is not an active member of the tenant answers 422 GRANTEE_NOT_ACTIVE_MEMBER (LLD §5.2.1.10); the schema accepts any UUID, and only a run against Org and Membership reaches the rule."
+    },
+    {
       "id": "c63006",
       "operation": "POST /api/v1/tenders/{tender_id}/automation-runs/{run_id}/cancel",
       "check": "positive_data_acceptance",
@@ -261,6 +271,16 @@
       "first_seen": "2026-12-05",
       "last_seen": "2026-12-05",
       "reason": "A new compliance item answers requirement as an empty string answers \"is required\"; the schema gives requirement no minLength."
+    },
+    {
+      "id": "d1dbec",
+      "operation": "POST /api/v1/tenders/{tender_id}/compliance-items",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Fields that do not fit the item kind, such as a clarification_item_id of another clarification, answer 422 COMPLIANCE_FIELDS_INVALID (LLD §5.2.6.4); the schema cannot state rules between records."
     },
     {
       "id": "439cfa",

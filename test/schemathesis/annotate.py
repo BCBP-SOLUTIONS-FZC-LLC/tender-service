@@ -115,6 +115,12 @@ REASONS = {
     (f"POST {T}/decisions", POS, "400"):
         f"A new decision answers outcome, rationale, reason_category or step_key as {EMPTY}, and {CONTROL} in outcome "
         "or rationale answers 400; the schema sets no minLength and no character rule.",
+    (f"POST {T}/access-grants", POS, "422"):
+        "A grantee who is not an active member of the tenant answers 422 GRANTEE_NOT_ACTIVE_MEMBER (LLD §5.2.1.10); "
+        "the schema accepts any UUID, and only a run against Org and Membership reaches the rule.",
+    (f"POST {T}/compliance-items", POS, "422"):
+        "Fields that do not fit the item kind, such as a clarification_item_id of another clarification, answer 422 "
+        "COMPLIANCE_FIELDS_INVALID (LLD §5.2.6.4); the schema cannot state rules between records.",
     (f"POST {T}/decisions", POS, "422"):
         "An outcome that is not legal for the decision kind answers 422 DECISION_OUTCOME_INVALID (LLD §5.2.4.1: the "
         "pair of kind and outcome is one of the sixteen legal pairs); the schema types outcome as a free string.",
