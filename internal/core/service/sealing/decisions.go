@@ -428,7 +428,7 @@ func (s *Decisions) slots(ctx context.Context, tenantID uuid.UUID, t lifecycle.T
 		}
 		dept, err := uuid.Parse(a.DepartmentID)
 		if err != nil {
-			continue
+			return nil, nil, errcode.Wrap(errcode.ProfileUnresolvable, "", err)
 		}
 		level := a.RoleLevel
 		slots = append(slots, sealing.Slot{ID: s.newID(), DepartmentID: &dept, RoleLevel: &level})
