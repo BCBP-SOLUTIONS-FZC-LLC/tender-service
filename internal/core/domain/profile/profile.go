@@ -4,6 +4,7 @@ package profile
 import (
 	"encoding/json"
 	"path"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -217,19 +218,63 @@ func (p Profile) StageTypes() []StageType {
 	return out
 }
 
-// TriggerDocumentRole is the trigger kind of a stage type that a document role starts (§7.1.34).
-const TriggerDocumentRole = "document_role"
+// The trigger kinds of a stage type (§7.1.34).
+const (
+	TriggerDocumentRole = "document_role"
+	TriggerKeyField     = "key_field"
+	TriggerDecision     = "decision"
+)
 
 // StageTypesTriggeredByRole lists the keys of the stage types whose trigger is the document role, in key order.
 func (p Profile) StageTypesTriggeredByRole(role string) []string {
+	return p.stageTypesWhere(role != "", func(t Trigger) bool { return t.Kind == TriggerDocumentRole && t.Value == role })
+}
+
+// StageTypesTriggeredByDecision lists the keys of the stage types whose trigger is a sealed decision of the kind, in key order.
+func (p Profile) StageTypesTriggeredByDecision(kind string) []string {
+	return p.stageTypesWhere(kind != "", func(t Trigger) bool { return t.Kind == TriggerDecision && t.Value == kind })
+}
+
+// StageTypesTriggeredByField lists the keys of the stage types whose trigger is the Key Tender Information field, in key
+// order, for a field extracted with outcome found and the interpreted value. A trigger with no condition is met by the
+// field being found. A condition {"equals": <json value>} is met when the value equals it.
+func (p Profile) StageTypesTriggeredByField(field string, value any) []string {
+	return p.stageTypesWhere(field != "", func(t Trigger) bool {
+		return t.Kind == TriggerKeyField && t.Value == field && t.conditionMet(value)
+	})
+}
+
+func (p Profile) stageTypesWhere(named bool, match func(Trigger) bool) []string {
 	var out []string
 	for k, st := range p.body.IntakeFlow.StageTypes {
-		if role != "" && st.Trigger.Kind == TriggerDocumentRole && st.Trigger.Value == role {
+		if named && match(st.Trigger) {
 			out = append(out, k)
 		}
 	}
 	slices.Sort(out)
 	return out
+}
+
+// conditionMet reads the condition of a key_field trigger against a found field's value; a condition that cannot be
+// read is never met.
+func (t Trigger) conditionMet(value any) bool {
+	if len(t.Condition) == 0 || string(t.Condition) == "null" {
+		return true
+	}
+	var c map[string]json.RawMessage
+	if json.Unmarshal(t.Condition, &c) != nil {
+		return false
+	}
+	equals, ok := c["equals"]
+	if !ok {
+		return true
+	}
+	var want, got any
+	b, err := json.Marshal(value)
+	if err != nil || json.Unmarshal(equals, &want) != nil || json.Unmarshal(b, &got) != nil {
+		return false
+	}
+	return reflect.DeepEqual(want, got)
 }
 
 func (p Profile) Skeleton(key string) (Skeleton, bool) {

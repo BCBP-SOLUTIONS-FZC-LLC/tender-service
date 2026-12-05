@@ -13,6 +13,7 @@ import (
 	context "context"
 	reflect "reflect"
 
+	lifecycle "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -41,6 +42,18 @@ func (m *MockStageTriggers) EXPECT() *MockStageTriggersMockRecorder {
 	return m.recorder
 }
 
+// Decision mocks base method.
+func (m *MockStageTriggers) Decision(ctx context.Context, tenantID, tenderID, decisionID uuid.UUID, kind string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "Decision", ctx, tenantID, tenderID, decisionID, kind)
+}
+
+// Decision indicates an expected call of Decision.
+func (mr *MockStageTriggersMockRecorder) Decision(ctx, tenantID, tenderID, decisionID, kind any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Decision", reflect.TypeOf((*MockStageTriggers)(nil).Decision), ctx, tenantID, tenderID, decisionID, kind)
+}
+
 // DocumentRole mocks base method.
 func (m *MockStageTriggers) DocumentRole(ctx context.Context, tenantID, tenderID, versionID uuid.UUID, role string) {
 	m.ctrl.T.Helper()
@@ -51,4 +64,16 @@ func (m *MockStageTriggers) DocumentRole(ctx context.Context, tenantID, tenderID
 func (mr *MockStageTriggersMockRecorder) DocumentRole(ctx, tenantID, tenderID, versionID, role any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DocumentRole", reflect.TypeOf((*MockStageTriggers)(nil).DocumentRole), ctx, tenantID, tenderID, versionID, role)
+}
+
+// KeyFields mocks base method.
+func (m *MockStageTriggers) KeyFields(ctx context.Context, tenantID, tenderID, versionID uuid.UUID, found []lifecycle.KeyFieldValue) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "KeyFields", ctx, tenantID, tenderID, versionID, found)
+}
+
+// KeyFields indicates an expected call of KeyFields.
+func (mr *MockStageTriggersMockRecorder) KeyFields(ctx, tenantID, tenderID, versionID, found any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "KeyFields", reflect.TypeOf((*MockStageTriggers)(nil).KeyFields), ctx, tenantID, tenderID, versionID, found)
 }

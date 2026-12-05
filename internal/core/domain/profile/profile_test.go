@@ -82,6 +82,47 @@ func TestStageTypesTriggeredByRole(t *testing.T) {
 	assert.Empty(t, p.StageTypesTriggeredByRole(""), "an empty role names no trigger")
 }
 
+func TestStageTypesTriggeredByDecision(t *testing.T) {
+	p, err := Parse([]byte(`{"intake_flow": {"stage_types": {
+		"post_bid_award": {"trigger": {"kind": "decision", "value": "bid"}},
+		"bid_preparation": {"trigger": {"kind": "decision", "value": "bid"}},
+		"tender_strategy": {"trigger": {"kind": "decision", "value": "strategy_approval"}},
+		"bid_no_bid": {"trigger": {"kind": "document_role", "value": "bid"}},
+		"generic": {}
+	}}}`))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"bid_preparation", "post_bid_award"}, p.StageTypesTriggeredByDecision("bid"), "in key order; a role of that name is no decision")
+	assert.Equal(t, []string{"tender_strategy"}, p.StageTypesTriggeredByDecision("strategy_approval"))
+	assert.Empty(t, p.StageTypesTriggeredByDecision("price"))
+	assert.Empty(t, p.StageTypesTriggeredByDecision(""), "an empty kind names no trigger")
+}
+
+func TestStageTypesTriggeredByField(t *testing.T) {
+	p, err := Parse([]byte(`{"intake_flow": {"stage_types": {
+		"expression_of_interest": {"trigger": {"kind": "key_field", "value": "bond"}},
+		"prequalification": {"trigger": {"kind": "key_field", "value": "bond", "condition": null}},
+		"bid_no_bid": {"trigger": {"kind": "key_field", "value": "bond", "condition": {}}},
+		"bid_preparation": {"trigger": {"kind": "key_field", "value": "bond", "condition": {"equals": "required"}}},
+		"tender_strategy": {"trigger": {"kind": "key_field", "value": "lots", "condition": {"equals": 3}}},
+		"subcontractor_procurement": {"trigger": {"kind": "key_field", "value": "flag", "condition": {"equals": null}}},
+		"vendor_bid_evaluation": {"trigger": {"kind": "key_field", "value": "bond", "condition": "required"}},
+		"post_bid_award": {"trigger": {"kind": "document_role", "value": "bond"}},
+		"generic": {}
+	}}}`))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"bid_no_bid", "expression_of_interest", "prequalification"}, p.StageTypesTriggeredByField("bond", "anything"),
+		"with no condition, or an empty one, the field being found is the trigger; an unreadable condition is never met")
+	assert.Equal(t, []string{"bid_no_bid", "bid_preparation", "expression_of_interest", "prequalification"}, p.StageTypesTriggeredByField("bond", "required"),
+		"an equals condition is met by the value it names")
+	assert.Equal(t, []string{"tender_strategy"}, p.StageTypesTriggeredByField("lots", 3), "a number compares as JSON does, whatever its Go type")
+	assert.Equal(t, []string{"tender_strategy"}, p.StageTypesTriggeredByField("lots", 3.0))
+	assert.Empty(t, p.StageTypesTriggeredByField("lots", "3"), "a string is not the number")
+	assert.Equal(t, []string{"subcontractor_procurement"}, p.StageTypesTriggeredByField("flag", nil), "equals null is met by a null value")
+	assert.Empty(t, p.StageTypesTriggeredByField("flag", false))
+	assert.Empty(t, p.StageTypesTriggeredByField("", "required"), "an empty field names no trigger")
+	assert.Empty(t, p.StageTypesTriggeredByField("lots", func() {}), "a value that is no JSON is no match for an equals condition")
+}
+
 func TestParseFailures(t *testing.T) {
 	_, err := Parse([]byte(`{`))
 	assert.Error(t, err)

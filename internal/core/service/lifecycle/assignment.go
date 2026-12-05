@@ -228,7 +228,7 @@ func (a *Assignment) insertStage(ctx context.Context, id identity.Identity, tend
 	}
 	st, err := a.t.store.InsertStage(ctx, lifecycle.NewStage{
 		ID: stageID, TenantID: id.TenantID, TenderID: tenderID, Type: plan.StageType, WorkflowID: plan.WorkflowID,
-		WorkflowVersionID: plan.VersionID, AssigneeOverrides: overrides, StartedBy: id.UserID,
+		WorkflowVersionID: plan.VersionID, AssigneeOverrides: overrides, StartedBy: id.UserID, StartedByService: false,
 	})
 	if err != nil {
 		return err

@@ -138,6 +138,11 @@ func CompletionHandlers(s *svcdoc.Completions) map[string][]Handler {
 			pc, _ := p.(prepared)
 			return nil, s.Apply(ctx, pc.completion, pc.recipients)
 		},
+		After: func(ctx context.Context, _ Event, p any) error {
+			pc, _ := p.(prepared)
+			s.AfterApply(ctx, pc.completion)
+			return nil
+		},
 	}}}
 }
 

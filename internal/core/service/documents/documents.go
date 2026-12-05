@@ -162,7 +162,7 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 	}
 	var recorded []documents.Version
 	var dupObjects []string
-	_, replayed, err := s.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+	_, replayed, err := s.local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		recorded, dupObjects = nil, nil
 		t, err := s.tenders.Lock(ctx, id.TenantID, tenderID)
 		if err != nil {
@@ -206,6 +206,27 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 		}
 	}
 	return recorded, replayed, nil
+}
+
+// local runs the recording transaction, again once when a concurrent recording of the same bytes took the live
+// original, so that the second version becomes a duplicate of the first (§7.2.2 step 6).
+func (s *Documents) local(ctx context.Context, tenantID uuid.UUID, key *write.Key, fn func(context.Context) (idempotency.Result, error)) (idempotency.Result, bool, error) {
+	var res idempotency.Result
+	var replayed bool
+	err := rerunOnOriginal(func() (err error) {
+		res, replayed, err = s.writes.Local(ctx, tenantID, key, fn)
+		return err
+	})
+	return res, replayed, err
+}
+
+// rerunOnOriginal runs a recording transaction again once when it lost the live original to a concurrent recording.
+func rerunOnOriginal(run func() error) error {
+	err := run()
+	if errors.Is(err, documents.ErrOriginalExists) {
+		return run()
+	}
+	return err
 }
 
 // stored reads the versions a recording made; an upload id is its version's id.
@@ -255,12 +276,17 @@ func (s *Documents) insert(ctx context.Context, actor evidence.Actor, traceID st
 		v.DocumentID, v.VersionNo = *replaces, next
 	}
 	orig, err := s.store.LiveOriginal(ctx, t.TenantID, t.ID, v.ContentHash)
-	dup := err == nil && v.ArchiveExpansion == nil
+	dup := err == nil
 	switch {
 	case dup:
 		v.DuplicateOfID, v.ObjectKey, v.ObjectVersionID = &orig.ID, orig.ObjectKey, orig.ObjectVersionID
 		v.WrappedDataKey, v.DataKeyVersion, v.EncryptedAt = orig.WrappedDataKey, orig.DataKeyVersion, orig.EncryptedAt
-	case err != nil && !errors.Is(err, documents.ErrNotFound):
+		if v.ArchiveExpansion != nil {
+			// The original's expansion records the files; the job claims only pending archives.
+			done := "done"
+			v.ArchiveExpansion = &done
+		}
+	case !errors.Is(err, documents.ErrNotFound):
 		return v, false, err
 	}
 	out, inserted, err := s.store.Insert(ctx, v)
@@ -288,7 +314,7 @@ func (s *Documents) insert(ctx context.Context, actor evidence.Actor, traceID st
 		return out, false, err
 	}
 	var events []port.Event
-	if dup && out.Encrypted() {
+	if dup && out.Encrypted() && out.ArchiveExpansion == nil {
 		events = append(events, s.receivedEvent(t, out))
 	}
 	if t.State != lifecycle.StateReceived && (replaces != nil || out.Role == documents.RoleAddendum) {

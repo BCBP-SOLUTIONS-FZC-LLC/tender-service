@@ -68,9 +68,23 @@ type DecisionDeps struct {
 
 // Decisions takes, reads and cancels the Tender's decisions (§7.4.2 to §7.4.7, §7.4.22, §7.4.23).
 type Decisions struct {
-	d     DecisionDeps
-	now   func() time.Time
-	newID func() uuid.UUID
+	d        DecisionDeps
+	triggers portlc.StageTriggers
+	now      func() time.Time
+	newID    func() uuid.UUID
+}
+
+// WithStageTriggers names the stage trigger check, run after a decision is sealed (§7.1.34).
+func (s *Decisions) WithStageTriggers(t portlc.StageTriggers) *Decisions {
+	s.triggers = t
+	return s
+}
+
+// sealedTrigger runs the stage trigger check for a decision this call has just sealed and committed.
+func (s *Decisions) sealedTrigger(ctx context.Context, d sealing.Decision) {
+	if s.triggers != nil && d.State == sealing.DecisionSealed {
+		s.triggers.Decision(ctx, d.TenantID, d.TenderID, d.ID, string(d.Kind))
+	}
 }
 
 func NewDecisions(d DecisionDeps) *Decisions {
@@ -169,6 +183,9 @@ func (s *Decisions) Take(ctx context.Context, id identity.Identity, key *write.K
 		return Decision{}, false, err
 	}
 	got, err := s.Get(ctx, id, tenderID, res.ID)
+	if err == nil && !replayed {
+		s.sealedTrigger(ctx, got.Decision)
+	}
 	if err == nil && !replayed && s.completeStep(ctx, id, got.Decision) {
 		got, err = s.Get(ctx, id, tenderID, res.ID)
 	}

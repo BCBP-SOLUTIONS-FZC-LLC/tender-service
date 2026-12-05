@@ -24,10 +24,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -265,6 +267,172 @@ func TestDocumentUploadAndRecording(t *testing.T) {
 	b, _ := io.ReadAll(body)
 	assert.Equal(t, boq, b, "an unencrypted duplicate streams its original's staging object")
 	assert.Equal(t, "copy.pdf", *v.Name)
+}
+
+// recordingEntries is the evidence of the Tender that document recording writes, in order.
+func recordingEntries(t *testing.T, tender uuid.UUID) []string {
+	t.Helper()
+	var out []string
+	for _, e := range entryTypes(t, tender) {
+		if e == documents.EntryReceived || e == documents.EntryDuplicate {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func recordArchive(t *testing.T, svc *svcdoc.Documents, objects *memObjects, id identity.Identity, tid uuid.UUID, key, name string, body []byte) documents.Version {
+	t.Helper()
+	u := upload(name, body)
+	u.MediaType = "application/zip"
+	slots, err := svc.UploadURLs(asTenant(id.TenantID), id, tid, []documents.Upload{u}, true)
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+	got, _, err := svc.Record(asTenant(id.TenantID), id, &write.Key{Value: key, Fingerprint: key}, tid,
+		[]documents.Recording{{UploadID: slots[0].UploadID, Upload: u, Archive: true}})
+	require.NoError(t, err)
+	return got[0]
+}
+
+func TestDocumentRecordingOfAnArchiveWithTheBytesOfALiveOriginal(t *testing.T) {
+	svc, tenders, objects := documentsService(t)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	body := []byte("PK bundle of drawings")
+
+	first := recordArchive(t, svc, objects, id, d.ID, "r1", "bundle.zip", body)
+	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET wrapped_data_key = 'vault:v3:wrapped', data_key_version = 3,
+		encrypted_at = now(), object_version_id = 'v1' WHERE id = $1`, first.ID)
+	require.NoError(t, err)
+	second := recordArchive(t, svc, objects, id, d.ID, "r2", "copy of bundle.zip", body)
+
+	require.NotNil(t, second.DuplicateOfID, "the same bytes as a live original make a duplicate, archive or not")
+	assert.Equal(t, first.ID, *second.DuplicateOfID)
+	assert.Equal(t, first.ObjectKey, second.ObjectKey)
+	require.NotNil(t, second.ArchiveExpansion)
+	assert.Equal(t, "done", *second.ArchiveExpansion, "a duplicate archive is never expanded; its files are the original's")
+	assert.Equal(t, "copy of bundle.zip", *second.Name)
+	_, err = objects.Head(ctx, documents.StagingKey(id.TenantID, second.ID))
+	assert.ErrorIs(t, err, port.ErrObjectMissing, "the duplicate's staging object is deleted after the commit")
+	assert.Equal(t, []string{documents.EntryReceived, documents.EntryDuplicate}, recordingEntries(t, d.ID))
+	assert.NotContains(t, outboxTypes(t, d.ID.String()), "TenderDocumentVersionReceived", "an archive is never handed to ingestion, duplicate or not")
+}
+
+// racingStore runs hook once, right after the duplicate lookup answered, so a competing recording can commit before the insert.
+type racingStore struct {
+	portdoc.Store
+	hook    func()
+	lookups int
+}
+
+func (r *racingStore) LiveOriginal(ctx context.Context, tenantID, tenderID uuid.UUID, hash string) (documents.Version, error) {
+	v, err := r.Store.LiveOriginal(ctx, tenantID, tenderID, hash)
+	r.lookups++
+	if h := r.hook; h != nil {
+		r.hook = nil
+		h()
+	}
+	return v, err
+}
+
+// unlockedTenders reads the Tender where the real gate would lock it, as a writer outside the Tender lock does.
+type unlockedTenders struct {
+	portlc.TenderAccess
+	id identity.Identity
+}
+
+func (u unlockedTenders) Lock(ctx context.Context, _, tenderID uuid.UUID) (lifecycle.Tender, error) {
+	return u.Load(ctx, u.id, tenderID, access.LevelEdit, false)
+}
+
+func TestDocumentRecordingRerunsWhenAConcurrentRecordingTookTheLiveOriginal(t *testing.T) {
+	pool := tenantPool(t, postgres.RoleApp)
+	tenders := tenderService(t)
+	objects := &memObjects{objects: map[string][]byte{}}
+	tx := postgres.NewTransactor(pool)
+	store := pgdoc.NewStore(pool)
+	racer := &racingStore{Store: store}
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	svc := svcdoc.New(svcdoc.Config{DocumentMaxBytes: 1 << 20, ArchiveMaxBytes: 1 << 22}, unlockedTenders{svclc.NewGate(tenders), id}, racer,
+		objects, fixedProfile{testProfile(t)}, pgevidence.NewLog(), postgres.NewOutbox(), write.NewRunner(tx, pgidem.NewStore()))
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	body := []byte("site drawing")
+	slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload("site.pdf", body)}, false)
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+
+	competitor := uuid.New()
+	fired := 0
+	racer.lookups = 0
+	racer.hook = func() {
+		fired++
+		name := "site-from-mail.pdf"
+		require.NoError(t, tx.RunInTenantTx(context.Background(), id.TenantID, func(ctx context.Context) error {
+			_, _, err := store.Insert(ctx, documents.Version{
+				ID: competitor, TenantID: id.TenantID, TenderID: &d.ID, ObjectKey: documents.ObjectKey(id.TenantID, d.ID, competitor),
+				ContentHash: upload("site.pdf", body).SHA256, SizeBytes: int64(len(body)), MediaType: "application/pdf", Role: "drawings",
+				RoleSource: documents.RoleClaim, RoleConfidence: 0.5, Name: &name, DocumentID: uuid.New(), VersionNo: 1, ReceivedAt: time.Now(),
+			})
+			return err
+		}))
+	}
+	got, replayed, err := svc.Record(ctx, id, &write.Key{Value: "r1", Fingerprint: "r1"}, d.ID,
+		[]documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("site.pdf", body)}})
+
+	require.NoError(t, err, "a lost race for the live original is not an error")
+	assert.False(t, replayed)
+	assert.Equal(t, 1, fired, "the competing recording committed between the lookup and the insert")
+	assert.Equal(t, 2, racer.lookups, "the transaction ran again once")
+	require.Len(t, got, 1)
+	require.NotNil(t, got[0].DuplicateOfID, "the second version becomes a duplicate of the first")
+	assert.Equal(t, competitor, *got[0].DuplicateOfID)
+	assert.Equal(t, "site.pdf", *got[0].Name)
+	var originals int
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT count(*) FROM document_version WHERE tenant_id = $1 AND tender_id = $2 AND duplicate_of_id IS NULL`, id.TenantID, d.ID).Scan(&originals))
+	assert.Equal(t, 1, originals)
+	assert.Equal(t, []string{documents.EntryDuplicate}, recordingEntries(t, d.ID))
+}
+
+func TestDocumentStoreInsertNamesALiveOriginalOfTheSameBytes(t *testing.T) {
+	tenders := tenderService(t)
+	store := pgdoc.NewStore(tenantPool(t, postgres.RoleApp))
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	version := func(hash string) documents.Version {
+		vid, name := uuid.New(), "file.pdf"
+		return documents.Version{
+			ID: vid, TenantID: id.TenantID, TenderID: &d.ID, ObjectKey: documents.ObjectKey(id.TenantID, d.ID, vid), ContentHash: hash, SizeBytes: 1,
+			MediaType: "application/pdf", Role: "drawings", RoleSource: documents.RoleClaim, RoleConfidence: 0.5, Name: &name,
+			DocumentID: uuid.New(), VersionNo: 1, ReceivedAt: time.Now(),
+		}
+	}
+	original := version("aa")
+	_, inserted, err := store.Insert(ctx, original)
+	require.NoError(t, err)
+	require.True(t, inserted)
+
+	_, _, err = store.Insert(ctx, version("aa"))
+	assert.ErrorIs(t, err, documents.ErrOriginalExists, "a second live original of the same bytes in the Tender")
+
+	dup := version("aa")
+	dup.DuplicateOfID = &original.ID
+	_, inserted, err = store.Insert(ctx, dup)
+	require.NoError(t, err)
+	assert.True(t, inserted, "a duplicate names its original and does not meet the index")
+
+	clash := version("bb")
+	clash.DocumentID, clash.VersionNo = original.DocumentID, original.VersionNo
+	_, _, err = store.Insert(ctx, clash)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, documents.ErrOriginalExists, "another unique index is not a lost race for the live original")
+	assert.True(t, pgcommon.IsUniqueViolation(err))
 }
 
 func (m *memObjects) StartUpload(context.Context, string, map[string]string) (string, error) {

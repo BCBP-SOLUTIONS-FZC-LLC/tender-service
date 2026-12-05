@@ -324,6 +324,7 @@ CREATE TABLE stage (
   base_date_applied timestamptz,
   engine_start_sent_at timestamptz,
   started_by_subject_id uuid NOT NULL,
+  started_by_service boolean NOT NULL DEFAULT false,
   started_at timestamptz,
   ended_at timestamptz,
   record_version bigint NOT NULL DEFAULT 1,
@@ -1277,7 +1278,6 @@ CREATE INDEX automation_run_live_idx ON automation_run (created_at) WHERE ended_
 CREATE INDEX participation_question_tender_idx ON participation_question (tenant_id, tender_id, id);
 CREATE INDEX participation_question_step_due_idx ON participation_question (answered_at) WHERE state <> 'open' AND step_completed_at IS NULL;
 CREATE INDEX artifact_deliverable_idx ON artifact (tenant_id, deliverable_id, id DESC);
-CREATE INDEX artifact_deliverable_sealed_idx ON artifact (tenant_id, deliverable_id, sealed_at DESC) WHERE state = 'sealed';
 CREATE INDEX artifact_sealed_walk_idx ON artifact (tenant_id, id) WHERE state IN ('sealed', 'unattached');
 CREATE INDEX artifact_deliverable_id_state_idx ON artifact (tenant_id, deliverable_id, state);
 CREATE INDEX submission_record_tender_sent_idx ON submission_record (tenant_id, tender_id, sent_at DESC, id DESC);

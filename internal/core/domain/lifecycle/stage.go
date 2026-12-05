@@ -46,6 +46,8 @@ type NewStage struct {
 	WorkflowVersionID uuid.UUID
 	AssigneeOverrides []byte
 	StartedBy         uuid.UUID
+	// StartedByService marks a Stage the service starts under the automation principal; a person's start leaves it false.
+	StartedByService bool
 }
 
 type Cursor struct {

@@ -245,9 +245,10 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
 -- The base date is the Tender's submission deadline as the locked Tender row holds it. A Stage the service starts on a
 -- Tender that is On hold is inserted with wanted posture paused, and the resume sets it running.
 INSERT INTO stage (id, tenant_id, tender_id, package_id, stage_type, workflow_id, workflow_version_id,
-                   assignee_overrides, started_by_subject_id, base_date, engine_wanted)
+                   assignee_overrides, started_by_subject_id, started_by_service, base_date, engine_wanted)
 SELECT sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.narg(package_id), sqlc.arg(stage_type),
        sqlc.arg(workflow_id), sqlc.arg(workflow_version_id), sqlc.arg(assignee_overrides), sqlc.arg(started_by_subject_id),
+       sqlc.arg(started_by_service),
        t.submission_deadline,
        CASE WHEN t.state = 'on_hold' THEN 'paused'::engine_posture ELSE 'running'::engine_posture END
 FROM tender t WHERE t.tenant_id = sqlc.arg(tenant_id) AND t.id = sqlc.arg(tender_id)

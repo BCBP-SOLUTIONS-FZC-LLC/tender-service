@@ -302,6 +302,29 @@ func TestArchiveExpansionRecoversFromAnyDependencyFailure(t *testing.T) {
 	}
 }
 
+func TestArchiveExpansionLeavesADuplicateArchiveAlone(t *testing.T) {
+	x := newArchiveEnv(t, newArmedFaults(t), archiveLimits)
+	ctx := context.Background()
+	body := orderedZip(t, zipEntry{"boq.xlsx", "quantities"})
+	original := x.record(t, "bundle.zip", body)
+	duplicate := x.record(t, "copy.zip", body)
+	require.NotNil(t, duplicate.DuplicateOfID)
+	require.Equal(t, original.ID, *duplicate.DuplicateOfID)
+
+	// record points the job at the archive it recorded last; the duplicate is claimable once its original is encrypted.
+	_, err := x.job.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, expanded(t, duplicate.ID), "the files of a duplicate archive are the original's")
+	expansion, _, _ := x.state(t, duplicate.ID)
+	assert.Equal(t, "done", expansion)
+
+	*x.ref = portdoc.VersionRef{TenantID: x.id.TenantID, VersionID: original.ID}
+	_, err = x.job.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Len(t, expanded(t, original.ID), 1, "the original is expanded once")
+	assert.Empty(t, expanded(t, duplicate.ID))
+}
+
 func TestArchiveExpansionBacksOffAndFailsForGood(t *testing.T) {
 	f := newArmedFaults(t)
 	cfg := archiveLimits

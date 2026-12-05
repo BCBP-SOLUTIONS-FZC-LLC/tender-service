@@ -11,6 +11,9 @@ import (
 
 var ErrNotFound = errors.New("not found")
 
+// ErrOriginalExists answers an insert that lost to a concurrent recording of the same bytes in the Tender (§7.2.2 step 6).
+var ErrOriginalExists = errors.New("a live original of these bytes exists")
+
 type IngestState string
 
 const (

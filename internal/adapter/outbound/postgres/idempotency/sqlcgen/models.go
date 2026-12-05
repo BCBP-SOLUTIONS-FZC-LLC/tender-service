@@ -2826,6 +2826,7 @@ type Stage struct {
 	BaseDateApplied     pgtype.Timestamptz `db:"base_date_applied"`
 	EngineStartSentAt   pgtype.Timestamptz `db:"engine_start_sent_at"`
 	StartedBySubjectID  uuid.UUID          `db:"started_by_subject_id"`
+	StartedByService    bool               `db:"started_by_service"`
 	StartedAt           pgtype.Timestamptz `db:"started_at"`
 	EndedAt             pgtype.Timestamptz `db:"ended_at"`
 	RecordVersion       int64              `db:"record_version"`

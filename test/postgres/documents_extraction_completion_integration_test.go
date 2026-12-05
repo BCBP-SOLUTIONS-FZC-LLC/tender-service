@@ -60,17 +60,20 @@ func TestExtractionCompletion(t *testing.T) {
 	pool := tenantPool(t, postgres.RoleLoop)
 	lc, store := pglc.NewStore(pool), pgdoc.NewStore(pool)
 	prof, err := profile.Parse([]byte(`{"version":"7","fact_keys":{"submission_deadline":"closing_date"},
-		"extraction_schemas":{"tender_kti":{"fields":[{"field_key":"bid_bond","group":"returnables"},{"field_key":"closing_date","group":"dates"}]}}}`))
+		"extraction_schemas":{"tender_kti":{"fields":[{"field_key":"bid_bond","group":"returnables"},{"field_key":"closing_date","group":"dates"}]}},
+		"intake_flow":{"stage_types":{"prequalification":{"trigger":{"kind":"key_field","value":"bid_bond","condition":{"equals":"2%"}}},
+			"tender_strategy":{"trigger":{"kind":"key_field","value":"insurance"}}}}}`))
 	require.NoError(t, err)
 	reader := fakeReader{
 		"v1": extracted("2027-01-15T12:00:00Z", "2%"),
 		"v2": extracted("2027-01-22T12:00:00Z", "2%"),
 	}
+	triggerLog := &recordLog{}
 	svc := svcdoc.NewCompletions(svcdoc.CompletionDeps{
 		Tx: postgres.NewTransactor(pool), Tenders: svclc.NewLockGate(lc), Dates: svclc.NewDates(lc, postgres.NewOutbox()), Keys: store,
 		Reader: reader, Profiles: fixedProfile{prof}, Crypto: openCrypto{}, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(),
 		Metrics: &unknownTypes{}, Log: nopLog{},
-	})
+	}).WithStageTriggers(svclc.NewStageTriggers(postgres.NewTransactor(pool), lc, fixedProfile{prof}, postgres.NewOutbox(), triggerLog))
 	inbox, err := postgres.NewInbox(pool, "llm_generation")
 	require.NoError(t, err)
 	d := consumer.NewDispatcher(consumer.Queue{Name: "llm-generation-tender-q", Consumer: "llm_generation", Handlers: consumer.CompletionHandlers(svc)},
@@ -79,6 +82,7 @@ func TestExtractionCompletion(t *testing.T) {
 	c.SetHandler(d.Handle)
 
 	tid := e.tender(t)
+	startedTender(t, tid)
 	stage := insertStage(t, e.id.TenantID, tid, "bid_preparation", true)
 	source := e.record(t, tid, "itt.pdf", []byte("invitation"))
 	recipients := []map[string]string{{"kind": "department", "id": uuid.NewString()}}
@@ -115,6 +119,19 @@ func TestExtractionCompletion(t *testing.T) {
 	view, err = keys.Get(e.ctx, e.id, tid, svcdoc.KeyQuery{})
 	require.NoError(t, err)
 	assert.Equal(t, 2, view.Version.VersionNo, "a repeated completion records one version")
+	assert.Zero(t, triggerLog.count(), "the stage trigger check failed: %v", triggerLog.errors)
+	var versionIDs []string
+	versionRows, err := admin(t).Query(ctx, `SELECT id::text FROM kti_version WHERE tender_id = $1 ORDER BY version_no`, tid)
+	require.NoError(t, err)
+	for versionRows.Next() {
+		var id string
+		require.NoError(t, versionRows.Scan(&id))
+		versionIDs = append(versionIDs, id)
+	}
+	versionRows.Close()
+	require.Len(t, versionIDs, 2)
+	assert.ElementsMatch(t, []triggerNotice{{"prequalification", "key_field", versionIDs[0]}, {"prequalification", "key_field", versionIDs[1]}},
+		triggerNotices(t, tid), "each version whose found field meets the trigger gives one notice; a field with no supporting evidence meets none (§7.1.34)")
 	bond, _ = view.Info.Field("bid_bond")
 	assert.Equal(t, documents.Verified, bond.Verification, "an unchanged extract keeps its verification")
 	closing, _ := view.Info.Field("closing_date")

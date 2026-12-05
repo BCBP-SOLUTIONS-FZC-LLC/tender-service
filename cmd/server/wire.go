@@ -149,7 +149,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Entitlements: extraction.Entitlements(cfg, cache, m), Grants: grants, Profiles: profiles, Sealer: svcseal.NewSealer(crypto, stamps),
 		Crypto:   crypto,
 		Evidence: log, Outbox: postgres.NewOutbox(), Writes: writes, Lease: cfg.Process.SealingRequestDeadline,
-	})
+	}).WithStageTriggers(stageTriggers)
 	sealed, err := storage.Sealed(ctx, cfg)
 	if err != nil {
 		return httpadapter.Routes{}, err

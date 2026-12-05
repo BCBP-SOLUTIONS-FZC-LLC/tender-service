@@ -136,7 +136,7 @@ func (e *Execution) ListLiveInstances(ctx context.Context, tenantID uuid.UUID) (
 			Timeout: e.read, Retries: 1, Response: &page,
 		})
 		if err != nil {
-			return nil, classify(err)
+			return nil, e.classify(err)
 		}
 		for _, it := range page.Items {
 			if !lifecycle.InstanceStatus(it.Status).Ended() {
