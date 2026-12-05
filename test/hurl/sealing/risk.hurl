@@ -1,6 +1,6 @@
 # Risk Profile. A version is computed from Key Tender Information, which only
-# an extraction completion writes; the blackbox stack runs no extraction, so the
-# routes answer a Tender with no profile and no key information.
+# an extraction completion writes: first the refusals of a Tender with no key
+# information, then the version an ExtractionCompleted event leads to.
 #
 # GET  /api/v1/tenders/{tender_id}/risk-profile
 # GET  /api/v1/tenders/{tender_id}/risk-profile/versions
@@ -89,7 +89,19 @@ HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
 
-# The recompute takes no body; the route reads one, so it asks for the JSON media type.
+# api/openapi.yaml declares no request body and no 415 for the recompute, yet
+# the handler reads a JSON body: a recompute without a media type is refused.
+# Recorded as a code and contract mismatch; the assertion pins today's answer.
+POST {{base_url}}/api/v1/tenders/{{tender_id}}/risk-profile/recompute
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{auth_time}}
+Idempotency-Key: {{newUuid}}
+HTTP 415
+[Asserts]
+jsonpath "$.errorCode" == "UNSUPPORTED_MEDIA_TYPE"
+
 POST {{base_url}}/api/v1/tenders/{{tender_id}}/risk-profile/recompute
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
@@ -143,3 +155,92 @@ Idempotency-Key: {{newUuid}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
+
+# An extraction completion gives the Tender Key Tender Information with both
+# risk fields found (test/stubs/llm-generation/sealing-risk.json); the worker
+# records it, and a recompute computes version 1. The artefact version id is
+# the Tender id, unique per run. The Tender is not in assessment, so only a
+# person's recompute computes a version.
+POST {{floci_url}}/000000000000/llm-generation-tender-q
+[FormParams]
+Action: SendMessage
+MessageBody: {"id":"{{newUuid}}","type":"ExtractionCompleted","source":"llm-generation","specversion":"1.0","tenant_id":"{{tenant}}","time":"{{auth_time}}","data":{"tender_id":"{{tender_id}}","artefact_id":"0198c0a2-0000-7000-8000-00000000ab07","artefact_version_id":"{{tender_id}}","generation_id":"0198c0a2-0000-7000-8000-00000000ab08","schema_version":"v7","evidence_tier":"B","recipients":[]}}
+HTTP 200
+
+GET {{base_url}}/api/v1/tenders/{{tender_id}}/key-information
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{auth_time}}
+[Options]
+retry: 30
+retry-interval: 1000
+HTTP 200
+[Asserts]
+jsonpath "$.fields[?(@.field_key == 'payment_days')].outcome" == "found"
+
+POST {{base_url}}/api/v1/tenders/{{tender_id}}/risk-profile/recompute
+x-tenant-id: {{tenant}}
+x-user-id: {{bd_user}}
+x-departments: {{dept_bd}}:preparator
+x-auth-time: {{auth_time}}
+Idempotency-Key: {{newUuid}}
+Content-Type: application/json
+HTTP 200
+[Asserts]
+jsonpath "$.recomputed" == true
+jsonpath "$.risk_profile.version_no" == 1
+jsonpath "$.risk_profile.rule_version" == "r1"
+jsonpath "$.risk_profile.factors" count == 2
+[Captures]
+risk_version: jsonpath "$.risk_profile.version_no"
+
+# The inputs did not change, so a second recompute answers the same version.
+POST {{base_url}}/api/v1/tenders/{{tender_id}}/risk-profile/recompute
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{auth_time}}
+Idempotency-Key: {{newUuid}}
+Content-Type: application/json
+HTTP 200
+[Asserts]
+jsonpath "$.recomputed" == false
+jsonpath "$.risk_profile.version_no" == {{risk_version}}
+
+GET {{base_url}}/api/v1/tenders/{{tender_id}}/risk-profile
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{auth_time}}
+HTTP 200
+[Asserts]
+jsonpath "$.version_no" == {{risk_version}}
+
+GET {{base_url}}/api/v1/tenders/{{tender_id}}/risk-profile?version={{risk_version}}
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{auth_time}}
+HTTP 200
+
+GET {{base_url}}/api/v1/tenders/{{tender_id}}/risk-profile/versions
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{auth_time}}
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 1
+
+# A person without the Tender/BD role or Tender Admin may not ask.
+POST {{base_url}}/api/v1/tenders/{{tender_id}}/risk-profile/recompute
+x-tenant-id: {{tenant}}
+x-user-id: {{plain_user}}
+x-tenant-roles: tenant_admin
+x-auth-time: {{auth_time}}
+Idempotency-Key: {{newUuid}}
+Content-Type: application/json
+HTTP 403
+[Asserts]
+jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"

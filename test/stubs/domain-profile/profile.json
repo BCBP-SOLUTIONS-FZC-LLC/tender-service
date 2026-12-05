@@ -34,7 +34,8 @@
                 { "field_key": "closing_date", "group": "dates" },
                 { "field_key": "liquidated_damages", "group": "commercial" },
                 { "field_key": "payment_days", "group": "commercial" },
-                { "field_key": "warranty_months", "group": "commercial" }
+                { "field_key": "warranty_months", "group": "commercial" },
+                { "field_key": "bid_bond", "group": "returnables" }
               ]
             }
           },

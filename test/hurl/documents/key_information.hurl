@@ -313,8 +313,8 @@ HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
 
-# The returnables of the latest version: the profile's extraction schema has no
-# returnables group, so the list is empty and a mark names no returnable.
+# The returnables of the latest version: bid_bond is the profile schema's one
+# field of the returnables group, outstanding until someone marks it.
 GET {{base_url}}/api/v1/tenders/{{tender_id}}/returnables
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
@@ -323,7 +323,53 @@ x-auth-time: {{auth_time}}
 HTTP 200
 [Asserts]
 jsonpath "$.kti_version_no" == 2
-jsonpath "$.items" count == 0
+jsonpath "$.items" count == 1
+jsonpath "$.items[0].field_key" == "bid_bond"
+jsonpath "$.items[0].status" == "outstanding"
+jsonpath "$.outstanding_count" == 1
+[Captures]
+bond_revision: jsonpath "$.items[0].field_revision"
+
+PUT {{base_url}}/api/v1/tenders/{{tender_id}}/returnables/bid_bond/mark
+x-tenant-id: {{tenant}}
+x-user-id: {{bd_user}}
+x-departments: {{dept_bd}}:preparator
+x-auth-time: {{auth_time}}
+{"kti_version_no": 2, "field_revision": {{bond_revision}}, "status": "supplied"}
+HTTP 200
+[Asserts]
+jsonpath "$.field_key" == "bid_bond"
+jsonpath "$.status" == "supplied"
+jsonpath "$.marked_by" == "{{bd_user}}"
+
+# The revision moved, so a mark that names the old one is refused.
+PUT {{base_url}}/api/v1/tenders/{{tender_id}}/returnables/bid_bond/mark
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{auth_time}}
+{"kti_version_no": 2, "field_revision": {{bond_revision}}, "status": "outstanding"}
+HTTP 409
+[Asserts]
+jsonpath "$.errorCode" == "KEY_FIELD_REVISION_CONFLICT"
+
+PUT {{base_url}}/api/v1/tenders/{{tender_id}}/returnables/bid_bond/mark
+x-tenant-id: {{tenant}}
+x-user-id: {{plain_user}}
+x-auth-time: {{auth_time}}
+{"kti_version_no": 2, "field_revision": 1, "status": "outstanding"}
+HTTP 403
+[Asserts]
+jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"
+
+GET {{base_url}}/api/v1/tenders/{{tender_id}}/returnables
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{auth_time}}
+HTTP 200
+[Asserts]
+jsonpath "$.items[0].status" == "supplied"
 jsonpath "$.outstanding_count" == 0
 
 GET {{base_url}}/api/v1/tenders/{{newUuid}}/returnables

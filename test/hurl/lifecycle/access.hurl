@@ -378,3 +378,46 @@ Idempotency-Key: {{newUuid}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "GRANT_NOT_FOUND"
+
+# The ACL lists the view grant on this Tender alone, through a mapping this
+# file adds to WireMock and removes after the revoke.
+POST {{wiremock_url}}/__admin/mappings
+{
+  "priority": 1,
+  "request": { "method": "GET", "urlPath": "/tender-acl/api/v1/tenants/{{tenant}}/tenders/{{tender_id}}/acl" },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": {
+      "entries": [ {
+        "user_id": "{{grant_view_user}}", "access_level": "view", "expires_at": null, "reason": "reads the offer",
+        "granted_by": "{{admin_user}}", "created_at": "2026-01-01T00:00:00Z", "record_version": 3
+      } ],
+      "has_more": false
+    }
+  }
+}
+HTTP 201
+[Captures]
+grant_mapping: jsonpath "$.id"
+
+GET {{base_url}}/api/v1/tenders/{{tender_id}}/access-grants
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{auth_time}}
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 1
+jsonpath "$.items[0].user_id" == "{{grant_view_user}}"
+
+DELETE {{base_url}}/api/v1/tenders/{{tender_id}}/access-grants/{{grant_view_user}}
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{auth_time}}
+Idempotency-Key: {{newUuid}}
+HTTP 204
+
+DELETE {{wiremock_url}}/__admin/mappings/{{grant_mapping}}
+HTTP 200

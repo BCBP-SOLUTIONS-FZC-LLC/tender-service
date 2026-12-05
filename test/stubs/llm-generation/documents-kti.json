@@ -23,7 +23,12 @@
               "extracts": [ { "extract_id": "l1", "text": "0.1% per day" } ],
               "interpretation": { "value": "0.1%" }
             },
-            "payment_days": { "gap_reason": "no_support" }
+            "payment_days": { "gap_reason": "no_support" },
+            "bid_bond": {
+              "outcome": "found",
+              "extracts": [ { "extract_id": "b1", "text": "a bid bond of 2% of the price" } ],
+              "interpretation": { "value": "2%" }
+            }
           }
         }
       }
