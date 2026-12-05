@@ -1,5 +1,5 @@
 # Reusable workflow — quality gate (LLD §17.5).
-# fmt · tidy · vet · lint · platform-library guards · actionlint · sqlc ·
+# fmt · tidy · vet · lint · platform-library guards · test-rule, go.mod and doc-heading guards · actionlint · sqlc ·
 # vuln-check · Dockerfile pins · alert rules (promtool) · metrics lint · Helm
 # (lint + template + kubeconform) · event schema validation.
 # Called by ci.yml and release.yml. Gates push and release.
@@ -121,6 +121,16 @@ jobs:
 
       - name: Metric construction and naming
         run: bash .github/scripts/check-metric-naming.sh
+
+      # The standing test rules and repository conventions, as scans.
+      - name: Test rules (determinism and file layout)
+        run: bash .github/scripts/check-test-rules.sh
+
+      - name: No replace directive in go.mod
+        run: bash .github/scripts/check-go-mod.sh
+
+      - name: Doc headings are noun phrases
+        run: bash .github/scripts/check-doc-headings.sh
 
       - name: Lint GitHub Actions workflows
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12

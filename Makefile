@@ -43,12 +43,13 @@ help:
 	@echo "make arch-lint         enforce .go-arch-lint.yml (layering and module boundaries)"
 	@echo "make sqlc | sqlc-check generate the query code | fail when it is stale"
 	@echo "make mocks | generate  generate the port mocks | sqlc and mocks together"
-	@echo "make platform-guards   the platform-library guard scans CI runs"
+	@echo "make platform-guards   the guard scans CI runs: platform libraries, test rules, go.mod, doc headings"
 	@echo "make lint-workflows    actionlint over .github/workflows"
 	@echo "make test              unit, postgres and integration tiers"
 	@echo "make test-unit         unit tests only (no Docker)"
 	@echo "make test-postgres     schema, row-level security, trigger and repository tests, and the server wiring test (Docker)"
 	@echo "make test-integration  cross-layer tests against containers (Docker)"
+	@echo "make test-stable       repeat the test packages changed since origin/main five times with -race (Docker)"
 	@echo "make test-e2e          end-to-end tests (Docker; no suite yet)"
 	@echo "make test-ci           every tier with -race and merged coverage"
 	@echo "make cover-check-pkg   fail when a package is below $(COVERAGE_THRESHOLD)% (after test-ci)"
@@ -158,6 +159,9 @@ platform-guards:
 	@bash .github/scripts/check-forbidden-events-bypass.sh
 	@bash .github/scripts/check-outbox-access.sh
 	@bash .github/scripts/check-metric-naming.sh
+	@bash .github/scripts/check-test-rules.sh
+	@bash .github/scripts/check-go-mod.sh
+	@bash .github/scripts/check-doc-headings.sh
 
 .PHONY: lint-workflows
 lint-workflows:
@@ -189,6 +193,10 @@ test-postgres:
 .PHONY: test-integration
 test-integration:
 	$(GO) test $(TEST_INT_PKGS) -tags=integration -count=1 -timeout 600s
+
+.PHONY: test-stable
+test-stable:
+	@TEST_POSTGRES_PARALLEL=$(TEST_POSTGRES_PARALLEL) STABLE_TAGS=$(ALL_TEST_TAGS) bash .github/scripts/test-stable.sh
 
 .PHONY: test-e2e
 test-e2e:
@@ -328,4 +336,4 @@ ci: tidy fmt-check vet lint arch-lint platform-guards sqlc-check mocks-check tes
 # Every CI check that needs no AWS access, run before a push so CI does not
 # fail on something a local run would have caught.
 .PHONY: ci-local
-ci-local: mod-verify lint-workflows vuln-check ci metrics-lint helm-check schema-validate image-scan image-smoke
+ci-local: mod-verify lint-workflows vuln-check ci test-stable metrics-lint helm-check schema-validate image-scan image-smoke

@@ -228,6 +228,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 | Integration | `make test-integration` | Docker |
 | End to end | `make test-e2e` | Docker. No suite exists yet, so the target reports that and exits 0 |
 | All tiers with race and coverage | `make test-ci` | Docker |
+| Changed test packages, five repeats with race | `make test-stable` | Docker; compares with `origin/main` |
 
 - Unit tests sit beside the code. The database tests are in `test/postgres` with the `integration` tag.
 - The integration and end-to-end suites have no tests yet.
@@ -239,8 +240,8 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 
 | Job | Runs |
 | :--- | :--- |
-| Validate / Test | Every test tier with the race detector, merged coverage, the per-package and total coverage gates, the end-to-end tier, the architecture lint |
-| Validate / Quality | Format, tidy, vet, lint, the platform guards, actionlint, sqlc drift, `govulncheck`, Dockerfile pins, alert rules, metrics lint, Helm, design sync, event schema validation |
+| Validate / Test | Every test tier with the race detector, merged coverage, the per-package and total coverage gates, the stability repeat of the changed test packages, the end-to-end tier, the architecture lint |
+| Validate / Quality | Format, tidy, vet, lint, the platform guards, the test-rule, `go.mod` and doc-heading guards, actionlint, sqlc drift, `govulncheck`, Dockerfile pins, alert rules, metrics lint, Helm, design sync, event schema validation |
 | Build image | Hadolint, then the image build into the cache |
 | Trivy | The image scan, with SARIF upload |
 | Push | On `main` only: push, sign, SBOM and provenance |

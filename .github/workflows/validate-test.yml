@@ -1,7 +1,8 @@
 # Reusable workflow — test gate (LLD §17.5 rule 1, §18.13).
 # Every test tier with the race detector and merged coverage (make test-ci),
-# the per-package coverage gate (make cover-check-pkg), the end-to-end tier and
-# the architecture lint. The postgres, integration and e2e tiers start
+# the per-package coverage gate (make cover-check-pkg), the stability repeat of
+# the changed test packages (make test-stable), the end-to-end tier and the
+# architecture lint. The postgres, integration and e2e tiers start
 # containers through testcontainers, so this job needs Docker (present on
 # ubuntu-latest). Called by ci.yml and release.yml; gates trivy and push.
 name: Validate / Test
@@ -34,6 +35,8 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
           token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
+          # The full history lets make test-stable compare the branch with origin/main.
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v7.0.0
@@ -69,6 +72,14 @@ jobs:
         env:
           TESTCONTAINERS_RYUK_DISABLED: 'true'
         run: make test-ci TEST_POSTGRES_PARALLEL=2
+
+      # The packages whose test files differ from origin/main run five times
+      # with -race, so a flaky new or changed test fails before it merges. A
+      # run with no changed test file is a no-op.
+      - name: Tests — changed packages repeated (stability)
+        env:
+          TESTCONTAINERS_RYUK_DISABLED: 'true'
+        run: make test-stable TEST_POSTGRES_PARALLEL=2
 
       # Every package under internal/ except generated query code must reach
       # the threshold (LLD §18.13). Do not lower it.

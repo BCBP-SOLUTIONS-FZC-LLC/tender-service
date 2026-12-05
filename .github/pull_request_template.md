@@ -30,7 +30,7 @@ The change, and the LLD section it implements (`docs/lld/tender_service.md` §..
 ### Code quality
 
 - [ ] `make check` passes: format, vet, lint, architecture lint, sqlc drift and unit tests
-- [ ] The platform guards pass: `.github/scripts/check-database-access.sh`, `check-events-platform.sh`, `check-forbidden-events-bypass.sh`, `check-outbox-access.sh` and `check-metric-naming.sh`
+- [ ] The platform guards pass: `.github/scripts/check-database-access.sh`, `check-events-platform.sh`, `check-forbidden-events-bypass.sh`, `check-outbox-access.sh`, `check-metric-naming.sh`, `check-test-rules.sh`, `check-go-mod.sh` and `check-doc-headings.sh` (`make platform-guards`)
 - [ ] A module reaches another module only through its `port` package (`make arch-lint`)
 - [ ] No debug logging, commented-out code, secret or connection string
 

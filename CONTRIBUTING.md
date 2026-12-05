@@ -22,7 +22,7 @@ make dev-secrets # secret files under .secrets/
 make run         # migrate, then start the API
 ```
 
-The pre-commit hook runs `fmt-check`, `vet` and `lint`. The pre-push hook runs `test-unit` and `arch-lint`.
+The pre-commit hook runs `fmt-check`, `vet` and `lint`. The pre-push hook runs `platform-guards`, `test-unit` and `arch-lint`.
 
 ## Project layout
 
@@ -84,6 +84,8 @@ A CronJob is a row of the job table in `cmd/reconciler/main.go`, with its phase,
 - Database behaviour, row-level security and triggers are tested in `test/postgres` with the `integration` tag against PostgreSQL 18 (`make test-postgres`).
 - Every package under `internal/` holds 95% coverage, generated code and mocks excepted. `make test-ci` then `make cover-check-pkg` checks it. The threshold is not lowered.
 - A test runs clean under the race detector.
+- A test is deterministic: no `time.Sleep`, no `os.Setenv` (use `t.Setenv`), no fixed port, no assertion that compares the host clock with a time the database or another clock set, and no assertion that depends on map order. `check-test-rules.sh` scans for the first four.
+- A new or changed test passes five repeats with the race detector. `make test-stable` repeats the packages whose test files differ from `origin/main`; `make ci-local` and the test workflow run it.
 
 ## Linting
 
@@ -111,12 +113,17 @@ CI's quality job runs these scans directly. Each prints the file and line of a v
 | `.github/scripts/check-events-platform.sh` | `platform-events` in `internal/core`; the outbox or inbox package outside the shared PostgreSQL package, `cmd/worker` and `cmd/reconciler` |
 | `.github/scripts/check-outbox-access.sh` | SQL that writes `outbox_events` or `outbox_dead_letters` |
 | `.github/scripts/check-metric-naming.sh` | `prometheus.New*` outside the metrics adapter; service metric names, suffixes and labels outside LLD §13.1 |
+| `.github/scripts/check-test-rules.sh` | In a `*_test.go` file: `time.Sleep`; `os.Setenv`, `os.Unsetenv`, `os.Clearenv`; a fixed port in a listen or dial address; an assertion that compares a value with `time.Now()`, `time.Since` or `time.Until`; a test file with no source file of its name beside it, an `_internal_test.go` file, and a `test/postgres` or `test/integration` file not named `<module>_<source>_integration_test.go` after a source file |
+| `.github/scripts/check-go-mod.sh` | A `replace` directive in `go.mod` |
+| `.github/scripts/check-doc-headings.sh` | A heading under `docs/` that ends with `?` or starts with What, When, How, Who, Why or Which |
+
+`make platform-guards` runs all of them. Each script lists its limits in its header: the test-rule scan reads one line at a time, so a clock read stored in a variable and compared on a later line is not caught.
 
 Also forbidden, and caught by `.golangci.yml`, `.go-arch-lint.yml` or the quality job:
 
 - the `platform-audit` library, and any logger other than the platform one;
 - a session-level `SET app.tenant_id`;
-- a `replace` directive in `go.mod`;
+- in a test, `time.Sleep`, `os.Unsetenv`, `os.Clearenv` (`forbidigo`) and `os.Setenv` (`usetesting`);
 - a module importing another module's service or `sqlcgen` package;
 - an unpinned `FROM` in the Dockerfile.
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Local push gates: unit tests (no Docker) and the architecture lint.
+# Local push gates: the guard scans (platform libraries, test rules, go.mod, doc headings), unit tests (no Docker)
+# and the architecture lint. make test-stable (Docker) runs in make ci-local, not here.
 # Skip once with `git push --no-verify`. A push that only deletes remote refs
 # (git push origin --delete <branch>) uploads nothing and is skipped.
 set -euo pipefail
@@ -14,6 +15,9 @@ if [ "$pushes_commits" = "0" ]; then
   echo "[pre-push] only deleting remote refs — skipping"
   exit 0
 fi
+
+echo "[pre-push] running platform-guards..."
+make platform-guards
 
 echo "[pre-push] running test-unit..."
 make test-unit

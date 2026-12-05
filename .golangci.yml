@@ -17,6 +17,7 @@ linters:
     - revive
     - unconvert
     - unparam
+    - usetesting
 
   settings:
     revive:
@@ -43,6 +44,11 @@ linters:
           msg: "construct connections only through pgcommon.NewPool, never a bare pgx.Connect"
         - pattern: 'sql\.Open$'
           msg: "this service uses pgx through pgcommon, not database/sql"
+        # Test rules: the exclusions below apply these two patterns to _test.go files only.
+        - pattern: 'time\.Sleep$'
+          msg: "time.Sleep waits on the clock; in a test wait on a channel, a hook in a fake or a bounded poll"
+        - pattern: 'os\.(Unsetenv|Clearenv)$'
+          msg: "in a test set the environment with t.Setenv, which restores it"
 
     # LLD §17.1 rule 1: every event, envelope and dedup goes through
     # platform-events, and the service imports no SNS or SQS client of the AWS
@@ -82,7 +88,14 @@ linters:
           - revive
           - unparam
           - noctx
-      # The database suite opens raw superuser connections to inspect the schema.
+      # The test patterns of forbidigo guard tests only; production code may sleep (the shutdown grace).
+      - path-except: '_test\.go$'
+        linters:
+          - forbidigo
+        text: 'in a test'
+      # The database suite opens raw superuser connections to inspect the schema, so the pool rules do not apply
+      # there; the test patterns still do.
       - path: '^test/postgres/'
         linters:
           - forbidigo
+        text: 'pgcommon|database/sql'
