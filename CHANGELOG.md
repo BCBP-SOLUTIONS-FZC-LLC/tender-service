@@ -6,6 +6,9 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- The service emits `peer_unmapped_errors_total`, `decrypt_failures_total` and `cache_requests_total`, and the worker's inbound consumers sample `platform_queue_depth` and `platform_dlq_depth`, so `TenderPeerIdentityRefused`, `TenderErasureKeyMissing`, `TenderDomainProfileDegraded`, `TenderInboundBacklog` and `TenderDeadLetters` have their series (LLD §11.1 rule 8, §13.4, §16.1.5). `TenderDeadLetterAging` still reads nothing: platform-events offers no read of a queue's oldest message age, and the service may not import the SQS client.
+- A peer refusal that no mapping covers answers `500 INTERNAL_ERROR` and is counted with the peer's `dependency` value and its code, else its status; a 401 counts whichever mapping follows it. The Workflow Engine adapter no longer turns an unmapped 4xx into `503 WORKFLOW_ENGINE_UNAVAILABLE`, and the tender ACL, token, ingestion, user profile, entitlements, domain profile, Org and Membership, Catalog and Definition adapters no longer answer an unmapped refusal as an outage or as a missing record (LLD §16.1.5 rules 4 and 5).
+- A failed decrypt or data key unwrap still answers `503 ENCRYPTION_UNAVAILABLE` and counts `engine_unavailable`, `key_missing` or `context_mismatch`, from the transit engine's error text (LLD §16.16 rule 5).
 - The runtime image is distroless `static-debian13`, which ships current `tzdata` and `ca-certificates`, so the Trivy gate passes; the stage that copied a newer CA bundle into the Debian 12 image is gone.
 - `make image`, `make image-scan` and `make image-smoke` build, scan and smoke-test the image as CI does, and `make ci-local` runs every CI check that needs no AWS access before a push. The smoke script runs under the macOS bash.
 
