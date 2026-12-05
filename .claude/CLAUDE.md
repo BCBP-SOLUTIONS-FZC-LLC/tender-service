@@ -2,7 +2,7 @@
 
 ## What This Repo Is
 
-`tender-service` is the Go service at the centre of the Tender subsystem. It holds the Tender lifecycle and its Stages, document custody and Key Tender Information, authoring and review, sealing and decisions, procurement registers and commercial records, and the evidence log that binds them. Its design is the Tender Service LLD, version 0.3, in `docs/lld/tender_service.md`. It is built in the release phases of LLD §1.3.
+`tender-service` is the Go service at the centre of the Tender subsystem. It holds the Tender lifecycle and its Stages, document custody and Key Tender Information, authoring and review, sealing and decisions, procurement registers and commercial records, and the evidence log that binds them. Its design is the Tender Service LLD in `docs/lld/tender_service.md`. It is built in the release phases of LLD §1.3.
 
 ## Getting Started
 

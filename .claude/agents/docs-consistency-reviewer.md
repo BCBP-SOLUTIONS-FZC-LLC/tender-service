@@ -11,7 +11,7 @@ Documents and what each must stay true about:
 - `ARCHITECTURE.md` and `docs/architecture/README.md`: the binaries and workloads, the modules, the layers, the boundaries, the phases and the shared packages
 - `CONTRIBUTING.md`: the setup, the extension guides, the testing requirements, the guardrails, the documentation checklist, the pull request checklist, branch and commit style
 - `VERSIONING.md` and `CHANGELOG.md`: an `Unreleased` entry for anything a caller or an operator can see
-- `docs/observability/metric-registry.md`: every metric the code emits, with its labels; `docs/observability/runbooks.md`: every alert of `deploy/helm/tender-service/files/tender_alerts.yaml` under its runbook anchor
+- `docs/observability/metric-registry.md`: every metric the code emits, with its labels; `docs/runbooks.md`: every alert of `deploy/helm/tender-service/files/tender_alerts.yaml` under its runbook anchor
 - `Makefile` help lines and `.env-example`
 - `.claude/CLAUDE.md` and `.claude/key-files.md`
 - `docs/lld/tender_service.md` is the published design and is never edited here; a mismatch between it and the code is a question for the design owners
