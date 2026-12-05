@@ -101,6 +101,11 @@ docs/lld/          the LLD
 docs/architecture/ workloads, modules and boundaries
 docs/observability/ metric registry and runbooks
 test/postgres/     database tests on PostgreSQL 18
+test/integration/  adapter tests against MinIO and Valkey
+test/e2e/          end-to-end flows over the built binaries
+test/hurl/         Hurl suite against the blackbox stack
+test/stubs/        WireMock mappings of the peers
+test/schemathesis/ Schemathesis run script, hooks and baseline
 ```
 
 ## Architecture
@@ -226,14 +231,16 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 | Unit | `make test-unit` | Nothing |
 | Database | `make test-postgres` | Docker; PostgreSQL 18 through testcontainers |
 | Integration | `make test-integration` | Docker |
-| End to end | `make test-e2e` | Docker. No suite exists yet, so the target reports that and exits 0 |
+| End to end | `make test-e2e` | Docker |
 | All tiers with race and coverage | `make test-ci` | Docker |
 | Changed test packages, five repeats with race | `make test-stable` | Docker; compares with `origin/main` |
-| Blackbox HTTP suite | `make hurl` | Docker and [Hurl](https://hurl.dev): `brew install hurl`, or a release binary from the Hurl GitHub releases |
+| Blackbox HTTP suite | `make hurl` | Docker and [Hurl](https://hurl.dev) 8: `brew install hurl`, or a release binary from the Hurl GitHub releases |
+| Contract fuzzing | `make schemathesis` | Docker and [uv](https://docs.astral.sh/uv/) (`brew install uv`); runs Schemathesis 4.33.2 through `uvx` |
 
 - Unit tests sit beside the code. The database tests are in `test/postgres` with the `integration` tag.
+- The end-to-end suite in `test/e2e` (tag `e2e`) builds the server, worker, reconciler and migrate binaries, runs them as child processes against PostgreSQL, Valkey, MinIO, OpenBao, Floci and the timestamp server in containers, and answers for every peer with in-test fakes. It walks one flow per module and one Tender from creation to Won, then purge and restore.
 - `make blackbox` starts the blackbox stack: the compose dependencies under their own project and ports (`docker-compose.blackbox.yml`), WireMock answering for every peer from `test/stubs/<peer>/`, and the server and worker binaries at `BLACKBOX_URL` (default `http://localhost:28080`). It stays up until `make blackbox-down`. `make hurl` starts it when it is down, runs `test/hurl` and writes a JUnit report to `build/hurl/`. `make hurl-coverage` counts the deployed operations the suite calls.
-- The integration and end-to-end suites have no tests yet.
+- `make schemathesis` runs the examples, coverage, fuzzing and stateful phases over the deployed operations of `api/openapi.yaml` against the same stack, with the seed, one worker and the expected statuses of `schemathesis.toml`, and writes a JUnit report to `build/schemathesis/`. `test/schemathesis/baseline.json` holds the failures recorded as findings, each with its reason; any other failure fails the run.
 - Every package under `internal/` must reach 95% coverage, generated code excepted (`make cover-check-pkg`).
 
 ## CI
@@ -242,7 +249,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 
 | Job | Runs |
 | :--- | :--- |
-| Validate / Test | Every test tier with the race detector, merged coverage, the per-package and total coverage gates, the stability repeat of the changed test packages, the end-to-end tier, the architecture lint |
+| Validate / Test | Every test tier with the race detector, merged coverage, the per-package and total coverage gates, the stability repeat of the changed test packages, the end-to-end tier, the architecture lint; a blackbox job runs Hurl and Schemathesis against `make blackbox` |
 | Validate / Quality | Format, tidy, vet, lint, the platform guards, the test-rule, `go.mod` and doc-heading guards, actionlint, sqlc drift, `govulncheck`, Dockerfile pins, alert rules, metrics lint, Helm, design sync, event schema validation |
 | Build image | Hadolint, then the image build into the cache |
 | Trivy | The image scan, with SARIF upload |
