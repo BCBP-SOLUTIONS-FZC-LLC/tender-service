@@ -18,7 +18,7 @@ export DOCKER_HOST ?= $(DOCKER_SOCKET)
 # Test tiers. Unit tests sit beside the code and need no tag or Docker. The
 # postgres and integration tiers use the integration tag and testcontainers
 # (PostgreSQL 18); the e2e tier uses the e2e tag.
-TEST_POSTGRES_PKGS := ./test/postgres/...
+TEST_POSTGRES_PKGS := ./test/postgres/... ./cmd/server/...
 TEST_INT_PKGS      := ./test/integration/...
 TEST_E2E_PKGS      := ./test/e2e/...
 TEST_POSTGRES_PARALLEL ?= 4
@@ -45,7 +45,7 @@ help:
 	@echo "make lint-workflows    actionlint over .github/workflows"
 	@echo "make test              unit, postgres and integration tiers"
 	@echo "make test-unit         unit tests only (no Docker)"
-	@echo "make test-postgres     schema, row-level security, trigger and repository tests (Docker)"
+	@echo "make test-postgres     schema, row-level security, trigger and repository tests, and the server wiring test (Docker)"
 	@echo "make test-integration  cross-layer tests against containers (Docker)"
 	@echo "make test-e2e          end-to-end tests (Docker)"
 	@echo "make test-ci           every tier with -race and merged coverage"
