@@ -6,6 +6,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- The service emits `chain_append_refusals_total`, `security_events_total` (`tenancy_violation`, `caller_not_admitted`, `fresh_auth_refused`), `approval_stage_duration_seconds` (`step_read`, `checks`, `data_key`, `object_put`, `completion`, `total`), `automation_runs_quiet` (pushed by `authoring_runs`), and, from the worker pods, `failed_operations` and `terminal_failure_oldest_age_seconds`, so `TenderChainAppendRefused`, `TenderCrossTenantViolation`, `TenderGatewayMarkingMissing`, `TenderApprovalLatency`, `TenderGenerationSilent` and `TenderTerminalFailuresOpen` have their series (LLD §13.4).
+- The metric registry has a Built column (`yes`, `phase 2`, `phase 3`, `not built`) that `make metrics-lint` checks against the collectors in the source, and the README and observability guide no longer say the metrics adapter is not built.
 - Recording a contract execution moves the live `post_bid_award` Stage from Awarded or In progress to Contracted with `StageMoved` cause `contract_executed`, so the Stage completes when its instance finishes (LLD §7.1.12 step 7, §7.1.25 step 3).
 - Replaying a `document_encryption` terminal failure resets the version's attempt count and next attempt time, and replaying an `archive_expansion` failure returns the archive to Received with its expansion pending, instead of answering `REPLAY_NOT_SUPPORTED` (LLD §7.1.30 step 4, §7.2.19 step 9).
 - The pruning job deletes only `chain_verification` integrity checks older than 13 months; a `tenant_checkpoint` row stays for the life of the tenant (LLD §15.2, §19.1).

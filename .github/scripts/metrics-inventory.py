@@ -14,15 +14,19 @@ Usage:
       writes the Markdown inventory to stdout
   metrics-inventory.py <registry.json> <scrape.txt|-> <gincommon-version> --check <metric-registry.md>
       fails when an emitted Tier 3 metric, or one of its labels, is missing from the registry document
-      (the planned metrics of LLD §13.4 and §13.5), and lists the planned metrics not emitted yet
+      (the planned metrics of LLD §13.4 and §13.5), when a row's Built column disagrees with the collectors
+      named in the Go source under internal/ and cmd/, and lists the planned metrics not emitted yet
 
 .github/scripts/metricslint.sh runs the check after its scrape.
 """
 import json
+import pathlib
 import re
 import sys
 
 LIBRARIES = ("platform-gincommon", "platform-events", "platform-pgcommon")
+BUILT_VALUES = ("yes", "phase 2", "phase 3", "not built")
+SOURCE_DIRS = ("internal", "cmd")
 IGNORED_LABELS = {"domain", "service", "environment", "le", "quantile"}
 SERVICE_PREFIX = "tender_management_tender_service_"
 
@@ -100,8 +104,9 @@ def documented(doc_path):
     """Return {short name: set(label names)} from the Tier 3 tables of the registry document.
 
     A row names its metric as `..._<short>` in the first cell and its label names, each in backticks,
-    in the third cell (Metric | Type | Labels | Values | ...)."""
+    in the third cell (Metric | Type | Labels | Values | ...). Its last cell is the Built value."""
     rows = {}
+    built = {}
     for line in open(doc_path, encoding="utf-8"):
         if not line.startswith("| `..._"):
             continue
@@ -111,12 +116,34 @@ def documented(doc_path):
         if len(cells) > 2:
             labels = set(re.findall(r"`([^`]+)`", cells[2]))
         rows[short] = labels
-    return rows
+        built[short] = cells[-1]
+    return rows, built
+
+
+def source_metrics():
+    """Return the short names of the service metrics the Go source names in a string literal."""
+    names = set()
+    for root in SOURCE_DIRS:
+        for path in pathlib.Path(root).rglob("*.go"):
+            if path.name.endswith("_test.go"):
+                continue
+            for name in re.findall(r'"(' + SERVICE_PREFIX + r'[a-z0-9_]+)"', path.read_text(encoding="utf-8")):
+                names.add(name[len(SERVICE_PREFIX):])
+    return names
 
 
 def check(scrape, doc_path):
-    planned = documented(doc_path)
+    planned, built = documented(doc_path)
     errors = []
+    in_source = source_metrics()
+    for short in sorted(planned):
+        status = built[short]
+        if status not in BUILT_VALUES:
+            errors.append(f"{SERVICE_PREFIX}{short} has Built value '{status}', not one of {', '.join(BUILT_VALUES)}")
+        elif status == "yes" and short not in in_source:
+            errors.append(f"{SERVICE_PREFIX}{short} is marked built in {doc_path} but no collector in the source names it")
+        elif status != "yes" and short in in_source:
+            errors.append(f"{SERVICE_PREFIX}{short} is marked '{status}' in {doc_path} but a collector in the source names it")
     emitted = sorted(n for n in scrape if n.startswith(SERVICE_PREFIX))
     for name in emitted:
         short = name[len(SERVICE_PREFIX):]

@@ -2,7 +2,9 @@
 
 This registry lists every metric the Tender Service emits or will emit. The service metrics come from LLD §13.4 and §13.5. The platform metrics come from the Platform Observability Registry of `platform-gincommon` v2.8.0, the version `go.mod` pins.
 
-The metrics adapter `internal/adapter/outbound/metrics` is not built yet, so the service emits only the platform metrics of the libraries it already runs. Once the adapter exists, `make metrics-lint` fails when a scraped service metric, or one of its labels, is missing from the Tier 3 tables below (`.github/scripts/metrics-inventory.py --check`).
+The metrics adapter `internal/adapter/outbound/metrics` is built and registers the service collectors that carry `yes` in the Built column of the Tier 3 tables below. A row marked `phase 2` or `phase 3` belongs to a release phase that is not deployed, and a row marked `not built` is phase 1 behaviour whose collector is still to write. `make metrics-lint` fails when a scraped service metric, or one of its labels, is missing from the tables, and when a row's Built value disagrees with the collectors in the source (`.github/scripts/metrics-inventory.py --check`).
+
+Two rows emit a subset of their values. `..._security_events_total` emits `tenancy_violation` for a path tenant that differs from the header, `caller_not_admitted` and `fresh_auth_refused`. `..._approval_stage_duration_seconds` emits the stages `step_read`, `checks`, `data_key`, `object_put`, `completion` and `total`.
 
 ## Identity labels
 
@@ -114,128 +116,128 @@ Source: LLD §13.4.
 
 ### Lifecycle
 
-| Metric | Type | Labels | Values | Why it matters |
-| :--- | :--- | :--- | :--- | :--- |
-| `..._stage_engine_calls_total` | counter | `call`, `result` | `call`: `start`, `pause`, `resume`, `cancel`; `result`: `applied`, `retry`, `refused` | A rise of `retry` is an engine outage seen from the Stage retry job |
-| `..._tender_moves_total` | counter | `to_state` | `to_state`: the states of §2.1 | Lapse, withdrawal and rejection rates as a product health signal |
-| `..._handovers_total` | counter | `result` | `result`: `received`, `duplicate`, `held`, `matched`, `rejected`, `expired`, `refused` | The mail intake path works or stalls |
-| `..._failed_operations` | gauge | `operation` | `operation`: the vocabulary of §9.7 rule 3 | Open terminal-failure records (Tender HLD §16.3) |
-| `..._terminal_failure_oldest_age_seconds` | gauge | `operation` | - | Drives `TenderTerminalFailuresOpen` |
+| Metric | Type | Labels | Values | Why it matters | Built |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `..._stage_engine_calls_total` | counter | `call`, `result` | `call`: `start`, `pause`, `resume`, `cancel`; `result`: `applied`, `retry`, `refused` | A rise of `retry` is an engine outage seen from the Stage retry job | yes |
+| `..._tender_moves_total` | counter | `to_state` | `to_state`: the states of §2.1 | Lapse, withdrawal and rejection rates as a product health signal | yes |
+| `..._handovers_total` | counter | `result` | `result`: `received`, `duplicate`, `held`, `matched`, `rejected`, `expired`, `refused` | The mail intake path works or stalls | phase 3 |
+| `..._failed_operations` | gauge | `operation` | `operation`: the vocabulary of §9.7 rule 3 | Open terminal-failure records (Tender HLD §16.3) | yes |
+| `..._terminal_failure_oldest_age_seconds` | gauge | `operation` | - | Drives `TenderTerminalFailuresOpen` | yes |
 
 ### Documents
 
-| Metric | Type | Labels | Values | Why it matters |
-| :--- | :--- | :--- | :--- | :--- |
-| `..._document_recorded_seconds` | histogram, bucket at 120 | none | - | SLI of the document objective: from the version's receipt to the commit that enqueues `TenderDocumentVersionReceived`. Archive entries are excluded and counted on `..._archive_expansions_total` |
-| `..._archive_expansions_total` | counter | `result` | `result`: `done` and each quarantine reason of §12.12 | Archive bombs and malformed archives by reason |
-| `..._ingestion_retries_total` | counter | `outcome` | `outcome`: `success`, `failure`, `error` | A slow document against one retried into the ground (Tender HLD §9.3) |
-| `..._extraction_calls_total` | counter | `result` | `result`: `accepted`, `retry`, `terminal`, `skipped` | The coalesced extraction calls (§7.2.18) |
-| `..._extraction_outcomes_total` | counter | `result` | `result`: `found`, `not_applicable`, `no_supporting_evidence` | A shift in `no_supporting_evidence` is the earliest sign of a parsing regression. The platform registry fixes `outcome` to `success`, `failure` and `error`, so this metric uses `result` where LLD §13.4 says `outcome` (TS-Q33) |
-| `..._staging_hash_mismatches_total` | counter | none | - | A staging object that differs from its declaration (§7.2.19 step 8) |
+| Metric | Type | Labels | Values | Why it matters | Built |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `..._document_recorded_seconds` | histogram, bucket at 120 | none | - | SLI of the document objective: from the version's receipt to the commit that enqueues `TenderDocumentVersionReceived`. Archive entries are excluded and counted on `..._archive_expansions_total` | yes |
+| `..._archive_expansions_total` | counter | `result` | `result`: `done` and each quarantine reason of §12.12 | Archive bombs and malformed archives by reason | yes |
+| `..._ingestion_retries_total` | counter | `outcome` | `outcome`: `success`, `failure`, `error` | A slow document against one retried into the ground (Tender HLD §9.3) | yes |
+| `..._extraction_calls_total` | counter | `result` | `result`: `accepted`, `retry`, `terminal`, `skipped` | The coalesced extraction calls (§7.2.18) | yes |
+| `..._extraction_outcomes_total` | counter | `result` | `result`: `found`, `not_applicable`, `no_supporting_evidence` | A shift in `no_supporting_evidence` is the earliest sign of a parsing regression. The platform registry fixes `outcome` to `success`, `failure` and `error`, so this metric uses `result` where LLD §13.4 says `outcome` (TS-Q33) | yes |
+| `..._staging_hash_mismatches_total` | counter | none | - | A staging object that differs from its declaration (§7.2.19 step 8) | yes |
 
 ### Authoring
 
-| Metric | Type | Labels | Values | Why it matters |
-| :--- | :--- | :--- | :--- | :--- |
-| `..._evidence_grade_total` | counter | `grade` | `grade`: the grades of §2.9 | A drift towards insufficient evidence is a retrieval regression no error rate shows |
-| `..._automation_runs_ended_total` | counter | `reason` | `reason`: the end reasons of §2.15 | Generation failures by cause |
-| `..._automation_runs_quiet` | gauge | none | - | Live runs with no event past the quiet bound; drives `TenderGenerationSilent` |
-| `..._authoring_reconcile_rows_total` | counter | `table`, `result` | `table`: `content_version`, `review_outcome`; `result`: `inserted`, `differs` | A row inserted from its entry breaches projection freshness. A differing row is a code defect |
-| `..._unresolved_gaps` | gauge | none | - | Fleet-wide count. Per-Tender counts come from the gap projection |
-| `..._gap_age_seconds` | histogram | none | - | Unresolved gaps at submission are a material fact about the offer (Tender HLD §6.5) |
-| `..._work_list_source_total` | counter | `source` | `source`: `cache`, `engine` | How often the work list reaches the Workflow Engine |
+| Metric | Type | Labels | Values | Why it matters | Built |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `..._evidence_grade_total` | counter | `grade` | `grade`: the grades of §2.9 | A drift towards insufficient evidence is a retrieval regression no error rate shows | not built |
+| `..._automation_runs_ended_total` | counter | `reason` | `reason`: the end reasons of §2.15 | Generation failures by cause | not built |
+| `..._automation_runs_quiet` | gauge | none | - | Live runs with no event past the quiet bound; drives `TenderGenerationSilent` | yes |
+| `..._authoring_reconcile_rows_total` | counter | `table`, `result` | `table`: `content_version`, `review_outcome`; `result`: `inserted`, `differs` | A row inserted from its entry breaches projection freshness. A differing row is a code defect | not built |
+| `..._unresolved_gaps` | gauge | none | - | Fleet-wide count. Per-Tender counts come from the gap projection | not built |
+| `..._gap_age_seconds` | histogram | none | - | Unresolved gaps at submission are a material fact about the offer (Tender HLD §6.5) | not built |
+| `..._work_list_source_total` | counter | `source` | `source`: `cache`, `engine` | How often the work list reaches the Workflow Engine | not built |
 
 ### Sealing
 
-| Metric | Type | Labels | Values | Why it matters |
-| :--- | :--- | :--- | :--- | :--- |
-| `..._approval_stage_duration_seconds` | histogram, bucket at 10 | `stage` | `stage`: `idempotency_insert`, `step_read`, `grant_read`, `checks`, `signature_read`, `signature_fetch`, `bytes_load`, `data_key`, `sign`, `timestamp`, `object_put`, `completion`, `read_back`, `transaction`, `total` | The 10 s budget and its parts (§7.4.13, §14.2) |
-| `..._seals_total` | counter | `kind`, `outcome` | `kind`: `artifact`, `decision`, `rejection`, `submission`; `outcome`: `success`, `failure`, `error` | Sealing volume and failures |
-| `..._approvals_total` | counter | `result` | `result`: `attached`, `unattached`, `failed` | Unattached approvals show completion races (§7.4.13) |
-| `..._approval_orphan_sealed_objects` | gauge, pushed by `durability_reconciler` only | `shard` | `shard`: 0 to 23 | Sealed objects under the sealed prefixes of the run's tenant shard older than 24 hours with no evidence entry (§7.4.14 rule 7). The count never reads idempotency rows |
-| `..._durability_mismatches` | gauge, pushed by `durability_reconciler` only | `check`, `shard` | `check`: `missing_object`, `lock_expired`, `checksum`, `no_entry`; `shard`: 0 to 23 | Mismatches the run found in its shard. The durability objective of Tender HLD §3.4 |
-| `..._decision_step_completions_total` | counter | `result` | `result`: `completed`, `retry`, `terminal` | Decision steps waiting on the engine |
+| Metric | Type | Labels | Values | Why it matters | Built |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `..._approval_stage_duration_seconds` | histogram, bucket at 10 | `stage` | `stage`: `idempotency_insert`, `step_read`, `grant_read`, `checks`, `signature_read`, `signature_fetch`, `bytes_load`, `data_key`, `sign`, `timestamp`, `object_put`, `completion`, `read_back`, `transaction`, `total` | The 10 s budget and its parts (§7.4.13, §14.2) | yes |
+| `..._seals_total` | counter | `kind`, `outcome` | `kind`: `artifact`, `decision`, `rejection`, `submission`; `outcome`: `success`, `failure`, `error` | Sealing volume and failures | not built |
+| `..._approvals_total` | counter | `result` | `result`: `attached`, `unattached`, `failed` | Unattached approvals show completion races (§7.4.13) | not built |
+| `..._approval_orphan_sealed_objects` | gauge, pushed by `durability_reconciler` only | `shard` | `shard`: 0 to 23 | Sealed objects under the sealed prefixes of the run's tenant shard older than 24 hours with no evidence entry (§7.4.14 rule 7). The count never reads idempotency rows | yes |
+| `..._durability_mismatches` | gauge, pushed by `durability_reconciler` only | `check`, `shard` | `check`: `missing_object`, `lock_expired`, `checksum`, `no_entry`; `shard`: 0 to 23 | Mismatches the run found in its shard. The durability objective of Tender HLD §3.4 | yes |
+| `..._decision_step_completions_total` | counter | `result` | `result`: `completed`, `retry`, `terminal` | Decision steps waiting on the engine | not built |
 
 ### Procurement and commercial records
 
-| Metric | Type | Labels | Values | Why it matters |
-| :--- | :--- | :--- | :--- | :--- |
-| `..._deadline_warning_lag_seconds` | histogram, bucket at 900 | `kind` | `kind`: the `deadline_kind` values of §6.2 | The deadline-warning objective (Tender HLD §3.4) |
-| `..._packages_closed_total` | counter | `result` | `result`: `offers_received`, `under_evaluation` | Closing at the offer due date |
-| `..._securities_expired_total` | counter | none | - | Securities that lapsed unseen |
+| Metric | Type | Labels | Values | Why it matters | Built |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `..._deadline_warning_lag_seconds` | histogram, bucket at 900 | `kind` | `kind`: the `deadline_kind` values of §6.2 | The deadline-warning objective (Tender HLD §3.4) | yes |
+| `..._packages_closed_total` | counter | `result` | `result`: `offers_received`, `under_evaluation` | Closing at the offer due date | phase 2 |
+| `..._securities_expired_total` | counter | none | - | Securities that lapsed unseen | phase 2 |
 
 ### Evidence
 
-| Metric | Type | Labels | Values | Why it matters |
-| :--- | :--- | :--- | :--- | :--- |
-| `..._evidence_appends_total` | counter | `chain` | `chain`: `tender`, `tenant` | Write volume per chain kind |
-| `..._chain_append_refusals_total` | counter | none | - | A refused append is a fault (§10.5 rule 7) |
-| `..._chain_verification_broken` | gauge, pushed by `chain_verification` and `chain_verification_full` only | `run` | `run`: `daily`, `full` | Chains the run found broken. The verification activity of Tender HLD §11.3; drives `TenderEvidenceChainBroken` |
-| `..._checkpoint_anchors_total` | counter | `outcome` | `outcome`: `success`, `error` | A failed anchor writes no row (§3.9) |
-| `..._idempotency_outcomes_total` | counter | `result` | `result`: `new`, `replay`, `in_flight`, `reused`, `takeover` | Client retry behaviour and lease takeovers |
-| `..._evidence_default_partition_rows` | gauge | none | - | Rows in the default partition of `evidence_log`; drives `TenderEvidenceDefaultPartitionUsed` (§15.3 `partition_maintenance`) |
+| Metric | Type | Labels | Values | Why it matters | Built |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `..._evidence_appends_total` | counter | `chain` | `chain`: `tender`, `tenant` | Write volume per chain kind | yes |
+| `..._chain_append_refusals_total` | counter | none | - | A refused append is a fault (§10.5 rule 7) | yes |
+| `..._chain_verification_broken` | gauge, pushed by `chain_verification` and `chain_verification_full` only | `run` | `run`: `daily`, `full` | Chains the run found broken. The verification activity of Tender HLD §11.3; drives `TenderEvidenceChainBroken` | yes |
+| `..._checkpoint_anchors_total` | counter | `outcome` | `outcome`: `success`, `error` | A failed anchor writes no row (§3.9) | yes |
+| `..._idempotency_outcomes_total` | counter | `result` | `result`: `new`, `replay`, `in_flight`, `reused`, `takeover` | Client retry behaviour and lease takeovers | yes |
+| `..._evidence_default_partition_rows` | gauge | none | - | Rows in the default partition of `evidence_log`; drives `TenderEvidenceDefaultPartitionUsed` (§15.3 `partition_maintenance`) | yes |
 
 ### Security
 
-| Metric | Type | Labels | Values | Why it matters |
-| :--- | :--- | :--- | :--- | :--- |
-| `..._security_events_total` | counter | `event` | `event`: the names of §12.16 rule 9 | The cross-tenant and identity alerts |
-| `..._decrypt_failures_total` | counter | `reason` | `reason`: `engine_unavailable`, `key_missing`, `context_mismatch` | A missing key is a page. A context mismatch is a defect |
-| `..._rate_limited_total` | counter | `limiter`, `scope` | `limiter`: `generation`, `extraction`, `upload_url`, `render`, `export_download`; `scope`: `tenant`, `user`, `export` | Limiter pressure per class (§14.5) |
+| Metric | Type | Labels | Values | Why it matters | Built |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `..._security_events_total` | counter | `event` | `event`: the names of §12.16 rule 9 | The cross-tenant and identity alerts | yes |
+| `..._decrypt_failures_total` | counter | `reason` | `reason`: `engine_unavailable`, `key_missing`, `context_mismatch` | A missing key is a page. A context mismatch is a defect | not built |
+| `..._rate_limited_total` | counter | `limiter`, `scope` | `limiter`: `generation`, `extraction`, `upload_url`, `render`, `export_download`; `scope`: `tenant`, `user`, `export` | Limiter pressure per class (§14.5) | not built |
 
 ### Peers
 
-| Metric | Type | Labels | Values | Why it matters |
-| :--- | :--- | :--- | :--- | :--- |
-| `..._peer_unmapped_errors_total` | counter | `dependency`, `code` | `code`: the peer's `errorCode`, else its HTTP status | A peer code no mapping covers (§16.1.5 rule 4) |
+| Metric | Type | Labels | Values | Why it matters | Built |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `..._peer_unmapped_errors_total` | counter | `dependency`, `code` | `code`: the peer's `errorCode`, else its HTTP status | A peer code no mapping covers (§16.1.5 rule 4) | not built |
 
 ### Cache
 
-| Metric | Type | Labels | Values | Why it matters |
-| :--- | :--- | :--- | :--- | :--- |
-| `..._cache_requests_total` | counter | `family`, `result` | `family`: `dashboard`, `profile`, `idempotency`, `entitlements`, `departments`, `principal`, `ratelimit`; `result`: `hit`, `miss`, `stale`, `error` | Cache effect and failure (§11.1 rule 8) |
+| Metric | Type | Labels | Values | Why it matters | Built |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `..._cache_requests_total` | counter | `family`, `result` | `family`: `dashboard`, `profile`, `idempotency`, `entitlements`, `departments`, `principal`, `ratelimit`; `result`: `hit`, `miss`, `stale`, `error` | Cache effect and failure (§11.1 rule 8) | not built |
 
 ### Profile
 
-| Metric | Type | Labels | Values | Why it matters |
-| :--- | :--- | :--- | :--- | :--- |
-| `..._profile_resolution_seconds` | histogram | `source` | `source`: `cache`, `origin` | Resolution sits on the generation path (Tender HLD §3.4) |
+| Metric | Type | Labels | Values | Why it matters | Built |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `..._profile_resolution_seconds` | histogram | `source` | `source`: `cache`, `origin` | Resolution sits on the generation path (Tender HLD §3.4) | not built |
 
 ### Consumers
 
-| Metric | Type | Labels | Values | Why it matters |
-| :--- | :--- | :--- | :--- | :--- |
-| `..._inbound_unmatched_total` | counter | `event_type` | `event_type`: the consumed types of §6.3.1 | An event that names no row (§10.6 rule 8) |
-| `..._dlq_oldest_age_seconds` | gauge | `queue` | `queue`: the eight queues of §6.3.1 | Age of the oldest message of the queue's dead-letter queue, read by the worker pods from the queue's `ApproximateAgeOfOldestMessage` attribute once a scrape interval; drives `TenderDeadLetterAging` |
-| `..._inbound_unknown_type_total` | counter | `queue`, `type` | `queue`: the eight queues of §6.3.1; `type`: the envelope type, at most 50 values per process (§13.1 label rule 4) | A type no row of §6.3.1 handles, claimed and acknowledged (§6.3.5) |
+| Metric | Type | Labels | Values | Why it matters | Built |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `..._inbound_unmatched_total` | counter | `event_type` | `event_type`: the consumed types of §6.3.1 | An event that names no row (§10.6 rule 8) | yes |
+| `..._dlq_oldest_age_seconds` | gauge | `queue` | `queue`: the eight queues of §6.3.1 | Age of the oldest message of the queue's dead-letter queue, read by the worker pods from the queue's `ApproximateAgeOfOldestMessage` attribute once a scrape interval; drives `TenderDeadLetterAging` | not built |
+| `..._inbound_unknown_type_total` | counter | `queue`, `type` | `queue`: the eight queues of §6.3.1; `type`: the envelope type, at most 50 values per process (§13.1 label rule 4) | A type no row of §6.3.1 handles, claimed and acknowledged (§6.3.5) | yes |
 
 ### Privacy
 
-| Metric | Type | Labels | Values | Why it matters |
-| :--- | :--- | :--- | :--- | :--- |
-| `..._erasure_oldest_pending_age_seconds` | gauge | none | - | Drives `TenderErasureRequestStuck` |
-| `..._departure_step_age_seconds` | gauge | `step` | `step`: `export_build`, `destruction` | Age of the oldest departure whose export build or destruction has not finished; drives `TenderDepartureStuck` |
-| `..._purge_oldest_due_age_seconds` | gauge | none | - | Age of the oldest Tender due for purge (§19.2 rule 9) |
-| `..._destroyed_keys_found_total` | counter | none | - | A destroyed key present again (§20.4 rule 6) |
+| Metric | Type | Labels | Values | Why it matters | Built |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `..._erasure_oldest_pending_age_seconds` | gauge | none | - | Drives `TenderErasureRequestStuck` | phase 2 |
+| `..._departure_step_age_seconds` | gauge | `step` | `step`: `export_build`, `destruction` | Age of the oldest departure whose export build or destruction has not finished; drives `TenderDepartureStuck` | phase 2 |
+| `..._purge_oldest_due_age_seconds` | gauge | none | - | Age of the oldest Tender due for purge (§19.2 rule 9) | yes |
+| `..._destroyed_keys_found_total` | counter | none | - | A destroyed key present again (§20.4 rule 6) | phase 2 |
 
 ### Recovery
 
-| Metric | Type | Labels | Values | Why it matters |
-| :--- | :--- | :--- | :--- | :--- |
-| `..._restore_hold` | gauge | none | - | 1 while `RESTORE_HOLD` is set |
+| Metric | Type | Labels | Values | Why it matters | Built |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `..._restore_hold` | gauge | none | - | 1 while `RESTORE_HOLD` is set | yes |
 
 ## Tier 3: workload metrics
 
 Source: LLD §13.5. A CronJob pushes these at the end of each run with `cronjob` set to its job name (§15.5). A loop of the worker exports them with `workload` set to its name.
 
-| Metric | Type | Labels | Values | Meaning |
-| :--- | :--- | :--- | :--- | :--- |
-| `..._job_last_success_timestamp_seconds` | gauge | `cronjob`, `workload` | - | Unix time of the last run that finished every item it claimed. A loop that never succeeded exports 0 |
-| `..._job_stale_after_seconds` | gauge | `cronjob`, `workload` | - | The workload's staleness threshold from §15.2 |
-| `..._job_interval_seconds` | gauge, CronJobs only | `cronjob` | - | The CronJob's schedule interval, pushed by every run |
-| `..._job_last_run_outcome` | gauge | `cronjob`, `workload`, `outcome` | `outcome`: `success`, `failure`, `error` | 1 for the outcome of the latest run, 0 for the others |
-| `..._job_last_run_items` | gauge | `cronjob`, `workload`, `result` | `result`: `done`, `skipped`, `retry`, `terminal` | Items of the latest run by result |
-| `..._job_last_run_duration_seconds` | gauge | `cronjob`, `workload` | - | Length of the latest run, against the CronJob's deadline |
-| `..._loop_last_tick_timestamp_seconds` | gauge, per worker pod | `workload` | - | Unix time of the loop's last tick. A stalled loop fails the pod's liveness probe |
-| `..._shard_last_success_timestamp_seconds` | gauge, `durability_reconciler` only | `cronjob`, `shard` | `shard`: 0 to 23 | Unix time of the last run that finished every item of that shard. Drives `TenderShardStale` |
-| `..._loop_backlog` | gauge, per worker pod | `workload` | - | 1 when the latest pass ended on its budget or batch limit with due items left. Drives `TenderLoopLagging` |
+| Metric | Type | Labels | Values | Meaning | Built |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `..._job_last_success_timestamp_seconds` | gauge | `cronjob`, `workload` | - | Unix time of the last run that finished every item it claimed. A loop that never succeeded exports 0 | yes |
+| `..._job_stale_after_seconds` | gauge | `cronjob`, `workload` | - | The workload's staleness threshold from §15.2 | yes |
+| `..._job_interval_seconds` | gauge, CronJobs only | `cronjob` | - | The CronJob's schedule interval, pushed by every run | yes |
+| `..._job_last_run_outcome` | gauge | `cronjob`, `workload`, `outcome` | `outcome`: `success`, `failure`, `error` | 1 for the outcome of the latest run, 0 for the others | yes |
+| `..._job_last_run_items` | gauge | `cronjob`, `workload`, `result` | `result`: `done`, `skipped`, `retry`, `terminal` | Items of the latest run by result | yes |
+| `..._job_last_run_duration_seconds` | gauge | `cronjob`, `workload` | - | Length of the latest run, against the CronJob's deadline | yes |
+| `..._loop_last_tick_timestamp_seconds` | gauge, per worker pod | `workload` | - | Unix time of the loop's last tick. A stalled loop fails the pod's liveness probe | yes |
+| `..._shard_last_success_timestamp_seconds` | gauge, `durability_reconciler` only | `cronjob`, `shard` | `shard`: 0 to 23 | Unix time of the last run that finished every item of that shard. Drives `TenderShardStale` | yes |
+| `..._loop_backlog` | gauge, per worker pod | `workload` | - | 1 when the latest pass ended on its budget or batch limit with due items left. Drives `TenderLoopLagging` | yes |
