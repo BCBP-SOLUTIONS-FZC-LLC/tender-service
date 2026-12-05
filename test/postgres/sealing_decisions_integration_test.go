@@ -529,7 +529,7 @@ func TestSealingStoreAnswersADeadConnection(t *testing.T) {
 		"SealedArtifacts":       func() error { _, err := store.SealedArtifacts(ctx, id, other, ids); return err },
 		"DocumentVersions":      func() error { _, err := store.DocumentVersions(ctx, id, other, ids); return err },
 		"DurableArtifacts":      func() error { _, err := store.DurableArtifacts(ctx, id, now, nil, 1); return err },
-		"ArtifactsDueForRehash": func() error { _, err := store.ArtifactsDueForRehash(ctx, id, nil, 1); return err },
+		"ArtifactsDueForRehash": func() error { _, err := store.ArtifactsDueForRehash(ctx, id, 0, nil, 1); return err },
 		"ArtifactsWithoutEntry": func() error { _, err := store.ArtifactsWithoutEntry(ctx, id, ids); return err },
 		"ObjectsWithoutEntry":   func() error { _, err := store.ObjectsWithoutEntry(ctx, id, ids); return err },
 		"PurgedTenders":         func() error { _, err := store.PurgedTenders(ctx, id, ids); return err },

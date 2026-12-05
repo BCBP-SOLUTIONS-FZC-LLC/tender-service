@@ -44,18 +44,18 @@ func (m *MockDurabilityStore) EXPECT() *MockDurabilityStoreMockRecorder {
 }
 
 // ArtifactsDueForRehash mocks base method.
-func (m *MockDurabilityStore) ArtifactsDueForRehash(ctx context.Context, tenantID uuid.UUID, after *uuid.UUID, limit int) ([]sealing.DurableArtifact, error) {
+func (m *MockDurabilityStore) ArtifactsDueForRehash(ctx context.Context, tenantID uuid.UUID, day int, after *uuid.UUID, limit int) ([]sealing.DurableArtifact, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ArtifactsDueForRehash", ctx, tenantID, after, limit)
+	ret := m.ctrl.Call(m, "ArtifactsDueForRehash", ctx, tenantID, day, after, limit)
 	ret0, _ := ret[0].([]sealing.DurableArtifact)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // ArtifactsDueForRehash indicates an expected call of ArtifactsDueForRehash.
-func (mr *MockDurabilityStoreMockRecorder) ArtifactsDueForRehash(ctx, tenantID, after, limit any) *gomock.Call {
+func (mr *MockDurabilityStoreMockRecorder) ArtifactsDueForRehash(ctx, tenantID, day, after, limit any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ArtifactsDueForRehash", reflect.TypeOf((*MockDurabilityStore)(nil).ArtifactsDueForRehash), ctx, tenantID, after, limit)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ArtifactsDueForRehash", reflect.TypeOf((*MockDurabilityStore)(nil).ArtifactsDueForRehash), ctx, tenantID, day, after, limit)
 }
 
 // ArtifactsWithoutEntry mocks base method.

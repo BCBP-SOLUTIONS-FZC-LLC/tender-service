@@ -1,6 +1,8 @@
 package sealing
 
 import (
+	"io"
+	"mime"
 	"net/http"
 	"regexp"
 	"slices"
@@ -28,6 +30,7 @@ func (h *submissionHandlers) routes() []web.Route {
 		{Method: http.MethodGet, Path: base, Phase: 1, Handlers: []gin.HandlerFunc{h.list}},
 		{Method: http.MethodPost, Path: base, Phase: 1, Handlers: []gin.HandlerFunc{h.record}},
 		{Method: http.MethodGet, Path: base + "/:submission_id", Phase: 1, Handlers: []gin.HandlerFunc{h.get}},
+		{Method: http.MethodGet, Path: base + "/:submission_id/content", Phase: 1, Handlers: []gin.HandlerFunc{h.content}},
 		{Method: http.MethodPost, Path: base + "/:submission_id/correction", Phase: 1, Handlers: []gin.HandlerFunc{h.correct}},
 	}
 }
@@ -95,7 +98,31 @@ func (h *submissionHandlers) get(c *gin.Context) {
 		web.AbortWithError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, submissionJSON(r))
+	out := submissionJSON(r)
+	out["sealed_download_url"] = submissionContentPath(ids[0], r.ID)
+	c.JSON(http.StatusOK, out)
+}
+
+func (h *submissionHandlers) content(c *gin.Context) {
+	ids, ok := pathIDs(c, "tender_id", "submission_id")
+	if !ok {
+		return
+	}
+	out, err := h.svc.Content(c.Request.Context(), web.Caller(c), ids[0], ids[1])
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	defer func() { _ = out.Body.Close() }()
+	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": out.Name}))
+	c.Header("Content-Type", out.MediaType)
+	c.Status(http.StatusOK)
+	_, _ = io.Copy(c.Writer, out.Body)
+}
+
+// submissionContentPath is the content route of a record, which sealed_download_url names on the single-record read (§7.4.23 step 5).
+func submissionContentPath(tenderID, submissionID uuid.UUID) string {
+	return web.UserPrefix + "/tenders/" + tenderID.String() + "/submissions/" + submissionID.String() + "/content"
 }
 
 // submissionBody is the body of a recording or a correction. A correction states every field but the kind, envelope,

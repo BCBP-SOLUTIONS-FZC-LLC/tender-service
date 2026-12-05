@@ -299,13 +299,13 @@ LIMIT sqlc.arg(page_size);
 
 -- name: ListArtifactsDueForRehash :many
 -- The re-hash sample of one tenant in its shard's daily durability run: sealed and unattached artifacts whose bucket,
--- the first four bytes of SHA-256(artifact id) as an unsigned integer modulo 364, equals the day of the year modulo 364.
--- Paged by keyset on id within the run.
+-- the first four bytes of SHA-256(artifact id) as an unsigned integer modulo 364, equals the run's day: the UTC day of
+-- the year modulo 364, which the caller's clock names. Paged by keyset on id within the run.
 SELECT id, sealed_object_key, sealed_hash
 FROM artifact
 WHERE tenant_id = sqlc.arg(tenant_id) AND state IN ('sealed', 'unattached')
   AND (('x' || substr(encode(sha256(id::text::bytea), 'hex'), 1, 8))::bit(32)::bigint % 364)
-      = (extract(doy FROM now() AT TIME ZONE 'UTC')::int % 364)
+      = sqlc.arg(day)::int
   AND (sqlc.narg(after_id)::uuid IS NULL OR id > sqlc.narg(after_id)::uuid)
 ORDER BY id
 LIMIT sqlc.arg(page_size);
@@ -381,25 +381,6 @@ WITH RECURSIVE line AS (
   FROM line JOIN submission_record c ON c.tenant_id = sqlc.arg(tenant_id) AND c.corrects_submission_id = line.id
 )
 SELECT id FROM line ORDER BY depth DESC LIMIT 1;
-
--- name: InsertSubmissionRecord :one
-INSERT INTO submission_record (
-  id, tenant_id, tender_id, kind, channel, sent_at, issued_by_subject_id, envelope, submission_group_id,
-  revises_submission_id, corrects_submission_id, package_id, about_document_version_id, proof_document_version_id,
-  included_artifact_ids, submission_package_id, submission_package_hash, sealed_object_key, sealed_hash, source
-) SELECT
-  sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.arg(kind), sqlc.arg(channel), sqlc.arg(sent_at),
-  sqlc.arg(issued_by_subject_id), sqlc.narg(envelope), sqlc.narg(submission_group_id), sqlc.narg(revises_submission_id),
-  sqlc.narg(corrects_submission_id), sqlc.narg(package_id), sqlc.narg(about_document_version_id),
-  sqlc.narg(proof_document_version_id), sqlc.arg(included_artifact_ids)::text[]::uuid[],
-  sqlc.narg(submission_package_id), sqlc.narg(submission_package_hash), sqlc.arg(sealed_object_key), sqlc.arg(sealed_hash),
-  sqlc.arg(source)
--- A main or revised offer inserts nothing when its package is no longer assembled.
-WHERE sqlc.narg(submission_package_id)::uuid IS NULL OR EXISTS (
-  SELECT 1 FROM submission_package p
-  WHERE p.tenant_id = sqlc.arg(tenant_id) AND p.tender_id = sqlc.arg(tender_id)
-    AND p.id = sqlc.narg(submission_package_id) AND p.state = 'assembled')
-RETURNING id, created_at;
 
 -- name: GetFirstMainOfferSentAt :one
 -- The Tender's first submission time: the earliest sent time among current main-offer records.

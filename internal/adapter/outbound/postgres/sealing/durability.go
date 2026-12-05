@@ -37,11 +37,11 @@ func (s *Store) DurableArtifacts(ctx context.Context, tenantID uuid.UUID, sealed
 	return out, err
 }
 
-func (s *Store) ArtifactsDueForRehash(ctx context.Context, tenantID uuid.UUID, after *uuid.UUID, limit int) ([]portseal.DurableArtifact, error) {
+func (s *Store) ArtifactsDueForRehash(ctx context.Context, tenantID uuid.UUID, day int, after *uuid.UUID, limit int) ([]portseal.DurableArtifact, error) {
 	var out []portseal.DurableArtifact
 	err := s.qt(ctx, tenantID, func(q *sqlcgen.Queries) error {
 		rows, e := q.ListArtifactsDueForRehash(ctx, sqlcgen.ListArtifactsDueForRehashParams{
-			TenantID: tenantID, AfterID: pg.UUID(after), PageSize: int32(limit), //nolint:gosec // a page size
+			TenantID: tenantID, Day: int32(day), AfterID: pg.UUID(after), PageSize: int32(limit), //nolint:gosec // a day below 364 and a page size
 		})
 		for _, r := range rows {
 			out = append(out, portseal.DurableArtifact{ID: r.ID, ObjectKey: r.SealedObjectKey.String})

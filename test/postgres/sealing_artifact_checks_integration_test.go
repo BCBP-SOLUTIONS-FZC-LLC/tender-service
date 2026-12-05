@@ -10,10 +10,17 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 )
 
@@ -104,6 +111,48 @@ func TestApprovalChecksOfACompiledOffer(t *testing.T) {
 	got, err = svc.Checks(e.ctx, e.approver, e.tender, e.deliverable)
 	require.NoError(t, err)
 	assert.False(t, got.PriceDecisionRequired, "the check reads the value at the moment of the call (§7.4.12 step 9)")
+}
+
+func TestApprovalChecksListAnAddendumUntilItIsAcknowledged(t *testing.T) {
+	e := newArtifactEnv(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	prof, err := profile.Parse([]byte(`{"version":"7"}`))
+	require.NoError(t, err)
+	keys := svcdoc.NewKeys(postgres.NewTransactor(pool), svclc.NewGate(e.tenders), svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()),
+		pgdoc.NewStore(pool), fixedProfile{prof}, openCrypto{}, pgevidence.NewLog())
+	deps := e.deps
+	deps.Roles = offerRole{}
+	deps.Returnables = keys
+	svc := svcseal.NewArtifactService(deps)
+	outstanding := func() []string {
+		got, err := svc.Checks(e.ctx, e.approver, e.tender, e.deliverable)
+		require.NoError(t, err)
+		var out []string
+		for _, r := range got.OutstandingReturnables {
+			out = append(out, r.Key)
+		}
+		return out
+	}
+
+	assert.Empty(t, outstanding(), "no version and no addendum")
+	addendum := insertClientDocument(t, e.id.TenantID, e.tender, documents.RoleAddendum)
+	assert.Equal(t, []string{documents.AddendumKey(addendum)}, outstanding(), "a live addendum is a required returnable even before an extraction (§2.8.1)")
+	insertKey(t, e.id.TenantID, e.tender, 1, keyInfo("15 January"))
+	assert.Equal(t, []string{"bid_bond", documents.AddendumKey(addendum)}, outstanding(), "the returnable of the version comes first")
+
+	_, items, err := keys.Returnables(e.ctx, e.id, e.tender)
+	require.NoError(t, err)
+	revision := items[len(items)-1].Revision
+	_, err = keys.Mark(e.ctx, e.id, e.tender, documents.AddendumKey(addendum), 0, revision, documents.ReturnableSupplied)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"bid_bond"}, outstanding(), "an acknowledged addendum is supplied")
+
+	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET addendum_acknowledged_mark = NULL WHERE id = $1`, addendum)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"bid_bond", documents.AddendumKey(addendum)}, outstanding(), "a withdrawn mark is outstanding again")
+	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now() + interval '1 day' WHERE id = $1`, addendum)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"bid_bond"}, outstanding(), "a deleted addendum asks nothing")
 }
 
 func TestApprovalChecksReturnEveryStoreFailure(t *testing.T) {

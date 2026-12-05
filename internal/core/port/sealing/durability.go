@@ -20,8 +20,9 @@ type DurabilityStore interface {
 	ShardTenants(ctx context.Context, shard int) ([]uuid.UUID, error)
 	// DurableArtifacts reads a page of the tenant's sealed and unattached artifacts sealed before the cutoff, by keyset on id.
 	DurableArtifacts(ctx context.Context, tenantID uuid.UUID, sealedBefore time.Time, after *uuid.UUID, limit int) ([]DurableArtifact, error)
-	// ArtifactsDueForRehash reads a page of the artifacts whose re-hash bucket is today's, by keyset on id.
-	ArtifactsDueForRehash(ctx context.Context, tenantID uuid.UUID, after *uuid.UUID, limit int) ([]DurableArtifact, error)
+	// ArtifactsDueForRehash reads a page of the artifacts whose re-hash bucket is the day's, by keyset on id. The day is
+	// the UTC day of the year modulo 364 (§7.4.14 step 10).
+	ArtifactsDueForRehash(ctx context.Context, tenantID uuid.UUID, day int, after *uuid.UUID, limit int) ([]DurableArtifact, error)
 	// ArtifactsWithoutEntry names the artifacts among the ids whose chain holds no entry that records their state.
 	ArtifactsWithoutEntry(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error)
 	// ObjectsWithoutEntry names the object ids among the ids that no evidence entry records.

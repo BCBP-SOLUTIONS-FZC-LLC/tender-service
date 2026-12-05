@@ -129,7 +129,7 @@ func (h *keyHandlers) change(c *gin.Context) {
 		web.AbortWithError(c, err)
 		return
 	}
-	bad := tokens(req.VersionNo, req.Revision)
+	bad := tokens(req.VersionNo, req.Revision, true)
 	if req.Change == nil || !slices.Contains(fieldChanges, *req.Change) {
 		bad = append(bad, &errcode.FieldError{Field: "change", Message: "is not a field change"})
 	}
@@ -195,7 +195,9 @@ func (h *keyHandlers) mark(c *gin.Context) {
 		web.AbortWithError(c, err)
 		return
 	}
-	bad := tokens(req.VersionNo, req.Revision)
+	// An addendum returnable is no field of a Key Tender Information version, so it states no version number.
+	_, addendum := documents.ParseAddendumKey(c.Param("field_key"))
+	bad := tokens(req.VersionNo, req.Revision, !addendum)
 	statuses := []string{documents.ReturnableSupplied, documents.ReturnableNotApplicable, documents.ReturnableOutstanding}
 	if req.Status == nil || !slices.Contains(statuses, *req.Status) {
 		bad = append(bad, &errcode.FieldError{Field: "status", Message: "is not supplied, not_applicable or outstanding"})
@@ -204,7 +206,11 @@ func (h *keyHandlers) mark(c *gin.Context) {
 		web.AbortWithError(c, err)
 		return
 	}
-	f, err := h.keys.Mark(c.Request.Context(), web.Caller(c), tid, c.Param("field_key"), *req.VersionNo, *req.Revision, *req.Status)
+	versionNo := 0
+	if req.VersionNo != nil {
+		versionNo = *req.VersionNo
+	}
+	f, err := h.keys.Mark(c.Request.Context(), web.Caller(c), tid, c.Param("field_key"), versionNo, *req.Revision, *req.Status)
 	if err != nil {
 		web.AbortWithError(c, err)
 		return
@@ -230,9 +236,9 @@ func (h *keyHandlers) requestExtraction(c *gin.Context) {
 	c.JSON(http.StatusAccepted, gin.H{"tender_id": tid, "due_at": due.UTC().Format(time.RFC3339Nano)})
 }
 
-func tokens(versionNo, revision *int) []*errcode.FieldError {
+func tokens(versionNo, revision *int, versionRequired bool) []*errcode.FieldError {
 	var bad []*errcode.FieldError
-	if versionNo == nil || *versionNo < 1 {
+	if versionRequired && (versionNo == nil || *versionNo < 1) {
 		bad = append(bad, &errcode.FieldError{Field: "kti_version_no", Message: "is required"})
 	}
 	if revision == nil || *revision < 0 {

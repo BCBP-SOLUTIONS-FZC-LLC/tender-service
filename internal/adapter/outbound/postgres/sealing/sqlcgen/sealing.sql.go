@@ -1230,82 +1230,6 @@ func (q *Queries) InsertRiskProfile(ctx context.Context, arg InsertRiskProfilePa
 	return i, err
 }
 
-const insertSubmissionRecord = `-- name: InsertSubmissionRecord :one
-INSERT INTO submission_record (
-  id, tenant_id, tender_id, kind, channel, sent_at, issued_by_subject_id, envelope, submission_group_id,
-  revises_submission_id, corrects_submission_id, package_id, about_document_version_id, proof_document_version_id,
-  included_artifact_ids, submission_package_id, submission_package_hash, sealed_object_key, sealed_hash, source
-) SELECT
-  $1, $2, $3, $4, $5, $6,
-  $7, $8, $9, $10,
-  $11, $12, $13,
-  $14, $15::text[]::uuid[],
-  $16, $17, $18, $19,
-  $20
-WHERE $16::uuid IS NULL OR EXISTS (
-  SELECT 1 FROM submission_package p
-  WHERE p.tenant_id = $2 AND p.tender_id = $3
-    AND p.id = $16 AND p.state = 'assembled')
-RETURNING id, created_at
-`
-
-type InsertSubmissionRecordParams struct {
-	ID                     uuid.UUID         `db:"id"`
-	TenantID               uuid.UUID         `db:"tenant_id"`
-	TenderID               uuid.UUID         `db:"tender_id"`
-	Kind                   SubmissionKind    `db:"kind"`
-	Channel                SubmissionChannel `db:"channel"`
-	SentAt                 time.Time         `db:"sent_at"`
-	IssuedBySubjectID      uuid.UUID         `db:"issued_by_subject_id"`
-	Envelope               pgtype.Text       `db:"envelope"`
-	SubmissionGroupID      pgtype.UUID       `db:"submission_group_id"`
-	RevisesSubmissionID    pgtype.UUID       `db:"revises_submission_id"`
-	CorrectsSubmissionID   pgtype.UUID       `db:"corrects_submission_id"`
-	PackageID              pgtype.UUID       `db:"package_id"`
-	AboutDocumentVersionID pgtype.UUID       `db:"about_document_version_id"`
-	ProofDocumentVersionID pgtype.UUID       `db:"proof_document_version_id"`
-	IncludedArtifactIds    []string          `db:"included_artifact_ids"`
-	SubmissionPackageID    pgtype.UUID       `db:"submission_package_id"`
-	SubmissionPackageHash  pgtype.Text       `db:"submission_package_hash"`
-	SealedObjectKey        string            `db:"sealed_object_key"`
-	SealedHash             string            `db:"sealed_hash"`
-	Source                 string            `db:"source"`
-}
-
-type InsertSubmissionRecordRow struct {
-	ID        uuid.UUID `db:"id"`
-	CreatedAt time.Time `db:"created_at"`
-}
-
-// A main or revised offer inserts nothing when its package is no longer assembled.
-func (q *Queries) InsertSubmissionRecord(ctx context.Context, arg InsertSubmissionRecordParams) (InsertSubmissionRecordRow, error) {
-	row := q.db.QueryRow(ctx, insertSubmissionRecord,
-		arg.ID,
-		arg.TenantID,
-		arg.TenderID,
-		arg.Kind,
-		arg.Channel,
-		arg.SentAt,
-		arg.IssuedBySubjectID,
-		arg.Envelope,
-		arg.SubmissionGroupID,
-		arg.RevisesSubmissionID,
-		arg.CorrectsSubmissionID,
-		arg.PackageID,
-		arg.AboutDocumentVersionID,
-		arg.ProofDocumentVersionID,
-		arg.IncludedArtifactIds,
-		arg.SubmissionPackageID,
-		arg.SubmissionPackageHash,
-		arg.SealedObjectKey,
-		arg.SealedHash,
-		arg.Source,
-	)
-	var i InsertSubmissionRecordRow
-	err := row.Scan(&i.ID, &i.CreatedAt)
-	return i, err
-}
-
 const listActiveDeviationsForRisk = `-- name: ListActiveDeviationsForRisk :many
 SELECT id, from_contract_review, statement, field_key, position_result, handling
 FROM compliance_item
@@ -1445,14 +1369,15 @@ SELECT id, sealed_object_key, sealed_hash
 FROM artifact
 WHERE tenant_id = $1 AND state IN ('sealed', 'unattached')
   AND (('x' || substr(encode(sha256(id::text::bytea), 'hex'), 1, 8))::bit(32)::bigint % 364)
-      = (extract(doy FROM now() AT TIME ZONE 'UTC')::int % 364)
-  AND ($2::uuid IS NULL OR id > $2::uuid)
+      = $2::int
+  AND ($3::uuid IS NULL OR id > $3::uuid)
 ORDER BY id
-LIMIT $3
+LIMIT $4
 `
 
 type ListArtifactsDueForRehashParams struct {
 	TenantID uuid.UUID   `db:"tenant_id"`
+	Day      int32       `db:"day"`
 	AfterID  pgtype.UUID `db:"after_id"`
 	PageSize int32       `db:"page_size"`
 }
@@ -1464,10 +1389,15 @@ type ListArtifactsDueForRehashRow struct {
 }
 
 // The re-hash sample of one tenant in its shard's daily durability run: sealed and unattached artifacts whose bucket,
-// the first four bytes of SHA-256(artifact id) as an unsigned integer modulo 364, equals the day of the year modulo 364.
-// Paged by keyset on id within the run.
+// the first four bytes of SHA-256(artifact id) as an unsigned integer modulo 364, equals the run's day: the UTC day of
+// the year modulo 364, which the caller's clock names. Paged by keyset on id within the run.
 func (q *Queries) ListArtifactsDueForRehash(ctx context.Context, arg ListArtifactsDueForRehashParams) ([]ListArtifactsDueForRehashRow, error) {
-	rows, err := q.db.Query(ctx, listArtifactsDueForRehash, arg.TenantID, arg.AfterID, arg.PageSize)
+	rows, err := q.db.Query(ctx, listArtifactsDueForRehash,
+		arg.TenantID,
+		arg.Day,
+		arg.AfterID,
+		arg.PageSize,
+	)
 	if err != nil {
 		return nil, err
 	}

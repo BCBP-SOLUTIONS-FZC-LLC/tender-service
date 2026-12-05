@@ -187,6 +187,117 @@ func TestKeyInformationReadsAndChanges(t *testing.T) {
 	assert.Equal(t, "TENDER_CLOSED", codeName(t, err))
 }
 
+// insertClientDocument inserts a live client document of the Tender with the role.
+func insertClientDocument(t *testing.T, tenant, tender uuid.UUID, role string) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO document_version (id, tenant_id, tender_id, document_id, version_no, object_key,
+		content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence)
+		VALUES ($1, $2, $3, $4, 1, $5, $6, 4, 'application/pdf', now(), $7, 'claim', 0)`, id, tenant, tender, uuid.New(), "k-"+id.String(), id.String(), role)
+	require.NoError(t, err)
+	return id
+}
+
+func newKeysOver(t *testing.T, e *versionsEnv) *svcdoc.Keys {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	prof, err := profile.Parse([]byte(`{"version":"7","fact_keys":{"submission_deadline":"closing_date"}}`))
+	require.NoError(t, err)
+	return svcdoc.NewKeys(postgres.NewTransactor(pool), svclc.NewGate(e.tenders), svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()),
+		pgdoc.NewStore(pool), fixedProfile{prof}, openCrypto{}, pgevidence.NewLog())
+}
+
+func TestAddendumAcknowledgedReturnableIsListedAndMarked(t *testing.T) {
+	e := newVersionsEnv(t)
+	keys := newKeysOver(t, e)
+	tid := e.tender(t)
+
+	_, _, err := keys.Returnables(e.ctx, e.id, tid)
+	assert.Equal(t, "KEY_INFORMATION_NOT_FOUND", codeName(t, err), "no version and no addendum")
+
+	first := insertClientDocument(t, e.id.TenantID, tid, documents.RoleAddendum)
+	_, items, err := keys.Returnables(e.ctx, e.id, tid)
+	require.NoError(t, err, "an addendum is listed before the first extraction")
+	require.Len(t, items, 1)
+	assert.Equal(t, documents.AddendumKey(first), items[0].Key)
+	assert.Equal(t, documents.ReturnableOutstanding, items[0].ReturnableStatus())
+
+	second := insertClientDocument(t, e.id.TenantID, tid, documents.RoleAddendum)
+	insertClientDocument(t, e.id.TenantID, tid, "unknown")
+	other := e.tender(t)
+	elsewhere := insertClientDocument(t, e.id.TenantID, other, documents.RoleAddendum)
+	gone := insertClientDocument(t, e.id.TenantID, tid, documents.RoleAddendum)
+	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now() + interval '1 day' WHERE id = $1`, gone)
+	require.NoError(t, err)
+	insertKey(t, e.id.TenantID, tid, 1, keyInfo("15 January"))
+
+	_, items, err = keys.Returnables(e.ctx, e.id, tid)
+	require.NoError(t, err)
+	var got []string
+	revision := map[string]int{}
+	for _, f := range items {
+		got = append(got, f.Key)
+		revision[f.Key] = f.Revision
+	}
+	assert.ElementsMatch(t, []string{"bid_bond", "site_visit", documents.AddendumKey(first), documents.AddendumKey(second)}, got,
+		"one returnable per live addendum of the Tender, after the returnables of the version (§2.8.1)")
+	assert.Equal(t, "bid_bond", got[0])
+
+	f, err := keys.Mark(e.ctx, e.id, tid, documents.AddendumKey(first), 0, revision[documents.AddendumKey(first)], documents.ReturnableSupplied)
+	require.NoError(t, err)
+	assert.Equal(t, documents.ReturnableSupplied, f.ReturnableStatus())
+	require.NotNil(t, f.ReturnableMarkedBy)
+	assert.Equal(t, e.id.UserID, *f.ReturnableMarkedBy)
+	_, items, err = keys.Returnables(e.ctx, e.id, tid)
+	require.NoError(t, err)
+	status := map[string]string{}
+	for _, f := range items {
+		status[f.Key], revision[f.Key] = f.ReturnableStatus(), f.Revision
+	}
+	assert.Equal(t, documents.ReturnableSupplied, status[documents.AddendumKey(first)])
+	assert.Equal(t, documents.ReturnableOutstanding, status[documents.AddendumKey(second)])
+	assert.Equal(t, f.Revision, revision[documents.AddendumKey(first)], "the answer carries the revision the list shows")
+
+	_, err = keys.Mark(e.ctx, e.id, tid, documents.AddendumKey(first), 0, revision[documents.AddendumKey(first)], documents.ReturnableSupplied)
+	assert.Equal(t, "KEY_FIELD_MOVE_INVALID", codeName(t, err), "supplied to supplied is no move")
+	_, err = keys.Mark(e.ctx, e.id, tid, documents.AddendumKey(first), 0, 0, documents.ReturnableNotApplicable)
+	assert.Equal(t, "KEY_FIELD_REVISION_CONFLICT", codeName(t, err), "a stale revision")
+	f, err = keys.Mark(e.ctx, e.id, tid, documents.AddendumKey(first), 0, f.Revision, documents.ReturnableNotApplicable)
+	require.NoError(t, err)
+	assert.Equal(t, documents.ReturnableNotApplicable, f.ReturnableStatus())
+	f, err = keys.Mark(e.ctx, e.id, tid, documents.AddendumKey(first), 0, f.Revision, documents.ReturnableOutstanding)
+	require.NoError(t, err, "a mark is withdrawn")
+	assert.Equal(t, documents.ReturnableOutstanding, f.ReturnableStatus())
+	assert.Nil(t, f.ReturnableMark)
+
+	for _, key := range []string{documents.AddendumKey(uuid.New()), documents.AddendumKey(gone), "addendum_acknowledged:not-a-version",
+		documents.AddendumKey(insertClientDocument(t, e.id.TenantID, tid, "unknown")), documents.AddendumAcknowledged + ":"} {
+		_, err = keys.Mark(e.ctx, e.id, tid, key, 0, 0, documents.ReturnableSupplied)
+		assert.Equal(t, "RETURNABLE_NOT_FOUND", codeName(t, err), key)
+	}
+	_, err = keys.Mark(e.ctx, e.id, other, documents.AddendumKey(second), 0, 0, documents.ReturnableSupplied)
+	assert.Equal(t, "RETURNABLE_NOT_FOUND", codeName(t, err), "an addendum of another Tender")
+	_, err = keys.Mark(e.ctx, e.id, tid, documents.AddendumKey(elsewhere), 0, 0, documents.ReturnableSupplied)
+	assert.Equal(t, "RETURNABLE_NOT_FOUND", codeName(t, err), "an addendum of another Tender")
+
+	marks := 0
+	for _, entry := range entryTypes(t, tid) {
+		if entry == documents.EntryReturnableMark {
+			marks++
+		}
+	}
+	assert.Equal(t, 3, marks, "each change of the mark appends ReturnableMarked")
+	var field, state string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload ->> 'field_key', payload ->> 'status' FROM evidence_log
+		WHERE chain_key = $1 AND entry_type = 'ReturnableMarked' ORDER BY seq LIMIT 1`, tid).Scan(&field, &state))
+	assert.Equal(t, documents.AddendumKey(first), field)
+	assert.Equal(t, "supplied", state)
+
+	closeTender(t, tid)
+	_, err = keys.Mark(e.ctx, e.id, tid, documents.AddendumKey(second), 0, revision[documents.AddendumKey(second)], documents.ReturnableSupplied)
+	assert.Equal(t, "TENDER_CLOSED", codeName(t, err))
+}
+
 func TestKeyChangeOfARiskBearingFieldAsksForARecompute(t *testing.T) {
 	e := newVersionsEnv(t)
 	pool := tenantPool(t, postgres.RoleApp)
@@ -278,6 +389,19 @@ func TestKeyInformationFailsWholeOnAnyDependencyFailure(t *testing.T) {
 		return err
 	})
 	for _, call := range []string{"Tenders.RequireTenderBDOrAdmin", "Keys.WriteKey", "Evidence.Append"} {
+		assert.Contains(t, failed, call)
+	}
+	addendum := insertClientDocument(t, e.id.TenantID, tid, documents.RoleAddendum)
+	failed = failEveryDependency(t, f, e.id.TenantID, func(int) error {
+		_, _, err := keys.Returnables(e.ctx, e.id, tid)
+		return err
+	})
+	assert.Contains(t, failed, "Keys.AddendumAcks")
+	failed = failEveryDependency(t, f, e.id.TenantID, func(int) error {
+		_, err := keys.Mark(e.ctx, e.id, tid, documents.AddendumKey(addendum), 0, 1, documents.ReturnableSupplied)
+		return err
+	})
+	for _, call := range []string{"Tenders.RequireTenderBDOrAdmin", "Tx.RunInTx", "Tenders.Lock", "Keys.AddendumAckForUpdate", "Keys.SetAddendumMark", "Evidence.Append"} {
 		assert.Contains(t, failed, call)
 	}
 	failed = failEveryDependency(t, f, e.id.TenantID, func(int) error {

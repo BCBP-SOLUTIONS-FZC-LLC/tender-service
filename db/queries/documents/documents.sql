@@ -209,6 +209,40 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND tender_id = sqlc
   AND addendum_reasons IS NOT NULL AND addendum_decided_at IS NULL AND deleted_at IS NULL
 RETURNING *;
 
+-- name: ListAddendumAcks :many
+-- The acknowledgement marks of the Tender's live client addendum versions, oldest received first (§2.8.1).
+SELECT id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, record_version
+FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND document_role = 'addendum'
+  AND deleted_at IS NULL AND purged_at IS NULL AND package_id IS NULL AND vendor_id IS NULL AND partner_id IS NULL
+  AND duplicate_of_id IS NULL
+ORDER BY received_at, id;
+
+-- name: GetAddendumAckForUpdate :one
+SELECT id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, record_version
+FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(id) AND document_role = 'addendum'
+  AND deleted_at IS NULL AND purged_at IS NULL AND package_id IS NULL AND vendor_id IS NULL AND partner_id IS NULL
+  AND duplicate_of_id IS NULL
+FOR UPDATE;
+
+-- name: SetAddendumAck :one
+-- Sets or withdraws (a null mark) the acknowledgement of a version, with the person and the time of the change.
+UPDATE document_version SET addendum_acknowledged_mark = sqlc.narg(mark), addendum_acknowledged_by = sqlc.arg(marked_by),
+                            addendum_acknowledged_at = sqlc.arg(marked_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
+RETURNING record_version;
+
+-- name: AcknowledgeAddendum :one
+-- A client letter that names a live client addendum version marks its acknowledgement supplied. A version already
+-- supplied is left as it is.
+UPDATE document_version SET addendum_acknowledged_mark = 'supplied', addendum_acknowledged_by = sqlc.arg(marked_by),
+                            addendum_acknowledged_at = sqlc.arg(marked_at)
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(id) AND document_role = 'addendum'
+  AND deleted_at IS NULL AND purged_at IS NULL AND package_id IS NULL AND vendor_id IS NULL AND partner_id IS NULL
+  AND duplicate_of_id IS NULL AND addendum_acknowledged_mark IS DISTINCT FROM 'supplied'
+RETURNING id;
+
 -- name: LatestVersionSinceReceived :one
 -- The latest live version that arrived since the Tender left Received (§7.1.7 step 6).
 SELECT dv.id FROM document_version dv

@@ -31,6 +31,8 @@ const (
 	durabilityGrace = time.Minute
 	// orphanAge is how old a sealed object is before an entry must record it (§7.4.14 step 13).
 	orphanAge = 24 * time.Hour
+	// rehashBuckets is the number of re-hash buckets, so every artifact is read again once in 364 days (§15.2).
+	rehashBuckets = 364
 	// orphanBatch is the objects of a listing the evidence log is asked about at once.
 	orphanBatch = 1000
 )
@@ -46,6 +48,9 @@ type DurabilityDeps struct {
 	Log     port.Logger
 	// PageSize is the artifacts read at a time; zero is 500 (§4.4.6).
 	PageSize int
+	// Now is the clock of the re-hash day; zero is time.Now. The grace and age cutoffs compare with stored times and read
+	// the host clock.
+	Now func() time.Time
 }
 
 // Durability checks the sealed objects of one tenant shard against their artifacts and evidence entries (§7.4.14 steps 9
@@ -58,6 +63,9 @@ type Durability struct {
 func NewDurability(d DurabilityDeps) *Durability {
 	if d.PageSize <= 0 {
 		d.PageSize = durabilityPage
+	}
+	if d.Now == nil {
+		d.Now = time.Now
 	}
 	return &Durability{d: d, now: time.Now}
 }
@@ -193,9 +201,10 @@ func checksumMatches(reported, stored string) bool {
 // rehash reads the bytes of the artifacts whose bucket is today's and compares their hash with the metadata's
 // (§7.4.14 step 10).
 func (r *durabilityRun) rehash(ctx context.Context) error {
+	day := r.d.Now().UTC().YearDay() % rehashBuckets
 	var after *uuid.UUID
 	for {
-		page, err := r.d.Store.ArtifactsDueForRehash(ctx, r.tenant, after, r.d.PageSize)
+		page, err := r.d.Store.ArtifactsDueForRehash(ctx, r.tenant, day, after, r.d.PageSize)
 		if err != nil || len(page) == 0 {
 			return err
 		}

@@ -2366,6 +2366,9 @@ type DocumentVersion struct {
 	AddendumDecidedBySubjectID  pgtype.UUID               `db:"addendum_decided_by_subject_id"`
 	AddendumDecidedAt           pgtype.Timestamptz        `db:"addendum_decided_at"`
 	AddendumStageID             pgtype.UUID               `db:"addendum_stage_id"`
+	AddendumAcknowledgedMark    pgtype.Text               `db:"addendum_acknowledged_mark"`
+	AddendumAcknowledgedBy      pgtype.UUID               `db:"addendum_acknowledged_by"`
+	AddendumAcknowledgedAt      pgtype.Timestamptz        `db:"addendum_acknowledged_at"`
 	DocumentID                  uuid.UUID                 `db:"document_id"`
 	VersionNo                   int32                     `db:"version_no"`
 	ArchiveVersionID            pgtype.UUID               `db:"archive_version_id"`

@@ -115,7 +115,7 @@ func newSubEnvWith(t *testing.T, f *faults) *subEnv {
 		roles: subRoles{r.deliverable: sealing.RoleCompiledOffer}, stamps: &decisionKeys{}, lock: &lockHook{TenderAccess: svclc.NewGate(r.tenders)}}
 	deps := svcseal.SubmissionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: r.tenders, Roles: e.roles,
-		Authoring: r.svc, Keys: r.keys, Cited: pgdoc.NewStore(pool), Sealer: svcseal.NewSealer(e.stamps, decisionStamps{}), KeyService: subDataKeys{},
+		Authoring: r.svc, Keys: r.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: svcseal.NewSealer(e.stamps, decisionStamps{}), KeyService: subDataKeys{},
 		Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: r.writes, LockYears: 10, Lease: 10 * time.Second,
 	}
 	if f != nil {
@@ -505,6 +505,99 @@ func TestListAndGetSubmissions(t *testing.T) {
 	assert.Equal(t, "SUBMISSION_NOT_FOUND", codeName(t, err), "another tenant's record is not found")
 }
 
+// addendumMark reads the acknowledgement of a document version: the mark and whether a person and a time are set.
+func addendumMark(t *testing.T, version uuid.UUID) (mark *string, by *uuid.UUID, at *time.Time) {
+	t.Helper()
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at
+		FROM document_version WHERE id = $1`, version).Scan(&mark, &by, &at))
+	return mark, by, at
+}
+
+func TestClientLetterMarksTheAddendumItNames(t *testing.T) {
+	e := newSubEnv(t)
+	addendum, second := e.document(t, documents.RoleAddendum), e.document(t, documents.RoleAddendum)
+	other := e.document(t, "unknown")
+	letter := func(key string, about uuid.UUID) sealing.SubmissionBody {
+		return sealing.SubmissionBody{Kind: sealing.SubmissionClientLetter, Channel: "email", SentAt: time.Now().UTC(), AboutDocumentVersion: &about}
+	}
+	marked := func() int { return countOf(entryTypes(t, e.tender), documents.EntryReturnableMark) }
+
+	first, _, err := e.record("letter-1", letter("letter-1", addendum))
+	require.NoError(t, err)
+	mark, by, at := addendumMark(t, addendum)
+	require.NotNil(t, mark)
+	assert.Equal(t, documents.ReturnableSupplied, *mark, "a client letter marks the addendum's returnable supplied (§7.4.15 step 20)")
+	require.NotNil(t, by)
+	assert.Equal(t, e.id.UserID, *by)
+	assert.NotNil(t, at)
+	assert.Equal(t, 1, marked(), "the mark has its evidence entry")
+	var field, status string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload ->> 'field_key', payload ->> 'status' FROM evidence_log
+		WHERE chain_key = $1 AND entry_type = 'ReturnableMarked'`, e.tender).Scan(&field, &status))
+	assert.Equal(t, documents.AddendumKey(addendum), field)
+	assert.Equal(t, "supplied", status)
+	untouched, _, _ := addendumMark(t, second)
+	assert.Nil(t, untouched, "only the named addendum is marked")
+
+	_, _, err = e.record("letter-2", letter("letter-2", addendum))
+	require.NoError(t, err)
+	assert.Equal(t, 1, marked(), "a version already supplied changes nothing and has no second entry")
+	_, _, err = e.record("letter-3", letter("letter-3", other))
+	require.NoError(t, err)
+	assert.Equal(t, 1, marked(), "a document that is no addendum is marked nothing")
+	none, _, _ := addendumMark(t, other)
+	assert.Nil(t, none)
+
+	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET addendum_acknowledged_mark = 'not_applicable' WHERE id = $1`, addendum)
+	require.NoError(t, err)
+	_, _, err = e.correct("fix", first.ID, svcseal.CorrectionInput{SubmissionBody: letter("fix", second)})
+	require.NoError(t, err)
+	got, _, _ := addendumMark(t, second)
+	require.NotNil(t, got)
+	assert.Equal(t, documents.ReturnableSupplied, *got, "a correction that names another addendum marks it")
+	assert.Equal(t, 2, marked())
+	_, _, err = e.record("letter-4", letter("letter-4", addendum))
+	require.NoError(t, err)
+	again, _, _ := addendumMark(t, addendum)
+	assert.Equal(t, documents.ReturnableSupplied, *again, "a letter moves a version marked not applicable to supplied")
+	assert.Equal(t, 3, marked())
+}
+
+func TestSubmissionContentDecryptsTheSealedRecord(t *testing.T) {
+	e := newSubEnv(t)
+	letter, _, err := e.record("content", sealing.SubmissionBody{Kind: sealing.SubmissionClientLetter, Channel: "email", SentAt: time.Now().UTC()})
+	require.NoError(t, err)
+
+	out, err := e.submissions.Content(e.ctx, e.id, e.tender, letter.ID)
+	require.NoError(t, err)
+	defer func() { _ = out.Body.Close() }()
+	assert.Equal(t, "application/json", out.MediaType)
+	assert.Equal(t, letter.ID.String()+".json", out.Name)
+	plain, err := io.ReadAll(out.Body)
+	require.NoError(t, err)
+	sum := sha256.Sum256(plain)
+	assert.Equal(t, letter.SealedHash, hex.EncodeToString(sum[:]), "the stream is the unencrypted record whose hash the record carries (§7.4.23 step 5)")
+	var obj struct {
+		Record map[string]any `json:"record"`
+	}
+	require.NoError(t, json.Unmarshal(plain, &obj))
+	assert.Equal(t, letter.ID.String(), obj.Record["submission_id"])
+
+	_, err = e.submissions.Content(e.ctx, e.id, e.tender, uuid.New())
+	assert.Equal(t, "SUBMISSION_NOT_FOUND", codeName(t, err))
+	_, err = e.submissions.Content(e.ctx, e.id, uuid.New(), letter.ID)
+	assert.Error(t, err, "a record is read through its own Tender")
+	elsewhere := newSubEnv(t)
+	_, err = elsewhere.submissions.Content(elsewhere.ctx, elsewhere.id, elsewhere.tender, letter.ID)
+	assert.Equal(t, "SUBMISSION_NOT_FOUND", codeName(t, err), "another tenant's record is not found")
+
+	e.sealed.mu.Lock()
+	delete(e.sealed.objects, letter.SealedObjectKey)
+	e.sealed.mu.Unlock()
+	_, err = e.submissions.Content(e.ctx, e.id, e.tender, letter.ID)
+	assert.Equal(t, "SUBMISSION_NOT_FOUND", codeName(t, err), "a record whose object is gone has no content")
+}
+
 func TestRecordReusesTheObjectOfALostAttempt(t *testing.T) {
 	e := newSubEnv(t)
 	body := sealing.SubmissionBody{Kind: sealing.SubmissionClientLetter, Channel: "portal", SentAt: time.Now().UTC()}
@@ -667,6 +760,17 @@ func TestRecordingASubmissionReturnsEveryStoreAndPeerFailure(t *testing.T) {
 			}}
 		}, nil, nil)
 	})
+	t.Run("a client letter that names an addendum", func(t *testing.T) {
+		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
+			e := newSubEnvWith(t, f)
+			about := e.document(t, documents.RoleAddendum)
+			return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
+				_, _, err := e.record("letter", sealing.SubmissionBody{Kind: sealing.SubmissionClientLetter, Channel: "email", SentAt: time.Now().UTC(),
+					AboutDocumentVersion: &about})
+				return err
+			}}
+		}, nil, nil)
+	})
 	t.Run("an expression of interest", func(t *testing.T) {
 		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
 			e := newSubEnvWith(t, f)
@@ -697,7 +801,13 @@ func TestCorrectingAndReadingSubmissionsReturnEveryStoreFailure(t *testing.T) {
 			if _, err := e.submissions.Get(e.ctx, e.id, e.tender, got.ID); err != nil {
 				return err
 			}
-			_, _, err = e.submissions.List(e.ctx, e.id, e.tender, sealing.SubmissionFilter{Limit: 10, IncludeCorrected: true})
+			if _, _, err := e.submissions.List(e.ctx, e.id, e.tender, sealing.SubmissionFilter{Limit: 10, IncludeCorrected: true}); err != nil {
+				return err
+			}
+			out, err := e.submissions.Content(e.ctx, e.id, e.tender, got.ID)
+			if err == nil {
+				_ = out.Body.Close()
+			}
 			return err
 		}}
 	}, nil, nil)

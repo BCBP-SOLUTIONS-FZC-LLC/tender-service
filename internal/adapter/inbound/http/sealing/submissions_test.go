@@ -41,6 +41,8 @@ func TestSubmissionRouteRefusals(t *testing.T) {
 			h.record(c)
 			return w
 		}(), "UNSUPPORTED_MEDIA_TYPE"},
+		{"content of a malformed record", call(h.content, http.MethodGet, "", "", false, tender, gin.Param{Key: "submission_id", Value: "x"}), "SUBMISSION_NOT_FOUND"},
+		{"content on a malformed Tender", call(h.content, http.MethodGet, "", "", false, gin.Param{Key: "tender_id", Value: "x"}, submission), "TENDER_NOT_FOUND"},
 		{"correct without a channel", call(h.correct, http.MethodPost, "", `{"sent_at":"2026-12-01T09:30:00Z"}`, true, tender, submission), "VALIDATION_FAILED"},
 		{"correct a malformed record", call(h.correct, http.MethodPost, "", `{}`, true, tender, gin.Param{Key: "submission_id", Value: "x"}), "SUBMISSION_NOT_FOUND"},
 		{"get a malformed record", call(h.get, http.MethodGet, "", "", false, tender, gin.Param{Key: "submission_id", Value: "x"}), "SUBMISSION_NOT_FOUND"},
@@ -59,12 +61,20 @@ func TestSubmissionRouteRefusals(t *testing.T) {
 func TestSubmissionRequestsRefusedBeforeTheService(t *testing.T) {
 	serveRefusals(t, []refusal{
 		{name: "a list for a malformed Tender", method: http.MethodGet, path: "/api/v1/tenders/x/submissions", status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a content request for a malformed Tender", method: http.MethodGet, path: "/api/v1/tenders/x/submissions/" + uuid.NewString() + "/content",
+			status: 404, code: "TENDER_NOT_FOUND"},
 		{name: "a correction of a malformed Tender", method: http.MethodPost, path: "/api/v1/tenders/x/submissions/" + uuid.NewString() + "/correction",
 			body: `{}`, status: 404, code: "TENDER_NOT_FOUND"},
 		{name: "a correction with a body that is not JSON", method: http.MethodPost,
 			path:   "/api/v1/tenders/" + uuid.NewString() + "/submissions/" + uuid.NewString() + "/correction",
 			status: 415, code: "UNSUPPORTED_MEDIA_TYPE", body: `x`, headers: []string{"Content-Type", "text/plain"}},
 	})
+}
+
+func TestSubmissionNamesItsContentRouteOnlyOnTheSingleRead(t *testing.T) {
+	tender, id := uuid.New(), uuid.New()
+	assert.Equal(t, "/api/v1/tenders/"+tender.String()+"/submissions/"+id.String()+"/content", submissionContentPath(tender, id))
+	assert.Nil(t, submissionJSON(sealing.Submission{ID: id, TenderID: tender})["sealed_download_url"], "a list item names no download")
 }
 
 func TestSubmissionWithoutArtifactsListsNone(t *testing.T) {

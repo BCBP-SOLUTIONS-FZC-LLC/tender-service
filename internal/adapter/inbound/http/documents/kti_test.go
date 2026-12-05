@@ -2,6 +2,8 @@ package documents
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -38,6 +40,24 @@ func TestKeyRequestValidation(t *testing.T) {
 			assert.Equal(t, http.StatusBadRequest, c.Writer.Status())
 		})
 	}
+}
+
+func TestAddendumMarkStatesNoKeyInformationVersion(t *testing.T) {
+	h := &keyHandlers{}
+	mark := func(key string) string {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPut, "/", strings.NewReader(`{"status":"supplied"}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Params = gin.Params{{Key: "tender_id", Value: uuid.NewString()}, {Key: "field_key", Value: key}}
+		h.mark(c)
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		return w.Body.String()
+	}
+	addendum := mark(documents.AddendumKey(uuid.New()))
+	assert.Contains(t, addendum, "field_revision")
+	assert.NotContains(t, addendum, "kti_version_no", "an addendum returnable is no field of a version")
+	assert.Contains(t, mark("bid_bond"), "kti_version_no", "a field of a version names it")
 }
 
 func TestKeyRouteRefusals(t *testing.T) {

@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- A client letter that names an addendum marks the addendum's `addendum_acknowledged` returnable supplied, each live addendum version adds one required returnable to the returnables list and the approval checks, and the key-field mark route accepts `addendum_acknowledged:{version_id}` (LLD §2.8.1, §7.4.15 step 20).
 - A Section draft with a control character or invalid UTF-8 answers `400 VALIDATION_FAILED`; only an oversize text answers `413 PAYLOAD_TOO_LARGE`.
 - A replayed review outcome answers the first answer's outcomes and step action.
 - A request body that cannot be read answers `400 VALIDATION_FAILED`, not a bare 500.
@@ -22,6 +23,10 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 - The restore reconciliation recomputes every chain of each restored tenant after its repairs and reports the broken ones, and recreates the Submission records whose sealed object, written after the restore point, has no row. An artifact object, or a record that names a revised record or a Package, is listed as found and not recreated (LLD §20.6).
 
+- The durability reconciler takes the re-hash day from an injected clock (UTC day of the year modulo 364) and passes it to the query, so its tests no longer depend on the time of day or skip across midnight UTC.
+
+- The unused `InsertSubmissionRecord` query, which omitted NOT NULL columns, is removed; records are written by `InsertSubmissionSealed`.
+
 ### Changed
 
 - CI runs a smoke-test job for the four binaries in the image (startup gate and image size), and the release smoke-tests the pushed digest before signing it. The CI graph matches the IAM services.
@@ -29,6 +34,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Added
 
+- `GET /api/v1/tenders/{tender_id}/submissions/{submission_id}/content` decrypts and streams the sealed Submission record, and the single-record read names it in `sealed_download_url` (LLD §7.4.23 step 5).
 - Tests that meet the 95% per-package coverage gate: database-backed route tests through the real router, fault-injection sweeps over the services' real stores, and adapter failure tests.
 
 - Service skeleton:

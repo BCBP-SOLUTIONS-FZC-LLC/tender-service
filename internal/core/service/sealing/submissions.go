@@ -1,12 +1,14 @@
 package sealing
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"time"
@@ -46,6 +48,7 @@ type SubmissionDeps struct {
 	Authoring  portauth.SubmissionHooks
 	Keys       portdoc.KeyReader
 	Cited      portdoc.CitedMarker
+	Addenda    portdoc.AddendumAcknowledger
 	Sealer     *Sealer
 	KeyService port.KeyService
 	Sealed     port.SealedObjects
@@ -585,10 +588,33 @@ func (s *Submissions) effect(ctx context.Context, id identity.Identity, p prepar
 	if err := s.d.Cited.MarkCited(ctx, rec.TenantID, citedVersions(b)); err != nil {
 		return idempotency.Result{}, err
 	}
+	if err := s.acknowledgeAddendum(ctx, id, p, rec); err != nil {
+		return idempotency.Result{}, err
+	}
 	if p.corrects != nil {
 		return s.corrected(ctx, id, rec)
 	}
 	return s.recorded(ctx, id, cur, rec, current, b.RegisterItemIDs)
+}
+
+// acknowledgeAddendum marks the `addendum_acknowledged` returnable of the addendum a client letter names supplied, and
+// appends the mark's entry when it changed (§7.4.15 step 20, §2.8.1).
+func (s *Submissions) acknowledgeAddendum(ctx context.Context, id identity.Identity, p preparedRecord, rec sealing.Submission) error {
+	about := rec.AboutDocumentVersionID
+	if rec.Kind != sealing.SubmissionClientLetter || about == nil || p.documents[*about].Role != documents.RoleAddendum {
+		return nil
+	}
+	at := s.now()
+	changed, err := s.d.Addenda.AcknowledgeAddendum(ctx, rec.TenantID, rec.TenderID, *about, id.UserID, at)
+	if err != nil || !changed {
+		return err
+	}
+	_, err = s.d.Evidence.Append(ctx, evidence.Draft{
+		ID: s.newID(), TenantID: rec.TenantID, ChainKey: rec.TenderID, OccurredAt: at, EntryType: documents.EntryReturnableMark,
+		Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, TraceID: id.RequestID,
+		Payload: documents.AddendumMarkedFacts(*about, documents.ReturnableSupplied),
+	})
+	return err
 }
 
 // citedVersions are the document versions a record cites: the proof, the attachments and the document it is about
@@ -673,6 +699,30 @@ func (s *Submissions) Get(ctx context.Context, id identity.Identity, tenderID, s
 		return sealing.Submission{}, err
 	}
 	return s.find(ctx, id.TenantID, tenderID, submissionID)
+}
+
+// Content opens the decrypted sealed record of a record of the Tender (§7.4.23 step 5).
+func (s *Submissions) Content(ctx context.Context, id identity.Identity, tenderID, submissionID uuid.UUID) (Content, error) {
+	rec, err := s.Get(ctx, id, tenderID, submissionID)
+	if err != nil {
+		return Content{}, err
+	}
+	body, meta, err := s.d.Sealed.GetSealed(ctx, rec.SealedObjectKey)
+	if errors.Is(err, port.ErrObjectMissing) {
+		return Content{}, errcode.New(errcode.SubmissionNotFound, "")
+	}
+	if err != nil {
+		return Content{}, objectStoreError(err)
+	}
+	key, err := s.d.KeyService.UnwrapDataKey(ctx, rec.TenantID, sealing.TableSubmission, rec.ID, meta[metaWrappedKey])
+	if err != nil {
+		return Content{}, err
+	}
+	plain, err := io.ReadAll(envelope.NewDecryptReader(key, bytes.NewReader(body)))
+	if err != nil {
+		return Content{}, errcode.Wrap(errcode.EncryptionUnavailable, "", err)
+	}
+	return Content{MediaType: "application/json", Name: rec.ID.String() + ".json", Body: io.NopCloser(bytes.NewReader(plain))}, nil
 }
 
 // List reads a page of the Tender's records, newest sent first (§7.4.23).

@@ -12,6 +12,7 @@ package documentsmocks
 import (
 	context "context"
 	reflect "reflect"
+	time "time"
 
 	documents "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	identity "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
@@ -57,6 +58,45 @@ func (m *MockReturnableReader) Returnables(ctx context.Context, id identity.Iden
 func (mr *MockReturnableReaderMockRecorder) Returnables(ctx, id, tenderID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Returnables", reflect.TypeOf((*MockReturnableReader)(nil).Returnables), ctx, id, tenderID)
+}
+
+// MockAddendumAcknowledger is a mock of AddendumAcknowledger interface.
+type MockAddendumAcknowledger struct {
+	ctrl     *gomock.Controller
+	recorder *MockAddendumAcknowledgerMockRecorder
+	isgomock struct{}
+}
+
+// MockAddendumAcknowledgerMockRecorder is the mock recorder for MockAddendumAcknowledger.
+type MockAddendumAcknowledgerMockRecorder struct {
+	mock *MockAddendumAcknowledger
+}
+
+// NewMockAddendumAcknowledger creates a new mock instance.
+func NewMockAddendumAcknowledger(ctrl *gomock.Controller) *MockAddendumAcknowledger {
+	mock := &MockAddendumAcknowledger{ctrl: ctrl}
+	mock.recorder = &MockAddendumAcknowledgerMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockAddendumAcknowledger) EXPECT() *MockAddendumAcknowledgerMockRecorder {
+	return m.recorder
+}
+
+// AcknowledgeAddendum mocks base method.
+func (m *MockAddendumAcknowledger) AcknowledgeAddendum(ctx context.Context, tenantID, tenderID, versionID, by uuid.UUID, at time.Time) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AcknowledgeAddendum", ctx, tenantID, tenderID, versionID, by, at)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// AcknowledgeAddendum indicates an expected call of AcknowledgeAddendum.
+func (mr *MockAddendumAcknowledgerMockRecorder) AcknowledgeAddendum(ctx, tenantID, tenderID, versionID, by, at any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AcknowledgeAddendum", reflect.TypeOf((*MockAddendumAcknowledger)(nil).AcknowledgeAddendum), ctx, tenantID, tenderID, versionID, by, at)
 }
 
 // MockCitedMarker is a mock of CitedMarker interface.

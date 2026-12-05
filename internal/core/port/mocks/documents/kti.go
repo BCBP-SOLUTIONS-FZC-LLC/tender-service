@@ -12,6 +12,7 @@ package documentsmocks
 import (
 	context "context"
 	reflect "reflect"
+	time "time"
 
 	documents "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	documents0 "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
@@ -41,6 +42,36 @@ func NewMockKeyStore(ctrl *gomock.Controller) *MockKeyStore {
 // EXPECT returns an object that allows the caller to indicate expected use.
 func (m *MockKeyStore) EXPECT() *MockKeyStoreMockRecorder {
 	return m.recorder
+}
+
+// AddendumAckForUpdate mocks base method.
+func (m *MockKeyStore) AddendumAckForUpdate(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (documents.AddendumAck, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AddendumAckForUpdate", ctx, tenantID, tenderID, versionID)
+	ret0, _ := ret[0].(documents.AddendumAck)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// AddendumAckForUpdate indicates an expected call of AddendumAckForUpdate.
+func (mr *MockKeyStoreMockRecorder) AddendumAckForUpdate(ctx, tenantID, tenderID, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddendumAckForUpdate", reflect.TypeOf((*MockKeyStore)(nil).AddendumAckForUpdate), ctx, tenantID, tenderID, versionID)
+}
+
+// AddendumAcks mocks base method.
+func (m *MockKeyStore) AddendumAcks(ctx context.Context, tenantID, tenderID uuid.UUID) ([]documents.AddendumAck, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AddendumAcks", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].([]documents.AddendumAck)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// AddendumAcks indicates an expected call of AddendumAcks.
+func (mr *MockKeyStoreMockRecorder) AddendumAcks(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddendumAcks", reflect.TypeOf((*MockKeyStore)(nil).AddendumAcks), ctx, tenantID, tenderID)
 }
 
 // FlagAddendum mocks base method.
@@ -137,6 +168,21 @@ func (m *MockKeyStore) LatestKey(ctx context.Context, tenantID, tenderID uuid.UU
 func (mr *MockKeyStoreMockRecorder) LatestKey(ctx, tenantID, tenderID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LatestKey", reflect.TypeOf((*MockKeyStore)(nil).LatestKey), ctx, tenantID, tenderID)
+}
+
+// SetAddendumMark mocks base method.
+func (m *MockKeyStore) SetAddendumMark(ctx context.Context, tenantID, versionID uuid.UUID, mark *string, by uuid.UUID, at time.Time) (int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetAddendumMark", ctx, tenantID, versionID, mark, by, at)
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SetAddendumMark indicates an expected call of SetAddendumMark.
+func (mr *MockKeyStoreMockRecorder) SetAddendumMark(ctx, tenantID, versionID, mark, by, at any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetAddendumMark", reflect.TypeOf((*MockKeyStore)(nil).SetAddendumMark), ctx, tenantID, versionID, mark, by, at)
 }
 
 // WriteKey mocks base method.
