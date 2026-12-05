@@ -163,7 +163,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Tx: tx, Store: sealStore, Decisions: sealStore, Tenders: svclc.NewGate(tenders), Handoff: authoring.Authoring, Roles: authoring.Authoring,
 		Artifacts: artifacts, Returnables: docs.Keys, Cited: docStore, Engine: client, Steps: client, Objects: objects, Sealed: sealed,
 		Crypto: crypto, Keys: crypto, Signatures: storage.Signatures(cfg, m), PDF: pdfSealer, Evidence: log, Outbox: postgres.NewOutbox(),
-		Writes: writes, Limiter: ratelimit.New(counter).WithMetrics(m),
+		Writes: writes, Idempotency: keys, Limiter: ratelimit.New(counter).WithMetrics(m),
 		RenderLimit: ratelimit.Limit{PerUser: cfg.Limits.Render.PerUser, PerTenant: cfg.Limits.Render.PerTenant},
 		LockYears:   int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline, Metrics: m,
 	})
