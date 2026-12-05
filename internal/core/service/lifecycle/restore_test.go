@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
@@ -49,7 +50,12 @@ func newRestoreRig(t *testing.T, batch int) *restoreRig {
 
 // claims expects the claim to name the tenant on its first page and no one on the next.
 func (r *restoreRig) claims(tenants ...uuid.UUID) {
-	r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), r.point, nil, gomock.Any()).Return(tenants, nil)
+	r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), nil, gomock.Any()).Return(tenants, nil)
+}
+
+// noEngineGaps expects the engine to list no live instance of the tenant.
+func (r *restoreRig) noEngineGaps() {
+	r.engine.EXPECT().ListLiveInstances(gomock.Any(), r.tenant).Return(nil, nil)
 }
 
 func TestRestoreDefaultsItsBatch(t *testing.T) {
@@ -60,7 +66,7 @@ func TestRestoreDefaultsItsBatch(t *testing.T) {
 func TestRestoreRunStopsWhenTheClaimFails(t *testing.T) {
 	r := newRestoreRig(t, 5)
 	down := errors.New("database down")
-	r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), r.point, nil, 5).Return(nil, down)
+	r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), nil, 5).Return(nil, down)
 	reports, err := r.job.RunOnce(context.Background(), r.point)
 	assert.ErrorIs(t, err, down)
 	assert.Empty(t, reports)
@@ -69,11 +75,12 @@ func TestRestoreRunStopsWhenTheClaimFails(t *testing.T) {
 func TestRestoreRunPagesTheTenantsAndLeavesAFailedOneForAnotherRun(t *testing.T) {
 	r := newRestoreRig(t, 1)
 	failing, fine := uuid.New(), uuid.New()
-	r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), r.point, nil, 1).Return([]uuid.UUID{failing}, nil)
-	r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), r.point, &failing, 1).Return([]uuid.UUID{fine}, nil)
-	r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), r.point, &fine, 1).Return(nil, nil)
+	r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), nil, 1).Return([]uuid.UUID{failing}, nil)
+	r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), &failing, 1).Return([]uuid.UUID{fine}, nil)
+	r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), &fine, 1).Return(nil, nil)
 	r.store.EXPECT().LiveInstances(gomock.Any(), failing).Return(nil, errors.New("database down"))
 	r.store.EXPECT().LiveInstances(gomock.Any(), fine).Return(nil, nil)
+	r.engine.EXPECT().ListLiveInstances(gomock.Any(), fine).Return(nil, nil)
 	r.store.EXPECT().RestoreAppliedRecorded(gomock.Any(), fine, gomock.Any()).Return(true, nil)
 
 	reports, err := r.job.RunOnce(context.Background(), r.point)
@@ -89,7 +96,8 @@ func TestRestoreReadsInstancesAndRecordsWhatTheEngineSays(t *testing.T) {
 	r := newRestoreRig(t, 5)
 	finished, unreadable := portlc.LiveInstance{StageID: uuid.New(), InstanceID: uuid.New()}, portlc.LiveInstance{StageID: uuid.New(), InstanceID: uuid.New()}
 	r.claims(r.tenant)
-	r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), r.point, &r.tenant, 5).Return(nil, nil).AnyTimes()
+	r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), &r.tenant, 5).Return(nil, nil).AnyTimes()
+	r.noEngineGaps()
 	r.store.EXPECT().LiveInstances(gomock.Any(), r.tenant).Return([]portlc.LiveInstance{finished, unreadable}, nil)
 	r.engine.EXPECT().Instance(gomock.Any(), r.tenant, finished.InstanceID).Return(portlc.Instance{Status: lifecycle.InstanceCompleted}, nil)
 	r.engine.EXPECT().Instance(gomock.Any(), r.tenant, unreadable.InstanceID).Return(portlc.Instance{}, errors.New("engine down"))
@@ -154,8 +162,9 @@ func TestRestoreOfATenantStopsAtTheFirstStoreFailure(t *testing.T) {
 		t.Run(s.name, func(t *testing.T) {
 			r := newRestoreRig(t, 5)
 			r.claims(r.tenant)
-			r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), r.point, &r.tenant, 5).Return(nil, nil).AnyTimes()
+			r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), &r.tenant, 5).Return(nil, nil).AnyTimes()
 			s.setup(r)
+			r.engine.EXPECT().ListLiveInstances(gomock.Any(), r.tenant).Return(nil, nil).MaxTimes(1)
 			reports, err := r.job.RunOnce(context.Background(), r.point)
 			require.Error(t, err, "a tenant that fails is left for another run and the run says so")
 			require.Len(t, reports, 1)
@@ -179,10 +188,165 @@ func (c chainsOf) Tenant(context.Context, uuid.UUID) (svcevidence.Report, error)
 // repaired expects a tenant whose RestoreApplied entry is already recorded and that has no live instance, so a run
 // reaches only the steps after the repairs.
 func (r *restoreRig) repaired() {
+	r.reconciled()
+	r.noEngineGaps()
+}
+
+// reconciled is repaired without the engine's listing, which a test sets.
+func (r *restoreRig) reconciled() {
 	r.claims(r.tenant)
-	r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), r.point, &r.tenant, gomock.Any()).Return(nil, nil).AnyTimes()
+	r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), &r.tenant, gomock.Any()).Return(nil, nil).AnyTimes()
 	r.store.EXPECT().LiveInstances(gomock.Any(), r.tenant).Return(nil, nil)
 	r.store.EXPECT().RestoreAppliedRecorded(gomock.Any(), r.tenant, gomock.Any()).Return(true, nil)
+}
+
+func nodeKey(s string) *string { return &s }
+
+// engineInstance is a live instance as the engine's list returns it.
+func engineInstance(businessKey string, nodes ...string) portlc.Instance {
+	return portlc.Instance{
+		ID: uuid.New(), SubjectID: uuid.NewString(), BusinessKey: businessKey, Status: lifecycle.InstanceRunning, LiveNodes: nodes,
+	}
+}
+
+// underWay is a Deliverable of the Stage with the nodes Eng/Prep, Eng/Review and Eng/Approve.
+func underWay(stage uuid.UUID, state string) portlc.DeliverableStep {
+	return portlc.DeliverableStep{
+		DeliverableID: uuid.New(), StageID: stage, State: state,
+		Prepare: nodeKey("Eng/Prep"), Review: nodeKey("Eng/Review"), Approve: nodeKey("Eng/Approve"),
+	}
+}
+
+func TestRestoreListsInstancesWithNoStageAndDeliverablesBehindTheirStep(t *testing.T) {
+	r := newRestoreRig(t, 5)
+	r.reconciled()
+	behindStage, alignedStage, noNodeStage, goneStage := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	behind, aligned, noNode := engineInstance(behindStage.String(), "Eng/Review"), engineInstance(alignedStage.String(), "Eng/Review"),
+		engineInstance(noNodeStage.String(), "Other")
+	gone, notAKey := engineInstance(goneStage.String(), "Eng/Review"), engineInstance("manual-run")
+	r.engine.EXPECT().ListLiveInstances(gomock.Any(), r.tenant).Return([]portlc.Instance{behind, aligned, noNode, gone, notAKey}, nil)
+	r.store.EXPECT().StagesAmong(gomock.Any(), r.tenant, []uuid.UUID{behindStage, alignedStage, noNodeStage, goneStage}).
+		Return([]uuid.UUID{alignedStage, noNodeStage, behindStage}, nil)
+	lagging := underWay(behindStage, "in_preparation")
+	r.store.EXPECT().OpenDeliverablesOfStages(gomock.Any(), r.tenant, []uuid.UUID{behindStage, alignedStage, noNodeStage}).Return([]portlc.DeliverableStep{
+		lagging, underWay(behindStage, "awaiting_approval"), underWay(alignedStage, "in_review"), underWay(noNodeStage, "in_preparation"),
+	}, nil)
+
+	reports, err := r.job.RunOnce(context.Background(), r.point)
+	require.NoError(t, err)
+	require.Len(t, reports, 1)
+	got := reports[0]
+	assert.Equal(t, 5, got.EngineInstances)
+	assert.Equal(t, 2, got.StrayInstances, "an instance whose key names no Stage, or no Stage at all, is listed")
+	assert.Equal(t, []StrayInstance{
+		{InstanceID: gone.ID, SubjectID: gone.SubjectID, BusinessKey: gone.BusinessKey, Status: lifecycle.InstanceRunning},
+		{InstanceID: notAKey.ID, SubjectID: notAKey.SubjectID, BusinessKey: "manual-run", Status: lifecycle.InstanceRunning},
+	}, got.StrayListed, "in the order the engine listed them")
+	assert.Equal(t, 1, got.DeliverablesBehind, "only a Deliverable in an earlier state than its instance's step is listed")
+	assert.Equal(t, []BehindDeliverable{{
+		DeliverableID: lagging.DeliverableID, StageID: behindStage, InstanceID: behind.ID,
+		State: authoring.DeliverableInPreparation, EngineState: authoring.DeliverableInReview,
+	}}, got.BehindListed)
+	for _, line := range got.NotCovered {
+		assert.NotContains(t, line, "engine instances", "the engine rows are covered")
+	}
+}
+
+func TestRestoreCapsTheInstancesAndDeliverablesItNames(t *testing.T) {
+	const total = engineListed + 10
+	r := newRestoreRig(t, 5)
+	r.reconciled()
+	strays := make([]portlc.Instance, 0, total)
+	for range total {
+		strays = append(strays, engineInstance("manual"))
+	}
+	stages := make([]uuid.UUID, 0, total)
+	var instances []portlc.Instance
+	var steps []portlc.DeliverableStep
+	for range total {
+		stage := uuid.New()
+		stages = append(stages, stage)
+		instances = append(instances, engineInstance(stage.String(), "Eng/Approve"))
+		steps = append(steps, underWay(stage, "in_review"))
+	}
+	r.engine.EXPECT().ListLiveInstances(gomock.Any(), r.tenant).Return(append(strays, instances...), nil)
+	r.store.EXPECT().StagesAmong(gomock.Any(), r.tenant, stages).Return(stages, nil)
+	r.store.EXPECT().OpenDeliverablesOfStages(gomock.Any(), r.tenant, stages).Return(steps, nil)
+
+	reports, err := r.job.RunOnce(context.Background(), r.point)
+	require.NoError(t, err)
+	got := reports[0]
+	assert.Equal(t, total, got.StrayInstances, "the count is complete")
+	require.Len(t, got.StrayListed, engineListed)
+	assert.Equal(t, strays[0].ID, got.StrayListed[0].InstanceID)
+	assert.Equal(t, strays[engineListed-1].ID, got.StrayListed[engineListed-1].InstanceID, "the first instances are named")
+	assert.Equal(t, total, got.DeliverablesBehind)
+	require.Len(t, got.BehindListed, engineListed)
+	assert.Equal(t, steps[0].DeliverableID, got.BehindListed[0].DeliverableID)
+}
+
+func TestRestoreLooksUpStagesInBatches(t *testing.T) {
+	r := newRestoreRig(t, 5)
+	r.reconciled()
+	total := 2*stageLookupBatch + 1
+	var instances []portlc.Instance
+	for range total {
+		instances = append(instances, engineInstance(uuid.NewString(), "Eng/Review"))
+	}
+	r.engine.EXPECT().ListLiveInstances(gomock.Any(), r.tenant).Return(instances, nil)
+	var stageCalls, deliverableCalls []int
+	r.store.EXPECT().StagesAmong(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
+			stageCalls = append(stageCalls, len(ids))
+			return ids, nil
+		}).Times(3)
+	r.store.EXPECT().OpenDeliverablesOfStages(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, ids []uuid.UUID) ([]portlc.DeliverableStep, error) {
+			deliverableCalls = append(deliverableCalls, len(ids))
+			return nil, nil
+		}).Times(3)
+
+	reports, err := r.job.RunOnce(context.Background(), r.point)
+	require.NoError(t, err)
+	assert.Zero(t, reports[0].StrayInstances)
+	assert.Equal(t, []int{stageLookupBatch, stageLookupBatch, 1}, stageCalls)
+	assert.Equal(t, []int{stageLookupBatch, stageLookupBatch, 1}, deliverableCalls)
+}
+
+func TestRestoreLeavesATenantWhoseEngineReadsFail(t *testing.T) {
+	down := errors.New("engine down")
+	stage := uuid.New()
+	live := []portlc.Instance{engineInstance(stage.String(), "Eng/Review")}
+	steps := []struct {
+		name  string
+		setup func(r *restoreRig)
+	}{
+		{"the engine's list fails", func(r *restoreRig) {
+			r.engine.EXPECT().ListLiveInstances(gomock.Any(), r.tenant).Return(nil, down)
+		}},
+		{"the Stages cannot be looked up", func(r *restoreRig) {
+			r.engine.EXPECT().ListLiveInstances(gomock.Any(), r.tenant).Return(live, nil)
+			r.store.EXPECT().StagesAmong(gomock.Any(), r.tenant, []uuid.UUID{stage}).Return(nil, down)
+		}},
+		{"the Deliverables cannot be read", func(r *restoreRig) {
+			r.engine.EXPECT().ListLiveInstances(gomock.Any(), r.tenant).Return(live, nil)
+			r.store.EXPECT().StagesAmong(gomock.Any(), r.tenant, []uuid.UUID{stage}).Return([]uuid.UUID{stage}, nil)
+			r.store.EXPECT().OpenDeliverablesOfStages(gomock.Any(), r.tenant, []uuid.UUID{stage}).Return(nil, down)
+		}},
+	}
+	for _, s := range steps {
+		t.Run(s.name, func(t *testing.T) {
+			r := newRestoreRig(t, 5)
+			r.claims(r.tenant)
+			r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), &r.tenant, 5).Return(nil, nil).AnyTimes()
+			r.store.EXPECT().LiveInstances(gomock.Any(), r.tenant).Return(nil, nil)
+			s.setup(r)
+			reports, err := r.job.RunOnce(context.Background(), r.point)
+			require.Error(t, err, "the tenant is left for another run, with nothing appended")
+			require.Len(t, reports, 1)
+			assert.False(t, reports[0].RestoreApplied)
+		})
+	}
 }
 
 func TestRestoreRecomputesTheChainsAfterTheSealedRepairsAndReportsBrokenOnes(t *testing.T) {

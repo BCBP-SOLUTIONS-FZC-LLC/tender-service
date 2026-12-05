@@ -15,18 +15,17 @@ import (
 
 const claimRestoreTenants = `-- name: ClaimRestoreTenants :many
 SELECT tenant_id::uuid AS tenant_id
-FROM claim_restore_tenants($1::timestamptz, $2::uuid, $3::int)
+FROM claim_restore_tenants($1::uuid, $2::int)
 `
 
 type ClaimRestoreTenantsParams struct {
-	Since       time.Time   `db:"since"`
 	AfterTenant pgtype.UUID `db:"after_tenant"`
 	Batch       int32       `db:"batch"`
 }
 
-// Restore reconciliation (§20.6): the tenants whose chains changed at or after the restore point, after the keyset.
+// Restore reconciliation (§20.6): every tenant that has a chain, after the keyset.
 func (q *Queries) ClaimRestoreTenants(ctx context.Context, arg ClaimRestoreTenantsParams) ([]uuid.UUID, error) {
-	rows, err := q.db.Query(ctx, claimRestoreTenants, arg.Since, arg.AfterTenant, arg.Batch)
+	rows, err := q.db.Query(ctx, claimRestoreTenants, arg.AfterTenant, arg.Batch)
 	if err != nil {
 		return nil, err
 	}
@@ -78,6 +77,56 @@ func (q *Queries) LiveInstancesOfTenant(ctx context.Context, tenantID uuid.UUID)
 	return items, nil
 }
 
+const openDeliverablesOfStages = `-- name: OpenDeliverablesOfStages :many
+SELECT id AS deliverable_id, stage_id, state::text AS state, prepare_node_key, review_node_key, approve_node_key
+FROM deliverable
+WHERE tenant_id = $1 AND stage_id = ANY($2::text[]::uuid[])
+  AND state IN ('in_preparation', 'in_review', 'awaiting_approval')
+ORDER BY stage_id, id
+`
+
+type OpenDeliverablesOfStagesParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	StageIds []string  `db:"stage_ids"`
+}
+
+type OpenDeliverablesOfStagesRow struct {
+	DeliverableID  uuid.UUID   `db:"deliverable_id"`
+	StageID        uuid.UUID   `db:"stage_id"`
+	State          string      `db:"state"`
+	PrepareNodeKey pgtype.Text `db:"prepare_node_key"`
+	ReviewNodeKey  pgtype.Text `db:"review_node_key"`
+	ApproveNodeKey pgtype.Text `db:"approve_node_key"`
+}
+
+// Restore reconciliation: the Deliverables of the given Stages that are under way, with the nodes of their tiers.
+func (q *Queries) OpenDeliverablesOfStages(ctx context.Context, arg OpenDeliverablesOfStagesParams) ([]OpenDeliverablesOfStagesRow, error) {
+	rows, err := q.db.Query(ctx, openDeliverablesOfStages, arg.TenantID, arg.StageIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []OpenDeliverablesOfStagesRow{}
+	for rows.Next() {
+		var i OpenDeliverablesOfStagesRow
+		if err := rows.Scan(
+			&i.DeliverableID,
+			&i.StageID,
+			&i.State,
+			&i.PrepareNodeKey,
+			&i.ReviewNodeKey,
+			&i.ApproveNodeKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const requestCopyResyncAfterRestore = `-- name: RequestCopyResyncAfterRestore :execrows
 UPDATE company_copy_state
 SET resync_requested_at = now(), resync_attempts = 0, resync_next_attempt_at = now()
@@ -111,6 +160,38 @@ func (q *Queries) RestoreAppliedRecorded(ctx context.Context, arg RestoreApplied
 	var recorded bool
 	err := row.Scan(&recorded)
 	return recorded, err
+}
+
+const stagesAmong = `-- name: StagesAmong :many
+SELECT id FROM stage
+WHERE tenant_id = $1 AND id = ANY($2::text[]::uuid[])
+ORDER BY id
+`
+
+type StagesAmongParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	StageIds []string  `db:"stage_ids"`
+}
+
+// Restore reconciliation: the Stages of the tenant among the given ids.
+func (q *Queries) StagesAmong(ctx context.Context, arg StagesAmongParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, stagesAmong, arg.TenantID, arg.StageIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const supersededAnchorRefs = `-- name: SupersededAnchorRefs :many

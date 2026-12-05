@@ -1,7 +1,21 @@
 -- name: ClaimRestoreTenants :many
--- Restore reconciliation (§20.6): the tenants whose chains changed at or after the restore point, after the keyset.
+-- Restore reconciliation (§20.6): every tenant that has a chain, after the keyset.
 SELECT tenant_id::uuid AS tenant_id
-FROM claim_restore_tenants(sqlc.arg(since)::timestamptz, sqlc.narg(after_tenant)::uuid, sqlc.arg(batch)::int);
+FROM claim_restore_tenants(sqlc.narg(after_tenant)::uuid, sqlc.arg(batch)::int);
+
+-- name: StagesAmong :many
+-- Restore reconciliation: the Stages of the tenant among the given ids.
+SELECT id FROM stage
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(stage_ids)::text[]::uuid[])
+ORDER BY id;
+
+-- name: OpenDeliverablesOfStages :many
+-- Restore reconciliation: the Deliverables of the given Stages that are under way, with the nodes of their tiers.
+SELECT id AS deliverable_id, stage_id, state::text AS state, prepare_node_key, review_node_key, approve_node_key
+FROM deliverable
+WHERE tenant_id = sqlc.arg(tenant_id) AND stage_id = ANY(sqlc.arg(stage_ids)::text[]::uuid[])
+  AND state IN ('in_preparation', 'in_review', 'awaiting_approval')
+ORDER BY stage_id, id;
 
 -- name: LiveInstancesOfTenant :many
 -- Restore reconciliation: every Stage whose engine instance has not ended.

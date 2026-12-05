@@ -13,14 +13,41 @@ import (
 
 var _ portlc.RestoreStore = (*Store)(nil)
 
-func (s *Store) ClaimRestoreTenants(ctx context.Context, since time.Time, after *uuid.UUID, limit int) ([]uuid.UUID, error) {
+func (s *Store) ClaimRestoreTenants(ctx context.Context, after *uuid.UUID, limit int) ([]uuid.UUID, error) {
 	var ids []uuid.UUID
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
 		var e error
-		ids, e = q.ClaimRestoreTenants(ctx, sqlcgen.ClaimRestoreTenantsParams{Since: since, AfterTenant: pg.UUID(after), Batch: int32(limit)}) //nolint:gosec // a configured batch size
+		ids, e = q.ClaimRestoreTenants(ctx, sqlcgen.ClaimRestoreTenantsParams{AfterTenant: pg.UUID(after), Batch: int32(limit)}) //nolint:gosec // a configured batch size
 		return e
 	})
 	return ids, err
+}
+
+func (s *Store) StagesAmong(ctx context.Context, tenantID uuid.UUID, stageIDs []uuid.UUID) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {
+		var e error
+		ids, e = q.StagesAmong(ctx, sqlcgen.StagesAmongParams{TenantID: tenantID, StageIds: pg.UUIDs(stageIDs)})
+		return e
+	})
+	return ids, err
+}
+
+func (s *Store) OpenDeliverablesOfStages(ctx context.Context, tenantID uuid.UUID, stageIDs []uuid.UUID) ([]portlc.DeliverableStep, error) {
+	var rows []sqlcgen.OpenDeliverablesOfStagesRow
+	err := s.tq(ctx, tenantID, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.OpenDeliverablesOfStages(ctx, sqlcgen.OpenDeliverablesOfStagesParams{TenantID: tenantID, StageIds: pg.UUIDs(stageIDs)})
+		return e
+	})
+	out := make([]portlc.DeliverableStep, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, portlc.DeliverableStep{
+			DeliverableID: r.DeliverableID, StageID: r.StageID, State: r.State,
+			Prepare: pg.FromText(r.PrepareNodeKey), Review: pg.FromText(r.ReviewNodeKey), Approve: pg.FromText(r.ApproveNodeKey),
+		})
+	}
+	return out, err
 }
 
 func (s *Store) LiveInstances(ctx context.Context, tenantID uuid.UUID) ([]portlc.LiveInstance, error) {

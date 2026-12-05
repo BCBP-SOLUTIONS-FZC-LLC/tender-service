@@ -107,6 +107,10 @@ func (e *fakeEngine) FindByBusinessKey(context.Context, uuid.UUID, uuid.UUID, uu
 	return portlc.Instance{}, false, e.unavailable()
 }
 
+func (e *fakeEngine) ListLiveInstances(context.Context, uuid.UUID) ([]portlc.Instance, error) {
+	return nil, e.unavailable()
+}
+
 func (e *fakeEngine) Pause(context.Context, uuid.UUID, portlc.Instance) error { return e.unavailable() }
 func (e *fakeEngine) Resume(context.Context, uuid.UUID, portlc.Instance) error {
 	return e.unavailable()

@@ -48,7 +48,7 @@ DROP FUNCTION IF EXISTS claim_unapplied_steps(int, interval);
 DROP FUNCTION IF EXISTS claim_runs_to_cancel(int, interval);
 DROP FUNCTION IF EXISTS claim_started_runs(interval, int, interval);
 DROP FUNCTION IF EXISTS claim_starting_runs(interval, int, interval);
-DROP FUNCTION IF EXISTS claim_restore_tenants(timestamptz, uuid, int);
+DROP FUNCTION IF EXISTS claim_restore_tenants(uuid, int);
 DROP FUNCTION IF EXISTS claim_privacy_requests(privacy_request_kind, int, interval);
 DROP FUNCTION IF EXISTS claim_checkpoint_tenants(uuid, int);
 DROP FUNCTION IF EXISTS claim_all_chains(uuid, uuid, int);

@@ -44,18 +44,18 @@ func (m *MockRestoreStore) EXPECT() *MockRestoreStoreMockRecorder {
 }
 
 // ClaimRestoreTenants mocks base method.
-func (m *MockRestoreStore) ClaimRestoreTenants(ctx context.Context, since time.Time, after *uuid.UUID, limit int) ([]uuid.UUID, error) {
+func (m *MockRestoreStore) ClaimRestoreTenants(ctx context.Context, after *uuid.UUID, limit int) ([]uuid.UUID, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ClaimRestoreTenants", ctx, since, after, limit)
+	ret := m.ctrl.Call(m, "ClaimRestoreTenants", ctx, after, limit)
 	ret0, _ := ret[0].([]uuid.UUID)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // ClaimRestoreTenants indicates an expected call of ClaimRestoreTenants.
-func (mr *MockRestoreStoreMockRecorder) ClaimRestoreTenants(ctx, since, after, limit any) *gomock.Call {
+func (mr *MockRestoreStoreMockRecorder) ClaimRestoreTenants(ctx, after, limit any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimRestoreTenants", reflect.TypeOf((*MockRestoreStore)(nil).ClaimRestoreTenants), ctx, since, after, limit)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimRestoreTenants", reflect.TypeOf((*MockRestoreStore)(nil).ClaimRestoreTenants), ctx, after, limit)
 }
 
 // LiveInstances mocks base method.
@@ -71,6 +71,21 @@ func (m *MockRestoreStore) LiveInstances(ctx context.Context, tenantID uuid.UUID
 func (mr *MockRestoreStoreMockRecorder) LiveInstances(ctx, tenantID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LiveInstances", reflect.TypeOf((*MockRestoreStore)(nil).LiveInstances), ctx, tenantID)
+}
+
+// OpenDeliverablesOfStages mocks base method.
+func (m *MockRestoreStore) OpenDeliverablesOfStages(ctx context.Context, tenantID uuid.UUID, stageIDs []uuid.UUID) ([]lifecycle.DeliverableStep, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "OpenDeliverablesOfStages", ctx, tenantID, stageIDs)
+	ret0, _ := ret[0].([]lifecycle.DeliverableStep)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// OpenDeliverablesOfStages indicates an expected call of OpenDeliverablesOfStages.
+func (mr *MockRestoreStoreMockRecorder) OpenDeliverablesOfStages(ctx, tenantID, stageIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OpenDeliverablesOfStages", reflect.TypeOf((*MockRestoreStore)(nil).OpenDeliverablesOfStages), ctx, tenantID, stageIDs)
 }
 
 // RequestCopyResync mocks base method.
@@ -101,6 +116,21 @@ func (m *MockRestoreStore) RestoreAppliedRecorded(ctx context.Context, tenantID 
 func (mr *MockRestoreStoreMockRecorder) RestoreAppliedRecorded(ctx, tenantID, restorePoint any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RestoreAppliedRecorded", reflect.TypeOf((*MockRestoreStore)(nil).RestoreAppliedRecorded), ctx, tenantID, restorePoint)
+}
+
+// StagesAmong mocks base method.
+func (m *MockRestoreStore) StagesAmong(ctx context.Context, tenantID uuid.UUID, stageIDs []uuid.UUID) ([]uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StagesAmong", ctx, tenantID, stageIDs)
+	ret0, _ := ret[0].([]uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// StagesAmong indicates an expected call of StagesAmong.
+func (mr *MockRestoreStoreMockRecorder) StagesAmong(ctx, tenantID, stageIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StagesAmong", reflect.TypeOf((*MockRestoreStore)(nil).StagesAmong), ctx, tenantID, stageIDs)
 }
 
 // SupersededAnchors mocks base method.

@@ -3,10 +3,12 @@ package lifecycle
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -19,13 +21,16 @@ const (
 	restoreBatchSize = 100
 	// unreadableListed bounds the Stages one report names.
 	unreadableListed = 50
+	// engineListed bounds the instances and the Deliverables one report names for each finding.
+	engineListed = 50
+	// stageLookupBatch is the number of Stage ids one lookup carries.
+	stageLookupBatch = 500
 )
 
 // notCovered names the reconciliations of §20.6 that need a read the service's clients lack. A tenant's report
 // carries the list, so the operator finishes them by the runbook.
 var notCovered = []string{
 	"state moves, Register issues and events of a recreated Submission record (the row and its evidence entry are recreated)",
-	"engine instances with no Stage and Deliverables behind their step (no read of a tenant's instances)",
 	"LLM subsystem versions and runs (no read of version states or of a tenant's runs)",
 	"Audit Log entries after the restore point: restrictions, erasure requests and applications, departures (no tenant entry read)",
 }
@@ -40,6 +45,15 @@ type RestoreReport struct {
 	InstancesEnded      int
 	InstancesUnreadable int
 	UnreadableStages    []uuid.UUID
+	// EngineInstances counts the live instances the engine listed for the tenant. StrayInstances counts those whose
+	// business key matches no Stage, and StrayListed names the first of them. DeliverablesBehind counts the Deliverables
+	// in an earlier state than the step their instance holds, and BehindListed names the first of them, for a Tender
+	// Admin's force-back.
+	EngineInstances    int
+	StrayInstances     int
+	StrayListed        []StrayInstance
+	DeliverablesBehind int
+	BehindListed       []BehindDeliverable
 	// ChainsVerified and ChainsBroken count the tenant's chains recomputed after the repairs, and those that failed.
 	ChainsVerified int
 	ChainsBroken   int
@@ -49,6 +63,24 @@ type RestoreReport struct {
 	SealedNotRecreated int
 	SealedListed       []portlc.UnrecreatedObject
 	NotCovered         []string
+}
+
+// StrayInstance is a live engine instance whose business key names no Stage of the tenant.
+type StrayInstance struct {
+	InstanceID  uuid.UUID
+	SubjectID   string
+	BusinessKey string
+	Status      lifecycle.InstanceStatus
+}
+
+// BehindDeliverable is a Deliverable in an earlier state than the step its instance holds. EngineState is the state
+// that step stands for.
+type BehindDeliverable struct {
+	DeliverableID uuid.UUID
+	StageID       uuid.UUID
+	InstanceID    uuid.UUID
+	State         authoring.DeliverableState
+	EngineState   authoring.DeliverableState
 }
 
 // ChainVerifier recomputes every chain of one tenant and records the verdicts (§3.9).
@@ -94,14 +126,15 @@ func (r *Restore) WithSealed(s portlc.SealedRecoverer) *Restore {
 	return r
 }
 
-// RunOnce reconciles every tenant whose chains changed at or after the restore point and returns a report for each.
-// A tenant that fails is left for another run, and the run reports the failure.
+// RunOnce reconciles every tenant that has a chain, once, and returns a report for each. A tenant that fails is left
+// for another run, and the run reports the failure. A tenant whose RestoreApplied entry for the point exists is not
+// appended to again.
 func (r *Restore) RunOnce(ctx context.Context, point time.Time) ([]RestoreReport, error) {
 	var reports []RestoreReport
 	var after *uuid.UUID
 	failed := 0
 	for {
-		tenants, err := r.store.ClaimRestoreTenants(ctx, point, after, r.batch)
+		tenants, err := r.store.ClaimRestoreTenants(ctx, after, r.batch)
 		if err != nil {
 			return reports, err
 		}
@@ -127,6 +160,9 @@ func (r *Restore) RunOnce(ctx context.Context, point time.Time) ([]RestoreReport
 func (r *Restore) tenant(ctx context.Context, id uuid.UUID, point time.Time) (RestoreReport, error) {
 	rep := RestoreReport{TenantID: id, NotCovered: notCovered}
 	if err := r.instances(ctx, &rep); err != nil {
+		return rep, err
+	}
+	if err := r.engineGaps(ctx, &rep); err != nil {
 		return rep, err
 	}
 	err := r.tx.RunInTenantTx(ctx, id, func(ctx context.Context) error {
@@ -160,7 +196,9 @@ func (r *Restore) tenant(ctx context.Context, id uuid.UUID, point time.Time) (Re
 	r.log.Info("restore reconciliation report", map[string]any{
 		"job": restoreJob, "tenant_id": id.String(), "restore_applied": rep.RestoreApplied, "superseded_anchors": rep.SupersededAnchors,
 		"copy_resync_requested": rep.CopyResyncRequested, "instances_checked": rep.InstancesChecked, "instances_ended": rep.InstancesEnded,
-		"instances_unreadable": rep.InstancesUnreadable, "unreadable_stages": rep.UnreadableStages, "chains_verified": rep.ChainsVerified,
+		"instances_unreadable": rep.InstancesUnreadable, "unreadable_stages": rep.UnreadableStages,
+		"engine_instances": rep.EngineInstances, "stray_instances": rep.StrayInstances, "stray_listed": rep.StrayListed,
+		"deliverables_behind": rep.DeliverablesBehind, "behind_listed": rep.BehindListed, "chains_verified": rep.ChainsVerified,
 		"chains_broken": rep.ChainsBroken, "sealed_recreated": rep.SealedRecreated, "sealed_not_recreated": rep.SealedNotRecreated,
 		"sealed_listed": rep.SealedListed, "not_covered": rep.NotCovered,
 	})
@@ -187,6 +225,80 @@ func (r *Restore) verifyChains(ctx context.Context, rep *RestoreReport) error {
 	got, err := r.chains.Tenant(ctx, rep.TenantID)
 	rep.ChainsVerified, rep.ChainsBroken = got.Chains, got.Broken
 	return err
+}
+
+// engineGaps lists what the restore left disagreeing with the engine and changes nothing: a live instance whose business
+// key names no Stage, and a Deliverable in an earlier state than the step its instance holds (§20.6 row Workflow
+// Engine). The engine's events after the restore point are not replayed.
+func (r *Restore) engineGaps(ctx context.Context, rep *RestoreReport) error {
+	live, err := r.engine.ListLiveInstances(ctx, rep.TenantID)
+	if err != nil {
+		return err
+	}
+	rep.EngineInstances = len(live)
+	var keys []uuid.UUID
+	for _, inst := range live {
+		if id, err := uuid.Parse(inst.BusinessKey); err == nil {
+			keys = append(keys, id)
+		}
+	}
+	stages, err := r.stagesAmong(ctx, rep.TenantID, keys)
+	if err != nil {
+		return err
+	}
+	held := map[uuid.UUID]portlc.Instance{}
+	var present []uuid.UUID
+	for _, inst := range live {
+		id, perr := uuid.Parse(inst.BusinessKey)
+		if perr != nil || !stages[id] {
+			rep.StrayInstances++
+			if len(rep.StrayListed) < engineListed {
+				rep.StrayListed = append(rep.StrayListed, StrayInstance{
+					InstanceID: inst.ID, SubjectID: inst.SubjectID, BusinessKey: inst.BusinessKey, Status: inst.Status,
+				})
+			}
+			continue
+		}
+		held[id] = inst
+		present = append(present, id)
+	}
+	for chunk := range slices.Chunk(present, stageLookupBatch) {
+		steps, err := r.store.OpenDeliverablesOfStages(ctx, rep.TenantID, chunk)
+		if err != nil {
+			return err
+		}
+		for _, d := range steps {
+			inst := held[d.StageID]
+			nodes := authoring.NodeKeys{Prepare: d.Prepare, Review: d.Review, Approve: d.Approve}
+			tier := nodes.HeldTier(inst.LiveNodes)
+			state := authoring.DeliverableState(d.State)
+			if !authoring.BehindStep(state, tier) {
+				continue
+			}
+			rep.DeliverablesBehind++
+			if len(rep.BehindListed) < engineListed {
+				rep.BehindListed = append(rep.BehindListed, BehindDeliverable{
+					DeliverableID: d.DeliverableID, StageID: d.StageID, InstanceID: inst.ID, State: state, EngineState: authoring.LandingState(tier),
+				})
+			}
+		}
+	}
+	return nil
+}
+
+// stagesAmong is the set of ids that name a Stage of the tenant, looked up in batches.
+func (r *Restore) stagesAmong(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]bool, error) {
+	found := map[uuid.UUID]bool{}
+	for chunk := range slices.Chunk(ids, stageLookupBatch) {
+		got, err := r.store.StagesAmong(ctx, tenantID, chunk)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range got {
+			found[id] = true
+		}
+	}
+	return found, nil
 }
 
 // instances reads each live instance of the tenant from the engine and records what the engine's events would have:

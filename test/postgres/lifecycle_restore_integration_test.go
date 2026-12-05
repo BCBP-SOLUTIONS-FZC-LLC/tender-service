@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
@@ -22,10 +24,12 @@ import (
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 )
 
-// restoreEngine answers the instance reads of the instances a test names and fails every other one.
+// restoreEngine answers the instance reads of the instances a test names and fails every other one. It lists the
+// instances a test names for a tenant, and none for any other.
 type restoreEngine struct {
 	portlc.WorkflowEngine
 	status map[uuid.UUID]lifecycle.InstanceStatus
+	live   map[uuid.UUID][]portlc.Instance
 }
 
 func (e *restoreEngine) Instance(_ context.Context, _, id uuid.UUID) (portlc.Instance, error) {
@@ -36,11 +40,79 @@ func (e *restoreEngine) Instance(_ context.Context, _, id uuid.UUID) (portlc.Ins
 	return portlc.Instance{ID: id, Status: s}, nil
 }
 
+func (e *restoreEngine) ListLiveInstances(_ context.Context, tenantID uuid.UUID) ([]portlc.Instance, error) {
+	return e.live[tenantID], nil
+}
+
+// restoreScope claims only the tenants a test names, through the real claim, so a run never touches the chains of the
+// tenants other tests wrote in the shared database.
+type restoreScope struct {
+	*pglc.Store
+	tenants []uuid.UUID
+}
+
+func (s restoreScope) ClaimRestoreTenants(ctx context.Context, after *uuid.UUID, limit int) ([]uuid.UUID, error) {
+	var out []uuid.UUID
+	for len(out) < limit {
+		page, err := s.Store.ClaimRestoreTenants(ctx, after, 100)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range page {
+			if slices.Contains(s.tenants, id) && len(out) < limit {
+				out = append(out, id)
+			}
+		}
+		if len(page) < 100 {
+			break
+		}
+		after = &page[len(page)-1]
+	}
+	return out, nil
+}
+
+// TestClaimRestoreTenantsNamesEveryTenantWithAChainHeadOnce pages the claim as the job does. A tenant whose heads were
+// last written long before the restore point is claimed, because RestoreApplied goes to every tenant chain (§20.6), and a
+// tenant with several heads is claimed once.
+func TestClaimRestoreTenantsNamesEveryTenantWithAChainHeadOnce(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	stale, many, fresh := uuid.New(), uuid.New(), uuid.New()
+	for _, h := range []struct {
+		tenant  uuid.UUID
+		updated string
+	}{
+		{stale, "now() - interval '30 days'"}, {many, "now() - interval '20 days'"}, {many, "now() - interval '10 days'"},
+		{many, "now() + interval '3 days'"}, {fresh, "now() + interval '3 days'"},
+	} {
+		_, err := db.Exec(ctx, `INSERT INTO chain_head (tenant_id, chain_key, last_seq, last_hash, updated_at)
+			VALUES ($1, $2, 1, repeat('0', 64), `+h.updated+`)`, h.tenant, uuid.New())
+		require.NoError(t, err)
+	}
+	store := pglc.NewStore(tenantPool(t, postgres.RoleLoop))
+
+	claimed := map[uuid.UUID]int{}
+	var after *uuid.UUID
+	for {
+		page, err := store.ClaimRestoreTenants(ctx, after, 2)
+		require.NoError(t, err)
+		for _, id := range page {
+			claimed[id]++
+		}
+		if len(page) < 2 {
+			break
+		}
+		after = &page[len(page)-1]
+	}
+	assert.Equal(t, 1, claimed[stale], "a tenant whose heads changed before the restore point is claimed")
+	assert.Equal(t, 1, claimed[many], "a tenant with several chain heads is claimed once")
+	assert.Equal(t, 1, claimed[fresh])
+}
+
 func TestRestoreReconciliationJob(t *testing.T) {
 	ctx := context.Background()
 	db := admin(t)
-	// The restore point lies ahead of every other test's rows, so the claim sees only the tenants this test writes
-	// after it: chain heads inserted with an update time past the point.
+	// The restore point lies between the checkpoint anchors this test writes, so one of them is superseded.
 	point := dbNow(t).Add(12 * time.Hour)
 	touched := func(tenant uuid.UUID, updated string) uuid.UUID {
 		chain := uuid.New()
@@ -68,13 +140,41 @@ func TestRestoreReconciliationJob(t *testing.T) {
 		require.NoError(t, db.QueryRow(ctx, `SELECT workflow_instance_id FROM stage WHERE id = $1`, stage).Scan(&id))
 		return id
 	}
-	engine := &restoreEngine{status: map[uuid.UUID]lifecycle.InstanceStatus{
-		instance(ended): lifecycle.InstanceCompleted, instance(running): lifecycle.InstancePaused,
-	}}
+	// The engine holds the running instance at its review node, past a Deliverable that is still in preparation. Another
+	// Deliverable of the Stage is in review and aligned. The instance of a Stage of another tenant and one with a key
+	// that is no Stage have no Stage in this tenant.
+	otherTender := seedTender(t, db, noCopy, "active", nil)
+	foreign := insertStage(t, noCopy, otherTender, "generic", true)
+	deliverable := func(path ...string) uuid.UUID {
+		id := uuid.New()
+		_, err := db.Exec(ctx, `INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, deliverable_key, title, profile_version, eligibility,
+			owning_department_id, prepare_node_key, review_node_key, approve_node_key)
+			VALUES ($1, $2, $3, $4, $5, 'Bid', 'v1', 'not_generatable', $6, 'Eng/Prep', 'Eng/Review', 'Eng/Approve')`,
+			id, withCopy, tender, running, "key-"+id.String(), uuid.New())
+		require.NoError(t, err)
+		for _, state := range path {
+			_, err = db.Exec(ctx, `UPDATE deliverable SET state = $2::deliverable_state WHERE id = $1`, id, state)
+			require.NoError(t, err)
+		}
+		return id
+	}
+	lagging := deliverable("in_preparation")
+	deliverable("in_preparation", "in_review")
+	deliverable("approved")
+	stray := portlc.Instance{ID: uuid.New(), SubjectID: uuid.NewString(), BusinessKey: foreign.String(), Status: lifecycle.InstanceRunning}
+	manual := portlc.Instance{ID: uuid.New(), SubjectID: tender.String(), BusinessKey: "manual-run", Status: lifecycle.InstanceRunning}
+	engine := &restoreEngine{
+		status: map[uuid.UUID]lifecycle.InstanceStatus{instance(ended): lifecycle.InstanceCompleted, instance(running): lifecycle.InstancePaused},
+		live: map[uuid.UUID][]portlc.Instance{withCopy: {
+			{ID: instance(running), SubjectID: tender.String(), BusinessKey: running.String(), Status: lifecycle.InstancePaused, LiveNodes: []string{"Eng/Review"}},
+			stray, manual,
+		}},
+	}
 
 	pool := tenantPool(t, postgres.RoleLoop)
 	store := pglc.NewStore(pool)
-	job := svclc.NewRestore(postgres.NewTransactor(pool), store, store, engine, pgevidence.NewLog(), nopLog{}, 2)
+	job := svclc.NewRestore(postgres.NewTransactor(pool), restoreScope{Store: store, tenants: []uuid.UUID{withCopy, noCopy, before}}, store, engine,
+		pgevidence.NewLog(), nopLog{}, 2)
 	start := dbNow(t)
 	reports, err := job.RunOnce(ctx, point)
 	require.NoError(t, err)
@@ -84,11 +184,24 @@ func TestRestoreReconciliationJob(t *testing.T) {
 	for _, r := range reports {
 		byTenant[r.TenantID] = r
 	}
+	assert.Len(t, reports, 3, "every tenant with a chain head is visited once, those whose heads changed before the point too")
 	require.Contains(t, byTenant, withCopy)
 	require.Contains(t, byTenant, noCopy)
-	assert.NotContains(t, byTenant, before, "a tenant whose chains changed before the point is not claimed")
+	require.Contains(t, byTenant, before)
+	assert.True(t, byTenant[before].RestoreApplied)
 
 	r := byTenant[withCopy]
+	assert.Equal(t, 3, r.EngineInstances)
+	assert.Equal(t, 2, r.StrayInstances, "the instance of another tenant's Stage and the one with no Stage key are listed")
+	assert.Equal(t, []svclc.StrayInstance{
+		{InstanceID: stray.ID, SubjectID: stray.SubjectID, BusinessKey: foreign.String(), Status: lifecycle.InstanceRunning},
+		{InstanceID: manual.ID, SubjectID: tender.String(), BusinessKey: "manual-run", Status: lifecycle.InstanceRunning},
+	}, r.StrayListed)
+	assert.Equal(t, []svclc.BehindDeliverable{{
+		DeliverableID: lagging, StageID: running, InstanceID: instance(running),
+		State: authoring.DeliverableInPreparation, EngineState: authoring.DeliverableInReview,
+	}}, r.BehindListed, "only the Deliverable in preparation is behind the review step")
+	assert.Equal(t, 1, r.DeliverablesBehind)
 	assert.True(t, r.RestoreApplied)
 	assert.True(t, r.CopyResyncRequested)
 	assert.Equal(t, 1, r.InstancesEnded)
@@ -124,18 +237,19 @@ func TestRestoreReconciliationJob(t *testing.T) {
 	require.NotNil(t, requested)
 	assertDBTimeBetween(t, start, finish, 0, *requested, "resync_requested_at")
 	require.NoError(t, db.QueryRow(ctx, `SELECT resync_requested_at FROM company_copy_state WHERE tenant_id = $1`, before).Scan(&requested))
-	assert.Nil(t, requested)
+	require.NotNil(t, requested, "a tenant whose heads changed before the point is reconciled as well")
 
 	again, err := job.RunOnce(ctx, point)
 	require.NoError(t, err)
+	assert.Len(t, again, 3)
 	for _, r := range again {
-		if r.TenantID == withCopy {
-			assert.False(t, r.RestoreApplied, "a repeat run appends nothing for a tenant already reconciled")
-			assert.False(t, r.CopyResyncRequested)
-		}
+		assert.False(t, r.RestoreApplied, "a repeat run appends nothing for a tenant already reconciled")
+		assert.False(t, r.CopyResyncRequested)
 	}
-	require.NoError(t, db.QueryRow(ctx, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'RestoreApplied'`, withCopy).Scan(&entries))
-	assert.Equal(t, 1, entries)
+	for _, tenant := range []uuid.UUID{withCopy, noCopy, before} {
+		require.NoError(t, db.QueryRow(ctx, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'RestoreApplied'`, tenant).Scan(&entries))
+		assert.Equal(t, 1, entries, "one RestoreApplied entry in the chain of each tenant")
+	}
 }
 
 // TestRestoreReconciliationRecomputesTheChainsOfEachRestoredTenantOnly recomputes through the claim of every chain, starting
@@ -144,8 +258,7 @@ func TestRestoreReconciliationJob(t *testing.T) {
 func TestRestoreReconciliationRecomputesTheChainsOfEachRestoredTenantOnly(t *testing.T) {
 	ctx := context.Background()
 	db := admin(t)
-	// A restore point past the heads other tests wrote, so the claim sees only this test's tenants.
-	point := dbNow(t).Add(36 * time.Hour)
+	point := dbNow(t)
 	headless := func(tenant uuid.UUID) uuid.UUID {
 		chain := uuid.New()
 		_, err := db.Exec(ctx, `INSERT INTO chain_head (tenant_id, chain_key, last_seq, last_hash, updated_at)
@@ -161,7 +274,8 @@ func TestRestoreReconciliationRecomputesTheChainsOfEachRestoredTenantOnly(t *tes
 	store := pglc.NewStore(pool)
 	integrity := pgevidence.NewIntegrity(pool)
 	tx := postgres.NewTransactor(pool)
-	job := svclc.NewRestore(tx, store, store, &restoreEngine{}, pgevidence.NewLog(), nopLog{}, 2).
+	job := svclc.NewRestore(tx, restoreScope{Store: store, tenants: []uuid.UUID{restored, neighbour}}, store, &restoreEngine{},
+		pgevidence.NewLog(), nopLog{}, 2).
 		WithChains(svcevidence.NewVerification(tx, integrity, integrity, port.NopMetrics{}, nopLog{}, 1))
 
 	reports, err := job.RunOnce(ctx, point)

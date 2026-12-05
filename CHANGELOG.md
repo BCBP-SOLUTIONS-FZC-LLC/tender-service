@@ -6,6 +6,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- The restore reconciliation reads every live instance of each tenant from the Workflow Engine and lists, in the tenant's report, the instances whose business key matches no Stage of the tenant and the Deliverables in an earlier state than the step their instance holds (for a Tender Admin's force-back). It changes nothing in the engine or in the Deliverables, and the engine row is no longer in the report's not-covered list (LLD §20.6, Workflow Engine row).
+- The restore reconciliation visits every tenant that has a chain head, once, and appends `RestoreApplied` to its tenant chain, instead of only the tenants whose chains changed after the restore point; a repeated run still appends nothing for a tenant whose entry for the point exists. `claim_restore_tenants` takes the keyset and the limit only, and `RESTORE_POINT` still names the point (LLD §20.6, Evidence chains row).
 - The runtime image is distroless `static-debian13`, which ships current `tzdata` and `ca-certificates`, so the Trivy gate passes; the stage that copied a newer CA bundle into the Debian 12 image is gone.
 - `make image`, `make image-scan` and `make image-smoke` build, scan and smoke-test the image as CI does, and `make ci-local` runs every CI check that needs no AWS access before a push. The smoke script runs under the macOS bash.
 

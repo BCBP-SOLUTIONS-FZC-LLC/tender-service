@@ -2473,13 +2473,13 @@ LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
   RETURNING r.tenant_id, r.id;
 $$;
 
--- Restore reconciliation (one-off Job): the tenants whose chains changed at or after the restore point.
--- Read only, keyset-paged.
-CREATE FUNCTION claim_restore_tenants(p_since timestamptz, p_after_tenant uuid, p_limit int)
+-- Restore reconciliation (one-off Job): every tenant that has a chain, because RestoreApplied goes to every tenant
+-- chain. Read only, keyset-paged.
+CREATE FUNCTION claim_restore_tenants(p_after_tenant uuid, p_limit int)
 RETURNS TABLE (tenant_id uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
   SELECT DISTINCT h.tenant_id FROM chain_head h
-  WHERE h.updated_at >= p_since AND (p_after_tenant IS NULL OR h.tenant_id > p_after_tenant)
+  WHERE p_after_tenant IS NULL OR h.tenant_id > p_after_tenant
   ORDER BY h.tenant_id
   LIMIT p_limit;
 $$;
@@ -2491,7 +2491,7 @@ REVOKE ALL ON FUNCTION claim_stage_engine_calls(int, interval), claim_document_e
   claim_date_warnings(timestamptz, timestamptz, uuid, uuid, int),
   claim_changed_chains(timestamptz, uuid, uuid, int), claim_all_chains(uuid, uuid, int),
   claim_checkpoint_tenants(uuid, int), claim_privacy_requests(privacy_request_kind, int, interval),
-  claim_restore_tenants(timestamptz, uuid, int) FROM PUBLIC;
+  claim_restore_tenants(uuid, int) FROM PUBLIC;
 -- Only the loop and job login executes the claims (L7); request handlers log in as tender_app.
 GRANT EXECUTE ON FUNCTION claim_stage_engine_calls(int, interval), claim_document_encryptions(int, interval),
   claim_kti_extractions(int, interval), claim_archive_expansions(int, interval), claim_expired_handovers(int),
@@ -2500,7 +2500,7 @@ GRANT EXECUTE ON FUNCTION claim_stage_engine_calls(int, interval), claim_documen
   claim_date_warnings(timestamptz, timestamptz, uuid, uuid, int),
   claim_changed_chains(timestamptz, uuid, uuid, int), claim_all_chains(uuid, uuid, int),
   claim_checkpoint_tenants(uuid, int), claim_privacy_requests(privacy_request_kind, int, interval),
-  claim_restore_tenants(timestamptz, uuid, int) TO tender_loop;
+  claim_restore_tenants(uuid, int) TO tender_loop;
 
 -- Claim functions of the Authoring and Review module (owner decision 4 of 1 December 2026, LLD section 10.9).
 -- For the lead to place in triggers.sql.
@@ -2869,8 +2869,8 @@ ALTER FUNCTION claim_checkpoint_tenants(uuid, int) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_checkpoint_tenants(uuid, int) TO tender_loop;
 ALTER FUNCTION claim_privacy_requests(privacy_request_kind, int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_privacy_requests(privacy_request_kind, int, interval) TO tender_loop;
-ALTER FUNCTION claim_restore_tenants(timestamptz, uuid, int) OWNER TO tender_system;
-GRANT EXECUTE ON FUNCTION claim_restore_tenants(timestamptz, uuid, int) TO tender_loop;
+ALTER FUNCTION claim_restore_tenants(uuid, int) OWNER TO tender_system;
+GRANT EXECUTE ON FUNCTION claim_restore_tenants(uuid, int) TO tender_loop;
 ALTER FUNCTION claim_starting_runs(interval, int, interval) OWNER TO tender_system;
 GRANT EXECUTE ON FUNCTION claim_starting_runs(interval, int, interval) TO tender_loop;
 ALTER FUNCTION claim_started_runs(interval, int, interval) OWNER TO tender_system;
