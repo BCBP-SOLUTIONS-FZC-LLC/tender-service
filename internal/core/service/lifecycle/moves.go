@@ -179,7 +179,13 @@ func (s *Tenders) RecordContractExecution(ctx context.Context, id identity.Ident
 				}
 			}
 			t, _, err := s.close(ctx, id, cur, lifecycle.StateContracted, &in.ExecutedOn, func(st lifecycle.LiveStage) (string, string, bool) {
-				return "cancelled", lifecycle.CauseTenderClosed, st.Type != "post_bid_award"
+				switch {
+				case st.Type != "post_bid_award":
+					return "cancelled", lifecycle.CauseTenderClosed, true
+				case st.State == "awarded" || st.State == "in_progress":
+					return "contracted", lifecycle.CauseContractExecuted, true
+				}
+				return "", "", false
 			})
 			return t, map[string]any{"document_version_id": in.DocumentVersionID}, err
 		},

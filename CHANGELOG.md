@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- Recording a contract execution moves the live `post_bid_award` Stage from Awarded or In progress to Contracted with `StageMoved` cause `contract_executed`, so the Stage completes when its instance finishes (LLD §7.1.12 step 7, §7.1.25 step 3).
 - Replaying a `document_encryption` terminal failure resets the version's attempt count and next attempt time, and replaying an `archive_expansion` failure returns the archive to Received with its expansion pending, instead of answering `REPLAY_NOT_SUPPORTED` (LLD §7.1.30 step 4, §7.2.19 step 9).
 - The pruning job deletes only `chain_verification` integrity checks older than 13 months; a `tenant_checkpoint` row stays for the life of the tenant (LLD §15.2, §19.1).
 - The pruning job deletes `generation_citation` rows past `expires_at`, in batches under the purge role (LLD §15.2).
