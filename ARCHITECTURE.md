@@ -1,6 +1,6 @@
 # Architecture
 
-The Tender Service is one Go module with four binaries. Its design is the Tender Service LLD, version 0.5 (`docs/lld/tender_service.md`).
+The Tender Service is one Go module with four binaries. Its design is the Tender Service LLD (`docs/lld/tender_service.md`; the version is in its header).
 
 ## Binaries
 
@@ -67,6 +67,6 @@ The initial migration creates all 47 tables in every phase. Each phase decides w
 | Unit | `make test-unit` | Nothing |
 | Database | `make test-postgres` | Docker. Starts PostgreSQL 18 through testcontainers |
 | Integration | `make test-integration` | Docker |
-| End to end | `make test-e2e` | `docker compose up` |
+| End to end | `make test-e2e` | `docker compose up`. No suite exists yet |
 
 `make ci` runs the full gate, including 95% coverage per package.

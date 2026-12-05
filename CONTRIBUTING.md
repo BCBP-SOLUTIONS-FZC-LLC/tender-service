@@ -4,7 +4,7 @@
 
 | Tool | Version | Used by |
 | :--- | :--- | :--- |
-| Go | 1.26 (the `go.mod` toolchain) | Every build and test |
+| Go | 1.27.4 (the `go.mod` toolchain) | Every build and test |
 | Docker | Recent, with Compose | `make docker-up`, the database and integration tests |
 | sqlc | 1.31.1 | `make sqlc`, `make sqlc-check` |
 | promtool | Prometheus 3.x | `make alerts-check` |

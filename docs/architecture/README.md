@@ -1,6 +1,6 @@
 # Architecture
 
-The Tender Service is one Go module with four binaries and six modules. Its design is the Tender Service LLD, version 0.3 ([docs/lld/tender_service.md](../lld/tender_service.md)). The package layout and its rules are in [ARCHITECTURE.md](../../ARCHITECTURE.md). This page adds the workloads of LLD §17.6 and the modules and phases of LLD §1.3.
+The Tender Service is one Go module with four binaries and six modules. Its design is the Tender Service LLD ([docs/lld/tender_service.md](../lld/tender_service.md); the version is in its header). The package layout and its rules are in [ARCHITECTURE.md](../../ARCHITECTURE.md). This page adds the workloads of LLD §17.6 and the modules and phases of LLD §1.3.
 
 ## Workloads
 

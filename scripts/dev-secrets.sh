@@ -29,6 +29,8 @@ write relay_database_url     "postgres://tender_relay:devpassword@${PGBOUNCER}/t
 # The migration runs directly against PostgreSQL as the superuser (§17.4 rule 2).
 write migration_database_url "postgres://postgres:devpassword@${POSTGRES}/tender?sslmode=disable"
 write valkey_password        "devpassword"
+# The OpenBao dev server root token (docker-compose.yml), read through OPENBAO_TOKEN_FILE.
+write openbao_token          "dev-root-token"
 
 # Trust bundle of the local timestamp authority (§16.17 rule 3).
 if curl -fsS --max-time 5 "$TSA_CERTCHAIN_URL" -o "$DIR/tsa-trust-bundle.pem" 2>/dev/null; then
