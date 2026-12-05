@@ -4,9 +4,10 @@ Generated Idempotency-Key values repeat across requests (the spec example,
 short strings, a case re-sent with another body by a check), and a key used
 again with another body answers 422 IDEMPOTENCY_KEY_REUSED (LLD §10.3 rule 3).
 Each key is replaced, just before the call, by a digest of the call's number
-in the run and the request, cut or padded to the generated key's length, so
-every call has its own key and a key outside the spec's 8 to 128 characters
-stays outside them. An absent or empty key is left as generated. The run's
+in the run and the request, so every call has its own key. A key within the
+spec's 1 to 255 characters becomes at least 64 digest characters, as a short
+key has too few values to stay unique; a longer key keeps its length and stays
+outside the bound. An absent or empty key is left as generated. The run's
 tenant is fresh, so no key meets one of an earlier run.
 
 The sign-in time (x-auth-time) is set on every call to the moment of the
@@ -23,6 +24,8 @@ import json
 import schemathesis
 
 KEY = "Idempotency-Key"
+KEY_MAX = 255
+KEY_MIN_UNIQUE = 64
 AUTH_TIME = "x-auth-time"
 _calls = itertools.count(1)
 
@@ -52,7 +55,8 @@ def before_call(ctx, case, **kwargs):
     value = headers[KEY]
     if isinstance(value, str) and value:
         digest = _digest(case)
-        headers[KEY] = (digest * (len(value) // len(digest) + 1))[: len(value)]
+        length = len(value) if len(value) > KEY_MAX else max(len(value), KEY_MIN_UNIQUE)
+        headers[KEY] = (digest * (length // len(digest) + 1))[:length]
 
 
 @schemathesis.check

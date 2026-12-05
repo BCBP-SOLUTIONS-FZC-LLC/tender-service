@@ -313,16 +313,6 @@
       "reason": "A counterparty response correction answers counterparty_reason, notes or reason_category as an empty string answers \"is required\", and refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
-      "id": "2ddea7",
-      "operation": "POST /api/v1/tenders/{tender_id}/counterparty-withdrawal",
-      "check": "negative_data_rejection",
-      "failure": "AcceptedNegativeData",
-      "signature": "200",
-      "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
-      "reason": "The withdrawal accepts an Idempotency-Key of 1 to 7 or 129 to 255 characters (code bound 1 to 255); the spec bounds the key to 8 to 128 and the LLD states no bound."
-    },
-    {
       "id": "0c2790",
       "operation": "POST /api/v1/tenders/{tender_id}/counterparty-withdrawal",
       "check": "positive_data_acceptance",
@@ -341,6 +331,16 @@
       "first_seen": "2026-12-05",
       "last_seen": "2026-12-05",
       "reason": "A new decision answers outcome, rationale, reason_category or step_key as an empty string answers \"is required\", and a control character in outcome or rationale answers 400; the schema sets no minLength and no character rule."
+    },
+    {
+      "id": "b284dc",
+      "operation": "POST /api/v1/tenders/{tender_id}/decisions",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "An outcome that is not legal for the decision kind answers 422 DECISION_OUTCOME_INVALID (LLD §5.2.4.1: the pair of kind and outcome is one of the sixteen legal pairs); the schema types outcome as a free string."
     },
     {
       "id": "fe6e83",
@@ -511,16 +511,6 @@
       "first_seen": "2026-12-05",
       "last_seen": "2026-12-05",
       "reason": "Moving a document version refuses a control character in the Idempotency-Key header (the spec sets no character rule) and an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
-    },
-    {
-      "id": "f91d51",
-      "operation": "POST /api/v1/tenders/{tender_id}/extractions",
-      "check": "negative_data_rejection",
-      "failure": "AcceptedNegativeData",
-      "signature": "202",
-      "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
-      "reason": "The extraction request accepts an Idempotency-Key of 1 to 7 or 129 to 255 characters (code bound 1 to 255); the spec bounds the key to 8 to 128 and the LLD states no bound."
     },
     {
       "id": "0ca2fc",
@@ -810,7 +800,7 @@
       "signature": "400",
       "first_seen": "2026-12-05",
       "last_seen": "2026-12-05",
-      "reason": "The profile-version move requires Idempotency-Key (400 IDEMPOTENCY_KEY_REQUIRED) where the spec and LLD §5.2.3.1.6 make it optional; LLD §7.3.14 step 7 leases an idempotency row before the engine call and does not say what an absent key does. profile_version as an empty string answers \"is required\" too."
+      "reason": "The profile-version move answers profile_version as an empty string answers \"is required\"; the schema gives the string no minimum length."
     },
     {
       "id": "392f94",
@@ -821,16 +811,6 @@
       "first_seen": "2026-12-05",
       "last_seen": "2026-12-05",
       "reason": "An expected_role_version of 0 or below answers \"is required\" (the schema gives the integer no minimum), and document_role holding a control character answers 400."
-    },
-    {
-      "id": "1ecad4",
-      "operation": "PUT /api/v1/tenders/{tender_id}/restriction",
-      "check": "negative_data_rejection",
-      "failure": "AcceptedNegativeData",
-      "signature": "200",
-      "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
-      "reason": "The restriction accepts an Idempotency-Key of 1 to 7 or 129 to 255 characters (code bound 1 to 255); the spec bounds the key to 8 to 128 and the LLD states no bound."
     },
     {
       "id": "2fba7a",

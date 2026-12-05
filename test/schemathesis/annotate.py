@@ -31,15 +31,6 @@ REASONS = {
     (f"DELETE {T}/shared-departments/{{department_id}}", "status_code_conformance", "422"):
         "A department_id that is not an active department of the tenant, malformed ids included, answers 422 "
         "DEPARTMENT_NOT_ACTIVE; the spec and the LLD facet list only the common errors for this route.",
-    (f"POST {T}/counterparty-withdrawal", NEG, "200"):
-        "The withdrawal accepts an Idempotency-Key of 1 to 7 or 129 to 255 characters (code bound 1 to 255); the spec "
-        "bounds the key to 8 to 128 and the LLD states no bound.",
-    (f"POST {T}/extractions", NEG, "202"):
-        "The extraction request accepts an Idempotency-Key of 1 to 7 or 129 to 255 characters (code bound 1 to 255); "
-        "the spec bounds the key to 8 to 128 and the LLD states no bound.",
-    (f"PUT {T}/restriction", NEG, "200"):
-        "The restriction accepts an Idempotency-Key of 1 to 7 or 129 to 255 characters (code bound 1 to 255); the spec "
-        "bounds the key to 8 to 128 and the LLD states no bound.",
 
     (f"DELETE {T}/clarifications/{{clarification_id}}", POS, "400"):
         'A record_version query value above the int64 range answers 400 "is required"; the spec types the parameter '
@@ -124,6 +115,9 @@ REASONS = {
     (f"POST {T}/decisions", POS, "400"):
         f"A new decision answers outcome, rationale, reason_category or step_key as {EMPTY}, and {CONTROL} in outcome "
         "or rationale answers 400; the schema sets no minLength and no character rule.",
+    (f"POST {T}/decisions", POS, "422"):
+        "An outcome that is not legal for the decision kind answers 422 DECISION_OUTCOME_INVALID (LLD §5.2.4.1: the "
+        "pair of kind and outcome is one of the sixteen legal pairs); the schema types outcome as a free string.",
     (f"POST {T}/decisions/{{decision_id}}/approvals", POS, "400"):
         f"A decision approval refuses {UNKNOWN} with 400.",
     (f"POST {T}/decisions/{{decision_id}}/cancel", POS, "400"):
@@ -241,9 +235,7 @@ REASONS = {
         f'The Deliverable file upload answers "is not a valid key" for an Idempotency-Key holding {CONTROL}; the spec '
         "sets no character rule on the header.",
     (f"PUT {T}/deliverables/{{deliverable_id}}/profile-version", POS, "400"):
-        "The profile-version move requires Idempotency-Key (400 IDEMPOTENCY_KEY_REQUIRED) where the spec and LLD "
-        "§5.2.3.1.6 make it optional; LLD §7.3.14 step 7 leases an idempotency row before the engine call and does "
-        f"not say what an absent key does. profile_version as {EMPTY} too.",
+        f"The profile-version move answers profile_version as {EMPTY}; the schema gives the string no minimum length.",
     (f"PUT {T}/documents/{{document_id}}/versions/{{version_id}}/role", POS, "400"):
         'An expected_role_version of 0 or below answers "is required" (the schema gives the integer no minimum), and '
         f"document_role holding {CONTROL} answers 400.",
