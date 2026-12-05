@@ -34,10 +34,15 @@ import (
 type fakeIngestion struct {
 	calls int
 	err   error
+	// during runs inside the re-index request, as an ingestion event applied while the request is in flight.
+	during func()
 }
 
 func (f *fakeIngestion) Reindex(context.Context, uuid.UUID, uuid.UUID) error {
 	f.calls++
+	if f.during != nil {
+		f.during()
+	}
 	return f.err
 }
 
@@ -142,6 +147,46 @@ func TestStaleQuarantineRetryRowIsReleased(t *testing.T) {
 	assert.Equal(t, documents.IngestReceived, retried.IngestState)
 }
 
+func TestQuarantineRetryOfAVersionIngestionAlreadyMoved(t *testing.T) {
+	x := newRolesEnv(t, newArmedFaults(t))
+	v := x.version
+	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = 'parse_failed' WHERE id = $1`, v.ID)
+	require.NoError(t, err)
+	x.ing.during = func() {
+		_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET ingest_state = 'indexed', quarantine_reason = NULL WHERE id = $1`, v.ID)
+		require.NoError(t, err)
+	}
+
+	key := x.key()
+	got, err := x.roles.Retry(x.ctx, x.id, key, x.tender, v.DocumentID, v.ID)
+	require.NoError(t, err, "the DocumentIndexed event won the race, which §7.2.12 step 3 allows")
+	assert.Equal(t, documents.IngestIndexed, got.IngestState)
+	assert.NotContains(t, entryTypes(t, x.tender), documents.EntryIngestMoved, "the retry moved nothing, so it records no move")
+
+	again, err := x.roles.Retry(x.ctx, x.id, key, x.tender, v.DocumentID, v.ID)
+	require.NoError(t, err, "the key is complete, so a repeat replays")
+	assert.Equal(t, documents.IngestIndexed, again.IngestState)
+	assert.Equal(t, 1, x.ing.calls)
+}
+
+func TestQuarantineRetryReplaysItsFirstAnswer(t *testing.T) {
+	x := newRolesEnv(t, newArmedFaults(t))
+	v := x.version
+	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = 'parse_failed' WHERE id = $1`, v.ID)
+	require.NoError(t, err)
+
+	key := x.key()
+	first, err := x.roles.Retry(x.ctx, x.id, key, x.tender, v.DocumentID, v.ID)
+	require.NoError(t, err)
+	assert.Equal(t, documents.IngestReceived, first.IngestState)
+	again, err := x.roles.Retry(x.ctx, x.id, key, x.tender, v.DocumentID, v.ID)
+	require.NoError(t, err, "a repeated key replays its first answer before the quarantine check (§10.3 rule 4)")
+	assert.Equal(t, first.ID, again.ID)
+	assert.Equal(t, 1, x.ing.calls, "ingestion is asked once")
+	_, err = x.roles.Retry(x.ctx, x.id, x.key(), x.tender, v.DocumentID, v.ID)
+	assert.Equal(t, "VERSION_NOT_QUARANTINED", codeName(t, err), "a new key still meets the check")
+}
+
 type rolesEnv struct {
 	*versionsEnv
 	roles   *svcdoc.Roles
@@ -217,8 +262,11 @@ func TestRoleRetryReadsTheVersionBeforeAndAfter(t *testing.T) {
 			return err
 		}
 	}
-	name, err := failCall(t, f, 2, 0, retry)
-	assert.Equal(t, "Store.Get", name, "the second call of a retry reads the version to retry")
+	name, err := failCall(t, f, 1, 0, retry)
+	assert.Equal(t, "Tx.RunInTx", name, "the first call of a retry looks for the answer of its key (§10.3 rule 4)")
+	assert.ErrorIs(t, err, f.err)
+	name, err = failCall(t, f, 3, 0, retry)
+	assert.Equal(t, "Store.Get", name, "the third call of a retry reads the version to retry")
 	assert.ErrorIs(t, err, f.err)
 	name, err = failCall(t, f, 0, 1, retry)
 	assert.Equal(t, "Store.Get", name, "the last call reads the version back after the commit")

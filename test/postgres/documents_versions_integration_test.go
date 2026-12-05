@@ -279,6 +279,13 @@ func TestVersionMove(t *testing.T) {
 	assert.Equal(t, []string{documents.EntryMoved}, entryTypes(t, dst)[1:], "the target chain records the move, not a receipt")
 	assert.Equal(t, []string{"TenderReceived", "TenderDocumentDeleted"}, outboxTypes(t, src.String()))
 	assert.Equal(t, []string{"TenderReceived"}, outboxTypes(t, dst.String()), "the encryption job announces an unencrypted version")
+
+	closeTender(t, src)
+	afterClose, replayed, err := e.vers.Move(e.ctx, e.id, key, src, v.DocumentID, v.ID, dst, "wrong tender")
+	require.NoError(t, err, "a repeated key replays its first answer before the closed checks (§10.3 rule 4)")
+	assert.True(t, replayed)
+	assert.Equal(t, moved.Target.ID, afterClose.Target.ID)
+	assert.Equal(t, v.ID, afterClose.Source.ID)
 }
 
 func TestVersionMoveOfEncryptedAndDuplicateBytes(t *testing.T) {
@@ -407,8 +414,14 @@ func TestVersionImmediatePurge(t *testing.T) {
 	_, _, err = e.vers.Purge(e.ctx, admin1, e.key(), tv.DocumentID, tv.ID)
 	assert.Equal(t, "PURGE_NOT_ALLOWED", codeName(t, err), "a version with a Tender")
 
-	purged, _, err := e.vers.Purge(e.ctx, admin1, e.key(), docOf(a), a)
+	purgeKey := e.key()
+	purged, replayed, err := e.vers.Purge(e.ctx, admin1, purgeKey, docOf(a), a)
 	require.NoError(t, err)
+	assert.False(t, replayed)
+	again, replayed, err := e.vers.Purge(e.ctx, admin1, purgeKey, docOf(a), a)
+	require.NoError(t, err, "a repeated key replays its first answer before the purged check (§10.3 rule 4)")
+	assert.True(t, replayed)
+	assert.Equal(t, purged.ID, again.ID)
 	assert.NotNil(t, purged.PurgedAt)
 	assert.Nil(t, purged.Name)
 	assert.Equal(t, documents.ReasonForeignPurge, *purged.DeletedReason)

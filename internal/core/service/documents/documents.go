@@ -109,6 +109,13 @@ func (s *Documents) UploadURLs(ctx context.Context, id identity.Identity, tender
 
 // Record confirms uploaded files as versions of the Tender (§7.2.2).
 func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID, items []documents.Recording) ([]documents.Version, bool, error) {
+	if _, done, err := s.writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err != nil {
+			return nil, false, err
+		}
+		recorded, err := s.stored(ctx, id.TenantID, items)
+		return recorded, true, err
+	}
 	if err := s.openTender(ctx, id, tenderID); err != nil {
 		return nil, false, err
 	}
@@ -181,16 +188,25 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 		_ = s.objects.Delete(ctx, k, "")
 	}
 	if replayed {
-		recorded = recorded[:0]
-		for _, d := range drafts {
-			v, err := s.store.Get(ctx, id.TenantID, d.ID)
-			if err != nil {
-				return nil, true, err
-			}
-			recorded = append(recorded, v)
+		recorded, err = s.stored(ctx, id.TenantID, items)
+		if err != nil {
+			return nil, true, err
 		}
 	}
 	return recorded, replayed, nil
+}
+
+// stored reads the versions a recording made; an upload id is its version's id.
+func (s *Documents) stored(ctx context.Context, tenantID uuid.UUID, items []documents.Recording) ([]documents.Version, error) {
+	out := make([]documents.Version, 0, len(items))
+	for _, it := range items {
+		v, err := s.store.Get(ctx, tenantID, it.UploadID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
 }
 
 // claimRole is the role the profile's file name and format rules give, or unknown (§7.2.2 step 4).

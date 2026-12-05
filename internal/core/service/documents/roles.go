@@ -112,6 +112,12 @@ func (r *Roles) WithAuthoring(h portdoc.AuthoringHooks) *Roles {
 // Retry returns a quarantined version to Received after asking ingestion to
 // re-index it; an archive returns without a call (§7.2.11).
 func (r *Roles) Retry(ctx context.Context, id identity.Identity, key *write.Key, tenderID, documentID, versionID uuid.UUID) (documents.Version, error) {
+	if _, done, err := r.writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err != nil {
+			return documents.Version{}, err
+		}
+		return r.store.Get(ctx, id.TenantID, versionID)
+	}
 	v, err := r.version(ctx, id, tenderID, documentID, versionID)
 	if err != nil {
 		return v, err
@@ -138,16 +144,18 @@ func (r *Roles) Retry(ctx context.Context, id identity.Identity, key *write.Key,
 			if _, err := r.tenders.Lock(ctx, id.TenantID, tenderID); err != nil {
 				return idempotency.Result{}, err
 			}
+			result := idempotency.Result{Status: 200, Type: resultQuarantineRetry, ID: versionID}
 			out, err := r.store.RetryQuarantined(ctx, id.TenantID, versionID, archive)
-			if err != nil && !errors.Is(err, documents.ErrNotFound) {
+			switch {
+			case errors.Is(err, documents.ErrNotFound):
+				// The re-index ran and ingestion's own event moved the version first (§7.2.12 step 3).
+				return result, nil
+			case err != nil:
 				return idempotency.Result{}, err
 			}
-			if err == nil {
-				err = r.append(ctx, id, tenderID, documents.EntryIngestMoved, map[string]any{
-					"document_version_id": out.ID, "from_state": string(documents.IngestQuarantined), "to_state": string(out.IngestState),
-				})
-			}
-			return idempotency.Result{Status: 200, Type: resultQuarantineRetry, ID: versionID}, err
+			return result, r.append(ctx, id, tenderID, documents.EntryIngestMoved, map[string]any{
+				"document_version_id": out.ID, "from_state": string(documents.IngestQuarantined), "to_state": string(out.IngestState),
+			})
 		},
 	})
 	if err != nil {

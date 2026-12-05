@@ -560,6 +560,30 @@ func TestDocumentRecordingOnAClosedTender(t *testing.T) {
 	assert.Equal(t, "UPLOAD_TOO_LARGE", codeName(t, err), "the declared size is checked again at the recording")
 }
 
+func TestDocumentRecordingReplaysAfterTheTenderCloses(t *testing.T) {
+	svc, tenders, objects := documentsService(t)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	body := []byte("sheet")
+	slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload("a.pdf", body)}, false)
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+	items := []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("a.pdf", body)}}
+	key := &write.Key{Value: "r", Fingerprint: "r"}
+	first, replayed, err := svc.Record(ctx, id, key, d.ID, items)
+	require.NoError(t, err)
+	require.False(t, replayed)
+
+	closeTender(t, d.ID)
+	again, replayed, err := svc.Record(ctx, id, key, d.ID, items)
+	require.NoError(t, err, "a repeated key replays its first answer before the closed check (§10.3 rule 4)")
+	assert.True(t, replayed)
+	require.Len(t, again, 1)
+	assert.Equal(t, first[0].ID, again[0].ID)
+}
+
 func TestDocumentRecordingReplayReadsTheStoredVersions(t *testing.T) {
 	f := newArmedFaults(t)
 	replay := func(t *testing.T) func() error {

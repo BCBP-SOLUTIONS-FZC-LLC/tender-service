@@ -277,6 +277,13 @@ func (s *Versions) Move(ctx context.Context, id identity.Identity, key *write.Ke
 	if key == nil {
 		return Moved{}, false, errcode.New(errcode.IdempotencyKeyRequired, "")
 	}
+	if res, done, err := s.writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err != nil {
+			return Moved{}, false, err
+		}
+		out, err := s.moved(ctx, id.TenantID, versionID, res.ID)
+		return out, true, err
+	}
 	if targetID == tenderID {
 		return Moved{}, false, errcode.New(errcode.MoveTargetInvalid, "")
 	}
@@ -318,12 +325,18 @@ func (s *Versions) Move(ctx context.Context, id identity.Identity, key *write.Ke
 	if err != nil {
 		return Moved{}, false, err
 	}
-	out := Moved{}
-	if out.Source, err = s.read(ctx, id.TenantID, versionID); err != nil {
-		return out, replayed, err
-	}
-	out.Target, err = s.read(ctx, id.TenantID, res.ID)
+	out, err := s.moved(ctx, id.TenantID, versionID, res.ID)
 	return out, replayed, err
+}
+
+func (s *Versions) moved(ctx context.Context, tenantID, sourceID, targetID uuid.UUID) (Moved, error) {
+	var out Moved
+	var err error
+	if out.Source, err = s.read(ctx, tenantID, sourceID); err != nil {
+		return out, err
+	}
+	out.Target, err = s.read(ctx, tenantID, targetID)
+	return out, err
 }
 
 // copyToTarget reads the live source and, unless the target holds a live original of the same bytes, copies its
@@ -463,6 +476,13 @@ func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID
 
 // Purge deletes and purges at once a version that belongs to no Tender (§7.2.8).
 func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.Key, documentID, versionID uuid.UUID) (documents.Version, bool, error) {
+	if res, done, err := s.writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err != nil {
+			return documents.Version{}, false, err
+		}
+		out, err := s.read(ctx, id.TenantID, res.ID)
+		return out, true, err
+	}
 	if !id.IsTenantAdmin() {
 		return documents.Version{}, false, errcode.New(errcode.RoleInsufficient, "")
 	}
