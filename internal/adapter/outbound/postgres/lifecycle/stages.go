@@ -79,7 +79,7 @@ func (s *Store) InsertStage(ctx context.Context, n lifecycle.NewStage) (lifecycl
 			ID: n.ID, TenantID: n.TenantID, TenderID: n.TenderID, PackageID: pg.UUID(n.PackageID),
 			StageType: sqlcgen.StageType(n.Type), WorkflowID: n.WorkflowID, WorkflowVersionID: n.WorkflowVersionID,
 			AssigneeOverrides: overrides, StartedBySubjectID: n.StartedBy,
-				StartedByService: n.StartedByService,
+			StartedByService: n.StartedByService,
 		})
 		return e
 	})

@@ -26,7 +26,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
-	pgdoc"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
+	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
@@ -281,7 +281,7 @@ func recordingEntries(t *testing.T, tender uuid.UUID) []string {
 	return out
 }
 
-func recordArchive(t *testing.T,svc *svcdoc.Documents, objects *memObjects, id identity.Identity, tid uuid.UUID, key, name string, body []byte) documents.Version {
+func recordArchive(t *testing.T, svc *svcdoc.Documents, objects *memObjects, id identity.Identity, tid uuid.UUID, key, name string, body []byte) documents.Version {
 	t.Helper()
 	u := upload(name, body)
 	u.MediaType = "application/zip"
