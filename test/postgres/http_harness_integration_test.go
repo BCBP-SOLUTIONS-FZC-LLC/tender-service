@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -114,6 +115,7 @@ func userHeaders(id identity.Identity) http.Header {
 		deps = append(deps, d.String()+":"+l.String())
 	}
 	if len(deps) > 0 {
+		slices.Sort(deps)
 		h.Set("x-departments", strings.Join(deps, ","))
 	}
 	if len(id.FeatureFlags) > 0 {

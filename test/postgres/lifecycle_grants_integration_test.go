@@ -4,6 +4,8 @@ package postgres_test
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,6 +38,7 @@ func (a *fakeACL) Grants(context.Context, uuid.UUID, uuid.UUID, int, int) ([]lif
 	for _, g := range a.grants {
 		out = append(out, g)
 	}
+	slices.SortFunc(out, func(x, y lifecycle.AccessGrant) int { return strings.Compare(x.UserID.String(), y.UserID.String()) })
 	return out, false, nil
 }
 
