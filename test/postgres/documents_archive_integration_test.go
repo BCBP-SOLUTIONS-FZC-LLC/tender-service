@@ -325,6 +325,44 @@ func TestArchiveExpansionLeavesADuplicateArchiveAlone(t *testing.T) {
 	assert.Empty(t, expanded(t, duplicate.ID))
 }
 
+func TestArchiveWithTheBytesOfAPlainDocumentIsExpandedThroughItsOriginalsKey(t *testing.T) {
+	e := newVersionsEnv(t)
+	ctx := context.Background()
+	tid := e.tender(t)
+	body := orderedZip(t, zipEntry{"boq.xlsx", "quantities"}, zipEntry{"drawings/site.pdf", "site plan"})
+	plain := e.record(t, tid, "bundle.zip", body)
+	e.encrypt(t, tid, plain, body)
+
+	u := upload("bundle again.zip", body)
+	u.MediaType = "application/zip"
+	slots, err := e.docs.UploadURLs(e.ctx, e.id, tid, []documents.Upload{u}, true)
+	require.NoError(t, err)
+	e.objects.put(documents.StagingKey(e.id.TenantID, slots[0].UploadID), body)
+	got, _, err := e.docs.Record(e.ctx, e.id, e.key(), tid, []documents.Recording{{UploadID: slots[0].UploadID, Upload: u, Archive: true}})
+	require.NoError(t, err)
+	archive := got[0]
+	require.NotNil(t, archive.DuplicateOfID)
+	require.Equal(t, plain.ID, *archive.DuplicateOfID)
+	require.NotNil(t, archive.ArchiveExpansion)
+	assert.Equal(t, "pending", *archive.ArchiveExpansion, "an original that is no archive has recorded no files, so the duplicate is expanded")
+
+	pool := tenantPool(t, postgres.RoleLoop)
+	lcStore, store, tx := pglc.NewStore(pool), pgdoc.NewStore(pool), postgres.NewTransactor(pool)
+	docs := svcdoc.New(svcdoc.Config{DocumentMaxBytes: 1 << 20, ArchiveMaxBytes: 1 << 22}, svclc.NewLockGate(lcStore), store,
+		e.objects, fixedProfile{testProfile(t)}, pgevidence.NewLog(), postgres.NewOutbox(), nil).WithKeys(e.dataKey)
+	ref := portdoc.VersionRef{TenantID: e.id.TenantID, VersionID: archive.ID}
+	job := svcdoc.NewArchives(svcdoc.ArchiveConfig{MaxEntries: 10, MaxExpandedBytes: 1 << 20, MaxRatio: 100, Lease: time.Minute},
+		tx, ownedArchives{ArchiveStore: store, ref: &ref}, docs, svclc.NewRecorder(lcStore, pgevidence.NewLog(), "archive_expansion"), nopLog{})
+	_, err = job.RunOnce(ctx)
+	require.NoError(t, err)
+
+	rows := expanded(t, archive.ID)
+	assert.Len(t, rows, 2, "the duplicate's key is unwrapped for its original's row")
+	var state string
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT archive_expansion::text FROM document_version WHERE id = $1`, archive.ID).Scan(&state))
+	assert.Equal(t, "done", state)
+}
+
 func TestArchiveExpansionBacksOffAndFailsForGood(t *testing.T) {
 	f := newArmedFaults(t)
 	cfg := archiveLimits
