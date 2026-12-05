@@ -229,8 +229,10 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 | End to end | `make test-e2e` | Docker. No suite exists yet, so the target reports that and exits 0 |
 | All tiers with race and coverage | `make test-ci` | Docker |
 | Changed test packages, five repeats with race | `make test-stable` | Docker; compares with `origin/main` |
+| Blackbox HTTP suite | `make hurl` | Docker and [Hurl](https://hurl.dev): `brew install hurl`, or a release binary from the Hurl GitHub releases |
 
 - Unit tests sit beside the code. The database tests are in `test/postgres` with the `integration` tag.
+- `make blackbox` starts the blackbox stack: the compose dependencies under their own project and ports (`docker-compose.blackbox.yml`), WireMock answering for every peer from `test/stubs/<peer>/`, and the server and worker binaries at `BLACKBOX_URL` (default `http://localhost:28080`). It stays up until `make blackbox-down`. `make hurl` starts it when it is down, runs `test/hurl` and writes a JUnit report to `build/hurl/`. `make hurl-coverage` counts the deployed operations the suite calls.
 - The integration and end-to-end suites have no tests yet.
 - Every package under `internal/` must reach 95% coverage, generated code excepted (`make cover-check-pkg`).
 
