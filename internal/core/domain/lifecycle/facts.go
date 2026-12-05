@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -46,7 +47,7 @@ const (
 func init() {
 	evidence.RegisterShape(EntryTenderRecorded, "tender_id", "origin", "title_sha256", "client_id",
 		"client_reference_sha256", "reissues_tender_id", "received_at")
-	evidence.RegisterShape(EntryTenderUpdated, "tender_id", "fields", "record_version")
+	evidence.RegisterShape(EntryTenderUpdated, "tender_id", "fields", "new_values_sha256", "record_version")
 	evidence.RegisterShape(EntryTenderMoved, "tender_id", "from_state", "to_state", "cause", "text_sha256",
 		"at_counterparty_request", "document_version_id", "decision_id", "decision_kind", "response_id", "response_kind", "submission_id",
 		"submission_kind")
@@ -79,8 +80,40 @@ func RecordedFacts(t Tender, origin string) map[string]any {
 	return p
 }
 
+// UpdatedFacts names the changed fields and holds the SHA-256 of their new values in t, as one JSON object with
+// sorted keys (§7.1.2 step 5). The entry holds no value itself.
 func UpdatedFacts(t Tender, fields []string) map[string]any {
-	return map[string]any{"tender_id": t.ID, "fields": fields, "record_version": t.RecordVersion}
+	values := map[string]any{}
+	for _, f := range fields {
+		switch f {
+		case "title":
+			values[f] = t.Title
+		case "client_id":
+			values[f] = t.ClientID
+		case "client_reference":
+			values[f] = t.ClientReference
+		case "expected_issue_date":
+			values[f] = t.ExpectedIssueDate
+		case "estimated_value":
+			values["estimated_value"], values["estimated_value_currency"] = t.EstimatedValue, t.EstimatedValueCurrency
+		case "bd_owner_user_id":
+			values[f] = t.BDOwnerUserID
+		case "win_probability_pct":
+			values[f] = t.WinProbabilityPct
+		case "sector":
+			values[f] = t.Sector
+		case "region":
+			values[f] = t.Region
+		case "bid_cost":
+			values["bid_cost_hours"], values["bid_cost_amount"], values["bid_cost_currency"] =
+				t.BidCostHours, t.BidCostAmount, t.BidCostCurrency
+		}
+	}
+	// The values are strings, numbers, identifiers and nulls, which always marshal.
+	raw, _ := json.Marshal(values)
+	return map[string]any{
+		"tender_id": t.ID, "fields": fields, "new_values_sha256": evidence.HashText(string(raw)), "record_version": t.RecordVersion,
+	}
 }
 
 func MovedFacts(tenderID uuid.UUID, from, to State, cause string) map[string]any {
