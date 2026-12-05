@@ -134,17 +134,16 @@ func (r *Reads) departmentItems(ctx context.Context, id identity.Identity) ([]Wo
 // needs. A failed check drops every restricted item (§7.3.11 step 3).
 func (r *Reads) dropUngranted(ctx context.Context, id identity.Identity, items []WorkItem) []WorkItem {
 	var pairs []port.GrantPair
+	seen := map[uuid.UUID]bool{}
 	for _, w := range items {
-		if w.restricted {
+		if w.restricted && !seen[w.Deliverable.TenderID] {
+			seen[w.Deliverable.TenderID] = true
 			pairs = append(pairs, port.GrantPair{TenderID: w.Deliverable.TenderID, UserID: id.UserID})
 		}
 	}
-	var grants []access.Grant
-	if len(pairs) > 0 {
-		var err error
-		if grants, err = r.d.Grants.BatchCheck(ctx, id.TenantID, pairs); err != nil {
-			grants = nil
-		}
+	grants, err := batchCheck(ctx, r.d.Grants, id.TenantID, pairs)
+	if err != nil {
+		grants = nil
 	}
 	held := map[uuid.UUID]access.Grant{}
 	for i, g := range grants {

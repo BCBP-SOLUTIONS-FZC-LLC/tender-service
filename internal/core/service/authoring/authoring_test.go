@@ -1,0 +1,98 @@
+package authoring
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+)
+
+// peerBatchLimit is the most pairs the Tender ACL Service takes in one batch check (§16.3).
+const peerBatchLimit = 50
+
+// peerGrants answers a batch check as the peer does: it refuses a batch above its limit and gives the pairs whose
+// Tender is in granted the approve level.
+type peerGrants struct {
+	granted map[uuid.UUID]bool
+	sizes   []int
+}
+
+func (g *peerGrants) Check(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
+	return access.Grant{}, errors.New("unused")
+}
+
+func (g *peerGrants) BatchCheck(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+	g.sizes = append(g.sizes, len(pairs))
+	if len(pairs) > peerBatchLimit {
+		return nil, errors.New("batch above the peer's limit")
+	}
+	out := make([]access.Grant, len(pairs))
+	for i, p := range pairs {
+		if g.granted[p.TenderID] {
+			out[i] = access.Grant{Level: access.LevelApprove}
+		}
+	}
+	return out, nil
+}
+
+func newPeerGrants(tenders []uuid.UUID) *peerGrants {
+	g := &peerGrants{granted: map[uuid.UUID]bool{}}
+	for _, t := range tenders {
+		g.granted[t] = true
+	}
+	return g
+}
+
+func ids(n int) []uuid.UUID {
+	out := make([]uuid.UUID, n)
+	for i := range out {
+		out[i] = uuid.New()
+	}
+	return out
+}
+
+func TestBatchCheckSplitsAtThePeerLimitAndKeepsTheOrder(t *testing.T) {
+	tenders := ids(120)
+	var granted []uuid.UUID
+	pairs := make([]port.GrantPair, len(tenders))
+	for i, tender := range tenders {
+		pairs[i] = port.GrantPair{TenderID: tender, UserID: uuid.New()}
+		if i%2 == 0 {
+			granted = append(granted, tender)
+		}
+	}
+	g := newPeerGrants(granted)
+
+	got, err := batchCheck(context.Background(), g, uuid.New(), pairs)
+	require.NoError(t, err)
+	assert.Equal(t, []int{50, 50, 20}, g.sizes)
+	require.Len(t, got, len(pairs))
+	for i, grant := range got {
+		assert.Equal(t, i%2 == 0, grant.Level == access.LevelApprove, "pair %d", i)
+	}
+
+	none, err := batchCheck(context.Background(), g, uuid.New(), nil)
+	require.NoError(t, err)
+	assert.Empty(t, none)
+}
+
+func TestRecipientsConfirmEveryHolderOfARestrictedTender(t *testing.T) {
+	tender := lifecycle.Tender{ID: uuid.New(), Restricted: true}
+	holders := ids(120)
+	g := &peerGrants{granted: map[uuid.UUID]bool{tender.ID: true}}
+	a := New(Deps{Grants: g})
+	steps := []portlc.Step{{Holders: holders[:70]}, {Holders: holders[70:]}}
+
+	got := a.recipients(context.Background(), identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}, tender, authoring.Deliverable{}, steps)
+	assert.Len(t, got, len(holders), "a restricted Tender names its holders only, and every one of them")
+}

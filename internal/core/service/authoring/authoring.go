@@ -143,6 +143,23 @@ func (a *Authoring) holder(ctx context.Context, id identity.Identity, d authorin
 	return nil
 }
 
+// grantBatch is the most pairs one batch grant check of the Tender ACL Service takes (§16.3).
+const grantBatch = 50
+
+// batchCheck runs the batch grant check in batches of at most grantBatch pairs and answers in the order of pairs; one
+// failed batch fails the check.
+func batchCheck(ctx context.Context, g port.Grants, tenantID uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+	out := make([]access.Grant, 0, len(pairs))
+	for batch := range slices.Chunk(pairs, grantBatch) {
+		grants, err := g.BatchCheck(ctx, tenantID, batch)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, grants...)
+	}
+	return out, nil
+}
+
 // recipients lists who follows a Section event: on an ordinary Tender the owning department and the step holders,
 // on a restricted Tender the holders confirmed by the batch grant check; never the actor (§6.2.3.1).
 func (a *Authoring) recipients(ctx context.Context, id identity.Identity, t lifecycle.Tender, d authoring.Deliverable, steps []portlc.Step) []map[string]any {
@@ -163,7 +180,7 @@ func (a *Authoring) recipients(ctx context.Context, id identity.Identity, t life
 		for i, u := range users {
 			pairs[i] = port.GrantPair{TenderID: t.ID, UserID: u}
 		}
-		grants, err := a.d.Grants.BatchCheck(ctx, id.TenantID, pairs)
+		grants, err := batchCheck(ctx, a.d.Grants, id.TenantID, pairs)
 		confirmed := users[:0]
 		for i, u := range users {
 			if err == nil && i < len(grants) && grants[i].Allows(access.LevelView, a.now()) {

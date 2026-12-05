@@ -325,8 +325,10 @@ func (a *Authoring) AddendumQueue(ctx context.Context, id identity.Identity, ten
 		next = &AddendumCursor{At: last.ReceivedAt, ID: last.VersionID}
 	}
 	var pairs []port.GrantPair
+	seen := map[uuid.UUID]bool{}
 	for _, r := range rows {
-		if r.Restricted {
+		if r.Restricted && !seen[r.TenderID] {
+			seen[r.TenderID] = true
 			pairs = append(pairs, port.GrantPair{TenderID: r.TenderID, UserID: id.UserID})
 		}
 	}
@@ -334,7 +336,7 @@ func (a *Authoring) AddendumQueue(ctx context.Context, id identity.Identity, ten
 		return rows, next, nil
 	}
 	allowed := map[uuid.UUID]bool{}
-	if grants, err := a.d.Grants.BatchCheck(ctx, id.TenantID, pairs); err == nil {
+	if grants, err := batchCheck(ctx, a.d.Grants, id.TenantID, pairs); err == nil {
 		for i, g := range grants {
 			if i < len(pairs) && g.Allows(access.LevelView, a.now()) {
 				allowed[pairs[i].TenderID] = true
