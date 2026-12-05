@@ -133,8 +133,8 @@ sqlc-check:
 # Port mocks: one generated file per port file, never written by hand.
 # Shared ports go to internal/core/port/mocks; a module's ports to
 # internal/core/port/mocks/<module>, package <module>mocks.
-PORT_FILES := $(wildcard internal/core/port/*.go)
-MODULE_PORT_FILES := $(filter-out internal/core/port/mocks/%,$(wildcard internal/core/port/*/*.go))
+PORT_FILES := $(filter-out %_test.go,$(wildcard internal/core/port/*.go))
+MODULE_PORT_FILES := $(filter-out internal/core/port/mocks/% %_test.go,$(wildcard internal/core/port/*/*.go))
 
 .PHONY: mocks
 mocks:
