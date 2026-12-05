@@ -92,6 +92,7 @@ Each outbound client records `platform_dependency_request_seconds` with `outcome
 | `workflow-definition` | Workflow Engine, Definition |
 | `tender-acl` | Tender ACL Service |
 | `org-membership` | Org & Membership |
+| `catalog` | Catalog department list |
 | `user-profile` | User Profile, signature and availability reads |
 | `signature-image` | Signature image fetch from object storage |
 | `token-service` | Token Service |
@@ -189,13 +190,13 @@ Source: LLD §13.4.
 
 | Metric | Type | Labels | Values | Why it matters | Built |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `..._peer_unmapped_errors_total` | counter | `dependency`, `code` | `code`: the peer's `errorCode`, else its HTTP status | A peer code no mapping covers (§16.1.5 rule 4). A 401 counts whichever mapping follows it (rule 5). `dependency` is a value of the closed list above; the Catalog peer reports `catalog`, which the list lacks | yes |
+| `..._peer_unmapped_errors_total` | counter | `dependency`, `code` | `code`: the peer's `errorCode`, else its HTTP status | A peer code no mapping covers (§16.1.5 rule 4). A 401 counts whichever mapping follows it (rule 5). `dependency` is a value of the closed list above | yes |
 
 ### Cache
 
 | Metric | Type | Labels | Values | Why it matters | Built |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `..._cache_requests_total` | counter | `family`, `result` | `family`: `dashboard`, `profile`, `idempotency`, `entitlements`, `departments`, `system_departments`, `principal`, `ratelimit`; `result`: `hit`, `miss`, `stale`, `error` | Cache effect and failure (§11.1 rule 8). The dashboard counts each requested item. `idempotency` has no cache use, so it has no series. A read that goes to the source counts `miss`, a read of a held value past its fresh window counts `stale`, a failed cache read counts `error`. The rate limiter counts `miss` for the first count of a window, `hit` for the next and `error` for a failed count | yes |
+| `..._cache_requests_total` | counter | `family`, `result` | `family`: `dashboard`, `profile`, `entitlements`, `departments`, `system_departments`, `principal`, `ratelimit`; `result`: `hit`, `miss`, `stale`, `error` | Cache effect and failure (§11.1 rule 8). The dashboard counts each requested item. A read that goes to the source counts `miss`, a read of a held value past its fresh window counts `stale`, a failed cache read counts `error`. The rate limiter counts `miss` for the first count of a window, `hit` for the next and `error` for a failed count | yes |
 
 ### Profile
 
