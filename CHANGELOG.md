@@ -25,6 +25,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 ### Added
 
 - Tests that meet the 95% per-package coverage gate: database-backed route tests through the real router, fault-injection sweeps over the services' real stores, and adapter failure tests.
+- `GET /api/v1/tenders/{tender_id}/submissions/{submission_id}/content` decrypts and streams the sealed Submission record, and the single-record read names it in `sealed_download_url` (LLD §7.4.23 step 5).
 
 - Service skeleton:
   - four binaries: server, worker, reconciler and migrate;

@@ -505,6 +505,41 @@ func TestListAndGetSubmissions(t *testing.T) {
 	assert.Equal(t, "SUBMISSION_NOT_FOUND", codeName(t, err), "another tenant's record is not found")
 }
 
+func TestSubmissionContentDecryptsTheSealedRecord(t *testing.T) {
+	e := newSubEnv(t)
+	letter, _, err := e.record("content", sealing.SubmissionBody{Kind: sealing.SubmissionClientLetter, Channel: "email", SentAt: time.Now().UTC()})
+	require.NoError(t, err)
+
+	out, err := e.submissions.Content(e.ctx, e.id, e.tender, letter.ID)
+	require.NoError(t, err)
+	defer func() { _ = out.Body.Close() }()
+	assert.Equal(t, "application/json", out.MediaType)
+	assert.Equal(t, letter.ID.String()+".json", out.Name)
+	plain, err := io.ReadAll(out.Body)
+	require.NoError(t, err)
+	sum := sha256.Sum256(plain)
+	assert.Equal(t, letter.SealedHash, hex.EncodeToString(sum[:]), "the stream is the unencrypted record whose hash the record carries (§7.4.23 step 5)")
+	var obj struct {
+		Record map[string]any `json:"record"`
+	}
+	require.NoError(t, json.Unmarshal(plain, &obj))
+	assert.Equal(t, letter.ID.String(), obj.Record["submission_id"])
+
+	_, err = e.submissions.Content(e.ctx, e.id, e.tender, uuid.New())
+	assert.Equal(t, "SUBMISSION_NOT_FOUND", codeName(t, err))
+	_, err = e.submissions.Content(e.ctx, e.id, uuid.New(), letter.ID)
+	assert.Error(t, err, "a record is read through its own Tender")
+	elsewhere := newSubEnv(t)
+	_, err = elsewhere.submissions.Content(elsewhere.ctx, elsewhere.id, elsewhere.tender, letter.ID)
+	assert.Equal(t, "SUBMISSION_NOT_FOUND", codeName(t, err), "another tenant's record is not found")
+
+	e.sealed.mu.Lock()
+	delete(e.sealed.objects, letter.SealedObjectKey)
+	e.sealed.mu.Unlock()
+	_, err = e.submissions.Content(e.ctx, e.id, e.tender, letter.ID)
+	assert.Equal(t, "SUBMISSION_NOT_FOUND", codeName(t, err), "a record whose object is gone has no content")
+}
+
 func TestRecordReusesTheObjectOfALostAttempt(t *testing.T) {
 	e := newSubEnv(t)
 	body := sealing.SubmissionBody{Kind: sealing.SubmissionClientLetter, Channel: "portal", SentAt: time.Now().UTC()}
@@ -697,7 +732,13 @@ func TestCorrectingAndReadingSubmissionsReturnEveryStoreFailure(t *testing.T) {
 			if _, err := e.submissions.Get(e.ctx, e.id, e.tender, got.ID); err != nil {
 				return err
 			}
-			_, _, err = e.submissions.List(e.ctx, e.id, e.tender, sealing.SubmissionFilter{Limit: 10, IncludeCorrected: true})
+			if _, _, err := e.submissions.List(e.ctx, e.id, e.tender, sealing.SubmissionFilter{Limit: 10, IncludeCorrected: true}); err != nil {
+				return err
+			}
+			out, err := e.submissions.Content(e.ctx, e.id, e.tender, got.ID)
+			if err == nil {
+				_ = out.Body.Close()
+			}
 			return err
 		}}
 	}, nil, nil)

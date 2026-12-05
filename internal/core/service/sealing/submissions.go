@@ -1,12 +1,14 @@
 package sealing
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"time"
@@ -673,6 +675,30 @@ func (s *Submissions) Get(ctx context.Context, id identity.Identity, tenderID, s
 		return sealing.Submission{}, err
 	}
 	return s.find(ctx, id.TenantID, tenderID, submissionID)
+}
+
+// Content opens the decrypted sealed record of a record of the Tender (§7.4.23 step 5).
+func (s *Submissions) Content(ctx context.Context, id identity.Identity, tenderID, submissionID uuid.UUID) (Content, error) {
+	rec, err := s.Get(ctx, id, tenderID, submissionID)
+	if err != nil {
+		return Content{}, err
+	}
+	body, meta, err := s.d.Sealed.GetSealed(ctx, rec.SealedObjectKey)
+	if errors.Is(err, port.ErrObjectMissing) {
+		return Content{}, errcode.New(errcode.SubmissionNotFound, "")
+	}
+	if err != nil {
+		return Content{}, objectStoreError(err)
+	}
+	key, err := s.d.KeyService.UnwrapDataKey(ctx, rec.TenantID, sealing.TableSubmission, rec.ID, meta[metaWrappedKey])
+	if err != nil {
+		return Content{}, err
+	}
+	plain, err := io.ReadAll(envelope.NewDecryptReader(key, bytes.NewReader(body)))
+	if err != nil {
+		return Content{}, errcode.Wrap(errcode.EncryptionUnavailable, "", err)
+	}
+	return Content{MediaType: "application/json", Name: rec.ID.String() + ".json", Body: io.NopCloser(bytes.NewReader(plain))}, nil
 }
 
 // List reads a page of the Tender's records, newest sent first (§7.4.23).

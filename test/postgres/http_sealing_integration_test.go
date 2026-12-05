@@ -591,3 +591,25 @@ func TestDecisionRoutesAnswerAnUnknownTender(t *testing.T) {
 	e.api.do(e.id, http.MethodGet, e.path()+"/"+uuid.NewString(), nil).refused(t, http.StatusNotFound, "DECISION_NOT_FOUND")
 	e.api.do(member, http.MethodGet, e.path(), nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
 }
+
+func TestSubmissionRoutesNameAndServeTheSealedRecord(t *testing.T) {
+	e := newSubEnv(t)
+	api := newHTTPAPI(t, sealinghttp.Routes(sealinghttp.Services{Submissions: e.submissions}))
+	base := "/api/v1/tenders/" + e.tender.String() + "/submissions"
+	made := api.keyed(e.id, http.MethodPost, base, map[string]any{"kind": "client_letter", "channel": "email", "sent_at": time.Now().UTC().Format(time.RFC3339)}).
+		ok(t, http.StatusCreated).JSON(t)
+	id := made["id"].(string)
+	assert.Nil(t, made["sealed_download_url"], "a recording answer names no download")
+
+	got := api.do(e.id, http.MethodGet, base+"/"+id, nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, base+"/"+id+"/content", got["sealed_download_url"], "the single read names the content route")
+	list := api.do(e.id, http.MethodGet, base, nil).ok(t, http.StatusOK).Items(t)
+	require.Len(t, list, 1)
+	assert.Nil(t, list[0]["sealed_download_url"], "a list item names no download")
+
+	content := api.do(e.id, http.MethodGet, got["sealed_download_url"].(string), nil).ok(t, http.StatusOK)
+	assert.Equal(t, "application/json", content.Header.Get("Content-Type"))
+	assert.Equal(t, "attachment; filename="+id+".json", content.Header.Get("Content-Disposition"))
+	assert.Contains(t, string(content.Body), `"record_sha256"`, "the decrypted sealed record")
+	api.do(e.id, http.MethodGet, base+"/"+uuid.NewString()+"/content", nil).refused(t, http.StatusNotFound, "SUBMISSION_NOT_FOUND")
+}
