@@ -273,9 +273,7 @@ func TestRetentionPurgeSkipsATenderAnotherTransactionHoldsAndTakesItNextRun(t *t
 		require.NoError(t, err)
 		_, err = db.Exec(ctx, `UPDATE tender SET terminal_at = now() - interval '10 years' WHERE id = $1`, id)
 		require.NoError(t, err)
-		t.Cleanup(func() {
-			_, _ = admin(t).Exec(context.Background(), `UPDATE tender SET terminal_at = NULL WHERE id = $1`, id)
-		})
+		t.Cleanup(func() { notDue(t, id) })
 		return id
 	}
 	held, free := due(), due()
