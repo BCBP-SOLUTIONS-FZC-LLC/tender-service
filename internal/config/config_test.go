@@ -126,6 +126,18 @@ func TestLaterPhaseSettingsAreNotRequired(t *testing.T) {
 	assert.Empty(t, cfg.Callers.MailIntake)
 }
 
+func TestAuditLogAddressIsOptional(t *testing.T) {
+	for _, tc := range []struct {
+		w   Workload
+		env map[string]string
+	}{{API, apiEnv()}, {Worker, workerEnv()}} {
+		delete(tc.env, "AUDIT_LOG_BASE_URL")
+		cfg, err := Load(tc.w, MapSource(tc.env))
+		require.NoError(t, err, "no phase 1 call reads the Audit Log, so its address is not required")
+		assert.Empty(t, cfg.Peers["AUDIT_LOG"].BaseURL)
+	}
+}
+
 func TestLoadRefusals(t *testing.T) {
 	cases := map[string]struct {
 		set  map[string]string

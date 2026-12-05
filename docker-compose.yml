@@ -1,8 +1,8 @@
 # Local dependencies of the Tender Service (LLD §18.14). The service itself
 # runs on the host: `make docker-up`, `bash scripts/dev-secrets.sh`, then
 # `make run` with .env copied from .env-example. The full stack with peers
-# and Hurl scenarios is the `tender` profile of the workflow-local-stack
-# repository; this file is the service's own inner loop.
+# and cross-service Hurl flows is the tender-local-stack repository; this
+# file is the service's own inner loop.
 #
 # Host ports are offset from the defaults so the IAM services' stacks can run
 # beside this one.

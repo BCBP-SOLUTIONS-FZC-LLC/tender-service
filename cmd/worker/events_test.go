@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -61,6 +62,78 @@ func gaugeValue(t *testing.T, reg *prometheus.Registry, name, queue string) (flo
 		}
 	}
 	return 0, false
+}
+
+// sqsDeliverOnce answers the first receive with one message of the given body and holds every later receive until the
+// client gives up.
+func sqsDeliverOnce(t *testing.T, body string) *httptest.Server {
+	t.Helper()
+	release := make(chan struct{})
+	var once sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+		if r.Header.Get("X-Amz-Target") != "AmazonSQS.ReceiveMessage" {
+			_, _ = w.Write([]byte("{}"))
+			return
+		}
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			_ = json.NewEncoder(w).Encode(map[string]any{"Messages": []map[string]any{{
+				"MessageId": "m1", "ReceiptHandle": "r1", "Body": body,
+				"Attributes": map[string]string{"ApproximateReceiveCount": "1"},
+			}}})
+			return
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	return srv
+}
+
+func TestConsumerOptionsDecodeAGlueFramedPayload(t *testing.T) {
+	payload := []byte(`{"instance_id":"i-1"}`)
+	framed := append([]byte{0x03, 0x00}, make([]byte, 16)...)
+	framed = append(framed, payload...)
+	body, err := json.Marshal(map[string]any{
+		"id": "0190f1f0-0000-7000-8000-000000000001", "type": "InstanceCompleted", "source": "execution-service",
+		"time": "2026-01-01T00:00:00Z", "dataschema": "0190f1f0-0000-7000-8000-0000000000aa",
+		"data": base64.StdEncoding.EncodeToString(framed),
+	})
+	require.NoError(t, err)
+	srv := sqsDeliverOnce(t, string(body))
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	t.Setenv("AWS_ENDPOINT_URL_SQS", srv.URL)
+
+	got := make(chan json.RawMessage, 1)
+	cfg := &config.Config{Events: config.Events{VisibilityTimeout: time.Minute, MaxReceiveCount: 3}}
+	c, err := events.NewSQSConsumer(events.SQSConfig{QueueURL: srv.URL + "/123456789012/wf-q", Region: "ap-south-1", Logger: nopLog{}},
+		func(_ context.Context, env events.Envelope[json.RawMessage]) error {
+			got <- env.Payload
+			return nil
+		}, consumerOptions(cfg, nil)...)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Go(func() { _ = c.Start(ctx) })
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+
+	select {
+	case p := <-got:
+		assert.JSONEq(t, string(payload), string(p), "the handler sees the JSON payload without the Glue header")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the framed message never reached the handler")
+	}
 }
 
 func TestConsumersSampleQueueAndDeadLetterDepth(t *testing.T) {

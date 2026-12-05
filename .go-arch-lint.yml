@@ -15,6 +15,7 @@ exclude:
   - scripts
   - deploy
   - docs
+  - .claude
 
 excludeFiles:
   - '.*_test\.go$'

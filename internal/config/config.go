@@ -359,6 +359,10 @@ var peerTimeouts = map[string]map[string]time.Duration{
 
 var peerPhase = map[string]int{"COMPANY_RECORDS": 2, "TENDER_REPORTING": 2}
 
+// optionalPeers are read when set and never required: the Audit Log's reconciliation route is not settled, so no
+// phase 1 call reads it.
+var optionalPeers = map[string]bool{"AUDIT_LOG": true}
+
 func loadPeers(r *reader, w Workload) map[string]Peer {
 	need := w == API || w == Worker
 	out := make(map[string]Peer, len(peerTimeouts))
@@ -368,7 +372,7 @@ func loadPeers(r *reader, w Workload) map[string]Peer {
 			phase = 1
 		}
 		p := Peer{
-			BaseURL:  r.required(name+"_BASE_URL", need && phase <= DeployedPhase),
+			BaseURL:  r.required(name+"_BASE_URL", need && phase <= DeployedPhase && !optionalPeers[name]),
 			Timeouts: map[string]time.Duration{},
 		}
 		for class, def := range classes {

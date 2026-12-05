@@ -81,7 +81,7 @@ make run         # apply the migrations, then start the API on port 8080
 - The git hooks run `fmt-check`, `vet` and `lint` before a commit, and `platform-guards`, `test-unit` and `arch-lint` before a push.
 - `.env` is loaded by the Makefile, so no value in it may contain `$`.
 - The worker and the reconciler run with `go run ./cmd/worker` and `go run ./cmd/reconciler --job <name>` after loading `.env`.
-- The full stack with the peer services is the `tender` profile of the `workflow-local-stack` repository.
+- The full stack with the peer services and cross-service Hurl flows is the `tender-local-stack` repository.
 
 ## Project layout
 

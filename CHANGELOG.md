@@ -6,6 +6,9 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- The worker's consumers strip the schema-registry frame that the Workflow Engine puts on every event. Before, each engine event failed to parse and went to the dead-letter queue, so a Stage never learned its instance had finished. Plain JSON events pass through unchanged.
+- `AUDIT_LOG_BASE_URL` is optional: no phase 1 call reads the Audit Log, so the API and the worker no longer refuse to start without it.
+- The compose file, `.env-example` and README point at the tender-local-stack repository for the full stack, instead of a workflow-local-stack profile that does not exist. Architecture lint skips local Claude worktrees under `.claude/`.
 - Tests no longer read the host clock against a time another clock set: the timestamp authority and PAdES sealer tests use a fixed token time and an injected sealer clock, the stage retry test bounds each call's own timeout with a 10x margin, the artifact approval test derives the lock end from the seal time, the document delete test brackets the service clock, and the object store retention test asserts the lock decision with a scripted store instead of waiting for a 3 second lock to expire.
 - The database tests survive five repeats with `-race`: the PostgreSQL container allows 500 connections instead of 100, and the automation runs test reads who started its own tenant's run instead of the last run the cross-tenant job touched.
 - The grant, restore listing and identity header fakes of the database tests return their items in a fixed order instead of map order.

@@ -62,11 +62,13 @@ func consumers(cfg *config.Config, inbox *postgres.Inbox, cache port.Cache, hand
 }
 
 // consumerOptions samples each queue's depth and its dead-letter queue's depth once per scrape interval, which are the
-// series of TenderInboundBacklog and TenderDeadLetters (§13.3).
+// series of TenderInboundBacklog and TenderDeadLetters (§13.3). Producers that publish through a schema registry frame
+// their payloads, so every consumer strips the frame; a plain JSON payload passes through untouched (§17 rule 6).
 func consumerOptions(cfg *config.Config, dlq events.DLQPublisher) []events.ConsumerOption {
 	return []events.ConsumerOption{
 		events.WithVisibilityTimeout(cfg.Events.VisibilityTimeout), events.WithMaxReceiveCount(int(cfg.Events.MaxReceiveCount)),
 		events.WithDLQForwarding(dlq), events.WithQueueDepthMetrics(gaugeInterval),
+		events.WithConsumerCodec(events.GlueDecodeCodec{}),
 	}
 }
 
