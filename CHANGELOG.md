@@ -6,6 +6,14 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- The HTTP servers close a connection that has not delivered a whole request within 30 seconds (`ReadTimeout`) and a keep-alive connection idle for 60 seconds; response writes have no deadline, so the document, artifact and Submission record downloads stream to the end.
+- The cross-tenant purge and pruning reads use their indexes: `document_purge_due_idx` and `generation_citation_expires_idx` no longer lead with `tenant_id` (as LLD §3.5 and §3.8 state), `integrity_check_prune_idx` serves the verification pruning, and `evidence_log_entry_type_idx` serves the lookups of sealing and move entries by type in a chain.
+- The `TenderUpdated` entry of a Tender edit and of a bid cost change carries `new_values_sha256`, the SHA-256 of the changed fields' new values as one JSON object with sorted keys (LLD §7.1.2 step 5).
+- The whole-Tender purge deletes the `integrity_check` verification rows of the Tender's chain, a `broken` one included (LLD §19.1, §19.2 step 5).
+- An inbound event whose payload cannot be processed is dead-lettered with `DLQReason` `schema_violation`, the name the LLD gives, instead of `unreadable_payload` (LLD §6.3.2 step 2).
+- The Tender list and the terminal-failure list read at most three rounds when restricted rows the caller cannot see leave a short page, and a page cut short names the last row examined as its next cursor (LLD §7.1.3 steps 3 and 4).
+- A restriction republish locks and announces the restricted Tenders in batches of 200, each batch in its own transaction, so no transaction holds more than 200 Tender locks (LLD §5.2.1.12.5).
+- The application and loop database roles can no longer update `last_seq` or `last_hash` of `chain_head`; only the chain trigger and the purge role advance a head (LLD §3.9, §3.2).
 - The service emits `chain_append_refusals_total`, `security_events_total` (`tenancy_violation`, `caller_not_admitted`, `fresh_auth_refused`), `approval_stage_duration_seconds` (`step_read`, `checks`, `data_key`, `object_put`, `completion`, `total`), `automation_runs_quiet` (pushed by `authoring_runs`), and, from the worker pods, `failed_operations` and `terminal_failure_oldest_age_seconds`, so `TenderChainAppendRefused`, `TenderCrossTenantViolation`, `TenderGatewayMarkingMissing`, `TenderApprovalLatency`, `TenderGenerationSilent` and `TenderTerminalFailuresOpen` have their series (LLD §13.4).
 - The metric registry has a Built column (`yes`, `phase 2`, `phase 3`, `not built`) that `make metrics-lint` checks against the collectors in the source, and the README and observability guide no longer say the metrics adapter is not built.
 - Recording a contract execution moves the live `post_bid_award` Stage from Awarded or In progress to Contracted with `StageMoved` cause `contract_executed`, so the Stage completes when its instance finishes (LLD §7.1.12 step 7, §7.1.25 step 3).

@@ -325,6 +325,14 @@ func TestIndexesKeepTheirLLDShape(t *testing.T) {
 		"a claim across tenants reads its index in due order, so the due column leads (§10.9)")
 	assert.Contains(t, def("deliverable_tender_live_idx"), "INCLUDE (owning_department_id, contributing_department_ids) WHERE",
 		"the covering columns and the predicate of §3.5 are kept")
+	assert.Contains(t, def("document_purge_due_idx"), "(purge_due_at) WHERE",
+		"the purge job reads versions across tenants in due order, so no tenant column leads (§3.5)")
+	assert.Contains(t, def("generation_citation_expires_idx"), "(expires_at)",
+		"the pruning job deletes expired rows across tenants, so no tenant column leads (§3.8)")
+	assert.Contains(t, def("integrity_check_prune_idx"), "(finished_at) WHERE",
+		"the pruning job reads old verifications across tenants (§15.2)")
+	assert.Contains(t, def("evidence_log_entry_type_idx"), "(tenant_id, chain_key, entry_type)",
+		"a lookup by entry type reads the entries of one type in a chain, not the whole chain")
 }
 
 func TestTenderInsertIsAMoveFromNone(t *testing.T) {
@@ -451,4 +459,37 @@ func TestComputedMachinesRefuseIllegalMoves(t *testing.T) {
 			addendum_decided_by_subject_id = $2 WHERE id = $1`, id, author))
 		refused(t, exec(`UPDATE document_version SET addendum_material = true WHERE id = $1`, id))
 	})
+}
+
+// The chain trigger advances the head as its definer, so the application and loop roles never change last_seq or
+// last_hash themselves; they still lock the head row to read it (LLD §3.9, §10.5).
+func TestChainHeadIsAdvancedOnlyByTheTrigger(t *testing.T) {
+	tenant, chain := uuid.New(), uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO chain_head (tenant_id, chain_key, last_seq, last_hash)
+		VALUES ($1, $2, 1, repeat('1', 64))`, tenant, chain)
+	require.NoError(t, err)
+
+	for _, role := range []string{postgres.RoleApp, postgres.RoleLoop} {
+		t.Run(role, func(t *testing.T) {
+			pool := tenantPool(t, role)
+			ctx := asTenant(tenant)
+			for _, set := range []string{"last_seq = 9", "last_hash = repeat('9', 64)", "updated_at = now()"} {
+				err := pgcommon.RunInTx(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := tx.Exec(ctx, `UPDATE chain_head SET `+set+` WHERE chain_key = $1`, chain)
+					return err
+				})
+				var pgErr *pgconn.PgError
+				require.ErrorAs(t, err, &pgErr, set)
+				assert.Equal(t, "42501", pgErr.Code, set)
+			}
+			var last int64
+			require.NoError(t, pgcommon.RunInTx(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+				return tx.QueryRow(ctx, `SELECT last_seq FROM chain_head WHERE chain_key = $1 FOR UPDATE`, chain).Scan(&last)
+			}), "the append still locks the head")
+			assert.Equal(t, int64(1), last)
+		})
+	}
+	var seq int64
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT last_seq FROM chain_head WHERE chain_key = $1`, chain).Scan(&seq))
+	assert.Equal(t, int64(1), seq)
 }

@@ -65,7 +65,7 @@ func TestPrepareFailureLeavesTheMessageUnclaimed(t *testing.T) {
 	require.NoError(t, c.Inject(envelopeOf(uuid.New(), "T")), "a poison prepare is dead-lettered and acknowledged")
 	sent := dlq.Sent()
 	require.Len(t, sent, 1)
-	assert.Equal(t, ReasonUnreadable, sent[0].Reason)
+	assert.Equal(t, "schema_violation", sent[0].Reason, "the DLQReason the LLD names (§6.3.2 step 2)")
 	assert.Zero(t, claimer.calls)
 }
 

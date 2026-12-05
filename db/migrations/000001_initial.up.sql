@@ -1177,6 +1177,8 @@ ALTER TABLE comment ADD FOREIGN KEY (parent_comment_id, section_id) REFERENCES c
 ALTER TABLE package ADD FOREIGN KEY (section_id) REFERENCES section (id) ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED;
 CREATE INDEX evidence_log_chain_key_seq_idx ON evidence_log (tenant_id, chain_key, seq);
 CREATE INDEX evidence_log_actor_idx ON evidence_log (tenant_id, actor_subject_id, occurred_at);
+CREATE INDEX evidence_log_entry_type_idx ON evidence_log (tenant_id, chain_key, entry_type);
+CREATE INDEX integrity_check_prune_idx ON integrity_check (finished_at) WHERE kind = 'chain_verification' AND result IS DISTINCT FROM 'broken';
 CREATE INDEX evidence_entry_text_author_subject_id_idx ON evidence_entry_text (tenant_id, author_subject_id) WHERE erased_at IS NULL;
 CREATE INDEX evidence_entry_text_chain_key_idx ON evidence_entry_text (tenant_id, chain_key);
 CREATE INDEX chain_head_updated_idx ON chain_head (tenant_id, updated_at);
@@ -1230,7 +1232,7 @@ CREATE INDEX document_version_encryption_due_idx ON document_version (encryption
 CREATE UNIQUE INDEX document_tender_hash_uq ON document_version (tenant_id, tender_id, content_hash) WHERE tender_id IS NOT NULL AND deleted_at IS NULL AND duplicate_of_id IS NULL;
 CREATE UNIQUE INDEX document_tenant_hash_uq ON document_version (tenant_id, content_hash) WHERE tenant_level AND deleted_at IS NULL AND duplicate_of_id IS NULL;
 CREATE INDEX document_quarantine_idx ON document_version (tenant_id, tender_id) WHERE ingest_state = 'quarantined';
-CREATE INDEX document_purge_due_idx ON document_version (tenant_id, purge_due_at) WHERE purged_at IS NULL AND NOT cited AND deleted_at IS NOT NULL;
+CREATE INDEX document_purge_due_idx ON document_version (purge_due_at) WHERE purged_at IS NULL AND NOT cited AND deleted_at IS NOT NULL;
 CREATE INDEX document_tenant_unnamed_idx ON document_version (tenant_id, received_at) WHERE tenant_level AND NOT cited AND deleted_at IS NULL AND purged_at IS NULL;
 CREATE INDEX document_handover_idx ON document_version (tenant_id, handover_id) WHERE handover_id IS NOT NULL;
 CREATE INDEX document_version_package_id_idx ON document_version (tenant_id, package_id) WHERE package_id IS NOT NULL;
@@ -1248,7 +1250,7 @@ CREATE INDEX section_deliverable_state_idx ON section (tenant_id, deliverable_id
 CREATE UNIQUE INDEX content_version_generation_idx ON content_version (tenant_id, generation_id, generation_section_version) WHERE generation_section_version IS NOT NULL;
 CREATE INDEX content_version_kti_version_id_idx ON content_version (tenant_id, kti_version_id);
 CREATE INDEX content_version_cited_idx ON content_version USING gin (tenant_id, cited_document_version_ids);
-CREATE INDEX generation_citation_expires_idx ON generation_citation (tenant_id, expires_at);
+CREATE INDEX generation_citation_expires_idx ON generation_citation (expires_at);
 CREATE INDEX review_outcome_section_idx ON review_outcome (tenant_id, section_id, created_at DESC, id DESC);
 CREATE UNIQUE INDEX review_outcome_one_approve_idx ON review_outcome (tenant_id, content_version_id, tier) WHERE approved;
 CREATE INDEX review_outcome_section_id_tier_idx ON review_outcome (tenant_id, section_id, tier);
@@ -2171,7 +2173,20 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   library_item_copy, package, participation_question, post_bid_item, pricing_handoff, privacy_request,
   section, section_draft, security_record, stage, stage_workflow_binding, submission_package, tenant_settings,
   tender, tender_outcome, terminal_failure, vendor_copy
-TO tender_app, tender_loop, tender_purge;
+TO tender_purge;
+GRANT SELECT, INSERT, UPDATE, DELETE ON
+  artifact, automation_run, clarification_item, client_copy, comment, company_copy_state,
+  compliance_item, decision_approval, decision_record, deliverable, document_version, drafting_preference,
+  evidence_entry_text, gap, generation_citation, handover, idempotency_key, invitation, kti_version,
+  library_item_copy, package, participation_question, post_bid_item, pricing_handoff, privacy_request,
+  section, section_draft, security_record, stage, stage_workflow_binding, submission_package, tenant_settings,
+  tender, tender_outcome, terminal_failure, vendor_copy
+TO tender_app, tender_loop;
+-- The chain trigger advances chain_head as its definer, so the application and loop roles never update last_seq or
+-- last_hash. SELECT ... FOR UPDATE needs UPDATE on at least one column, which the append's head lock uses;
+-- record_version is rewritten by the touch trigger on any change.
+GRANT SELECT, INSERT, DELETE ON chain_head TO tender_app, tender_loop;
+GRANT UPDATE (record_version) ON chain_head TO tender_app, tender_loop;
 GRANT SELECT ON
   artifact, automation_run, chain_head, clarification_item, client_copy, comment, company_copy_state,
   compliance_item, decision_approval, decision_record, deliverable, document_version, drafting_preference,

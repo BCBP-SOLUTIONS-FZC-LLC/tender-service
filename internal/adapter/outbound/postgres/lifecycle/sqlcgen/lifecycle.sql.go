@@ -2210,18 +2210,26 @@ func (q *Queries) ListRestrictedTenderIds(ctx context.Context, arg ListRestricte
 const listRestrictedTendersForRepublish = `-- name: ListRestrictedTendersForRepublish :many
 SELECT t.id, h.last_seq AS chain_seq FROM tender t
 JOIN chain_head h ON h.tenant_id = t.tenant_id AND h.chain_key = t.id
-WHERE t.tenant_id = $1 AND t.restricted
+WHERE t.tenant_id = $1 AND t.restricted AND t.id > $2
 ORDER BY t.id
+LIMIT $3
 `
+
+type ListRestrictedTendersForRepublishParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	AfterID  uuid.UUID `db:"after_id"`
+	PageSize int32     `db:"page_size"`
+}
 
 type ListRestrictedTendersForRepublishRow struct {
 	ID       uuid.UUID `db:"id"`
 	ChainSeq int64     `db:"chain_seq"`
 }
 
-// Restriction republish: every restricted Tender of the tenant with the sequence of its chain.
-func (q *Queries) ListRestrictedTendersForRepublish(ctx context.Context, tenantID uuid.UUID) ([]ListRestrictedTendersForRepublishRow, error) {
-	rows, err := q.db.Query(ctx, listRestrictedTendersForRepublish, tenantID)
+// Restriction republish: one page of the restricted Tenders of the tenant after a Tender id, with the sequence of
+// each chain.
+func (q *Queries) ListRestrictedTendersForRepublish(ctx context.Context, arg ListRestrictedTendersForRepublishParams) ([]ListRestrictedTendersForRepublishRow, error) {
+	rows, err := q.db.Query(ctx, listRestrictedTendersForRepublish, arg.TenantID, arg.AfterID, arg.PageSize)
 	if err != nil {
 		return nil, err
 	}

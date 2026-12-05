@@ -100,7 +100,7 @@ func TestDispatcher(t *testing.T) {
 	for _, m := range dlq.Sent() {
 		reasons = append(reasons, m.Reason)
 	}
-	assert.Equal(t, []string{consumer.ReasonInvalidEnvelope, consumer.ReasonFutureTime, consumer.ReasonUnreadable}, reasons)
+	assert.Equal(t, []string{consumer.ReasonInvalidEnvelope, consumer.ReasonFutureTime, consumer.ReasonSchemaViolation}, reasons)
 	var claimed bool
 	require.NoError(t, admin(t).QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM processed_events WHERE event_id = $1)`, poison.ID).Scan(&claimed))
 	assert.False(t, claimed, "a dead-lettered event is not recorded as processed")

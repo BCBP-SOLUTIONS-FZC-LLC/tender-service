@@ -62,6 +62,14 @@ func TestGinConfigCarriesIdentity(t *testing.T) {
 	assert.Equal(t, ":8080", NewServer(8080, nil).Addr)
 }
 
+func TestNewServerBoundsReadsAndIdleConnectionsButNotStreamedResponses(t *testing.T) {
+	srv := NewServer(8080, nil)
+	assert.Equal(t, 5*time.Second, srv.ReadHeaderTimeout)
+	assert.Equal(t, 30*time.Second, srv.ReadTimeout, "a request, whose body is at most 1 MiB of JSON, is read within the request deadline")
+	assert.Equal(t, 60*time.Second, srv.IdleTimeout, "an idle keep-alive connection is closed")
+	assert.Zero(t, srv.WriteTimeout, "a document, artifact or Submission record download streams as long as the client reads it")
+}
+
 func TestSignalStop(t *testing.T) {
 	stop := SignalStop()
 	require.NoError(t, syscall.Kill(syscall.Getpid(), syscall.SIGTERM))

@@ -123,6 +123,9 @@ var purgeSteps = []purgeStep{
 	{"evidence_log", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
 		return q.PurgeEvidenceLogRows(ctx, sqlcgen.PurgeEvidenceLogRowsParams{TenantID: tenant, TenderID: tender})
 	}},
+	{"integrity_check", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
+		return q.PurgeIntegrityCheckRows(ctx, sqlcgen.PurgeIntegrityCheckRowsParams{TenantID: tenant, TenderID: pg.UUID(&tender)})
+	}},
 	{"chain_head", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
 		return q.PurgeChainHeadRows(ctx, sqlcgen.PurgeChainHeadRowsParams{TenantID: tenant, TenderID: tender})
 	}},

@@ -1,6 +1,6 @@
 # tender-service
 
-The Go service at the centre of the Tender subsystem. It holds each Tender from receipt to its final state, the documents and Key Tender Information, the bid's Deliverables and their review, the sealed decisions and artifacts, the procurement registers and the commercial records, with one evidence chain per Tender. Its design is the Tender Service LLD, version 0.3, in [docs/lld/tender_service.md](docs/lld/tender_service.md).
+The Go service at the centre of the Tender subsystem. It holds each Tender from receipt to its final state, the documents and Key Tender Information, the bid's Deliverables and their review, the sealed decisions and artifacts, the procurement registers and the commercial records, with one evidence chain per Tender. Its design is the Tender Service LLD in [docs/lld/tender_service.md](docs/lld/tender_service.md).
 
 ## Mental model
 
@@ -122,7 +122,7 @@ The service is one module with four binaries and six modules: Lifecycle (with th
 
 - Each route names its release phase. A route of a later phase than the build's is absent.
 - Every release phase 1 job is built. A later-phase CronJob whose logic is not built yet exits with `job is not built` ([cmd/reconciler/main.go](cmd/reconciler/main.go)).
-- Six routes require a recent sign-in through `x-auth-time` (LLD §12.8).
+- Four routes require a recent sign-in through `x-auth-time` in release phase 1: rejection, decision creation, decision approval and Deliverable approval. The erasure request and subject access request, the other two of the six in LLD §12.8, arrive with their later phase.
 - Each module lists its routes in `internal/adapter/inbound/http/<module>/`, and [cmd/server/wire.go](cmd/server/wire.go) joins the lists. All 140 release phase 1 routes are built: Lifecycle 38, Documents 19, Authoring and Review 46, Sealing and Decisions 25 and Commercial Records 12.
 
 ## Input validation
@@ -166,7 +166,7 @@ Configuration comes from environment variables, read and validated per workload 
 | Cache | `VALKEY_ADDR`, `VALKEY_PASSWORD_FILE` |
 | Events | `TENDER_EVENTS_TOPIC_ARN`, `SCHEMA_REGISTRY_NAME`, `QUEUE_URL_*` |
 | Object storage | `DOCUMENT_BUCKET`, `ARTIFACT_BUCKET`, `INTAKE_STAGING_BUCKET`, and optionally `REPLICA_REGION`, `REPLICA_DOCUMENT_BUCKET`, `REPLICA_ARTIFACT_BUCKET` (all three or none) |
-| Keys and timestamps | `OPENBAO_ADDR`, `TRANSIT_MOUNT`, `TSA_URL`, `TSA_TRUST_BUNDLE_FILE`, `SEALING_CHAIN_PATH_TEMPLATE` |
+| Keys and timestamps | `OPENBAO_ADDR`, `OPENBAO_TOKEN_FILE`, `TRANSIT_MOUNT`, `TSA_URL`, `TSA_TRUST_BUNDLE_FILE`, `SEALING_CHAIN_PATH_TEMPLATE` |
 | Peers | `<PEER>_BASE_URL`, such as `WORKFLOW_EXECUTION_BASE_URL` and `TENDER_ACL_BASE_URL` |
 
 ## Cross-service dependencies
@@ -225,7 +225,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 | Unit | `make test-unit` | Nothing |
 | Database | `make test-postgres` | Docker; PostgreSQL 18 through testcontainers |
 | Integration | `make test-integration` | Docker |
-| End to end | `make test-e2e` | Docker |
+| End to end | `make test-e2e` | Docker. No suite exists yet, so the target reports that and exits 0 |
 | All tiers with race and coverage | `make test-ci` | Docker |
 
 - Unit tests sit beside the code. The database tests are in `test/postgres` with the `integration` tag.

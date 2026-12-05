@@ -80,7 +80,7 @@ func (s *Failures) List(ctx context.Context, id identity.Identity, f lifecycle.F
 	want := f.Limit
 	f.Limit = want + 1
 	var page FailurePage
-	for {
+	for round := 1; ; round++ {
 		rows, err := s.store.Failures(ctx, id.TenantID, f)
 		if err != nil {
 			return FailurePage{}, err
@@ -105,6 +105,10 @@ func (s *Failures) List(ctx context.Context, id identity.Identity, f lifecycle.F
 		}
 		last := rows[len(rows)-1]
 		f.After = &lifecycle.Cursor{At: last.CreatedAt, ID: last.ID}
+		if round == maxVisibleRounds {
+			page.Next = f.After
+			return page, nil
+		}
 	}
 }
 

@@ -157,15 +157,11 @@ func (s *Tenders) List(ctx context.Context, id identity.Identity, f portlc.ListF
 	for dep := range id.Departments {
 		f.CallerDepartment = append(f.CallerDepartment, dep)
 	}
-	shown, more, err := s.visiblePage(ctx, id, f)
+	shown, next, err := s.visiblePage(ctx, id, f)
 	if err != nil {
 		return Page{}, err
 	}
-	var page Page
-	if more {
-		last := shown[len(shown)-1]
-		page.Next = &lifecycle.Cursor{At: last.ReceivedAt, ID: last.ID}
-	}
+	page := Page{Next: next}
 	ids := make([]uuid.UUID, 0, len(shown))
 	for _, t := range shown {
 		ids = append(ids, t.ID)
@@ -180,17 +176,22 @@ func (s *Tenders) List(ctx context.Context, id identity.Identity, f portlc.ListF
 	return page, nil
 }
 
-// visiblePage reads until it holds a page of Tenders the caller may see or the
-// rows run out. The next cursor is built from a shown Tender only, so a
-// restricted Tender without a grant never shapes the answer (§4.1.5 rule 2).
-func (s *Tenders) visiblePage(ctx context.Context, id identity.Identity, f portlc.ListFilter) ([]lifecycle.Tender, bool, error) {
+// maxVisibleRounds bounds the reads of one list call (§7.1.3 step 3).
+const maxVisibleRounds = 3
+
+// visiblePage reads until it holds a page of Tenders the caller may see, the
+// rows run out or maxVisibleRounds reads are done. A full page continues after
+// its last shown Tender. A page cut short by the round bound continues after
+// the last row examined, which may be a Tender the caller cannot see (§7.1.3
+// step 4).
+func (s *Tenders) visiblePage(ctx context.Context, id identity.Identity, f portlc.ListFilter) ([]lifecycle.Tender, *lifecycle.Cursor, error) {
 	want := f.Limit
 	f.Limit = want + 1
 	var shown []lifecycle.Tender
-	for {
+	for round := 1; ; round++ {
 		rows, err := s.store.List(ctx, f)
 		if err != nil {
-			return nil, false, err
+			return nil, nil, err
 		}
 		var restricted []uuid.UUID
 		for _, t := range rows {
@@ -200,21 +201,25 @@ func (s *Tenders) visiblePage(ctx context.Context, id identity.Identity, f portl
 		}
 		visible, err := s.access.VisibleRestricted(ctx, id, restricted)
 		if err != nil {
-			return nil, false, err
+			return nil, nil, err
 		}
 		for _, t := range rows {
 			if t.Restricted && !visible[t.ID] {
 				continue
 			}
 			if len(shown) == want {
-				return shown, true, nil
+				last := shown[want-1]
+				return shown, &lifecycle.Cursor{At: last.ReceivedAt, ID: last.ID}, nil
 			}
 			shown = append(shown, t)
 		}
 		if len(rows) < f.Limit {
-			return shown, false, nil
+			return shown, nil, nil
 		}
 		last := rows[len(rows)-1]
+		if round == maxVisibleRounds {
+			return shown, &lifecycle.Cursor{At: last.ReceivedAt, ID: last.ID}, nil
+		}
 		f.AfterReceivedAt, f.AfterID = &last.ReceivedAt, &last.ID
 	}
 }

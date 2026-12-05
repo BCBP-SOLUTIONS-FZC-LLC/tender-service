@@ -41,7 +41,9 @@ func TestSealedObjectsAreListedByPrefixInKeyOrder(t *testing.T) {
 	var got []string
 	require.NoError(t, sealed.ListSealed(ctx, "tenants/"+tenant+"/artifacts/", func(o port.SealedObject) error {
 		got = append(got, o.Key)
-		assert.WithinDuration(t, time.Now(), o.ModifiedAt, time.Hour, "the listing carries the object's modified time")
+		head, err := s3Client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(artifactBucket), Key: aws.String(o.Key)})
+		require.NoError(t, err)
+		assert.WithinDuration(t, *head.LastModified, o.ModifiedAt, time.Second, "the listing carries the store's modified time of the object")
 		return nil
 	}))
 	assert.Equal(t, want, got, "only the objects under the prefix, in key order")

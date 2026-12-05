@@ -153,6 +153,10 @@ DELETE FROM evidence_entry_text WHERE evidence_entry_text.tenant_id = sqlc.arg(t
 -- name: PurgeEvidenceLogRows :execrows
 DELETE FROM evidence_log WHERE evidence_log.tenant_id = sqlc.arg(tenant_id) AND evidence_log.chain_key = sqlc.arg(tender_id);
 
+-- name: PurgeIntegrityCheckRows :execrows
+-- The verification rows of the Tender's chain, a broken one included (§19.1).
+DELETE FROM integrity_check WHERE integrity_check.tenant_id = sqlc.arg(tenant_id) AND integrity_check.chain_key = sqlc.arg(tender_id);
+
 -- name: PurgeChainHeadRows :execrows
 DELETE FROM chain_head WHERE chain_head.tenant_id = sqlc.arg(tenant_id) AND chain_head.chain_key = sqlc.arg(tender_id);
 

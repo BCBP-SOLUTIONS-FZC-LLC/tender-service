@@ -28,11 +28,13 @@ func (s *Store) Exists(ctx context.Context, tenantID, tenderID uuid.UUID) (bool,
 	return true, !lifecycle.State(row.State).Closed(), nil
 }
 
-func (s *Store) RestrictedForRepublish(ctx context.Context, tenantID uuid.UUID) (map[uuid.UUID]int64, error) {
+func (s *Store) RestrictedForRepublish(ctx context.Context, tenantID, afterID uuid.UUID, limit int) (map[uuid.UUID]int64, error) {
 	var rows []sqlcgen.ListRestrictedTendersForRepublishRow
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
 		var e error
-		rows, e = q.ListRestrictedTendersForRepublish(ctx, tenantID)
+		rows, e = q.ListRestrictedTendersForRepublish(ctx, sqlcgen.ListRestrictedTendersForRepublishParams{
+			TenantID: tenantID, AfterID: afterID, PageSize: int32(limit),
+		})
 		return e
 	})
 	out := make(map[uuid.UUID]int64, len(rows))

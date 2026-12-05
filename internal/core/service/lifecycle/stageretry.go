@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -89,9 +90,6 @@ func (r *StageRetry) RunOnce(ctx context.Context) (int, error) {
 	return len(refs), nil
 }
 
-// Settle makes the pending calls of a Tender's Stages that have an instance,
-// in parallel, each within its own timeout and all within the budget. A call
-// not finished stays for the job (§7.1.8 step 7, §7.1.9 step 7).
 // StartInline sends a person's start of a Stage inline after its commit (§7.1.21 step 13). It returns the
 // engine's code when the start was refused and the Stage ended, else an empty string. A start the Stage retry
 // job holds, or one that fails, is left to the job.
@@ -109,6 +107,9 @@ func (r *StageRetry) StartInline(ctx context.Context, tenantID, _, stageID uuid.
 	return code
 }
 
+// Settle makes the pending calls of a Tender's Stages that have an instance,
+// in parallel, each within its own timeout and all within the budget. A call
+// not finished stays for the job (§7.1.8 step 7, §7.1.9 step 7).
 func (r *StageRetry) Settle(ctx context.Context, tenantID, tenderID uuid.UUID, each, budget time.Duration) {
 	ids, err := r.store.ClaimTenderEngineCalls(ctx, tenantID, tenderID, r.cfg.Lease)
 	if err != nil {
@@ -306,16 +307,11 @@ func (r *StageRetry) cancelRefused(ctx context.Context, locked lifecycle.EngineS
 func (r *StageRetry) recordFailure(ctx context.Context, st lifecycle.EngineStage, op, code string, attempts int) error {
 	id := r.newID()
 	tenderID, stageID := st.TenderID, st.ID
-	err := r.store.InsertTerminalFailure(ctx, portlc.TerminalFailure{
+	rec := &Recorder{store: r.store, evidence: r.evidence, job: stageRetryJob, now: r.now, newID: r.newID}
+	err := rec.Record(ctx, portlc.TerminalFailure{
 		ID: id, TenantID: st.TenantID, TenderID: &tenderID, Operation: op, SubjectID: &stageID,
 		Inputs:   map[string]any{"stage_id": st.ID, "stage_type": st.Type, "workflow_version_id": st.WorkflowVersionID},
 		Attempts: attempts, ErrorCode: code, At: r.now(),
-	})
-	if err != nil {
-		return err
-	}
-	err = r.append(ctx, st, lifecycle.EntryFailureRecord, map[string]any{
-		"failure_id": id, "operation": op, "subject_id": st.ID, "error_code": code, "attempts": attempts,
 	})
 	if err != nil || op != OpStageStart {
 		return err
@@ -379,11 +375,7 @@ func errorCode(err error) string {
 
 func merge(a, b map[string]any) map[string]any {
 	out := make(map[string]any, len(a)+len(b))
-	for k, v := range a {
-		out[k] = v
-	}
-	for k, v := range b {
-		out[k] = v
-	}
+	maps.Copy(out, a)
+	maps.Copy(out, b)
 	return out
 }

@@ -244,6 +244,26 @@ func TestList(t *testing.T) {
 	assert.Equal(t, shown.ID, page.Next.ID, "the cursor is built from a shown Tender, never a hidden one")
 }
 
+func TestListStopsAfterThreeRoundsAndNamesTheLastRowExamined(t *testing.T) {
+	f := newFixture(t)
+	id := admin()
+	var lastExamined lifecycle.Tender
+	round := func() ([]lifecycle.Tender, error) {
+		a := lifecycle.Tender{ID: uuid.New(), Restricted: true, ReceivedAt: time.Now()}
+		lastExamined = lifecycle.Tender{ID: uuid.New(), Restricted: true, ReceivedAt: time.Now()}
+		return []lifecycle.Tender{a, lastExamined}, nil
+	}
+	f.store.EXPECT().List(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, portlc.ListFilter) ([]lifecycle.Tender, error) {
+		return round()
+	}).Times(3)
+	f.grants.EXPECT().BatchCheck(gomock.Any(), id.TenantID, gomock.Len(2)).Return([]access.Grant{{}, {}}, nil).Times(3)
+	page, err := f.svc.List(context.Background(), id, portlc.ListFilter{Limit: 1})
+	require.NoError(t, err)
+	assert.Empty(t, page.Items, "no row of the three rounds is visible")
+	require.NotNil(t, page.Next, "a short page still names where to read on (LLD §7.1.3 step 3)")
+	assert.Equal(t, lastExamined.ID, page.Next.ID, "the cursor holds the last row examined (LLD §7.1.3 step 4)")
+}
+
 func TestListEndsWithoutACursorAfterHiddenRows(t *testing.T) {
 	f := newFixture(t)
 	id := admin()

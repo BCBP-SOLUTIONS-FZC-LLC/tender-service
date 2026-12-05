@@ -36,6 +36,8 @@ SCHEMA_GOV_PLATFORM ?= linux/amd64
 .PHONY: help
 help:
 	@echo "make setup             copy .env-example to .env and install the git hooks"
+	@echo "make install-hooks     install the git hooks"
+	@echo "make tidy | mod-verify  go mod tidy | go mod verify"
 	@echo "make fmt | fmt-check   gofmt the tree | fail on unformatted files"
 	@echo "make vet | lint        go vet | golangci-lint, each with and without the test tags"
 	@echo "make arch-lint         enforce .go-arch-lint.yml (layering and module boundaries)"
@@ -47,7 +49,7 @@ help:
 	@echo "make test-unit         unit tests only (no Docker)"
 	@echo "make test-postgres     schema, row-level security, trigger and repository tests, and the server wiring test (Docker)"
 	@echo "make test-integration  cross-layer tests against containers (Docker)"
-	@echo "make test-e2e          end-to-end tests (Docker)"
+	@echo "make test-e2e          end-to-end tests (Docker; no suite yet)"
 	@echo "make test-ci           every tier with -race and merged coverage"
 	@echo "make cover-check-pkg   fail when a package is below $(COVERAGE_THRESHOLD)% (after test-ci)"
 	@echo "make alerts-check      promtool check and test of the alert rules"
@@ -55,9 +57,11 @@ help:
 	@echo "make helm-check        helm lint, render and kubeconform"
 	@echo "make extract-schemas   write the event schemas from the AsyncAPI file"
 	@echo "make schema-validate   validate the AsyncAPI file and event schemas"
+	@echo "make schema-pull       pull the schema governance image"
 	@echo "make schema-verify     check each produced schema is registered (AWS)"
 	@echo "make vuln-check        govulncheck"
 	@echo "make build             build server, worker, reconciler and migrate"
+	@echo "make clean             remove bin and coverage output"
 	@echo "make docker-up | down  start | stop the local stack"
 	@echo "make dev-secrets       write the local secret files the stack and .env point at"
 	@echo "make migrate           apply the outbox, inbox and service migrations (reads .env)"
@@ -184,7 +188,7 @@ test-integration:
 
 .PHONY: test-e2e
 test-e2e:
-	$(GO) test $(TEST_E2E_PKGS) -tags=e2e -count=1 -timeout 600s
+	@if [ -d test/e2e ]; then $(GO) test $(TEST_E2E_PKGS) -tags=e2e -count=1 -timeout 600s; else echo "no end-to-end suite under test/e2e yet"; fi
 
 .PHONY: test
 test:

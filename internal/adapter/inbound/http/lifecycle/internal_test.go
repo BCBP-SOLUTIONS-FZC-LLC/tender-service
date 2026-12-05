@@ -74,7 +74,7 @@ func TestTenderExists(t *testing.T) {
 func TestRestrictionRepublish(t *testing.T) {
 	store, out, h := internalAPI(t)
 	tenant := uuid.New()
-	store.EXPECT().RestrictedForRepublish(gomock.Any(), tenant).Return(map[uuid.UUID]int64{uuid.New(): 4, uuid.New(): 9}, nil)
+	store.EXPECT().RestrictedForRepublish(gomock.Any(), tenant, uuid.Nil, gomock.Any()).Return(map[uuid.UUID]int64{uuid.New(): 4, uuid.New(): 9}, nil)
 	store.EXPECT().GetForUpdate(gomock.Any(), tenant, gomock.Any()).Return(lifecycle.Tender{}, nil).Times(2)
 	out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, evs ...port.Event) error {
 		assert.Len(t, evs, 2)
@@ -92,7 +92,7 @@ func TestInternalRoutesAnswerAStoreFailureAsAServerError(t *testing.T) {
 	store, _, h := internalAPI(t)
 	tenant, tender := uuid.New(), uuid.New()
 	store.EXPECT().Exists(gomock.Any(), tenant, tender).Return(false, false, errors.New("database down"))
-	store.EXPECT().RestrictedForRepublish(gomock.Any(), tenant).Return(nil, errors.New("database down"))
+	store.EXPECT().RestrictedForRepublish(gomock.Any(), tenant, uuid.Nil, gomock.Any()).Return(nil, errors.New("database down"))
 	base := "/api/v1/internal/tenants/" + tenant.String()
 
 	w := callInternal(h, http.MethodGet, base+"/tenders/"+tender.String()+"/exists", tenant.String(), delegation)

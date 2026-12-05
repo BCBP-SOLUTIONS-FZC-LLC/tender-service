@@ -145,9 +145,12 @@ func TestTenderExistsAndRepublishReads(t *testing.T) {
 	_, err = admin(t).Exec(context.Background(), `INSERT INTO chain_head (tenant_id, chain_key, last_seq, last_hash)
 		VALUES ($1, $2, 3, 'x') ON CONFLICT (chain_key) DO UPDATE SET last_seq = 3`, tenant, tender)
 	require.NoError(t, err)
-	got, err := store.RestrictedForRepublish(ctx, tenant)
+	got, err := store.RestrictedForRepublish(ctx, tenant, uuid.Nil, 10)
 	require.NoError(t, err)
 	assert.Equal(t, map[uuid.UUID]int64{tender: 3}, got)
+	got, err = store.RestrictedForRepublish(ctx, tenant, tender, 10)
+	require.NoError(t, err)
+	assert.Empty(t, got, "a page starts after the given Tender id")
 }
 
 func TestLifecycleStoreReadsTendersByIDAndDepartmentStanding(t *testing.T) {
@@ -264,7 +267,7 @@ func TestLifecycleStoreAnswersADeadConnection(t *testing.T) {
 	ids := []uuid.UUID{id}
 	checks := map[string]func() error{
 		"Exists":                 func() error { _, _, err := store.Exists(ctx, id, other); return err },
-		"RestrictedForRepublish": func() error { _, err := store.RestrictedForRepublish(ctx, id); return err },
+		"RestrictedForRepublish": func() error { _, err := store.RestrictedForRepublish(ctx, id, other, 10); return err },
 		"TendersByIDs":           func() error { _, err := store.TendersByIDs(ctx, id, ids); return err },
 		"WithDepartmentStanding": func() error { _, err := store.WithDepartmentStanding(ctx, id, ids, ids); return err },
 		"Insert": func() error {

@@ -65,13 +65,7 @@ func AuthoringWorkflowHandlers(s *svcauth.Authoring) map[string][]Handler {
 		if !ok {
 			return nil, nil
 		}
-		users := append([]uuid.UUID{}, in.AssigneeUserIDs...)
-		for _, u := range []*uuid.UUID{in.OldUserID, in.NewUserID} {
-			if u != nil {
-				users = append(users, *u)
-			}
-		}
-		return s.StepHolderKeys(ctx, ev.TenantID, stageID, in.NodeKey, users)
+		return s.StepHolderKeys(ctx, ev.TenantID, stageID, in.NodeKey, in.users())
 	}}
 	return map[string][]Handler{
 		"WorkflowInstanceForceRouted": {align},

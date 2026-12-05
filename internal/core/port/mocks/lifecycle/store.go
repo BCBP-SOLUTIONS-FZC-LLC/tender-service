@@ -360,18 +360,18 @@ func (mr *MockStoreMockRecorder) Restrict(ctx, tenantID, tenderID any) *gomock.C
 }
 
 // RestrictedForRepublish mocks base method.
-func (m *MockStore) RestrictedForRepublish(ctx context.Context, tenantID uuid.UUID) (map[uuid.UUID]int64, error) {
+func (m *MockStore) RestrictedForRepublish(ctx context.Context, tenantID, afterID uuid.UUID, limit int) (map[uuid.UUID]int64, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "RestrictedForRepublish", ctx, tenantID)
+	ret := m.ctrl.Call(m, "RestrictedForRepublish", ctx, tenantID, afterID, limit)
 	ret0, _ := ret[0].(map[uuid.UUID]int64)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // RestrictedForRepublish indicates an expected call of RestrictedForRepublish.
-func (mr *MockStoreMockRecorder) RestrictedForRepublish(ctx, tenantID any) *gomock.Call {
+func (mr *MockStoreMockRecorder) RestrictedForRepublish(ctx, tenantID, afterID, limit any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RestrictedForRepublish", reflect.TypeOf((*MockStore)(nil).RestrictedForRepublish), ctx, tenantID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RestrictedForRepublish", reflect.TypeOf((*MockStore)(nil).RestrictedForRepublish), ctx, tenantID, afterID, limit)
 }
 
 // SetClassification mocks base method.

@@ -74,6 +74,7 @@ func tenderRows(t *testing.T, db *pgx.Conn, tender uuid.UUID) map[string]int {
 		"privacy_request":  `SELECT count(*) FROM privacy_request WHERE tender_id = $1`,
 		"evidence_log":     `SELECT count(*) FROM evidence_log WHERE chain_key = $1`,
 		"chain_head":       `SELECT count(*) FROM chain_head WHERE chain_key = $1`,
+		"integrity_check":  `SELECT count(*) FROM integrity_check WHERE chain_key = $1`,
 	}
 	out := map[string]int{}
 	for name, q := range queries {
@@ -124,6 +125,9 @@ func TestRetentionPurgeJob(t *testing.T) {
 		request, tenant, old, docA, uuid.New())
 	require.NoError(t, err)
 	insertRiskProfile(t, tenant, old, "1")
+	_, err = db.Exec(ctx, `INSERT INTO integrity_check (id, tenant_id, kind, chain_key, started_at, finished_at, result, first_bad_seq)
+		VALUES ($1, $2, 'chain_verification', $3, now(), now(), 'broken', 2)`, uuid.New(), tenant, old)
+	require.NoError(t, err)
 	var contentKey, objKey string
 	require.NoError(t, db.QueryRow(ctx, `SELECT object_key FROM content_version WHERE id = $1`, version).Scan(&contentKey))
 	require.NoError(t, db.QueryRow(ctx, `SELECT object_key FROM document_version WHERE id = $1`, docA).Scan(&objKey))
@@ -154,7 +158,7 @@ func TestRetentionPurgeJob(t *testing.T) {
 
 	before := tenderRows(t, db, old)
 	for _, table := range []string{"tender", "stage", "deliverable", "section", "content_version", "comment", "review_outcome", "document_version",
-		"submission", "risk_profile", "kti_version", "handover", "privacy_request", "evidence_log", "chain_head"} {
+		"submission", "risk_profile", "kti_version", "handover", "privacy_request", "evidence_log", "chain_head", "integrity_check"} {
 		assert.Positive(t, before[table], "the seed holds a %s row", table)
 	}
 
@@ -273,9 +277,7 @@ func TestRetentionPurgeSkipsATenderAnotherTransactionHoldsAndTakesItNextRun(t *t
 		require.NoError(t, err)
 		_, err = db.Exec(ctx, `UPDATE tender SET terminal_at = now() - interval '10 years' WHERE id = $1`, id)
 		require.NoError(t, err)
-		t.Cleanup(func() {
-			_, _ = admin(t).Exec(context.Background(), `UPDATE tender SET terminal_at = NULL WHERE id = $1`, id)
-		})
+		t.Cleanup(func() { notDue(t, id) })
 		return id
 	}
 	held, free := due(), due()
