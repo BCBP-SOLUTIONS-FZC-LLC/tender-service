@@ -199,7 +199,7 @@ func e2eStartInfra(ctx context.Context, repo string) (*e2eInfra, error) {
 }
 
 func e2ePostgres(ctx context.Context, infra *e2eInfra) (testcontainers.Container, error) {
-	c, err := tcpostgres.Run(ctx, "postgres:18-alpine",
+	c, err := tcpostgres.Run(ctx, "postgres:19.0-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f",
 		tcpostgres.WithDatabase("tender"), tcpostgres.WithUsername("postgres"), tcpostgres.WithPassword("postgres"),
 		testcontainers.WithCmd("postgres", "-c", "max_connections=400"),
 		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(3*time.Minute)),
@@ -221,7 +221,7 @@ func e2ePostgres(ctx context.Context, infra *e2eInfra) (testcontainers.Container
 func e2eValkey(ctx context.Context, infra *e2eInfra) (testcontainers.Container, error) {
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image: "valkey/valkey:8-alpine", Cmd: []string{"valkey-server", "--requirepass", e2eValkeyPass},
+			Image: "valkey/valkey:8.1.12-alpine@sha256:c3b7a10e8080c9de0c61791a78c791b293fa440e791d7b67bcd2be968f3446a7", Cmd: []string{"valkey-server", "--requirepass", e2eValkeyPass},
 			ExposedPorts: []string{"6379/tcp"},
 			WaitingFor:   wait.ForLog("Ready to accept connections").WithStartupTimeout(3 * time.Minute),
 		},
@@ -239,7 +239,7 @@ func e2eValkey(ctx context.Context, infra *e2eInfra) (testcontainers.Container, 
 func e2eMinIO(ctx context.Context, infra *e2eInfra) (testcontainers.Container, error) {
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image: "pgsty/minio:latest", Cmd: []string{"server", "/data"}, ExposedPorts: []string{"9000/tcp"},
+			Image: "pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372", Cmd: []string{"server", "/data"}, ExposedPorts: []string{"9000/tcp"},
 			Env:        map[string]string{"MINIO_ROOT_USER": "minioadmin", "MINIO_ROOT_PASSWORD": "minioadmin"},
 			WaitingFor: wait.ForHTTP("/minio/health/ready").WithPort("9000/tcp").WithStartupTimeout(3 * time.Minute),
 		},
@@ -283,7 +283,7 @@ func e2eMinIO(ctx context.Context, infra *e2eInfra) (testcontainers.Container, e
 func e2eOpenBao(ctx context.Context, infra *e2eInfra) (testcontainers.Container, error) {
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image: "openbao/openbao:2.4.1",
+			Image: "openbao/openbao:2.4.1@sha256:597f62847dd382382056a1d6704d50465908c2040038c4611832a23269a67112",
 			Cmd:   []string{"server", "-dev", "-dev-root-token-id=" + e2eBaoToken, "-dev-listen-address=0.0.0.0:8200"},
 			Env:   map[string]string{"SKIP_SETCAP": "true"}, ExposedPorts: []string{"8200/tcp"},
 			WaitingFor: wait.ForHTTP("/v1/sys/health").WithPort("8200/tcp").WithStartupTimeout(3 * time.Minute),
@@ -319,7 +319,7 @@ for q in "$@"; do queue "$q"; done
 func e2eFloci(ctx context.Context, infra *e2eInfra) (testcontainers.Container, error) {
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image: "floci/floci:2.1.0-compat", ExposedPorts: []string{"4566/tcp"},
+			Image: "floci/floci:2.1.0-compat@sha256:bb98b11f837bdacdda21ce6635a0773509e50aa471c35be9332a9efef502127c", ExposedPorts: []string{"4566/tcp"},
 			Env:        map[string]string{"FLOCI_DEFAULT_REGION": e2eRegion, "FLOCI_DEFAULT_ACCOUNT_ID": e2eAccount},
 			WaitingFor: wait.ForExec([]string{"aws", "--region", e2eRegion, "sqs", "list-queues"}).WithStartupTimeout(3 * time.Minute),
 		},
@@ -351,7 +351,7 @@ func e2eFloci(ctx context.Context, infra *e2eInfra) (testcontainers.Container, e
 func e2eTSA(ctx context.Context, infra *e2eInfra) (testcontainers.Container, error) {
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image: "ghcr.io/sigstore/timestamp-server:v1.2.8",
+			Image: "ghcr.io/sigstore/timestamp-server:v1.2.8@sha256:0b9658f9f4f6f6310363c32713fdf1738767ceb870c4385b07726281c281b365",
 			Cmd:   []string{"serve", "--host", "0.0.0.0", "--port", "3000", "--timestamp-signer", "memory"}, ExposedPorts: []string{"3000/tcp"},
 			WaitingFor: wait.ForHTTP("/api/v1/timestamp/certchain").WithPort("3000/tcp").WithStartupTimeout(3 * time.Minute),
 		},

@@ -2,7 +2,7 @@
 
 // Package postgres_test is the database suite of LLD §18.4 and §18.5: the
 // migrations, forced row-level security, the move table, triggers, role
-// privileges and the pools' role check, against PostgreSQL 18.
+// privileges and the pools' role check, against PostgreSQL 19.
 package postgres_test
 
 import (
@@ -22,7 +22,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 )
 
-const image = "postgres:18-alpine"
+const image = "postgres:19.0-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f"
 
 const rolePassword = "test-only"
 

@@ -9,9 +9,11 @@
 
 services:
   postgres:
-    # PostgreSQL 18 (LLD §17.1 rule 4). The official image ships the contrib
-    # extensions, among them btree_gin and pgcrypto.
-    image: postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    # PostgreSQL 19. The official image ships the contrib extensions, among
+    # them btree_gin and pgcrypto. Its data directory is versioned under the
+    # volume, so a volume an older major wrote is left aside: run
+    # `docker compose down -v` once after the move.
+    image: postgres:19.0@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
     environment:
       # The superuser is the local migration role; scripts/init-db.sql creates
       # the four service roles and the outbox relay role. A superuser bypasses
@@ -49,7 +51,7 @@ services:
       retries: 10
 
   valkey:
-    image: valkey/valkey:8-alpine
+    image: valkey/valkey:8.1.12-alpine@sha256:c3b7a10e8080c9de0c61791a78c791b293fa440e791d7b67bcd2be968f3446a7
     command: ["valkey-server", "--requirepass", "devpassword"]
     ports:
       - "6382:6379"
@@ -65,7 +67,7 @@ services:
     # phase-1 inbound queues with their dead-letter queues, and the
     # tender-events registry with the schemas under
     # internal/adapter/outbound/eventbus/schemas (when that directory exists).
-    image: floci/floci:2.1.0-compat
+    image: floci/floci:2.1.0-compat@sha256:bb98b11f837bdacdda21ce6635a0773509e50aa471c35be9332a9efef502127c
     ports:
       - "4568:4566"
     environment:
@@ -127,7 +129,7 @@ services:
   openbao:
     # OpenBao dev server (in memory, root token dev-root-token). openbao-init
     # mounts transit and creates the keys of the local test tenant.
-    image: openbao/openbao:2.4.1
+    image: openbao/openbao:2.4.1@sha256:597f62847dd382382056a1d6704d50465908c2040038c4611832a23269a67112
     command: ["server", "-dev", "-dev-root-token-id=dev-root-token", "-dev-listen-address=0.0.0.0:8200"]
     cap_add:
       - IPC_LOCK
@@ -140,7 +142,7 @@ services:
       retries: 10
 
   openbao-init:
-    image: openbao/openbao:2.4.1
+    image: openbao/openbao:2.4.1@sha256:597f62847dd382382056a1d6704d50465908c2040038c4611832a23269a67112
     depends_on:
       openbao:
         condition: service_healthy
@@ -162,14 +164,14 @@ services:
     # RFC 3161 timestamp authority (sigstore timestamp-authority) with an
     # in-memory signer. Its certificate chain changes on each start:
     # scripts/dev-secrets.sh writes it to .secrets/tsa-trust-bundle.pem.
-    image: ghcr.io/sigstore/timestamp-server:v1.2.8
+    image: ghcr.io/sigstore/timestamp-server:v1.2.8@sha256:0b9658f9f4f6f6310363c32713fdf1738767ceb870c4385b07726281c281b365
     command: ["serve", "--host", "0.0.0.0", "--port", "3000", "--timestamp-signer", "memory"]
     ports:
       - "3004:3000"
 
   pushgateway:
     # Receives the CronJob run metrics (LLD §15.5).
-    image: prom/pushgateway:v1.11.1
+    image: prom/pushgateway:v1.11.1@sha256:03738d278e082ee9821df730c741b3b465c251fc2b68a85883def301a55a6215
     ports:
       - "9092:9091"
 

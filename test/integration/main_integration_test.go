@@ -38,7 +38,7 @@ func run(m *testing.M) int {
 	ctx := context.Background()
 	c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image: "pgsty/minio:latest", Cmd: []string{"server", "/data"}, ExposedPorts: []string{"9000/tcp"},
+			Image: "pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372", Cmd: []string{"server", "/data"}, ExposedPorts: []string{"9000/tcp"},
 			Env:        map[string]string{"MINIO_ROOT_USER": "minioadmin", "MINIO_ROOT_PASSWORD": "minioadmin"},
 			WaitingFor: wait.ForHTTP("/minio/health/ready").WithPort("9000/tcp").WithStartupTimeout(3 * time.Minute),
 		},
@@ -77,7 +77,7 @@ func run(m *testing.M) int {
 	}
 	v, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image: "valkey/valkey:8-alpine", ExposedPorts: []string{"6379/tcp"},
+			Image: "valkey/valkey:8.1.12-alpine@sha256:c3b7a10e8080c9de0c61791a78c791b293fa440e791d7b67bcd2be968f3446a7", ExposedPorts: []string{"6379/tcp"},
 			WaitingFor: wait.ForLog("Ready to accept connections").WithStartupTimeout(3 * time.Minute),
 		},
 		Started: true,

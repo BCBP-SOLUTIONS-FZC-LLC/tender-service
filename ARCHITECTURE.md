@@ -65,7 +65,7 @@ The initial migration creates all 47 tables in every phase. Each phase decides w
 | Tier | Make target | Needs |
 | :--- | :--- | :--- |
 | Unit | `make test-unit` | Nothing |
-| Database | `make test-postgres` | Docker. Starts PostgreSQL 18 through testcontainers |
+| Database | `make test-postgres` | Docker. Starts PostgreSQL 19 through testcontainers |
 | Integration | `make test-integration` | Docker |
 | End to end | `make test-e2e` | `docker compose up`. No suite exists yet |
 

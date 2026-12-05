@@ -41,7 +41,7 @@
 ## Deploy/CI Conventions
 
 - CI is `.github/workflows/ci.yml`, which calls `validate-test.yml` and `validate-quality.yml`. The quality job runs the guard scripts in `.github/scripts/check-*.sh` directly.
-- Every Dockerfile `FROM` is pinned by digest; `.docker-digests` tracks the digests.
+- Every image (Dockerfile `FROM`, compose `image:`, testcontainers) is pinned by exact tag and digest and listed in `.docker-digests`; `check-image-pins.sh` enforces it.
 - The alert rules and their tests live in `deploy/helm/tender-service/files/` (`make alerts-check`).
 - Event schemas are generated from `api/asyncapi.yaml` by `make extract-schemas` into `internal/adapter/outbound/eventbus/schemas`.
 - Event schemas are registered in the `tender-events` Glue registry by `schema-registry.yml`. A release verifies them first (`make schema-verify`).

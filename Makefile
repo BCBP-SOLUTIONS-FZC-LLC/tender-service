@@ -17,7 +17,7 @@ export DOCKER_HOST ?= $(DOCKER_SOCKET)
 
 # Test tiers. Unit tests sit beside the code and need no tag or Docker. The
 # postgres and integration tiers use the integration tag and testcontainers
-# (PostgreSQL 18); the e2e tier uses the e2e tag.
+# (PostgreSQL 19); the e2e tier uses the e2e tag.
 TEST_POSTGRES_PKGS := ./test/postgres/... ./cmd/server/...
 TEST_INT_PKGS      := ./test/integration/...
 TEST_E2E_PKGS      := ./test/e2e/...
@@ -166,6 +166,7 @@ platform-guards:
 	@bash .github/scripts/check-test-rules.sh
 	@bash .github/scripts/check-go-mod.sh
 	@bash .github/scripts/check-doc-headings.sh
+	@bash .github/scripts/check-image-pins.sh
 
 .PHONY: lint-workflows
 lint-workflows:

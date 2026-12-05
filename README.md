@@ -57,7 +57,7 @@ Needs Go 1.27 or later, Docker, and `sqlc` 1.31.1 (the version that generated th
 
 ```sh
 make setup       # copy .env-example to .env and install the git hooks
-make docker-up   # PostgreSQL 18, PgBouncer, Valkey, the AWS emulator, MinIO, OpenBao, the timestamp server, the Pushgateway
+make docker-up   # PostgreSQL 19, PgBouncer, Valkey, the AWS emulator, MinIO, OpenBao, the timestamp server, the Pushgateway
 make dev-secrets # write the secret files under .secrets/ that .env points at
 make run         # apply the migrations, then start the API on port 8080
 ```
@@ -100,7 +100,7 @@ deploy/helm/       the chart, with the alert rules in files/
 docs/lld/          the LLD
 docs/architecture/ workloads, modules and boundaries
 docs/observability/ metric registry and runbooks
-test/postgres/     database tests on PostgreSQL 18
+test/postgres/     database tests on PostgreSQL 19
 test/integration/  adapter tests against MinIO and Valkey
 test/e2e/          end-to-end flows over the built binaries
 test/hurl/         Hurl suite against the blackbox stack
@@ -179,7 +179,7 @@ Configuration comes from environment variables, read and validated per workload 
 
 | Dependency | Used for | LLD |
 | :--- | :--- | :--- |
-| PostgreSQL 18 through PgBouncer | Every table, the outbox and the inbox | §3, §17.1.2 |
+| PostgreSQL 19 through PgBouncer | Every table, the outbox and the inbox | §3, §17.1.2 |
 | Valkey | Caches, idempotency hints and rate-limit counters | §11 |
 | SNS, SQS and the Glue schema registry | Events out and in | §6, §17.1.3 |
 | S3 with object lock | Documents and sealed artifacts | §16.15 |
@@ -196,7 +196,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 
 ## Docker
 
-- [Dockerfile](Dockerfile) builds one image holding `/server`, `/worker`, `/reconciler` and `/migrate`, on a distroless base. Every base image is pinned by digest, tracked in `.docker-digests`.
+- [Dockerfile](Dockerfile) builds one image holding `/server`, `/worker`, `/reconciler` and `/migrate`, on a distroless base. Every image the repository runs (the Dockerfile bases, the compose services and the testcontainers images) is pinned by exact tag and digest and listed in `.docker-digests`; `check-image-pins.sh` fails otherwise.
 - The build needs the secret `go_private_token`: `docker build --secret id=go_private_token,src=<token-file> .`
 - [docker-compose.yml](docker-compose.yml) runs the local dependencies only. The service runs on the host. Host ports are offset so the IAM stacks can run beside it: PostgreSQL 5442, PgBouncer 6442, Valkey 6382, the AWS emulator 4568, MinIO 9002, OpenBao 8202, the timestamp server 3004, the Pushgateway 9092.
 
@@ -229,7 +229,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 | Tier | Command | Needs |
 | :--- | :--- | :--- |
 | Unit | `make test-unit` | Nothing |
-| Database | `make test-postgres` | Docker; PostgreSQL 18 through testcontainers |
+| Database | `make test-postgres` | Docker; PostgreSQL 19 through testcontainers |
 | Integration | `make test-integration` | Docker |
 | End to end | `make test-e2e` | Docker |
 | All tiers with race and coverage | `make test-ci` | Docker |

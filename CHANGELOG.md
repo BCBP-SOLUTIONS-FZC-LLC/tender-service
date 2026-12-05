@@ -14,7 +14,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - Hurl and Schemathesis set the sign-in time (`x-auth-time`) per request instead of once per run, so a run longer than the 900 second fresh-authentication limit (`FRESH_AUTH_MAX_AGE_SECONDS`) no longer goes stale. Schemathesis fails a `401 FRESH_AUTHENTICATION_REQUIRED` with its `fresh_sign_in` check instead of accepting it, and the Hurl event messages take their `time` from `event_time`.
 - The Hurl suite checks that a Tender ACL grant holds on its own Tender only: a WireMock mapping keyed by one Tender id grants a fresh user view, and that user gets `404 TENDER_NOT_FOUND` on a second restricted Tender. A named Risk Profile version read now asserts the version asked for, against a second version a second extraction leads to.
 - Every Schemathesis baseline entry gives its own reason, naming the field, rule or status involved, instead of one of three shared reasons; `test/schemathesis/annotate.py` holds the reasons and fails on an entry without one or a reason given twice. Spec defects are fixed in `api/openapi.yaml` and leave the baseline: the decision fields the database keeps nullable are marked nullable, `record_version` is required on the clarification and Section draft removals, and 67 operations list the 400, 404, 415 or 422 answers the code gives (LLD §5.1, §12.10). The baseline drops from about 210 entries to 86.
-- `docker-compose.yml`, which the blackbox CI job runs, pins PostgreSQL (`postgres:18.7`), PgBouncer (`edoburu/pgbouncer:v1.26.1-p0`), MinIO and its client (`pgsty/minio` and `pgsty/mc` at their `RELEASE` tags) by exact tag and digest instead of `latest` or a major tag, and `.docker-digests` lists them.
+- `docker-compose.yml`, which the blackbox CI job runs, pins PostgreSQL, PgBouncer (`edoburu/pgbouncer:v1.26.1-p0`), MinIO and its client (`pgsty/minio` and `pgsty/mc` at their `RELEASE` tags) by exact tag and digest instead of `latest` or a major tag, and `.docker-digests` lists them.
 - The worker's consumers strip the schema-registry frame that the Workflow Engine puts on every event. Before, each engine event failed to parse and went to the dead-letter queue, so a Stage never learned its instance had finished. Plain JSON events pass through unchanged.
 - `AUDIT_LOG_BASE_URL` is optional: no phase 1 call reads the Audit Log, so the API and the worker no longer refuse to start without it.
 - The compose file, `.env-example` and README point at the tender-local-stack repository for the full stack, instead of a workflow-local-stack profile that does not exist. Architecture lint skips local Claude worktrees under `.claude/`.
@@ -107,6 +107,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Changed
 
+- PostgreSQL 19 everywhere: `docker-compose.yml` runs `postgres:19.0` and the database, integration, end-to-end and server wiring tests run `postgres:19.0-alpine` through testcontainers; the migrations run unchanged on 19. Every image the repository runs is pinned by exact tag and digest and listed in `.docker-digests`, among them Valkey (`valkey/valkey:8.1.12-alpine`), Floci, OpenBao, the timestamp server, the Pushgateway and the MinIO image of the tests, which ran `latest`. `.github/scripts/check-image-pins.sh`, run by `make platform-guards` and the quality job, fails on an unpinned or unlisted image. A local compose volume an older major wrote is left aside: run `docker compose down -v` once.
 - CI runs a smoke-test job for the four binaries in the image (startup gate and image size), and the release smoke-tests the pushed digest before signing it. The CI graph matches the IAM services.
 - The design sync check is removed from CI and the Makefile.
 
@@ -131,7 +132,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
   - the error catalogue of LLD Appendix A;
   - route registration by phase, with parity tests against the OpenAPI file;
   - Makefile, CI workflows, Helm chart and local Docker Compose stack.
-- Initial schema: one migration with all 47 tables, triggers, the legal-move table, roles, forced row-level security and the claim functions. The events library's outbox and inbox tables are created before it. Includes a database test suite on PostgreSQL 18.
+- Initial schema: one migration with all 47 tables, triggers, the legal-move table, roles, forced row-level security and the claim functions. The events library's outbox and inbox tables are created before it. Includes a database test suite on PostgreSQL.
 - sqlc query packages for each of the six modules, generated from the 374 verified LLD queries.
 - Authoring and Review:
   - workflow assignment (`POST /tenders/{id}/workflows`), which creates the Stage's Deliverables, Sections and participation questions from the Domain Profile;
