@@ -104,15 +104,18 @@ HTTP 200
 [Asserts]
 jsonpath "$.count" == 1
 
-# api/openapi.yaml declares no request body and no 415 for the retry, yet the
-# handler reads a JSON body: a retry without a media type is refused. Recorded
-# as a code and contract mismatch; the assertion pins today's answer.
+# The retry takes no body; one that sends a body of another media type is
+# refused.
 POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{version}}/retry
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
 x-auth-time: {{auth_time}}
 Idempotency-Key: {{newUuid}}
+Content-Type: text/plain
+```
+retry
+```
 HTTP 415
 [Asserts]
 jsonpath "$.errorCode" == "UNSUPPORTED_MEDIA_TYPE"

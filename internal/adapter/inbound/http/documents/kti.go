@@ -219,8 +219,13 @@ func (h *keyHandlers) mark(c *gin.Context) {
 }
 
 func (h *keyHandlers) requestExtraction(c *gin.Context) {
-	tid, body, ok := tenderBody(c)
+	tid, ok := pathID(c, "tender_id", errcode.TenderNotFound)
 	if !ok {
+		return
+	}
+	body, err := web.ReadOptionalBody(c)
+	if err != nil {
+		web.AbortWithError(c, err)
 		return
 	}
 	key, err := web.IdempotencyKey(c, body)

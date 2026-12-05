@@ -58,7 +58,7 @@ func (h *roleHandlers) retry(c *gin.Context) {
 	if !ok {
 		return
 	}
-	body, err := web.ReadBody(c)
+	body, err := web.ReadOptionalBody(c)
 	if err != nil {
 		web.AbortWithError(c, err)
 		return

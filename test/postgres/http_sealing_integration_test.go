@@ -410,7 +410,7 @@ func TestRiskProfileRoutes(t *testing.T) {
 
 	e.key(t, 75.0, "30")
 	key := uuid.NewString()
-	first := e.api.do(e.id, http.MethodPost, e.path("recompute"), nil, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+	first := e.api.do(e.id, http.MethodPost, e.path("recompute"), nil, "Idempotency-Key", key, "Content-Type", "").ok(t, http.StatusOK).JSON(t)
 	assert.Equal(t, true, first["recomputed"])
 	profile := first["risk_profile"].(map[string]any)
 	assert.EqualValues(t, 1, profile["version_no"])

@@ -411,16 +411,18 @@ HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
 
-# api/openapi.yaml declares no request body and no 415 for an extraction
-# request, yet the handler reads a JSON body: a request without a media type is
-# refused. Recorded as a code and contract mismatch; the assertion pins today's
-# answer.
+# The request takes no body; one that sends a body of another media type is
+# refused.
 POST {{base_url}}/api/v1/tenders/{{tender_id}}/extractions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
 x-auth-time: {{auth_time}}
 Idempotency-Key: {{newUuid}}
+Content-Type: text/plain
+```
+extract
+```
 HTTP 415
 [Asserts]
 jsonpath "$.errorCode" == "UNSUPPORTED_MEDIA_TYPE"

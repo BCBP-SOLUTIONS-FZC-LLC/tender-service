@@ -47,6 +47,19 @@ func ReadBody(c *gin.Context) ([]byte, error) {
 	return body, nil
 }
 
+// ReadOptionalBody reads the body of a route that takes none: a request with no media type and no body is accepted as
+// empty, and anything else is read as ReadBody reads it (LLD §5.2.2.1.12, §5.2.2.2.6, §5.2.4.5.3).
+func ReadOptionalBody(c *gin.Context) ([]byte, error) {
+	if c.GetHeader("Content-Type") == "" && c.Request.ContentLength <= 0 {
+		body, err := io.ReadAll(io.LimitReader(c.Request.Body, 1))
+		if err == nil && len(body) == 0 {
+			return nil, nil
+		}
+		return nil, errcode.New(errcode.UnsupportedMediaType, "")
+	}
+	return ReadBody(c)
+}
+
 func DecodeJSON(body []byte, dst any) error {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()

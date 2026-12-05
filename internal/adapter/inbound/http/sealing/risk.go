@@ -90,7 +90,7 @@ func (h *riskHandlers) recompute(c *gin.Context) {
 	if !ok {
 		return
 	}
-	body, err := web.ReadBody(c)
+	body, err := web.ReadOptionalBody(c)
 	if err == nil && len(bytes.TrimSpace(body)) > 0 {
 		err = web.DecodeJSON(body, &struct{}{})
 	}
