@@ -127,6 +127,9 @@ type WorkflowEngine interface {
 	// OpenSteps reads the READY and IN_PROGRESS tasks with the caller's identity,
 	// of one instance or of one assignee.
 	OpenSteps(ctx context.Context, caller identity.Identity, instanceID, assignee *uuid.UUID) ([]Step, error)
+	// RevokedUserSteps reads, as the service, the READY and IN_PROGRESS tasks of a user whose membership was revoked,
+	// with those whose assignment to the user the engine vacated on the same event and nobody replaced (§6.2.1.32).
+	RevokedUserSteps(ctx context.Context, tenantID, userID uuid.UUID) ([]Step, error)
 	// MyOpenSteps reads the caller's READY and IN_PROGRESS tasks, at most 100 of
 	// each, on the dashboard timeout. complete is false when a page was full (§7.1.4 step 7).
 	MyOpenSteps(ctx context.Context, caller identity.Identity) (steps []Step, complete bool, err error)

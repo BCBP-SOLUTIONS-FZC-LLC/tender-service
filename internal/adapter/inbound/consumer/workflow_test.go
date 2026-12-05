@@ -10,10 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	domlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
-	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
@@ -123,17 +121,10 @@ func TestGrantCheckOfARevokedMember(t *testing.T) {
 	assert.NoError(t, after(ctx, testEvent("MembershipRevoked", tenant, `{}`), nil), "no user named, nothing to check")
 	assert.NoError(t, after(ctx, testEvent("MembershipRevoked", uuid.Nil, `{"user_id":"`+user.String()+`"}`), nil), "no tenant, nothing to check")
 
-	engine.EXPECT().OpenSteps(gomock.Any(), gomock.Any(), gomock.Nil(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, caller identity.Identity, _ *uuid.UUID, assignee *uuid.UUID) ([]portlc.Step, error) {
-			assert.Equal(t, tenant, caller.TenantID)
-			assert.True(t, caller.System, "the engine is read as the service")
-			require.NotNil(t, assignee)
-			assert.Equal(t, user, *assignee)
-			return nil, nil
-		})
+	engine.EXPECT().RevokedUserSteps(gomock.Any(), tenant, user).Return(nil, nil)
 	assert.NoError(t, after(ctx, testEvent("MembershipRevoked", tenant, `{"user_id":"`+user.String()+`"}`), nil), "a member with no open task publishes nothing")
 
 	down := errors.New("engine down")
-	engine.EXPECT().OpenSteps(gomock.Any(), gomock.Any(), gomock.Nil(), gomock.Any()).Return(nil, down)
+	engine.EXPECT().RevokedUserSteps(gomock.Any(), tenant, user).Return(nil, down)
 	assert.ErrorIs(t, after(ctx, testEvent("MembershipRevoked", tenant, `{"user_id":"`+user.String()+`"}`), nil), down)
 }

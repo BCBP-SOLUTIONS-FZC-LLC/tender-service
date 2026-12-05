@@ -7,7 +7,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
@@ -60,7 +59,7 @@ func (g *GrantChecks) Reassigned(ctx context.Context, tenantID, tenderID, stageI
 // MembershipRevoked reads the revoked user's open tasks from the engine and publishes TenderGrantRequired with reason
 // membership_revoked for each, in a transaction of its own, so the Tender Admin reassigns the steps.
 func (g *GrantChecks) MembershipRevoked(ctx context.Context, tenantID, userID uuid.UUID) error {
-	steps, err := g.engine.OpenSteps(ctx, identity.Identity{TenantID: tenantID, System: true}, nil, &userID)
+	steps, err := g.engine.RevokedUserSteps(ctx, tenantID, userID)
 	if err != nil || len(steps) == 0 {
 		return err
 	}

@@ -77,24 +77,24 @@ func TestRevokedMemberOpenTasks(t *testing.T) {
 
 	t.Run("the engine cannot be read", func(t *testing.T) {
 		r := newGrantCheckRig(t)
-		r.engine.EXPECT().OpenSteps(gomock.Any(), gomock.Any(), gomock.Nil(), gomock.Any()).Return(nil, down)
+		r.engine.EXPECT().RevokedUserSteps(gomock.Any(), r.tenant, user).Return(nil, down)
 		assert.ErrorIs(t, r.svc.MembershipRevoked(context.Background(), r.tenant, user), down)
 	})
 	t.Run("the Stages of the instances cannot be read", func(t *testing.T) {
 		r := newGrantCheckRig(t)
-		r.engine.EXPECT().OpenSteps(gomock.Any(), gomock.Any(), gomock.Nil(), gomock.Any()).Return(open, nil)
+		r.engine.EXPECT().RevokedUserSteps(gomock.Any(), r.tenant, user).Return(open, nil)
 		r.store.EXPECT().StagesOfInstances(gomock.Any(), r.tenant, []uuid.UUID{instance}).Return(nil, down)
 		assert.ErrorIs(t, r.svc.MembershipRevoked(context.Background(), r.tenant, user), down, "no event is published")
 	})
 	t.Run("a task of an instance no Stage holds publishes nothing", func(t *testing.T) {
 		r := newGrantCheckRig(t)
-		r.engine.EXPECT().OpenSteps(gomock.Any(), gomock.Any(), gomock.Nil(), gomock.Any()).Return(open, nil)
+		r.engine.EXPECT().RevokedUserSteps(gomock.Any(), r.tenant, user).Return(open, nil)
 		r.store.EXPECT().StagesOfInstances(gomock.Any(), r.tenant, []uuid.UUID{instance}).Return(map[uuid.UUID]lifecycle.LiveStage{}, nil)
 		require.NoError(t, r.svc.MembershipRevoked(context.Background(), r.tenant, user))
 	})
 	t.Run("a task of a Stage is reported with its Tender", func(t *testing.T) {
 		r := newGrantCheckRig(t)
-		r.engine.EXPECT().OpenSteps(gomock.Any(), gomock.Any(), gomock.Nil(), gomock.Any()).Return(open, nil)
+		r.engine.EXPECT().RevokedUserSteps(gomock.Any(), r.tenant, user).Return(open, nil)
 		r.store.EXPECT().StagesOfInstances(gomock.Any(), r.tenant, []uuid.UUID{instance}).Return(
 			map[uuid.UUID]lifecycle.LiveStage{instance: {ID: stage, TenderID: tender}}, nil)
 		r.outbox.EXPECT().Enqueue(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, events ...port.Event) error {

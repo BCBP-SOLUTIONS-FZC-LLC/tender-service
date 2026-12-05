@@ -303,6 +303,21 @@ func (mr *MockWorkflowEngineMockRecorder) Resume(ctx, tenantID, inst any) *gomoc
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Resume", reflect.TypeOf((*MockWorkflowEngine)(nil).Resume), ctx, tenantID, inst)
 }
 
+// RevokedUserSteps mocks base method.
+func (m *MockWorkflowEngine) RevokedUserSteps(ctx context.Context, tenantID, userID uuid.UUID) ([]lifecycle0.Step, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RevokedUserSteps", ctx, tenantID, userID)
+	ret0, _ := ret[0].([]lifecycle0.Step)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RevokedUserSteps indicates an expected call of RevokedUserSteps.
+func (mr *MockWorkflowEngineMockRecorder) RevokedUserSteps(ctx, tenantID, userID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RevokedUserSteps", reflect.TypeOf((*MockWorkflowEngine)(nil).RevokedUserSteps), ctx, tenantID, userID)
+}
+
 // Start mocks base method.
 func (m *MockWorkflowEngine) Start(ctx context.Context, tenantID uuid.UUID, req lifecycle0.StartRequest) (lifecycle0.Instance, error) {
 	m.ctrl.T.Helper()

@@ -303,6 +303,59 @@ func TestOpenSteps(t *testing.T) {
 	assert.Equal(t, []uuid.UUID{holder}, byUser[0].Holders)
 }
 
+func TestRevokedUserSteps(t *testing.T) {
+	tenant, user, inst := uuid.New(), uuid.New(), uuid.New()
+	ready, vacated, done := uuid.New(), uuid.New(), uuid.New()
+	var cursors []string
+	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		assert.Equal(t, "/api/v1/internal/tasks", r.URL.Path)
+		assert.Equal(t, tenant.String(), q.Get("tenant_id"))
+		assert.Equal(t, user.String(), q.Get("assignee_user_id"))
+		assert.Equal(t, "true", q.Get("include_vacated"), "the engine vacates the assignments on the same event")
+		assert.Equal(t, "100", q.Get("limit"))
+		internalCaller(t, r)
+		cursors = append(cursors, q.Get("cursor"))
+		if q.Get("cursor") == "" {
+			_, _ = w.Write([]byte(`{"items":[` +
+				`{"id":"` + ready.String() + `","workflow_instance_id":"` + inst.String() + `","node_key":"prep","status":"READY"},` +
+				`{"id":"` + done.String() + `","workflow_instance_id":"` + inst.String() + `","node_key":"review","status":"COMPLETED"}],"next_cursor":"c1"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"items":[{"id":"` + vacated.String() + `","workflow_instance_id":"` + inst.String() + `","node_key":"approve","status":"IN_PROGRESS"}]}`))
+	})
+	steps, err := e.RevokedUserSteps(context.Background(), tenant, user)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"", "c1"}, cursors, "the second read names the cursor of the first answer")
+	require.Len(t, steps, 2, "a completed task is left out")
+	assert.Equal(t, ready, steps[0].ID)
+	assert.Equal(t, vacated, steps[1].ID)
+	for _, s := range steps {
+		assert.Equal(t, inst, s.InstanceID)
+		assert.Equal(t, []uuid.UUID{user}, s.Holders, "the revoked user holds the step until it is reassigned")
+	}
+}
+
+func TestRevokedUserStepsBoundsThePagesAndFailsWithTheRead(t *testing.T) {
+	var reads int
+	endless := engine(t, func(w http.ResponseWriter, _ *http.Request) {
+		reads++
+		_, _ = w.Write([]byte(`{"items":[],"next_cursor":"more"}`))
+	})
+	steps, err := endless.RevokedUserSteps(context.Background(), uuid.New(), uuid.New())
+	var ee *portlc.EngineError
+	require.ErrorAs(t, err, &ee)
+	assert.Equal(t, "TOO_MANY_TASKS", ee.Code)
+	assert.Nil(t, steps)
+	assert.Equal(t, maxTaskPages, reads, "the read stops at its page bound")
+
+	down := engine(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
+	steps, err = down.RevokedUserSteps(context.Background(), uuid.New(), uuid.New())
+	_, ok := portlc.EngineErrorKindOf(err)
+	assert.True(t, ok, "a refused read is an engine error")
+	assert.Nil(t, steps)
+}
+
 func TestMyOpenSteps(t *testing.T) {
 	caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
 	full := strings.Repeat(`{"id":"`+uuid.NewString()+`","status":"READY"},`, 99) + `{"id":"` + uuid.NewString() + `","status":"READY"}`
