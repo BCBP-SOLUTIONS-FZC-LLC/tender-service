@@ -299,13 +299,13 @@ LIMIT sqlc.arg(page_size);
 
 -- name: ListArtifactsDueForRehash :many
 -- The re-hash sample of one tenant in its shard's daily durability run: sealed and unattached artifacts whose bucket,
--- the first four bytes of SHA-256(artifact id) as an unsigned integer modulo 364, equals the day of the year modulo 364.
--- Paged by keyset on id within the run.
+-- the first four bytes of SHA-256(artifact id) as an unsigned integer modulo 364, equals the run's day: the UTC day of
+-- the year modulo 364, which the caller's clock names. Paged by keyset on id within the run.
 SELECT id, sealed_object_key, sealed_hash
 FROM artifact
 WHERE tenant_id = sqlc.arg(tenant_id) AND state IN ('sealed', 'unattached')
   AND (('x' || substr(encode(sha256(id::text::bytea), 'hex'), 1, 8))::bit(32)::bigint % 364)
-      = (extract(doy FROM now() AT TIME ZONE 'UTC')::int % 364)
+      = sqlc.arg(day)::int
   AND (sqlc.narg(after_id)::uuid IS NULL OR id > sqlc.narg(after_id)::uuid)
 ORDER BY id
 LIMIT sqlc.arg(page_size);

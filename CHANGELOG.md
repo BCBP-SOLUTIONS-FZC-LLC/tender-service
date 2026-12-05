@@ -14,6 +14,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - Every event message in `api/asyncapi.yaml` has its own open payload schema, and the generated event schemas are committed under `internal/adapter/outbound/eventbus/schemas` (`make extract-schemas`), so schema validation passes.
 - Two first appends to a new evidence chain no longer fail when the winner commits before the loser's insert: the loser's insert is a serialization failure and its transaction runs again.
 
+- The durability reconciler takes the re-hash day from an injected clock (UTC day of the year modulo 364) and passes it to the query, so its tests no longer depend on the time of day or skip across midnight UTC.
 - The unused `InsertSubmissionRecord` query, which omitted NOT NULL columns, is removed; records are written by `InsertSubmissionSealed`.
 
 ### Changed

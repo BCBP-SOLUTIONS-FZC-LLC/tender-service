@@ -125,6 +125,7 @@ type durabilityEnv struct {
 	bucket                      *durableBucket
 	metrics                     *shardRecorder
 	svc                         *svcseal.Durability
+	today                       time.Time
 	heads                       map[uuid.UUID]chainTip
 }
 
@@ -145,7 +146,7 @@ func newDurabilityEnvWith(t *testing.T, pageSize int, f *faults) *durabilityEnv 
 	tenant, tender := acceptedTender(t)
 	stage := insertStage(t, tenant, tender, "bid_preparation", false)
 	e := &durabilityEnv{tenant: tenant, tender: tender, deliverable: uuid.New(), bucket: &durableBucket{objects: map[string]*durableObject{}},
-		metrics: &shardRecorder{}, heads: map[uuid.UUID]chainTip{}}
+		metrics: &shardRecorder{}, heads: map[uuid.UUID]chainTip{}, today: rehashDay}
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, deliverable_key, title,
 		profile_version, eligibility, owning_department_id) VALUES ($1, $2, $3, $4, 'offer', 'Offer', 'v1', 'generatable', $5)`,
 		e.deliverable, tenant, tender, stage, uuid.New())
@@ -153,6 +154,7 @@ func newDurabilityEnvWith(t *testing.T, pageSize int, f *faults) *durabilityEnv 
 	loop := tenantPool(t, postgres.RoleLoop)
 	deps := svcseal.DurabilityDeps{
 		Store: pgseal.NewStore(loop), Sealed: e.bucket, Listing: e.bucket, Metrics: e.metrics, Log: nopLog{}, PageSize: pageSize,
+		Now: func() time.Time { return e.today },
 	}
 	if f != nil {
 		faultDeps(t, f, &deps)
@@ -278,12 +280,11 @@ func bucketOf(id uuid.UUID) int {
 	return int(binary.BigEndian.Uint32(sum[:4]) % 364)
 }
 
-func todaysBucket(t *testing.T) int {
-	t.Helper()
-	var b int
-	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT extract(doy FROM now() AT TIME ZONE 'UTC')::int % 364`).Scan(&b))
-	return b
-}
+// rehashDay is the fixed clock of the re-hash tests: day 69 of 2027, so bucket 69.
+var rehashDay = time.Date(2027, time.March, 10, 12, 0, 0, 0, time.UTC)
+
+// bucketOfDay is the re-hash bucket a day reads (§7.4.14 step 10).
+func bucketOfDay(day time.Time) int { return day.UTC().YearDay() % 364 }
 
 // idInBucket makes an artifact id whose re-hash bucket is (or is not) the bucket.
 func idInBucket(bucket int, in bool) uuid.UUID {
@@ -297,7 +298,7 @@ func idInBucket(bucket int, in bool) uuid.UUID {
 
 func TestDurabilityReconcilerRehashesTodaysBucket(t *testing.T) {
 	e := newDurabilityEnv(t, 500)
-	bucket := todaysBucket(t)
+	bucket := bucketOfDay(e.today)
 	due, other, intact := idInBucket(bucket, true), idInBucket(bucket, false), idInBucket(bucket, true)
 	for _, id := range []uuid.UUID{due, other} {
 		o := e.bucket.put(e.artifact(t, id, "sealed", true), e.tender)
@@ -307,12 +308,38 @@ func TestDurabilityReconcilerRehashesTodaysBucket(t *testing.T) {
 
 	got, err := e.svc.Tenant(context.Background(), e.tenant)
 	require.NoError(t, err)
-	if todaysBucket(t) != bucket {
-		t.Skip("the UTC day changed during the run")
-	}
 	assert.Equal(t, map[string]int{"checksum": 1}, got.Mismatches, "only the artifact of today's bucket is read again (§15.2 rule 2)")
 	assert.Equal(t, 2, got.Rehashed)
 	assert.ElementsMatch(t, []string{sealing.SealedKey(e.tenant, due), sealing.SealedKey(e.tenant, intact)}, e.bucket.gets)
+}
+
+func TestDurabilityReconcilerMovesToTheNextBucketAtMidnightUTC(t *testing.T) {
+	e := newDurabilityEnv(t, 500)
+	// Day 364 and day 365 of 2026 are buckets 0 and 1. The first clock reads 23:00 on 30 December in UTC and 03:00 on
+	// 31 December in its own zone, so the run takes its day from UTC.
+	beforeMidnight := time.Date(2026, time.December, 31, 3, 0, 0, 0, time.FixedZone("UTC+4", 4*3600))
+	afterMidnight := time.Date(2026, time.December, 31, 0, 0, 0, 0, time.UTC)
+	require.Equal(t, 0, bucketOfDay(beforeMidnight))
+	require.Equal(t, 1, bucketOfDay(afterMidnight))
+	first, second := idInBucket(0, true), idInBucket(1, true)
+	for _, id := range []uuid.UUID{first, second} {
+		e.bucket.put(e.artifact(t, id, "sealed", true), e.tender).body = []byte("bytes altered after they were stored")
+	}
+
+	e.today = beforeMidnight
+	got, err := e.svc.Tenant(context.Background(), e.tenant)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int{"checksum": 1}, got.Mismatches)
+	assert.Equal(t, 1, got.Rehashed)
+	assert.Equal(t, []string{sealing.SealedKey(e.tenant, first)}, e.bucket.gets, "before midnight UTC only bucket 0 is read")
+
+	e.today = afterMidnight
+	got, err = e.svc.Tenant(context.Background(), e.tenant)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int{"checksum": 1}, got.Mismatches)
+	assert.Equal(t, 1, got.Rehashed)
+	assert.Equal(t, []string{sealing.SealedKey(e.tenant, first), sealing.SealedKey(e.tenant, second)}, e.bucket.gets,
+		"after midnight UTC bucket 1 is read")
 }
 
 func TestDurabilityReconcilerCountsTheOrphanSealedObjects(t *testing.T) {
@@ -382,7 +409,7 @@ func TestDurabilityReconcilerReturnsEveryStoreAndBucketFailure(t *testing.T) {
 		e := newDurabilityEnvWith(t, 2, f)
 		// One artifact is in today's re-hash bucket, so every run reads an object for the re-hash and the failure
 		// calls are the same in each run.
-		bucket := todaysBucket(t)
+		bucket := bucketOfDay(e.today)
 		other := func() uuid.UUID { return idInBucket(bucket, false) }
 		fine, unattached, expired := idInBucket(bucket, true), other(), other()
 		e.bucket.put(e.artifact(t, fine, "sealed", true), e.tender)
