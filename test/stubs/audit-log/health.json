@@ -1,0 +1,9 @@
+{
+  "mappings": [
+    {
+      "name": "audit-log: the phase 1 service configures the peer but calls none of its routes",
+      "request": { "method": "GET", "urlPath": "/audit-log/health" },
+      "response": { "status": 200, "headers": { "Content-Type": "application/json" }, "jsonBody": { "status": "ok" } }
+    }
+  ]
+}

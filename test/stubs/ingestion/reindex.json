@@ -1,0 +1,9 @@
+{
+  "mappings": [
+    {
+      "name": "ingestion: a reindex is accepted",
+      "request": { "method": "POST", "urlPathPattern": "/ingestion/internal/reindex/[0-9a-f-]{36}" },
+      "response": { "status": 202 }
+    }
+  ]
+}

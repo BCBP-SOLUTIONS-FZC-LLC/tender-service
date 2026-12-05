@@ -67,6 +67,9 @@ help:
 	@echo "make dev-secrets       write the local secret files the stack and .env point at"
 	@echo "make migrate           apply the outbox, inbox and service migrations (reads .env)"
 	@echo "make run               migrate, then start the server (reads .env)"
+	@echo "make blackbox | blackbox-down  start | stop the blackbox stack (compose, WireMock peers, server and worker) at BLACKBOX_URL"
+	@echo "make hurl              run the Hurl suite of test/hurl against the blackbox stack (JUnit in build/hurl)"
+	@echo "make hurl-coverage     count the phase-1 operations the Hurl suite calls"
 	@echo "make image             build the image as CI does (GO_PRIVATE_TOKEN or the gh login)"
 	@echo "make image-scan        Trivy scan of the image with CI's severity gate"
 	@echo "make image-smoke       image size and startup gate for the four binaries"
@@ -294,6 +297,48 @@ migrate:
 .PHONY: run
 run: migrate
 	bash -c 'set -a && source .env && set +a && $(GO) run ./cmd/server'
+
+# Blackbox stack (scripts/blackbox.sh): the compose dependencies under their own
+# project and host ports, WireMock for the peers (test/stubs) and the server and
+# worker binaries on the host. It stays up between `make hurl` runs and other
+# suites that reuse BLACKBOX_URL, until `make blackbox-down`.
+BLACKBOX_PROJECT             ?= tender-blackbox
+BLACKBOX_DIR                 ?= build/blackbox
+BLACKBOX_HTTP_PORT           ?= 28080
+BLACKBOX_METRICS_PORT        ?= 29090
+BLACKBOX_WORKER_METRICS_PORT ?= 29091
+BLACKBOX_POSTGRES_PORT       ?= 25442
+BLACKBOX_PGBOUNCER_PORT      ?= 26442
+BLACKBOX_VALKEY_PORT         ?= 26382
+BLACKBOX_FLOCI_PORT          ?= 24568
+BLACKBOX_MINIO_PORT          ?= 29002
+BLACKBOX_OPENBAO_PORT        ?= 28202
+BLACKBOX_TSA_PORT            ?= 23004
+BLACKBOX_PUSHGATEWAY_PORT    ?= 29092
+BLACKBOX_WIREMOCK_PORT       ?= 28089
+BLACKBOX_URL                 ?= http://localhost:$(BLACKBOX_HTTP_PORT)
+HURL_REPORT_DIR              ?= build/hurl
+export BLACKBOX_PROJECT BLACKBOX_DIR BLACKBOX_HTTP_PORT BLACKBOX_METRICS_PORT BLACKBOX_WORKER_METRICS_PORT \
+	BLACKBOX_POSTGRES_PORT BLACKBOX_PGBOUNCER_PORT BLACKBOX_VALKEY_PORT BLACKBOX_FLOCI_PORT BLACKBOX_MINIO_PORT \
+	BLACKBOX_OPENBAO_PORT BLACKBOX_TSA_PORT BLACKBOX_PUSHGATEWAY_PORT BLACKBOX_WIREMOCK_PORT BLACKBOX_URL HURL_REPORT_DIR
+
+.PHONY: blackbox
+blackbox: build
+	bash scripts/blackbox.sh up
+
+.PHONY: blackbox-down
+blackbox-down:
+	bash scripts/blackbox.sh down
+
+.PHONY: hurl
+hurl:
+	@command -v hurl >/dev/null || { echo "hurl is not installed: brew install hurl, or a release binary from https://github.com/Orange-OpenSource/hurl/releases"; exit 1; }
+	@bash scripts/blackbox.sh status >/dev/null || $(MAKE) --no-print-directory blackbox
+	bash test/hurl/run.sh
+
+.PHONY: hurl-coverage
+hurl-coverage:
+	@python3 test/hurl/coverage.py
 
 # The image as CI builds, scans and smoke-tests it. The private module token
 # comes from GO_PRIVATE_TOKEN, or from the GitHub CLI's login.
