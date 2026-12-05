@@ -132,6 +132,9 @@ jobs:
       - name: Doc headings are noun phrases
         run: bash .github/scripts/check-doc-headings.sh
 
+      - name: Every image pinned by tag and digest
+        run: bash .github/scripts/check-image-pins.sh
+
       - name: Lint GitHub Actions workflows
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 

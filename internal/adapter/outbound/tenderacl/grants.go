@@ -39,15 +39,26 @@ func aclPath(tenantID, tenderID uuid.UUID) string {
 	return fmt.Sprintf("/api/v1/tenants/%s/tenders/%s/acl", tenantID, tenderID)
 }
 
-// Grants reads one page of a Tender's grant list as the system caller.
-func (c *Client) Grants(ctx context.Context, tenantID, tenderID uuid.UUID, limit, offset int) ([]lifecycle.AccessGrant, bool, error) {
+// Grants reads one page of a Tender's grant list with the acting person's identity: the list route admits a Tender
+// Admin, a Tenant Admin or the Tenant Owner, and refuses the system caller (§16.3).
+func (c *Client) Grants(ctx context.Context, caller identity.Identity, tenderID uuid.UUID, limit, offset int) ([]lifecycle.AccessGrant, bool, error) {
+	return c.grantPage(identity.With(ctx, caller), caller.TenantID, aclPath(caller.TenantID, tenderID), peer.Person, limit, offset)
+}
+
+// SystemGrants reads one page of a Tender's grant list as the system caller, on the internal list route beside the
+// single grant check (§16.3).
+func (c *Client) SystemGrants(ctx context.Context, tenantID, tenderID uuid.UUID, limit, offset int) ([]lifecycle.AccessGrant, bool, error) {
+	return c.grantPage(ctx, tenantID, fmt.Sprintf("/internal/tenants/%s/tenders/%s/acl", tenantID, tenderID), peer.System, limit, offset)
+}
+
+func (c *Client) grantPage(ctx context.Context, tenantID uuid.UUID, path string, caller peer.Caller, limit, offset int) ([]lifecycle.AccessGrant, bool, error) {
 	q := url.Values{"limit": {strconv.Itoa(limit)}, "offset": {strconv.Itoa(offset)}}
 	var resp struct {
 		Entries []entryJSON `json:"entries"`
 		HasMore bool        `json:"has_more"`
 	}
 	err := c.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: aclPath(tenantID, tenderID) + "?" + q.Encode(), Tenant: tenantID, Caller: peer.System,
+		Method: http.MethodGet, Path: path + "?" + q.Encode(), Tenant: tenantID, Caller: caller,
 		Timeout: c.list, Retries: 1, Response: &resp,
 	})
 	if err != nil {

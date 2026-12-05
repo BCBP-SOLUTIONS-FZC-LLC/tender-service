@@ -461,25 +461,42 @@ func (f *e2eFakes) engineRoutes(mux *http.ServeMux) {
 		}
 		e2eWrite(w, http.StatusConflict, map[string]any{"errorCode": "NODE_ALREADY_RESOLVED"})
 	}))
+	// The engine refuses the system caller on the public task list and admits only it on the internal one.
 	mux.HandleFunc("GET /api/v1/tasks", f.locked("WORKFLOW_EXECUTION", func(w http.ResponseWriter, r *http.Request, tf *e2eTenantFake) {
-		q := r.URL.Query()
-		items := []map[string]any{}
-		for _, in := range f.instances {
-			if in.tenant != tf.id || (q.Get("instance_id") != "" && in.id.String() != q.Get("instance_id")) {
+		if r.Header.Get("x-user-id") == "iam-system" {
+			e2eWrite(w, http.StatusUnauthorized, map[string]any{"errorCode": "UNAUTHENTICATED"})
+			return
+		}
+		f.listTasks(w, r, tf)
+	}))
+	mux.HandleFunc("GET /api/v1/internal/tasks", f.locked("WORKFLOW_EXECUTION", func(w http.ResponseWriter, r *http.Request, tf *e2eTenantFake) {
+		if r.Header.Get("x-user-id") != "iam-system" {
+			e2eWrite(w, http.StatusForbidden, map[string]any{"errorCode": "FORBIDDEN"})
+			return
+		}
+		f.listTasks(w, r, tf)
+	}))
+}
+
+// listTasks answers a task list of the tenant. The fake never vacates an assignment, so include_vacated changes nothing.
+func (f *e2eFakes) listTasks(w http.ResponseWriter, r *http.Request, tf *e2eTenantFake) {
+	q := r.URL.Query()
+	items := []map[string]any{}
+	for _, in := range f.instances {
+		if in.tenant != tf.id || (q.Get("instance_id") != "" && in.id.String() != q.Get("instance_id")) {
+			continue
+		}
+		for _, t := range in.tasks {
+			if q.Get("status") != "" && t.status != q.Get("status") {
 				continue
 			}
-			for _, t := range in.tasks {
-				if q.Get("status") != "" && t.status != q.Get("status") {
-					continue
-				}
-				if a := q.Get("assignee_user_id"); a != "" && !slices.ContainsFunc(t.holders, func(h uuid.UUID) bool { return h.String() == a }) {
-					continue
-				}
-				items = append(items, t.json())
+			if a := q.Get("assignee_user_id"); a != "" && !slices.ContainsFunc(t.holders, func(h uuid.UUID) bool { return h.String() == a }) {
+				continue
 			}
+			items = append(items, t.json())
 		}
-		e2eWrite(w, http.StatusOK, map[string]any{"items": items, "next_cursor": ""})
-	}))
+	}
+	e2eWrite(w, http.StatusOK, map[string]any{"items": items, "next_cursor": ""})
 }
 
 func (f *e2eFakes) definitionRoutes(mux *http.ServeMux) {
@@ -523,8 +540,22 @@ func (f *e2eFakes) aclRoutes(mux *http.ServeMux) {
 			}
 			e2eWrite(w, http.StatusOK, map[string]any{"results": results})
 		}))
+	// The person list admits a Tender Admin, Tenant Admin or Tenant Owner and refuses the system caller; the internal
+	// list admits only the system caller.
 	mux.HandleFunc("GET /api/v1/tenants/{tenant}/tenders/{tender}/acl", f.locked("TENDER_ACL",
-		func(w http.ResponseWriter, _ *http.Request, _ *e2eTenantFake) {
+		func(w http.ResponseWriter, r *http.Request, _ *e2eTenantFake) {
+			if r.Header.Get("x-user-id") == "iam-system" {
+				e2eWrite(w, http.StatusForbidden, map[string]any{"errorCode": "INSUFFICIENT_ROLE"})
+				return
+			}
+			e2eWrite(w, http.StatusOK, map[string]any{"entries": []any{}, "has_more": false})
+		}))
+	mux.HandleFunc("GET /internal/tenants/{tenant}/tenders/{tender}/acl", f.locked("TENDER_ACL",
+		func(w http.ResponseWriter, r *http.Request, _ *e2eTenantFake) {
+			if r.Header.Get("x-user-id") != "iam-system" {
+				e2eWrite(w, http.StatusForbidden, map[string]any{"errorCode": "FORBIDDEN"})
+				return
+			}
 			e2eWrite(w, http.StatusOK, map[string]any{"entries": []any{}, "has_more": false})
 		}))
 }

@@ -7,6 +7,20 @@
       "response": { "status": 200, "headers": { "Content-Type": "application/json" }, "jsonBody": { "items": [], "next_cursor": "" } }
     },
     {
+      "name": "workflow-execution: the system read of a revoked user's tasks, vacated ones included, finds none",
+      "request": {
+        "method": "GET",
+        "urlPath": "/workflow-execution/api/v1/internal/tasks",
+        "headers": { "x-user-id": { "equalTo": "iam-system" } },
+        "queryParameters": {
+          "tenant_id": { "matches": "[0-9a-f-]{36}" },
+          "assignee_user_id": { "matches": "[0-9a-f-]{36}" },
+          "include_vacated": { "equalTo": "true" }
+        }
+      },
+      "response": { "status": 200, "headers": { "Content-Type": "application/json" }, "jsonBody": { "items": [], "next_cursor": "" } }
+    },
+    {
       "name": "workflow-execution: an instance of the open-step workflow holds one open step, Ops/Check; the task id is the instance id",
       "priority": 1,
       "request": {

@@ -337,6 +337,41 @@ func (e *Execution) OpenSteps(ctx context.Context, caller identity.Identity, ins
 	return nil, &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "TOO_MANY_TASKS"}
 }
 
+// RevokedUserSteps reads the internal task list as the system caller. The public list refuses the system caller, and
+// the engine vacates the user's assignments on the same membership event, so include_vacated keeps the tasks the user
+// held until then (§6.2.1.32).
+func (e *Execution) RevokedUserSteps(ctx context.Context, tenantID, userID uuid.UUID) ([]portlc.Step, error) {
+	q := url.Values{
+		"tenant_id": {tenantID.String()}, "assignee_user_id": {userID.String()}, "include_vacated": {"true"}, "limit": {"100"},
+	}
+	var out []portlc.Step
+	for range maxTaskPages {
+		var page struct {
+			Items      []taskJSON `json:"items"`
+			NextCursor string     `json:"next_cursor"`
+		}
+		err := e.peer.Do(ctx, peer.Call{
+			Method: http.MethodGet, Path: "/api/v1/internal/tasks?" + q.Encode(), Tenant: tenantID, Caller: peer.SystemInternal,
+			Timeout: e.read, Retries: 1, Response: &page,
+		})
+		if err != nil {
+			return nil, e.classify(err)
+		}
+		for _, it := range page.Items {
+			if it.open() {
+				step := it.step()
+				step.Holders = []uuid.UUID{userID}
+				out = append(out, step)
+			}
+		}
+		if page.NextCursor == "" {
+			return out, nil
+		}
+		q.Set("cursor", page.NextCursor)
+	}
+	return nil, &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "TOO_MANY_TASKS"}
+}
+
 func (e *Execution) holders(ctx context.Context, tenantID, taskID uuid.UUID) ([]uuid.UUID, error) {
 	var task taskJSON
 	if err := e.get(ctx, tenantID, "/api/v1/tasks/"+taskID.String(), &task); err != nil {

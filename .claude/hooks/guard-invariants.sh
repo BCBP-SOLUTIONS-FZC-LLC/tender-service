@@ -22,6 +22,8 @@
 #  12. check-test-rules.sh  time.Sleep or os.Setenv/Unsetenv/Clearenv in a _test.go file.
 #  13. check-go-mod.sh      a replace directive in go.mod.
 #  14. check-doc-headings.sh a docs/ heading that ends with ? or starts with What, When, How, Who, Why or Which.
+#  15. check-image-pins.sh  a compose image or Dockerfile FROM without a digest. The scan also checks the
+#                           testcontainers images and the .docker-digests listing, which need the whole tree.
 # Only the text being written is checked (Write content, Edit new_string).
 # Fails closed: any unexpected error (missing jq, bad JSON) blocks the edit.
 # Best-effort only: file changes made through Bash are not seen; CI's guard scripts, make lint and
@@ -93,6 +95,12 @@ fi
 # 14. check-doc-headings.sh
 if [[ "$rel" == docs/*.md ]] && ! grep -q '^[[:space:]]*```' <<<"$content" && grep -Eq '^#{1,6}[[:space:]]+((What|When|How|Who|Why|Which)\b.*|.*\?[[:space:]]*)$' <<<"$content"; then
   block "check-doc-headings" "headings are short noun phrases, never questions or sentences."
+fi
+
+# 15. check-image-pins.sh
+if { [[ "$rel" == docker-compose*.yml ]] && grep -E '^[[:space:]]*image:[[:space:]]*[^[:space:]]+' <<<"$content" | grep -qv '@sha256:'; } \
+  || { [[ "$rel" == Dockerfile ]] && grep -E '^FROM[[:space:]]+[^[:space:]]+' <<<"$content" | grep -qv '@sha256:'; }; then
+  block "check-image-pins" "pin every image as name:tag@sha256:<digest> and list it in .docker-digests."
 fi
 
 is_prod_go=false

@@ -72,7 +72,7 @@ func (s *Grants) List(ctx context.Context, id identity.Identity, tenderID uuid.U
 	if err != nil || !t.Restricted {
 		return GrantPage{}, err
 	}
-	items, more, err := s.acl.Grants(ctx, id.TenantID, tenderID, limit, offset)
+	items, more, err := s.acl.Grants(ctx, id, tenderID, limit, offset)
 	if err != nil {
 		return GrantPage{}, err
 	}
@@ -129,7 +129,7 @@ func (s *Grants) Grant(ctx context.Context, id identity.Identity, key *write.Key
 	}
 	s.cache.Delete(ctx, DashboardKey(id.TenantID, g.UserID))
 	if replayed {
-		minted, err = s.find(ctx, id.TenantID, tenderID, g.UserID)
+		minted, err = s.find(ctx, id, tenderID, g.UserID)
 	}
 	return minted, replayed, err
 }
@@ -193,7 +193,7 @@ func (s *Grants) mint(ctx context.Context, id identity.Identity, tenderID uuid.U
 	if !errors.Is(err, lifecycle.ErrGrantExists) {
 		return minted, err
 	}
-	held, err := s.find(ctx, id.TenantID, tenderID, g.UserID)
+	held, err := s.find(ctx, id, tenderID, g.UserID)
 	if err != nil {
 		return held, err
 	}
@@ -207,7 +207,7 @@ func (s *Grants) mint(ctx context.Context, id identity.Identity, tenderID uuid.U
 // repeat after a takeover, was revoked by the other writer or the earlier attempt.
 func (s *Grants) revoke(ctx context.Context, id identity.Identity, tenderID, userID uuid.UUID, repeat bool) error {
 	for attempt := range 2 {
-		held, err := s.find(ctx, id.TenantID, tenderID, userID)
+		held, err := s.find(ctx, id, tenderID, userID)
 		if (repeat || attempt > 0) && notFoundGrant(err) {
 			return nil
 		}
@@ -227,9 +227,10 @@ func notFoundGrant(err error) bool {
 	return ok && e.Code == errcode.GrantNotFound
 }
 
-func (s *Grants) find(ctx context.Context, tenantID, tenderID, userID uuid.UUID) (lifecycle.AccessGrant, error) {
+// find looks the person's grant up in the grant list, read as the acting person whose grant or revoke it serves (§16.3).
+func (s *Grants) find(ctx context.Context, caller identity.Identity, tenderID, userID uuid.UUID) (lifecycle.AccessGrant, error) {
 	for offset := 0; ; offset += grantPage {
-		items, more, err := s.acl.Grants(ctx, tenantID, tenderID, grantPage, offset)
+		items, more, err := s.acl.Grants(ctx, caller, tenderID, grantPage, offset)
 		if err != nil {
 			return lifecycle.AccessGrant{}, err
 		}

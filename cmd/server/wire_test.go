@@ -104,7 +104,7 @@ func (memoryCache) Lock(context.Context, string, time.Duration) bool            
 func startPostgres(t *testing.T) (adminDSN, appDSN string) {
 	t.Helper()
 	ctx := context.Background()
-	c, err := tcpostgres.Run(ctx, "postgres:18-alpine",
+	c, err := tcpostgres.Run(ctx, "postgres:19.0-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f",
 		tcpostgres.WithDatabase("tender"), tcpostgres.WithUsername("postgres"), tcpostgres.WithPassword("postgres"),
 		testcontainers.WithWaitStrategy(wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(3*time.Minute)),
 	)

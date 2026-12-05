@@ -42,7 +42,7 @@ func TestGrantCalls(t *testing.T) {
 	})
 	ctx := context.Background()
 
-	list, more, err := c.Grants(ctx, admin.TenantID, tender, 500, 500)
+	list, more, err := c.Grants(ctx, admin, tender, 500, 500)
 	require.NoError(t, err)
 	assert.True(t, more)
 	assert.Equal(t, access.LevelEdit, list[0].Level)
@@ -52,10 +52,35 @@ func TestGrantCalls(t *testing.T) {
 	require.NoError(t, c.Revoke(ctx, admin, tender, user, 3))
 
 	assert.Equal(t, []string{
-		"GET " + base + "?limit=500&offset=500 iam-system",
+		"GET " + base + "?limit=500&offset=500 " + admin.UserID.String(),
 		"POST " + base + " " + admin.UserID.String(),
 		"DELETE " + base + "/" + user.String() + " " + admin.UserID.String(),
-	}, seen, "the list as the system caller, grant and revoke as the acting person (§16.3)")
+	}, seen, "the list, the grant and the revoke as the acting person, whom the Tender ACL Service admits by role (§16.3)")
+}
+
+func TestSystemGrants(t *testing.T) {
+	tenant, tender, user := uuid.New(), uuid.New(), uuid.New()
+	c := server(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, "/internal/tenants/"+tenant.String()+"/tenders/"+tender.String()+"/acl", r.URL.Path)
+		assert.Equal(t, "500", r.URL.Query().Get("limit"))
+		assert.Equal(t, "0", r.URL.Query().Get("offset"))
+		assert.Equal(t, "iam-system", r.Header.Get("x-user-id"), "no person acts on a document event")
+		assert.Equal(t, tenant.String(), r.Header.Get("x-tenant-id"))
+		_, _ = w.Write([]byte(`{"entries":[{"user_id":"` + user.String() + `","access_level":"view","record_version":2}],"has_more":false}`))
+	})
+	list, more, err := c.SystemGrants(context.Background(), tenant, tender, 500, 0)
+	require.NoError(t, err)
+	assert.False(t, more)
+	require.Len(t, list, 1)
+	assert.Equal(t, user, list[0].UserID)
+	assert.Equal(t, access.LevelView, list[0].Level)
+
+	down := server(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) })
+	_, _, err = down.SystemGrants(context.Background(), tenant, tender, 500, 0)
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.TenderAclUnavailable, e.Code)
 }
 
 // Only a code that §16.3 does not map is counted; the mapped answers, whichever way they map, are not.
@@ -81,7 +106,7 @@ func TestGrantUnmappedAnswersAreCounted(t *testing.T) {
 			}, peer.WithMetrics(m))
 			caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
 
-			_, _, listErr := c.Grants(context.Background(), caller.TenantID, uuid.New(), 10, 0)
+			_, _, listErr := c.Grants(context.Background(), caller, uuid.New(), 10, 0)
 			_, grantErr := c.Grant(context.Background(), caller, uuid.New(), lifecycle.AccessGrant{})
 			revokeErr := c.Revoke(context.Background(), caller, uuid.New(), uuid.New(), 1)
 			if tt.counted {

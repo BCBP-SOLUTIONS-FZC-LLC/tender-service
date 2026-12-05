@@ -81,7 +81,7 @@ A CronJob is a row of the job table in `cmd/reconciler/main.go`, with its phase,
 - Unit tests sit beside the code and need no Docker (`make test-unit`).
 - A test file is named after the one source file it tests, in the same package: `stages.go` → `stages_test.go`. No names from work items or tickets, no `_internal_test` split, and no test file without a matching source file. A test too large for its file means the source file should be split.
 - A database test file is named after the source file it exercises: `test/postgres/<module>_<source>_integration_test.go`.
-- Database behaviour, row-level security and triggers are tested in `test/postgres` with the `integration` tag against PostgreSQL 18 (`make test-postgres`).
+- Database behaviour, row-level security and triggers are tested in `test/postgres` with the `integration` tag against PostgreSQL 19 (`make test-postgres`).
 - An end-to-end test file is named `test/e2e/<module>_<source>_e2e_test.go` after a source file, with the `e2e` tag (`make test-e2e`). It drives the built binaries through their HTTP API, the queues and the reconciler jobs; peers are fakes in the test.
 - A new route gets its main path and main refusals in the Hurl suite (`test/hurl/<module>/`, `make hurl`), and any peer call it makes a WireMock mapping in `test/stubs/<peer>/`. `make hurl-coverage` shows the deployed operations the suite does not call.
 - `make schemathesis` fuzzes the deployed operations of `api/openapi.yaml`. A server error or a schema violation it finds is fixed in the code, test first; a difference between the code and the spec or the LLD is raised with the design owners and recorded, with its reason, in `test/schemathesis/baseline.json`. A create route that returns an id gets an OpenAPI link to the routes that read it.
@@ -119,6 +119,7 @@ CI's quality job runs these scans directly. Each prints the file and line of a v
 | `.github/scripts/check-test-rules.sh` | In a `*_test.go` file: `time.Sleep`; `os.Setenv`, `os.Unsetenv`, `os.Clearenv`; a fixed port in a listen or dial address; an assertion that compares a value with `time.Now()`, `time.Since` or `time.Until`; a test file with no source file of its name beside it, an `_internal_test.go` file, and a `test/postgres` or `test/integration` file not named `<module>_<source>_integration_test.go` after a source file |
 | `.github/scripts/check-go-mod.sh` | A `replace` directive in `go.mod` |
 | `.github/scripts/check-doc-headings.sh` | A heading under `docs/` that ends with `?` or starts with What, When, How, Who, Why or Which |
+| `.github/scripts/check-image-pins.sh` | A Dockerfile `FROM`, compose `image:` or testcontainers image without an exact tag and digest, or missing from `.docker-digests` |
 
 `make platform-guards` runs all of them. Each script lists its limits in its header: the test-rule scan reads one line at a time, so a clock read stored in a variable and compared on a later line is not caught.
 

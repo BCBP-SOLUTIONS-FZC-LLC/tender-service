@@ -47,7 +47,7 @@ func ingestOf(t *testing.T, id uuid.UUID) ingestRow {
 	return r
 }
 
-func ingestEvents(t *testing.T, acl portlc.GrantAdmin) *svcdoc.IngestEvents {
+func ingestEvents(t *testing.T, acl portlc.SystemGrantList) *svcdoc.IngestEvents {
 	t.Helper()
 	pool := tenantPool(t, postgres.RoleLoop)
 	lc := pglc.NewStore(pool)
@@ -58,7 +58,7 @@ func ingestEvents(t *testing.T, acl portlc.GrantAdmin) *svcdoc.IngestEvents {
 
 // ingestSender builds the llm_document consumer over the real services and a fake grant list, and returns a function
 // that delivers one event to it.
-func ingestSender(t *testing.T, e *versionsEnv, acl portlc.GrantAdmin) func(eventType string, data map[string]any) {
+func ingestSender(t *testing.T, e *versionsEnv, acl portlc.SystemGrantList) func(eventType string, data map[string]any) {
 	t.Helper()
 	return ingestSenderOver(t, e, ingestEvents(t, acl))
 }
@@ -184,6 +184,9 @@ func TestIngestionEventsOnARestrictedTenderNameOnlyGrantHolders(t *testing.T) {
 	want := []string{"user:" + holder.String(), "user:" + viewer.String()}
 	assert.ElementsMatch(t, want, recipientsOf(t, tid, "TenderDocumentQuarantined"), "a restricted Tender names the users with a live grant, no department (§6.2.2.7)")
 	assert.ElementsMatch(t, want, recipientsOf(t, tid, "TenderDocumentIndexed"), "§6.2.2.8")
+	listers, systemLists := acl.personListers()
+	assert.Empty(t, listers, "no person acts on a document event")
+	assert.Equal(t, 2, systemLists, "each event reads the grant list on the internal route as the system caller")
 }
 
 func TestRoleProposalRunsTheRequiredDocumentCheck(t *testing.T) {
@@ -199,7 +202,7 @@ func TestRoleProposalRunsTheRequiredDocumentCheck(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, e.openGaps(t, "drawings"), "the claimed role unknown leaves the gap open")
 
-	svc := ingestEvents(t, lifecyclemocks.NewMockGrantAdmin(gomock.NewController(t))).WithAuthoring(e.auth)
+	svc := ingestEvents(t, lifecyclemocks.NewMockSystemGrantList(gomock.NewController(t))).WithAuthoring(e.auth)
 	tx := postgres.NewTransactor(tenantPool(t, postgres.RoleLoop))
 	propose := func(role string) {
 		t.Helper()
@@ -221,7 +224,7 @@ func TestRoleProposalRunsTheRequiredDocumentCheck(t *testing.T) {
 
 func TestRoleProposalRunsTheStageTriggerCheckAfterTheCommit(t *testing.T) {
 	e := newVersionsEnv(t)
-	send := ingestSenderOver(t, e, ingestEvents(t, lifecyclemocks.NewMockGrantAdmin(gomock.NewController(t))).WithStageTriggers(stageTriggers(t)))
+	send := ingestSenderOver(t, e, ingestEvents(t, lifecyclemocks.NewMockSystemGrantList(gomock.NewController(t))).WithStageTriggers(stageTriggers(t)))
 	tid := e.tender(t)
 	startedTender(t, tid)
 	body := []byte("%PDF-1.7 sheet")
@@ -243,7 +246,7 @@ func TestRoleProposalRunsTheStageTriggerCheckAfterTheCommit(t *testing.T) {
 
 func TestIngestionEventOnATenderRestrictedSinceTheAudienceWasReadNamesNoOne(t *testing.T) {
 	e := newVersionsEnv(t)
-	svc := ingestEvents(t, lifecyclemocks.NewMockGrantAdmin(gomock.NewController(t)))
+	svc := ingestEvents(t, lifecyclemocks.NewMockSystemGrantList(gomock.NewController(t)))
 	tid := e.tender(t)
 	workingDepartment(t, e.id.TenantID, tid)
 	v := e.record(t, tid, "boq.xlsx", []byte("quantities"))
@@ -259,7 +262,7 @@ func TestIngestionEventOnATenderRestrictedSinceTheAudienceWasReadNamesNoOne(t *t
 
 func TestIngestionEventsOnAnOrdinaryTenderNameTheOwnerAndTheWorkingDepartments(t *testing.T) {
 	e := newVersionsEnv(t)
-	send := ingestSender(t, e, lifecyclemocks.NewMockGrantAdmin(gomock.NewController(t)))
+	send := ingestSender(t, e, lifecyclemocks.NewMockSystemGrantList(gomock.NewController(t)))
 	tid := e.tender(t)
 	owner := uuid.New()
 	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET bd_owner_user_id = $2 WHERE id = $1`, tid, owner)
@@ -276,7 +279,7 @@ func TestIngestionEventsOnAnOrdinaryTenderNameTheOwnerAndTheWorkingDepartments(t
 
 func TestIngestionEventsOnAnOrdinaryTenderNameTheSharedDepartments(t *testing.T) {
 	e := newVersionsEnv(t)
-	send := ingestSender(t, e, lifecyclemocks.NewMockGrantAdmin(gomock.NewController(t)))
+	send := ingestSender(t, e, lifecyclemocks.NewMockSystemGrantList(gomock.NewController(t)))
 	tid := e.tender(t)
 	working := workingDepartment(t, e.id.TenantID, tid)
 	shared := uuid.New()
@@ -313,7 +316,7 @@ func entriesOfVersion(t *testing.T, tender uuid.UUID, entryType string, version 
 
 func TestRoleProposalMovesTheVersionToClassifiedWithAnEntry(t *testing.T) {
 	e := newVersionsEnv(t)
-	send := ingestSender(t, e, lifecyclemocks.NewMockGrantAdmin(gomock.NewController(t)))
+	send := ingestSender(t, e, lifecyclemocks.NewMockSystemGrantList(gomock.NewController(t)))
 	tid := e.tender(t)
 	changed := claimed(t, e, tid, "boq.xlsx", []byte("quantities"))
 	same := claimed(t, e, tid, "boq-2.xlsx", []byte("more quantities"))
@@ -345,7 +348,7 @@ func TestRoleProposalKeepsTheStateTheMoveTableRefuses(t *testing.T) {
 	pool := tenantPool(t, postgres.RoleLoop)
 	lc := pglc.NewStore(pool)
 	svc := svcdoc.NewIngestEvents(postgres.NewTransactor(pool), svclc.NewLockGate(lc), refusedClassification{pgdoc.NewStore(pool)},
-		lifecyclemocks.NewMockGrantAdmin(gomock.NewController(t)), pgevidence.NewLog(), postgres.NewOutbox(), nil, &unknownTypes{}, nopLog{})
+		lifecyclemocks.NewMockSystemGrantList(gomock.NewController(t)), pgevidence.NewLog(), postgres.NewOutbox(), nil, &unknownTypes{}, nopLog{})
 	tid := e.tender(t)
 	v := claimed(t, e, tid, "boq.xlsx", []byte("quantities"))
 
@@ -383,7 +386,7 @@ func TestIngestionEventsFailWholeOnAnyDependencyFailure(t *testing.T) {
 		faulty[port.Transactor](f, "Tx", mocks.NewMockTransactor(c), port.Transactor(tx)),
 		faulty[portlc.TenderAccess](f, "Tenders", lifecyclemocks.NewMockTenderAccess(c), svclc.NewLockGate(lc)),
 		faulty[portdoc.IngestStore](f, "Store", documentsmocks.NewMockIngestStore(c), portdoc.IngestStore(pgdoc.NewStore(pool))),
-		faulty[portlc.GrantAdmin](f, "Grants", lifecyclemocks.NewMockGrantAdmin(c), portlc.GrantAdmin(acl)),
+		faulty[portlc.SystemGrantList](f, "Grants", lifecyclemocks.NewMockSystemGrantList(c), portlc.SystemGrantList(acl)),
 		faulty[port.EvidenceLog](f, "Evidence", mocks.NewMockEvidenceLog(c), pgevidence.NewLog()),
 		faulty[port.Outbox](f, "Outbox", mocks.NewMockOutbox(c), postgres.NewOutbox()),
 		faulty[portlc.ExtractionTrigger](f, "Extractions", lifecyclemocks.NewMockExtractionTrigger(c), portlc.ExtractionTrigger(allowingExtractions{})),
@@ -443,19 +446,18 @@ func TestIngestionEventsFailWholeOnAnyDependencyFailure(t *testing.T) {
 		}
 		return err
 	})
-	for _, call := range []string{"Tx.RunInTenantTx", "Tenders.Lock", "Grants.Grants"} {
+	for _, call := range []string{"Tx.RunInTenantTx", "Tenders.Lock", "Grants.SystemGrants"} {
 		assert.Contains(t, failed, call)
 	}
 }
 
 // pagedACL answers a grant list one grant per page and records the offsets it was asked for.
 type pagedACL struct {
-	fakeACL
 	pages   [][]lifecycle.AccessGrant
 	offsets []int
 }
 
-func (p *pagedACL) Grants(_ context.Context, _, _ uuid.UUID, _, offset int) ([]lifecycle.AccessGrant, bool, error) {
+func (p *pagedACL) SystemGrants(_ context.Context, _, _ uuid.UUID, _, offset int) ([]lifecycle.AccessGrant, bool, error) {
 	p.offsets = append(p.offsets, offset)
 	i := len(p.offsets) - 1
 	return p.pages[i], i < len(p.pages)-1, nil

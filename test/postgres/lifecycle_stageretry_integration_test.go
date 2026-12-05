@@ -66,6 +66,10 @@ func (e *fakeEngine) OpenSteps(_ context.Context, _ identity.Identity, instanceI
 	return out, nil
 }
 
+func (e *fakeEngine) RevokedUserSteps(ctx context.Context, tenantID, userID uuid.UUID) ([]portlc.Step, error) {
+	return e.OpenSteps(ctx, identity.Identity{TenantID: tenantID, System: true}, nil, &userID)
+}
+
 func (e *fakeEngine) Start(_ context.Context, _ uuid.UUID, req portlc.StartRequest) (portlc.Instance, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
