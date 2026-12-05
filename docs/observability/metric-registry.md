@@ -208,7 +208,6 @@ Source: LLD §13.4.
 | Metric | Type | Labels | Values | Why it matters | Built |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `..._inbound_unmatched_total` | counter | `event_type` | `event_type`: the consumed types of §6.3.1 | An event that names no row (§10.6 rule 8) | yes |
-| `..._dlq_oldest_age_seconds` | gauge | `queue` | `queue`: the eight queues of §6.3.1 | Age of the oldest message of the queue's dead-letter queue, read by the worker pods from the queue's `ApproximateAgeOfOldestMessage` attribute once a scrape interval; drives `TenderDeadLetterAging`. Not built: platform-events reads no queue age, and the service may not import the SQS client | not built |
 | `..._inbound_unknown_type_total` | counter | `queue`, `type` | `queue`: the eight queues of §6.3.1; `type`: the envelope type, at most 50 values per process (§13.1 label rule 4) | A type no row of §6.3.1 handles, claimed and acknowledged (§6.3.5) | yes |
 
 ### Privacy

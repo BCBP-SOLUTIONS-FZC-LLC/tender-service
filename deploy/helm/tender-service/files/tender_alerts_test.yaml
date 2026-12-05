@@ -295,34 +295,6 @@ tests:
     exp_alerts: []
 - interval: 1m
   input_series:
-  - series: tender_management_tender_service_dlq_oldest_age_seconds{domain="tender_management", service="tender-service",
-      environment="prod", queue="wf-workflow-tender-q-dlq"}
-    values: 200000x5
-  alert_rule_test:
-  - eval_time: 3m
-    alertname: TenderDeadLetterAging
-    exp_alerts:
-    - exp_labels:
-        domain: tender_management
-        service: tender-service
-        environment: prod
-        queue: wf-workflow-tender-q-dlq
-        severity: page
-      exp_annotations:
-        summary: The oldest dead-letter message of wf-workflow-tender-q-dlq is older than 2 days; the queue keeps messages
-          4 days
-        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#dlq-drain
-- interval: 1m
-  input_series:
-  - series: tender_management_tender_service_dlq_oldest_age_seconds{domain="tender_management", service="tender-service",
-      environment="prod", queue="wf-workflow-tender-q-dlq"}
-    values: 3600x5
-  alert_rule_test:
-  - eval_time: 3m
-    alertname: TenderDeadLetterAging
-    exp_alerts: []
-- interval: 1m
-  input_series:
   - series: tender_management_tender_service_loop_last_tick_timestamp_seconds{domain="tender_management", service="tender-service",
       environment="prod", workload="stage_retry"}
     values: '0x10'

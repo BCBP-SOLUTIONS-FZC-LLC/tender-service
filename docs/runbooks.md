@@ -23,7 +23,7 @@ Each section below names what its procedure covers.
 | [`loop-lagging`](#loop-lagging) | `TenderLoopLagging` |
 | [`terminal-failure-replay`](#terminal-failure-replay) | `TenderTerminalFailuresOpen` |
 | [`outbox-stuck`](#outbox-stuck) | `TenderEventPropagationFastBurn`, `TenderEventPropagationSlowBurn`, `TenderOutboxStuck` |
-| [`dlq-drain`](#dlq-drain) | `TenderDeadLetters`, `TenderDeadLetterAging`, `TenderInboundBacklog` |
+| [`dlq-drain`](#dlq-drain) | `TenderDeadLetters`, `TenderInboundBacklog` |
 | [`peer-outage`](#peer-outage) | `TenderPeerDegraded` |
 | [`peer-identity`](#peer-identity) | `TenderPeerIdentityRefused`, `TenderGatewayMarkingMissing` |
 | [`restriction-overlay-off`](#restriction-overlay-off) | Reported by a person or a security review; no alert |
@@ -250,7 +250,6 @@ Anchor `dlq-drain`.
 | Alert | Severity |
 | :--- | :--- |
 | `TenderDeadLetters` | ticket |
-| `TenderDeadLetterAging` | page |
 | `TenderInboundBacklog` | ticket |
 
 Procedure covers: Read the `DLQReason`, fix the cause, redrive once. Refuse to redrive a message whose envelope `time` is more than 7 days old, because its inbox claim may be pruned (LLD §6.3.3).

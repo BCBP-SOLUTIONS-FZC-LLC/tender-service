@@ -669,14 +669,6 @@ groups:
         annotations:
           summary: "Messages wait in the dead-letter queue of {{ $labels.queue }}"
           runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#dlq-drain
-      - alert: TenderDeadLetterAging
-        expr: |
-          max by (domain, service, environment, queue) (tender_management_tender_service_dlq_oldest_age_seconds{service="tender-service"}) > 172800
-        labels:
-          severity: page
-        annotations:
-          summary: "The oldest dead-letter message of {{ $labels.queue }} is older than 2 days; the queue keeps messages 4 days"
-          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#dlq-drain
       - alert: TenderInboundBacklog
         expr: |
           max by (domain, service, environment, queue) (platform_queue_depth{service="tender-service"}) > 1000
