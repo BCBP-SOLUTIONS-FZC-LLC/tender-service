@@ -364,7 +364,7 @@ components:
       name: field_key
       in: path
       required: true
-      description: The field key.
+      description: The field key. The returnable of an addendum version is `addendum_acknowledged:{version_id}`.
       schema:
         type: string
     GapIdPath:
@@ -7194,10 +7194,12 @@ components:
       properties:
         kti_version_no:
           type: integer
-          description: Number of the Key Tender Information version the mark applies to.
+          description: Number of the Key Tender Information version the mark applies to. Required except
+            for the key `addendum_acknowledged:{version_id}`, which belongs to no version.
         field_revision:
           type: integer
-          description: Revision of the field as read. The mark applies only when it still matches.
+          description: Revision of the field as read. The mark applies only when it still matches. For
+            `addendum_acknowledged:{version_id}` it is the revision the returnable lists.
         status:
           type: string
           enum:
@@ -7206,7 +7208,6 @@ components:
           - outstanding
           description: The current status.
       required:
-      - kti_version_no
       - field_revision
       - status
       description: Request body of `PUT /api/v1/tenders/{tender_id}/returnables/{field_key}/mark`.
@@ -7215,7 +7216,8 @@ components:
       properties:
         field_key:
           type: string
-          description: The Key Tender Information field the item relates to.
+          description: The Key Tender Information field the item relates to, or `addendum_acknowledged:{version_id}`
+            for the acknowledgement of a live addendum version.
         label:
           type: string
           nullable: true

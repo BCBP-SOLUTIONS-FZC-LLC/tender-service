@@ -111,13 +111,29 @@ func (k *Keys) Versions(ctx context.Context, id identity.Identity, tenderID uuid
 	return k.store.KeyVersions(ctx, id.TenantID, tenderID, before, limit)
 }
 
-// Returnables lists the returnables of the latest version that are found or not applicable, computed on read (§7.2.17 step 5).
+// Returnables lists the returnables of the latest version that are found or not applicable, computed on read, then the
+// `addendum_acknowledged` returnable of each live addendum version (§7.2.17 step 5, §2.8.1). A Tender with no version
+// and no addendum has none.
 func (k *Keys) Returnables(ctx context.Context, id identity.Identity, tenderID uuid.UUID) (documents.KeyVersion, []documents.KeyField, error) {
 	view, err := k.Get(ctx, id, tenderID, KeyQuery{Group: documents.ReturnablesGroup})
+	missing := false
+	if e, ok := errcode.As(err); ok && e.Code == errcode.KeyInformationNotFound {
+		missing, err = true, nil
+	}
 	if err != nil {
 		return documents.KeyVersion{}, nil, err
 	}
+	acks, err := k.store.AddendumAcks(ctx, id.TenantID, tenderID)
+	if err != nil {
+		return documents.KeyVersion{}, nil, err
+	}
+	if missing && len(acks) == 0 {
+		return documents.KeyVersion{}, nil, errcode.New(errcode.KeyInformationNotFound, "")
+	}
 	items := slices.DeleteFunc(view.Info.Fields, func(f documents.KeyField) bool { return f.Outcome == documents.OutcomeNoSupport })
+	for _, a := range acks {
+		items = append(items, a.Field())
+	}
 	return view.Version, items, nil
 }
 
@@ -247,6 +263,9 @@ func (k *Keys) Mark(ctx context.Context, id identity.Identity, tenderID uuid.UUI
 	if _, err := k.tenders.Load(ctx, id, tenderID, access.LevelEdit, true); err != nil {
 		return documents.KeyField{}, err
 	}
+	if versionID, ok := documents.ParseAddendumKey(fieldKey); ok {
+		return k.markAddendum(ctx, id, tenderID, versionID, revision, status)
+	}
 	mutate := func(_ documents.KeyVersion, f *documents.KeyField) error { return f.Mark(status, id.UserID, k.now()) }
 	after := func(ctx context.Context, t lifecycle.Tender, v documents.KeyVersion, _ documents.KeyField) error {
 		_, err := k.evidence.Append(ctx, evidence.Draft{
@@ -256,6 +275,47 @@ func (k *Keys) Mark(ctx context.Context, id identity.Identity, tenderID uuid.UUI
 		return err
 	}
 	return k.write(ctx, id, tenderID, fieldKey, versionNo, revision, errcode.ReturnableNotFound, mutate, after)
+}
+
+// markAddendum sets, changes or withdraws the mark of an addendum version's `addendum_acknowledged` returnable. The
+// revision it states is the record version of the version row, and no Key Tender Information version is read (§2.8.1).
+func (k *Keys) markAddendum(ctx context.Context, id identity.Identity, tenderID, versionID uuid.UUID, revision int, status string) (documents.KeyField, error) {
+	var field documents.KeyField
+	err := k.tx.RunInTx(ctx, func(ctx context.Context) error {
+		t, err := k.tenders.Lock(ctx, id.TenantID, tenderID)
+		if err != nil {
+			return err
+		}
+		if t.State.Closed() {
+			return errcode.New(errcode.TenderClosed, "")
+		}
+		ack, err := k.store.AddendumAckForUpdate(ctx, id.TenantID, tenderID, versionID)
+		if errors.Is(err, documents.ErrNotFound) {
+			return errcode.New(errcode.ReturnableNotFound, "")
+		}
+		if err != nil {
+			return err
+		}
+		if int64(revision) != ack.Revision {
+			return errcode.New(errcode.KeyFieldRevisionConflict, "").With("current_field_revision", ack.Revision)
+		}
+		field = ack.Field()
+		at := k.now()
+		if err := field.Mark(status, id.UserID, at); err != nil {
+			return err
+		}
+		next, err := k.store.SetAddendumMark(ctx, id.TenantID, versionID, field.ReturnableMark, id.UserID, at)
+		if err != nil {
+			return err
+		}
+		field.Revision = int(next) //nolint:gosec // a record version stays far below the int range
+		_, err = k.evidence.Append(ctx, evidence.Draft{
+			ID: uuid.Must(uuid.NewV7()), TenantID: id.TenantID, ChainKey: tenderID, OccurredAt: at, EntryType: documents.EntryReturnableMark,
+			Actor: person(id), Payload: documents.AddendumMarkedFacts(versionID, status), TraceID: id.RequestID,
+		})
+		return err
+	})
+	return field, err
 }
 
 // keyWrite is one field change read, applied and encrypted before its transaction.

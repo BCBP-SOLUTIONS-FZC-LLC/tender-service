@@ -2,6 +2,7 @@ package documents
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -20,6 +21,12 @@ type KeyStore interface {
 	InsertKey(ctx context.Context, v documents.KeyVersion) (out documents.KeyVersion, inserted bool, err error)
 	// FlagAddendum adds reasons to a version's addendum flag, unless it is decided or deleted.
 	FlagAddendum(ctx context.Context, tenantID, versionID uuid.UUID, reasons ...string) (bool, error)
+	// AddendumAcks lists the acknowledgement marks of a Tender's live client addendum versions, oldest received first (§2.8.1).
+	AddendumAcks(ctx context.Context, tenantID, tenderID uuid.UUID) ([]documents.AddendumAck, error)
+	// AddendumAckForUpdate locks the acknowledgement of one such version in the caller's transaction; ErrNotFound for any other.
+	AddendumAckForUpdate(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (documents.AddendumAck, error)
+	// SetAddendumMark sets the mark of a version, or withdraws it when nil, and returns the new record version.
+	SetAddendumMark(ctx context.Context, tenantID, versionID uuid.UUID, mark *string, by uuid.UUID, at time.Time) (int64, error)
 	// IndexedVersions lists a Tender's live indexed versions, latest first.
 	IndexedVersions(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error)
 }

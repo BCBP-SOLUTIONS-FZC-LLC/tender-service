@@ -48,6 +48,7 @@ type SubmissionDeps struct {
 	Authoring  portauth.SubmissionHooks
 	Keys       portdoc.KeyReader
 	Cited      portdoc.CitedMarker
+	Addenda    portdoc.AddendumAcknowledger
 	Sealer     *Sealer
 	KeyService port.KeyService
 	Sealed     port.SealedObjects
@@ -587,10 +588,33 @@ func (s *Submissions) effect(ctx context.Context, id identity.Identity, p prepar
 	if err := s.d.Cited.MarkCited(ctx, rec.TenantID, citedVersions(b)); err != nil {
 		return idempotency.Result{}, err
 	}
+	if err := s.acknowledgeAddendum(ctx, id, p, rec); err != nil {
+		return idempotency.Result{}, err
+	}
 	if p.corrects != nil {
 		return s.corrected(ctx, id, rec)
 	}
 	return s.recorded(ctx, id, cur, rec, current, b.RegisterItemIDs)
+}
+
+// acknowledgeAddendum marks the `addendum_acknowledged` returnable of the addendum a client letter names supplied, and
+// appends the mark's entry when it changed (§7.4.15 step 20, §2.8.1).
+func (s *Submissions) acknowledgeAddendum(ctx context.Context, id identity.Identity, p preparedRecord, rec sealing.Submission) error {
+	about := rec.AboutDocumentVersionID
+	if rec.Kind != sealing.SubmissionClientLetter || about == nil || p.documents[*about].Role != documents.RoleAddendum {
+		return nil
+	}
+	at := s.now()
+	changed, err := s.d.Addenda.AcknowledgeAddendum(ctx, rec.TenantID, rec.TenderID, *about, id.UserID, at)
+	if err != nil || !changed {
+		return err
+	}
+	_, err = s.d.Evidence.Append(ctx, evidence.Draft{
+		ID: s.newID(), TenantID: rec.TenantID, ChainKey: rec.TenderID, OccurredAt: at, EntryType: documents.EntryReturnableMark,
+		Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, TraceID: id.RequestID,
+		Payload: documents.AddendumMarkedFacts(*about, documents.ReturnableSupplied),
+	})
+	return err
 }
 
 // citedVersions are the document versions a record cites: the proof, the attachments and the document it is about
