@@ -27,6 +27,9 @@ linters:
         - name: error-strings
         - name: error-naming
 
+    usetesting:
+      os-setenv: true
+
     # Every database pool in this service, production and test alike, is built
     # by pgcommon.NewPool (internal/adapter/outbound/postgres/pool.go), so the
     # tenant settings for row-level security, tracing and slow-query logging

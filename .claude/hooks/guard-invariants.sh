@@ -19,6 +19,9 @@
 #                          metrics adapter (cmd/reconciler may use its push package).
 #  11. .go-arch-lint.yml   internal/core importing an adapter or cmd; a module's service importing another
 #                          module's service; a module's adapter importing another module's sqlcgen.
+#  12. check-test-rules.sh  time.Sleep or os.Setenv/Unsetenv/Clearenv in a _test.go file.
+#  13. check-go-mod.sh      a replace directive in go.mod.
+#  14. check-doc-headings.sh a docs/ heading that ends with ? or starts with What, When, How, Who, Why or Which.
 # Only the text being written is checked (Write content, Edit new_string).
 # Fails closed: any unexpected error (missing jq, bad JSON) blocks the edit.
 # Best-effort only: file changes made through Bash are not seen; CI's guard scripts, make lint and
@@ -75,6 +78,21 @@ fi
 # 4. A migration that exists on origin/main is immutable.
 if [[ "$rel" == db/migrations/*.sql ]] && git -C "$top" cat-file -e "origin/main:$rel" 2>/dev/null; then
   block "migration" "$base is already on main; migrations are forward-only. Add a new NNNNNN_<name>.{up,down}.sql (the next number after the highest in db/migrations), then run make sqlc."
+fi
+
+# 12. check-test-rules.sh
+if [[ "$rel" == *_test.go ]] && grep -Eq '\btime\.Sleep[[:space:]]*\(|\bos\.(Setenv|Unsetenv|Clearenv)[[:space:]]*\(' <<<"$code"; then
+  block "check-test-rules" "a test waits on a channel, a hook in a fake or a bounded poll, never time.Sleep, and sets the environment with t.Setenv."
+fi
+
+# 13. check-go-mod.sh
+if [[ "$rel" == go.mod ]] && grep -Eq '^[[:space:]]*replace([[:space:]]|\()' <<<"$content"; then
+  block "check-go-mod" "go.mod holds no replace directive; depend on a published version of the library."
+fi
+
+# 14. check-doc-headings.sh
+if [[ "$rel" == docs/*.md ]] && ! grep -q '^[[:space:]]*```' <<<"$content" && grep -Eq '^#{1,6}[[:space:]]+((What|When|How|Who|Why|Which)\b.*|.*\?[[:space:]]*)$' <<<"$content"; then
+  block "check-doc-headings" "headings are short noun phrases, never questions or sentences."
 fi
 
 is_prod_go=false

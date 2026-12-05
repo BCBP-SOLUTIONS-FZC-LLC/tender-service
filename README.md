@@ -71,14 +71,14 @@ make run         # apply the migrations, then start the API on port 8080
 | Before a commit | `make check`: format, vet, lint, architecture lint, sqlc drift, unit tests |
 | Database tests | `make test-postgres` (Docker) |
 | Full CI gate | `make ci` |
-| Before a push | `make ci-local`: the CI gate plus module verify, workflow lint, govulncheck, metrics lint, Helm, schemas, the image Trivy scan and smoke tests |
+| Before a push | `make ci-local`: the CI gate plus module verify, workflow lint, govulncheck, the five-repeat run of changed tests (`make test-stable`), metrics lint, Helm, schemas, the image Trivy scan and smoke tests |
 | Regenerate query code | `make sqlc` |
 | Regenerate port mocks | `make mocks` |
 | Apply migrations only | `make migrate` |
 | Stop the stack | `make docker-down` |
 | Every target | `make help` |
 
-- The git hooks run `fmt-check`, `vet` and `lint` before a commit, and `test-unit` and `arch-lint` before a push.
+- The git hooks run `fmt-check`, `vet` and `lint` before a commit, and `platform-guards`, `test-unit` and `arch-lint` before a push.
 - `.env` is loaded by the Makefile, so no value in it may contain `$`.
 - The worker and the reconciler run with `go run ./cmd/worker` and `go run ./cmd/reconciler --job <name>` after loading `.env`.
 - The full stack with the peer services is the `tender` profile of the `workflow-local-stack` repository.

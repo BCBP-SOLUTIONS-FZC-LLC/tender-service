@@ -65,7 +65,7 @@ Add the interface to `internal/core/port/` (shared) or `internal/core/port/<modu
 
 ### A peer client
 
-An outbound client records `platform_dependency_request_seconds` with its `dependency` value from LLD §13.1, propagates the trace context, and sets the identity headers of LLD §16.1.1. Its calls run outside every transaction.
+An outbound client records `platform_dependency_request_seconds` with its `dependency` value from LLD §13.1, propagates the trace context, and sets the identity headers of LLD §16.1.1. Its calls run outside every transaction. It is built with `peer.WithMetrics`, and a refusal that no mapping covers goes through `Unmapped`, which answers 500 `INTERNAL_ERROR` and counts it (LLD §16.1.5 rule 4). A cached read goes through `port.Lookup` and records the cache counter for its family (LLD §11.1 rule 8).
 
 ### A metric or an alert
 
@@ -127,7 +127,7 @@ Also forbidden, and caught by `.golangci.yml`, `.go-arch-lint.yml` or the qualit
 - a module importing another module's service or `sqlcgen` package;
 - an unpinned `FROM` in the Dockerfile.
 
-`.claude/hooks/guard-invariants.sh` blocks the same patterns when Claude Code edits a file.
+`.claude/hooks/guard-invariants.sh` blocks the same patterns when Claude Code edits a file, apart from the test-file layout and host-clock rules, which need the whole tree.
 
 ## Documentation update checklist
 
