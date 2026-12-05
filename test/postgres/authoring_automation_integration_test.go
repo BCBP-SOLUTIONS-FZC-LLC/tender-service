@@ -40,15 +40,24 @@ type fakeGeneration struct {
 	frames                          string
 	starts, approvals, cancels      int
 	lastCaller                      portauth.Caller
+	startedBy                       map[uuid.UUID]portauth.Caller
 }
+
+// startCaller is who started a run for the tenant. The runs job reads the runs of every tenant, so lastCaller can
+// belong to a run another test left behind.
+func (f *fakeGeneration) startCaller(tenant uuid.UUID) portauth.Caller { return f.startedBy[tenant] }
 
 func (f *fakeGeneration) Draft(context.Context, uuid.UUID, portauth.Caller, portauth.DraftCall) (io.ReadCloser, error) {
 	return io.NopCloser(strings.NewReader(f.frames)), nil
 }
 
-func (f *fakeGeneration) StartRun(_ context.Context, _ uuid.UUID, who portauth.Caller, call portauth.RunCall) (portauth.RunStarted, error) {
+func (f *fakeGeneration) StartRun(_ context.Context, tenant uuid.UUID, who portauth.Caller, call portauth.RunCall) (portauth.RunStarted, error) {
 	f.starts++
 	f.lastCaller = who
+	if f.startedBy == nil {
+		f.startedBy = map[uuid.UUID]portauth.Caller{}
+	}
+	f.startedBy[tenant] = who
 	if f.startErr != nil {
 		return portauth.RunStarted{}, f.startErr
 	}
@@ -184,11 +193,11 @@ func TestAutomationRunStartCancelAndRefusals(t *testing.T) {
 		Batch: 10, Lease: time.Minute, Interval: 5 * time.Minute, StartWindow: 10 * time.Minute, QuietBound: 30 * time.Minute,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, 1, n)
+	assert.GreaterOrEqual(t, n, 1, "the pass counts the runs of every tenant, so this tenant's run is checked by its state below")
 	retried, err := e.store.Run(e.ctx, e.id.TenantID, pending.ID)
 	require.NoError(t, err)
 	assert.Equal(t, authoring.RunStarted, retried.State(), "the job repeats the start with the run id as key (§7.3.26 item 3)")
-	assert.Equal(t, e.preparator.UserID, e.gen.lastCaller.UserID, "with the starter's stored headers")
+	assert.Equal(t, e.preparator.UserID, e.gen.startCaller(e.id.TenantID).UserID, "with the starter's stored headers")
 }
 
 func TestStartRefusalsAndPrincipal(t *testing.T) {

@@ -27,7 +27,8 @@ jobs:
   test:
     name: test
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # test-stable repeats a changed test/postgres five times with -race, about 40 minutes on a laptop.
+    timeout-minutes: 100
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
