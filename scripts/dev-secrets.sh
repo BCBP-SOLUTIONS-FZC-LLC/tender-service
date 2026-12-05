@@ -8,11 +8,13 @@
 # in-memory signer gets a new certificate chain on every start).
 #
 # Usage: bash scripts/dev-secrets.sh [secrets-dir]
+# PGBOUNCER_ADDR, POSTGRES_ADDR and TSA_CERTCHAIN_URL override the compose
+# defaults, as the blackbox stack does.
 set -euo pipefail
 
 DIR="${1:-.secrets}"
-PGBOUNCER="localhost:6442"   # docker-compose pgbouncer
-POSTGRES="localhost:5442"    # docker-compose postgres, direct
+PGBOUNCER="${PGBOUNCER_ADDR:-localhost:6442}"   # docker-compose pgbouncer
+POSTGRES="${POSTGRES_ADDR:-localhost:5442}"     # docker-compose postgres, direct
 TSA_CERTCHAIN_URL="${TSA_CERTCHAIN_URL:-http://localhost:3004/api/v1/timestamp/certchain}"
 
 umask 077

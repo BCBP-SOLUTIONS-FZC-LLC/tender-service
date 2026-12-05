@@ -1,0 +1,13 @@
+{
+  "mappings": [
+    {
+      "name": "user-profile: no approver has a signature on file",
+      "request": { "method": "GET", "urlPathPattern": "/user-profile/api/v1/internal/users/[0-9a-f-]{36}/signature" },
+      "response": {
+        "status": 404,
+        "headers": { "Content-Type": "application/problem+json" },
+        "jsonBody": { "type": "about:blank", "title": "Not Found", "status": 404, "errorCode": "SIGNATURE_NOT_FOUND" }
+      }
+    }
+  ]
+}

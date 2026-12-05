@@ -1,0 +1,51 @@
+{
+  "mappings": [
+    {
+      "name": "llm-generation: an Assistance draft streams one token and its verdict",
+      "request": { "method": "POST", "urlPathPattern": "/llm-generation/api/v1/(sections/drafts|artefacts/[^/]+/sections/[^/]+/regenerate)" },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "text/event-stream" },
+        "body": "event: token\ndata: {\"text\":\"Draft text.\"}\n\nevent: verdict\ndata: {\"generation_id\":\"gen-{{randomValue length=12 type='ALPHANUMERIC'}}\",\"artefact_id\":\"art-1\",\"version_no\":1,\"cited_document_version_ids\":[]}\n\n"
+      }
+    },
+    {
+      "name": "llm-generation: an automation run starts",
+      "request": { "method": "POST", "urlPath": "/llm-generation/api/v1/generations" },
+      "response": {
+        "status": 202,
+        "headers": { "Content-Type": "application/json" },
+        "body": "{\"generation_id\":\"gen-{{randomValue length=12 type='ALPHANUMERIC'}}\",\"artefact_id\":\"art-{{randomValue length=12 type='ALPHANUMERIC'}}\"}"
+      }
+    },
+    {
+      "name": "llm-generation: a run is generating with its outline awaiting approval",
+      "request": { "method": "GET", "urlPathPattern": "/llm-generation/api/v1/generations/[^/]+" },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": "{\"generation_id\":\"{{request.pathSegments.[4]}}\",\"artefact_id\":\"art-1\",\"status\":\"awaiting_outline_approval\",\"current_stage\":\"outline\",\"failure_reason\":null,\"outline\":{\"state\":\"awaiting_approval\",\"version\":1,\"sections\":[]},\"progress\":{\"complete\":0,\"total\":2}}"
+      }
+    },
+    {
+      "name": "llm-generation: outline approval and cancel are accepted",
+      "request": { "method": "POST", "urlPathPattern": "/llm-generation/api/v1/generations/[^/]+/(outline/approve|cancel)" },
+      "response": { "status": 202 }
+    },
+    {
+      "name": "llm-generation: an extraction is accepted",
+      "request": { "method": "POST", "urlPath": "/llm-generation/api/v1/extractions/async" },
+      "response": { "status": 202, "headers": { "Content-Type": "application/json" }, "jsonBody": { "status": "accepted" } }
+    },
+    {
+      "name": "llm-generation: a section version's text",
+      "request": { "method": "GET", "urlPathPattern": "/llm-generation/api/v1/artefacts/[^/]+/sections/[^/]+/versions/[^/]+/content" },
+      "response": { "status": 200, "headers": { "Content-Type": "application/json" }, "jsonBody": { "content": "Generated section text." } }
+    },
+    {
+      "name": "llm-generation: an artefact version",
+      "request": { "method": "GET", "urlPathPattern": "/llm-generation/api/v1/artefacts/[^/]+/versions/[^/]+" },
+      "response": { "status": 200, "headers": { "Content-Type": "application/json" }, "jsonBody": { "evidence_tier": "grounded", "sections": [], "fields": {} } }
+    }
+  ]
+}

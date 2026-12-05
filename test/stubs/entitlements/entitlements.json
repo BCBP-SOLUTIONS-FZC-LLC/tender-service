@@ -1,0 +1,19 @@
+{
+  "mappings": [
+    {
+      "name": "entitlements: an active enterprise tenant",
+      "request": { "method": "GET", "urlPathPattern": "/entitlements/api/v1/internal/tenants/[0-9a-f-]{36}/entitlements" },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": {
+          "version": "1",
+          "plan": "enterprise",
+          "state": "active",
+          "feature_flags": [],
+          "limits": { "concurrent_tender_limit": { "value": null } }
+        }
+      }
+    }
+  ]
+}
