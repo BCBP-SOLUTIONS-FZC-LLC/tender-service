@@ -65,7 +65,7 @@ type Store interface {
 	StagesOfInstances(ctx context.Context, tenantID uuid.UUID, instanceIDs []uuid.UUID) (map[uuid.UUID]lifecycle.LiveStage, error)
 	Restrict(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle.Tender, bool, error)
 	Exists(ctx context.Context, tenantID, tenderID uuid.UUID) (exists, live bool, err error)
-	RestrictedForRepublish(ctx context.Context, tenantID uuid.UUID) (map[uuid.UUID]int64, error)
+	RestrictedForRepublish(ctx context.Context, tenantID, afterID uuid.UUID, limit int) (map[uuid.UUID]int64, error)
 	SetKeyDates(ctx context.Context, t lifecycle.Tender) (lifecycle.Tender, error)
 	SetCollection(ctx context.Context, tenantID, tenderID, collectionID uuid.UUID) error
 	SetUnsetLiveStageBaseDates(ctx context.Context, tenantID, tenderID uuid.UUID, base time.Time) error

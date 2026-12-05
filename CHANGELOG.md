@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- A restriction republish locks and announces the restricted Tenders in batches of 200, each batch in its own transaction, so no transaction holds more than 200 Tender locks (LLD §5.2.1.12.5).
 - The application and loop database roles can no longer update `last_seq` or `last_hash` of `chain_head`; only the chain trigger and the purge role advance a head (LLD §3.9, §3.2).
 - The service emits `chain_append_refusals_total`, `security_events_total` (`tenancy_violation`, `caller_not_admitted`, `fresh_auth_refused`), `approval_stage_duration_seconds` (`step_read`, `checks`, `data_key`, `object_put`, `completion`, `total`), `automation_runs_quiet` (pushed by `authoring_runs`), and, from the worker pods, `failed_operations` and `terminal_failure_oldest_age_seconds`, so `TenderChainAppendRefused`, `TenderCrossTenantViolation`, `TenderGatewayMarkingMissing`, `TenderApprovalLatency`, `TenderGenerationSilent` and `TenderTerminalFailuresOpen` have their series (LLD §13.4).
 - The metric registry has a Built column (`yes`, `phase 2`, `phase 3`, `not built`) that `make metrics-lint` checks against the collectors in the source, and the README and observability guide no longer say the metrics adapter is not built.

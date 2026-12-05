@@ -508,11 +508,13 @@ SELECT id FROM tender
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::text[]::uuid[]) AND restricted;
 
 -- name: ListRestrictedTendersForRepublish :many
--- Restriction republish: every restricted Tender of the tenant with the sequence of its chain.
+-- Restriction republish: one page of the restricted Tenders of the tenant after a Tender id, with the sequence of
+-- each chain.
 SELECT t.id, h.last_seq AS chain_seq FROM tender t
 JOIN chain_head h ON h.tenant_id = t.tenant_id AND h.chain_key = t.id
-WHERE t.tenant_id = sqlc.arg(tenant_id) AND t.restricted
-ORDER BY t.id;
+WHERE t.tenant_id = sqlc.arg(tenant_id) AND t.restricted AND t.id > sqlc.arg(after_id)
+ORDER BY t.id
+LIMIT sqlc.arg(page_size);
 
 -- name: CountOpenTerminalFailures :one
 -- Failed-operations gauge source. Cross-tenant aggregate under the system role.
