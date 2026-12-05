@@ -163,10 +163,15 @@ func batchCheck(ctx context.Context, g port.Grants, tenantID uuid.UUID, pairs []
 // recipients lists who follows a Section event: on an ordinary Tender the owning department and the step holders,
 // on a restricted Tender the holders confirmed by the batch grant check; never the actor (§6.2.3.1).
 func (a *Authoring) recipients(ctx context.Context, id identity.Identity, t lifecycle.Tender, d authoring.Deliverable, steps []portlc.Step) []map[string]any {
-	out := []map[string]any{}
-	if !t.Restricted {
-		out = append(out, map[string]any{"kind": "department", "id": d.OwningDepartmentID.String()})
+	users := holders(id, steps)
+	if t.Restricted {
+		users = a.confirmed(ctx, id, t.ID, users)
 	}
+	return recipientList(t.Restricted, d, users)
+}
+
+// holders lists the holders of the steps, once each, without the actor.
+func holders(id identity.Identity, steps []portlc.Step) []uuid.UUID {
 	var users []uuid.UUID
 	for _, s := range steps {
 		for _, u := range s.Holders {
@@ -175,19 +180,33 @@ func (a *Authoring) recipients(ctx context.Context, id identity.Identity, t life
 			}
 		}
 	}
-	if t.Restricted && len(users) > 0 {
-		pairs := make([]port.GrantPair, len(users))
-		for i, u := range users {
-			pairs[i] = port.GrantPair{TenderID: t.ID, UserID: u}
+	return users
+}
+
+// confirmed keeps the users the batch grant check gives a view grant on the Tender; a failed check confirms none.
+func (a *Authoring) confirmed(ctx context.Context, id identity.Identity, tenderID uuid.UUID, users []uuid.UUID) []uuid.UUID {
+	if len(users) == 0 {
+		return nil
+	}
+	pairs := make([]port.GrantPair, len(users))
+	for i, u := range users {
+		pairs[i] = port.GrantPair{TenderID: tenderID, UserID: u}
+	}
+	grants, err := batchCheck(ctx, a.d.Grants, id.TenantID, pairs)
+	var out []uuid.UUID
+	for i, u := range users {
+		if err == nil && i < len(grants) && grants[i].Allows(access.LevelView, a.now()) {
+			out = append(out, u)
 		}
-		grants, err := batchCheck(ctx, a.d.Grants, id.TenantID, pairs)
-		confirmed := users[:0]
-		for i, u := range users {
-			if err == nil && i < len(grants) && grants[i].Allows(access.LevelView, a.now()) {
-				confirmed = append(confirmed, u)
-			}
-		}
-		users = confirmed
+	}
+	return out
+}
+
+// recipientList names the owning department on an ordinary Tender, then the users.
+func recipientList(restricted bool, d authoring.Deliverable, users []uuid.UUID) []map[string]any {
+	out := []map[string]any{}
+	if !restricted {
+		out = append(out, map[string]any{"kind": "department", "id": d.OwningDepartmentID.String()})
 	}
 	for _, u := range users {
 		out = append(out, map[string]any{"kind": "user", "id": u.String()})

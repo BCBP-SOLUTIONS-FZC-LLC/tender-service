@@ -9,11 +9,17 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 )
 
-// AuthoringHooks are the Authoring module's parts of a documents write, run in its transaction: the required-document
-// check (§7.2.20) and the citation notice of a removed version (§7.2.5 step 6).
+// SourceRecipients are the recipients of the citation notices of a removed version, by Deliverable id (§6.2.3.1). They
+// need the workflow engine and the Tender ACL Service, so they are read before the removing transaction opens.
+type SourceRecipients = map[uuid.UUID][]map[string]any
+
+// AuthoringHooks are the Authoring module's parts of a documents write: the required-document check (§7.2.20) and the
+// citation notice of a removed version (§7.2.5 step 6). The check and SourceRemoved run in the write's transaction;
+// RemovalNotice makes the peer calls and runs before it.
 type AuthoringHooks interface {
 	CheckRequiredDocuments(ctx context.Context, id identity.Identity, tenderID uuid.UUID) error
-	SourceRemoved(ctx context.Context, id identity.Identity, tenderID, versionID uuid.UUID, cause string) error
+	RemovalNotice(ctx context.Context, id identity.Identity, tenderID uuid.UUID, restricted bool, versionID uuid.UUID) (SourceRecipients, error)
+	SourceRemoved(ctx context.Context, id identity.Identity, tenderID, versionID uuid.UUID, cause string, recipients SourceRecipients) error
 }
 
 // KeyDependents is the Authoring module's part of an extraction completion: whether Sections were written against a

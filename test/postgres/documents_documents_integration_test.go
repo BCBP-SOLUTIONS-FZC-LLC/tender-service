@@ -416,7 +416,11 @@ func (h failingHooks) CheckRequiredDocuments(context.Context, identity.Identity,
 	return h.err
 }
 
-func (h failingHooks) SourceRemoved(context.Context, identity.Identity, uuid.UUID, uuid.UUID, string) error {
+func (h failingHooks) RemovalNotice(context.Context, identity.Identity, uuid.UUID, bool, uuid.UUID) (portdoc.SourceRecipients, error) {
+	return nil, h.err
+}
+
+func (h failingHooks) SourceRemoved(context.Context, identity.Identity, uuid.UUID, uuid.UUID, string, portdoc.SourceRecipients) error {
 	return h.err
 }
 

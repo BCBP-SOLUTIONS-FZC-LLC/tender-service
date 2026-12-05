@@ -361,7 +361,11 @@ func (permissiveHooks) CheckRequiredDocuments(context.Context, identity.Identity
 	return nil
 }
 
-func (permissiveHooks) SourceRemoved(context.Context, identity.Identity, uuid.UUID, uuid.UUID, string) error {
+func (permissiveHooks) RemovalNotice(context.Context, identity.Identity, uuid.UUID, bool, uuid.UUID) (portdoc.SourceRecipients, error) {
+	return nil, nil
+}
+
+func (permissiveHooks) SourceRemoved(context.Context, identity.Identity, uuid.UUID, uuid.UUID, string, portdoc.SourceRecipients) error {
 	return nil
 }
 

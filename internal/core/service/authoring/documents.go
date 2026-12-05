@@ -86,10 +86,62 @@ const (
 	SourceMoved   = "moved"
 )
 
+// RemovalNotice reads the recipients of the citation notices of a removed version before the removing transaction
+// opens: the step holders of each citing Deliverable with the caller's identity, and on a restricted Tender one batch
+// grant check of the holders (§7.2.5 step 6, §6.2.3.1). An engine or grant failure leaves the Deliverable's notice to the
+// department, or to nobody on a restricted Tender.
+func (a *Authoring) RemovalNotice(ctx context.Context, id identity.Identity, tenderID uuid.UUID, restricted bool, versionID uuid.UUID) (map[uuid.UUID][]map[string]any, error) {
+	notice := map[uuid.UUID][]map[string]any{}
+	citing, err := a.d.Store.CitingVersions(ctx, id.TenantID, versionID)
+	if err != nil {
+		return nil, err
+	}
+	deliverables := map[uuid.UUID]authoring.Deliverable{}
+	holding := map[uuid.UUID][]uuid.UUID{}
+	var all []uuid.UUID
+	queued := map[uuid.UUID]bool{}
+	for _, c := range citing {
+		if _, done := deliverables[c.DeliverableID]; done {
+			continue
+		}
+		d, err := a.d.Store.DeliverableByID(ctx, id.TenantID, c.DeliverableID)
+		if err != nil {
+			return nil, err
+		}
+		if d.TenderID != tenderID {
+			continue
+		}
+		var steps []portlc.Step
+		if a.d.Engine != nil {
+			steps, _ = a.steps(ctx, id, d)
+		}
+		deliverables[d.ID], holding[d.ID] = d, holders(id, steps)
+		for _, u := range holding[d.ID] {
+			if !queued[u] {
+				queued[u] = true
+				all = append(all, u)
+			}
+		}
+	}
+	var confirmed []uuid.UUID
+	if restricted {
+		confirmed = a.confirmed(ctx, id, tenderID, all)
+	}
+	for did, d := range deliverables {
+		users := holding[did]
+		if restricted {
+			users = slices.DeleteFunc(slices.Clone(users), func(u uuid.UUID) bool { return !slices.Contains(confirmed, u) })
+		}
+		notice[did] = recipientList(restricted, d, users)
+	}
+	return notice, nil
+}
+
 // SourceRemoved enqueues one TenderSectionSourceRemoved for each Section whose content version cites the deleted or
-// moved document version, with the recipients of §6.2.3.1, inside the caller's transaction (§7.2.5 step 6, §7.2.7
-// step 9). The step holders are read with the caller's identity; an engine failure leaves the department alone.
-func (a *Authoring) SourceRemoved(ctx context.Context, id identity.Identity, tenderID, versionID uuid.UUID, cause string) error {
+// moved document version, with the recipients the notice read, inside the caller's transaction (§7.2.5 step 6, §7.2.7
+// step 9). A Deliverable the notice did not read, or a notice read before the Tender was restricted, names no step
+// holder.
+func (a *Authoring) SourceRemoved(ctx context.Context, id identity.Identity, tenderID, versionID uuid.UUID, cause string, notice map[uuid.UUID][]map[string]any) error {
 	citing, err := a.d.Store.CitingVersions(ctx, id.TenantID, versionID)
 	if err != nil || len(citing) == 0 {
 		return err
@@ -115,19 +167,24 @@ func (a *Authoring) SourceRemoved(ctx context.Context, id identity.Identity, ten
 		if d.TenderID != tenderID {
 			continue
 		}
-		var steps []portlc.Step
-		if a.d.Engine != nil {
-			steps, _ = a.steps(ctx, id, d)
+		recipients, read := notice[d.ID]
+		if !read || (t.Restricted && namesDepartment(recipients)) {
+			recipients = recipientList(t.Restricted, d, nil)
 		}
 		if err := a.enqueue(ctx, id.TenantID, tenderID, authoring.EventSectionSourceRemoved, map[string]any{
 			"tender_id": tenderID, "deliverable_id": d.ID, "section_id": c.SectionID, "content_version_id": c.ContentVersionID,
-			"document_version_id": versionID, "cause": cause, "recipients": a.recipients(ctx, id, t, d, steps),
+			"document_version_id": versionID, "cause": cause, "recipients": recipients,
 			"occurred_at": a.at(), "chain_seq": seq,
 		}); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// namesDepartment reports whether the recipients include a department, which only a notice of an unrestricted Tender does.
+func namesDepartment(recipients []map[string]any) bool {
+	return slices.ContainsFunc(recipients, func(r map[string]any) bool { return r["kind"] == "department" })
 }
 
 // KeyFieldsExtracted raises a key-information gap for each field the extraction found no supporting evidence for, and
