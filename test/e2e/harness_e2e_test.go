@@ -344,7 +344,8 @@ func (p *e2eProcess) stop() {
 	}
 }
 
-// e2eTail is the last n lines of a log, only those that hold filter when it is set.
+// e2eTail is the last n lines of a log, only those that hold filter when it is set. A filtered tail leaves out the
+// access log lines, whose failures the test reports with their bodies.
 func e2eTail(path string, n int, filter string) string {
 	f, err := os.Open(path)
 	if err != nil {
@@ -355,7 +356,7 @@ func e2eTail(path string, n int, filter string) string {
 	s := bufio.NewScanner(f)
 	s.Buffer(make([]byte, 1<<20), 1<<20)
 	for s.Scan() {
-		if filter == "" || strings.Contains(s.Text(), filter) {
+		if filter == "" || (strings.Contains(s.Text(), filter) && !strings.Contains(s.Text(), "\thttp_request\t")) {
 			lines = append(lines, s.Text())
 		}
 	}
@@ -412,7 +413,7 @@ var e2eProfile = `{"version":"e2e-1",
 		"deliverable_roles":{"compiled_offer":"offer"},
 		"step_outcomes":[{"outcome":"done"}]}}},
 	"outline_skeletons":{"offer_db":{"entries":[
-		{"entry_key":"scope","title":"Scope","position":1,"section_type":"descriptive","tiers":["prepare","review"],"mandatory":true}]}}}`
+		{"entry_key":"scope","title":"Scope","position":1,"section_type":"descriptive","tiers":["prepare","review","approve"],"mandatory":true}]}}}`
 
 // e2eTenant is one test's own tenant: its transit keys and sealing chain in OpenBao, its peers' answers in the fakes,
 // and the people who act in it.
@@ -437,6 +438,7 @@ func e2eNewTenant(t *testing.T, profileJSON string) *e2eTenant {
 			t.Logf("server log for tenant %s:\n%s", tenant, e2eTail(e2eSuite.server.log, 60, tenant.String()))
 			t.Logf("worker log for tenant %s:\n%s", tenant, e2eTail(e2eSuite.worker.log, 60, tenant.String()))
 			t.Logf("unhandled peer calls: %v", fake.unhandledCalls())
+			t.Logf("server errors of any tenant:\n%s", e2eTail(e2eSuite.server.log, 20, "rror"))
 		}
 	})
 	return tn
@@ -509,6 +511,79 @@ func (tn *e2eTenant) assign(tender string, team e2eTeam) string {
 	got := tn.keyed(tn.admin, http.MethodPost, "/api/v1/tenders/"+tender+"/workflows", map[string]any{"workflow_id": wf}).
 		ok(tn.t, http.StatusCreated).JSON(tn.t)
 	return got["stage"].(map[string]any)["id"].(string)
+}
+
+// e2eFlow is a Tender in bid preparation: its Stage, its compiled-offer Deliverable and that Deliverable's one Section.
+type e2eFlow struct {
+	tender, stage, deliverable, section string
+	team                                e2eTeam
+}
+
+func (f e2eFlow) path(parts ...string) string {
+	return strings.Join(append([]string{"/api/v1/tenders", f.tender}, parts...), "/")
+}
+
+// prepared files, classifies and accepts a Tender and assigns the bid-preparation workflow.
+func (tn *e2eTenant) prepared(title string) e2eFlow {
+	tn.t.Helper()
+	f := e2eFlow{team: tn.team()}
+	f.tender = tn.keyed(tn.admin, http.MethodPost, "/api/v1/tenders", map[string]any{"title": title}).ok(tn.t, http.StatusCreated).JSON(tn.t)["id"].(string)
+	tn.call(tn.admin, http.MethodPut, f.path("classification"), map[string]any{"regime": "public", "structure": "design_build"}).ok(tn.t, http.StatusOK)
+	tn.keyed(tn.admin, http.MethodPost, f.path("acceptance"), map[string]any{}).ok(tn.t, http.StatusOK)
+	f.stage = tn.assign(f.tender, f.team)
+	deliverables := tn.call(tn.admin, http.MethodGet, f.path("deliverables"), nil).ok(tn.t, http.StatusOK).Items(tn.t)
+	require.Len(tn.t, deliverables, 1)
+	f.deliverable = deliverables[0]["id"].(string)
+	sections := tn.call(tn.admin, http.MethodGet, f.path("deliverables", f.deliverable, "sections"), nil).ok(tn.t, http.StatusOK).Items(tn.t)
+	require.Len(tn.t, sections, 1)
+	f.section = sections[0]["id"].(string)
+	return f
+}
+
+// version reads the record version of a resource as its read route answers it.
+func (tn *e2eTenant) version(u e2eUser, path string) any {
+	tn.t.Helper()
+	return tn.call(u, http.MethodGet, path, nil).ok(tn.t, http.StatusOK).JSON(tn.t)["record_version"]
+}
+
+// drafted saves the preparator's draft, submits it as the Section's content version and submits the Deliverable for
+// review, which completes the preparation step at the engine; it answers the content version id.
+func (tn *e2eTenant) drafted(f e2eFlow, text string) string {
+	tn.t.Helper()
+	prep := f.team.preparator
+	draft := tn.call(prep, http.MethodPut, f.path("sections", f.section, "draft"), map[string]any{"text": text, "record_version": 0}).
+		ok(tn.t, http.StatusOK).JSON(tn.t)
+	submitted := tn.keyed(prep, http.MethodPost, f.path("sections", f.section, "versions"), map[string]any{
+		"source": "draft", "section_record_version": tn.version(prep, f.path("sections", f.section)), "draft_record_version": draft["record_version"],
+	}).ok(tn.t, http.StatusCreated).JSON(tn.t)
+	moved := tn.keyed(prep, http.MethodPost, f.path("deliverables", f.deliverable, "review-submission"),
+		map[string]any{"record_version": tn.version(prep, f.path("deliverables", f.deliverable))}).ok(tn.t, http.StatusOK).JSON(tn.t)
+	require.Equal(tn.t, "in_review", moved["state"], "the review node makes the Deliverable In review")
+	return submitted["content_version"].(map[string]any)["id"].(string)
+}
+
+// reviewed records the reviewer's tier 2 approval of the content version and answers the outcome.
+func (tn *e2eTenant) reviewed(f e2eFlow, contentVersion string) map[string]any {
+	tn.t.Helper()
+	rev := f.team.reviewer
+	return tn.keyed(rev, http.MethodPost, f.path("sections", f.section, "reviews"), map[string]any{
+		"tier": 2, "outcome": "approve", "content_version_id": contentVersion,
+		"section_record_version": tn.version(rev, f.path("sections", f.section)),
+	}).ok(tn.t, http.StatusOK).JSON(tn.t)
+}
+
+// approved renders the reviewed Deliverable and approves the rendered artifact as the holder of the approval step, with
+// a fresh authentication, and answers the approval.
+func (tn *e2eTenant) approved(f e2eFlow) map[string]any {
+	tn.t.Helper()
+	rendered := tn.keyed(f.team.approver, http.MethodPost, f.path("deliverables", f.deliverable, "artifacts"), nil).ok(tn.t, http.StatusCreated).JSON(tn.t)
+	require.Equal(tn.t, "rendered", rendered["state"])
+	checks := tn.call(f.team.approver, http.MethodGet, f.path("deliverables", f.deliverable, "approval-checks"), nil).ok(tn.t, http.StatusOK).JSON(tn.t)
+	require.Equal(tn.t, true, checks["is_compiled_offer"])
+	require.Equal(tn.t, rendered["id"], checks["artifact_id"], "the approver signs the artifact just rendered")
+	return tn.keyed(f.team.approver, http.MethodPost, f.path("deliverables", f.deliverable, "approval"), map[string]any{
+		"artifact_id": checks["artifact_id"], "rendered_hash": checks["rendered_hash"], "outcome": "approved",
+	}).ok(tn.t, http.StatusOK).JSON(tn.t)
 }
 
 // e2eUser is a person as the gateway presents them: tenant roles and department levels.
