@@ -439,6 +439,32 @@ func TestVersionImmediatePurge(t *testing.T) {
 	assert.ErrorIs(t, err, port.ErrObjectMissing, "the last row that shares an object deletes it")
 }
 
+func TestVersionImmediatePurgeOfAnAlreadyDeletedVersion(t *testing.T) {
+	e := newVersionsEnv(t)
+	tenantAdmin := e.id
+	tenantAdmin.Roles = []string{identity.RoleTenantAdmin}
+	ctx := context.Background()
+	handover, id, document := uuid.New(), uuid.New(), uuid.New()
+	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)
+		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x')`, handover, e.id.TenantID)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(ctx, `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key, content_hash,
+		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name, deleted_at, deleted_reason, purge_due_at)
+		VALUES ($1, $2, $3, $4, 1, 'k', 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'a.pdf', now(), 'unnamed', now() + interval '30 days')`,
+		id, e.id.TenantID, handover, document)
+	require.NoError(t, err)
+	e.objects.put(documents.StagingKey(e.id.TenantID, id), []byte("foreign"))
+
+	purged, _, err := e.vers.Purge(e.ctx, tenantAdmin, e.key(), document, id)
+	require.NoError(t, err, "a version a job already deleted is purged at once")
+	assert.NotNil(t, purged.PurgedAt)
+	assert.Nil(t, purged.Name)
+	assert.Equal(t, documents.ReasonUnnamed, *purged.DeletedReason, "the deletion that happened keeps its reason")
+	assert.Equal(t, []string{documents.EntryPurged}, entryTypes(t, e.id.TenantID), "its deletion was recorded when it happened")
+	_, err = e.objects.Head(e.ctx, documents.StagingKey(e.id.TenantID, id))
+	assert.ErrorIs(t, err, port.ErrObjectMissing)
+}
+
 // permissiveHooks accept every call, so that a sweep reaches the Authoring hooks of a write.
 type permissiveHooks struct{}
 
@@ -814,8 +840,9 @@ func TestVersionPurgeOfEncryptedAndSharedVersions(t *testing.T) {
 		require.NoError(t, err)
 		return version, document
 	}
-	original, _ := tenantLevel("original-" + uuid.NewString())
-	twin, twinDoc := tenantLevel("twin-" + uuid.NewString())
+	sharedKey := "original-" + uuid.NewString()
+	original, _ := tenantLevel(sharedKey)
+	twin, twinDoc := tenantLevel(sharedKey)
 	_, err = admin(t).Exec(ctx, `UPDATE document_version SET duplicate_of_id = $2 WHERE id = $1`, twin, original)
 	require.NoError(t, err)
 	e.objects.put(documents.StagingKey(e.id.TenantID, original), []byte("foreign"))

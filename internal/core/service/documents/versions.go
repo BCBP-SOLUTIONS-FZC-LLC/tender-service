@@ -528,8 +528,12 @@ func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.K
 		if err := purgeable(locked); err != nil {
 			return idempotency.Result{}, err
 		}
-		if _, err := s.writer.SoftDeleteAtOnce(ctx, id.TenantID, versionID, documents.ReasonForeignPurge); err != nil {
-			return idempotency.Result{}, err
+		// A version a job deleted already keeps that deletion and its entry.
+		deleted := locked.DeletedAt != nil
+		if !deleted {
+			if _, err := s.writer.SoftDeleteAtOnce(ctx, id.TenantID, versionID, documents.ReasonForeignPurge); err != nil {
+				return idempotency.Result{}, err
+			}
 		}
 		purged, err := s.writer.MarkPurged(ctx, id.TenantID, versionID)
 		if err != nil {
@@ -537,8 +541,10 @@ func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.K
 		}
 		// A tenant-level library_item version handed to ingestion also enqueues TenderDocumentPurged (§7.2.8 step 5).
 		// Tenant-level documents arrive in release phase 2.
-		if err := s.append(ctx, id, id.TenantID, documents.EntryDeleted, documents.DeletedFacts(purged)); err != nil {
-			return idempotency.Result{}, err
+		if !deleted {
+			if err := s.append(ctx, id, id.TenantID, documents.EntryDeleted, documents.DeletedFacts(purged)); err != nil {
+				return idempotency.Result{}, err
+			}
 		}
 		if err := s.append(ctx, id, id.TenantID, documents.EntryPurged, documents.PurgedFacts(purged)); err != nil {
 			return idempotency.Result{}, err
