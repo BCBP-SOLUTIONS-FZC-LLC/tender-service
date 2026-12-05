@@ -932,5 +932,7 @@ JOIN section s ON s.id = cv.section_id
 WHERE cv.tenant_id = sqlc.arg(tenant_id) AND cv.cited_document_version_ids @> ARRAY[sqlc.arg(document_version_id)::uuid];
 
 -- name: DeleteExpiredGenerationCitations :execrows
--- Pruning job: generation_citation rows past expires_at.
-DELETE FROM generation_citation WHERE expires_at <= now();
+-- Pruning job (§15.2), retention purge role across tenants: generation_citation rows past expires_at.
+DELETE FROM generation_citation
+WHERE generation_id IN (
+  SELECT generation_id FROM generation_citation WHERE expires_at <= now() LIMIT sqlc.arg(batch_limit));

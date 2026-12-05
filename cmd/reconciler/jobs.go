@@ -14,6 +14,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/domainprofile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
@@ -86,8 +87,8 @@ func archiveExpansion(ctx context.Context, cfg *config.Config, m port.Metrics, l
 // pruneBatch is the rows one pruning statement deletes (§15.2).
 const pruneBatch = 10000
 
-// pruning removes expired idempotency keys, old integrity checks, published outbox rows and old inbox
-// claims under the retention purge role (§15.2). generation_citation joins with the authoring module.
+// pruning removes expired idempotency keys, old integrity checks, expired generation citations, published
+// outbox rows and old inbox claims under the retention purge role (§15.2).
 func pruning(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
 	pool, err := postgres.Open(ctx, postgres.PoolSpec{
 		Name: "purge", URLFile: cfg.Database.PurgeURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RolePurge,
@@ -112,6 +113,7 @@ func pruning(ctx context.Context, cfg *config.Config, m port.Metrics, log port.L
 	n, err := svclc.NewPruning(postgres.NewTransactor(pool), pruneBatch,
 		svclc.PruneStep{Name: "idempotency_key", Run: idem.DeleteExpired, InTx: true},
 		svclc.PruneStep{Name: "integrity_check", Run: evidence.DeleteOldIntegrityChecks, InTx: true},
+		svclc.PruneStep{Name: "generation_citation", Run: pgauth.NewStore(pool).DeleteExpiredCitations, InTx: true},
 		svclc.PruneStep{Name: "outbox_events", Run: func(ctx context.Context, limit int) (int64, error) {
 			return runner.PrunePublished(ctx, cfg.Events.OutboxPruneAfter, limit)
 		}},
