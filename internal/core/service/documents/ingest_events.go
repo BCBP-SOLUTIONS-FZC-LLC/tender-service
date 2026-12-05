@@ -10,6 +10,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
@@ -22,6 +23,7 @@ const ingestConsumer = "llm_document"
 // the inbox transaction. An event for a missing or purged version, or a move the table refuses, changes
 // nothing and returns no error, because a redelivery cannot make it apply.
 type IngestEvents struct {
+	hooks      portdoc.AuthoringHooks
 	tx         port.Transactor
 	tenders    portlc.TenderAccess
 	store      portdoc.IngestStore
@@ -39,6 +41,12 @@ func NewIngestEvents(tx port.Transactor, tenders portlc.TenderAccess, store port
 ) *IngestEvents {
 	return &IngestEvents{tx: tx, tenders: tenders, store: store, grants: grants, evidence: log, outbox: out, extraction: extraction,
 		metrics: m, log: logger, now: time.Now}
+}
+
+// WithAuthoring names the Authoring module's required-document check, run when a proposal changes a role (§7.2.20).
+func (s *IngestEvents) WithAuthoring(h portdoc.AuthoringHooks) *IngestEvents {
+	s.hooks = h
+	return s
 }
 
 // grantPage is the page size of the grant list read for a restricted Tender's audience.
@@ -114,13 +122,16 @@ func (s *IngestEvents) Proposed(ctx context.Context, tenantID, versionID uuid.UU
 	}); err != nil {
 		return err
 	}
-	return s.outbox.Enqueue(ctx, port.Event{
+	if err := s.outbox.Enqueue(ctx, port.Event{
 		Type: documents.EventDocumentClassified, TenantID: tenantID, OrderingKey: t.ID, Subject: t.ID.String(),
 		Payload: map[string]any{
 			"tender_id": t.ID, "document_id": out.DocumentID, "document_version_id": out.ID, "document_role": out.Role,
 			"role_source": string(out.RoleSource), "role_confidence": out.RoleConfidence, "role_version": out.RoleVersion,
 		},
-	})
+	}); err != nil || s.hooks == nil {
+		return err
+	}
+	return s.hooks.CheckRequiredDocuments(ctx, identity.Identity{TenantID: tenantID, System: true, RequestID: ingestConsumer}, t.ID)
 }
 
 // Indexed moves the version to Indexed, records the role number ingestion indexed, and asks for an extraction

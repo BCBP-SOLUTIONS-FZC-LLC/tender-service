@@ -77,11 +77,12 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 	authoring := svcauth.New(svcauth.Deps{
 		Tx: postgres.NewTransactor(pool), Store: authStore, Reads: authStore, Tenders: svclc.NewLockGate(lcStore),
 		Engine: engine.Client(cfg), Evidence: pgevidence.NewLog().WithMetrics(m), Outbox: postgres.NewOutbox(),
-		Cache: cache, Crypto: storage.Transit(cfg),
+		Cache: cache, Crypto: storage.Transit(cfg), Profiles: extraction.Profiles(cfg, cache),
 		Generation: generation.New(peer.New("llm_generation", gen.BaseURL, nil), gen.Timeout("START"), gen.Timeout("READ")),
 		Failures:   svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), "authoring"),
 		Artifacts:  svcseal.NewArtifacts(pgseal.NewStore(pool), nil, nil, pgevidence.NewLog().WithMetrics(m)),
 	})
+	ingest.WithAuthoring(authoring)
 	return moduleHandlers{
 		"wf_workflow":  consumer.Merge(consumer.WorkflowHandlers(workflow), consumer.AuthoringWorkflowHandlers(authoring), wfChecks),
 		"membership":   consumer.Merge(consumer.MembershipHandlers(), consumer.AuthoringMembershipHandlers(authoring), memberChecks),

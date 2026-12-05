@@ -182,6 +182,39 @@ func TestIngestionEventsOnARestrictedTenderNameOnlyGrantHolders(t *testing.T) {
 	assert.ElementsMatch(t, want, recipientsOf(t, tid, "TenderDocumentIndexed"), "§6.2.2.8")
 }
 
+func TestRoleProposalRunsTheRequiredDocumentCheck(t *testing.T) {
+	e := newAddendaEnv(t)
+	public := "public"
+	_, err := e.tenders.Classify(e.ctx, e.id, e.tender, svclc.Classification{Regime: &public})
+	require.NoError(t, err)
+	body := []byte("%PDF-1.7 sheet")
+	slots, err := e.docs.UploadURLs(e.ctx, e.id, e.tender, []documents.Upload{upload("sheet.pdf", body)}, false)
+	require.NoError(t, err)
+	e.objects.put(documents.StagingKey(e.id.TenantID, slots[0].UploadID), body)
+	got, _, err := e.docs.Record(e.ctx, e.id, e.key(), e.tender, []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("sheet.pdf", body)}})
+	require.NoError(t, err)
+	require.Equal(t, 1, e.openGaps(t, "drawings"), "the claimed role unknown leaves the gap open")
+
+	svc := ingestEvents(t, lifecyclemocks.NewMockGrantAdmin(gomock.NewController(t))).WithAuthoring(e.auth)
+	tx := postgres.NewTransactor(tenantPool(t, postgres.RoleLoop))
+	propose := func(role string) {
+		t.Helper()
+		require.NoError(t, tx.RunInTenantTx(context.Background(), e.id.TenantID, func(ctx context.Context) error {
+			return svc.Proposed(ctx, e.id.TenantID, got[0].ID, role, 0.8)
+		}))
+	}
+	propose("drawings")
+	assert.Equal(t, 0, e.openGaps(t, "drawings"), "a proposed role closes its required-document gap (§7.2.20 steps 2 and 5)")
+	assert.Equal(t, 1, e.openGaps(t, "specification"))
+	var actor string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT actor_kind::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'GapClosed'`, e.tender).Scan(&actor))
+	assert.Equal(t, "system", actor, "ingestion's consumer closes it, no person")
+
+	propose("specification")
+	assert.Equal(t, 1, e.openGaps(t, "drawings"), "a later proposal that moves the role away raises the gap again")
+	assert.Equal(t, 0, e.openGaps(t, "specification"))
+}
+
 func TestIngestionEventOnATenderRestrictedSinceTheAudienceWasReadNamesNoOne(t *testing.T) {
 	e := newVersionsEnv(t)
 	svc := ingestEvents(t, lifecyclemocks.NewMockGrantAdmin(gomock.NewController(t)))
@@ -245,6 +278,7 @@ func TestIngestionEventsFailWholeOnAnyDependencyFailure(t *testing.T) {
 		faulty[port.Outbox](f, "Outbox", mocks.NewMockOutbox(c), postgres.NewOutbox()),
 		faulty[portlc.ExtractionTrigger](f, "Extractions", lifecyclemocks.NewMockExtractionTrigger(c), portlc.ExtractionTrigger(allowingExtractions{})),
 		&countedMetrics{}, nopLog{})
+	svc.WithAuthoring(faulty[portdoc.AuthoringHooks](f, "Hooks", documentsmocks.NewMockAuthoringHooks(c), portdoc.AuthoringHooks(permissiveHooks{})))
 	tid := e.tender(t)
 	slots, err := e.docs.UploadURLs(e.ctx, e.id, tid, []documents.Upload{upload("boq.xlsx", []byte("quantities"))}, false)
 	require.NoError(t, err)
@@ -266,7 +300,7 @@ func TestIngestionEventsFailWholeOnAnyDependencyFailure(t *testing.T) {
 	failed = failEveryDependency(t, f, e.id.TenantID, func(int) error {
 		return inTx(func(ctx context.Context) error { return svc.Proposed(ctx, e.id.TenantID, v.ID, "drawings", 0.8) })
 	})
-	for _, call := range []string{"Tenders.Lock", "Store.SetRoleByProposal", "Evidence.Append", "Outbox.Enqueue"} {
+	for _, call := range []string{"Tenders.Lock", "Store.SetRoleByProposal", "Evidence.Append", "Outbox.Enqueue", "Hooks.CheckRequiredDocuments"} {
 		assert.Contains(t, failed, call)
 	}
 	failed = failEveryDependency(t, f, e.id.TenantID, func(int) error {
