@@ -30,6 +30,8 @@ type restoreEngine struct {
 	portlc.WorkflowEngine
 	status map[uuid.UUID]lifecycle.InstanceStatus
 	live   map[uuid.UUID][]portlc.Instance
+	// unlisted are the tenants whose list fails.
+	unlisted map[uuid.UUID]bool
 }
 
 func (e *restoreEngine) Instance(_ context.Context, _, id uuid.UUID) (portlc.Instance, error) {
@@ -41,6 +43,9 @@ func (e *restoreEngine) Instance(_ context.Context, _, id uuid.UUID) (portlc.Ins
 }
 
 func (e *restoreEngine) ListLiveInstances(_ context.Context, tenantID uuid.UUID) ([]portlc.Instance, error) {
+	if e.unlisted[tenantID] {
+		return nil, &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "TOO_MANY_INSTANCES"}
+	}
 	return e.live[tenantID], nil
 }
 
@@ -164,7 +169,8 @@ func TestRestoreReconciliationJob(t *testing.T) {
 	stray := portlc.Instance{ID: uuid.New(), SubjectID: uuid.NewString(), BusinessKey: foreign.String(), Status: lifecycle.InstanceRunning}
 	manual := portlc.Instance{ID: uuid.New(), SubjectID: tender.String(), BusinessKey: "manual-run", Status: lifecycle.InstanceRunning}
 	engine := &restoreEngine{
-		status: map[uuid.UUID]lifecycle.InstanceStatus{instance(ended): lifecycle.InstanceCompleted, instance(running): lifecycle.InstancePaused},
+		status:   map[uuid.UUID]lifecycle.InstanceStatus{instance(ended): lifecycle.InstanceCompleted, instance(running): lifecycle.InstancePaused},
+		unlisted: map[uuid.UUID]bool{noCopy: true},
 		live: map[uuid.UUID][]portlc.Instance{withCopy: {
 			{ID: instance(running), SubjectID: tender.String(), BusinessKey: running.String(), Status: lifecycle.InstancePaused, LiveNodes: []string{"Eng/Review"}},
 			stray, manual,
@@ -189,6 +195,10 @@ func TestRestoreReconciliationJob(t *testing.T) {
 	require.Contains(t, byTenant, noCopy)
 	require.Contains(t, byTenant, before)
 	assert.True(t, byTenant[before].RestoreApplied)
+	assert.False(t, byTenant[withCopy].EngineUnreadable)
+	assert.True(t, byTenant[noCopy].EngineUnreadable, "a tenant whose instances the engine cannot list is reported")
+	assert.Contains(t, byTenant[noCopy].EngineUnreadableReason, "TOO_MANY_INSTANCES")
+	assert.True(t, byTenant[noCopy].RestoreApplied, "the evidence step runs although the engine could not be read")
 
 	r := byTenant[withCopy]
 	assert.Equal(t, 3, r.EngineInstances)
