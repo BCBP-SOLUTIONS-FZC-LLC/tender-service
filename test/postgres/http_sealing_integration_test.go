@@ -164,6 +164,9 @@ func TestWaitingOnMeRoutePages(t *testing.T) {
 	second := e.api.do(eng, http.MethodGet, "/api/v1/decisions/waiting-on-me?limit=1&cursor="+url.QueryEscape(first.Next(t)), nil).ok(t, http.StatusOK)
 	require.Len(t, second.Items(t), 1)
 	assert.Empty(t, second.Next(t))
+	assert.Nil(t, second.JSON(t)["next_cursor"], "the last page answers a null next_cursor (§5.1)")
+	assert.Contains(t, second.JSON(t), "next_cursor")
+	e.api.do(eng, http.MethodGet, "/api/v1/decisions/waiting-on-me?limit=51", nil).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
 	slots := d["slots"].([]any)
 	assert.ElementsMatch(t, []any{slots[0].(map[string]any)["id"], slots[1].(map[string]any)["id"]},
 		[]any{first.Items(t)[0]["slot_id"], second.Items(t)[0]["slot_id"]})

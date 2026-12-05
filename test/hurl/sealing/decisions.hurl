@@ -207,6 +207,17 @@ HTTP 200
 jsonpath "$.items[?(@.decision_id == '{{decision_id}}')].slot_id" == "{{slot_id}}"
 jsonpath "$.items[?(@.decision_id == '{{decision_id}}')].approve_path" == "/api/v1/tenders/{{tender_id}}/decisions/{{decision_id}}/approvals"
 jsonpath "$.items[?(@.decision_id == '{{decision_id}}')].tender_title" == "Sealing decisions"
+jsonpath "$.next_cursor" == null
+
+# A page is one grant batch of at most 50 pairs.
+GET {{base_url}}/api/v1/decisions/waiting-on-me?limit=51
+x-tenant-id: {{tenant}}
+x-user-id: {{eng_approver}}
+x-departments: {{dept_eng}}:reviewer,{{dept_bd}}:preparator
+x-auth-time: {{auth_time}}
+HTTP 400
+[Asserts]
+jsonpath "$.errorCode" == "VALIDATION_FAILED"
 
 GET {{base_url}}/api/v1/decisions/waiting-on-me/count
 x-tenant-id: {{tenant}}
