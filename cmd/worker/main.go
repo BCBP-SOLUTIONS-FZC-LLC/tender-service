@@ -98,6 +98,10 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		closeAll()
 		return nil, err
 	}
+	if err := metrics.NewRestoreHold(gincommon.MetricsRegisterer(), cfg.Process.RestoreHold); err != nil {
+		closeAll()
+		return nil, err
+	}
 	purgeBacklog := svclc.NewPurgeBacklog(pglc.NewStore(pools[2]), backlog)
 	proc.Background = append(proc.Background, refreshGauge("purge_oldest_due_age", gaugeInterval, purgeBacklog.Refresh, log))
 	beats := make([]httpadapter.Heartbeat, len(loops))
