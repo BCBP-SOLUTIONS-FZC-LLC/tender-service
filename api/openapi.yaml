@@ -1124,6 +1124,7 @@ components:
           description: The records of this page, in the order the route states.
         next_cursor:
           type: string
+          nullable: true
           description: Opaque cursor. Null on the last page.
       required:
       - items
@@ -2083,6 +2084,7 @@ components:
           description: The records of this page, in the order the route states.
         next_cursor:
           type: string
+          nullable: true
           description: Opaque cursor. Null on the last page.
       required:
       - items
@@ -2640,6 +2642,7 @@ components:
           description: The records of this page, in the order the route states.
         next_cursor:
           type: string
+          nullable: true
           description: Opaque cursor. Null on the last page.
       required:
       - items
@@ -3038,6 +3041,7 @@ components:
           description: The records of this page, in the order the route states.
         next_cursor:
           type: string
+          nullable: true
           description: Opaque cursor. Null on the last page.
       required:
       - items
@@ -4618,6 +4622,7 @@ components:
           description: The records of this page, in the order the route states.
         next_cursor:
           type: string
+          nullable: true
           description: Opaque cursor. Null on the last page.
       required:
       - items
@@ -5507,6 +5512,7 @@ components:
           description: The records of this page, in the order the route states.
         next_cursor:
           type: string
+          nullable: true
           description: Opaque cursor. Null on the last page.
       required:
       - items
@@ -6056,6 +6062,7 @@ components:
           description: The records of this page, in the order the route states.
         next_cursor:
           type: string
+          nullable: true
           description: Opaque cursor. Null on the last page.
       required:
       - items
@@ -6216,6 +6223,7 @@ components:
           description: The records of this page, in the order the route states.
         next_cursor:
           type: string
+          nullable: true
           description: Opaque cursor. Null on the last page.
       required:
       - items
@@ -6477,6 +6485,7 @@ components:
           description: The records of this page, in the order the route states.
         next_cursor:
           type: string
+          nullable: true
           description: Opaque cursor. Null on the last page.
       required:
       - items
@@ -6586,6 +6595,7 @@ components:
           description: The records of this page, in the order the route states.
         next_cursor:
           type: string
+          nullable: true
           description: Opaque cursor. Null on the last page.
       required:
       - items
@@ -7542,6 +7552,7 @@ components:
           description: The records of this page, in the order the route states.
         next_cursor:
           type: string
+          nullable: true
           description: Opaque cursor. Null on the last page.
       required:
       - items
@@ -7964,6 +7975,7 @@ components:
           description: The records of this page, in the order the route states.
         next_cursor:
           type: string
+          nullable: true
           description: Opaque cursor. Null on the last page.
       required:
       - items
@@ -8907,6 +8919,7 @@ components:
           description: The records of this page, in the order the route states.
         next_cursor:
           type: string
+          nullable: true
           description: Opaque cursor. Null on the last page.
       required:
       - items
@@ -9408,6 +9421,7 @@ components:
           description: Moves only along the state_transition rows of machine 'tender'.
         held_from_state:
           type: string
+          nullable: true
           enum:
           - received
           - assessing
@@ -9828,6 +9842,7 @@ components:
           description: Moves only along the state_transition rows of machine 'tender'.
         held_from_state:
           type: string
+          nullable: true
           enum:
           - received
           - assessing
@@ -10208,6 +10223,7 @@ components:
           description: The records of this page, in the order the route states.
         next_cursor:
           type: string
+          nullable: true
           description: Opaque cursor. Null on the last page.
       required:
       - items
@@ -10367,6 +10383,7 @@ components:
           description: The records of this page, in the order the route states.
         next_cursor:
           type: string
+          nullable: true
           description: Opaque cursor. Null on the last page.
       required:
       - items
@@ -10573,6 +10590,43 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TenderDetail'
+          links:
+            GetTender:
+              operationId: getTender
+              parameters:
+                tender_id: $response.body#/id
+            PatchTender:
+              operationId: patchTender
+              parameters:
+                tender_id: $response.body#/id
+            AcceptEnquiry:
+              operationId: acceptEnquiry
+              parameters:
+                tender_id: $response.body#/id
+            AssignWorkflow:
+              operationId: assignWorkflow
+              parameters:
+                tender_id: $response.body#/id
+            CreateComplianceItem:
+              operationId: createComplianceItem
+              parameters:
+                tender_id: $response.body#/id
+            CreateClarification:
+              operationId: createClarification
+              parameters:
+                tender_id: $response.body#/id
+            CreateDecision:
+              operationId: createDecision
+              parameters:
+                tender_id: $response.body#/id
+            RecordSubmission:
+              operationId: recordSubmission
+              parameters:
+                tender_id: $response.body#/id
+            RecordCounterpartyResponse:
+              operationId: recordCounterpartyResponse
+              parameters:
+                tender_id: $response.body#/id
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -11269,6 +11323,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AssignWorkflowResult'
+          links:
+            GetStage:
+              operationId: getStage
+              parameters:
+                tender_id: $request.path.tender_id
+                stage_id: $response.body#/stage/id
         '202':
           description: The Stage is recorded and the engine start is pending.
           content:
@@ -16099,6 +16159,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ClarificationItem'
+          links:
+            GetClarification:
+              operationId: getClarification
+              parameters:
+                tender_id: $request.path.tender_id
+                clarification_id: $response.body#/id
+            PatchClarification:
+              operationId: patchClarification
+              parameters:
+                tender_id: $request.path.tender_id
+                clarification_id: $response.body#/id
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -16810,6 +16881,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Decision'
+          links:
+            GetDecision:
+              operationId: getDecision
+              parameters:
+                tender_id: $request.path.tender_id
+                decision_id: $response.body#/id
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -17502,6 +17579,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Submission'
+          links:
+            GetSubmission:
+              operationId: getSubmission
+              parameters:
+                tender_id: $request.path.tender_id
+                submission_id: $response.body#/id
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -17664,6 +17747,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Submission'
+          links:
+            GetSubmission:
+              operationId: getSubmission
+              parameters:
+                tender_id: $request.path.tender_id
+                submission_id: $response.body#/id
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -17796,6 +17885,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CounterpartyResponse'
+          links:
+            GetCounterpartyResponse:
+              operationId: getCounterpartyResponse
+              parameters:
+                tender_id: $request.path.tender_id
+                response_id: $response.body#/id
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -17910,6 +18005,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CounterpartyResponse'
+          links:
+            GetCounterpartyResponse:
+              operationId: getCounterpartyResponse
+              parameters:
+                tender_id: $request.path.tender_id
+                response_id: $response.body#/id
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -20324,6 +20425,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ComplianceItem'
+          links:
+            GetComplianceItem:
+              operationId: getComplianceItem
+              parameters:
+                tender_id: $request.path.tender_id
+                item_id: $response.body#/id
+            UpdateComplianceItem:
+              operationId: updateComplianceItem
+              parameters:
+                tender_id: $request.path.tender_id
+                item_id: $response.body#/id
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
