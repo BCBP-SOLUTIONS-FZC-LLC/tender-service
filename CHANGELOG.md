@@ -22,6 +22,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Added
 
+- A test checks that every job of the reconciler has one `cronjobs` entry with a schedule in the Helm values, and no entry names a job outside the table.
 - Tests that meet the 95% per-package coverage gate: database-backed route tests through the real router, fault-injection sweeps over the services' real stores, and adapter failure tests.
 
 - Service skeleton:
