@@ -7,7 +7,7 @@
 | Document Type | Low-Level Design (LLD) |
 | Service | Tender Service (`tender-service`) |
 | Subsystem | Tender |
-| Version | 0.14 |
+| Version | 0.15 |
 | Date | 2026-12-05 |
 | Status | First draft for review |
 | Owner | Tender team |
@@ -2547,7 +2547,8 @@ One received form of a Document (section 2.7).
 | `name` | `text` | The file name as received. NULL after a purge. |
 | `folder_path` | `text` | The folder path inside an uploaded archive. NULL for any other arrival and after a purge. |
 | `archive_expansion` | `archive_expansion_state` | Set only on an uploaded archive. pending until its files are recorded, then done, or failed when the expansion was refused. |
-| `archive_claimed_until` | `timestamptz` | Lease of the archive expansion job's claim. NULL when no run holds the archive. |
+| `archive_claimed_until` | `timestamptz` | Lease of the archive expansion job's claim, and after a failed pass the time of the next attempt. NULL when no run holds the archive. |
+| `archive_attempts` | `int NOT NULL DEFAULT 0` | Failed expansion passes of the archive. Reset by a quarantine retry or a replay. |
 | `duplicate_of_id` | `uuid` | Set when identical bytes arrive again in the same Tender, or when a restored version meets a live original of the same bytes. On arrival the row shares the stored object of the version it names. A restored row keeps its own object. RESTRICT. |
 
 Constraints: `UNIQUE (document_id, version_no)`; `CHECK ((addendum_material IS NULL) = (addendum_decided_at IS NULL))`; `CHECK ((addendum_material IS NULL) = (addendum_decided_by_subject_id IS NULL))`; `CHECK (addendum_material IS NULL OR addendum_reasons IS NOT NULL)`; `CHECK (addendum_stage_id IS NULL OR addendum_material)`; `CHECK (version_no > 0 AND role_version > 0)`; `CHECK (tender_id IS NOT NULL OR handover_id IS NOT NULL OR tenant_level)`; `CHECK (tenant_level = (tenant_purpose IS NOT NULL))`; `CHECK (tenant_purpose IS NULL OR tenant_purpose IN ('library_item', 'vendor_prequalification'))`; `CHECK (NOT tenant_level OR (tender_id IS NULL AND handover_id IS NULL AND package_id IS NULL AND archive_version_id IS NULL))`; `CHECK ((ingest_state = 'quarantined') = (quarantine_reason IS NOT NULL))`; `CHECK ((deleted_at IS NULL) = (purge_due_at IS NULL))`; `CHECK ((deleted_at IS NULL) = (deleted_reason IS NULL))`; `CHECK (purge_due_at IS NULL OR purge_due_at >= deleted_at)`; `CHECK (purged_at IS NULL OR deleted_at IS NOT NULL)`; `CHECK (purged_at IS NULL OR (name IS NULL AND folder_path IS NULL))`; `CHECK (duplicate_of_id IS NULL OR tender_id IS NOT NULL OR tenant_level)`; `CHECK (duplicate_of_id IS NULL OR duplicate_of_id <> id)`; `CHECK (malware_scan_verdict IS NULL OR (handover_id IS NOT NULL AND malware_scan_verdict IN ('clean','not_scanned')))`; `CHECK ((wrapped_data_key IS NULL) = (data_key_version IS NULL) AND (wrapped_data_key IS NULL) = (encrypted_at IS NULL) AND (wrapped_data_key IS NULL) = (object_version_id IS NULL))`; `CHECK (addendum_acknowledged_mark IS NULL OR addendum_acknowledged_mark IN ('supplied', 'not_applicable'))`; `CHECK ((addendum_acknowledged_by IS NULL) = (addendum_acknowledged_at IS NULL))`; `CHECK (addendum_acknowledged_mark IS NULL OR addendum_acknowledged_by IS NOT NULL)`.
@@ -2671,7 +2672,7 @@ The addendum assessment is columns of `document_version` in the documents module
 - `drafting_preference`: it is keyed by tenant, user and capability and has no parent.
 - `participation_question`: it exists before its Deliverable and for a department that declines, so a Deliverable row cannot hold it.
 
-These entities of the Tender HLD are not tables. The outline approval is five columns of `automation_run`, because one run has one release. The skeleton and the rendering template are references (`deliverable.skeleton_key`, `section.skeleton_entry_key` and the template identity on `artifact`), because the Domain Profile Service holds their content. The evidence grade is read from the generation subsystem, because the generation subsystem is the only party that knows what retrieval returned. A Section's dependencies and a Deliverable's contributing departments are array columns, because they are read whole with their row.
+The outline approval is five columns of `automation_run`, because one run has one release. The skeleton and the rendering template are references (`deliverable.skeleton_key`, `section.skeleton_entry_key` and the template identity on `artifact`), because the Domain Profile Service holds their content. The evidence grade is read from the generation subsystem, because the generation subsystem is the only party that knows what retrieval returned. A Section's dependencies and a Deliverable's contributing departments are array columns, because they are read whole with their row.
 
 
 **Column definitions.**
@@ -3058,7 +3059,7 @@ Constraints: `CHECK (envelope IS NULL OR envelope IN ('technical', 'commercial')
 
 Phase 1: a main or revised offer names no submission package, because Client Packaging is phase 2 (§7.4.15 step 9). The check allows a package only on an offer kind.
 
-Indexes: `submission_record_tender_sent_idx` on `(tenant_id, tender_id, sent_at DESC, id DESC)`, ListSubmissionsByTender; `submission_record_main_offer_idx` on `(tenant_id, tender_id, sent_at)` where `kind = 'main_offer'`, GetFirstMainOfferSentAt, ListCurrentMainOfferRecords; `submission_record_vendor_package_idx` on `(tenant_id, package_id, about_document_version_id, sent_at)` where `kind = 'vendor_package'`, ListVendorIssuesForPackage, ListProposedVendorIssuesForTender, ListProposedVendorIssuesForTenant; `submission_record_tender_id_kind_sent_at_idx` on `(tender_id, kind, sent_at)`, the Tender's submissions in order; `submission_record_package_id_about_document_version_id_idx` on `(package_id, about_document_version_id)` where `kind = 'vendor_package'`, which addenda reached a package's vendors.
+Indexes: `submission_record_tender_sent_idx` on `(tenant_id, tender_id, sent_at DESC, id DESC)`, ListSubmissionsWithSeal; `submission_record_main_offer_idx` on `(tenant_id, tender_id, sent_at)` where `kind = 'main_offer'`, GetFirstMainOfferSentAt, ListCurrentMainOfferRecords; `submission_record_vendor_package_idx` on `(tenant_id, package_id, about_document_version_id, sent_at)` where `kind = 'vendor_package'`, ListVendorIssuesForPackage, ListProposedVendorIssuesForTender, ListProposedVendorIssuesForTenant; `submission_record_tender_id_kind_sent_at_idx` on `(tender_id, kind, sent_at)`, the Tender's submissions in order; `submission_record_package_id_about_document_version_id_idx` on `(package_id, about_document_version_id)` where `kind = 'vendor_package'`, which addenda reached a package's vendors.
 
 #### `submission_package`
 
@@ -3179,7 +3180,7 @@ A fact the counterparty supplied: a reply, a qualification result, a client verd
 
 Constraints: `CHECK ((kind IN ('qualification_result', 'award')) = (favourable IS NOT NULL))`; `CHECK ((kind = 'award') = (awarded_on IS NOT NULL))`; `CHECK ((award_kind IS NOT NULL) = (kind = 'award' AND favourable))`; `CHECK ((contract_value IS NULL) = (currency IS NULL))`; `CHECK (contract_value IS NULL OR (kind = 'award' AND favourable))`; `CHECK ((kind = 'validity_extension_request') = (requested_valid_until IS NOT NULL))`; `CHECK (supersedes_response_id IS DISTINCT FROM id)`; `UNIQUE (supersedes_response_id) WHERE supersedes_response_id IS NOT NULL`.
 
-Indexes: `counterparty_response_tender_received_idx` on `(tenant_id, tender_id, received_at DESC, id DESC)`, ListResponsesByTender; `counterparty_response_kind_idx` on `(tender_id, kind, received_at)`, the Tender's responses in order.
+Indexes: `counterparty_response_tender_received_idx` on `(tenant_id, tender_id, received_at DESC, id DESC)`, ListResponsesWithText; `counterparty_response_kind_idx` on `(tender_id, kind, received_at)`, the Tender's responses in order.
 
 #### `risk_profile`
 
@@ -3581,7 +3582,7 @@ The transaction that inserts a Tender inserts its `chain_head` row with `last_se
 
 **Entry text.** An entry holds no free text. Text a person wrote with the entry goes into the `evidence_entry_text` row written in the same transaction, and the entry's payload carries the text's SHA-256. The row's `protected` column holds the text encrypted under the tenant's erasure key. An erasure replaces the text with a tombstone and sets `erased_at`, and the entry's hash stays valid because the hash covers only the payload's SHA-256.
 
-**Append-only.** A trigger refuses UPDATE and DELETE on the log and on every immutable table, and refuses DELETE on `chain_head`, for every role except the retention purge role. The application role holds INSERT and SELECT on the log and the immutable tables and nothing more.
+**Append-only.** A trigger refuses UPDATE and DELETE on the log and on every immutable table, and refuses DELETE on `chain_head`, for every role except the retention purge role. The application role holds INSERT and SELECT on the log and the immutable tables and nothing more. Only the chain trigger and the retention purge role change `last_seq` and `last_hash`: the application and loop roles hold UPDATE on `chain_head.record_version` alone, which the head lock (`SELECT ... FOR UPDATE`) needs.
 
 **Partitions.** `evidence_log` is partitioned by month on `occurred_at`. The `partition_maintenance` job, under the loop role, calls `create_evidence_partitions(months int)` with 3. The function is security definer and owned by the schema owner. It creates any missing partition of the current month and the three months ahead. The job then calls the security-definer function `evidence_default_partition_rows()`, which counts the rows of the default partition for the gauge `..._evidence_default_partition_rows`. The loop role cannot read the log through row-level security, so the function reads the partition as its owner. The default partition `evidence_log_default` catches any other date and is empty in steady state. The schema owner sets the default privileges, so each new partition gets every role's rights. Any row in the default partition raises `TenderEvidenceDefaultPartitionUsed`, which pages. The runbook moves the rows out: it detaches the default partition, creates the month's partition, re-inserts the rows into it and attaches an empty default partition again.
 
@@ -3670,7 +3671,7 @@ Append-only, hash-chained record of every state-changing fact, one chain per Ten
 
 Constraints: `PRIMARY KEY (id, occurred_at)`; `CHECK (seq > 0)`.
 
-Indexes: `evidence_log_chain_key_seq_idx` on `(chain_key, seq)`, chain reads and verification; `evidence_log_actor_idx` on `(tenant_id, actor_subject_id, occurred_at)`, the entries one person wrote, read by the subject access export (section 19.5).
+Indexes: `evidence_log_chain_key_seq_idx` on `(chain_key, seq)`, chain reads and verification; `evidence_log_actor_idx` on `(tenant_id, actor_subject_id, occurred_at)`, the entries one person wrote, read by the subject access export (section 19.5); `evidence_log_entry_type_idx` on `(tenant_id, chain_key, entry_type)`, the lookups of sealing and move entries by type within a chain.
 
 #### `evidence_entry_text`
 
@@ -3718,6 +3719,8 @@ The result of one scheduled integrity activity: a chain verification, or a tenan
 | `anchor_token` | `bytea` | Set for a checkpoint: the DER-encoded RFC 3161 timestamp token over heads_hash, from the timestamp service of §16.17. |
 
 Constraints: `CHECK ((kind = 'chain_verification') = (result IS NOT NULL))`; `CHECK ((kind = 'tenant_checkpoint') = (heads_hash IS NOT NULL))`; `CHECK ((kind = 'tenant_checkpoint') = (anchor_ref IS NOT NULL))`; `CHECK ((kind = 'tenant_checkpoint') = (anchor_token IS NOT NULL))`; `CHECK (first_bad_seq IS NULL OR result = 'broken')`.
+
+Indexes: `integrity_check_prune_idx` on `(finished_at)` where `kind = 'chain_verification' AND result IS DISTINCT FROM 'broken'`, the pruning of verification rows older than 13 months (§15.2).
 
 #### `idempotency_key`
 
@@ -3984,7 +3987,7 @@ A job or loop finds its items across tenants through a claim function. The funct
 | Read path | Screen or flow | Tables and filters | Sort, page size, cursor | Indexes | Rows |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `ListDocuments` | Document list | latest live `document_version` of each Document in the Tender. Filters: ingestion state, role, addendum pending. | `received_at` descending, `id` descending. 50 by default. Cursor `(received_at, id)`. | `document_tender_list_idx`, unique `(document_id, version_no)` | about 30, up to a few hundred |
-| `SearchDocumentsByName` | Search by file name | live versions of the Tender whose lower-cased name or folder path contains the text. | `lower(name)`, `id`. Cursor `(lower(name), id)`. | `document_tender_list_idx` over the rows of one Tender | up to a few hundred scanned |
+| `SearchDocumentsByName` | Search by file name | live versions of the Tender whose lower-cased name or folder path contains the text. | `lower(name)`, `id`. Cursor `(name, id)` with the name as stored; the query lower-cases it. | `document_tender_list_idx` over the rows of one Tender | up to a few hundred scanned |
 | `ListDocumentVersions` | Version list of a Document | all versions of one Document, deleted ones included. | `version_no` descending. Cursor `version_no`. | unique `(document_id, version_no)` | 1 to about 5 |
 | `ListDeletedVersions` | Restore screen | deleted, not purged versions of the Tender. | `purge_due_at`, `id`. Cursor `(purge_due_at, id)`. | `document_deleted_idx` | a handful |
 | `ListQuarantinedVersions` | Quarantine list | quarantined versions of the Tender. | `received_at` descending | `document_quarantine_idx` | a handful |
@@ -4044,10 +4047,11 @@ The claim rule of §4.1.7 applies.
 | `DeleteUnnamedTenantVersions` | Purge job (§7.2.9), retention purge role across tenants | Locks a batch of uncited tenant-level versions past the tenant's retention, `SKIP LOCKED`, through `document_tenant_unnamed_idx` | Sets reason `unnamed` and a purge time of now |
 | `ListVersionsDueForPurge` | Purge job (§7.2.9), retention purge role across tenants | Locks the versions due, `SKIP LOCKED` | Uncited versions only |
 | `PurgeVersion`, `ClearHandoverText` | Purge job (§7.2.9) | One `document_version`, or one `handover` | Purge trigger |
-| `SetRoleByPerson`, `SetRoleByProposal` | Role correction and reconciliation (§7.2.10) | One `document_version` | Expected role number; a role set by a person is kept |
-| `SetIngestState`, `SetCollectionFromAcknowledgement` | Ingestion events (§7.2.12) | One `document_version`, or one `tender` | Move table of machine `document_ingest` |
+| `SetRoleByPerson`, `SetRoleByProposal` | Role correction and reconciliation (§7.2.10) | One `document_version`; a proposal changes the role only, and its ingestion move is written by `SetIngestState` | Expected role number; a role set by a person is kept |
+| `SetIngestState` | Ingestion events (§7.2.12), role proposals (§7.2.10 step 5) | One `document_version` | Move table of machine `document_ingest` |
 | `RetryQuarantinedVersion` | Quarantine retry (§7.2.11) | One `document_version` | Move table of machine `document_ingest` |
 | `SetArchiveExpansion`, `QuarantineArchive` | Archive expansion (§7.2.3), quarantine retry (§7.2.11) | One `document_version` | None |
+| `FailArchive`, `SetArchiveRetry` | A failed expansion pass and its backoff or quarantine (§7.2.3 step 8); a retry or replay resets the count (§7.2.3 step 9) | One `document_version` | None |
 | `FlagAddendum` | Classification (§7.1.7), addendum flag (§7.2.13), extraction completion (§7.2.14) | One `document_version` | Matches only an undecided version |
 | `DecideAddendum` | Addendum decision (§7.2.13) | One `document_version` | Matches only a pending flag |
 | `GetAddendumAckForUpdate` | Addendum acknowledgement mark (§7.2.17, §7.4.15 step 20) | Locks one live `addendum` version | After the Tender row lock |
@@ -4076,7 +4080,7 @@ The figures follow the platform operating point of Tender HLD §18: about 100 ne
 | Automation runs | 1 per generatable Deliverable | 3 million |
 | Drafting preferences | 5 per user, 100 users per tenant | 25,000 |
 
-These totals are assumptions of the Tender team and are replaced by measured figures. They set one rule: every read starts from a Tender, a Deliverable or a Section identifier and reads an index range. No read scans a table.
+These totals are assumptions of the Tender team and are replaced by measured figures. Every read starts from a Tender, a Deliverable or a Section identifier and reads an index range. No read scans a table.
 
 Live work is much smaller. A tenant holds at most the plan's concurrent Tender limit of active Tenders, so a work list touches the Deliverables of tens of Tenders.
 
@@ -4307,8 +4311,7 @@ Row counts use Tender HLD §18: about 2 new Tenders per tenant per day, about 30
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `ListDecisionsByTender` | Decisions tab of a Tender | `decision_record` by Tender, optional kind and state | `taken_at` descending then `id`. Cursor `(taken_at, id)` | `decision_record_tender_taken_idx` | 5 to 12 per Tender |
 | `GetDecision`, `GetDecisionForUpdate` | Decision detail, approval, cancellation | `decision_record` by id. The second takes the row lock | Primary key | Primary key | 1 |
-| `ListDecisionApprovals` | Decision detail | `decision_approval` by decision | `id` | `decision_approval_decision_idx` | 0 to 6 per decision |
-| `ListDecisionApprovalsForDecisions` | Decisions tab, one read for the slots of the page | `decision_approval` by an array of decision ids | `decision_id`, `id` | `decision_approval_decision_idx` | up to 600 per page |
+| `ListDecisionApprovalsForDecisions` | Decisions tab, one read for the slots of the page, and the decision detail with one id | `decision_approval` by an array of decision ids | `decision_id`, `id` | `decision_approval_decision_idx` | up to 600 per page |
 
 The decision and its slots are read together. The rationale text is decrypted for the rows of one page in one batch call to the key service.
 
@@ -4333,7 +4336,7 @@ Freshness: the list is read at request time with no cache. A restricted Tender's
 
 | Read path | Flow | Tables and filters | Sort and page | Indexes | Rows |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `ListDecisionsPendingStepCompletion` | Retry job for step completion, the claim across tenants inside the job claim function | Sealed decisions with a Stage and step key and no completion time, older than a minimum age, with no terminal-failure record of operation `decision_step_completion` | `sealed_at`, `id`. Cursor `(sealed_at, id)`. Page size 100 | `decision_record_step_retry_idx` | 0 to a few in steady state |
+| `ClaimDecisionSteps` | Retry job for step completion, through the claim function `claim_decision_steps` across tenants | Sealed decisions with a Stage and step key and no completion time, older than a minimum age, with no terminal-failure record of operation `decision_step_completion` | `sealed_at`, `id`. Cursor `(sealed_at, id)`. Page size 100 | `decision_record_step_retry_idx` | 0 to a few in steady state |
 
 #### 4.4.5 Artifact reads
 
@@ -4342,13 +4345,13 @@ Freshness: the list is read at request time with no cache. A restricted Tender's
 | `GetArtifact`, `GetArtifactForUpdate` | Artifact detail, approval | `artifact` by id | Primary key | Primary key | 1 |
 | `ListArtifactsByDeliverable` | Approver tier history of a Deliverable | `artifact` by Deliverable, optional state | `id` descending (UUIDv7, so creation order). Cursor `id` | `artifact_deliverable_idx` | 1 to 6 |
 | `GetRenderedArtifactForDeliverable` | Approval, approval checks | The one `rendered` artifact of a Deliverable | Unique | The partial unique index on rendered artifacts | 0 or 1 |
-| `GetSealedArtifactForDeliverable` | Submission record, approval checks | The latest `sealed` artifact of a Deliverable | `sealed_at` descending, first row | `artifact_deliverable_sealed_idx` | 0 to 3 |
+| `ListSealedArtifactsOfTender` | Submission record | The named artifacts that are `sealed` artifacts of a Deliverable of the Tender | None | Primary key | 0 to 20 |
 
 #### 4.4.6 Reconciler reads
 
 | Read path | Flow | Tables and filters | Sort and page | Indexes | Rows |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `ListStaleApprovalAttempts` | Approval reconciler, the claim inside the job claim function across tenants | `idempotency_key` rows of a call-then-commit result type (`artifact_approval`, the step completion and deferral, the access grant and revoke, the quarantine retry, the library promotion) with no response status and a lease that has passed | `lease_until`. Page size 100 | `idempotency_key_approval_lease_idx` | 0 to a few |
+| `claim_stale_approval_attempts` | Approval reconciler, the claim function across tenants | `idempotency_key` rows of a call-then-commit result type (`artifact_approval`, the step completion and deferral, the access grant and revoke, the quarantine retry, the library promotion) with no response status and a lease that has passed | `lease_until`. Page size 100 | `idempotency_key_approval_lease_idx` | 0 to a few |
 | `ListSealedArtifactsForDurabilityCheck` | Durability reconciler, one tenant of the run's shard, loop role `tender_loop` with the tenant set | Sealed and unattached artifacts of the tenant sealed before a cutoff | `id`. Keyset on `id` within the run, no cursor kept. Page size 500 | `artifact_sealed_walk_idx` | About 70 new rows a day, 180,000 over seven years platform-wide |
 | `ListArtifactsDueForRehash` | Re-hash sample of the hourly `durability_reconciler`, one tenant at a time | Sealed and unattached artifacts of the tenant whose bucket (SHA-256 of the id, modulo 364) equals the run's day: the UTC day of the year modulo 364, taken from the run's clock and passed to the query | `id`. Keyset on `id` within the run, no cursor kept. Page size 500 | `artifact_sealed_walk_idx` | 1/364 of a tenant's sealed artifacts |
 | `ListSealedObjectsWithoutEntry` | Orphan count of the durability reconciler, one tenant at a time | Object ids listed under the sealed prefixes and older than 24 hours, except those whose Tender has a `TenderPurged` entry in the tenant chain, left-joined to `artifact` and `submission_record`, kept when the Tender's chain holds no `ArtifactSealed`, `ApprovalAttemptUnattached`, `SubmissionRecorded` or `SubmissionCorrected` entry for the id | None | The evidence log's chain index | 0 in steady state |
@@ -4357,9 +4360,9 @@ Freshness: the list is read at request time with no cache. A restricted Tender's
 
 | Read path | Flow | Tables and filters | Sort and page | Indexes | Rows |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `ListSubmissionsByTender` | Submissions tab | `submission_record` by Tender, optional kind and Package. A record that a later record corrects is hidden unless asked for | `sent_at` descending then `id`. Cursor `(sent_at, id)` | `submission_record_tender_sent_idx`, and the unique index on `corrects_submission_id` for the correction probe | 2 to 10 |
+| `ListSubmissionsWithSeal` | Submissions tab | `submission_record` by Tender, optional kind and Package. A record that a later record corrects is hidden unless asked for | `sent_at` descending then `id`. Cursor `(sent_at, id)` | `submission_record_tender_sent_idx`, and the unique index on `corrects_submission_id` for the correction probe | 2 to 10 |
 | `GetSubmission` | Submission detail | By id with a flag for whether it is corrected | Primary key | Primary key and the unique correction index | 1 |
-| `ResolveCurrentSubmission` | Correction route | Follows the correction line from any record to the record no later record corrects | Deepest record | The unique correction index | Line of 1 to 4 |
+| `IsCurrentSubmissionOfTender` | Correction route | Whether the record belongs to the Tender and no later record corrects it | None | The unique correction index | 1 |
 | `GetFirstMainOfferSentAt`, `ListCurrentMainOfferRecords` | Outcome record, two-envelope check | Current `main_offer` records of a Tender | `sent_at` | `submission_record_main_offer_idx` | 1 to 2 |
 | `ListVendorIssuesForPackage` | Package detail: every issue sent to the vendors | Current `vendor_package` records of a Package | `sent_at`, `id` | `submission_record_vendor_package_idx` | 1 to 10 |
 | `ListProposedVendorIssuesForTender` | Proposed vendor issues of a Tender | Client addendum documents (roles from the Domain Profile) not deleted or purged, crossed with open Packages, minus pairs that a `vendor_package` record already names | `received_at`, document id, Package id | `document_version_client_addenda_idx`, `submission_record_vendor_package_idx` | 0 to 20 |
@@ -4370,7 +4373,7 @@ Proposed vendor issues are computed at read time and have no table. The Tender's
 
 | Read path | Flow | Tables and filters | Sort and page | Indexes | Rows |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `ListResponsesByTender` | Responses tab | `counterparty_response` by Tender, optional kind. Superseded responses hidden unless asked for | `received_at` descending then `id`. Cursor `(received_at, id)` | `counterparty_response_tender_received_idx` | 1 to 8 |
+| `ListResponsesWithText` | Responses tab | `counterparty_response` by Tender, optional kind. Superseded responses hidden unless asked for | `received_at` descending then `id`. Cursor `(received_at, id)` | `counterparty_response_tender_received_idx` | 1 to 8 |
 | `GetResponse` | Response detail | By id | Primary key | Primary key | 1 |
 | `GetCurrentAwardResponse`, `GetCurrentResponseOfKind` | Outcome record, validity extension, revised offer | The latest response of a kind that no response supersedes | `received_at` descending, first row | `counterparty_response_kind_idx` | 0 or 1 |
 
@@ -4383,7 +4386,7 @@ The current response of a fact is a projection computed at read time: the respon
 | `GetLatestRiskProfile`, `GetRiskProfileByVersion` | Bid or no-bid screen, decision inputs | `risk_profile` by Tender, latest or one version | `version_no` descending | `risk_profile_tender_version_idx` | 1 |
 | `ListRiskProfileVersions` | Version history | `risk_profile` by Tender, without the factor and input objects | `version_no` descending. Cursor `version_no` | `risk_profile_tender_version_idx` | 1 to 15 |
 | `GetLatestKtiVersionId` | Risk computation | Latest `kti_version` of a Tender | `version_no` descending | The unique key on Tender and version number | 1 |
-| `ListAssessingTendersForRiskCheck` | Risk reconciler, the claim across tenants inside the job claim function | Assessing Tenders with their latest Key Tender Information version and the inputs of their latest Risk Profile | `tenant_id`, `id`. Cursor `(tenant_id, tender_id)`. Page size 200 | `tender_assessing_idx`, `risk_profile_tender_version_idx` | A few hundred platform-wide |
+| `ClaimRiskChecks` | Risk reconciler, through the claim function `claim_risk_checks` across tenants | Assessing Tenders with their latest Key Tender Information version and the inputs of their latest Risk Profile | `tenant_id`, `id`. Cursor `(tenant_id, tender_id)`. Page size 200 | `tender_assessing_idx`, `risk_profile_tender_version_idx` | A few hundred platform-wide |
 | `ListActiveDeviationsForRisk`, `ListOutcomesForClient` | Risk computation inputs | Active deviation items of a Tender. Earlier outcomes with the same client | `id`. `closed_on` descending, up to 200 | `compliance_item_live_deviation_idx`, `tender_outcome_client_idx` | 0 to 40. 0 to 200 |
 
 The headline Risk Profile of a Tender is the row with the highest version number, a projection computed at read time.
@@ -4498,7 +4501,7 @@ The stale flag is computed at read time. A new hand-off or a price decision seal
 | Read path | Flow | Tables and filters | Sort and page | Indexes | Rows |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `ListComplianceItems` | Compliance matrix, deviations schedule | `compliance_item` by Tender, optional statement and review flag, withdrawn hidden unless asked for | `id`. Cursor `id` | `compliance_item_live_idx`, `compliance_item_tender_idx` | 20 to 400 per Tender |
-| `GetComplianceItem` | Item detail | By id | Primary key | Primary key | 1 |
+| `GetComplianceItemOfTender` | Item detail | By id within the Tender | Primary key | Primary key | 1 |
 
 The text of one page is decrypted in one batch call.
 
@@ -4678,7 +4681,7 @@ Every route sits under `/api/v1`. Routes under `/api/v1/internal` are mesh-only.
 | Errors | `OPTIMISTIC_LOCK_CONFLICT` 409, `TENDER_CLOSED` 409, `CLIENT_REFERENCE_INVALID` 422, `CLIENT_ARCHIVED` 422, `VALIDATION_FAILED` 400 |
 | Idempotency and concurrency | No `Idempotency-Key`. `record_version` required. |
 | Fresh authentication | No. |
-| Evidence and events | Evidence `TenderUpdated`. No event. |
+| Evidence and events | Evidence `TenderUpdated`. Event `TenderDetailsChanged` when the client, sector, region, estimated value or business-development owner changes (§7.1.2 step 5); no event for any other field. |
 | Peers called | None. |
 | Rate limit | Plan limits of the gateway. |
 
@@ -5356,7 +5359,7 @@ Open item B4: IAM confirms the chart admissions of the internal callers. Open it
 | Request | None. |
 | Response | 202 `RestrictionRepublishResult`: `tender_count`. |
 | Errors | `CALLER_NOT_ADMITTED` 403, `ROLE_INSUFFICIENT` 403, `TENANT_PATH_MISMATCH` 403 |
-| Idempotency and concurrency | No key. A repeated call enqueues the events again, and the overlay applies them idempotently. |
+| Idempotency and concurrency | No key. The Tenders are locked and announced in batches of 200, each in its own transaction, so a failed call leaves earlier batches announced. A repeated call enqueues the events again, and the overlay applies them idempotently. |
 | Fresh authentication | No. |
 | Evidence and events | Event `TenderRestricted` per restricted Tender, each with a new envelope id. No evidence entry, because no fact changed. |
 | Peers called | None. |
@@ -7760,7 +7763,7 @@ The roles, standing rule and body conventions of 5.2.4 apply. Tender-level recor
 | :--- | :--- |
 | Route and method | `POST /api/v1/tenders/:tender_id/compliance-items/:item_id/withdraw` (operation `withdrawComplianceItem`) |
 | Purpose | Remove an item from the matrix or the contract review. A new Risk Profile version is computed. |
-| Who may call it | Tender/BD user or Tender Admin (a Tender Admin may do everything a Tender/BD user may). Standing on the Tender. On a restricted Tender: a grant at edit level or above. |
+| Who may call it | As for creation (§5.2.6.4.2), as the table of §2.18.8 states. On a restricted Tender: a grant at edit level or above. |
 | Request | Path: `tender_id` uuid, `item_id` uuid. Body `VersionedRequest` (* required): `record_version`* (int). |
 | Response | `200` `ComplianceItem`: `id`*, `tender_id`*, `from_contract_review`*, `field_key`, `package_id`, `statement`*, `position_result`, `handling`, `section_id`, `clarification_item_id`, `requirement`*, `company_statement`, `qualification_wording`, `recorded_by_user_id`*, `withdrawn_at`, `withdrawn_by_user_id`, `record_version`*, `updated_at`*. |
 | Errors | `COMPLIANCE_ITEM_NOT_FOUND` 404; `COMPLIANCE_ITEM_STATE_INVALID` 409; `OPTIMISTIC_LOCK_CONFLICT` 409; `TENDER_CLOSED` 409; `VALIDATION_FAILED` 400; `UNSUPPORTED_MEDIA_TYPE` 415; `ROLE_INSUFFICIENT` 403; `GRANT_LEVEL_INSUFFICIENT` 403; `TENDER_NOT_FOUND` 404; `TENDER_ACL_UNAVAILABLE` 503 |
@@ -7776,7 +7779,7 @@ The roles, standing rule and body conventions of 5.2.4 apply. Tender-level recor
 | :--- | :--- |
 | Route and method | `POST /api/v1/tenders/:tender_id/compliance-items/:item_id/restore` (operation `restoreComplianceItem`) |
 | Purpose | Undo a withdrawal. A new Risk Profile version is computed. |
-| Who may call it | Tender/BD user or Tender Admin (a Tender Admin may do everything a Tender/BD user may). Standing on the Tender. On a restricted Tender: a grant at edit level or above. |
+| Who may call it | As for creation (§5.2.6.4.2), as the table of §2.18.8 states. On a restricted Tender: a grant at edit level or above. |
 | Request | Path: `tender_id` uuid, `item_id` uuid. Body `VersionedRequest` (* required): `record_version`* (int). |
 | Response | `200` `ComplianceItem`: `id`*, `tender_id`*, `from_contract_review`*, `field_key`, `package_id`, `statement`*, `position_result`, `handling`, `section_id`, `clarification_item_id`, `requirement`*, `company_statement`, `qualification_wording`, `recorded_by_user_id`*, `withdrawn_at`, `withdrawn_by_user_id`, `record_version`*, `updated_at`*. |
 | Errors | `COMPLIANCE_ITEM_NOT_FOUND` 404; `COMPLIANCE_ITEM_STATE_INVALID` 409; `OPTIMISTIC_LOCK_CONFLICT` 409; `TENDER_CLOSED` 409; `VALIDATION_FAILED` 400; `UNSUPPORTED_MEDIA_TYPE` 415; `ROLE_INSUFFICIENT` 403; `GRANT_LEVEL_INSUFFICIENT` 403; `TENDER_NOT_FOUND` 404; `TENDER_ACL_UNAVAILABLE` 503 |
@@ -9138,7 +9141,7 @@ A move of state names its machine in the move table of §3.3.
 2. Answer `409 TENDER_CLOSED` when the Tender is in a terminal state.
 3. Validate the client as in 7.1.1 when `client_id` is set to a new value.
 4. Update the editable fields, or the bid cost, matching on the `record_version` of the request. Zero rows answer `409 OPTIMISTIC_LOCK_CONFLICT` with the current version.
-5. Append `TenderUpdated` with the names of the changed fields and the SHA-256 of the new values. Enqueue `TenderDetailsChanged` as the Reporting details rule of 7.1.0 states. A change to any other field publishes no event.
+5. Append `TenderUpdated` with the names of the changed fields and `new_values_sha256`, the SHA-256 of the changed fields' new values as one JSON object with sorted keys. Enqueue `TenderDetailsChanged` as the Reporting details rule of 7.1.0 states. A change to any other field publishes no event.
 6. A new bid cost amount without a currency, or an estimated value without a currency, answers `VALIDATION_FAILED`.
 
 #### 7.1.3 Tender read, list and headline
@@ -9146,7 +9149,7 @@ A move of state names its machine in the move table of §3.3.
 1. The list reads the Tenders of the tenant with the caller's standing flags. It fetches `limit` plus one rows.
 2. The service removes each restricted row for which the batch grant check returns no grant. The check takes at most 50 Tender and user pairs per call, so a page of up to 100 rows takes two calls.
 3. When removal leaves fewer rows than `limit` and more rows exist, the service fetches the next range and repeats, at most three rounds. A page may be shorter than `limit` while `next_cursor` is not null.
-4. The cursor holds the `received_at` and `id` of the last row examined, not of the last row returned.
+4. A page cut short by the round bound carries as its cursor the `received_at` and `id` of the last row examined. A full page carries those of its last shown row.
 5. The headline is composed at read time. It is the state label, a colon, and the live Stage labels in start order joined by commas. A package workflow row is counted under its stage type as a package count. A Tender with no live Stage shows the state label alone.
 6. The headline is never stored.
 7. A Stage whose instance ended while the Stage is still In progress shows `workflow_ended` true beside its state.
@@ -9487,13 +9490,13 @@ Open item B15: Workflow Engine provides the engine behaviour this section relies
 6. Map the peer's `422 GRANTEE_NOT_ACTIVE_MEMBER` to `422 GRANTEE_NOT_ACTIVE_MEMBER`, and `422 INVALID_ACCESS_LEVEL`, `422 INVALID_EXPIRY` and `422 INVALID_REASON` to `422 GRANT_INVALID`. A `503` answers `503 TENDER_ACL_UNAVAILABLE`.
 7. In a second transaction enqueue `TenderAccessGranted`, complete the idempotency row, and delete the grantee's dashboard key.
 8. Revoke: read the grant list to find the entry of the user and its version. No entry answers `404 GRANT_NOT_FOUND`. Call the revoke route with that version. A `409` is read again against the list and an absent grant is success.
-9. After a revoke append `GrantRevoked`, enqueue `TenderAccessRevoked`, set the security epoch, and read the open steps of the person from the engine. For each open step publish `TenderGrantRequired` with reason `grant_revoked`.
+9. Before the revoke call, read the open steps of the person from the engine, so a failed read changes nothing. After a revoke append `GrantRevoked`, enqueue `TenderAccessRevoked` and set the security epoch. For each open step publish `TenderGrantRequired` with reason `grant_revoked`.
 10. The Tender ACL Service publishes no event for either call, so a crash between the peer commit and the second transaction leaves no event. The repeat of the same request completes it. With no repeat, the stale-lease sweep of §7.4.14 decrypts the stored request, reads the grant list and runs the second transaction.
 
 #### 7.1.30 Terminal failures
 
 1. Authorize as a Tender Admin. A failure of a restricted Tender is visible only with a grant at view level, checked with the batch grant check on the page.
-2. The list reads the open records, or all records with a Tender or operation filter. The detail decrypts the peer message.
+2. The list reads the open records, or all records with a Tender or operation filter, with the round bound and cursor rule of 7.1.3 steps 3 and 4. The detail decrypts the peer message.
 3. Replay locks the record. A resolved record answers `409 TERMINAL_FAILURE_RESOLVED`.
 4. Replay of `stage_start` for a Stage, and of `stage_pause`, `stage_resume`, `stage_cancel` and `stage_base_date`, re-arms the Stage's call for the Stage retry job. Replay of `stage_start` for a service start that inserted no Stage runs the procedure of 7.1.22 again. Replay of `archive_expansion` returns the archive row to `archive_expansion` `pending` and to Received. An operation of another module calls that module's replay. An operation with no replay answers `422 REPLAY_NOT_SUPPORTED`.
 5. Mark the record resolved with resolution `replayed` and append `TerminalFailureResolved`.
@@ -9583,8 +9586,9 @@ The 5-minute deadline job (`deadline`, §15.2) claims the due warnings across te
 5. For each entry skip an entry already recorded from this archive. Otherwise stream the entry to the staging key of a new version with its SHA-256, counting the inflated bytes, and stop the expansion when an entry exceeds its declared size or `ARCHIVE_MAX_RATIO` times its compressed size, or the running total exceeds `ARCHIVE_MAX_EXPANDED_BYTES`. Record the entries in a transaction of up to 50 entries. The document encryption job encrypts each one.
 6. Each expanded version names the archive in `archive_version_id`, keeps its folder path, takes its role claim from its file name, and follows steps 6, 10 and 11 of 7.2.2.
 7. When every entry is recorded set `archive_expansion` to `done`.
-8. A transient object-store failure is retried with the backoff of 7.1.20 step 14. At the bound a terminal failure with operation `archive_expansion` is recorded and the archive is quarantined.
-9. A retry of a quarantined archive by a Tender Admin sets `archive_expansion` to `pending` and returns the archive to Received.
+8. A failed pass counts in `archive_attempts` and moves `archive_claimed_until` out by the backoff of 7.1.20 step 14. At the bound a terminal failure with operation `archive_expansion` is recorded and the archive is quarantined with reason `archive_expansion_failed`.
+9. A retry of a quarantined archive by a Tender Admin, or a replay of its failure, sets `archive_expansion` to `pending`, resets `archive_attempts` and the claim, and returns the archive to Received.
+10. Each batch of recorded files runs the required-document check of 7.2.20 in the batch's transaction as the system actor `archive_expansion`.
 
 #### 7.2.4 Document reads
 
@@ -9649,7 +9653,7 @@ The 5-minute deadline job (`deadline`, §15.2) claims the due warnings across te
 2. The role must be in the taxonomy, else `422 ROLE_NOT_IN_TAXONOMY`.
 3. Set the role with the expected role number. Zero rows answer `409 ROLE_VERSION_CONFLICT`. The role changes and the role number grows in one statement.
 4. Append `DocumentRoleChanged` and enqueue `TenderDocumentRoleCorrected`. The version reads `role_reindex_pending` true until a `DocumentIndexed` echoes the new role number (7.2.12 step 3). The required-document check of 7.2.20 and the trigger check of 7.1.34 run for the new role.
-5. A proposal from ingestion sets the role when the source allows it. A role set by a person matches no row and changes nothing. A claim moves to proposal. A proposal over a proposal keeps the source and raises the role number.
+5. A proposal from ingestion sets the role when the source allows it, and moves the version from Received to Classified through the `document_ingest` move table with entry `DocumentIngestMoved`, also when the role stays the same. A role set by a person matches no row and changes nothing. A claim moves to proposal. A proposal over a proposal keeps the source and raises the role number.
 6. A proposal that changes the role appends `DocumentRoleChanged` and enqueues `TenderDocumentClassified`. The required-document check of 7.2.20 runs in the proposal's transaction as the system actor `llm_document`, and the trigger check of 7.1.34 runs after the commit.
 7. The trigger checks of 7.1.34 for a recording, a correction or a proposal run after the change commits, each in its own transaction under the Tender lock.
 
@@ -9771,7 +9775,7 @@ Every document version is stored under the tenant's erasure key by envelope encr
 #### 7.2.20 Required-document check
 
 1. The Domain Profile lists, per Regime, the document roles an enquiry ought to contain (§16.12).
-2. The check runs in the transaction of every change of the Tender's Regime (7.1.7), every version recorded or filed (7.2.2, 7.1.17), every role change (7.2.10, 7.2.12), and every deletion, restore and move of a version (7.2.5, 7.2.6, 7.2.7). The caller reads the profile before its transaction.
+2. The check runs in the transaction of every change of the Tender's Regime (7.1.7), every version recorded or filed (7.2.2, 7.1.17), every batch of versions an archive expansion records, as the system actor `archive_expansion` (7.2.3), every role change (7.2.10, 7.2.12), and every deletion, restore and move of a version (7.2.5, 7.2.6, 7.2.7). The caller reads the profile before its transaction.
 3. A Tender with no Regime is not checked.
 4. For each listed role with no live version of that role, the check raises an open gap of source `required_document` with `subject_key` the role key, unless an open gap of the same source and subject exists.
 5. For each open `required_document` gap whose role now has a live version, the check closes the gap as re-extracted.
@@ -10266,7 +10270,7 @@ Checks, in this order:
     - A named Stage belongs to the Tender and has not ended.
 12. When the decision names a step, the handler reads the Stage's instance and tasks from the Workflow Engine before the transaction. A step that is not open answers `409 STEP_NOT_OPEN`. A caller who is not an active assignee of the step answers `403 NOT_STEP_HOLDER`. An engine failure answers `503 WORKFLOW_ENGINE_UNAVAILABLE`.
 13. For a `bid` decision the handler reads the tenant's entitlements, because the bid decision is one of the routes that start work (§7.1.0). A state of `read_only` or `suspended` answers `403 TENANT_NOT_ACTIVE`. A failed read with no cached answer inside the bound answers `503 ENTITLEMENTS_UNAVAILABLE`. The service never assumes a limit. For a `revised_offer` decision with outcome `make` that is sealed at creation, the handler runs the reads that a service Stage start needs before its transaction (§7.1.22): the automation principal, the tenant's binding for `bid_preparation`, its published workflow and the node keys of the reopened Deliverables. A missing or revoked principal answers `409 AUTOMATION_PRINCIPAL_REVOKED`, and an unreachable Token Service with no cached principal answers `503 AUTOMATION_PRINCIPAL_UNAVAILABLE`. A missing binding writes nothing here and is recorded as §7.4.5 states.
-14. The handler computes the approval slots. The first slots are the approvers of the profile's `approvals` entries for the decision's kind (§16.12), as the tenant's override sets them. An entry keyed by the kind alone applies to every decision of that kind, whether or not the decision names a Stage, so an intake `reject` can wait for approvers. An entry narrowed by a stage type applies only when the decision names a Stage of that type. It then reads the tenant's approval limits, the Tender's estimated value and the score of the latest Risk Profile version. A limit applies when its decision kind equals the kind and either the Tender's estimated value reaches the limit's minimum value or the score reaches the limit's minimum risk score. Only the kinds `bid`, `price` and `contract_acceptance` consult limits. Each applicable limit makes one slot. A limit with a minimum value applies to no Tender that has no estimated value. A decision of any kind with at least one slot is born `awaiting_approval`, and a decision with none is sealed at creation. The database refuses to commit an awaiting decision with no slot.
+14. The handler computes the approval slots. The first slots are the approvers of the profile's `approvals` entries for the decision's kind (§16.12), as the tenant's override sets them. An entry keyed by the kind alone applies to every decision of that kind, whether or not the decision names a Stage, so an intake `reject` can wait for approvers. An entry narrowed by a stage type applies only when the decision names a Stage of that type. An entry whose department id is not a UUID answers `503 PROFILE_UNRESOLVABLE`. It then reads the tenant's approval limits, the Tender's estimated value and the score of the latest Risk Profile version. A limit applies when its decision kind equals the kind and either the Tender's estimated value reaches the limit's minimum value or the score reaches the limit's minimum risk score. Only the kinds `bid`, `price` and `contract_acceptance` consult limits. Each applicable limit makes one slot. A limit with a minimum value applies to no Tender that has no estimated value. A decision of any kind with at least one slot is born `awaiting_approval`, and a decision with none is sealed at creation. The database refuses to commit an awaiting decision with no slot.
 15. The handler builds `inputs`: the references, the estimated value and currency, the score and Risk Profile id, the rule version, the price terms, the id and cost build-up of the latest returned pricing hand-off for a price decision, the reason category, and for each slot either the Domain Profile version, decision kind and stage type, if any, of the approval entry that named it, or the position of its limit in the list with the SHA-256 of that limit.
 16. The handler generates the decision id, hashes the rationale text with SHA-256, and encrypts the rationale as the protected object with the table name and decision id as context.
 17. A decision with no slots is sealed at creation. The handler builds the canonical serialisation of 7.4.3, signs it and obtains the timestamp before the transaction.
@@ -10392,7 +10396,7 @@ The sealed decision completes its workflow step with the decision's outcome. The
 4. The result keys are: `bid_decision` for `bid` and `no_bid`; `eoi_decision` for `eoi_response`; `prequalification_decision` for `prequalification_pursuit`; `strategy_decision` for `strategy_approval`; `vendor_selection_decision` for `vendor_selection`; `price_decision` for `price`; `validity_extension_decision` for `validity_extension`; `revised_offer_decision` for `revised_offer`; `contract_decision` for `contract_acceptance`.
 5. A `202` means the signal was accepted. The handler reads the task back. A task in status `COMPLETED` whose assignment of the accountable person is completed sets `step_completed_at` in its own transaction. Any other read leaves the decision for the next attempt.
 6. A task found closed and completed by the accountable person sets `step_completed_at` as step 5 does, because an earlier attempt's completion was accepted without a confirming read. When the step is no longer among the open steps, the handler reads the task named by `step_task_id`, which step 3 stores before its first post. An answer of `409 INVALID_TASK_STATE` or `403 NOT_ASSIGNEE` with the task completed by someone else, or a task that no longer exists, writes a terminal-failure record of operation `decision_step_completion` with the error code of the answer and stops the retries.
-7. An answer of `503`, a timeout, `409 RECORD_VERSION_CONFLICT` or a paused instance leaves the decision for the next attempt.
+7. An answer of `503`, a timeout, `409 RECORD_VERSION_CONFLICT` or a paused instance leaves the decision for the next attempt, and so does a confirming task read of step 6 that fails with `503` or a timeout.
 8. The decision step job runs every minute. It claims, through the job claim function, sealed decisions older than 30 seconds that have no completion time and no terminal-failure record of operation `decision_step_completion`, resolved or not, each with its tenant, and runs steps 2 to 7 for each under the loop role `tender_loop` with that tenant set (§10.9). In the same run it seals the connector Submission records of 7.4.17 steps 7 to 9, and it reads answered participation questions with no step completion time and completes their steps the same way, with the answering person's headers and the result of §7.3.29 step 12. A participation failure writes operation `participation_step_completion`.
 9. A decision still incomplete 24 hours after its seal time gets a terminal-failure record with error code `RETRY_WINDOW_ELAPSED`, and the job skips it from then on.
 10. A replay of a terminal failure by a Tender Admin runs steps 2 to 5 once and resolves the record as replayed. The claim function skips a decision that has any terminal-failure record, resolved or not, so the replay is the only further attempt. A replay that leaves the step open writes a new terminal-failure record with error code `STEP_FAILED`.
@@ -11562,7 +11566,7 @@ Keys the service sends to peers:
 
 ## 11. Caching
 
-This section covers the cache families of Tender HLD section 11.1 (Cache rules), the department-name read and the Tender ACL grant answers, and the dashboard read of Tender HLD section 14.5.
+The service caches the families of Tender HLD section 11.1 (Cache rules), the department-name read, the Tender ACL grant answers and the dashboard read of Tender HLD section 14.5.
 
 ### 11.1 Rules for every family
 
@@ -13259,7 +13263,7 @@ The Tender Reporting Service serves the analytics reports and the progress and w
 3. The Tender Service consumes no Tender Reporting event.
 
 ## 17. Configuration, Deployment & Scaling
-This section covers the Tender Service. The Domain Profile Service follows the same rules for build, health, replicas, migrations and pipeline gates, and its own configuration is in its own LLD. Hosting models and namespaces are Tender HLD §19.
+The Domain Profile Service follows the same rules for build, health, replicas, migrations and pipeline gates, and its own configuration is in its own LLD. Hosting models and namespaces are Tender HLD §19.
 
 ### 17.1 Build and Platform
 
@@ -13708,7 +13712,7 @@ The suite runs against PostgreSQL in a container with every migration of the rel
 | :--- | :--- |
 | Row-level security | A session for tenant A reads, updates and deletes no row of tenant B in every tenant-scoped table. A missing or malformed tenant setting reads no row. A connection returned to the pool by tenant A and taken by tenant B carries B's setting only. A write whose `tenant_id` differs from the session tenant fails the policy check |
 | Roles | The application role cannot bypass row-level security or execute a claim function. It cannot update or delete the log or an immutable table, or read `key_destruction`. The system role holds no INSERT or DELETE on a tenant-scoped table and no UPDATE beyond the lease columns, and reads only through the claim functions and the reads of §3.2. A leasing claim writes only its lease and bookkeeping columns, a read-only claim writes nothing and pages by keyset, and each returns ids with their tenant. Only the retention purge role can delete a log row, and it and the application role are the only roles that write `tenant_departure` |
-| Append-only | UPDATE and DELETE on `evidence_log`, every immutable table and `chain_head` are refused for every role except the retention purge role |
+| Append-only | UPDATE and DELETE on `evidence_log`, every immutable table and `chain_head` are refused for every role except the retention purge role; the application and loop roles hold UPDATE on `chain_head.record_version` only, for the head lock |
 | Chain append | An entry whose `seq` is not the head's next or whose `prev_hash` differs is refused. Two concurrent appends to one chain serialize. Appends to two chains do not wait on each other |
 | Partitions | Partitions exist for the current and the next three months, and the default partition is empty after a normal run. A row forced into the default partition raises `..._evidence_default_partition_rows`, and the runbook steps of §13.8 move it to its month with its hash unchanged |
 | Idempotency | A duplicate of a committed local write waits on the unique key and replays. A duplicate inside a live lease answers `409 IDEMPOTENCY_KEY_IN_FLIGHT`. A takeover after the lease locks the row. A reused key with another fingerprint answers `422 IDEMPOTENCY_KEY_REUSED`. Rows past `expires_at` are pruned |
@@ -13973,7 +13977,7 @@ The retention length is the tenant setting `record_retention_years` in `tenant_s
 2. For each Tender the job lists every object the Tender's rows name: document versions, content versions, rendered and sealed artifacts, sealed decisions and Submission records, submission package archives and converted files, pricing bundles.
 3. It deletes each object version that carries no object lock or whose lock has ended, in the primary bucket and, when the replica variables are set (§17.7), in the replica bucket. Deleting an absent object counts as done. A failed replica delete leaves the Tender for the next run. With no replica configured the run logs that once and deletes in the primary bucket only.
 4. A version of a sealed object whose lock has not ended stays in the artifact bucket, and the bucket's lifecycle rule removes it one day after its lock ends. Every other version of the key is deleted by step 3.
-5. The job deletes each Tender's rows in one transaction per Tender, children first, including the evidence entries of the Tender's chain and its chain head. The foreign keys that form cycles are `NO ACTION DEFERRABLE INITIALLY DEFERRED` and are checked at that transaction's commit: `section` and `content_version` in both directions, `comment` and `content_version` in both directions, and the cycle of `deliverable`, `package` and `section`. A library item keeps the id of the content version it came from with no foreign key, so it outlives the Tender. In the same transaction the `reissues_tender_id` of every other Tender of the tenant that re-issues the purged Tender is set to null, and the rows of that other Tender stay. A `privacy_request` that names the Tender or one of its document versions stays, and the delete clears its `tender_id` and `document_version_id`, which are `ON DELETE SET NULL`.
+5. The job deletes each Tender's rows in one transaction per Tender, children first, including the evidence entries of the Tender's chain, its chain head and the `integrity_check` verification rows of its chain, a `broken` one included. The foreign keys that form cycles are `NO ACTION DEFERRABLE INITIALLY DEFERRED` and are checked at that transaction's commit: `section` and `content_version` in both directions, `comment` and `content_version` in both directions, and the cycle of `deliverable`, `package` and `section`. A library item keeps the id of the content version it came from with no foreign key, so it outlives the Tender. In the same transaction the `reissues_tender_id` of every other Tender of the tenant that re-issues the purged Tender is set to null, and the rows of that other Tender stay. A `privacy_request` that names the Tender or one of its document versions stays, and the delete clears its `tender_id` and `document_version_id`, which are `ON DELETE SET NULL`.
 6. In the same transaction it appends `TenderPurged` to the tenant chain with the Tender id and the counts removed, and enqueues the `TenderPurged` event, ordered by the Tender id.
 7. A cited document version of the Tender is removed by this purge and by no earlier one.
 8. A failure leaves the Tender for the next run. Every step repeats safely.
@@ -15214,3 +15218,4 @@ Each item is an answer the design needs from another team, or Workflow Engine wo
 | 0.12 | 5 December 2026 | The published contracts are the repository's own files: the check that compared them with another copy is removed (§5.1, §18.2, §18.8). Every AsyncAPI message has its own open payload schema (§5.1). The pipeline smoke-tests each binary of the image, and the release repeats it on the pushed digest before signing (§17.5). |
 | 0.13 | 5 December 2026 | A sealed Submission record is downloaded through a new phase 1 route `GET .../submissions/:submission_id/content`, which streams the decrypted sealed record as JSON; `sealed_download_url` names it on the single read only (§5.2.4.3.3, §5.2.4.3.5, §7.4.23). The `addendum_acknowledged` returnable is held in three new `document_version` columns, keyed `addendum_acknowledged:<version_id>`, marked through the returnable mark route with the row's `record_version`, and listed after the KTI returnables (§2.8.1, §3.4, §4.2, §7.2.17, §7.4.15 step 20). `idempotency_key` gains `result_artifact_id`, so a replayed review outcome or review submission answers its first `artifact_id` (§3.9, §10.3). The durability re-hash day is the UTC day of the year modulo 364 from the run's clock (§4.4, §7.4.14). The optional variables `REPLICA_REGION`, `REPLICA_DOCUMENT_BUCKET` and `REPLICA_ARTIFACT_BUCKET` set the replica the retention purge deletes in (§17.7, §19.2). The restore hold also stops the inbound consumers, keeps the outbox relay running and answers `Retry-After: 30` (§15.1, §20.3). The purge backlog gauge is refreshed every 30 seconds (§19.2). The restore reconciliation recomputes the chains after the repairs and recreates Submission records from their sealed objects; artifact objects are listed (§20.6). The write statement list names `InsertSubmissionSealed` (§4.4). |
 | 0.14 | 5 December 2026 | A moved document version gets its data key unwrapped and wrapped again for its new row, because the transit engine binds a wrapped key to its row; the request role's encrypt and decrypt use cases name the move (§7.2.7 step 3, §16.16). The citation notice reads its recipients before the removing transaction (§7.2.5 step 6, §7.2.7 step 9). An ingestion role proposal runs the required-document check as the system actor `llm_document`, and every trigger check runs after the commit (§7.2.10). A quarantine retry whose version an ingestion event already moved answers `200` (§7.2.11). A Stage of the type held, live or ended, stops a trigger notice (§7.1.34). A keyed replay is answered before the route's state checks (§10.3). The post-bid Stage moves to Contracted with cause `contract_executed` (§7.1.12). A plain approve recounts the pending Sections under the Deliverable lock (§7.3.9 step 8). Sealed times are truncated to microseconds (§7.4.3). A native file stored by an earlier approval attempt is kept (§7.4.13 step 14). |
+| 0.15 | 5 December 2026 | The PATCH Tender route names `TenderDetailsChanged`, as §7.1.2 states (§5.2.1.1.3). The open steps of a revoked person are read before the revoke call (§7.1.29 step 9). The compliance withdrawal and return routes take the callers of creation (§5.2.6.4.5, §5.2.6.4.6). The Tender list and the terminal-failure list share the three-round bound, and a full page continues after its last shown row (§7.1.3, §7.1.30). Restriction republish works in batches of 200 Tenders (§5.2.1.12.5). `TenderUpdated` names its hash form (§7.1.2 step 5). The application and loop roles hold UPDATE on `chain_head.record_version` only (§3.9, §12). The purge deletes the Tender's verification rows (§19.2 step 5). Archive expansion counts failed passes in the new `archive_attempts` column, backs off and quarantines at the bound, and runs the required-document check (§3.4, §7.2.3, §7.2.20). A role proposal moves the version through the `document_ingest` table (§7.2.10). A profile approval entry with a malformed department answers `503 PROFILE_UNRESOLVABLE` (§7.4.2), and a failed confirming task read leaves a decision step for the next attempt (§7.4.9). The query tables name the queries the service runs, and the indexes `integrity_check_prune_idx` and `evidence_log_entry_type_idx` are listed (§3.9, §4). Four sentences that announced their section are rewritten. |
