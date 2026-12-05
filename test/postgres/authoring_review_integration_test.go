@@ -35,6 +35,9 @@ import (
 func (e *fakeEngine) Task(_ context.Context, _ identity.Identity, taskID uuid.UUID) (portlc.Task, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.taskErr != nil {
+		return portlc.Task{}, e.taskErr
+	}
 	if by, ok := e.completed[taskID]; ok {
 		return portlc.Task{ID: taskID, Status: "COMPLETED", Assignments: []portlc.Assignment{{UserID: by, CompletedAt: new(time.Now())}}}, nil
 	}

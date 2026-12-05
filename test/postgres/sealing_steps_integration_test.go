@@ -187,6 +187,14 @@ func TestStepCompletionByAnotherPersonEndsOrWaits(t *testing.T) {
 		{"not assignee with the task still open is left for the next attempt", func(e *decisionEnv, _ portlc.Step) {
 			e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineRefused, Code: "NOT_ASSIGNEE"}
 		}, nil},
+		{"an invalid task state with a failing read-back is left for the next attempt", func(e *decisionEnv, _ portlc.Step) {
+			e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineInvalidState, Code: "INVALID_TASK_STATE"}
+			e.engine.taskErr = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+		}, nil},
+		{"an invalid task state with the task gone on the read-back is terminal", func(e *decisionEnv, _ portlc.Step) {
+			e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineInvalidState, Code: "INVALID_TASK_STATE"}
+			e.engine.taskErr = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "TASK_NOT_FOUND"}
+		}, []string{"INVALID_TASK_STATE"}},
 		{"a read-back that shows another completer is left for the next attempt", func(e *decisionEnv, _ portlc.Step) {
 			e.engine.completeAs = &other
 		}, nil},
