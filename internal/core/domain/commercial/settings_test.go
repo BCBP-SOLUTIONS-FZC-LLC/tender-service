@@ -143,21 +143,23 @@ func TestSettingsPatchChanges(t *testing.T) {
 	assert.Empty(t, SettingsPatch{}.Changed(cur))
 	assert.Equal(t, []string{SettingDeadlineWarningDays}, SettingsPatch{DeadlineWarningDays: &[]int{7, 3}}.Changed(cur))
 
-	got := p.Apply(cur)
-	assert.False(t, got.TwoPersonRule)
-	assert.Equal(t, 10, got.RecordRetentionYears)
-	assert.Equal(t, 14, got.HandoverHoldDays)
-	assert.Equal(t, 90, got.WonReviewDays)
-	assert.True(t, cur.TwoPersonRule, "the settings it was applied to are unchanged")
-
 	for _, name := range []string{SettingTwoPersonRule, SettingHandoverHoldDays, SettingDeletedDocumentRetentionDays, SettingRecordRetentionYears,
 		SettingWonReviewDays, SettingDeadlineWarningDays, SettingApprovalLimits, SettingContractPositions} {
-		h, err := got.ValueHash(name)
+		h, err := cur.ValueHash(name)
 		require.NoError(t, err, name)
 		assert.Len(t, h, 64, name)
 	}
-	_, err := got.ValueHash("no_such_setting")
+	_, err := cur.ValueHash("no_such_setting")
 	assert.Error(t, err)
+}
+
+func TestEmptyListsAnswerAsLists(t *testing.T) {
+	assert.Equal(t, []int{}, OrEmpty[int](nil), "no list is an empty list, never null")
+	assert.Equal(t, []int{1}, OrEmpty([]int{1}))
+}
+
+func TestFieldAtNamesAnEntryField(t *testing.T) {
+	assert.Equal(t, "limits[2].decision_kind", FieldAt("limits", 2, "decision_kind"))
 }
 
 func TestValueHashIsTheHashOfTheCanonicalValue(t *testing.T) {

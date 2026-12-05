@@ -20,11 +20,6 @@ func TestSettingsBodyRefusals(t *testing.T) {
 	})
 }
 
-func TestEmptyListsAnswerAsLists(t *testing.T) {
-	assert.Equal(t, []int{}, orEmpty[int](nil), "no list is an empty list, never null")
-	assert.Equal(t, []int{1}, orEmpty([]int{1}))
-}
-
 func TestSettingsRouteRefusals(t *testing.T) {
 	h := &settingsHandlers{}
 	tests := []struct {

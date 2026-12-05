@@ -119,43 +119,43 @@ func (mr *MockComplianceStoreMockRecorder) References(ctx, tenantID, tenderID, p
 }
 
 // Restore mocks base method.
-func (m *MockComplianceStore) Restore(ctx context.Context, tenantID, id uuid.UUID, recordVersion int64) error {
+func (m *MockComplianceStore) Restore(ctx context.Context, tenantID, tenderID, id uuid.UUID, recordVersion int64) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Restore", ctx, tenantID, id, recordVersion)
+	ret := m.ctrl.Call(m, "Restore", ctx, tenantID, tenderID, id, recordVersion)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // Restore indicates an expected call of Restore.
-func (mr *MockComplianceStoreMockRecorder) Restore(ctx, tenantID, id, recordVersion any) *gomock.Call {
+func (mr *MockComplianceStoreMockRecorder) Restore(ctx, tenantID, tenderID, id, recordVersion any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Restore", reflect.TypeOf((*MockComplianceStore)(nil).Restore), ctx, tenantID, id, recordVersion)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Restore", reflect.TypeOf((*MockComplianceStore)(nil).Restore), ctx, tenantID, tenderID, id, recordVersion)
 }
 
 // Update mocks base method.
-func (m *MockComplianceStore) Update(ctx context.Context, tenantID, id uuid.UUID, recordVersion int64, p commercial.ItemPatch, protected *string) error {
+func (m *MockComplianceStore) Update(ctx context.Context, tenantID, tenderID, id uuid.UUID, recordVersion int64, p commercial.ItemPatch, protected *string) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Update", ctx, tenantID, id, recordVersion, p, protected)
+	ret := m.ctrl.Call(m, "Update", ctx, tenantID, tenderID, id, recordVersion, p, protected)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // Update indicates an expected call of Update.
-func (mr *MockComplianceStoreMockRecorder) Update(ctx, tenantID, id, recordVersion, p, protected any) *gomock.Call {
+func (mr *MockComplianceStoreMockRecorder) Update(ctx, tenantID, tenderID, id, recordVersion, p, protected any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Update", reflect.TypeOf((*MockComplianceStore)(nil).Update), ctx, tenantID, id, recordVersion, p, protected)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Update", reflect.TypeOf((*MockComplianceStore)(nil).Update), ctx, tenantID, tenderID, id, recordVersion, p, protected)
 }
 
 // Withdraw mocks base method.
-func (m *MockComplianceStore) Withdraw(ctx context.Context, tenantID, id uuid.UUID, recordVersion int64, by uuid.UUID, at time.Time) error {
+func (m *MockComplianceStore) Withdraw(ctx context.Context, tenantID, tenderID, id uuid.UUID, recordVersion int64, by uuid.UUID, at time.Time) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Withdraw", ctx, tenantID, id, recordVersion, by, at)
+	ret := m.ctrl.Call(m, "Withdraw", ctx, tenantID, tenderID, id, recordVersion, by, at)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // Withdraw indicates an expected call of Withdraw.
-func (mr *MockComplianceStoreMockRecorder) Withdraw(ctx, tenantID, id, recordVersion, by, at any) *gomock.Call {
+func (mr *MockComplianceStoreMockRecorder) Withdraw(ctx, tenantID, tenderID, id, recordVersion, by, at any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Withdraw", reflect.TypeOf((*MockComplianceStore)(nil).Withdraw), ctx, tenantID, id, recordVersion, by, at)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Withdraw", reflect.TypeOf((*MockComplianceStore)(nil).Withdraw), ctx, tenantID, tenderID, id, recordVersion, by, at)
 }

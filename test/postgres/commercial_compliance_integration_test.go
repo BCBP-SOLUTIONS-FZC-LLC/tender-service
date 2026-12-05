@@ -561,12 +561,12 @@ func TestComplianceWritersWaitOnTheItemRowAndRecheckUnderIt(t *testing.T) {
 // staleVersion writes with the version before the one it was given, as a writer that lost a race would.
 type staleVersion struct{ portcomm.ComplianceStore }
 
-func (s staleVersion) Update(ctx context.Context, tenantID, id uuid.UUID, version int64, p commercial.ItemPatch, protected *string) error {
-	return s.ComplianceStore.Update(ctx, tenantID, id, version-1, p, protected)
+func (s staleVersion) Update(ctx context.Context, tenantID, tenderID, id uuid.UUID, version int64, p commercial.ItemPatch, protected *string) error {
+	return s.ComplianceStore.Update(ctx, tenantID, tenderID, id, version-1, p, protected)
 }
 
-func (s staleVersion) Withdraw(ctx context.Context, tenantID, id uuid.UUID, version int64, by uuid.UUID, at time.Time) error {
-	return s.ComplianceStore.Withdraw(ctx, tenantID, id, version-1, by, at)
+func (s staleVersion) Withdraw(ctx context.Context, tenantID, tenderID, id uuid.UUID, version int64, by uuid.UUID, at time.Time) error {
+	return s.ComplianceStore.Withdraw(ctx, tenantID, tenderID, id, version-1, by, at)
 }
 
 func TestComplianceWriteThatMatchesNoRowAnswersALockConflict(t *testing.T) {
@@ -582,4 +582,26 @@ func TestComplianceWriteThatMatchesNoRowAnswersALockConflict(t *testing.T) {
 	_, err = e.svc.Withdraw(e.ctx, e.bd, e.tender, it.ID, it.RecordVersion)
 	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err), "a withdrawal that matches no row (§7.6.10 step 7)")
 	assert.Zero(t, countEntries(t, e.tender, "ComplianceItemWithdrawn"), "the refused withdrawal appended no entry")
+}
+
+func TestComplianceWritesMatchOnlyTheItemsOfTheirTender(t *testing.T) {
+	e := newCommEnv(t)
+	it := e.create(t, e.bd, e.matrix())
+	other := uuid.New()
+	var p commercial.ItemPatch
+	require.NoError(t, json.Unmarshal([]byte(`{"requirement":"Warranty of twelve years"}`), &p))
+
+	err := e.deps.Store.Update(e.ctx, e.tenant, other, it.ID, it.RecordVersion, p, nil)
+	assert.ErrorIs(t, err, commercial.ErrNotFound, "an update names the Tender of the item (§10.2 rule 1)")
+	err = e.deps.Store.Withdraw(e.ctx, e.tenant, other, it.ID, it.RecordVersion, e.bd.UserID, time.Now())
+	assert.ErrorIs(t, err, commercial.ErrNotFound, "a withdrawal names the Tender of the item")
+	got, err := e.svc.Get(e.ctx, e.bd, e.tender, it.ID)
+	require.NoError(t, err)
+	assert.Equal(t, it.RecordVersion, got.RecordVersion, "no write reached the item")
+	assert.False(t, got.Withdrawn())
+
+	withdrawn, err := e.svc.Withdraw(e.ctx, e.bd, e.tender, it.ID, it.RecordVersion)
+	require.NoError(t, err)
+	err = e.deps.Store.Restore(e.ctx, e.tenant, other, it.ID, withdrawn.RecordVersion)
+	assert.ErrorIs(t, err, commercial.ErrNotFound, "a restore names the Tender of the item")
 }

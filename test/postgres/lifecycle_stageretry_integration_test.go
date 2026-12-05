@@ -50,6 +50,8 @@ type fakeEngine struct {
 	completeErr error
 	// completeAs, when set, is the user the engine records as the completer of a task instead of the caller.
 	completeAs *uuid.UUID
+	// taskErr fails the read of a task.
+	taskErr error
 	// instanceLive, when set, answers the system read of an instance with these live nodes.
 	instanceLive []string
 }

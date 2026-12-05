@@ -11,6 +11,7 @@ import (
 	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 type Services struct {
@@ -65,4 +66,23 @@ func pathIDs(c *gin.Context, names ...string) ([]uuid.UUID, bool) {
 		out[i] = id
 	}
 	return out, true
+}
+
+// keyed reads the path ids, the body and its Idempotency-Key.
+func keyed(c *gin.Context, names ...string) ([]uuid.UUID, []byte, *write.Key, bool) {
+	ids, ok := pathIDs(c, names...)
+	if !ok {
+		return nil, nil, nil, false
+	}
+	body, err := web.ReadBody(c)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return nil, nil, nil, false
+	}
+	key, err := web.IdempotencyKey(c, body)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return nil, nil, nil, false
+	}
+	return ids, body, key, true
 }

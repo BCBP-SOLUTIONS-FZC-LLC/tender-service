@@ -1,6 +1,7 @@
 package authoring
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"time"
@@ -142,4 +143,28 @@ func commentViewJSON(v svcauth.CommentView) gin.H {
 		"passage_position": pos, "resolved_by_subject_id": v.ResolvedBy, "resolved_at": web.Time(v.ResolvedAt),
 		"record_version": v.RecordVersion, "created_at": v.CreatedAt.UTC().Format(time.RFC3339Nano),
 	}
+}
+
+type commentJSON struct {
+	Body     *string         `json:"body"`
+	Quote    *string         `json:"quoted_passage"`
+	Position json.RawMessage `json:"passage_position"`
+}
+
+func comments(field string, in []commentJSON, bad *[]*errcode.FieldError) []svcauth.CommentInput {
+	out := make([]svcauth.CommentInput, 0, len(in))
+	if field != "" {
+		field += "."
+	}
+	for _, c := range in {
+		if fe := web.Required(field+"body", c.Body, 20000); fe != nil {
+			*bad = append(*bad, fe)
+			continue
+		}
+		if fe := web.Optional(field+"quoted_passage", c.Quote, 2000); fe != nil {
+			*bad = append(*bad, fe)
+		}
+		out = append(out, svcauth.CommentInput{Body: *c.Body, Quote: c.Quote, Position: c.Position})
+	}
+	return out
 }

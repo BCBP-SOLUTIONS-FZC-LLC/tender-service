@@ -153,24 +153,6 @@ func (p SettingsPatch) Changed(cur Settings) []string {
 	return out
 }
 
-func orElse[T any](v *T, old T) T {
-	if v == nil {
-		return old
-	}
-	return *v
-}
-
-// Apply returns the settings with the patch's fields written over them.
-func (p SettingsPatch) Apply(cur Settings) Settings {
-	cur.TwoPersonRule = orElse(p.TwoPersonRule, cur.TwoPersonRule)
-	cur.HandoverHoldDays = orElse(p.HandoverHoldDays, cur.HandoverHoldDays)
-	cur.DeletedDocumentRetentionDays = orElse(p.DeletedDocumentRetentionDays, cur.DeletedDocumentRetentionDays)
-	cur.RecordRetentionYears = orElse(p.RecordRetentionYears, cur.RecordRetentionYears)
-	cur.WonReviewDays = orElse(p.WonReviewDays, cur.WonReviewDays)
-	cur.DeadlineWarningDays = orElse(p.DeadlineWarningDays, cur.DeadlineWarningDays)
-	return cur
-}
-
 // ValueHash is the SHA-256 of the RFC 8785 form of one setting's value, as TenantSettingChanged records it.
 func (s Settings) ValueHash(setting string) (string, error) {
 	var v any
@@ -188,9 +170,9 @@ func (s Settings) ValueHash(setting string) (string, error) {
 	case SettingDeadlineWarningDays:
 		v = s.DeadlineWarningDays
 	case SettingApprovalLimits:
-		v = orEmpty(s.ApprovalLimits)
+		v = OrEmpty(s.ApprovalLimits)
 	case SettingContractPositions:
-		v = orEmpty(s.ContractPositions)
+		v = OrEmpty(s.ContractPositions)
 	default:
 		return "", fmt.Errorf("unknown setting %q", setting)
 	}
@@ -208,7 +190,13 @@ func (s Settings) ValueHash(setting string) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func orEmpty[T any](l []T) []T {
+// FieldAt names the field of one entry of a list setting, as a validation failure reports it.
+func FieldAt(list string, i int, field string) string {
+	return fmt.Sprintf("%s[%d].%s", list, i, field)
+}
+
+// OrEmpty answers an empty list for a nil one, so a list never marshals as null.
+func OrEmpty[T any](l []T) []T {
 	if l == nil {
 		return []T{}
 	}

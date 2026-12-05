@@ -289,7 +289,7 @@ func (r *durabilityRun) unrecorded(ctx context.Context, objects map[uuid.UUID]st
 		if err != nil {
 			return 0, err
 		}
-		if tender, err := uuid.Parse(info.Metadata["tender-id"]); err == nil {
+		if tender, err := uuid.Parse(info.Metadata[metaTender]); err == nil {
 			tenderOf[id] = tender
 		} else {
 			tenderOf[id] = uuid.Nil

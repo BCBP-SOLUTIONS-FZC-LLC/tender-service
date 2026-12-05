@@ -30,7 +30,6 @@ const (
 	resultArtifact = "artifact"
 	renderLimiter  = "render"
 	pdfMediaType   = "application/pdf"
-	metaWrappedKey = "wrapped-data-key"
 )
 
 // ArtifactDeps are what the artifact routes and the Deliverable approval need (§7.4.10 to §7.4.13).

@@ -35,8 +35,6 @@ import (
 
 const (
 	resultSubmission = "submission"
-	// Metadata of a sealed record's object, beside the wrapped data key (§7.4.15 step 14).
-	metaTenderID = "tender-id"
 )
 
 type SubmissionDeps struct {
@@ -513,7 +511,7 @@ func (s *Submissions) store(ctx context.Context, id identity.Identity, p prepare
 	}
 	plainSum, storedSum := sha256.Sum256(body), sha256.Sum256(ciphertext)
 	plainHash := hex.EncodeToString(plainSum[:])
-	meta := map[string]string{metaWrappedKey: wrapped, metaTenderID: p.tenderID.String(), metaKeyVersion: strconv.Itoa(seal.KeyVersion),
+	meta := map[string]string{metaWrappedKey: wrapped, metaTender: p.tenderID.String(), metaKeyVersion: strconv.Itoa(seal.KeyVersion),
 		metaSealedAt: seal.SealedAt.UTC().Format(time.RFC3339Nano), metaSealedHash: plainHash, metaStoredHash: hex.EncodeToString(storedSum[:])}
 	retain := p.body.SentAt.AddDate(s.d.LockYears, 0, 0)
 	err = s.d.Sealed.PutSealed(ctx, p.objectKey, ciphertext, retain, meta)

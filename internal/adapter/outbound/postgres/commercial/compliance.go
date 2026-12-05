@@ -31,13 +31,7 @@ func (s *Store) List(ctx context.Context, tenantID, tenderID uuid.UUID, f portco
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
 		rows, err := q.ListComplianceItems(ctx, p)
 		for _, r := range rows {
-			out = append(out, commercial.Item{
-				ID: r.ID, TenantID: tenantID, TenderID: tenderID, FromContractReview: r.FromContractReview, FieldKey: pg.FromText(r.FieldKey),
-				PackageID: pg.FromUUID(r.PackageID), Statement: commercial.Statement(r.Statement), PositionResult: pg.FromText(r.PositionResult),
-				Handling: pg.FromText(r.Handling), SectionID: pg.FromUUID(r.SectionID), ClarificationItemID: pg.FromUUID(r.ClarificationItemID),
-				RecordedBy: r.RecordedBySubjectID, WithdrawnAt: pg.FromTimestamp(r.WithdrawnAt), WithdrawnBy: pg.FromUUID(r.WithdrawnBySubjectID),
-				Protected: r.Protected, RecordVersion: r.RecordVersion, UpdatedAt: r.UpdatedAt,
-			})
+			out = append(out, item(r))
 		}
 		return err
 	})
@@ -87,9 +81,9 @@ func (s *Store) Insert(ctx context.Context, i commercial.Item) error {
 	})
 }
 
-func (s *Store) Update(ctx context.Context, tenantID, id uuid.UUID, recordVersion int64, p commercial.ItemPatch, protected *string) error {
+func (s *Store) Update(ctx context.Context, tenantID, tenderID, id uuid.UUID, recordVersion int64, p commercial.ItemPatch, protected *string) error {
 	arg := sqlcgen.UpdateComplianceItemParams{
-		TenantID: tenantID, ID: id, RecordVersion: recordVersion, Protected: pg.Text(protected),
+		TenantID: tenantID, TenderID: tenderID, ID: id, RecordVersion: recordVersion, Protected: pg.Text(protected),
 		SetFieldKey: p.FieldKey.Set, FieldKey: pg.Text(p.FieldKey.Value),
 		SetPackageID: p.PackageID.Set, PackageID: pg.UUID(p.PackageID.Value),
 		SetPositionResult: p.PositionResult.Set, PositionResult: pg.Text(p.PositionResult.Value),
@@ -106,17 +100,17 @@ func (s *Store) Update(ctx context.Context, tenantID, id uuid.UUID, recordVersio
 	})
 }
 
-func (s *Store) Withdraw(ctx context.Context, tenantID, id uuid.UUID, recordVersion int64, by uuid.UUID, at time.Time) error {
+func (s *Store) Withdraw(ctx context.Context, tenantID, tenderID, id uuid.UUID, recordVersion int64, by uuid.UUID, at time.Time) error {
 	return s.q(ctx, func(q *sqlcgen.Queries) error {
-		_, err := q.WithdrawComplianceItem(ctx, sqlcgen.WithdrawComplianceItemParams{TenantID: tenantID, ID: id, RecordVersion: recordVersion,
+		_, err := q.WithdrawComplianceItem(ctx, sqlcgen.WithdrawComplianceItemParams{TenantID: tenantID, TenderID: tenderID, ID: id, RecordVersion: recordVersion,
 			WithdrawnAt: pg.Timestamp(&at), WithdrawnBySubjectID: pg.UUID(&by)})
 		return err
 	})
 }
 
-func (s *Store) Restore(ctx context.Context, tenantID, id uuid.UUID, recordVersion int64) error {
+func (s *Store) Restore(ctx context.Context, tenantID, tenderID, id uuid.UUID, recordVersion int64) error {
 	return s.q(ctx, func(q *sqlcgen.Queries) error {
-		_, err := q.RestoreComplianceItem(ctx, sqlcgen.RestoreComplianceItemParams{TenantID: tenantID, ID: id, RecordVersion: recordVersion})
+		_, err := q.RestoreComplianceItem(ctx, sqlcgen.RestoreComplianceItemParams{TenantID: tenantID, TenderID: tenderID, ID: id, RecordVersion: recordVersion})
 		return err
 	})
 }

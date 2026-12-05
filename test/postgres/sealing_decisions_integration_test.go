@@ -269,6 +269,13 @@ func TestBidDecisionAtTheLimitReleasesItsKey(t *testing.T) {
 	assert.Equal(t, sealing.DecisionSealed, got.State)
 }
 
+func TestDecisionRefusesAnApprovalEntryNamingNoDepartment(t *testing.T) {
+	e := newDecisionEnv(t, `{"bid":[{"department_id":"not-a-department","role_level":"approver"}]}`)
+	_, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	assert.Equal(t, "PROFILE_UNRESOLVABLE", codeName(t, err), "an approval entry the service cannot read never seals a decision without its approver (§7.4.2 step 14)")
+	assert.Equal(t, "assessing", tenderState(t, e.tender))
+}
+
 func TestDecisionWithSlotsAwaitsApproval(t *testing.T) {
 	e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`)
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`, e.id.TenantID,

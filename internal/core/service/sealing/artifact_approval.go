@@ -31,22 +31,9 @@ import (
 )
 
 const (
-	resultApproval   = "artifact_approval"
-	defaultOutcome   = "approved"
-	approverLevel    = "approver"
-	metaTender       = "tender-id"
-	metaApprover     = "approver"
-	metaRoles        = "approver-roles"
-	metaDepartments  = "approver-departments"
-	metaTask         = "task-id"
-	metaAuthTime     = "auth-time"
-	metaSignature    = "signature-image-hash"
-	metaDepartment   = "department"
-	metaKeyVersion   = "key-version"
-	metaSealedHash   = "sealed-hash"
-	metaStoredHash   = "stored-hash"
-	metaSealedAt     = "sealed-at"
-	metaEmbeddedHash = "embedded-file-hash"
+	resultApproval = "artifact_approval"
+	defaultOutcome = "approved"
+	approverLevel  = "approver"
 )
 
 // ApproveInput is the request of the Deliverable approval (§5.2.4.2.5).

@@ -1,4 +1,4 @@
--- Queries of the commercial module (LLD section 4). 76 queries.
+-- Queries of the commercial module (LLD section 4).
 -- Row-level security supplies the tenant; every tenant-scoped query still filters by tenant_id.
 
 -- ---------- Vendor invitation history ----------
@@ -458,9 +458,7 @@ LIMIT sqlc.arg(page_size);
 
 -- name: ListComplianceItems :many
 -- The compliance matrix and the contract-review deviations. Withdrawn items are hidden unless include_withdrawn is true.
-SELECT id, from_contract_review, field_key, package_id, statement, position_result, handling, section_id, clarification_item_id,
-       recorded_by_subject_id, withdrawn_at, withdrawn_by_subject_id, protected, record_version, updated_at
-FROM compliance_item
+SELECT * FROM compliance_item
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
   AND (sqlc.arg(include_withdrawn)::boolean OR withdrawn_at IS NULL)
   AND (sqlc.narg(statement)::compliance_statement IS NULL OR statement = sqlc.narg(statement)::compliance_statement)
@@ -468,9 +466,6 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
   AND (sqlc.narg(cursor_id)::uuid IS NULL OR id > sqlc.narg(cursor_id)::uuid)
 ORDER BY id
 LIMIT sqlc.arg(page_size);
-
--- name: GetComplianceItem :one
-SELECT * FROM compliance_item WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 
 -- name: InsertComplianceItem :one
 INSERT INTO compliance_item (id, tenant_id, tender_id, from_contract_review, field_key, package_id, statement, position_result,
@@ -492,17 +487,20 @@ SET field_key = CASE WHEN sqlc.arg(set_field_key)::boolean THEN sqlc.narg(field_
     clarification_item_id = CASE WHEN sqlc.arg(set_clarification_item_id)::boolean THEN sqlc.narg(clarification_item_id)::uuid
                                  ELSE clarification_item_id END,
     protected = COALESCE(sqlc.narg(protected)::text, protected)
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND record_version = sqlc.arg(record_version) AND withdrawn_at IS NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(id) AND record_version = sqlc.arg(record_version)
+  AND withdrawn_at IS NULL
 RETURNING id, record_version;
 
 -- name: WithdrawComplianceItem :one
 UPDATE compliance_item SET withdrawn_at = sqlc.arg(withdrawn_at), withdrawn_by_subject_id = sqlc.arg(withdrawn_by_subject_id)
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND record_version = sqlc.arg(record_version) AND withdrawn_at IS NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(id) AND record_version = sqlc.arg(record_version)
+  AND withdrawn_at IS NULL
 RETURNING id, record_version;
 
 -- name: RestoreComplianceItem :one
 UPDATE compliance_item SET withdrawn_at = NULL, withdrawn_by_subject_id = NULL
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND record_version = sqlc.arg(record_version) AND withdrawn_at IS NOT NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(id) AND record_version = sqlc.arg(record_version)
+  AND withdrawn_at IS NOT NULL
 RETURNING id, record_version;
 
 -- ---------- Tender outcome ----------

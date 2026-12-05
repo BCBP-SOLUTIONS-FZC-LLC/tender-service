@@ -182,24 +182,6 @@ func (q *Queries) CountDecisionsWaitingOnMe(ctx context.Context, arg CountDecisi
 	return waiting, err
 }
 
-const countOpenDecisionApprovals = `-- name: CountOpenDecisionApprovals :one
-SELECT count(*) AS open_slots
-FROM decision_approval
-WHERE tenant_id = $1 AND decision_id = $2 AND approved_at IS NULL
-`
-
-type CountOpenDecisionApprovalsParams struct {
-	TenantID   uuid.UUID `db:"tenant_id"`
-	DecisionID uuid.UUID `db:"decision_id"`
-}
-
-func (q *Queries) CountOpenDecisionApprovals(ctx context.Context, arg CountOpenDecisionApprovalsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countOpenDecisionApprovals, arg.TenantID, arg.DecisionID)
-	var open_slots int64
-	err := row.Scan(&open_slots)
-	return open_slots, err
-}
-
 const countSealedRevisedOfferMakes = `-- name: CountSealedRevisedOfferMakes :one
 SELECT count(*) AS makes
 FROM decision_record
@@ -722,6 +704,7 @@ func (q *Queries) GetRenderedArtifactForDeliverable(ctx context.Context, arg Get
 }
 
 const getResponse = `-- name: GetResponse :one
+
 SELECT r.id, r.tenant_id, r.tender_id, r.kind, r.submission_id, r.document_version_id, r.received_at, r.recorded_by_subject_id, r.favourable, r.award_kind, r.awarded_on, r.contract_value, r.currency, r.reason_category, r.competitors, r.requested_valid_until, r.supersedes_response_id, r.protected, r.created_at, r.workflow_completion, EXISTS (SELECT 1 FROM counterparty_response c WHERE c.supersedes_response_id = r.id) AS superseded
 FROM counterparty_response r
 WHERE r.tenant_id = $1 AND r.id = $2
@@ -756,6 +739,7 @@ type GetResponseRow struct {
 	Superseded           bool            `db:"superseded"`
 }
 
+// ---------- Counterparty responses ----------
 func (q *Queries) GetResponse(ctx context.Context, arg GetResponseParams) (GetResponseRow, error) {
 	row := q.db.QueryRow(ctx, getResponse, arg.TenantID, arg.ID)
 	var i GetResponseRow
@@ -846,49 +830,8 @@ func (q *Queries) GetRiskProfileRef(ctx context.Context, arg GetRiskProfileRefPa
 	return i, err
 }
 
-const getSealedArtifactForDeliverable = `-- name: GetSealedArtifactForDeliverable :one
-SELECT id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash, sealed_object_key, sealed_hash, embedded_file_hash, approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, protected, record_version, created_at, updated_at FROM artifact
-WHERE tenant_id = $1 AND deliverable_id = $2 AND state = 'sealed'
-ORDER BY sealed_at DESC, id DESC
-LIMIT 1
-`
-
-type GetSealedArtifactForDeliverableParams struct {
-	TenantID      uuid.UUID `db:"tenant_id"`
-	DeliverableID uuid.UUID `db:"deliverable_id"`
-}
-
-// The latest sealed artifact of a Deliverable.
-func (q *Queries) GetSealedArtifactForDeliverable(ctx context.Context, arg GetSealedArtifactForDeliverableParams) (Artifact, error) {
-	row := q.db.QueryRow(ctx, getSealedArtifactForDeliverable, arg.TenantID, arg.DeliverableID)
-	var i Artifact
-	err := row.Scan(
-		&i.ID,
-		&i.TenantID,
-		&i.DeliverableID,
-		&i.RenderingTemplate,
-		&i.State,
-		&i.SourceVersions,
-		&i.RenderedObjectKey,
-		&i.RenderedHash,
-		&i.SealedObjectKey,
-		&i.SealedHash,
-		&i.EmbeddedFileHash,
-		&i.ApproverSubjectID,
-		&i.ApproverDepartmentID,
-		&i.SignatureImageHash,
-		&i.AuthTime,
-		&i.SealingKeyVersion,
-		&i.SealedAt,
-		&i.Protected,
-		&i.RecordVersion,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const getSubmission = `-- name: GetSubmission :one
+
 SELECT s.id, s.tenant_id, s.tender_id, s.kind, s.channel, s.sent_at, s.issued_by_subject_id, s.envelope, s.submission_group_id, s.revises_submission_id, s.corrects_submission_id, s.package_id, s.about_document_version_id, s.proof_document_version_id, s.included_artifact_ids, s.submission_package_id, s.submission_package_hash, s.sealed_object_key, s.sealed_hash, s.seal_key_version, s.sealed_at, s.source, s.created_at, EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id) AS corrected
 FROM submission_record s
 WHERE s.tenant_id = $1 AND s.id = $2
@@ -926,6 +869,7 @@ type GetSubmissionRow struct {
 	Corrected              bool              `db:"corrected"`
 }
 
+// ---------- Submissions ----------
 func (q *Queries) GetSubmission(ctx context.Context, arg GetSubmissionParams) (GetSubmissionRow, error) {
 	row := q.db.QueryRow(ctx, getSubmission, arg.TenantID, arg.ID)
 	var i GetSubmissionRow
@@ -1455,68 +1399,6 @@ func (q *Queries) ListArtifactsWithoutEntry(ctx context.Context, arg ListArtifac
 	return items, nil
 }
 
-const listAssessingTendersForRiskCheck = `-- name: ListAssessingTendersForRiskCheck :many
-SELECT t.tenant_id, t.id AS tender_id, t.client_id, k.id AS latest_kti_version_id,
-       rp.id AS latest_risk_profile_id, rp.kti_version_id AS risk_kti_version_id, rp.rule_version AS risk_rule_version,
-       rp.inputs AS risk_inputs
-FROM tender t
-JOIN LATERAL (SELECT id FROM kti_version k WHERE k.tenant_id = t.tenant_id AND k.tender_id = t.id ORDER BY version_no DESC LIMIT 1) k ON true
-LEFT JOIN LATERAL (SELECT id, kti_version_id, rule_version, inputs FROM risk_profile r
-                   WHERE r.tenant_id = t.tenant_id AND r.tender_id = t.id ORDER BY version_no DESC LIMIT 1) rp ON true
-WHERE t.state = 'assessing'
-  AND ($1::uuid IS NULL OR (t.tenant_id, t.id) > ($1::uuid, $2::uuid))
-ORDER BY t.tenant_id, t.id
-LIMIT $3
-`
-
-type ListAssessingTendersForRiskCheckParams struct {
-	CursorTenantID pgtype.UUID `db:"cursor_tenant_id"`
-	CursorTenderID pgtype.UUID `db:"cursor_tender_id"`
-	PageSize       int32       `db:"page_size"`
-}
-
-type ListAssessingTendersForRiskCheckRow struct {
-	TenantID            uuid.UUID       `db:"tenant_id"`
-	TenderID            uuid.UUID       `db:"tender_id"`
-	ClientID            pgtype.UUID     `db:"client_id"`
-	LatestKtiVersionID  uuid.UUID       `db:"latest_kti_version_id"`
-	LatestRiskProfileID uuid.UUID       `db:"latest_risk_profile_id"`
-	RiskKtiVersionID    uuid.UUID       `db:"risk_kti_version_id"`
-	RiskRuleVersion     string          `db:"risk_rule_version"`
-	RiskInputs          json.RawMessage `db:"risk_inputs"`
-}
-
-// The claim across tenants, run inside the job claim function. The risk reconciler: Assessing Tenders with their latest Key Tender Information version and
-// the inputs of their latest Risk Profile. The caller recomputes the input signature and inserts a version when it differs.
-func (q *Queries) ListAssessingTendersForRiskCheck(ctx context.Context, arg ListAssessingTendersForRiskCheckParams) ([]ListAssessingTendersForRiskCheckRow, error) {
-	rows, err := q.db.Query(ctx, listAssessingTendersForRiskCheck, arg.CursorTenantID, arg.CursorTenderID, arg.PageSize)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListAssessingTendersForRiskCheckRow{}
-	for rows.Next() {
-		var i ListAssessingTendersForRiskCheckRow
-		if err := rows.Scan(
-			&i.TenantID,
-			&i.TenderID,
-			&i.ClientID,
-			&i.LatestKtiVersionID,
-			&i.LatestRiskProfileID,
-			&i.RiskKtiVersionID,
-			&i.RiskRuleVersion,
-			&i.RiskInputs,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listCurrentMainOfferRecords = `-- name: ListCurrentMainOfferRecords :many
 SELECT s.id, s.envelope, s.submission_group_id, s.sent_at
 FROM submission_record s
@@ -1552,60 +1434,6 @@ func (q *Queries) ListCurrentMainOfferRecords(ctx context.Context, arg ListCurre
 			&i.Envelope,
 			&i.SubmissionGroupID,
 			&i.SentAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listDecisionApprovals = `-- name: ListDecisionApprovals :many
-SELECT id, decision_id, approver_role, department_id, role_level, approved_by_subject_id, approved_at, auth_time, warnings
-FROM decision_approval
-WHERE tenant_id = $1 AND decision_id = $2
-ORDER BY id
-`
-
-type ListDecisionApprovalsParams struct {
-	TenantID   uuid.UUID `db:"tenant_id"`
-	DecisionID uuid.UUID `db:"decision_id"`
-}
-
-type ListDecisionApprovalsRow struct {
-	ID                  uuid.UUID          `db:"id"`
-	DecisionID          uuid.UUID          `db:"decision_id"`
-	ApproverRole        pgtype.Text        `db:"approver_role"`
-	DepartmentID        pgtype.UUID        `db:"department_id"`
-	RoleLevel           pgtype.Text        `db:"role_level"`
-	ApprovedBySubjectID pgtype.UUID        `db:"approved_by_subject_id"`
-	ApprovedAt          pgtype.Timestamptz `db:"approved_at"`
-	AuthTime            pgtype.Timestamptz `db:"auth_time"`
-	Warnings            []string           `db:"warnings"`
-}
-
-func (q *Queries) ListDecisionApprovals(ctx context.Context, arg ListDecisionApprovalsParams) ([]ListDecisionApprovalsRow, error) {
-	rows, err := q.db.Query(ctx, listDecisionApprovals, arg.TenantID, arg.DecisionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListDecisionApprovalsRow{}
-	for rows.Next() {
-		var i ListDecisionApprovalsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.DecisionID,
-			&i.ApproverRole,
-			&i.DepartmentID,
-			&i.RoleLevel,
-			&i.ApprovedBySubjectID,
-			&i.ApprovedAt,
-			&i.AuthTime,
-			&i.Warnings,
 		); err != nil {
 			return nil, err
 		}
@@ -1696,7 +1524,7 @@ type ListDecisionsByTenderParams struct {
 	PageSize      int32              `db:"page_size"`
 }
 
-// Queries of the sealing module (LLD section 4). 56 queries.
+// Queries of the sealing module (LLD section 4).
 // Row-level security supplies the tenant; every tenant-scoped query still filters by tenant_id.
 // ---------- Decisions ----------
 // Decisions tab of a Tender, newest first.
@@ -1751,74 +1579,6 @@ func (q *Queries) ListDecisionsByTender(ctx context.Context, arg ListDecisionsBy
 			&i.RecordVersion,
 			&i.CreatedAt,
 			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listDecisionsPendingStepCompletion = `-- name: ListDecisionsPendingStepCompletion :many
-SELECT d.tenant_id, d.id, d.tender_id, d.kind, d.outcome, d.stage_id, d.step_key, d.accountable_subject_id, d.sealed_at
-FROM decision_record d
-WHERE d.state = 'sealed' AND d.step_completed_at IS NULL AND d.stage_id IS NOT NULL AND d.step_key IS NOT NULL
-  AND d.sealed_at <= $1::timestamptz
-  AND NOT EXISTS (SELECT 1 FROM terminal_failure f
-                  WHERE f.tenant_id = d.tenant_id AND f.operation = 'decision_step_completion' AND f.subject_id = d.id)
-  AND ($2::timestamptz IS NULL OR (d.sealed_at, d.id) > ($2::timestamptz, $3::uuid))
-ORDER BY d.sealed_at, d.id
-LIMIT $4
-`
-
-type ListDecisionsPendingStepCompletionParams struct {
-	NotAfter       time.Time          `db:"not_after"`
-	CursorSealedAt pgtype.Timestamptz `db:"cursor_sealed_at"`
-	CursorID       pgtype.UUID        `db:"cursor_id"`
-	PageSize       int32              `db:"page_size"`
-}
-
-type ListDecisionsPendingStepCompletionRow struct {
-	TenantID             uuid.UUID          `db:"tenant_id"`
-	ID                   uuid.UUID          `db:"id"`
-	TenderID             uuid.UUID          `db:"tender_id"`
-	Kind                 DecisionKind       `db:"kind"`
-	Outcome              string             `db:"outcome"`
-	StageID              pgtype.UUID        `db:"stage_id"`
-	StepKey              pgtype.Text        `db:"step_key"`
-	AccountableSubjectID uuid.UUID          `db:"accountable_subject_id"`
-	SealedAt             pgtype.Timestamptz `db:"sealed_at"`
-}
-
-// The claim of the decision step job, run inside the job claim function across tenants. A decision that already has a terminal-failure record is
-// skipped. A decision older than the retry window is reported as a terminal failure by the caller.
-func (q *Queries) ListDecisionsPendingStepCompletion(ctx context.Context, arg ListDecisionsPendingStepCompletionParams) ([]ListDecisionsPendingStepCompletionRow, error) {
-	rows, err := q.db.Query(ctx, listDecisionsPendingStepCompletion,
-		arg.NotAfter,
-		arg.CursorSealedAt,
-		arg.CursorID,
-		arg.PageSize,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListDecisionsPendingStepCompletionRow{}
-	for rows.Next() {
-		var i ListDecisionsPendingStepCompletionRow
-		if err := rows.Scan(
-			&i.TenantID,
-			&i.ID,
-			&i.TenderID,
-			&i.Kind,
-			&i.Outcome,
-			&i.StageID,
-			&i.StepKey,
-			&i.AccountableSubjectID,
-			&i.SealedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2128,100 +1888,6 @@ func (q *Queries) ListPurgedTenders(ctx context.Context, arg ListPurgedTendersPa
 	return items, nil
 }
 
-const listResponsesByTender = `-- name: ListResponsesByTender :many
-
-SELECT r.id, r.kind, r.submission_id, r.document_version_id, r.received_at, r.recorded_by_subject_id, r.favourable,
-       r.award_kind, r.awarded_on, r.contract_value, r.currency, r.reason_category, r.competitors, r.requested_valid_until,
-       r.supersedes_response_id, r.created_at,
-       EXISTS (SELECT 1 FROM counterparty_response c WHERE c.supersedes_response_id = r.id) AS superseded
-FROM counterparty_response r
-WHERE r.tenant_id = $1 AND r.tender_id = $2
-  AND ($3::response_kind IS NULL OR r.kind = $3::response_kind)
-  AND ($4::boolean OR NOT EXISTS (SELECT 1 FROM counterparty_response c WHERE c.supersedes_response_id = r.id))
-  AND ($5::timestamptz IS NULL
-       OR (r.received_at, r.id) < ($5::timestamptz, $6::uuid))
-ORDER BY r.received_at DESC, r.id DESC
-LIMIT $7
-`
-
-type ListResponsesByTenderParams struct {
-	TenantID          uuid.UUID          `db:"tenant_id"`
-	TenderID          uuid.UUID          `db:"tender_id"`
-	Kind              NullResponseKind   `db:"kind"`
-	IncludeSuperseded bool               `db:"include_superseded"`
-	CursorReceivedAt  pgtype.Timestamptz `db:"cursor_received_at"`
-	CursorID          pgtype.UUID        `db:"cursor_id"`
-	PageSize          int32              `db:"page_size"`
-}
-
-type ListResponsesByTenderRow struct {
-	ID                   uuid.UUID       `db:"id"`
-	Kind                 ResponseKind    `db:"kind"`
-	SubmissionID         pgtype.UUID     `db:"submission_id"`
-	DocumentVersionID    pgtype.UUID     `db:"document_version_id"`
-	ReceivedAt           time.Time       `db:"received_at"`
-	RecordedBySubjectID  uuid.UUID       `db:"recorded_by_subject_id"`
-	Favourable           pgtype.Bool     `db:"favourable"`
-	AwardKind            NullAwardKind   `db:"award_kind"`
-	AwardedOn            pgtype.Date     `db:"awarded_on"`
-	ContractValue        pgtype.Numeric  `db:"contract_value"`
-	Currency             pgtype.Text     `db:"currency"`
-	ReasonCategory       pgtype.Text     `db:"reason_category"`
-	Competitors          json.RawMessage `db:"competitors"`
-	RequestedValidUntil  pgtype.Date     `db:"requested_valid_until"`
-	SupersedesResponseID pgtype.UUID     `db:"supersedes_response_id"`
-	CreatedAt            time.Time       `db:"created_at"`
-	Superseded           bool            `db:"superseded"`
-}
-
-// ---------- Counterparty responses ----------
-// Responses newest received first. Superseded responses are hidden unless include_superseded is true.
-func (q *Queries) ListResponsesByTender(ctx context.Context, arg ListResponsesByTenderParams) ([]ListResponsesByTenderRow, error) {
-	rows, err := q.db.Query(ctx, listResponsesByTender,
-		arg.TenantID,
-		arg.TenderID,
-		arg.Kind,
-		arg.IncludeSuperseded,
-		arg.CursorReceivedAt,
-		arg.CursorID,
-		arg.PageSize,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListResponsesByTenderRow{}
-	for rows.Next() {
-		var i ListResponsesByTenderRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Kind,
-			&i.SubmissionID,
-			&i.DocumentVersionID,
-			&i.ReceivedAt,
-			&i.RecordedBySubjectID,
-			&i.Favourable,
-			&i.AwardKind,
-			&i.AwardedOn,
-			&i.ContractValue,
-			&i.Currency,
-			&i.ReasonCategory,
-			&i.Competitors,
-			&i.RequestedValidUntil,
-			&i.SupersedesResponseID,
-			&i.CreatedAt,
-			&i.Superseded,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listRiskProfileVersions = `-- name: ListRiskProfileVersions :many
 SELECT id, version_no, kti_version_id, rule_version, score, recommend_bid, created_at
 FROM risk_profile
@@ -2329,155 +1995,6 @@ func (q *Queries) ListSealedArtifactsForDurabilityCheck(ctx context.Context, arg
 			&i.SealedHash,
 			&i.State,
 			&i.SealedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listStaleApprovalAttempts = `-- name: ListStaleApprovalAttempts :many
-SELECT tenant_id, idempotency_key, result_type, result_id, lease_until
-FROM idempotency_key
-WHERE result_type IN ('artifact_approval', 'step_completion', 'step_deferral', 'access_grant', 'access_revoke', 'quarantine_retry')
-  AND response_status IS NULL AND lease_until IS NOT NULL
-  AND lease_until < $1::timestamptz
-  AND expires_at > now()
-ORDER BY lease_until
-LIMIT $2
-`
-
-type ListStaleApprovalAttemptsParams struct {
-	LeaseBefore time.Time `db:"lease_before"`
-	PageSize    int32     `db:"page_size"`
-}
-
-type ListStaleApprovalAttemptsRow struct {
-	TenantID       uuid.UUID          `db:"tenant_id"`
-	IdempotencyKey string             `db:"idempotency_key"`
-	ResultType     pgtype.Text        `db:"result_type"`
-	ResultID       pgtype.UUID        `db:"result_id"`
-	LeaseUntil     pgtype.Timestamptz `db:"lease_until"`
-}
-
-// The claim of the approval reconciler's stale-lease sweep, run inside the job claim function across tenants. The job then
-// repairs each row under the loop role `tender_loop` with the row's tenant set. A call-then-commit request inserts its
-// idempotency row first with a lease, its result type and the id of the row it acts on as result_id. A row whose lease
-// passed with no response status is a request that may have reached its peer and died before the database write.
-func (q *Queries) ListStaleApprovalAttempts(ctx context.Context, arg ListStaleApprovalAttemptsParams) ([]ListStaleApprovalAttemptsRow, error) {
-	rows, err := q.db.Query(ctx, listStaleApprovalAttempts, arg.LeaseBefore, arg.PageSize)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListStaleApprovalAttemptsRow{}
-	for rows.Next() {
-		var i ListStaleApprovalAttemptsRow
-		if err := rows.Scan(
-			&i.TenantID,
-			&i.IdempotencyKey,
-			&i.ResultType,
-			&i.ResultID,
-			&i.LeaseUntil,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listSubmissionsByTender = `-- name: ListSubmissionsByTender :many
-
-SELECT s.id, s.kind, s.channel, s.sent_at, s.issued_by_subject_id, s.envelope, s.submission_group_id, s.revises_submission_id,
-       s.corrects_submission_id, s.package_id, s.about_document_version_id, s.proof_document_version_id,
-       s.included_artifact_ids, s.sealed_hash, s.created_at,
-       EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id) AS corrected
-FROM submission_record s
-WHERE s.tenant_id = $1 AND s.tender_id = $2
-  AND ($3::submission_kind IS NULL OR s.kind = $3::submission_kind)
-  AND ($4::uuid IS NULL OR s.package_id = $4::uuid)
-  AND ($5::boolean OR NOT EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id))
-  AND ($6::timestamptz IS NULL
-       OR (s.sent_at, s.id) < ($6::timestamptz, $7::uuid))
-ORDER BY s.sent_at DESC, s.id DESC
-LIMIT $8
-`
-
-type ListSubmissionsByTenderParams struct {
-	TenantID         uuid.UUID          `db:"tenant_id"`
-	TenderID         uuid.UUID          `db:"tender_id"`
-	Kind             NullSubmissionKind `db:"kind"`
-	PackageID        pgtype.UUID        `db:"package_id"`
-	IncludeCorrected bool               `db:"include_corrected"`
-	CursorSentAt     pgtype.Timestamptz `db:"cursor_sent_at"`
-	CursorID         pgtype.UUID        `db:"cursor_id"`
-	PageSize         int32              `db:"page_size"`
-}
-
-type ListSubmissionsByTenderRow struct {
-	ID                     uuid.UUID         `db:"id"`
-	Kind                   SubmissionKind    `db:"kind"`
-	Channel                SubmissionChannel `db:"channel"`
-	SentAt                 time.Time         `db:"sent_at"`
-	IssuedBySubjectID      uuid.UUID         `db:"issued_by_subject_id"`
-	Envelope               pgtype.Text       `db:"envelope"`
-	SubmissionGroupID      pgtype.UUID       `db:"submission_group_id"`
-	RevisesSubmissionID    pgtype.UUID       `db:"revises_submission_id"`
-	CorrectsSubmissionID   pgtype.UUID       `db:"corrects_submission_id"`
-	PackageID              pgtype.UUID       `db:"package_id"`
-	AboutDocumentVersionID pgtype.UUID       `db:"about_document_version_id"`
-	ProofDocumentVersionID pgtype.UUID       `db:"proof_document_version_id"`
-	IncludedArtifactIds    []uuid.UUID       `db:"included_artifact_ids"`
-	SealedHash             string            `db:"sealed_hash"`
-	CreatedAt              time.Time         `db:"created_at"`
-	Corrected              bool              `db:"corrected"`
-}
-
-// ---------- Submissions ----------
-// The Tender's Submission records, newest sent first. Corrected records are hidden unless include_corrected is true.
-func (q *Queries) ListSubmissionsByTender(ctx context.Context, arg ListSubmissionsByTenderParams) ([]ListSubmissionsByTenderRow, error) {
-	rows, err := q.db.Query(ctx, listSubmissionsByTender,
-		arg.TenantID,
-		arg.TenderID,
-		arg.Kind,
-		arg.PackageID,
-		arg.IncludeCorrected,
-		arg.CursorSentAt,
-		arg.CursorID,
-		arg.PageSize,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListSubmissionsByTenderRow{}
-	for rows.Next() {
-		var i ListSubmissionsByTenderRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Kind,
-			&i.Channel,
-			&i.SentAt,
-			&i.IssuedBySubjectID,
-			&i.Envelope,
-			&i.SubmissionGroupID,
-			&i.RevisesSubmissionID,
-			&i.CorrectsSubmissionID,
-			&i.PackageID,
-			&i.AboutDocumentVersionID,
-			&i.ProofDocumentVersionID,
-			&i.IncludedArtifactIds,
-			&i.SealedHash,
-			&i.CreatedAt,
-			&i.Corrected,
 		); err != nil {
 			return nil, err
 		}
@@ -2606,29 +2123,6 @@ type RedactDecisionRationaleParams struct {
 func (q *Queries) RedactDecisionRationale(ctx context.Context, arg RedactDecisionRationaleParams) error {
 	_, err := q.db.Exec(ctx, redactDecisionRationale, arg.RedactionMarker, arg.TenantID, arg.ID)
 	return err
-}
-
-const resolveCurrentSubmission = `-- name: ResolveCurrentSubmission :one
-WITH RECURSIVE line AS (
-  SELECT s0.id, 0 AS depth FROM submission_record s0 WHERE s0.tenant_id = $1 AND s0.id = $2
-  UNION ALL
-  SELECT c.id, line.depth + 1
-  FROM line JOIN submission_record c ON c.tenant_id = $1 AND c.corrects_submission_id = line.id
-)
-SELECT id FROM line ORDER BY depth DESC LIMIT 1
-`
-
-type ResolveCurrentSubmissionParams struct {
-	TenantID uuid.UUID `db:"tenant_id"`
-	ID       uuid.UUID `db:"id"`
-}
-
-// Follows the correction line from any record to the current one: the record that no later record corrects.
-func (q *Queries) ResolveCurrentSubmission(ctx context.Context, arg ResolveCurrentSubmissionParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, resolveCurrentSubmission, arg.TenantID, arg.ID)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
 }
 
 const sealArtifact = `-- name: SealArtifact :one

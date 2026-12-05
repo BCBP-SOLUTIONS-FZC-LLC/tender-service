@@ -129,14 +129,26 @@ func (s *Decisions) stepRefused(ctx context.Context, who identity.Identity, d se
 	switch e.Code {
 	case "INVALID_TASK_STATE", "TASK_NOT_FOUND", "NOT_ASSIGNEE":
 		back, err := s.d.Steps.Task(ctx, who, task.ID)
-		if err == nil && back.CompletedBy(d.AccountableID) {
+		if err != nil {
+			if isTaskGone(err) {
+				return s.stepFailed(ctx, d, e.Code)
+			}
+			return stepPending
+		}
+		if back.CompletedBy(d.AccountableID) {
 			return s.stepDone(ctx, d)
 		}
-		if e.Code != "NOT_ASSIGNEE" || (err == nil && back.Status == "COMPLETED") {
+		if e.Code != "NOT_ASSIGNEE" || back.Status == "COMPLETED" {
 			return s.stepFailed(ctx, d, e.Code)
 		}
 	}
 	return stepPending
+}
+
+// isTaskGone reports the engine's answer that a task no longer exists.
+func isTaskGone(err error) bool {
+	var e *portlc.EngineError
+	return errors.As(err, &e) && e.Code == "TASK_NOT_FOUND"
 }
 
 // stepFailed writes the terminal-failure record that stops the retries of the decision's step completion.
