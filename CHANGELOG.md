@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- An inbound event whose payload cannot be processed is dead-lettered with `DLQReason` `schema_violation`, the name the LLD gives, instead of `unreadable_payload` (LLD §6.3.2 step 2).
 - The Tender list and the terminal-failure list read at most three rounds when restricted rows the caller cannot see leave a short page, and a page cut short names the last row examined as its next cursor (LLD §7.1.3 steps 3 and 4).
 - A restriction republish locks and announces the restricted Tenders in batches of 200, each batch in its own transaction, so no transaction holds more than 200 Tender locks (LLD §5.2.1.12.5).
 - The application and loop database roles can no longer update `last_seq` or `last_hash` of `chain_head`; only the chain trigger and the purge role advance a head (LLD §3.9, §3.2).

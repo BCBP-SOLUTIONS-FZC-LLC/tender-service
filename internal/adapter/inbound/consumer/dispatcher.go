@@ -32,7 +32,7 @@ const futureLimit = 300 * time.Second
 const (
 	ReasonInvalidEnvelope = "invalid_envelope"
 	ReasonFutureTime      = "future_time_clamp"
-	ReasonUnreadable      = "unreadable_payload"
+	ReasonSchemaViolation = "schema_violation"
 )
 
 // ErrPoison marks a payload no redelivery can process; the dispatcher dead-letters it.
@@ -153,7 +153,7 @@ func (d *Dispatcher) Handle(ctx context.Context, env events.Envelope[json.RawMes
 // failed dead-letters a poison payload and returns any other error for redelivery.
 func (d *Dispatcher) failed(ctx context.Context, env events.Envelope[json.RawMessage], err error) error {
 	if errors.Is(err, ErrPoison) {
-		return d.deadLetter(ctx, env, ReasonUnreadable)
+		return d.deadLetter(ctx, env, ReasonSchemaViolation)
 	}
 	return err
 }
