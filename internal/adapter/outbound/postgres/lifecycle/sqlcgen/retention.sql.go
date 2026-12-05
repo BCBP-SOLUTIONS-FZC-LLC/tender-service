@@ -433,6 +433,24 @@ func (q *Queries) PurgeHandoverRows(ctx context.Context, arg PurgeHandoverRowsPa
 	return result.RowsAffected(), nil
 }
 
+const purgeIntegrityCheckRows = `-- name: PurgeIntegrityCheckRows :execrows
+DELETE FROM integrity_check WHERE integrity_check.tenant_id = $1 AND integrity_check.chain_key = $2
+`
+
+type PurgeIntegrityCheckRowsParams struct {
+	TenantID uuid.UUID   `db:"tenant_id"`
+	TenderID pgtype.UUID `db:"tender_id"`
+}
+
+// The verification rows of the Tender's chain, a broken one included (§19.1).
+func (q *Queries) PurgeIntegrityCheckRows(ctx context.Context, arg PurgeIntegrityCheckRowsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeIntegrityCheckRows, arg.TenantID, arg.TenderID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const purgeInvitationRows = `-- name: PurgeInvitationRows :execrows
 DELETE FROM invitation WHERE invitation.tenant_id = $1 AND invitation.package_id IN (SELECT package.id FROM package WHERE package.tenant_id = $1 AND package.tender_id = $2)
 `
