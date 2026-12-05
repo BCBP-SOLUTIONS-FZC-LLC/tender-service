@@ -58,9 +58,10 @@ func stages(pool *pgcommon.Pool, lcStore *pglc.Store, m port.Metrics) *svcauth.S
 func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, m port.Metrics, log port.Logger) moduleHandlers {
 	lcStore := pglc.NewStore(pool)
 	trigger := svclc.NewExtractionTrigger(lcStore, extraction.Entitlements(cfg, cache), cfg.Rules.ExtractionCoalesceWindow)
-	ingest := svcdoc.NewIngestEvents(svclc.NewLockGate(lcStore), pgdoc.NewStore(pool), pgevidence.NewLog().WithMetrics(m),
-		postgres.NewOutbox(), trigger, m, log)
 	gen, acl := cfg.Peers["LLM_GENERATION"], cfg.Peers["TENDER_ACL"]
+	grants := tenderacl.New(peer.New("tender_acl", acl.BaseURL, nil), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE"))
+	ingest := svcdoc.NewIngestEvents(postgres.NewTransactor(pool), svclc.NewLockGate(lcStore), pgdoc.NewStore(pool), grants,
+		pgevidence.NewLog().WithMetrics(m), postgres.NewOutbox(), trigger, m, log)
 	completions := svcdoc.NewCompletions(svcdoc.CompletionDeps{
 		Tx: postgres.NewTransactor(pool), Tenders: svclc.NewLockGate(lcStore), Dates: svclc.NewDates(lcStore, postgres.NewOutbox()),
 		Keys:     pgdoc.NewStore(pool),
@@ -70,8 +71,7 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 	})
 	workflow := svclc.NewWorkflowEvents(lcStore, lcStore, pgevidence.NewLog().WithMetrics(m), m, log).
 		WithDeliverables(stages(pool, lcStore, m))
-	wfChecks, memberChecks := consumer.GrantCheckHandlers(svclc.NewGrantChecks(postgres.NewTransactor(pool), lcStore,
-		tenderacl.New(peer.New("tender_acl", acl.BaseURL, nil), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE")),
+	wfChecks, memberChecks := consumer.GrantCheckHandlers(svclc.NewGrantChecks(postgres.NewTransactor(pool), lcStore, grants,
 		engine.Client(cfg), postgres.NewOutbox()))
 	authStore := pgauth.NewStore(pool)
 	authoring := svcauth.New(svcauth.Deps{

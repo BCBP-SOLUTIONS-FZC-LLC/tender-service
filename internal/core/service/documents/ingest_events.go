@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -21,8 +22,10 @@ const ingestConsumer = "llm_document"
 // the inbox transaction. An event for a missing or purged version, or a move the table refuses, changes
 // nothing and returns no error, because a redelivery cannot make it apply.
 type IngestEvents struct {
+	tx         port.Transactor
 	tenders    portlc.TenderAccess
 	store      portdoc.IngestStore
+	grants     portlc.GrantAdmin
 	evidence   port.EvidenceLog
 	outbox     port.Outbox
 	extraction portlc.ExtractionTrigger
@@ -31,10 +34,52 @@ type IngestEvents struct {
 	now        func() time.Time
 }
 
-func NewIngestEvents(tenders portlc.TenderAccess, store portdoc.IngestStore, log port.EvidenceLog, out port.Outbox,
-	extraction portlc.ExtractionTrigger, m port.Metrics, logger port.Logger,
+func NewIngestEvents(tx port.Transactor, tenders portlc.TenderAccess, store portdoc.IngestStore, grants portlc.GrantAdmin,
+	log port.EvidenceLog, out port.Outbox, extraction portlc.ExtractionTrigger, m port.Metrics, logger port.Logger,
 ) *IngestEvents {
-	return &IngestEvents{tenders: tenders, store: store, evidence: log, outbox: out, extraction: extraction, metrics: m, log: logger, now: time.Now}
+	return &IngestEvents{tx: tx, tenders: tenders, store: store, grants: grants, evidence: log, outbox: out, extraction: extraction,
+		metrics: m, log: logger, now: time.Now}
+}
+
+// grantPage is the page size of the grant list read for a restricted Tender's audience.
+const grantPage = 500
+
+// Audience lists the users who hold a grant of at least view level on the restricted Tender of a version, for the
+// events that name recipients. It reads the Tender and the grant list before the inbox transaction, because the list
+// is a peer call (§7.2.12 step 5, §6.2.2.7). A version of an ordinary Tender, or of none, has no audience here.
+func (s *IngestEvents) Audience(ctx context.Context, tenantID, versionID uuid.UUID) ([]uuid.UUID, error) {
+	var t lifecycle.Tender
+	found := false
+	if err := s.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		v, err := s.store.Get(ctx, tenantID, versionID)
+		if errors.Is(err, documents.ErrNotFound) || (err == nil && v.TenderID == nil) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		t, err = s.tenders.Lock(ctx, tenantID, *v.TenderID)
+		found = err == nil
+		return err
+	}); err != nil || !found || !t.Restricted {
+		return nil, err
+	}
+	var users []uuid.UUID
+	now := s.now()
+	for offset := 0; ; offset += grantPage {
+		page, more, err := s.grants.Grants(ctx, tenantID, t.ID, grantPage, offset)
+		if err != nil {
+			return nil, err
+		}
+		for _, g := range page {
+			if (access.Grant{Level: g.Level, ExpiresAt: g.ExpiresAt}).Allows(access.LevelView, now) {
+				users = append(users, g.UserID)
+			}
+		}
+		if !more {
+			return users, nil
+		}
+	}
 }
 
 // Received stores ingestion's collection on the Tender once (§7.2.12 step 2).
@@ -80,7 +125,7 @@ func (s *IngestEvents) Proposed(ctx context.Context, tenantID, versionID uuid.UU
 
 // Indexed moves the version to Indexed, records the role number ingestion indexed, and asks for an extraction
 // on a live Tender (§7.2.12 step 3).
-func (s *IngestEvents) Indexed(ctx context.Context, tenantID, versionID uuid.UUID, roleVersion int, allowExtraction bool) error {
+func (s *IngestEvents) Indexed(ctx context.Context, tenantID, versionID uuid.UUID, roleVersion int, allowExtraction bool, audience []uuid.UUID) error {
 	t, v, ok, err := s.move(ctx, tenantID, versionID, "DocumentIndexed", portdoc.IngestMove{To: documents.IngestIndexed})
 	if err != nil || !ok {
 		return err
@@ -90,7 +135,7 @@ func (s *IngestEvents) Indexed(ctx context.Context, tenantID, versionID uuid.UUI
 			return err
 		}
 	}
-	if err := s.announce(ctx, t, documents.EventDocumentIndexed, map[string]any{
+	if err := s.announce(ctx, t, audience, documents.EventDocumentIndexed, map[string]any{
 		"tender_id": t.ID, "document_id": v.DocumentID, "document_version_id": v.ID,
 	}); err != nil {
 		return err
@@ -102,7 +147,7 @@ func (s *IngestEvents) Indexed(ctx context.Context, tenantID, versionID uuid.UUI
 }
 
 // Quarantined moves the version to Quarantined with the reason, the stage and the failure count (§7.2.12 step 4).
-func (s *IngestEvents) Quarantined(ctx context.Context, tenantID, versionID uuid.UUID, reason, stage *string, failures int) error {
+func (s *IngestEvents) Quarantined(ctx context.Context, tenantID, versionID uuid.UUID, reason, stage *string, failures int, audience []uuid.UUID) error {
 	t, v, ok, err := s.move(ctx, tenantID, versionID, "DocumentQuarantined", portdoc.IngestMove{
 		To: documents.IngestQuarantined, Reason: reason, Stage: stage, Failures: &failures,
 	})
@@ -118,7 +163,7 @@ func (s *IngestEvents) Quarantined(ctx context.Context, tenantID, versionID uuid
 	if stage != nil {
 		payload["stage"] = *stage
 	}
-	return s.announce(ctx, t, documents.EventDocumentQuarantined, payload)
+	return s.announce(ctx, t, audience, documents.EventDocumentQuarantined, payload)
 }
 
 // Purged records that ingestion removed a purged version's derived data; no row changes (§6.2.2.13).
@@ -182,15 +227,26 @@ func (s *IngestEvents) version(ctx context.Context, tenantID, versionID uuid.UUI
 	return v, v.PurgedAt == nil, nil
 }
 
-// announce enqueues an event with the Tender's working departments as recipients (§6.2.2).
-func (s *IngestEvents) announce(ctx context.Context, t lifecycle.Tender, eventType string, payload map[string]any) error {
-	working, err := s.tenders.WorkingDepartments(ctx, t.TenantID, t.ID)
-	if err != nil {
-		return err
-	}
-	recipients := make([]map[string]any, len(working))
-	for i, d := range working {
-		recipients[i] = map[string]any{"kind": "department", "id": d}
+// announce enqueues an event for the people who may see the Tender: the business-development owner and the working
+// departments of an ordinary Tender, and on a restricted Tender only the audience read before the transaction. A Tender
+// restricted since that read has an empty audience, so it names no one (§6.2.2.7, §6.2.2.8).
+func (s *IngestEvents) announce(ctx context.Context, t lifecycle.Tender, audience []uuid.UUID, eventType string, payload map[string]any) error {
+	recipients := []map[string]any{}
+	if t.Restricted {
+		for _, u := range audience {
+			recipients = append(recipients, map[string]any{"kind": "user", "id": u})
+		}
+	} else {
+		working, err := s.tenders.WorkingDepartments(ctx, t.TenantID, t.ID)
+		if err != nil {
+			return err
+		}
+		for _, d := range working {
+			recipients = append(recipients, map[string]any{"kind": "department", "id": d})
+		}
+		if t.BDOwnerUserID != nil {
+			recipients = append(recipients, map[string]any{"kind": "user", "id": *t.BDOwnerUserID})
+		}
 	}
 	payload["recipients"] = recipients
 	return s.outbox.Enqueue(ctx, port.Event{Type: eventType, TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(), Payload: payload})

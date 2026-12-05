@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- `TenderDocumentIndexed` and `TenderDocumentQuarantined` on a restricted Tender name only the users holding a live grant, read from the Tender ACL Service before the transaction, and no department; on an ordinary Tender they also name the business-development owner (LLD §6.2.2.7, §6.2.2.8, §7.2.12 step 5).
 - A repeated `Idempotency-Key` of a document record, move, purge or quarantine retry replays its first answer before the closed, purged and quarantine checks run, so a replay after the Tender closes or the version changes answers the first result (LLD §10.3 rule 4).
 - A quarantine retry whose version an ingestion event moved out of quarantine meanwhile answers `200` with the version, with no evidence entry, instead of an unmapped error that left the idempotency row unfinished (LLD §7.2.12 step 3).
 - The upload-URL routes apply the upload-URL limiter per user and per tenant (`RATE_LIMIT_UPLOAD_URL_PER_USER` and `_PER_TENANT`) and answer `429 RATE_LIMITED` when it refuses (LLD §7.2.1 step 4, §14.5).

@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/json"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
@@ -23,7 +24,9 @@ import (
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
@@ -44,25 +47,37 @@ func ingestOf(t *testing.T, id uuid.UUID) ingestRow {
 	return r
 }
 
-func TestIngestionEvents(t *testing.T) {
-	e := newVersionsEnv(t)
-	ctx := context.Background()
+func ingestEvents(t *testing.T, acl portlc.GrantAdmin) *svcdoc.IngestEvents {
+	t.Helper()
 	pool := tenantPool(t, postgres.RoleLoop)
 	lc := pglc.NewStore(pool)
 	trigger := svclc.NewExtractionTrigger(lc, &fixedEntitlements{state: "active"}, 5*time.Minute)
-	svc := svcdoc.NewIngestEvents(svclc.NewLockGate(lc), pgdoc.NewStore(pool), pgevidence.NewLog(), postgres.NewOutbox(), trigger,
-		&unknownTypes{}, nopLog{})
-	inbox, err := postgres.NewInbox(pool, "llm_document")
+	return svcdoc.NewIngestEvents(postgres.NewTransactor(pool), svclc.NewLockGate(lc), pgdoc.NewStore(pool), acl, pgevidence.NewLog(),
+		postgres.NewOutbox(), trigger, &unknownTypes{}, nopLog{})
+}
+
+// ingestSender builds the llm_document consumer over the real services and a fake grant list, and returns a function
+// that delivers one event to it.
+func ingestSender(t *testing.T, e *versionsEnv, acl portlc.GrantAdmin) func(eventType string, data map[string]any) {
+	t.Helper()
+	svc := ingestEvents(t, acl)
+	inbox, err := postgres.NewInbox(tenantPool(t, postgres.RoleLoop), "llm_document")
 	require.NoError(t, err)
 	cache := mocks.NewMockCache(gomock.NewController(t))
 	d := consumer.NewDispatcher(consumer.Queue{Name: "llm-document-tender-q", Consumer: "llm_document", Handlers: consumer.IngestHandlers(svc)},
 		inbox, cache, &mock.DLQPublisher{}, &unknownTypes{}, nopLog{})
 	c := &mock.Consumer{}
 	c.SetHandler(d.Handle)
-	send := func(eventType string, data map[string]any) {
+	return func(eventType string, data map[string]any) {
 		t.Helper()
 		require.NoError(t, c.Inject(envelope(e.id.TenantID.String(), eventType, data)))
 	}
+}
+
+func TestIngestionEvents(t *testing.T) {
+	e := newVersionsEnv(t)
+	ctx := context.Background()
+	send := ingestSender(t, e, &fakeACL{grants: map[uuid.UUID]lifecycle.AccessGrant{}})
 
 	tid := e.tender(t)
 	slots, err := e.docs.UploadURLs(e.ctx, e.id, tid, []documents.Upload{upload("boq.xlsx", []byte("quantities"))}, false)
@@ -115,6 +130,91 @@ func TestIngestionEvents(t *testing.T) {
 	assert.NotEmpty(t, recipients)
 }
 
+// recipientsOf reads the recipients of the first event of the type on the Tender as "kind:id" strings.
+func recipientsOf(t *testing.T, tender uuid.UUID, eventType string) []string {
+	t.Helper()
+	var raw []byte
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload->'data'->'recipients' FROM outbox_events
+		WHERE ordering_key = $1 AND event_type = $2 ORDER BY ordering_seq LIMIT 1`, tender.String(), eventType).Scan(&raw))
+	var entries []struct{ Kind, ID string }
+	require.NoError(t, json.Unmarshal(raw, &entries))
+	out := []string{}
+	for _, r := range entries {
+		out = append(out, r.Kind+":"+r.ID)
+	}
+	return out
+}
+
+// workingDepartment makes a department work on the Tender through a Deliverable it owns.
+func workingDepartment(t *testing.T, tenant, tender uuid.UUID) uuid.UUID {
+	t.Helper()
+	department := uuid.New()
+	stage := insertStage(t, tenant, tender, "bid_preparation", false)
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, deliverable_key, title,
+		profile_version, eligibility, native_file, owning_department_id) VALUES ($1, $2, $3, $4, 'bond', 'Bid bond', 'v7', 'not_generatable', true, $5)`,
+		uuid.New(), tenant, tender, stage, department)
+	require.NoError(t, err)
+	return department
+}
+
+func TestIngestionEventsOnARestrictedTenderNameOnlyGrantHolders(t *testing.T) {
+	e := newVersionsEnv(t)
+	holder, viewer, expired, none := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	past := time.Now().Add(-time.Hour)
+	acl := &fakeACL{grants: map[uuid.UUID]lifecycle.AccessGrant{
+		holder:  {UserID: holder, Level: access.LevelEdit},
+		viewer:  {UserID: viewer, Level: access.LevelView},
+		expired: {UserID: expired, Level: access.LevelEdit, ExpiresAt: &past},
+		none:    {UserID: none, Level: access.LevelNone},
+	}}
+	send := ingestSender(t, e, acl)
+	tid := e.tender(t)
+	workingDepartment(t, e.id.TenantID, tid)
+	v := e.record(t, tid, "boq.xlsx", []byte("quantities"))
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, tid)
+	require.NoError(t, err)
+
+	send("DocumentQuarantined", map[string]any{"document_version_id": v.ID, "reason": "parse_failed", "stage": "parsing", "failure_count": 1})
+	send("DocumentIndexed", map[string]any{"document_version_id": v.ID, "role_version": 1})
+
+	want := []string{"user:" + holder.String(), "user:" + viewer.String()}
+	assert.ElementsMatch(t, want, recipientsOf(t, tid, "TenderDocumentQuarantined"), "a restricted Tender names the users with a live grant, no department (§6.2.2.7)")
+	assert.ElementsMatch(t, want, recipientsOf(t, tid, "TenderDocumentIndexed"), "§6.2.2.8")
+}
+
+func TestIngestionEventOnATenderRestrictedSinceTheAudienceWasReadNamesNoOne(t *testing.T) {
+	e := newVersionsEnv(t)
+	svc := ingestEvents(t, lifecyclemocks.NewMockGrantAdmin(gomock.NewController(t)))
+	tid := e.tender(t)
+	workingDepartment(t, e.id.TenantID, tid)
+	v := e.record(t, tid, "boq.xlsx", []byte("quantities"))
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, tid)
+	require.NoError(t, err)
+
+	tx := postgres.NewTransactor(tenantPool(t, postgres.RoleLoop))
+	require.NoError(t, tx.RunInTenantTx(context.Background(), e.id.TenantID, func(ctx context.Context) error {
+		return svc.Indexed(ctx, e.id.TenantID, v.ID, 1, false, nil)
+	}))
+	assert.Empty(t, recipientsOf(t, tid, "TenderDocumentIndexed"), "an audience read before the restriction names no one on the restricted Tender")
+}
+
+func TestIngestionEventsOnAnOrdinaryTenderNameTheOwnerAndTheWorkingDepartments(t *testing.T) {
+	e := newVersionsEnv(t)
+	send := ingestSender(t, e, lifecyclemocks.NewMockGrantAdmin(gomock.NewController(t)))
+	tid := e.tender(t)
+	owner := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET bd_owner_user_id = $2 WHERE id = $1`, tid, owner)
+	require.NoError(t, err)
+	department := workingDepartment(t, e.id.TenantID, tid)
+	v := e.record(t, tid, "boq.xlsx", []byte("quantities"))
+
+	send("DocumentIndexed", map[string]any{"document_version_id": v.ID, "role_version": 1})
+
+	got := recipientsOf(t, tid, "TenderDocumentIndexed")
+	assert.Contains(t, got, "user:"+owner.String(), "the business-development owner is named")
+	assert.Contains(t, got, "department:"+department.String(), "and the working departments; the grant list mock fails the test if it is read")
+}
+
 func filter(all []string, keep ...string) []string {
 	var out []string
 	for _, s := range all {
@@ -134,9 +234,13 @@ func TestIngestionEventsFailWholeOnAnyDependencyFailure(t *testing.T) {
 	lc := pglc.NewStore(pool)
 	tx := postgres.NewTransactor(pool)
 	c := f.ctrl
+	holder := uuid.New()
+	acl := &fakeACL{grants: map[uuid.UUID]lifecycle.AccessGrant{holder: {UserID: holder, Level: access.LevelView}}}
 	svc := svcdoc.NewIngestEvents(
+		faulty[port.Transactor](f, "Tx", mocks.NewMockTransactor(c), port.Transactor(tx)),
 		faulty[portlc.TenderAccess](f, "Tenders", lifecyclemocks.NewMockTenderAccess(c), svclc.NewLockGate(lc)),
 		faulty[portdoc.IngestStore](f, "Store", documentsmocks.NewMockIngestStore(c), portdoc.IngestStore(pgdoc.NewStore(pool))),
+		faulty[portlc.GrantAdmin](f, "Grants", lifecyclemocks.NewMockGrantAdmin(c), portlc.GrantAdmin(acl)),
 		faulty[port.EvidenceLog](f, "Evidence", mocks.NewMockEvidenceLog(c), pgevidence.NewLog()),
 		faulty[port.Outbox](f, "Outbox", mocks.NewMockOutbox(c), postgres.NewOutbox()),
 		faulty[portlc.ExtractionTrigger](f, "Extractions", lifecyclemocks.NewMockExtractionTrigger(c), portlc.ExtractionTrigger(allowingExtractions{})),
@@ -166,7 +270,7 @@ func TestIngestionEventsFailWholeOnAnyDependencyFailure(t *testing.T) {
 		assert.Contains(t, failed, call)
 	}
 	failed = failEveryDependency(t, f, e.id.TenantID, func(int) error {
-		return inTx(func(ctx context.Context) error { return svc.Indexed(ctx, e.id.TenantID, v.ID, 3, true) })
+		return inTx(func(ctx context.Context) error { return svc.Indexed(ctx, e.id.TenantID, v.ID, 3, true, nil) })
 	})
 	for _, call := range []string{"Store.IngestMoveAllowed", "Store.MoveIngest", "Evidence.Append", "Store.RaiseRoleReindexed", "Tenders.WorkingDepartments",
 		"Outbox.Enqueue", "Extractions.Ask"} {
@@ -174,11 +278,61 @@ func TestIngestionEventsFailWholeOnAnyDependencyFailure(t *testing.T) {
 	}
 	reason, stage := "parse_failed", "parsing"
 	failed = failEveryDependency(t, f, e.id.TenantID, func(int) error {
-		return inTx(func(ctx context.Context) error { return svc.Quarantined(ctx, e.id.TenantID, v.ID, &reason, &stage, 2) })
+		return inTx(func(ctx context.Context) error {
+			return svc.Quarantined(ctx, e.id.TenantID, v.ID, &reason, &stage, 2, nil)
+		})
 	})
 	assert.Contains(t, failed, "Store.MoveIngest")
 	r := ingestOf(t, v.ID)
 	assert.Equal(t, "quarantined", r.State, "the runs no failure reached moved the version through each state")
 	assert.Equal(t, 3, r.Reindexed)
 	assert.True(t, svc.AllowExtraction(context.Background(), e.id.TenantID))
+
+	restricted := e.tender(t)
+	rv := e.record(t, restricted, "site.pdf", []byte("site plan"))
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, restricted)
+	require.NoError(t, err)
+	failed = failEveryDependency(t, f, e.id.TenantID, func(int) error {
+		users, err := svc.Audience(context.Background(), e.id.TenantID, rv.ID)
+		if err == nil {
+			assert.Equal(t, []uuid.UUID{holder}, users)
+		}
+		return err
+	})
+	for _, call := range []string{"Tx.RunInTenantTx", "Tenders.Lock", "Grants.Grants"} {
+		assert.Contains(t, failed, call)
+	}
+}
+
+// pagedACL answers a grant list one grant per page and records the offsets it was asked for.
+type pagedACL struct {
+	fakeACL
+	pages   [][]lifecycle.AccessGrant
+	offsets []int
+}
+
+func (p *pagedACL) Grants(_ context.Context, _, _ uuid.UUID, _, offset int) ([]lifecycle.AccessGrant, bool, error) {
+	p.offsets = append(p.offsets, offset)
+	i := len(p.offsets) - 1
+	return p.pages[i], i < len(p.pages)-1, nil
+}
+
+func TestAudienceReadsEveryPageOfTheGrantList(t *testing.T) {
+	e := newVersionsEnv(t)
+	first, second := uuid.New(), uuid.New()
+	acl := &pagedACL{pages: [][]lifecycle.AccessGrant{{{UserID: first, Level: access.LevelView}}, {{UserID: second, Level: access.LevelEdit}}}}
+	svc := ingestEvents(t, acl)
+	tid := e.tender(t)
+	v := e.record(t, tid, "site.pdf", []byte("site plan"))
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, tid)
+	require.NoError(t, err)
+
+	users, err := svc.Audience(context.Background(), e.id.TenantID, v.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{first, second}, users)
+	assert.Equal(t, []int{0, 500}, acl.offsets, "the next page starts after the page size")
+
+	users, err = svc.Audience(context.Background(), e.id.TenantID, uuid.New())
+	require.NoError(t, err, "an event for an unknown version has no audience and is not an error here")
+	assert.Empty(t, users)
 }
