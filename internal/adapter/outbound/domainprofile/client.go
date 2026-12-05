@@ -141,6 +141,8 @@ func (c *Client) answer(err error, pinned bool) error {
 		return errcode.Wrap(errcode.ProfileUnresolvable, "", err)
 	case pinned && errors.As(err, &se) && se.Status == http.StatusNotFound:
 		return errcode.Wrap(errcode.ProfileVersionNotFound, "", err)
+	case errors.As(err, &se) && se.Status != http.StatusBadRequest:
+		return c.peer.Unmapped(se)
 	}
 	return errcode.Wrap(errcode.InternalError, "", err)
 }

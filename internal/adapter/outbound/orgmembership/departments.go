@@ -4,6 +4,7 @@ package orgmembership
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -42,9 +43,19 @@ func key(tenant uuid.UUID) string { return "tnd:dept:" + tenant.String() }
 func (d *Departments) Active(ctx context.Context, tenantID uuid.UUID) (map[uuid.UUID]string, error) {
 	out, err := d.fetch(ctx, tenantID)
 	if err != nil {
-		return nil, errcode.Wrap(errcode.DepartmentsUnavailable, "", err)
+		return nil, d.failure(err)
 	}
 	return out, nil
+}
+
+// failure answers a failed read. A refusal is no outage: no mapping of §16.4 covers it, so it answers 500
+// INTERNAL_ERROR and is counted.
+func (d *Departments) failure(err error) error {
+	var se *peer.StatusError
+	if errors.As(err, &se) {
+		return d.peer.Unmapped(se)
+	}
+	return errcode.Wrap(errcode.DepartmentsUnavailable, "", err)
 }
 
 // Names serves the cached names. After a failed read the last good map serves
@@ -67,6 +78,7 @@ func (d *Departments) Names(ctx context.Context, tenantID uuid.UUID) map[uuid.UU
 		d.cache.Set(ctx, key(tenantID), raw, namesFresh+namesStale)
 		return fresh
 	}
+	_ = d.failure(err)
 	if cached != nil && now.Sub(cached.FetchedAt) < namesFresh+namesStale {
 		return cached.Names
 	}

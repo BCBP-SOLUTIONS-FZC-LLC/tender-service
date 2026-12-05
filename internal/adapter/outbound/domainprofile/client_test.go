@@ -76,13 +76,13 @@ func (s *peerStub) set(status int, version string) {
 	s.status, s.version = status, version
 }
 
-func setup(t *testing.T) (*Client, *peerStub, *fakeCache, *time.Time, uuid.UUID) {
+func setup(t *testing.T, opts ...peer.Option) (*Client, *peerStub, *fakeCache, *time.Time, uuid.UUID) {
 	t.Helper()
 	stub := &peerStub{status: http.StatusOK, version: "v1"}
 	srv := httptest.NewServer(stub)
 	t.Cleanup(srv.Close)
 	cache, fake := mapCache(t)
-	c := New(peer.New("domain_profile", srv.URL, nil), cache, time.Second)
+	c := New(peer.New("domain_profile", srv.URL, nil, opts...), cache, time.Second)
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	c.now = func() time.Time { return now }
 	return c, stub, fake, &now, uuid.New()
@@ -160,6 +160,30 @@ func TestLatestUncached(t *testing.T) {
 	_, err = c.Latest(context.Background(), tenant)
 	e, _ = errcode.As(err)
 	assert.Equal(t, errcode.InternalError, e.Code, "a 404 on a latest read is not a missing version")
+}
+
+// §16.12 maps a 400 and a 404 on a pinned read. A 404 on a latest read is a code no mapping covers.
+func TestRefusalsAreCountedWhenUnmapped(t *testing.T) {
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().PeerUnmapped("domain_profile", "TENANT_UNKNOWN")
+	c, stub, _, _, tenant := setup(t, peer.WithMetrics(m))
+
+	stub.set(http.StatusBadRequest, "")
+	stub.code = "BAD"
+	_, err := c.Latest(context.Background(), tenant)
+	e, _ := errcode.As(err)
+	assert.Equal(t, errcode.InternalError, e.Code, "a 400 is mapped, so it is not counted")
+
+	stub.set(http.StatusNotFound, "")
+	stub.code = "PROFILE_VERSION_NOT_FOUND"
+	_, err = c.Pinned(context.Background(), tenant, "v9")
+	e, _ = errcode.As(err)
+	assert.Equal(t, errcode.ProfileVersionNotFound, e.Code, "a missing pinned version is mapped, so it is not counted")
+
+	stub.code = "TENANT_UNKNOWN"
+	_, err = c.Latest(context.Background(), tenant)
+	e, _ = errcode.As(err)
+	assert.Equal(t, errcode.InternalError, e.Code)
 }
 
 func TestLatestUndecodable(t *testing.T) {

@@ -9,11 +9,14 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
 func TestGrantCalls(t *testing.T) {
@@ -53,6 +56,41 @@ func TestGrantCalls(t *testing.T) {
 		"POST " + base + " " + admin.UserID.String(),
 		"DELETE " + base + "/" + user.String() + " " + admin.UserID.String(),
 	}, seen, "the list as the system caller, grant and revoke as the acting person (§16.3)")
+}
+
+// Only a code that §16.3 does not map is counted; the mapped answers, whichever way they map, are not.
+func TestGrantUnmappedAnswersAreCounted(t *testing.T) {
+	tests := []struct {
+		code    string
+		status  int
+		counted bool
+	}{
+		{code: "GRANT_FROZEN", status: 409, counted: true},
+		{code: "DUPLICATE_GRANT", status: 409},
+		{code: "INSUFFICIENT_ROLE", status: 403},
+	}
+	for _, tt := range tests {
+		t.Run(tt.code, func(t *testing.T) {
+			m := mocks.NewMockMetrics(gomock.NewController(t))
+			if tt.counted {
+				m.EXPECT().PeerUnmapped("tender_acl", tt.code).Times(3)
+			}
+			c := server(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(`{"errorCode":"` + tt.code + `"}`))
+			}, peer.WithMetrics(m))
+			caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+
+			_, _, listErr := c.Grants(context.Background(), caller.TenantID, uuid.New(), 10, 0)
+			_, grantErr := c.Grant(context.Background(), caller, uuid.New(), lifecycle.AccessGrant{})
+			revokeErr := c.Revoke(context.Background(), caller, uuid.New(), uuid.New(), 1)
+			if tt.counted {
+				for _, err := range []error{listErr, grantErr, revokeErr} {
+					assert.Equal(t, errcode.InternalError, codeOf(t, err))
+				}
+			}
+		})
+	}
 }
 
 func TestGrantAnswers(t *testing.T) {

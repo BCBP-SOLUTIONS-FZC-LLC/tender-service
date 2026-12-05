@@ -94,6 +94,38 @@ func TestEntitlementsCache(t *testing.T) {
 	assert.Equal(t, "ENTITLEMENTS_UNAVAILABLE", ec.Code.Name(), "a tenant with no computed set")
 }
 
+// A 404 is the mapped answer of a tenant with no computed set (§16.9). Any other refusal is unmapped.
+func TestEntitlementsCountsARefusalThatIsNotMapped(t *testing.T) {
+	tests := []struct {
+		status  int
+		code    string
+		counted bool
+		want    errcode.Code
+	}{
+		{status: http.StatusBadRequest, code: "bad_request", counted: true, want: errcode.InternalError},
+		{status: http.StatusNotFound, code: "tenant_not_found", want: errcode.EntitlementsUnavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.code, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(`{"errorCode":"` + tt.code + `"}`))
+			}))
+			defer srv.Close()
+			m := mocks.NewMockMetrics(gomock.NewController(t))
+			if tt.counted {
+				m.EXPECT().PeerUnmapped("entitlements", tt.code)
+			}
+			c := New(peer.New("entitlements", srv.URL, nil, peer.WithMetrics(m)), memCache(t), time.Second)
+
+			_, err := c.Get(context.Background(), uuid.New())
+			ec, ok := errcode.As(err)
+			require.True(t, ok)
+			assert.Equal(t, tt.want, ec.Code)
+		})
+	}
+}
+
 func TestEntitlementsRenewal(t *testing.T) {
 	plan, calls := "pro", make(chan string, 4)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

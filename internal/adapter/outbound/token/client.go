@@ -74,8 +74,10 @@ func (c *Client) Principal(ctx context.Context, tenantID uuid.UUID) (portauth.Pr
 	case errors.As(err, &se) && se.Status == http.StatusNotFound:
 		c.cache.Delete(ctx, Key(tenantID))
 		return portauth.Principal{}, errcode.New(errcode.AutomationPrincipalRevoked, "")
-	case errors.As(err, &se) && se.Status < http.StatusInternalServerError:
+	case errors.As(err, &se) && se.Code == "TENANT_PATH_MISMATCH":
 		return portauth.Principal{}, errcode.Wrap(errcode.InternalError, "", err)
+	case errors.As(err, &se):
+		return portauth.Principal{}, c.peer.Unmapped(se)
 	case err != nil:
 		if last != nil && c.now().Sub(last.FetchedAt) < stale {
 			return portauth.Principal{ID: last.PrincipalID, Status: last.Status}, nil

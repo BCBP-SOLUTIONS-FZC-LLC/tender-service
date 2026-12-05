@@ -73,7 +73,7 @@ func verify(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Lo
 
 // tenantCheckpoint anchors the hash of each tenant's chain heads with an RFC 3161 token and records it (§3.9, §15.2).
 func tenantCheckpoint(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
-	anchors, err := storage.Timestamps(cfg)
+	anchors, err := storage.Timestamps(cfg, m)
 	if err != nil {
 		return 0, err
 	}

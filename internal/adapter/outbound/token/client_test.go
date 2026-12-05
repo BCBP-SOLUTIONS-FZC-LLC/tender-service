@@ -11,9 +11,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
 type memCache struct{ m map[string][]byte }
@@ -31,6 +33,41 @@ func (c *memCache) GetMany(context.Context, []string) map[string][]byte         
 func (c *memCache) HashGet(context.Context, string, []string) map[string][]byte       { return nil }
 func (c *memCache) HashSet(context.Context, string, map[string][]byte, time.Duration) {}
 func (c *memCache) Lock(context.Context, string, time.Duration) bool                  { return true }
+
+// Every refusal is counted once, by the client for a 401 and by the mapping for any other code that §16.6 does not map.
+func TestPrincipalRefusalsAreCountedWhenUnmapped(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		code    string
+		counted string
+		want    errcode.Code
+	}{
+		{name: "an unknown code", status: http.StatusBadRequest, code: "BAD_QUERY", counted: "BAD_QUERY", want: errcode.InternalError},
+		{name: "401 is the wrong identity", status: http.StatusUnauthorized, code: "MISSING_IDENTITY_HEADERS", counted: "MISSING_IDENTITY_HEADERS", want: errcode.InternalError},
+		{name: "403 tenant path mismatch is mapped", status: http.StatusForbidden, code: "TENANT_PATH_MISMATCH", want: errcode.InternalError},
+		{name: "404 is a revoked principal", status: http.StatusNotFound, code: "PRINCIPAL_NOT_FOUND", want: errcode.AutomationPrincipalRevoked},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(`{"errorCode":"` + tt.code + `"}`))
+			}))
+			defer srv.Close()
+			m := mocks.NewMockMetrics(gomock.NewController(t))
+			if tt.counted != "" {
+				m.EXPECT().PeerUnmapped("token_service", tt.counted)
+			}
+			c := New(peer.New("token_service", srv.URL, nil, peer.WithMetrics(m)), &memCache{m: map[string][]byte{}}, time.Second)
+
+			_, err := c.Principal(context.Background(), uuid.New())
+			e, ok := errcode.As(err)
+			require.True(t, ok)
+			assert.Equal(t, tt.want, e.Code)
+		})
+	}
+}
 
 func TestPrincipalCachesAndFallsBack(t *testing.T) {
 	tenant, principal := uuid.New(), uuid.New()

@@ -24,15 +24,15 @@ import (
 const job = "kti_extraction"
 
 // Entitlements is the cached Entitlements client of §11.5.
-func Entitlements(cfg *config.Config, cache port.Cache) *entitlements.Client {
+func Entitlements(cfg *config.Config, cache port.Cache, m port.Metrics) *entitlements.Client {
 	p := cfg.Peers["ENTITLEMENTS"]
-	return entitlements.New(peer.New("entitlements", p.BaseURL, nil), cache, p.Timeout(""))
+	return entitlements.New(peer.New("entitlements", p.BaseURL, nil, peer.WithMetrics(m)), cache, p.Timeout(""))
 }
 
 // Profiles is the cached Domain Profile client of §11.3.
-func Profiles(cfg *config.Config, cache port.Cache) *domainprofile.Client {
+func Profiles(cfg *config.Config, cache port.Cache, m port.Metrics) *domainprofile.Client {
 	p := cfg.Peers["DOMAIN_PROFILE"]
-	return domainprofile.New(peer.New("domain_profile", p.BaseURL, nil), cache, p.Timeout("READ"))
+	return domainprofile.New(peer.New("domain-profile", p.BaseURL, nil, peer.WithMetrics(m)), cache, p.Timeout("READ"))
 }
 
 // Service serves the request route through tenders, and the loop when tenders is a lock gate.
@@ -43,8 +43,8 @@ func Service(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, tenders 
 		Batch: int(r.ExtractionBatch), Lease: r.ExtractionLease, Window: r.ExtractionCoalesceWindow,
 		Policy: lifecycle.RetryPolicy{Base: r.ExtractionRetryBase, Cap: r.EngineRetryCap, MaxTries: int(r.EngineRetryMaxAttempts)},
 	}, svcdoc.ExtractionDeps{
-		Tx: tx, Tenders: tenders, Requests: lcStore, Entitlements: Entitlements(cfg, cache), Profiles: Profiles(cfg, cache),
-		Keys: pgdoc.NewStore(pool), Extractor: generation.New(peer.New("llm_generation", gen.BaseURL, nil), gen.Timeout("START"), gen.Timeout("READ")),
+		Tx: tx, Tenders: tenders, Requests: lcStore, Entitlements: Entitlements(cfg, cache, m), Profiles: Profiles(cfg, cache, m),
+		Keys: pgdoc.NewStore(pool), Extractor: generation.New(peer.New("llm-generation", gen.BaseURL, nil, peer.WithMetrics(m)), gen.Timeout("START"), gen.Timeout("READ")),
 		Failures: svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), job),
 		Writes:   write.NewRunner(tx, pgidem.NewStore()).WithMetrics(m), Log: log,
 	}).WithMetrics(m)

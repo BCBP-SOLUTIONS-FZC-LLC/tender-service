@@ -47,8 +47,8 @@ func Sealed(ctx context.Context, cfg *config.Config) (*objectstore.Sealed, error
 // sealedPutTimeout is the sealed object put ceiling of the approval's time budget (§7.4.13).
 const sealedPutTimeout = 1200 * time.Millisecond
 
-func Transit(cfg *config.Config) *transit.Client {
-	return transit.New(peer.New("transit", cfg.Storage.OpenBaoAddr, nil), transit.Config{
+func Transit(cfg *config.Config, m port.Metrics) *transit.Client {
+	return transit.New(peer.New("openbao", cfg.Storage.OpenBaoAddr, nil, peer.WithMetrics(m)), transit.Config{
 		Mount: cfg.Storage.TransitMount, ErasureKeyTemplate: cfg.Storage.ErasureKeyTemplate, SealingKeyTemplate: cfg.Storage.SealingKeyTemplate,
 		ChainPathTemplate: cfg.Storage.SealingChainPathTemplate,
 		AuthRole:          cfg.Storage.OpenBaoAuthRole, TokenFile: string(cfg.Storage.OpenBaoTokenFile), Timeout: time.Second,
@@ -56,12 +56,12 @@ func Transit(cfg *config.Config) *transit.Client {
 }
 
 // Timestamps reaches the timestamp service at TSA_URL and trusts the roots of TSA_TRUST_BUNDLE_FILE (§16.17).
-func Timestamps(cfg *config.Config) (*timestamp.Client, error) {
+func Timestamps(cfg *config.Config, m port.Metrics) (*timestamp.Client, error) {
 	roots, err := trustRoots(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return timestamp.New(peer.New("timestamp", cfg.Storage.TSAURL, nil), roots, 2*time.Second), nil
+	return timestamp.New(peer.New("tsa", cfg.Storage.TSAURL, nil, peer.WithMetrics(m)), roots, 2*time.Second), nil
 }
 
 func trustRoots(cfg *config.Config) (*x509.CertPool, error) {
@@ -86,8 +86,8 @@ func PDFSealer(cfg *config.Config, keys port.SigningKeys) (*pades.Sealer, error)
 }
 
 // Signatures reads an approver's signature image from the User Profile service (§16.5).
-func Signatures(cfg *config.Config) *userprofile.Client {
+func Signatures(cfg *config.Config, m port.Metrics) *userprofile.Client {
 	up := cfg.Peers["USER_PROFILE"]
-	return userprofile.New(peer.New("user_profile", up.BaseURL, nil), peer.New("signature_images", "https://"+cfg.Storage.SignatureHost, nil),
+	return userprofile.New(peer.New("user-profile", up.BaseURL, nil, peer.WithMetrics(m)), peer.New("signature-image", "https://"+cfg.Storage.SignatureHost, nil),
 		cfg.Storage.SignatureHost, up.Timeout(""), 800*time.Millisecond)
 }

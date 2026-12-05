@@ -77,6 +77,18 @@ func (mr *MockMetricsMockRecorder) AutomationRunsQuiet(runs any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AutomationRunsQuiet", reflect.TypeOf((*MockMetrics)(nil).AutomationRunsQuiet), runs)
 }
 
+// CacheRequest mocks base method.
+func (m *MockMetrics) CacheRequest(family, result string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "CacheRequest", family, result)
+}
+
+// CacheRequest indicates an expected call of CacheRequest.
+func (mr *MockMetricsMockRecorder) CacheRequest(family, result any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CacheRequest", reflect.TypeOf((*MockMetrics)(nil).CacheRequest), family, result)
+}
+
 // ChainAppendRefused mocks base method.
 func (m *MockMetrics) ChainAppendRefused() {
 	m.ctrl.T.Helper()
@@ -111,6 +123,18 @@ func (m *MockMetrics) CheckpointAnchor(outcome string) {
 func (mr *MockMetricsMockRecorder) CheckpointAnchor(outcome any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckpointAnchor", reflect.TypeOf((*MockMetrics)(nil).CheckpointAnchor), outcome)
+}
+
+// DecryptFailure mocks base method.
+func (m *MockMetrics) DecryptFailure(reason string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "DecryptFailure", reason)
+}
+
+// DecryptFailure indicates an expected call of DecryptFailure.
+func (mr *MockMetricsMockRecorder) DecryptFailure(reason any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DecryptFailure", reflect.TypeOf((*MockMetrics)(nil).DecryptFailure), reason)
 }
 
 // DocumentRecorded mocks base method.
@@ -243,6 +267,18 @@ func (m *MockMetrics) JobRun(name string, r port.JobRun) {
 func (mr *MockMetricsMockRecorder) JobRun(name, r any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "JobRun", reflect.TypeOf((*MockMetrics)(nil).JobRun), name, r)
+}
+
+// PeerUnmapped mocks base method.
+func (m *MockMetrics) PeerUnmapped(dependency, code string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "PeerUnmapped", dependency, code)
+}
+
+// PeerUnmapped indicates an expected call of PeerUnmapped.
+func (mr *MockMetricsMockRecorder) PeerUnmapped(dependency, code any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PeerUnmapped", reflect.TypeOf((*MockMetrics)(nil).PeerUnmapped), dependency, code)
 }
 
 // SecurityEvent mocks base method.

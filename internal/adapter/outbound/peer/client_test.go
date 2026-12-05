@@ -15,8 +15,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
 func TestCallHeaders(t *testing.T) {
@@ -108,6 +111,61 @@ func TestFailures(t *testing.T) {
 
 	err = c.Do(ctx, Call{Method: http.MethodPost, Path: "/x", Body: func() {}, Timeout: time.Second})
 	assert.ErrorContains(t, err, "encode request")
+}
+
+func TestUnmappedAnswersInternalErrorAndCountsTheCodeElseTheStatus(t *testing.T) {
+	tests := []struct {
+		name string
+		se   *StatusError
+		code string
+	}{
+		{"the peer's code", &StatusError{Peer: "tender-acl", Status: http.StatusForbidden, Code: "GRANT_FROZEN"}, "GRANT_FROZEN"},
+		{"no code in the answer", &StatusError{Peer: "tender-acl", Status: http.StatusTeapot}, "418"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := mocks.NewMockMetrics(gomock.NewController(t))
+			m.EXPECT().PeerUnmapped("tender-acl", tt.code)
+
+			err := New("tender-acl", "http://127.0.0.1:1", nil, WithMetrics(m)).Unmapped(tt.se)
+
+			var e *errcode.Error
+			require.ErrorAs(t, err, &e)
+			assert.Equal(t, errcode.InternalError, e.Code)
+			assert.ErrorIs(t, err, tt.se, "the peer's answer stays in the cause for the log")
+		})
+	}
+}
+
+// A 401 means the service sent the wrong identity (§16.1.5 rule 5), so the client counts it whichever mapping follows,
+// and Unmapped does not count it a second time.
+func TestUnauthorizedAnswerIsCountedOnceByTheClient(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"errorCode":"MISSING_IDENTITY_HEADERS"}`))
+	}))
+	defer srv.Close()
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().PeerUnmapped("token", "MISSING_IDENTITY_HEADERS").Times(2)
+	c := New("token", srv.URL, nil, WithMetrics(m))
+
+	err := c.Do(context.Background(), Call{Method: http.MethodGet, Path: "/x", Timeout: time.Second, Retries: 1})
+	var se *StatusError
+	require.ErrorAs(t, err, &se)
+	var e *errcode.Error
+	require.ErrorAs(t, c.Unmapped(se), &e)
+	assert.Equal(t, errcode.InternalError, e.Code)
+
+	body, err := c.Stream(context.Background(), Call{Method: http.MethodGet, Path: "/s", Timeout: time.Second})
+	assert.Nil(t, body)
+	assert.ErrorAs(t, err, &se)
+}
+
+func TestUnmappedWithoutMetricsStillAnswersInternalError(t *testing.T) {
+	err := New("p", "http://127.0.0.1:1", nil).Unmapped(&StatusError{Peer: "p", Status: http.StatusBadRequest})
+	var e *errcode.Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, errcode.InternalError, e.Code)
 }
 
 func TestDecodeFailure(t *testing.T) {

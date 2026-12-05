@@ -42,7 +42,7 @@ func authoringAlignment(ctx context.Context, cfg *config.Config, m port.Metrics,
 	defer func() { _ = pool.DrainAndClose(context.Background()) }()
 	store, lcStore, evidence := pgauth.NewStore(pool), pglc.NewStore(pool), pgevidence.NewLog().WithMetrics(m)
 	svc := svcauth.New(svcauth.Deps{
-		Tx: postgres.NewTransactor(pool), Store: store, Reads: store, Tenders: svclc.NewLockGate(lcStore), Engine: engine.Client(cfg),
+		Tx: postgres.NewTransactor(pool), Store: store, Reads: store, Tenders: svclc.NewLockGate(lcStore), Engine: engine.Client(cfg, m),
 		Evidence: evidence, Outbox: postgres.NewOutbox(), Failures: svclc.NewRecorder(lcStore, evidence, "authoring_alignment"),
 		Artifacts: svcseal.NewArtifacts(pgseal.NewStore(pool), nil, nil, evidence),
 	})
@@ -75,7 +75,7 @@ func authoringRuns(ctx context.Context, cfg *config.Config, m port.Metrics, log 
 	svc := svcauth.New(svcauth.Deps{
 		Tx: postgres.NewTransactor(pool), Store: store, Reads: store, Tenders: svclc.NewLockGate(lcStore), Evidence: evidence,
 		Outbox: postgres.NewOutbox(), Cache: cache,
-		Generation: generation.New(peer.New("llm_generation", gen.BaseURL, nil), gen.Timeout("START"), gen.Timeout("READ")),
+		Generation: generation.New(peer.New("llm-generation", gen.BaseURL, nil, peer.WithMetrics(m)), gen.Timeout("START"), gen.Timeout("READ")),
 	})
 	batch := int(cfg.Database.ReconcilerBatch)
 	if batch <= 0 {
@@ -100,7 +100,7 @@ func decisionStep(ctx context.Context, cfg *config.Config, m port.Metrics, log p
 	}
 	defer func() { _ = pool.DrainAndClose(context.Background()) }()
 	store, lcStore, evidence := pgauth.NewStore(pool), pglc.NewStore(pool), pgevidence.NewLog().WithMetrics(m)
-	client := engine.Client(cfg)
+	client := engine.Client(cfg, m)
 	svc := svcauth.New(svcauth.Deps{
 		Tx: postgres.NewTransactor(pool), Store: store, Reads: store, Tenders: svclc.NewLockGate(lcStore), Engine: client, Steps: client,
 		Evidence: evidence, Outbox: postgres.NewOutbox(),

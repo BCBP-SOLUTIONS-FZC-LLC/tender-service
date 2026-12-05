@@ -15,14 +15,14 @@ import (
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 )
 
-func Client(cfg *config.Config) *workflow.Execution {
+func Client(cfg *config.Config, m port.Metrics) *workflow.Execution {
 	wf := cfg.Peers["WORKFLOW_EXECUTION"]
-	return workflow.NewExecution(peer.New("workflow_execution", wf.BaseURL, nil), wf.Timeout("READ"), wf.Timeout("WRITE"), wf.Timeout("DASHBOARD_READ"))
+	return workflow.NewExecution(peer.New("workflow-execution", wf.BaseURL, nil, peer.WithMetrics(m)), wf.Timeout("READ"), wf.Timeout("WRITE"), wf.Timeout("DASHBOARD_READ"))
 }
 
 func StageRetry(cfg *config.Config, pool *pgcommon.Pool, m port.Metrics, log port.Logger) *svclc.StageRetry {
 	r := cfg.Rules
-	client := Client(cfg)
+	client := Client(cfg, m)
 	return svclc.NewStageRetry(svclc.StageRetryConfig{
 		Policy: lifecycle.RetryPolicy{
 			Base: r.EngineRetryBase, Cap: r.EngineRetryCap, Jitter: r.EngineRetryJitter, MaxTries: int(r.EngineRetryMaxAttempts),

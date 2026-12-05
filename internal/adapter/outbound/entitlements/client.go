@@ -95,6 +95,11 @@ func (c *Client) Get(ctx context.Context, tenantID uuid.UUID) (port.Entitlements
 	if errors.Is(err, peer.ErrUnavailable) && held != nil && now.Sub(held.FetchedAt) < lastGood {
 		return held.Answer.entitlements(), nil
 	}
+	// A 404 is a tenant with no computed set (§16.9); any other refusal is unmapped.
+	var se *peer.StatusError
+	if errors.As(err, &se) && se.Status != http.StatusNotFound {
+		return port.Entitlements{}, c.peer.Unmapped(se)
+	}
 	return port.Entitlements{}, errcode.Wrap(errcode.EntitlementsUnavailable, "", err)
 }
 

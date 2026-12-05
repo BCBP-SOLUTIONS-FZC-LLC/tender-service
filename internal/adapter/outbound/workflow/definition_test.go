@@ -10,17 +10,55 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
-func definition(t *testing.T, h http.HandlerFunc) *Definition {
+func definition(t *testing.T, h http.HandlerFunc, opts ...peer.Option) *Definition {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return NewDefinition(peer.New("workflow_definition", srv.URL, nil), time.Second)
+	return NewDefinition(peer.New("workflow_definition", srv.URL, nil, opts...), time.Second)
+}
+
+// §16.2.1 maps a 403 FORBIDDEN or NOT_AUTHORIZED_FOR_RESOURCE to 500 INTERNAL_ERROR as a configuration fault. Any other
+// refusal Definition answers is unmapped: 500 INTERNAL_ERROR, counted.
+func TestDefinitionCountsARefusalThatIsNotMapped(t *testing.T) {
+	tests := []struct {
+		status  int
+		code    string
+		counted bool
+	}{
+		{status: http.StatusBadRequest, code: "BAD_QUERY", counted: true},
+		{status: http.StatusForbidden, code: "FORBIDDEN"},
+		{status: http.StatusForbidden, code: "NOT_AUTHORIZED_FOR_RESOURCE"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.code, func(t *testing.T) {
+			m := mocks.NewMockMetrics(gomock.NewController(t))
+			if tt.counted {
+				m.EXPECT().PeerUnmapped("workflow_definition", tt.code).Times(2)
+			}
+			d := definition(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(`{"errorCode":"` + tt.code + `"}`))
+			}, peer.WithMetrics(m))
+			who := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+
+			_, err := d.Workflow(context.Background(), who, uuid.New())
+			e, ok := errcode.As(err)
+			require.True(t, ok)
+			assert.Equal(t, errcode.InternalError, e.Code)
+			_, err = d.Nodes(context.Background(), who, uuid.New(), uuid.New())
+			e, ok = errcode.As(err)
+			require.True(t, ok)
+			assert.Equal(t, errcode.InternalError, e.Code)
+		})
+	}
 }
 
 func TestWorkflowRead(t *testing.T) {

@@ -77,6 +77,19 @@ func TestResolve(t *testing.T) {
 	assert.Equal(t, errcode.DepartmentsUnavailable, e.Code, "past the stale window (§11.11)")
 }
 
+func TestResolveCountsARefusalThatIsNotMapped(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+	defer srv.Close()
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().PeerUnmapped("catalog", "403")
+	d := NewDepartments(peer.New("catalog", srv.URL, nil, peer.WithMetrics(m)), mapCache(t), time.Second)
+
+	_, err := d.Resolve(context.Background(), uuid.New())
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.InternalError, e.Code, "a refusal is no outage")
+}
+
 func TestResolveWithNothingCached(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
 	defer srv.Close()

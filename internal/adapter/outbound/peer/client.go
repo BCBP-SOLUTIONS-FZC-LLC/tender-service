@@ -19,7 +19,9 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/problem"
 	"github.com/google/uuid"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
 var ErrUnavailable = errors.New("peer unavailable")
@@ -41,12 +43,25 @@ type StatusError struct {
 	RetryAfter time.Duration
 }
 
-func statusError(name string, resp *http.Response) *StatusError {
-	e := &StatusError{Peer: name, Status: resp.StatusCode, Code: problemCode(resp.Body)}
+// statusError reads a refusal. A 401 is counted here whatever mapping follows, because it means the service sent the
+// wrong identity (§16.1.5 rule 5).
+func (c *Client) statusError(resp *http.Response) *StatusError {
+	e := &StatusError{Peer: c.name, Status: resp.StatusCode, Code: problemCode(resp.Body)}
 	if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 {
 		e.RetryAfter = time.Duration(s) * time.Second
 	}
+	if e.Status == http.StatusUnauthorized {
+		c.metrics.PeerUnmapped(c.name, e.label())
+	}
 	return e
+}
+
+// label is the code the peer's answer is counted under: its errorCode, else its HTTP status.
+func (e *StatusError) label() string {
+	if e.Code != "" {
+		return e.Code
+	}
+	return strconv.Itoa(e.Status)
 }
 
 func (e *StatusError) Error() string {
@@ -84,19 +99,46 @@ type Raw struct {
 }
 
 type Client struct {
-	name string
-	base string
-	http *http.Client
+	name    string
+	base    string
+	http    *http.Client
+	metrics port.Metrics
 }
 
-func New(name, baseURL string, transport http.RoundTripper) *Client {
+// Option sets a part of a Client that has a default.
+type Option func(*Client)
+
+// WithMetrics sets where the client counts the answers that no mapping covers.
+func WithMetrics(m port.Metrics) Option { return func(c *Client) { c.metrics = m } }
+
+// New builds the client of one peer. name is the peer's `dependency` value of LLD §13.1.
+func New(name, baseURL string, transport http.RoundTripper, opts ...Option) *Client {
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	return &Client{name: name, base: strings.TrimRight(baseURL, "/"), http: &http.Client{
+	c := &Client{name: name, base: strings.TrimRight(baseURL, "/"), http: &http.Client{
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	}, metrics: port.NopMetrics{}}
+	for _, o := range opts {
+		o(c)
+	}
+	return c
+}
+
+// Unmapped answers a peer's refusal that no mapping of the adapter covers with 500 INTERNAL_ERROR, and counts it by
+// the peer's errorCode, else its HTTP status (§16.1.5 rule 4).
+func (c *Client) Unmapped(se *StatusError) error {
+	c.CountUnmapped(se)
+	return errcode.Wrap(errcode.InternalError, "", se)
+}
+
+// CountUnmapped counts a refusal that no mapping covers when the adapter's own answer for it is not 500. A 401 is
+// counted when the client reads it, so it is not counted twice.
+func (c *Client) CountUnmapped(se *StatusError) {
+	if se.Status != http.StatusUnauthorized {
+		c.metrics.PeerUnmapped(c.name, se.label())
+	}
 }
 
 func (c *Client) Do(ctx context.Context, call Call) error {
@@ -129,7 +171,7 @@ func (c *Client) once(ctx context.Context, call Call) error {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBody))
 		return fmt.Errorf("%w: %s answered %d", ErrUnavailable, c.name, resp.StatusCode)
 	case resp.StatusCode >= 300:
-		return statusError(c.name, resp)
+		return c.statusError(resp)
 	}
 	if call.Response == nil || resp.StatusCode == http.StatusNoContent {
 		return nil
@@ -174,7 +216,7 @@ func (c *Client) Stream(ctx context.Context, call Call) (io.ReadCloser, error) {
 	case resp.StatusCode >= 400:
 		defer cancel()
 		defer func() { _ = resp.Body.Close() }()
-		return nil, statusError(c.name, resp)
+		return nil, c.statusError(resp)
 	}
 	return stream{ReadCloser: resp.Body, cancel: cancel}, nil
 }

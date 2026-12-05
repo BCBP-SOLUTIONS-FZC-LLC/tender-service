@@ -66,7 +66,7 @@ func (e *Execution) Start(ctx context.Context, tenantID uuid.UUID, req portlc.St
 		Header: key("stage-start-" + req.StageID.String()), Timeout: e.writes, Response: &out,
 	})
 	if err != nil {
-		return portlc.Instance{}, classify(err)
+		return portlc.Instance{}, e.classify(err)
 	}
 	return out.instance(), nil
 }
@@ -79,7 +79,7 @@ func (e *Execution) Instance(ctx context.Context, tenantID, instanceID uuid.UUID
 		Timeout: e.read, Retries: 1, Response: &out,
 	})
 	if err != nil {
-		return portlc.Instance{}, classify(err)
+		return portlc.Instance{}, e.classify(err)
 	}
 	return out.instance(), nil
 }
@@ -95,7 +95,7 @@ func (e *Execution) FindByBusinessKey(ctx context.Context, tenantID, tenderID, s
 		Timeout: e.read, Retries: 1, Response: &page,
 	})
 	if err != nil {
-		return portlc.Instance{}, false, classify(err)
+		return portlc.Instance{}, false, e.classify(err)
 	}
 	for _, it := range page.Items {
 		if it.BusinessKey == stageID.String() {
@@ -193,14 +193,14 @@ func (e *Execution) OverrideAssignee(ctx context.Context, caller identity.Identi
 		Tenant: caller.TenantID, Caller: peer.Person, Header: key(k), Timeout: e.writes, Retries: 1, Response: &out,
 		Body: map[string]any{"new_user_id": newUser, "reason": reason, "record_version": task.RecordVersion},
 	})
-	return out.PreviousUserID, classify(err)
+	return out.PreviousUserID, e.classify(err)
 }
 
 func (e *Execution) act(ctx context.Context, caller identity.Identity, path string, body map[string]any, k string) error {
 	err := e.peer.Do(identity.With(ctx, caller), peer.Call{
 		Method: http.MethodPost, Path: path, Tenant: caller.TenantID, Caller: peer.Person, Body: body, Header: key(k), Timeout: e.writes,
 	})
-	return classify(err)
+	return e.classify(err)
 }
 
 const (
@@ -221,7 +221,7 @@ func (e *Execution) MyOpenSteps(ctx context.Context, caller identity.Identity) (
 			var page struct {
 				Items []taskJSON `json:"items"`
 			}
-			errs[i] = classify(e.peer.Do(ctx, peer.Call{
+			errs[i] = e.classify(e.peer.Do(ctx, peer.Call{
 				Method: http.MethodGet, Path: "/api/v1/tasks?" + q.Encode(), Tenant: caller.TenantID, Caller: peer.Person,
 				Timeout: e.dashboard, Response: &page,
 			}))
@@ -309,7 +309,7 @@ func (e *Execution) get(ctx context.Context, tenantID uuid.UUID, path string, ou
 	err := e.peer.Do(ctx, peer.Call{
 		Method: http.MethodGet, Path: path, Tenant: tenantID, Caller: peer.Person, Timeout: e.read, Retries: 1, Response: out,
 	})
-	return classify(err)
+	return e.classify(err)
 }
 
 func (e *Execution) Pause(ctx context.Context, tenantID uuid.UUID, inst portlc.Instance) error {
@@ -335,7 +335,7 @@ func (e *Execution) signal(ctx context.Context, tenantID uuid.UUID, inst portlc.
 		Caller: peer.SystemInternal, Body: body, Timeout: e.writes,
 		Header: key(fmt.Sprintf("stage-%s-%s-%d", action, inst.ID, inst.RecordVersion)),
 	})
-	return classify(err)
+	return e.classify(err)
 }
 
 // engineTime is a base date as the engine stores it, cut to microseconds (§16.2.1).
@@ -352,8 +352,20 @@ var refusals = map[string]bool{
 	"VERSION_NOT_PUBLISHED": true, "VERSION_INVALID": true,
 }
 
-// classify maps the engine's answers to the kinds of §16.2.1.
-func classify(err error) error {
+// engineCodes are the refusals the engine's mapping of §16.2.1 names, with the two node and assignee codes the
+// services map. A refusal with another code is unmapped (§16.1.5 rule 4).
+var engineCodes = map[string]bool{
+	"RECORD_VERSION_CONFLICT": true, "INVALID_TASK_STATE": true, "TASK_ALREADY_CLAIMED": true, "NODE_ALREADY_RESOLVED": true,
+	"INSTANCE_ALREADY_TERMINAL": true, "INVALID_INSTANCE_STATE": true, "NOT_ASSIGNEE": true, "TASK_NOT_FOUND": true,
+	"INSTANCE_NOT_FOUND": true, "NODE_NOT_FOUND": true, "WAIT_NOT_FOUND": true, "NOT_WAITING": true, "OVERRIDE_NO_OP": true,
+	"ASSIGNEE_INELIGIBLE": true, "INELIGIBLE_ASSIGNEE": true, "OVERRIDE_MAP_INVALID": true, "VERSION_NOT_FOUND": true,
+	"VERSION_NOT_PUBLISHED": true, "VERSION_INVALID": true, "TENANT_NOT_ACTIVE": true, "DUPLICATE_BUSINESS_KEY": true,
+	"IDEMPOTENCY_KEY_REPLAY": true,
+}
+
+// classify maps the engine's answers to the kinds of §16.2.1. A refusal the table does not name is counted and
+// carries 500 INTERNAL_ERROR, which a request answers and a job retries.
+func (e *Execution) classify(err error) error {
 	if err == nil {
 		return nil
 	}
@@ -373,6 +385,8 @@ func classify(err error) error {
 		kind = portlc.EngineInvalidState
 	case refusals[se.Code]:
 		kind = portlc.EngineRefused
+	case !engineCodes[se.Code]:
+		return &portlc.EngineError{Kind: portlc.EngineUnmapped, Code: se.Code, Err: e.peer.Unmapped(se)}
 	}
 	return &portlc.EngineError{Kind: kind, Code: se.Code, Err: err}
 }

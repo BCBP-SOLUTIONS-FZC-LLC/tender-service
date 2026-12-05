@@ -32,6 +32,24 @@ func mapCache(t *testing.T) *mocks.MockCache {
 	return c
 }
 
+// A refusal is no outage: the share check answers 500 INTERNAL_ERROR and the names read counts it and degrades.
+func TestDepartmentsCountARefusalThatIsNotMapped(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"errorCode":"NOT_ADMITTED"}`))
+	}))
+	defer srv.Close()
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().PeerUnmapped("org_membership", "NOT_ADMITTED").Times(2)
+	d := NewDepartments(peer.New("org_membership", srv.URL, nil, peer.WithMetrics(m)), mapCache(t), time.Second)
+
+	_, err := d.Active(context.Background(), uuid.New())
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.InternalError, e.Code)
+	assert.Empty(t, d.Names(context.Background(), uuid.New()), "names degrade to identifiers on a read (§16.4)")
+}
+
 func TestDepartments(t *testing.T) {
 	tenant, roads, old := uuid.New(), uuid.New(), uuid.New()
 	var calls atomic.Int32

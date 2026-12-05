@@ -46,7 +46,7 @@ func (c *Client) Signature(ctx context.Context, tenantID, userID uuid.UUID) ([]b
 		Timeout: c.timeout, Retries: 1, Response: &ref,
 	})
 	if err != nil {
-		return nil, "", profileFailure(err)
+		return nil, "", c.profileFailure(err)
 	}
 	u, err := url.Parse(ref.SignatureURL)
 	if err != nil || u.Scheme != "https" || u.Host != c.imageHost {
@@ -66,7 +66,7 @@ func (c *Client) Signature(ctx context.Context, tenantID, userID uuid.UUID) ([]b
 	return image, hash, nil
 }
 
-func profileFailure(err error) error {
+func (c *Client) profileFailure(err error) error {
 	var se *peer.StatusError
 	switch {
 	case errors.As(err, &se) && se.Status == http.StatusNotFound && se.Code == "USER_NOT_FOUND":
@@ -75,6 +75,8 @@ func profileFailure(err error) error {
 		return errcode.New(errcode.SignatureMissing, "the approver has no signature on their profile")
 	case errors.As(err, &se) && se.Status == http.StatusForbidden:
 		return errcode.Wrap(errcode.InternalError, "the service's rights at User Profile are wrong", err)
+	case errors.As(err, &se):
+		return c.profile.Unmapped(se)
 	}
 	return errcode.Wrap(errcode.UserProfileUnavailable, "", err)
 }

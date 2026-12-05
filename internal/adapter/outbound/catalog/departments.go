@@ -5,6 +5,7 @@ package catalog
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -57,10 +58,21 @@ func (d *Departments) Resolve(ctx context.Context, tenantID uuid.UUID) (access.S
 		d.cache.Set(ctx, key(tenantID), raw, Fresh+Stale)
 		return ids, nil
 	}
+	failure := d.failure(err)
 	if cached != nil && now.Sub(cached.FetchedAt) < Fresh+Stale {
 		return cached.IDs, nil
 	}
-	return access.SystemDepartments{}, errcode.Wrap(errcode.DepartmentsUnavailable, "", err)
+	return access.SystemDepartments{}, failure
+}
+
+// failure answers a failed read. A refusal is no outage: §16.7 maps none, so it answers 500 INTERNAL_ERROR and is
+// counted.
+func (d *Departments) failure(err error) error {
+	var se *peer.StatusError
+	if errors.As(err, &se) {
+		return d.peer.Unmapped(se)
+	}
+	return errcode.Wrap(errcode.DepartmentsUnavailable, "", err)
 }
 
 func (d *Departments) fetch(ctx context.Context, tenantID uuid.UUID) (access.SystemDepartments, error) {

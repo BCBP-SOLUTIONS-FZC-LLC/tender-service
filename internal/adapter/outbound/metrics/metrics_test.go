@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,6 +91,57 @@ func TestUnknownTypeLabelIsCapped(t *testing.T) {
 		m.InboundUnknownType("llm_document", "Type"+strconv.Itoa(i))
 	}
 	assert.InDelta(t, 5, testutil.ToFloat64(m.unknownType.WithLabelValues("llm_document", "__other__")), 0)
+}
+
+// series gathers reg and gives every series as name{label="value",...} to its value, without the identity labels.
+func series(t *testing.T, reg *prometheus.Registry) map[string]float64 {
+	t.Helper()
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	out := map[string]float64{}
+	for _, f := range families {
+		for _, metric := range f.GetMetric() {
+			var labels []string
+			for _, l := range metric.GetLabel() {
+				switch l.GetName() {
+				case "domain", "service", "environment":
+				default:
+					labels = append(labels, l.GetName()+`="`+l.GetValue()+`"`)
+				}
+			}
+			v := metric.GetCounter().GetValue() + metric.GetGauge().GetValue()
+			out[f.GetName()+"{"+strings.Join(labels, ",")+"}"] = v
+		}
+	}
+	return out
+}
+
+func TestPeerUnmappedCountsByDependencyAndCode(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m, err := New(reg, LabelWorkload)
+	require.NoError(t, err)
+	m.PeerUnmapped("tender-acl", "GRANT_FROZEN")
+	m.PeerUnmapped("tender-acl", "GRANT_FROZEN")
+	m.PeerUnmapped("token-service", "401")
+
+	got := series(t, reg)
+	assert.InDelta(t, 2, got[`tender_management_tender_service_peer_unmapped_errors_total{code="GRANT_FROZEN",dependency="tender-acl"}`], 0)
+	assert.InDelta(t, 1, got[`tender_management_tender_service_peer_unmapped_errors_total{code="401",dependency="token-service"}`], 0)
+}
+
+func TestPeerUnmappedCodeIsCapped(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m, err := New(reg, LabelWorkload)
+	require.NoError(t, err)
+	for i := range maxLabelValues + 5 {
+		m.PeerUnmapped("catalog", "CODE_"+strconv.Itoa(i))
+	}
+	m.InboundUnknownType("llm_document", "DocumentRenamed")
+
+	got := series(t, reg)
+	assert.InDelta(t, 5, got[`tender_management_tender_service_peer_unmapped_errors_total{code="__other__",dependency="catalog"}`], 0)
+	assert.InDelta(t, 1, got[`tender_management_tender_service_inbound_unknown_type_total{queue="llm_document",type="DocumentRenamed"}`], 0,
+		"event types do not use up the code values")
 }
 
 func TestPushGroupsByCronJobWithPostSemantics(t *testing.T) {

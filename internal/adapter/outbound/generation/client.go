@@ -52,7 +52,7 @@ func (c *Client) StartExtraction(ctx context.Context, x portdoc.ExtractionCall) 
 	h.Set("Idempotency-Key", x.IdempotencyKey)
 	h.Set("x-plan", x.Plan)
 	h.Set("x-feature-flags", strings.Join(x.FeatureFlags, ","))
-	return refusal(c.peer.Do(ctx, peer.Call{
+	return c.refusal(c.peer.Do(ctx, peer.Call{
 		Method: http.MethodPost, Path: "/api/v1/extractions/async", Tenant: x.TenantID, Caller: peer.System, Timeout: c.timeout,
 		Header: h,
 		Body: map[string]any{
@@ -63,20 +63,30 @@ func (c *Client) StartExtraction(ctx context.Context, x portdoc.ExtractionCall) 
 	}))
 }
 
+// knownCodes are the answers of the generation service that §16.10 names.
+var knownCodes = map[string]bool{
+	"QUOTA_EXHAUSTED": true, "TENDER_CLOSED": true, "TENANT_NOT_ACTIVE": true, "WORKFLOW_STATE_CONFLICT": true,
+	"IDEMPOTENCY_KEY_CONFLICT": true, "PROFILE_VERSION_NOT_FOUND": true, "ARTEFACT_NOT_FOUND": true,
+	"COLLECTION_NOT_FOUND": true, "GENERATION_NOT_FOUND": true, "PACK_INVALID": true, "USER_INPUT_OVER_BUDGET": true,
+	"PACK_UNAVAILABLE": true, "PLAN_NOT_RECOGNISED": true,
+}
+
 // refusal gives a refused call its Tender answer (§16.10). An outage or a quota answer stays uncoded, so the
 // job repeats the call.
-func refusal(err error) error {
+func (c *Client) refusal(err error) error {
 	var se *peer.StatusError
 	if !errors.As(err, &se) || se.Status == http.StatusTooManyRequests {
 		return err
 	}
-	switch se.Code {
-	case "TENDER_CLOSED":
+	switch {
+	case se.Code == "TENDER_CLOSED":
 		return errcode.Wrap(errcode.TenderClosed, "", err)
-	case "TENANT_NOT_ACTIVE":
+	case se.Code == "TENANT_NOT_ACTIVE":
 		return errcode.Wrap(errcode.TenantNotActive, "", err)
+	case knownCodes[se.Code]:
+		return errcode.Wrap(errcode.InternalError, "", err)
 	}
-	return errcode.Wrap(errcode.InternalError, "", err)
+	return c.peer.Unmapped(se)
 }
 
 // extractionField is one field of an extraction result as the generation subsystem returns it.
@@ -100,7 +110,7 @@ func (c *Client) ReadExtraction(ctx context.Context, tenantID uuid.UUID, artefac
 		Tenant: tenantID, Caller: peer.System, Timeout: c.read, Retries: 1, Response: &body,
 	})
 	if err != nil {
-		return documents.KeyInformation{}, refusal(err)
+		return documents.KeyInformation{}, c.refusal(err)
 	}
 	keys := make([]string, 0, len(body.Fields))
 	for k := range body.Fields {
