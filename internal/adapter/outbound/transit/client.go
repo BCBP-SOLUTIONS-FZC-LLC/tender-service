@@ -87,7 +87,7 @@ func reasonOfText(text string) string {
 	case strings.Contains(text, "encryption key not found"):
 		return reasonKeyMissing
 	case strings.Contains(text, "message authentication failed"), strings.Contains(text, "'context' for key derivation"),
-		strings.Contains(text, "base64-decode context"):
+		strings.Contains(text, "illegal base64 data"):
 		return reasonContextMismatch
 	}
 	return reasonUnavailable

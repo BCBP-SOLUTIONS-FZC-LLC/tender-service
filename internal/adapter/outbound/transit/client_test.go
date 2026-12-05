@@ -182,7 +182,7 @@ func TestDecryptReason(t *testing.T) {
 		{"a token that fails authentication", 400, `{"errors":["cipher: message authentication failed"]}`, reasonContextMismatch},
 		{"authentication without the cipher prefix", 400, `{"errors":["message authentication failed"]}`, reasonContextMismatch},
 		{"no context for a derived key", 400, `{"errors":["missing 'context' for key derivation; the key was created using a derived key, which means additional, per-request information must be included in order to perform operations with the key"]}`, reasonContextMismatch},
-		{"a context that is not base64", 400, `{"errors":["failed to base64-decode context: illegal base64 data at input byte 4"]}`, reasonContextMismatch},
+		{"a context that is not base64", 400, `{"errors":["illegal base64 data at input byte 0"]}`, reasonContextMismatch},
 		{"a key version that policy refuses", 400, `{"errors":["ciphertext or signature version is disallowed by policy (too old)"]}`, reasonUnavailable},
 		{"a policy that denies the role", 403, `{"errors":["1 error occurred:\n\t* permission denied\n\n"]}`, reasonUnavailable},
 		{"a refusal that is not 400 and names a missing key", 404, `{"errors":["encryption key not found"]}`, reasonUnavailable},
