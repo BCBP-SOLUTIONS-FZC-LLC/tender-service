@@ -7,7 +7,7 @@
 | Document Type | Low-Level Design (LLD) |
 | Service | Tender Service (`tender-service`) |
 | Subsystem | Tender |
-| Version | 0.13 |
+| Version | 0.14 |
 | Date | 2026-12-05 |
 | Status | First draft for review |
 | Owner | Tender team |
@@ -9250,7 +9250,7 @@ A move of state names its machine in the move table of §3.3.
 4. Move the Tender to `contracted` with `contract_executed_on`. Machine `tender`.
 5. Run the closed-state effects of 7.1.13 for Contracted. The post-bid Stage keeps running. Every other live Stage moves to Cancelled.
 6. Append `TenderMoved` with cause `contract_executed` and the document version id in the payload. Enqueue `TenderContracted`.
-7. The live post-bid Stage moves to Contracted through the sealing module in the same transaction, from Awarded or from In progress.
+7. The live post-bid Stage moves to Contracted in the same transaction, from Awarded or from In progress, with `StageMoved` cause `contract_executed`.
 
 #### 7.1.13 Closed-state effects
 
@@ -9540,7 +9540,7 @@ The 5-minute deadline job (`deadline`, §15.2) claims the due warnings across te
 
 1. The Domain Profile names a trigger per stage type: a document role, a Key Tender Information field with its condition, or a sealed decision kind (§16.12).
 2. The check runs after the commit of each fact a trigger can name: a document version's role set or changed (7.2.2, 7.2.10, 7.2.12), a Key Tender Information version created (7.2.14), and a decision sealed (§7.4).
-3. It reads the latest profile from the cache (§11.3). For each stage type whose trigger the fact meets, and of which the Tender holds no Stage, it enqueues `TenderStageTriggerMet` with the Tender id, the stage type and the fact.
+3. It reads the latest profile from the cache (§11.3). For each stage type whose trigger the fact meets, and of which the Tender holds no Stage, live or ended, it enqueues `TenderStageTriggerMet` with the Tender id, the stage type and the fact.
 4. The enqueue runs in its own transaction under the Tender row lock. The envelope id is derived from the Tender id, the stage type and the fact's id, so a repeated check enqueues nothing.
 5. A Tender that is Received, On hold or terminal gets no notice.
 6. The check starts nothing. The Tender Admin starts the Stage by assigning a workflow (7.1.21).
@@ -9601,7 +9601,7 @@ The 5-minute deadline job (`deadline`, §15.2) claims the due warnings across te
 3. Read `deleted_document_retention_days` and compute the purge time.
 4. Soft-delete the version with reason `person`. Machine `document_lifecycle`: live to deleted.
 5. Append `DocumentVersionDeleted` and enqueue `TenderDocumentDeleted`.
-6. In the transaction ask for a coalesced Key Tender Information extraction when the Tender is live (§7.2.18) and re-run the required-document check of 7.2.20 without the version. In the same transaction the service reads the Section content versions whose cited document versions include the version (`ListSectionVersionsCitingDocument`, Tender HLD TND-D151) and enqueues one `TenderSectionSourceRemoved` per Section with cause `deleted` (§6.2.3.17), so the holders of those Sections are told. The Section read shows the deleted source when its holder opens it. A flagged addendum version leaves the Tender Admin's queue while it is deleted.
+6. In the transaction ask for a coalesced Key Tender Information extraction when the Tender is live (§7.2.18) and re-run the required-document check of 7.2.20 without the version. In the same transaction the service reads the Section content versions whose cited document versions include the version (`ListSectionVersionsCitingDocument`, Tender HLD TND-D151) and enqueues one `TenderSectionSourceRemoved` per Section with cause `deleted` (§6.2.3.17), so the holders of those Sections are told. The recipients are read before the transaction: the step holders once per citing Deliverable and one grant check per restricted Tender. A Tender restricted after that read, or a Deliverable whose holders were not read, names no step holder in the notice. The Section read shows the deleted source when its holder opens it. A flagged addendum version leaves the Tender Admin's queue while it is deleted.
 
 #### 7.2.6 Version restore
 
@@ -9616,13 +9616,13 @@ The 5-minute deadline job (`deadline`, §15.2) claims the due warnings across te
 
 1. Authorize as a Tender Admin with standing on both Tenders and a grant at edit level on each restricted one.
 2. The target must differ from the source and must not be terminal, else `422 MOVE_TARGET_INVALID`.
-3. Read the live version. When a live original of the same bytes exists in the target, skip the copy. Otherwise copy the encrypted object server-side into the target prefix before the transaction. The copy keeps the source's `wrapped_data_key` and `data_key_version`, because both Tenders belong to one tenant.
+3. Read the live version. When a live original of the same bytes exists in the target, skip the copy. Otherwise copy the encrypted object server-side into the target prefix before the transaction. Before the transaction the service also unwraps the source's data key, with the original's row id for a duplicate, and wraps it again for the new version's row id, because the transit engine binds a wrapped key to its tenant, table and row (§16.16 rule 2). The copy stores the new `wrapped_data_key` and its `data_key_version`.
 4. Insert the idempotency row with a lease. Lock both Tenders in id order.
 5. Insert a new version in the target as a newly received version with a new Document, version number 1, the role, source and confidence of the source, and `role_version` 1.
 6. Soft-delete the source with reason `moved`. The source is never restored.
 7. Append `DocumentVersionMoved` to both Tender chains, the target chain second.
 8. Enqueue `TenderDocumentDeleted` for the source and `TenderDocumentVersionReceived` for the target.
-9. In the transaction ask for a coalesced Key Tender Information extraction for the source Tender when it is live (§7.2.18), and re-run the required-document check of 7.2.20 on both Tenders. The citation notice of 7.2.5 step 6 is enqueued in the same transaction with cause `moved`.
+9. In the transaction ask for a coalesced Key Tender Information extraction for the source Tender when it is live (§7.2.18), and re-run the required-document check of 7.2.20 on both Tenders. The citation notice of 7.2.5 step 6 is enqueued in the same transaction with cause `moved`; its recipients are read in the peer-call phase of step 3.
 
 #### 7.2.8 Immediate purge
 
@@ -9650,12 +9650,13 @@ The 5-minute deadline job (`deadline`, §15.2) claims the due warnings across te
 3. Set the role with the expected role number. Zero rows answer `409 ROLE_VERSION_CONFLICT`. The role changes and the role number grows in one statement.
 4. Append `DocumentRoleChanged` and enqueue `TenderDocumentRoleCorrected`. The version reads `role_reindex_pending` true until a `DocumentIndexed` echoes the new role number (7.2.12 step 3). The required-document check of 7.2.20 and the trigger check of 7.1.34 run for the new role.
 5. A proposal from ingestion sets the role when the source allows it. A role set by a person matches no row and changes nothing. A claim moves to proposal. A proposal over a proposal keeps the source and raises the role number.
-6. A proposal that changes the role appends `DocumentRoleChanged` and enqueues `TenderDocumentClassified`.
+6. A proposal that changes the role appends `DocumentRoleChanged` and enqueues `TenderDocumentClassified`. The required-document check of 7.2.20 runs in the proposal's transaction as the system actor `llm_document`, and the trigger check of 7.1.34 runs after the commit.
+7. The trigger checks of 7.1.34 for a recording, a correction or a proposal run after the change commits, each in its own transaction under the Tender lock.
 
 #### 7.2.11 Quarantine retry
 
 1. Authorize as a Tender Admin with edit level on a restricted Tender.
-2. Require ingestion state Quarantined, else `409 VERSION_NOT_QUARANTINED`. A version quarantined with reason `staging_hash_mismatch` answers `409 QUARANTINE_NOT_RETRYABLE`, because ingestion never received it. The uploader records the file again.
+2. Require ingestion state Quarantined, else `409 VERSION_NOT_QUARANTINED`. A version that an ingestion event moved out of Quarantined after the re-index call answers `200` with the version and appends no entry. A version quarantined with reason `staging_hash_mismatch` answers `409 QUARANTINE_NOT_RETRYABLE`, because ingestion never received it. The uploader records the file again.
 3. For an archive version go to step 7.
 4. Insert the idempotency row with a lease and result type `quarantine_retry`. Call the re-index route of ingestion with the version id, with a 5 second timeout. A `409` answers `409 INGESTION_REFUSED`. A `503` answers `503 INGESTION_UNAVAILABLE`.
 5. Return the version to Received. The state returns to Received, the reason is cleared and the failure count is kept. Machine `document_ingest`: quarantined to received.
@@ -9908,7 +9909,7 @@ Every Stage start calls this operation inside the transaction that inserts the S
 5. The service checks the Section. An approve or return at tier 2 needs a Section In review with `tier_reached` 1 and a declared tier 2. A return at tier 3 needs a Section In review at the tier below 3, whose tier 3 is declared. A content version that is not the Section's current version answers `409 CONTENT_VERSION_NOT_CURRENT`. The same checks apply to each Section of `additional_returns`.
 6. For an approve, the service answers `409 OUTCOME_ALREADY_RECORDED` when the version already holds an approve at the tier.
 7. The two-person rule applies to every outcome (§7.3.24). A violation answers `409 TWO_PERSON_RULE_VIOLATION`.
-8. An approve that leaves a Section declaring tier 2 pending in the Deliverable is a plain approve (steps 9 and 10). An approve that is the last tier 2 approve of the Deliverable completes the review step (steps 11 to 14). The service counts the pending Sections with `tier_reached` below 2 that declare tier 2, excluding the Section being approved.
+8. An approve that leaves a Section declaring tier 2 pending in the Deliverable is a plain approve (steps 9 and 10). An approve that is the last tier 2 approve of the Deliverable completes the review step (steps 11 to 14). The service counts the pending Sections with `tier_reached` below 2 that declare tier 2, excluding the Section being approved. A plain approve counts them again under the Deliverable lock, and when none is left it runs as the completing approve under the same key.
 9. A plain approve runs one transaction. It inserts the review outcome (approved true, no target node), inserts each comment with the outcome id, and moves the Section (machine `section`): `tier_reached` becomes 2 and the Section becomes Approved when tier 2 is its highest declared tier. It appends entries `ReviewRecorded` and `CommentAdded` for each comment, and enqueues `TenderSectionReviewed`.
 10. The caller gets the outcome, the Section state, `deliverable_state` unchanged and `step_action` none.
 11. A completing approve first renders the artifact through the sealing module when the Deliverable has an approve node key, and stores the rendered object. A failed render answers `503 RENDER_UNAVAILABLE` and changes nothing.
@@ -10289,7 +10290,7 @@ Failures. A failure of the key service or the timestamp authority before the tra
 
 A decision is sealed when it is taken with no slot or when the last open slot is filled.
 
-1. The canonical serialisation covers the tenant id, decision id, kind, outcome, Tender id, accountable person, authentication time of the accountable person, time taken, `inputs`, rationale hash, the Risk Profile version number where one applies, and for each approval the slot id, the approver, the approval time and the approver's authentication time.
+1. The canonical serialisation covers the tenant id, decision id, kind, outcome, Tender id, accountable person, authentication time of the accountable person, time taken, `inputs`, rationale hash, the Risk Profile version number where one applies, and for each approval the slot id, the approver, the approval time and the approver's authentication time. Every time in the record is truncated to microseconds before it is serialised, so the stored row rebuilds the sealed bytes. A Submission record's `sent_at` is truncated the same way.
 2. The rationale text is outside the serialisation, which carries its hash. Replacing the text with a redaction marker leaves the seal verifiable.
 3. The handler signs and timestamps the serialisation before the transaction as 7.4.1 states. The seal time is the time of the signing call.
 4. A sealed decision stores `canonical_hash`, `seal` (the signature), `seal_key_version`, `timestamp_token` and `sealed_at`.
@@ -10461,7 +10462,7 @@ Checks, in this order:
 Sealing and storage, with no database write yet:
 
 13. The handler loads the rendered bytes and checks their hash. It builds the PAdES document as 7.4.1 states, with the approver's signature image as the visible mark at the foot of the last page, and the signed facts in the signature dictionary, which the signature covers: the approver's id as `/Name`, the department as `/Location`, `approved` as `/Reason`, and as `/ContactInfo` the canonical JSON of the role level, the `x-auth-time` value and the signature image hash. The signature is pinned to the current key version, whose certificate chain the document embeds. For a native-file Deliverable the handler builds a PDF wrapper that carries the file as an embedded attachment and records the file's hash.
-14. The handler encrypts the sealed object with a data key that the transit engine generates under the tenant's erasure key, puts the wrapped data key and key version in the object's metadata, and stores it under `tenants/<tenant>/artifacts/<artifact id>/sealed.pdf` with a conditional put that refuses an existing object, under object lock in compliance mode until `ARTIFACT_LOCK_YEARS` (default 10) after the seal time. The object's metadata holds the Tender id, the approver, the approver's `x-tenant-roles` and `x-departments`, the task id, the authentication time, the signature image hash, the department and the key version. A native file is locked beside it.
+14. The handler encrypts the sealed object with a data key that the transit engine generates under the tenant's erasure key, puts the wrapped data key and key version in the object's metadata, and stores it under `tenants/<tenant>/artifacts/<artifact id>/sealed.pdf` with a conditional put that refuses an existing object, under object lock in compliance mode until `ARTIFACT_LOCK_YEARS` (default 10) after the seal time. The object's metadata holds the Tender id, the approver, the approver's `x-tenant-roles` and `x-departments`, the task id, the authentication time, the signature image hash, the department and the key version. A native file is locked beside it. A native file that an earlier attempt already stored is kept, and only an existing main sealed object makes the seal pending.
 15. A failure of storage answers `503 OBJECT_STORE_UNAVAILABLE`.
 
 Completion:
@@ -11456,7 +11457,7 @@ The timeout of every peer call is in the one table of §16.1.2, and its retry ru
 5. A route of the sealed-write or call-then-commit class inserts the row first, in its own transaction, with `lease_until` equal to the request deadline. It completes the row in the effect transaction.
 6. A duplicate that arrives while the lease is live answers `409 IDEMPOTENCY_KEY_IN_FLIGHT`.
 7. A duplicate that arrives after the lease passed takes the request over. It locks the row, sets a new lease and runs the request again from the takeover rule of its operation (§8.6).
-8. A completed key replays the original result by re-reading the resource named by `result_type` and `result_id`, through the normal read path and its authorization. A review outcome or a review submission that rendered an artifact also stores the artifact id in `result_artifact_id`, and its replay answers that `artifact_id`.
+8. A completed key replays the original result by re-reading the resource named by `result_type` and `result_id`, through the normal read path and its authorization. A review outcome or a review submission that rendered an artifact also stores the artifact id in `result_artifact_id`, and its replay answers that `artifact_id`. The replay is answered before the route's state checks, so a replay after the Tender closed or the row moved answers the first result.
 9. A request that committed an effect with a conflict outcome stores its status, so the replay answers the same conflict. A Deliverable approval that ended unattached replays `409 STEP_ALREADY_COMPLETED`.
 10. A request that failed and wrote nothing leaves no completed row. A lease-first row is left to expire with its lease, or the approval reconciler deletes it (§8.6). A retry then runs from the start.
 11. The cache holds a replay hint after the commit (§11.4). The durable row decides every case.
@@ -13187,8 +13188,8 @@ The Platform provides and operates the transit engine, the per-tenant erasure ke
 
 | Call | Request essentials | Response essentials | Timeout, retry | Use cases |
 | :--- | :--- | :--- | :--- | :--- |
-| `POST /v1/<mount>/encrypt/<erasure key>` | `plaintext`, `context` from tenant id, table name and row id | `ciphertext` with the key version | 1 s; one retry | Every write of a protected column (§3.10) |
-| `POST /v1/<mount>/decrypt/<erasure key>` | `batch_input[]` of `ciphertext` and `context` | `batch_results[]` | 1 s; one retry | Every read of a protected column (§3.10), and the unwrap of a document's data key (§7.2.3, §7.2.4) |
+| `POST /v1/<mount>/encrypt/<erasure key>` | `plaintext`, `context` from tenant id, table name and row id | `ciphertext` with the key version | 1 s; one retry | Every write of a protected column (§3.10), and the wrap of a moved document's data key for its new row (§7.2.7 step 3) |
+| `POST /v1/<mount>/decrypt/<erasure key>` | `batch_input[]` of `ciphertext` and `context` | `batch_results[]` | 1 s; one retry | Every read of a protected column (§3.10), and the unwrap of a document's data key (§7.2.3, §7.2.4, §7.2.7) |
 | `POST /v1/<mount>/datakey/wrapped/<erasure key>` or `/datakey/plaintext/` | `context` from tenant id, table name and version id | `ciphertext` (the wrapped data key), `plaintext` for the plaintext form, the key version | 1 s; one retry | The document encryption job (§7.2.19) and the sealed objects (§7.4.13, §7.4.15) |
 | `POST /v1/<mount>/sign/<sealing key>` | `input` (the SHA-256 digest), `prehashed` true, `hash_algorithm` `sha2-256`, and `key_version` for an artifact seal | `signature` with the key version | 1 s, 600 ms at approval; one retry | §7.1.6, §7.4.1, §7.4.2, §7.4.6, §7.4.13, §7.4.15 |
 | `GET /v1/<mount>/keys/<sealing key>` | None | Public keys by version and `latest_version` | 1 s; one retry | §7.4.1 verification, §7.4.13 step 13 |
@@ -15212,3 +15213,4 @@ Each item is an answer the design needs from another team, or Workflow Engine wo
 | 0.11 | 4 December 2026 | The daily chain verification covers the chains changed within the job interval plus one hour of overlap and the weekly full run covers any missed day, the heads hash is SHA-256 over one `chain_key:last_seq:last_hash` line per chain head and is the token's message imprint, `partition_maintenance` also calls `evidence_default_partition_rows()`, and the pushed counter `..._checkpoint_anchors_total` holds the run's count (§3.9, §13.4, §15.2, §15.3, §16.17). The retention purge keeps privacy requests, whose `tender_id` and `document_version_id` keys are `ON DELETE SET NULL`, sets `reissues_tender_id` of other Tenders to null, and leaves a version under an unexpired lock to the bucket lifecycle rule (§3.9, §19.1, §19.2). The restore Job takes the restore point as `RESTORE_POINT` (§17.7, §20.6). A Won review is proposed from the first repeat boundary after the Tender is won, and a lapse proposal counts from the later of the date and the last state change (§7.1.32). A grant, a revoke and a grant kept at a restriction store their request encrypted in `pending_protected`, the sweep finishes or releases the row from it, a quarantine retry row is deleted, and the orphan count includes `SubmissionCorrected` (§3.9, §7.1.27, §7.1.29, §7.4.14, §8.6, §15.3). The durability gauges take `shard` from the push group, and `RECONCILER_SHARD_COUNT` is fixed at 24 (§13.5, §15.1). A replayed decision step that stays open writes a `STEP_FAILED` record (§7.4.9). |
 | 0.12 | 5 December 2026 | The published contracts are the repository's own files: the check that compared them with another copy is removed (§5.1, §18.2, §18.8). Every AsyncAPI message has its own open payload schema (§5.1). The pipeline smoke-tests each binary of the image, and the release repeats it on the pushed digest before signing (§17.5). |
 | 0.13 | 5 December 2026 | A sealed Submission record is downloaded through a new phase 1 route `GET .../submissions/:submission_id/content`, which streams the decrypted sealed record as JSON; `sealed_download_url` names it on the single read only (§5.2.4.3.3, §5.2.4.3.5, §7.4.23). The `addendum_acknowledged` returnable is held in three new `document_version` columns, keyed `addendum_acknowledged:<version_id>`, marked through the returnable mark route with the row's `record_version`, and listed after the KTI returnables (§2.8.1, §3.4, §4.2, §7.2.17, §7.4.15 step 20). `idempotency_key` gains `result_artifact_id`, so a replayed review outcome or review submission answers its first `artifact_id` (§3.9, §10.3). The durability re-hash day is the UTC day of the year modulo 364 from the run's clock (§4.4, §7.4.14). The optional variables `REPLICA_REGION`, `REPLICA_DOCUMENT_BUCKET` and `REPLICA_ARTIFACT_BUCKET` set the replica the retention purge deletes in (§17.7, §19.2). The restore hold also stops the inbound consumers, keeps the outbox relay running and answers `Retry-After: 30` (§15.1, §20.3). The purge backlog gauge is refreshed every 30 seconds (§19.2). The restore reconciliation recomputes the chains after the repairs and recreates Submission records from their sealed objects; artifact objects are listed (§20.6). The write statement list names `InsertSubmissionSealed` (§4.4). |
+| 0.14 | 5 December 2026 | A moved document version gets its data key unwrapped and wrapped again for its new row, because the transit engine binds a wrapped key to its row; the request role's encrypt and decrypt use cases name the move (§7.2.7 step 3, §16.16). The citation notice reads its recipients before the removing transaction (§7.2.5 step 6, §7.2.7 step 9). An ingestion role proposal runs the required-document check as the system actor `llm_document`, and every trigger check runs after the commit (§7.2.10). A quarantine retry whose version an ingestion event already moved answers `200` (§7.2.11). A Stage of the type held, live or ended, stops a trigger notice (§7.1.34). A keyed replay is answered before the route's state checks (§10.3). The post-bid Stage moves to Contracted with cause `contract_executed` (§7.1.12). A plain approve recounts the pending Sections under the Deliverable lock (§7.3.9 step 8). Sealed times are truncated to microseconds (§7.4.3). A native file stored by an earlier approval attempt is kept (§7.4.13 step 14). |
