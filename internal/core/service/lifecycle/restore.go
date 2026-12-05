@@ -49,11 +49,15 @@ type RestoreReport struct {
 	// business key matches no Stage, and StrayListed names the first of them. DeliverablesBehind counts the Deliverables
 	// in an earlier state than the step their instance holds, and BehindListed names the first of them, for a Tender
 	// Admin's force-back.
-	EngineInstances    int
-	StrayInstances     int
-	StrayListed        []StrayInstance
-	DeliverablesBehind int
-	BehindListed       []BehindDeliverable
+	// EngineUnreadable is true when the engine's list of the tenant's instances failed, and EngineUnreadableReason is the
+	// failure. The engine rows are then not reconciled, and the evidence and recovery steps ran all the same.
+	EngineUnreadable       bool
+	EngineUnreadableReason string
+	EngineInstances        int
+	StrayInstances         int
+	StrayListed            []StrayInstance
+	DeliverablesBehind     int
+	BehindListed           []BehindDeliverable
 	// ChainsVerified and ChainsBroken count the tenant's chains recomputed after the repairs, and those that failed.
 	ChainsVerified int
 	ChainsBroken   int
@@ -197,6 +201,7 @@ func (r *Restore) tenant(ctx context.Context, id uuid.UUID, point time.Time) (Re
 		"job": restoreJob, "tenant_id": id.String(), "restore_applied": rep.RestoreApplied, "superseded_anchors": rep.SupersededAnchors,
 		"copy_resync_requested": rep.CopyResyncRequested, "instances_checked": rep.InstancesChecked, "instances_ended": rep.InstancesEnded,
 		"instances_unreadable": rep.InstancesUnreadable, "unreadable_stages": rep.UnreadableStages,
+		"engine_unreadable": rep.EngineUnreadable, "engine_unreadable_reason": rep.EngineUnreadableReason,
 		"engine_instances": rep.EngineInstances, "stray_instances": rep.StrayInstances, "stray_listed": rep.StrayListed,
 		"deliverables_behind": rep.DeliverablesBehind, "behind_listed": rep.BehindListed, "chains_verified": rep.ChainsVerified,
 		"chains_broken": rep.ChainsBroken, "sealed_recreated": rep.SealedRecreated, "sealed_not_recreated": rep.SealedNotRecreated,
@@ -229,11 +234,14 @@ func (r *Restore) verifyChains(ctx context.Context, rep *RestoreReport) error {
 
 // engineGaps lists what the restore left disagreeing with the engine and changes nothing: a live instance whose business
 // key names no Stage, and a Deliverable in an earlier state than the step its instance holds (§20.6 row Workflow
-// Engine). The engine's events after the restore point are not replayed.
+// Engine). The engine's events after the restore point are not replayed. A failed list is recorded in the report and
+// does not fail the tenant, so the evidence and recovery steps run whatever the engine's state. A failed read of the
+// service's own database fails the tenant.
 func (r *Restore) engineGaps(ctx context.Context, rep *RestoreReport) error {
 	live, err := r.engine.ListLiveInstances(ctx, rep.TenantID)
 	if err != nil {
-		return err
+		rep.EngineUnreadable, rep.EngineUnreadableReason = true, err.Error()
+		return nil
 	}
 	rep.EngineInstances = len(live)
 	var keys []uuid.UUID

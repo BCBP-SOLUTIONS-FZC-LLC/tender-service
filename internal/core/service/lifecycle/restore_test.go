@@ -313,7 +313,30 @@ func TestRestoreLooksUpStagesInBatches(t *testing.T) {
 	assert.Equal(t, []int{stageLookupBatch, stageLookupBatch, 1}, deliverableCalls)
 }
 
-func TestRestoreLeavesATenantWhoseEngineReadsFail(t *testing.T) {
+func TestRestoreReportsAnUnreadableEngineAndStillAppendsRestoreApplied(t *testing.T) {
+	r := newRestoreRig(t, 5)
+	r.claims(r.tenant)
+	r.store.EXPECT().ClaimRestoreTenants(gomock.Any(), &r.tenant, 5).Return(nil, nil).AnyTimes()
+	r.store.EXPECT().LiveInstances(gomock.Any(), r.tenant).Return(nil, nil)
+	r.engine.EXPECT().ListLiveInstances(gomock.Any(), r.tenant).Return(nil,
+		&portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "TOO_MANY_INSTANCES"})
+	r.store.EXPECT().RestoreAppliedRecorded(gomock.Any(), r.tenant, gomock.Any()).Return(false, nil)
+	r.store.EXPECT().SupersededAnchors(gomock.Any(), r.tenant, r.point).Return(nil, nil)
+	r.log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, nil)
+	r.store.EXPECT().RequestCopyResync(gomock.Any(), r.tenant).Return(true, nil)
+
+	reports, err := r.job.RunOnce(context.Background(), r.point)
+	require.NoError(t, err, "a failed engine read is a finding, not a failure of the run")
+	require.Len(t, reports, 1)
+	got := reports[0]
+	assert.True(t, got.EngineUnreadable)
+	assert.Contains(t, got.EngineUnreadableReason, "TOO_MANY_INSTANCES")
+	assert.True(t, got.RestoreApplied, "the evidence step ran")
+	assert.True(t, got.CopyResyncRequested, "the recovery step ran")
+	assert.Zero(t, got.EngineInstances+got.StrayInstances+got.DeliverablesBehind)
+}
+
+func TestRestoreLeavesATenantWhoseStageReadsFail(t *testing.T) {
 	down := errors.New("engine down")
 	stage := uuid.New()
 	live := []portlc.Instance{engineInstance(stage.String(), "Eng/Review")}
@@ -321,9 +344,6 @@ func TestRestoreLeavesATenantWhoseEngineReadsFail(t *testing.T) {
 		name  string
 		setup func(r *restoreRig)
 	}{
-		{"the engine's list fails", func(r *restoreRig) {
-			r.engine.EXPECT().ListLiveInstances(gomock.Any(), r.tenant).Return(nil, down)
-		}},
 		{"the Stages cannot be looked up", func(r *restoreRig) {
 			r.engine.EXPECT().ListLiveInstances(gomock.Any(), r.tenant).Return(live, nil)
 			r.store.EXPECT().StagesAmong(gomock.Any(), r.tenant, []uuid.UUID{stage}).Return(nil, down)
