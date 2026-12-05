@@ -15,6 +15,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
@@ -249,7 +250,11 @@ func (a *Archives) flush(ctx context.Context, archive documents.Version, batch [
 				dups = append(dups, documents.StagingKey(v.TenantID, v.ID))
 			}
 		}
-		return nil
+		if a.docs.hooks == nil {
+			return nil
+		}
+		system := identity.Identity{TenantID: archive.TenantID, System: true, RequestID: archiveJob}
+		return a.docs.hooks.CheckRequiredDocuments(ctx, system, *archive.TenderID)
 	})
 	for _, k := range dups {
 		_ = a.docs.objects.Delete(ctx, k, "")
