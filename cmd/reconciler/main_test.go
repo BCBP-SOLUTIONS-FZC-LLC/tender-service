@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -233,17 +234,39 @@ func TestJobBatchAndLeaseDefaults(t *testing.T) {
 
 // bucketRequests answers every request of an object store client as an empty bucket and records the path of each.
 type bucketRequests struct {
-	mu    sync.Mutex
-	paths []string
+	mu      sync.Mutex
+	paths   []string
+	regions []string
 }
 
 func (b *bucketRequests) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	b.paths = append(b.paths, r.Method+" "+r.URL.Path)
+	b.regions = append(b.regions, signingRegion(r.Header.Get("Authorization")))
 	b.mu.Unlock()
 	w.Header().Set("Content-Type", "application/xml")
 	_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">` +
 		`<IsTruncated>false</IsTruncated></ListVersionsResult>`))
+}
+
+// signingRegion reads the region from the credential scope of a signature version 4 header:
+// Credential=<key>/<date>/<region>/<service>/aws4_request.
+func signingRegion(authorization string) string {
+	_, scope, ok := strings.Cut(authorization, "Credential=")
+	if !ok {
+		return ""
+	}
+	parts := strings.Split(strings.SplitN(scope, ",", 2)[0], "/")
+	if len(parts) < 3 {
+		return ""
+	}
+	return parts[2]
+}
+
+func (b *bucketRequests) regionsSeen() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.regions...)
 }
 
 func (b *bucketRequests) last() string {
@@ -282,6 +305,25 @@ func TestObjectStoreClientsOfTheJobsReachTheConfiguredBuckets(t *testing.T) {
 		_, err = retention.DeleteSealedObject(ctx, "sealed/s")
 		require.NoError(t, err)
 		assert.Equal(t, []string{"GET /document-bucket/", "GET /artifact-bucket/"}, requests.seen())
+	})
+	t.Run("the replica retention client reaches the replica buckets in the replica region, and is absent when none is configured", func(t *testing.T) {
+		none, err := storage.ReplicaRetention(ctx, cfg)
+		require.NoError(t, err)
+		assert.Nil(t, none)
+
+		replicaCfg := *cfg
+		replicaCfg.Storage.ReplicaRegion = "eu-central-1"
+		replicaCfg.Storage.ReplicaDocumentBucket = "replica-document-bucket"
+		replicaCfg.Storage.ReplicaArtifactBucket = "replica-artifact-bucket"
+		replica, err := storage.ReplicaRetention(ctx, &replicaCfg)
+		require.NoError(t, err)
+		require.NotNil(t, replica)
+		before := len(requests.seen())
+		require.NoError(t, replica.DeleteDocumentObject(ctx, "documents/d"))
+		_, err = replica.DeleteSealedObject(ctx, "sealed/s")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"GET /replica-document-bucket/", "GET /replica-artifact-bucket/"}, requests.seen()[before:])
+		assert.Equal(t, []string{"eu-central-1", "eu-central-1"}, requests.regionsSeen()[before:])
 	})
 	t.Run("the durability reconciler's client reads the artifact bucket", func(t *testing.T) {
 		sealed, err := storage.SealedAudit(ctx, cfg)

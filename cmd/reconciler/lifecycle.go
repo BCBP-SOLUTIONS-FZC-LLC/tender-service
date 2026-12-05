@@ -56,7 +56,7 @@ func deadlineDaily(ctx context.Context, cfg *config.Config, _ port.Metrics, log 
 }
 
 // retentionPurge removes the Tenders whose record retention has ended, with their objects, under the retention purge
-// role (§19.2). The replica bucket is not configured and its objects follow the bucket's own replication.
+// role (§19.2). It deletes in the replica buckets as well when they are configured.
 func retentionPurge(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
 	pool, err := postgres.Open(ctx, postgres.PoolSpec{
 		Name: "purge", URLFile: cfg.Database.PurgeURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RolePurge,
@@ -69,8 +69,16 @@ func retentionPurge(ctx context.Context, cfg *config.Config, m port.Metrics, log
 	if err != nil {
 		return 0, err
 	}
-	n, err := svclc.NewRetention(postgres.NewTransactor(pool), pglc.NewStore(pool), objects, pgevidence.NewLog().WithMetrics(m),
-		postgres.NewOutbox(), log, int(cfg.Database.ReconcilerBatch)).RunOnce(ctx)
+	job := svclc.NewRetention(postgres.NewTransactor(pool), pglc.NewStore(pool), objects, pgevidence.NewLog().WithMetrics(m),
+		postgres.NewOutbox(), log, int(cfg.Database.ReconcilerBatch))
+	replica, err := storage.ReplicaRetention(ctx, cfg)
+	if err != nil {
+		return 0, err
+	}
+	if replica != nil {
+		job.WithReplica(replica)
+	}
+	n, err := job.RunOnce(ctx)
 	log.Info("retention purge finished", map[string]any{"job": "retention_purge", "purged": n})
 	return n, err
 }

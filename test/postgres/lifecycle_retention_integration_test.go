@@ -322,3 +322,45 @@ func TestRetentionPurgeSkipsATenderAnotherTransactionHoldsAndTakesItNextRun(t *t
 	assert.Zero(t, tenderRows(t, db, held)["tender"], "the next run takes the Tender once its row is free")
 	assert.Zero(t, tenderRows(t, db, held)["document_version"])
 }
+
+// TestRetentionPurgeJobDeletesInTheReplicaBucketsToo checks that a Tender is purged only once its objects are gone from the
+// replica as well as the primary, and that a replica failure leaves the Tender with its rows for the next run (LLD §19.2
+// steps 3 and 8).
+func TestRetentionPurgeJobDeletesInTheReplicaBucketsToo(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	tenant := uuid.New()
+	id := seedTender(t, db, tenant, "assessing", nil)
+	_, err := db.Exec(ctx, `UPDATE tender SET state = 'withdrawn' WHERE id = $1`, id)
+	require.NoError(t, err)
+	_, err = db.Exec(ctx, `UPDATE tender SET terminal_at = now() - interval '10 years' WHERE id = $1`, id)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = admin(t).Exec(context.Background(), `UPDATE tender SET terminal_at = NULL WHERE id = $1`, id)
+	})
+	var docKey string
+	require.NoError(t, db.QueryRow(ctx, `SELECT object_key FROM document_version WHERE id = $1`, insertDocumentVersion(t, tenant, id)).Scan(&docKey))
+	sealedKey := "tenants/" + tenant.String() + "/artifacts/" + uuid.NewString() + "/sealed.pdf"
+	_, err = db.Exec(ctx, `INSERT INTO submission_record (id, tenant_id, tender_id, kind, channel, sent_at, issued_by_subject_id,
+		sealed_object_key, sealed_hash, seal_key_version, sealed_at) VALUES ($1, $2, $3, 'clarification', 'email', now(), $4, $5, 'h', 1, now())`,
+		uuid.New(), tenant, id, uuid.New(), sealedKey)
+	require.NoError(t, err)
+
+	primary, replica := &purgeObjects{}, &purgeObjects{fail: map[string]bool{docKey: true}}
+	pool := tenantPool(t, postgres.RolePurge)
+	job := svclc.NewRetention(postgres.NewTransactor(pool), pglc.NewStore(pool), primary, pgevidence.NewLog(), postgres.NewOutbox(), nopLog{}, 100).
+		WithReplica(replica)
+
+	_, err = job.RunOnce(ctx)
+	require.Error(t, err, "a replica failure is reported")
+	assert.True(t, primary.has(docKey), "the primary delete ran before the replica's")
+	assert.Equal(t, 1, tenderRows(t, db, id)["tender"], "the Tender stays for the next run")
+	assert.Equal(t, 1, tenderRows(t, db, id)["document_version"], "with its rows")
+
+	delete(replica.fail, docKey)
+	_, err = job.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.True(t, replica.has(docKey), "the document is deleted in the replica")
+	assert.True(t, replica.has(sealedKey), "the sealed object is offered for deletion in the replica")
+	assert.Zero(t, tenderRows(t, db, id)["tender"], "the Tender is purged once both buckets are done")
+}

@@ -14,6 +14,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - Every event message in `api/asyncapi.yaml` has its own open payload schema, and the generated event schemas are committed under `internal/adapter/outbound/eventbus/schemas` (`make extract-schemas`), so schema validation passes.
 - Two first appends to a new evidence chain no longer fail when the winner commits before the loser's insert: the loser's insert is a serialization failure and its transaction runs again.
 
+- The retention purge deletes each object in the replica buckets as well when `REPLICA_REGION`, `REPLICA_DOCUMENT_BUCKET` and `REPLICA_ARTIFACT_BUCKET` are set (all three or none), and logs once per run that no replica is configured when they are not (LLD §19.2 step 3).
+
 ### Changed
 
 - CI runs a smoke-test job for the four binaries in the image (startup gate and image size), and the release smoke-tests the pushed digest before signing it. The CI graph matches the IAM services.

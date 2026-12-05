@@ -23,6 +23,7 @@ type Retention struct {
 	tx       port.Transactor
 	store    portlc.RetentionStore
 	objects  port.RetentionObjects
+	replica  port.RetentionObjects
 	evidence port.EvidenceLog
 	outbox   port.Outbox
 	log      port.Logger
@@ -39,9 +40,18 @@ func NewRetention(tx port.Transactor, store portlc.RetentionStore, objects port.
 	return &Retention{tx: tx, store: store, objects: objects, evidence: log, outbox: out, log: logger, batch: batch, now: time.Now}
 }
 
+// WithReplica makes the purge delete each object in the replica buckets as well (§19.2 step 3).
+func (r *Retention) WithReplica(objects port.RetentionObjects) *Retention {
+	r.replica = objects
+	return r
+}
+
 // RunOnce purges the due Tenders of one batch and returns how many it purged. A Tender whose objects or rows fail
 // stays for the next run, and the run reports the failure.
 func (r *Retention) RunOnce(ctx context.Context) (int, error) {
+	if r.replica == nil {
+		r.log.Info("retention purge has no replica bucket configured", map[string]any{"job": retentionJob})
+	}
 	due, err := r.store.DueForPurge(ctx, r.batch)
 	if err != nil {
 		return 0, err
@@ -72,14 +82,20 @@ func (r *Retention) purge(ctx context.Context, d portlc.PurgeDue) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	for _, key := range objs.Documents {
-		if err := r.objects.DeleteDocumentObject(ctx, key); err != nil {
-			return false, fmt.Errorf("delete document object: %w", err)
-		}
+	buckets := []port.RetentionObjects{r.objects}
+	if r.replica != nil {
+		buckets = append(buckets, r.replica)
 	}
-	for _, key := range objs.Sealed {
-		if _, err := r.objects.DeleteSealedObject(ctx, key); err != nil {
-			return false, fmt.Errorf("delete sealed object: %w", err)
+	for _, objects := range buckets {
+		for _, key := range objs.Documents {
+			if err := objects.DeleteDocumentObject(ctx, key); err != nil {
+				return false, fmt.Errorf("delete document object: %w", err)
+			}
+		}
+		for _, key := range objs.Sealed {
+			if _, err := objects.DeleteSealedObject(ctx, key); err != nil {
+				return false, fmt.Errorf("delete sealed object: %w", err)
+			}
 		}
 	}
 	purged := false

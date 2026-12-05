@@ -116,18 +116,23 @@ type Storage struct {
 	DocumentBucket      string
 	ArtifactBucket      string
 	IntakeStagingBucket string
-	SignatureHost       string
-	PresignPutTTL       time.Duration
-	PresignGetTTL       time.Duration
-	ExportPresignGetTTL time.Duration
-	OpenBaoAddr         string
-	OpenBaoAuthRole     string
-	OpenBaoTokenFile    SecretFile
-	TransitMount        string
-	ErasureKeyTemplate  string
-	SealingKeyTemplate  string
-	TSAURL              string
-	TSATrustBundleFile  SecretFile
+	// ReplicaRegion, ReplicaDocumentBucket and ReplicaArtifactBucket name the replica buckets the retention purge
+	// deletes from as well. All three are set or none.
+	ReplicaRegion         string
+	ReplicaDocumentBucket string
+	ReplicaArtifactBucket string
+	SignatureHost         string
+	PresignPutTTL         time.Duration
+	PresignGetTTL         time.Duration
+	ExportPresignGetTTL   time.Duration
+	OpenBaoAddr           string
+	OpenBaoAuthRole       string
+	OpenBaoTokenFile      SecretFile
+	TransitMount          string
+	ErasureKeyTemplate    string
+	SealingKeyTemplate    string
+	TSAURL                string
+	TSATrustBundleFile    SecretFile
 	// SealingChainPathTemplate is the OpenBao KV path of a tenant's sealing certificate chains, one PEM chain per key
 	// version.
 	SealingChainPathTemplate string
@@ -380,7 +385,7 @@ func loadPeers(r *reader, w Workload) map[string]Peer {
 
 func loadStorage(r *reader, w Workload) Storage {
 	need := w == API || w == Worker || w == Reconciler
-	return Storage{
+	st := Storage{
 		AWSRegion:                r.required("AWS_REGION", need),
 		DocumentBucket:           r.required("DOCUMENT_BUCKET", need),
 		ArtifactBucket:           r.required("ARTIFACT_BUCKET", need),
@@ -398,7 +403,20 @@ func loadStorage(r *reader, w Workload) Storage {
 		TSAURL:                   r.required("TSA_URL", need),
 		TSATrustBundleFile:       SecretFile(r.required("TSA_TRUST_BUNDLE_FILE", need)),
 		SealingChainPathTemplate: r.required("SEALING_CHAIN_PATH_TEMPLATE", need),
+		ReplicaRegion:            r.str("REPLICA_REGION", ""),
+		ReplicaDocumentBucket:    r.str("REPLICA_DOCUMENT_BUCKET", ""),
+		ReplicaArtifactBucket:    r.str("REPLICA_ARTIFACT_BUCKET", ""),
 	}
+	set := 0
+	for _, v := range []string{st.ReplicaRegion, st.ReplicaDocumentBucket, st.ReplicaArtifactBucket} {
+		if v != "" {
+			set++
+		}
+	}
+	if set != 0 && set != 3 {
+		r.invalid = append(r.invalid, "REPLICA_REGION, REPLICA_DOCUMENT_BUCKET and REPLICA_ARTIFACT_BUCKET (all three or none)")
+	}
+	return st
 }
 
 func loadRules(r *reader) Rules {

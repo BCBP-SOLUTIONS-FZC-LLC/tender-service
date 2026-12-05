@@ -108,6 +108,45 @@ func TestRetentionKeepsASealedObjectUnderItsLock(t *testing.T) {
 	assert.Zero(t, versionsOf(t, artifactBucket, ending))
 }
 
+func TestRetentionOfTheReplicaBucketsDeletesThereAndLeavesThePrimaryBuckets(t *testing.T) {
+	ctx := context.Background()
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	replicaDocuments, replicaArtifacts := "replica-documents-"+suffix, "replica-artifacts-"+suffix
+	for _, b := range []string{replicaDocuments, replicaArtifacts} {
+		_, err := s3Client.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(b), ObjectLockEnabledForBucket: aws.Bool(true)})
+		require.NoError(t, err)
+	}
+	replica := objectstore.NewRetention(s3Client, replicaDocuments, replicaArtifacts, 30*time.Second)
+	prefix := "tenants/" + uuid.NewString() + "/tenders/" + uuid.NewString()
+	document, sealed := prefix+"/documents/d", prefix+"/artifacts/sealed.pdf"
+	until := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	put(t, documentBucket, document, nil)
+	put(t, replicaDocuments, document, nil)
+	put(t, artifactBucket, sealed, nil)
+	put(t, replicaArtifacts, sealed, nil)
+	lockedKey := prefix + "/artifacts/locked.pdf"
+	put(t, replicaArtifacts, lockedKey, &until)
+
+	require.NoError(t, replica.DeleteDocumentObject(ctx, document))
+	kept, err := replica.DeleteSealedObject(ctx, sealed)
+	require.NoError(t, err)
+	assert.False(t, kept)
+	assert.Zero(t, versionsOf(t, replicaDocuments, document), "the document is gone from the replica bucket")
+	assert.Zero(t, versionsOf(t, replicaArtifacts, sealed), "the sealed object is gone from the replica bucket")
+	assert.Equal(t, 1, versionsOf(t, documentBucket, document), "the primary document bucket is not touched")
+	assert.Equal(t, 1, versionsOf(t, artifactBucket, sealed), "the primary artifact bucket is not touched")
+
+	kept, err = replica.DeleteSealedObject(ctx, lockedKey)
+	require.NoError(t, err)
+	assert.True(t, kept, "a sealed object under its lock stays in the replica too")
+	assert.Equal(t, 1, versionsOf(t, replicaArtifacts, lockedKey))
+
+	require.NoError(t, replica.DeleteDocumentObject(ctx, document), "an object the replica no longer holds counts as done")
+	kept, err = replica.DeleteSealedObject(ctx, sealed)
+	require.NoError(t, err)
+	assert.False(t, kept)
+}
+
 // scriptedStore is the HTTP side of an S3 client that answers each call from a function: no network is involved, so a
 // test chooses which call fails and which blocks until the client's own deadline ends it.
 type scriptedStore struct {
