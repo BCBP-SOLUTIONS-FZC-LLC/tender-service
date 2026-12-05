@@ -5,15 +5,17 @@ package postgres_test
 import (
 	"context"
 	"encoding/json"
+	"testing"
+	"time"
+
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
+
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
-	"testing"
-	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events/mock"
 	"github.com/google/uuid"
@@ -23,12 +25,14 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/consumer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 )
@@ -313,4 +317,84 @@ func TestExtractedOfferValidityFollowsTheSubmissionDeadline(t *testing.T) {
 		x.tender).Scan(&submission, &validUntil, &clarification))
 	assert.True(t, submission.AddDate(0, 0, 90).Equal(validUntil), "a validity given in days runs from the submission deadline")
 	assert.True(t, time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC).Equal(clarification))
+}
+
+// dependentKeys reports every Key Tender Information version as one Sections were written against.
+type dependentKeys struct{ *svcauth.Authoring }
+
+func (dependentKeys) SectionsDependOn(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (bool, error) {
+	return true, nil
+}
+
+func keyGapStates(t *testing.T, tender uuid.UUID, field string) []string {
+	t.Helper()
+	rows, err := admin(t).Query(context.Background(), `SELECT state::text FROM gap WHERE tender_id = $1 AND source = 'key_information_field'
+		AND subject_key = $2 ORDER BY created_at`, tender, field)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		require.NoError(t, rows.Scan(&s))
+		out = append(out, s)
+	}
+	return out
+}
+
+func TestExtractionRaisesAndClosesKeyFieldGaps(t *testing.T) {
+	e := newVersionsEnv(t)
+	pool := tenantPool(t, postgres.RoleLoop)
+	lc, store := pglc.NewStore(pool), pgdoc.NewStore(pool)
+	prof, err := profile.Parse([]byte(`{"version":"7","fact_keys":{"submission_deadline":"closing_date"},
+		"extraction_schemas":{"tender_kti":{"fields":[{"field_key":"bid_bond","group":"returnables"},{"field_key":"closing_date","group":"dates"},
+		{"field_key":"insurance","group":"returnables","gap_on_missing":true}]}}}`))
+	require.NoError(t, err)
+	found := extracted("2027-01-15T12:00:00Z", "3%")
+	found.Fields[2] = documents.KeyField{Key: "insurance", Outcome: documents.OutcomeFound, Extracts: []documents.Extract{{ID: "i", Text: "CAR"}},
+		Interpretation: map[string]any{"value": "CAR"}}
+	reader := fakeReader{"v1": extracted("2027-01-15T12:00:00Z", "2%"), "v2": found, "v3": extracted("2027-01-15T12:00:00Z", "3%")}
+	authStore := pgauth.NewStore(pool)
+	auth := svcauth.New(svcauth.Deps{
+		Tx: postgres.NewTransactor(pool), Store: authStore, Reads: authStore, Tenders: svclc.NewLockGate(lc), Crypto: openCrypto{},
+		Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(),
+	})
+	svc := svcdoc.NewCompletions(svcdoc.CompletionDeps{
+		Tx: postgres.NewTransactor(pool), Tenders: svclc.NewLockGate(lc), Dates: svclc.NewDates(lc, postgres.NewOutbox()), Keys: store,
+		Reader: reader, Profiles: fixedProfile{prof}, Crypto: openCrypto{}, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(),
+		Metrics: &unknownTypes{}, Log: nopLog{},
+	}).WithDependents(dependentKeys{auth})
+	inbox, err := postgres.NewInbox(pool, "llm_generation")
+	require.NoError(t, err)
+	d := consumer.NewDispatcher(consumer.Queue{Name: "llm-generation-tender-q", Consumer: "llm_generation", Handlers: consumer.CompletionHandlers(svc)},
+		inbox, mocks.NewMockCache(gomock.NewController(t)), &mock.DLQPublisher{}, &unknownTypes{}, nopLog{})
+	c := &mock.Consumer{}
+	c.SetHandler(d.Handle)
+	tid := e.tender(t)
+	source := e.record(t, tid, "itt.pdf", []byte("invitation"))
+	complete := func(ref string) {
+		t.Helper()
+		require.NoError(t, c.Inject(envelope(e.id.TenantID.String(), "ExtractionCompleted", map[string]any{
+			"tender_id": tid, "artefact_id": "a1", "artefact_version_id": ref, "schema_version": "7", "trigger_document_version_id": source.ID,
+			"recipients": []any{}, "generation_id": "g", "principal_id": "p", "evidence_tier": "SUPPORTED",
+		})))
+	}
+
+	complete("v1")
+	assert.Equal(t, []string{"open"}, keyGapStates(t, tid, "insurance"), "a field with no supporting evidence raises a gap (§7.2.14 step 10)")
+	assert.Empty(t, keyGapStates(t, tid, "bid_bond"), "a field the profile does not mark gap_on_missing raises none")
+
+	complete("v2")
+	assert.Equal(t, []string{"closed"}, keyGapStates(t, tid, "insurance"), "a later extraction that finds the field closes the gap")
+	var reasons []string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT COALESCE(addendum_reasons, '{}') FROM document_version WHERE id = $1`,
+		source.ID).Scan(&reasons))
+	assert.Equal(t, []string{"key_field_changed"}, reasons, "a changed field that Sections depend on flags the trigger version (§7.2.13 step 1)")
+	assert.Contains(t, entryTypes(t, tid), "AddendumFlagged")
+
+	closeTender(t, tid)
+	complete("v3")
+	assert.Equal(t, []string{"closed"}, keyGapStates(t, tid, "insurance"), "a terminal Tender skips the gaps (§7.2.14 step 11)")
+	var versions int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM kti_version WHERE tender_id = $1`, tid).Scan(&versions))
+	assert.Equal(t, 3, versions, "and still records the version")
 }

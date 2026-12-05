@@ -6,13 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"maps"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -660,4 +661,20 @@ func TestAddendumQueuePagingAndRestrictedTenders(t *testing.T) {
 		return err
 	})
 	assert.Equal(t, []string{"Store.AddendumQueue"}, failed)
+}
+
+func TestMembershipRevokedLeavesRunRecipients(t *testing.T) {
+	e := newAutomationEnv(t, nil)
+	revoked, kept := uuid.New(), uuid.New()
+	v, _, err := e.svc.StartRun(e.ctx, e.preparator, &write.Key{Value: "r1", Fingerprint: "r1"}, e.tender, e.deliverable, svcauth.RunStart{
+		Recipients: []authoring.Recipient{{Kind: "user", ID: revoked}, {Kind: "user", ID: kept}, {Kind: "department", ID: revoked}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, postgres.NewTransactor(tenantPool(t, postgres.RoleApp)).RunInTx(e.ctx, func(ctx context.Context) error {
+		return e.svc.MembershipRevoked(ctx, e.id.TenantID, revoked)
+	}))
+	r, err := e.store.Run(e.ctx, e.id.TenantID, v.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []authoring.Recipient{{Kind: "user", ID: kept}, {Kind: "department", ID: revoked}}, r.Recipients,
+		"the user leaves the recipients of every live run (§6.2.1.32)")
 }

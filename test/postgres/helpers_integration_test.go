@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -21,8 +22,15 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/db/migrations"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
@@ -35,6 +43,11 @@ import (
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	sealingmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
+	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
+	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 const migrationCount = 1
@@ -530,5 +543,131 @@ func failEveryDependency(t *testing.T, f *armedFaults, tenant uuid.UUID, op func
 		}
 	}
 	require.Fail(t, "the operation made more than 400 dependency calls")
+	return failed
+}
+
+// registerEnv is a review env whose Authoring also records supplied key fields through the documents module.
+type registerEnv struct {
+	*reviewEnv
+	keys     *svcdoc.Keys
+	outsider identity.Identity
+	terms    *fixedTerms
+}
+
+// fixedTerms reports the gaps it holds as having their term present.
+type fixedTerms struct{ present []uuid.UUID }
+
+func (f *fixedTerms) Present(context.Context, uuid.UUID, uuid.UUID, []authoring.Gap) ([]uuid.UUID, error) {
+	return f.present, nil
+}
+
+func newRegisterEnv(t *testing.T) *registerEnv {
+	t.Helper()
+	e := newReviewEnv(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	prof, err := profile.Parse([]byte(`{"version":"7"}`))
+	require.NoError(t, err)
+	keys := svcdoc.NewKeys(postgres.NewTransactor(pool), svclc.NewGate(e.tenders), svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()),
+		pgdoc.NewStore(pool), fixedProfile{prof}, openCrypto{}, pgevidence.NewLog())
+	terms := &fixedTerms{}
+	e.deps = svcauth.Deps{
+		Tx: postgres.NewTransactor(pool), Store: e.store, Reads: e.store, Tenders: svclc.NewGate(e.tenders), Engine: e.engine,
+		Steps: e.engine, Failures: svclc.NewRecorder(pglc.NewStore(pool), pgevidence.NewLog(), "authoring"), Grants: e.grants,
+		Profiles: e.profiles, Objects: e.objects, Crypto: openCrypto{}, Cache: e.cache, Evidence: pgevidence.NewLog(),
+		Outbox: postgres.NewOutbox(), Writes: e.writes, Lease: 10 * time.Second, FileMaxBytes: 1 << 30,
+		Artifacts: svcseal.NewArtifacts(pgseal.NewStore(pool), e.objects, openCrypto{}, pgevidence.NewLog()),
+		Keys:      keys, Terms: terms,
+	}
+	e.svc = svcauth.New(e.deps)
+	shared := uuid.New()
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET shared_department_ids = ARRAY[$2::uuid] WHERE id = $1`, e.tender, shared)
+	require.NoError(t, err)
+	return &registerEnv{
+		reviewEnv: e, keys: keys, terms: terms,
+		outsider: identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{shared: identity.LevelApprover}},
+	}
+}
+
+func (e *registerEnv) insertGap(t *testing.T, source authoring.GapSource, subject string) authoring.Gap {
+	t.Helper()
+	id := uuid.New()
+	b, err := json.Marshal(authoring.GapText{Description: "Missing " + subject + "."})
+	require.NoError(t, err)
+	sealed, _ := openCrypto{}.Encrypt(context.Background(), e.id.TenantID, "gap", id, b)
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO gap (id, tenant_id, tender_id, source, subject_key, protected)
+		VALUES ($1, $2, $3, $4, $5, $6)`, id, e.id.TenantID, e.tender, string(source), subject, sealed)
+	require.NoError(t, err)
+	g, err := e.store.Gap(e.ctx, e.id.TenantID, e.tender, id)
+	require.NoError(t, err)
+	return g
+}
+
+func (e *registerEnv) resolve(id identity.Identity, key string, g authoring.Gap, in svcauth.GapResolution) (svcauth.GapView, error) {
+	if in.RecordVersion == 0 {
+		in.RecordVersion = g.RecordVersion
+	}
+	return e.svc.ResolveGap(e.ctx, id, &write.Key{Value: key, Fingerprint: key + in.Action}, e.tender, g.ID, in)
+}
+
+func (e *registerEnv) question(t *testing.T, key, text string) svcauth.ClarificationView {
+	t.Helper()
+	v, err := e.svc.CreateClarification(e.ctx, e.preparator, &write.Key{Value: key, Fingerprint: key}, e.tender,
+		svcauth.NewClarification{Question: text, DepartmentID: &engDept})
+	require.NoError(t, err)
+	return v
+}
+
+func count(items []string, want string) int {
+	n := 0
+	for _, s := range items {
+		if s == want {
+			n++
+		}
+	}
+	return n
+}
+
+func insertSubmission(t *testing.T, tenant, tender uuid.UUID, kind string, sent time.Time) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO submission_record (id, tenant_id, tender_id, kind, channel, sent_at,
+		issued_by_subject_id, sealed_object_key, sealed_hash, seal_key_version, sealed_at)
+		VALUES ($1, $2, $3, $4, 'email', $5, $6, 'k', 'h', 1, now())`, id, tenant, tender, kind, sent, uuid.New())
+	require.NoError(t, err)
+	return id
+}
+
+// sweepInSubtest runs failEveryDependency in a subtest, so that the connections its readings open close with the
+// subtest and a long test stays within the database's connection limit.
+func sweepInSubtest(t *testing.T, name string, f *armedFaults, tenant uuid.UUID, op func(attempt int) error) (failed []string) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) { failed = failEveryDependency(t, f, tenant, op) })
+	return failed
+}
+
+// sweepRefusal fails every dependency call of an operation that ends in a refusal, in a subtest. A failed call ends in
+// the injected error with the tenant's rows as they were; the first run that no failure reaches ends in the refusal.
+func sweepRefusal(t *testing.T, name string, f *armedFaults, tenant uuid.UUID, code string, op func(attempt int) error) (failed []string) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) {
+		before := tenantRows(t, tenant)
+		for call := 1; call <= 200; call++ {
+			f.arm(call)
+			err := op(call)
+			failedCall, fired := f.result()
+			f.arm(0)
+			if !fired {
+				assert.Equal(t, code, codeName(t, err))
+				return
+			}
+			failed = append(failed, failedCall)
+			assert.ErrorIs(t, err, f.err, "a failed %s is the cause", failedCall)
+			after := tenantRows(t, tenant)
+			for table, digest := range before {
+				assert.Equal(t, digest, after[table], "a failed %s writes nothing to %s", failedCall, table)
+			}
+		}
+		require.Fail(t, "the operation made more than 200 dependency calls")
+	})
 	return failed
 }

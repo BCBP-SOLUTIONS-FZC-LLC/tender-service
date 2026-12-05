@@ -6,14 +6,15 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
-	"strings"
-	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -462,4 +463,25 @@ func TestKeySupplyRefusalsAndClashes(t *testing.T) {
 	ids, err := keys.Present(e.ctx, e.id.TenantID, tid, []authoring.Gap{{ID: uuid.New(), Source: authoring.GapSource("other")}})
 	require.NoError(t, err)
 	assert.Empty(t, ids, "a gap that is not about a key information field is left to its own routes")
+}
+
+func TestKeyTermsReportSupportedFields(t *testing.T) {
+	e := newVersionsEnv(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	keys := svcdoc.NewKeys(postgres.NewTransactor(pool), svclc.NewGate(e.tenders), svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()),
+		pgdoc.NewStore(pool), fixedProfile{}, openCrypto{}, pgevidence.NewLog())
+	tid := e.tender(t)
+	bond, insurance := "bid_bond", "insurance"
+	gaps := []authoring.Gap{
+		{ID: uuid.New(), Source: authoring.GapKeyInformationField, SubjectKey: &bond},
+		{ID: uuid.New(), Source: authoring.GapKeyInformationField, SubjectKey: &insurance},
+		{ID: uuid.New(), Source: authoring.GapRequiredDocument, SubjectKey: &bond},
+	}
+	none, err := keys.Present(e.ctx, e.id.TenantID, tid, gaps)
+	require.NoError(t, err)
+	assert.Empty(t, none, "a Tender with no Key Tender Information supports no field")
+	insertKey(t, e.id.TenantID, tid, 1, keyInfo("15 January"))
+	present, err := keys.Present(e.ctx, e.id.TenantID, tid, gaps)
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{gaps[0].ID}, present, "only a key-information gap whose field has an outcome (§7.3.20 step 11)")
 }
