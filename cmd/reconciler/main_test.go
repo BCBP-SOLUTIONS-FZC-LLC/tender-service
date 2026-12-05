@@ -395,9 +395,6 @@ func TestObjectStoreClientsOfTheJobsReachTheConfiguredBuckets(t *testing.T) {
 	})
 }
 
-// restoreJob is the one job that is a one-off Job and not a CronJob (templates/restore-job.yaml).
-const restoreJob = "restore_reconciliation"
-
 func TestHelmValuesHaveOneCronJobPerJob(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "helm", "tender-service", "values.yaml"))
 	require.NoError(t, err)
