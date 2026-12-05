@@ -47,6 +47,7 @@ eng_approver=$(uuid)
 fin_preparator=$(uuid)
 contracts_approver=$(uuid)
 plain_user=$(uuid)
+scoped_grantee=$(uuid)
 event_time=$now
 stale_auth_time=$stale
 future_auth_time=$future

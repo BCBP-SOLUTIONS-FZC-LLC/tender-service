@@ -421,3 +421,70 @@ HTTP 204
 
 DELETE {{wiremock_url}}/__admin/mappings/{{grant_mapping}}
 HTTP 200
+
+# A grant holds on its own Tender only. The ACL grants the run's scoped grantee
+# view on this Tender alone, through a mapping keyed by the Tender id; on a
+# second restricted Tender the same person has no grant and sees nothing.
+POST {{base_url}}/api/v1/tenders
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+Idempotency-Key: {{newUuid}}
+{"title": "Bridge works, second lot"}
+HTTP 201
+[Captures]
+other_tender_id: jsonpath "$.id"
+
+POST {{base_url}}/api/v1/tenders/{{other_tender_id}}/acceptance
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+Idempotency-Key: {{newUuid}}
+{}
+HTTP 200
+
+PUT {{base_url}}/api/v1/tenders/{{other_tender_id}}/restriction
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+Idempotency-Key: {{newUuid}}
+{"retained_grants": []}
+HTTP 200
+[Asserts]
+jsonpath "$.tender.restricted" == true
+
+POST {{wiremock_url}}/__admin/mappings
+{
+  "priority": 1,
+  "request": { "method": "GET", "urlPath": "/tender-acl/internal/tenants/{{tenant}}/tenders/{{tender_id}}/acl/{{scoped_grantee}}" },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": { "has_access": true, "access_level": "view", "expires_at": null }
+  }
+}
+HTTP 201
+[Captures]
+scoped_mapping: jsonpath "$.id"
+
+GET {{base_url}}/api/v1/tenders/{{tender_id}}
+x-tenant-id: {{tenant}}
+x-user-id: {{scoped_grantee}}
+x-auth-time: {{newDate}}
+HTTP 200
+[Asserts]
+jsonpath "$.id" == "{{tender_id}}"
+
+GET {{base_url}}/api/v1/tenders/{{other_tender_id}}
+x-tenant-id: {{tenant}}
+x-user-id: {{scoped_grantee}}
+x-auth-time: {{newDate}}
+HTTP 404
+[Asserts]
+jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
+
+DELETE {{wiremock_url}}/__admin/mappings/{{scoped_mapping}}
+HTTP 200
