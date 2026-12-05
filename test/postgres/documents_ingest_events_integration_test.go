@@ -60,7 +60,11 @@ func ingestEvents(t *testing.T, acl portlc.GrantAdmin) *svcdoc.IngestEvents {
 // that delivers one event to it.
 func ingestSender(t *testing.T, e *versionsEnv, acl portlc.GrantAdmin) func(eventType string, data map[string]any) {
 	t.Helper()
-	svc := ingestEvents(t, acl)
+	return ingestSenderOver(t, e, ingestEvents(t, acl))
+}
+
+func ingestSenderOver(t *testing.T, e *versionsEnv, svc *svcdoc.IngestEvents) func(eventType string, data map[string]any) {
+	t.Helper()
 	inbox, err := postgres.NewInbox(tenantPool(t, postgres.RoleLoop), "llm_document")
 	require.NoError(t, err)
 	cache := mocks.NewMockCache(gomock.NewController(t))
@@ -213,6 +217,28 @@ func TestRoleProposalRunsTheRequiredDocumentCheck(t *testing.T) {
 	propose("specification")
 	assert.Equal(t, 1, e.openGaps(t, "drawings"), "a later proposal that moves the role away raises the gap again")
 	assert.Equal(t, 0, e.openGaps(t, "specification"))
+}
+
+func TestRoleProposalRunsTheStageTriggerCheckAfterTheCommit(t *testing.T) {
+	e := newVersionsEnv(t)
+	send := ingestSenderOver(t, e, ingestEvents(t, lifecyclemocks.NewMockGrantAdmin(gomock.NewController(t))).WithStageTriggers(stageTriggers(t)))
+	tid := e.tender(t)
+	startedTender(t, tid)
+	body := []byte("%PDF-1.7 sheet")
+	slots, err := e.docs.UploadURLs(e.ctx, e.id, tid, []documents.Upload{upload("sheet.pdf", body)}, false)
+	require.NoError(t, err)
+	e.objects.put(documents.StagingKey(e.id.TenantID, slots[0].UploadID), body)
+	got, _, err := e.docs.Record(e.ctx, e.id, e.key(), tid, []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("sheet.pdf", body)}})
+	require.NoError(t, err)
+	v := got[0]
+
+	send("DocumentClassificationProposed", map[string]any{"document_version_id": v.ID, "document_role": "addendum", "role_confidence": 0.7})
+	assert.Empty(t, triggerNotices(t, tid), "a role no stage type names tells no one")
+	send("DocumentClassificationProposed", map[string]any{"document_version_id": v.ID, "document_role": "drawings", "role_confidence": 0.9})
+	assert.Equal(t, []triggerNotice{{"bid_no_bid", "document_role", v.ID.String()}, {"bid_preparation", "document_role", v.ID.String()}},
+		triggerNotices(t, tid), "a proposed role that a stage type names as its trigger tells the Tender Admin (§7.2.12)")
+	send("DocumentClassificationProposed", map[string]any{"document_version_id": uuid.New(), "document_role": "drawings", "role_confidence": 0.9})
+	assert.Len(t, triggerNotices(t, tid), 2, "a proposal for an unknown version checks nothing")
 }
 
 func TestIngestionEventOnATenderRestrictedSinceTheAudienceWasReadNamesNoOne(t *testing.T) {

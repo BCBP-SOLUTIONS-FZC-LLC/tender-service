@@ -52,6 +52,7 @@ type Documents struct {
 	keys     port.KeyService
 	limiter  *ratelimit.Limiter
 	limit    ratelimit.Limit
+	triggers portlc.StageTriggers
 	now      func() time.Time
 	newID    func() uuid.UUID
 }
@@ -65,6 +66,12 @@ func New(cfg Config, tenders portlc.TenderAccess, store portdoc.Store, objects p
 
 func (s *Documents) WithKeys(k port.KeyService) *Documents {
 	s.keys = k
+	return s
+}
+
+// WithStageTriggers names the stage trigger check, run after a recording commits (§7.1.34).
+func (s *Documents) WithStageTriggers(t portlc.StageTriggers) *Documents {
+	s.triggers = t
 	return s
 }
 
@@ -186,6 +193,11 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 	}
 	for _, k := range dupObjects {
 		_ = s.objects.Delete(ctx, k, "")
+	}
+	if !replayed && s.triggers != nil {
+		for _, v := range recorded {
+			s.triggers.DocumentRole(ctx, id.TenantID, tenderID, v.ID, v.Role)
+		}
 	}
 	if replayed {
 		recorded, err = s.stored(ctx, id.TenantID, items)

@@ -217,6 +217,21 @@ func (p Profile) StageTypes() []StageType {
 	return out
 }
 
+// TriggerDocumentRole is the trigger kind of a stage type that a document role starts (§7.1.34).
+const TriggerDocumentRole = "document_role"
+
+// StageTypesTriggeredByRole lists the keys of the stage types whose trigger is the document role, in key order.
+func (p Profile) StageTypesTriggeredByRole(role string) []string {
+	var out []string
+	for k, st := range p.body.IntakeFlow.StageTypes {
+		if role != "" && st.Trigger.Kind == TriggerDocumentRole && st.Trigger.Value == role {
+			out = append(out, k)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 func (p Profile) Skeleton(key string) (Skeleton, bool) {
 	s, ok := p.body.OutlineSkeletons[key]
 	return s, ok

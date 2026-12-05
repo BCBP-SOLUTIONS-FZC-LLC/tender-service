@@ -30,6 +30,7 @@ const (
 // Roles corrects a version's role and retries a quarantined version (§7.2.10, §7.2.11).
 type Roles struct {
 	hooks     portdoc.AuthoringHooks
+	triggers  portlc.StageTriggers
 	tx        port.Transactor
 	tenders   portlc.TenderAccess
 	store     portdoc.RoleStore
@@ -100,12 +101,21 @@ func (r *Roles) Correct(ctx context.Context, id identity.Identity, tenderID, doc
 		}
 		return nil
 	})
+	if err == nil && r.triggers != nil {
+		r.triggers.DocumentRole(ctx, id.TenantID, tenderID, out.ID, out.Role)
+	}
 	return out, err
 }
 
 // WithAuthoring names the Authoring module's required-document check, run on a role change (§7.2.20).
 func (r *Roles) WithAuthoring(h portdoc.AuthoringHooks) *Roles {
 	r.hooks = h
+	return r
+}
+
+// WithStageTriggers names the stage trigger check, run after a role correction commits (§7.1.34).
+func (r *Roles) WithStageTriggers(t portlc.StageTriggers) *Roles {
+	r.triggers = t
 	return r
 }
 

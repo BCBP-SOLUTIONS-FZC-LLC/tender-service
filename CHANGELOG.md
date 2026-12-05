@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- A document version whose role is set or changed (recording, role correction, ingestion proposal) runs the stage trigger check after its commit, and `TenderStageTriggerMet` is enqueued once per Tender, stage type and version for each stage type whose profile trigger is that role, unless the Tender holds a Stage of the type or is Received, On hold or closed. The Key Tender Information and decision triggers are not built yet (LLD §7.1.34).
 - A role that an ingestion proposal changes runs the required-document check in the proposal's transaction, as the system actor `llm_document`, so a proposed role closes its open `required_document` gap (LLD §7.2.20 step 2).
 - `TenderDocumentIndexed` and `TenderDocumentQuarantined` on a restricted Tender name only the users holding a live grant, read from the Tender ACL Service before the transaction, and no department; on an ordinary Tender they also name the business-development owner (LLD §6.2.2.7, §6.2.2.8, §7.2.12 step 5).
 - A repeated `Idempotency-Key` of a document record, move, purge or quarantine retry replays its first answer before the closed, purged and quarantine checks run, so a replay after the Tender closes or the version changes answers the first result (LLD §10.3 rule 4).

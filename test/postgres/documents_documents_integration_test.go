@@ -612,6 +612,45 @@ func TestDocumentRecordingReplayReadsTheStoredVersions(t *testing.T) {
 	assert.ErrorIs(t, err, f.err)
 }
 
+func TestDocumentRecordingRunsTheStageTriggerCheck(t *testing.T) {
+	svc, tenders, objects := documentsService(t)
+	svc.WithStageTriggers(stageTriggers(t))
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	create := func(key string) uuid.UUID {
+		d, _, err := tenders.Create(ctx, id, &write.Key{Value: key, Fingerprint: key}, lifecycle.NewTender{Title: "Bridge works"})
+		require.NoError(t, err)
+		return d.ID
+	}
+	live, received := create("live"), create("received")
+	startedTender(t, live)
+	record := func(tender uuid.UUID, key, name string, role *string) (documents.Version, []documents.Recording) {
+		t.Helper()
+		body := []byte(name)
+		slots, err := svc.UploadURLs(ctx, id, tender, []documents.Upload{upload(name, body)}, false)
+		require.NoError(t, err)
+		objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+		items := []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload(name, body), Role: role}}
+		got, _, err := svc.Record(ctx, id, &write.Key{Value: key, Fingerprint: key}, tender, items)
+		require.NoError(t, err)
+		return got[0], items
+	}
+	drawings := "drawings"
+
+	v, items := record(live, "r1", "dwg.pdf", &drawings)
+	record(live, "r2", "note.pdf", nil)
+	want := []triggerNotice{{"bid_no_bid", "document_role", v.ID.String()}, {"bid_preparation", "document_role", v.ID.String()}}
+	assert.Equal(t, want, triggerNotices(t, live), "a version whose role a stage type names as its trigger tells the Tender Admin (§7.1.34), a role no type names does not")
+
+	_, replayed, err := svc.Record(ctx, id, &write.Key{Value: "r1", Fingerprint: "r1"}, live, items)
+	require.NoError(t, err)
+	assert.True(t, replayed)
+	assert.Equal(t, want, triggerNotices(t, live), "a replay checks nothing again")
+
+	record(received, "r3", "dwg2.pdf", &drawings)
+	assert.Empty(t, triggerNotices(t, received), "a Tender that is Received gets no notice (§7.1.34 step 5)")
+}
+
 func TestUploadURLsAreLimitedPerUserAndPerTenant(t *testing.T) {
 	svc, tenders, _ := documentsService(t)
 	svc.WithLimiter(ratelimit.New(&memCounter{n: map[string]int64{}}), ratelimit.Limit{PerUser: 2, PerTenant: 3})

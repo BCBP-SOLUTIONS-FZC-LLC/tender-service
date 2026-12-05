@@ -147,6 +147,24 @@ func TestStaleQuarantineRetryRowIsReleased(t *testing.T) {
 	assert.Equal(t, documents.IngestReceived, retried.IngestState)
 }
 
+func TestRoleCorrectionRunsTheStageTriggerCheck(t *testing.T) {
+	x := newRolesEnv(t, newArmedFaults(t))
+	x.roles.WithStageTriggers(stageTriggers(t))
+	startedTender(t, x.tender)
+	v := x.version
+
+	corrected, err := x.roles.Correct(x.ctx, x.id, x.tender, v.DocumentID, v.ID, "bill_of_quantities", v.RoleVersion)
+	require.NoError(t, err)
+	assert.Equal(t, []triggerNotice{{"prequalification", "document_role", v.ID.String()}}, triggerNotices(t, x.tender))
+
+	_, err = x.roles.Correct(x.ctx, x.id, x.tender, v.DocumentID, v.ID, "drawings", corrected.RoleVersion)
+	require.NoError(t, err)
+	assert.Equal(t, []triggerNotice{
+		{"bid_no_bid", "document_role", v.ID.String()}, {"bid_preparation", "document_role", v.ID.String()},
+		{"prequalification", "document_role", v.ID.String()},
+	}, triggerNotices(t, x.tender), "a role changed to another trigger adds its notices and keeps the earlier one")
+}
+
 func TestQuarantineRetryOfAVersionIngestionAlreadyMoved(t *testing.T) {
 	x := newRolesEnv(t, newArmedFaults(t))
 	v := x.version

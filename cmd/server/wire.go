@@ -127,7 +127,9 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 			GenerationLimit: ratelimit.Limit{PerUser: cfg.Limits.Generation.PerUser, PerTenant: cfg.Limits.Generation.PerTenant},
 		}),
 	}
-	docs.Documents.WithAuthoring(authoring.Authoring).
+	stageTriggers := svclc.NewStageTriggers(tx, store, profiles, postgres.NewOutbox(), logger)
+	docs.Roles.WithStageTriggers(stageTriggers)
+	docs.Documents.WithAuthoring(authoring.Authoring).WithStageTriggers(stageTriggers).
 		WithLimiter(ratelimit.New(counter), ratelimit.Limit{PerUser: cfg.Limits.UploadURL.PerUser, PerTenant: cfg.Limits.UploadURL.PerTenant})
 	docs.Roles.WithAuthoring(authoring.Authoring)
 	docs.Versions.WithAuthoring(authoring.Authoring)

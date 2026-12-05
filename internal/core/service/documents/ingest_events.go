@@ -24,6 +24,7 @@ const ingestConsumer = "llm_document"
 // nothing and returns no error, because a redelivery cannot make it apply.
 type IngestEvents struct {
 	hooks      portdoc.AuthoringHooks
+	triggers   portlc.StageTriggers
 	tx         port.Transactor
 	tenders    portlc.TenderAccess
 	store      portdoc.IngestStore
@@ -46,6 +47,12 @@ func NewIngestEvents(tx port.Transactor, tenders portlc.TenderAccess, store port
 // WithAuthoring names the Authoring module's required-document check, run when a proposal changes a role (§7.2.20).
 func (s *IngestEvents) WithAuthoring(h portdoc.AuthoringHooks) *IngestEvents {
 	s.hooks = h
+	return s
+}
+
+// WithStageTriggers names the stage trigger check, run after a proposal's transaction commits (§7.1.34).
+func (s *IngestEvents) WithStageTriggers(t portlc.StageTriggers) *IngestEvents {
+	s.triggers = t
 	return s
 }
 
@@ -132,6 +139,28 @@ func (s *IngestEvents) Proposed(ctx context.Context, tenantID, versionID uuid.UU
 		return err
 	}
 	return s.hooks.CheckRequiredDocuments(ctx, identity.Identity{TenantID: tenantID, System: true, RequestID: ingestConsumer}, t.ID)
+}
+
+// AfterProposed runs the stage trigger check for the role the version holds, once the proposal's transaction has
+// committed. A missing or purged version, or one with no Tender, is left alone (§7.2.10 step 5, §7.1.34).
+func (s *IngestEvents) AfterProposed(ctx context.Context, tenantID, versionID uuid.UUID) error {
+	if s.triggers == nil {
+		return nil
+	}
+	var v documents.Version
+	err := s.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		var err error
+		v, err = s.store.Get(ctx, tenantID, versionID)
+		return err
+	})
+	if errors.Is(err, documents.ErrNotFound) {
+		return nil
+	}
+	if err != nil || v.TenderID == nil || v.PurgedAt != nil {
+		return err
+	}
+	s.triggers.DocumentRole(ctx, tenantID, *v.TenderID, v.ID, v.Role)
+	return nil
 }
 
 // Indexed moves the version to Indexed, records the role number ingestion indexed, and asks for an extraction
