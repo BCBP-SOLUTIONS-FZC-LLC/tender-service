@@ -202,12 +202,30 @@ func TestDocumentRoutesUploadRecordAndList(t *testing.T) {
 	e.api.do(e.id, http.MethodGet, "/api/v1/tenders/not-a-uuid/documents", nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
 }
 
+func TestDocumentRoutesNamePagesFollowTheDatabaseLowerCase(t *testing.T) {
+	e := newDocsHTTP(t)
+	// U+10570 has a lower-case form for Go that the database's lower() does not give it.
+	first, second := "\U00010570a.pdf", "\U00010570b.pdf"
+	var dbLower string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT lower($1::text)`, first).Scan(&dbLower))
+	require.NotEqual(t, strings.ToLower(first), dbLower, "the names must sort differently under the two lower-case functions")
+	a := e.recordOver(t, first, []byte("first"), nil)
+	b := e.recordOver(t, second, []byte("second"), nil)
+
+	page := e.api.do(e.id, http.MethodGet, e.path("documents")+"?name=.pdf&limit=1", nil).ok(t, http.StatusOK)
+	require.Len(t, page.Items(t), 1)
+	assert.Equal(t, a["version_id"], page.Items(t)[0]["version_id"])
+	next := e.api.do(e.id, http.MethodGet, e.path("documents")+"?name=.pdf&limit=1&cursor="+url.QueryEscape(page.Next(t)), nil).ok(t, http.StatusOK)
+	require.Len(t, next.Items(t), 1, "the page after the cursor holds the next name, whatever the characters")
+	assert.Equal(t, b["version_id"], next.Items(t)[0]["version_id"])
+}
+
 func TestDocumentRoutesListDeletedAndNamePages(t *testing.T) {
 	e := newDocsHTTP(t)
 	a := e.recordOver(t, "Alpha.pdf", []byte("alpha"), nil)
 	b := e.recordOver(t, "Alpine.pdf", []byte("alpine"), nil)
 
-	// A name page keys its cursor by the lower-cased name, then the id.
+	// A name page keys its cursor by the stored name, which the query lower-cases, then the id.
 	page := e.api.do(e.id, http.MethodGet, e.path("documents")+"?name=alp&limit=1", nil).ok(t, http.StatusOK)
 	require.Len(t, page.Items(t), 1)
 	require.NotEmpty(t, page.Next(t))
@@ -215,7 +233,7 @@ func TestDocumentRoutesListDeletedAndNamePages(t *testing.T) {
 	require.NoError(t, err)
 	var cursor map[string]any
 	require.NoError(t, json.Unmarshal(raw, &cursor))
-	assert.Equal(t, strings.ToLower(page.Items(t)[0]["name"].(string)), cursor["n"])
+	assert.Equal(t, page.Items(t)[0]["name"], cursor["n"])
 	assert.Equal(t, page.Items(t)[0]["version_id"], cursor["i"])
 	next := e.api.do(e.id, http.MethodGet, e.path("documents")+"?name=alp&limit=1&cursor="+url.QueryEscape(page.Next(t)), nil).ok(t, http.StatusOK)
 	require.Len(t, next.Items(t), 1)

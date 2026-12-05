@@ -57,7 +57,7 @@ FROM document_version v
 WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.tender_id = sqlc.arg(tender_id) AND v.deleted_at IS NULL
   AND (lower(v.name) LIKE '%' || lower(sqlc.arg(name_contains)::text) || '%' ESCAPE '\'
        OR lower(v.folder_path) LIKE '%' || lower(sqlc.arg(name_contains)::text) || '%' ESCAPE '\')
-  AND (sqlc.narg(after_name)::text IS NULL OR (lower(v.name), v.id) > (sqlc.narg(after_name)::text, sqlc.narg(after_id)::uuid))
+  AND (sqlc.narg(after_name)::text IS NULL OR (lower(v.name), v.id) > (lower(sqlc.narg(after_name)::text), sqlc.narg(after_id)::uuid))
 ORDER BY lower(v.name), v.id
 LIMIT sqlc.arg(page_limit);
 

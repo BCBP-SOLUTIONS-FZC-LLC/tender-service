@@ -6,6 +6,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- The name search page cursor carries the last name as stored and the query lower-cases it, so a page boundary no longer skips or repeats a name whose characters Go and the database lower-case differently (LLD §4.2.1).
 - `AddendumFlagged` entries that an extraction completion writes carry no trace id, instead of the consumer's name.
 - An immediate purge of a tender-less version that a job already deleted purges it and keeps its deletion and entry, instead of an unmapped error after the stored object was deleted (LLD §7.2.8).
 - Recording an upload id that already made a version of another Tender answers `404 UPLOAD_NOT_FOUND` instead of returning that version's metadata (LLD §7.2.2).

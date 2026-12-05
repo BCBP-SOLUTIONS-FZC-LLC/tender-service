@@ -2454,7 +2454,7 @@ FROM document_version v
 WHERE v.tenant_id = $1 AND v.tender_id = $2 AND v.deleted_at IS NULL
   AND (lower(v.name) LIKE '%' || lower($3::text) || '%' ESCAPE '\'
        OR lower(v.folder_path) LIKE '%' || lower($3::text) || '%' ESCAPE '\')
-  AND ($4::text IS NULL OR (lower(v.name), v.id) > ($4::text, $5::uuid))
+  AND ($4::text IS NULL OR (lower(v.name), v.id) > (lower($4::text), $5::uuid))
 ORDER BY lower(v.name), v.id
 LIMIT $6
 `
