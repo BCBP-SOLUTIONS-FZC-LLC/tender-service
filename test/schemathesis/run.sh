@@ -28,8 +28,7 @@ export BLACKBOX_URL="${BLACKBOX_URL:-http://localhost:28080}"
 ST_TENANT=$(uuid)
 ST_USER=$(uuid)
 ST_DEPARTMENTS="$BD_DEPARTMENT:approver"
-ST_AUTH_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-export ST_TENANT ST_USER ST_DEPARTMENTS ST_AUTH_TIME
+export ST_TENANT ST_USER ST_DEPARTMENTS
 
 key() {
   curl -fsS --max-time 10 -X POST -H "X-Vault-Token: dev-root-token" -d "$2" "$OPENBAO/v1/transit/keys/$1" >/dev/null

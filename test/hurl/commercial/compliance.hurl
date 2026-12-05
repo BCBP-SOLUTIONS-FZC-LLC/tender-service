@@ -17,7 +17,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Compliance register works"}
 HTTP 201
@@ -28,7 +28,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 200
@@ -38,7 +38,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items
 x-tenant-id: {{tenant}}
 x-user-id: {{bd_user}}
 x-departments: {{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: matrix-{{tender_id}}
 {"from_contract_review": false, "statement": "complies", "requirement": "Warranty of ten years"}
 HTTP 201
@@ -56,7 +56,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items
 x-tenant-id: {{tenant}}
 x-user-id: {{bd_user}}
 x-departments: {{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: matrix-{{tender_id}}
 {"from_contract_review": false, "statement": "complies", "requirement": "Warranty of ten years"}
 HTTP 201
@@ -68,7 +68,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items
 x-tenant-id: {{tenant}}
 x-user-id: {{contracts_approver}}
 x-departments: {{dept_bd}}:preparator,{{dept_contracts}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"from_contract_review": true, "statement": "deviates", "requirement": "Payment within 120 days", "field_key": "payment_days",
  "position_result": "beyond", "handling": "accept", "company_statement": "We ask for 60 days", "qualification_wording": "Payment within 60 days"}
@@ -87,7 +87,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items
 x-tenant-id: {{tenant}}
 x-user-id: {{bd_user}}
 x-departments: {{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"from_contract_review": true, "statement": "deviates", "requirement": "r"}
 HTTP 403
@@ -98,7 +98,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"from_contract_review": false, "statement": "complies", "requirement": "r", "position_result": "beyond"}
 HTTP 422
@@ -109,7 +109,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"from_contract_review": false, "statement": "complies", "requirement": "Warranty"}
 HTTP 400
 [Asserts]
@@ -119,7 +119,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"statement": "complies"}
 HTTP 400
@@ -130,7 +130,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items
 x-tenant-id: {{tenant}}
 x-user-id: {{plain_user}}
 x-departments: {{dept_contracts}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"from_contract_review": false, "statement": "complies", "requirement": "Warranty"}
 HTTP 404
@@ -142,7 +142,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 2
@@ -152,7 +152,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items?limit=1
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -164,7 +164,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 [Query]
 limit: 1
 cursor: {{next}}
@@ -177,7 +177,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items?statement=deviate
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -186,7 +186,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items?statement=maybe
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
@@ -195,7 +195,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items?cursor=@@
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "INVALID_CURSOR"
@@ -204,7 +204,7 @@ GET {{base_url}}/api/v1/tenders/{{newUuid}}/compliance-items
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -214,7 +214,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items/{{matrix_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{bd_user}}
 x-departments: {{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.id" == "{{matrix_id}}"
@@ -224,7 +224,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items/{{newUuid}}
 x-tenant-id: {{tenant}}
 x-user-id: {{bd_user}}
 x-departments: {{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "COMPLIANCE_ITEM_NOT_FOUND"
@@ -233,7 +233,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items/x
 x-tenant-id: {{tenant}}
 x-user-id: {{bd_user}}
 x-departments: {{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "COMPLIANCE_ITEM_NOT_FOUND"
@@ -243,7 +243,7 @@ PATCH {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items/{{deviation_id}
 x-tenant-id: {{tenant}}
 x-user-id: {{contracts_approver}}
 x-departments: {{dept_bd}}:preparator,{{dept_contracts}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": {{deviation_version}}, "field_key": null, "statement": "clarifies", "handling": "accept",
  "requirement": "Payment within 90 days", "company_statement": "We accept 90 days"}
 HTTP 200
@@ -260,7 +260,7 @@ PATCH {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items/{{deviation_id}
 x-tenant-id: {{tenant}}
 x-user-id: {{contracts_approver}}
 x-departments: {{dept_bd}}:preparator,{{dept_contracts}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": {{deviation_version}}, "statement": "complies"}
 HTTP 409
 [Asserts]
@@ -270,7 +270,7 @@ PATCH {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items/{{deviation_id}
 x-tenant-id: {{tenant}}
 x-user-id: {{bd_user}}
 x-departments: {{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": {{updated_version}}, "statement": "complies"}
 HTTP 403
 [Asserts]
@@ -280,7 +280,7 @@ PATCH {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items/{{newUuid}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": 1}
 HTTP 404
 [Asserts]
@@ -290,7 +290,7 @@ PATCH {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items/{{deviation_id}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"statement": "complies"}
 HTTP 400
 [Asserts]
@@ -301,7 +301,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items/{{deviation_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{bd_user}}
 x-departments: {{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": {{updated_version}}}
 HTTP 403
 [Asserts]
@@ -311,7 +311,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items/{{deviation_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{contracts_approver}}
 x-departments: {{dept_bd}}:preparator,{{dept_contracts}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {}
 HTTP 400
 [Asserts]
@@ -321,7 +321,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items/{{deviation_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{contracts_approver}}
 x-departments: {{dept_bd}}:preparator,{{dept_contracts}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": {{updated_version}}}
 HTTP 200
 [Asserts]
@@ -334,7 +334,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items/{{deviation_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{contracts_approver}}
 x-departments: {{dept_bd}}:preparator,{{dept_contracts}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": {{withdrawn_version}}}
 HTTP 409
 [Asserts]
@@ -344,7 +344,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -353,7 +353,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items?include_withdrawn
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 2
@@ -362,7 +362,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items/{{deviation_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{contracts_approver}}
 x-departments: {{dept_bd}}:preparator,{{dept_contracts}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": {{withdrawn_version}}}
 HTTP 200
 [Asserts]
@@ -375,7 +375,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items/{{deviation_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{contracts_approver}}
 x-departments: {{dept_bd}}:preparator,{{dept_contracts}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": {{restored_version}}}
 HTTP 409
 [Asserts]
@@ -385,7 +385,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items/{{deviation_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{bd_user}}
 x-departments: {{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": {{restored_version}}}
 HTTP 403
 [Asserts]
@@ -396,7 +396,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-withdrawal
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"party": "Client", "reason": "budget cut", "reason_category": "budget"}
 HTTP 200
@@ -405,7 +405,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/compliance-items
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"from_contract_review": false, "statement": "complies", "requirement": "Warranty"}
 HTTP 409

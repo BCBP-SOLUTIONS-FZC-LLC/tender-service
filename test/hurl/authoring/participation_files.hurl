@@ -13,7 +13,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Authoring participation"}
 HTTP 201
@@ -24,7 +24,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 200
@@ -33,7 +33,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender}}/classification
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"regime": "public", "structure": "design_build"}
 HTTP 200
 
@@ -41,7 +41,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/workflows
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"workflow_id": "{{wf_published}}"}
 HTTP 201
@@ -52,7 +52,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Captures]
 offer: jsonpath "$.items[0].id"
@@ -61,7 +61,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/participation-questions?state=open&st
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -77,7 +77,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/participation-questions?state=yes
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
@@ -86,7 +86,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/participation-questions?state=maybe
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
@@ -95,7 +95,7 @@ GET {{base_url}}/api/v1/tenders/{{newUuid}}/participation-questions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -105,7 +105,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/participation-questions/{{question}}
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"input_required": true, "record_version": {{question_rv}}}
 HTTP 409
@@ -116,7 +116,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/participation-questions/{{question}}
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b103
 x-departments: {{dept_fin}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"input_required": true, "record_version": {{question_rv}}}
 HTTP 400
 [Asserts]
@@ -126,7 +126,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/participation-questions/{{question}}
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b103
 x-departments: {{dept_fin}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"input_required": true, "record_version": 99}
 HTTP 409
@@ -137,7 +137,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/participation-questions/{{newUuid}}/
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b103
 x-departments: {{dept_fin}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"input_required": true, "record_version": 1}
 HTTP 404
@@ -148,7 +148,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/participation-questions/{{question}}
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b103
 x-departments: {{dept_fin}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: answer-{{question}}
 {"input_required": true, "record_version": {{question_rv}}}
 HTTP 200
@@ -165,7 +165,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/participation-questions/{{question}}
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b103
 x-departments: {{dept_fin}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: answer-{{question}}
 {"input_required": true, "record_version": {{question_rv}}}
 HTTP 200
@@ -176,7 +176,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/participation-questions/{{question}}
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b103
 x-departments: {{dept_fin}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"input_required": false, "record_version": {{answered_rv}}}
 HTTP 409
@@ -187,7 +187,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/participation-questions?state=yes
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -197,7 +197,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{hse}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.deliverable_key" == "hse"
@@ -208,7 +208,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{hse}}/sections
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Captures]
 hse_section: jsonpath "$.items[0].id"
@@ -218,7 +218,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{offer}}/file-upload-u
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"file_name": "bond.pdf", "media_type": "application/pdf", "size_bytes": 13, "sha256": "acd2cbd054e82578b6fc14cefb02e67a253f5e6e9f95707bc498d0f7b33b69f3"}
 HTTP 409
@@ -230,7 +230,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{hse}}/file-upload-url
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"file_name": "bond.pdf", "media_type": "application/pdf", "size_bytes": 13, "sha256": "acd2cbd054e82578b6fc14cefb02e67a253f5e6e9f95707bc498d0f7b33b69f3"}
 HTTP 403
@@ -241,7 +241,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{hse}}/file-upload-url
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b103
 x-departments: {{dept_fin}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"file_name": "bond.pdf", "media_type": "application/pdf", "size_bytes": 13, "sha256": "acd2cbd054e82578b6fc14cefb02e67a253f5e6e9f95707bc498d0f7b33b69f3"}
 HTTP 400
 [Asserts]
@@ -251,7 +251,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{newUuid}}/file-upload
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b103
 x-departments: {{dept_fin}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"file_name": "bond.pdf", "media_type": "application/pdf", "size_bytes": 13, "sha256": "acd2cbd054e82578b6fc14cefb02e67a253f5e6e9f95707bc498d0f7b33b69f3"}
 HTTP 404
@@ -262,7 +262,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{hse}}/file-upload-url
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b103
 x-departments: {{dept_fin}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: upload-{{hse}}
 {"file_name": "bond.pdf", "media_type": "application/pdf", "size_bytes": 13, "sha256": "acd2cbd054e82578b6fc14cefb02e67a253f5e6e9f95707bc498d0f7b33b69f3"}
 HTTP 201
@@ -281,7 +281,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{hse}}/file-upload-url
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b103
 x-departments: {{dept_fin}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: upload-{{hse}}
 {"file_name": "bond.pdf", "media_type": "application/pdf", "size_bytes": 13, "sha256": "acd2cbd054e82578b6fc14cefb02e67a253f5e6e9f95707bc498d0f7b33b69f3"}
 HTTP 201
@@ -293,7 +293,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{hse}}/file
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b103
 x-departments: {{dept_fin}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"upload_id": "{{upload}}", "sha256": "acd2cbd054e82578b6fc14cefb02e67a253f5e6e9f95707bc498d0f7b33b69f3", "section_record_version": 1}
 HTTP 404
@@ -309,7 +309,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{hse}}/file
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b103
 x-departments: {{dept_fin}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"upload_id": "{{upload}}", "sha256": "acd2cbd054e82578b6fc14cefb02e67a253f5e6e9f95707bc498d0f7b33b69f3", "section_record_version": 1}
 HTTP 400
 [Asserts]
@@ -319,7 +319,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{hse}}/file
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b103
 x-departments: {{dept_fin}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"upload_id": "{{upload}}", "sha256": "acd2cbd054e82578b6fc14cefb02e67a253f5e6e9f95707bc498d0f7b33b69f3", "section_record_version": 1}
 HTTP 201
@@ -338,7 +338,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{hse_section}}/versions/{{f
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.download_url" contains "{{hse_section}}"

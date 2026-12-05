@@ -11,7 +11,7 @@ GET {{base_url}}/api/v1/terminal-failures
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
@@ -20,7 +20,7 @@ GET {{base_url}}/api/v1/terminal-failures?state=all&limit=10
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
@@ -28,7 +28,7 @@ jsonpath "$.items" count == 0
 GET {{base_url}}/api/v1/terminal-failures
 x-tenant-id: {{other_tenant}}
 x-user-id: {{plain_user}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 403
 [Asserts]
 jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"
@@ -37,7 +37,7 @@ GET {{base_url}}/api/v1/terminal-failures?state=pending
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
@@ -46,7 +46,7 @@ GET {{base_url}}/api/v1/terminal-failures?tender_id=x
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
@@ -55,7 +55,7 @@ GET {{base_url}}/api/v1/terminal-failures?limit=0
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
@@ -64,7 +64,7 @@ GET {{base_url}}/api/v1/terminal-failures?cursor=@@
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "INVALID_CURSOR"
@@ -73,7 +73,7 @@ GET {{base_url}}/api/v1/terminal-failures/{{newUuid}}
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TERMINAL_FAILURE_NOT_FOUND"
@@ -82,7 +82,7 @@ GET {{base_url}}/api/v1/terminal-failures/not-a-uuid
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TERMINAL_FAILURE_NOT_FOUND"
@@ -91,7 +91,7 @@ POST {{base_url}}/api/v1/terminal-failures/{{newUuid}}/replay
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {}
 HTTP 400
 [Asserts]
@@ -101,7 +101,7 @@ POST {{base_url}}/api/v1/terminal-failures/{{newUuid}}/replay
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"note": ""}
 HTTP 400
@@ -112,7 +112,7 @@ POST {{base_url}}/api/v1/terminal-failures/{{newUuid}}/replay
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"note": "binding fixed"}
 HTTP 404
@@ -123,7 +123,7 @@ POST {{base_url}}/api/v1/terminal-failures/{{newUuid}}/dismiss
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {}
 HTTP 400
 [Asserts]
@@ -133,7 +133,7 @@ POST {{base_url}}/api/v1/terminal-failures/not-a-uuid/dismiss
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 404
@@ -143,7 +143,7 @@ jsonpath "$.errorCode" == "TERMINAL_FAILURE_NOT_FOUND"
 POST {{base_url}}/api/v1/terminal-failures/{{newUuid}}/dismiss
 x-tenant-id: {{other_tenant}}
 x-user-id: {{plain_user}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 403

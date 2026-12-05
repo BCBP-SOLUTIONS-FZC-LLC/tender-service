@@ -9,7 +9,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Documents upload works"}
 HTTP 201
@@ -21,7 +21,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/upload-urls
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"files": [
   {"client_file_id": "boq.pdf", "name": "boq.pdf", "size_bytes": 18, "media_type": "application/pdf", "sha256": "1e362d2d248c17c4de8767a56b7cb66de95d58605281c565ef29f8c5328b6bde"},
   {"client_file_id": "site.pdf", "name": "site.pdf", "size_bytes": 13, "media_type": "application/pdf", "sha256": "ec7b34e99a0e880cc71122b94ff1306575fcf4113dca188311313d46f1a09e3d"}
@@ -54,7 +54,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/upload-urls
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"files": [{"client_file_id": "huge.pdf", "name": "huge.pdf", "size_bytes": 1099511627776, "media_type": "application/pdf", "sha256": "1e362d2d248c17c4de8767a56b7cb66de95d58605281c565ef29f8c5328b6bde"}]}
 HTTP 413
 [Asserts]
@@ -64,7 +64,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/upload-urls
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"files": []}
 HTTP 400
 [Asserts]
@@ -75,7 +75,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"documents": [{"upload_id": "{{boq_upload}}", "name": "boq.pdf", "size_bytes": 18, "media_type": "application/pdf", "sha256": "1e362d2d248c17c4de8767a56b7cb66de95d58605281c565ef29f8c5328b6bde"}]}
 HTTP 400
 [Asserts]
@@ -85,7 +85,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: record-{{tender_id}}
 {"documents": [
   {"upload_id": "{{boq_upload}}", "name": "boq.pdf", "size_bytes": 18, "media_type": "application/pdf", "sha256": "1e362d2d248c17c4de8767a56b7cb66de95d58605281c565ef29f8c5328b6bde"},
@@ -107,7 +107,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: record-{{tender_id}}
 {"documents": [
   {"upload_id": "{{boq_upload}}", "name": "boq.pdf", "size_bytes": 18, "media_type": "application/pdf", "sha256": "1e362d2d248c17c4de8767a56b7cb66de95d58605281c565ef29f8c5328b6bde"},
@@ -122,7 +122,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"documents": [{"upload_id": "{{newUuid}}", "name": "lost.pdf", "size_bytes": 18, "media_type": "application/pdf", "sha256": "1e362d2d248c17c4de8767a56b7cb66de95d58605281c565ef29f8c5328b6bde"}]}
 HTTP 422
@@ -134,7 +134,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/archive-upload-urls
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"client_file_id": "bundle.zip", "name": "bundle.zip", "size_bytes": 9, "media_type": "application/zip", "sha256": "5b7a2754b389130e138d57ba83f1eae7f05a41c66becacfa2dd2060143ae66db"}
 HTTP 200
 [Asserts]
@@ -147,7 +147,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/archive-upload-urls
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"client_file_id": "huge.zip", "name": "huge.zip", "size_bytes": 1099511627776, "media_type": "application/zip", "sha256": "5b7a2754b389130e138d57ba83f1eae7f05a41c66becacfa2dd2060143ae66db"}
 HTTP 413
 [Asserts]
@@ -162,7 +162,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"documents": [{"upload_id": "{{zip_upload}}", "kind": "archive", "name": "bundle.zip", "size_bytes": 9, "media_type": "application/zip", "sha256": "5b7a2754b389130e138d57ba83f1eae7f05a41c66becacfa2dd2060143ae66db"}]}
 HTTP 201
@@ -174,7 +174,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count >= 2
@@ -183,7 +183,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents?limit=1
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -195,7 +195,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 [Query]
 limit: 1
 cursor: {{next}}
@@ -207,7 +207,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents?name=SITE
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -217,7 +217,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents?document_role=drawings
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -226,7 +226,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents?view=quarantined
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
@@ -235,7 +235,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents?view=archive
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
@@ -244,7 +244,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents?limit=0
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
@@ -253,7 +253,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents?cursor=@@
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "INVALID_CURSOR"
@@ -262,7 +262,7 @@ GET {{base_url}}/api/v1/tenders/{{newUuid}}/documents
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -271,7 +271,7 @@ jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
 GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents
 x-tenant-id: {{tenant}}
 x-user-id: {{plain_user}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"

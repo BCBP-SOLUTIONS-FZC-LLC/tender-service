@@ -56,7 +56,7 @@ POST {{base_url}}/api/v1/tenders/{{newUuid}}/rejection
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"rationale": "Not our trade."}
 HTTP 404

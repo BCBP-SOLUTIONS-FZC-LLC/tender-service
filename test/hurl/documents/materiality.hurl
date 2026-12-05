@@ -9,7 +9,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Addendum decision works"}
 HTTP 201
@@ -20,7 +20,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 200
@@ -30,7 +30,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/upload-urls
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"files": [
   {"client_file_id": "itt.pdf", "name": "itt.pdf", "size_bytes": 20, "media_type": "application/pdf", "sha256": "17fbe4378e6e46fa7e147f1cc45a58fd68b999c515bbad1fbe394c23d95d0dce"},
   {"client_file_id": "addendum.pdf", "name": "addendum.pdf", "size_bytes": 12, "media_type": "application/pdf", "sha256": "fb37c622323e194001e4803876049d73e1060a0177138a0d7b7315beee9dd980"},
@@ -64,7 +64,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"documents": [
   {"upload_id": "{{itt_upload}}", "name": "itt.pdf", "size_bytes": 20, "media_type": "application/pdf", "sha256": "17fbe4378e6e46fa7e147f1cc45a58fd68b999c515bbad1fbe394c23d95d0dce"},
@@ -84,14 +84,14 @@ letter_version: jsonpath "$.versions[2].version_id"
 POST {{floci_url}}/000000000000/llm-generation-tender-q
 [FormParams]
 Action: SendMessage
-MessageBody: {"id":"{{newUuid}}","type":"ExtractionCompleted","source":"llm-generation","specversion":"1.0","tenant_id":"{{tenant}}","time":"{{auth_time}}","data":{"tender_id":"{{tender_id}}","artefact_id":"0198c0a2-0000-7000-8000-00000000ab01","artefact_version_id":"{{itt_version}}","generation_id":"0198c0a2-0000-7000-8000-00000000ab03","schema_version":"v7","evidence_tier":"B","trigger_document_version_id":"{{itt_version}}","recipients":[]}}
+MessageBody: {"id":"{{newUuid}}","type":"ExtractionCompleted","source":"llm-generation","specversion":"1.0","tenant_id":"{{tenant}}","time":"{{event_time}}","data":{"tender_id":"{{tender_id}}","artefact_id":"0198c0a2-0000-7000-8000-00000000ab01","artefact_version_id":"{{itt_version}}","generation_id":"0198c0a2-0000-7000-8000-00000000ab03","schema_version":"v7","evidence_tier":"B","trigger_document_version_id":"{{itt_version}}","recipients":[]}}
 HTTP 200
 
 GET {{base_url}}/api/v1/tenders/{{tender_id}}/key-information
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 [Options]
 retry: 30
 retry-interval: 1000
@@ -104,7 +104,7 @@ jsonpath "$.version_no" == 1
 POST {{floci_url}}/000000000000/llm-document-tender-q
 [FormParams]
 Action: SendMessage
-MessageBody: {"id":"{{newUuid}}","type":"DocumentIndexed","source":"llm-ingestion","specversion":"1.0","tenant_id":"{{tenant}}","time":"{{auth_time}}","data":{"document_version_id":"{{add_version}}","role_version":1}}
+MessageBody: {"id":"{{newUuid}}","type":"DocumentIndexed","source":"llm-ingestion","specversion":"1.0","tenant_id":"{{tenant}}","time":"{{event_time}}","data":{"document_version_id":"{{add_version}}","role_version":1}}
 HTTP 200
 
 POST {{wiremock_url}}/__admin/requests/count
@@ -120,14 +120,14 @@ jsonpath "$.count" >= 1
 POST {{floci_url}}/000000000000/llm-generation-tender-q
 [FormParams]
 Action: SendMessage
-MessageBody: {"id":"{{newUuid}}","type":"ExtractionCompleted","source":"llm-generation","specversion":"1.0","tenant_id":"{{tenant}}","time":"{{auth_time}}","data":{"tender_id":"{{tender_id}}","artefact_id":"0198c0a2-0000-7000-8000-00000000ab04","artefact_version_id":"{{add_version}}","generation_id":"0198c0a2-0000-7000-8000-00000000ab03","schema_version":"v7","evidence_tier":"B","trigger_document_version_id":"{{add_version}}","recipients":[]}}
+MessageBody: {"id":"{{newUuid}}","type":"ExtractionCompleted","source":"llm-generation","specversion":"1.0","tenant_id":"{{tenant}}","time":"{{event_time}}","data":{"tender_id":"{{tender_id}}","artefact_id":"0198c0a2-0000-7000-8000-00000000ab04","artefact_version_id":"{{add_version}}","generation_id":"0198c0a2-0000-7000-8000-00000000ab03","schema_version":"v7","evidence_tier":"B","trigger_document_version_id":"{{add_version}}","recipients":[]}}
 HTTP 200
 
 GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents?addendum_pending=true
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 [Options]
 retry: 30
 retry-interval: 1000
@@ -140,7 +140,7 @@ jsonpath "$.items[0].version_id" == "{{add_version}}"
 POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{add_doc}}/versions/{{add_version}}/materiality
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"material": false}
 HTTP 403
@@ -151,7 +151,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{letter_doc}}/versions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"material": false}
 HTTP 409
@@ -162,7 +162,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{add_doc}}/versions/{{
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 400
@@ -173,7 +173,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{add_doc}}/versions/{{
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"material": false}
 HTTP 400
 [Asserts]
@@ -184,7 +184,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{add_doc}}/versions/{{
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"material": false}
 HTTP 200
@@ -196,7 +196,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{add_doc}}/versions/{{
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"material": true}
 HTTP 409
@@ -207,7 +207,7 @@ POST {{base_url}}/api/v1/tenders/{{newUuid}}/documents/{{add_doc}}/versions/{{ad
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"material": false}
 HTTP 404

@@ -18,7 +18,7 @@ PUT {{base_url}}/api/v1/stage-bindings/{{wf_published}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"stage_type": "bid_preparation"}
 HTTP 200
 [Asserts]
@@ -36,6 +36,6 @@ PUT {{base_url}}/api/v1/stage-bindings/{{wf_steps}}
 x-tenant-id: {{steps_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"stage_type": "bid_preparation"}
 HTTP 200

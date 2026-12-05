@@ -17,7 +17,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Sealing artifacts"}
 HTTP 201
@@ -28,7 +28,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 200
@@ -37,7 +37,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/classification
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"regime": "public", "structure": "design_build"}
 HTTP 200
 
@@ -45,7 +45,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/workflows
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"workflow_id": "{{wf_published}}"}
 HTTP 201
@@ -54,7 +54,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/deliverables
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Captures]
 deliverable_id: jsonpath "$.items[0].id"
@@ -63,7 +63,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/deliverables/{{deliverable_id}}/ar
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
@@ -73,7 +73,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/deliverables/{{deliverable_id}}/ar
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
@@ -82,7 +82,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/deliverables/{{deliverable_id}}/ar
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
@@ -91,7 +91,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/deliverables/{{newUuid}}/artifacts
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "DELIVERABLE_NOT_FOUND"
@@ -101,7 +101,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/deliverables/{{deliverable_id}}/a
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "IDEMPOTENCY_KEY_REQUIRED"
@@ -110,7 +110,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/deliverables/{{deliverable_id}}/a
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_preparator}}
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 HTTP 403
 [Asserts]
@@ -120,7 +120,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/deliverables/{{deliverable_id}}/a
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 HTTP 409
 [Asserts]
@@ -131,7 +131,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/deliverables/{{deliverable_id}}/ap
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_approver}}
 x-departments: {{dept_eng}}:approver
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.artifact_id" == null
@@ -145,7 +145,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/deliverables/{{deliverable_id}}/ap
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_preparator}}
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 403
 [Asserts]
 jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"
@@ -154,7 +154,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/deliverables/{{newUuid}}/approval-
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_approver}}
 x-departments: {{dept_eng}}:approver
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "DELIVERABLE_NOT_FOUND"
@@ -175,7 +175,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/deliverables/{{deliverable_id}}/a
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_approver}}
 x-departments: {{dept_eng}}:approver
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"artifact_id": "{{newUuid}}"}
 HTTP 400
@@ -186,7 +186,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/deliverables/{{deliverable_id}}/a
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_approver}}
 x-departments: {{dept_eng}}:approver
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"artifact_id": "{{newUuid}}", "rendered_hash": "0000000000000000000000000000000000000000000000000000000000000000", "outcome": "approved"}
 HTTP 400
 [Asserts]
@@ -197,7 +197,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/deliverables/{{deliverable_id}}/a
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_preparator}}
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"artifact_id": "{{newUuid}}", "rendered_hash": "0000000000000000000000000000000000000000000000000000000000000000", "outcome": "approved"}
 HTTP 409
@@ -208,7 +208,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/deliverables/{{newUuid}}/approval
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_approver}}
 x-departments: {{dept_eng}}:approver
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"artifact_id": "{{newUuid}}", "rendered_hash": "0000000000000000000000000000000000000000000000000000000000000000", "outcome": "approved"}
 HTTP 404
@@ -219,7 +219,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/deliverables/{{deliverable_id}}/a
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_approver}}
 x-departments: {{dept_eng}}:approver
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"artifact_id": "{{newUuid}}", "rendered_hash": "0000000000000000000000000000000000000000000000000000000000000000", "outcome": "approved"}
 HTTP 409
@@ -231,7 +231,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/artifacts/{{newUuid}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "ARTIFACT_NOT_FOUND"
@@ -240,7 +240,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/artifacts/{{newUuid}}/content
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "ARTIFACT_NOT_FOUND"
@@ -249,7 +249,7 @@ GET {{base_url}}/api/v1/tenders/{{newUuid}}/artifacts/{{newUuid}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"

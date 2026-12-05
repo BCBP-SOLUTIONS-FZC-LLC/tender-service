@@ -14,7 +14,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Standing boundaries"}
 HTTP 201
@@ -26,7 +26,7 @@ tender_id: jsonpath "$.id"
 GET {{base_url}}/api/v1/tenders/{{tender_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{plain_user}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -36,7 +36,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -46,7 +46,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{bd_user}}
 x-departments: {{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.id" == "{{tender_id}}"
@@ -57,14 +57,14 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{plain_user}}
 x-tenant-roles: tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 
 PATCH {{base_url}}/api/v1/tenders/{{tender_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{bd_user}}
 x-departments: {{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": {{rv}}, "sector": "roads"}
 HTTP 200
 [Asserts]
@@ -76,7 +76,7 @@ rv: jsonpath "$.record_version"
 GET {{base_url}}/api/v1/tenders/{{tender_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{grant_edit_user}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -86,7 +86,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/restriction
 x-tenant-id: {{tenant}}
 x-user-id: {{bd_user}}
 x-departments: {{dept_bd}}:approver
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"retained_grants": []}
 HTTP 403
@@ -97,7 +97,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/restriction
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"retained_grants": [{"user_id": "{{grant_edit_user}}", "access_level": "edit", "reason": "prices the works"}]}
 HTTP 200
@@ -109,7 +109,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{bd_user}}
 x-departments: {{dept_bd}}:approver
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -118,7 +118,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -128,7 +128,7 @@ jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
 GET {{base_url}}/api/v1/tenders/{{tender_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{grant_view_user}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.restricted" == true
@@ -138,7 +138,7 @@ rv: jsonpath "$.record_version"
 PATCH {{base_url}}/api/v1/tenders/{{tender_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{grant_view_user}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": {{rv}}, "region": "north"}
 HTTP 403
 [Asserts]
@@ -148,7 +148,7 @@ PATCH {{base_url}}/api/v1/tenders/{{tender_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{grant_view_user}}
 x-departments: {{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": {{rv}}, "region": "north"}
 HTTP 403
 [Asserts]
@@ -159,7 +159,7 @@ PATCH {{base_url}}/api/v1/tenders/{{tender_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{grant_edit_user}}
 x-departments: {{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": {{rv}}, "region": "north"}
 HTTP 200
 [Asserts]
@@ -169,7 +169,7 @@ jsonpath "$.region" == "north"
 GET {{base_url}}/api/v1/tenders?q=Standing
 x-tenant-id: {{tenant}}
 x-user-id: {{grant_view_user}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items[*].id" contains "{{tender_id}}"
@@ -178,7 +178,7 @@ GET {{base_url}}/api/v1/tenders?q=Standing
 x-tenant-id: {{tenant}}
 x-user-id: {{bd_user}}
 x-departments: {{dept_bd}}:approver
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items[*].id" not contains "{{tender_id}}"
@@ -188,7 +188,7 @@ jsonpath "$.items[*].id" not contains "{{tender_id}}"
 GET {{base_url}}/api/v1/tenders/{{tender_id}}/access-grants
 x-tenant-id: {{tenant}}
 x-user-id: {{grant_approve_user}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 403
 [Asserts]
 jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"

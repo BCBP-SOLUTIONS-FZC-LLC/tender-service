@@ -24,7 +24,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Authoring sections"}
 HTTP 201
@@ -35,7 +35,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 200
@@ -44,7 +44,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender}}/classification
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"regime": "public", "structure": "design_build"}
 HTTP 200
 
@@ -52,7 +52,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/workflows
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"workflow_id": "{{wf_published}}"}
 HTTP 201
@@ -64,7 +64,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -78,7 +78,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables?state=approved&stage_id=
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
@@ -87,7 +87,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables?cursor=@@
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "INVALID_CURSOR"
@@ -96,7 +96,7 @@ GET {{base_url}}/api/v1/tenders/{{newUuid}}/deliverables
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -105,7 +105,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.id" == "{{deliverable}}"
@@ -116,7 +116,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{newUuid}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "DELIVERABLE_NOT_FOUND"
@@ -125,7 +125,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/sections
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -139,7 +139,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/sections
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 [Query]
 limit: 1
 cursor: {{next}}
@@ -154,7 +154,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{newUuid}}/sections
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "DELIVERABLE_NOT_FOUND"
@@ -163,7 +163,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.state" == "not_started"
@@ -175,7 +175,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{newUuid}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "SECTION_NOT_FOUND"
@@ -185,7 +185,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}
 x-tenant-id: {{tenant}}
 x-user-id: {{plain_user}}
 x-departments: {{dept_inactive}}:approver
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -195,7 +195,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/draft
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "DRAFT_NOT_FOUND"
@@ -204,7 +204,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/draft
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"text": "First thoughts.", "record_version": 0}
 HTTP 200
 [Asserts]
@@ -217,7 +217,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/draft
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"text": "Again from zero.", "record_version": 0}
 HTTP 409
 [Asserts]
@@ -228,7 +228,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/draft
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"text": "Not mine.", "record_version": 1}
 HTTP 403
 [Asserts]
@@ -238,7 +238,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/draft
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.text" == "First thoughts."
@@ -247,7 +247,7 @@ DELETE {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/draft
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
@@ -256,7 +256,7 @@ DELETE {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/draft?record_ve
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 409
 [Asserts]
 jsonpath "$.errorCode" == "OPTIMISTIC_LOCK_CONFLICT"
@@ -265,14 +265,14 @@ DELETE {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/draft?record_ve
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 204
 
 PUT {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/draft
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"text": "Scope of works, with liquidated damages.", "record_version": 0}
 HTTP 200
 [Captures]
@@ -283,7 +283,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/versions
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"source": "draft", "section_record_version": {{scope_rv}}, "draft_record_version": {{draft_rv}}}
 HTTP 400
 [Asserts]
@@ -293,7 +293,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/versions
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"source": "draft", "section_record_version": {{scope_rv}}, "draft_record_version": {{draft_rv}}}
 HTTP 403
@@ -304,7 +304,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/versions
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"source": "generation", "section_record_version": {{scope_rv}}, "generation_id": "assist-unknown"}
 HTTP 404
@@ -315,7 +315,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/versions
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: submit-{{tender}}
 {"source": "draft", "section_record_version": {{scope_rv}}, "draft_record_version": {{draft_rv}}}
 HTTP 201
@@ -332,7 +332,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/versions
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: submit-{{tender}}
 {"source": "draft", "section_record_version": {{scope_rv}}, "draft_record_version": {{draft_rv}}}
 HTTP 201
@@ -343,7 +343,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/draft
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "DRAFT_NOT_FOUND"
@@ -352,7 +352,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/versions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -362,7 +362,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{newUuid}}/versions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "SECTION_NOT_FOUND"
@@ -371,7 +371,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/versions/{{scope_v
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 header "Cache-Control" == "no-store"
@@ -381,7 +381,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/versions/{{newUuid
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "CONTENT_VERSION_NOT_FOUND"
@@ -391,7 +391,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender}}/sections/{{method}}/draft
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"text": "Method.", "record_version": 0}
 HTTP 200
 
@@ -399,7 +399,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/sections/{{method}}/versions
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"source": "draft", "section_record_version": 1, "draft_record_version": 1}
 HTTP 201
@@ -408,7 +408,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.state" == "in_preparation"
@@ -419,7 +419,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/review-
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": {{deliverable_rv}}}
 HTTP 403
@@ -430,7 +430,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/review-
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": 99}
 HTTP 409
@@ -441,7 +441,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/review-
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": {{deliverable_rv}}}
 HTTP 200
@@ -453,7 +453,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{newUuid}}/review-subm
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": 1}
 HTTP 404
@@ -465,7 +465,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/comments
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"body": "x"}
 HTTP 400
 [Asserts]
@@ -475,7 +475,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/comments
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"body": "Name the bridge.", "quoted_passage": "Scope", "passage_position": {"start": 0, "end": 5}, "content_version_id": "{{scope_version}}"}
 HTTP 201
@@ -493,7 +493,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/comments
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"body": "Done.", "parent_comment_id": "{{comment}}"}
 HTTP 201
@@ -504,7 +504,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/comments
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"body": "x", "parent_comment_id": "{{newUuid}}"}
 HTTP 404
@@ -515,7 +515,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/comments
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 2
@@ -526,7 +526,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/comments?content_v
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 2
@@ -535,7 +535,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/comments?resolved=
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
@@ -544,7 +544,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{newUuid}}/comments
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "SECTION_NOT_FOUND"
@@ -553,7 +553,7 @@ PATCH {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/comments/{{comme
 x-tenant-id: {{tenant}}
 x-user-id: {{plain_user}}
 x-departments: {{dept_inactive}}:approver
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"resolved": true, "record_version": {{comment_rv}}}
 HTTP 404
 [Asserts]
@@ -563,7 +563,7 @@ PATCH {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/comments/{{comme
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"resolved": true, "record_version": {{comment_rv}}}
 HTTP 200
 [Asserts]
@@ -576,7 +576,7 @@ PATCH {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/comments/{{comme
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"resolved": true, "record_version": {{resolved_rv}}}
 HTTP 409
 [Asserts]
@@ -586,7 +586,7 @@ PATCH {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/comments/{{comme
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"resolved": false, "record_version": {{comment_rv}}}
 HTTP 409
 [Asserts]
@@ -596,7 +596,7 @@ PATCH {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/comments/{{newUu
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"resolved": true, "record_version": 1}
 HTTP 404
 [Asserts]
@@ -607,7 +607,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.state" == "in_review"
@@ -619,7 +619,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/reviews
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"tier": 2, "outcome": "approve", "content_version_id": "{{scope_version}}", "section_record_version": {{scope_rv}}}
 HTTP 403
@@ -630,7 +630,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/reviews
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"tier": 2, "outcome": "approve", "content_version_id": "{{scope_version}}", "section_record_version": {{scope_rv}}}
 HTTP 400
 [Asserts]
@@ -640,7 +640,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/reviews
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"tier": 2, "outcome": "approve", "content_version_id": "{{scope_version}}", "section_record_version": {{scope_rv}}}
 HTTP 200
@@ -655,7 +655,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.state" == "approved"
@@ -666,7 +666,7 @@ GET {{base_url}}/api/v1/deliverable-work-items?step=prepare
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.source" == "engine"
@@ -676,7 +676,7 @@ GET {{base_url}}/api/v1/deliverable-work-items?step=audit
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"

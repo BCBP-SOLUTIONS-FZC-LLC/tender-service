@@ -17,7 +17,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Authoring force"}
 HTTP 201
@@ -28,7 +28,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 200
@@ -37,7 +37,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender}}/classification
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"regime": "public", "structure": "design_build"}
 HTTP 200
 
@@ -45,7 +45,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/workflows
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"workflow_id": "{{wf_published}}"}
 HTTP 201
@@ -54,7 +54,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Captures]
 deliverable: jsonpath "$.items[0].id"
@@ -63,7 +63,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/sections
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Captures]
 scope: jsonpath "$.items[0].id"
@@ -73,7 +73,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/draft
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"text": "Scope.", "record_version": 0}
 HTTP 200
 
@@ -81,7 +81,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/versions
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"source": "draft", "section_record_version": 1, "draft_record_version": 1}
 HTTP 201
@@ -90,7 +90,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender}}/sections/{{method}}/draft
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"text": "Method.", "record_version": 0}
 HTTP 200
 
@@ -98,7 +98,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/sections/{{method}}/versions
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"source": "draft", "section_record_version": 1, "draft_record_version": 1}
 HTTP 201
@@ -107,7 +107,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Captures]
 rv: jsonpath "$.record_version"
@@ -116,7 +116,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/review-
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": {{rv}}}
 HTTP 200
@@ -130,7 +130,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/gaps?open_only=true&state=open&source
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -145,7 +145,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/gaps?source=required_document
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
@@ -154,7 +154,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/gaps?state=ajar
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
@@ -163,7 +163,7 @@ GET {{base_url}}/api/v1/tenders/{{newUuid}}/gaps
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -172,7 +172,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/gaps/{{gap}}/resolution
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"action": "accepted", "assumption": "The damages clause follows the client's standard form.", "record_version": {{gap_rv}}}
 HTTP 403
@@ -183,7 +183,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/gaps/{{gap}}/resolution
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"action": "accepted", "record_version": {{gap_rv}}}
 HTTP 422
@@ -194,7 +194,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/gaps/{{gap}}/resolution
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"action": "reopen", "record_version": {{gap_rv}}}
 HTTP 409
@@ -207,7 +207,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/gaps/{{gap}}/resolution
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"action": "accepted", "record_version": {{gap_rv}}}
 HTTP 422
 [Asserts]
@@ -217,7 +217,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/gaps/{{newUuid}}/resolution
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"action": "not_in_scope", "record_version": 1}
 HTTP 404
@@ -228,7 +228,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/gaps/{{gap}}/resolution
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: gap-{{gap}}
 {"action": "accepted", "assumption": "The damages clause follows the client's standard form.", "record_version": {{gap_rv}}}
 HTTP 200
@@ -244,7 +244,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/gaps/{{gap}}/resolution
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: gap-{{gap}}
 {"action": "accepted", "assumption": "The damages clause follows the client's standard form.", "record_version": {{gap_rv}}}
 HTTP 200
@@ -256,7 +256,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/reopen
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b100
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"reason": "Reopen.", "record_version": {{rv}}}
 HTTP 409
@@ -267,7 +267,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/force-b
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"reason": "Wrong.", "record_version": {{rv}}}
 HTTP 403
@@ -278,7 +278,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/force-b
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b100
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"reason": "Scope was wrong.", "record_version": {{rv}}}
 HTTP 200
@@ -293,7 +293,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/force-b
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b100
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"reason": "Again.", "record_version": {{rv}}}
 HTTP 409
@@ -305,7 +305,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/profile-
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"profile_version": "v7", "reason": "Same.", "record_version": {{rv}}}
 HTTP 403
@@ -316,7 +316,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/profile-
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"profile_version": "v7", "reason": "Same version.", "record_version": {{rv}}}
 HTTP 200
@@ -327,7 +327,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/profile-
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"profile_version": "v9", "reason": "Newer.", "record_version": {{rv}}}
 HTTP 404
@@ -338,7 +338,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/profile-
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"profile_version": "v6", "reason": "Older.", "record_version": {{rv}}}
 HTTP 409
@@ -350,7 +350,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/abandon
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"reason": "Not needed.", "record_version": {{rv}}}
 HTTP 403
@@ -361,7 +361,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/abandon
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"reason": "Not needed.", "record_version": {{rv}}}
 HTTP 200
@@ -375,7 +375,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.state" == "abandoned"
@@ -384,7 +384,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/abandon
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"reason": "Again.", "record_version": {{rv}}}
 HTTP 409
@@ -397,7 +397,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Authoring return"}
 HTTP 201
@@ -408,7 +408,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_b}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 200
@@ -417,7 +417,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_b}}/classification
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"regime": "public", "structure": "design_build"}
 HTTP 200
 
@@ -425,7 +425,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_b}}/workflows
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"workflow_id": "{{wf_published}}"}
 HTTP 201
@@ -434,7 +434,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_b}}/deliverables
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Captures]
 deliverable_b: jsonpath "$.items[0].id"
@@ -443,7 +443,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_b}}/deliverables/{{deliverable_b}}/sect
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Captures]
 scope_b: jsonpath "$.items[0].id"
@@ -453,7 +453,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_b}}/sections/{{scope_b}}/draft
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"text": "Scope with liquidated damages.", "record_version": 0}
 HTTP 200
 
@@ -461,7 +461,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_b}}/sections/{{scope_b}}/versions
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"source": "draft", "section_record_version": 1, "draft_record_version": 1}
 HTTP 201
@@ -472,7 +472,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_b}}/sections/{{method_b}}/draft
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"text": "Method.", "record_version": 0}
 HTTP 200
 
@@ -480,7 +480,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_b}}/sections/{{method_b}}/versions
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"source": "draft", "section_record_version": 1, "draft_record_version": 1}
 HTTP 201
@@ -489,7 +489,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_b}}/deliverables/{{deliverable_b}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Captures]
 rv_b: jsonpath "$.record_version"
@@ -498,7 +498,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_b}}/deliverables/{{deliverable_b}}/rev
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": {{rv_b}}}
 HTTP 200
@@ -507,7 +507,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_b}}/sections/{{scope_b}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Captures]
 scope_rv: jsonpath "$.record_version"
@@ -517,7 +517,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_b}}/sections/{{scope_b}}/reviews
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"tier": 2, "outcome": "return", "content_version_id": "{{version_b}}", "section_record_version": {{scope_rv}}, "comments": [{"body": "Add the programme."}], "additional_returns": [{"section_id": "{{method_b}}", "content_version_id": "{{newUuid}}", "comments": [{"body": "Method too."}]}]}
 HTTP 409
@@ -528,7 +528,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_b}}/sections/{{scope_b}}/reviews
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"tier": 2, "outcome": "return", "content_version_id": "{{version_b}}", "section_record_version": {{scope_rv}}, "comments": [{"body": "Add the programme.", "quoted_passage": "Scope"}]}
 HTTP 200
@@ -543,7 +543,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_b}}/sections/{{scope_b}}/comments
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items[*].body" contains "Add the programme."
@@ -552,7 +552,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_b}}/sections/{{scope_b}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Captures]
 scope_rv: jsonpath "$.record_version"
@@ -561,7 +561,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_b}}/sections/{{scope_b}}/draft
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"text": "Scope with liquidated damages and the programme.", "record_version": 0}
 HTTP 200
 [Captures]
@@ -571,7 +571,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_b}}/sections/{{scope_b}}/versions
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"source": "draft", "section_record_version": {{scope_rv}}, "draft_record_version": {{draft_rv}}}
 HTTP 201
@@ -582,7 +582,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_b}}/deliverables/{{deliverable_b}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Captures]
 rv_b: jsonpath "$.record_version"
@@ -591,7 +591,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_b}}/deliverables/{{deliverable_b}}/rev
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": {{rv_b}}}
 HTTP 200
@@ -602,7 +602,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_b}}/sections/{{scope_b}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Captures]
 scope_rv: jsonpath "$.record_version"
@@ -611,7 +611,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_b}}/sections/{{scope_b}}/reviews
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"tier": 2, "outcome": "approve", "content_version_id": "{{version_b}}", "section_record_version": {{scope_rv}}}
 HTTP 200
@@ -622,7 +622,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_b}}/deliverables/{{deliverable_b}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Captures]
 rv_b: jsonpath "$.record_version"
@@ -631,7 +631,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_b}}/deliverables/{{deliverable_b}}/reo
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"reason": "Client changed the scope.", "record_version": {{rv_b}}}
 HTTP 403
@@ -642,7 +642,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_b}}/deliverables/{{deliverable_b}}/reo
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b100
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"reason": "Client changed the scope.", "record_version": {{rv_b}}}
 HTTP 200

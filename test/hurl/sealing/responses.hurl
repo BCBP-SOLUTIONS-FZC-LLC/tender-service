@@ -11,7 +11,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Sealing responses"}
 HTTP 201
@@ -22,7 +22,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 200
@@ -31,7 +31,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
@@ -41,7 +41,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "award", "received_at": "2026-12-03T10:00:00Z", "favourable": true, "award_kind": "letter_of_award", "awarded_on": "2026-12-03", "contract_value": "2500000.50", "currency": "AED"}
 HTTP 409
@@ -53,7 +53,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "eoi_reply", "received_at": "2026-12-03T10:00:00Z", "favourable": true}
 HTTP 422
@@ -64,7 +64,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "eoi_reply", "received_at": "2026-12-03T10:00:00Z", "submission_id": "{{newUuid}}"}
 HTTP 422
@@ -75,7 +75,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses
 x-tenant-id: {{tenant}}
 x-user-id: {{plain_user}}
 x-tenant-roles: tender_member
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "eoi_reply", "received_at": "2026-12-03T10:00:00Z"}
 HTTP 403
@@ -86,7 +86,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "eoi_reply", "received_at": "2026-12-03T10:00:00Z", "extra": 1}
 HTTP 400
@@ -97,7 +97,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"kind": "eoi_reply", "received_at": "2026-12-03T10:00:00Z"}
 HTTP 400
 [Asserts]
@@ -107,7 +107,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: eoi-{{tender_id}}
 {"kind": "eoi_reply", "received_at": "2026-12-03T10:00:00Z", "counterparty_reason": "Strong references.", "notes": "Shortlisted."}
 HTTP 201
@@ -127,7 +127,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: eoi-{{tender_id}}
 {"kind": "eoi_reply", "received_at": "2026-12-03T10:00:00Z", "counterparty_reason": "Strong references.", "notes": "Shortlisted."}
 HTTP 201
@@ -139,7 +139,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "qualification_result", "received_at": "2026-12-04T10:00:00Z", "favourable": true}
 HTTP 201
@@ -151,7 +151,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses/{{response
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"received_at": "2026-12-03T11:00:00Z", "notes": "Shortlisted, time corrected."}
 HTTP 201
@@ -166,7 +166,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses/{{response
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"received_at": "2026-12-03T12:00:00Z"}
 HTTP 409
@@ -177,7 +177,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses/{{correcte
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"received_at": "2026-12-03T12:00:00Z", "favourable": false}
 HTTP 422
@@ -188,7 +188,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses/{{newUuid}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"received_at": "2026-12-03T12:00:00Z"}
 HTTP 404
@@ -199,7 +199,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses/{{response_
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.id" == "{{response_id}}"
@@ -209,7 +209,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses/{{newUuid}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "RESPONSE_NOT_FOUND"
@@ -219,7 +219,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses?kind=eoi_re
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -229,7 +229,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses?include_sup
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 3
@@ -239,7 +239,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses?include_sup
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Captures]
 next: jsonpath "$.next_cursor"
@@ -251,7 +251,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses?include_sup
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -261,7 +261,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses?kind=award
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
@@ -270,7 +270,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses?kind=rumour
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
@@ -279,7 +279,7 @@ GET {{base_url}}/api/v1/tenders/{{newUuid}}/counterparty-responses
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -287,7 +287,7 @@ jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
 GET {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-responses
 x-tenant-id: {{tenant}}
 x-user-id: {{plain_user}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"

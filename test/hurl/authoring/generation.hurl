@@ -14,7 +14,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Authoring generation"}
 HTTP 201
@@ -25,7 +25,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 200
@@ -34,7 +34,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender}}/classification
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"regime": "public", "structure": "design_build"}
 HTTP 200
 
@@ -42,7 +42,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/workflows
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"workflow_id": "{{wf_published}}"}
 HTTP 201
@@ -51,7 +51,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Captures]
 deliverable: jsonpath "$.items[0].id"
@@ -60,7 +60,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/sections
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Captures]
 scope: jsonpath "$.items[0].id"
@@ -70,7 +70,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/generations
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"user_prompt": "Write the scope."}
 HTTP 400
 [Asserts]
@@ -80,7 +80,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/generations
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"user_prompt": "Write the scope."}
 HTTP 200
@@ -95,7 +95,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/sections/{{newUuid}}/generations
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"user_prompt": "Write."}
 HTTP 404
@@ -106,7 +106,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/sections/{{scope}}/generations
 x-tenant-id: {{tenant}}
 x-user-id: {{plain_user}}
 x-departments: {{dept_inactive}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"user_prompt": "Write."}
 HTTP 404
@@ -118,7 +118,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/automat
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"auto_release_outline": true}
 HTTP 403
@@ -129,7 +129,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/automat
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"auto_release_outline": true}
 HTTP 400
 [Asserts]
@@ -139,7 +139,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/automat
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: run-{{tender}}
 {"auto_release_outline": false, "recipients": [{"kind": "department", "id": "{{dept_eng}}"}]}
 HTTP 201
@@ -158,7 +158,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/automat
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: run-{{tender}}
 {"auto_release_outline": false, "recipients": [{"kind": "department", "id": "{{dept_eng}}"}]}
 HTTP 201
@@ -169,7 +169,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/automat
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"auto_release_outline": false}
 HTTP 409
@@ -180,7 +180,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/automati
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -190,7 +190,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{newUuid}}/automation-r
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "DELIVERABLE_NOT_FOUND"
@@ -199,7 +199,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/automation-runs/{{run}}
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.id" == "{{run}}"
@@ -209,7 +209,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/automation-runs/{{newUuid}}
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "AUTOMATION_RUN_NOT_FOUND"
@@ -219,7 +219,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/generations/{{generation}}
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.automation_run_id" == "{{run}}"
@@ -232,7 +232,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/generations/no-such-generation
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "GENERATION_NOT_FOUND"
@@ -242,7 +242,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/outline
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"outline_version": 1}
 HTTP 403
@@ -253,7 +253,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/outline
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"outline_version": 1}
 HTTP 400
 [Asserts]
@@ -263,7 +263,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/outline
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"outline_version": 1}
 HTTP 200
@@ -281,7 +281,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/automation-runs/{{run}}/cancel
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": 99}
 HTTP 409
@@ -292,7 +292,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/automation-runs/{{run}}/cancel
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": {{run_rv}}}
 HTTP 400
 [Asserts]
@@ -302,7 +302,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/automation-runs/{{run}}/cancel
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": {{run_rv}}}
 HTTP 200
@@ -315,7 +315,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/automation-runs/{{newUuid}}/cancel
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": 1}
 HTTP 404
@@ -327,7 +327,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/deliverables/{{deliverable}}/outline
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b102
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"outline_version": 1}
 HTTP 404

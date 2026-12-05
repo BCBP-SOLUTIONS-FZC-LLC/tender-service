@@ -4,6 +4,9 @@
 # 1. Writes build/hurl/vars.env: the stack's URLs, a fresh tenant per run (the
 #    setup step creates its transit keys, so no run reads another run's rows),
 #    fresh users, and the fixed ids the WireMock stubs of test/stubs answer for.
+#    A request signs in at the moment it is sent (x-auth-time: {{newDate}}),
+#    so a run longer than the 900 second fresh-authentication limit stays
+#    fresh; only the stale and future sign-in times are fixed per run.
 # 2. Runs setup/*.hurl one by one and appends every capture to vars.env, as
 #    Hurl shares captures only within one file.
 # 3. Runs every other folder in test mode, in parallel; each file owns its
@@ -44,7 +47,7 @@ eng_approver=$(uuid)
 fin_preparator=$(uuid)
 contracts_approver=$(uuid)
 plain_user=$(uuid)
-auth_time=$now
+event_time=$now
 stale_auth_time=$stale
 future_auth_time=$future
 dept_bd=0198c0a2-0000-7000-8000-0000000000b1

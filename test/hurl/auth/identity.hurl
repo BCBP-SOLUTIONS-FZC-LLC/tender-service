@@ -67,7 +67,7 @@ x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
 x-feature-flags: read_only
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Refused while read-only"}
 HTTP 403

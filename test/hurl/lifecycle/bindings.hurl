@@ -8,7 +8,7 @@ GET {{base_url}}/api/v1/stage-bindings
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
@@ -16,7 +16,7 @@ jsonpath "$.items" count == 0
 GET {{base_url}}/api/v1/stage-bindings
 x-tenant-id: {{other_tenant}}
 x-user-id: {{plain_user}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 403
 [Asserts]
 jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"
@@ -25,7 +25,7 @@ PUT {{base_url}}/api/v1/stage-bindings/{{wf_published}}
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"stage_type": "bid_preparation"}
 HTTP 200
 [Asserts]
@@ -37,7 +37,7 @@ GET {{base_url}}/api/v1/stage-bindings
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -48,7 +48,7 @@ PUT {{base_url}}/api/v1/stage-bindings/{{wf_steps}}
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"stage_type": "bid_preparation"}
 HTTP 409
 [Asserts]
@@ -58,7 +58,7 @@ PUT {{base_url}}/api/v1/stage-bindings/{{wf_published}}
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"per_package": true}
 HTTP 400
 [Asserts]
@@ -68,7 +68,7 @@ PUT {{base_url}}/api/v1/stage-bindings/{{wf_published}}
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"stage_type": "nonsense"}
 HTTP 400
 [Asserts]
@@ -78,7 +78,7 @@ PUT {{base_url}}/api/v1/stage-bindings/{{wf_published}}
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"stage_type": "bid_preparation", "per_package": true}
 HTTP 422
 [Asserts]
@@ -88,7 +88,7 @@ PUT {{base_url}}/api/v1/stage-bindings/{{wf_draft}}
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"stage_type": "bid_preparation"}
 HTTP 409
 [Asserts]
@@ -98,7 +98,7 @@ PUT {{base_url}}/api/v1/stage-bindings/{{newUuid}}
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"stage_type": "bid_preparation"}
 HTTP 404
 [Asserts]
@@ -108,7 +108,7 @@ PUT {{base_url}}/api/v1/stage-bindings/not-a-uuid
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"stage_type": "bid_preparation"}
 HTTP 404
 [Asserts]
@@ -118,7 +118,7 @@ PUT {{base_url}}/api/v1/stage-bindings/{{wf_published}}
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Content-Type: text/plain
 `x`
 HTTP 415
@@ -130,7 +130,7 @@ PUT {{base_url}}/api/v1/stage-bindings/{{wf_published}}
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"stage_type": "bid_preparation"}
 HTTP 403
 [Asserts]
@@ -140,7 +140,7 @@ DELETE {{base_url}}/api/v1/stage-bindings/{{wf_published}}
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 403
 [Asserts]
 jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"
@@ -149,14 +149,14 @@ DELETE {{base_url}}/api/v1/stage-bindings/{{wf_published}}
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 204
 
 GET {{base_url}}/api/v1/stage-bindings
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
@@ -166,12 +166,12 @@ DELETE {{base_url}}/api/v1/stage-bindings/{{wf_published}}
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 204
 
 DELETE {{base_url}}/api/v1/stage-bindings/not-a-uuid
 x-tenant-id: {{other_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 204
