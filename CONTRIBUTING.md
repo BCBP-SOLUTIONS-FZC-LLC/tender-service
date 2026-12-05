@@ -82,6 +82,9 @@ A CronJob is a row of the job table in `cmd/reconciler/main.go`, with its phase,
 - A test file is named after the one source file it tests, in the same package: `stages.go` → `stages_test.go`. No names from work items or tickets, no `_internal_test` split, and no test file without a matching source file. A test too large for its file means the source file should be split.
 - A database test file is named after the source file it exercises: `test/postgres/<module>_<source>_integration_test.go`.
 - Database behaviour, row-level security and triggers are tested in `test/postgres` with the `integration` tag against PostgreSQL 18 (`make test-postgres`).
+- An end-to-end test file is named `test/e2e/<module>_<source>_e2e_test.go` after a source file, with the `e2e` tag (`make test-e2e`). It drives the built binaries through their HTTP API, the queues and the reconciler jobs; peers are fakes in the test.
+- A new route gets its main path and main refusals in the Hurl suite (`test/hurl/<module>/`, `make hurl`), and any peer call it makes a WireMock mapping in `test/stubs/<peer>/`. `make hurl-coverage` shows the deployed operations the suite does not call.
+- `make schemathesis` fuzzes the deployed operations of `api/openapi.yaml`. A server error or a schema violation it finds is fixed in the code, test first; a difference between the code and the spec or the LLD is raised with the design owners and recorded, with its reason, in `test/schemathesis/baseline.json`. A create route that returns an id gets an OpenAPI link to the routes that read it.
 - Every package under `internal/` holds 95% coverage, generated code and mocks excepted. `make test-ci` then `make cover-check-pkg` checks it. The threshold is not lowered.
 - A test runs clean under the race detector.
 - A test is deterministic: no `time.Sleep`, no `os.Setenv` (use `t.Setenv`), no fixed port, no assertion that compares the host clock with a time the database or another clock set, and no assertion that depends on map order. `check-test-rules.sh` scans for the first four.
@@ -133,7 +136,7 @@ Also forbidden, and caught by `.golangci.yml`, `.go-arch-lint.yml` or the qualit
 
 | Change | Update |
 | :--- | :--- |
-| Route | `api/openapi.yaml`, the route table, `CHANGELOG.md` |
+| Route | `api/openapi.yaml`, the route table, the Hurl suite and its stubs, `CHANGELOG.md` |
 | Error code | LLD Appendix A, `errcode`, `api/openapi.yaml` |
 | Event | `api/asyncapi.yaml`, the schemas from `make extract-schemas`, `CHANGELOG.md` |
 | Environment variable | `internal/config`, `.env-example`, the Helm values, the README variable groups |

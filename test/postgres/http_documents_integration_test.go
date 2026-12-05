@@ -193,7 +193,8 @@ func TestDocumentRoutesUploadRecordAndList(t *testing.T) {
 	assert.Empty(t, e.api.do(e.id, http.MethodGet, e.path("documents")+"?addendum_pending=true", nil).ok(t, http.StatusOK).Items(t))
 	assert.Empty(t, e.api.do(e.id, http.MethodGet, e.path("documents")+"?view=quarantined", nil).ok(t, http.StatusOK).Items(t))
 
-	for query, field := range map[string]string{"view=archive": "view", "ingest_state=lost": "ingest_state", "name=a": "name", "limit=0": "limit"} {
+	for query, field := range map[string]string{"view=archive": "view", "ingest_state=lost": "ingest_state", "name=a": "name", "limit=0": "limit",
+		"addendum_pending=null": "addendum_pending"} {
 		refused := e.api.do(e.id, http.MethodGet, e.path("documents")+"?"+query, nil)
 		refused.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
 		assert.Contains(t, string(refused.Body), field)
@@ -392,7 +393,7 @@ func TestDocumentRoutesRoleCorrectionAndQuarantineRetry(t *testing.T) {
 	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = 'parse_failed',
 		ingest_failure_count = 2 WHERE id = $1`, v["version_id"])
 	require.NoError(t, err)
-	retried := e.api.keyed(e.id, http.MethodPost, version+"/retry", nil).ok(t, http.StatusOK).JSON(t)
+	retried := e.api.do(e.id, http.MethodPost, version+"/retry", nil, "Idempotency-Key", uuid.NewString(), "Content-Type", "").ok(t, http.StatusOK).JSON(t)
 	assert.Equal(t, "received", retried["ingest_state"])
 	assert.Nil(t, retried["quarantine_reason"], "the retry clears the reason")
 	assert.EqualValues(t, 2, retried["ingest_failure_count"], "and keeps the failure count")
@@ -480,6 +481,10 @@ func TestExtractionRequestRoute(t *testing.T) {
 	assertDBTimeBetween(t, before, after, 0, due, "the first request is due at once")
 	joined := e.api.keyed(e.id, http.MethodPost, path, nil).ok(t, http.StatusAccepted).JSON(t)
 	assert.Equal(t, accepted["due_at"], joined["due_at"], "a second request joins the pending call")
+	bare := e.api.do(e.id, http.MethodPost, path, nil, "Idempotency-Key", uuid.NewString(), "Content-Type", "").ok(t, http.StatusAccepted).JSON(t)
+	assert.Equal(t, accepted["due_at"], bare["due_at"], "the request takes no body, so it needs no media type (§5.2.2.2.6)")
+	e.api.do(e.id, http.MethodPost, path, "x", "Idempotency-Key", uuid.NewString(), "Content-Type", "text/plain").
+		refused(t, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE")
 	viewer := e.id
 	viewer.Roles = nil
 	e.api.keyed(viewer, http.MethodPost, path, nil).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")

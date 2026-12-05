@@ -59,6 +59,24 @@ func TestReadBody(t *testing.T) {
 	}
 }
 
+func TestReadOptionalBody(t *testing.T) {
+	got, err := ReadOptionalBody(bodyContext("", ""))
+	require.NoError(t, err)
+	assert.Empty(t, got, "no media type and no body is an empty body")
+
+	got, err = ReadOptionalBody(bodyContext("application/json", `{}`))
+	require.NoError(t, err)
+	assert.Equal(t, `{}`, string(got))
+
+	_, err = ReadOptionalBody(bodyContext("", `{}`))
+	assert.Equal(t, "UNSUPPORTED_MEDIA_TYPE", codeOf(t, err), "a body without a media type")
+
+	chunked := bodyContext("", `{}`)
+	chunked.Request.ContentLength = -1
+	_, err = ReadOptionalBody(chunked)
+	assert.Equal(t, "UNSUPPORTED_MEDIA_TYPE", codeOf(t, err), "a body of unknown length without a media type")
+}
+
 func TestDecodeJSON(t *testing.T) {
 	type req struct {
 		Title string `json:"title"`

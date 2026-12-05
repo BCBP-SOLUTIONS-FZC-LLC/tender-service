@@ -257,6 +257,10 @@ func (h *decisionHandlers) approve(c *gin.Context) {
 func (h *decisionHandlers) waiting(c *gin.Context) {
 	var bad []*errcode.FieldError
 	limit := web.ParseLimit(c, &bad)
+	// One page is one grant batch of at most 50 pairs (LLD §5.2.4.1.6).
+	if len(bad) == 0 && limit > waitingPageMax {
+		bad = append(bad, &errcode.FieldError{Field: "limit", Message: "is not between 1 and 50"})
+	}
 	after, err := web.DecodeCursor(c)
 	if err == nil {
 		err = web.Fields(bad...)
@@ -284,12 +288,15 @@ func (h *decisionHandlers) waiting(c *gin.Context) {
 			"approve_path": "/api/v1/tenders/" + it.TenderID.String() + "/decisions/" + it.DecisionID.String() + "/approvals",
 		}
 	}
-	cursor := ""
+	var cursor *string
 	if next != nil {
-		cursor = web.EncodeCursor(next.TakenAt, next.SlotID)
+		s := web.EncodeCursor(next.TakenAt, next.SlotID)
+		cursor = &s
 	}
 	c.JSON(http.StatusOK, gin.H{"items": out, "next_cursor": cursor})
 }
+
+const waitingPageMax = 50
 
 func (h *decisionHandlers) waitingCount(c *gin.Context) {
 	n, err := h.svc.CountWaitingOnMe(c.Request.Context(), web.Caller(c))

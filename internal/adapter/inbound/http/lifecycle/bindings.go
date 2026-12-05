@@ -72,10 +72,10 @@ func (h *bindingHandlers) put(c *gin.Context) {
 }
 
 func (h *bindingHandlers) remove(c *gin.Context) {
+	// A malformed id names no binding, so it removes nothing, but only after the role check (LLD §5.2.1.7.3).
 	wid, err := uuid.Parse(c.Param("workflow_id"))
 	if err != nil {
-		c.Status(http.StatusNoContent)
-		return
+		wid = uuid.Nil
 	}
 	if err := h.Bindings.Delete(c.Request.Context(), web.Caller(c), wid); err != nil {
 		web.AbortWithError(c, err)

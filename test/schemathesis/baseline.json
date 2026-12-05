@@ -1,0 +1,2096 @@
+{
+  "format_version": 1,
+  "schemathesis_version": "4.33.2",
+  "entries": [
+    {
+      "id": "b147c0",
+      "operation": "DELETE /api/v1/stage-bindings/{workflow_id}",
+      "check": "negative_data_rejection",
+      "failure": "AcceptedNegativeData",
+      "signature": "204",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A workflow id that is not a UUID names no binding, so the removal answers 204 (LLD §5.2.1.7.3: removing an absent binding answers 204); the spec declares the path parameter a UUID."
+    },
+    {
+      "id": "ab65e4",
+      "operation": "DELETE /api/v1/tenders/{tender_id}/clarifications/{clarification_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "f073bb",
+      "operation": "DELETE /api/v1/tenders/{tender_id}/documents/{document_id}/versions/{version_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "94f5a9",
+      "operation": "DELETE /api/v1/tenders/{tender_id}/documents/{document_id}/versions/{version_id}",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 422 (a domain rule, or IDEMPOTENCY_KEY_REUSED for a key the spec's length bounds exclude); the spec lists no 422 for it."
+    },
+    {
+      "id": "d86fe8",
+      "operation": "DELETE /api/v1/tenders/{tender_id}/sections/{section_id}/draft",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "224cc3",
+      "operation": "DELETE /api/v1/tenders/{tender_id}/shared-departments/{department_id}",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "48dabc",
+      "operation": "DELETE /api/v1/tenders/{tender_id}/shared-departments/{department_id}",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 422 (a domain rule, or IDEMPOTENCY_KEY_REUSED for a key the spec's length bounds exclude); the spec lists no 422 for it."
+    },
+    {
+      "id": "8e2858",
+      "operation": "GET /api/v1/tenders/{tender_id}",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "f7a3c2",
+      "operation": "GET /api/v1/tenders/{tender_id}/access-grants",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "aa13d6",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000002/properties/cancel_reason/enum",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "ee0773",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000002/properties/cancel_reason/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "d96c39",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000002/properties/cancelled_at/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "743e21",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000002/properties/cancelled_by_user_id/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "5dedfa",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000002/properties/deliverable_id/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "ad558b",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000002/properties/invitation_id/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "63d99e",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000002/properties/offer_round/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "5e4e90",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000002/properties/package_id/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "203a5a",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000002/properties/risk_profile_id/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "4584d5",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000002/properties/stage_id/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "777bce",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000002/properties/step_completed_at/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "b02c96",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000002/properties/step_key/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "ba84b8",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions/{decision_id}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/cancel_reason/enum",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "3fc1c0",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions/{decision_id}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/cancel_reason/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "378ad6",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions/{decision_id}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/cancelled_at/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "d80d5d",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions/{decision_id}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/cancelled_by_user_id/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "98cfc7",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions/{decision_id}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/deliverable_id/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "c3ee70",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions/{decision_id}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/invitation_id/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "75a406",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions/{decision_id}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/offer_round/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "62eb55",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions/{decision_id}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/package_id/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "7a03a6",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions/{decision_id}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/risk_profile_id/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "6a3b91",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions/{decision_id}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/stage_id/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "14d217",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions/{decision_id}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/step_completed_at/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "a8978e",
+      "operation": "GET /api/v1/tenders/{tender_id}/decisions/{decision_id}",
+      "check": "response_schema_conformance",
+      "failure": "JsonSchemaError",
+      "signature": "x-bundled/schema000001/properties/step_key/type",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The response carries null for a field the spec does not mark nullable."
+    },
+    {
+      "id": "2d2db8",
+      "operation": "GET /api/v1/tenders/{tender_id}/departments",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "7976d3",
+      "operation": "GET /api/v1/tenders/{tender_id}/documents",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "609eeb",
+      "operation": "GET /api/v1/tenders/{tender_id}/key-information",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "478219",
+      "operation": "GET /api/v1/tenders/{tender_id}/key-information",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 400 VALIDATION_FAILED to a request the spec does not refuse; the spec lists no 400 for it."
+    },
+    {
+      "id": "0d37ce",
+      "operation": "GET /api/v1/tenders/{tender_id}/key-information/versions",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "b5fdd1",
+      "operation": "GET /api/v1/tenders/{tender_id}/restriction",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "308575",
+      "operation": "GET /api/v1/tenders/{tender_id}/risk-profile",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "e3f2c6",
+      "operation": "GET /api/v1/tenders/{tender_id}/risk-profile",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 400 VALIDATION_FAILED to a request the spec does not refuse; the spec lists no 400 for it."
+    },
+    {
+      "id": "fcba62",
+      "operation": "GET /api/v1/tenders/{tender_id}/workflows",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "1b493d",
+      "operation": "PATCH /api/v1/tenant-settings",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "057b62",
+      "operation": "PATCH /api/v1/tenders/{tender_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "48609e",
+      "operation": "PATCH /api/v1/tenders/{tender_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A schema-valid request breaks a domain rule the spec does not state, and answers 422."
+    },
+    {
+      "id": "dc43b3",
+      "operation": "PATCH /api/v1/tenders/{tender_id}",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "52a72d",
+      "operation": "PATCH /api/v1/tenders/{tender_id}",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "d637ac",
+      "operation": "PATCH /api/v1/tenders/{tender_id}/clarifications/{clarification_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "b6e1f3",
+      "operation": "PATCH /api/v1/tenders/{tender_id}/clarifications/{clarification_id}",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "9b9109",
+      "operation": "PATCH /api/v1/tenders/{tender_id}/compliance-items/{item_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "380339",
+      "operation": "PATCH /api/v1/tenders/{tender_id}/key-information/fields/{field_key}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "876a73",
+      "operation": "PATCH /api/v1/tenders/{tender_id}/key-information/fields/{field_key}",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 400 VALIDATION_FAILED to a request the spec does not refuse; the spec lists no 400 for it."
+    },
+    {
+      "id": "3df154",
+      "operation": "PATCH /api/v1/tenders/{tender_id}/key-information/fields/{field_key}",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "7a9d5a",
+      "operation": "PATCH /api/v1/tenders/{tender_id}/sections/{section_id}/comments/{comment_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "58ca67",
+      "operation": "PATCH /api/v1/tenders/{tender_id}/sections/{section_id}/comments/{comment_id}",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "a0b75d",
+      "operation": "POST /api/v1/documents/{document_id}/versions/{version_id}/purge",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "38eab8",
+      "operation": "POST /api/v1/documents/{document_id}/versions/{version_id}/purge",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 422 (a domain rule, or IDEMPOTENCY_KEY_REUSED for a key the spec's length bounds exclude); the spec lists no 422 for it."
+    },
+    {
+      "id": "232157",
+      "operation": "POST /api/v1/tenders",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "81be7f",
+      "operation": "POST /api/v1/tenders",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "74b375",
+      "operation": "POST /api/v1/tenders/{tender_id}/acceptance",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "2af654",
+      "operation": "POST /api/v1/tenders/{tender_id}/acceptance",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "a1fa26",
+      "operation": "POST /api/v1/tenders/{tender_id}/acceptance",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "b93d0b",
+      "operation": "POST /api/v1/tenders/{tender_id}/access-grants",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "0ace8c",
+      "operation": "POST /api/v1/tenders/{tender_id}/access-grants",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A schema-valid request breaks a domain rule the spec does not state, and answers 422."
+    },
+    {
+      "id": "e75069",
+      "operation": "POST /api/v1/tenders/{tender_id}/access-grants",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "a00226",
+      "operation": "POST /api/v1/tenders/{tender_id}/access-grants",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "c63006",
+      "operation": "POST /api/v1/tenders/{tender_id}/automation-runs/{run_id}/cancel",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "59798a",
+      "operation": "POST /api/v1/tenders/{tender_id}/automation-runs/{run_id}/cancel",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "dc3a72",
+      "operation": "POST /api/v1/tenders/{tender_id}/automation-runs/{run_id}/cancel",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 422 (a domain rule, or IDEMPOTENCY_KEY_REUSED for a key the spec's length bounds exclude); the spec lists no 422 for it."
+    },
+    {
+      "id": "0ef2af",
+      "operation": "POST /api/v1/tenders/{tender_id}/clarifications",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "0d5992",
+      "operation": "POST /api/v1/tenders/{tender_id}/clarifications",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A schema-valid request breaks a domain rule the spec does not state, and answers 422."
+    },
+    {
+      "id": "579c1c",
+      "operation": "POST /api/v1/tenders/{tender_id}/clarifications",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "4aeb08",
+      "operation": "POST /api/v1/tenders/{tender_id}/clarifications/{clarification_id}/acceptance",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code requires Idempotency-Key (400 IDEMPOTENCY_KEY_REQUIRED) where the spec and the LLD make it optional, and validates the body more strictly than the spec."
+    },
+    {
+      "id": "599fed",
+      "operation": "POST /api/v1/tenders/{tender_id}/clarifications/{clarification_id}/acceptance",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "5b6487",
+      "operation": "POST /api/v1/tenders/{tender_id}/clarifications/{clarification_id}/follow-up",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "b543d5",
+      "operation": "POST /api/v1/tenders/{tender_id}/clarifications/{clarification_id}/follow-up",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "06e38a",
+      "operation": "POST /api/v1/tenders/{tender_id}/clarifications/{clarification_id}/issue",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "5bd646",
+      "operation": "POST /api/v1/tenders/{tender_id}/clarifications/{clarification_id}/issue",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "9db53a",
+      "operation": "POST /api/v1/tenders/{tender_id}/clarifications/{clarification_id}/issue",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 422 (a domain rule, or IDEMPOTENCY_KEY_REUSED for a key the spec's length bounds exclude); the spec lists no 422 for it."
+    },
+    {
+      "id": "248468",
+      "operation": "POST /api/v1/tenders/{tender_id}/clarifications/{clarification_id}/response",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code requires Idempotency-Key (400 IDEMPOTENCY_KEY_REQUIRED) where the spec and the LLD make it optional, and validates the body more strictly than the spec."
+    },
+    {
+      "id": "19d5d9",
+      "operation": "POST /api/v1/tenders/{tender_id}/clarifications/{clarification_id}/response",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "f3c2ea",
+      "operation": "POST /api/v1/tenders/{tender_id}/clarifications/{clarification_id}/response",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 422 (a domain rule, or IDEMPOTENCY_KEY_REUSED for a key the spec's length bounds exclude); the spec lists no 422 for it."
+    },
+    {
+      "id": "14764f",
+      "operation": "POST /api/v1/tenders/{tender_id}/compliance-items",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "439cfa",
+      "operation": "POST /api/v1/tenders/{tender_id}/compliance-items/{item_id}/restore",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "d1eff1",
+      "operation": "POST /api/v1/tenders/{tender_id}/compliance-items/{item_id}/withdraw",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "fd1b11",
+      "operation": "POST /api/v1/tenders/{tender_id}/contract-execution",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "398fcc",
+      "operation": "POST /api/v1/tenders/{tender_id}/contract-execution",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "486575",
+      "operation": "POST /api/v1/tenders/{tender_id}/contract-execution",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 422 (a domain rule, or IDEMPOTENCY_KEY_REUSED for a key the spec's length bounds exclude); the spec lists no 422 for it."
+    },
+    {
+      "id": "324764",
+      "operation": "POST /api/v1/tenders/{tender_id}/counterparty-responses",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "86f8a4",
+      "operation": "POST /api/v1/tenders/{tender_id}/counterparty-responses/{response_id}/correction",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "2ddea7",
+      "operation": "POST /api/v1/tenders/{tender_id}/counterparty-withdrawal",
+      "check": "negative_data_rejection",
+      "failure": "AcceptedNegativeData",
+      "signature": "200",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code accepts an Idempotency-Key of 1 to 255 characters; the spec bounds it to 8 to 128."
+    },
+    {
+      "id": "0c2790",
+      "operation": "POST /api/v1/tenders/{tender_id}/counterparty-withdrawal",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "3831af",
+      "operation": "POST /api/v1/tenders/{tender_id}/counterparty-withdrawal",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A schema-valid request breaks a domain rule the spec does not state, and answers 422."
+    },
+    {
+      "id": "47cadb",
+      "operation": "POST /api/v1/tenders/{tender_id}/counterparty-withdrawal",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "801486",
+      "operation": "POST /api/v1/tenders/{tender_id}/counterparty-withdrawal",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "11379e",
+      "operation": "POST /api/v1/tenders/{tender_id}/decisions",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "fe6e83",
+      "operation": "POST /api/v1/tenders/{tender_id}/decisions/{decision_id}/approvals",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "9c7bc0",
+      "operation": "POST /api/v1/tenders/{tender_id}/decisions/{decision_id}/cancel",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "d669d0",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/abandon",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "02a8eb",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/abandon",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "7eff48",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/abandon",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 422 (a domain rule, or IDEMPOTENCY_KEY_REUSED for a key the spec's length bounds exclude); the spec lists no 422 for it."
+    },
+    {
+      "id": "0a5e92",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/approval",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "d0018e",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/automation-runs",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "9350b0",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/automation-runs",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "c18131",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/file-upload-urls",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "2873d9",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/file-upload-urls",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "413",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A declared size above the configured upload limit answers 413 UPLOAD_TOO_LARGE; the schema states no maximum."
+    },
+    {
+      "id": "1aa3b8",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/file-upload-urls",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "00e6af",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/force-back",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "a8bbcd",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/force-back",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "c952f4",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/force-back",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 422 (a domain rule, or IDEMPOTENCY_KEY_REUSED for a key the spec's length bounds exclude); the spec lists no 422 for it."
+    },
+    {
+      "id": "a365c1",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/outline-release",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "07d477",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/outline-release",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "668a46",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/reopen",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "e50bb3",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/reopen",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "8dd2e3",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/reopen",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 422 (a domain rule, or IDEMPOTENCY_KEY_REUSED for a key the spec's length bounds exclude); the spec lists no 422 for it."
+    },
+    {
+      "id": "3c2005",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/review-submission",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "336e5f",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/review-submission",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "acd69c",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/review-submission",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 422 (a domain rule, or IDEMPOTENCY_KEY_REUSED for a key the spec's length bounds exclude); the spec lists no 422 for it."
+    },
+    {
+      "id": "d84864",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "33cdbb",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A schema-valid request breaks a domain rule the spec does not state, and answers 422."
+    },
+    {
+      "id": "2cbc08",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "81c3e6",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents/archive-upload-urls",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "3e5af6",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents/archive-upload-urls",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "14298b",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents/archive-upload-urls",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "33caf6",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents/upload-urls",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "e88115",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents/upload-urls",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "9dbe01",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents/upload-urls",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "bc2426",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents/{document_id}/versions/{version_id}/materiality",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "2525cc",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents/{document_id}/versions/{version_id}/materiality",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "330e0c",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents/{document_id}/versions/{version_id}/move",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "97534f",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents/{document_id}/versions/{version_id}/move",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "dc04eb",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents/{document_id}/versions/{version_id}/restore",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 422 (a domain rule, or IDEMPOTENCY_KEY_REUSED for a key the spec's length bounds exclude); the spec lists no 422 for it."
+    },
+    {
+      "id": "8ba978",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents/{document_id}/versions/{version_id}/retry",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 422 (a domain rule, or IDEMPOTENCY_KEY_REUSED for a key the spec's length bounds exclude); the spec lists no 422 for it."
+    },
+    {
+      "id": "f91d51",
+      "operation": "POST /api/v1/tenders/{tender_id}/extractions",
+      "check": "negative_data_rejection",
+      "failure": "AcceptedNegativeData",
+      "signature": "202",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code accepts an Idempotency-Key of 1 to 255 characters; the spec bounds it to 8 to 128."
+    },
+    {
+      "id": "0ca2fc",
+      "operation": "POST /api/v1/tenders/{tender_id}/gaps/{gap_id}/resolution",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code requires Idempotency-Key (400 IDEMPOTENCY_KEY_REQUIRED) where the spec and the LLD make it optional, and validates the body more strictly than the spec."
+    },
+    {
+      "id": "e786d1",
+      "operation": "POST /api/v1/tenders/{tender_id}/gaps/{gap_id}/resolution",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "bd87a6",
+      "operation": "POST /api/v1/tenders/{tender_id}/hold",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "36e51d",
+      "operation": "POST /api/v1/tenders/{tender_id}/hold",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "aab6ed",
+      "operation": "POST /api/v1/tenders/{tender_id}/hold",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "3e5e4e",
+      "operation": "POST /api/v1/tenders/{tender_id}/hold",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 422 (a domain rule, or IDEMPOTENCY_KEY_REUSED for a key the spec's length bounds exclude); the spec lists no 422 for it."
+    },
+    {
+      "id": "a43505",
+      "operation": "POST /api/v1/tenders/{tender_id}/lapse",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "17a869",
+      "operation": "POST /api/v1/tenders/{tender_id}/lapse",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "395983",
+      "operation": "POST /api/v1/tenders/{tender_id}/lapse",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "f392be",
+      "operation": "POST /api/v1/tenders/{tender_id}/participation-questions/{question_id}/answer",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "9d1775",
+      "operation": "POST /api/v1/tenders/{tender_id}/participation-questions/{question_id}/answer",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "a389a5",
+      "operation": "POST /api/v1/tenders/{tender_id}/rejection",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "e38996",
+      "operation": "POST /api/v1/tenders/{tender_id}/rejection",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "4ce1a7",
+      "operation": "POST /api/v1/tenders/{tender_id}/rejection",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "8ca287",
+      "operation": "POST /api/v1/tenders/{tender_id}/resume",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "46eb5b",
+      "operation": "POST /api/v1/tenders/{tender_id}/resume",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "e26994",
+      "operation": "POST /api/v1/tenders/{tender_id}/resume",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "ae5c67",
+      "operation": "POST /api/v1/tenders/{tender_id}/resume",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 422 (a domain rule, or IDEMPOTENCY_KEY_REUSED for a key the spec's length bounds exclude); the spec lists no 422 for it."
+    },
+    {
+      "id": "7e3575",
+      "operation": "POST /api/v1/tenders/{tender_id}/sections/{section_id}/comments",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "55a39f",
+      "operation": "POST /api/v1/tenders/{tender_id}/sections/{section_id}/comments",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "1633f7",
+      "operation": "POST /api/v1/tenders/{tender_id}/sections/{section_id}/generations",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "ec1942",
+      "operation": "POST /api/v1/tenders/{tender_id}/sections/{section_id}/generations",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "c4475b",
+      "operation": "POST /api/v1/tenders/{tender_id}/sections/{section_id}/reviews",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "0833ee",
+      "operation": "POST /api/v1/tenders/{tender_id}/sections/{section_id}/reviews",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "334f3f",
+      "operation": "POST /api/v1/tenders/{tender_id}/sections/{section_id}/versions",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "44ea17",
+      "operation": "POST /api/v1/tenders/{tender_id}/sections/{section_id}/versions",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "39b1b2",
+      "operation": "POST /api/v1/tenders/{tender_id}/sections/{section_id}/versions",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 422 (a domain rule, or IDEMPOTENCY_KEY_REUSED for a key the spec's length bounds exclude); the spec lists no 422 for it."
+    },
+    {
+      "id": "7849cb",
+      "operation": "POST /api/v1/tenders/{tender_id}/submissions",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "009564",
+      "operation": "POST /api/v1/tenders/{tender_id}/submissions",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A schema-valid request breaks a domain rule the spec does not state, and answers 422."
+    },
+    {
+      "id": "6d00e0",
+      "operation": "POST /api/v1/tenders/{tender_id}/submissions/{submission_id}/correction",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "d47cdb",
+      "operation": "POST /api/v1/tenders/{tender_id}/workflows",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "0416aa",
+      "operation": "POST /api/v1/tenders/{tender_id}/workflows",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A schema-valid request breaks a domain rule the spec does not state, and answers 422."
+    },
+    {
+      "id": "62f27f",
+      "operation": "POST /api/v1/tenders/{tender_id}/workflows",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "90556f",
+      "operation": "POST /api/v1/tenders/{tender_id}/workflows/{stage_id}/cancel",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "e937ed",
+      "operation": "POST /api/v1/tenders/{tender_id}/workflows/{stage_id}/cancel",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "ae9be3",
+      "operation": "POST /api/v1/tenders/{tender_id}/workflows/{stage_id}/cancel",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 422 (a domain rule, or IDEMPOTENCY_KEY_REUSED for a key the spec's length bounds exclude); the spec lists no 422 for it."
+    },
+    {
+      "id": "e9b771",
+      "operation": "POST /api/v1/tenders/{tender_id}/workflows/{stage_id}/steps/{step_id}/assignee-override",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "b838de",
+      "operation": "POST /api/v1/tenders/{tender_id}/workflows/{stage_id}/steps/{step_id}/assignee-override",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "4084d7",
+      "operation": "POST /api/v1/tenders/{tender_id}/workflows/{stage_id}/steps/{step_id}/completion",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "f5887c",
+      "operation": "POST /api/v1/tenders/{tender_id}/workflows/{stage_id}/steps/{step_id}/completion",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "7cf612",
+      "operation": "POST /api/v1/terminal-failures/{failure_id}/dismiss",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "f181fc",
+      "operation": "POST /api/v1/terminal-failures/{failure_id}/dismiss",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "dd4ecb",
+      "operation": "POST /api/v1/terminal-failures/{failure_id}/replay",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "0f897d",
+      "operation": "POST /api/v1/terminal-failures/{failure_id}/replay",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "8bbd31",
+      "operation": "PUT /api/v1/approval-limits",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "c366f4",
+      "operation": "PUT /api/v1/company-positions",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "1f8325",
+      "operation": "PUT /api/v1/drafting-preferences/{capability}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "1f3c65",
+      "operation": "PUT /api/v1/drafting-preferences/{capability}",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "1767c4",
+      "operation": "PUT /api/v1/stage-bindings/{workflow_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "d6b77f",
+      "operation": "PUT /api/v1/stage-bindings/{workflow_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A schema-valid request breaks a domain rule the spec does not state, and answers 422."
+    },
+    {
+      "id": "f021ac",
+      "operation": "PUT /api/v1/stage-bindings/{workflow_id}",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "7d144e",
+      "operation": "PUT /api/v1/tenders/{tender_id}/bid-cost",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "c4156d",
+      "operation": "PUT /api/v1/tenders/{tender_id}/bid-cost",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "646ad1",
+      "operation": "PUT /api/v1/tenders/{tender_id}/bid-cost",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "b1402b",
+      "operation": "PUT /api/v1/tenders/{tender_id}/classification",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "4ace93",
+      "operation": "PUT /api/v1/tenders/{tender_id}/classification",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 400 VALIDATION_FAILED to a request the spec does not refuse; the spec lists no 400 for it."
+    },
+    {
+      "id": "43d14f",
+      "operation": "PUT /api/v1/tenders/{tender_id}/classification",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "f08794",
+      "operation": "PUT /api/v1/tenders/{tender_id}/classification",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "64effa",
+      "operation": "PUT /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/file",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "c53849",
+      "operation": "PUT /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/file",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "cfd08e",
+      "operation": "PUT /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/profile-version",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code requires Idempotency-Key (400 IDEMPOTENCY_KEY_REQUIRED) where the spec and the LLD make it optional, and validates the body more strictly than the spec."
+    },
+    {
+      "id": "013a9a",
+      "operation": "PUT /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/profile-version",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "392f94",
+      "operation": "PUT /api/v1/tenders/{tender_id}/documents/{document_id}/versions/{version_id}/role",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "afa310",
+      "operation": "PUT /api/v1/tenders/{tender_id}/documents/{document_id}/versions/{version_id}/role",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 400 VALIDATION_FAILED to a request the spec does not refuse; the spec lists no 400 for it."
+    },
+    {
+      "id": "083b66",
+      "operation": "PUT /api/v1/tenders/{tender_id}/documents/{document_id}/versions/{version_id}/role",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "1ecad4",
+      "operation": "PUT /api/v1/tenders/{tender_id}/restriction",
+      "check": "negative_data_rejection",
+      "failure": "AcceptedNegativeData",
+      "signature": "200",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code accepts an Idempotency-Key of 1 to 255 characters; the spec bounds it to 8 to 128."
+    },
+    {
+      "id": "2fba7a",
+      "operation": "PUT /api/v1/tenders/{tender_id}/restriction",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "07b086",
+      "operation": "PUT /api/v1/tenders/{tender_id}/restriction",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    },
+    {
+      "id": "30e964",
+      "operation": "PUT /api/v1/tenders/{tender_id}/restriction",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "3fa9f6",
+      "operation": "PUT /api/v1/tenders/{tender_id}/returnables/{field_key}/mark",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "707664",
+      "operation": "PUT /api/v1/tenders/{tender_id}/returnables/{field_key}/mark",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 400 VALIDATION_FAILED to a request the spec does not refuse; the spec lists no 400 for it."
+    },
+    {
+      "id": "f0876b",
+      "operation": "PUT /api/v1/tenders/{tender_id}/returnables/{field_key}/mark",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "153774",
+      "operation": "PUT /api/v1/tenders/{tender_id}/sections/{section_id}/draft",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The code validates more than the spec states: required or non-empty fields, control characters, unknown fields, value formats and bounds the schema leaves open."
+    },
+    {
+      "id": "2656ed",
+      "operation": "PUT /api/v1/tenders/{tender_id}/sections/{section_id}/draft",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "415",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 415 UNSUPPORTED_MEDIA_TYPE to a body that is not JSON (LLD §5.1); the spec lists no 415 for it."
+    },
+    {
+      "id": "b58bd6",
+      "operation": "PUT /api/v1/tenders/{tender_id}/shared-departments/{department_id}",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "404",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The operation answers 404 for an unknown or unreadable id (TENDER_NOT_FOUND or the resource's code); the spec lists no 404 for it."
+    }
+  ]
+}

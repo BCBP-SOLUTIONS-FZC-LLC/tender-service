@@ -1,0 +1,94 @@
+{
+  "mappings": [
+    {
+      "name": "domain-profile: an unknown pinned version",
+      "priority": 1,
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/domain-profile/api/v1/internal/tenants/[0-9a-f-]{36}/domains/tender/profile",
+        "queryParameters": { "version": { "and": [ { "matches": ".+" }, { "doesNotMatch": "v7" } ] } }
+      },
+      "response": {
+        "status": 404,
+        "headers": { "Content-Type": "application/problem+json" },
+        "jsonBody": { "type": "about:blank", "title": "Not Found", "status": 404, "errorCode": "PROFILE_VERSION_NOT_FOUND" }
+      }
+    },
+    {
+      "name": "domain-profile: the tender profile v7 of every tenant",
+      "priority": 5,
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/domain-profile/api/v1/internal/tenants/[0-9a-f-]{36}/domains/tender/profile"
+      },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": {
+          "version": "v7",
+          "taxonomy": { "document_roles": ["drawings", "specification", "bill_of_quantities", "addendum", "unknown"] },
+          "fact_keys": { "submission_deadline": "closing_date" },
+          "extraction_schemas": {
+            "tender_kti": {
+              "fields": [
+                { "field_key": "closing_date", "group": "dates" },
+                { "field_key": "liquidated_damages", "group": "commercial" },
+                { "field_key": "payment_days", "group": "commercial" },
+                { "field_key": "warranty_months", "group": "commercial" },
+                { "field_key": "bid_bond", "group": "returnables" }
+              ]
+            }
+          },
+          "classification_rules": {
+            "regimes": [ { "key": "public", "expected_roles": [] }, { "key": "private", "expected_roles": [] } ],
+            "structures": [ { "key": "design_build" } ],
+            "file_rules": [ { "pattern": "*.dwg", "media_type": "", "role": "drawings" } ]
+          },
+          "intake_flow": {
+            "stage_types": {
+              "bid_preparation": {
+                "step_outcomes": [ { "outcome": "done" }, { "outcome": "failed" } ],
+                "deliverables": [
+                  {
+                    "key": "offer", "title": "Technical offer",
+                    "owning_department": "0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a10",
+                    "contributing_departments": ["0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a11"],
+                    "eligibility": "generatable", "regimes": ["public"],
+                    "skeletons": { "design_build": "offer_db" }
+                  },
+                  {
+                    "key": "hse", "title": "HSE plan",
+                    "owning_department": "0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a11",
+                    "eligibility": "generatable", "regimes": ["public"], "ask_participation": true
+                  }
+                ]
+              }
+            },
+            "response_nodes": { "award": "AwaitAward", "qualification_result": "AwaitQualification" }
+          },
+          "outline_skeletons": {
+            "offer_db": {
+              "entries": [
+                { "entry_key": "scope", "title": "Scope", "position": 1, "section_type": "descriptive", "tiers": ["prepare", "review"], "mandatory": true },
+                { "entry_key": "method", "title": "Method", "position": 2, "section_type": "procedural", "tiers": ["prepare"], "mandatory": false, "dependencies": ["scope"] }
+              ]
+            }
+          },
+          "required_facts": { "descriptive": ["liquidated_damages"] },
+          "approvals": {
+            "bid": [ { "department_id": "0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a10", "role_level": "reviewer" } ]
+          },
+          "compliance": {
+            "risk_rules": {
+              "rule_version": "r1", "bid_threshold": 40,
+              "factors": [
+                { "key": "payment", "field_keys": ["payment_days"], "weight": 3 },
+                { "key": "warranty", "field_keys": ["warranty_months"], "weight": 1 }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

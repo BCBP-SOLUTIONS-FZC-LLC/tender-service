@@ -1,0 +1,22 @@
+{
+  "mappings": [
+    {
+      "name": "token-service: the tenant's automation principal",
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/token-service/api/v1/internal/tenants/[0-9a-f-]{36}/service-accounts/platform-automation",
+        "headers": { "x-user-id": { "equalTo": "00000000-0000-0000-0000-0000000000a1" } }
+      },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": {
+          "principal_id": "0198c0a2-0000-7000-8000-0000000000e1",
+          "principal_sub": "platform-automation",
+          "status": "active",
+          "record_version": 1
+        }
+      }
+    }
+  ]
+}

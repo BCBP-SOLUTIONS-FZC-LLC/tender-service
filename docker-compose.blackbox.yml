@@ -1,0 +1,51 @@
+# Blackbox stack: docker-compose.yml plus WireMock for the peers, under its
+# own project name and host ports, so it runs beside `make docker-up`.
+# `make blackbox` passes both files; scripts/blackbox.sh sets the ports.
+
+services:
+  postgres:
+    ports: !override
+      - "${BLACKBOX_POSTGRES_PORT:-25442}:5432"
+
+  pgbouncer:
+    ports: !override
+      - "${BLACKBOX_PGBOUNCER_PORT:-26442}:6432"
+
+  valkey:
+    ports: !override
+      - "${BLACKBOX_VALKEY_PORT:-26382}:6379"
+
+  floci:
+    ports: !override
+      - "${BLACKBOX_FLOCI_PORT:-24568}:4566"
+
+  minio:
+    ports: !override
+      - "${BLACKBOX_MINIO_PORT:-29002}:9000"
+
+  openbao:
+    ports: !override
+      - "${BLACKBOX_OPENBAO_PORT:-28202}:8200"
+
+  tsa:
+    ports: !override
+      - "${BLACKBOX_TSA_PORT:-23004}:3000"
+
+  pushgateway:
+    ports: !override
+      - "${BLACKBOX_PUSHGATEWAY_PORT:-29092}:9091"
+
+  wiremock:
+    # One WireMock serves every peer; each peer's base URL carries its own
+    # path prefix, which the peer client keeps (test/stubs/<peer>/).
+    image: wiremock/wiremock:3.13.2@sha256:0d4ecb3e4dc8213fd7a4d37d6a78f6e6b553a6d2e15bd51b0999781282ac61b3
+    command: ["--port", "8080", "--global-response-templating", "--disable-banner", "--max-request-journal-entries", "2000"]
+    ports:
+      - "${BLACKBOX_WIREMOCK_PORT:-28089}:8080"
+    volumes:
+      - ./test/stubs:/home/wiremock/mappings:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/__admin/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20

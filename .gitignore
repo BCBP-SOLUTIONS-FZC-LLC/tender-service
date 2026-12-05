@@ -35,6 +35,8 @@ go.work.sum
 
 # Build and test outputs
 bin/
+build/
+.schemathesis/
 .coverage/
 coverage.out
 

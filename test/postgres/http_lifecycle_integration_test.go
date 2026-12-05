@@ -567,6 +567,7 @@ func TestStageBindingRoutes(t *testing.T) {
 	assert.Empty(t, e.api.do(e.admin, http.MethodGet, "/api/v1/stage-bindings", nil).ok(t, http.StatusOK).Items(t))
 	assert.Equal(t, http.StatusNoContent, e.api.do(e.admin, http.MethodDelete, bind(published), nil).Status, "removing a binding that is gone is a success")
 	assert.Equal(t, http.StatusNoContent, e.api.do(e.admin, http.MethodDelete, bind("not-a-uuid"), nil).Status, "a malformed workflow id has no binding to remove")
+	e.api.do(e.person(identity.RoleTenderAdmin), http.MethodDelete, bind("not-a-uuid"), nil).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
 }
 
 func TestTerminalFailureRoutes(t *testing.T) {

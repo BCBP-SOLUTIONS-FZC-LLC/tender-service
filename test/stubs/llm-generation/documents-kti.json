@@ -1,0 +1,59 @@
+{
+  "mappings": [
+    {
+      "name": "llm-generation: the extraction result documents/key_information.hurl announces; the version id is the Tender id, unique per run",
+      "priority": 1,
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/llm-generation/api/v1/artefacts/0198c0a2-0000-7000-8000-00000000ab01/versions/[0-9a-f-]{36}"
+      },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": {
+          "evidence_tier": "B",
+          "fields": {
+            "closing_date": {
+              "outcome": "found",
+              "extracts": [ { "extract_id": "c1", "text": "15 Jan 2031, noon" }, { "extract_id": "c2", "text": "mid January 2031" } ],
+              "interpretation": { "value": "2031-01-15T12:00:00Z" }
+            },
+            "liquidated_damages": {
+              "outcome": "found",
+              "extracts": [ { "extract_id": "l1", "text": "0.1% per day" } ],
+              "interpretation": { "value": "0.1%" }
+            },
+            "payment_days": { "gap_reason": "no_support" },
+            "bid_bond": {
+              "outcome": "found",
+              "extracts": [ { "extract_id": "b1", "text": "a bid bond of 2% of the price" } ],
+              "interpretation": { "value": "2%" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "llm-generation: the extraction result with a moved deadline documents/materiality.hurl announces",
+      "priority": 1,
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/llm-generation/api/v1/artefacts/0198c0a2-0000-7000-8000-00000000ab04/versions/[0-9a-f-]{36}"
+      },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": {
+          "evidence_tier": "B",
+          "fields": {
+            "closing_date": {
+              "outcome": "found",
+              "extracts": [ { "extract_id": "c3", "text": "1 Feb 2031, noon" } ],
+              "interpretation": { "value": "2031-02-01T12:00:00Z" }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

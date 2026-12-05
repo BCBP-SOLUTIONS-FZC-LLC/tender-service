@@ -253,7 +253,13 @@ func (h *handlers) list(c *gin.Context) {
 		}
 		f.Role = &r
 	}
-	f.AddendumPending = c.Query("addendum_pending") == "true"
+	if raw, ok := c.GetQuery("addendum_pending"); ok {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			bad = append(bad, &errcode.FieldError{Field: "addendum_pending", Message: "is not true or false"})
+		}
+		f.AddendumPending = v
+	}
 	if n, ok := c.GetQuery("name"); ok {
 		if len([]rune(n)) < 2 || web.CheckText("name", n, 100) != nil {
 			bad = append(bad, &errcode.FieldError{Field: "name", Message: "is not 2 to 100 characters of text"})
