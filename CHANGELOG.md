@@ -81,7 +81,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - The unused `InsertSubmissionRecord` query, which omitted NOT NULL columns, is removed; records are written by `InsertSubmissionSealed`.
 
 - Recording a file whose bytes a live original of the Tender already holds answers `201` with a duplicate instead of `500`, also when the file is an archive and when a concurrent recording of the same bytes wins the unique index `document_tender_hash_uq`: the transaction runs again once and the second version becomes a duplicate of the first (LLD §7.2.2 step 6). A duplicate archive is recorded with `archive_expansion` `done`, so the expansion job never expands it and the original's files stand.
-- A Stage has a `started_by_service` column (default false, false for a person's start). The Stage retry job reads it, so a refused start of a Stage the service starts is retried with the backoff and ends at its 24th failed attempt, while a person's refused start ends at once (LLD §7.1.20 step 15, §7.1.22 step 9).
+- A Stage has a `started_by_service` column (default false, false for a person's start). The Stage retry job reads it, so a refused start of a Stage the service starts is retried with the backoff and ends at its 24th failed attempt, while a person's refused start ends at once (LLD §7.1.20 step 15, §7.1.22 step 9). No phase 1 path starts a Stage itself, so the column stays false until the phase 2 starts set it.
 - The index `artifact_deliverable_sealed_idx` is dropped; no query reads the sealed artifacts of a Deliverable by seal time.
 
 ### Changed
