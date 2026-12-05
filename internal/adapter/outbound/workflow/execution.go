@@ -398,13 +398,14 @@ var refusals = map[string]bool{
 	"VERSION_NOT_PUBLISHED": true, "VERSION_INVALID": true,
 }
 
-// engineCodes are the refusals the engine's mapping of §16.2.1 names, with the two node and assignee codes the
-// services map. A refusal with another code is unmapped (§16.1.5 rule 4).
+// engineCodes are the refusals the engine's mapping of §16.2.1 names. A refusal with another code is unmapped
+// (§16.1.5 rule 4).
 var engineCodes = map[string]bool{
 	"RECORD_VERSION_CONFLICT": true, "INVALID_TASK_STATE": true, "TASK_ALREADY_CLAIMED": true, "NODE_ALREADY_RESOLVED": true,
 	"INSTANCE_ALREADY_TERMINAL": true, "INVALID_INSTANCE_STATE": true, "NOT_ASSIGNEE": true, "TASK_NOT_FOUND": true,
-	"INSTANCE_NOT_FOUND": true, "NODE_NOT_FOUND": true, "WAIT_NOT_FOUND": true, "NOT_WAITING": true, "OVERRIDE_NO_OP": true,
-	"ASSIGNEE_INELIGIBLE": true, "INELIGIBLE_ASSIGNEE": true, "OVERRIDE_MAP_INVALID": true, "VERSION_NOT_FOUND": true,
+	"INSTANCE_NOT_FOUND": true, "WAIT_NOT_FOUND": true, "NOT_WAITING": true, "OVERRIDE_NO_OP": true,
+	"FORCE_BACK_NO_SAVED_BRANCH": true, "TARGET_NODE_NOT_FOUND": true,
+	"ASSIGNEE_INELIGIBLE": true, "OVERRIDE_MAP_INVALID": true, "VERSION_NOT_FOUND": true,
 	"VERSION_NOT_PUBLISHED": true, "VERSION_INVALID": true, "TENANT_NOT_ACTIVE": true, "DUPLICATE_BUSINESS_KEY": true,
 	"IDEMPOTENCY_KEY_REPLAY": true,
 }

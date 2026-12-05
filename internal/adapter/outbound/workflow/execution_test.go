@@ -249,6 +249,8 @@ func TestUnmappedAnswersAreCounted(t *testing.T) {
 		{status: 409, code: "RECORD_VERSION_CONFLICT", want: portlc.EngineUnavailable},
 		{status: 400, code: "OVERRIDE_NO_OP", want: portlc.EngineUnavailable},
 		{status: 409, code: "IDEMPOTENCY_KEY_REPLAY", want: portlc.EngineUnavailable},
+		{status: 409, code: "FORCE_BACK_NO_SAVED_BRANCH", want: portlc.EngineUnavailable},
+		{status: 409, code: "TARGET_NODE_NOT_FOUND", want: portlc.EngineUnavailable},
 	}
 	for _, tt := range tests {
 		t.Run(tt.code+"_"+http.StatusText(tt.status), func(t *testing.T) {

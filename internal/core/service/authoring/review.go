@@ -38,7 +38,7 @@ const (
 
 // conflictCodes are the engine answers to a step action that mean the step moved (§16.2.1).
 var conflictCodes = []string{"RECORD_VERSION_CONFLICT", "INVALID_TASK_STATE", "TASK_ALREADY_CLAIMED", "NODE_ALREADY_RESOLVED",
-	"INSTANCE_ALREADY_TERMINAL", "INVALID_INSTANCE_STATE"}
+	"INSTANCE_ALREADY_TERMINAL", "INVALID_INSTANCE_STATE", "FORCE_BACK_NO_SAVED_BRANCH", "TARGET_NODE_NOT_FOUND"}
 
 // stepError maps the engine's answer to a step action (§16.2.1).
 func stepError(err error) error {

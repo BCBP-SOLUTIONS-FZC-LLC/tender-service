@@ -24,7 +24,7 @@ const resultStepCompletion = "step_completion"
 
 // stepConflicts are the engine answers to a step action that mean the step moved (§16.2.1).
 var stepConflicts = []string{"RECORD_VERSION_CONFLICT", "INVALID_TASK_STATE", "TASK_ALREADY_CLAIMED", "NODE_ALREADY_RESOLVED",
-	"INSTANCE_ALREADY_TERMINAL", "INVALID_INSTANCE_STATE"}
+	"INSTANCE_ALREADY_TERMINAL", "INVALID_INSTANCE_STATE", "FORCE_BACK_NO_SAVED_BRANCH", "TARGET_NODE_NOT_FOUND"}
 
 // Steps reads a Stage's steps and completes or reassigns a step that no Deliverable, question or decision owns (§7.1.23
 // step 1, §7.1.24).
@@ -227,9 +227,9 @@ func stepFailure(err error) error {
 		return errcode.New(errcode.NotStepHolder, "")
 	case slices.Contains(stepConflicts, e.Code):
 		return errcode.New(errcode.WorkflowStepConflict, "")
-	case e.Code == "TASK_NOT_FOUND" || e.Code == "INSTANCE_NOT_FOUND" || e.Code == "NODE_NOT_FOUND":
+	case e.Code == "TASK_NOT_FOUND" || e.Code == "INSTANCE_NOT_FOUND":
 		return errcode.New(errcode.StepNotFound, "")
-	case e.Code == "ASSIGNEE_INELIGIBLE" || e.Code == "INELIGIBLE_ASSIGNEE":
+	case e.Code == "ASSIGNEE_INELIGIBLE":
 		return errcode.New(errcode.AssigneeIneligible, "")
 	case e.Kind == portlc.EngineForbidden:
 		return errcode.Wrap(errcode.InternalError, "the service's rights at the Workflow Engine are wrong", err)
