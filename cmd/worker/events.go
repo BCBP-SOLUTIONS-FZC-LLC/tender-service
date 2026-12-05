@@ -52,14 +52,22 @@ func consumers(cfg *config.Config, inbox *postgres.Inbox, cache port.Cache, hand
 		d := consumer.NewDispatcher(consumer.Queue{Name: path.Base(url), URL: url, Consumer: key, Handlers: handlers[key]},
 			inbox, cache, dlq, m, log)
 		c, err := events.NewSQSConsumer(events.SQSConfig{QueueURL: url, Region: cfg.Storage.AWSRegion, Logger: log}, d.Handle,
-			events.WithVisibilityTimeout(cfg.Events.VisibilityTimeout), events.WithMaxReceiveCount(int(cfg.Events.MaxReceiveCount)),
-			events.WithDLQForwarding(dlq))
+			consumerOptions(cfg, dlq)...)
 		if err != nil {
 			return nil, fmt.Errorf("%s consumer: %w", key, err)
 		}
 		runs = append(runs, c.Start)
 	}
 	return runs, nil
+}
+
+// consumerOptions samples each queue's depth and its dead-letter queue's depth once per scrape interval, which are the
+// series of TenderInboundBacklog and TenderDeadLetters (§13.3).
+func consumerOptions(cfg *config.Config, dlq events.DLQPublisher) []events.ConsumerOption {
+	return []events.ConsumerOption{
+		events.WithVisibilityTimeout(cfg.Events.VisibilityTimeout), events.WithMaxReceiveCount(int(cfg.Events.MaxReceiveCount)),
+		events.WithDLQForwarding(dlq), events.WithQueueDepthMetrics(gaugeInterval),
+	}
 }
 
 // consumerKeys lists the consumer keys of the configured queues, for the inbox stores.
