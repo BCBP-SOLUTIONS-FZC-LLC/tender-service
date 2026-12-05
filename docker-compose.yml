@@ -11,7 +11,7 @@ services:
   postgres:
     # PostgreSQL 18 (LLD §17.1 rule 4). The official image ships the contrib
     # extensions, among them btree_gin and pgcrypto.
-    image: postgres:18
+    image: postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
     environment:
       # The superuser is the local migration role; scripts/init-db.sql creates
       # the four service roles and the outbox relay role. A superuser bypasses
@@ -33,7 +33,7 @@ services:
   pgbouncer:
     # Transaction-mode pooler in front of PostgreSQL, as in every environment
     # (LLD §17.1.2 rule 1). Every pool but the migration one connects here.
-    image: edoburu/pgbouncer:latest
+    image: edoburu/pgbouncer:v1.26.1-p0@sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624
     ports:
       - "6442:6432"
     volumes:
@@ -88,7 +88,7 @@ services:
   minio:
     # Object storage with versioning and object lock (LLD §16.15). MinIO no
     # longer publishes images; pgsty/minio is the maintained community build.
-    image: pgsty/minio:latest
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
       MINIO_ROOT_USER: minioadmin
@@ -107,7 +107,7 @@ services:
   minio-init:
     # Buckets of §16.15: documents (versioned), artifacts (versioned, object
     # lock in compliance mode) and intake staging.
-    image: pgsty/mc:latest
+    image: pgsty/mc:RELEASE.2026-11-12T00-00-00Z@sha256:b532278b7a3747dbab6fe45eebb40a653efa704e6758e24e9d9ec54fc96c1800
     depends_on:
       minio:
         condition: service_healthy

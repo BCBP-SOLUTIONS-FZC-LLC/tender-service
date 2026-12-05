@@ -14,7 +14,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Settings tenant id"}
 HTTP 201
@@ -25,7 +25,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/upload-urls
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"files": [{"client_file_id": "id.pdf", "name": "id.pdf", "size_bytes": 9, "media_type": "application/pdf", "sha256": "9e17a1740064b46bca419f06916da2576fa030fbbb0b161afde5738acd1ccf6a"}]}
 HTTP 200
 [Captures]
@@ -36,7 +36,7 @@ GET {{base_url}}/api/v1/tenant-settings
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.two_person_rule" == true
@@ -52,7 +52,7 @@ jsonpath "$.record_version" == 1
 GET {{base_url}}/api/v1/tenant-settings
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{plain_user}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 403
 [Asserts]
 jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"
@@ -61,7 +61,7 @@ PATCH {{base_url}}/api/v1/tenant-settings
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": 1, "two_person_rule": false, "handover_hold_days": 30, "deadline_warning_days": [30, 14]}
 HTTP 200
 [Asserts]
@@ -75,7 +75,7 @@ PATCH {{base_url}}/api/v1/tenant-settings
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": 1, "won_review_days": 60}
 HTTP 409
 [Asserts]
@@ -85,7 +85,7 @@ PATCH {{base_url}}/api/v1/tenant-settings
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": 2, "handover_hold_days": 0}
 HTTP 422
 [Asserts]
@@ -95,7 +95,7 @@ PATCH {{base_url}}/api/v1/tenant-settings
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": 2, "won_review_days": 60}
 HTTP 403
 [Asserts]
@@ -105,7 +105,7 @@ PATCH {{base_url}}/api/v1/tenant-settings
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"won_review_days": 60}
 HTTP 400
 [Asserts]
@@ -116,7 +116,7 @@ GET {{base_url}}/api/v1/approval-limits
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.limits" count == 0
@@ -126,7 +126,7 @@ GET {{base_url}}/api/v1/approval-limits
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{eng_approver}}
 x-departments: {{dept_contracts}}:approver
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 403
 [Asserts]
 jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"
@@ -135,7 +135,7 @@ PUT {{base_url}}/api/v1/approval-limits
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": 2, "limits": [
   {"decision_kind": "bid", "min_value": "5000000.50", "approver_role": "board-member_1"},
   {"decision_kind": "price", "min_risk_score": 70.0, "approver_department_id": "{{dept_fin}}", "approver_role_level": "approver"}
@@ -151,7 +151,7 @@ GET {{base_url}}/api/v1/approval-limits
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.limits" count == 2
@@ -160,7 +160,7 @@ PUT {{base_url}}/api/v1/approval-limits
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": 2, "limits": []}
 HTTP 409
 [Asserts]
@@ -170,7 +170,7 @@ PUT {{base_url}}/api/v1/approval-limits
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": 3, "limits": []}
 HTTP 403
 [Asserts]
@@ -180,7 +180,7 @@ PUT {{base_url}}/api/v1/approval-limits
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": 3, "limits": [{"decision_kind": "reject", "min_value": "1", "approver_role": "cfo"}]}
 HTTP 422
 [Asserts]
@@ -190,7 +190,7 @@ PUT {{base_url}}/api/v1/approval-limits
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": 3, "limits": [{"decision_kind": "price", "min_value": "1", "approver_department_id": "{{dept_inactive}}", "approver_role_level": "approver"}]}
 HTTP 422
 [Asserts]
@@ -200,7 +200,7 @@ PUT {{base_url}}/api/v1/approval-limits
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": 3}
 HTTP 400
 [Asserts]
@@ -210,7 +210,7 @@ PUT {{base_url}}/api/v1/approval-limits
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tenant_owner
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": 3, "limits": []}
 HTTP 200
 [Asserts]
@@ -222,7 +222,7 @@ GET {{base_url}}/api/v1/company-positions
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{eng_reviewer}}
 x-departments: {{dept_contracts}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.positions" count == 0
@@ -231,7 +231,7 @@ jsonpath "$.record_version" == 4
 GET {{base_url}}/api/v1/company-positions
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{plain_user}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 403
 [Asserts]
 jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"
@@ -240,7 +240,7 @@ PUT {{base_url}}/api/v1/company-positions
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{contracts_approver}}
 x-departments: {{dept_contracts}}:approver
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": 4, "positions": [
   {"field_key": "payment_days", "direction": "at_most", "accepted_bound": 60, "fallback_bound": 90, "unit": "days"},
   {"field_key": "warranty_months", "direction": "at_least", "accepted_bound": 24}
@@ -258,7 +258,7 @@ GET {{base_url}}/api/v1/company-positions
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{eng_reviewer}}
 x-departments: {{dept_contracts}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.positions" count == 2
@@ -267,7 +267,7 @@ PUT {{base_url}}/api/v1/company-positions
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{contracts_approver}}
 x-departments: {{dept_contracts}}:approver
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": 4, "positions": []}
 HTTP 409
 [Asserts]
@@ -277,7 +277,7 @@ PUT {{base_url}}/api/v1/company-positions
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{eng_reviewer}}
 x-departments: {{dept_contracts}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": 5, "positions": []}
 HTTP 403
 [Asserts]
@@ -287,7 +287,7 @@ PUT {{base_url}}/api/v1/company-positions
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{contracts_approver}}
 x-departments: {{dept_contracts}}:approver
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": 5, "positions": [{"field_key": "liability_cap", "direction": "at_most", "accepted_bound": 1}]}
 HTTP 422
 [Asserts]
@@ -297,7 +297,7 @@ PUT {{base_url}}/api/v1/company-positions
 x-tenant-id: {{settings_tenant}}
 x-user-id: {{contracts_approver}}
 x-departments: {{dept_contracts}}:approver
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": 5, "positions": [{"unit": "days"}]}
 HTTP 400
 [Asserts]

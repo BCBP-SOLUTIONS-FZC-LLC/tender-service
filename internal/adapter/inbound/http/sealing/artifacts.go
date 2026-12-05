@@ -70,11 +70,10 @@ func (h *artifactHandlers) list(c *gin.Context) {
 	for i, a := range page {
 		items[i] = artifactJSON(ids[0], a)
 	}
-	next := ""
-	if more {
+	next := nextCursor(more, func() string {
 		last := page[len(page)-1]
-		next = web.EncodeCursor(last.CreatedAt, last.ID)
-	}
+		return web.EncodeCursor(last.CreatedAt, last.ID)
+	})
 	c.JSON(http.StatusOK, gin.H{"items": items, "next_cursor": next})
 }
 

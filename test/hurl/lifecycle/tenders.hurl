@@ -13,7 +13,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"title": "No key"}
 HTTP 400
 [Asserts]
@@ -23,7 +23,7 @@ jsonpath "$.errorCode" == "IDEMPOTENCY_KEY_REQUIRED"
 POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{plain_user}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "No role"}
 HTTP 403
@@ -34,7 +34,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Bridge works", "bogus": 1}
 HTTP 400
@@ -56,7 +56,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{filing_key}}
 {"title": "Bridge works {{newUuid}}", "client_reference": "ITT-7", "estimated_value": "125000.00", "estimated_value_currency": "AED", "win_probability_pct": 40, "sector": "roads", "region": "north"}
 HTTP 201
@@ -75,7 +75,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{filing_key}}
 {"title": "{{title}}", "client_reference": "ITT-7", "estimated_value": "125000.00", "estimated_value_currency": "AED", "win_probability_pct": 40, "sector": "roads", "region": "north"}
 HTTP 201
@@ -86,7 +86,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{filing_key}}
 {"title": "Other"}
 HTTP 422
@@ -97,7 +97,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.id" == "{{tender_id}}"
@@ -107,7 +107,7 @@ GET {{base_url}}/api/v1/tenders/{{newUuid}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -116,7 +116,7 @@ GET {{base_url}}/api/v1/tenders/not-a-uuid
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -126,7 +126,7 @@ PATCH {{base_url}}/api/v1/tenders/{{tender_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": {{rv1}}, "title": "{{title}} phase 2", "sector": null, "win_probability_pct": 55}
 HTTP 200
 [Captures]
@@ -140,7 +140,7 @@ PATCH {{base_url}}/api/v1/tenders/{{tender_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": {{rv1}}, "title": "Stale"}
 HTTP 409
 [Asserts]
@@ -150,7 +150,7 @@ PATCH {{base_url}}/api/v1/tenders/{{tender_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"title": "No version"}
 HTTP 400
 [Asserts]
@@ -160,7 +160,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/bid-cost
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": {{rv2}}, "hours": "120.5", "amount": "9000.00", "currency": "AED"}
 HTTP 200
 [Asserts]
@@ -172,7 +172,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/bid-cost
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"hours": "1"}
 HTTP 400
 [Asserts]
@@ -182,7 +182,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/bid-cost
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": {{rv1}}}
 HTTP 409
 [Asserts]
@@ -193,7 +193,7 @@ GET {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 [Query]
 q: {{title}}
 HTTP 200
@@ -205,7 +205,7 @@ GET {{base_url}}/api/v1/tenders?limit=1
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -214,7 +214,7 @@ GET {{base_url}}/api/v1/tenders?state=pending
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
@@ -223,7 +223,7 @@ GET {{base_url}}/api/v1/tenders?limit=0
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
@@ -232,7 +232,7 @@ GET {{base_url}}/api/v1/tenders?cursor=@@
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "INVALID_CURSOR"
@@ -241,7 +241,7 @@ GET {{base_url}}/api/v1/tenders?bd_owner_user_id={{newUuid}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
@@ -251,7 +251,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/classification
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {}
 HTTP 422
 [Asserts]
@@ -261,7 +261,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/classification
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"regime": "military"}
 HTTP 422
 [Asserts]
@@ -271,7 +271,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/classification
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"regime": "public", "extra": 1}
 HTTP 400
 [Asserts]
@@ -281,7 +281,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/classification
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"regime": "public", "structure": "design_build", "note": "as the invitation says"}
 HTTP 200
 [Asserts]
@@ -293,7 +293,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {}
 HTTP 400
 [Asserts]
@@ -302,7 +302,7 @@ jsonpath "$.errorCode" == "IDEMPOTENCY_KEY_REQUIRED"
 POST {{base_url}}/api/v1/tenders/{{tender_id}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{plain_user}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 403
@@ -313,7 +313,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{accept_key}}
 {"note": "within our scope"}
 HTTP 200
@@ -324,7 +324,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{accept_key}}
 {"note": "within our scope"}
 HTTP 200
@@ -335,7 +335,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 409
@@ -347,7 +347,7 @@ GET {{base_url}}/api/v1/tenders:batch?ids={{tender_id}},{{tender_id}},not-a-uuid
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.as_of" exists
@@ -360,7 +360,7 @@ GET {{base_url}}/api/v1/tenders:batch
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"

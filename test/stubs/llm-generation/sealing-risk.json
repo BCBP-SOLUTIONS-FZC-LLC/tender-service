@@ -26,6 +26,33 @@
           }
         }
       }
+    },
+    {
+      "name": "llm-generation: the second extraction result sealing/risk.hurl announces, with shorter payment terms, so the Risk Profile inputs change",
+      "priority": 1,
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/llm-generation/api/v1/artefacts/0198c0a2-0000-7000-8000-00000000ab09/versions/[0-9a-f-]{36}"
+      },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": {
+          "evidence_tier": "B",
+          "fields": {
+            "payment_days": {
+              "outcome": "found",
+              "extracts": [ { "extract_id": "p2", "text": "payment within 30 days" } ],
+              "interpretation": { "value": 30 }
+            },
+            "warranty_months": {
+              "outcome": "found",
+              "extracts": [ { "extract_id": "w2", "text": "a warranty of 12 months" } ],
+              "interpretation": { "value": 12 }
+            }
+          }
+        }
+      }
     }
   ]
 }

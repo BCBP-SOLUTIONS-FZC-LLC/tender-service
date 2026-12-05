@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -23,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -109,7 +111,7 @@ func e2eMigrate(ctx context.Context) error {
 	cmd.Env = e2eEnvList(map[string]string{
 		"APP_ENV": "dev", "MIGRATION_DATABASE_URL_FILE": e2eSuite.env["MIGRATION_DATABASE_URL_FILE"],
 	})
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := e2eRunGuarded(cmd); err != nil {
 		return fmt.Errorf("%w: %s", err, out)
 	}
 	stmts := []string{
@@ -234,12 +236,13 @@ func (d *e2eDB) count(t *testing.T, sql string, args ...any) int {
 
 // e2eProcess is one running binary.
 type e2eProcess struct {
-	name string
-	cmd  *exec.Cmd
-	done chan struct{}
-	err  error
-	log  string
-	base string
+	name    string
+	cmd     *exec.Cmd
+	done    chan struct{}
+	err     error
+	log     string
+	base    string
+	unwatch func()
 }
 
 // e2eFreePort is a port nothing listens on at the moment of the call. The child binds it a moment later, so the start
@@ -289,14 +292,18 @@ func e2eStartService(name string, api bool) (*e2eProcess, error) {
 }
 
 func e2eSpawn(name, logName string, env map[string]string, args ...string) (*e2eProcess, error) {
-	logPath := filepath.Join(e2eSuite.dir, logName)
+	return e2eStart(name, e2eSuite.bins[name], filepath.Join(e2eSuite.dir, logName), env, args...)
+}
+
+func e2eStart(name, path, logPath string, env map[string]string, args ...string) (*e2eProcess, error) {
 	f, err := os.Create(logPath)
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(e2eSuite.bins[name], args...)
+	cmd := exec.Command(path, args...)
 	cmd.Env = e2eEnvList(env)
 	cmd.Stdout, cmd.Stderr = f, f
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		_ = f.Close()
 		return nil, err
@@ -307,7 +314,56 @@ func e2eSpawn(name, logName string, env map[string]string, args ...string) (*e2e
 		_ = f.Close()
 		close(p.done)
 	}()
+	unwatch, err := e2eWatch(cmd.Process.Pid)
+	if err != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		<-p.done
+		return nil, err
+	}
+	p.unwatch = unwatch
 	return p, nil
+}
+
+// e2eWatch starts the watchdog of a child started in its own process group: a shell that reads a pipe whose write end
+// only this test binary holds, and kills the group when the pipe closes. The pipe closes when the test binary exits
+// however it exits (a panic, a go test timeout, a kill), which no deferred stop survives; Setpgid alone would leave
+// the group running. The returned function retires the watchdog without killing the group.
+func e2eWatch(pgid int) (func(), error) {
+	w := exec.Command("/bin/sh", "-c", `cat >/dev/null; kill -KILL -- "-$1" 2>/dev/null`, "e2e-watchdog", strconv.Itoa(pgid))
+	w.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	in, err := w.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := w.Start(); err != nil {
+		return nil, err
+	}
+	return func() {
+		_ = w.Process.Kill()
+		_ = w.Wait()
+		_ = in.Close()
+	}, nil
+}
+
+// e2eRunGuarded runs a short-lived binary to its end, in its own process group under a watchdog, and returns its
+// combined output. A cancelled context kills the whole group.
+func e2eRunGuarded(cmd *exec.Cmd) ([]byte, error) {
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	unwatch, err := e2eWatch(cmd.Process.Pid)
+	if err != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		_ = cmd.Wait()
+		return out.Bytes(), err
+	}
+	defer unwatch()
+	err = cmd.Wait()
+	return out.Bytes(), err
 }
 
 func (p *e2eProcess) ready(bound time.Duration) error {
@@ -335,15 +391,70 @@ func (p *e2eProcess) ready(bound time.Duration) error {
 	}
 }
 
-// stop ends the process with SIGTERM, as Kubernetes does, and kills it when the shutdown grace runs out.
+// stop ends the process group with SIGTERM, as Kubernetes does, kills it when the shutdown grace runs out, and then
+// retires the watchdog.
 func (p *e2eProcess) stop() {
-	_ = p.cmd.Process.Signal(syscall.SIGTERM)
+	pgid := p.cmd.Process.Pid
+	_ = syscall.Kill(-pgid, syscall.SIGTERM)
 	select {
 	case <-p.done:
 	case <-time.After(40 * time.Second):
-		_ = p.cmd.Process.Kill()
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 		<-p.done
 	}
+	p.unwatch()
+}
+
+// e2eHelperEnv runs the test binary as a helper process of TestE2EChildrenDieWithTheTestBinary instead of the suite.
+const e2eHelperEnv = "TENDER_E2E_HELPER"
+
+// e2eHelper is the helper process: "spawn" starts a "hold" child the way the suite starts the server, prints the
+// child's pid and holds; "hold" holds until SIGTERM. Neither starts the suite.
+func e2eHelper(mode string) int {
+	if mode == "spawn" {
+		dir, err := os.MkdirTemp("", "tender-e2e-helper-")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "e2e helper:", err)
+			return 1
+		}
+		p, err := e2eStart("hold", os.Args[0], filepath.Join(dir, "hold.log"), map[string]string{e2eHelperEnv: "hold"})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "e2e helper:", err)
+			return 1
+		}
+		fmt.Println(p.cmd.Process.Pid)
+	}
+	term := make(chan os.Signal, 1)
+	signal.Notify(term, syscall.SIGTERM)
+	<-term
+	return 0
+}
+
+// TestE2EChildrenDieWithTheTestBinary stands in for a suite that dies without its deferred stops, as a panic or a
+// go test timeout ends it: a helper copy of this binary starts a child as the suite starts the server and worker,
+// and is then killed outright. The child must exit with it.
+func TestE2EChildrenDieWithTheTestBinary(t *testing.T) {
+	spawner := exec.Command(os.Args[0], "-test.run=^$")
+	spawner.Env = e2eEnvList(map[string]string{e2eHelperEnv: "spawn"})
+	out, err := spawner.StdoutPipe()
+	require.NoError(t, err)
+	require.NoError(t, spawner.Start())
+	t.Cleanup(func() {
+		_ = spawner.Process.Kill()
+		_ = spawner.Wait()
+	})
+	line, err := bufio.NewReader(out).ReadString('\n')
+	require.NoError(t, err, "the helper prints its child's pid")
+	child, err := strconv.Atoi(strings.TrimSpace(line))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
+	require.NoError(t, syscall.Kill(child, 0), "the child runs while the helper does")
+
+	require.NoError(t, spawner.Process.Kill())
+	_ = spawner.Wait()
+	e2eEventually(t, 30*time.Second, "the child of a killed test binary exits", func() bool {
+		return errors.Is(syscall.Kill(child, 0), syscall.ESRCH)
+	})
 }
 
 // e2eTail is the last n lines of a log, only those that hold filter when it is set. A filtered tail leaves out the
@@ -378,7 +489,7 @@ func e2eRunJob(t *testing.T, job string, extra map[string]string) string {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, e2eSuite.bins["reconciler"], "--job", job)
 	cmd.Env = e2eEnvList(env)
-	out, err := cmd.CombinedOutput()
+	out, err := e2eRunGuarded(cmd)
 	require.NoError(t, err, "reconciler --job %s:\n%s", job, out)
 	return string(out)
 }

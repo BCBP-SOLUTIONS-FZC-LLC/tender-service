@@ -134,7 +134,7 @@ func (h *registerHandlers) gaps(c *gin.Context) {
 }
 
 func (h *registerHandlers) resolve(c *gin.Context) {
-	ids, body, key, ok := keyed(c, "tender_id", "gap_id")
+	ids, body, key, ok := optionalKeyed(c, "tender_id", "gap_id")
 	if !ok {
 		return
 	}
@@ -339,7 +339,7 @@ func (h *registerHandlers) discard(c *gin.Context) {
 }
 
 func (h *registerHandlers) accept(c *gin.Context) {
-	ids, body, key, ok := keyed(c, "tender_id", "clarification_id")
+	ids, body, key, ok := optionalKeyed(c, "tender_id", "clarification_id")
 	if !ok {
 		return
 	}
@@ -419,7 +419,7 @@ func (h *registerHandlers) issue(c *gin.Context) {
 }
 
 func (h *registerHandlers) respond(c *gin.Context) {
-	ids, body, key, ok := keyed(c, "tender_id", "clarification_id")
+	ids, body, key, ok := optionalKeyed(c, "tender_id", "clarification_id")
 	if !ok {
 		return
 	}

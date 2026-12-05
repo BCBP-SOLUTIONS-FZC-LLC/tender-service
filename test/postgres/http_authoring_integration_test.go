@@ -650,8 +650,6 @@ func TestGapRoutes(t *testing.T) {
 		refused(t, http.StatusUnprocessableEntity, "GAP_ASSUMPTION_REQUIRED")
 	e.api.keyed(e.preparator, http.MethodPost, resolve(fact["id"]), map[string]any{"action": "reopen", "record_version": rv}).
 		refused(t, http.StatusConflict, "GAP_STATE_CONFLICT")
-	e.api.do(e.reviewer, http.MethodPost, resolve(fact["id"]), map[string]any{"action": "not_in_scope", "record_version": rv}).
-		refused(t, http.StatusBadRequest, "IDEMPOTENCY_KEY_REQUIRED")
 	e.api.keyed(e.reviewer, http.MethodPost, gaps+"/"+uuid.NewString()+"/resolution", map[string]any{"action": "not_in_scope", "record_version": 1}).
 		refused(t, http.StatusNotFound, "GAP_NOT_FOUND")
 
@@ -669,7 +667,8 @@ func TestGapRoutes(t *testing.T) {
 	// A gap waits on a Register item, and a supplied key field is recorded with the close.
 	item := e.api.keyed(e.preparator, http.MethodPost, e.path("clarifications"),
 		map[string]any{"kind": "company_question", "question": "Which rate?", "raised_by_department_id": engDept}).ok(t, http.StatusCreated).JSON(t)
-	waiting := e.api.keyed(e.preparator, http.MethodPost, resolve(drawings.String()),
+	// The key is optional (LLD §5.2.3.5.2): a resolution without one is applied.
+	waiting := e.api.do(e.preparator, http.MethodPost, resolve(drawings.String()),
 		map[string]any{"action": "awaiting_external_input", "clarification_item_id": item["id"], "record_version": 1}).ok(t, http.StatusOK).JSON(t)
 	assert.Equal(t, "awaiting_external_input", waiting["state"])
 	assert.Equal(t, item["id"], waiting["clarification_item_id"])
@@ -755,7 +754,8 @@ func TestClarificationRoutes(t *testing.T) {
 	e.api.do(e.id, http.MethodDelete, item(q1["id"])+"?record_version=1", nil).refused(t, http.StatusConflict, "CLARIFICATION_NOT_DISCARDABLE")
 
 	respond := item(q1["id"]) + "/response"
-	e.api.keyed(e.id, http.MethodPost, respond, map[string]any{"response": "Clause 8.7.", "impact": "none", "record_version": issued["record_version"],
+	// The key is optional (LLD §5.2.3.6.7): a response record without one is applied.
+	e.api.do(e.id, http.MethodPost, respond, map[string]any{"response": "Clause 8.7.", "impact": "none", "record_version": issued["record_version"],
 		"responded_at": "2026-05-01T10:00:00Z"}).ok(t, http.StatusOK)
 	answered := e.api.do(e.id, http.MethodGet, item(q1["id"]), nil).ok(t, http.StatusOK).JSON(t)
 	assert.Equal(t, "responded", answered["state"])
@@ -774,8 +774,8 @@ func TestClarificationRoutes(t *testing.T) {
 
 	// A counterparty item is accepted with a note; a drafted item is discarded under its record version.
 	acceptance := item(bulletin["id"]) + "/acceptance"
-	e.api.do(e.id, http.MethodPost, acceptance, map[string]any{"record_version": bulletin["record_version"]}).refused(t, http.StatusBadRequest, "IDEMPOTENCY_KEY_REQUIRED")
-	accepted := e.api.keyed(e.id, http.MethodPost, acceptance, map[string]any{"note": "Programme updated.", "record_version": bulletin["record_version"]}).
+	// The key is optional (LLD §5.2.3.6.8): an acceptance without one is applied.
+	accepted := e.api.do(e.id, http.MethodPost, acceptance, map[string]any{"note": "Programme updated.", "record_version": bulletin["record_version"]}).
 		ok(t, http.StatusOK).JSON(t)
 	assert.Equal(t, "accepted", accepted["state"])
 	assert.Equal(t, "Programme updated.", accepted["acceptance_note"])

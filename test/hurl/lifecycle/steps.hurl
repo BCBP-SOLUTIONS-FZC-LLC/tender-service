@@ -14,7 +14,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{steps_tenant}}
 x-user-id: {{step_holder}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Bridge works"}
 HTTP 201
@@ -25,7 +25,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/acceptance
 x-tenant-id: {{steps_tenant}}
 x-user-id: {{step_holder}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 200
@@ -34,7 +34,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/classification
 x-tenant-id: {{steps_tenant}}
 x-user-id: {{step_holder}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"regime": "public", "structure": "design_build"}
 HTTP 200
 
@@ -42,7 +42,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/workflows
 x-tenant-id: {{steps_tenant}}
 x-user-id: {{step_holder}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"workflow_id": "{{wf_steps}}"}
 HTTP 201
@@ -54,7 +54,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/workflows/{{stage_id}}/steps
 x-tenant-id: {{steps_tenant}}
 x-user-id: {{step_holder}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -66,7 +66,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/workflows/{{newUuid}}/steps
 x-tenant-id: {{steps_tenant}}
 x-user-id: {{step_holder}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "STAGE_NOT_FOUND"
@@ -76,7 +76,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/workflows/{{stage_id}}/steps/{{st
 x-tenant-id: {{steps_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"outcome": "done", "record_version": 4}
 HTTP 403
@@ -87,7 +87,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/workflows/{{stage_id}}/steps/{{st
 x-tenant-id: {{steps_tenant}}
 x-user-id: {{step_holder}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"outcome": "maybe", "record_version": 4}
 HTTP 400
@@ -98,7 +98,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/workflows/{{stage_id}}/steps/{{st
 x-tenant-id: {{steps_tenant}}
 x-user-id: {{step_holder}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"outcome": "done"}
 HTTP 400
@@ -109,7 +109,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/workflows/{{stage_id}}/steps/{{st
 x-tenant-id: {{steps_tenant}}
 x-user-id: {{step_holder}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"outcome": "done", "record_version": 4}
 HTTP 400
 [Asserts]
@@ -119,7 +119,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/workflows/{{stage_id}}/steps/not-
 x-tenant-id: {{steps_tenant}}
 x-user-id: {{step_holder}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"outcome": "done", "record_version": 4}
 HTTP 404
@@ -132,7 +132,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/workflows/{{stage_id}}/steps/{{st
 x-tenant-id: {{steps_tenant}}
 x-user-id: {{step_holder}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{complete_key}}
 {"outcome": "done", "result": {"note": "checked"}, "record_version": 4}
 HTTP 200
@@ -144,7 +144,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/workflows/{{stage_id}}/steps/{{st
 x-tenant-id: {{steps_tenant}}
 x-user-id: {{step_holder}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{complete_key}}
 {"outcome": "done", "result": {"note": "checked"}, "record_version": 4}
 HTTP 200
@@ -156,7 +156,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/workflows/{{stage_id}}/steps/{{st
 x-tenant-id: {{steps_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": 4}
 HTTP 400
@@ -167,7 +167,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/workflows/{{stage_id}}/steps/{{st
 x-tenant-id: {{steps_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"new_user_id": "{{plain_user}}", "record_version": 4}
 HTTP 400
 [Asserts]
@@ -177,7 +177,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/workflows/{{stage_id}}/steps/{{ne
 x-tenant-id: {{steps_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"new_user_id": "{{plain_user}}", "record_version": 4}
 HTTP 404
@@ -188,7 +188,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/workflows/{{stage_id}}/steps/{{st
 x-tenant-id: {{steps_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"new_user_id": "{{plain_user}}", "reason": "on leave", "record_version": 4}
 HTTP 200

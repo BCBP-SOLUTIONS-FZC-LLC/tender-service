@@ -20,7 +20,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Bridge works"}
 HTTP 201
@@ -31,7 +31,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 200
@@ -40,7 +40,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/departments
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Captures]
 dept_version: jsonpath "$.version"
@@ -51,7 +51,7 @@ GET {{base_url}}/api/v1/tenders/not-a-uuid/departments
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -60,7 +60,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/shared-departments/{{dept_eng}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -73,7 +73,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/shared-departments/{{dept_inactive
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 422
 [Asserts]
 jsonpath "$.errorCode" == "DEPARTMENT_NOT_ACTIVE"
@@ -82,7 +82,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/shared-departments/not-a-uuid
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 422
 [Asserts]
 jsonpath "$.errorCode" == "DEPARTMENT_NOT_ACTIVE"
@@ -90,7 +90,7 @@ jsonpath "$.errorCode" == "DEPARTMENT_NOT_ACTIVE"
 PUT {{base_url}}/api/v1/tenders/{{tender_id}}/shared-departments/{{dept_fin}}
 x-tenant-id: {{tenant}}
 x-user-id: {{plain_user}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 403
 [Asserts]
 jsonpath "$.errorCode" == "ROLE_INSUFFICIENT"
@@ -99,7 +99,7 @@ DELETE {{base_url}}/api/v1/tenders/{{tender_id}}/shared-departments/not-a-uuid
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 422
 [Asserts]
 jsonpath "$.errorCode" == "DEPARTMENT_NOT_ACTIVE"
@@ -109,14 +109,14 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_preparator}}
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 
 GET {{base_url}}/api/v1/tenders/{{tender_id}}/restriction
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.restricted" == false
@@ -127,7 +127,7 @@ DELETE {{base_url}}/api/v1/tenders/{{tender_id}}/shared-departments/{{dept_eng}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
@@ -136,7 +136,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/restriction
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.shared_departments" count == 0
@@ -147,7 +147,7 @@ GET {{base_url}}/api/v1/tenders/not-a-uuid/restriction
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -157,7 +157,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/access-grants
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
@@ -166,7 +166,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/restriction
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {}
 HTTP 400
 [Asserts]
@@ -176,7 +176,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/restriction
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"retained_grants": [{"user_id": "{{grant_edit_user}}"}]}
 HTTP 400
@@ -187,7 +187,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/restriction
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"retained_grants": [{"user_id": "{{grant_edit_user}}", "access_level": "edit", "reason": ""}]}
 HTTP 400
@@ -198,7 +198,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/restriction
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{restrict_key}}
 {"retained_grants": [{"user_id": "{{grant_edit_user}}", "access_level": "edit", "reason": "prices the works"}]}
 HTTP 200
@@ -212,7 +212,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/restriction
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{restrict_key}}
 {"retained_grants": [{"user_id": "{{grant_edit_user}}", "access_level": "edit", "reason": "prices the works"}]}
 HTTP 200
@@ -226,7 +226,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/restriction
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.restricted" == true
@@ -237,7 +237,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_preparator}}
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -245,14 +245,14 @@ jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
 GET {{base_url}}/api/v1/tenders/{{tender_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{grant_view_user}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 
 GET {{base_url}}/api/v1/tenders/{{tender_id}}/access-grants
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" exists
@@ -261,7 +261,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/access-grants?cursor=@@
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "INVALID_CURSOR"
@@ -270,7 +270,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/access-grants?limit=0
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
@@ -279,7 +279,7 @@ GET {{base_url}}/api/v1/tenders/not-a-uuid/access-grants
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -288,7 +288,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/access-grants
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 400
@@ -299,7 +299,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/access-grants
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"user_id": "{{grant_view_user}}", "access_level": "owner"}
 HTTP 400
@@ -310,7 +310,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/access-grants
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"user_id": "{{grant_view_user}}", "access_level": "view"}
 HTTP 400
 [Asserts]
@@ -320,7 +320,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/access-grants
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"user_id": "{{grantee_inactive}}", "access_level": "view"}
 HTTP 422
@@ -331,7 +331,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/access-grants
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"user_id": "{{grant_view_user}}", "access_level": "view", "reason": "reads the offer"}
 HTTP 201
@@ -344,7 +344,7 @@ DELETE {{base_url}}/api/v1/tenders/{{tender_id}}/access-grants/{{grant_view_user
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "IDEMPOTENCY_KEY_REQUIRED"
@@ -353,7 +353,7 @@ DELETE {{base_url}}/api/v1/tenders/{{tender_id}}/access-grants/not-a-uuid
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 HTTP 404
 [Asserts]
@@ -363,7 +363,7 @@ DELETE {{base_url}}/api/v1/tenders/not-a-uuid/access-grants/{{grant_view_user}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 HTTP 404
 [Asserts]
@@ -373,7 +373,7 @@ DELETE {{base_url}}/api/v1/tenders/{{tender_id}}/access-grants/{{grant_view_user
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 HTTP 404
 [Asserts]
@@ -405,7 +405,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/access-grants
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -415,9 +415,76 @@ DELETE {{base_url}}/api/v1/tenders/{{tender_id}}/access-grants/{{grant_view_user
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 HTTP 204
 
 DELETE {{wiremock_url}}/__admin/mappings/{{grant_mapping}}
+HTTP 200
+
+# A grant holds on its own Tender only. The ACL grants the run's scoped grantee
+# view on this Tender alone, through a mapping keyed by the Tender id; on a
+# second restricted Tender the same person has no grant and sees nothing.
+POST {{base_url}}/api/v1/tenders
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+Idempotency-Key: {{newUuid}}
+{"title": "Bridge works, second lot"}
+HTTP 201
+[Captures]
+other_tender_id: jsonpath "$.id"
+
+POST {{base_url}}/api/v1/tenders/{{other_tender_id}}/acceptance
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+Idempotency-Key: {{newUuid}}
+{}
+HTTP 200
+
+PUT {{base_url}}/api/v1/tenders/{{other_tender_id}}/restriction
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+x-auth-time: {{newDate}}
+Idempotency-Key: {{newUuid}}
+{"retained_grants": []}
+HTTP 200
+[Asserts]
+jsonpath "$.tender.restricted" == true
+
+POST {{wiremock_url}}/__admin/mappings
+{
+  "priority": 1,
+  "request": { "method": "GET", "urlPath": "/tender-acl/internal/tenants/{{tenant}}/tenders/{{tender_id}}/acl/{{scoped_grantee}}" },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "application/json" },
+    "jsonBody": { "has_access": true, "access_level": "view", "expires_at": null }
+  }
+}
+HTTP 201
+[Captures]
+scoped_mapping: jsonpath "$.id"
+
+GET {{base_url}}/api/v1/tenders/{{tender_id}}
+x-tenant-id: {{tenant}}
+x-user-id: {{scoped_grantee}}
+x-auth-time: {{newDate}}
+HTTP 200
+[Asserts]
+jsonpath "$.id" == "{{tender_id}}"
+
+GET {{base_url}}/api/v1/tenders/{{other_tender_id}}
+x-tenant-id: {{tenant}}
+x-user-id: {{scoped_grantee}}
+x-auth-time: {{newDate}}
+HTTP 404
+[Asserts]
+jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
+
+DELETE {{wiremock_url}}/__admin/mappings/{{scoped_mapping}}
 HTTP 200

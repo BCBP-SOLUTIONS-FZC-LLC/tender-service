@@ -80,11 +80,10 @@ func (h *submissionHandlers) list(c *gin.Context) {
 	for i, r := range page {
 		items[i] = submissionJSON(r)
 	}
-	next := ""
-	if more {
+	next := nextCursor(more, func() string {
 		last := page[len(page)-1]
-		next = web.EncodeCursor(last.SentAt, last.ID)
-	}
+		return web.EncodeCursor(last.SentAt, last.ID)
+	})
 	c.JSON(http.StatusOK, gin.H{"items": items, "next_cursor": next})
 }
 

@@ -13,7 +13,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Sealing submissions"}
 HTTP 201
@@ -26,7 +26,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/submissions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "client_letter", "channel": "email", "sent_at": "{{newDate}}"}
 HTTP 409
@@ -37,7 +37,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 200
@@ -46,7 +46,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/submissions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
@@ -56,7 +56,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/submissions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "client_letter", "channel": "email", "sent_at": "2099-01-01T00:00:00Z"}
 HTTP 400
@@ -67,7 +67,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/submissions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "carrier_pigeon", "channel": "email", "sent_at": "{{newDate}}"}
 HTTP 400
@@ -78,7 +78,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/submissions
 x-tenant-id: {{tenant}}
 x-user-id: {{plain_user}}
 x-tenant-roles: tender_member
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "client_letter", "channel": "email", "sent_at": "{{newDate}}"}
 HTTP 403
@@ -89,7 +89,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/submissions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"kind": "client_letter", "channel": "email", "sent_at": "{{newDate}}"}
 HTTP 400
 [Asserts]
@@ -100,7 +100,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/submissions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "main_offer", "channel": "portal", "sent_at": "{{newDate}}", "proof_document_version_id": "{{newUuid}}"}
 HTTP 409
@@ -112,7 +112,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/submissions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: letter-{{tender_id}}
 {"kind": "client_letter", "channel": "email", "sent_at": "{{received_at}}", "external_inputs": [{"name": "Cover letter", "hash": "0000000000000000000000000000000000000000000000000000000000000000"}]}
 HTTP 201
@@ -131,7 +131,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/submissions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: letter-{{tender_id}}
 {"kind": "client_letter", "channel": "email", "sent_at": "{{received_at}}", "external_inputs": [{"name": "Cover letter", "hash": "0000000000000000000000000000000000000000000000000000000000000000"}]}
 HTTP 201
@@ -142,7 +142,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/submissions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: letter-{{tender_id}}
 {"kind": "client_letter", "channel": "portal", "sent_at": "{{received_at}}"}
 HTTP 422
@@ -153,7 +153,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/submissions/{{submission_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.id" == "{{submission_id}}"
@@ -163,7 +163,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/submissions/{{submission_id}}/cont
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 header "Content-Type" == "application/json"
@@ -174,7 +174,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/submissions/{{newUuid}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "SUBMISSION_NOT_FOUND"
@@ -183,7 +183,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/submissions/{{newUuid}}/content
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "SUBMISSION_NOT_FOUND"
@@ -193,7 +193,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/submissions/{{submission_id}}/cor
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "client_letter", "channel": "portal", "sent_at": "{{newDate}}"}
 HTTP 201
@@ -208,7 +208,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/submissions/{{submission_id}}/cor
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "client_letter", "channel": "portal", "sent_at": "{{newDate}}"}
 HTTP 409
@@ -219,7 +219,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/submissions/{{corrected_id}}/corr
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "clarification", "channel": "portal", "sent_at": "{{newDate}}"}
 HTTP 422
@@ -230,7 +230,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/submissions/{{newUuid}}/correctio
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "client_letter", "channel": "portal", "sent_at": "{{newDate}}"}
 HTTP 404
@@ -241,7 +241,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/submissions/{{submission_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.corrected" == true
@@ -250,7 +250,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/submissions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -261,7 +261,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/submissions?include_corrected=true
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 2
@@ -270,7 +270,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/submissions?include_corrected=true
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Captures]
 next: jsonpath "$.next_cursor"
@@ -281,16 +281,17 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/submissions?include_corrected=true
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
+jsonpath "$.next_cursor" == null
 
 GET {{base_url}}/api/v1/tenders/{{tender_id}}/submissions?kind=main_offer
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
@@ -299,7 +300,7 @@ GET {{base_url}}/api/v1/tenders/{{newUuid}}/submissions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -309,7 +310,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/decisions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "bid", "outcome": "bid", "rationale": "We bid."}
 HTTP 201
@@ -320,7 +321,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/decisions/{{decision_id}}/approva
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_approver}}
 x-departments: {{dept_eng}}:reviewer,{{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": 1}
 HTTP 200
@@ -331,7 +332,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/submissions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "main_offer", "channel": "portal", "sent_at": "{{newDate}}"}
 HTTP 422
@@ -342,7 +343,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/submissions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "main_offer", "channel": "portal", "sent_at": "{{newDate}}", "proof_document_version_id": "{{newUuid}}"}
 HTTP 422
@@ -353,7 +354,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/submissions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "clarification", "channel": "portal", "sent_at": "{{newDate}}", "envelope": "technical", "submission_group_id": "{{newUuid}}"}
 HTTP 422
@@ -364,7 +365,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/submissions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "revised_offer", "channel": "portal", "sent_at": "{{newDate}}"}
 HTTP 409

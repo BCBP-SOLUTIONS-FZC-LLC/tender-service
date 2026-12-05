@@ -16,7 +16,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Authoring clarifications"}
 HTTP 201
@@ -27,7 +27,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 200
@@ -36,7 +36,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender}}/classification
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"regime": "public", "structure": "design_build"}
 HTTP 200
 
@@ -44,7 +44,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/workflows
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"workflow_id": "{{wf_published}}"}
 HTTP 201
@@ -54,7 +54,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "company_question", "question": "Q?"}
 HTTP 422
@@ -65,7 +65,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "counterparty_item", "question": "Bulletin", "raised_by_department_id": "{{dept_eng}}"}
 HTTP 422
@@ -76,7 +76,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "company_question", "question": "Not my department.", "raised_by_department_id": "{{dept_eng}}"}
 HTTP 403
@@ -87,7 +87,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"kind": "company_question", "question": "Q?", "raised_by_department_id": "{{dept_eng}}"}
 HTTP 400
 [Asserts]
@@ -97,7 +97,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "company_question", "question": "Which damages rate applies?", "raised_by_department_id": "{{dept_eng}}", "reference": "ITT 4.2"}
 HTTP 201
@@ -115,7 +115,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "company_question", "question": "Is the site visit mandatory?", "raised_by_department_id": "{{dept_eng}}", "confidential": true}
 HTTP 201
@@ -129,7 +129,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "company_question", "question": "Which programme format?", "raised_by_department_id": "{{dept_eng}}"}
 HTTP 201
@@ -141,7 +141,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "counterparty_item", "question": "Bulletin 1."}
 HTTP 201
@@ -157,7 +157,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/clarifications
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 4
@@ -166,7 +166,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/clarifications?from_counterparty=true
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -176,7 +176,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/clarifications?limit=2
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 2
@@ -186,7 +186,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/clarifications?state=lost
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
@@ -195,7 +195,7 @@ GET {{base_url}}/api/v1/tenders/{{newUuid}}/clarifications
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -204,7 +204,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q1}}
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.id" == "{{q1}}"
@@ -215,7 +215,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{newUuid}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "CLARIFICATION_NOT_FOUND"
@@ -225,7 +225,7 @@ PATCH {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q1}}
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": {{q1_rv}}, "question": "Which liquidated damages rate applies?", "confidential": false, "reference": "ITT 4.3"}
 HTTP 200
 [Asserts]
@@ -238,7 +238,7 @@ PATCH {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q1}}
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": {{q1_rv}}, "impact": "price"}
 HTTP 409
 [Asserts]
@@ -248,7 +248,7 @@ PATCH {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q1}}
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": 99, "question": "Stale."}
 HTTP 409
 [Asserts]
@@ -259,7 +259,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q3}}/issue
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"submission_id": "{{newUuid}}", "record_version": {{q3_rv}}}
 HTTP 404
@@ -270,7 +270,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/submissions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "clarification", "channel": "email", "sent_at": "{{newDate}}", "clarification_item_ids": ["{{q1}}"]}
 HTTP 201
@@ -281,7 +281,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q3}}/issue
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"submission_id": "{{submission}}", "record_version": {{q3_rv}}}
 HTTP 403
@@ -292,7 +292,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q3}}/issue
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"submission_id": "{{submission}}", "record_version": {{q3_rv}}}
 HTTP 200
@@ -305,7 +305,7 @@ DELETE {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q3}}?record_versi
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 409
 [Asserts]
 jsonpath "$.errorCode" == "CLARIFICATION_NOT_DISCARDABLE"
@@ -314,7 +314,7 @@ GET {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q1}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.state" == "issued"
@@ -326,7 +326,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{bulletin}}/response
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"response": "No.", "record_version": {{bulletin_rv}}}
 HTTP 409
@@ -337,7 +337,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q1}}/response
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"response": "Clause 8.7.", "impact": "none", "record_version": {{q1_rv}}, "responded_at": "2026-05-01T10:00:00Z"}
 HTTP 200
@@ -353,7 +353,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q1}}/follow-up
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"question": "Is the cap 10%?", "raised_by_department_id": "{{dept_eng}}", "record_version": {{q1_rv}}}
 HTTP 403
@@ -364,7 +364,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q1}}/follow-up
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"question": "Is the cap 10%?", "raised_by_department_id": "{{dept_eng}}", "record_version": {{q1_rv}}}
 HTTP 201
@@ -378,29 +378,30 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{newUuid}}/follow-up
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"question": "Q?", "raised_by_department_id": "{{dept_eng}}", "record_version": 1}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "CLARIFICATION_NOT_FOUND"
 
-# A counterparty item is accepted with a note.
-POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{bulletin}}/acceptance
+# A counterparty item is accepted with a note. The Idempotency-Key is optional
+# (LLD §5.2.3.6.8): an acceptance without one reaches the state check.
+POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q2}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
-{"record_version": {{bulletin_rv}}}
-HTTP 400
+x-auth-time: {{newDate}}
+{"record_version": {{q2_rv}}}
+HTTP 409
 [Asserts]
-jsonpath "$.errorCode" == "IDEMPOTENCY_KEY_REQUIRED"
+jsonpath "$.errorCode" == "CLARIFICATION_STATE_CONFLICT"
 
 POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q2}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": {{q2_rv}}}
 HTTP 409
@@ -411,7 +412,7 @@ POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{bulletin}}/acceptan
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"note": "Programme updated.", "record_version": {{bulletin_rv}}}
 HTTP 200
@@ -425,7 +426,7 @@ DELETE {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q2}}?record_versi
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 409
 [Asserts]
 jsonpath "$.errorCode" == "OPTIMISTIC_LOCK_CONFLICT"
@@ -434,7 +435,7 @@ DELETE {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q2}}
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
@@ -443,14 +444,14 @@ DELETE {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q2}}?record_versi
 x-tenant-id: {{tenant}}
 x-user-id: 00000000-0000-4000-8000-00000000b101
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 204
 
 GET {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q2}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "CLARIFICATION_NOT_FOUND"

@@ -12,7 +12,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Document versions works"}
 HTTP 201
@@ -23,7 +23,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Document move target"}
 HTTP 201
@@ -35,7 +35,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/upload-urls
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"files": [{"client_file_id": "plan.pdf", "name": "plan.pdf", "size_bytes": 17, "media_type": "application/pdf", "sha256": "9de1e46408fd7120437ee4466b2f1520894adaaafa9d40415a8e723edb9c7483"}]}
 HTTP 200
 [Captures]
@@ -51,7 +51,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"documents": [{"upload_id": "{{upload_id}}", "name": "plan.pdf", "size_bytes": 17, "media_type": "application/pdf", "sha256": "9de1e46408fd7120437ee4466b2f1520894adaaafa9d40415a8e723edb9c7483"}]}
 HTTP 201
@@ -65,7 +65,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/upload-urls
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"files": [{"client_file_id": "plan-b.pdf", "name": "plan-b.pdf", "size_bytes": 18, "media_type": "application/pdf", "sha256": "8d341bda6c7246cb3c79bc9ddd50122e79f2a17746bb0551b4a5f278f0966c07"}]}
 HTTP 200
 [Captures]
@@ -81,7 +81,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"documents": [{"upload_id": "{{upload_id}}", "name": "plan-b.pdf", "size_bytes": 18, "media_type": "application/pdf", "sha256": "8d341bda6c7246cb3c79bc9ddd50122e79f2a17746bb0551b4a5f278f0966c07", "replaces_document_id": "{{doc}}"}]}
 HTTP 201
@@ -96,7 +96,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions?limit=1
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -108,7 +108,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 [Query]
 limit: 1
 cursor: {{next}}
@@ -120,7 +120,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions?cursor=
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "INVALID_CURSOR"
@@ -129,7 +129,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents/nope/versions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "DOCUMENT_NOT_FOUND"
@@ -139,7 +139,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{first
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 header "Content-Type" == "application/pdf"
@@ -150,7 +150,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{newUu
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "DOCUMENT_VERSION_NOT_FOUND"
@@ -160,7 +160,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{first
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"document_role": "drawings", "expected_role_version": {{role_version}}}
 HTTP 200
 [Asserts]
@@ -173,7 +173,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{first
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"document_role": "specification", "expected_role_version": {{role_version}}}
 HTTP 409
 [Asserts]
@@ -183,7 +183,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{first
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"document_role": "nonsense", "expected_role_version": {{role_version_2}}}
 HTTP 422
 [Asserts]
@@ -193,7 +193,7 @@ PUT {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{first
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"document_role": "drawings"}
 HTTP 400
 [Asserts]
@@ -204,7 +204,7 @@ DELETE {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{fi
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: delete-{{first}}
 HTTP 200
 [Asserts]
@@ -217,7 +217,7 @@ DELETE {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{fi
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: delete-{{first}}
 HTTP 200
 [Asserts]
@@ -227,7 +227,7 @@ DELETE {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{fi
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"reason": ""}
 HTTP 400
@@ -238,7 +238,7 @@ DELETE {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{fi
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "IDEMPOTENCY_KEY_REQUIRED"
@@ -247,7 +247,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents?view=deleted
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -257,7 +257,7 @@ DELETE {{base_url}}/api/v1/tenders/{{newUuid}}/documents/{{doc}}/versions/{{firs
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 HTTP 404
 [Asserts]
@@ -268,7 +268,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{firs
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 HTTP 200
 [Asserts]
@@ -278,7 +278,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{firs
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "IDEMPOTENCY_KEY_REQUIRED"
@@ -287,7 +287,7 @@ POST {{base_url}}/api/v1/tenders/{{newUuid}}/documents/{{doc}}/versions/{{first}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 HTTP 404
 [Asserts]
@@ -298,7 +298,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{seco
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"reason": "no target"}
 HTTP 400
@@ -309,7 +309,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{seco
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"target_tender_id": "{{tender_id}}"}
 HTTP 422
@@ -320,7 +320,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{seco
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: move-{{second}}
 {"target_tender_id": "{{target_tender}}", "reason": "filed on the wrong Tender"}
 HTTP 200
@@ -336,7 +336,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{seco
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: move-{{second}}
 {"target_tender_id": "{{target_tender}}", "reason": "filed on the wrong Tender"}
 HTTP 200
@@ -350,7 +350,7 @@ POST {{base_url}}/api/v1/documents/{{moved_doc}}/versions/{{moved_version}}/purg
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 HTTP 403
 [Asserts]
@@ -360,7 +360,7 @@ POST {{base_url}}/api/v1/documents/{{moved_doc}}/versions/{{moved_version}}/purg
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 HTTP 409
 [Asserts]
@@ -370,7 +370,7 @@ POST {{base_url}}/api/v1/documents/{{moved_doc}}/versions/{{moved_version}}/purg
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "IDEMPOTENCY_KEY_REQUIRED"
@@ -379,7 +379,7 @@ POST {{base_url}}/api/v1/documents/{{moved_doc}}/versions/{{moved_version}}/purg
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"reason": ""}
 HTTP 400
@@ -390,7 +390,7 @@ POST {{base_url}}/api/v1/documents/{{newUuid}}/versions/{{newUuid}}/purge
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 HTTP 404
 [Asserts]

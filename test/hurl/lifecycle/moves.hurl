@@ -20,7 +20,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Substation"}
 HTTP 201
@@ -31,7 +31,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 200
@@ -40,7 +40,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/hold
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"reason": ""}
 HTTP 400
@@ -51,7 +51,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/hold
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"reason": "client asked"}
 HTTP 400
 [Asserts]
@@ -60,7 +60,7 @@ jsonpath "$.errorCode" == "IDEMPOTENCY_KEY_REQUIRED"
 POST {{base_url}}/api/v1/tenders/{{tender_id}}/hold
 x-tenant-id: {{tenant}}
 x-user-id: {{plain_user}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"reason": "client asked"}
 HTTP 403
@@ -71,7 +71,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/hold
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{hold_key}}
 {"reason": "client asked", "at_counterparty_request": true}
 HTTP 200
@@ -84,7 +84,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/hold
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{hold_key}}
 {"reason": "client asked", "at_counterparty_request": true}
 HTTP 200
@@ -95,7 +95,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/resume
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 400
@@ -106,7 +106,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/resume
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"reason": "client is ready"}
 HTTP 200
@@ -117,7 +117,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/resume
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"reason": "again"}
 HTTP 409
@@ -129,7 +129,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/lapse
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"reason": ""}
 HTTP 400
@@ -140,7 +140,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/lapse
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"reason": "the offer period ended"}
 HTTP 409
@@ -151,7 +151,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/contract-execution
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"executed_on": "01/12/2026"}
 HTTP 400
@@ -162,7 +162,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/contract-execution
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"executed_on": "2026-12-01", "note": "signed"}
 HTTP 409
@@ -174,7 +174,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-withdrawal
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"party": "Client"}
 HTTP 400
@@ -185,7 +185,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/counterparty-withdrawal
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"party": "Client", "reason": "budget cut", "reason_category": "budget"}
 HTTP 200
@@ -197,7 +197,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/hold
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"reason": "too late"}
 HTTP 409
@@ -207,7 +207,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Out of scope"}
 HTTP 201
@@ -229,7 +229,7 @@ POST {{base_url}}/api/v1/tenders/{{reject_id}}/rejection
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 400
@@ -240,7 +240,7 @@ POST {{base_url}}/api/v1/tenders/{{reject_id}}/rejection
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"rationale": "x"}
 HTTP 400
 [Asserts]
@@ -250,7 +250,7 @@ POST {{base_url}}/api/v1/tenders/{{newUuid}}/rejection
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"rationale": "Not our trade."}
 HTTP 404
@@ -261,7 +261,7 @@ POST {{base_url}}/api/v1/tenders/{{reject_id}}/rejection
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"rationale": "Not our trade.", "reason_category": "scope"}
 HTTP 200

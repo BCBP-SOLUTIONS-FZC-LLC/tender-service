@@ -88,6 +88,14 @@ func (r *apiResponse) Next(t *testing.T) string {
 	return s
 }
 
+// lastPage fails the test unless the page answers next_cursor as JSON null (§5.1).
+func (r *apiResponse) lastPage(t *testing.T) {
+	t.Helper()
+	body := r.JSON(t)
+	require.Contains(t, body, "next_cursor")
+	assert.Nil(t, body["next_cursor"], "the last page answers a null next_cursor, not an empty string")
+}
+
 // ok fails the test unless the call answered the status, and reports the body when it did not.
 func (r *apiResponse) ok(t *testing.T, status int) *apiResponse {
 	t.Helper()

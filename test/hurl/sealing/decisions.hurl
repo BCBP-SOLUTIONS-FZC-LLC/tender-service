@@ -14,7 +14,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Sealing decisions"}
 HTTP 201
@@ -25,7 +25,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 200
@@ -34,7 +34,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/decisions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
@@ -55,7 +55,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/decisions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"kind": "bid", "outcome": "bid", "rationale": "Strong fit with our pipeline."}
 HTTP 400
 [Asserts]
@@ -65,7 +65,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/decisions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "bid", "outcome": "bid", "rationale": "Strong fit.", "extra": 1}
 HTTP 400
@@ -76,7 +76,7 @@ jsonpath "$.errorCode" == "VALIDATION_FAILED"
 POST {{base_url}}/api/v1/tenders/{{tender_id}}/decisions
 x-tenant-id: {{tenant}}
 x-user-id: {{plain_user}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "bid", "outcome": "bid", "rationale": "Strong fit with our pipeline."}
 HTTP 403
@@ -87,7 +87,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/decisions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: take-{{tender_id}}
 {"kind": "bid", "outcome": "bid", "rationale": "Strong fit with our pipeline."}
 HTTP 201
@@ -110,7 +110,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/decisions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: take-{{tender_id}}
 {"kind": "bid", "outcome": "bid", "rationale": "Strong fit with our pipeline."}
 HTTP 201
@@ -121,7 +121,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/decisions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: take-{{tender_id}}
 {"kind": "bid", "outcome": "bid", "rationale": "Another rationale."}
 HTTP 422
@@ -132,7 +132,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/decisions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "bid", "outcome": "bid", "rationale": "Again."}
 HTTP 409
@@ -143,7 +143,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/decisions/{{decision_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.id" == "{{decision_id}}"
@@ -153,7 +153,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/decisions/{{newUuid}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "DECISION_NOT_FOUND"
@@ -162,7 +162,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/decisions?kind=bid&state=awaiting_
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -172,7 +172,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/decisions?state=sealed
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 0
@@ -181,7 +181,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/decisions?cursor=@@
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "INVALID_CURSOR"
@@ -190,7 +190,7 @@ GET {{base_url}}/api/v1/tenders/{{newUuid}}/decisions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 404
 [Asserts]
 jsonpath "$.errorCode" == "TENDER_NOT_FOUND"
@@ -201,7 +201,7 @@ GET {{base_url}}/api/v1/decisions/waiting-on-me
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_approver}}
 x-departments: {{dept_eng}}:reviewer,{{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items[?(@.decision_id == '{{decision_id}}')].slot_id" == "{{slot_id}}"
@@ -214,7 +214,7 @@ GET {{base_url}}/api/v1/decisions/waiting-on-me?limit=51
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_approver}}
 x-departments: {{dept_eng}}:reviewer,{{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
@@ -223,7 +223,7 @@ GET {{base_url}}/api/v1/decisions/waiting-on-me/count
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_approver}}
 x-departments: {{dept_eng}}:reviewer,{{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.waiting" >= 1
@@ -233,7 +233,7 @@ GET {{base_url}}/api/v1/decisions/waiting-on-me/count
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_preparator}}
 x-departments: {{dept_eng}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.waiting" == 0
@@ -242,14 +242,14 @@ GET {{base_url}}/api/v1/decisions/waiting-on-me?limit=0
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_approver}}
 x-departments: {{dept_eng}}:reviewer
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 400
 [Asserts]
 jsonpath "$.errorCode" == "VALIDATION_FAILED"
 
 GET {{base_url}}/api/v1/decisions/waiting-on-me
 x-tenant-id: {{tenant}}
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 401
 [Asserts]
 jsonpath "$.errorCode" == "IDENTITY_MISSING"
@@ -270,7 +270,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/decisions/{{decision_id}}/approva
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_approver}}
 x-departments: {{dept_eng}}:reviewer,{{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 400
@@ -281,7 +281,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/decisions/{{decision_id}}/approva
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_preparator}}
 x-departments: {{dept_eng}}:preparator,{{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": 1}
 HTTP 403
@@ -292,7 +292,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/decisions/{{decision_id}}/approva
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_approver}}
 x-departments: {{dept_eng}}:reviewer,{{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": 9}
 HTTP 409
@@ -303,7 +303,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/decisions/{{newUuid}}/approvals
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_approver}}
 x-departments: {{dept_eng}}:reviewer,{{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": 1}
 HTTP 404
@@ -315,7 +315,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/decisions/{{decision_id}}/approva
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_approver}}
 x-departments: {{dept_eng}}:reviewer,{{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: approve-{{decision_id}}
 {"record_version": 1}
 HTTP 200
@@ -330,7 +330,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/decisions/{{decision_id}}/approva
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_approver}}
 x-departments: {{dept_eng}}:reviewer,{{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: approve-{{decision_id}}
 {"record_version": 1}
 HTTP 200
@@ -341,7 +341,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/decisions/{{decision_id}}/approva
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_approver}}
 x-departments: {{dept_eng}}:reviewer,{{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": 2}
 HTTP 409
@@ -353,7 +353,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.state" == "active"
@@ -362,7 +362,7 @@ GET {{base_url}}/api/v1/decisions/waiting-on-me
 x-tenant-id: {{tenant}}
 x-user-id: {{eng_approver}}
 x-departments: {{dept_eng}}:reviewer,{{dept_bd}}:preparator
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items[?(@.decision_id == '{{decision_id}}')]" not exists
@@ -371,7 +371,7 @@ GET {{base_url}}/api/v1/tenders/{{tender_id}}/decisions?state=sealed
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
@@ -381,7 +381,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Sealing cancellation"}
 HTTP 201
@@ -392,7 +392,7 @@ POST {{base_url}}/api/v1/tenders/{{second_id}}/acceptance
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 200
@@ -401,7 +401,7 @@ POST {{base_url}}/api/v1/tenders/{{second_id}}/decisions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "bid", "outcome": "bid", "rationale": "Worth a try."}
 HTTP 201
@@ -412,7 +412,7 @@ POST {{base_url}}/api/v1/tenders/{{second_id}}/decisions/{{cancel_id}}/cancel
 x-tenant-id: {{tenant}}
 x-user-id: {{plain_user}}
 x-tenant-roles: tender_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": 1}
 HTTP 403
@@ -423,7 +423,7 @@ POST {{base_url}}/api/v1/tenders/{{second_id}}/decisions/{{cancel_id}}/cancel
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {}
 HTTP 400
@@ -434,7 +434,7 @@ POST {{base_url}}/api/v1/tenders/{{second_id}}/decisions/{{cancel_id}}/cancel
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": 99}
 HTTP 409
@@ -445,7 +445,7 @@ POST {{base_url}}/api/v1/tenders/{{second_id}}/decisions/{{cancel_id}}/cancel
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"record_version": 1}
 HTTP 400
 [Asserts]
@@ -455,7 +455,7 @@ POST {{base_url}}/api/v1/tenders/{{second_id}}/decisions/{{cancel_id}}/cancel
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: cancel-{{cancel_id}}
 {"record_version": 1}
 HTTP 200
@@ -471,7 +471,7 @@ POST {{base_url}}/api/v1/tenders/{{second_id}}/decisions/{{cancel_id}}/cancel
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: cancel-{{cancel_id}}
 {"record_version": 1}
 HTTP 200
@@ -482,7 +482,7 @@ POST {{base_url}}/api/v1/tenders/{{second_id}}/decisions/{{cancel_id}}/cancel
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": 2}
 HTTP 409
@@ -493,7 +493,7 @@ POST {{base_url}}/api/v1/tenders/{{newUuid}}/decisions/{{cancel_id}}/cancel
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"record_version": 1}
 HTTP 404
@@ -505,7 +505,7 @@ POST {{base_url}}/api/v1/tenders/{{second_id}}/decisions
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "bid", "outcome": "bid", "rationale": "Second try."}
 HTTP 201
@@ -516,7 +516,7 @@ GET {{base_url}}/api/v1/tenders/{{second_id}}/decisions?limit=1
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Captures]
 next: jsonpath "$.next_cursor"
@@ -528,7 +528,8 @@ GET {{base_url}}/api/v1/tenders/{{second_id}}/decisions?limit=1&cursor={{next}}
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1
+jsonpath "$.next_cursor" == null

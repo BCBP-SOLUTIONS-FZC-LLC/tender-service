@@ -116,9 +116,18 @@ func Validation(field, msg string) error {
 }
 
 func IdempotencyKey(c *gin.Context, body []byte) (*write.Key, error) {
+	if c.GetHeader(headerIdempotencyKey) == "" {
+		return nil, errcode.New(errcode.IdempotencyKeyRequired, "")
+	}
+	return OptionalIdempotencyKey(c, body)
+}
+
+// OptionalIdempotencyKey reads the key of a route where it is optional: no header answers a nil key, so the write runs
+// without replay protection.
+func OptionalIdempotencyKey(c *gin.Context, body []byte) (*write.Key, error) {
 	key := c.GetHeader(headerIdempotencyKey)
 	if key == "" {
-		return nil, errcode.New(errcode.IdempotencyKeyRequired, "")
+		return nil, nil
 	}
 	if len(key) > maxIdempotencyKey || CheckText(headerIdempotencyKey, key, maxIdempotencyKey) != nil {
 		return nil, Validation(headerIdempotencyKey, "is not a valid key")

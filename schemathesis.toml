@@ -10,8 +10,9 @@ hooks = "test/schemathesis/hooks.py"
 baseline = "test/schemathesis/baseline.json"
 
 # The gateway's identity headers: a Tender Admin and Tenant Admin of the run's
-# tenant, a manager of the business-development department, freshly signed in.
-headers = { "x-tenant-id" = "${ST_TENANT}", "x-user-id" = "${ST_USER}", "x-tenant-roles" = "tender_admin,tenant_admin", "x-departments" = "${ST_DEPARTMENTS}", "x-auth-time" = "${ST_AUTH_TIME}" }
+# tenant, a manager of the business-development department. The sign-in time
+# (x-auth-time) is set per call by the hooks, so it never goes stale.
+headers = { "x-tenant-id" = "${ST_TENANT}", "x-user-id" = "${ST_USER}", "x-tenant-roles" = "tender_admin,tenant_admin", "x-departments" = "${ST_DEPARTMENTS}" }
 
 [generation]
 max-examples = 25

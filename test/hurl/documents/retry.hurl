@@ -8,7 +8,7 @@ POST {{base_url}}/api/v1/tenders
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"title": "Quarantine retry works"}
 HTTP 201
@@ -19,7 +19,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/upload-urls
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 {"files": [{"client_file_id": "sheet.pdf", "name": "sheet.pdf", "size_bytes": 9, "media_type": "application/pdf", "sha256": "9e17a1740064b46bca419f06916da2576fa030fbbb0b161afde5738acd1ccf6a"}]}
 HTTP 200
 [Captures]
@@ -35,7 +35,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"documents": [{"upload_id": "{{upload_id}}", "name": "sheet.pdf", "size_bytes": 9, "media_type": "application/pdf", "sha256": "9e17a1740064b46bca419f06916da2576fa030fbbb0b161afde5738acd1ccf6a"}]}
 HTTP 201
@@ -48,7 +48,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{vers
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Content-Type: application/json
 Idempotency-Key: {{newUuid}}
 HTTP 409
@@ -58,14 +58,14 @@ jsonpath "$.errorCode" == "VERSION_NOT_QUARANTINED"
 POST {{floci_url}}/000000000000/llm-document-tender-q
 [FormParams]
 Action: SendMessage
-MessageBody: {"id":"{{newUuid}}","type":"DocumentQuarantined","source":"llm-ingestion","specversion":"1.0","tenant_id":"{{tenant}}","time":"{{auth_time}}","data":{"document_version_id":"{{version}}","reason":"parse_failed","stage":"parse","failure_count":2}}
+MessageBody: {"id":"{{newUuid}}","type":"DocumentQuarantined","source":"llm-ingestion","specversion":"1.0","tenant_id":"{{tenant}}","time":"{{event_time}}","data":{"document_version_id":"{{version}}","reason":"parse_failed","stage":"parse","failure_count":2}}
 HTTP 200
 
 GET {{base_url}}/api/v1/tenders/{{tender_id}}/documents?view=quarantined
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 [Options]
 retry: 30
 retry-interval: 1000
@@ -79,7 +79,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{vers
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Content-Type: application/json
 HTTP 400
 [Asserts]
@@ -89,7 +89,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{vers
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Content-Type: application/json
 Idempotency-Key: {{newUuid}}
 HTTP 200
@@ -110,7 +110,7 @@ POST {{base_url}}/api/v1/tenders/{{tender_id}}/documents/{{doc}}/versions/{{vers
 x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
-x-auth-time: {{auth_time}}
+x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 Content-Type: text/plain
 ```

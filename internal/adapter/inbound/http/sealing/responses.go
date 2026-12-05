@@ -86,11 +86,10 @@ func (h *responseHandlers) list(c *gin.Context) {
 	for i, r := range page {
 		items[i] = responseJSON(r)
 	}
-	next := ""
-	if more {
+	next := nextCursor(more, func() string {
 		last := page[len(page)-1]
-		next = web.EncodeCursor(last.ReceivedAt, last.ID)
-	}
+		return web.EncodeCursor(last.ReceivedAt, last.ID)
+	})
 	c.JSON(http.StatusOK, gin.H{"items": items, "next_cursor": next})
 }
 
