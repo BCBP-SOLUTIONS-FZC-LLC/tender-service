@@ -52,7 +52,7 @@ func Transit(cfg *config.Config, m port.Metrics) *transit.Client {
 		Mount: cfg.Storage.TransitMount, ErasureKeyTemplate: cfg.Storage.ErasureKeyTemplate, SealingKeyTemplate: cfg.Storage.SealingKeyTemplate,
 		ChainPathTemplate: cfg.Storage.SealingChainPathTemplate,
 		AuthRole:          cfg.Storage.OpenBaoAuthRole, TokenFile: string(cfg.Storage.OpenBaoTokenFile), Timeout: time.Second,
-	})
+	}).WithMetrics(m)
 }
 
 // Timestamps reaches the timestamp service at TSA_URL and trusts the roots of TSA_TRUST_BUNDLE_FILE (§16.17).

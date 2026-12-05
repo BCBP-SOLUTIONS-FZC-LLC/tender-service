@@ -15,10 +15,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
 
 // fakeTransit "encrypts" by base64-encoding plaintext and context together, so a round trip checks both.
@@ -164,6 +166,115 @@ func TestDecryptRefusals(t *testing.T) {
 		assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err), name)
 		assert.Nil(t, out, name)
 	}
+}
+
+// The bodies are the engine's refusals: a decrypt of a key that is gone, of a token that fails authentication, of a
+// derived key sent no context, and the refusals of an unrelated cause. A refusal carries no error code, so the text
+// decides.
+func TestDecryptReason(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"a key that is gone", 400, `{"errors":["encryption key not found"]}`, reasonKeyMissing},
+		{"a token that fails authentication", 400, `{"errors":["cipher: message authentication failed"]}`, reasonContextMismatch},
+		{"authentication without the cipher prefix", 400, `{"errors":["message authentication failed"]}`, reasonContextMismatch},
+		{"no context for a derived key", 400, `{"errors":["missing 'context' for key derivation; the key was created using a derived key, which means additional, per-request information must be included in order to perform operations with the key"]}`, reasonContextMismatch},
+		{"a context that is not base64", 400, `{"errors":["failed to base64-decode context: illegal base64 data at input byte 4"]}`, reasonContextMismatch},
+		{"a key version that policy refuses", 400, `{"errors":["ciphertext or signature version is disallowed by policy (too old)"]}`, reasonUnavailable},
+		{"a policy that denies the role", 403, `{"errors":["1 error occurred:\n\t* permission denied\n\n"]}`, reasonUnavailable},
+		{"a refusal that is not 400 and names a missing key", 404, `{"errors":["encryption key not found"]}`, reasonUnavailable},
+		{"a body that is not the engine's", 400, `<html>bad gateway</html>`, reasonUnavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := &peer.StatusError{Peer: "openbao", Status: tt.status, Body: []byte(tt.body)}
+			assert.Equal(t, tt.want, decryptReason(err))
+		})
+	}
+	assert.Equal(t, reasonUnavailable, decryptReason(peer.ErrUnavailable), "an outage or a timeout")
+	assert.Equal(t, reasonKeyMissing, reasonOfText("encryption key not found"), "the text of a batch item")
+	assert.Equal(t, reasonUnavailable, reasonOfText(""))
+}
+
+// A failed decrypt is counted once by its reason and still answers 503 ENCRYPTION_UNAVAILABLE (§16.16 rule 5).
+func TestFailedDecryptsAreCountedByReason(t *testing.T) {
+	item := []port.Protected{{Table: "t", RowID: uuid.New(), Ciphertext: "vault:v1:a"}}
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"a batch refused whole, key gone", 400, `{"errors":["encryption key not found"]}`, reasonKeyMissing},
+		{"an item that fails authentication", 200, `{"data":{"batch_results":[{"error":"cipher: message authentication failed"}]}}`, reasonContextMismatch},
+		{"an item of another cause", 200, `{"data":{"batch_results":[{"error":"internal error"}]}}`, reasonUnavailable},
+		{"fewer results than items", 200, `{"data":{"batch_results":[]}}`, reasonUnavailable},
+		{"plaintext that is not base64", 200, `{"data":{"batch_results":[{"plaintext":"!!"}]}}`, reasonUnavailable},
+		{"transit down", 503, ``, reasonUnavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer srv.Close()
+			m := mocks.NewMockMetrics(gomock.NewController(t))
+			m.EXPECT().DecryptFailure(tt.want)
+			c := New(peer.New("openbao", srv.URL, nil), Config{Mount: "transit", ErasureKeyTemplate: "k", Timeout: time.Second}).WithMetrics(m)
+			c.login = func(context.Context) (string, time.Duration, error) { return "t", time.Hour, nil }
+
+			_, err := c.Decrypt(context.Background(), uuid.New(), item)
+			assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err))
+		})
+	}
+}
+
+func TestFailedUnwrapIsCountedByReason(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"a key that is gone", 400, `{"errors":["encryption key not found"]}`, reasonKeyMissing},
+		{"a wrapped key of another row", 400, `{"errors":["cipher: message authentication failed"]}`, reasonContextMismatch},
+		{"transit down", 503, ``, reasonUnavailable},
+		{"plaintext that is not base64", 200, `{"data":{"plaintext":"!!"}}`, reasonUnavailable},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer srv.Close()
+			m := mocks.NewMockMetrics(gomock.NewController(t))
+			m.EXPECT().DecryptFailure(tt.want)
+			c := New(peer.New("openbao", srv.URL, nil), Config{Mount: "transit", ErasureKeyTemplate: "k", Timeout: time.Second}).WithMetrics(m)
+			c.login = func(context.Context) (string, time.Duration, error) { return "t", time.Hour, nil }
+
+			_, err := c.UnwrapDataKey(context.Background(), uuid.New(), "t", uuid.New(), "vault:v1:x")
+			assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err))
+		})
+	}
+}
+
+func TestEncryptFailuresAreNotDecryptFailures(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"errors":["encryption key not found"]}`))
+	}))
+	defer srv.Close()
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	c := New(peer.New("openbao", srv.URL, nil), Config{Mount: "transit", ErasureKeyTemplate: "k", Timeout: time.Second}).WithMetrics(m)
+	c.login = func(context.Context) (string, time.Duration, error) { return "t", time.Hour, nil }
+
+	_, err := c.Encrypt(context.Background(), uuid.New(), "t", uuid.New(), []byte("x"))
+	assert.Equal(t, errcode.EncryptionUnavailable, codeOf(t, err))
 }
 
 func codeOf(t *testing.T, err error) errcode.Code {

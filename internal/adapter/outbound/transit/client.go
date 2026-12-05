@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -33,10 +35,11 @@ type Config struct {
 }
 
 type Client struct {
-	peer  *peer.Client
-	cfg   Config
-	now   func() time.Time
-	login func(ctx context.Context) (string, time.Duration, error)
+	peer    *peer.Client
+	cfg     Config
+	now     func() time.Time
+	login   func(ctx context.Context) (string, time.Duration, error)
+	metrics port.Metrics
 
 	mu      sync.Mutex
 	token   string
@@ -45,12 +48,64 @@ type Client struct {
 }
 
 func New(p *peer.Client, cfg Config) *Client {
-	c := &Client{peer: p, cfg: cfg, now: time.Now}
+	c := &Client{peer: p, cfg: cfg, now: time.Now, metrics: port.NopMetrics{}}
 	c.login = c.kubernetesLogin
 	if cfg.TokenFile != "" {
 		c.login = c.fileToken
 	}
 	return c
+}
+
+// WithMetrics sets where a failed decrypt is counted by reason (§13.4).
+func (c *Client) WithMetrics(m port.Metrics) *Client {
+	c.metrics = m
+	return c
+}
+
+// Reasons of a failed decrypt, the values of decrypt_failures_total (§13.4).
+const (
+	reasonUnavailable     = "engine_unavailable"
+	reasonKeyMissing      = "key_missing"
+	reasonContextMismatch = "context_mismatch"
+)
+
+// decryptReason classifies a failed decrypt for decrypt_failures_total. The transit engine answers a refusal 400 with
+// error text and no code, so the text decides: "encryption key not found" is a key that is gone, and a token that fails
+// authentication, or a request with no usable context, is not opened under the tenant, table and row it was sealed for.
+// Any other failure is the engine being unavailable.
+func decryptReason(err error) string {
+	var se *peer.StatusError
+	if !errors.As(err, &se) || se.Status != http.StatusBadRequest {
+		return reasonUnavailable
+	}
+	return reasonOfText(engineErrors(se.Body))
+}
+
+// reasonOfText classifies the error text of a refused decrypt, from a 400 body or from an item of a batch answer.
+func reasonOfText(text string) string {
+	switch {
+	case strings.Contains(text, "encryption key not found"):
+		return reasonKeyMissing
+	case strings.Contains(text, "message authentication failed"), strings.Contains(text, "'context' for key derivation"),
+		strings.Contains(text, "base64-decode context"):
+		return reasonContextMismatch
+	}
+	return reasonUnavailable
+}
+
+// engineErrors joins the errors array of the engine's refusal body.
+func engineErrors(body []byte) string {
+	var b struct {
+		Errors []string `json:"errors"`
+	}
+	_ = json.Unmarshal(body, &b)
+	return strings.Join(b.Errors, "; ")
+}
+
+// failed counts a failed decrypt and gives its answer, 503 ENCRYPTION_UNAVAILABLE whatever the reason (§16.16 rule 5).
+func (c *Client) failed(reason string, err error) error {
+	c.metrics.DecryptFailure(reason)
+	return unavailable(err)
 }
 
 func (c *Client) Encrypt(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, plaintext []byte) (string, error) {
@@ -90,19 +145,20 @@ func (c *Client) Decrypt(ctx context.Context, tenantID uuid.UUID, items []port.P
 		} `json:"data"`
 	}
 	if err := c.call(ctx, "decrypt", tenantID, map[string]any{"batch_input": batch}, &resp); err != nil {
+		c.metrics.DecryptFailure(decryptReason(err))
 		return nil, err
 	}
 	if len(resp.Data.BatchResults) != len(items) {
-		return nil, unavailable(fmt.Errorf("transit decrypt answered %d of %d", len(resp.Data.BatchResults), len(items)))
+		return nil, c.failed(reasonUnavailable, fmt.Errorf("transit decrypt answered %d of %d", len(resp.Data.BatchResults), len(items)))
 	}
 	out := make([][]byte, len(items))
 	for i, r := range resp.Data.BatchResults {
 		if r.Error != "" {
-			return nil, unavailable(fmt.Errorf("transit decrypt item %d: %s", i, r.Error))
+			return nil, c.failed(reasonOfText(r.Error), fmt.Errorf("transit decrypt item %d: %s", i, r.Error))
 		}
 		b, err := base64.StdEncoding.DecodeString(r.Plaintext)
 		if err != nil {
-			return nil, unavailable(err)
+			return nil, c.failed(reasonUnavailable, err)
 		}
 		out[i] = b
 	}
@@ -159,11 +215,12 @@ func (c *Client) UnwrapDataKey(ctx context.Context, tenantID uuid.UUID, table st
 	}
 	err := c.call(ctx, "decrypt", tenantID, map[string]string{"ciphertext": wrapped, "context": derivation(tenantID, table, rowID)}, &resp)
 	if err != nil {
+		c.metrics.DecryptFailure(decryptReason(err))
 		return nil, err
 	}
 	plain, err := base64.StdEncoding.DecodeString(resp.Data.Plaintext)
 	if err != nil {
-		return nil, unavailable(err)
+		return nil, c.failed(reasonUnavailable, err)
 	}
 	return plain, nil
 }
@@ -177,6 +234,7 @@ func (c *Client) call(ctx context.Context, op string, tenantID uuid.UUID, body, 
 	err = c.peer.Do(ctx, peer.Call{
 		Method: http.MethodPost, Path: fmt.Sprintf("/v1/%s/%s/%s", c.cfg.Mount, op, key), Caller: peer.Workload,
 		Header: http.Header{"X-Vault-Token": {token}}, Body: body, Timeout: c.cfg.Timeout, Retries: 1, Response: response,
+		KeepErrorBody: true,
 	})
 	if err != nil {
 		return unavailable(err)

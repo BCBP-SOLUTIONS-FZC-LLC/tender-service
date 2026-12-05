@@ -41,12 +41,18 @@ type StatusError struct {
 	Code   string
 	// RetryAfter is the answer's Retry-After in seconds, or zero.
 	RetryAfter time.Duration
+	// Body is the answer's body, kept only for a call that sets KeepErrorBody. Error leaves it out.
+	Body []byte
 }
 
 // statusError reads a refusal. A 401 is counted here whatever mapping follows, because it means the service sent the
 // wrong identity (§16.1.5 rule 5).
-func (c *Client) statusError(resp *http.Response) *StatusError {
-	e := &StatusError{Peer: c.name, Status: resp.StatusCode, Code: problemCode(resp.Body)}
+func (c *Client) statusError(resp *http.Response, keepBody bool) *StatusError {
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+	e := &StatusError{Peer: c.name, Status: resp.StatusCode, Code: problemCode(bytes.NewReader(raw))}
+	if keepBody {
+		e.Body = raw
+	}
 	if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s > 0 {
 		e.RetryAfter = time.Duration(s) * time.Second
 	}
@@ -90,6 +96,9 @@ type Call struct {
 	Retries  int
 	Header   http.Header
 	Response any
+	// KeepErrorBody keeps the body of a refusal in StatusError.Body, for a classifier that reads the engine's own
+	// error text, as the transit engine's has no error code.
+	KeepErrorBody bool
 }
 
 // Raw is a request body sent as is, with its media type. A Response of type *[]byte reads the answer as is.
@@ -171,7 +180,7 @@ func (c *Client) once(ctx context.Context, call Call) error {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBody))
 		return fmt.Errorf("%w: %s answered %d", ErrUnavailable, c.name, resp.StatusCode)
 	case resp.StatusCode >= 300:
-		return c.statusError(resp)
+		return c.statusError(resp, call.KeepErrorBody)
 	}
 	if call.Response == nil || resp.StatusCode == http.StatusNoContent {
 		return nil
@@ -216,7 +225,7 @@ func (c *Client) Stream(ctx context.Context, call Call) (io.ReadCloser, error) {
 	case resp.StatusCode >= 400:
 		defer cancel()
 		defer func() { _ = resp.Body.Close() }()
-		return nil, c.statusError(resp)
+		return nil, c.statusError(resp, call.KeepErrorBody)
 	}
 	return stream{ReadCloser: resp.Body, cancel: cancel}, nil
 }

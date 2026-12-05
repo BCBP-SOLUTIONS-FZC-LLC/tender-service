@@ -129,6 +129,21 @@ func TestPeerUnmappedCountsByDependencyAndCode(t *testing.T) {
 	assert.InDelta(t, 1, got[`tender_management_tender_service_peer_unmapped_errors_total{code="401",dependency="token-service"}`], 0)
 }
 
+func TestDecryptFailuresCountByReason(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m, err := New(reg, LabelWorkload)
+	require.NoError(t, err)
+	m.DecryptFailure("key_missing")
+	m.DecryptFailure("key_missing")
+	m.DecryptFailure("context_mismatch")
+	m.DecryptFailure("engine_unavailable")
+
+	got := series(t, reg)
+	assert.InDelta(t, 2, got[`tender_management_tender_service_decrypt_failures_total{reason="key_missing"}`], 0)
+	assert.InDelta(t, 1, got[`tender_management_tender_service_decrypt_failures_total{reason="context_mismatch"}`], 0)
+	assert.InDelta(t, 1, got[`tender_management_tender_service_decrypt_failures_total{reason="engine_unavailable"}`], 0)
+}
+
 func TestPeerUnmappedCodeIsCapped(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m, err := New(reg, LabelWorkload)

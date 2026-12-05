@@ -30,6 +30,7 @@ const (
 type Metrics struct {
 	engineCalls, moves, archives, ingestionRetries, extractionCalls, extractionOutcomes *gincommon.CounterVec
 	evidence, idempotency, unmatched, unknownType, securityEvents, peerUnmapped         *gincommon.CounterVec
+	decryptFailures                                                                     *gincommon.CounterVec
 	approvalStages                                                                      *gincommon.HistogramVec
 	quietRuns                                                                           *gincommon.GaugeVec
 	stagingMismatches                                                                   gincommon.Counter
@@ -83,6 +84,8 @@ func New(reg gincommon.Registerer, jobLabel string) (*Metrics, error) {
 	m.securityEvents, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_security_events_total", "Security events by name.", "event"))
 	add(err)
 	m.peerUnmapped, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_peer_unmapped_errors_total", "Peer answers that no mapping covers.", "dependency", "code"))
+	add(err)
+	m.decryptFailures, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_decrypt_failures_total", "Failed decrypts and data key unwraps by reason.", "reason"))
 	add(err)
 	m.approvalStages, err = reuse(gincommon.NewHistogramVec(reg, "tender_management_tender_service_approval_stage_duration_seconds",
 		"Time of each step of a Deliverable approval, and of the whole call.", buckets, "stage"))
@@ -144,7 +147,7 @@ func (m *Metrics) PeerUnmapped(dependency, code string) {
 	m.peerUnmapped.WithLabelValues(dependency, m.capped(m.codes, code)).Inc()
 }
 
-func (m *Metrics) DecryptFailure(reason string)       {}
+func (m *Metrics) DecryptFailure(reason string)       { m.decryptFailures.WithLabelValues(reason).Inc() }
 func (m *Metrics) CacheRequest(family, result string) {}
 
 func (m *Metrics) SecurityEvent(event string)   { m.securityEvents.WithLabelValues(event).Inc() }

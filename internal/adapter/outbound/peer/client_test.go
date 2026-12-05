@@ -161,6 +161,27 @@ func TestUnauthorizedAnswerIsCountedOnceByTheClient(t *testing.T) {
 	assert.ErrorAs(t, err, &se)
 }
 
+func TestRefusalBodyIsKeptOnlyOnRequest(t *testing.T) {
+	const body = `{"errors":["encryption key not found"]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	c := New("transit", srv.URL, nil)
+	for _, keep := range []bool{false, true} {
+		var se *StatusError
+		err := c.Do(context.Background(), Call{Method: http.MethodGet, Path: "/x", Timeout: time.Second, KeepErrorBody: keep})
+		require.ErrorAs(t, err, &se)
+		if keep {
+			assert.Equal(t, body, string(se.Body))
+		} else {
+			assert.Nil(t, se.Body)
+		}
+		assert.NotContains(t, se.Error(), "encryption key", "the error text leaves the body out")
+	}
+}
+
 func TestUnmappedWithoutMetricsStillAnswersInternalError(t *testing.T) {
 	err := New("p", "http://127.0.0.1:1", nil).Unmapped(&StatusError{Peer: "p", Status: http.StatusBadRequest})
 	var e *errcode.Error
