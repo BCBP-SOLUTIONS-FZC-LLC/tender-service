@@ -134,6 +134,16 @@ func TestBindingListRoles(t *testing.T) {
 	assert.Equal(t, errcode.RoleInsufficient, codeOf(t, err))
 }
 
+func TestBindingListTenantAdminWithoutTenderAdminRole(t *testing.T) {
+	f := newBindingFixture(t)
+	require.NotContains(t, f.id.Roles, identity.RoleTenderAdmin)
+	want := []lifecycle.Binding{{WorkflowID: uuid.New(), StageType: "generic", RecordVersion: 1}}
+	f.store.EXPECT().Bindings(gomock.Any(), f.id.TenantID).Return(want, nil)
+	got, err := f.svc.List(context.Background(), f.id)
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+}
+
 func TestBindingFailuresOfThePeersAreReturned(t *testing.T) {
 	down := errors.New("peer down")
 	wid := uuid.New()

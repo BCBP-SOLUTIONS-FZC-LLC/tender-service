@@ -4,6 +4,8 @@ package postgres_test
 
 import (
 	"context"
+	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -426,4 +428,273 @@ func TestGenericStageOfAConfirmedAddendum(t *testing.T) {
 	tender.State = lifecycle.StateOnHold
 	_, err = e.assign.PlanGeneric(e.ctx, e.id, tender, nil)
 	assert.Equal(t, "TENDER_ON_HOLD", codeName(t, err))
+}
+
+func lifecycleAssignPath(tender string) string { return "/api/v1/tenders/" + tender + "/workflows" }
+
+func lifecycleAssignStages(t *testing.T, tender string) (states []string) {
+	t.Helper()
+	rows, err := admin(t).Query(context.Background(), `SELECT state::text FROM stage WHERE tender_id = $1 ORDER BY id`, tender)
+	require.NoError(t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var s string
+		require.NoError(t, rows.Scan(&s))
+		states = append(states, s)
+	}
+	require.NoError(t, rows.Err())
+	return states
+}
+
+// lifecycleAssignKey is the stored status of a key, or -1 when the tenant holds no row for it.
+func lifecycleAssignKey(t *testing.T, tenant uuid.UUID, key string) int {
+	t.Helper()
+	rows, err := admin(t).Query(context.Background(), `SELECT coalesce(response_status, 0) FROM idempotency_key
+		WHERE tenant_id = $1 AND idempotency_key = $2`, tenant, key)
+	require.NoError(t, err)
+	defer rows.Close()
+	if !rows.Next() {
+		require.NoError(t, rows.Err())
+		return -1
+	}
+	var status int16
+	require.NoError(t, rows.Scan(&status))
+	return int(status)
+}
+
+func TestAssignWorkflowRoute_RestrictedTenderGrantBelowEdit_Returns403(t *testing.T) {
+	cases := []struct {
+		name   string
+		level  access.Level
+		status int
+		code   string
+		stages int
+	}{
+		{name: "a view grant only", level: access.LevelView, status: http.StatusForbidden, code: "GRANT_LEVEL_INSUFFICIENT", stages: 0},
+		{name: "an edit grant", level: access.LevelEdit, status: http.StatusCreated, stages: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newLCHTTP(t)
+			id := e.accepted(t, "Culvert")
+			e.classified(t, id)
+			_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, id)
+			require.NoError(t, err)
+			e.acl.grants[e.admin.UserID] = lifecycle.AccessGrant{UserID: e.admin.UserID, Level: tc.level}
+
+			got := e.api.keyed(e.admin, http.MethodPost, lifecycleAssignPath(id), map[string]any{"workflow_id": e.workflow})
+
+			if tc.code == "" {
+				got.ok(t, tc.status)
+			} else {
+				got.refused(t, tc.status, tc.code)
+			}
+			assert.Len(t, lifecycleAssignStages(t, id), tc.stages)
+		})
+	}
+}
+
+func TestAssignWorkflowRoute_EngineRefusesTheStart_AnswersTheMappedRefusalAndEndsTheStage(t *testing.T) {
+	cases := []struct {
+		name       string
+		engineCode string
+		status     int
+		code       string
+	}{
+		{name: "an override map the engine rejects", engineCode: "OVERRIDE_MAP_INVALID", status: http.StatusUnprocessableEntity, code: "OVERRIDE_MAP_INVALID"},
+		{name: "a version the engine cannot find", engineCode: "VERSION_NOT_FOUND", status: http.StatusNotFound, code: "WORKFLOW_NOT_FOUND"},
+		{name: "a version the engine finds invalid", engineCode: "VERSION_INVALID", status: http.StatusUnprocessableEntity, code: "WORKFLOW_BINDING_INVALID"},
+		{name: "a code the map does not list", engineCode: "SOMETHING_NEW", status: http.StatusUnprocessableEntity, code: "WORKFLOW_BINDING_INVALID"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newLCHTTP(t)
+			id := e.accepted(t, "Culvert")
+			e.classified(t, id)
+			refused := error(&portlc.EngineError{Kind: portlc.EngineRefused, Code: tc.engineCode})
+			e.engine.every = &refused
+			key := uuid.NewString()
+			send := func() *apiResponse {
+				return e.api.do(e.admin, http.MethodPost, lifecycleAssignPath(id), map[string]any{"workflow_id": e.workflow}, "Idempotency-Key", key)
+			}
+
+			first := send()
+			first.refused(t, tc.status, tc.code)
+			assert.Equal(t, tc.engineCode, first.JSON(t)["engine_code"])
+			assert.Equal(t, []string{"cancelled"}, lifecycleAssignStages(t, id))
+			assert.Equal(t, http.StatusUnprocessableEntity, lifecycleAssignKey(t, e.admin.TenantID, key), "the key stores the refusal as 422, whatever the mapped status")
+
+			replay := send()
+			replay.refused(t, tc.status, tc.code)
+			assert.Equal(t, tc.engineCode, replay.JSON(t)["engine_code"])
+			assert.Len(t, lifecycleAssignStages(t, id), 1, "a replay starts nothing")
+		})
+	}
+}
+
+func TestAssignWorkflowRoute_ReplayOfA202AfterTheJobStartedTheStage_Answers202Pending(t *testing.T) {
+	e := newLCHTTP(t)
+	id := e.accepted(t, "Culvert")
+	e.classified(t, id)
+	down := error(&portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"})
+	e.engine.every = &down
+	key := uuid.NewString()
+	send := func() *apiResponse {
+		return e.api.do(e.admin, http.MethodPost, lifecycleAssignPath(id), map[string]any{"workflow_id": e.workflow}, "Idempotency-Key", key)
+	}
+
+	first := send().ok(t, http.StatusAccepted).JSON(t)
+	stage := uuid.MustParse(first["stage"].(map[string]any)["id"].(string))
+	instance := uuid.New()
+	require.NoError(t, e.store.RecordStartAccepted(asTenant(e.admin.TenantID), e.admin.TenantID, stage, instance, nil))
+
+	replay := send().ok(t, http.StatusAccepted).JSON(t)
+	assert.Equal(t, "pending", replay["engine_start"], "a replay answers the stored status, not the Stage's live one")
+	assert.Equal(t, instance.String(), replay["stage"].(map[string]any)["workflow_instance_id"], "the Stage in the body is read again")
+}
+
+// lifecycleJobFirst takes the start claim the way the Stage retry job does, just before the inline start asks for it.
+type lifecycleJobFirst struct {
+	real    svclc.InlineStarter
+	store   *pglc.Store
+	lease   time.Duration
+	claimed bool
+	err     error
+}
+
+func (s *lifecycleJobFirst) StartInline(ctx context.Context, tenantID, tenderID, stageID uuid.UUID, timeout time.Duration) string {
+	s.claimed, s.err = s.store.ClaimStageStart(ctx, tenantID, stageID, s.lease)
+	return s.real.StartInline(ctx, tenantID, tenderID, stageID, timeout)
+}
+
+func TestAssignWorkflow_RetryJobHoldsTheStartClaim_SkipsTheInlineStartAndAnswersPending(t *testing.T) {
+	e := newAssignEnv(t)
+	var ok error
+	e.engine.every = &ok
+	pool := tenantPool(t, postgres.RoleApp)
+	ctrl := gomock.NewController(t)
+	store := pglc.NewStore(pool)
+	tx := postgres.NewTransactor(pool)
+	stages := svcauth.NewStages(pgauth.NewStore(pool), svclc.NewGate(e.tenders), pgevidence.NewLog(), postgres.NewOutbox())
+	logger := mocks.NewMockLogger(ctrl)
+	logger.EXPECT().Warn(gomock.Any(), gomock.Any()).AnyTimes()
+	retry := svclc.NewStageRetry(svclc.StageRetryConfig{
+		Policy: lifecycle.RetryPolicy{Base: 15 * time.Second, Cap: 15 * time.Minute, Jitter: 0.2, MaxTries: 24},
+		Lease:  2 * time.Minute, Batch: 50,
+	}, tx, store, e.engine, pgevidence.NewLog(), postgres.NewOutbox(), logger).WithDeliverables(stages)
+	starter := &lifecycleJobFirst{real: retry, store: store, lease: 2 * time.Minute}
+	prof, err := profile.Parse([]byte(assignmentProfile))
+	require.NoError(t, err)
+	profiles := mocks.NewMockProfileSource(ctrl)
+	profiles.EXPECT().Latest(gomock.Any(), e.id.TenantID).Return(prof, nil).AnyTimes()
+	ents := mocks.NewMockEntitlementSource(ctrl)
+	ents.EXPECT().Get(gomock.Any(), e.id.TenantID).Return(port.Entitlements{State: "active"}, nil).AnyTimes()
+	catalog := httpCatalog{published: e.workflow, draft: uuid.New(), version: uuid.New()}
+	assign := svclc.NewAssignment(e.tenders, store, catalog, profiles, ents, stages, starter, 10*time.Second)
+
+	got, _, err := assign.Assign(e.ctx, e.id, &write.Key{Value: "assign-1", Fingerprint: "assign-1"}, e.tender, svclc.AssignInput{WorkflowID: e.workflow})
+
+	require.NoError(t, err)
+	require.NoError(t, starter.err)
+	require.True(t, starter.claimed, "the job held the claim when the inline start asked for it")
+	assert.False(t, got.Accepted, "the request answers 202 and leaves the start to the job")
+	assert.Nil(t, got.Stage.InstanceID)
+	assert.Empty(t, e.engine.started, "the inline start made no engine call")
+}
+
+func TestAssignWorkflowRoute_RefusedUnderTheTenderLock_LeavesNoKeyRowAndTheSameKeyStartsAfterResume(t *testing.T) {
+	e := newLCHTTP(t)
+	id := e.accepted(t, "Culvert")
+	e.classified(t, id)
+	e.api.keyed(e.admin, http.MethodPost, "/api/v1/tenders/"+id+"/hold", map[string]any{"reason": "client asked"}).ok(t, http.StatusOK)
+	key := uuid.NewString()
+	send := func() *apiResponse {
+		return e.api.do(e.admin, http.MethodPost, lifecycleAssignPath(id), map[string]any{"workflow_id": e.workflow}, "Idempotency-Key", key)
+	}
+
+	send().refused(t, http.StatusConflict, "TENDER_ON_HOLD")
+	assert.Equal(t, -1, lifecycleAssignKey(t, e.admin.TenantID, key), "the refusal rolled back the key claim")
+	assert.Empty(t, lifecycleAssignStages(t, id))
+
+	e.api.keyed(e.admin, http.MethodPost, "/api/v1/tenders/"+id+"/resume", map[string]any{"reason": "client is back"}).ok(t, http.StatusOK)
+	send().ok(t, http.StatusCreated)
+	assert.Equal(t, http.StatusCreated, lifecycleAssignKey(t, e.admin.TenantID, key))
+	assert.Len(t, lifecycleAssignStages(t, id), 1)
+}
+
+func TestAssignWorkflowRoute_TwoStartsAtOnceForOneStageType_OneCreatedAndTheOtherConflicts(t *testing.T) {
+	e := newLCHTTP(t)
+	id := e.accepted(t, "Culvert")
+	e.classified(t, id)
+	ctx := context.Background()
+	holder, err := admin(t).Begin(ctx)
+	require.NoError(t, err)
+	var holderPID int32
+	require.NoError(t, holder.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&holderPID))
+	_, err = holder.Exec(ctx, `SELECT 1 FROM tender WHERE id = $1 FOR UPDATE`, id)
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	answers := make([]*apiResponse, 2)
+	defer func() {
+		_ = holder.Rollback(ctx)
+		wg.Wait()
+	}()
+	for i := range answers {
+		wg.Go(func() {
+			answers[i] = e.api.keyed(e.admin, http.MethodPost, lifecycleAssignPath(id), map[string]any{"workflow_id": e.workflow})
+		})
+	}
+	watcher := admin(t)
+	require.Eventually(t, func() bool {
+		var waiting int
+		err := watcher.QueryRow(ctx, `WITH RECURSIVE waiting(pid) AS (
+				SELECT pid FROM pg_stat_activity WHERE $1::int = ANY (pg_blocking_pids(pid))
+				UNION
+				SELECT a.pid FROM pg_stat_activity a JOIN waiting w ON w.pid = ANY (pg_blocking_pids(a.pid)))
+			SELECT count(*) FROM waiting`, holderPID).Scan(&waiting)
+		return err == nil && waiting == 2
+	}, 30*time.Second, 20*time.Millisecond, "both starts wait for the Tender row lock")
+	require.NoError(t, holder.Rollback(ctx))
+	wg.Wait()
+
+	byStatus := map[int]*apiResponse{}
+	for _, a := range answers {
+		byStatus[a.Status] = a
+	}
+	require.Len(t, byStatus, 2, "one answer each: %s / %s", answers[0].Body, answers[1].Body)
+	require.Contains(t, byStatus, http.StatusCreated)
+	require.Contains(t, byStatus, http.StatusConflict)
+	assert.Equal(t, "STAGE_ALREADY_LIVE", byStatus[http.StatusConflict].Code())
+	assert.Len(t, lifecycleAssignStages(t, id), 1)
+}
+
+func TestAssignWorkflowRoute_BodyThatIsNotAValidRequest_Returns400NamingTheField(t *testing.T) {
+	cases := []struct {
+		name  string
+		body  string
+		field string
+	}{
+		{name: "a workflow_id that is a JSON number", body: `{"workflow_id":5}`, field: "workflow_id"},
+		{name: "assignee_overrides given as an array", body: `{"workflow_id":"` + uuid.NewString() + `","assignee_overrides":[]}`, field: "assignee_overrides"},
+		{name: "invalid JSON", body: `{`},
+		{name: "an empty body", body: ``},
+		{name: "two JSON values", body: `{}{}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newLCHTTP(t)
+			id := e.accepted(t, "Culvert")
+			key := uuid.NewString()
+
+			got := e.api.do(e.admin, http.MethodPost, lifecycleAssignPath(id), tc.body, "Idempotency-Key", key)
+
+			got.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+			problems, _ := got.JSON(t)["validationErrors"].([]any)
+			require.NotEmpty(t, problems, "body: %s", got.Body)
+			first, _ := problems[0].(map[string]any)
+			assert.Equal(t, tc.field, first["field"])
+			assert.Equal(t, -1, lifecycleAssignKey(t, e.admin.TenantID, key), "nothing was claimed")
+		})
+	}
 }

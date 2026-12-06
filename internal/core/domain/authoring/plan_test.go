@@ -95,6 +95,8 @@ func TestResolveRefusals(t *testing.T) {
 		{"skeleton key with no skeleton", offer, `"other":{"entries":[]}`, nodes("prepare"), errcode.ProfileSkeletonInvalid},
 		{"owning department not an id", `{"key":"x","title":"X","owning_department":"ENG","eligibility":"generatable","regimes":["public"]}`, `"a":{}`,
 			nodes("prepare"), errcode.ProfileSkeletonInvalid},
+		{"contributing department not an id", `{"key":"x","title":"X","owning_department":"0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a10",
+			"contributing_departments":["FIN"],"eligibility":"generatable","regimes":["public"]}`, `"a":{}`, nodes("prepare"), errcode.ProfileSkeletonInvalid},
 		{"participation without its node", `{"key":"x","title":"X","owning_department":"0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a10","eligibility":"generatable",
 			"regimes":["public"],"ask_participation":true}`, `"a":{}`, nodes("prepare"), errcode.WorkflowBindingInvalid},
 	}
@@ -104,6 +106,10 @@ func TestResolveRefusals(t *testing.T) {
 			e, ok := errcode.As(err)
 			require.True(t, ok, "%v", err)
 			assert.Equal(t, c.code, e.Code)
+			if c.code == errcode.ProfileSkeletonInvalid {
+				assert.Equal(t, 422, e.Code.Status())
+				assert.NotEmpty(t, e.Extensions["deliverable_key"], "the answer names the Deliverable whose profile entry is invalid")
+			}
 		})
 	}
 }

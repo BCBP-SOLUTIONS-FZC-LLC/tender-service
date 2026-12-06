@@ -4,8 +4,13 @@ package postgres_test
 
 import (
 	"context"
+	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -15,9 +20,12 @@ import (
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
@@ -226,6 +234,435 @@ func TestTenderMovesReturnEveryStoreAndPeerFailure(t *testing.T) {
 				}
 				return failureScenario{writes: tenderWrites(t, tender), run: func() error { return c.run(svc, id, tender) }}
 			}, nil, nil)
+		})
+	}
+}
+
+func lifecycleInsertClient(t *testing.T, tenant, tender uuid.UUID) {
+	t.Helper()
+	client := uuid.New()
+	_, err := admin(t).Exec(context.Background(),
+		`INSERT INTO client_copy (id, tenant_id, name, kind, source_version, restore_epoch) VALUES ($1, $2, 'Ministry of Works', 'owner', 1, 0)`, client, tenant)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET client_id = $2 WHERE id = $1`, tender, client)
+	require.NoError(t, err)
+}
+
+func TestResume_FailureInsideOrAfterTheMove_ReturnsTheErrorAndKeepsWhatCommitted(t *testing.T) {
+	cases := []struct {
+		name      string
+		target    string
+		client    bool
+		committed bool
+	}{
+		{name: "evidence append fails", target: "Evidence.Append#1"},
+		{name: "outbox enqueue fails", target: "Outbox.Enqueue#1"},
+		{name: "stage posture update fails", target: "Store.SetStagesWanted#1"},
+		{name: "detail read after commit fails", target: "Store.Get#2", committed: true},
+		{name: "client read after commit fails", target: "Store.Client#1", client: true, committed: true},
+		{name: "pending call count after commit fails", target: "Store.PendingEngineCalls#1", committed: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFaults()
+			f.target = c.target
+			svc := tenderServiceWith(t, f)
+			id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+			tender := movedTender(t, svc, id, "assessing", "on_hold")
+			if c.client {
+				lifecycleInsertClient(t, id.TenantID, tender)
+			}
+			writes := tenderWrites(t, tender)
+			before := writes()
+
+			f.armed = true
+			_, _, err := svc.Resume(asTenant(id.TenantID), id, &write.Key{Value: "resume", Fingerprint: "r"}, tender, "client is back")
+			require.ErrorIs(t, err, errInjected)
+
+			var state string
+			var held *string
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text, held_from_state::text FROM tender WHERE id = $1`, tender).Scan(&state, &held))
+			if c.committed {
+				assert.Equal(t, "assessing", state, "the Tender is resumed although the answer failed")
+				assert.Nil(t, held)
+				assert.Equal(t, before+2, writes(), "the TenderMoved entry and the TenderResumed event committed")
+				return
+			}
+			assert.Equal(t, "on_hold", state, "the move rolled back with the failed write")
+			require.NotNil(t, held)
+			assert.Equal(t, "assessing", *held)
+			assert.Equal(t, before, writes(), "no entry or event stays from the failed move")
+		})
+	}
+}
+
+// lifecycleStaleLock answers the Tender lock as held while its row is not, as a read of the lock taken before another
+// writer moved the row would. The row lock keeps that from happening for real.
+type lifecycleStaleLock struct{ portlc.Store }
+
+func (s lifecycleStaleLock) GetForUpdate(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle.Tender, error) {
+	t, err := s.Store.GetForUpdate(ctx, tenantID, tenderID)
+	held := lifecycle.StateAssessing
+	t.State, t.HeldFromState = lifecycle.StateOnHold, &held
+	return t, err
+}
+
+func TestResume_GuardedUpdateFindsTheTenderNoLongerHeld_ReturnsStateChanged(t *testing.T) {
+	pool := tenantPool(t, postgres.RoleApp)
+	ctrl := gomock.NewController(t)
+	crypto := mocks.NewMockEncrypter(ctrl)
+	crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("vault:v1:test", nil).AnyTimes()
+	store := lifecycleStaleLock{pglc.NewStore(pool)}
+	access := svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), mocks.NewMockGrants(ctrl), store)
+	writes := write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore())
+	svc := svclc.NewTenders(access, store, pgevidence.NewLog(), postgres.NewOutbox(), writes, crypto)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	tender := movedTender(t, svc, id, "assessing")
+	count := tenderWrites(t, tender)
+	before := count()
+
+	_, _, err := svc.Resume(asTenant(id.TenantID), id, &write.Key{Value: "resume", Fingerprint: "r"}, tender, "client is back")
+	require.ErrorIs(t, err, lifecycle.ErrStateChanged)
+
+	var state string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM tender WHERE id = $1`, tender).Scan(&state))
+	assert.Equal(t, "assessing", state, "the guarded update moved nothing")
+	assert.Equal(t, before, count())
+}
+
+func TestResume_EventAndEntry_CarryOnlyTheOptionalFactsTheTenderHolds(t *testing.T) {
+	optional := []string{"sector", "region", "estimated_value", "estimated_value_currency", "bd_owner_user_id", "client_id", "submission_deadline", "terminal_at"}
+	cases := []struct {
+		name string
+		set  bool
+		want map[string]bool
+	}{
+		{name: "no optional fact is set"},
+		{name: "some optional facts are set", set: true, want: map[string]bool{"sector": true, "region": true, "bd_owner_user_id": true, "client_id": true, "submission_deadline": true}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			svc := tenderService(t)
+			id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+			tender := movedTender(t, svc, id, "assessing", "on_hold")
+			if c.set {
+				lifecycleInsertClient(t, id.TenantID, tender)
+				_, err := admin(t).Exec(context.Background(), `UPDATE tender SET sector = 'energy', region = 'gulf', bd_owner_user_id = $2,
+					submission_deadline = '2027-01-31T00:00:00Z' WHERE id = $1`, tender, uuid.New())
+				require.NoError(t, err)
+			}
+			_, _, err := svc.Resume(asTenant(id.TenantID), id, &write.Key{Value: "resume", Fingerprint: "r"}, tender, "client is back")
+			require.NoError(t, err)
+
+			var event, entry []string
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT ARRAY(SELECT jsonb_object_keys(payload::jsonb -> 'data'))
+				FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderResumed'`, tender.String()).Scan(&event))
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT ARRAY(SELECT jsonb_object_keys(payload))
+				FROM evidence_log WHERE chain_key = $1 AND entry_type = 'TenderMoved'`, tender).Scan(&entry))
+			for _, k := range optional {
+				if c.want[k] {
+					assert.Contains(t, event, k)
+				} else {
+					assert.NotContains(t, event, k)
+				}
+			}
+			assert.ElementsMatch(t, []string{"tender_id", "from_state", "to_state", "cause", "text_sha256"}, entry, "the entry holds no Tender facts")
+		})
+	}
+}
+
+// lifecycleMoveService builds the Tender service over real stores, with the store and the key store wrapped when asked
+// and the closed-Tender hooks given. Its pool holds enough connections for two requests that are in a transaction at once.
+func lifecycleMoveService(t *testing.T, wrapStore func(portlc.Store) portlc.Store, wrapKeys func(port.IdempotencyStore) port.IdempotencyStore,
+	hooks ...svclc.ClosedHook,
+) *svclc.Tenders {
+	t.Helper()
+	pool, err := pgcommon.NewPool(context.Background(), pgcommon.Config{
+		DSN: roleDSN(postgres.RoleApp, "tender"), PoolName: "test", MaxConns: 6, GUCProvider: pgcommon.GUCSetFromContext, PGBouncerMode: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	ctrl := gomock.NewController(t)
+	crypto := mocks.NewMockEncrypter(ctrl)
+	crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("vault:v1:test", nil).AnyTimes()
+	var store portlc.Store = pglc.NewStore(pool)
+	if wrapStore != nil {
+		store = wrapStore(store)
+	}
+	var keys port.IdempotencyStore = pgidem.NewStore()
+	if wrapKeys != nil {
+		keys = wrapKeys(keys)
+	}
+	access := svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), mocks.NewMockGrants(ctrl), store)
+	writes := write.NewRunner(postgres.NewTransactor(pool), keys)
+	return svclc.NewTenders(access, store, pgevidence.NewLog(), postgres.NewOutbox(), writes, crypto, hooks...)
+}
+
+// lifecycleHeld stops the first request that reaches it after the test armed it, inside its transaction, until it is
+// opened: the interleaving of two requests on one Tender is driven, not hoped for (LLD §10.2).
+type lifecycleHeld struct {
+	entered chan struct{}
+	release chan struct{}
+	armed   atomic.Bool
+	first   sync.Once
+	open    sync.Once
+}
+
+func newLifecycleHeld(t *testing.T) *lifecycleHeld {
+	h := &lifecycleHeld{entered: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(h.opened)
+	return h
+}
+
+func (h *lifecycleHeld) opened() { h.open.Do(func() { close(h.release) }) }
+
+func (h *lifecycleHeld) hold(ctx context.Context) {
+	if !h.armed.Load() {
+		return
+	}
+	held := false
+	h.first.Do(func() { held = true })
+	if !held {
+		return
+	}
+	close(h.entered)
+	select {
+	case <-h.release:
+	case <-ctx.Done():
+	case <-time.After(30 * time.Second):
+	}
+}
+
+// lifecycleHeldStore holds the first request after it has locked its Tender row.
+type lifecycleHeldStore struct {
+	portlc.Store
+	held *lifecycleHeld
+}
+
+func (s lifecycleHeldStore) GetForUpdate(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.Tender, error) {
+	t, err := s.Store.GetForUpdate(ctx, tenantID, id)
+	if err == nil {
+		s.held.hold(ctx)
+	}
+	return t, err
+}
+
+// lifecycleHeldKeys holds the first request after it has inserted its key row.
+type lifecycleHeldKeys struct {
+	port.IdempotencyStore
+	held *lifecycleHeld
+}
+
+func (k lifecycleHeldKeys) Claim(ctx context.Context, tenantID uuid.UUID, key, fingerprint string, lease *time.Time) (*idempotency.Record, error) {
+	rec, err := k.IdempotencyStore.Claim(ctx, tenantID, key, fingerprint, lease)
+	if err == nil && rec == nil {
+		k.held.hold(ctx)
+	}
+	return rec, err
+}
+
+type lifecycleMoveOutcome struct {
+	res      svclc.MoveResult
+	replayed bool
+	err      error
+}
+
+func lifecycleStartWithdrawal(svc *svclc.Tenders, id identity.Identity, tender uuid.UUID, key string) <-chan lifecycleMoveOutcome {
+	out := make(chan lifecycleMoveOutcome, 1)
+	go func() {
+		res, replayed, err := svc.CounterpartyWithdrawal(asTenant(id.TenantID), id, &write.Key{Value: key, Fingerprint: "withdraw"}, tender,
+			svclc.Withdrawal{Party: "Client", Reason: "budget cut"})
+		out <- lifecycleMoveOutcome{res, replayed, err}
+	}()
+	return out
+}
+
+func lifecycleAwaitMove(t *testing.T, out <-chan lifecycleMoveOutcome, who string) lifecycleMoveOutcome {
+	t.Helper()
+	select {
+	case o := <-out:
+		return o
+	case <-time.After(30 * time.Second):
+		t.Fatalf("the %s request did not finish", who)
+		return lifecycleMoveOutcome{}
+	}
+}
+
+func lifecycleAwaitHeld(t *testing.T, held *lifecycleHeld) {
+	t.Helper()
+	select {
+	case <-held.entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first request did not reach the held call")
+	}
+}
+
+// lifecycleAwaitLockWait waits until a statement matching the pattern is blocked on a lock another connection holds.
+func lifecycleAwaitLockWait(t *testing.T, pattern, why string) {
+	t.Helper()
+	watcher := admin(t)
+	require.Eventually(t, func() bool {
+		var waiting int
+		err := watcher.QueryRow(context.Background(), `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()
+			AND wait_event_type = 'Lock' AND query LIKE $1`, pattern).Scan(&waiting)
+		return err == nil && waiting >= 1
+	}, 30*time.Second, 5*time.Millisecond, why)
+}
+
+// lifecycleWithdrawalWrites counts the TenderMoved entries of the withdrawal and the TenderWithdrawn events of one Tender.
+func lifecycleWithdrawalWrites(t *testing.T, tender uuid.UUID) (entries, events int) {
+	t.Helper()
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM evidence_log
+		WHERE chain_key = $1 AND entry_type = 'TenderMoved' AND payload->>'cause' = 'counterparty_withdrawal'`, tender).Scan(&entries))
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM outbox_events
+		WHERE ordering_key = $1::text AND event_type = 'TenderWithdrawn'`, tender).Scan(&events))
+	return entries, events
+}
+
+func lifecycleTenderAdmin() identity.Identity {
+	return identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+}
+
+func TestCounterpartyWithdrawal_TwoKeysAtOnce_OneMovesAndTheOtherIsTenderClosed(t *testing.T) {
+	held := newLifecycleHeld(t)
+	svc := lifecycleMoveService(t, func(s portlc.Store) portlc.Store { return lifecycleHeldStore{Store: s, held: held} }, nil)
+	id := lifecycleTenderAdmin()
+	tender := movedTender(t, svc, id, "assessing")
+	insertStage(t, id.TenantID, tender, "bid_preparation", true)
+
+	held.armed.Store(true)
+	first := lifecycleStartWithdrawal(svc, id, tender, "first")
+	lifecycleAwaitHeld(t, held)
+	second := lifecycleStartWithdrawal(svc, id, tender, "second")
+	lifecycleAwaitLockWait(t, "%FROM tender WHERE%FOR UPDATE%", "the second request waits on the first one's row lock (§10.2)")
+	held.opened()
+
+	won, refused := lifecycleAwaitMove(t, first, "first"), lifecycleAwaitMove(t, second, "second")
+	require.NoError(t, won.err)
+	assert.Equal(t, lifecycle.StateWithdrawn, won.res.State)
+	e, ok := errcode.As(refused.err)
+	require.True(t, ok, "%v", refused.err)
+	assert.Equal(t, errcode.TenderClosed, e.Code, "the second request re-reads the withdrawn state under the lock")
+	entries, events := lifecycleWithdrawalWrites(t, tender)
+	assert.Equal(t, 1, entries)
+	assert.Equal(t, 1, events)
+}
+
+func TestCounterpartyWithdrawal_SameKeyAtOnce_BothAnswerOneMove(t *testing.T) {
+	held := newLifecycleHeld(t)
+	svc := lifecycleMoveService(t, nil, func(k port.IdempotencyStore) port.IdempotencyStore {
+		return lifecycleHeldKeys{IdempotencyStore: k, held: held}
+	})
+	id := lifecycleTenderAdmin()
+	tender := movedTender(t, svc, id, "assessing")
+	insertStage(t, id.TenantID, tender, "bid_preparation", true)
+
+	held.armed.Store(true)
+	first := lifecycleStartWithdrawal(svc, id, tender, "same")
+	lifecycleAwaitHeld(t, held)
+	second := lifecycleStartWithdrawal(svc, id, tender, "same")
+	lifecycleAwaitLockWait(t, "%INSERT INTO idempotency_key%", "the second request waits on the first one's key row (§10.3 rule 4)")
+	held.opened()
+
+	won, again := lifecycleAwaitMove(t, first, "first"), lifecycleAwaitMove(t, second, "second")
+	require.NoError(t, won.err)
+	require.NoError(t, again.err, "the second request is not answered IDEMPOTENCY_KEY_IN_FLIGHT")
+	assert.False(t, won.replayed)
+	assert.True(t, again.replayed)
+	assert.Equal(t, lifecycle.StateWithdrawn, won.res.State)
+	assert.Equal(t, won.res.ID, again.res.ID)
+	assert.Equal(t, lifecycle.StateWithdrawn, again.res.State)
+	entries, events := lifecycleWithdrawalWrites(t, tender)
+	assert.Equal(t, 1, entries)
+	assert.Equal(t, 1, events)
+}
+
+// lifecycleWithdrawalHook records the state it saw and whether it ran in the closing transaction. As a StageDeliverables it
+// also stands in for the deliverables module.
+type lifecycleWithdrawalHook struct {
+	name string
+	seen *[]string
+	err  error
+}
+
+func (h lifecycleWithdrawalHook) OnTenderClosed(ctx context.Context, t lifecycle.Tender) error {
+	_, inTx := postgres.TxFrom(ctx)
+	*h.seen = append(*h.seen, fmt.Sprintf("%s in_tx=%t state=%s", h.name, inTx, t.State))
+	return h.err
+}
+
+func (h lifecycleWithdrawalHook) Created(context.Context, portauth.StageStart) error { return nil }
+func (h lifecycleWithdrawalHook) Ended(context.Context, portauth.StageEnd) error     { return nil }
+
+func TestCounterpartyWithdrawal_ClosedHooks_RunInOrderInsideTheClosingTransaction(t *testing.T) {
+	var seen []string
+	svc := lifecycleMoveService(t, nil, nil, lifecycleWithdrawalHook{name: "constructor", seen: &seen}).
+		WithDecisions(lifecycleWithdrawalHook{name: "decisions", seen: &seen}).
+		WithDeliverables(lifecycleWithdrawalHook{name: "deliverables", seen: &seen})
+	id := lifecycleTenderAdmin()
+	tender := movedTender(t, svc, id, "assessing")
+	insertStage(t, id.TenantID, tender, "bid_preparation", true)
+
+	res, _, err := svc.CounterpartyWithdrawal(asTenant(id.TenantID), id, &write.Key{Value: "w", Fingerprint: "w"}, tender, svclc.Withdrawal{Party: "Client", Reason: "budget cut"})
+	require.NoError(t, err)
+	assert.Equal(t, lifecycle.StateWithdrawn, res.State)
+	assert.Equal(t, []string{
+		"decisions in_tx=true state=withdrawn",
+		"constructor in_tx=true state=withdrawn",
+		"deliverables in_tx=true state=withdrawn",
+	}, seen, "sealing decisions first, then the constructor's hooks, then the deliverables module (§7.1.13 step 5)")
+}
+
+func TestCounterpartyWithdrawal_ClosedHookFails_RollsBackTheWholeMove(t *testing.T) {
+	var seen []string
+	svc := lifecycleMoveService(t, nil, nil).WithDecisions(lifecycleWithdrawalHook{name: "decisions", seen: &seen, err: errInjected})
+	id := lifecycleTenderAdmin()
+	tender := movedTender(t, svc, id, "assessing")
+	stage := insertStage(t, id.TenantID, tender, "bid_preparation", true)
+	writes := tenderWrites(t, tender)
+	before := writes()
+
+	_, _, err := svc.CounterpartyWithdrawal(asTenant(id.TenantID), id, &write.Key{Value: "w", Fingerprint: "w"}, tender, svclc.Withdrawal{Party: "Client", Reason: "budget cut"})
+	require.ErrorIs(t, err, errInjected)
+	require.Len(t, seen, 1, "the hook ran, after the move and the Stage moves it then undid")
+
+	var state, stageState string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM tender WHERE id = $1`, tender).Scan(&state))
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM stage WHERE id = $1`, stage).Scan(&stageState))
+	assert.Equal(t, "assessing", state)
+	assert.NotEqual(t, "cancelled", stageState)
+	assert.Equal(t, before, writes(), "no entry and no event were kept")
+	var keys int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = 'w'`, id.TenantID).Scan(&keys))
+	assert.Zero(t, keys, "the key row went with the transaction, so a retry can run")
+}
+
+func TestCounterpartyWithdrawal_ClosedTender_ReturnsTenderClosedAndKeepsNothing(t *testing.T) {
+	cases := []struct {
+		name   string
+		states []string
+	}{
+		{name: "lost", states: []string{"assessing", "active", "submitted", "lost"}},
+		{name: "lapsed", states: []string{"assessing", "lapsed"}},
+		{name: "declined", states: []string{"assessing", "declined"}},
+		{name: "withdrawn", states: []string{"assessing", "withdrawn"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := lifecycleMoveService(t, nil, nil)
+			id := lifecycleTenderAdmin()
+			tender := movedTender(t, svc, id, tc.states...)
+			writes := tenderWrites(t, tender)
+			before := writes()
+
+			_, _, err := svc.CounterpartyWithdrawal(asTenant(id.TenantID), id, &write.Key{Value: "w", Fingerprint: "w"}, tender, svclc.Withdrawal{Party: "Client", Reason: "budget cut"})
+			e, ok := errcode.As(err)
+			require.True(t, ok, "%v", err)
+			assert.Equal(t, errcode.TenderClosed, e.Code)
+			assert.Equal(t, before, writes(), "no entry and no event")
+			var keys int
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = 'w'`, id.TenantID).Scan(&keys))
+			assert.Zero(t, keys, "the refusal rolled the key row back")
 		})
 	}
 }

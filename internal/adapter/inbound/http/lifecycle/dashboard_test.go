@@ -2,11 +2,13 @@ package lifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/google/uuid"
@@ -15,7 +17,9 @@ import (
 	"go.uber.org/mock/gomock"
 
 	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
@@ -56,4 +60,72 @@ func TestBatchRouteAnswersAStoreFailureAsAServerError(t *testing.T) {
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
+}
+
+func lifecycleBatchGet(t *testing.T, dash *svclc.Dashboard, query string) *httptest.ResponseRecorder {
+	t.Helper()
+	router, err := web.NewRouter(web.Config{
+		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+		AppEnv: "test", DeployedPhase: 1, DB: web.PingFunc(func(context.Context) error { return nil }),
+		Routes: Routes(Services{Dashboard: dash}),
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenders:batch?ids="+query, nil)
+	req.Header.Set("x-tenant-id", uuid.NewString())
+	req.Header.Set("x-user-id", uuid.NewString())
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	return w
+}
+
+func TestBatchRoute_OnlyMalformedIDs_AnswersAnEmptyPage(t *testing.T) {
+	cases := []struct {
+		name string
+		ids  string
+	}{
+		{name: "a word", ids: "foo"},
+		{name: "only separators", ids: ","},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			store, cache := lifecyclemocks.NewMockStore(ctrl), mocks.NewMockCache(ctrl)
+			cache.EXPECT().HashGet(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[string][]byte{}).AnyTimes()
+			cache.EXPECT().GetMany(gomock.Any(), gomock.Any()).Return(map[string][]byte{}).AnyTimes()
+			cache.EXPECT().HashSet(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
+			dash := svclc.NewDashboard(svclc.NewAccess(nil, nil, store), store, nil, cache)
+
+			w := lifecycleBatchGet(t, dash, tc.ids)
+
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			var body struct {
+				Items []any  `json:"items"`
+				AsOf  string `json:"as_of"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			assert.NotNil(t, body.Items)
+			assert.Empty(t, body.Items)
+			_, err := time.Parse(time.RFC3339Nano, body.AsOf)
+			assert.NoError(t, err, "as_of is the request time")
+		})
+	}
+}
+
+func TestBatchRoute_DepartmentCatalogueDown_Returns503(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store, engine, cache := lifecyclemocks.NewMockStore(ctrl), lifecyclemocks.NewMockWorkflowEngine(ctrl), mocks.NewMockCache(ctrl)
+	depts := mocks.NewMockSystemDepartments(ctrl)
+	cache.EXPECT().HashGet(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[string][]byte{})
+	cache.EXPECT().GetMany(gomock.Any(), gomock.Any()).Return(map[string][]byte{})
+	store.EXPECT().TendersByIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return([]lifecycle.Tender{{ID: uuid.New(), State: lifecycle.StateActive}}, nil)
+	engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return(nil, true, nil)
+	depts.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(access.SystemDepartments{}, errcode.New(errcode.DepartmentsUnavailable, ""))
+	dash := svclc.NewDashboard(svclc.NewAccess(depts, mocks.NewMockGrants(ctrl), store), store, engine, cache)
+
+	w := lifecycleBatchGet(t, dash, uuid.NewString())
+
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+	var problem map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem))
+	assert.Equal(t, "DEPARTMENTS_UNAVAILABLE", problem["errorCode"])
 }

@@ -127,6 +127,44 @@ func TestLifecycleStoreListAppliesStanding(t *testing.T) {
 	assert.Empty(t, live[ordinary])
 }
 
+func TestLifecycleStoreList_TitleSearchWithLikeWildcards_MatchesThemLiterally(t *testing.T) {
+	pool := tenantPool(t, postgres.RoleApp)
+	store := pglc.NewStore(pool)
+	tenant := uuid.New()
+	ctx := asTenant(tenant)
+	titles := []string{"100% sure", "1000 sure", "a_b", "axb", `c:\dir`, `c:xdir`, "Plain Title"}
+	base := time.Now().Add(-time.Hour)
+	for i, title := range titles {
+		_, err := store.Insert(ctx, uuid.New(), tenant, lifecycle.NewTender{Title: title}, base.Add(time.Duration(i)*time.Minute))
+		require.NoError(t, err)
+	}
+
+	cases := []struct {
+		name string
+		q    string
+		want []string
+	}{
+		{name: "a percent sign is not a wildcard", q: "100%", want: []string{"100% sure"}},
+		{name: "an underscore is not a single-character wildcard", q: "a_b", want: []string{"a_b"}},
+		{name: "a backslash is not an escape", q: `c:\d`, want: []string{`c:\dir`}},
+		{name: "two percent signs match nothing", q: "%%", want: nil},
+		{name: "a lone percent sign matches only the title holding one", q: "%", want: []string{"100% sure"}},
+		{name: "the search ignores case", q: "A_B", want: []string{"a_b"}},
+		{name: "the search matches a substring", q: "ain tit", want: []string{"Plain Title"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, err := store.List(ctx, portlc.ListFilter{TenantID: tenant, BroadStanding: true, Limit: 20, TitleContains: &tc.q})
+			require.NoError(t, err)
+			var got []string
+			for _, r := range rows {
+				got = append(got, r.Title)
+			}
+			assert.ElementsMatch(t, tc.want, got)
+		})
+	}
+}
+
 func TestTenderExistsAndRepublishReads(t *testing.T) {
 	tenant, tender := acceptedTender(t)
 	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
