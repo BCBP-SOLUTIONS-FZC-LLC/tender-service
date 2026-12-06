@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -59,6 +60,31 @@ func TestHealthzChecksNoDependency(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code)
 }
 
+func TestHealthzHead_ApiRouter_ReturnsOKWithNoBody(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		db   Pinger
+		want int
+	}{
+		{name: "database down does not matter", db: downPing(), want: http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(newTestRouter(t, tc.db, Routes{}, nil))
+			defer srv.Close()
+			resp, err := srv.Client().Head(srv.URL + "/healthz")
+			require.NoError(t, err)
+			defer func() { _ = resp.Body.Close() }()
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, resp.StatusCode)
+			assert.Empty(t, body, "a HEAD response carries no body")
+		})
+	}
+}
+
 func TestReadyzGatesOnDatabaseOnly(t *testing.T) {
 	r := newTestRouter(t, okPing(), Routes{}, nil)
 	w := serve(r, http.MethodGet, "/readyz")
@@ -95,6 +121,32 @@ func TestReadyzTimesOutSlowDatabase(t *testing.T) {
 	assert.Equal(t, http.StatusServiceUnavailable, serve(r, http.MethodGet, "/readyz").Code)
 	assert.Positive(t, budget, "the database ping runs under a deadline")
 	assert.LessOrEqual(t, budget, readyTimeout, "the deadline is the readiness timeout, not the request deadline")
+}
+
+func TestReadyzHead_DatabaseState_ReturnsStatusWithNoBody(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		db   Pinger
+		want int
+	}{
+		{name: "database ok", db: okPing(), want: http.StatusOK},
+		{name: "database down", db: downPing(), want: http.StatusServiceUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(newTestRouter(t, tc.db, Routes{}, nil))
+			defer srv.Close()
+			resp, err := srv.Client().Head(srv.URL + "/readyz")
+			require.NoError(t, err)
+			defer func() { _ = resp.Body.Close() }()
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, resp.StatusCode)
+			assert.Empty(t, body, "a HEAD response carries no body")
+		})
+	}
 }
 
 func TestRestoreHoldRefusesEveryRouteButTheProbes(t *testing.T) {
@@ -157,6 +209,23 @@ func TestWorkerRouterChecksLoopHeartbeats(t *testing.T) {
 func TestMetricsHandler(t *testing.T) {
 	_ = newTestRouter(t, okPing(), Routes{}, nil)
 	assert.Equal(t, http.StatusOK, serve(MetricsHandler(), http.MethodGet, "/metrics").Code)
+}
+
+func TestNewRouter_MetricsPath_Returns404(t *testing.T) {
+	cases := []struct {
+		name   string
+		router http.Handler
+		path   string
+		want   int
+	}{
+		{name: "api router has no metrics route", router: newTestRouter(t, okPing(), Routes{}, nil), path: "/metrics", want: http.StatusNotFound},
+		{name: "metrics listener serves only metrics", router: MetricsHandler(), path: "/healthz", want: http.StatusNotFound},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, serve(tc.router, http.MethodGet, tc.path).Code)
+		})
+	}
 }
 
 type beat struct {
