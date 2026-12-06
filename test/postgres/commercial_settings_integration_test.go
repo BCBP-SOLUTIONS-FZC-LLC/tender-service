@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -197,6 +198,42 @@ func TestTenantSettingsUpdate(t *testing.T) {
 	assert.Len(t, e.changes(t), 6)
 }
 
+func TestTenantSettingsUpdate_TwoWritesAtTheSameVersionAnswerOneConflict(t *testing.T) {
+	e := newSettingsEnv(t)
+	_, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	days := []int{60, 61}
+	got := make([]commercial.Settings, len(days))
+	errs := make([]error, len(days))
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, d := range days {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			got[i], errs[i] = e.svc.Update(e.ctx, e.tenantAdmin, 1, commercial.SettingsPatch{WonReviewDays: &d})
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	winner, loser := 0, 1
+	if errs[0] != nil {
+		winner, loser = 1, 0
+	}
+	require.NoError(t, errs[winner], "one write wins")
+	codeIs(t, "OPTIMISTIC_LOCK_CONFLICT", errs[loser], "the other is refused (§7.6.14 step 3)")
+	assert.EqualValues(t, 2, got[winner].RecordVersion)
+	assert.Equal(t, days[winner], got[winner].WonReviewDays)
+	stored, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, stored.RecordVersion, "the version moved once")
+	assert.Equal(t, days[winner], stored.WonReviewDays, "the refused write left no trace")
+	assert.Len(t, e.changes(t), 1, "one entry, for the write that won")
+}
+
 func TestApprovalLimitsRead(t *testing.T) {
 	e := newSettingsEnv(t)
 	got, err := e.svc.Limits(e.ctx, e.tenantAdmin)
@@ -220,6 +257,44 @@ func TestApprovalLimitsRead(t *testing.T) {
 		_, err = e.svc.Limits(e.ctx, id)
 		codeIs(t, "ROLE_INSUFFICIENT", err, name)
 	}
+}
+
+func TestApprovalLimitsReplacement_TwoWritesAtTheSameVersionAnswerOneConflict(t *testing.T) {
+	e := newSettingsEnv(t)
+	_, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	lists := [][]commercial.ApprovalLimit{
+		{{DecisionKind: "bid", MinValue: new("100"), ApproverRole: new("cfo")}},
+		{{DecisionKind: "price", MinValue: new("200"), ApproverRole: new("board")}},
+	}
+	got := make([]commercial.Settings, len(lists))
+	errs := make([]error, len(lists))
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, l := range lists {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			got[i], errs[i] = e.svc.PutLimits(e.ctx, e.tenantAdmin, 1, l)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	winner, loser := 0, 1
+	if errs[0] != nil {
+		winner, loser = 1, 0
+	}
+	require.NoError(t, errs[winner], "one write wins")
+	codeIs(t, "OPTIMISTIC_LOCK_CONFLICT", errs[loser], "the other is refused (§7.6.14 step 3)")
+	assert.EqualValues(t, 2, got[winner].RecordVersion)
+	stored, err := e.svc.Limits(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, stored.RecordVersion, "the version moved once")
+	assert.Equal(t, lists[winner], stored.ApprovalLimits, "the refused list left no trace")
+	assert.Len(t, e.changes(t), 1, "one entry, for the write that won")
 }
 
 func TestApprovalLimitsReplacement(t *testing.T) {
@@ -374,4 +449,79 @@ func TestContractPositionsReplacement(t *testing.T) {
 		codeIs(t, "CONTRACT_POSITION_INVALID", err, name)
 	}
 	assert.Len(t, e.changes(t), 3, "a refusal changes nothing")
+}
+
+func TestContractPositionsReplacement_FirstWriteCreatesTheRow(t *testing.T) {
+	e := newSettingsEnv(t)
+	rows := func() int {
+		var n int
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM tenant_settings WHERE tenant_id = $1`, e.tenant).Scan(&n))
+		return n
+	}
+	require.Zero(t, rows(), "the tenant has no settings row before its first call")
+	list := []commercial.ContractPosition{{FieldKey: "liability_cap", Direction: commercial.DirectionAtMost, AcceptedBound: 100}}
+
+	got, err := e.svc.PutPositions(e.ctx, e.tenantAdmin, 1, list)
+	require.NoError(t, err, "the default row's version is the one the first write names (§7.6.14 step 1)")
+	assert.Equal(t, list, got.ContractPositions)
+	assert.EqualValues(t, 2, got.RecordVersion)
+	assert.Equal(t, 1, rows(), "the write created the tenant's row")
+}
+
+func TestContractPositionsReplacement_TwoWritesAtTheSameVersionAnswerOneConflict(t *testing.T) {
+	e := newSettingsEnv(t)
+	_, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	lists := [][]commercial.ContractPosition{
+		{{FieldKey: "liability_cap", Direction: commercial.DirectionAtMost, AcceptedBound: 100}},
+		{{FieldKey: "payment_terms", Direction: commercial.DirectionAtLeast, AcceptedBound: 30}},
+	}
+	got := make([]commercial.Settings, len(lists))
+	errs := make([]error, len(lists))
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, l := range lists {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			got[i], errs[i] = e.svc.PutPositions(e.ctx, e.tenantAdmin, 1, l)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	winner, loser := 0, 1
+	if errs[0] != nil {
+		winner, loser = 1, 0
+	}
+	require.NoError(t, errs[winner], "one write wins")
+	codeIs(t, "OPTIMISTIC_LOCK_CONFLICT", errs[loser], "the other is refused (§7.6.14 step 3)")
+	assert.EqualValues(t, 2, got[winner].RecordVersion)
+	stored, err := e.svc.Positions(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, stored.RecordVersion, "the version moved once")
+	assert.Equal(t, lists[winner], stored.ContractPositions, "the refused list left no trace")
+	assert.Len(t, e.changes(t), 1, "one entry, for the write that won")
+}
+
+func TestContractPositionsReplacement_LeavesAnotherTenantsRowAlone(t *testing.T) {
+	a, b := newSettingsEnv(t), newSettingsEnv(t)
+	theirs := []commercial.ContractPosition{{FieldKey: "payment_terms", Direction: commercial.DirectionAtLeast, AcceptedBound: 30}}
+	_, err := b.svc.Get(b.ctx, b.tenantAdmin)
+	require.NoError(t, err)
+	_, err = b.svc.PutPositions(b.ctx, b.tenantAdmin, 1, theirs)
+	require.NoError(t, err)
+
+	got, err := a.svc.PutPositions(a.ctx, a.tenantAdmin, 1, []commercial.ContractPosition{{FieldKey: "liability_cap", Direction: commercial.DirectionAtMost, AcceptedBound: 100}})
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, got.RecordVersion)
+
+	after, err := b.svc.Positions(b.ctx, b.tenantAdmin)
+	require.NoError(t, err)
+	assert.Equal(t, theirs, after.ContractPositions, "tenant B's positions are as tenant B left them")
+	assert.EqualValues(t, 2, after.RecordVersion, "tenant B's version moved only for tenant B's own write")
+	assert.Len(t, b.changes(t), 1, "tenant A's write appended nothing to tenant B's chain")
+	assert.Len(t, a.changes(t), 1)
 }

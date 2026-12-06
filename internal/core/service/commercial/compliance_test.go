@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -110,6 +111,25 @@ func TestComplianceListFailures(t *testing.T) {
 		_, _, err := r.svc.List(context.Background(), r.id, r.tender, filter)
 		require.Error(t, err)
 	})
+}
+
+func TestComplianceList_ClosedTender_ListsItsItems(t *testing.T) {
+	states := []lifecycle.State{lifecycle.StateRejected, lifecycle.StateDeclined, lifecycle.StateContracted, lifecycle.StateLost,
+		lifecycle.StateLapsed, lifecycle.StateWithdrawn}
+	for _, state := range states {
+		t.Run(string(state), func(t *testing.T) {
+			require.True(t, state.Closed())
+			r := newComplianceRig(t)
+			r.loads(state)
+			r.store.EXPECT().List(gomock.Any(), r.id.TenantID, r.tender, gomock.Any()).Return([]commercial.Item{{ID: r.item, Protected: "ct"}}, nil)
+			r.crypto.EXPECT().Decrypt(gomock.Any(), r.id.TenantID, gomock.Any()).Return([][]byte{textJSON}, nil)
+			items, more, err := r.svc.List(context.Background(), r.id, r.tender, portcomm.ComplianceFilter{Limit: 10})
+			require.NoError(t, err)
+			assert.False(t, more)
+			require.Len(t, items, 1)
+			assert.Equal(t, "The bidder holds ISO 9001", items[0].Text.Requirement)
+		})
+	}
 }
 
 func TestComplianceGetOfAnItemWhoseTextCannotBeOpened(t *testing.T) {
@@ -281,6 +301,191 @@ func TestComplianceUpdateAndToggleStopAtTheFirstFailure(t *testing.T) {
 	})
 }
 
+func TestComplianceWithdrawRefusals(t *testing.T) {
+	down := errors.New("database down")
+	withdrawnAt := time.Unix(1700000000, 0).UTC()
+	lock := func(r *complianceRig) {
+		r.tenders.EXPECT().Lock(gomock.Any(), r.id.TenantID, r.tender).Return(lifecycle.Tender{ID: r.tender, State: lifecycle.StateActive}, nil)
+	}
+	locked := func(r *complianceRig, it commercial.Item) {
+		lock(r)
+		it.ID = r.item
+		r.store.EXPECT().GetForUpdate(gomock.Any(), r.id.TenantID, r.tender, r.item).Return(it, nil)
+	}
+	cases := []struct {
+		name    string
+		version int64
+		setup   func(r *complianceRig)
+		check   func(t *testing.T, err error)
+	}{
+		{"a record version of zero", 0, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(commercial.Item{RecordVersion: 1})
+		}, func(t *testing.T, err error) { assertCode(t, err, errcode.OptimisticLockConflict) }},
+		{"a negative record version", -1, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(commercial.Item{RecordVersion: 1})
+		}, func(t *testing.T, err error) { assertCode(t, err, errcode.OptimisticLockConflict) }},
+		{"a record version that differs from the stored one", 1, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(commercial.Item{RecordVersion: 4})
+		}, func(t *testing.T, err error) { assertCode(t, err, errcode.OptimisticLockConflict) }},
+		{"an item already withdrawn", 1, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(commercial.Item{RecordVersion: 1, WithdrawnAt: &withdrawnAt})
+		}, func(t *testing.T, err error) { assertCode(t, err, errcode.ComplianceItemStateInvalid) }},
+		{"a grant below edit level", 1, func(r *complianceRig) {
+			r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, gomock.Any(), gomock.Any()).Return(lifecycle.Tender{}, errcode.New(errcode.GrantLevelInsufficient, ""))
+		}, func(t *testing.T, err error) { assertCode(t, err, errcode.GrantLevelInsufficient) }},
+		{"a restricted Tender the caller has no grant on", 1, func(r *complianceRig) {
+			r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, gomock.Any(), gomock.Any()).Return(lifecycle.Tender{}, errcode.New(errcode.TenderNotFound, ""))
+		}, func(t *testing.T, err error) { assertCode(t, err, errcode.TenderNotFound) }},
+		{"a Tender that does not exist or is another tenant's", 1, func(r *complianceRig) {
+			r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, gomock.Any(), gomock.Any()).Return(lifecycle.Tender{}, errcode.New(errcode.TenderNotFound, ""))
+		}, func(t *testing.T, err error) { assertCode(t, err, errcode.TenderNotFound) }},
+		{"the Tender access load fails with a peer outage", 1, func(r *complianceRig) {
+			r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, gomock.Any(), gomock.Any()).Return(lifecycle.Tender{}, errcode.New(errcode.TenderUnavailable, ""))
+		}, func(t *testing.T, err error) { assertCode(t, err, errcode.TenderUnavailable) }},
+		{"a matrix item of a caller who is neither Tender Admin nor Tender/BD", 1, func(r *complianceRig) {
+			r.id.Roles = nil
+			r.loads(lifecycle.StateActive)
+			r.holds(commercial.Item{RecordVersion: 1})
+			r.tenders.EXPECT().RequireTenderBDOrAdmin(gomock.Any(), r.id).Return(errcode.New(errcode.RoleInsufficient, ""))
+		}, func(t *testing.T, err error) { assertCode(t, err, errcode.RoleInsufficient) }},
+		{"a contract-review item of a caller with Contracts level none", 1, func(r *complianceRig) {
+			r.id.Roles = nil
+			r.loads(lifecycle.StateActive)
+			r.holds(commercial.Item{FromContractReview: true, RecordVersion: 1})
+			r.tenders.EXPECT().ContractsLevel(gomock.Any(), r.id).Return(identity.LevelNone, nil)
+		}, func(t *testing.T, err error) { assertCode(t, err, errcode.RoleInsufficient) }},
+		{"the role lookup fails with a peer outage", 1, func(r *complianceRig) {
+			r.id.Roles = nil
+			r.loads(lifecycle.StateActive)
+			r.holds(commercial.Item{FromContractReview: true, RecordVersion: 1})
+			r.tenders.EXPECT().ContractsLevel(gomock.Any(), r.id).Return(identity.LevelNone, errcode.New(errcode.DepartmentsUnavailable, ""))
+		}, func(t *testing.T, err error) { assertCode(t, err, errcode.DepartmentsUnavailable) }},
+		{"an item id that does not exist on a visible Tender", 1, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.store.EXPECT().Get(gomock.Any(), r.id.TenantID, r.tender, r.item).Return(commercial.Item{}, commercial.ErrNotFound)
+		}, func(t *testing.T, err error) { assertCode(t, err, errcode.ComplianceItemNotFound) }},
+		{"an item of another Tender or tenant", 1, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.store.EXPECT().Get(gomock.Any(), r.id.TenantID, r.tender, r.item).Return(commercial.Item{ID: r.item, TenderID: uuid.New()}, commercial.ErrNotFound)
+		}, func(t *testing.T, err error) { assertCode(t, err, errcode.ComplianceItemNotFound) }},
+		{"the version changed after the pre-read", 1, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(commercial.Item{RecordVersion: 1})
+			locked(r, commercial.Item{RecordVersion: 2})
+		}, func(t *testing.T, err error) { assertCode(t, err, errcode.OptimisticLockConflict) }},
+		{"the item was withdrawn after the pre-read", 1, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(commercial.Item{RecordVersion: 1})
+			locked(r, commercial.Item{RecordVersion: 1, WithdrawnAt: &withdrawnAt})
+		}, func(t *testing.T, err error) { assertCode(t, err, errcode.ComplianceItemStateInvalid) }},
+		{"the update matches no row after the lock", 1, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(commercial.Item{RecordVersion: 1})
+			locked(r, commercial.Item{RecordVersion: 1})
+			r.store.EXPECT().Withdraw(gomock.Any(), r.id.TenantID, r.tender, r.item, int64(1), r.id.UserID, gomock.Any()).Return(commercial.ErrNotFound)
+		}, func(t *testing.T, err error) { assertCode(t, err, errcode.OptimisticLockConflict) }},
+		{"the update fails with a database error", 1, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(commercial.Item{RecordVersion: 1})
+			locked(r, commercial.Item{RecordVersion: 1})
+			r.store.EXPECT().Withdraw(gomock.Any(), r.id.TenantID, r.tender, r.item, int64(1), r.id.UserID, gomock.Any()).Return(down)
+		}, func(t *testing.T, err error) { assert.ErrorIs(t, err, down) }},
+		{"the evidence append fails", 1, func(r *complianceRig) {
+			log := mocks.NewMockEvidenceLog(gomock.NewController(t))
+			r.svc.d.Evidence = log
+			r.loads(lifecycle.StateAssessing)
+			r.holds(commercial.Item{FromContractReview: true, RecordVersion: 1})
+			locked(r, commercial.Item{RecordVersion: 1})
+			r.store.EXPECT().Withdraw(gomock.Any(), r.id.TenantID, r.tender, r.item, int64(1), r.id.UserID, gomock.Any()).Return(nil)
+			log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, down)
+		}, func(t *testing.T, err error) {
+			_, isProblem := errcode.As(err)
+			assert.ErrorIs(t, err, down)
+			assert.False(t, isProblem, "a store failure is not a catalogued refusal, so it answers INTERNAL_ERROR")
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newComplianceRig(t)
+			c.setup(r)
+			got, err := r.svc.Withdraw(context.Background(), r.id, r.tender, r.item, c.version)
+			c.check(t, err)
+			assert.Equal(t, commercial.Item{}, got, "no item is answered for a refused withdrawal")
+		})
+	}
+}
+
+func TestComplianceWithdrawSucceeds(t *testing.T) {
+	down := errors.New("risk computation down")
+	cases := []struct {
+		name         string
+		state        lifecycle.State
+		item         commercial.Item
+		contracts    bool
+		recompute    bool
+		recomputeErr error
+	}{
+		{name: "a contract-review item of a non-admin caller above Contracts level none", state: lifecycle.StateActive,
+			item: commercial.Item{FromContractReview: true, RecordVersion: 1}, contracts: true},
+		{name: "a deviation of an assessed Tender requests a recompute", state: lifecycle.StateAssessing,
+			item: commercial.Item{Statement: commercial.StatementDeviates, RecordVersion: 1}, recompute: true},
+		{name: "a non-deviation of an assessed Tender requests no recompute", state: lifecycle.StateAssessing,
+			item: commercial.Item{Statement: commercial.StatementComplies, RecordVersion: 1}},
+		{name: "a deviation of a Tender not assessed requests no recompute", state: lifecycle.StateActive,
+			item: commercial.Item{Statement: commercial.StatementDeviates, RecordVersion: 1}},
+		{name: "a failed recompute leaves the withdrawal answered", state: lifecycle.StateAssessing,
+			item: commercial.Item{Statement: commercial.StatementDeviates, RecordVersion: 1}, recompute: true, recomputeErr: down},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			r := newComplianceRig(t)
+			evlog := mocks.NewMockEvidenceLog(ctrl)
+			risk := mocks.NewMockRiskRecompute(ctrl)
+			logger := mocks.NewMockLogger(ctrl)
+			r.svc.d.Evidence, r.svc.d.Risk, r.svc.d.Log = evlog, risk, logger
+			if c.contracts {
+				r.id.Roles = nil
+				r.tenders.EXPECT().ContractsLevel(gomock.Any(), r.id).Return(identity.LevelReviewer, nil)
+			}
+			r.loads(c.state)
+			r.holds(c.item)
+			locked := c.item
+			locked.ID = r.item
+			r.tenders.EXPECT().Lock(gomock.Any(), r.id.TenantID, r.tender).Return(lifecycle.Tender{ID: r.tender, State: c.state}, nil)
+			r.store.EXPECT().GetForUpdate(gomock.Any(), r.id.TenantID, r.tender, r.item).Return(locked, nil)
+			r.store.EXPECT().Withdraw(gomock.Any(), r.id.TenantID, r.tender, r.item, int64(1), r.id.UserID, gomock.Any()).Return(nil)
+			var order []string
+			evlog.EXPECT().Append(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, d evidence.Draft) (evidence.Entry, error) {
+				order = append(order, "append")
+				return evidence.Entry{}, nil
+			})
+			if c.recompute {
+				risk.EXPECT().Recompute(gomock.Any(), r.id.TenantID, r.tender).DoAndReturn(func(context.Context, uuid.UUID, uuid.UUID) error {
+					order = append(order, "recompute")
+					return c.recomputeErr
+				})
+			}
+			if c.recomputeErr != nil {
+				logger.EXPECT().Warn(gomock.Any(), gomock.Any())
+			}
+
+			got, err := r.svc.Withdraw(context.Background(), r.id, r.tender, r.item, 1)
+			require.NoError(t, err)
+			assert.Equal(t, r.item, got.ID)
+			if c.recompute {
+				assert.Equal(t, []string{"append", "recompute"}, order, "the recompute follows the committed transaction")
+			} else {
+				assert.Equal(t, []string{"append"}, order)
+			}
+		})
+	}
+}
+
 func TestComplianceToggleEntryTakesItsIDFromTheMinter(t *testing.T) {
 	r := newComplianceRig(t)
 	log := mocks.NewMockEvidenceLog(gomock.NewController(t))
@@ -298,4 +503,266 @@ func TestComplianceToggleEntryTakesItsIDFromTheMinter(t *testing.T) {
 	_, err := r.svc.Withdraw(context.Background(), r.id, r.tender, r.item, 1)
 	require.NoError(t, err)
 	assert.Equal(t, r.item, got, "the entry id comes from the injected minter, as every other id of the service does")
+}
+
+func TestComplianceRestoreRefusals(t *testing.T) {
+	down := errors.New("database down")
+	withdrawnAt := time.Unix(1700000000, 0).UTC()
+	lock := func(r *complianceRig, state lifecycle.State) {
+		r.tenders.EXPECT().Lock(gomock.Any(), r.id.TenantID, r.tender).Return(lifecycle.Tender{ID: r.tender, State: state}, nil)
+	}
+	locked := func(r *complianceRig, it commercial.Item) {
+		lock(r, lifecycle.StateActive)
+		it.ID = r.item
+		r.store.EXPECT().GetForUpdate(gomock.Any(), r.id.TenantID, r.tender, r.item).Return(it, nil)
+	}
+	loadFails := func(code errcode.Code) func(r *complianceRig) {
+		return func(r *complianceRig) {
+			r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, gomock.Any(), gomock.Any()).Return(lifecycle.Tender{}, errcode.New(code, ""))
+		}
+	}
+	notCatalogued := func(t *testing.T, err error) {
+		_, isProblem := errcode.As(err)
+		assert.ErrorIs(t, err, down)
+		assert.False(t, isProblem, "a store failure is not a catalogued refusal, so it answers INTERNAL_ERROR")
+	}
+	refused := func(code errcode.Code) func(t *testing.T, err error) {
+		return func(t *testing.T, err error) { assertCode(t, err, code) }
+	}
+	withdrawn := commercial.Item{RecordVersion: 1, WithdrawnAt: &withdrawnAt}
+	cases := []struct {
+		name    string
+		version int64
+		setup   func(r *complianceRig)
+		check   func(t *testing.T, err error)
+	}{
+		{"a record version of zero", 0, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(withdrawn)
+		}, refused(errcode.OptimisticLockConflict)},
+		{"a negative record version", -1, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(withdrawn)
+		}, refused(errcode.OptimisticLockConflict)},
+		{"a Tender that does not exist or is another tenant's", 1, loadFails(errcode.TenderNotFound), refused(errcode.TenderNotFound)},
+		{"a grant below edit level", 1, loadFails(errcode.GrantLevelInsufficient), refused(errcode.GrantLevelInsufficient)},
+		{"a restricted Tender the caller has no grant on", 1, loadFails(errcode.TenderNotFound), refused(errcode.TenderNotFound)},
+		{"the Tender access load fails with a peer outage", 1, loadFails(errcode.TenderUnavailable), refused(errcode.TenderUnavailable)},
+		{"a matrix item of a caller who is neither Tender Admin nor Tender/BD", 1, func(r *complianceRig) {
+			r.id.Roles = nil
+			r.loads(lifecycle.StateActive)
+			r.holds(withdrawn)
+			r.tenders.EXPECT().RequireTenderBDOrAdmin(gomock.Any(), r.id).Return(errcode.New(errcode.RoleInsufficient, ""))
+		}, refused(errcode.RoleInsufficient)},
+		{"the matrix role lookup fails with a peer outage", 1, func(r *complianceRig) {
+			r.id.Roles = nil
+			r.loads(lifecycle.StateActive)
+			r.holds(withdrawn)
+			r.tenders.EXPECT().RequireTenderBDOrAdmin(gomock.Any(), r.id).Return(errcode.New(errcode.DepartmentsUnavailable, ""))
+		}, refused(errcode.DepartmentsUnavailable)},
+		{"the contracts level lookup fails with a peer outage", 1, func(r *complianceRig) {
+			r.id.Roles = nil
+			r.loads(lifecycle.StateActive)
+			r.holds(commercial.Item{FromContractReview: true, RecordVersion: 1, WithdrawnAt: &withdrawnAt})
+			r.tenders.EXPECT().ContractsLevel(gomock.Any(), r.id).Return(identity.LevelNone, errcode.New(errcode.DepartmentsUnavailable, ""))
+		}, refused(errcode.DepartmentsUnavailable)},
+		{"an item that is not withdrawn", 1, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(commercial.Item{RecordVersion: 1})
+		}, refused(errcode.ComplianceItemStateInvalid)},
+		{"an item that is not withdrawn and a stale record version", 1, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(commercial.Item{RecordVersion: 4})
+		}, refused(errcode.ComplianceItemStateInvalid)},
+		{"the Tender closed between the read and the lock", 1, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(withdrawn)
+			lock(r, lifecycle.StateLost)
+		}, refused(errcode.TenderClosed)},
+		{"the version moved after the pre-read", 1, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(withdrawn)
+			locked(r, commercial.Item{RecordVersion: 2, WithdrawnAt: &withdrawnAt})
+		}, refused(errcode.OptimisticLockConflict)},
+		{"the item was restored after the pre-read", 1, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(withdrawn)
+			locked(r, commercial.Item{RecordVersion: 1})
+		}, refused(errcode.ComplianceItemStateInvalid)},
+		{"the update matches no row after the lock", 1, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(withdrawn)
+			locked(r, withdrawn)
+			r.store.EXPECT().Restore(gomock.Any(), r.id.TenantID, r.tender, r.item, int64(1)).Return(commercial.ErrNotFound)
+		}, refused(errcode.OptimisticLockConflict)},
+		{"the item read fails with a database error", 1, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.store.EXPECT().Get(gomock.Any(), r.id.TenantID, r.tender, r.item).Return(commercial.Item{}, down)
+		}, notCatalogued},
+		{"the Tender lock fails with a database error", 1, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(withdrawn)
+			r.tenders.EXPECT().Lock(gomock.Any(), r.id.TenantID, r.tender).Return(lifecycle.Tender{}, down)
+		}, notCatalogued},
+		{"the row lock fails with a database error", 1, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(withdrawn)
+			lock(r, lifecycle.StateActive)
+			r.store.EXPECT().GetForUpdate(gomock.Any(), r.id.TenantID, r.tender, r.item).Return(commercial.Item{}, down)
+		}, notCatalogued},
+		{"the update fails with a database error", 1, func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(withdrawn)
+			locked(r, withdrawn)
+			r.store.EXPECT().Restore(gomock.Any(), r.id.TenantID, r.tender, r.item, int64(1)).Return(down)
+		}, notCatalogued},
+		{"the evidence append fails", 1, func(r *complianceRig) {
+			log := mocks.NewMockEvidenceLog(gomock.NewController(t))
+			r.svc.d.Evidence = log
+			r.loads(lifecycle.StateAssessing)
+			r.holds(withdrawn)
+			locked(r, withdrawn)
+			r.store.EXPECT().Restore(gomock.Any(), r.id.TenantID, r.tender, r.item, int64(1)).Return(nil)
+			log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, down)
+		}, notCatalogued},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newComplianceRig(t)
+			c.setup(r)
+			got, err := r.svc.Restore(context.Background(), r.id, r.tender, r.item, c.version)
+			c.check(t, err)
+			assert.Equal(t, commercial.Item{}, got, "no item is answered for a refused restore")
+		})
+	}
+}
+
+func TestComplianceRestoreSucceeds(t *testing.T) {
+	down := errors.New("risk computation down")
+	withdrawnAt := time.Unix(1700000000, 0).UTC()
+	cases := []struct {
+		name         string
+		state        lifecycle.State
+		statement    commercial.Statement
+		recompute    bool
+		recomputeErr error
+	}{
+		{name: "a non-deviation of an assessed Tender requests no recompute", state: lifecycle.StateAssessing, statement: commercial.StatementComplies},
+		{name: "a deviation of a Tender not assessed requests no recompute", state: lifecycle.StateActive, statement: commercial.StatementDeviates},
+		{name: "a failed recompute leaves the restore answered", state: lifecycle.StateAssessing, statement: commercial.StatementDeviates,
+			recompute: true, recomputeErr: down},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			r := newComplianceRig(t)
+			evlog := mocks.NewMockEvidenceLog(ctrl)
+			risk := mocks.NewMockRiskRecompute(ctrl)
+			logger := mocks.NewMockLogger(ctrl)
+			r.svc.d.Evidence, r.svc.d.Risk, r.svc.d.Log = evlog, risk, logger
+			item := commercial.Item{Statement: c.statement, RecordVersion: 1, WithdrawnAt: &withdrawnAt}
+			r.loads(c.state)
+			r.holds(item)
+			item.ID = r.item
+			r.tenders.EXPECT().Lock(gomock.Any(), r.id.TenantID, r.tender).Return(lifecycle.Tender{ID: r.tender, State: c.state}, nil)
+			r.store.EXPECT().GetForUpdate(gomock.Any(), r.id.TenantID, r.tender, r.item).Return(item, nil)
+			r.store.EXPECT().Restore(gomock.Any(), r.id.TenantID, r.tender, r.item, int64(1)).Return(nil)
+			var order []string
+			evlog.EXPECT().Append(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, d evidence.Draft) (evidence.Entry, error) {
+				order = append(order, "append")
+				return evidence.Entry{}, nil
+			})
+			if c.recompute {
+				risk.EXPECT().Recompute(gomock.Any(), r.id.TenantID, r.tender).DoAndReturn(func(context.Context, uuid.UUID, uuid.UUID) error {
+					order = append(order, "recompute")
+					return c.recomputeErr
+				})
+				logger.EXPECT().Warn(gomock.Any(), gomock.Any())
+			}
+
+			got, err := r.svc.Restore(context.Background(), r.id, r.tender, r.item, 1)
+			require.NoError(t, err)
+			assert.Equal(t, r.item, got.ID)
+			if c.recompute {
+				assert.Equal(t, []string{"append", "recompute"}, order, "the recompute follows the committed transaction")
+			} else {
+				assert.Equal(t, []string{"append"}, order)
+			}
+		})
+	}
+}
+
+func TestComplianceRestoreTwiceAtOnce_OneWinsAndOneConflicts(t *testing.T) {
+	r := newComplianceRig(t)
+	ctrl := gomock.NewController(t)
+	withdrawnAt := time.Unix(1700000000, 0).UTC()
+	tenderLock := make(chan struct{}, 1)
+	tx := mocks.NewMockTransactor(ctrl)
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error {
+		tenderLock <- struct{}{}
+		defer func() { <-tenderLock }()
+		return fn(ctx)
+	}).AnyTimes()
+	evlog := mocks.NewMockEvidenceLog(ctrl)
+	r.svc.d.Tx, r.svc.d.Evidence = tx, evlog
+
+	state := make(chan commercial.Item, 1)
+	state <- commercial.Item{ID: r.item, TenantID: r.id.TenantID, TenderID: r.tender, Protected: "ct", RecordVersion: 1, WithdrawnAt: &withdrawnAt}
+	peek := func() commercial.Item {
+		it := <-state
+		state <- it
+		return it
+	}
+	// Both requests read the item as withdrawn before either takes the Tender lock.
+	arrived := make(chan struct{}, 8)
+	release := make(chan struct{})
+	r.loads(lifecycle.StateActive)
+	r.crypto.EXPECT().Decrypt(gomock.Any(), r.id.TenantID, gomock.Any()).Return([][]byte{textJSON}, nil).AnyTimes()
+	r.store.EXPECT().Get(gomock.Any(), r.id.TenantID, r.tender, r.item).DoAndReturn(func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (commercial.Item, error) {
+		it := peek()
+		arrived <- struct{}{}
+		<-release
+		return it, nil
+	}).AnyTimes()
+	r.tenders.EXPECT().Lock(gomock.Any(), r.id.TenantID, r.tender).Return(lifecycle.Tender{ID: r.tender, State: lifecycle.StateActive}, nil).AnyTimes()
+	r.store.EXPECT().GetForUpdate(gomock.Any(), r.id.TenantID, r.tender, r.item).DoAndReturn(func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (commercial.Item, error) {
+		return peek(), nil
+	}).AnyTimes()
+	r.store.EXPECT().Restore(gomock.Any(), r.id.TenantID, r.tender, r.item, int64(1)).DoAndReturn(func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, int64) error {
+		it := <-state
+		it.WithdrawnAt = nil
+		state <- it
+		return nil
+	}).Times(1)
+	evlog.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, nil).Times(1)
+
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, err := r.svc.Restore(context.Background(), r.id, r.tender, r.item, 1)
+			results <- err
+		}()
+	}
+	for range 2 {
+		select {
+		case <-arrived:
+		case <-time.After(10 * time.Second):
+			t.Fatal("a request did not reach its first read")
+		}
+	}
+	close(release)
+
+	var failures []error
+	for range 2 {
+		select {
+		case err := <-results:
+			if err != nil {
+				failures = append(failures, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("a request did not finish")
+		}
+	}
+	require.Len(t, failures, 1, "one restore wins, the other is refused")
+	assertCode(t, failures[0], errcode.ComplianceItemStateInvalid)
 }
