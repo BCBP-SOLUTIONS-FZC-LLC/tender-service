@@ -367,6 +367,28 @@ func TestDetailClientRead(t *testing.T) {
 	assert.ErrorIs(t, err, assert.AnError)
 }
 
+func TestGet_UnrestrictedTenderForTenderBDMember_ReturnsDetailWithoutDepartmentLink(t *testing.T) {
+	cases := []struct {
+		name  string
+		level identity.Level
+	}{
+		{name: "preparator", level: identity.LevelPreparator},
+		{name: "approver", level: identity.LevelApprover},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{f.bd: tc.level}}
+			tid := uuid.New()
+			// No WorkingDepartments expectation: broad standing must answer before any department link is read (§7.1.0 item 1).
+			f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateAssessing}, nil)
+			d, err := f.svc.Get(context.Background(), id, tid)
+			require.NoError(t, err)
+			assert.Equal(t, tid, d.ID)
+		})
+	}
+}
+
 func TestSetBidCost(t *testing.T) {
 	f := newFixture(t)
 	id := admin()
@@ -441,6 +463,43 @@ func TestAccept(t *testing.T) {
 		_, _, err := newFixture(t).svc.Accept(ctx, identity.Identity{TenantID: uuid.New()}, key, tid, nil)
 		assert.Equal(t, errcode.RoleInsufficient, codeOf(t, err))
 	})
+
+	t.Run("the Tender is deleted between the access check and the lock", func(t *testing.T) {
+		f := newFixture(t)
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(received, nil)
+		f.keys.EXPECT().Claim(gomock.Any(), id.TenantID, "k", "fp", nil).Return(nil, nil)
+		f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{}, lifecycle.ErrNotFound)
+		_, _, err := f.svc.Accept(ctx, id, key, tid, nil)
+		assert.Equal(t, errcode.TenderNotFound, codeOf(t, err), "§10.2 rule 1: nothing is written for a Tender that is gone")
+	})
+
+	t.Run("a replay by a caller whose grant was removed is refused before the key is read", func(t *testing.T) {
+		f := newFixture(t)
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateAssessing, Restricted: true}, nil)
+		f.grants.EXPECT().Check(gomock.Any(), id.TenantID, tid, id.UserID, true).Return(access.Grant{}, nil)
+		_, replayed, err := f.svc.Accept(ctx, id, key, tid, nil)
+		assert.Equal(t, errcode.TenderNotFound, codeOf(t, err))
+		assert.False(t, replayed, "the completed key is never claimed, so nothing is replayed")
+	})
+
+	t.Run("a replay by a caller whose role was removed is refused before the key is read", func(t *testing.T) {
+		f := newFixture(t)
+		_, replayed, err := f.svc.Accept(ctx, identity.Identity{TenantID: id.TenantID, UserID: id.UserID}, key, tid, nil)
+		assert.Equal(t, errcode.RoleInsufficient, codeOf(t, err))
+		assert.False(t, replayed)
+	})
+}
+
+func TestSetBidCost_TenderGoneWhenTheLockIsTaken_ReturnsTenderNotFound(t *testing.T) {
+	f := newFixture(t)
+	id := admin()
+	tid := uuid.New()
+	f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateActive}, nil)
+	f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{}, lifecycle.ErrNotFound)
+
+	_, err := f.svc.SetBidCost(context.Background(), id, tid, lifecycle.BidCost{RecordVersion: 1, Hours: ptr("10")})
+
+	assert.Equal(t, errcode.TenderNotFound, codeOf(t, err))
 }
 
 func ptr[T any](v T) *T { return &v }

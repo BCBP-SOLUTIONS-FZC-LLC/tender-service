@@ -107,6 +107,28 @@ func TestRepublishStopsAtTheFirstFailure(t *testing.T) {
 		_, err := svc.Republish(context.Background(), id)
 		assert.ErrorIs(t, err, down, "no event is enqueued")
 	})
+	t.Run("the outbox refuses the batch", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		var rolledBack error
+		tx := mocks.NewMockTransactor(ctrl)
+		tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+			func(ctx context.Context, fn func(context.Context) error) error {
+				rolledBack = fn(ctx)
+				return rolledBack
+			})
+		store, out := lifecyclemocks.NewMockStore(ctrl), mocks.NewMockOutbox(ctrl)
+		svc := NewInternal(tx, store, out)
+		id := identity.Identity{TenantID: uuid.New(), System: true}
+		tender := uuid.New()
+		store.EXPECT().RestrictedForRepublish(gomock.Any(), id.TenantID, uuid.Nil, republishBatch).Return(map[uuid.UUID]int64{tender: 1}, nil)
+		store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tender).Return(lifecycle.Tender{}, nil)
+		out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(down)
+
+		n, err := svc.Republish(context.Background(), id)
+		assert.ErrorIs(t, err, down)
+		assert.ErrorIs(t, rolledBack, down, "the transaction function fails, so the batch rolls back")
+		assert.Zero(t, n, "no Tender is counted as announced")
+	})
 }
 
 func TestExistsAnswersFromTheStore(t *testing.T) {

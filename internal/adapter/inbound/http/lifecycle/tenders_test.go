@@ -19,8 +19,10 @@ import (
 
 	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
@@ -141,6 +143,31 @@ func TestTenderRouteRefusals(t *testing.T) {
 	}
 }
 
+func TestClassifyRoute_NoteOver2000Characters_Returns400NamingTheField(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{name: "a note of 2001 characters", body: `{"regime":"public","note":"` + strings.Repeat("n", 2001) + `"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newTenderAPI(t).do(http.MethodPut, "/api/v1/tenders/"+uuid.NewString()+"/classification", tc.body, nil)
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			var problem struct {
+				ErrorCode string `json:"errorCode"`
+				Errors    []struct {
+					Field string `json:"field"`
+				} `json:"validationErrors"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem))
+			assert.Equal(t, "VALIDATION_FAILED", problem.ErrorCode)
+			require.Len(t, problem.Errors, 1)
+			assert.Equal(t, "note", problem.Errors[0].Field)
+		})
+	}
+}
+
 func TestListTenderRoute(t *testing.T) {
 	a := newTenderAPI(t)
 	first, second := uuid.New(), uuid.New()
@@ -173,6 +200,185 @@ func TestListTenderRouteAnswersAStoreFailureAsAServerError(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
 }
 
+type listProblem struct {
+	ErrorCode string `json:"errorCode"`
+	Errors    []struct {
+		Field string `json:"field"`
+	} `json:"validationErrors"`
+	Items json.RawMessage `json:"items"`
+}
+
+func decodeListProblem(t *testing.T, w *httptest.ResponseRecorder) listProblem {
+	t.Helper()
+	var p listProblem
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &p), w.Body.String())
+	return p
+}
+
+func (p listProblem) fields() []string {
+	out := make([]string, 0, len(p.Errors))
+	for _, e := range p.Errors {
+		out = append(out, e.Field)
+	}
+	return out
+}
+
+func TestListTenderRoute_SearchTextWithAControlCharacterOrBadUTF8_Returns400NamingQ(t *testing.T) {
+	cases := []struct {
+		name  string
+		query string
+	}{
+		{name: "a bell character", query: "q=%07%07"},
+		{name: "a NUL between letters", query: "q=a%00b"},
+		{name: "bytes that are not UTF-8", query: "q=%ff%fe"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newTenderAPI(t).do(http.MethodGet, "/api/v1/tenders?"+tc.query, "", nil)
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			p := decodeListProblem(t, w)
+			assert.Equal(t, "VALIDATION_FAILED", p.ErrorCode)
+			assert.Equal(t, []string{"q"}, p.fields())
+		})
+	}
+}
+
+func TestListTenderRoute_SeveralBadFilters_Returns400ListingEveryField(t *testing.T) {
+	cases := []struct {
+		name   string
+		query  string
+		fields []string
+	}{
+		{name: "every filter bad", query: "state=open&limit=0&client_id=x&bd_owner_user_id=y&q=a",
+			fields: []string{"limit", "state", "client_id", "bd_owner_user_id", "q"}},
+		{name: "two states bad and a limit", query: "state=open&state=closed&limit=101", fields: []string{"limit", "state", "state"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newTenderAPI(t).do(http.MethodGet, "/api/v1/tenders?"+tc.query, "", nil)
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			p := decodeListProblem(t, w)
+			assert.Equal(t, "VALIDATION_FAILED", p.ErrorCode)
+			assert.ElementsMatch(t, tc.fields, p.fields())
+		})
+	}
+}
+
+func TestListTenderRoute_BadFilterWithABadCursor_AnswersTheFilterError(t *testing.T) {
+	cases := []struct {
+		name  string
+		query string
+		code  string
+	}{
+		{name: "bad limit and bad cursor", query: "limit=0&cursor=not.a.cursor", code: "VALIDATION_FAILED"},
+		{name: "bad search text and bad cursor", query: "q=a&cursor=not.a.cursor", code: "VALIDATION_FAILED"},
+		{name: "good filters and a bad cursor", query: "limit=5&cursor=not.a.cursor", code: "INVALID_CURSOR"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newTenderAPI(t).do(http.MethodGet, "/api/v1/tenders?"+tc.query, "", nil)
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			assert.Equal(t, tc.code, decodeListProblem(t, w).ErrorCode)
+		})
+	}
+}
+
+// lifecycleLiveStagesDown fails the live-stage read of a page and passes every other read to the mock.
+type lifecycleLiveStagesDown struct{ *lifecyclemocks.MockStore }
+
+func (lifecycleLiveStagesDown) LiveStages(context.Context, uuid.UUID, []uuid.UUID) (map[uuid.UUID][]lifecycle.LiveStage, error) {
+	return nil, errors.New("live stage read failed")
+}
+
+func lifecycleListRouter(t *testing.T, store portlc.Store, grants *mocks.MockGrants) *gin.Engine {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	depts := mocks.NewMockSystemDepartments(ctrl)
+	depts.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(access.SystemDepartments{}, nil).AnyTimes()
+	tenders := svclc.NewTenders(svclc.NewAccess(depts, grants, store), store, nil, nil, nil, nil)
+	r, err := web.NewRouter(web.Config{
+		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+		AppEnv: "dev", DeployedPhase: 1, DB: web.PingFunc(func(context.Context) error { return nil }),
+		Routes: Routes(Services{Tenders: tenders}),
+	})
+	require.NoError(t, err)
+	return r
+}
+
+func lifecycleServeList(r *gin.Engine, query string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenders?"+query, nil)
+	req.Header.Set("x-tenant-id", uuid.NewString())
+	req.Header.Set("x-user-id", uuid.NewString())
+	req.Header.Set("x-tenant-roles", "tender_admin")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func TestListTenderRoute_LiveStageReadFails_Returns500WithoutAPartialPage(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store := lifecyclemocks.NewMockStore(ctrl)
+	at := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	store.EXPECT().List(gomock.Any(), gomock.Any()).Return([]lifecycle.Tender{{ID: uuid.New(), ReceivedAt: at}, {ID: uuid.New(), ReceivedAt: at}}, nil)
+	r := lifecycleListRouter(t, lifecycleLiveStagesDown{store}, mocks.NewMockGrants(ctrl))
+
+	w := lifecycleServeList(r, "limit=5")
+	require.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
+	p := decodeListProblem(t, w)
+	assert.Equal(t, "INTERNAL_ERROR", p.ErrorCode)
+	assert.Empty(t, p.Items, "no row of the page is answered")
+}
+
+func TestListTenderRoute_ARoundAfterTheFirstFails_AbortsThePage(t *testing.T) {
+	cases := []struct {
+		name      string
+		failRound int
+		acl       bool
+		status    int
+		code      string
+	}{
+		{name: "store read fails in round 2", failRound: 2, status: 500, code: "INTERNAL_ERROR"},
+		{name: "store read fails in round 3", failRound: 3, status: 500, code: "INTERNAL_ERROR"},
+		{name: "access check fails in round 2", failRound: 2, acl: true, status: 503, code: "TENDER_ACL_UNAVAILABLE"},
+		{name: "access check fails in round 3", failRound: 3, acl: true, status: 503, code: "TENDER_ACL_UNAVAILABLE"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			store, grants := lifecyclemocks.NewMockStore(ctrl), mocks.NewMockGrants(ctrl)
+			at := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+			reads, checks := 0, 0
+			wantChecks := tc.failRound - 1
+			if tc.acl {
+				wantChecks++
+			}
+			store.EXPECT().List(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, portlc.ListFilter) ([]lifecycle.Tender, error) {
+				reads++
+				if reads == tc.failRound && !tc.acl {
+					return nil, errors.New("list read failed")
+				}
+				return []lifecycle.Tender{{ID: uuid.New(), Restricted: true, ReceivedAt: at}, {ID: uuid.New(), Restricted: true, ReceivedAt: at}}, nil
+			}).Times(tc.failRound)
+			grants.EXPECT().BatchCheck(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+					checks++
+					if checks == tc.failRound {
+						return nil, errcode.New(errcode.TenderAclUnavailable, "")
+					}
+					return make([]access.Grant, len(pairs)), nil
+				}).Times(wantChecks)
+			r := lifecycleListRouter(t, store, grants)
+
+			w := lifecycleServeList(r, "limit=1")
+			require.Equal(t, tc.status, w.Code, w.Body.String())
+			p := decodeListProblem(t, w)
+			assert.Equal(t, tc.code, p.ErrorCode)
+			assert.Empty(t, p.Items, "rows read in earlier rounds are not answered")
+			assert.Equal(t, tc.failRound, reads, "the failing round was reached")
+		})
+	}
+}
+
 func TestDecodePatch(t *testing.T) {
 	p, err := decodePatch([]byte(`{"record_version":3,"client_id":null,"sector":"roads","win_probability_pct":40}`))
 	require.NoError(t, err)
@@ -185,6 +391,37 @@ func TestDecodePatch(t *testing.T) {
 
 	_, err = decodePatch([]byte(`{"record_version":"three"}`))
 	assert.Error(t, err)
+}
+
+func TestBidCostRoute_AmountOrCurrencyOutsideThePattern_Returns400NamingTheField(t *testing.T) {
+	cases := []struct {
+		name  string
+		body  string
+		field string
+	}{
+		{name: "amount with a decimal comma", body: `{"record_version":1,"amount":"12,5","currency":"AED"}`, field: "amount"},
+		{name: "amount with three decimals", body: `{"record_version":1,"amount":"1.234","currency":"AED"}`, field: "amount"},
+		{name: "amount that is not a number", body: `{"record_version":1,"amount":"abc","currency":"AED"}`, field: "amount"},
+		{name: "currency in lower case", body: `{"record_version":1,"amount":"10","currency":"usd"}`, field: "currency"},
+		{name: "currency of two letters", body: `{"record_version":1,"amount":"10","currency":"US"}`, field: "currency"},
+		{name: "currency of four letters", body: `{"record_version":1,"amount":"10","currency":"USDD"}`, field: "currency"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newTenderAPI(t).do(http.MethodPut, "/api/v1/tenders/"+uuid.NewString()+"/bid-cost", tc.body, nil)
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			var problem struct {
+				ErrorCode string `json:"errorCode"`
+				Errors    []struct {
+					Field string `json:"field"`
+				} `json:"validationErrors"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem))
+			assert.Equal(t, "VALIDATION_FAILED", problem.ErrorCode)
+			require.Len(t, problem.Errors, 1)
+			assert.Equal(t, tc.field, problem.Errors[0].Field)
+		})
+	}
 }
 
 func TestTenderPathAndBodyRefusals(t *testing.T) {

@@ -324,6 +324,65 @@ func TestStageRetrySettleLeavesFailuresToTheJob(t *testing.T) {
 	f.job.Settle(context.Background(), f.stage.TenantID, f.stage.TenderID, time.Second, time.Second)
 }
 
+func TestStageRetrySettle_ResumedStageNeedingNoResumeCall_RecordsItsPosture(t *testing.T) {
+	paused := lifecycle.PosturePaused
+	cases := []struct {
+		name   string
+		status lifecycle.InstanceStatus
+		base   bool
+		record func(f *retryFixture, inst portlc.Instance)
+	}{
+		{name: "the instance already runs", status: lifecycle.InstanceRunning, record: func(f *retryFixture, _ portlc.Instance) {
+			f.store.EXPECT().RecordApplied(gomock.Any(), f.stage.TenantID, f.stage.ID, lifecycle.PostureRunning).Return(nil)
+		}},
+		{name: "the instance already ended", status: lifecycle.InstanceCompleted, record: func(f *retryFixture, _ portlc.Instance) {
+			f.store.EXPECT().RecordEnded(gomock.Any(), f.stage.TenantID, f.stage.ID).Return(nil)
+		}},
+		{name: "the instance runs and only the base date moved while held", status: lifecycle.InstanceRunning, base: true, record: func(f *retryFixture, inst portlc.Instance) {
+			f.engine.EXPECT().MoveBaseDate(gomock.Any(), f.stage.TenantID, inst, *f.stage.BaseDate).Return(nil)
+			f.store.EXPECT().RecordBaseDateApplied(gomock.Any(), f.stage.TenantID, f.stage.ID, *f.stage.BaseDate).Return(nil)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRetryFixture(t)
+			inst := f.withInstance(tc.status)
+			f.stage.Applied = &paused
+			if tc.base {
+				running, moved := lifecycle.PostureRunning, f.now.Add(48*time.Hour)
+				f.stage.Applied, f.stage.BaseDate = &running, &moved
+			}
+			f.store.EXPECT().ClaimTenderEngineCalls(gomock.Any(), f.stage.TenantID, f.stage.TenderID, 2*time.Minute).Return([]uuid.UUID{f.stage.ID}, nil)
+			f.store.EXPECT().EngineStage(gomock.Any(), f.stage.TenantID, f.stage.ID).Return(f.stage, nil)
+			f.store.EXPECT().LockEngineStage(gomock.Any(), f.stage.TenantID, f.stage.TenderID, f.stage.ID).Return(f.stage, nil)
+			tc.record(f, inst)
+			f.job.Settle(context.Background(), f.stage.TenantID, f.stage.TenderID, time.Minute, time.Minute)
+		})
+	}
+}
+
+func TestStageRetrySettle_NothingToDo_CallsNoEngineAndLogsNothing(t *testing.T) {
+	cases := []struct {
+		name  string
+		claim func(f *retryFixture)
+	}{
+		{name: "the claimed Stage has no engine row", claim: func(f *retryFixture) {
+			f.store.EXPECT().ClaimTenderEngineCalls(gomock.Any(), f.stage.TenantID, f.stage.TenderID, 2*time.Minute).Return([]uuid.UUID{f.stage.ID}, nil)
+			f.store.EXPECT().EngineStage(gomock.Any(), f.stage.TenantID, f.stage.ID).Return(lifecycle.EngineStage{}, lifecycle.ErrNotFound)
+		}},
+		{name: "no Stage has an instance to claim", claim: func(f *retryFixture) {
+			f.store.EXPECT().ClaimTenderEngineCalls(gomock.Any(), f.stage.TenantID, f.stage.TenderID, 2*time.Minute).Return(nil, nil)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRetryFixture(t)
+			tc.claim(f)
+			f.job.Settle(context.Background(), f.stage.TenantID, f.stage.TenderID, time.Minute, time.Minute)
+		})
+	}
+}
+
 func TestStageRetryRefusedStartOfAnEndedStageKeepsItsState(t *testing.T) {
 	f := newRetryFixture(t)
 	f.store.EXPECT().ClaimEngineCalls(gomock.Any(), 10, 2*time.Minute).

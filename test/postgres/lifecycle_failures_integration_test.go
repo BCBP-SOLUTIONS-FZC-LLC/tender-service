@@ -4,6 +4,10 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,12 +16,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	lifecyclehttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -445,4 +451,433 @@ func TestTerminalFailureDetailCarriesThePeerMessage(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, got.PeerMessage, "the sealed peer message is opened for the Tender Admin")
 	assert.Equal(t, "ASSIGNEE_INELIGIBLE: the assignee holds no licence", *got.PeerMessage)
+}
+
+func TestTerminalFailureGetRoute_CallerWithoutTenderAdminRole_Returns403(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	failure := insertFailure(t, tx, store, tenant, &tender, nil, "archive_expansion")
+	api := lifecycleFailureRoute(t, svc)
+	path := "/api/v1/terminal-failures/" + failure.String()
+
+	cases := []struct {
+		name  string
+		roles []string
+	}{
+		{name: "no role", roles: nil},
+		{name: "another role", roles: []string{identity.RoleTenantAdmin}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			caller := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: tc.roles}
+			api.do(caller, http.MethodGet, path, nil).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+		})
+	}
+	api.do(lifecycleFailureCaller(tenant), http.MethodGet, path, nil).ok(t, http.StatusOK)
+}
+
+func TestTerminalFailureGetRoute_ResolvedFailure_Returns200WithTheResolution(t *testing.T) {
+	cases := []struct {
+		name       string
+		operation  string
+		resolve    string
+		resolution string
+	}{
+		{name: "dismissed", operation: "archive_expansion", resolve: "dismiss", resolution: lifecycle.ResolutionDismissed},
+		{name: "replayed", operation: "lifecycle_replay_ok", resolve: "replay", resolution: lifecycle.ResolutionReplayed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tenant, tender := acceptedTender(t)
+			svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+			svc.WithReplay("lifecycle_replay_ok", &lifecycleFailureReplayFake{})
+			subject := uuid.New()
+			failure := insertFailure(t, tx, store, tenant, &tender, &subject, tc.operation)
+			api, caller := lifecycleFailureRoute(t, svc), lifecycleFailureCaller(tenant)
+			path := "/api/v1/terminal-failures/" + failure.String()
+			require.Nil(t, api.do(caller, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)["resolved_at"])
+
+			api.keyed(caller, http.MethodPost, path+"/"+tc.resolve, map[string]any{}).ok(t, http.StatusOK)
+			got := api.do(caller, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
+
+			assert.Equal(t, failure.String(), got["id"])
+			assert.NotEmpty(t, got["resolved_at"])
+			assert.Equal(t, tc.resolution, got["resolution"])
+			assert.Equal(t, caller.UserID.String(), got["resolved_by_subject_id"])
+		})
+	}
+}
+
+func TestTerminalFailureGetRoute_FailureOfAnotherTenant_Returns404(t *testing.T) {
+	tenant, _ := acceptedTender(t)
+	other, otherTender := acceptedTender(t)
+	svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	theirs := insertFailure(t, tx, store, other, &otherTender, nil, "archive_expansion")
+	api := lifecycleFailureRoute(t, svc)
+	path := "/api/v1/terminal-failures/" + theirs.String()
+
+	api.do(lifecycleFailureCaller(tenant), http.MethodGet, path, nil).refused(t, http.StatusNotFound, "TERMINAL_FAILURE_NOT_FOUND")
+	got := api.do(lifecycleFailureCaller(other), http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, theirs.String(), got["id"], "the owning tenant reads the same record")
+}
+
+func TestTerminalFailureGetRoute_RestrictedTenderWithExpiredGrant_Returns404(t *testing.T) {
+	past := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	tenant, tender := acceptedTender(t)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, tender)
+	require.NoError(t, err)
+	grants := mocks.NewMockGrants(gomock.NewController(t))
+	grants.EXPECT().BatchCheck(gomock.Any(), tenant, gomock.Any()).
+		Return([]access.Grant{{Level: access.LevelView, ExpiresAt: &past}}, nil).AnyTimes()
+	svc, store, tx := failureService(t, grants)
+	failure := insertFailure(t, tx, store, tenant, &tender, nil, "archive_expansion")
+
+	lifecycleFailureRoute(t, svc).do(lifecycleFailureCaller(tenant), http.MethodGet, "/api/v1/terminal-failures/"+failure.String(), nil).
+		refused(t, http.StatusNotFound, "TERMINAL_FAILURE_NOT_FOUND")
+}
+
+func TestTerminalFailureGetRoute_StoreReadFails_Returns500(t *testing.T) {
+	cases := []struct{ name, call string }{
+		{name: "the read of the record", call: "Store.Failure#1"},
+		{name: "the read of the restricted Tenders", call: "Store.RestrictedTenders#1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tenant, tender := acceptedTender(t)
+			f := newFaults()
+			f.target = tc.call
+			svc, store, tx := failureServiceWith(t, mocks.NewMockGrants(gomock.NewController(t)), f)
+			failure := insertFailure(t, tx, store, tenant, &tender, nil, "archive_expansion")
+			f.armed = true
+
+			lifecycleFailureRoute(t, svc).do(lifecycleFailureCaller(tenant), http.MethodGet, "/api/v1/terminal-failures/"+failure.String(), nil).
+				refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			var reached []string
+			for _, c := range f.calls {
+				reached = append(reached, c.id)
+			}
+			assert.Contains(t, reached, tc.call, "the injected read was reached")
+		})
+	}
+}
+
+// lifecycleFailureReplayFake is the replay of an operation a module owns: it counts its calls and, when entered is set,
+// parks the first call inside the replay's transaction until release is closed.
+type lifecycleFailureReplayFake struct {
+	err     error
+	calls   atomic.Int32
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (f *lifecycleFailureReplayFake) Replay(ctx context.Context, _, _ uuid.UUID) error {
+	if f.calls.Add(1) == 1 && f.entered != nil {
+		close(f.entered)
+		select {
+		case <-f.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return f.err
+}
+
+func lifecycleFailureRoute(t *testing.T, svc *svclc.Failures) *httpAPI {
+	t.Helper()
+	return newHTTPAPI(t, lifecyclehttp.Routes(lifecyclehttp.Services{Failures: svc}))
+}
+
+func lifecycleFailureCaller(tenant uuid.UUID) identity.Identity {
+	return identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+}
+
+func lifecycleFailureEntries(t *testing.T, chain uuid.UUID) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'TerminalFailureResolved'`, chain).Scan(&n))
+	return n
+}
+
+func lifecycleFailureOpen(t *testing.T, failure uuid.UUID) bool {
+	t.Helper()
+	var open bool
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT resolved_at IS NULL FROM terminal_failure WHERE id = $1`, failure).Scan(&open))
+	return open
+}
+
+func TestTerminalFailureReplayRoute_FailureOfAnotherTenant_Returns404(t *testing.T) {
+	tenant, _ := acceptedTender(t)
+	other, otherTender := acceptedTender(t)
+	svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	theirs := insertFailure(t, tx, store, other, &otherTender, nil, "stage_start")
+	api := lifecycleFailureRoute(t, svc)
+
+	api.keyed(lifecycleFailureCaller(tenant), http.MethodPost, "/api/v1/terminal-failures/"+theirs.String()+"/replay", map[string]any{}).
+		refused(t, http.StatusNotFound, "TERMINAL_FAILURE_NOT_FOUND")
+	assert.True(t, lifecycleFailureOpen(t, theirs), "the other tenant's failure is untouched")
+	assert.Zero(t, lifecycleFailureEntries(t, otherTender))
+}
+
+func TestTerminalFailureReplayRoute_KTIExtractionFailure_AsksForANewExtractionInTheTransaction(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	svc.WithExtractions(svclc.NewExtractionTrigger(pglc.NewStore(tenantPool(t, postgres.RoleApp)), &fixedEntitlements{state: "active"}, 5*time.Minute))
+	failure := insertFailure(t, tx, store, tenant, &tender, &tender, lifecycle.OpKTIExtraction)
+	require.Nil(t, extractionOf(t, tender).Due)
+
+	got := lifecycleFailureRoute(t, svc).keyed(lifecycleFailureCaller(tenant), http.MethodPost, "/api/v1/terminal-failures/"+failure.String()+"/replay",
+		map[string]any{}).ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, lifecycle.ResolutionReplayed, got["resolution"])
+	assert.NotNil(t, extractionOf(t, tender).Due, "a new extraction is asked (§7.2.18 step 14)")
+	assert.Equal(t, 1, lifecycleFailureEntries(t, tender))
+}
+
+func TestTerminalFailureReplayRoute_RegisteredModuleReplay_RunsInTheTransaction(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	ok, broken := &lifecycleFailureReplayFake{}, &lifecycleFailureReplayFake{err: errors.New("module replay failed")}
+	svc.WithReplay("lifecycle_replay_ok", ok).WithReplay("lifecycle_replay_broken", broken)
+	subject := uuid.New()
+	succeeds := insertFailure(t, tx, store, tenant, &tender, &subject, "lifecycle_replay_ok")
+	fails := insertFailure(t, tx, store, tenant, &tender, &subject, "lifecycle_replay_broken")
+	api, caller := lifecycleFailureRoute(t, svc), lifecycleFailureCaller(tenant)
+
+	got := api.keyed(caller, http.MethodPost, "/api/v1/terminal-failures/"+succeeds.String()+"/replay", map[string]any{}).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, lifecycle.ResolutionReplayed, got["resolution"])
+	assert.EqualValues(t, 1, ok.calls.Load())
+
+	api.keyed(caller, http.MethodPost, "/api/v1/terminal-failures/"+fails.String()+"/replay", map[string]any{}).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+	assert.EqualValues(t, 1, broken.calls.Load())
+	assert.True(t, lifecycleFailureOpen(t, fails), "a module replay that fails rolls the resolution back with it")
+	assert.Equal(t, 1, lifecycleFailureEntries(t, tender), "and writes no evidence entry")
+}
+
+func TestTerminalFailureReplayRoute_SameKeyAndBodyRepeated_AnswersTheFirstRecordWithoutResolvingAgain(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	replay := &lifecycleFailureReplayFake{}
+	svc.WithReplay("lifecycle_replay_ok", replay)
+	subject := uuid.New()
+	failure := insertFailure(t, tx, store, tenant, &tender, &subject, "lifecycle_replay_ok")
+	api, caller, key := lifecycleFailureRoute(t, svc), lifecycleFailureCaller(tenant), uuid.NewString()
+	path, body := "/api/v1/terminal-failures/"+failure.String()+"/replay", map[string]any{"note": "binding fixed"}
+
+	first := api.do(caller, http.MethodPost, path, body, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+	second := api.do(caller, http.MethodPost, path, body, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, first, second, "the repeat answers the first record")
+	assert.EqualValues(t, 1, replay.calls.Load(), "the module replay ran once")
+	assert.Equal(t, 1, lifecycleFailureEntries(t, tender), "one evidence entry")
+}
+
+func TestTerminalFailureReplayRoute_TwoCallsForOneFailure_OneAnswers200AndTheOther409(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	replay := &lifecycleFailureReplayFake{entered: make(chan struct{}), release: make(chan struct{})}
+	svc.WithReplay("lifecycle_replay_held", replay)
+	subject := uuid.New()
+	failure := insertFailure(t, tx, store, tenant, &tender, &subject, "lifecycle_replay_held")
+	api, caller := lifecycleFailureRoute(t, svc), lifecycleFailureCaller(tenant)
+	path := "/api/v1/terminal-failures/" + failure.String() + "/replay"
+
+	var wg sync.WaitGroup
+	var winner, loser *apiResponse
+	wg.Go(func() { winner = api.keyed(caller, http.MethodPost, path, map[string]any{}) })
+	select {
+	case <-replay.entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first call never reached the module replay")
+	}
+	wg.Go(func() { loser = api.keyed(caller, http.MethodPost, path, map[string]any{}) })
+	// The second call waits on the first one's Tender lock; the poll shows the two overlap before the first commits.
+	conn := admin(t)
+	deadline := time.Now().Add(30 * time.Second)
+	for waiting := 0; waiting == 0 && time.Now().Before(deadline); {
+		require.NoError(t, conn.QueryRow(context.Background(),
+			`SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query ILIKE '%FOR UPDATE%'`).Scan(&waiting))
+		if waiting == 0 {
+			<-time.After(20 * time.Millisecond)
+		}
+	}
+	close(replay.release)
+	wg.Wait()
+
+	winner.ok(t, http.StatusOK)
+	loser.refused(t, http.StatusConflict, "TERMINAL_FAILURE_RESOLVED")
+	assert.EqualValues(t, 1, replay.calls.Load(), "the loser never reaches the module replay")
+	assert.Equal(t, 1, lifecycleFailureEntries(t, tender))
+}
+
+func TestTerminalFailureReplayRoute_FailureWithNoTender_ChainsTheEvidenceOnTheTenant(t *testing.T) {
+	tenant, _ := acceptedTender(t)
+	// The Grants mock is strict: any grant check fails the test.
+	svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	replay := &lifecycleFailureReplayFake{}
+	svc.WithReplay("lifecycle_replay_ok", replay)
+	subject := uuid.New()
+	failure := insertFailure(t, tx, store, tenant, nil, &subject, "lifecycle_replay_ok")
+
+	got := lifecycleFailureRoute(t, svc).keyed(lifecycleFailureCaller(tenant), http.MethodPost, "/api/v1/terminal-failures/"+failure.String()+"/replay",
+		map[string]any{}).ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, lifecycle.ResolutionReplayed, got["resolution"])
+	assert.Nil(t, got["tender_id"])
+	assert.EqualValues(t, 1, replay.calls.Load())
+	assert.Equal(t, 1, lifecycleFailureEntries(t, tenant), "the entry is chained on the tenant id")
+}
+
+func TestTerminalFailureDismissRoute_FailureOfAnotherTenant_Returns404(t *testing.T) {
+	tenant, _ := acceptedTender(t)
+	other, otherTender := acceptedTender(t)
+	svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	theirs := insertFailure(t, tx, store, other, &otherTender, nil, "archive_expansion")
+
+	lifecycleFailureRoute(t, svc).keyed(lifecycleFailureCaller(tenant), http.MethodPost, "/api/v1/terminal-failures/"+theirs.String()+"/dismiss",
+		map[string]any{}).refused(t, http.StatusNotFound, "TERMINAL_FAILURE_NOT_FOUND")
+	assert.True(t, lifecycleFailureOpen(t, theirs), "the other tenant's failure is untouched")
+	assert.Zero(t, lifecycleFailureEntries(t, otherTender))
+}
+
+func TestTerminalFailureDismissRoute_RestrictedTender_AnswersByTheCallersViewGrant(t *testing.T) {
+	past := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name   string
+		grant  access.Grant
+		aclErr error
+		status int
+		code   string
+	}{
+		{name: "no grant", grant: access.Grant{Level: access.LevelNone}, status: http.StatusNotFound, code: "TERMINAL_FAILURE_NOT_FOUND"},
+		{name: "a view grant that has expired", grant: access.Grant{Level: access.LevelView, ExpiresAt: &past}, status: http.StatusNotFound, code: "TERMINAL_FAILURE_NOT_FOUND"},
+		{name: "a grant check that fails", aclErr: errcode.New(errcode.TenderAclUnavailable, ""), status: http.StatusServiceUnavailable, code: "TENDER_ACL_UNAVAILABLE"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tenant, tender := acceptedTender(t)
+			_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, tender)
+			require.NoError(t, err)
+			grants := mocks.NewMockGrants(gomock.NewController(t))
+			grants.EXPECT().BatchCheck(gomock.Any(), tenant, gomock.Any()).Return([]access.Grant{tc.grant}, tc.aclErr).AnyTimes()
+			svc, store, tx := failureService(t, grants)
+			failure := insertFailure(t, tx, store, tenant, &tender, nil, "archive_expansion")
+
+			lifecycleFailureRoute(t, svc).keyed(lifecycleFailureCaller(tenant), http.MethodPost, "/api/v1/terminal-failures/"+failure.String()+"/dismiss",
+				map[string]any{}).refused(t, tc.status, tc.code)
+			assert.True(t, lifecycleFailureOpen(t, failure), "the failure stays open")
+			assert.Zero(t, lifecycleFailureEntries(t, tender))
+		})
+	}
+}
+
+func TestTerminalFailureDismissRoute_FailureWithNoTender_ChainsTheEvidenceOnTheTenant(t *testing.T) {
+	tenant, _ := acceptedTender(t)
+	// The Grants mock is strict: any grant check fails the test.
+	svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	failure := insertFailure(t, tx, store, tenant, nil, nil, "archive_expansion")
+
+	got := lifecycleFailureRoute(t, svc).keyed(lifecycleFailureCaller(tenant), http.MethodPost, "/api/v1/terminal-failures/"+failure.String()+"/dismiss",
+		map[string]any{}).ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, lifecycle.ResolutionDismissed, got["resolution"])
+	assert.Nil(t, got["tender_id"])
+	assert.Equal(t, 1, lifecycleFailureEntries(t, tenant), "the entry is chained on the tenant id")
+}
+
+func TestTerminalFailureDismissRoute_SameKeyAndBodyRepeated_AnswersTheFirstRecordWithoutDismissingAgain(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	failure := insertFailure(t, tx, store, tenant, &tender, nil, "archive_expansion")
+	api, caller, key := lifecycleFailureRoute(t, svc), lifecycleFailureCaller(tenant), uuid.NewString()
+	path, body := "/api/v1/terminal-failures/"+failure.String()+"/dismiss", map[string]any{"note": "not needed"}
+
+	first := api.do(caller, http.MethodPost, path, body, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+	second := api.do(caller, http.MethodPost, path, body, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, first, second, "the repeat answers the first record")
+	assert.Equal(t, 1, lifecycleFailureEntries(t, tender), "one evidence entry")
+}
+
+func TestTerminalFailureDismissRoute_TwoCallsForOneFailure_OneAnswers200AndTheOther409(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	failure := insertFailure(t, tx, store, tenant, &tender, nil, "archive_expansion")
+	api, caller := lifecycleFailureRoute(t, svc), lifecycleFailureCaller(tenant)
+	path := "/api/v1/terminal-failures/" + failure.String() + "/dismiss"
+
+	// A second connection holds the Tender's row, so both calls park on the Tender lock before either resolves.
+	ctx := context.Background()
+	holder, err := admin(t).Begin(ctx)
+	require.NoError(t, err)
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			require.NoError(t, holder.Rollback(ctx))
+		}
+	}
+	defer release()
+	var holderPID int
+	require.NoError(t, holder.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&holderPID))
+	_, err = holder.Exec(ctx, `SELECT 1 FROM tender WHERE id = $1 FOR UPDATE`, tender)
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	var first, second *apiResponse
+	wg.Go(func() { first = api.keyed(caller, http.MethodPost, path, map[string]any{}) })
+	wg.Go(func() { second = api.keyed(caller, http.MethodPost, path, map[string]any{}) })
+	poll := admin(t)
+	blocked := 0
+	deadline := time.Now().Add(30 * time.Second)
+	for blocked < 2 && time.Now().Before(deadline) {
+		// The second waiter queues behind the first, so the count follows the chain of waiters from the holder.
+		require.NoError(t, poll.QueryRow(ctx, `
+			WITH RECURSIVE waiting(pid) AS (
+				SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
+				UNION
+				SELECT a.pid FROM pg_stat_activity a JOIN waiting w ON w.pid = ANY(pg_blocking_pids(a.pid)))
+			SELECT count(*) FROM waiting`, holderPID).Scan(&blocked))
+		if blocked < 2 {
+			<-time.After(20 * time.Millisecond)
+		}
+	}
+	release()
+	wg.Wait()
+
+	require.Equal(t, 2, blocked, "both calls waited on the held Tender before either resolved the failure")
+	statuses := []int{first.Status, second.Status}
+	assert.ElementsMatch(t, []int{http.StatusOK, http.StatusConflict}, statuses, "bodies: %s %s", first.Body, second.Body)
+	for _, r := range []*apiResponse{first, second} {
+		if r.Status == http.StatusConflict {
+			assert.Equal(t, "TERMINAL_FAILURE_RESOLVED", r.Code())
+		}
+	}
+	assert.Equal(t, 1, lifecycleFailureEntries(t, tender))
+}
+
+func TestTerminalFailureListRoute_OpenRecordsOfAnotherTenant_AreNeverReturned(t *testing.T) {
+	tenantA, tenderA := acceptedTender(t)
+	tenantB, tenderB := acceptedTender(t)
+	svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	mineOpen := insertFailure(t, tx, store, tenantA, &tenderA, nil, "stage_start")
+	mineNoTender := insertFailure(t, tx, store, tenantA, nil, nil, "stage_start")
+	theirs := insertFailure(t, tx, store, tenantB, &tenderB, nil, "stage_start")
+	theirsNoTender := insertFailure(t, tx, store, tenantB, nil, nil, "stage_start")
+	api := lifecycleFailureRoute(t, svc)
+
+	ids := func(caller identity.Identity, query string) []string {
+		var out []string
+		for _, it := range api.do(caller, http.MethodGet, "/api/v1/terminal-failures"+query, nil).ok(t, http.StatusOK).Items(t) {
+			out = append(out, it["id"].(string))
+		}
+		return out
+	}
+	for _, query := range []string{"", "?operation=stage_start", "?state=all"} {
+		assert.ElementsMatch(t, []string{mineOpen.String(), mineNoTender.String()}, ids(lifecycleFailureCaller(tenantA), query), "tenant A reads only its own records %q", query)
+	}
+	assert.ElementsMatch(t, []string{theirs.String(), theirsNoTender.String()}, ids(lifecycleFailureCaller(tenantB), ""))
+	assert.Empty(t, ids(lifecycleFailureCaller(tenantA), "?tender_id="+tenderB.String()), "a Tender of another tenant names no record")
 }

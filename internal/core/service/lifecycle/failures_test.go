@@ -2,7 +2,11 @@ package lifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,6 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/tenderacl"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -49,6 +55,68 @@ func TestFailureListStopsAfterThreeRoundsAndNamesTheLastRowExamined(t *testing.T
 	assert.Empty(t, page.Items, "every failure of the three rounds is hidden")
 	require.NotNil(t, page.Next, "a short page still names where to read on")
 	assert.Equal(t, lastExamined.ID, page.Next.ID, "the cursor holds the last row examined")
+}
+
+func TestFailureList_MoreThan50RestrictedTenders_ChecksGrantsInChunksOfFiftyAndMatchesEachToItsTender(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store := lifecyclemocks.NewMockFailureStore(ctrl)
+	var (
+		mu     sync.Mutex
+		sizes  []int
+		viewed = map[uuid.UUID]bool{}
+	)
+	rows := make([]lifecycle.Failure, 120)
+	for i := range rows {
+		tender := uuid.New()
+		rows[i] = lifecycle.Failure{ID: uuid.New(), TenderID: &tender, CreatedAt: time.Now()}
+	}
+	// Indexes on each side of a chunk edge, so a result matched to the wrong chunk shows.
+	for _, i := range []int{0, 49, 50, 99, 100, 119} {
+		viewed[*rows[i].TenderID] = true
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Items []struct {
+				TenderID uuid.UUID `json:"tender_id"`
+			} `json:"items"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		results := make([]map[string]any, len(req.Items))
+		mu.Lock()
+		sizes = append(sizes, len(req.Items))
+		for i, it := range req.Items {
+			results[i] = map[string]any{"has_access": viewed[it.TenderID], "access_level": "view"}
+		}
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"results": results})
+	}))
+	t.Cleanup(srv.Close)
+	acl := tenderacl.New(peer.New("tender_acl", srv.URL, nil), time.Second, time.Second, time.Second)
+
+	svc := NewFailures(NewAccess(nil, acl, nil), store, nil, nil, nil)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	store.EXPECT().Failures(gomock.Any(), id.TenantID, gomock.Any()).Return(rows, nil)
+	store.EXPECT().RestrictedTenders(gomock.Any(), id.TenantID, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) { return ids, nil })
+
+	page, err := svc.List(context.Background(), id, lifecycle.FailureFilter{Limit: 120})
+	require.NoError(t, err)
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []int{50, 50, 20}, sizes, "120 restricted Tenders go out as three calls of at most 50 pairs")
+	var got []uuid.UUID
+	for _, f := range page.Items {
+		got = append(got, f.ID)
+	}
+	var want []uuid.UUID
+	for _, i := range []int{0, 49, 50, 99, 100, 119} {
+		want = append(want, rows[i].ID)
+	}
+	assert.Equal(t, want, got, "only the Tenders the caller holds a view grant for stay, each matched by its place in the chunk")
 }
 
 func TestFailureGaugesKeepTheirValueWhenTheReadFails(t *testing.T) {

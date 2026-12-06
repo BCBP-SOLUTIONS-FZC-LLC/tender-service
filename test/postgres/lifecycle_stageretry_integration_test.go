@@ -355,6 +355,170 @@ func TestEngineStoreClaimsTheTendersCallsParksAndRecordsBaseDates(t *testing.T) 
 	assert.False(t, readStage(t, stage).parked)
 }
 
+// lifecycleResumeEngine is an engine that remembers which instances it paused, so a read answers what the calls made.
+type lifecycleResumeEngine struct {
+	*fakeEngine
+	mu       sync.Mutex
+	paused   map[uuid.UUID]bool
+	readDown bool
+	ended    bool
+	calls    []string
+}
+
+func (e *lifecycleResumeEngine) setReadDown() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.readDown = true
+}
+
+func (e *lifecycleResumeEngine) setEnded() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.ended = true
+}
+
+func (e *lifecycleResumeEngine) made() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.calls)
+}
+
+func (e *lifecycleResumeEngine) Instance(_ context.Context, _ uuid.UUID, id uuid.UUID) (portlc.Instance, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.readDown {
+		return portlc.Instance{}, e.unavailable()
+	}
+	status := lifecycle.InstanceRunning
+	if e.paused[id] {
+		status = lifecycle.InstancePaused
+	}
+	if e.ended {
+		status = lifecycle.InstanceCompleted
+	}
+	return portlc.Instance{ID: id, Status: status}, nil
+}
+
+func (e *lifecycleResumeEngine) Pause(_ context.Context, _ uuid.UUID, inst portlc.Instance) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.paused[inst.ID] = true
+	e.calls = append(e.calls, "pause")
+	return nil
+}
+
+func (e *lifecycleResumeEngine) Resume(_ context.Context, _ uuid.UUID, inst portlc.Instance) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.paused[inst.ID] = false
+	e.calls = append(e.calls, "resume")
+	return nil
+}
+
+func (e *lifecycleResumeEngine) Start(ctx context.Context, tenant uuid.UUID, req portlc.StartRequest) (portlc.Instance, error) {
+	e.mu.Lock()
+	e.calls = append(e.calls, "start")
+	e.mu.Unlock()
+	return e.fakeEngine.Start(ctx, tenant, req)
+}
+
+func lifecycleResumeEngineFor(starts map[uuid.UUID]error) *lifecycleResumeEngine {
+	return &lifecycleResumeEngine{
+		fakeEngine: &fakeEngine{starts: starts, started: map[uuid.UUID]uuid.UUID{}}, paused: map[uuid.UUID]bool{},
+	}
+}
+
+func lifecycleResumeRetry(t *testing.T, engine portlc.WorkflowEngine) *svclc.StageRetry {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleLoop)
+	logger := mocks.NewMockLogger(gomock.NewController(t))
+	logger.EXPECT().Error(gomock.Any(), gomock.Any()).AnyTimes()
+	logger.EXPECT().Warn(gomock.Any(), gomock.Any()).AnyTimes()
+	cfg := svclc.StageRetryConfig{
+		Policy: lifecycle.RetryPolicy{Base: 15 * time.Second, Cap: 15 * time.Minute, Jitter: 0.2, MaxTries: 24},
+		Lease:  2 * time.Minute, Batch: 500,
+	}
+	return svclc.NewStageRetry(cfg, postgres.NewTransactor(pool), pglc.NewStore(pool), engine, pgevidence.NewLog(), postgres.NewOutbox(), logger)
+}
+
+func TestResume_InlineSettle_PausedInstance_IsResumedOrLeftToTheJobWhenItsReadFails(t *testing.T) {
+	cases := []struct {
+		name         string
+		readDown     bool
+		ended        bool
+		wantCalls    []string
+		wantPending  int
+		wantApplied  string
+		wantAttempts int
+		wantEnded    bool
+	}{
+		{name: "the instance is read and resumed", wantCalls: []string{"pause", "resume"}, wantApplied: "running"},
+		{name: "the instance ended meanwhile and no call is made", ended: true, wantCalls: []string{"pause"}, wantApplied: "running", wantEnded: true},
+		{name: "the instance read fails and the call is left to the job", readDown: true, wantCalls: []string{"pause"}, wantPending: 1, wantApplied: "paused", wantAttempts: 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			svc := tenderService(t)
+			id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+			ctx := asTenant(id.TenantID)
+			tender := movedTender(t, svc, id, "assessing")
+			stage := insertStage(t, id.TenantID, tender, "bid_preparation", true)
+			engine := lifecycleResumeEngineFor(map[uuid.UUID]error{})
+			svc.WithEngine(lifecycleResumeRetry(t, engine))
+
+			held, _, err := svc.Hold(ctx, id, &write.Key{Value: "hold", Fingerprint: "h"}, tender, svclc.Hold{Reason: "client asked"})
+			require.NoError(t, err)
+			require.Zero(t, held.EngineCallsPending)
+			require.Equal(t, "paused", readStage(t, stage).applied)
+			if c.readDown {
+				engine.setReadDown()
+			}
+			if c.ended {
+				engine.setEnded()
+			}
+
+			resumed, _, err := svc.Resume(ctx, id, &write.Key{Value: "resume", Fingerprint: "r"}, tender, "client is back")
+			require.NoError(t, err)
+			assert.Equal(t, lifecycle.StateAssessing, resumed.State)
+			assert.Equal(t, c.wantPending, resumed.EngineCallsPending)
+			assert.Equal(t, c.wantCalls, engine.made())
+			row := readStage(t, stage)
+			assert.Equal(t, c.wantApplied, row.applied)
+			assert.Equal(t, c.wantAttempts, row.attempts)
+			var ended bool
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT engine_ended_at IS NOT NULL FROM stage WHERE id = $1`, stage).Scan(&ended))
+			assert.Equal(t, c.wantEnded, ended)
+		})
+	}
+}
+
+func TestResume_InlineSettle_StageWithoutAnInstance_IsStartedByTheJob(t *testing.T) {
+	svc := tenderService(t)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	tender := movedTender(t, svc, id, "assessing", "on_hold")
+	// The job's claim takes a batch across tenants, so the Stages other tests left due are leased away from it.
+	_, err := admin(t).Exec(context.Background(), `UPDATE stage SET engine_next_attempt_at = now() + interval '1 hour'
+		WHERE engine_next_attempt_at <= now() AND tender_id <> $1`, tender)
+	require.NoError(t, err)
+	stage := insertStage(t, id.TenantID, tender, "bid_preparation", false)
+	engine := lifecycleResumeEngineFor(map[uuid.UUID]error{stage: nil})
+	retry := lifecycleResumeRetry(t, engine)
+	svc.WithEngine(retry)
+
+	resumed, _, err := svc.Resume(asTenant(id.TenantID), id, &write.Key{Value: "resume", Fingerprint: "r"}, tender, "client is back")
+	require.NoError(t, err)
+	assert.Equal(t, lifecycle.StateAssessing, resumed.State)
+	assert.Empty(t, engine.made(), "the inline settle makes no start: a Stage without an instance is left to the job")
+	assert.Nil(t, readStage(t, stage).instance)
+
+	_, err = retry.RunOnce(context.Background())
+	require.NoError(t, err)
+	row := readStage(t, stage)
+	require.NotNil(t, row.instance, "the job's start records the instance id")
+	assert.Equal(t, engine.started[stage], *row.instance)
+	assert.Equal(t, "running", row.applied)
+}
+
 func TestEngineStoreAnswersAMissingTenderAndRefusesUnencodableFailureInputs(t *testing.T) {
 	tenant, tender := acceptedTender(t)
 	stage := insertStage(t, tenant, tender, "bid_preparation", false)
