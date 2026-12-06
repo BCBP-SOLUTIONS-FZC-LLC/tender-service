@@ -230,3 +230,25 @@ func TestStageTriggerCheckLogsAFailureAndLeavesNothingWritten(t *testing.T) {
 	assert.Equal(t, []string{"Profiles.Latest", "Tx.RunInTenantTx", "Store.GetForUpdate", "Store.Stages", "Outbox.EnqueueOnce"}, failed[:5])
 	assert.Len(t, triggerNotices(t, tender), 2, "the run that no failure reached enqueued both")
 }
+
+func TestStageTriggerCheck_CallerContextTenant_RunsInTheTriggerTenant(t *testing.T) {
+	cases := []struct {
+		name string
+		ctx  func(tenant uuid.UUID) context.Context
+	}{
+		{"the context already carries the same tenant", asTenant},
+		{"the context carries no tenant", func(uuid.UUID) context.Context { return context.Background() }},
+		{"the context carries another tenant", func(uuid.UUID) context.Context { return asTenant(uuid.New()) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tenant, tender := acceptedTender(t)
+			trig := stageTriggersOf(t, factTriggerProfile)
+			fact := uuid.New()
+
+			trig.Decision(tc.ctx(tenant), tenant, tender, fact, "bid")
+			assert.Equal(t, []triggerNotice{{"bid_no_bid", "decision", fact.String()}}, triggerNotices(t, tender),
+				"the Tender lock, the Stage read and the notice all run under the trigger's tenant (§7.1.34 step 4)")
+		})
+	}
+}

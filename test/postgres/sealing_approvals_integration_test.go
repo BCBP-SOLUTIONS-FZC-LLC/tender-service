@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -12,9 +13,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
@@ -245,6 +250,48 @@ func TestDecisionsWaitingOnMe(t *testing.T) {
 	assert.Empty(t, items, "a filled slot never appears (§7.4.8 step 5)")
 }
 
+func TestCountWaitingOnMe_DepartmentSlot_CountsFromTheSlotLevelUp(t *testing.T) {
+	cases := []struct {
+		name  string
+		level identity.Level
+		want  int
+	}{
+		{name: "a lower level is not counted", level: identity.LevelPreparator, want: 0},
+		{name: "the slot's own level is counted", level: identity.LevelReviewer, want: 1},
+		{name: "a higher level is counted", level: identity.LevelApprover, want: 1},
+		{name: "no level is not counted", level: identity.LevelNone, want: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
+			d, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+			require.NoError(t, err)
+			require.Len(t, d.Slots, 1)
+
+			n, err := e.svc.CountWaitingOnMe(e.ctx, e.approver(nil, tc.level))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, n, "§7.4.6 step 6: the caller's level is compared with the slot's")
+		})
+	}
+}
+
+func TestCountWaitingOnMe_TenderAclDown_CountsWithoutAnAclCall(t *testing.T) {
+	f := newFaults()
+	f.target = "grants.BatchCheck#1"
+	e, _ := twoSlotBidWith(t, f)
+	board := e.approver([]string{"board"}, identity.LevelNone)
+	f.armed = true
+
+	n, err := e.svc.CountWaitingOnMe(e.ctx, board)
+	require.NoError(t, err, "the count asks no peer, so a down ACL cannot fail it (§7.4.8 step 7)")
+	assert.Equal(t, 1, n)
+	ids := make([]string, len(f.calls))
+	for i, c := range f.calls {
+		ids[i] = c.id
+	}
+	assert.Equal(t, []string{"seal.CountWaitingOnMe#1"}, ids, "the store is the only call; no grants call")
+}
+
 func TestWaitingOnMePagesByTakenTimeAndSlot(t *testing.T) {
 	e := newDecisionEnv(t, `{"withdraw":[{"department_id":"`+engDept.String()+`","role_level":"approver"},`+
 		`{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`)
@@ -260,6 +307,63 @@ func TestWaitingOnMePagesByTakenTimeAndSlot(t *testing.T) {
 	require.Len(t, second, 1)
 	assert.Nil(t, next)
 	assert.ElementsMatch(t, []uuid.UUID{d.Slots[0].ID, d.Slots[1].ID}, []uuid.UUID{first[0].SlotID, second[0].SlotID})
+}
+
+func TestWaitingOnMe_OpenSlotsOfAnotherTenant_AreNotListed(t *testing.T) {
+	mine, mineDecision := twoSlotBid(t)
+	other, otherDecision := twoSlotBid(t)
+	require.NotEqual(t, mine.id.TenantID, other.id.TenantID)
+
+	cases := []struct {
+		name     string
+		env      *decisionEnv
+		decision svcseal.Decision
+	}{
+		{name: "the first tenant", env: mine, decision: mineDecision},
+		{name: "the second tenant", env: other, decision: otherDecision},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			caller := tc.env.approver([]string{"board"}, identity.LevelApprover)
+			items, next, err := tc.env.svc.WaitingOnMe(tc.env.ctx, caller, nil, 10)
+			require.NoError(t, err)
+			require.Len(t, items, 2, "the board slot and the engineering reviewer slot of its own tenant only")
+			for _, it := range items {
+				assert.Equal(t, tc.decision.ID, it.DecisionID, "a slot of the other tenant's decision never shows, though it matches the same role and department")
+			}
+			assert.Nil(t, next)
+			n, err := tc.env.svc.CountWaitingOnMe(tc.env.ctx, caller)
+			require.NoError(t, err)
+			assert.Equal(t, 2, n)
+		})
+	}
+}
+
+func TestWaitingOnMe_FullPageLosingRowsToTheGrantCheck_StillNamesTheNextPage(t *testing.T) {
+	entry := `{"department_id":"` + engDept.String() + `","role_level":"approver"}`
+	e := newDecisionEnv(t, `{"withdraw":[`+entry+`,`+entry+`,`+entry+`]}`)
+	d, _, err := e.take("w", svcseal.TakeInput{Kind: sealing.KindWithdraw, Outcome: "withdraw"})
+	require.NoError(t, err)
+	require.Len(t, d.Slots, 3)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	eng := e.approver(nil, identity.LevelApprover)
+
+	items, next, err := e.svc.WaitingOnMe(e.ctx, eng, nil, 2)
+	require.NoError(t, err)
+	assert.Empty(t, items, "the grant check drops every row of the restricted Tender")
+	require.NotNil(t, next, "the cursor is the last row read, so the page still advances (§7.4.8 step 6)")
+
+	items, next, err = e.svc.WaitingOnMe(e.ctx, eng, next, 2)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+	assert.Nil(t, next, "the row left after the cursor ends the walk")
+
+	e.granted = map[uuid.UUID]bool{e.tender: true}
+	items, next, err = e.svc.WaitingOnMe(e.ctx, eng, nil, 2)
+	require.NoError(t, err)
+	assert.Len(t, items, 2, "with the grant the same page keeps both rows")
+	assert.NotNil(t, next)
 }
 
 func TestTheLastApprovalMarksTheCitedDocumentVersions(t *testing.T) {
@@ -433,4 +537,338 @@ func TestWaitingOnMeReturnsEveryStoreAndPeerFailure(t *testing.T) {
 			return err
 		}}
 	}, nil, map[string]errcode.Code{"grants.BatchCheck": errcode.TenderAclUnavailable})
+}
+
+// sealingFilledSlots counts the slots of the decision that someone has filled.
+func sealingFilledSlots(t *testing.T, e *decisionEnv, d svcseal.Decision) int {
+	t.Helper()
+	got, err := e.svc.Get(e.ctx, e.id, e.tender, d.ID)
+	require.NoError(t, err)
+	n := 0
+	for _, sl := range got.Slots {
+		if !sl.Open() {
+			n++
+		}
+	}
+	return n
+}
+
+// sealingCalled reports whether the faults wrapper saw a call of the named port method.
+func sealingCalled(f *faults, method string) bool {
+	for _, c := range f.calls {
+		if strings.HasPrefix(c.id, method+"#") {
+			return true
+		}
+	}
+	return false
+}
+
+// sealingLoadSwap serves the Tender loads from the at-th on through another access, as when a grant is removed between
+// the two loads of one request.
+type sealingLoadSwap struct {
+	portlc.TenderAccess
+	to        portlc.TenderAccess
+	at, loads int
+}
+
+func (s *sealingLoadSwap) Load(ctx context.Context, id identity.Identity, tenderID uuid.UUID, need access.Level, strong bool) (lifecycle.Tender, error) {
+	s.loads++
+	if s.loads >= s.at {
+		return s.to.Load(ctx, id, tenderID, need, strong)
+	}
+	return s.TenderAccess.Load(ctx, id, tenderID, need, strong)
+}
+
+func TestApproval_SlotNamedThatIsNotOfTheDecision_RefusesNotAnApprover(t *testing.T) {
+	cases := []struct {
+		name string
+		slot func(d svcseal.Decision) uuid.UUID
+	}{
+		{"a slot id no decision holds", func(svcseal.Decision) uuid.UUID { return uuid.New() }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, d := twoSlotBid(t)
+			slot := tc.slot(d)
+			_, err := e.approve(e.approver(nil, identity.LevelApprover), "s1", d, &slot)
+			assert.Equal(t, "NOT_AN_APPROVER", codeName(t, err), "a named slot of no slot of this decision matches no one (§7.4.6 step 5)")
+			assert.Zero(t, sealingFilledSlots(t, e, d), "nothing was filled")
+		})
+	}
+}
+
+func TestApproval_EveryMatchingSlotFilled_RefusesNotAnApprover(t *testing.T) {
+	cases := []struct{ name string }{{"a second engineering approver after the engineering slot is filled"}}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, d := twoSlotBid(t)
+			_, err := e.approve(e.approver(nil, identity.LevelApprover), "f1", d, nil)
+			require.NoError(t, err)
+			_, err = e.approve(e.approver(nil, identity.LevelApprover), "f2", d, nil)
+			assert.Equal(t, "NOT_AN_APPROVER", codeName(t, err), "the board slot is open but this caller does not match it (§7.4.6 step 5)")
+			assert.Equal(t, 1, sealingFilledSlots(t, e, d))
+		})
+	}
+}
+
+func TestApproval_LastSlotOnAClosedTender_RefusesAsClosed(t *testing.T) {
+	e, d := twoSlotBid(t)
+	_, err := e.approve(e.approver(nil, identity.LevelApprover), "c1", d, nil)
+	require.NoError(t, err)
+	sealingForceState(t, e.tender, "withdrawn")
+
+	_, err = e.approve(e.approver([]string{"board"}, identity.LevelNone), "c2", d, nil)
+	assert.Equal(t, "TENDER_CLOSED", codeName(t, err), "the approval that seals checks the Tender's state (§7.4.6 step 9)")
+	got, err := e.svc.Get(e.ctx, e.id, e.tender, d.ID)
+	require.NoError(t, err)
+	assert.Equal(t, sealing.DecisionAwaiting, got.State)
+	assert.Equal(t, 1, sealingFilledSlots(t, e, d), "the last slot stays open")
+}
+
+func TestApproval_WithdrawLastSlotOnAClosedTender_RefusesAsClosed(t *testing.T) {
+	e := newDecisionEnv(t, `{"withdraw":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`)
+	d, _, err := e.take("w", svcseal.TakeInput{Kind: sealing.KindWithdraw, Outcome: "withdraw"})
+	require.NoError(t, err)
+	require.Equal(t, sealing.DecisionAwaiting, d.State)
+	sealingForceState(t, e.tender, "withdrawn")
+
+	_, err = e.approve(e.approver(nil, identity.LevelApprover), "w1", d, nil)
+	assert.Equal(t, "TENDER_CLOSED", codeName(t, err), "a closed Tender is refused before the on-hold exception for a withdrawal (§7.4.2 step 8)")
+	assert.Zero(t, sealingFilledSlots(t, e, d))
+}
+
+func TestApproval_NonLastSlotOnAnOnHoldTender_Fills(t *testing.T) {
+	e, d := twoSlotBid(t)
+	sealingForceState(t, e.tender, "on_hold")
+
+	got, err := e.approve(e.approver(nil, identity.LevelApprover), "h1", d, nil)
+	require.NoError(t, err, "no state check runs until the last slot (§7.4.6 step 9)")
+	assert.Equal(t, sealing.DecisionAwaiting, got.State)
+	assert.Equal(t, 1, sealingFilledSlots(t, e, d))
+	assert.Equal(t, "on_hold", tenderState(t, e.tender))
+}
+
+func TestApproval_TenderChangesBeforeTheLockOnTheLastSlot_CommitRefuses(t *testing.T) {
+	cases := []struct{ name, state, code string }{
+		{"the Tender is closed", "withdrawn", "TENDER_CLOSED"},
+		{"the Tender is put on hold", "on_hold", "TENDER_ON_HOLD"},
+		{"the Tender moves to a state with no bid decision", "active", "DECISION_NOT_ALLOWED_IN_STATE"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, d := twoSlotBid(t)
+			_, err := e.approve(e.approver(nil, identity.LevelApprover), "k1", d, nil)
+			require.NoError(t, err)
+			board := e.approver([]string{"board"}, identity.LevelNone)
+			ran := false
+			e.hook.before = func() {
+				ran = true
+				sealingForceState(t, e.tender, tc.state)
+			}
+
+			_, err = e.approve(board, "k2", d, nil)
+			require.True(t, ran, "the state changed between the pre-check and the lock")
+			assert.Equal(t, tc.code, codeName(t, err), "the lock re-checks the state (§7.4.6 step 9)")
+			assert.Equal(t, 1, sealingFilledSlots(t, e, d), "the last slot stays open")
+
+			sealingForceState(t, e.tender, "assessing")
+			got, replayed, err := e.svc.Approve(e.ctx, board, &write.Key{Value: "k2", Fingerprint: "k2"}, e.tender, d.ID, nil, d.RecordVersion)
+			require.NoError(t, err, "the refusal released the key, so a retry runs again")
+			assert.False(t, replayed)
+			assert.Equal(t, sealing.DecisionSealed, got.State)
+		})
+	}
+}
+
+func TestApproval_DecisionOfAnotherTenderOrTenant_AnswersNotFound(t *testing.T) {
+	rules := `{"bid":[{"department_id":"` + engDept.String() + `","role_level":"approver"}]}`
+	t.Run("a decision of another Tender of the tenant", func(t *testing.T) {
+		e := newDecisionEnv(t, rules)
+		other := uuid.New()
+		require.NoError(t, insertTender(e.ctx, tenantPool(t, postgres.RoleApp), other, e.id.TenantID))
+		setTenderState(t, other, "assessing")
+		foreign, _, err := e.svc.Take(e.ctx, e.id, &write.Key{Value: "o1", Fingerprint: "o1"}, other,
+			svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", Rationale: "Fit."})
+		require.NoError(t, err)
+		require.Equal(t, sealing.DecisionAwaiting, foreign.State)
+
+		_, _, err = e.svc.Approve(e.ctx, e.approver(nil, identity.LevelApprover), &write.Key{Value: "m1", Fingerprint: "m1"}, e.tender,
+			foreign.ID, nil, foreign.RecordVersion)
+		assert.Equal(t, "DECISION_NOT_FOUND", codeName(t, err), "the decision is of another Tender (§7.4.6 step 3)")
+		still, err := e.svc.Get(e.ctx, e.id, other, foreign.ID)
+		require.NoError(t, err)
+		assert.True(t, still.Slots[0].Open(), "the other Tender's slot is untouched")
+	})
+	t.Run("a decision of another tenant", func(t *testing.T) {
+		e, rival := newDecisionEnv(t, rules), newDecisionEnv(t, rules)
+		foreign, _, err := rival.take("o1", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+		require.NoError(t, err)
+
+		_, _, err = e.svc.Approve(e.ctx, e.approver(nil, identity.LevelApprover), &write.Key{Value: "m2", Fingerprint: "m2"}, e.tender,
+			foreign.ID, nil, foreign.RecordVersion)
+		assert.Equal(t, "DECISION_NOT_FOUND", codeName(t, err), "row-level security hides the other tenant's decision")
+		still, err := rival.svc.Get(rival.ctx, rival.id, rival.tender, foreign.ID)
+		require.NoError(t, err)
+		assert.True(t, still.Slots[0].Open())
+	})
+}
+
+func TestApproval_ReplayWithoutViewAccess_AnswersTenderNotFound(t *testing.T) {
+	e, d := twoSlotBid(t)
+	eng := e.approver(nil, identity.LevelApprover)
+	got, err := e.approve(eng, "v1", d, nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, sealingFilledSlots(t, e, got))
+
+	asReplica(t, "UPDATE tender SET restricted = true WHERE id = '"+e.tender.String()+"'")
+	sealingGrantLevel(t, e, access.LevelNone)
+	back, replayed, err := e.svc.Approve(e.ctx, eng, &write.Key{Value: "v1", Fingerprint: "v1"}, e.tender, d.ID, nil, d.RecordVersion)
+	assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err), "a replay reads the decision back through the view check (§10.3 rule 8)")
+	assert.True(t, replayed)
+	assert.Equal(t, uuid.Nil, back.ID, "no decision is returned")
+}
+
+func TestApproval_ResponseRationale_DecryptsOrAnswersNullWhenRedacted(t *testing.T) {
+	cases := []struct {
+		name    string
+		redact  bool
+		want    *string
+		decrypt bool
+	}{
+		{"a stored rationale is decrypted", false, new("Strong fit with our pipeline."), true},
+		{"a redacted rationale answers null and decrypts nothing", true, nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFaults()
+			e, d := twoSlotBidWith(t, f)
+			if tc.redact {
+				asReplica(t, "UPDATE decision_record SET protected = 'redacted' WHERE id = '"+d.ID.String()+"'")
+			}
+			f.armed = true
+
+			got, err := e.approve(e.approver(nil, identity.LevelApprover), "p1", d, nil)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got.Rationale, "§7.4.3 step 2")
+			assert.Equal(t, tc.decrypt, sealingCalled(f, "crypto.Decrypt"))
+		})
+	}
+}
+
+func TestApproval_ReplayOrRereadFindsNoDecision_Answers404Or500(t *testing.T) {
+	approved := func(t *testing.T, f *faults) (*decisionEnv, svcseal.Decision, identity.Identity) {
+		e, d := twoSlotBidWith(t, f)
+		eng := e.approver(nil, identity.LevelApprover)
+		_, err := e.approve(eng, "n1", d, nil)
+		require.NoError(t, err)
+		return e, d, eng
+	}
+	replay := func(e *decisionEnv, d svcseal.Decision, eng identity.Identity) error {
+		_, replayed, err := e.svc.Approve(e.ctx, eng, &write.Key{Value: "n1", Fingerprint: "n1"}, e.tender, d.ID, nil, d.RecordVersion)
+		if replayed {
+			return err
+		}
+		return errors.New("the key did not replay")
+	}
+	t.Run("the decision is gone", func(t *testing.T) {
+		e, d, eng := approved(t, nil)
+		asReplica(t, "DELETE FROM decision_record WHERE id = '"+d.ID.String()+"'")
+		assert.Equal(t, "DECISION_NOT_FOUND", codeName(t, replay(e, d, eng)), "§7.4.6 step 3")
+	})
+	t.Run("the decision is of another Tender", func(t *testing.T) {
+		e, d, eng := approved(t, nil)
+		asReplica(t, "UPDATE decision_record SET tender_id = '"+uuid.NewString()+"' WHERE id = '"+d.ID.String()+"'")
+		assert.Equal(t, "DECISION_NOT_FOUND", codeName(t, replay(e, d, eng)))
+	})
+	t.Run("the read fails with a plain error", func(t *testing.T) {
+		f := newFaults()
+		e, d, eng := approved(t, f)
+		f.target, f.armed = "seal.Decision#1", true
+		err := replay(e, d, eng)
+		require.ErrorIs(t, err, errInjected)
+		_, coded := errcode.As(err)
+		assert.False(t, coded, "a plain store error carries no code of its own, so the route answers 500 INTERNAL_ERROR")
+	})
+}
+
+func TestApproval_LastSlotGrantRemovedAfterTheFirstLoad_AnswersByTheSecondLoad(t *testing.T) {
+	cases := []struct {
+		name  string
+		level access.Level
+		code  string
+	}{
+		{"the grant is gone", access.LevelNone, "TENDER_NOT_FOUND"},
+		{"the grant drops to view", access.LevelView, "GRANT_LEVEL_INSUFFICIENT"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, d := twoSlotBid(t)
+			_, err := e.approve(e.approver(nil, identity.LevelApprover), "g1", d, nil)
+			require.NoError(t, err)
+			asReplica(t, "UPDATE tender SET restricted = true WHERE id = '"+e.tender.String()+"'")
+			e.granted[e.tender] = true
+			current := e.hook.TenderAccess
+			sealingGrantLevel(t, e, tc.level)
+			e.hook.TenderAccess = &sealingLoadSwap{TenderAccess: current, to: e.hook.TenderAccess, at: 2}
+
+			_, err = e.approve(e.approver([]string{"board"}, identity.LevelNone), "g2", d, nil)
+			assert.Equal(t, tc.code, codeName(t, err), "the load that reads the Tender for the seal refuses (§7.4.6 step 1)")
+			e.hook.TenderAccess = current
+			assert.Equal(t, 1, sealingFilledSlots(t, e, d), "the last slot stays open")
+		})
+	}
+}
+
+func TestApproval_LastSlotOfOtherKinds_ReadsNoEntitlementOrValidityRequest(t *testing.T) {
+	cases := []struct {
+		name      string
+		state     string
+		approvals string
+		in        func(request uuid.UUID) svcseal.TakeInput
+		entitled  bool
+		validity  bool
+	}{
+		{"a no_bid decision", "", `{"no_bid":[{"department_id":"%s","role_level":"approver"}]}`,
+			func(uuid.UUID) svcseal.TakeInput {
+				return svcseal.TakeInput{Kind: sealing.KindNoBid, Outcome: "no_bid"}
+			}, false, false},
+		{"a withdrawal", "", `{"withdraw":[{"department_id":"%s","role_level":"approver"}]}`,
+			func(uuid.UUID) svcseal.TakeInput {
+				return svcseal.TakeInput{Kind: sealing.KindWithdraw, Outcome: "withdraw"}
+			}, false, false},
+		{"a refused validity extension", "submitted", `{"validity_extension":[{"department_id":"%s","role_level":"approver"}]}`,
+			func(r uuid.UUID) svcseal.TakeInput {
+				return svcseal.TakeInput{Kind: sealing.KindValidityExtension, Outcome: "refuse", ResponseID: &r}
+			}, false, false},
+		{"an accepted validity extension reads its request", "submitted", `{"validity_extension":[{"department_id":"%s","role_level":"approver"}]}`,
+			func(r uuid.UUID) svcseal.TakeInput {
+				return svcseal.TakeInput{Kind: sealing.KindValidityExtension, Outcome: "accept", ResponseID: &r}
+			}, false, true},
+		{"a bid reads the entitlements", "", `{"bid":[{"department_id":"%s","role_level":"approver"}]}`,
+			func(uuid.UUID) svcseal.TakeInput { return svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"} }, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFaults()
+			e := newDecisionEnvWith(t, strings.Replace(tc.approvals, "%s", engDept.String(), 1), f)
+			request := uuid.New()
+			if tc.state != "" {
+				setTenderState(t, e.tender, tc.state)
+				_, err := admin(t).Exec(context.Background(), `
+					INSERT INTO counterparty_response (id, tenant_id, tender_id, kind, received_at, recorded_by_subject_id, requested_valid_until)
+					VALUES ($1, $2, $3, 'validity_extension_request', now(), $4, '2027-05-20')`, request, e.id.TenantID, e.tender, uuid.New())
+				require.NoError(t, err)
+			}
+			d, _, err := e.take("t1", tc.in(request))
+			require.NoError(t, err)
+			require.Equal(t, sealing.DecisionAwaiting, d.State)
+			f.armed = true
+
+			got, err := e.approve(e.approver(nil, identity.LevelApprover), "t2", d, nil)
+			require.NoError(t, err)
+			assert.Equal(t, sealing.DecisionSealed, got.State, "§7.4.6 step 8")
+			assert.Equal(t, tc.entitled, sealingCalled(f, "ents.Get"), "the entitlements are read for a bid only")
+			assert.Equal(t, tc.validity, sealingCalled(f, "seal.CurrentValidityRequest"), "the validity request is read for an accepted extension only")
+		})
+	}
 }

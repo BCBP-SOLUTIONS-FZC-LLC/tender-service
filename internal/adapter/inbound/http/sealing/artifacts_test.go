@@ -1,13 +1,16 @@
 package sealing
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
@@ -28,6 +31,7 @@ func TestArtifactRouteRefusals(t *testing.T) {
 		{"list with an unknown state", "VALIDATION_FAILED", h.list, []gin.Param{tender, deliverable}, "?state=open", false},
 		{"list with a bad cursor", "INVALID_CURSOR", h.list, []gin.Param{tender, deliverable}, "?cursor=@@", false},
 		{"list with a bad limit", "VALIDATION_FAILED", h.list, []gin.Param{tender, deliverable}, "?limit=0", false},
+		{"list on a malformed Tender", "TENDER_NOT_FOUND", h.list, []gin.Param{{Key: "tender_id", Value: "x"}, deliverable}, "", false},
 		{"list on a malformed Deliverable", "DELIVERABLE_NOT_FOUND", h.list, []gin.Param{tender, {Key: "deliverable_id", Value: "x"}}, "", false},
 		{"render without a key", "IDEMPOTENCY_KEY_REQUIRED", h.render, []gin.Param{tender, deliverable}, "", false},
 		{"render on a malformed Tender", "TENDER_NOT_FOUND", h.render, []gin.Param{{Key: "tender_id", Value: "x"}, deliverable}, "", true},
@@ -41,6 +45,39 @@ func TestArtifactRouteRefusals(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			w := call(tt.fn, http.MethodGet, tt.qs, "", tt.key, tt.args...)
 			assert.Equal(t, tt.code, code(w), w.Body.String())
+		})
+	}
+}
+
+func TestArtifactList_InvalidParams_AnswersEveryRefusal(t *testing.T) {
+	h := &artifactHandlers{}
+	args := []gin.Param{{Key: "tender_id", Value: uuid.NewString()}, {Key: "deliverable_id", Value: uuid.NewString()}}
+	cases := []struct {
+		name   string
+		query  string
+		code   string
+		fields []string
+	}{
+		{"a bad limit and a bad state both refused", "?limit=0&state=bad", "VALIDATION_FAILED", []string{"limit", "state"}},
+		{"a bad cursor beside a bad limit", "?cursor=bad&limit=0", "INVALID_CURSOR", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := call(h.list, http.MethodGet, tc.query, "", false, args...)
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			var problem struct {
+				ErrorCode        string `json:"errorCode"`
+				ValidationErrors []struct {
+					Field string `json:"field"`
+				} `json:"validationErrors"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem))
+			assert.Equal(t, tc.code, problem.ErrorCode)
+			var got []string
+			for _, e := range problem.ValidationErrors {
+				got = append(got, e.Field)
+			}
+			assert.Equal(t, tc.fields, got, "all failures are collected before the service is called")
 		})
 	}
 }
@@ -89,4 +126,55 @@ func TestArtifactApprovalRefusedBeforeTheService(t *testing.T) {
 		{name: "an approval with a body that is not JSON", method: http.MethodPost, path: path, body: `x`, status: 415,
 			code: "UNSUPPORTED_MEDIA_TYPE", headers: []string{"Content-Type", "text/plain"}},
 	})
+}
+
+func TestArtifactJSON_SealedArtifact_CarriesEverySealField(t *testing.T) {
+	tender, approver, department := uuid.New(), uuid.New(), uuid.New()
+	authTime := time.Date(2026, 3, 1, 9, 30, 0, 0, time.UTC)
+	sealedAt := time.Date(2026, 3, 1, 9, 31, 0, 0, time.UTC)
+	sealedHash, embedded, signature, keyVersion := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64), 3
+	a := sealing.Artifact{
+		ID: uuid.New(), DeliverableID: uuid.New(), State: sealing.ArtifactSealed, RenderingTemplate: sealing.TemplatePlain,
+		SealedHash: &sealedHash, EmbeddedFileHash: &embedded, ApproverID: &approver, ApproverDepartmentID: &department,
+		SignatureImageHash: &signature, AuthTime: &authTime, SealingKeyVersion: &keyVersion, SealedAt: &sealedAt,
+	}
+	raw, err := json.Marshal(artifactJSON(tender, a))
+	require.NoError(t, err)
+	var got map[string]any
+	require.NoError(t, json.Unmarshal(raw, &got))
+
+	assert.Equal(t, "sealed", got["state"])
+	assert.Equal(t, sealedHash, got["sealed_hash"])
+	assert.Equal(t, embedded, got["embedded_file_hash"])
+	assert.Equal(t, approver.String(), got["approver_user_id"])
+	assert.Equal(t, department.String(), got["approver_department_id"])
+	assert.Equal(t, signature, got["signature_image_hash"])
+	assert.Equal(t, "2026-03-01T09:30:00Z", got["auth_time"])
+	assert.EqualValues(t, keyVersion, got["sealing_key_version"])
+	assert.Equal(t, "2026-03-01T09:31:00Z", got["sealed_at"])
+}
+
+func TestArtifactJSON_ArtifactByState_SetsTheDownloadUrlOnlyWhenLive(t *testing.T) {
+	cases := []struct {
+		name string
+		live bool
+		st   sealing.ArtifactState
+	}{
+		{"an unattached artifact", true, sealing.ArtifactUnattached},
+		{"a sealed artifact", true, sealing.ArtifactSealed},
+		{"a voided artifact", false, sealing.ArtifactVoided},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tender, id := uuid.New(), uuid.New()
+			got := artifactJSON(tender, sealing.Artifact{ID: id, State: tc.st})
+			assert.Equal(t, string(tc.st), string(got["state"].(sealing.ArtifactState)))
+			if !tc.live {
+				assert.Nil(t, got["download_url"])
+				return
+			}
+			assert.Equal(t, "/api/v1/tenders/"+tender.String()+"/artifacts/"+id.String()+"/content", got["download_url"])
+		})
+	}
 }

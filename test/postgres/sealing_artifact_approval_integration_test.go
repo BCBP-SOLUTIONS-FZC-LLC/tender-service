@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"sync"
 	"testing"
@@ -16,13 +18,17 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	sealenv "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
@@ -521,4 +527,294 @@ func TestReplayedDeliverableApprovalReturnsEveryStoreFailure(t *testing.T) {
 			return err
 		}}
 	}, nil, nil)
+}
+
+// sealingStepsHook runs a test's action just before the engine completes the task, the point between the approval's
+// checks and its effect where another caller can change the artifact.
+type sealingStepsHook struct {
+	*fakeEngine
+	before func()
+}
+
+func (h sealingStepsHook) CompleteTask(ctx context.Context, caller identity.Identity, task portlc.Task, outputs map[string]any, key string) error {
+	if h.before != nil {
+		h.before()
+	}
+	return h.fakeEngine.CompleteTask(ctx, caller, task, outputs, key)
+}
+
+// sealingShortKeys issues a data key the envelope cipher refuses.
+type sealingShortKeys struct{ dataKeys }
+
+func (sealingShortKeys) DataKey(_ context.Context, _ uuid.UUID, _ string, row uuid.UUID) ([]byte, string, int, error) {
+	return []byte("short"), "vault:v2:" + row.String(), 2, nil
+}
+
+// sealingNoSystemDepartments names a Tender BD department no caller belongs to, so only a grant opens a restricted Tender.
+type sealingNoSystemDepartments struct{}
+
+func (sealingNoSystemDepartments) Resolve(context.Context, uuid.UUID) (access.SystemDepartments, error) {
+	return access.SystemDepartments{TenderBD: uuid.New()}, nil
+}
+
+func sealingApprove(e *approvalEnv, id identity.Identity, key string, tender, deliverable uuid.UUID) (svcseal.Approved, bool, error) {
+	var hash string
+	if live, err := e.deps.Store.Rendered(e.ctx, e.id.TenantID, e.deliverable); err == nil {
+		hash = live.RenderedHash
+	}
+	return e.svc.Approve(asTenant(id.TenantID), id, &write.Key{Value: key, Fingerprint: key}, tender, deliverable,
+		svcseal.ApproveInput{ArtifactID: e.artifact, RenderedHash: hash})
+}
+
+func sealingDeliverableState(t *testing.T, id uuid.UUID) string {
+	t.Helper()
+	var s string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM deliverable WHERE id = $1`, id).Scan(&s))
+	return s
+}
+
+// sealingAssertNothingSealed checks an approval that was refused left the artifact as it was and published nothing.
+func sealingAssertNothingSealed(t *testing.T, e *approvalEnv, wantState string) {
+	t.Helper()
+	assert.Equal(t, wantState, artifactState(t, e.artifact))
+	assert.Equal(t, "awaiting_approval", sealingDeliverableState(t, e.deliverable), "the Deliverable does not change")
+	assert.NotContains(t, entryTypes(t, e.tender), "ArtifactSealed")
+	assert.NotContains(t, outboxTypes(t, e.tender.String()), "TenderDeliverableApproved")
+}
+
+func TestApproval_TenderNotVisible_Returns404(t *testing.T) {
+	e := newApprovalEnv(t)
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	acc := svclc.NewAccess(sealingNoSystemDepartments{}, grantsFor{}, store)
+	e.deps.Tenders = svclc.NewGate(svclc.NewTenders(acc, store, nil, nil, nil, nil))
+	e.svc = svcseal.NewArtifactService(e.deps)
+	stranger := e.signer()
+	stranger.TenantID, stranger.UserID = uuid.New(), uuid.New()
+	cases := []struct {
+		name   string
+		caller identity.Identity
+		tender uuid.UUID
+	}{
+		{"an unknown Tender", e.signer(), uuid.New()},
+		{"a Tender of another tenant", stranger, e.tender},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := sealingApprove(e, tc.caller, "notfound-"+uuid.NewString(), tc.tender, e.deliverable)
+			assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err), "§12.4 order 4")
+			assert.Zero(t, e.sealed.puts)
+		})
+	}
+}
+
+func TestApproval_DeliverableNotAwaitingApproval_Returns409(t *testing.T) {
+	cases := []struct {
+		name, state string
+		// admin calls as a Tender admin, who keeps standing on the Tender when no working department is left.
+		admin bool
+	}{
+		{"not started", "not_started", false},
+		{"in preparation", "in_preparation", false},
+		{"in review", "in_review", false},
+		{"already approved", "approved", false},
+		{"abandoned", "abandoned", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newApprovalEnv(t)
+			asReplica(t, fmt.Sprintf(`UPDATE deliverable SET state = '%s' WHERE id = '%s'`, tc.state, e.deliverable))
+			caller := e.signer()
+			if tc.admin {
+				caller.Roles = []string{identity.RoleTenderAdmin}
+			}
+
+			_, _, err := e.approve(caller, "state")
+			assert.Equal(t, "DELIVERABLE_NOT_AWAITING_APPROVAL", codeName(t, err), "§7.4.13 step 2")
+			assert.Equal(t, tc.state, sealingDeliverableState(t, e.deliverable))
+			assert.Equal(t, "rendered", artifactState(t, e.artifact))
+			assert.Zero(t, e.sealed.puts)
+		})
+	}
+}
+
+func TestApproval_NoRenderedArtifact_Returns409(t *testing.T) {
+	cases := []struct{ name, state string }{
+		{"the live artifact was voided", "voided"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newApprovalEnv(t)
+			asReplica(t, fmt.Sprintf(`UPDATE artifact SET state = '%s' WHERE id = '%s'`, tc.state, e.artifact))
+
+			_, _, err := sealingApprove(e, e.signer(), "norendered", e.tender, e.deliverable)
+			assert.Equal(t, "NO_RENDERED_ARTIFACT", codeName(t, err), "§7.4.13 step 5")
+			sealingAssertNothingSealed(t, e, tc.state)
+			assert.Zero(t, e.sealed.puts)
+		})
+	}
+}
+
+func TestApprovalReplay_CallerLostViewAccess_Returns404(t *testing.T) {
+	cases := []struct {
+		name string
+		// lose takes the caller's view of the Tender away after the first approval.
+		lose func(t *testing.T, e *approvalEnv) identity.Identity
+	}{
+		{"a caller with no standing on the Tender", func(_ *testing.T, e *approvalEnv) identity.Identity {
+			id := e.signer()
+			id.UserID, id.Departments = uuid.New(), nil
+			return id
+		}},
+		{"a restricted Tender whose grant is gone", func(t *testing.T, e *approvalEnv) identity.Identity {
+			asReplica(t, fmt.Sprintf(`UPDATE tender SET restricted = true WHERE id = '%s'`, e.tender))
+			store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+			acc := svclc.NewAccess(sealingNoSystemDepartments{}, grantsFor{}, store)
+			e.deps.Tenders = svclc.NewGate(svclc.NewTenders(acc, store, nil, nil, nil, nil))
+			e.svc = svcseal.NewArtifactService(e.deps)
+			return e.signer()
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newApprovalEnv(t)
+			first, _, err := e.approve(e.signer(), "replay")
+			require.NoError(t, err)
+			caller := tc.lose(t, e)
+
+			got, _, err := sealingApprove(e, caller, "replay", e.tender, e.deliverable)
+			assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err), "§10.3 rule 8")
+			assert.Equal(t, uuid.Nil, got.Artifact.ID, "the first answer is not replayed")
+			assert.Equal(t, first.Artifact.ID, e.artifact)
+		})
+	}
+}
+
+func TestApproval_ArtifactNoLongerRenderedWhenLocked_Returns409AndRollsBack(t *testing.T) {
+	cases := []struct{ name, state, set string }{
+		{"voided meanwhile", "voided", `state = 'voided'`},
+		{"sealed meanwhile", "sealed", fmt.Sprintf(`state = 'sealed', sealed_object_key = 'other', sealed_hash = 'h', approver_subject_id = '%s', sealed_at = now(), auth_time = now()`, uuid.New())},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newApprovalEnv(t)
+			e.deps.Steps = sealingStepsHook{fakeEngine: e.engine, before: func() {
+				asReplica(t, fmt.Sprintf(`UPDATE artifact SET %s WHERE id = '%s'`, tc.set, e.artifact))
+			}}
+			e.svc = svcseal.NewArtifactService(e.deps)
+
+			_, _, err := e.approve(e.signer(), "lock")
+			assert.Equal(t, "ARTIFACT_NOT_CURRENT", codeName(t, err), "§7.4.13 step 21")
+			sealingAssertNothingSealed(t, e, tc.state)
+			assert.NotContains(t, entryTypes(t, e.tender), "ApprovalAttemptUnattached")
+		})
+	}
+}
+
+func TestApproval_RenderedObjectMissing_Returns404(t *testing.T) {
+	cases := []struct {
+		name   string
+		native bool
+	}{
+		{"a rendered PDF", false},
+		{"a native file", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newApprovalEnv(t)
+			if tc.native {
+				useNativeFile(t, e)
+			}
+			live, err := e.deps.Store.Rendered(e.ctx, e.id.TenantID, e.deliverable)
+			require.NoError(t, err)
+			require.NoError(t, e.objects.Delete(e.ctx, live.RenderedObjectKey, ""))
+
+			_, _, err = e.approve(e.signer(), "missing")
+			assert.Equal(t, "ARTIFACT_NOT_FOUND", codeName(t, err))
+			sealingAssertNothingSealed(t, e, "rendered")
+			assert.Zero(t, e.sealed.puts)
+		})
+	}
+}
+
+func TestApproval_RenderedBytesChanged_Returns409AndSealsNothing(t *testing.T) {
+	cases := []struct {
+		name   string
+		native bool
+		// replacement is what the object store now holds under the rendered object's key.
+		replacement []byte
+	}{
+		{"a rendered PDF", false, []byte("vault:v1:" + base64.StdEncoding.EncodeToString([]byte("%PDF tampered")))},
+		{"a native file", true, []byte("PK native file bytes, altered")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newApprovalEnv(t)
+			if tc.native {
+				useNativeFile(t, e)
+			}
+			live, err := e.deps.Store.Rendered(e.ctx, e.id.TenantID, e.deliverable)
+			require.NoError(t, err)
+			e.objects.put(live.RenderedObjectKey, tc.replacement)
+
+			_, _, err = e.approve(e.signer(), "tampered")
+			assert.Equal(t, "ARTIFACT_NOT_CURRENT", codeName(t, err))
+			sealingAssertNothingSealed(t, e, "rendered")
+			assert.Zero(t, e.sealed.puts, "nothing is stored under object lock")
+			assert.NotContains(t, e.engine.completed, e.approveStep().ID, "the step is not completed")
+		})
+	}
+}
+
+func TestApproval_EnvelopeEncryptionFails_Returns503(t *testing.T) {
+	cases := []struct {
+		name   string
+		native bool
+	}{
+		{"a rendered PDF", false},
+		{"a native file", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newApprovalEnv(t)
+			if tc.native {
+				useNativeFile(t, e)
+			}
+			e.deps.Keys = sealingShortKeys{}
+			e.svc = svcseal.NewArtifactService(e.deps)
+
+			_, _, err := e.approve(e.signer(), "encrypt")
+			assert.Equal(t, "ENCRYPTION_UNAVAILABLE", codeName(t, err))
+			sealingAssertNothingSealed(t, e, "rendered")
+			assert.Zero(t, e.sealed.puts)
+		})
+	}
+}
+
+func TestApproval_EngineRefusalButCallerCompletedTask_Returns200(t *testing.T) {
+	cases := []struct {
+		name string
+		err  *portlc.EngineError
+	}{
+		{"a record version conflict", &portlc.EngineError{Kind: portlc.EngineRefused, Code: "RECORD_VERSION_CONFLICT"}},
+		{"not the assignee", &portlc.EngineError{Kind: portlc.EngineRefused, Code: "NOT_ASSIGNEE"}},
+		{"an invalid task state", &portlc.EngineError{Kind: portlc.EngineInvalidState, Code: "INVALID_TASK_STATE"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newApprovalEnv(t)
+			step := *e.approveStep()
+			e.engine.completed = map[uuid.UUID]uuid.UUID{step.ID: e.signer().UserID}
+			e.engine.completeErr = tc.err
+
+			got, replayed, err := e.approve(e.signer(), "completed")
+			require.NoError(t, err, "the read-back shows the caller's completion (§7.4.13 step 18)")
+			assert.False(t, replayed)
+			assert.Equal(t, sealing.ArtifactSealed, got.Artifact.State)
+			assert.Equal(t, "sealed", artifactState(t, e.artifact))
+			assert.Equal(t, "approved", sealingDeliverableState(t, e.deliverable))
+			assert.Contains(t, entryTypes(t, e.tender), "ArtifactSealed")
+			assert.NotContains(t, entryTypes(t, e.tender), "ApprovalAttemptUnattached")
+			assert.Contains(t, outboxTypes(t, e.tender.String()), "TenderDeliverableApproved")
+		})
+	}
 }

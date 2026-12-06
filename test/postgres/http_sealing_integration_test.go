@@ -4,6 +4,8 @@ package postgres_test
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,7 +18,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	sealinghttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 )
 
 // decisionsHTTP is the Decisions service of the decision env behind the real router.
@@ -113,6 +122,32 @@ func TestDecisionRoutesTakeApproveAndSeal(t *testing.T) {
 	assert.NotNil(t, sealed["sealed_at"])
 	e.api.keyed(board, http.MethodPost, e.path(id, "approvals"), map[string]any{"record_version": rv}).refused(t, http.StatusConflict, "DECISION_NOT_AWAITING_APPROVAL")
 	assert.Empty(t, e.api.do(board, http.MethodGet, "/api/v1/decisions/waiting-on-me", nil).ok(t, http.StatusOK).Items(t), "a sealed decision waits for no one")
+}
+
+func TestDecisionApprovalRoute_RecordVersionOutOfRange_Answers409(t *testing.T) {
+	cases := []struct {
+		name    string
+		version int64
+	}{
+		{"zero", 0},
+		{"a negative number", -1},
+		{"the largest int64", math.MaxInt64},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionsHTTP(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
+			d := e.twoSlotBidOver(t)
+			id := d["id"].(string)
+			eng := e.approver(nil, identity.LevelApprover)
+
+			e.api.keyed(eng, http.MethodPost, e.path(id, "approvals"), map[string]any{"record_version": tc.version}).
+				refused(t, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT")
+			got := e.api.do(e.id, http.MethodGet, e.path(id), nil).ok(t, http.StatusOK).JSON(t)
+			for _, sl := range got["slots"].([]any) {
+				assert.Nil(t, sl.(map[string]any)["approved_by_user_id"], "no range check, so the version only fails the comparison and fills nothing")
+			}
+		})
+	}
 }
 
 func TestDecisionRoutesCancelAndPage(t *testing.T) {
@@ -250,6 +285,281 @@ func TestArtifactRoutesListRenderAndRead(t *testing.T) {
 	require.Len(t, rendered, 1, "a render voids the one before it")
 	assert.Equal(t, second["id"], rendered[0]["id"])
 	e.api.do(e.id, http.MethodPost, e.deliverablePath("artifacts"), nil).refused(t, http.StatusBadRequest, "IDEMPOTENCY_KEY_REQUIRED")
+}
+
+// sealingArtID is an artifact id that sorts below every UUIDv7 of this decade, so the env's own artifact is always the
+// newest. The nonce keeps one test's ids from another's, and n orders them within the test.
+func sealingArtID(nonce uuid.UUID, n uint16) uuid.UUID {
+	var id uuid.UUID
+	copy(id[9:14], nonce[:5])
+	id[14], id[15] = byte(n>>8), byte(n)
+	return id
+}
+
+// sealingArtInsert writes an artifact of the Deliverable straight in the state, as a sealed or voided one only. The
+// state machine admits a new row only as rendered, and the Deliverable already holds its one rendered artifact.
+func sealingArtInsert(t *testing.T, tenant, deliverable, id uuid.UUID, state string) {
+	t.Helper()
+	head := fmt.Sprintf(`INSERT INTO artifact (id, tenant_id, deliverable_id, rendering_template, source_versions, rendered_object_key,
+		rendered_hash, state, sealed_object_key, sealed_hash, approver_subject_id, auth_time, sealing_key_version, sealed_at) VALUES ('%s', '%s', '%s',
+		'builtin:plain', '[]', 'r', 'rh', `, id, tenant, deliverable)
+	switch state {
+	case "sealed":
+		asReplica(t, head+fmt.Sprintf(`'sealed', 's', 'sealed-hash', '%s', now(), 1, now())`, uuid.New()))
+	case "voided":
+		asReplica(t, head+`'voided', NULL, NULL, NULL, NULL, NULL, NULL)`)
+	default:
+		t.Fatalf("state %q is not seeded", state)
+	}
+}
+
+// sealingArtRows are three artifacts of the env's Deliverable, newest first: a sealed one, a voided one and a sealed one.
+type sealingArtRows struct {
+	nonce     uuid.UUID
+	sealedNew uuid.UUID
+	voided    uuid.UUID
+	sealedOld uuid.UUID
+}
+
+func sealingArtSeed(t *testing.T, e *artifactsHTTP) sealingArtRows {
+	t.Helper()
+	nonce := uuid.New()
+	rows := sealingArtRows{nonce: nonce, sealedNew: sealingArtID(nonce, 0x300), voided: sealingArtID(nonce, 0x200), sealedOld: sealingArtID(nonce, 0x100)}
+	sealingArtInsert(t, e.id.TenantID, e.deliverable, rows.sealedNew, "sealed")
+	sealingArtInsert(t, e.id.TenantID, e.deliverable, rows.voided, "voided")
+	sealingArtInsert(t, e.id.TenantID, e.deliverable, rows.sealedOld, "sealed")
+	return rows
+}
+
+func sealingArtPageIDs(t *testing.T, r *apiResponse) []string {
+	t.Helper()
+	var out []string
+	for _, it := range r.Items(t) {
+		out = append(out, it["id"].(string))
+	}
+	return out
+}
+
+func TestArtifactRoutesList_SealedArtifact_CarriesTheSealFields(t *testing.T) {
+	e := newArtifactsHTTP(t)
+	hash := e.api.do(e.approver, http.MethodGet, e.deliverablePath("approval-checks"), nil).ok(t, http.StatusOK).JSON(t)["rendered_hash"].(string)
+	signer := e.signer()
+	sealed := e.api.keyed(signer, http.MethodPost, e.deliverablePath("approval"),
+		map[string]any{"artifact_id": e.artifact, "rendered_hash": hash, "outcome": "approved"}).ok(t, http.StatusOK).JSON(t)
+
+	items := e.api.do(e.id, http.MethodGet, e.deliverablePath("artifacts"), nil).ok(t, http.StatusOK).Items(t)
+	require.Len(t, items, 1)
+	got := items[0]
+	assert.Equal(t, "sealed", got["state"])
+	assert.Equal(t, sealed["sealed_hash"], got["sealed_hash"])
+	assert.NotEmpty(t, got["sealed_hash"])
+	assert.Equal(t, signer.UserID.String(), got["approver_user_id"])
+	assert.Equal(t, engDept.String(), got["approver_department_id"])
+	assert.Equal(t, sealed["sealed_at"], got["sealed_at"])
+	assert.NotEmpty(t, got["sealed_at"])
+	assert.Equal(t, sealed["auth_time"], got["auth_time"])
+	assert.NotEmpty(t, got["auth_time"])
+	assert.EqualValues(t, 3, got["sealing_key_version"])
+}
+
+func TestArtifactRoutesList_QueryShapes_AnswerThePageAsked(t *testing.T) {
+	e := newArtifactsHTTP(t)
+	rows := sealingArtSeed(t, e)
+	all := []string{e.artifact.String(), rows.sealedNew.String(), rows.voided.String(), rows.sealedOld.String()}
+	cases := []struct {
+		name  string
+		query string
+		want  []string
+		count int
+		more  bool
+	}{
+		{"as many rows as the limit", "?limit=4", all, 4, false},
+		{"an empty state", "?state=", all, 4, false},
+		{"a limit with a plus sign above the rows", "?limit=%2B5", all, 4, false},
+		{"a limit with a plus sign below the rows", "?limit=%2B2", nil, 2, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			page := e.api.do(e.id, http.MethodGet, e.deliverablePath("artifacts")+tc.query, nil).ok(t, http.StatusOK)
+			got := sealingArtPageIDs(t, page)
+			assert.Len(t, got, tc.count)
+			if tc.want != nil {
+				assert.ElementsMatch(t, tc.want, got)
+			}
+			if tc.more {
+				assert.NotEmpty(t, page.Next(t))
+				return
+			}
+			page.lastPage(t)
+		})
+	}
+}
+
+func TestArtifactRoutesList_StateWithCursor_PagesOnlyThatState(t *testing.T) {
+	e := newArtifactsHTTP(t)
+	rows := sealingArtSeed(t, e)
+	path := e.deliverablePath("artifacts") + "?state=sealed&limit=1"
+
+	first := e.api.do(e.id, http.MethodGet, path, nil).ok(t, http.StatusOK)
+	assert.Equal(t, []string{rows.sealedNew.String()}, sealingArtPageIDs(t, first))
+	require.NotEmpty(t, first.Next(t))
+	second := e.api.do(e.id, http.MethodGet, path+"&cursor="+url.QueryEscape(first.Next(t)), nil).ok(t, http.StatusOK)
+	assert.Equal(t, []string{rows.sealedOld.String()}, sealingArtPageIDs(t, second), "the voided artifact between the two sealed ones is skipped")
+	second.lastPage(t)
+}
+
+func TestArtifactRoutesList_ArtifactsOfAnotherTenant_AreNotListed(t *testing.T) {
+	e := newArtifactsHTTP(t)
+	other := uuid.New()
+	foreign := []uuid.UUID{uuid.New(), uuid.New()}
+	sealingArtInsert(t, other, e.deliverable, foreign[0], "sealed")
+	sealingArtInsert(t, other, e.deliverable, foreign[1], "voided")
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM artifact WHERE deliverable_id = $1 AND tenant_id = $2`,
+		e.deliverable, other).Scan(&n))
+	require.Equal(t, 2, n, "the other tenant's rows exist under the same Deliverable id")
+
+	page := e.api.do(e.id, http.MethodGet, e.deliverablePath("artifacts"), nil).ok(t, http.StatusOK)
+	assert.Equal(t, []string{e.artifact.String()}, sealingArtPageIDs(t, page))
+	page.lastPage(t)
+}
+
+func TestArtifactRoutesList_TenderNotVisible_Answers404(t *testing.T) {
+	e := newArtifactsHTTP(t)
+	stranger := e.id
+	stranger.TenantID, stranger.UserID = uuid.New(), uuid.New()
+	cases := []struct {
+		name   string
+		caller identity.Identity
+		tender string
+	}{
+		{"an unknown Tender", e.id, uuid.NewString()},
+		{"a Tender of another tenant", stranger, e.tender.String()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e.api.do(tc.caller, http.MethodGet, "/api/v1/tenders/"+tc.tender+"/deliverables/"+e.deliverable.String()+"/artifacts", nil).
+				refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+		})
+	}
+}
+
+// sealingArtDepartments names a Tender BD department no caller belongs to, so only a grant opens a restricted Tender.
+type sealingArtDepartments struct{}
+
+func (sealingArtDepartments) Resolve(context.Context, uuid.UUID) (access.SystemDepartments, error) {
+	return access.SystemDepartments{TenderBD: uuid.New()}, nil
+}
+
+func TestArtifactRoutesList_RestrictedTenderWithoutGrant_Answers404(t *testing.T) {
+	e := newApprovalEnv(t)
+	grants := grantsFor{}
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	e.deps.Tenders = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(sealingArtDepartments{}, grants, store), store, nil, nil, nil, nil))
+	e.svc = svcseal.NewArtifactService(e.deps)
+	h := &artifactsHTTP{approvalEnv: e, api: newHTTPAPI(t, sealinghttp.Routes(sealinghttp.Services{Artifacts: e.svc}))}
+	asReplica(t, "UPDATE tender SET restricted = true WHERE id = '"+e.tender.String()+"'")
+
+	h.api.do(e.approver, http.MethodGet, h.deliverablePath("artifacts"), nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	grants[e.approver.UserID] = true
+	got := h.api.do(e.approver, http.MethodGet, h.deliverablePath("artifacts"), nil).ok(t, http.StatusOK)
+	assert.Equal(t, []string{e.artifact.String()}, sealingArtPageIDs(t, got), "the grant is what opened the list")
+}
+
+// sealingChecksAccess is the Tender access of the artifact service with a department catalogue and a grant check that
+// answer as given.
+type sealingChecksAccess struct {
+	deptsErr error
+	grants   port.Grants
+}
+
+func (d sealingChecksAccess) Resolve(context.Context, uuid.UUID) (access.SystemDepartments, error) {
+	return access.SystemDepartments{TenderBD: uuid.New()}, d.deptsErr
+}
+
+// sealingChecksDownGrants fails every grant read.
+type sealingChecksDownGrants struct{ err error }
+
+func (g sealingChecksDownGrants) Check(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
+	return access.Grant{}, g.err
+}
+
+func (g sealingChecksDownGrants) BatchCheck(context.Context, uuid.UUID, []port.GrantPair) ([]access.Grant, error) {
+	return nil, g.err
+}
+
+func sealingChecksHTTP(t *testing.T, a sealingChecksAccess) *artifactsHTTP {
+	t.Helper()
+	e := newApprovalEnv(t)
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	e.deps.Tenders = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(a, a.grants, store), store, nil, nil, nil, nil))
+	e.svc = svcseal.NewArtifactService(e.deps)
+	return &artifactsHTTP{approvalEnv: e, api: newHTTPAPI(t, sealinghttp.Routes(sealinghttp.Services{Artifacts: e.svc}))}
+}
+
+func TestArtifactRoutesApprovalChecks_TenderNotVisible_Answers404(t *testing.T) {
+	e := newArtifactsHTTP(t)
+	stranger := e.id
+	stranger.TenantID, stranger.UserID = uuid.New(), uuid.New()
+	cases := []struct {
+		name   string
+		caller identity.Identity
+		tender string
+	}{
+		{"an unknown Tender", e.id, uuid.NewString()},
+		{"a Tender of another tenant", stranger, e.tender.String()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e.api.do(tc.caller, http.MethodGet, "/api/v1/tenders/"+tc.tender+"/deliverables/"+e.deliverable.String()+"/approval-checks", nil).
+				refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+		})
+	}
+}
+
+func TestArtifactRoutesApprovalChecks_RestrictedTender_AnswersByGrant(t *testing.T) {
+	cases := []struct {
+		name   string
+		level  access.Level
+		status int
+	}{
+		{"no grant", access.LevelNone, http.StatusNotFound},
+		{"a view grant", access.LevelView, http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := sealingChecksHTTP(t, sealingChecksAccess{grants: sealingFixedGrants{tc.level}})
+			asReplica(t, "UPDATE tender SET restricted = true WHERE id = '"+e.tender.String()+"'")
+			res := e.api.do(e.approver, http.MethodGet, e.deliverablePath("approval-checks"), nil)
+			if tc.status == http.StatusOK {
+				assert.Equal(t, e.artifact.String(), res.ok(t, http.StatusOK).JSON(t)["artifact_id"])
+				return
+			}
+			res.refused(t, tc.status, "TENDER_NOT_FOUND")
+		})
+	}
+}
+
+func TestArtifactRoutesApprovalChecks_AccessDependencyDown_Answers503(t *testing.T) {
+	cases := []struct {
+		name       string
+		restricted bool
+		access     sealingChecksAccess
+		code       string
+	}{
+		{"the grant check is down", true, sealingChecksAccess{grants: sealingChecksDownGrants{errcode.New(errcode.TenderAclUnavailable, "")}}, "TENDER_ACL_UNAVAILABLE"},
+		{"the department catalogue is down", false, sealingChecksAccess{deptsErr: errcode.New(errcode.DepartmentsUnavailable, ""), grants: sealingFixedGrants{access.LevelApprove}},
+			"DEPARTMENTS_UNAVAILABLE"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := sealingChecksHTTP(t, tc.access)
+			if tc.restricted {
+				asReplica(t, "UPDATE tender SET restricted = true WHERE id = '"+e.tender.String()+"'")
+			}
+			e.api.do(e.approver, http.MethodGet, e.deliverablePath("approval-checks"), nil).refused(t, http.StatusServiceUnavailable, tc.code)
+		})
+	}
 }
 
 func TestArtifactRoutesApprovalChecksAndSeal(t *testing.T) {
@@ -449,6 +759,252 @@ func TestRiskProfileRoutes(t *testing.T) {
 	e.api.do(e.id, http.MethodGet, "/api/v1/tenders/"+uuid.NewString()+"/risk-profile/versions", nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
 }
 
+func TestRiskVersionsRoute_CursorAndHistory_AnswerThePageAsked(t *testing.T) {
+	cases := []struct {
+		name       string
+		versions   int
+		cursor     string
+		wantNos    []int
+		sameAsHead bool
+	}{
+		{"a Tender with no versions", 0, "", []int{}, false},
+		{"the cursor of zero", 2, "MA", []int{2, 1}, true},
+		{"the cursor of the lowest version", 2, "MQ", []int{}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRiskHTTP(t)
+			for i := range tc.versions {
+				e.key(t, 45.0+float64(i)*30, 30.0)
+				_, _, err := e.recompute(fmt.Sprintf("sealing-versions-%d", i))
+				require.NoError(t, err)
+			}
+			path := e.path("versions")
+			if tc.cursor != "" {
+				path += "?cursor=" + tc.cursor
+			}
+			res := e.api.do(e.id, http.MethodGet, path, nil).ok(t, http.StatusOK)
+			_, isList := res.JSON(t)["items"].([]any)
+			assert.True(t, isList, "the items are a list, not null")
+			nos := []int{}
+			for _, it := range res.Items(t) {
+				nos = append(nos, int(it["version_no"].(float64)))
+			}
+			assert.Equal(t, tc.wantNos, nos)
+			res.lastPage(t)
+			if tc.sameAsHead {
+				head := e.api.do(e.id, http.MethodGet, e.path("versions"), nil).ok(t, http.StatusOK)
+				assert.Equal(t, head.Items(t), res.Items(t), "a zero cursor is the first page")
+			}
+		})
+	}
+}
+
+// sealingVersionsGrants answers every user the same grant level on every Tender.
+type sealingVersionsGrants struct{ level access.Level }
+
+func (g sealingVersionsGrants) Check(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
+	return access.Grant{Level: g.level}, nil
+}
+
+func (g sealingVersionsGrants) BatchCheck(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+	out := make([]access.Grant, len(pairs))
+	for i := range out {
+		out[i] = access.Grant{Level: g.level}
+	}
+	return out, nil
+}
+
+func TestRiskVersionsRoute_RestrictedTender_AnswersByGrant(t *testing.T) {
+	cases := []struct {
+		name  string
+		level access.Level
+		items int
+	}{
+		{"no grant", access.LevelNone, 0},
+		{"a view grant", access.LevelView, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRiskHTTP(t)
+			e.key(t, 45.0, 30.0)
+			_, _, err := e.recompute("sealing-versions-grant")
+			require.NoError(t, err)
+			asReplica(t, "UPDATE tender SET restricted = true WHERE id = '"+e.tender.String()+"'")
+			store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+			e.lock.TenderAccess = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(nil, sealingVersionsGrants{tc.level}, store), store, nil, nil, nil, nil))
+			res := e.api.do(e.id, http.MethodGet, e.path("versions"), nil)
+			if tc.items == 0 {
+				res.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+				return
+			}
+			assert.Len(t, res.ok(t, http.StatusOK).Items(t), tc.items)
+		})
+	}
+}
+
+func TestRiskVersionsRoute_TenderOfAnotherTenant_Answers404TenderNotFound(t *testing.T) {
+	e := newRiskHTTP(t)
+	e.key(t, 45.0, 30.0)
+	_, _, err := e.recompute("sealing-versions-tenant")
+	require.NoError(t, err)
+	stranger := e.id
+	stranger.TenantID, stranger.UserID = uuid.New(), uuid.New()
+
+	e.api.do(stranger, http.MethodGet, e.path("versions"), nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	assert.Len(t, e.api.do(e.id, http.MethodGet, e.path("versions"), nil).ok(t, http.StatusOK).Items(t), 1, "the owner still lists its version")
+}
+
+func TestRiskProfileGet_VersionParameterShapes_AnswerTheVersionRead(t *testing.T) {
+	cases := []struct {
+		name      string
+		query     string
+		wantNo    int
+		wantFirst bool
+	}{
+		{name: "empty value is absent and answers the latest", query: "?version=", wantNo: 2},
+		{name: "plus sign is read as a sign", query: "?version=%2B1", wantNo: 1, wantFirst: true},
+		{name: "leading zero is read as a number", query: "?version=01", wantNo: 1, wantFirst: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRiskHTTP(t)
+			e.key(t, 45.0, 30.0)
+			first := e.api.keyed(e.id, http.MethodPost, e.path("recompute"), nil).ok(t, http.StatusOK).JSON(t)["risk_profile"].(map[string]any)
+			e.key(t, 120.0, 30.0)
+			second := e.api.keyed(e.id, http.MethodPost, e.path("recompute"), nil).ok(t, http.StatusOK).JSON(t)["risk_profile"].(map[string]any)
+			want := second
+			if tc.wantFirst {
+				want = first
+			}
+			got := e.api.do(e.id, http.MethodGet, e.path()+tc.query, nil).ok(t, http.StatusOK).JSON(t)
+			assert.EqualValues(t, tc.wantNo, got["version_no"])
+			assert.Equal(t, want["id"], got["id"])
+		})
+	}
+}
+
+func TestRiskProfileGet_TenderOfAnotherTenant_Answers404(t *testing.T) {
+	owner := newRiskHTTP(t)
+	owner.key(t, 45.0, 30.0)
+	owner.api.keyed(owner.id, http.MethodPost, owner.path("recompute"), nil).ok(t, http.StatusOK)
+	stranger := newRiskHTTP(t)
+	stranger.api.do(stranger.id, http.MethodGet, owner.path(), nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	stranger.api.do(stranger.id, http.MethodGet, owner.path()+"?version=1", nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	owner.api.do(owner.id, http.MethodGet, owner.path(), nil).ok(t, http.StatusOK)
+}
+
+func TestRiskRecomputeRoute_TenderOfAnotherTenant_Answers404AndWritesNothing(t *testing.T) {
+	owner := newRiskHTTP(t)
+	owner.key(t, 45.0, 30.0)
+	stranger := newRiskHTTP(t)
+
+	stranger.api.keyed(stranger.id, http.MethodPost, owner.path("recompute"), nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+
+	assert.Zero(t, riskVersions(t, owner.tender), "no version is stored for the Tender of the other tenant")
+	assert.Zero(t, riskEntries(t, owner.tender))
+	assert.Empty(t, outboxTypes(t, owner.tender.String()))
+	first := owner.api.keyed(owner.id, http.MethodPost, owner.path("recompute"), nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, true, first["recomputed"], "the owner's first computation inserts version 1")
+	assert.EqualValues(t, 1, first["risk_profile"].(map[string]any)["version_no"])
+}
+
+func TestRiskRecomputeRoute_ReplayAfterTheTenderClosed_AnswersTheFirstResponse(t *testing.T) {
+	e := newRiskHTTP(t)
+	e.key(t, 45.0, 30.0)
+	key := uuid.NewString()
+	first := e.api.do(e.id, http.MethodPost, e.path("recompute"), nil, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+	require.Equal(t, true, first["recomputed"])
+	closeTender(t, e.tender)
+
+	replay := e.api.do(e.id, http.MethodPost, e.path("recompute"), nil, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, true, replay["recomputed"], "a replay answers as the first call did")
+	assert.Equal(t, first["risk_profile"].(map[string]any)["id"], replay["risk_profile"].(map[string]any)["id"])
+	e.api.keyed(e.id, http.MethodPost, e.path("recompute"), nil).refused(t, http.StatusConflict, "TENDER_CLOSED")
+	assert.Equal(t, 1, riskVersions(t, e.tender))
+}
+
+func TestRiskRecomputeRoute_ReplayAfterTheGrantChanged_AnswersByTheViewGrant(t *testing.T) {
+	cases := []struct {
+		name   string
+		level  access.Level
+		status int
+	}{
+		{"all grants lost", access.LevelNone, http.StatusNotFound},
+		{"a view grant kept", access.LevelView, http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRiskHTTP(t)
+			e.key(t, 45.0, 30.0)
+			key := uuid.NewString()
+			e.api.do(e.id, http.MethodPost, e.path("recompute"), nil, "Idempotency-Key", key).ok(t, http.StatusOK)
+			asReplica(t, "UPDATE tender SET restricted = true WHERE id = '"+e.tender.String()+"'")
+			store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+			e.lock.TenderAccess = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(nil, sealingVersionsGrants{tc.level}, store), store, nil, nil, nil, nil))
+
+			res := e.api.do(e.id, http.MethodPost, e.path("recompute"), nil, "Idempotency-Key", key)
+
+			if tc.status == http.StatusNotFound {
+				res.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+				return
+			}
+			assert.Equal(t, true, res.ok(t, http.StatusOK).JSON(t)["recomputed"])
+		})
+	}
+}
+
+func TestRiskProfileGet_ClosedTender_AnswersTheStoredVersions(t *testing.T) {
+	e := newRiskHTTP(t)
+	e.key(t, 45.0, 30.0)
+	stored := e.api.keyed(e.id, http.MethodPost, e.path("recompute"), nil).ok(t, http.StatusOK).JSON(t)["risk_profile"].(map[string]any)
+	closeTender(t, e.tender)
+	latest := e.api.do(e.id, http.MethodGet, e.path(), nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, stored["id"], latest["id"])
+	named := e.api.do(e.id, http.MethodGet, e.path()+"?version=1", nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, stored["id"], named["id"])
+}
+
+func TestRiskProfileGet_NoPositionsDeviationsOrOutcomes_AnswersNullInputArrays(t *testing.T) {
+	e := newRiskHTTP(t)
+	_, err := admin(t).Exec(context.Background(), `DELETE FROM tenant_settings WHERE tenant_id = $1`, e.id.TenantID)
+	require.NoError(t, err)
+	e.key(t, 45.0, 30.0)
+	e.api.keyed(e.id, http.MethodPost, e.path("recompute"), nil).ok(t, http.StatusOK)
+	got := e.api.do(e.id, http.MethodGet, e.path(), nil).ok(t, http.StatusOK).JSON(t)
+	inputs, ok := got["inputs"].(map[string]any)
+	require.True(t, ok, "inputs is an object: %v", got["inputs"])
+	for _, k := range []string{"positions", "deviations", "outcome_ids"} {
+		require.Contains(t, inputs, k)
+		assert.Nil(t, inputs[k], k)
+	}
+	assert.NotEmpty(t, inputs["signature"])
+}
+
+func TestRiskProfileGet_CorruptStoredJSON_Answers500(t *testing.T) {
+	cases := []struct {
+		name    string
+		factors string
+		inputs  string
+	}{
+		{name: "factors that are not a list", factors: `"corrupt"`, inputs: `{}`},
+		{name: "inputs that are not an object", factors: `[]`, inputs: `[]`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRiskHTTP(t)
+			kti := e.key(t, 45.0, 30.0)
+			_, err := admin(t).Exec(context.Background(), `INSERT INTO risk_profile (id, tenant_id, tender_id, version_no, kti_version_id, rule_version,
+				score, factors, recommend_bid, inputs) VALUES ($1, $2, $3, 1, $4, 'r1', 10, $5::jsonb, true, $6::jsonb)`,
+				uuid.New(), e.id.TenantID, e.tender, kti, tc.factors, tc.inputs)
+			require.NoError(t, err)
+			e.api.do(e.id, http.MethodGet, e.path(), nil).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+			e.api.do(e.id, http.MethodGet, e.path()+"?version=1", nil).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+		})
+	}
+}
+
 // submissionsHTTP is the Submissions service of the submission env behind the real router.
 type submissionsHTTP struct {
 	*subEnv
@@ -575,12 +1131,334 @@ func serveCancelled(a *httpAPI, id identity.Identity, method, path string) *apiR
 	return &apiResponse{Status: w.Code, Header: w.Header(), Body: w.Body.Bytes()}
 }
 
+func TestWaitingOnMeRoute_CallerWithNoRolesAndNoDepartments_AnswersAnEmptyPage(t *testing.T) {
+	e := newDecisionsHTTP(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
+	e.twoSlotBidOver(t)
+	nobody := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New()}
+
+	got := e.api.do(nobody, http.MethodGet, "/api/v1/decisions/waiting-on-me", nil).ok(t, http.StatusOK)
+	assert.Equal(t, []any{}, got.JSON(t)["items"], "any member may call; the list is an empty array, not null")
+	got.lastPage(t)
+}
+
+func TestWaitingOnMeRoute_PersonWhoTookTheDecisionAndMatchesASlot_SeesTheSlot(t *testing.T) {
+	cases := []struct {
+		name  string
+		roles []string
+		depts map[uuid.UUID]identity.Level
+		role  string
+	}{
+		{name: "a role slot", roles: []string{identity.RoleTenderAdmin, "board"}, role: "board"},
+		{name: "a department slot", roles: []string{identity.RoleTenderAdmin}, depts: map[uuid.UUID]identity.Level{engDept: identity.LevelReviewer}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionsHTTP(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
+			d := e.twoSlotBidOver(t)
+			decider := e.id
+			decider.Roles, decider.Departments = tc.roles, tc.depts
+
+			got := e.api.do(decider, http.MethodGet, "/api/v1/decisions/waiting-on-me", nil).ok(t, http.StatusOK)
+			require.Len(t, got.Items(t), 1)
+			item := got.Items(t)[0]
+			assert.Equal(t, d["id"], item["decision_id"])
+			assert.Equal(t, e.id.UserID.String(), item["accountable_user_id"], "the caller is the person who took the decision (§7.4.8 rule 9)")
+			if tc.role != "" {
+				assert.Equal(t, tc.role, item["approver_role"])
+			} else {
+				assert.Equal(t, engDept.String(), item["department_id"])
+			}
+		})
+	}
+}
+
+func TestWaitingOnMeRoute_LimitAtTheMaximumWithOneSlotMore_AnswersAFullPageAndACursor(t *testing.T) {
+	entry := `{"department_id":"` + engDept.String() + `","role_level":"approver"}`
+	e := newDecisionsHTTP(t, `{"withdraw":[`+strings.Repeat(entry+",", 50)+entry+`]}`)
+	d := e.api.keyed(e.id, http.MethodPost, e.path(), map[string]any{"kind": "withdraw", "outcome": "withdraw", "rationale": "Pulling out."}).
+		ok(t, http.StatusCreated).JSON(t)
+	require.Len(t, d["slots"], 51)
+	eng := e.approver(nil, identity.LevelApprover)
+
+	first := e.api.do(eng, http.MethodGet, "/api/v1/decisions/waiting-on-me?limit=50", nil).ok(t, http.StatusOK)
+	assert.Len(t, first.Items(t), 50)
+	require.NotEmpty(t, first.Next(t), "one slot more than the page names the next page")
+	rest := e.api.do(eng, http.MethodGet, "/api/v1/decisions/waiting-on-me?limit=50&cursor="+url.QueryEscape(first.Next(t)), nil).ok(t, http.StatusOK)
+	assert.Len(t, rest.Items(t), 1)
+	rest.lastPage(t)
+}
+
+func TestWaitingOnMeRoute_OnlyOrdinaryTenders_CallsNoAclPeer(t *testing.T) {
+	f := newFaults()
+	f.target = "grants.BatchCheck#1"
+	e, _ := twoSlotBidWith(t, f)
+	api := newHTTPAPI(t, sealinghttp.Routes(sealinghttp.Services{Decisions: e.svc}))
+	f.armed = true
+
+	got := api.do(e.approver([]string{"board"}, identity.LevelNone), http.MethodGet, "/api/v1/decisions/waiting-on-me", nil).ok(t, http.StatusOK)
+	assert.Len(t, got.Items(t), 1, "a down ACL cannot fail a page with no restricted Tender (§7.4.8 step 3)")
+	ids := make([]string, len(f.calls))
+	for i, c := range f.calls {
+		ids[i] = c.id
+	}
+	assert.Equal(t, []string{"seal.WaitingOnMe#1"}, ids, "the store is the only call; no grants call")
+}
+
+func TestWaitingOnMeCountRoute_QueryParameters_AreIgnored(t *testing.T) {
+	e := newDecisionsHTTP(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
+	e.api.keyed(e.id, http.MethodPost, e.path(), map[string]any{"kind": "bid", "outcome": "bid", "rationale": "Strong fit."}).ok(t, http.StatusCreated)
+	eng := e.approver(nil, identity.LevelApprover)
+
+	cases := []struct {
+		name  string
+		query string
+	}{
+		{name: "none", query: ""},
+		{name: "a zero limit and a cursor that cannot decode", query: "?limit=0&cursor=" + url.QueryEscape("!!!")},
+		{name: "a limit above the list's maximum", query: "?limit=51"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := e.api.do(eng, http.MethodGet, "/api/v1/decisions/waiting-on-me/count"+tc.query, nil).ok(t, http.StatusOK).JSON(t)
+			assert.EqualValues(t, 1, got["waiting"], "the count route takes no parameters (§5.2.4.1.7)")
+		})
+	}
+}
+
 func TestWaitingOnMeRoutesAnswerAFailedStore(t *testing.T) {
 	e := newDecisionsHTTP(t, "")
 	board := e.approver([]string{"board"}, identity.LevelNone)
 	for _, path := range []string{"/api/v1/decisions/waiting-on-me", "/api/v1/decisions/waiting-on-me/count"} {
 		got := serveCancelled(e.api, board, http.MethodGet, path)
 		assert.Equal(t, http.StatusInternalServerError, got.Status, "a store failure answers 500: %s", got.Body)
+	}
+}
+
+// sealingDecisionRows counts the decision records of the Tender.
+func sealingDecisionRows(t *testing.T, tender uuid.UUID) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM decision_record WHERE tender_id = $1`, tender).Scan(&n))
+	return n
+}
+
+// sealingFixedGrants answers every user the same grant level on every Tender.
+type sealingFixedGrants struct{ level access.Level }
+
+func (g sealingFixedGrants) Check(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
+	return access.Grant{Level: g.level}, nil
+}
+
+func (g sealingFixedGrants) BatchCheck(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+	out := make([]access.Grant, len(pairs))
+	for i := range out {
+		out[i] = access.Grant{Level: g.level}
+	}
+	return out, nil
+}
+
+// sealingGrantLevel makes the decision service read Tenders through a grant check that answers the level. The env's own
+// check gives only approve or nothing, so it cannot say a lower level.
+func sealingGrantLevel(t *testing.T, e *decisionEnv, level access.Level) {
+	t.Helper()
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	e.hook.TenderAccess = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(nil, sealingFixedGrants{level}, store), store, nil, nil, nil, nil))
+}
+
+func TestDecisionTake_RestrictedTender_RefusesByGrant(t *testing.T) {
+	cases := []struct {
+		name   string
+		level  access.Level
+		status int
+		code   string
+	}{
+		{"no grant", access.LevelNone, http.StatusNotFound, "TENDER_NOT_FOUND"},
+		{"a view grant", access.LevelView, http.StatusForbidden, "GRANT_LEVEL_INSUFFICIENT"},
+		{"an edit grant", access.LevelEdit, http.StatusForbidden, "GRANT_LEVEL_INSUFFICIENT"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionsHTTP(t, "")
+			asReplica(t, "UPDATE tender SET restricted = true WHERE id = '"+e.tender.String()+"'")
+			sealingGrantLevel(t, e.decisionEnv, tc.level)
+			e.api.keyed(e.id, http.MethodPost, e.path(), map[string]any{"kind": "bid", "outcome": "bid", "rationale": "Strong fit."}).
+				refused(t, tc.status, tc.code)
+			assert.Equal(t, "assessing", tenderState(t, e.tender))
+			assert.Zero(t, sealingDecisionRows(t, e.tender), "nothing was written")
+		})
+	}
+}
+
+// sealingGetGrants answers every user the same grant level on every Tender.
+type sealingGetGrants struct{ level access.Level }
+
+func (g sealingGetGrants) Check(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
+	return access.Grant{Level: g.level}, nil
+}
+
+func (g sealingGetGrants) BatchCheck(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+	out := make([]access.Grant, len(pairs))
+	for i := range out {
+		out[i] = access.Grant{Level: g.level}
+	}
+	return out, nil
+}
+
+// sealingGetRules makes a bid wait for the engineering approver, so the decision carries a slot.
+func sealingGetRules() string {
+	return `{"bid":[{"department_id":"` + engDept.String() + `","role_level":"approver"}]}`
+}
+
+// sealingGetTake takes a bid through the route on the Tender and answers the decision id.
+func sealingGetTake(t *testing.T, e *decisionsHTTP, tender uuid.UUID) string {
+	t.Helper()
+	body := map[string]any{"kind": "bid", "outcome": "bid", "rationale": "Strong fit with our pipeline."}
+	return e.api.keyed(e.id, http.MethodPost, "/api/v1/tenders/"+tender.String()+"/decisions", body).ok(t, http.StatusCreated).JSON(t)["id"].(string)
+}
+
+func TestDecisionGet_DecisionOutsideTheTender_Answers404DecisionNotFound(t *testing.T) {
+	cases := []struct {
+		name    string
+		foreign func(t *testing.T, e *decisionsHTTP) string
+	}{
+		{"a decision of another Tender of the tenant", func(t *testing.T, e *decisionsHTTP) string {
+			other := uuid.New()
+			require.NoError(t, insertTender(e.ctx, tenantPool(t, postgres.RoleApp), other, e.id.TenantID))
+			setTenderState(t, other, "assessing")
+			return sealingGetTake(t, e, other)
+		}},
+		{"a decision of another tenant", func(t *testing.T, e *decisionsHTTP) string {
+			rival := newDecisionsHTTP(t, sealingGetRules())
+			return sealingGetTake(t, rival, rival.tender)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionsHTTP(t, sealingGetRules())
+			foreign := tc.foreign(t, e)
+			own := sealingGetTake(t, e, e.tender)
+			e.api.do(e.id, http.MethodGet, e.path(foreign), nil).refused(t, http.StatusNotFound, "DECISION_NOT_FOUND")
+			assert.Equal(t, own, e.api.do(e.id, http.MethodGet, e.path(own), nil).ok(t, http.StatusOK).JSON(t)["id"], "the Tender's own decision still reads")
+		})
+	}
+}
+
+func TestDecisionGet_TenderOfAnotherTenant_Answers404TenderNotFound(t *testing.T) {
+	e := newDecisionsHTTP(t, sealingGetRules())
+	id := sealingGetTake(t, e, e.tender)
+	stranger := e.id
+	stranger.TenantID, stranger.UserID = uuid.New(), uuid.New()
+	e.api.do(stranger, http.MethodGet, e.path(id), nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+}
+
+func TestDecisionGet_RestrictedTender_AnswersByGrant(t *testing.T) {
+	cases := []struct {
+		name   string
+		level  access.Level
+		status int
+	}{
+		{"no grant", access.LevelNone, http.StatusNotFound},
+		{"a grant at view level", access.LevelView, http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionsHTTP(t, sealingGetRules())
+			id := sealingGetTake(t, e, e.tender)
+			asReplica(t, "UPDATE tender SET restricted = true WHERE id = '"+e.tender.String()+"'")
+			store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+			e.hook.TenderAccess = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(nil, sealingGetGrants{tc.level}, store), store, nil, nil, nil, nil))
+			res := e.api.do(e.id, http.MethodGet, e.path(id), nil)
+			if tc.status == http.StatusNotFound {
+				res.refused(t, tc.status, "TENDER_NOT_FOUND")
+				return
+			}
+			got := res.ok(t, tc.status).JSON(t)
+			assert.Equal(t, id, got["id"])
+			assert.Equal(t, "Strong fit with our pipeline.", got["rationale"], "a view grant reads the full decision with its rationale")
+			assert.NotEmpty(t, got["slots"])
+		})
+	}
+}
+
+// onHoldDecisions are the kinds that take a decision in some state, each with an outcome of its own.
+var onHoldDecisions = []struct{ kind, outcome string }{
+	{"bid", "bid"}, {"no_bid", "no_bid"}, {"reject", "reject"}, {"eoi_response", "decline"}, {"prequalification_pursuit", "decline"},
+	{"strategy_approval", "approved"}, {"vendor_selection", "selected"}, {"price", "approved"}, {"validity_extension", "accept"},
+	{"contract_acceptance", "accept"},
+}
+
+func TestDecisionTake_TenderOnHold_RefusesEveryKindButWithdraw(t *testing.T) {
+	e := newDecisionsHTTP(t, "")
+	sealingForceState(t, e.tender, "on_hold")
+	for _, tc := range onHoldDecisions {
+		t.Run(tc.kind, func(t *testing.T) {
+			e.api.keyed(e.id, http.MethodPost, e.path(), map[string]any{"kind": tc.kind, "outcome": tc.outcome, "rationale": "Hold."}).
+				refused(t, http.StatusConflict, "TENDER_ON_HOLD")
+		})
+	}
+	assert.Equal(t, "on_hold", tenderState(t, e.tender))
+	assert.Zero(t, sealingDecisionRows(t, e.tender), "no refusal wrote a decision")
+}
+
+func TestDecisionTake_WithdrawOnTenderOnHold_Seals(t *testing.T) {
+	e := newDecisionsHTTP(t, "")
+	sealingForceState(t, e.tender, "on_hold")
+	d := e.api.keyed(e.id, http.MethodPost, e.path(), map[string]any{"kind": "withdraw", "outcome": "withdraw", "rationale": "Pulling out."}).
+		ok(t, http.StatusCreated).JSON(t)
+	assert.Equal(t, "sealed", d["state"])
+	assert.Equal(t, "withdrawn", tenderState(t, e.tender), "the sealed withdrawal moves the held Tender (§7.4.2 step 8)")
+}
+
+func TestDecisionTake_UncodedServiceError_Answers500(t *testing.T) {
+	cases := []struct{ name, target string }{
+		{"a failed read of the live decision", "seal.LiveBidDecision#1"},
+		{"a failed insert of the decision", "seal.InsertDecision#1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFaults()
+			e := newDecisionEnvWith(t, "", f)
+			api := newHTTPAPI(t, sealinghttp.Routes(sealinghttp.Services{Decisions: e.svc}))
+			f.mu.Lock()
+			f.target, f.armed = tc.target, true
+			f.mu.Unlock()
+			path := "/api/v1/tenders/" + e.tender.String() + "/decisions"
+			got := api.keyed(e.id, http.MethodPost, path, map[string]any{"kind": "bid", "outcome": "bid", "rationale": "Strong fit."})
+			got.refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+			assert.Equal(t, path, got.JSON(t)["instance"])
+			assert.Zero(t, sealingDecisionRows(t, e.tender), "a failed take writes no decision")
+		})
+	}
+}
+
+func TestDecisionTake_RefusedReference_CarriesTheReasonInTheDetail(t *testing.T) {
+	missing := uuid.NewString()
+	cases := []struct {
+		name   string
+		state  string
+		body   map[string]any
+		detail string
+	}{
+		{"a Stage that is not a Stage of the Tender", "assessing", map[string]any{"kind": "bid", "outcome": "bid", "stage_id": missing},
+			"the Stage is not a live Stage of the Tender"},
+		{"a Risk Profile that is not a version of the Tender", "assessing", map[string]any{"kind": "bid", "outcome": "bid", "risk_profile_id": missing},
+			"the Risk Profile is not a version of the Tender"},
+		{"a price with no Deliverable", "active", map[string]any{"kind": "price", "outcome": "approved"}, "the decision names no Deliverable"},
+		{"a vendor selection with no Package under evaluation", "active", map[string]any{"kind": "vendor_selection", "outcome": "selected"},
+			"no Package of the Tender is under evaluation"},
+	}
+	seen := map[string]bool{}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionsHTTP(t, "")
+			setTenderState(t, e.tender, tc.state)
+			tc.body["rationale"] = "Strong fit."
+			got := e.api.keyed(e.id, http.MethodPost, e.path(), tc.body)
+			got.refused(t, http.StatusUnprocessableEntity, "DECISION_REFERENCE_INVALID")
+			assert.Equal(t, tc.detail, got.JSON(t)["detail"])
+		})
+		assert.False(t, seen[tc.detail], "each failed check has a message of its own")
+		seen[tc.detail] = true
 	}
 }
 

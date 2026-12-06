@@ -1,6 +1,7 @@
 package sealing
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 )
@@ -75,6 +77,44 @@ func TestSubmissionNamesItsContentRouteOnlyOnTheSingleRead(t *testing.T) {
 	tender, id := uuid.New(), uuid.New()
 	assert.Equal(t, "/api/v1/tenders/"+tender.String()+"/submissions/"+id.String()+"/content", submissionContentPath(tender, id))
 	assert.Nil(t, submissionJSON(sealing.Submission{ID: id, TenderID: tender})["sealed_download_url"], "a list item names no download")
+}
+
+func TestSubmissionList_RefusedQuery_AnswersTheFieldsOrTheCursor(t *testing.T) {
+	h := &submissionHandlers{}
+	tender := gin.Param{Key: "tender_id", Value: uuid.NewString()}
+	cases := []struct {
+		name   string
+		query  string
+		code   string
+		fields []string
+		msgs   []string
+	}{
+		{"a bad cursor beside bad filters", "?cursor=!!&limit=0", "INVALID_CURSOR", nil, nil},
+		{"several bad filters", "?limit=0&kind=bogus&package_id=x&include_corrected=x", "VALIDATION_FAILED",
+			[]string{"limit", "package_id", "kind", "include_corrected"},
+			[]string{"is not between 1 and 100", "is not a UUID", "is not a Submission kind", "is not a boolean"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := call(h.list, http.MethodGet, tc.query, "", false, tender)
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			var problem struct {
+				ErrorCode string `json:"errorCode"`
+				Errors    []struct {
+					Field   string `json:"field"`
+					Message string `json:"message"`
+				} `json:"validationErrors"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem))
+			assert.Equal(t, tc.code, problem.ErrorCode)
+			var fields, msgs []string
+			for _, f := range problem.Errors {
+				fields, msgs = append(fields, f.Field), append(msgs, f.Message)
+			}
+			assert.Equal(t, tc.fields, fields)
+			assert.Equal(t, tc.msgs, msgs)
+		})
+	}
 }
 
 func TestSubmissionWithoutArtifactsListsNone(t *testing.T) {

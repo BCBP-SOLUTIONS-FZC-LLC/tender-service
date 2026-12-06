@@ -1,6 +1,7 @@
 package sealing
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestResponseRouteRefusals(t *testing.T) {
@@ -58,4 +60,39 @@ func TestResponseRequestsRefusedBeforeTheService(t *testing.T) {
 			path:   "/api/v1/tenders/" + uuid.NewString() + "/counterparty-responses/" + uuid.NewString() + "/correction",
 			status: 415, code: "UNSUPPORTED_MEDIA_TYPE", body: `x`, headers: []string{"Content-Type", "text/plain"}},
 	})
+}
+
+func TestResponseList_InvalidParams_AnswersEveryRefusal(t *testing.T) {
+	h := &responseHandlers{}
+	tender := gin.Param{Key: "tender_id", Value: uuid.NewString()}
+	cases := []struct {
+		name   string
+		query  string
+		status int
+		code   string
+		fields []string
+	}{
+		{"a limit, a kind and a flag all refused", "?limit=0&kind=x&include_superseded=x", http.StatusBadRequest, "VALIDATION_FAILED",
+			[]string{"limit", "kind", "include_superseded"}},
+		{"a bad cursor beside a bad limit", "?cursor=bad&limit=0", http.StatusBadRequest, "INVALID_CURSOR", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := call(h.list, http.MethodGet, tc.query, "", false, tender)
+			require.Equal(t, tc.status, w.Code, w.Body.String())
+			var problem struct {
+				ErrorCode        string `json:"errorCode"`
+				ValidationErrors []struct {
+					Field string `json:"field"`
+				} `json:"validationErrors"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem))
+			assert.Equal(t, tc.code, problem.ErrorCode)
+			var got []string
+			for _, e := range problem.ValidationErrors {
+				got = append(got, e.Field)
+			}
+			assert.Equal(t, tc.fields, got, "all failures are collected before the service is called")
+		})
+	}
 }
