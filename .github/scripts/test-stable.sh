@@ -8,14 +8,14 @@
 # test/integration are included. Nothing changed, or no <base> to compare with, is a no-op.
 #
 # Environment: STABLE_BASE (default origin/main), STABLE_COUNT (default 5), TEST_POSTGRES_PARALLEL (default 4),
-# STABLE_TAGS (default integration,e2e), STABLE_TIMEOUT (default 3600s, for all repeats of one package).
+# STABLE_TAGS (default integration,e2e), STABLE_TIMEOUT (default 5400s, for all repeats of one package).
 set -euo pipefail
 
 base="${STABLE_BASE:-origin/main}"
 count="${STABLE_COUNT:-5}"
 parallel="${TEST_POSTGRES_PARALLEL:-4}"
 tags="${STABLE_TAGS:-integration,e2e}"
-timeout="${STABLE_TIMEOUT:-3600s}"
+timeout="${STABLE_TIMEOUT:-5400s}"
 
 if ! git rev-parse --verify --quiet "$base" >/dev/null; then
   echo "test-stable: $base is not available, so there is nothing to compare with; skipped"
