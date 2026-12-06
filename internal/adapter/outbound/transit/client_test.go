@@ -126,6 +126,41 @@ func TestKubernetesLoginIsReusedUntilRenewal(t *testing.T) {
 	assert.Equal(t, 2, logins, "the token is renewed after two thirds of its lease")
 }
 
+func TestUnwrapDataKeyReusesTheLoginUntilTwoThirdsOfItsLease(t *testing.T) {
+	logins := 0
+	srv := fakeTransit(t, &logins)
+	defer srv.Close()
+	c := New(peer.New("transit", srv.URL, nil), Config{Mount: "transit", ErasureKeyTemplate: "erasure-{tenant_id}", Timeout: time.Second})
+	now := time.Now()
+	c.now = func() time.Time { return now }
+	c.login = func(context.Context) (string, time.Duration, error) {
+		logins++
+		return "k8s-token", time.Hour, nil
+	}
+	tenant, row := uuid.New(), uuid.New()
+	wrapped, _, err := c.WrapDataKey(context.Background(), tenant, "document_version", row, []byte("0123456789abcdef0123456789abcdef"))
+	require.NoError(t, err)
+	require.Equal(t, 1, logins)
+
+	cases := []struct {
+		name    string
+		advance time.Duration
+		logins  int
+	}{
+		{name: "within the lease", advance: 39 * time.Minute, logins: 1},
+		{name: "after two thirds of the lease", advance: 2 * time.Minute, logins: 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			now = now.Add(tc.advance)
+			key, err := c.UnwrapDataKey(context.Background(), tenant, "document_version", row, wrapped)
+			require.NoError(t, err)
+			assert.Len(t, key, 32)
+			assert.Equal(t, tc.logins, logins)
+		})
+	}
+}
+
 func TestFailures(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
 	defer srv.Close()

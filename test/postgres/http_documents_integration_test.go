@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
@@ -253,6 +255,161 @@ func TestDocumentRoutesListDeletedAndNamePages(t *testing.T) {
 	assert.Len(t, e.api.do(e.id, http.MethodGet, e.path("documents"), nil).ok(t, http.StatusOK).Items(t), 1, "the current view no longer holds it")
 }
 
+// documentsListIDs are the version ids of a list answer, in the order answered.
+func documentsListIDs(t *testing.T, r *apiResponse) []any {
+	t.Helper()
+	var ids []any
+	for _, it := range r.Items(t) {
+		ids = append(ids, it["version_id"])
+	}
+	return ids
+}
+
+func TestDocumentRoutesList_IngestStateFilter_AnswersLatestLiveVersionsInThatState(t *testing.T) {
+	e := newDocsHTTP(t)
+	first := e.recordOver(t, "first-issue.pdf", []byte("first issue"), nil)
+	latest := e.recordOver(t, "second-issue.pdf", []byte("second issue"), map[string]any{"replaces_document_id": first["document_id"]})
+	indexed := e.recordOver(t, "indexed.pdf", []byte("indexed"), nil)
+	removed := e.recordOver(t, "removed.pdf", []byte("removed"), nil)
+	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET ingest_state = 'indexed' WHERE id = ANY($1::uuid[])`,
+		[]string{first["version_id"].(string), indexed["version_id"].(string), removed["version_id"].(string)})
+	require.NoError(t, err)
+	e.api.keyed(e.id, http.MethodDelete, e.path("documents", removed["document_id"].(string), "versions", removed["version_id"].(string)),
+		map[string]any{"reason": "filed in error"}).ok(t, http.StatusOK)
+
+	got := e.api.do(e.id, http.MethodGet, e.path("documents")+"?ingest_state=indexed", nil).ok(t, http.StatusOK)
+	assert.Equal(t, []any{indexed["version_id"]}, documentsListIDs(t, got),
+		"an older indexed version, a deleted one and a latest version in another state are all left out")
+	received := e.api.do(e.id, http.MethodGet, e.path("documents")+"?ingest_state=received", nil).ok(t, http.StatusOK)
+	assert.Equal(t, []any{latest["version_id"]}, documentsListIDs(t, received))
+}
+
+func TestDocumentRoutesList_SeveralFilters_CombineWithAnd(t *testing.T) {
+	e := newDocsHTTP(t)
+	match := e.recordOver(t, "match.pdf", []byte("match"), map[string]any{"document_role": "drawings"})
+	decided := e.recordOver(t, "decided.pdf", []byte("decided"), map[string]any{"document_role": "drawings"})
+	otherRole := e.recordOver(t, "other-role.pdf", []byte("other role"), map[string]any{"document_role": "bill_of_quantities"})
+	notIndexed := e.recordOver(t, "not-indexed.pdf", []byte("not indexed"), map[string]any{"document_role": "drawings"})
+	ids := func(vs ...map[string]any) []string {
+		var out []string
+		for _, v := range vs {
+			out = append(out, v["version_id"].(string))
+		}
+		return out
+	}
+	conn := admin(t)
+	_, err := conn.Exec(context.Background(), `UPDATE document_version SET ingest_state = 'indexed' WHERE id = ANY($1::uuid[])`, ids(match, decided, otherRole))
+	require.NoError(t, err)
+	_, err = conn.Exec(context.Background(), `UPDATE document_version SET addendum_reasons = ARRAY['deadline_moved'] WHERE id = ANY($1::uuid[])`,
+		ids(match, otherRole, notIndexed))
+	require.NoError(t, err)
+
+	all := e.api.do(e.id, http.MethodGet, e.path("documents")+"?ingest_state=indexed&document_role=drawings&addendum_pending=true", nil).ok(t, http.StatusOK)
+	assert.Equal(t, []any{match["version_id"]}, documentsListIDs(t, all), "only the version that meets all three filters is listed")
+	for query, want := range map[string]int{
+		"ingest_state=indexed":                         3,
+		"ingest_state=indexed&document_role=drawings":  2,
+		"document_role=drawings&addendum_pending=true": 2,
+		"ingest_state=indexed&addendum_pending=true":   2,
+	} {
+		assert.Len(t, e.api.do(e.id, http.MethodGet, e.path("documents")+"?"+query, nil).ok(t, http.StatusOK).Items(t), want, query)
+	}
+}
+
+func TestDocumentRoutesList_NameWithLikeCharacters_MatchesThemLiterally(t *testing.T) {
+	e := newDocsHTTP(t)
+	percent := e.recordOver(t, "q%1.pdf", []byte("percent"), nil)
+	underscore := e.recordOver(t, "q_1.pdf", []byte("underscore"), nil)
+	backslash := e.recordOver(t, `q\1.pdf`, []byte("backslash"), nil)
+	e.recordOver(t, "qx1.pdf", []byte("plain"), nil)
+	cases := []struct {
+		name, query string
+		want        map[string]any
+	}{
+		{name: "percent", query: "q%25", want: percent},
+		{name: "underscore", query: "q_", want: underscore},
+		{name: "backslash", query: "q%5C", want: backslash},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := e.api.do(e.id, http.MethodGet, e.path("documents")+"?name="+tc.query, nil).ok(t, http.StatusOK)
+			assert.Equal(t, []any{tc.want["version_id"]}, documentsListIDs(t, got))
+		})
+	}
+}
+
+func TestDocumentRoutesList_NameOfTwoAndOfOneHundredCharacters_Answers200(t *testing.T) {
+	e := newDocsHTTP(t)
+	long := strings.Repeat("é", 100)
+	recorded := e.recordOver(t, long, []byte("multibyte name"), nil)
+	cases := []struct {
+		name, query string
+	}{
+		{name: "two multibyte characters", query: "éé"},
+		{name: "one hundred multibyte characters", query: long},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := e.api.do(e.id, http.MethodGet, e.path("documents")+"?name="+url.QueryEscape(tc.query), nil).ok(t, http.StatusOK)
+			assert.Equal(t, []any{recorded["version_id"]}, documentsListIDs(t, got))
+		})
+	}
+}
+
+func TestDocumentRoutesList_NameMatchesOverLimit_CursorKeysOnNameAndContinuesInLowerCaseOrder(t *testing.T) {
+	e := newDocsHTTP(t)
+	var recorded []map[string]any
+	for _, name := range []string{"b-plan.pdf", "C-plan.pdf", "a-plan.pdf"} {
+		recorded = append(recorded, e.recordOver(t, name, []byte(name), nil))
+	}
+	byName := map[string]map[string]any{"b-plan.pdf": recorded[0], "C-plan.pdf": recorded[1], "a-plan.pdf": recorded[2]}
+
+	var order []any
+	cursor := ""
+	for page := 0; page < 3; page++ {
+		path := e.path("documents") + "?name=plan&limit=1"
+		if cursor != "" {
+			path += "&cursor=" + url.QueryEscape(cursor)
+		}
+		got := e.api.do(e.id, http.MethodGet, path, nil).ok(t, http.StatusOK)
+		require.Len(t, got.Items(t), 1)
+		order = append(order, got.Items(t)[0]["name"])
+		cursor = got.Next(t)
+		if page == 2 {
+			assert.Empty(t, cursor, "the last match closes the pages")
+			break
+		}
+		require.NotEmpty(t, cursor)
+		raw, err := base64.RawURLEncoding.DecodeString(cursor)
+		require.NoError(t, err)
+		var keyed map[string]any
+		require.NoError(t, json.Unmarshal(raw, &keyed))
+		assert.Equal(t, map[string]any{"n": got.Items(t)[0]["name"], "i": got.Items(t)[0]["version_id"]}, keyed)
+		assert.Equal(t, byName[got.Items(t)[0]["name"].(string)]["version_id"], keyed["i"])
+	}
+	assert.Equal(t, []any{"a-plan.pdf", "b-plan.pdf", "C-plan.pdf"}, order, "pages follow lower(name), not byte order")
+}
+
+// documentsListFailingStore fails the list read.
+type documentsListFailingStore struct {
+	portdoc.Store
+	err error
+}
+
+func (s documentsListFailingStore) List(context.Context, uuid.UUID, uuid.UUID, portdoc.ListFilter) ([]documents.Version, error) {
+	return nil, s.err
+}
+
+func TestDocumentRoutesList_DatabaseReadFails_Answers500(t *testing.T) {
+	e := newDocsHTTP(t)
+	store := documentsListFailingStore{Store: pgdoc.NewStore(tenantPool(t, postgres.RoleApp)), err: errors.New("connection reset by peer")}
+	api := documentsContentAPI(t, svclc.NewGate(e.tenders), store, e.objects, e.dataKey)
+
+	got := api.do(e.id, http.MethodGet, e.path("documents"), nil)
+	got.refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+	assert.NotContains(t, string(got.Body), "connection reset", "an unclassified failure does not leak its cause")
+}
+
 func TestDocumentRoutesVersionsAndContent(t *testing.T) {
 	e := newDocsHTTP(t)
 	first := e.recordOver(t, "plan.pdf", []byte("plan, first issue"), map[string]any{"document_role": "drawings"})
@@ -278,6 +435,136 @@ func TestDocumentRoutesVersionsAndContent(t *testing.T) {
 	e.api.do(e.id, http.MethodGet, e.path("documents", doc, "versions", uuid.NewString(), "content"), nil).
 		refused(t, http.StatusNotFound, "DOCUMENT_VERSION_NOT_FOUND")
 	e.api.do(e.id, http.MethodGet, e.path("documents", doc, "versions", "x", "content"), nil).refused(t, http.StatusNotFound, "DOCUMENT_VERSION_NOT_FOUND")
+}
+
+func TestDocumentRoutesVersions_DeletedAndPurgedVersions_AreListedWithTheirState(t *testing.T) {
+	e := newDocsHTTP(t)
+	first := e.recordOver(t, "plan.pdf", []byte("plan, first issue"), nil)
+	doc := first["document_id"].(string)
+	second := e.recordOver(t, "plan-b.pdf", []byte("plan, second issue"), map[string]any{"replaces_document_id": doc})
+	third := e.recordOver(t, "plan-c.pdf", []byte("plan, third issue"), map[string]any{"replaces_document_id": doc})
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, deleted_document_retention_days) VALUES ($1, 7)`, e.id.TenantID)
+	require.NoError(t, err)
+	for _, v := range []map[string]any{first, second} {
+		e.api.keyed(e.id, http.MethodDelete, e.path("documents", doc, "versions", v["version_id"].(string)), nil).ok(t, http.StatusOK)
+	}
+	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL WHERE id = $1`, first["version_id"])
+	require.NoError(t, err)
+
+	items := e.api.do(e.id, http.MethodGet, e.path("documents", doc, "versions"), nil).ok(t, http.StatusOK).Items(t)
+
+	require.Len(t, items, 3, "deleted and purged versions stay in the history")
+	live, deleted, purged := items[0], items[1], items[2]
+	assert.Equal(t, third["version_id"], live["version_id"], "newest version first")
+	assert.Nil(t, live["deleted_at"])
+	assert.Nil(t, live["purge_due_at"])
+	assert.Equal(t, false, live["purged"])
+	assert.Equal(t, second["version_id"], deleted["version_id"])
+	assert.NotNil(t, deleted["deleted_at"])
+	assert.Equal(t, "person", deleted["deleted_reason"])
+	assert.NotNil(t, deleted["purge_due_at"])
+	assert.Equal(t, false, deleted["purged"], "a deleted version is not purged before its bytes go")
+	assert.Equal(t, first["version_id"], purged["version_id"])
+	assert.NotNil(t, purged["deleted_at"])
+	assert.NotNil(t, purged["purge_due_at"])
+	assert.Equal(t, true, purged["purged"])
+	assert.Nil(t, purged["name"])
+}
+
+func TestDocumentRoutesVersions_ExactlyLimitVersionsAndPastTheEnd_AnswerNullCursorAndEmptyItems(t *testing.T) {
+	e := newDocsHTTP(t)
+	first := e.recordOver(t, "plan.pdf", []byte("plan, first issue"), nil)
+	doc := first["document_id"].(string)
+	e.recordOver(t, "plan-b.pdf", []byte("plan, second issue"), map[string]any{"replaces_document_id": doc})
+	versions := e.path("documents", doc, "versions")
+
+	cases := []struct {
+		name      string
+		query     string
+		wantItems int
+	}{
+		{name: "limit equal to the version count", query: "?limit=2", wantItems: 2},
+		{name: "a cursor past the oldest version", query: "?cursor=" + base64.RawURLEncoding.EncodeToString([]byte("1")), wantItems: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := e.api.do(e.id, http.MethodGet, versions+tc.query, nil).ok(t, http.StatusOK)
+			assert.Len(t, got.JSON(t)["items"], tc.wantItems)
+			assert.NotNil(t, got.JSON(t)["items"], "an empty page answers [] and not null")
+			got.lastPage(t)
+		})
+	}
+}
+
+func TestDocumentRoutesVersions_CursorOfZero_AnswersTheFirstPageAgain(t *testing.T) {
+	e := newDocsHTTP(t)
+	first := e.recordOver(t, "plan.pdf", []byte("plan, first issue"), nil)
+	doc := first["document_id"].(string)
+	e.recordOver(t, "plan-b.pdf", []byte("plan, second issue"), map[string]any{"replaces_document_id": doc})
+	versions := e.path("documents", doc, "versions") + "?limit=1"
+
+	want := e.api.do(e.id, http.MethodGet, versions, nil).ok(t, http.StatusOK)
+	got := e.api.do(e.id, http.MethodGet, versions+"&cursor="+base64.RawURLEncoding.EncodeToString([]byte("0")), nil).ok(t, http.StatusOK)
+
+	require.Len(t, got.Items(t), 1)
+	assert.Equal(t, want.Items(t)[0]["version_id"], got.Items(t)[0]["version_id"])
+	assert.NotEmpty(t, got.Next(t))
+	assert.Equal(t, want.Next(t), got.Next(t))
+}
+
+// documentsVersionsReadFailingStore fails the read of a Document's versions.
+type documentsVersionsReadFailingStore struct {
+	portdoc.Store
+	err error
+}
+
+func (s documentsVersionsReadFailingStore) Versions(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, *int, int) ([]documents.Version, error) {
+	return nil, s.err
+}
+
+func TestDocumentRoutesVersions_DatabaseReadFails_Answers500(t *testing.T) {
+	e := newDocsHTTP(t)
+	store := documentsVersionsReadFailingStore{Store: pgdoc.NewStore(tenantPool(t, postgres.RoleApp)), err: errors.New("connection reset by peer")}
+	api := documentsContentAPI(t, svclc.NewGate(e.tenders), store, e.objects, e.dataKey)
+
+	got := api.do(e.id, http.MethodGet, e.path("documents", uuid.NewString(), "versions"), nil)
+
+	got.refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+	assert.NotContains(t, string(got.Body), "connection reset", "an unclassified failure does not leak its cause")
+}
+
+func TestDocumentRoutesVersions_DocumentOfAnotherTenant_AnswersNotFound(t *testing.T) {
+	e := newDocsHTTP(t)
+	other := e.id
+	other.TenantID, other.UserID = uuid.New(), uuid.New()
+	otherCtx := asTenant(other.TenantID)
+	foreignTender, _, err := e.tenders.Create(otherCtx, other, e.key(), lifecycle.NewTender{Title: "Foreign works"})
+	require.NoError(t, err)
+	content := []byte("foreign plan")
+	slots, err := e.docs.UploadURLs(otherCtx, other, foreignTender.ID, []documents.Upload{upload("foreign.pdf", content)}, false)
+	require.NoError(t, err)
+	e.objects.put(documents.StagingKey(other.TenantID, slots[0].UploadID), content)
+	role := "drawings"
+	foreign, _, err := e.docs.Record(otherCtx, other, e.key(), foreignTender.ID, []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("foreign.pdf", content), Role: &role}})
+	require.NoError(t, err)
+	foreignVersions := func(tender, doc string) string {
+		return "/api/v1/tenders/" + tender + "/documents/" + doc + "/versions"
+	}
+	e.api.do(other, http.MethodGet, foreignVersions(foreignTender.ID.String(), foreign[0].DocumentID.String()), nil).ok(t, http.StatusOK)
+
+	cases := []struct {
+		name, path, code string
+	}{
+		{name: "the other tenant's Tender", path: foreignVersions(foreignTender.ID.String(), foreign[0].DocumentID.String()), code: "TENDER_NOT_FOUND"},
+		{name: "the other tenant's Document under an own Tender", path: foreignVersions(e.tender.String(), foreign[0].DocumentID.String()), code: "DOCUMENT_NOT_FOUND"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := e.api.do(e.id, http.MethodGet, tc.path, nil)
+			got.refused(t, http.StatusNotFound, tc.code)
+			assert.NotContains(t, string(got.Body), foreign[0].ID.String())
+		})
+	}
 }
 
 func TestDocumentRoutesDeleteRestoreMoveAndPurge(t *testing.T) {
@@ -344,6 +631,102 @@ func TestDocumentRoutesDeleteRestoreMoveAndPurge(t *testing.T) {
 		ok(t, http.StatusOK).JSON(t)
 	assert.Equal(t, true, purged["purged"])
 	assert.Nil(t, purged["name"], "a purged version keeps no name")
+}
+
+func TestDocumentRoutesMoveKeyReusedWithAnotherRequestIsRefused(t *testing.T) {
+	e := newDocsHTTP(t)
+	first := e.recordOver(t, "site.pdf", []byte("site drawing"), nil)
+	second := e.recordOver(t, "plan.pdf", []byte("plan drawing"), nil)
+	targetA, _, err := e.tenders.Create(e.ctx, e.id, e.key(), lifecycle.NewTender{Title: "Second works"})
+	require.NoError(t, err)
+	targetB, _, err := e.tenders.Create(e.ctx, e.id, e.key(), lifecycle.NewTender{Title: "Third works"})
+	require.NoError(t, err)
+	moveOf := func(v map[string]any) string {
+		return e.path("documents", v["document_id"].(string), "versions", v["version_id"].(string), "move")
+	}
+	key := uuid.NewString()
+	body := map[string]any{"target_tender_id": targetA.ID, "reason": "filed on the wrong Tender"}
+	e.api.do(e.id, http.MethodPost, moveOf(first), body, "Idempotency-Key", key).ok(t, http.StatusOK)
+
+	cases := []struct {
+		name string
+		path string
+		body map[string]any
+	}{
+		{name: "another target Tender", path: moveOf(first), body: map[string]any{"target_tender_id": targetB.ID, "reason": "filed on the wrong Tender"}},
+		{name: "another reason", path: moveOf(first), body: map[string]any{"target_tender_id": targetA.ID, "reason": "another reason"}},
+		{name: "another version in the path", path: moveOf(second), body: body},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e.api.do(e.id, http.MethodPost, tc.path, tc.body, "Idempotency-Key", key).refused(t, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED")
+		})
+	}
+	e.api.do(e.id, http.MethodPost, moveOf(first), body, "Idempotency-Key", key).ok(t, http.StatusOK)
+}
+
+func TestDocumentRoutesMoveReasonLengthIsCountedInCharacters(t *testing.T) {
+	cases := []struct {
+		name   string
+		reason string
+		status int
+	}{
+		{name: "2000 characters", reason: strings.Repeat("a", 2000), status: http.StatusOK},
+		{name: "2000 multi-byte characters", reason: strings.Repeat("é", 2000), status: http.StatusOK},
+		{name: "2001 characters", reason: strings.Repeat("a", 2001), status: http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDocsHTTP(t)
+			v := e.recordOver(t, "site.pdf", []byte("site drawing "+tc.name), nil)
+			target, _, err := e.tenders.Create(e.ctx, e.id, e.key(), lifecycle.NewTender{Title: "Second works"})
+			require.NoError(t, err)
+			path := e.path("documents", v["document_id"].(string), "versions", v["version_id"].(string), "move")
+
+			got := e.api.keyed(e.id, http.MethodPost, path, map[string]any{"target_tender_id": target.ID, "reason": tc.reason})
+
+			if tc.status == http.StatusOK {
+				got.ok(t, http.StatusOK)
+				return
+			}
+			got.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+			problems, _ := got.JSON(t)["validationErrors"].([]any)
+			require.Len(t, problems, 1, "body: %s", got.Body)
+			assert.Equal(t, "reason", problems[0].(map[string]any)["field"])
+		})
+	}
+}
+
+func TestDocumentRoutesDeleteReasonLengthIsCountedInCharacters(t *testing.T) {
+	cases := []struct {
+		name   string
+		reason string
+		status int
+	}{
+		{name: "2000 characters", reason: strings.Repeat("a", 2000), status: http.StatusOK},
+		{name: "2000 multi-byte characters", reason: strings.Repeat("é", 2000), status: http.StatusOK},
+		{name: "2001 characters", reason: strings.Repeat("a", 2001), status: http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDocsHTTP(t)
+			v := e.recordOver(t, "site.pdf", []byte("site drawing "+tc.name), nil)
+			path := e.path("documents", v["document_id"].(string), "versions", v["version_id"].(string))
+
+			got := e.api.keyed(e.id, http.MethodDelete, path, map[string]any{"reason": tc.reason})
+
+			if tc.status == http.StatusOK {
+				got.ok(t, http.StatusOK)
+				assert.NotNil(t, got.JSON(t)["deleted_at"])
+				return
+			}
+			got.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+			problems, _ := got.JSON(t)["validationErrors"].([]any)
+			require.Len(t, problems, 1, "body: %s", got.Body)
+			assert.Equal(t, "reason", problems[0].(map[string]any)["field"])
+			assert.Zero(t, documentsCount(t, `SELECT count(*) FROM document_version WHERE id = $1 AND deleted_at IS NOT NULL`, v["version_id"]), "nothing is written")
+		})
+	}
 }
 
 func TestDocumentRoutesAnswerAnUnknownTenderAndVersion(t *testing.T) {

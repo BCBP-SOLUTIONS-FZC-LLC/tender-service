@@ -4,13 +4,19 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	"net/http"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +24,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	documentshttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
@@ -361,4 +368,344 @@ func TestLatestVersionFlagFailsWholeOnAnyDependencyFailure(t *testing.T) {
 	var reasons []string
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT addendum_reasons FROM document_version WHERE id = $1`, late.ID).Scan(&reasons))
 	assert.Equal(t, []string{"regime_or_structure_changed"}, reasons, "the run no failure flagged the latest version")
+}
+
+// documentsAddendum is the decision route over the real generic-Stage planner: one tenant with an accepted Tender, and
+// a generic workflow it binds.
+type documentsAddendum struct {
+	*addendaEnv
+	plan *assignEnv
+	api  *httpAPI
+}
+
+func newDocumentsAddendum(t *testing.T) *documentsAddendum {
+	t.Helper()
+	plan := newAssignEnv(t)
+	_, err := admin(t).Exec(context.Background(), `UPDATE stage_workflow_binding SET stage_type = 'generic' WHERE workflow_id = $1`, plan.workflow)
+	require.NoError(t, err)
+	e := newAddendaEnv(t)
+	e.id, e.ctx, e.tender = plan.id, plan.ctx, plan.tender
+	x := &documentsAddendum{addendaEnv: e, plan: plan}
+	x.api = x.routes(t, svclc.NewGate(plan.tenders), pgidem.NewStore())
+	return x
+}
+
+func (x *documentsAddendum) routes(t *testing.T, gate portlc.TenderAccess, keys port.IdempotencyStore) *httpAPI {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	store := pgdoc.NewStore(pool)
+	add := svcdoc.NewAddenda(gate, store, store, store, x.plan.assign, svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()), pgevidence.NewLog(),
+		write.NewRunner(postgres.NewTransactor(pool), keys))
+	return newHTTPAPI(t, documentshttp.Routes(documentshttp.Services{Addenda: add}))
+}
+
+func (x *documentsAddendum) flagged(t *testing.T, tender uuid.UUID, name string) documents.Version {
+	t.Helper()
+	v := x.record(t, tender, name, []byte("%PDF-1.7 "+name))
+	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET addendum_reasons = ARRAY['regime_or_structure_changed'] WHERE id = $1`, v.ID)
+	require.NoError(t, err)
+	return v
+}
+
+func (x *documentsAddendum) path(tender uuid.UUID, v documents.Version) string {
+	return "/api/v1/tenders/" + tender.String() + "/documents/" + v.DocumentID.String() + "/versions/" + v.ID.String() + "/materiality"
+}
+
+func (x *documentsAddendum) stages(t *testing.T) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM stage WHERE tender_id = $1`, x.tender).Scan(&n))
+	return n
+}
+
+// untouched asserts a refused decision left no trace: the flag is still pending, no Stage exists and no decision is
+// in the evidence log.
+func (x *documentsAddendum) untouched(t *testing.T, v documents.Version) {
+	t.Helper()
+	var material *bool
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT addendum_material FROM document_version WHERE id = $1`, v.ID).Scan(&material))
+	assert.Nil(t, material, "the flag is still pending")
+	assert.Zero(t, x.stages(t), "no Stage was kept")
+	assert.Zero(t, count(entryTypes(t, x.tender), "AddendumDecided"), "no decision was recorded")
+}
+
+type documentsAddendumGrants struct{ level access.Level }
+
+func (g documentsAddendumGrants) Check(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
+	return access.Grant{Level: g.level}, nil
+}
+
+func (g documentsAddendumGrants) BatchCheck(context.Context, uuid.UUID, []port.GrantPair) ([]access.Grant, error) {
+	return nil, errors.New("a decision reads no batch of grants")
+}
+
+func documentsAddendumGate(t *testing.T, grants port.Grants) portlc.TenderAccess {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	store := pglc.NewStore(pool)
+	tenders := svclc.NewTenders(svclc.NewAccess(nil, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(),
+		write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), openCrypto{})
+	return svclc.NewGate(tenders)
+}
+
+// documentsKeys wraps the idempotency store with hooks a test sets; an unset hook does nothing.
+type documentsKeys struct {
+	port.IdempotencyStore
+	lookup   func() error
+	looked   func()
+	claiming func()
+	complete func()
+}
+
+func (k *documentsKeys) Lookup(ctx context.Context, tenantID uuid.UUID, key string) (*idempotency.Record, error) {
+	if k.lookup != nil {
+		if err := k.lookup(); err != nil {
+			return nil, err
+		}
+	}
+	rec, err := k.IdempotencyStore.Lookup(ctx, tenantID, key)
+	if k.looked != nil {
+		k.looked()
+	}
+	return rec, err
+}
+
+func (k *documentsKeys) Claim(ctx context.Context, tenantID uuid.UUID, key, fingerprint string, leaseUntil *time.Time) (*idempotency.Record, error) {
+	if k.claiming != nil {
+		k.claiming()
+	}
+	return k.IdempotencyStore.Claim(ctx, tenantID, key, fingerprint, leaseUntil)
+}
+
+func (k *documentsKeys) Complete(ctx context.Context, tenantID uuid.UUID, key string, result idempotency.Result) error {
+	if k.complete != nil {
+		k.complete()
+	}
+	return k.IdempotencyStore.Complete(ctx, tenantID, key, result)
+}
+
+func TestAddendumDecisionRefusals(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		code   string
+		aim    func(t *testing.T, x *documentsAddendum, v documents.Version) (*httpAPI, identity.Identity, string)
+	}{
+		{name: "a restricted Tender where the caller holds a view grant only", status: http.StatusForbidden, code: "GRANT_LEVEL_INSUFFICIENT",
+			aim: func(t *testing.T, x *documentsAddendum, v documents.Version) (*httpAPI, identity.Identity, string) {
+				_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, x.tender)
+				require.NoError(t, err)
+				api := x.routes(t, documentsAddendumGate(t, documentsAddendumGrants{level: access.LevelView}), pgidem.NewStore())
+				return api, x.id, x.path(x.tender, v)
+			}},
+		{name: "an unknown Tender", status: http.StatusNotFound, code: "TENDER_NOT_FOUND",
+			aim: func(t *testing.T, x *documentsAddendum, v documents.Version) (*httpAPI, identity.Identity, string) {
+				return x.api, x.id, x.path(uuid.New(), v)
+			}},
+		{name: "a Tender of another tenant", status: http.StatusNotFound, code: "TENDER_NOT_FOUND",
+			aim: func(t *testing.T, x *documentsAddendum, v documents.Version) (*httpAPI, identity.Identity, string) {
+				other := x.id
+				other.TenantID, other.UserID = uuid.New(), uuid.New()
+				return x.api, other, x.path(x.tender, v)
+			}},
+		{name: "an unknown version", status: http.StatusNotFound, code: "DOCUMENT_VERSION_NOT_FOUND",
+			aim: func(t *testing.T, x *documentsAddendum, v documents.Version) (*httpAPI, identity.Identity, string) {
+				missing := v
+				missing.ID = uuid.New()
+				return x.api, x.id, x.path(x.tender, missing)
+			}},
+		{name: "a version of another tenant", status: http.StatusNotFound, code: "DOCUMENT_VERSION_NOT_FOUND",
+			aim: func(t *testing.T, x *documentsAddendum, v documents.Version) (*httpAPI, identity.Identity, string) {
+				y := newDocumentsAddendum(t)
+				return x.api, x.id, x.path(x.tender, y.flagged(t, y.tender, "foreign.pdf"))
+			}},
+		{name: "a version of another document", status: http.StatusNotFound, code: "DOCUMENT_VERSION_NOT_FOUND",
+			aim: func(t *testing.T, x *documentsAddendum, v documents.Version) (*httpAPI, identity.Identity, string) {
+				other := x.flagged(t, x.tender, "other.pdf")
+				return x.api, x.id, x.path(x.tender, documents.Version{ID: other.ID, DocumentID: v.DocumentID})
+			}},
+		{name: "a version of another Tender", status: http.StatusNotFound, code: "DOCUMENT_VERSION_NOT_FOUND",
+			aim: func(t *testing.T, x *documentsAddendum, v documents.Version) (*httpAPI, identity.Identity, string) {
+				return x.api, x.id, x.path(x.tender, x.flagged(t, x.versionsEnv.tender(t), "elsewhere.pdf"))
+			}},
+		{name: "a closed Tender", status: http.StatusConflict, code: "TENDER_CLOSED",
+			aim: func(t *testing.T, x *documentsAddendum, v documents.Version) (*httpAPI, identity.Identity, string) {
+				closeTender(t, x.tender)
+				return x.api, x.id, x.path(x.tender, v)
+			}},
+		{name: "a Tender still in Received", status: http.StatusConflict, code: "TENDER_STATE_CONFLICT",
+			aim: func(t *testing.T, x *documentsAddendum, v documents.Version) (*httpAPI, identity.Identity, string) {
+				asReplica(t, "UPDATE tender SET state = 'received' WHERE id = '"+x.tender.String()+"'")
+				return x.api, x.id, x.path(x.tender, v)
+			}},
+		{name: "a tenant whose entitlements are not active", status: http.StatusForbidden, code: "TENANT_NOT_ACTIVE",
+			aim: func(t *testing.T, x *documentsAddendum, v documents.Version) (*httpAPI, identity.Identity, string) {
+				x.plan.inactive = true
+				return x.api, x.id, x.path(x.tender, v)
+			}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newDocumentsAddendum(t)
+			v := x.flagged(t, x.tender, "addendum.pdf")
+			api, id, path := tc.aim(t, x, v)
+			api.keyed(id, http.MethodPost, path, map[string]any{"material": true}).refused(t, tc.status, tc.code)
+			x.untouched(t, v)
+		})
+	}
+}
+
+func TestAddendumDecisionDismissal(t *testing.T) {
+	cases := []struct {
+		name    string
+		prepare func(t *testing.T, x *documentsAddendum)
+		body    map[string]any
+	}{
+		{name: "a workflow_id on the request is ignored", body: map[string]any{"material": false, "workflow_id": uuid.NewString()}},
+		{name: "a Tender on hold", body: map[string]any{"material": false}, prepare: func(t *testing.T, x *documentsAddendum) {
+			asReplica(t, "UPDATE tender SET state = 'on_hold', held_from_state = 'assessing' WHERE id = '"+x.tender.String()+"'")
+		}},
+		{name: "a closed Tender", body: map[string]any{"material": false}, prepare: func(t *testing.T, x *documentsAddendum) {
+			closeTender(t, x.tender)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newDocumentsAddendum(t)
+			v := x.flagged(t, x.tender, "addendum.pdf")
+			if tc.prepare != nil {
+				tc.prepare(t, x)
+			}
+			got := x.api.keyed(x.id, http.MethodPost, x.path(x.tender, v), tc.body).ok(t, http.StatusOK).JSON(t)
+			assert.Equal(t, false, got["version"].(map[string]any)["addendum_material"], "the dismissal is recorded")
+			assert.Nil(t, got["stage_id"])
+			assert.Zero(t, x.stages(t), "a dismissal starts no Stage, whatever the Tender or the workflow_id")
+			assert.Equal(t, 1, count(entryTypes(t, x.tender), "AddendumDecided"))
+		})
+	}
+}
+
+func TestAddendumDecisionSecondConfirmationStartsASecondGenericStage(t *testing.T) {
+	x := newDocumentsAddendum(t)
+	var ok error
+	x.plan.engine.every = &ok
+	first, second := x.flagged(t, x.tender, "first.pdf"), x.flagged(t, x.tender, "second.pdf")
+
+	a := x.api.keyed(x.id, http.MethodPost, x.path(x.tender, first), map[string]any{"material": true}).ok(t, http.StatusOK).JSON(t)
+	b := x.api.keyed(x.id, http.MethodPost, x.path(x.tender, second), map[string]any{"material": true}).ok(t, http.StatusOK).JSON(t)
+	require.NotEmpty(t, a["stage_id"])
+	require.NotEmpty(t, b["stage_id"])
+	assert.NotEqual(t, a["stage_id"], b["stage_id"], "a live generic Stage does not block another")
+	assert.Equal(t, 2, x.stages(t))
+	for _, got := range []map[string]any{a, b} {
+		row := readStage(t, uuid.MustParse(got["stage_id"].(string)))
+		assert.Equal(t, "running", row.applied, "each Stage was started")
+		assert.NotNil(t, row.instance)
+	}
+}
+
+func TestAddendumDecisionEngineStartFailureAfterCommit(t *testing.T) {
+	refused := error(&portlc.EngineError{Kind: portlc.EngineRefused, Code: "ASSIGNEE_INELIGIBLE"})
+	cases := []struct {
+		name  string
+		start *error
+		check func(t *testing.T, id uuid.UUID)
+	}{
+		{name: "the engine is unreachable", check: func(t *testing.T, id uuid.UUID) {
+			row := readStage(t, id)
+			assert.NotEqual(t, "cancelled", row.state)
+			assert.Nil(t, row.instance)
+			assert.Equal(t, 1, row.attempts, "the failed attempt is counted")
+			assert.False(t, row.parked)
+			var later bool
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT engine_next_attempt_at > now() FROM stage WHERE id = $1`, id).Scan(&later))
+			assert.True(t, later, "the job retries the start later")
+		}},
+		{name: "the engine refuses the start", start: &refused, check: func(t *testing.T, id uuid.UUID) {
+			row := readStage(t, id)
+			assert.Equal(t, "cancelled", row.state, "a person's refused start ends the Stage (§7.1.20 step 15)")
+			assert.Nil(t, row.instance)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			x := newDocumentsAddendum(t)
+			x.plan.engine.every = tc.start
+			v := x.flagged(t, x.tender, "addendum.pdf")
+			got := x.api.keyed(x.id, http.MethodPost, x.path(x.tender, v), map[string]any{"material": true}).ok(t, http.StatusOK).JSON(t)
+			require.NotEmpty(t, got["stage_id"], "the decision is committed whatever the start did")
+			assert.Equal(t, true, got["version"].(map[string]any)["addendum_material"])
+			tc.check(t, uuid.MustParse(got["stage_id"].(string)))
+		})
+	}
+}
+
+func TestAddendumDecisionSameKeyAtOnceAnswersBothFromOneDecision(t *testing.T) {
+	x := newDocumentsAddendum(t)
+	v := x.flagged(t, x.tender, "addendum.pdf")
+	watcher := admin(t)
+	var lookups, claims atomic.Int32
+	bothLooked, secondClaiming := make(chan struct{}), make(chan struct{})
+	await := func(ch chan struct{}) {
+		select {
+		case <-ch:
+		case <-time.After(30 * time.Second):
+			t.Error("the other request did not reach its step")
+		}
+	}
+	keys := &documentsKeys{IdempotencyStore: pgidem.NewStore()}
+	keys.looked = func() {
+		if lookups.Add(1) == 2 {
+			close(bothLooked)
+		}
+		await(bothLooked)
+	}
+	keys.claiming = func() {
+		if claims.Add(1) == 2 {
+			close(secondClaiming)
+		}
+	}
+	keys.complete = func() {
+		await(secondClaiming)
+		deadline := time.Now().Add(30 * time.Second)
+		for time.Now().Before(deadline) {
+			var waiting int
+			err := watcher.QueryRow(context.Background(), `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()
+				AND wait_event_type = 'Lock' AND query LIKE '%INSERT INTO idempotency_key%'`).Scan(&waiting)
+			if err == nil && waiting > 0 {
+				return
+			}
+			runtime.Gosched()
+		}
+		t.Error("the second request never waited on the key claim")
+	}
+	api := x.routes(t, svclc.NewGate(x.plan.tenders), keys)
+
+	path, body, key := x.path(x.tender, v), map[string]any{"material": true}, uuid.NewString()
+	answers := make([]*apiResponse, 2)
+	var wg sync.WaitGroup
+	for i := range answers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			answers[i] = api.do(x.id, http.MethodPost, path, body, "Idempotency-Key", key)
+		}()
+	}
+	wg.Wait()
+	first, second := answers[0].ok(t, http.StatusOK).JSON(t), answers[1].ok(t, http.StatusOK).JSON(t)
+	require.NotEmpty(t, first["stage_id"])
+	assert.Equal(t, first, second, "the second request replays the first answer")
+	assert.Equal(t, int32(2), claims.Load(), "both requests claimed the key")
+	assert.Equal(t, 1, x.stages(t))
+	assert.Equal(t, 1, count(entryTypes(t, x.tender), "AddendumDecided"))
+}
+
+func TestAddendumDecisionKeyLookupFailure(t *testing.T) {
+	x := newDocumentsAddendum(t)
+	v := x.flagged(t, x.tender, "addendum.pdf")
+	keys := &documentsKeys{IdempotencyStore: pgidem.NewStore(), lookup: func() error { return errors.New("the key table is unreachable") }}
+	api := x.routes(t, svclc.NewGate(x.plan.tenders), keys)
+
+	api.keyed(x.id, http.MethodPost, x.path(x.tender, v), map[string]any{"material": true}).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+	x.untouched(t, v)
 }

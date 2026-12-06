@@ -10,6 +10,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 )
 
 func requestContext(method, body, contentType string) *gin.Context {
@@ -64,6 +66,12 @@ func TestVersionRouteRefusals(t *testing.T) {
 			code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
 		{name: "a deletion with an unknown field", method: http.MethodDelete, path: version, body: `{"why":"x"}`, status: 400,
 			code: "VALIDATION_FAILED", field: "why", headers: key},
+		{name: "a deletion with malformed JSON and no key", method: http.MethodDelete, path: version, body: `{bad`, status: 400,
+			code: "VALIDATION_FAILED"},
+		{name: "a deletion with an unknown field and no key", method: http.MethodDelete, path: version, body: `{"why":"x"}`, status: 400,
+			code: "VALIDATION_FAILED", field: "why"},
+		{name: "a deletion with a reason of 2001 characters", method: http.MethodDelete, path: version, body: `{"reason":"` + strings.Repeat("a", 2001) + `"}`,
+			status: 400, code: "VALIDATION_FAILED", field: "reason", headers: key},
 		{name: "a restore of a malformed version", method: http.MethodPost, path: "/api/v1/tenders/x/documents/" + doc + "/versions/" + ver + "/restore",
 			status: 404, code: "TENDER_NOT_FOUND"},
 		{name: "a restore without a key", method: http.MethodPost, path: version + "/restore", status: 400, code: "IDEMPOTENCY_KEY_REQUIRED"},
@@ -86,7 +94,36 @@ func TestVersionRouteRefusals(t *testing.T) {
 			body: `x`, status: 415, code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
 		{name: "a purge with an unknown field", method: http.MethodPost, path: "/api/v1/documents/" + doc + "/versions/" + ver + "/purge",
 			body: `{"why":"x"}`, status: 400, code: "VALIDATION_FAILED", field: "why", headers: key},
+		{name: "a purge with a reason of 2001 characters", method: http.MethodPost, path: "/api/v1/documents/" + doc + "/versions/" + ver + "/purge",
+			body: `{"reason":"` + strings.Repeat("a", 2001) + `"}`, status: 400, code: "VALIDATION_FAILED", field: "reason", headers: key},
 	})
+}
+
+func TestReasonJSONText_Length_AcceptsTwoThousandCharactersAndRefusesMore(t *testing.T) {
+	cases := []struct {
+		name    string
+		reason  string
+		wantErr bool
+	}{
+		{name: "2000 characters", reason: strings.Repeat("a", 2000)},
+		{name: "2000 multi-byte characters", reason: strings.Repeat("é", 2000)},
+		{name: "2001 characters", reason: strings.Repeat("a", 2001), wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := reasonJSON{Reason: &tc.reason}.text()
+			if tc.wantErr {
+				failure, ok := errcode.As(err)
+				require.True(t, ok)
+				require.Len(t, failure.Fields, 1)
+				assert.Equal(t, "reason", failure.Fields[0].Field)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.reason, got)
+		})
+	}
 }
 
 func TestReadVersionPath(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	domainenvelope "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
@@ -16,21 +17,34 @@ import (
 	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
+	documentshttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/objectstore"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/transit"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
@@ -875,4 +889,672 @@ func TestUploadURLsAreLimitedPerUserAndPerTenant(t *testing.T) {
 	require.NoError(t, err, "another user has a window of their own")
 	_, err = svc.UploadURLs(ctx, other, d.ID, files, false)
 	assert.Equal(t, "RATE_LIMITED", codeName(t, err), "the tenant's window is full")
+}
+
+// documentsPresignObjects records the checksum of each presign, and fails the presign when err is set.
+type documentsPresignObjects struct {
+	port.ObjectStore
+	mu        sync.Mutex
+	err       error
+	checksums []string
+}
+
+func (o *documentsPresignObjects) PresignPut(ctx context.Context, key, sha256Base64 string, size int64, ttl time.Duration) (port.PresignedPut, error) {
+	o.mu.Lock()
+	o.checksums = append(o.checksums, sha256Base64)
+	o.mu.Unlock()
+	if o.err != nil {
+		return port.PresignedPut{}, o.err
+	}
+	return o.ObjectStore.PresignPut(ctx, key, sha256Base64, size, ttl)
+}
+
+// documentsLiveOriginalFails fails the duplicate lookup of an upload slot.
+type documentsLiveOriginalFails struct {
+	portdoc.Store
+	err error
+}
+
+func (s documentsLiveOriginalFails) LiveOriginal(context.Context, uuid.UUID, uuid.UUID, string) (documents.Version, error) {
+	return documents.Version{}, s.err
+}
+
+// documentsUploadAPI serves the upload route over the gate, store and bucket given, with the limiter when one is given.
+func documentsUploadAPI(t *testing.T, tenders portlc.TenderAccess, store portdoc.Store, objects port.ObjectStore, limiter *ratelimit.Limiter) *httpAPI {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	if lookup, ok := store.(documentsLiveOriginalFails); ok {
+		lookup.Store = pgdoc.NewStore(pool)
+		store = lookup
+	} else if store == nil {
+		store = pgdoc.NewStore(pool)
+	}
+	svc := svcdoc.New(svcdoc.Config{DocumentMaxBytes: 1 << 20, ArchiveMaxBytes: 1 << 22}, tenders, store, objects, fixedProfile{testProfile(t)},
+		pgevidence.NewLog(), postgres.NewOutbox(), write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()))
+	if limiter != nil {
+		svc.WithLimiter(limiter, ratelimit.Limit{PerUser: 1000, PerTenant: 1000})
+	}
+	return newHTTPAPI(t, documentshttp.Routes(documentshttp.Services{Documents: svc}))
+}
+
+func documentsBase64Of(t *testing.T, hexSum string) string {
+	t.Helper()
+	raw, err := hex.DecodeString(hexSum)
+	require.NoError(t, err)
+	return base64.StdEncoding.EncodeToString(raw)
+}
+
+func TestDocumentRoutesUploadURLsMintOneSlotPerFile(t *testing.T) {
+	same := []byte("the same bytes")
+	cases := []struct {
+		name  string
+		files func(e *docsHTTP) []any
+	}{
+		{name: "twenty files, the batch limit", files: func(e *docsHTTP) []any {
+			files := make([]any, documents.MaxBatch)
+			for i := range files {
+				files[i] = e.fileBody(fmt.Sprintf("file-%02d.pdf", i), []byte(fmt.Sprintf("content %02d", i)))
+			}
+			return files
+		}},
+		{name: "the same bytes twice in one request", files: func(e *docsHTTP) []any {
+			return []any{e.fileBody("first.pdf", same), e.fileBody("second.pdf", same)}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDocsHTTP(t)
+			objects := &documentsPresignObjects{ObjectStore: e.objects}
+			api := documentsUploadAPI(t, svclc.NewGate(e.tenders), nil, objects, nil)
+			files := tc.files(e)
+
+			slots := api.do(e.id, http.MethodPost, e.path("documents", "upload-urls"), map[string]any{"files": files}).
+				ok(t, http.StatusOK).JSON(t)["slots"].([]any)
+			require.Len(t, slots, len(files))
+			require.Len(t, objects.checksums, len(files))
+			uploadIDs := map[string]bool{}
+			for i, s := range slots {
+				slot := s.(map[string]any)
+				assert.Equal(t, files[i].(map[string]any)["client_file_id"], slot["client_file_id"], "slots follow the request order")
+				uploadIDs[slot["upload_id"].(string)] = true
+				assert.Nil(t, slot["duplicate_of_version_id"], "no recorded original of these bytes")
+				assert.Equal(t, documentsBase64Of(t, files[i].(map[string]any)["sha256"].(string)), objects.checksums[i],
+					"the presign declares the base64 form of the hex SHA-256")
+			}
+			assert.Len(t, uploadIDs, len(files), "every slot has an upload id of its own")
+		})
+	}
+}
+
+func TestDocumentRoutesUploadURLsRepeatedBodyMintsNewSlotsAndCountsEachCall(t *testing.T) {
+	e := newDocsHTTP(t)
+	counter := &memCounter{n: map[string]int64{}}
+	api := documentsUploadAPI(t, svclc.NewGate(e.tenders), nil, e.objects, ratelimit.New(counter))
+	body := map[string]any{"files": []any{e.fileBody("boq.pdf", []byte("bill of quantities"))}}
+	key := uuid.NewString()
+
+	seen := map[string]bool{}
+	for range 2 {
+		slots := api.do(e.id, http.MethodPost, e.path("documents", "upload-urls"), body, "Idempotency-Key", key).
+			ok(t, http.StatusOK).JSON(t)["slots"].([]any)
+		seen[slots[0].(map[string]any)["upload_id"].(string)] = true
+	}
+	assert.Len(t, seen, 2, "a repeat is not replayed: each call mints a new upload id")
+
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	user, tenant := int64(0), int64(0)
+	for k, n := range counter.n {
+		switch {
+		case strings.Contains(k, e.id.TenantID.String()) && strings.HasSuffix(k, ":"+e.id.UserID.String()):
+			user += n
+		case strings.Contains(k, e.id.TenantID.String()) && strings.HasSuffix(k, ":tenant"):
+			tenant += n
+		}
+	}
+	assert.Equal(t, int64(2), user, "each call counts against the user's window")
+	assert.Equal(t, int64(2), tenant, "each call counts against the tenant's window")
+}
+
+func TestDocumentRoutesUploadURLsRefusals(t *testing.T) {
+	restricted := func(t *testing.T, e *docsHTTP, check func(grants *mocks.MockGrants)) portlc.TenderAccess {
+		t.Helper()
+		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+		require.NoError(t, err)
+		ctrl := gomock.NewController(t)
+		grants := mocks.NewMockGrants(ctrl)
+		check(grants)
+		pool := tenantPool(t, postgres.RoleApp)
+		store := pglc.NewStore(pool)
+		return svclc.NewGate(svclc.NewTenders(svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), grants, store), store, pgevidence.NewLog(),
+			postgres.NewOutbox(), write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), openCrypto{}))
+	}
+	unreachableStore := objectstore.New(s3.New(s3.Options{
+		Region: "ap-south-1", BaseEndpoint: aws.String("http://127.0.0.1:1"), UsePathStyle: true,
+		Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) { return aws.Credentials{}, errors.New("no credentials") }),
+	}), objectstore.Config{DocumentBucket: "documents"})
+	cases := []struct {
+		name   string
+		wire   func(t *testing.T, e *docsHTTP) (portlc.TenderAccess, portdoc.Store, port.ObjectStore)
+		status int
+		code   string
+	}{
+		{name: "caller below edit level on a restricted Tender", wire: func(t *testing.T, e *docsHTTP) (portlc.TenderAccess, portdoc.Store, port.ObjectStore) {
+			return restricted(t, e, func(g *mocks.MockGrants) {
+				g.EXPECT().Check(gomock.Any(), e.id.TenantID, e.tender, e.id.UserID, false).Return(access.Grant{Level: access.LevelView}, nil).Times(1)
+			}), nil, e.objects
+		}, status: http.StatusForbidden, code: "GRANT_LEVEL_INSUFFICIENT"},
+		{name: "access check peer is down on a restricted Tender", wire: func(t *testing.T, e *docsHTTP) (portlc.TenderAccess, portdoc.Store, port.ObjectStore) {
+			return restricted(t, e, func(g *mocks.MockGrants) {
+				g.EXPECT().Check(gomock.Any(), e.id.TenantID, e.tender, e.id.UserID, false).
+					Return(access.Grant{}, errcode.New(errcode.TenderAclUnavailable, "")).Times(1)
+			}), nil, e.objects
+		}, status: http.StatusServiceUnavailable, code: "TENDER_ACL_UNAVAILABLE"},
+		{name: "object store cannot presign", wire: func(_ *testing.T, e *docsHTTP) (portlc.TenderAccess, portdoc.Store, port.ObjectStore) {
+			return svclc.NewGate(e.tenders), nil, unreachableStore
+		}, status: http.StatusServiceUnavailable, code: "OBJECT_STORE_UNAVAILABLE"},
+		{name: "duplicate lookup fails in the database", wire: func(_ *testing.T, e *docsHTTP) (portlc.TenderAccess, portdoc.Store, port.ObjectStore) {
+			return svclc.NewGate(e.tenders), documentsLiveOriginalFails{err: errors.New("connection reset by peer")}, e.objects
+		}, status: http.StatusInternalServerError, code: "INTERNAL_ERROR"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDocsHTTP(t)
+			tenders, store, objects := portlc.TenderAccess(svclc.NewGate(e.tenders)), portdoc.Store(nil), port.ObjectStore(e.objects)
+			if tc.wire != nil {
+				tenders, store, objects = tc.wire(t, e)
+			}
+			api := documentsUploadAPI(t, tenders, store, objects, nil)
+
+			got := api.do(e.id, http.MethodPost, e.path("documents", "upload-urls"),
+				map[string]any{"files": []any{e.fileBody("boq.pdf", []byte("bill of quantities"))}})
+			got.refused(t, tc.status, tc.code)
+			assert.NotContains(t, got.JSON(t), "slots", "a refusal mints no slot")
+		})
+	}
+}
+
+func TestDocumentRoutesArchiveUploadURLsBoundaries(t *testing.T) {
+	const archiveMax = int64(1 << 22)
+	odd := "ünï/ ..\\ \"x\" <script>" + strings.Repeat("9", 300)
+	cases := []struct {
+		name     string
+		change   map[string]any
+		status   int
+		code     string
+		clientID any
+	}{
+		{name: "name of exactly 500 characters", change: map[string]any{"name": strings.Repeat("n", 496) + ".zip"}, status: http.StatusOK},
+		{name: "size equal to the archive maximum", change: map[string]any{"size_bytes": archiveMax}, status: http.StatusOK},
+		{name: "size one byte over the archive maximum", change: map[string]any{"size_bytes": archiveMax + 1}, status: http.StatusRequestEntityTooLarge,
+			code: "ARCHIVE_TOO_LARGE"},
+		{name: "client file id of any length and content is echoed", change: map[string]any{"client_file_id": odd}, status: http.StatusOK, clientID: odd},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDocsHTTP(t)
+			api := documentsUploadAPI(t, svclc.NewGate(e.tenders), nil, e.objects, nil)
+			body := e.fileBody("bundle.zip", []byte("zip bytes"))
+			delete(body, "client_file_id")
+			for k, v := range tc.change {
+				body[k] = v
+			}
+
+			got := api.do(e.id, http.MethodPost, e.path("documents", "archive-upload-urls"), body)
+			if tc.code != "" {
+				got.refused(t, tc.status, tc.code)
+				assert.NotContains(t, got.JSON(t), "slots", "a refusal mints no slot")
+				return
+			}
+			slots := got.ok(t, tc.status).JSON(t)["slots"].([]any)
+			require.Len(t, slots, 1)
+			slot := slots[0].(map[string]any)
+			assert.NotEmpty(t, slot["upload_id"])
+			if tc.clientID != nil {
+				assert.Equal(t, tc.clientID, slot["client_file_id"])
+			}
+		})
+	}
+}
+
+func TestDocumentRoutesArchiveUploadURLsOnARestrictedTenderWithAViewGrant(t *testing.T) {
+	e := newDocsHTTP(t)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	ctrl := gomock.NewController(t)
+	grants := mocks.NewMockGrants(ctrl)
+	grants.EXPECT().Check(gomock.Any(), e.id.TenantID, e.tender, e.id.UserID, false).Return(access.Grant{Level: access.LevelView}, nil).Times(1)
+	pool := tenantPool(t, postgres.RoleApp)
+	store := pglc.NewStore(pool)
+	gate := svclc.NewGate(svclc.NewTenders(svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), grants, store), store, pgevidence.NewLog(),
+		postgres.NewOutbox(), write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), openCrypto{}))
+	api := documentsUploadAPI(t, gate, nil, e.objects, nil)
+
+	got := api.do(e.id, http.MethodPost, e.path("documents", "archive-upload-urls"), e.fileBody("bundle.zip", []byte("zip bytes")))
+
+	got.refused(t, http.StatusForbidden, "GRANT_LEVEL_INSUFFICIENT")
+	assert.NotContains(t, got.JSON(t), "slots", "a refusal mints no slot")
+}
+
+// documentsContentAPI serves the content route over the real store, with the gate, bucket and key service given.
+func documentsContentAPI(t *testing.T, tenders portlc.TenderAccess, store portdoc.Store, objects port.ObjectStore, keys port.KeyService) *httpAPI {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	if store == nil {
+		store = pgdoc.NewStore(pool)
+	}
+	svc := svcdoc.New(svcdoc.Config{DocumentMaxBytes: 1 << 20, ArchiveMaxBytes: 1 << 22}, tenders, store, objects, fixedProfile{testProfile(t)},
+		pgevidence.NewLog(), postgres.NewOutbox(), write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore())).WithKeys(keys)
+	return newHTTPAPI(t, documentshttp.Routes(documentshttp.Services{Documents: svc}))
+}
+
+// documentsFailingStore fails the read of one version.
+type documentsFailingStore struct {
+	portdoc.Store
+	err error
+}
+
+func (s documentsFailingStore) Get(context.Context, uuid.UUID, uuid.UUID) (documents.Version, error) {
+	return documents.Version{}, s.err
+}
+
+// documentsReadObjects records each object read, and fails it when err is set.
+type documentsReadObjects struct {
+	port.ObjectStore
+	err      error
+	keys     []string
+	versions []string
+}
+
+func (o *documentsReadObjects) Get(ctx context.Context, key, versionID string) (io.ReadCloser, error) {
+	o.keys, o.versions = append(o.keys, key), append(o.versions, versionID)
+	if o.err != nil {
+		return nil, o.err
+	}
+	return o.ObjectStore.Get(ctx, key, versionID)
+}
+
+func documentsContentPath(e *docsHTTP, v documents.Version) string {
+	return e.path("documents", v.DocumentID.String(), "versions", v.ID.String(), "content")
+}
+
+func TestDocumentRoutesContentByVersionState(t *testing.T) {
+	e := newDocsHTTP(t)
+	reader := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Roles: []string{identity.RoleTenantAdmin}}
+	deleted := `deleted_at = now(), deleted_reason = 'person', purge_due_at = now() + interval '1 day'`
+	purged := deleted + `, purged_at = now(), name = NULL, folder_path = NULL`
+	cases := []struct {
+		name   string
+		update string
+		caller identity.Identity
+		status int
+		code   string
+	}{
+		{name: "deleted, read by a Tender Admin", update: deleted, caller: e.id, status: http.StatusOK},
+		{name: "deleted, read without Tender Admin", update: deleted, caller: reader, status: http.StatusNotFound, code: "DOCUMENT_VERSION_NOT_FOUND"},
+		{name: "purged, read by a Tender Admin", update: purged, caller: e.id, status: http.StatusGone, code: "DOCUMENT_PURGED"},
+		{name: "purged, read without Tender Admin", update: purged, caller: reader, status: http.StatusGone, code: "DOCUMENT_PURGED"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			content := []byte("content of " + tc.name)
+			v := e.record(t, e.tender, uuid.NewString()+".pdf", content)
+			_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET `+tc.update+` WHERE id = $1`, v.ID)
+			require.NoError(t, err)
+
+			got := e.api.do(tc.caller, http.MethodGet, documentsContentPath(e, v), nil)
+			if tc.code != "" {
+				got.refused(t, tc.status, tc.code)
+				assert.NotContains(t, string(got.Body), string(content))
+				return
+			}
+			got.ok(t, tc.status)
+			assert.Equal(t, content, got.Body)
+		})
+	}
+}
+
+func TestDocumentRoutesContentOnAClosedOrHeldTender(t *testing.T) {
+	cases := []struct {
+		name  string
+		moves func(t *testing.T, e *docsHTTP)
+	}{
+		{name: "closed", moves: func(t *testing.T, e *docsHTTP) { closeTender(t, e.tender) }},
+		{name: "on hold", moves: func(t *testing.T, e *docsHTTP) {
+			_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = 'on_hold' WHERE id = $1`, e.tender)
+			require.NoError(t, err)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDocsHTTP(t)
+			content := []byte("plan issued before the Tender was " + tc.name)
+			v := e.record(t, e.tender, "plan.pdf", content)
+			tc.moves(t, e)
+			var state string
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM tender WHERE id = $1`, e.tender).Scan(&state))
+			require.NotEqual(t, "received", state)
+
+			got := e.api.do(e.id, http.MethodGet, documentsContentPath(e, v), nil).ok(t, http.StatusOK)
+			assert.Equal(t, content, got.Body)
+		})
+	}
+}
+
+func TestDocumentRoutesContentOutsideTheRequestedScope(t *testing.T) {
+	e := newDocsHTTP(t)
+	other := newDocsHTTP(t)
+	ctx := context.Background()
+	handover := uuid.New()
+	_, err := admin(t).Exec(ctx, `INSERT INTO handover (id, tenant_id, message_ref, received_at, hold_expires_at, protected)
+		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x')`, handover, e.id.TenantID)
+	require.NoError(t, err)
+	staged, stagedDocument := uuid.New(), uuid.New()
+	_, err = admin(t).Exec(ctx, `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key, content_hash,
+		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
+		VALUES ($1, $2, $3, $4, 1, 'k', 'h', 7, 'application/pdf', now(), 'unknown', 'claim', 0, 'staged.pdf')`, staged, e.id.TenantID, handover, stagedDocument)
+	require.NoError(t, err)
+	e.objects.put(documents.StagingKey(e.id.TenantID, staged), []byte("foreign"))
+
+	own := e.record(t, e.tender, "own.pdf", []byte("own bytes"))
+	second := e.record(t, e.tender, "second.pdf", []byte("second bytes"))
+	elsewhere := e.record(t, e.versionsEnv.tender(t), "elsewhere.pdf", []byte("bytes of another Tender"))
+	foreign := other.record(t, other.tender, "foreign.pdf", []byte("bytes of another tenant"))
+	path := func(document, version uuid.UUID) string {
+		return e.path("documents", document.String(), "versions", version.String(), "content")
+	}
+
+	cases := []struct {
+		name string
+		path string
+		code string
+		leak string
+	}{
+		{name: "version of another Tender", path: path(elsewhere.DocumentID, elsewhere.ID), code: "DOCUMENT_VERSION_NOT_FOUND", leak: "bytes of another Tender"},
+		{name: "version of another Document", path: path(own.DocumentID, second.ID), code: "DOCUMENT_VERSION_NOT_FOUND", leak: "second bytes"},
+		{name: "version staged by a handover, with no Tender", path: path(stagedDocument, staged), code: "DOCUMENT_VERSION_NOT_FOUND", leak: "foreign"},
+		{name: "version of another tenant", path: path(foreign.DocumentID, foreign.ID), code: "DOCUMENT_VERSION_NOT_FOUND", leak: "bytes of another tenant"},
+		{name: "Tender that does not exist", path: "/api/v1/tenders/" + uuid.NewString() + "/documents/" + own.DocumentID.String() + "/versions/" + own.ID.String() + "/content",
+			code: "TENDER_NOT_FOUND", leak: "own bytes"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := e.api.do(e.id, http.MethodGet, tc.path, nil)
+			got.refused(t, http.StatusNotFound, tc.code)
+			assert.NotContains(t, string(got.Body), tc.leak)
+		})
+	}
+}
+
+func TestDocumentRoutesContentOfARestrictedTender(t *testing.T) {
+	e := newDocsHTTP(t)
+	content := []byte("restricted plan")
+	v := e.record(t, e.tender, "plan.pdf", content)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+
+	cases := []struct {
+		name   string
+		grant  access.Grant
+		status int
+		code   string
+	}{
+		{name: "no grant", grant: access.Grant{}, status: http.StatusNotFound, code: "TENDER_NOT_FOUND"},
+		{name: "grant at view level", grant: access.Grant{Level: access.LevelView}, status: http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			grants := mocks.NewMockGrants(ctrl)
+			grants.EXPECT().Check(gomock.Any(), e.id.TenantID, e.tender, e.id.UserID, false).Return(tc.grant, nil).Times(1)
+			pool := tenantPool(t, postgres.RoleApp)
+			store := pglc.NewStore(pool)
+			tenders := svclc.NewTenders(svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(),
+				write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), openCrypto{})
+			api := documentsContentAPI(t, svclc.NewGate(tenders), nil, e.objects, e.dataKey)
+
+			got := api.do(e.id, http.MethodGet, documentsContentPath(e, v), nil)
+			if tc.code != "" {
+				got.refused(t, tc.status, tc.code)
+				assert.NotContains(t, string(got.Body), string(content))
+				return
+			}
+			got.ok(t, tc.status)
+			assert.Equal(t, content, got.Body)
+		})
+	}
+}
+
+func TestDocumentRoutesContentDependencyFailures(t *testing.T) {
+	cases := []struct {
+		name      string
+		encrypted bool
+		wire      func(t *testing.T, e *docsHTTP, objects *documentsReadObjects) (portdoc.Store, port.KeyService)
+		status    int
+		code      string
+		reads     int
+	}{
+		{name: "version read fails in the database", wire: func(t *testing.T, e *docsHTTP, _ *documentsReadObjects) (portdoc.Store, port.KeyService) {
+			return documentsFailingStore{Store: pgdoc.NewStore(tenantPool(t, postgres.RoleApp)), err: errors.New("connection reset by peer")}, e.dataKey
+		}, status: http.StatusInternalServerError, code: "INTERNAL_ERROR"},
+		{name: "transit login fails", encrypted: true, wire: func(t *testing.T, _ *docsHTTP, _ *documentsReadObjects) (portdoc.Store, port.KeyService) {
+			missing := filepath.Join(t.TempDir(), "no-token")
+			return nil, transit.New(peer.New("transit", "http://127.0.0.1:1", nil),
+				transit.Config{Mount: "transit", ErasureKeyTemplate: "erasure-{tenant_id}", TokenFile: missing, Timeout: time.Second})
+		}, status: http.StatusServiceUnavailable, code: "ENCRYPTION_UNAVAILABLE"},
+		{name: "object store read of a staged object fails", wire: func(_ *testing.T, e *docsHTTP, objects *documentsReadObjects) (portdoc.Store, port.KeyService) {
+			objects.err = errcode.New(errcode.ObjectStoreUnavailable, "")
+			return nil, e.dataKey
+		}, status: http.StatusServiceUnavailable, code: "OBJECT_STORE_UNAVAILABLE", reads: 1},
+		{name: "object store read of a sealed object fails", encrypted: true, wire: func(_ *testing.T, e *docsHTTP, objects *documentsReadObjects) (portdoc.Store, port.KeyService) {
+			objects.err = errcode.New(errcode.ObjectStoreUnavailable, "")
+			return nil, e.dataKey
+		}, status: http.StatusServiceUnavailable, code: "OBJECT_STORE_UNAVAILABLE", reads: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDocsHTTP(t)
+			content := []byte("content of " + tc.name)
+			v := e.record(t, e.tender, "plan.pdf", content)
+			if tc.encrypted {
+				e.encrypt(t, e.tender, v, content)
+			}
+			objects := &documentsReadObjects{ObjectStore: e.objects}
+			store, keys := tc.wire(t, e, objects)
+			api := documentsContentAPI(t, svclc.NewGate(e.tenders), store, objects, keys)
+
+			got := api.do(e.id, http.MethodGet, documentsContentPath(e, v), nil)
+			got.refused(t, tc.status, tc.code)
+			assert.Len(t, objects.keys, tc.reads, "the objects read before the failure")
+			var problem map[string]any
+			require.NoError(t, json.Unmarshal(got.Body, &problem))
+			if tc.code == "INTERNAL_ERROR" {
+				assert.Empty(t, problem["detail"], "an unclassified failure answers with no detail")
+			}
+			assert.NotContains(t, string(got.Body), string(content))
+		})
+	}
+}
+
+func TestDocumentRoutesContentOfAnEncryptedVersion(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, e *docsHTTP, content []byte) documents.Version
+		check func(t *testing.T, objects *documentsReadObjects, v documents.Version)
+	}{
+		{name: "duplicate of another version", setup: func(t *testing.T, e *docsHTTP, content []byte) documents.Version {
+			original := e.record(t, e.tender, "plan.pdf", content)
+			dup := e.record(t, e.tender, "copy.pdf", content)
+			require.NotNil(t, dup.DuplicateOfID)
+			require.Equal(t, original.ID, *dup.DuplicateOfID)
+			key := documents.ObjectKey(e.id.TenantID, e.tender, dup.ID)
+			sealed, err := domainenvelope.SealAll(e.dataKey.key, content)
+			require.NoError(t, err)
+			e.objects.put(key, sealed)
+			_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET object_key = $2, object_version_id = 'ov1',
+				wrapped_data_key = $3, data_key_version = 1, encrypted_at = now() WHERE id = $1`, dup.ID, key, e.dataKey.wrap(original.ID, e.dataKey.key))
+			require.NoError(t, err)
+			return dup
+		}, check: func(t *testing.T, objects *documentsReadObjects, v documents.Version) {
+			assert.Equal(t, []string{documents.ObjectKey(v.TenantID, *v.TenderID, v.ID)}, objects.keys, "the duplicate's own object is read, not its original's")
+			assert.Equal(t, []string{"ov1"}, objects.versions)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDocsHTTP(t)
+			content := []byte("plan, " + tc.name)
+			v := tc.setup(t, e, content)
+			objects := &documentsReadObjects{ObjectStore: e.objects}
+			api := documentsContentAPI(t, svclc.NewGate(e.tenders), nil, objects, e.dataKey)
+
+			got := api.do(e.id, http.MethodGet, documentsContentPath(e, v), nil).ok(t, http.StatusOK)
+			assert.Equal(t, content, got.Body)
+			tc.check(t, objects, v)
+		})
+	}
+}
+
+// documentsStagedItem stages the bytes of one file and returns the recording item that names them.
+func documentsStagedItem(t *testing.T, e *docsHTTP, name string, content []byte) map[string]any {
+	t.Helper()
+	uploadID := uuid.New()
+	e.objects.put(documents.StagingKey(e.id.TenantID, uploadID), content)
+	item := e.fileBody(name, content)
+	delete(item, "client_file_id")
+	item["upload_id"] = uploadID
+	return item
+}
+
+func documentsVersionCount(t *testing.T, tender uuid.UUID) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM document_version WHERE tender_id = $1`, tender).Scan(&n))
+	return n
+}
+
+// documentsRecordAPI serves the recording route over the gate and bucket given, with the real store and a fixed profile.
+func documentsRecordAPI(t *testing.T, tenders portlc.TenderAccess, objects port.ObjectStore) *httpAPI {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	svc := svcdoc.New(svcdoc.Config{DocumentMaxBytes: 1 << 20, ArchiveMaxBytes: 1 << 22}, tenders, pgdoc.NewStore(pool), objects, fixedProfile{testProfile(t)},
+		pgevidence.NewLog(), postgres.NewOutbox(), write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()))
+	return newHTTPAPI(t, documentshttp.Routes(documentshttp.Services{Documents: svc}))
+}
+
+func TestDocumentRoutesRecord_TwentyDocuments_Answers201WithEveryVersionInOrder(t *testing.T) {
+	e := newDocsHTTP(t)
+	items := make([]any, documents.MaxBatch)
+	for i := range items {
+		items[i] = documentsStagedItem(t, e, fmt.Sprintf("file-%02d.pdf", i), []byte(fmt.Sprintf("record %s %02d", uuid.NewString(), i)))
+	}
+
+	got := e.api.keyed(e.id, http.MethodPost, e.path("documents"), map[string]any{"documents": items}).ok(t, http.StatusCreated)
+
+	versions := got.JSON(t)["versions"].([]any)
+	require.Len(t, versions, documents.MaxBatch)
+	for i, v := range versions {
+		assert.Equal(t, items[i].(map[string]any)["upload_id"].(uuid.UUID).String(), v.(map[string]any)["version_id"], "versions follow the request order")
+	}
+	assert.Equal(t, documents.MaxBatch, documentsVersionCount(t, e.tender))
+	assert.Len(t, recordingEntries(t, e.tender), documents.MaxBatch, "one evidence entry per version")
+}
+
+func TestDocumentRoutesRecord_ItemWithClientFileID_IsAcceptedAndIgnored(t *testing.T) {
+	e := newDocsHTTP(t)
+	item := documentsStagedItem(t, e, "notes.pdf", []byte("notes "+uuid.NewString()))
+	item["client_file_id"] = "browser-side-id"
+
+	got := e.api.keyed(e.id, http.MethodPost, e.path("documents"), map[string]any{"documents": []any{item}}).ok(t, http.StatusCreated)
+
+	version := got.JSON(t)["versions"].([]any)[0].(map[string]any)
+	assert.Equal(t, item["upload_id"].(uuid.UUID).String(), version["version_id"])
+	assert.NotContains(t, version, "client_file_id", "the field is not kept or answered")
+}
+
+func TestDocumentRoutesRecord_NoRoleAndNoRuleMatches_RecordsUnknownRoleAsClaimWithZeroConfidence(t *testing.T) {
+	e := newDocsHTTP(t)
+	item := documentsStagedItem(t, e, "site-notes.pdf", []byte("notes "+uuid.NewString()))
+
+	got := e.api.keyed(e.id, http.MethodPost, e.path("documents"), map[string]any{"documents": []any{item}}).ok(t, http.StatusCreated)
+
+	version := got.JSON(t)["versions"].([]any)[0].(map[string]any)
+	assert.Equal(t, "unknown", version["document_role"])
+	assert.Equal(t, "claim", version["role_source"])
+	assert.InDelta(t, 0, version["role_confidence"], 0)
+}
+
+func TestDocumentRoutesRecord_RestrictedTenderBelowEditLevel_Refuses(t *testing.T) {
+	cases := []struct {
+		name   string
+		grant  access.Grant
+		status int
+		code   string
+	}{
+		{name: "grant at view level", grant: access.Grant{Level: access.LevelView}, status: http.StatusForbidden, code: "GRANT_LEVEL_INSUFFICIENT"},
+		{name: "no grant", grant: access.Grant{}, status: http.StatusNotFound, code: "TENDER_NOT_FOUND"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDocsHTTP(t)
+			_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+			require.NoError(t, err)
+			ctrl := gomock.NewController(t)
+			grants := mocks.NewMockGrants(ctrl)
+			grants.EXPECT().Check(gomock.Any(), e.id.TenantID, e.tender, e.id.UserID, false).Return(tc.grant, nil).Times(1)
+			pool := tenantPool(t, postgres.RoleApp)
+			store := pglc.NewStore(pool)
+			gate := svclc.NewGate(svclc.NewTenders(svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), grants, store), store,
+				pgevidence.NewLog(), postgres.NewOutbox(), write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), openCrypto{}))
+			api := documentsRecordAPI(t, gate, e.objects)
+			item := documentsStagedItem(t, e, "plan.pdf", []byte("plan "+uuid.NewString()))
+
+			api.keyed(e.id, http.MethodPost, e.path("documents"), map[string]any{"documents": []any{item}}).refused(t, tc.status, tc.code)
+
+			assert.Zero(t, documentsVersionCount(t, e.tender), "a refused recording writes nothing")
+		})
+	}
+}
+
+func TestDocumentRoutesRecord_ObjectStoreHeadFails_MapsTheStoreAnswer(t *testing.T) {
+	cases := []struct {
+		name       string
+		headStatus int
+		status     int
+		code       string
+	}{
+		{name: "server error", headStatus: http.StatusInternalServerError, status: http.StatusServiceUnavailable, code: "OBJECT_STORE_UNAVAILABLE"},
+		{name: "access denied", headStatus: http.StatusForbidden, status: http.StatusServiceUnavailable, code: "OBJECT_STORE_UNAVAILABLE"},
+		{name: "object not found", headStatus: http.StatusNotFound, status: http.StatusUnprocessableEntity, code: "UPLOAD_OBJECT_MISSING"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDocsHTTP(t)
+			var mu sync.Mutex
+			var seen []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				seen = append(seen, r.Method+" "+r.URL.Path)
+				mu.Unlock()
+				w.WriteHeader(tc.headStatus)
+			}))
+			t.Cleanup(srv.Close)
+			bucket := objectstore.New(s3.New(s3.Options{
+				Region: "ap-south-1", BaseEndpoint: aws.String(srv.URL), UsePathStyle: true, RetryMaxAttempts: 1,
+				Credentials: aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+					return aws.Credentials{AccessKeyID: "test", SecretAccessKey: "test"}, nil
+				}),
+			}), objectstore.Config{DocumentBucket: "documents", CallTimeout: time.Minute})
+			api := documentsRecordAPI(t, svclc.NewGate(e.tenders), bucket)
+			item := documentsStagedItem(t, e, "plan.pdf", []byte("plan "+uuid.NewString()))
+
+			api.keyed(e.id, http.MethodPost, e.path("documents"), map[string]any{"documents": []any{item}}).refused(t, tc.status, tc.code)
+
+			mu.Lock()
+			defer mu.Unlock()
+			require.Len(t, seen, 1, "the staged object is asked for once")
+			assert.Equal(t, "HEAD /documents/"+documents.StagingKey(e.id.TenantID, item["upload_id"].(uuid.UUID)), seen[0])
+			assert.Zero(t, documentsVersionCount(t, e.tender), "a refused recording writes nothing")
+		})
+	}
 }

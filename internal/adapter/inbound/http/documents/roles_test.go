@@ -2,6 +2,7 @@ package documents
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -20,6 +21,8 @@ func TestRoleRouteRefusals(t *testing.T) {
 			code: "VALIDATION_FAILED", field: "extra"},
 		{name: "a correction with no role", method: http.MethodPut, path: version + "/role", body: `{"expected_role_version":1}`, status: 400,
 			code: "VALIDATION_FAILED", field: "document_role"},
+		{name: "a correction with a role of 101 characters", method: http.MethodPut, path: version + "/role",
+			body: `{"document_role":"` + strings.Repeat("a", 101) + `","expected_role_version":1}`, status: 400, code: "VALIDATION_FAILED", field: "document_role"},
 		{name: "a correction with no role number", method: http.MethodPut, path: version + "/role", body: `{"document_role":"drawings"}`, status: 400,
 			code: "VALIDATION_FAILED", field: "expected_role_version"},
 		{name: "a retry on a malformed Tender", method: http.MethodPost, path: "/api/v1/tenders/x/documents/" + doc + "/versions/" + ver + "/retry",
