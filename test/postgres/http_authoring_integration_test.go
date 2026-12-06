@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	authoringhttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
@@ -26,12 +28,14 @@ import (
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
@@ -583,6 +587,436 @@ func TestAutomationRunRoutes(t *testing.T) {
 	assert.NotEqual(t, page.Items(t)[0]["id"], rest.Items(t)[0]["id"])
 }
 
+func (e *authHTTP) authoringRunsPath(deliverable uuid.UUID) string {
+	return e.path("deliverables", deliverable.String(), "automation-runs")
+}
+
+// authoringRunShape is the stored shape of a run: a generation id (Started), a released outline, an end.
+type authoringRunShape struct {
+	generated, released, ended bool
+}
+
+// authoringInsertRun stores a run of the Deliverable in the shape and answers its id. The table admits a new run as Starting
+// only, so the run is moved on to its shape as the start, release and end routes would. A shape without an end is live, and
+// a Deliverable has one live run at most.
+func authoringInsertRun(t *testing.T, e *authHTTP, deliverable uuid.UUID, s authoringRunShape) uuid.UUID {
+	t.Helper()
+	conn := admin(t)
+	id := uuid.New()
+	_, err := conn.Exec(context.Background(), `INSERT INTO automation_run (id, tenant_id, deliverable_id, started_by_subject_id, starter_tenant_roles,
+		starter_departments, plan, residency_mode, principal_id, recipients, auto_release_outline)
+		VALUES ($1, $2, $3, $4, '{}', '[]', 'standard', 'eu', $5, '[]', false)`, id, e.id.TenantID, deliverable, e.preparator.UserID, e.principal)
+	require.NoError(t, err)
+	var steps []string
+	if s.generated {
+		steps = append(steps, "generation_id = 'gen-"+id.String()+"', artefact_id = 'art-1'")
+	}
+	if s.released {
+		steps = append(steps, "outline_version = 1, outline_released_by_subject_id = started_by_subject_id, outline_released_at = now(), outline_released_automatically = false")
+	}
+	if s.ended {
+		steps = append(steps, "ended_at = now(), end_reason = 'cancelled'")
+	}
+	for _, set := range steps {
+		_, err := conn.Exec(context.Background(), `UPDATE automation_run SET `+set+` WHERE id = $1`, id)
+		require.NoError(t, err)
+	}
+	return id
+}
+
+// authoringRunIDs is the ids of the items of a page, in the order answered.
+func authoringRunIDs(t *testing.T, resp *apiResponse) []string {
+	t.Helper()
+	var ids []string
+	for _, it := range resp.Items(t) {
+		ids = append(ids, it["id"].(string))
+	}
+	return ids
+}
+
+func TestAutomationRunListRoute_DeliverableWithRuns_AnswersEachRunWithANullCursor(t *testing.T) {
+	e := newAuthHTTP(t)
+	started := e.api.keyed(e.preparator, http.MethodPost, e.authoringRunsPath(e.deliverable), map[string]any{"auto_release_outline": true}).
+		ok(t, http.StatusCreated).JSON(t)
+
+	resp := e.api.do(e.id, http.MethodGet, e.authoringRunsPath(e.deliverable), nil).ok(t, http.StatusOK)
+
+	resp.lastPage(t)
+	items := resp.Items(t)
+	require.Len(t, items, 1)
+	assert.Equal(t, started["id"], items[0]["id"])
+	assert.Equal(t, e.deliverable.String(), items[0]["deliverable_id"])
+	assert.Equal(t, "started", items[0]["state"])
+	assert.Equal(t, e.preparator.UserID.String(), items[0]["started_by_subject_id"])
+}
+
+func TestAutomationRunListRoute_DeliverableWithNoRuns_AnswersAnEmptyLastPage(t *testing.T) {
+	e := newAuthHTTP(t)
+
+	resp := e.api.do(e.id, http.MethodGet, e.authoringRunsPath(e.deliverable), nil).ok(t, http.StatusOK)
+
+	resp.lastPage(t)
+	assert.Equal(t, []any{}, resp.JSON(t)["items"], "the page lists no run as an empty array, not null")
+}
+
+func TestAutomationRunListRoute_Paging_CursorIsTheIDOfTheLastRunReturned(t *testing.T) {
+	cases := []struct {
+		name    string
+		runs    int
+		limit   int
+		wantLen int
+		more    bool
+	}{
+		{"more runs than the limit", 3, 2, 2, true},
+		{"exactly the limit", 2, 2, 2, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			for range tc.runs {
+				authoringInsertRun(t, e, e.deliverable, authoringRunShape{generated: true, ended: true})
+			}
+			all := authoringRunIDs(t, e.api.do(e.id, http.MethodGet, e.authoringRunsPath(e.deliverable), nil).ok(t, http.StatusOK))
+			require.Len(t, all, tc.runs)
+
+			resp := e.api.do(e.id, http.MethodGet, e.authoringRunsPath(e.deliverable)+"?limit="+strconv.Itoa(tc.limit), nil).ok(t, http.StatusOK)
+
+			assert.Equal(t, all[:tc.wantLen], authoringRunIDs(t, resp))
+			if !tc.more {
+				resp.lastPage(t)
+				return
+			}
+			assert.Equal(t, web.EncodeID(uuid.MustParse(all[tc.wantLen-1])), resp.Next(t))
+			rest := e.api.do(e.id, http.MethodGet, e.authoringRunsPath(e.deliverable)+"?limit=2&cursor="+url.QueryEscape(resp.Next(t)), nil).ok(t, http.StatusOK)
+			assert.Equal(t, all[tc.wantLen:], authoringRunIDs(t, rest))
+			rest.lastPage(t)
+		})
+	}
+}
+
+func TestAutomationRunListRoute_BadCursorAndBadLimit_ReportsTheCursor(t *testing.T) {
+	e := newAuthHTTP(t)
+
+	e.api.do(e.id, http.MethodGet, e.authoringRunsPath(e.deliverable)+"?limit=0&cursor=@@", nil).refused(t, http.StatusBadRequest, "INVALID_CURSOR")
+}
+
+func TestAutomationRunListRoute_UnknownTender_Returns404(t *testing.T) {
+	base := "/api/v1/tenders/"
+	cases := []struct {
+		name string
+		call func(t *testing.T, e *authHTTP) *apiResponse
+	}{
+		{"a Tender that does not exist", func(t *testing.T, e *authHTTP) *apiResponse {
+			return e.api.do(e.id, http.MethodGet, base+uuid.NewString()+"/deliverables/"+e.deliverable.String()+"/automation-runs", nil)
+		}},
+		{"a Tender of another tenant", func(t *testing.T, e *authHTTP) *apiResponse {
+			tenant, tender := uuid.New(), uuid.New()
+			require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))
+			return e.api.do(e.id, http.MethodGet, base+tender.String()+"/deliverables/"+e.deliverable.String()+"/automation-runs", nil)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+
+			tc.call(t, e).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+		})
+	}
+}
+
+func TestAutomationRunListRoute_UnknownDeliverable_Returns404(t *testing.T) {
+	cases := []struct {
+		name string
+		call func(t *testing.T, e *authHTTP) *apiResponse
+	}{
+		{"a Deliverable that does not exist", func(t *testing.T, e *authHTTP) *apiResponse {
+			return e.api.do(e.id, http.MethodGet, e.authoringRunsPath(uuid.New()), nil)
+		}},
+		{"a Deliverable of another Tender of the tenant", func(t *testing.T, e *authHTTP) *apiResponse {
+			var tender uuid.UUID
+			require.NoError(t, admin(t).QueryRow(context.Background(), `INSERT INTO tender (id, tenant_id, title, received_at)
+				VALUES (gen_random_uuid(), $1, 'Second works', now()) RETURNING id`, e.id.TenantID).Scan(&tender))
+			stage := insertStage(t, e.id.TenantID, tender, "generic", false)
+			foreign := uuid.New()
+			_, err := admin(t).Exec(context.Background(), `INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title,
+				skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key,
+				review_node_key, approve_node_key, state)
+				SELECT $2, tenant_id, $3, $4, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file,
+				       owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state
+				FROM deliverable WHERE id = $1`, e.deliverable, foreign, tender, stage)
+			require.NoError(t, err)
+			authoringInsertRun(t, e, foreign, authoringRunShape{generated: true, ended: true})
+			return e.api.do(e.id, http.MethodGet, e.authoringRunsPath(foreign), nil)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+
+			resp := tc.call(t, e)
+
+			resp.refused(t, http.StatusNotFound, "DELIVERABLE_NOT_FOUND")
+		})
+	}
+}
+
+func TestAutomationRunListRoute_RestrictedTenderWithNoGrant_Returns404(t *testing.T) {
+	e := newAuthHTTP(t)
+	authoringInsertRun(t, e, e.deliverable, authoringRunShape{generated: true, ended: true})
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	ctrl := gomock.NewController(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	store := pglc.NewStore(pool)
+	sysDepts := mocks.NewMockSystemDepartments(ctrl)
+	sysDepts.EXPECT().Resolve(gomock.Any(), e.id.TenantID).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
+	grants := mocks.NewMockGrants(ctrl)
+	grants.EXPECT().Check(gomock.Any(), e.id.TenantID, e.tender, e.id.UserID, gomock.Any()).Return(access.Grant{}, nil).Times(1)
+	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), e.writes, openCrypto{})
+	deps := e.deps
+	deps.Tenders = svclc.NewGate(tenders)
+	api := newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Reads: e.reads, Authoring: svcauth.New(deps)}))
+
+	resp := api.do(e.id, http.MethodGet, e.authoringRunsPath(e.deliverable), nil)
+
+	resp.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+}
+
+func TestAutomationRunListRoute_AnotherTenantNamingTheIDs_Returns404AndShowsNoRun(t *testing.T) {
+	e := newAuthHTTP(t)
+	run := authoringInsertRun(t, e, e.deliverable, authoringRunShape{generated: true, ended: true})
+	mine := e.api.do(e.id, http.MethodGet, e.authoringRunsPath(e.deliverable), nil).ok(t, http.StatusOK)
+	require.Equal(t, []string{run.String()}, authoringRunIDs(t, mine))
+	other := newReadsEnv(t)
+
+	resp := e.api.do(other.id, http.MethodGet, e.authoringRunsPath(e.deliverable), nil)
+
+	resp.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	assert.NotContains(t, string(resp.Body), run.String())
+}
+
+func TestAutomationRunListRoute_RunStates_AnswersTheStateOfEachShape(t *testing.T) {
+	cases := []struct {
+		name  string
+		shape authoringRunShape
+		state string
+	}{
+		{"an ended run", authoringRunShape{generated: true, released: true, ended: true}, "ended"},
+		{"a run with its outline released", authoringRunShape{generated: true, released: true}, "outline_released"},
+		{"a run with a generation", authoringRunShape{generated: true}, "started"},
+		{"a run with no generation yet", authoringRunShape{}, "starting"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			authoringInsertRun(t, e, e.deliverable, tc.shape)
+
+			items := e.api.do(e.id, http.MethodGet, e.authoringRunsPath(e.deliverable), nil).ok(t, http.StatusOK).Items(t)
+
+			require.Len(t, items, 1)
+			assert.Equal(t, tc.state, items[0]["state"])
+			if tc.shape.ended {
+				assert.Equal(t, "cancelled", items[0]["end_reason"])
+				assert.NotNil(t, items[0]["ended_at"])
+			} else {
+				assert.Nil(t, items[0]["end_reason"])
+				assert.Nil(t, items[0]["ended_at"])
+			}
+		})
+	}
+}
+
+func TestAutomationRunListRoute_StartedRun_ItemCarriesNoProgress(t *testing.T) {
+	e := newAuthHTTP(t)
+	started := e.api.keyed(e.preparator, http.MethodPost, e.authoringRunsPath(e.deliverable), map[string]any{"auto_release_outline": true}).
+		ok(t, http.StatusCreated).JSON(t)
+	one := e.api.do(e.id, http.MethodGet, e.path("automation-runs", started["id"].(string)), nil).ok(t, http.StatusOK).JSON(t)
+	require.Contains(t, one, "progress", "the single-run read carries the progress of a live run")
+
+	items := e.api.do(e.id, http.MethodGet, e.authoringRunsPath(e.deliverable), nil).ok(t, http.StatusOK).Items(t)
+
+	require.Len(t, items, 1)
+	assert.Equal(t, "started", items[0]["state"])
+	assert.NotContains(t, items[0], "progress")
+}
+
+func TestAutomationRunListRoute_DependencyFailure_Answers500(t *testing.T) {
+	cases := []struct{ name, call string }{
+		{"the Deliverable lookup fails", "Reads.Deliverable"},
+		{"the run query fails", "Store.Runs"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			authoringInsertRun(t, e, e.deliverable, authoringRunShape{generated: true, ended: true})
+			f := newArmedFaults(t)
+			api := newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Reads: e.reads, Authoring: e.failing(f)}))
+
+			var resp *apiResponse
+			var hit string
+			for call := 1; call <= 20; call++ {
+				f.arm(call)
+				resp = api.do(e.id, http.MethodGet, e.authoringRunsPath(e.deliverable), nil)
+				name, fired := f.result()
+				f.arm(0)
+				require.True(t, fired, "%s is called", tc.call)
+				if hit = name; hit == tc.call {
+					break
+				}
+			}
+
+			require.Equal(t, tc.call, hit)
+			resp.refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+		})
+	}
+}
+
+func (e *authHTTP) authoringVersionsPath(section uuid.UUID) string {
+	return e.path("sections", section.String(), "versions")
+}
+
+// authoringInsertVersion records version number no of a Section, written against the given key-terms version.
+func authoringInsertVersion(t *testing.T, e *authHTTP, section uuid.UUID, no int, kti *uuid.UUID) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash,
+		author_subject_id, kti_version_id, cited_document_version_ids) VALUES ($1, $2, $3, $4, $5, 'h', $6, $7, '{}')`,
+		id, e.id.TenantID, section, no, "content/"+id.String(), e.id.UserID, kti)
+	require.NoError(t, err)
+	return id
+}
+
+func TestVersionListRoute_SectionWithNoVersions_AnswersAnEmptyLastPage(t *testing.T) {
+	e := newAuthHTTP(t)
+	scope := e.section(t, "scope")
+
+	resp := e.api.do(e.id, http.MethodGet, e.authoringVersionsPath(scope), nil).ok(t, http.StatusOK)
+
+	resp.lastPage(t)
+	assert.Equal(t, []any{}, resp.JSON(t)["items"], "the page lists no version as an empty array, not null")
+}
+
+func TestVersionListRoute_VersionAgainstLatestKeyTerms_FlagsSupersededTerms(t *testing.T) {
+	cases := []struct {
+		name string
+		// terms is how many key-terms versions the Tender holds; against is the one the version records (1-based, 0 for none).
+		terms, against int
+		want           bool
+	}{
+		{"the Tender has no key-terms version", 0, 0, false},
+		{"the version records none", 2, 0, false},
+		{"the version was written against the latest", 2, 2, false},
+		{"the version was written against an older one", 2, 1, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			scope := e.section(t, "scope")
+			var ktis []uuid.UUID
+			for i := range tc.terms {
+				id := uuid.New()
+				ktis = append(ktis, id)
+				_, err := admin(t).Exec(context.Background(), `INSERT INTO kti_version (id, tenant_id, tender_id, version_no, profile_version, protected)
+					VALUES ($1, $2, $3, $4, '7', 'p')`, id, e.id.TenantID, e.tender, i+1)
+				require.NoError(t, err)
+			}
+			var against *uuid.UUID
+			if tc.against > 0 {
+				against = &ktis[tc.against-1]
+			}
+			version := authoringInsertVersion(t, e, scope, 1, against)
+
+			items := e.api.do(e.id, http.MethodGet, e.authoringVersionsPath(scope), nil).ok(t, http.StatusOK).Items(t)
+
+			require.Len(t, items, 1)
+			assert.Equal(t, version.String(), items[0]["id"])
+			assert.Equal(t, tc.want, items[0]["superseded_terms"])
+		})
+	}
+}
+
+func TestVersionListRoute_LimitAgainstVersionCount_AnswersANullCursorOnlyWhenNoneRemain(t *testing.T) {
+	cases := []struct {
+		name     string
+		limit    string
+		want     []int
+		lastPage bool
+	}{
+		{"exactly the versions held", "2", []int{2, 1}, true},
+		{"more than the versions held", "100", []int{2, 1}, true},
+		{"fewer than the versions held", "1", []int{2}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			scope := e.section(t, "scope")
+			authoringInsertVersion(t, e, scope, 1, nil)
+			authoringInsertVersion(t, e, scope, 2, nil)
+
+			resp := e.api.do(e.id, http.MethodGet, e.authoringVersionsPath(scope)+"?limit="+tc.limit, nil).ok(t, http.StatusOK)
+
+			var got []int
+			for _, it := range resp.Items(t) {
+				got = append(got, int(it["version_no"].(float64)))
+			}
+			assert.Equal(t, tc.want, got, "newest first")
+			if tc.lastPage {
+				resp.lastPage(t)
+			} else {
+				assert.Equal(t, web.EncodeOffset(tc.want[len(tc.want)-1]), resp.Next(t))
+			}
+		})
+	}
+}
+
+func TestVersionListRoute_Refusals_AnswerTheStatusAndCode(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		code   string
+		call   func(t *testing.T, e *authHTTP, scope uuid.UUID) *apiResponse
+	}{
+		{"a Tender of another tenant", http.StatusNotFound, "TENDER_NOT_FOUND", func(t *testing.T, e *authHTTP, scope uuid.UUID) *apiResponse {
+			tenant, tender := uuid.New(), uuid.New()
+			require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))
+			return e.api.do(e.id, http.MethodGet, "/api/v1/tenders/"+tender.String()+"/sections/"+scope.String()+"/versions", nil)
+		}},
+		{"a Section of another tenant", http.StatusNotFound, "SECTION_NOT_FOUND", func(t *testing.T, e *authHTTP, _ uuid.UUID) *apiResponse {
+			other := newReadsEnv(t)
+			return e.api.do(e.id, http.MethodGet, e.authoringVersionsPath(other.section(t, "scope")), nil)
+		}},
+		{"a restricted Tender the caller holds no grant on", http.StatusNotFound, "TENDER_NOT_FOUND", func(t *testing.T, e *authHTTP, scope uuid.UUID) *apiResponse {
+			api := e.authoringRestrictedAPI(t, func() (access.Grant, error) { return access.Grant{}, nil })
+			return api.do(e.id, http.MethodGet, e.authoringVersionsPath(scope), nil)
+		}},
+		{"a restricted Tender while the ACL peer is unavailable", http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE", func(t *testing.T, e *authHTTP, scope uuid.UUID) *apiResponse {
+			api := e.authoringRestrictedAPI(t, func() (access.Grant, error) {
+				return access.Grant{}, errcode.New(errcode.TenderAclUnavailable, "")
+			})
+			return api.do(e.id, http.MethodGet, e.authoringVersionsPath(scope), nil)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+
+			tc.call(t, e, e.section(t, "scope")).refused(t, tc.status, tc.code)
+		})
+	}
+}
+
+func TestVersionListRoute_RestrictedTenderWithViewGrant_ListsTheVersions(t *testing.T) {
+	e := newAuthHTTP(t)
+	scope := e.section(t, "scope")
+	version := authoringInsertVersion(t, e, scope, 1, nil)
+	api := e.authoringRestrictedAPI(t, func() (access.Grant, error) { return access.Grant{Level: access.LevelView}, nil })
+
+	items := api.do(e.id, http.MethodGet, e.authoringVersionsPath(scope), nil).ok(t, http.StatusOK).Items(t)
+
+	require.Len(t, items, 1)
+	assert.Equal(t, version.String(), items[0]["id"])
+}
+
 func TestOutlineReleaseRoute(t *testing.T) {
 	e := newAuthHTTP(t)
 	run, _, err := e.start(e.preparator, "s1")
@@ -933,6 +1367,145 @@ func TestAuthoringRoutesAnswerUnknownIDs(t *testing.T) {
 	}
 }
 
+func (e *authHTTP) authoringCommentsPath(section uuid.UUID) string {
+	return e.path("sections", section.String(), "comments")
+}
+
+// authoringCommentedSection submits a version of the scope Section and has the preparator comment on it twice.
+func (e *authHTTP) authoringCommentedSection(t *testing.T) uuid.UUID {
+	t.Helper()
+	scope := e.section(t, "scope")
+	e.submitOver(t, scope, "Scope.")
+	for _, body := range []string{"First.", "Second."} {
+		e.api.keyed(e.preparator, http.MethodPost, e.authoringCommentsPath(scope), map[string]any{"body": body}).ok(t, http.StatusCreated)
+	}
+	return scope
+}
+
+func TestCommentListRoute_LimitAgainstCommentCount_AnswersANullCursorOnlyWhenNoneRemain(t *testing.T) {
+	cases := []struct {
+		name     string
+		limit    string
+		items    int
+		lastPage bool
+	}{
+		{"exactly the comments held", "2", 2, true},
+		{"the lower bound", "1", 1, false},
+		{"the upper bound", "100", 2, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			scope := e.authoringCommentedSection(t)
+
+			resp := e.api.do(e.id, http.MethodGet, e.authoringCommentsPath(scope)+"?limit="+tc.limit, nil).ok(t, http.StatusOK)
+
+			assert.Len(t, resp.Items(t), tc.items)
+			if tc.lastPage {
+				resp.lastPage(t)
+			} else {
+				assert.NotEmpty(t, resp.Next(t))
+			}
+		})
+	}
+}
+
+func TestCommentListRoute_ZeroCursor_AnswersTheFirstPageAgain(t *testing.T) {
+	e := newAuthHTTP(t)
+	scope := e.authoringCommentedSection(t)
+	path := e.authoringCommentsPath(scope) + "?limit=1"
+	first := e.api.do(e.id, http.MethodGet, path, nil).ok(t, http.StatusOK).Items(t)
+	require.Len(t, first, 1)
+
+	again := e.api.do(e.id, http.MethodGet, path+"&cursor=AAAAAAAAAAAAAAAAAAAAAA", nil).ok(t, http.StatusOK)
+
+	require.Len(t, again.Items(t), 1)
+	assert.Equal(t, first[0]["id"], again.Items(t)[0]["id"])
+}
+
+func TestCommentListRoute_Refusals_AnswerTheStatusAndCode(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		code   string
+		call   func(t *testing.T, e *authHTTP, scope uuid.UUID) *apiResponse
+	}{
+		{"a Tender that does not exist", http.StatusNotFound, "TENDER_NOT_FOUND", func(t *testing.T, e *authHTTP, scope uuid.UUID) *apiResponse {
+			return e.api.do(e.id, http.MethodGet, "/api/v1/tenders/"+uuid.NewString()+"/sections/"+scope.String()+"/comments", nil)
+		}},
+		{"a restricted Tender the caller holds no grant on", http.StatusNotFound, "TENDER_NOT_FOUND", func(t *testing.T, e *authHTTP, scope uuid.UUID) *apiResponse {
+			_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+			require.NoError(t, err)
+			ctrl := gomock.NewController(t)
+			store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+			sysDepts := mocks.NewMockSystemDepartments(ctrl)
+			sysDepts.EXPECT().Resolve(gomock.Any(), e.id.TenantID).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
+			grants := mocks.NewMockGrants(ctrl)
+			grants.EXPECT().Check(gomock.Any(), e.id.TenantID, e.tender, e.id.UserID, gomock.Any()).Return(access.Grant{}, nil).Times(1)
+			tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), e.writes, openCrypto{})
+			deps := e.deps
+			deps.Tenders = svclc.NewGate(tenders)
+			api := newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Reads: e.reads, Authoring: svcauth.New(deps)}))
+			return api.do(e.id, http.MethodGet, e.authoringCommentsPath(scope), nil)
+		}},
+		{"the Tender and Section of another tenant", http.StatusNotFound, "TENDER_NOT_FOUND", func(t *testing.T, e *authHTTP, scope uuid.UUID) *apiResponse {
+			other := newReadsEnv(t)
+			return e.api.do(other.id, http.MethodGet, e.authoringCommentsPath(scope), nil)
+		}},
+		{"a Section that does not exist", http.StatusNotFound, "SECTION_NOT_FOUND", func(t *testing.T, e *authHTTP, _ uuid.UUID) *apiResponse {
+			return e.api.do(e.id, http.MethodGet, e.authoringCommentsPath(uuid.New()), nil)
+		}},
+		{"a Section of another Tender of the tenant", http.StatusNotFound, "SECTION_NOT_FOUND", func(t *testing.T, e *authHTTP, scope uuid.UUID) *apiResponse {
+			var tender uuid.UUID
+			require.NoError(t, admin(t).QueryRow(context.Background(), `INSERT INTO tender (id, tenant_id, title, received_at)
+				VALUES (gen_random_uuid(), $1, 'Second works', now()) RETURNING id`, e.id.TenantID).Scan(&tender))
+			return e.api.do(e.id, http.MethodGet, "/api/v1/tenders/"+tender.String()+"/sections/"+scope.String()+"/comments", nil)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			scope := e.authoringCommentedSection(t)
+
+			resp := tc.call(t, e, scope)
+
+			resp.refused(t, tc.status, tc.code)
+			assert.NotContains(t, string(resp.Body), "First.")
+		})
+	}
+}
+
+func TestCommentListRoute_DependencyFailure_Answers500(t *testing.T) {
+	cases := []struct{ name, call string }{
+		{"the Section lookup fails", "Reads.Section"},
+		{"the Deliverable lookup fails", "Reads.Deliverable"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			scope := e.authoringCommentedSection(t)
+			f := newArmedFaults(t)
+			api := newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Reads: e.reads, Authoring: e.failing(f)}))
+
+			var resp *apiResponse
+			var hit string
+			for call := 1; call <= 20; call++ {
+				f.arm(call)
+				resp = api.do(e.id, http.MethodGet, e.authoringCommentsPath(scope), nil)
+				name, fired := f.result()
+				f.arm(0)
+				require.True(t, fired, "%s is called", tc.call)
+				if hit = name; hit == tc.call {
+					break
+				}
+			}
+
+			require.Equal(t, tc.call, hit)
+			resp.refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+		})
+	}
+}
+
 func TestAuthoringRoutesAnswerAStoreFailure(t *testing.T) {
 	e := newAuthHTTP(t)
 	pool := tenantPool(t, postgres.RoleApp)
@@ -955,6 +1528,471 @@ func TestAuthoringRoutesAnswerAStoreFailure(t *testing.T) {
 		require.Equal(t, http.StatusInternalServerError, got.Status, "%s %s: %s", c.method, c.path, got.Body)
 		assert.NotContains(t, string(got.Body), "closed pool", "a database failure leaks no detail")
 	}
+}
+
+// authoringAcceptRaise raises a clarification through the routes: a company question by the preparator, or a counterparty
+// item, which is recorded Issued, by the Tender Admin.
+func authoringAcceptRaise(t *testing.T, e *authHTTP, counterparty bool, extra map[string]any) map[string]any {
+	t.Helper()
+	body, who := map[string]any{"kind": "company_question", "question": "Which damages rate applies?", "raised_by_department_id": engDept}, e.preparator
+	if counterparty {
+		body, who = map[string]any{"kind": "counterparty_item", "question": "Bulletin 1."}, e.id
+	}
+	for k, v := range extra {
+		body[k] = v
+	}
+	return e.api.keyed(who, http.MethodPost, e.path("clarifications"), body).ok(t, http.StatusCreated).JSON(t)
+}
+
+// authoringAcceptMove takes a Drafted company item to the state through the routes. A followed_up item is the one the
+// follow-up leaves behind; the impact is set by the response when given.
+func authoringAcceptMove(t *testing.T, e *authHTTP, item map[string]any, impact, to string) map[string]any {
+	t.Helper()
+	at := func(suffix string) string { return e.path("clarifications", item["id"].(string), suffix) }
+	if to == "drafted" {
+		return item
+	}
+	record := insertSubmission(t, e.id.TenantID, e.tender, "clarification", harnessClock)
+	item = e.api.keyed(e.id, http.MethodPost, at("issue"), map[string]any{"submission_id": record, "record_version": item["record_version"]}).
+		ok(t, http.StatusOK).JSON(t)
+	if to == "issued" {
+		return item
+	}
+	answer := map[string]any{"response": "Clause 8.7.", "record_version": item["record_version"]}
+	if impact != "" {
+		answer["impact"] = impact
+	}
+	item = e.api.keyed(e.id, http.MethodPost, at("response"), answer).ok(t, http.StatusOK).JSON(t)
+	switch to {
+	case "followed_up":
+		return e.api.keyed(e.id, http.MethodPost, at("follow-up"), map[string]any{
+			"question": "Is the cap 10%?", "raised_by_department_id": engDept, "record_version": item["record_version"],
+		}).ok(t, http.StatusCreated).JSON(t)["previous"].(map[string]any)
+	case "accepted":
+		return e.api.keyed(e.id, http.MethodPost, at("acceptance"), map[string]any{"record_version": item["record_version"]}).
+			ok(t, http.StatusOK).JSON(t)
+	}
+	return item
+}
+
+// authoringAcceptRow is the state and record version the item holds in the table.
+func authoringAcceptRow(t *testing.T, id string) (state string, version int64) {
+	t.Helper()
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text, record_version FROM clarification_item WHERE id = $1`,
+		uuid.MustParse(id)).Scan(&state, &version))
+	return state, version
+}
+
+// authoringAcceptFacts are the facts of the ClarificationMoved entries that moved the item to accepted.
+func authoringAcceptFacts(t *testing.T, tender uuid.UUID, item string) []map[string]any {
+	t.Helper()
+	rows, err := admin(t).Query(context.Background(), `SELECT payload::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'ClarificationMoved'
+		AND payload ->> 'clarification_id' = $2 AND payload ->> 'to_state' = 'accepted' ORDER BY seq`, tender, item)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		var raw string
+		require.NoError(t, rows.Scan(&raw))
+		var facts map[string]any
+		require.NoError(t, json.Unmarshal([]byte(raw), &facts))
+		out = append(out, facts)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+// authoringAcceptAPI is the Authoring routes over the real services of the env, with the dependencies replace swaps.
+func authoringAcceptAPI(t *testing.T, e *authHTTP, replace func(d *svcauth.Deps)) *httpAPI {
+	t.Helper()
+	d := e.deps
+	replace(&d)
+	return newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Reads: e.reads, Authoring: svcauth.New(d)}))
+}
+
+// authoringAcceptFailAt sends the request with the named dependency call failing with err and returns its answer. The
+// calls ahead of it are failed in turn on the way, and each of those refuses the request before any write.
+func authoringAcceptFailAt(t *testing.T, e *authHTTP, target string, err error, send func(api *httpAPI) *apiResponse) *apiResponse {
+	t.Helper()
+	f := newArmedFaults(t)
+	f.err = err
+	api := authoringAcceptAPI(t, e, func(d *svcauth.Deps) { *d = faultyAuthoringDeps(f, *d) })
+	for call := 1; call <= 20; call++ {
+		f.arm(call)
+		resp := send(api)
+		name, fired := f.result()
+		f.arm(0)
+		require.True(t, fired, "%s is called before the request ends", target)
+		if name == target {
+			return resp
+		}
+	}
+	require.FailNow(t, "the request never reached "+target)
+	return nil
+}
+
+func TestAcceptClarificationRoute_AcceptableItem_Returns200(t *testing.T) {
+	cases := []struct {
+		name         string
+		counterparty bool
+		packaged     bool
+		followUp     bool
+		impact       string
+		note         string
+	}{
+		{name: "a Responded company item with a note", note: "Grade confirmed."},
+		{name: "an Issued counterparty item with no note", counterparty: true},
+		{name: "a note of exactly 4000 characters", note: strings.Repeat("n", 4000)},
+		{name: "a Package item with a Vendor and an impact", packaged: true, impact: "price", note: "Price agreed."},
+		{name: "a follow-up whose chain runs through the item it continues", followUp: true, note: "Settled."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			extra := map[string]any{}
+			var pkg, vendor any
+			if tc.packaged {
+				p, v := uuid.New(), uuid.New()
+				_, err := admin(t).Exec(context.Background(), `INSERT INTO package (id, tenant_id, tender_id, ordinal, name, owning_department_id)
+					VALUES ($1, $2, $3, 1, 'Steelwork', $4)`, p, e.id.TenantID, e.tender, engDept)
+				require.NoError(t, err)
+				_, err = admin(t).Exec(context.Background(), `INSERT INTO vendor_copy (id, tenant_id, name, source_version, restore_epoch)
+					VALUES ($1, $2, 'Acme Steel', 1, 1)`, v, e.id.TenantID)
+				require.NoError(t, err)
+				extra["package_id"], extra["vendor_id"] = p, v
+				pkg, vendor = p.String(), v.String()
+			}
+			item := authoringAcceptRaise(t, e, tc.counterparty, extra)
+			from := "issued"
+			var wantChain []any
+			switch {
+			case tc.followUp:
+				from = "responded"
+				root := authoringAcceptMove(t, e, item, "", "responded")
+				wantChain = append(wantChain, root["id"])
+				item = e.api.keyed(e.id, http.MethodPost, e.path("clarifications", root["id"].(string), "follow-up"), map[string]any{
+					"question": "Is the cap 10%?", "raised_by_department_id": engDept, "record_version": root["record_version"],
+				}).ok(t, http.StatusCreated).JSON(t)["follow_up"].(map[string]any)
+				item = authoringAcceptMove(t, e, item, tc.impact, "responded")
+			case !tc.counterparty:
+				from = "responded"
+				item = authoringAcceptMove(t, e, item, tc.impact, "responded")
+			}
+			id := item["id"].(string)
+			wantChain = append(wantChain, id)
+			rv := item["record_version"].(float64)
+			events := outboxTypes(t, e.tender.String())
+
+			body := map[string]any{"record_version": rv}
+			if tc.note != "" {
+				body["note"] = tc.note
+			}
+			got := e.api.do(e.id, http.MethodPost, e.path("clarifications", id, "acceptance"), body).ok(t, http.StatusOK).JSON(t)
+
+			assert.Equal(t, "accepted", got["state"])
+			assert.NotNil(t, got["accepted_at"])
+			assert.Equal(t, rv+1, got["record_version"])
+			var note, impact any
+			if tc.note != "" {
+				note = tc.note
+			}
+			if tc.impact != "" {
+				impact = tc.impact
+			}
+			assert.Equal(t, note, got["acceptance_note"], "a note is stored in full, and none is stored when none is sent")
+			assert.Equal(t, impact, got["impact"], "an acceptance leaves the impact as it was")
+			chain := got["chain"].([]any)
+			require.Len(t, chain, len(wantChain), "the chain lists every link, this item last")
+			for i, link := range chain {
+				assert.Equal(t, wantChain[i], link.(map[string]any)["id"])
+			}
+			assert.Equal(t, "accepted", chain[len(chain)-1].(map[string]any)["state"], "the chain is read after the commit")
+			fresh := e.api.do(e.id, http.MethodGet, e.path("clarifications", id), nil).ok(t, http.StatusOK).JSON(t)
+			assert.Equal(t, note, fresh["acceptance_note"])
+
+			facts := authoringAcceptFacts(t, e.tender, id)
+			require.Len(t, facts, 1, "one entry moves the item")
+			assert.Equal(t, from, facts[0]["from_state"])
+			assert.Equal(t, "accepted", facts[0]["to_state"])
+			assert.Equal(t, got["round"], facts[0]["round"])
+			assert.Equal(t, pkg, facts[0]["package_id"])
+			assert.Equal(t, vendor, facts[0]["vendor_id"])
+			assert.Equal(t, false, facts[0]["late"])
+			assert.Equal(t, impact, facts[0]["impact"])
+			assert.Equal(t, e.id.UserID.String(), facts[0]["actor_id"])
+			raw, err := json.Marshal(facts[0])
+			require.NoError(t, err)
+			if tc.note != "" {
+				assert.NotContains(t, string(raw), tc.note, "the entry holds identifiers and enumerated values, no free text")
+			}
+			assert.Equal(t, events, outboxTypes(t, e.tender.String()), "an acceptance enqueues no event")
+		})
+	}
+}
+
+func TestAcceptClarificationRoute_Refused_WritesNothing(t *testing.T) {
+	version := func(v int64) *int64 { return &v }
+	cases := []struct {
+		name         string
+		counterparty bool
+		state        string
+		preparator   bool
+		version      *int64
+		tender       string
+		status       int
+		code         string
+	}{
+		{name: "a Drafted company item", state: "drafted", status: http.StatusConflict, code: "CLARIFICATION_STATE_CONFLICT"},
+		{name: "an Issued company item", state: "issued", status: http.StatusConflict, code: "CLARIFICATION_STATE_CONFLICT"},
+		{name: "an accepted company item", state: "accepted", status: http.StatusConflict, code: "CLARIFICATION_STATE_CONFLICT"},
+		{name: "a followed-up company item", state: "followed_up", status: http.StatusConflict, code: "CLARIFICATION_STATE_CONFLICT"},
+		{name: "an accepted counterparty item", counterparty: true, state: "accepted", status: http.StatusConflict, code: "CLARIFICATION_STATE_CONFLICT"},
+		{name: "a record version of 0", state: "responded", version: version(0), status: http.StatusConflict, code: "OPTIMISTIC_LOCK_CONFLICT"},
+		{name: "a negative record version", state: "responded", version: version(-1), status: http.StatusConflict, code: "OPTIMISTIC_LOCK_CONFLICT"},
+		{name: "a caller who is neither Tender/BD nor Tender Admin", state: "responded", preparator: true, status: http.StatusForbidden, code: "ROLE_INSUFFICIENT"},
+		{name: "a Tender that does not exist", state: "responded", tender: "missing", status: http.StatusNotFound, code: "TENDER_NOT_FOUND"},
+		{name: "a Tender of another tenant", state: "responded", tender: "foreign", status: http.StatusNotFound, code: "TENDER_NOT_FOUND"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			item := authoringAcceptRaise(t, e, tc.counterparty, nil)
+			switch {
+			case tc.counterparty && tc.state == "accepted":
+				item = e.api.keyed(e.id, http.MethodPost, e.path("clarifications", item["id"].(string), "acceptance"),
+					map[string]any{"record_version": item["record_version"]}).ok(t, http.StatusOK).JSON(t)
+			case !tc.counterparty:
+				item = authoringAcceptMove(t, e, item, "", tc.state)
+			}
+			id := item["id"].(string)
+			state, current := authoringAcceptRow(t, id)
+			writes := tenderWrites(t, e.tender)
+			before := writes()
+
+			who, sent := e.id, current
+			if tc.preparator {
+				who = e.preparator
+			}
+			if tc.version != nil {
+				sent = *tc.version
+			}
+			path := e.path("clarifications", id, "acceptance")
+			switch tc.tender {
+			case "missing":
+				path = "/api/v1/tenders/" + uuid.NewString() + "/clarifications/" + id + "/acceptance"
+			case "foreign":
+				_, foreign := acceptedTender(t)
+				path = "/api/v1/tenders/" + foreign.String() + "/clarifications/" + id + "/acceptance"
+			}
+			e.api.do(who, http.MethodPost, path, map[string]any{"record_version": sent}).refused(t, tc.status, tc.code)
+
+			gotState, gotVersion := authoringAcceptRow(t, id)
+			assert.Equal(t, state, gotState)
+			assert.Equal(t, current, gotVersion)
+			assert.Equal(t, before, writes(), "a refused acceptance writes no entry and no event")
+		})
+	}
+}
+
+func TestAcceptClarificationRoute_RestrictedTender_RefusesBeforeAnyWrite(t *testing.T) {
+	cases := []struct {
+		name     string
+		nonAdmin bool
+		grant    access.Grant
+		grantErr error
+		deptsErr error
+		status   int
+		code     string
+	}{
+		{name: "a grant below edit", grant: access.Grant{Level: access.LevelView}, status: http.StatusForbidden, code: "GRANT_LEVEL_INSUFFICIENT"},
+		{name: "no grant", status: http.StatusNotFound, code: "TENDER_NOT_FOUND"},
+		{name: "the grant check is unavailable", grantErr: errcode.Wrap(errcode.TenderAclUnavailable, "", errors.New("peer down")),
+			status: http.StatusServiceUnavailable, code: "TENDER_ACL_UNAVAILABLE"},
+		{name: "an edit grant while the department catalogue fails at the role check", nonAdmin: true, grant: access.Grant{Level: access.LevelEdit},
+			deptsErr: errcode.New(errcode.DepartmentsUnavailable, ""), status: http.StatusServiceUnavailable, code: "DEPARTMENTS_UNAVAILABLE"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			item := authoringAcceptMove(t, e, authoringAcceptRaise(t, e, false, nil), "", "responded")
+			id := item["id"].(string)
+			_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+			require.NoError(t, err)
+			caller := e.id
+			if tc.nonAdmin {
+				caller = identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New()}
+			}
+			ctrl := gomock.NewController(t)
+			grants := mocks.NewMockGrants(ctrl)
+			grants.EXPECT().Check(gomock.Any(), caller.TenantID, e.tender, caller.UserID, gomock.Any()).Return(tc.grant, tc.grantErr)
+			depts := mocks.NewMockSystemDepartments(ctrl)
+			if tc.nonAdmin {
+				// The standing check reads the catalogue first and gets an answer; the role check reads it again and fails.
+				gomock.InOrder(
+					depts.EXPECT().Resolve(gomock.Any(), caller.TenantID).Return(access.SystemDepartments{}, nil),
+					depts.EXPECT().Resolve(gomock.Any(), caller.TenantID).Return(access.SystemDepartments{}, tc.deptsErr),
+				)
+			}
+			store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+			api := authoringAcceptAPI(t, e, func(d *svcauth.Deps) {
+				d.Tenders = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(depts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), e.writes, openCrypto{}))
+			})
+			state, current := authoringAcceptRow(t, id)
+			writes := tenderWrites(t, e.tender)
+			before := writes()
+
+			api.do(caller, http.MethodPost, e.path("clarifications", id, "acceptance"), map[string]any{"record_version": current}).
+				refused(t, tc.status, tc.code)
+
+			gotState, gotVersion := authoringAcceptRow(t, id)
+			assert.Equal(t, state, gotState)
+			assert.Equal(t, current, gotVersion)
+			assert.Equal(t, before, writes(), "a refused acceptance writes no entry and no event")
+		})
+	}
+}
+
+func TestAcceptClarificationRoute_DependencyFails_AnswersItsCodeAndWritesNothing(t *testing.T) {
+	down := errors.New("dependency down")
+	unavailable := errcode.Wrap(errcode.EncryptionUnavailable, "", down)
+	cases := []struct {
+		name         string
+		call         string
+		err          error
+		confidential bool
+		status       int
+		code         string
+	}{
+		{"the transit engine cannot decrypt the stored text", "Crypto.Decrypt", unavailable, false, http.StatusServiceUnavailable, "ENCRYPTION_UNAVAILABLE"},
+		{"the transit engine cannot encrypt the note", "Crypto.Encrypt", unavailable, false, http.StatusServiceUnavailable, "ENCRYPTION_UNAVAILABLE"},
+		{"the item update fails with a database error", "Store.AcceptClarification", down, false, http.StatusInternalServerError, "INTERNAL_ERROR"},
+		{"the read of the item fails with a database error", "Store.Clarification", down, false, http.StatusInternalServerError, "INTERNAL_ERROR"},
+		{"the working-departments read of a confidential item fails", "Tenders.WorkingDepartments", down, true, http.StatusInternalServerError, "INTERNAL_ERROR"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			item := authoringAcceptMove(t, e, authoringAcceptRaise(t, e, false, map[string]any{"confidential": tc.confidential}), "", "responded")
+			id := item["id"].(string)
+			state, current := authoringAcceptRow(t, id)
+			writes := tenderWrites(t, e.tender)
+			before := writes()
+
+			authoringAcceptFailAt(t, e, tc.call, tc.err, func(api *httpAPI) *apiResponse {
+				return api.do(e.id, http.MethodPost, e.path("clarifications", id, "acceptance"), map[string]any{"note": "Confirmed.", "record_version": current})
+			}).refused(t, tc.status, tc.code)
+
+			gotState, gotVersion := authoringAcceptRow(t, id)
+			assert.Equal(t, state, gotState)
+			assert.Equal(t, current, gotVersion)
+			assert.Equal(t, before, writes(), "the failed acceptance leaves no entry and no event")
+		})
+	}
+}
+
+func TestAcceptClarificationRoute_UnreadableStoredText_Returns500(t *testing.T) {
+	e := newAuthHTTP(t)
+	item := authoringAcceptMove(t, e, authoringAcceptRaise(t, e, false, nil), "", "responded")
+	id := item["id"].(string)
+	sealed, err := openCrypto{}.Encrypt(context.Background(), e.id.TenantID, "clarification_item", uuid.MustParse(id), []byte("not json"))
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE clarification_item SET protected = $2 WHERE id = $1`, uuid.MustParse(id), sealed)
+	require.NoError(t, err)
+	state, current := authoringAcceptRow(t, id)
+	writes := tenderWrites(t, e.tender)
+	before := writes()
+
+	e.api.do(e.id, http.MethodPost, e.path("clarifications", id, "acceptance"), map[string]any{"record_version": current}).
+		refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+
+	gotState, gotVersion := authoringAcceptRow(t, id)
+	assert.Equal(t, state, gotState)
+	assert.Equal(t, current, gotVersion)
+	assert.Equal(t, before, writes())
+}
+
+func TestAcceptClarificationRoute_ReplayedKey(t *testing.T) {
+	e := newAuthHTTP(t)
+	item := authoringAcceptMove(t, e, authoringAcceptRaise(t, e, false, nil), "", "responded")
+	id := item["id"].(string)
+	body := map[string]any{"note": "Grade confirmed.", "record_version": item["record_version"]}
+	key := uuid.NewString()
+	send := func(path string) *apiResponse {
+		return e.api.do(e.id, http.MethodPost, path, body, "Idempotency-Key", key)
+	}
+	path := e.path("clarifications", id, "acceptance")
+
+	first := send(path).ok(t, http.StatusOK).JSON(t)
+	again := send(path).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, first, again, "a replay answers with the item as it is")
+	assert.Len(t, authoringAcceptFacts(t, e.tender, id), 1, "a replay writes no second entry")
+	_, version := authoringAcceptRow(t, id)
+	assert.Equal(t, first["record_version"], float64(version))
+
+	send("/api/v1/tenders/"+uuid.NewString()+"/clarifications/"+id+"/acceptance").refused(t, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED")
+	send(e.path("clarifications", uuid.NewString(), "acceptance")).refused(t, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED")
+	assert.Len(t, authoringAcceptFacts(t, e.tender, id), 1)
+}
+
+// authoringAcceptBarrierStore holds each read of a clarification until two reads have been made, so that two accepts
+// both read the item as acceptable before either writes.
+type authoringAcceptBarrierStore struct {
+	portauth.Store
+	mu    sync.Mutex
+	reads int
+	both  chan struct{}
+}
+
+func (s *authoringAcceptBarrierStore) Clarification(ctx context.Context, tenantID, tenderID, itemID uuid.UUID) (authoring.Clarification, error) {
+	c, err := s.Store.Clarification(ctx, tenantID, tenderID, itemID)
+	s.mu.Lock()
+	s.reads++
+	if s.reads == 2 {
+		close(s.both)
+	}
+	s.mu.Unlock()
+	select {
+	case <-s.both:
+		return c, err
+	case <-time.After(30 * time.Second):
+		return c, errors.New("the other accept never read the item")
+	}
+}
+
+func TestAcceptClarificationRoute_RacingAccepts_OneWinsAndOneConflicts(t *testing.T) {
+	e := newAuthHTTP(t)
+	item := authoringAcceptMove(t, e, authoringAcceptRaise(t, e, false, nil), "", "responded")
+	id := item["id"].(string)
+	barrier := &authoringAcceptBarrierStore{both: make(chan struct{})}
+	api := authoringAcceptAPI(t, e, func(d *svcauth.Deps) { barrier.Store, d.Store = d.Store, barrier })
+	body := map[string]any{"note": "Confirmed.", "record_version": item["record_version"]}
+
+	answers := make([]*apiResponse, 2)
+	var wg sync.WaitGroup
+	for i := range answers {
+		wg.Go(func() {
+			answers[i] = api.do(e.id, http.MethodPost, e.path("clarifications", id, "acceptance"), body)
+		})
+	}
+	wg.Wait()
+
+	barrier.mu.Lock()
+	reads := barrier.reads
+	barrier.mu.Unlock()
+	require.GreaterOrEqual(t, reads, 2, "both accepts read the item before either wrote")
+	var won, lost *apiResponse
+	for _, a := range answers {
+		if a.Status == http.StatusOK {
+			won = a
+		} else {
+			lost = a
+		}
+	}
+	require.NotNil(t, won, "one accept wins")
+	require.NotNil(t, lost, "the other does not")
+	assert.Equal(t, "accepted", won.JSON(t)["state"])
+	lost.refused(t, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT")
+	assert.Len(t, authoringAcceptFacts(t, e.tender, id), 1, "only the winner moved the item")
 }
 
 // failingWriter is a client whose connection is gone: every write fails.
@@ -984,4 +2022,365 @@ func TestAssistanceStreamStopsWhenTheClientIsGone(t *testing.T) {
 	w := &failingWriter{header: http.Header{}}
 	e.api.router.ServeHTTP(w, req)
 	assert.Equal(t, 1, w.writes, "the relay stops at the first write that fails")
+}
+
+func (e *authHTTP) authoringSectionsPath(deliverable uuid.UUID) string {
+	return e.path("deliverables", deliverable.String(), "sections")
+}
+
+func (e *authHTTP) authoringItemsByID(t *testing.T, resp *apiResponse) map[string]map[string]any {
+	t.Helper()
+	out := map[string]map[string]any{}
+	for _, it := range resp.Items(t) {
+		out[it["id"].(string)] = it
+	}
+	return out
+}
+
+func TestSectionListRoute_DeliverableWithSections_AnswersEachSectionWithItsDefaults(t *testing.T) {
+	e := newAuthHTTP(t)
+	scope, method := e.section(t, "scope"), e.section(t, "method")
+
+	resp := e.api.do(e.id, http.MethodGet, e.authoringSectionsPath(e.deliverable), nil).ok(t, http.StatusOK)
+
+	resp.lastPage(t)
+	items := resp.Items(t)
+	require.Len(t, items, 2)
+	assert.Equal(t, []string{scope.String(), method.String()}, []string{items[0]["id"].(string), items[1]["id"].(string)})
+	assert.Equal(t, []any{}, items[0]["depends_on_section_ids"], "a Section with no dependency answers an empty list, not null")
+	assert.Equal(t, []any{scope.String()}, items[1]["depends_on_section_ids"])
+	for _, it := range items {
+		assert.NotContains(t, it, "current_version", "a Section with no current version carries no current_version")
+		assert.EqualValues(t, 0, it["open_comment_count"])
+		assert.EqualValues(t, 0, it["open_gap_count"])
+		assert.Equal(t, false, it["has_draft"])
+		assert.NotEmpty(t, it["title"])
+		assert.NotNil(t, it["position"])
+	}
+}
+
+func TestSectionListRoute_DeliverableWithNoSections_AnswersAnEmptyLastPage(t *testing.T) {
+	e := newAuthHTTP(t)
+	empty := e.cloneDeliverable(t, "second")
+
+	resp := e.api.do(e.id, http.MethodGet, e.authoringSectionsPath(empty), nil).ok(t, http.StatusOK)
+
+	resp.lastPage(t)
+	assert.Equal(t, []any{}, resp.JSON(t)["items"], "the page lists no Section as an empty array, not null")
+}
+
+func TestSectionListRoute_SectionsWithCommentsGapsAndDraft_CountThemPerSection(t *testing.T) {
+	e := newAuthHTTP(t)
+	scope, method := e.section(t, "scope"), e.section(t, "method")
+	version := e.version(t, scope, nil)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		_, err := admin(t).Exec(context.Background(), query, args...)
+		require.NoError(t, err)
+	}
+	tenant := e.id.TenantID
+	for range 2 {
+		exec(`INSERT INTO comment (id, tenant_id, section_id, content_version_id, author_subject_id, protected) VALUES ($1, $2, $3, $4, $5, 'p')`,
+			uuid.New(), tenant, scope, version, e.id.UserID)
+	}
+	resolved := uuid.New()
+	exec(`INSERT INTO comment (id, tenant_id, section_id, content_version_id, author_subject_id, protected) VALUES ($1, $2, $3, $4, $5, 'p')`,
+		resolved, tenant, scope, version, e.id.UserID)
+	exec(`UPDATE comment SET resolved_by_subject_id = $2, resolved_at = now() WHERE id = $1`, resolved, e.id.UserID)
+	exec(`INSERT INTO gap (id, tenant_id, tender_id, source, subject_key, section_id, protected) VALUES ($1, $2, $3, 'required_fact', 'k1', $4, 'p')`,
+		uuid.New(), tenant, e.tender, scope)
+	closed := uuid.New()
+	exec(`INSERT INTO gap (id, tenant_id, tender_id, source, subject_key, section_id, protected) VALUES ($1, $2, $3, 'required_fact', 'k2', $4, 'p')`,
+		closed, tenant, e.tender, scope)
+	exec(`UPDATE gap SET state = 'closed', resolution = 're_extracted', closed_at = now() WHERE id = $1`, closed)
+	exec(`INSERT INTO section_draft (tenant_id, section_id, saved_by_subject_id, protected) VALUES ($1, $2, $3, 'p')`, tenant, scope, e.id.UserID)
+
+	got := e.authoringItemsByID(t, e.api.do(e.id, http.MethodGet, e.authoringSectionsPath(e.deliverable), nil).ok(t, http.StatusOK))
+
+	assert.EqualValues(t, 2, got[scope.String()]["open_comment_count"], "a resolved comment is not counted")
+	assert.EqualValues(t, 1, got[scope.String()]["open_gap_count"], "a closed gap is not counted")
+	assert.Equal(t, true, got[scope.String()]["has_draft"])
+	assert.EqualValues(t, 0, got[method.String()]["open_comment_count"])
+	assert.EqualValues(t, 0, got[method.String()]["open_gap_count"])
+	assert.Equal(t, false, got[method.String()]["has_draft"])
+}
+
+func TestSectionListRoute_CurrentVersionAgainstLatestKeyTerms_FlagsSupersededTerms(t *testing.T) {
+	cases := []struct {
+		name string
+		// terms is how many key-terms versions the Tender holds; against is the one the content records (1-based, 0 for none).
+		terms, against int
+		want           bool
+	}{
+		{"the Tender has no key-terms version", 0, 0, false},
+		{"the content records none", 2, 0, false},
+		{"the content was written against the latest", 2, 2, false},
+		{"the content was written against an older one", 2, 1, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			scope, method := e.section(t, "scope"), e.section(t, "method")
+			var ktis []uuid.UUID
+			for i := range tc.terms {
+				id := uuid.New()
+				ktis = append(ktis, id)
+				_, err := admin(t).Exec(context.Background(), `INSERT INTO kti_version (id, tenant_id, tender_id, version_no, profile_version, protected)
+					VALUES ($1, $2, $3, $4, '7', 'p')`, id, e.id.TenantID, e.tender, i+1)
+				require.NoError(t, err)
+			}
+			var against *uuid.UUID
+			if tc.against > 0 {
+				against = &ktis[tc.against-1]
+			}
+			version := uuid.New()
+			_, err := admin(t).Exec(context.Background(), `INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash,
+				author_subject_id, kti_version_id, cited_document_version_ids) VALUES ($1, $2, $3, 1, $4, 'h', $5, $6, '{}')`,
+				version, e.id.TenantID, scope, "content/"+version.String(), e.id.UserID, against)
+			require.NoError(t, err)
+			_, err = admin(t).Exec(context.Background(), `UPDATE section SET state = 'drafting', tier_reached = 1, current_content_version_id = $2 WHERE id = $1`,
+				scope, version)
+			require.NoError(t, err)
+
+			got := e.authoringItemsByID(t, e.api.do(e.id, http.MethodGet, e.authoringSectionsPath(e.deliverable), nil).ok(t, http.StatusOK))
+
+			current, ok := got[scope.String()]["current_version"].(map[string]any)
+			require.True(t, ok, "the Section with a current version carries it")
+			assert.Equal(t, version.String(), current["id"])
+			assert.EqualValues(t, 1, current["version_no"])
+			assert.Equal(t, e.id.UserID.String(), current["author_subject_id"])
+			assert.Equal(t, tc.want, current["superseded_terms"])
+			assert.NotContains(t, got[method.String()], "current_version", "only a Section with a current version carries one")
+		})
+	}
+}
+
+func TestSectionListRoute_Paging_PagesByPositionAndEndsWithANullCursor(t *testing.T) {
+	e := newAuthHTTP(t)
+	full := e.api.do(e.id, http.MethodGet, e.authoringSectionsPath(e.deliverable), nil).ok(t, http.StatusOK).Items(t)
+	require.Len(t, full, 2)
+	pos := []int{int(full[0]["position"].(float64)), int(full[1]["position"].(float64))}
+	cursor := func(n int) string { return "&cursor=" + url.QueryEscape(web.EncodeOffset(n)) }
+	cases := []struct {
+		name  string
+		query string
+		want  []int
+		next  string
+	}{
+		{"fewer than the Sections", "?limit=1", []int{0}, web.EncodeOffset(pos[0])},
+		{"exactly the Sections", "?limit=2", []int{0, 1}, ""},
+		{"the largest limit", "?limit=100", []int{0, 1}, ""},
+		{"a cursor at the first Section", "?limit=1" + cursor(pos[0]), []int{1}, ""},
+		{"a cursor at the last Section", "?limit=1" + cursor(pos[1]), nil, ""},
+		{"a cursor beyond the last Section", "?limit=1" + cursor(pos[1]+10), nil, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := e.api.do(e.id, http.MethodGet, e.authoringSectionsPath(e.deliverable)+tc.query, nil).ok(t, http.StatusOK)
+
+			var ids []any
+			for _, i := range tc.want {
+				ids = append(ids, full[i]["id"])
+			}
+			var got []any
+			for _, it := range resp.Items(t) {
+				got = append(got, it["id"])
+			}
+			assert.Equal(t, ids, got)
+			if tc.next == "" {
+				resp.lastPage(t)
+			} else {
+				assert.Equal(t, tc.next, resp.Next(t), "the cursor is the position of the last Section returned")
+			}
+		})
+	}
+}
+
+// authoringRestrictedAPI is the router over Reads whose Tender gate asks the given grants port, with the Tender restricted.
+func (e *authHTTP) authoringRestrictedAPI(t *testing.T, check func() (access.Grant, error)) *httpAPI {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	ctrl := gomock.NewController(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	store := pglc.NewStore(pool)
+	sysDepts := mocks.NewMockSystemDepartments(ctrl)
+	sysDepts.EXPECT().Resolve(gomock.Any(), e.id.TenantID).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
+	grants := mocks.NewMockGrants(ctrl)
+	grants.EXPECT().Check(gomock.Any(), e.id.TenantID, e.tender, e.id.UserID, gomock.Any()).
+		DoAndReturn(func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) { return check() }).Times(1)
+	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), e.writes, openCrypto{})
+	deps := e.readsEnv.deps
+	deps.Tenders = svclc.NewGate(tenders)
+	return newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Reads: svcauth.NewReads(deps), Authoring: e.svc}))
+}
+
+func TestSectionListRoute_Refusals_AnswerTheStatusAndCode(t *testing.T) {
+	base := "/api/v1/tenders/"
+	cases := []struct {
+		name   string
+		status int
+		code   string
+		call   func(t *testing.T, e *authHTTP) *apiResponse
+	}{
+		{"an unknown Tender", http.StatusNotFound, "TENDER_NOT_FOUND", func(t *testing.T, e *authHTTP) *apiResponse {
+			return e.api.do(e.id, http.MethodGet, base+uuid.NewString()+"/deliverables/"+e.deliverable.String()+"/sections", nil)
+		}},
+		{"a Tender of another tenant", http.StatusNotFound, "TENDER_NOT_FOUND", func(t *testing.T, e *authHTTP) *apiResponse {
+			tenant, tender := uuid.New(), uuid.New()
+			require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))
+			return e.api.do(e.id, http.MethodGet, base+tender.String()+"/deliverables/"+e.deliverable.String()+"/sections", nil)
+		}},
+		{"a Deliverable that is not on the Tender", http.StatusNotFound, "DELIVERABLE_NOT_FOUND", func(t *testing.T, e *authHTTP) *apiResponse {
+			return e.api.do(e.id, http.MethodGet, e.authoringSectionsPath(uuid.New()), nil)
+		}},
+		{"a Deliverable of another Tender of the tenant", http.StatusNotFound, "DELIVERABLE_NOT_FOUND", func(t *testing.T, e *authHTTP) *apiResponse {
+			var tender uuid.UUID
+			require.NoError(t, admin(t).QueryRow(context.Background(), `INSERT INTO tender (id, tenant_id, title, received_at)
+				VALUES (gen_random_uuid(), $1, 'Second works', now()) RETURNING id`, e.id.TenantID).Scan(&tender))
+			stage := insertStage(t, e.id.TenantID, tender, "generic", false)
+			foreign := uuid.New()
+			_, err := admin(t).Exec(context.Background(), `INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title,
+				skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key,
+				review_node_key, approve_node_key, state)
+				SELECT $2, tenant_id, $3, $4, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file,
+				       owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state
+				FROM deliverable WHERE id = $1`, e.deliverable, foreign, tender, stage)
+			require.NoError(t, err)
+			return e.api.do(e.id, http.MethodGet, e.authoringSectionsPath(foreign), nil)
+		}},
+		{"a Deliverable of another tenant", http.StatusNotFound, "DELIVERABLE_NOT_FOUND", func(t *testing.T, e *authHTTP) *apiResponse {
+			other := newReadsEnv(t)
+			return e.api.do(e.id, http.MethodGet, e.authoringSectionsPath(other.deliverable), nil)
+		}},
+		{"a restricted Tender the caller holds no grant on", http.StatusNotFound, "TENDER_NOT_FOUND", func(t *testing.T, e *authHTTP) *apiResponse {
+			api := e.authoringRestrictedAPI(t, func() (access.Grant, error) { return access.Grant{}, nil })
+			return api.do(e.id, http.MethodGet, e.authoringSectionsPath(e.deliverable), nil)
+		}},
+		{"a restricted Tender while the ACL peer is unavailable", http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE", func(t *testing.T, e *authHTTP) *apiResponse {
+			api := e.authoringRestrictedAPI(t, func() (access.Grant, error) {
+				return access.Grant{}, errcode.New(errcode.TenderAclUnavailable, "")
+			})
+			return api.do(e.id, http.MethodGet, e.authoringSectionsPath(e.deliverable), nil)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+
+			tc.call(t, e).refused(t, tc.status, tc.code)
+		})
+	}
+}
+
+func TestDeliverableListRoute_TenderWithNoDeliverables_AnswersAnEmptyLastPage(t *testing.T) {
+	e := newAuthHTTP(t)
+	var empty uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `INSERT INTO tender (id, tenant_id, title, received_at)
+		VALUES (gen_random_uuid(), $1, 'No Deliverables yet', now()) RETURNING id`, e.id.TenantID).Scan(&empty))
+
+	resp := e.api.do(e.id, http.MethodGet, "/api/v1/tenders/"+empty.String()+"/deliverables", nil).ok(t, http.StatusOK)
+
+	resp.lastPage(t)
+	assert.Equal(t, []any{}, resp.JSON(t)["items"], "the page lists no Deliverable as an empty array, not null")
+}
+
+func TestDeliverableListRoute_Refusals_AnswerTheStatusAndCode(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		code   string
+		call   func(t *testing.T, e *authHTTP) *apiResponse
+	}{
+		{"a Tender of another tenant", http.StatusNotFound, "TENDER_NOT_FOUND", func(t *testing.T, e *authHTTP) *apiResponse {
+			tenant, tender := uuid.New(), uuid.New()
+			require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))
+			return e.api.do(e.id, http.MethodGet, "/api/v1/tenders/"+tender.String()+"/deliverables", nil)
+		}},
+		{"a restricted Tender the caller holds no grant on", http.StatusNotFound, "TENDER_NOT_FOUND", func(t *testing.T, e *authHTTP) *apiResponse {
+			api := e.authoringRestrictedAPI(t, func() (access.Grant, error) { return access.Grant{}, nil })
+			return api.do(e.id, http.MethodGet, e.path("deliverables"), nil)
+		}},
+		{"a restricted Tender while the ACL peer is unavailable", http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE", func(t *testing.T, e *authHTTP) *apiResponse {
+			api := e.authoringRestrictedAPI(t, func() (access.Grant, error) {
+				return access.Grant{}, errcode.New(errcode.TenderAclUnavailable, "")
+			})
+			return api.do(e.id, http.MethodGet, e.path("deliverables"), nil)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+
+			tc.call(t, e).refused(t, tc.status, tc.code)
+		})
+	}
+}
+
+func TestDeliverableListRoute_DependencyFailure_Answers500(t *testing.T) {
+	cases := []struct{ name, call string }{
+		{"the Tender load fails", "Tenders.Load"},
+		{"the Deliverable list query fails", "Store.Deliverables"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			f := newArmedFaults(t)
+			reads := svcauth.NewReads(faultyReadsDeps(f, e.readsEnv.deps))
+			api := newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Reads: reads, Authoring: e.svc}))
+
+			var resp *apiResponse
+			var hit string
+			for call := 1; call <= 20; call++ {
+				f.arm(call)
+				resp = api.do(e.id, http.MethodGet, e.path("deliverables"), nil)
+				name, fired := f.result()
+				f.arm(0)
+				require.True(t, fired, "%s is called", tc.call)
+				if hit = name; hit == tc.call {
+					break
+				}
+			}
+
+			require.Equal(t, tc.call, hit)
+			resp.refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+		})
+	}
+}
+
+func TestSectionListRoute_DependencyFailure_Answers500(t *testing.T) {
+	cases := []struct{ name, call string }{
+		{"the Tender load fails", "Tenders.Load"},
+		{"the Deliverable lookup fails", "Store.Deliverable"},
+		{"the Section list query fails", "Store.Sections"},
+		{"the content-version query fails", "Store.ContentVersionsByID"},
+		{"the open-comment-count query fails", "Store.OpenCommentCounts"},
+		{"the open-gap-count query fails", "Store.OpenGapCounts"},
+		{"the has-draft query fails", "Store.SectionsWithDraft"},
+		{"the latest-key-terms query fails", "Store.LatestKTI"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			f := newArmedFaults(t)
+			reads := svcauth.NewReads(faultyReadsDeps(f, e.readsEnv.deps))
+			api := newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Reads: reads, Authoring: e.svc}))
+
+			var resp *apiResponse
+			var hit string
+			for call := 1; call <= 20; call++ {
+				f.arm(call)
+				resp = api.do(e.id, http.MethodGet, e.authoringSectionsPath(e.deliverable), nil)
+				name, fired := f.result()
+				f.arm(0)
+				require.True(t, fired, "%s is called", tc.call)
+				if hit = name; hit == tc.call {
+					break
+				}
+			}
+
+			require.Equal(t, tc.call, hit)
+			resp.refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+		})
+	}
 }

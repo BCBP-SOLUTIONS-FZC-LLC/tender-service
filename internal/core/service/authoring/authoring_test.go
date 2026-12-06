@@ -8,9 +8,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -84,6 +86,46 @@ func TestBatchCheckSplitsAtThePeerLimitAndKeepsTheOrder(t *testing.T) {
 	none, err := batchCheck(context.Background(), g, uuid.New(), nil)
 	require.NoError(t, err)
 	assert.Empty(t, none)
+}
+
+func TestTarget_UnknownTender_AnswersTenderNotFoundAndReadsNothingElse(t *testing.T) {
+	t.Parallel()
+	e := newAuthoringDraftEnv(t)
+	e.tenders.EXPECT().Load(gomock.Any(), e.caller, e.tender, access.LevelEdit, true).Return(lifecycle.Tender{}, errcode.New(errcode.TenderNotFound, ""))
+
+	body, err := e.request(GenerationRequest{Prompt: "p"})
+
+	assert.Nil(t, body)
+	got, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.TenderNotFound, got.Code, "no Section read, no limiter count and no peer call follow")
+}
+
+func TestTarget_SectionNotInTheTender_AnswersSectionNotFoundAndCallsNoPeer(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		err  error
+		want errcode.Code
+	}{
+		{"the Section read finds no row for the tenant and Tender", authoring.ErrNotFound, errcode.SectionNotFound},
+		{"another read failure passes through unmapped", errcode.New(errcode.InternalError, ""), errcode.InternalError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newAuthoringDraftEnv(t)
+			e.loadsTender(1)
+			e.reads.EXPECT().Section(gomock.Any(), e.tenant, e.tender, e.section.ID).Return(authoring.Section{}, tc.err)
+
+			body, err := e.request(GenerationRequest{Prompt: "p"})
+
+			assert.Nil(t, body)
+			got, ok := errcode.As(err)
+			require.True(t, ok)
+			assert.Equal(t, tc.want, got.Code)
+		})
+	}
 }
 
 func TestRecipientsConfirmEveryHolderOfARestrictedTender(t *testing.T) {

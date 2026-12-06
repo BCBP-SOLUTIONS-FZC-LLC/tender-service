@@ -6,17 +6,31 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
+	authoringhttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -126,4 +140,424 @@ func TestFileVersionWritesFailWholeOnAnyDependencyFailure(t *testing.T) {
 	var approved string
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state FROM section WHERE id = $1`, section).Scan(&approved))
 	assert.Equal(t, "approved", approved, "the run no failure reached filed the version")
+}
+
+// authoringFileSection declares one Section of a file Deliverable.
+type authoringFileSection struct {
+	tiers     []int16
+	mandatory bool
+}
+
+var (
+	authoringFileTierless = authoringFileSection{tiers: []int16{}, mandatory: true}
+	authoringFilePrepare  = authoringFileSection{tiers: []int16{1}, mandatory: true}
+)
+
+// authoringFileScene is one uploaded file and who confirms it where.
+type authoringFileScene struct {
+	api         *httpAPI
+	who         identity.Identity
+	tender      uuid.UUID
+	deliverable uuid.UUID
+	section     uuid.UUID
+	upload      uuid.UUID
+	content     []byte
+}
+
+// authoringFileRows are the rows a confirmation writes.
+type authoringFileRows struct{ versions, submitted, changed, content, moves int }
+
+func authoringFileRowsOf(t *testing.T, e *authHTTP, section uuid.UUID) authoringFileRows {
+	t.Helper()
+	count := func(query string, args ...any) int {
+		var n int
+		require.NoError(t, admin(t).QueryRow(context.Background(), query, args...).Scan(&n))
+		return n
+	}
+	return authoringFileRows{
+		versions:  count(`SELECT count(*) FROM content_version WHERE section_id = $1`, section),
+		submitted: count(`SELECT count(*) FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderSectionSubmitted'`, e.tender.String()),
+		changed:   count(`SELECT count(*) FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderDeliverableChanged'`, e.tender.String()),
+		content:   count(`SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'ContentSubmitted'`, e.tender),
+		moves:     count(`SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'DeliverableMoved'`, e.tender),
+	}
+}
+
+func authoringFileExec(t *testing.T, query string, args ...any) {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), query, args...)
+	require.NoError(t, err)
+}
+
+// authoringFileDeliverable inserts a native-file Deliverable of the Stage, owned by the engineering department, with
+// the Sections in position order. nodes gives it a prepare and a review node.
+func authoringFileDeliverable(t *testing.T, e *authHTTP, nodes bool, sections ...authoringFileSection) (uuid.UUID, []uuid.UUID) {
+	t.Helper()
+	deliverable := uuid.New()
+	var prepare, review *string
+	if nodes {
+		prepare, review = new("Eng/Prep"), new("Eng/Review")
+	}
+	authoringFileExec(t, `INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, deliverable_key, title, profile_version, eligibility,
+		native_file, owning_department_id, prepare_node_key, review_node_key)
+		VALUES ($1, $2, $3, $4, $5, 'Bid bond', 'v7', 'not_generatable', true, $6, $7, $8)`,
+		deliverable, e.id.TenantID, e.tender, e.stage, "bond-"+deliverable.String(), engDept, prepare, review)
+	ids := make([]uuid.UUID, len(sections))
+	for i, s := range sections {
+		ids[i] = uuid.New()
+		authoringFileExec(t, `INSERT INTO section (id, tenant_id, deliverable_id, tender_id, position, title, mandatory, tiers)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			ids[i], e.id.TenantID, deliverable, e.tender, i+1, fmt.Sprintf("Section %d", i+1), s.mandatory, s.tiers)
+	}
+	return deliverable, ids
+}
+
+// authoringFileUploaded uploads a file to the first Section of a new Deliverable through the routes, as the
+// preparator who holds the prepare step, and puts the object in the store.
+func authoringFileUploaded(t *testing.T, e *authHTTP, nodes bool, sections ...authoringFileSection) authoringFileScene {
+	t.Helper()
+	deliverable, ids := authoringFileDeliverable(t, e, nodes, sections...)
+	content := []byte("%PDF bid bond " + deliverable.String())
+	slot := e.api.keyed(e.preparator, http.MethodPost, e.path("deliverables", deliverable.String(), "file-upload-urls"), map[string]any{
+		"section_id": ids[0], "file_name": "bond.pdf", "media_type": "application/pdf", "size_bytes": len(content), "sha256": hexSum(content),
+	}).ok(t, http.StatusCreated).JSON(t)
+	upload := uuid.MustParse(slot["upload_id"].(string))
+	e.objects.put(authoring.FileObjectKey(e.id.TenantID, ids[0], upload), content)
+	return authoringFileScene{api: e.api, who: e.preparator, tender: e.tender, deliverable: deliverable, section: ids[0], upload: upload, content: content}
+}
+
+// authoringFileConfirm confirms the scene's upload with the Section record version, under the key or a fresh one.
+func authoringFileConfirm(t *testing.T, s authoringFileScene, version int64, key string) *apiResponse {
+	t.Helper()
+	if key == "" {
+		key = uuid.NewString()
+	}
+	return s.api.do(s.who, http.MethodPut, "/api/v1/tenders/"+s.tender.String()+"/deliverables/"+s.deliverable.String()+"/file",
+		map[string]any{"upload_id": s.upload, "sha256": hexSum(s.content), "section_record_version": version}, "Idempotency-Key", key)
+}
+
+// authoringFileAPI is the Authoring routes over the real services of the env, with the dependencies replace swaps.
+func authoringFileAPI(t *testing.T, e *authHTTP, replace func(d *svcauth.Deps)) *httpAPI {
+	t.Helper()
+	d := e.deps
+	replace(&d)
+	return newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Reads: e.reads, Authoring: svcauth.New(d)}))
+}
+
+// authoringFileRestrictedAPI restricts the Tender and answers the caller's one grant check with the grant.
+func authoringFileRestrictedAPI(t *testing.T, e *authHTTP, caller identity.Identity, grant access.Grant) *httpAPI {
+	t.Helper()
+	authoringFileExec(t, `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	ctrl := gomock.NewController(t)
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	sysDepts := mocks.NewMockSystemDepartments(ctrl)
+	sysDepts.EXPECT().Resolve(gomock.Any(), e.id.TenantID).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
+	grants := mocks.NewMockGrants(ctrl)
+	grants.EXPECT().Check(gomock.Any(), e.id.TenantID, e.tender, caller.UserID, gomock.Any()).Return(grant, nil).Times(1)
+	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), e.writes, openCrypto{})
+	return authoringFileAPI(t, e, func(d *svcauth.Deps) { d.Tenders = svclc.NewGate(tenders) })
+}
+
+// authoringFileDownEngine is the workflow engine with the open-steps read failing.
+type authoringFileDownEngine struct{ *fakeEngine }
+
+func (authoringFileDownEngine) OpenSteps(context.Context, identity.Identity, *uuid.UUID, *uuid.UUID) ([]portlc.Step, error) {
+	return nil, errors.New("engine unreachable")
+}
+
+// authoringFileSealedCrypto is the encrypter with every read of a sealed value failing.
+type authoringFileSealedCrypto struct {
+	openCrypto
+	err error
+}
+
+func (c authoringFileSealedCrypto) Decrypt(context.Context, uuid.UUID, []port.Protected) ([][]byte, error) {
+	return nil, c.err
+}
+
+// authoringUploadBody is a valid upload request for the content, with the Section and file name given.
+func authoringUploadBody(section uuid.UUID, fileName string, content []byte) map[string]any {
+	return map[string]any{"section_id": section, "file_name": fileName, "media_type": "application/pdf", "size_bytes": len(content), "sha256": hexSum(content)}
+}
+
+func TestFileUploadRoute_FileNameLength_AcceptsTheLimitAndRefusesOneOver(t *testing.T) {
+	cases := []struct {
+		name   string
+		length int
+		status int
+	}{
+		{"255 characters", 255, http.StatusCreated},
+		{"256 characters", 256, http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			deliverable, ids := authoringFileDeliverable(t, e, false, authoringFileTierless)
+			content := []byte("%PDF " + deliverable.String())
+
+			resp := e.api.keyed(e.preparator, http.MethodPost, e.path("deliverables", deliverable.String(), "file-upload-urls"),
+				authoringUploadBody(ids[0], strings.Repeat("a", tc.length), content))
+
+			if tc.status == http.StatusCreated {
+				assert.NotEmpty(t, resp.ok(t, tc.status).JSON(t)["upload_id"])
+				return
+			}
+			resp.refused(t, tc.status, "VALIDATION_FAILED")
+			assert.Contains(t, string(resp.Body), "file_name")
+		})
+	}
+}
+
+func TestFileUploadRoute_RestrictedTenderBelowEdit_Returns403AndKeepsNoKey(t *testing.T) {
+	cases := []struct {
+		name  string
+		grant access.Grant
+	}{
+		{"a view grant", access.Grant{Level: access.LevelView}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			deliverable, ids := authoringFileDeliverable(t, e, false, authoringFileTierless)
+			content := []byte("%PDF " + deliverable.String())
+			api := authoringFileRestrictedAPI(t, e, e.preparator, tc.grant)
+			keys := func() (n int) {
+				require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1`, e.id.TenantID).Scan(&n))
+				return n
+			}
+			before := keys()
+
+			api.keyed(e.preparator, http.MethodPost, e.path("deliverables", deliverable.String(), "file-upload-urls"),
+				authoringUploadBody(ids[0], "bond.pdf", content)).refused(t, http.StatusForbidden, "GRANT_LEVEL_INSUFFICIENT")
+
+			assert.Equal(t, before, keys(), "the refusal comes before the key is claimed")
+		})
+	}
+}
+
+func TestFileConfirmRoute_Refused_AnswersItsCodeAndWritesNothing(t *testing.T) {
+	setState := func(states ...string) func(*testing.T, *authHTTP, *authoringFileScene) {
+		return func(t *testing.T, _ *authHTTP, s *authoringFileScene) {
+			for _, state := range states {
+				authoringFileExec(t, `UPDATE deliverable SET state = $2::deliverable_state WHERE id = $1`, s.deliverable, state)
+			}
+		}
+	}
+	cases := []struct {
+		name    string
+		tiered  bool
+		status  int
+		code    string
+		arrange func(t *testing.T, e *authHTTP, s *authoringFileScene)
+	}{
+		{"a restricted Tender where the grant is below edit", false, http.StatusForbidden, "GRANT_LEVEL_INSUFFICIENT",
+			func(t *testing.T, e *authHTTP, s *authoringFileScene) {
+				s.api = authoringFileRestrictedAPI(t, e, s.who, access.Grant{Level: access.LevelView})
+			}},
+		{"a restricted Tender where the caller has no grant", false, http.StatusNotFound, "TENDER_NOT_FOUND",
+			func(t *testing.T, e *authHTTP, s *authoringFileScene) {
+				s.api = authoringFileRestrictedAPI(t, e, s.who, access.Grant{})
+			}},
+		{"a Section without tiers and a caller with no level in the owning department", false, http.StatusForbidden, "ROLE_INSUFFICIENT",
+			func(t *testing.T, e *authHTTP, s *authoringFileScene) {
+				s.who = identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{finDept: identity.LevelApprover}}
+			}},
+		{"a tiered Section while the workflow engine's open-steps read fails", true, http.StatusServiceUnavailable, "WORKFLOW_ENGINE_UNAVAILABLE",
+			func(t *testing.T, e *authHTTP, s *authoringFileScene) {
+				s.api = authoringFileAPI(t, e, func(d *svcauth.Deps) { d.Engine = authoringFileDownEngine{e.engine} })
+			}},
+		{"a Deliverable that is no longer a native-file one and has a tiered Section", true, http.StatusConflict, "FILE_UPLOAD_NOT_ALLOWED",
+			func(t *testing.T, _ *authHTTP, s *authoringFileScene) {
+				authoringFileExec(t, `UPDATE deliverable SET native_file = false WHERE id = $1`, s.deliverable)
+			}},
+		{"a Section that is no longer in the Deliverable", false, http.StatusConflict, "FILE_UPLOAD_NOT_ALLOWED",
+			func(t *testing.T, _ *authHTTP, s *authoringFileScene) {
+				authoringFileExec(t, `DELETE FROM section WHERE id = $1`, s.section)
+			}},
+		{"a closed Tender", false, http.StatusConflict, "TENDER_CLOSED",
+			func(t *testing.T, e *authHTTP, _ *authoringFileScene) { closeTender(t, e.tender) }},
+		{"a Deliverable in review", false, http.StatusConflict, "DELIVERABLE_STATE_CONFLICT", setState("in_preparation", "in_review")},
+		{"an approved Deliverable", false, http.StatusConflict, "DELIVERABLE_STATE_CONFLICT", setState("in_preparation", "approved")},
+		{"an abandoned Deliverable", false, http.StatusConflict, "DELIVERABLE_STATE_CONFLICT", setState("in_preparation", "abandoned")},
+		{"a Deliverable that is not on the path's Tender", false, http.StatusNotFound, "DELIVERABLE_NOT_FOUND",
+			func(t *testing.T, e *authHTTP, s *authoringFileScene) {
+				require.NoError(t, admin(t).QueryRow(context.Background(), `INSERT INTO tender (id, tenant_id, title, received_at)
+					VALUES (gen_random_uuid(), $1, 'Second works', now()) RETURNING id`, e.id.TenantID).Scan(&s.tender))
+				s.who = e.id
+			}},
+		{"a stored upload record that cannot be decrypted", false, http.StatusServiceUnavailable, "ENCRYPTION_UNAVAILABLE",
+			func(t *testing.T, e *authHTTP, s *authoringFileScene) {
+				s.api = authoringFileAPI(t, e, func(d *svcauth.Deps) {
+					d.Crypto = authoringFileSealedCrypto{err: errcode.New(errcode.EncryptionUnavailable, "")}
+				})
+			}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			section := authoringFileTierless
+			if tc.tiered {
+				section = authoringFilePrepare
+			}
+			s := authoringFileUploaded(t, e, tc.tiered, section)
+			tc.arrange(t, e, &s)
+			before := authoringFileRowsOf(t, e, s.section)
+
+			authoringFileConfirm(t, s, 1, "").refused(t, tc.status, tc.code)
+
+			assert.Equal(t, before, authoringFileRowsOf(t, e, s.section), "a refused confirmation writes no version, entry or event")
+			assert.Zero(t, before.versions)
+		})
+	}
+}
+
+func TestFileConfirmRoute_FirstContent_DeliverableStateStaysWhenNothingMovesIt(t *testing.T) {
+	cases := []struct {
+		name     string
+		state    string
+		sections []authoringFileSection
+		want     string
+	}{
+		{"no Prepare node and another mandatory Section open", "not_started",
+			[]authoringFileSection{authoringFileTierless, authoringFileTierless}, "not_started"},
+		{"a Deliverable already in preparation", "in_preparation", []authoringFileSection{authoringFileTierless}, "in_preparation"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			s := authoringFileUploaded(t, e, false, tc.sections...)
+			if tc.state != "not_started" {
+				authoringFileExec(t, `UPDATE deliverable SET state = $2::deliverable_state WHERE id = $1`, s.deliverable, tc.state)
+			}
+			before := authoringFileRowsOf(t, e, s.section)
+
+			got := authoringFileConfirm(t, s, 1, "").ok(t, http.StatusCreated).JSON(t)
+
+			assert.Equal(t, "approved", got["section_state"], "a Section declaring no tier is approved by its filed version")
+			assert.Equal(t, tc.want, got["deliverable_state"])
+			var stored string
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM deliverable WHERE id = $1`, s.deliverable).Scan(&stored))
+			assert.Equal(t, tc.want, stored)
+			after := authoringFileRowsOf(t, e, s.section)
+			assert.Equal(t, before.moves, after.moves, "no Deliverable move is logged")
+			assert.Equal(t, before.changed, after.changed, "no Deliverable change is announced")
+			assert.Equal(t, 1, after.versions)
+			assert.Equal(t, before.submitted+1, after.submitted)
+		})
+	}
+}
+
+func TestFileConfirmRoute_SectionRecordVersionNotCurrent_Returns409(t *testing.T) {
+	cases := []struct {
+		name    string
+		version int64
+	}{
+		{"zero", 0},
+		{"negative", -1},
+		{"ahead of the Section", 99},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			s := authoringFileUploaded(t, e, false, authoringFileTierless)
+			var current int64
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT record_version FROM section WHERE id = $1`, s.section).Scan(&current))
+			before := authoringFileRowsOf(t, e, s.section)
+
+			resp := authoringFileConfirm(t, s, tc.version, "")
+
+			resp.refused(t, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT")
+			assert.EqualValues(t, current, resp.JSON(t)["current_record_version"], "the problem names the version the Section holds")
+			assert.Equal(t, before, authoringFileRowsOf(t, e, s.section), "the refusal under the locks rolls back the version")
+			var state string
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM section WHERE id = $1`, s.section).Scan(&state))
+			assert.Equal(t, "not_started", state)
+		})
+	}
+}
+
+func TestFileConfirmRoute_SameKeyReplayed_AnswersTheFirstVersionAndWritesNothingMore(t *testing.T) {
+	e := newAuthHTTP(t)
+	s := authoringFileUploaded(t, e, false, authoringFileTierless)
+	key := uuid.NewString()
+
+	first := authoringFileConfirm(t, s, 1, key).ok(t, http.StatusCreated).JSON(t)
+	written := authoringFileRowsOf(t, e, s.section)
+	replayed := authoringFileConfirm(t, s, 1, key).ok(t, http.StatusCreated).JSON(t)
+
+	for _, field := range []string{"id", "version_no", "content_hash", "file_name", "section_state", "deliverable_state"} {
+		assert.Equal(t, first[field], replayed[field], field)
+	}
+	assert.Equal(t, written, authoringFileRowsOf(t, e, s.section), "the replay writes no second version, entry or event")
+	assert.Equal(t, authoringFileRows{versions: 1, submitted: 1, changed: written.changed, content: 1, moves: written.moves}, written)
+}
+
+func TestFileConfirmRoute_UnrestrictedTender_NamesTheDepartmentAndTheOtherOpenStepHolders(t *testing.T) {
+	e := newAuthHTTP(t)
+	other, reviewer, finished, stranger := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	step := func(node, status string, holders ...uuid.UUID) portlc.Step {
+		return portlc.Step{ID: uuid.New(), InstanceID: e.instance, NodeKey: node, Status: status, RecordVersion: 1, Holders: holders}
+	}
+	e.engine.steps = []portlc.Step{
+		step("Eng/Prep", "READY", e.preparator.UserID, other),
+		step("Eng/Review", "IN_PROGRESS", reviewer, other, e.preparator.UserID),
+		step("Eng/Prep", "COMPLETED", finished),
+		step("Ops/Next", "READY", stranger),
+	}
+	s := authoringFileUploaded(t, e, true, authoringFilePrepare)
+
+	authoringFileConfirm(t, s, 1, "").ok(t, http.StatusCreated)
+
+	var raw []byte
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT (payload::jsonb -> 'data' -> 'recipients')::text FROM outbox_events
+		WHERE ordering_key = $1 AND event_type = 'TenderSectionSubmitted'`, e.tender.String()).Scan(&raw))
+	var got []map[string]any
+	require.NoError(t, json.Unmarshal(raw, &got))
+	assert.Equal(t, []map[string]any{
+		{"kind": "department", "id": engDept.String()},
+		{"kind": "user", "id": other.String()},
+		{"kind": "user", "id": reviewer.String()},
+	}, got, "the owning department first, then each other holder of an open step once, and never the caller")
+}
+
+func TestFileConfirmRoute_TenderWithNoKeyTenderInformation_Returns201WithNullVersion(t *testing.T) {
+	e := newAuthHTTP(t)
+	s := authoringFileUploaded(t, e, false, authoringFileTierless)
+
+	got := authoringFileConfirm(t, s, 1, "").ok(t, http.StatusCreated).JSON(t)
+
+	require.Contains(t, got, "kti_version_id")
+	assert.Nil(t, got["kti_version_id"])
+	var kind *string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT jsonb_typeof(payload::jsonb -> 'data' -> 'kti_version_id') FROM outbox_events
+		WHERE ordering_key = $1 AND event_type = 'TenderSectionSubmitted'`, e.tender.String()).Scan(&kind))
+	require.NotNil(t, kind, "the event carries the field")
+	assert.Equal(t, "null", *kind)
+}
+
+func TestFileConfirmRoute_LockFails_Answers500AndWritesNothing(t *testing.T) {
+	for _, target := range []string{"Tenders.Lock", "Store.LockDeliverable", "Store.LockSection"} {
+		t.Run(target, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			s := authoringFileUploaded(t, e, false, authoringFileTierless)
+			before := authoringFileRowsOf(t, e, s.section)
+			f := newArmedFaults(t)
+			s.api = authoringFileAPI(t, e, func(d *svcauth.Deps) { *d = faultyAuthoringDeps(f, *d) })
+
+			var resp *apiResponse
+			reached := false
+			for call := 1; call <= 40 && !reached; call++ {
+				f.arm(call)
+				resp = authoringFileConfirm(t, s, 1, "")
+				name, fired := f.result()
+				f.arm(0)
+				require.True(t, fired, "%s is called before the request ends", target)
+				reached = name == target
+			}
+			require.True(t, reached, "the request never reached %s", target)
+
+			resp.refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+			assert.Equal(t, before, authoringFileRowsOf(t, e, s.section), "a failed lock leaves no version, entry or event")
+		})
+	}
 }

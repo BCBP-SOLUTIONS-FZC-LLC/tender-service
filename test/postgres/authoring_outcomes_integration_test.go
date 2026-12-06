@@ -4,17 +4,31 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -299,4 +313,340 @@ func TestReturnChecksTheRecordVersionOfTheNamedSection(t *testing.T) {
 			assert.Equal(t, tt.want, codeName(t, err))
 		})
 	}
+}
+
+// authoringOutcomeSteps wraps the engine's step actions: it counts the deferrals and keeps their reasons, fails the
+// instance read-back when viewErr is set, and runs beforeDefer ahead of each deferral.
+type authoringOutcomeSteps struct {
+	portlc.StepActions
+	mu          sync.Mutex
+	reasons     []string
+	viewErr     error
+	beforeDefer func()
+}
+
+func (s *authoringOutcomeSteps) DeferTask(ctx context.Context, caller identity.Identity, task portlc.Task, reason, key string) error {
+	if s.beforeDefer != nil {
+		s.beforeDefer()
+	}
+	err := s.StepActions.DeferTask(ctx, caller, task, reason, key)
+	s.mu.Lock()
+	s.reasons = append(s.reasons, reason)
+	s.mu.Unlock()
+	return err
+}
+
+func (s *authoringOutcomeSteps) InstanceView(ctx context.Context, caller identity.Identity, instanceID uuid.UUID) (portlc.InstanceView, error) {
+	s.mu.Lock()
+	err := s.viewErr
+	s.mu.Unlock()
+	if err != nil {
+		return portlc.InstanceView{}, err
+	}
+	return s.StepActions.InstanceView(ctx, caller, instanceID)
+}
+
+func (s *authoringOutcomeSteps) setViewErr(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.viewErr = err
+}
+
+func (s *authoringOutcomeSteps) deferrals() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.reasons...)
+}
+
+// authoringOutcomeGate is the Tender gate of the environment over a grant source of the test's own.
+func authoringOutcomeGate(t *testing.T, e *reviewEnv, grants *mocks.MockGrants) svclc.Gate {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	depts := mocks.NewMockSystemDepartments(gomock.NewController(t))
+	depts.EXPECT().Resolve(gomock.Any(), e.id.TenantID).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
+	store := pglc.NewStore(pool)
+	return svclc.NewGate(svclc.NewTenders(svclc.NewAccess(depts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), e.writes, openCrypto{}))
+}
+
+func authoringOutcomeCount(t *testing.T, section uuid.UUID) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM review_outcome WHERE section_id = $1`, section).Scan(&n))
+	return n
+}
+
+func authoringOutcomeRecordVersion(t *testing.T, section uuid.UUID) int64 {
+	t.Helper()
+	rv := int64(1)
+	err := admin(t).QueryRow(context.Background(), `SELECT record_version FROM section WHERE id = $1`, section).Scan(&rv)
+	if err != nil {
+		rv = 1
+	}
+	return rv
+}
+
+func TestRecordOutcome_Refused_AnswersTheProblemAndWritesNothing(t *testing.T) {
+	type sections struct{ scope, method, scopeVersion, methodVersion uuid.UUID }
+	type request struct {
+		caller           identity.Identity
+		section, version uuid.UUID
+		tier             authoring.Tier
+		approve          bool
+		more             []svcauth.ReturnedSection
+	}
+	grantOf := func(t *testing.T, e *reviewEnv, d *svcauth.Deps, caller identity.Identity, level access.Level) {
+		authoringExec(t, `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+		grants := mocks.NewMockGrants(gomock.NewController(t))
+		grants.EXPECT().Check(gomock.Any(), e.id.TenantID, e.tender, caller.UserID, true).Return(access.Grant{Level: level}, nil)
+		d.Tenders = authoringOutcomeGate(t, e, grants)
+	}
+	cases := []struct {
+		name    string
+		status  int
+		code    string
+		arrange func(t *testing.T, e *reviewEnv, d *svcauth.Deps, s sections) request
+	}{
+		{"a section that is not in any Tender", http.StatusNotFound, "SECTION_NOT_FOUND", func(t *testing.T, e *reviewEnv, _ *svcauth.Deps, s sections) request {
+			return request{e.reviewer, uuid.New(), s.scopeVersion, authoring.TierReview, false, nil}
+		}},
+		{"a section of another tenant", http.StatusNotFound, "SECTION_NOT_FOUND", func(t *testing.T, e *reviewEnv, _ *svcauth.Deps, s sections) request {
+			return request{e.reviewer, newReviewEnv(t).section(t, "scope"), s.scopeVersion, authoring.TierReview, false, nil}
+		}},
+		{"a tier 2 return with a view grant on a restricted Tender", http.StatusForbidden, "GRANT_LEVEL_INSUFFICIENT", func(t *testing.T, e *reviewEnv, d *svcauth.Deps, s sections) request {
+			grantOf(t, e, d, e.reviewer, access.LevelView)
+			return request{e.reviewer, s.scope, s.scopeVersion, authoring.TierReview, false, nil}
+		}},
+		{"a tier 3 return with an edit grant on a restricted Tender", http.StatusForbidden, "GRANT_LEVEL_INSUFFICIENT", func(t *testing.T, e *reviewEnv, d *svcauth.Deps, s sections) request {
+			grantOf(t, e, d, e.approver, access.LevelEdit)
+			return request{e.approver, s.scope, s.scopeVersion, authoring.TierApprove, false, nil}
+		}},
+		{"a tier 3 return by a caller below Approver in the owning department", http.StatusForbidden, "ROLE_INSUFFICIENT", func(t *testing.T, e *reviewEnv, _ *svcauth.Deps, s sections) request {
+			return request{e.reviewer, s.scope, s.scopeVersion, authoring.TierApprove, false, nil}
+		}},
+		{"a closed Tender", http.StatusConflict, "TENDER_CLOSED", func(t *testing.T, e *reviewEnv, _ *svcauth.Deps, s sections) request {
+			authoringExec(t, `UPDATE tender SET state = 'withdrawn' WHERE id = $1`, e.tender)
+			return request{e.reviewer, s.scope, s.scopeVersion, authoring.TierReview, false, nil}
+		}},
+		{"a Tender on hold", http.StatusConflict, "TENDER_ON_HOLD", func(t *testing.T, e *reviewEnv, _ *svcauth.Deps, s sections) request {
+			authoringExec(t, `UPDATE tender SET state = 'on_hold' WHERE id = $1`, e.tender)
+			return request{e.reviewer, s.scope, s.scopeVersion, authoring.TierReview, false, nil}
+		}},
+		{"a section that is not in review", http.StatusConflict, "SECTION_STATE_CONFLICT", func(t *testing.T, e *reviewEnv, _ *svcauth.Deps, s sections) request {
+			authoringExec(t, `UPDATE section SET state = 'drafting' WHERE id = $1`, s.scope)
+			return request{e.reviewer, s.scope, s.scopeVersion, authoring.TierReview, false, nil}
+		}},
+		{"a section whose tier reached is not the tier below", http.StatusConflict, "SECTION_STATE_CONFLICT", func(t *testing.T, e *reviewEnv, _ *svcauth.Deps, s sections) request {
+			authoringExec(t, `UPDATE section SET tier_reached = 0 WHERE id = $1`, s.scope)
+			return request{e.reviewer, s.scope, s.scopeVersion, authoring.TierReview, false, nil}
+		}},
+		{"an additional section that is not in review", http.StatusConflict, "SECTION_STATE_CONFLICT", func(t *testing.T, e *reviewEnv, _ *svcauth.Deps, s sections) request {
+			authoringExec(t, `UPDATE section SET state = 'drafting' WHERE id = $1`, s.method)
+			return request{e.reviewer, s.scope, s.scopeVersion, authoring.TierReview, false,
+				[]svcauth.ReturnedSection{{SectionID: s.method, ContentVersionID: s.methodVersion, Comments: []svcauth.CommentInput{{Body: "And the method."}}}}}
+		}},
+		{"an approve of a content version that already has one at the tier", http.StatusConflict, "OUTCOME_ALREADY_RECORDED", func(t *testing.T, e *reviewEnv, _ *svcauth.Deps, s sections) request {
+			_, _, err := e.record(t, e.svc, e.reviewer, "first-approve", s.scope, s.scopeVersion, authoring.TierReview, true)
+			require.NoError(t, err)
+			authoringExec(t, `UPDATE section SET state = 'in_review', tier_reached = 1 WHERE id = $1`, s.scope)
+			return request{e.reviewer, s.scope, s.scopeVersion, authoring.TierReview, true, nil}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newApproveNodeEnv(t)
+			scope, method, scopeVersion, methodVersion := e.twoReviewed(t)
+			d := e.deps
+			req := tc.arrange(t, e, &d, sections{scope, method, scopeVersion, methodVersion})
+			before := tenantRows(t, e.id.TenantID)
+			in := svcauth.OutcomeInput{
+				Tier: req.tier, Approve: req.approve, ContentVersionID: req.version, SectionRecordVersion: authoringOutcomeRecordVersion(t, req.section),
+				AdditionalReturns: req.more,
+			}
+			if !req.approve {
+				in.Comments = []svcauth.CommentInput{{Body: "Add the programme."}}
+			}
+
+			_, _, err := svcauth.New(d).RecordOutcome(e.ctx, req.caller, &write.Key{Value: "refused-" + uuid.NewString(), Fingerprint: "refused"}, e.tender, req.section, in)
+
+			got, ok := errcode.As(err)
+			require.True(t, ok, "%v", err)
+			assert.Equal(t, tc.code, got.Code.Name())
+			assert.Equal(t, tc.status, got.Code.Status())
+			assert.Equal(t, before, tenantRows(t, e.id.TenantID), "a refusal writes nothing")
+		})
+	}
+}
+
+func TestRecordOutcome_ReturnWithALongFirstCommentLine_CutsTheDeferralReasonToFiveHundredRunes(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"501 characters are cut to 500", strings.Repeat("a", 501), strings.Repeat("a", 500)},
+		{"500 characters are kept whole", strings.Repeat("a", 500), strings.Repeat("a", 500)},
+		{"multi-byte characters count as runes", strings.Repeat("é", 600), strings.Repeat("é", 500)},
+		{"only the text before the first newline is the reason", "Short reason.\n" + strings.Repeat("a", 600), "Short reason."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newReviewEnv(t)
+			scope, version := e.prepared(t)
+			e.engine.afterDefer = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+			steps := &authoringOutcomeSteps{StepActions: e.engine}
+			d := e.deps
+			d.Steps = steps
+
+			_, _, err := svcauth.New(d).RecordOutcome(e.ctx, e.reviewer, &write.Key{Value: "reason", Fingerprint: "reason"}, e.tender, scope, svcauth.OutcomeInput{
+				Tier: authoring.TierReview, ContentVersionID: version, SectionRecordVersion: authoringOutcomeRecordVersion(t, scope),
+				Comments: []svcauth.CommentInput{{Body: tc.body}},
+			})
+
+			require.NoError(t, err)
+			assert.Equal(t, []string{tc.want}, steps.deferrals())
+		})
+	}
+}
+
+func TestRecordOutcome_RestrictedTenderWhoseBatchGrantCheckFails_NamesNoRecipients(t *testing.T) {
+	cases := []struct {
+		name  string
+		batch func(other uuid.UUID) ([]access.Grant, error)
+		want  func(other uuid.UUID) []map[string]string
+	}{
+		{"the check fails", func(uuid.UUID) ([]access.Grant, error) { return nil, errors.New("grant service unavailable") },
+			func(uuid.UUID) []map[string]string { return []map[string]string{} }},
+		{"the check confirms the holder", func(uuid.UUID) ([]access.Grant, error) { return []access.Grant{{Level: access.LevelView}}, nil },
+			func(other uuid.UUID) []map[string]string {
+				return []map[string]string{{"kind": "user", "id": other.String()}}
+			}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newReviewEnv(t)
+			scope, version := e.prepared(t)
+			other := uuid.New()
+			e.engine.steps = append(e.engine.steps, e.step("Eng/Prep", other))
+			e.engine.afterDefer = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+			authoringExec(t, `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+			grants := mocks.NewMockGrants(gomock.NewController(t))
+			grants.EXPECT().Check(gomock.Any(), e.id.TenantID, e.tender, e.reviewer.UserID, true).Return(access.Grant{Level: access.LevelEdit}, nil).AnyTimes()
+			batch, err := tc.batch(other)
+			grants.EXPECT().BatchCheck(gomock.Any(), e.id.TenantID, gomock.Any()).Return(batch, err).Times(1)
+			d := e.deps
+			d.Tenders, d.Grants = authoringOutcomeGate(t, e, grants), grants
+
+			_, _, rerr := svcauth.New(d).RecordOutcome(e.ctx, e.reviewer, &write.Key{Value: "recipients", Fingerprint: "recipients"}, e.tender, scope, svcauth.OutcomeInput{
+				Tier: authoring.TierReview, ContentVersionID: version, SectionRecordVersion: authoringOutcomeRecordVersion(t, scope),
+				Comments: []svcauth.CommentInput{{Body: "Add the programme."}},
+			})
+
+			require.NoError(t, rerr, "a failed grant check does not fail the review")
+			var raw string
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT (payload::jsonb -> 'data' -> 'recipients')::text FROM outbox_events
+				WHERE ordering_key = $1 AND event_type = $2 ORDER BY ordering_seq DESC LIMIT 1`, e.tender.String(), authoring.EventSectionReturned).Scan(&raw))
+			var got []map[string]string
+			require.NoError(t, json.Unmarshal([]byte(raw), &got))
+			assert.Equal(t, tc.want(other), got, "a restricted Tender names no department and only the holders the grant check confirmed (§6.2.3.1 rules 2 and 4)")
+		})
+	}
+}
+
+func TestRecordOutcome_TwoCallersReturnTheSameSection_OneRecordsAndTheOtherConflicts(t *testing.T) {
+	e := newReviewEnv(t)
+	scope, version := e.prepared(t)
+	second := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Departments: e.reviewer.Departments}
+	e.engine.steps = append(e.engine.steps, e.step("Eng/Review", second.UserID))
+	e.engine.afterDefer = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	rv := authoringOutcomeRecordVersion(t, scope)
+
+	// Each request waits before its deferral until both have passed their checks, so both go on to the locks.
+	arrived := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(release) }) }
+	defer open()
+	steps := &authoringOutcomeSteps{StepActions: e.engine, beforeDefer: func() {
+		arrived <- struct{}{}
+		select {
+		case <-release:
+		case <-time.After(30 * time.Second):
+		}
+	}}
+	d := e.deps
+	d.Steps = steps
+	svc := svcauth.New(d)
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i, caller := range []identity.Identity{e.reviewer, second} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _, errs[i] = svc.RecordOutcome(e.ctx, caller, &write.Key{Value: fmt.Sprintf("race-%d", i), Fingerprint: "race"}, e.tender, scope, svcauth.OutcomeInput{
+				Tier: authoring.TierReview, ContentVersionID: version, SectionRecordVersion: rv, Comments: []svcauth.CommentInput{{Body: fmt.Sprintf("Return %d.", i)}},
+			})
+		}()
+	}
+	for range 2 {
+		select {
+		case <-arrived:
+		case <-time.After(30 * time.Second):
+			open()
+			wg.Wait()
+			require.FailNow(t, "a request never reached its deferral")
+		}
+	}
+	open()
+	wg.Wait()
+
+	var failed []error
+	for _, err := range errs {
+		if err != nil {
+			failed = append(failed, err)
+		}
+	}
+	require.Len(t, failed, 1, "exactly one of the two returns is recorded: %v / %v", errs[0], errs[1])
+	got, ok := errcode.As(failed[0])
+	require.True(t, ok, "%v", failed[0])
+	assert.Contains(t, []string{"SECTION_STATE_CONFLICT", "OPTIMISTIC_LOCK_CONFLICT"}, got.Code.Name())
+	assert.Equal(t, http.StatusConflict, got.Code.Status())
+	assert.Equal(t, 1, authoringOutcomeCount(t, scope), "one outcome row for the section")
+	assert.Len(t, steps.deferrals(), 2, "both requests were past their checks before either took the lock")
+}
+
+func TestRecordOutcome_ReturnRetriedAfterTheLeaseExpiredWithTheDeferralDone_DefersOnceAndRecordsOnce(t *testing.T) {
+	e := newReviewEnv(t)
+	scope, version := e.prepared(t)
+	review := e.engine.steps[0]
+	prepare := e.step("Eng/Prep", e.preparator.UserID)
+	e.engine.afterDefer = []portlc.Step{prepare}
+	steps := &authoringOutcomeSteps{StepActions: e.engine}
+	d := e.deps
+	d.Steps = steps
+	svc := svcauth.New(d)
+	key := &write.Key{Value: "retry-key", Fingerprint: "retry"}
+	in := svcauth.OutcomeInput{
+		Tier: authoring.TierReview, ContentVersionID: version, SectionRecordVersion: authoringOutcomeRecordVersion(t, scope),
+		Comments: []svcauth.CommentInput{{Body: "Add the programme."}},
+	}
+
+	// The engine defers the task, then the read-back of the instance fails and the request leaves its key claimed.
+	steps.setViewErr(errors.New("engine read-back failed"))
+	_, _, err := svc.RecordOutcome(e.ctx, e.reviewer, key, e.tender, scope, in)
+	assert.Equal(t, "WORKFLOW_ENGINE_UNAVAILABLE", codeName(t, err))
+	require.Len(t, steps.deferrals(), 1)
+	require.Zero(t, authoringOutcomeCount(t, scope))
+
+	// The step listing still shows the deferred task when the lease has passed.
+	steps.setViewErr(nil)
+	e.engine.steps = []portlc.Step{review, prepare}
+	authoringExec(t, `UPDATE idempotency_key SET lease_until = to_timestamp(0) WHERE tenant_id = $1 AND idempotency_key = 'retry-key'`, e.id.TenantID)
+
+	res, _, err := svc.RecordOutcome(e.ctx, e.reviewer, key, e.tender, scope, in)
+
+	require.NoError(t, err)
+	assert.Equal(t, svcauth.StepDeferred, res.StepAction)
+	assert.Len(t, steps.deferrals(), 1, "the retry only checks the alignment and does not defer again (§7.3.9 step 16)")
+	assert.Equal(t, 1, authoringOutcomeCount(t, scope), "the outcome is recorded once")
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -67,6 +68,9 @@ func TestStartRunCarriesTheStarterAndMapsRefusals(t *testing.T) {
 		{http.StatusServiceUnavailable, "PACK_UNAVAILABLE", errcode.LlmUnavailable, false},
 		{http.StatusNotFound, "PROFILE_VERSION_NOT_FOUND", errcode.ProfileVersionNotFound, true},
 		{http.StatusConflict, "IDEMPOTENCY_KEY_CONFLICT", errcode.InternalError, true},
+		{http.StatusConflict, "TENDER_CLOSED", errcode.TenderClosed, true},
+		{http.StatusForbidden, "TENANT_NOT_ACTIVE", errcode.TenantNotActive, true},
+		{http.StatusRequestEntityTooLarge, "USER_INPUT_OVER_BUDGET", errcode.UserInputOverBudget, true},
 		{http.StatusBadRequest, "VALIDATION_FAILED", errcode.LlmUnavailable, false},
 	}
 	for _, tc := range cases {
@@ -325,4 +329,179 @@ func TestSectionVersionAnswersAMissingVersionRead(t *testing.T) {
 	e, ok := errcode.As(err)
 	require.True(t, ok)
 	assert.Equal(t, errcode.GenerationVersionNotFound, e.Code, "the text read, the groundedness read refused")
+}
+
+func TestDraft_PeerQuotaExhausted_AnswersGenerationQuotaExhaustedWithThePeersRetryAfter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		problem(w, http.StatusTooManyRequests, "QUOTA_EXHAUSTED")
+	}))
+	defer srv.Close()
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	c := New(peer.New("llm_generation", srv.URL, nil, peer.WithMetrics(m)), time.Second, time.Second)
+
+	body, err := c.Draft(context.Background(), uuid.New(), portauth.Caller{UserID: uuid.New()}, portauth.DraftCall{SectionRef: "scope", Key: "k"})
+
+	assert.Nil(t, body, "a refused stream opens no body")
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.GenerationQuotaExhausted, e.Code)
+	assert.Equal(t, 30*time.Second, e.RetryAfter)
+	assert.ErrorIs(t, err, portauth.ErrRefused)
+}
+
+func TestDraft_PeerUnauthorized_AnswersInternalErrorAndCountsTheAnswerOnce(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		problem(w, http.StatusUnauthorized, "MISSING_IDENTITY_HEADERS")
+	}))
+	defer srv.Close()
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().PeerUnmapped("llm_generation", "MISSING_IDENTITY_HEADERS").Times(1)
+	c := New(peer.New("llm_generation", srv.URL, nil, peer.WithMetrics(m)), time.Second, time.Second)
+
+	body, err := c.Draft(context.Background(), uuid.New(), portauth.Caller{UserID: uuid.New()}, portauth.DraftCall{SectionRef: "scope", Key: "k"})
+
+	assert.Nil(t, body)
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.InternalError, e.Code, "a wrong identity is not shown as an outage")
+}
+
+func TestDraft_RepeatedKey_ForwardsTheKeyOnEveryOpenedStream(t *testing.T) {
+	var mu sync.Mutex
+	var keys [][]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		keys = append(keys, r.Header.Values("Idempotency-Key"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "event: draft\ndata: {}\n\n")
+	}))
+	defer srv.Close()
+	c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
+	cases := []struct {
+		name string
+		key  string
+		want []string
+	}{
+		{"the first call carries the key", "key-1", []string{"key-1"}},
+		{"a repeat opens a second stream with the same key", "key-1", []string{"key-1"}},
+		{"a call without a key sends none", "", nil},
+	}
+	for _, tc := range cases {
+		body, err := c.Draft(context.Background(), uuid.New(), portauth.Caller{UserID: uuid.New()}, portauth.DraftCall{SectionRef: "scope", Key: tc.key})
+		require.NoError(t, err, tc.name)
+		_, err = io.ReadAll(body)
+		require.NoError(t, err, tc.name)
+		require.NoError(t, body.Close())
+
+		mu.Lock()
+		assert.Equal(t, tc.want, keys[len(keys)-1], tc.name)
+		mu.Unlock()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Len(t, keys, 3, "the peer is called each time; nothing is replayed locally")
+}
+
+func TestApproveOutline_PeerFails_AnswersTheTableCode(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		status int
+		code   string
+		want   errcode.Code
+	}{
+		{name: "a 500 answer is the generation subsystem being down", status: http.StatusInternalServerError, code: "INTERNAL", want: errcode.LlmUnavailable},
+		{name: "a 502 answer is the generation subsystem being down", status: http.StatusBadGateway, code: "UPSTREAM", want: errcode.LlmUnavailable},
+		{name: "a 503 answer is the generation subsystem being down", status: http.StatusServiceUnavailable, code: "UNAVAILABLE", want: errcode.LlmUnavailable},
+		{name: "a 401 answer is a fault of this service", status: http.StatusUnauthorized, code: "UNAUTHORIZED", want: errcode.InternalError},
+		{name: "a 403 answer has no mapping of its own", status: http.StatusForbidden, code: "FORBIDDEN", want: errcode.LlmUnavailable},
+		{name: "a 404 answer has no mapping of its own", status: http.StatusNotFound, code: "GENERATION_NOT_FOUND", want: errcode.LlmUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { problem(w, tc.status, tc.code) }))
+			defer srv.Close()
+			c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
+
+			err := c.ApproveOutline(context.Background(), uuid.New(), portauth.Caller{}, "g1", 2, "k")
+
+			e, ok := errcode.As(err)
+			require.True(t, ok)
+			assert.Equal(t, tc.want, e.Code)
+		})
+	}
+}
+
+func TestApproveOutline_PeerUnreachableOrSlow_AnswersLlmUnavailable(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		start func(t *testing.T) string
+	}{
+		{name: "nothing listens", start: func(*testing.T) string { return "http://127.0.0.1:1" }},
+		{name: "the peer holds the request until the caller gives up", start: func(t *testing.T) string {
+			srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				<-r.Context().Done()
+			}))
+			t.Cleanup(srv.Close)
+			return srv.URL
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := New(peer.New("llm_generation", tc.start(t), nil), 50*time.Millisecond, time.Second)
+
+			err := c.ApproveOutline(context.Background(), uuid.New(), portauth.Caller{}, "g1", 2, "k")
+
+			e, ok := errcode.As(err)
+			require.True(t, ok)
+			assert.Equal(t, errcode.LlmUnavailable, e.Code)
+			assert.NotErrorIs(t, err, portauth.ErrRefused, "no answer is not a refusal")
+		})
+	}
+}
+
+func TestRun_IdWithPathCharacters_StaysOneEscapedSegmentOfTheGenerationsRoute(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		id   string
+		want string
+	}{
+		{name: "a slash", id: "a/b", want: "/api/v1/generations/a%2Fb"},
+		{name: "a question mark", id: "a?x=1", want: "/api/v1/generations/a%3Fx=1"},
+		{name: "a parent-directory segment inside the id", id: "a/../b", want: "/api/v1/generations/a%2F..%2Fb"},
+		{name: "a hash", id: "a#b", want: "/api/v1/generations/a%23b"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			seen := make(chan string, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				select {
+				case seen <- r.RequestURI:
+				default:
+				}
+				problem(w, http.StatusNotFound, "GENERATION_NOT_FOUND")
+			}))
+			t.Cleanup(srv.Close)
+			c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
+
+			_, err := c.Run(context.Background(), uuid.New(), tc.id)
+
+			e, ok := errcode.As(err)
+			require.True(t, ok)
+			assert.Equal(t, errcode.GenerationNotFound, e.Code)
+			select {
+			case requestURI := <-seen:
+				assert.Equal(t, tc.want, requestURI, "the id is one path segment of the peer route, with no query")
+			default:
+				t.Fatal("the peer was not called")
+			}
+		})
+	}
 }

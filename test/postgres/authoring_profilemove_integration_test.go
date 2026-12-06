@@ -5,19 +5,29 @@ package postgres_test
 import (
 	"context"
 	"fmt"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
-	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
-	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
-	"github.com/google/uuid"
+	"net/http"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	authoringhttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -231,4 +241,316 @@ func TestProfileMoveKeepsTheEligibilityOfADeliverableTheVersionDoesNotName(t *te
 	closeTender(t, e.tender)
 	_, _, err = e.svc.MoveProfile(e.ctx, e.id, &write.Key{Value: "closed", Fingerprint: "m"}, e.tender, file, "zzz", "Bond.", 1)
 	assert.Equal(t, "TENDER_CLOSED", codeName(t, err), "a closed Tender takes no move")
+}
+
+// authoringProfileSteps counts the step actions of the profile-version route. It fails the nth read of the instance with
+// the engine being unavailable and runs beforeForce in the force-back call.
+type authoringProfileSteps struct {
+	portlc.StepActions
+	mu          sync.Mutex
+	forces      int
+	views       int
+	failView    int
+	beforeForce func()
+}
+
+func (s *authoringProfileSteps) ForceBack(ctx context.Context, caller identity.Identity, inst portlc.InstanceView, key string) error {
+	s.mu.Lock()
+	s.forces++
+	s.mu.Unlock()
+	if s.beforeForce != nil {
+		s.beforeForce()
+	}
+	return s.StepActions.ForceBack(ctx, caller, inst, key)
+}
+
+func (s *authoringProfileSteps) InstanceView(ctx context.Context, caller identity.Identity, instanceID uuid.UUID) (portlc.InstanceView, error) {
+	s.mu.Lock()
+	s.views++
+	fail := s.views == s.failView
+	s.mu.Unlock()
+	if fail {
+		return portlc.InstanceView{}, &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+	}
+	return s.StepActions.InstanceView(ctx, caller, instanceID)
+}
+
+func (s *authoringProfileSteps) counts() (forces, views int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.forces, s.views
+}
+
+// authoringProfileAPI is the real router over the Authoring service rebuilt on the environment's dependencies, changed by mutate.
+func authoringProfileAPI(t *testing.T, e *reviewEnv, mutate func(*svcauth.Deps)) *httpAPI {
+	t.Helper()
+	d := e.deps
+	if mutate != nil {
+		mutate(&d)
+	}
+	return newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Reads: e.reads, Authoring: svcauth.New(d)}))
+}
+
+func authoringProfilePath(tender, deliverable uuid.UUID) string {
+	return "/api/v1/tenders/" + tender.String() + "/deliverables/" + deliverable.String() + "/profile-version"
+}
+
+func authoringProfileBody(version string, recordVersion int64) map[string]any {
+	return map[string]any{"reason": "New skeleton.", "record_version": recordVersion, "profile_version": version}
+}
+
+func authoringProfileScalar[T any](t *testing.T, sql string, args ...any) T {
+	t.Helper()
+	var v T
+	require.NoError(t, admin(t).QueryRow(context.Background(), sql, args...).Scan(&v))
+	return v
+}
+
+// authoringProfileUnchanged is what a refused move leaves: the Deliverable's state and version, no key and no entry.
+type authoringProfileUnchanged struct {
+	state, version string
+	keys, entries  int
+	engine         string
+}
+
+func authoringProfileSnapshot(t *testing.T, e *reviewEnv) authoringProfileUnchanged {
+	t.Helper()
+	return authoringProfileUnchanged{
+		state:   authoringProfileScalar[string](t, `SELECT state::text FROM deliverable WHERE id = $1`, e.deliverable),
+		version: authoringProfileScalar[string](t, `SELECT profile_version FROM deliverable WHERE id = $1`, e.deliverable),
+		keys:    authoringProfileScalar[int](t, `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1`, e.id.TenantID),
+		entries: len(entryTypes(t, e.tender)),
+		engine:  e.engine.state(),
+	}
+}
+
+// authoringProfileGate is the Tender gate of the environment over a grant source of the test's own.
+func authoringProfileGate(t *testing.T, e *reviewEnv, grants *mocks.MockGrants) svclc.Gate {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	depts := mocks.NewMockSystemDepartments(gomock.NewController(t))
+	depts.EXPECT().Resolve(gomock.Any(), e.id.TenantID).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
+	store := pglc.NewStore(pool)
+	return svclc.NewGate(svclc.NewTenders(svclc.NewAccess(depts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), e.writes, openCrypto{}))
+}
+
+// authoringProfileReviewed is an In review Deliverable whose version v8 drops the review tier of its Scope Section, so
+// the move needs a force-back of the workflow, which lands at the prepare step.
+func authoringProfileReviewed(t *testing.T) *reviewEnv {
+	t.Helper()
+	e := newReviewEnv(t)
+	e.prepared(t)
+	e.pin(profileOf(t, "v8", func(s string) string {
+		return strings.Replace(s, scopeEntry, strings.Replace(scopeEntry, `["prepare","review"]`, `[]`, 1), 1)
+	}))
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	return e
+}
+
+func TestProfileMoveRoute_Refused_AnswersTheProblemAndChangesNothing(t *testing.T) {
+	type request struct {
+		caller      identity.Identity
+		tender      uuid.UUID
+		deliverable uuid.UUID
+	}
+	restricted := func(t *testing.T, e *reviewEnv, d *svcauth.Deps, level access.Level) {
+		asReplica(t, `UPDATE tender SET restricted = true WHERE id = '`+e.tender.String()+`'`)
+		grants := mocks.NewMockGrants(gomock.NewController(t))
+		grants.EXPECT().Check(gomock.Any(), e.id.TenantID, e.tender, e.id.UserID, true).Return(access.Grant{Level: level}, nil)
+		d.Tenders = authoringProfileGate(t, e, grants)
+	}
+	cases := []struct {
+		name    string
+		status  int
+		code    string
+		arrange func(t *testing.T, e *reviewEnv, d *svcauth.Deps) request
+	}{
+		{"a Tender Admin with a grant below edit on a restricted Tender", http.StatusForbidden, "GRANT_LEVEL_INSUFFICIENT",
+			func(t *testing.T, e *reviewEnv, d *svcauth.Deps) request {
+				restricted(t, e, d, access.LevelView)
+				return request{e.id, e.tender, e.deliverable}
+			}},
+		{"a Tender that does not exist", http.StatusNotFound, "TENDER_NOT_FOUND", func(t *testing.T, e *reviewEnv, _ *svcauth.Deps) request {
+			return request{e.id, uuid.New(), e.deliverable}
+		}},
+		{"a Tender of another tenant", http.StatusNotFound, "TENDER_NOT_FOUND", func(t *testing.T, e *reviewEnv, _ *svcauth.Deps) request {
+			other := newReviewEnv(t)
+			return request{e.id, other.tender, other.deliverable}
+		}},
+		{"a restricted Tender the caller holds no grant on", http.StatusNotFound, "TENDER_NOT_FOUND", func(t *testing.T, e *reviewEnv, d *svcauth.Deps) request {
+			restricted(t, e, d, access.LevelNone)
+			return request{e.id, e.tender, e.deliverable}
+		}},
+		{"a Deliverable id no Deliverable has", http.StatusNotFound, "DELIVERABLE_NOT_FOUND", func(t *testing.T, e *reviewEnv, _ *svcauth.Deps) request {
+			return request{e.id, e.tender, uuid.New()}
+		}},
+		{"a Deliverable of another Tender", http.StatusNotFound, "DELIVERABLE_NOT_FOUND", func(t *testing.T, e *reviewEnv, _ *svcauth.Deps) request {
+			other := uuid.New()
+			asReplica(t, `UPDATE deliverable SET tender_id = '`+other.String()+`' WHERE id = '`+e.deliverable.String()+`'`)
+			return request{e.id, e.tender, e.deliverable}
+		}},
+		{"a Deliverable of another tenant", http.StatusNotFound, "DELIVERABLE_NOT_FOUND", func(t *testing.T, e *reviewEnv, _ *svcauth.Deps) request {
+			return request{e.id, e.tender, newReviewEnv(t).deliverable}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newReviewEnv(t)
+			e.pin(profileOf(t, "v8", nil))
+			steps := &authoringProfileSteps{StepActions: e.engine}
+			d := e.deps
+			d.Steps = steps
+			recordVersion := e.recordVersion(t)
+			req := tc.arrange(t, e, &d)
+			before := authoringProfileSnapshot(t, e)
+			api := authoringProfileAPI(t, e, func(out *svcauth.Deps) { *out = d })
+
+			api.keyed(req.caller, http.MethodPut, authoringProfilePath(req.tender, req.deliverable), authoringProfileBody("v8", recordVersion)).
+				refused(t, tc.status, tc.code)
+
+			forces, _ := steps.counts()
+			assert.Zero(t, forces, "the engine's step is not moved")
+			assert.Equal(t, before, authoringProfileSnapshot(t, e), "no key is claimed and nothing is written")
+		})
+	}
+}
+
+func TestProfileMoveRoute_LongestReasonAndVersion_AreAccepted(t *testing.T) {
+	e := newReviewEnv(t)
+	version := strings.Repeat("w", 64)
+	e.pin(profileOf(t, version, nil))
+	body := authoringProfileBody(version, e.recordVersion(t))
+	body["reason"] = strings.Repeat("r", 500)
+
+	got := authoringProfileAPI(t, e, nil).keyed(e.id, http.MethodPut, authoringProfilePath(e.tender, e.deliverable), body).ok(t, http.StatusOK).JSON(t)
+
+	moved, _ := got["deliverable"].(map[string]any)
+	assert.Equal(t, version, moved["profile_version"], "64 characters pass the binding and reach the profile lookup")
+	assert.Contains(t, entryTypes(t, e.tender), "DeliverableProfileMoved", "500 characters of reason are sealed and recorded")
+}
+
+func TestProfileMoveRoute_SectionsMove_AnswersTheDeliverableAndEveryMove(t *testing.T) {
+	e := newReviewEnv(t)
+	e.pin(profileOf(t, "v8", func(s string) string { return strings.Replace(s, methodEntry, riskEntry, 1) }))
+	asReplica(t, `UPDATE deliverable SET contributing_department_ids = '{}' WHERE id = '`+e.deliverable.String()+`'`)
+	before := e.recordVersion(t)
+
+	got := authoringProfileAPI(t, e, nil).keyed(e.id, http.MethodPut, authoringProfilePath(e.tender, e.deliverable), authoringProfileBody("v8", before)).
+		ok(t, http.StatusOK).JSON(t)
+
+	moved, _ := got["deliverable"].(map[string]any)
+	require.NotNil(t, moved)
+	assert.Equal(t, e.deliverable.String(), moved["id"])
+	assert.Equal(t, "not_started", moved["state"])
+	assert.Equal(t, "v8", moved["profile_version"])
+	assert.Greater(t, moved["record_version"], float64(before), "the move bumps the record version")
+	assert.Equal(t, []any{}, moved["contributing_department_ids"], "no department contributes, and the list is an empty array, not null")
+	assert.NotContains(t, moved, "section_counts")
+	assert.NotContains(t, moved, "section_moves", "the moves sit beside the Deliverable")
+	list, _ := got["section_moves"].([]any)
+	require.Len(t, list, 3, "one move for each of the kept, the abandoned and the added Section")
+	actions := map[string]string{}
+	for _, raw := range list {
+		m, _ := raw.(map[string]any)
+		key, _ := m["entry_key"].(string)
+		actions[key], _ = m["action"].(string)
+		id, err := uuid.Parse(fmt.Sprint(m["section_id"]))
+		require.NoError(t, err)
+		assert.Equal(t, 1, authoringProfileScalar[int](t, `SELECT count(*) FROM section WHERE id = $1 AND deliverable_id = $2`, id, e.deliverable),
+			"every move names a Section of the Deliverable, the added one included")
+	}
+	assert.Equal(t, map[string]string{"scope": "kept", "method": "abandoned", "risk": "added"}, actions)
+}
+
+func TestProfileMoveRoute_EngineMovedButTheFollowUpReadFails_RetryAfterTheLeaseSkipsTheForceBack(t *testing.T) {
+	e := authoringProfileReviewed(t)
+	// The reads of the instance are the one before the move (1), the follow-up (2) and the retry's two (3, 4).
+	steps := &authoringProfileSteps{StepActions: e.engine, failView: 2}
+	api := authoringProfileAPI(t, e, func(d *svcauth.Deps) {
+		d.Steps = steps
+		d.Lease = time.Nanosecond
+	})
+	key := uuid.NewString()
+	path := authoringProfilePath(e.tender, e.deliverable)
+	body := authoringProfileBody("v8", e.recordVersion(t))
+
+	api.do(e.id, http.MethodPut, path, body, "Idempotency-Key", key).refused(t, http.StatusServiceUnavailable, "WORKFLOW_ENGINE_UNAVAILABLE")
+
+	forces, _ := steps.counts()
+	assert.Equal(t, 1, forces, "the engine's step has moved")
+	assert.Equal(t, "in_review", authoringProfileSnapshot(t, e).state, "no change to the Deliverable is committed")
+	assert.Equal(t, "v7", authoringProfileSnapshot(t, e).version)
+
+	got := api.do(e.id, http.MethodPut, path, body, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+
+	moved, _ := got["deliverable"].(map[string]any)
+	assert.Equal(t, "in_preparation", moved["state"])
+	assert.Equal(t, "v8", moved["profile_version"])
+	forces, views := steps.counts()
+	assert.Equal(t, 1, forces, "the retry takes the key over and does not force the step again (§10.3 rule 7)")
+	assert.Equal(t, 4, views, "every read of the instance was made")
+	assert.Contains(t, entryTypes(t, e.tender), "DeliverableProfileMoved")
+}
+
+func TestProfileMoveRoute_SameKeyWhileTheFirstHoldsTheLease_AnswersKeyInFlight(t *testing.T) {
+	e := authoringProfileReviewed(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	steps := &authoringProfileSteps{StepActions: e.engine, beforeForce: func() {
+		close(entered)
+		select {
+		case <-release:
+		case <-time.After(time.Minute):
+		}
+	}}
+	api := authoringProfileAPI(t, e, func(d *svcauth.Deps) {
+		d.Steps = steps
+		d.Lease = time.Hour
+	})
+	key := uuid.NewString()
+	path := authoringProfilePath(e.tender, e.deliverable)
+	body := authoringProfileBody("v8", e.recordVersion(t))
+	first := make(chan *apiResponse, 1)
+	go func() { first <- api.do(e.id, http.MethodPut, path, body, "Idempotency-Key", key) }()
+	t.Cleanup(func() {
+		free()
+		select {
+		case <-first:
+		case <-time.After(time.Minute):
+		}
+	})
+	select {
+	case <-entered:
+	case <-time.After(time.Minute):
+		require.Fail(t, "the first request never reached the engine")
+	}
+
+	api.do(e.id, http.MethodPut, path, body, "Idempotency-Key", key).refused(t, http.StatusConflict, "IDEMPOTENCY_KEY_IN_FLIGHT")
+
+	forces, _ := steps.counts()
+	assert.Equal(t, 1, forces, "the second request does not reach the engine's step")
+	free()
+	select {
+	case resp := <-first:
+		got := resp.ok(t, http.StatusOK).JSON(t)
+		moved, _ := got["deliverable"].(map[string]any)
+		assert.Equal(t, "v8", moved["profile_version"], "the first request finishes the move")
+	case <-time.After(time.Minute):
+		require.Fail(t, "the first request did not finish")
+	}
+}
+
+func TestProfileMoveRoute_ReplayOfACompletedKeyWhenTheDeliverableIsGone_AnswersDeliverableNotFound(t *testing.T) {
+	e := newReviewEnv(t)
+	e.pin(profileOf(t, "v8", nil))
+	api := authoringProfileAPI(t, e, nil)
+	key := uuid.NewString()
+	path := authoringProfilePath(e.tender, e.deliverable)
+	body := authoringProfileBody("v8", e.recordVersion(t))
+	api.do(e.id, http.MethodPut, path, body, "Idempotency-Key", key).ok(t, http.StatusOK)
+	asReplica(t, `DELETE FROM deliverable WHERE id = '`+e.deliverable.String()+`'`)
+
+	api.do(e.id, http.MethodPut, path, body, "Idempotency-Key", key).refused(t, http.StatusNotFound, "DELIVERABLE_NOT_FOUND")
 }
