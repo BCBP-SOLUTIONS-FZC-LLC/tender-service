@@ -6,21 +6,32 @@ import (
 	"context"
 	"fmt"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
+	authoringhttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
@@ -339,4 +350,829 @@ func TestAlignmentPassFailsOnAnyDependencyFailure(t *testing.T) {
 	d, err := e2.reads.Deliverable(e2.ctx, e2.id, e2.tender, e2.deliverable)
 	require.NoError(t, err)
 	assert.Equal(t, authoring.DeliverableInReview, d.State, "and leaves the Deliverable as it was")
+}
+
+// authoringForceSteps counts the step actions the force-back route makes and fails the nth read of the instance.
+type authoringForceSteps struct {
+	portlc.StepActions
+	mu       sync.Mutex
+	forces   int
+	views    int
+	failView int
+}
+
+func (s *authoringForceSteps) ForceBack(ctx context.Context, caller identity.Identity, inst portlc.InstanceView, key string) error {
+	s.mu.Lock()
+	s.forces++
+	s.mu.Unlock()
+	return s.StepActions.ForceBack(ctx, caller, inst, key)
+}
+
+func (s *authoringForceSteps) InstanceView(ctx context.Context, caller identity.Identity, instanceID uuid.UUID) (portlc.InstanceView, error) {
+	s.mu.Lock()
+	s.views++
+	fail := s.views == s.failView
+	s.mu.Unlock()
+	if fail {
+		return portlc.InstanceView{}, &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+	}
+	return s.StepActions.InstanceView(ctx, caller, instanceID)
+}
+
+func (s *authoringForceSteps) forceCalls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.forces
+}
+
+// authoringForceCrypto is an encryption peer that cannot be reached.
+type authoringForceCrypto struct{ port.Encrypter }
+
+func (authoringForceCrypto) Encrypt(context.Context, uuid.UUID, string, uuid.UUID, []byte) (string, error) {
+	return "", errcode.New(errcode.EncryptionUnavailable, "")
+}
+
+// authoringForceAPI is the real router over the Authoring service rebuilt on the environment's dependencies, changed by mutate.
+func authoringForceAPI(t *testing.T, e *reviewEnv, mutate func(*svcauth.Deps)) *httpAPI {
+	t.Helper()
+	d := e.deps
+	if mutate != nil {
+		mutate(&d)
+	}
+	return newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Reads: e.reads, Authoring: svcauth.New(d)}))
+}
+
+func authoringForcePath(e *reviewEnv, deliverable uuid.UUID) string {
+	return "/api/v1/tenders/" + e.tender.String() + "/deliverables/" + deliverable.String() + "/force-back"
+}
+
+func authoringForceExec(t *testing.T, sql string, args ...any) {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), sql, args...)
+	require.NoError(t, err)
+}
+
+func authoringForceCount(t *testing.T, sql string, args ...any) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), sql, args...).Scan(&n))
+	return n
+}
+
+func authoringForceRV(t *testing.T, e *reviewEnv) int64 {
+	t.Helper()
+	var rv int64
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT record_version FROM deliverable WHERE id = $1`, e.deliverable).Scan(&rv))
+	return rv
+}
+
+func authoringForceState(t *testing.T, e *reviewEnv) string {
+	t.Helper()
+	var s string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM deliverable WHERE id = $1`, e.deliverable).Scan(&s))
+	return s
+}
+
+func authoringForceKeys(t *testing.T, e *reviewEnv) int {
+	t.Helper()
+	return authoringForceCount(t, `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1`, e.id.TenantID)
+}
+
+func authoringForceBody(rv int64) map[string]any {
+	return map[string]any{"reason": "Scope was wrong.", "record_version": rv}
+}
+
+// authoringForceGate is the Tender gate of the environment over a grant source of the test's own.
+func authoringForceGate(t *testing.T, e *reviewEnv, grants *mocks.MockGrants) svclc.Gate {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	depts := mocks.NewMockSystemDepartments(gomock.NewController(t))
+	depts.EXPECT().Resolve(gomock.Any(), e.id.TenantID).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
+	store := pglc.NewStore(pool)
+	return svclc.NewGate(svclc.NewTenders(svclc.NewAccess(depts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), e.writes, openCrypto{}))
+}
+
+func TestForceBackRoute_ForceableState_LandsTheDeliverableAtPrepare(t *testing.T) {
+	cases := []struct {
+		name   string
+		build  func(t *testing.T) *reviewEnv
+		voided bool
+	}{
+		{"an in-review Deliverable", func(t *testing.T) *reviewEnv {
+			e := newReviewEnv(t)
+			e.prepared(t)
+			return e
+		}, false},
+		{"an awaiting-approval Deliverable", func(t *testing.T) *reviewEnv {
+			e, _ := awaitingApproval(t)
+			return e
+		}, false},
+		{"an approved Deliverable with a rendered artifact", func(t *testing.T) *reviewEnv {
+			e, d := awaitingApproval(t)
+			require.NoError(t, e.deps.Tx.RunInTx(e.ctx, func(ctx context.Context) error {
+				_, err := e.svc.Approved(ctx, e.approver, d)
+				return err
+			}))
+			require.Equal(t, "approved", authoringForceState(t, e))
+			require.Positive(t, authoringForceCount(t, `SELECT count(*) FROM artifact WHERE deliverable_id = $1 AND state = 'rendered'`, e.deliverable))
+			return e
+		}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := tc.build(t)
+			e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+			rv := authoringForceRV(t, e)
+
+			got := authoringForceAPI(t, e, nil).keyed(e.id, http.MethodPost, authoringForcePath(e, e.deliverable), authoringForceBody(rv)).
+				ok(t, http.StatusOK).JSON(t)
+
+			assert.Equal(t, "in_preparation", got["state"], "the prepare node is live (§7.3.12 step 4)")
+			assert.Greater(t, got["record_version"], float64(rv), "the move bumps the record version")
+			assert.NotContains(t, got, "section_counts")
+			moves, _ := got["section_moves"].([]any)
+			require.NotEmpty(t, moves, "a Section above tier 0 returns to Drafting (§7.3.12 step 6)")
+			for _, m := range moves {
+				assert.Equal(t, "drafting", m.(map[string]any)["to_state"])
+			}
+			assert.Equal(t, "in_preparation", authoringForceState(t, e))
+			assert.Contains(t, entryTypes(t, e.tender), "ReviewForced")
+			if tc.voided {
+				assert.Equal(t, true, got["artifact_voided"])
+				assert.Zero(t, authoringForceCount(t, `SELECT count(*) FROM artifact WHERE deliverable_id = $1 AND state = 'rendered'`, e.deliverable),
+					"the rendered artifact is voided (§7.3.12 step 7)")
+				assert.Positive(t, authoringForceCount(t, `SELECT count(*) FROM artifact WHERE deliverable_id = $1 AND state = 'voided'`, e.deliverable))
+			}
+		})
+	}
+}
+
+func TestForceBackRoute_NoSectionAboveTheStep_AnswersEmptyArraysNotNull(t *testing.T) {
+	e := newReviewEnv(t)
+	authoringForceExec(t, `UPDATE deliverable SET state = 'in_preparation', contributing_department_ids = '{}' WHERE id = $1`, e.deliverable)
+	authoringForceExec(t, `UPDATE deliverable SET state = 'in_review' WHERE id = $1`, e.deliverable)
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+
+	got := authoringForceAPI(t, e, nil).keyed(e.id, http.MethodPost, authoringForcePath(e, e.deliverable), authoringForceBody(authoringForceRV(t, e))).
+		ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, []any{}, got["section_moves"], "no Section sits above the step, so nothing moves")
+	assert.Equal(t, []any{}, got["contributing_department_ids"], "the Deliverable has no contributing department")
+	assert.Equal(t, "in_preparation", got["state"])
+}
+
+func TestForceBackRoute_Refused_AnswersTheProblemAndChangesNothing(t *testing.T) {
+	type request struct {
+		caller      identity.Identity
+		deliverable uuid.UUID
+	}
+	cases := []struct {
+		name    string
+		status  int
+		code    string
+		arrange func(t *testing.T, e *reviewEnv, d *svcauth.Deps) request
+	}{
+		{"a caller without the Tender Admin role", http.StatusForbidden, "ROLE_INSUFFICIENT", func(t *testing.T, e *reviewEnv, _ *svcauth.Deps) request {
+			return request{e.preparator, e.deliverable}
+		}},
+		{"a Tender Admin with a grant below edit on a restricted Tender", http.StatusForbidden, "GRANT_LEVEL_INSUFFICIENT", func(t *testing.T, e *reviewEnv, d *svcauth.Deps) request {
+			authoringForceExec(t, `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+			grants := mocks.NewMockGrants(gomock.NewController(t))
+			grants.EXPECT().Check(gomock.Any(), e.id.TenantID, e.tender, e.id.UserID, true).Return(access.Grant{Level: access.LevelView}, nil)
+			d.Tenders = authoringForceGate(t, e, grants)
+			return request{e.id, e.deliverable}
+		}},
+		{"a closed Tender", http.StatusConflict, "TENDER_CLOSED", func(t *testing.T, e *reviewEnv, _ *svcauth.Deps) request {
+			authoringForceExec(t, `UPDATE tender SET state = 'withdrawn' WHERE id = $1`, e.tender)
+			return request{e.id, e.deliverable}
+		}},
+		{"a closed Tender and an unknown Deliverable", http.StatusConflict, "TENDER_CLOSED", func(t *testing.T, e *reviewEnv, _ *svcauth.Deps) request {
+			authoringForceExec(t, `UPDATE tender SET state = 'withdrawn' WHERE id = $1`, e.tender)
+			return request{e.id, uuid.New()}
+		}},
+		{"a Tender on hold", http.StatusConflict, "TENDER_ON_HOLD", func(t *testing.T, e *reviewEnv, _ *svcauth.Deps) request {
+			authoringForceExec(t, `UPDATE tender SET state = 'on_hold' WHERE id = $1`, e.tender)
+			return request{e.id, e.deliverable}
+		}},
+		{"an In preparation Deliverable", http.StatusConflict, "DELIVERABLE_STATE_CONFLICT", func(t *testing.T, e *reviewEnv, _ *svcauth.Deps) request {
+			authoringForceExec(t, `UPDATE deliverable SET state = 'in_preparation' WHERE id = $1`, e.deliverable)
+			return request{e.id, e.deliverable}
+		}},
+		{"an abandoned Deliverable", http.StatusConflict, "DELIVERABLE_STATE_CONFLICT", func(t *testing.T, e *reviewEnv, _ *svcauth.Deps) request {
+			authoringForceExec(t, `UPDATE deliverable SET state = 'abandoned' WHERE id = $1`, e.deliverable)
+			return request{e.id, e.deliverable}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newReviewEnv(t)
+			e.prepared(t)
+			e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+			steps := &authoringForceSteps{StepActions: e.engine}
+			d := e.deps
+			d.Steps = steps
+			req := tc.arrange(t, e, &d)
+			stateBefore, keysBefore, engineBefore, entriesBefore := authoringForceState(t, e), authoringForceKeys(t, e), e.engine.state(), len(entryTypes(t, e.tender))
+			api := authoringForceAPI(t, e, func(out *svcauth.Deps) { *out = d })
+
+			api.keyed(req.caller, http.MethodPost, authoringForcePath(e, req.deliverable), authoringForceBody(authoringForceRV(t, e))).refused(t, tc.status, tc.code)
+
+			assert.Zero(t, steps.forceCalls(), "the engine's step is not moved")
+			assert.Equal(t, engineBefore, e.engine.state())
+			assert.Equal(t, keysBefore, authoringForceKeys(t, e), "no key is claimed")
+			assert.Equal(t, stateBefore, authoringForceState(t, e))
+			assert.Len(t, entryTypes(t, e.tender), entriesBefore, "no evidence entry is written")
+		})
+	}
+}
+
+func TestForceBackRoute_EngineMovedButTheFollowUpReadFails_RetryAfterTheLeaseFinishesWithoutForcingAgain(t *testing.T) {
+	e := newReviewEnv(t)
+	e.prepared(t)
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	// The reads of the instance are the one before the move (1), the follow-up (2) and the retry's two (3, 4).
+	steps := &authoringForceSteps{StepActions: e.engine, failView: 2}
+	api := authoringForceAPI(t, e, func(d *svcauth.Deps) {
+		d.Steps = steps
+		d.Lease = time.Nanosecond
+	})
+	key := uuid.NewString()
+	body := authoringForceBody(authoringForceRV(t, e))
+
+	api.do(e.id, http.MethodPost, authoringForcePath(e, e.deliverable), body, "Idempotency-Key", key).
+		refused(t, http.StatusServiceUnavailable, "WORKFLOW_ENGINE_UNAVAILABLE")
+	assert.Equal(t, 1, steps.forceCalls(), "the engine's step has moved")
+	assert.Equal(t, "in_review", authoringForceState(t, e), "no change to the Deliverable is committed")
+	assert.NotContains(t, entryTypes(t, e.tender), "ReviewForced")
+
+	got := api.do(e.id, http.MethodPost, authoringForcePath(e, e.deliverable), body, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "in_preparation", got["state"])
+	assert.Equal(t, 1, steps.forceCalls(), "the retry takes the key over and does not force the step again (§10.3 rule 7)")
+	assert.Equal(t, 4, steps.views, "every read of the instance was made")
+}
+
+func TestForceBackRoute_LiveStepDoesNotAlign_AnswersMisalignedAndRecordsTheFailure(t *testing.T) {
+	cases := []struct {
+		name string
+		live string
+	}{
+		{"a live step at no node of the Deliverable", "Eng/Elsewhere"},
+		{"a landing the Deliverable's state does not allow", "Eng/Review"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newReviewEnv(t)
+			e.prepared(t)
+			e.engine.afterForce = []portlc.Step{e.step(tc.live, e.reviewer.UserID)}
+			steps := &authoringForceSteps{StepActions: e.engine}
+			api := authoringForceAPI(t, e, func(d *svcauth.Deps) { d.Steps = steps })
+
+			api.keyed(e.id, http.MethodPost, authoringForcePath(e, e.deliverable), authoringForceBody(authoringForceRV(t, e))).
+				refused(t, http.StatusConflict, "DELIVERABLE_STEP_MISALIGNED")
+
+			assert.Equal(t, 1, steps.forceCalls(), "the engine's step has already moved")
+			assert.Equal(t, "in_review", authoringForceState(t, e), "the Deliverable is left as it was")
+			assert.Equal(t, 1, authoringForceCount(t, `SELECT count(*) FROM terminal_failure WHERE tenant_id = $1 AND operation = 'force_back_unaligned'
+				AND subject_id = $2 AND error_code = 'DELIVERABLE_STEP_MISALIGNED'`, e.id.TenantID, e.deliverable), "a terminal failure is recorded (§7.3.12 step 4)")
+		})
+	}
+}
+
+func TestForceBackRoute_RepeatOfARefusedKey_AnswersTheSameRefusalWithoutForcingAgain(t *testing.T) {
+	e := newReviewEnv(t)
+	e.prepared(t)
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Elsewhere", e.preparator.UserID)}
+	steps := &authoringForceSteps{StepActions: e.engine}
+	api := authoringForceAPI(t, e, func(d *svcauth.Deps) { d.Steps = steps })
+	key := uuid.NewString()
+	body := authoringForceBody(authoringForceRV(t, e))
+
+	first := api.do(e.id, http.MethodPost, authoringForcePath(e, e.deliverable), body, "Idempotency-Key", key)
+	first.refused(t, http.StatusConflict, "DELIVERABLE_STEP_MISALIGNED")
+	again := api.do(e.id, http.MethodPost, authoringForcePath(e, e.deliverable), body, "Idempotency-Key", key)
+
+	again.refused(t, http.StatusConflict, "DELIVERABLE_STEP_MISALIGNED")
+	assert.Equal(t, 1, steps.forceCalls(), "the stored refusal answers the repeat (§10.3 rule 8)")
+	assert.Equal(t, 1, authoringForceCount(t, `SELECT count(*) FROM terminal_failure WHERE tenant_id = $1 AND operation = 'force_back_unaligned'`, e.id.TenantID),
+		"the repeat records no second failure")
+}
+
+func TestForceBackRoute_EncryptionPeerFailsSealingTheReason_AnswersUnavailableBeforeAnythingMoves(t *testing.T) {
+	e := newReviewEnv(t)
+	e.prepared(t)
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	steps := &authoringForceSteps{StepActions: e.engine}
+	api := authoringForceAPI(t, e, func(d *svcauth.Deps) {
+		d.Steps = steps
+		d.Crypto = authoringForceCrypto{Encrypter: d.Crypto}
+	})
+	keysBefore, engineBefore := authoringForceKeys(t, e), e.engine.state()
+
+	api.keyed(e.id, http.MethodPost, authoringForcePath(e, e.deliverable), authoringForceBody(authoringForceRV(t, e))).
+		refused(t, http.StatusServiceUnavailable, "ENCRYPTION_UNAVAILABLE")
+
+	assert.Zero(t, steps.forceCalls(), "the engine's step is not moved")
+	assert.Equal(t, engineBefore, e.engine.state())
+	assert.Equal(t, keysBefore, authoringForceKeys(t, e), "the failure comes before the key is claimed")
+	assert.Equal(t, "in_review", authoringForceState(t, e))
+}
+
+func TestForceBackRoute_DatabaseFailsInTheEffect_Answers500AndRollsEveryWriteBack(t *testing.T) {
+	e := newReviewEnv(t)
+	e.prepared(t)
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	f := newArmedFaults(t)
+	api := authoringForceAPI(t, e, func(d *svcauth.Deps) { *d = faultyAuthoringDeps(f, *d) })
+	rv := authoringForceRV(t, e)
+	effect := []string{"Tenders.Lock", "Store.LockDeliverable", "Store.LockSections", "Store.MoveSection", "Artifacts.Void", "Store.MoveDeliverable",
+		"Evidence.Append", "Outbox.Enqueue"}
+	before := tenantRows(t, e.id.TenantID)
+
+	var failed []string
+	for call := 1; ; call++ {
+		require.LessOrEqual(t, call, 100, "the request made more than 100 dependency calls")
+		f.arm(call)
+		resp := api.keyed(e.id, http.MethodPost, authoringForcePath(e, e.deliverable), authoringForceBody(rv))
+		name, fired := f.result()
+		f.arm(0)
+		if !fired {
+			resp.ok(t, http.StatusOK)
+			break
+		}
+		if !slices.Contains(effect, name) {
+			continue
+		}
+		failed = append(failed, name)
+		resp.refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+		after := tenantRows(t, e.id.TenantID)
+		for table, digest := range before {
+			assert.Equal(t, digest, after[table], "a failed %s leaves nothing written to %s", name, table)
+		}
+	}
+	for _, name := range effect {
+		assert.Contains(t, failed, name, "the effect calls %s", name)
+	}
+}
+
+// authoringReopenSteps counts the step actions of the reopen route, can fail the force-back with forceErr and the
+// nth read of the instance.
+type authoringReopenSteps struct {
+	portlc.StepActions
+	mu       sync.Mutex
+	forces   int
+	views    int
+	failView int
+	forceErr error
+}
+
+func (s *authoringReopenSteps) ForceBack(ctx context.Context, caller identity.Identity, inst portlc.InstanceView, key string) error {
+	s.mu.Lock()
+	s.forces++
+	err := s.forceErr
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return s.StepActions.ForceBack(ctx, caller, inst, key)
+}
+
+func (s *authoringReopenSteps) InstanceView(ctx context.Context, caller identity.Identity, instanceID uuid.UUID) (portlc.InstanceView, error) {
+	s.mu.Lock()
+	s.views++
+	fail := s.views == s.failView
+	s.mu.Unlock()
+	if fail {
+		return portlc.InstanceView{}, &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+	}
+	return s.StepActions.InstanceView(ctx, caller, instanceID)
+}
+
+func (s *authoringReopenSteps) counts() (forces, views int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.forces, s.views
+}
+
+// authoringReopenEvidence fails the first append after fail is set.
+type authoringReopenEvidence struct {
+	port.EvidenceLog
+	mu     sync.Mutex
+	fail   bool
+	failed int
+}
+
+func (l *authoringReopenEvidence) Append(ctx context.Context, d evidence.Draft) (evidence.Entry, error) {
+	l.mu.Lock()
+	fail := l.fail
+	if fail {
+		l.fail = false
+		l.failed++
+	}
+	l.mu.Unlock()
+	if fail {
+		return evidence.Entry{}, fmt.Errorf("injected evidence failure")
+	}
+	return l.EvidenceLog.Append(ctx, d)
+}
+
+// authoringReopenOutbox fails every enqueue.
+type authoringReopenOutbox struct{ port.Outbox }
+
+func (authoringReopenOutbox) Enqueue(context.Context, ...port.Event) error {
+	return fmt.Errorf("injected outbox failure")
+}
+
+// authoringReopenStore runs beforeLock just before the Deliverable's row lock is taken.
+type authoringReopenStore struct {
+	portauth.Store
+	beforeLock func()
+}
+
+func (s authoringReopenStore) LockDeliverable(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID) (authoring.Deliverable, error) {
+	s.beforeLock()
+	return s.Store.LockDeliverable(ctx, tenantID, tenderID, deliverableID)
+}
+
+// authoringReopenEnv is an environment whose Deliverable is in the state, with the engine ready to hold the prepare
+// step after a force-back.
+func authoringReopenEnv(t *testing.T, state string) *reviewEnv {
+	t.Helper()
+	var e *reviewEnv
+	if state == "awaiting_approval" {
+		e, _ = awaitingApproval(t)
+	} else {
+		e = newReviewEnv(t)
+		scope, version := e.prepared(t)
+		switch state {
+		case "approved":
+			_, _, err := e.outcome(e.reviewer, "approve", scope, version, authoring.TierReview, true)
+			require.NoError(t, err)
+		case "in_review":
+		default:
+			authoringForceExec(t, `UPDATE deliverable SET state = $2::deliverable_state WHERE id = $1`, e.deliverable, state)
+		}
+	}
+	require.Equal(t, state, authoringForceState(t, e))
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	return e
+}
+
+func authoringReopenPath(tender, deliverable uuid.UUID) string {
+	return "/api/v1/tenders/" + tender.String() + "/deliverables/" + deliverable.String() + "/reopen"
+}
+
+// authoringReopenChanged counts the TenderDeliverableChanged events the Tender has queued.
+func authoringReopenChanged(t *testing.T, e *reviewEnv) int {
+	t.Helper()
+	n := 0
+	for _, typ := range outboxTypes(t, e.tender.String()) {
+		if typ == authoring.EventDeliverableChanged {
+			n++
+		}
+	}
+	return n
+}
+
+func TestReopenRoute_ApprovedDeliverable_LandsAtPrepareAndEnqueuesOneChangedEvent(t *testing.T) {
+	e := authoringReopenEnv(t, "approved")
+	rv := authoringForceRV(t, e)
+	eventsBefore := authoringReopenChanged(t, e)
+
+	got := authoringForceAPI(t, e, nil).keyed(e.id, http.MethodPost, authoringReopenPath(e.tender, e.deliverable), authoringForceBody(rv)).
+		ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, "in_preparation", got["state"], "the prepare node is live (§7.3.12 step 4)")
+	assert.Equal(t, "in_preparation", authoringForceState(t, e))
+	assert.Equal(t, eventsBefore+1, authoringReopenChanged(t, e), "one TenderDeliverableChanged event is queued by the move")
+	assert.Contains(t, entryTypes(t, e.tender), "ReviewForced")
+}
+
+func TestReopenRoute_EventCannotBeQueued_RollsTheMoveBack(t *testing.T) {
+	e := authoringReopenEnv(t, "approved")
+	rv := authoringForceRV(t, e)
+	eventsBefore, entriesBefore := authoringReopenChanged(t, e), len(entryTypes(t, e.tender))
+	before := tenantRows(t, e.id.TenantID)
+	api := authoringForceAPI(t, e, func(d *svcauth.Deps) { d.Outbox = authoringReopenOutbox{Outbox: d.Outbox} })
+
+	api.keyed(e.id, http.MethodPost, authoringReopenPath(e.tender, e.deliverable), authoringForceBody(rv)).
+		refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+
+	assert.Equal(t, "approved", authoringForceState(t, e), "the state move commits with its event or not at all")
+	assert.Equal(t, eventsBefore, authoringReopenChanged(t, e))
+	assert.Len(t, entryTypes(t, e.tender), entriesBefore)
+	after := tenantRows(t, e.id.TenantID)
+	for table, digest := range before {
+		assert.Equal(t, digest, after[table], "nothing is left written to %s", table)
+	}
+}
+
+func TestReopenRoute_Refused_AnswersTheProblemAndChangesNothing(t *testing.T) {
+	type request struct {
+		caller      identity.Identity
+		tender      uuid.UUID
+		deliverable uuid.UUID
+	}
+	cases := []struct {
+		name    string
+		state   string
+		status  int
+		code    string
+		arrange func(t *testing.T, e *reviewEnv, d *svcauth.Deps) request
+	}{
+		{name: "a caller without the Tender Admin role", status: http.StatusForbidden, code: "ROLE_INSUFFICIENT",
+			arrange: func(t *testing.T, e *reviewEnv, _ *svcauth.Deps) request {
+				return request{e.preparator, e.tender, e.deliverable}
+			}},
+		{name: "a Tender that does not exist", status: http.StatusNotFound, code: "TENDER_NOT_FOUND",
+			arrange: func(t *testing.T, e *reviewEnv, _ *svcauth.Deps) request {
+				return request{e.id, uuid.New(), e.deliverable}
+			}},
+		{name: "a Tender Admin with a grant below edit on a restricted Tender", status: http.StatusForbidden, code: "GRANT_LEVEL_INSUFFICIENT",
+			arrange: func(t *testing.T, e *reviewEnv, d *svcauth.Deps) request {
+				authoringForceExec(t, `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+				grants := mocks.NewMockGrants(gomock.NewController(t))
+				grants.EXPECT().Check(gomock.Any(), e.id.TenantID, e.tender, e.id.UserID, true).Return(access.Grant{Level: access.LevelView}, nil)
+				d.Tenders = authoringForceGate(t, e, grants)
+				return request{e.id, e.tender, e.deliverable}
+			}},
+		{name: "a Deliverable id no Deliverable has", status: http.StatusNotFound, code: "DELIVERABLE_NOT_FOUND",
+			arrange: func(t *testing.T, e *reviewEnv, _ *svcauth.Deps) request { return request{e.id, e.tender, uuid.New()} }},
+		{name: "a Deliverable of another Tender", status: http.StatusNotFound, code: "DELIVERABLE_NOT_FOUND",
+			arrange: func(t *testing.T, e *reviewEnv, _ *svcauth.Deps) request {
+				return request{e.id, e.tender, newReviewEnv(t).deliverable}
+			}},
+		{name: "a closed Tender", status: http.StatusConflict, code: "TENDER_CLOSED",
+			arrange: func(t *testing.T, e *reviewEnv, _ *svcauth.Deps) request {
+				authoringForceExec(t, `UPDATE tender SET state = 'withdrawn' WHERE id = $1`, e.tender)
+				return request{e.id, e.tender, e.deliverable}
+			}},
+		{name: "a Tender on hold", status: http.StatusConflict, code: "TENDER_ON_HOLD",
+			arrange: func(t *testing.T, e *reviewEnv, _ *svcauth.Deps) request {
+				authoringForceExec(t, `UPDATE tender SET state = 'on_hold' WHERE id = $1`, e.tender)
+				return request{e.id, e.tender, e.deliverable}
+			}},
+		{name: "an In preparation Deliverable", state: "in_preparation", status: http.StatusConflict, code: "DELIVERABLE_STATE_CONFLICT"},
+		{name: "an In review Deliverable", state: "in_review", status: http.StatusConflict, code: "DELIVERABLE_STATE_CONFLICT"},
+		{name: "an Awaiting approval Deliverable", state: "awaiting_approval", status: http.StatusConflict, code: "DELIVERABLE_STATE_CONFLICT"},
+		{name: "an abandoned Deliverable", state: "abandoned", status: http.StatusConflict, code: "DELIVERABLE_STATE_CONFLICT"},
+		{name: "a Stage with no workflow instance", status: http.StatusConflict, code: "WORKFLOW_STEP_CONFLICT",
+			arrange: func(t *testing.T, e *reviewEnv, _ *svcauth.Deps) request {
+				asReplica(t, "UPDATE stage SET workflow_instance_id = NULL, engine_applied = NULL WHERE id = '"+e.stage.String()+"'")
+				return request{e.id, e.tender, e.deliverable}
+			}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			state := tc.state
+			if state == "" {
+				state = "approved"
+			}
+			e := authoringReopenEnv(t, state)
+			steps := &authoringReopenSteps{StepActions: e.engine}
+			d := e.deps
+			d.Steps = steps
+			req := request{e.id, e.tender, e.deliverable}
+			if tc.arrange != nil {
+				req = tc.arrange(t, e, &d)
+			}
+			engineBefore, keysBefore, entriesBefore, eventsBefore := e.engine.state(), authoringForceKeys(t, e), len(entryTypes(t, e.tender)), authoringReopenChanged(t, e)
+			api := authoringForceAPI(t, e, func(out *svcauth.Deps) { *out = d })
+
+			api.keyed(req.caller, http.MethodPost, authoringReopenPath(req.tender, req.deliverable), authoringForceBody(authoringForceRV(t, e))).
+				refused(t, tc.status, tc.code)
+
+			forces, _ := steps.counts()
+			assert.Zero(t, forces, "the engine's step is not moved")
+			assert.Equal(t, engineBefore, e.engine.state())
+			assert.Equal(t, keysBefore, authoringForceKeys(t, e), "no key is claimed")
+			assert.Equal(t, state, authoringForceState(t, e))
+			assert.Len(t, entryTypes(t, e.tender), entriesBefore, "no evidence entry is written")
+			assert.Equal(t, eventsBefore, authoringReopenChanged(t, e))
+		})
+	}
+}
+
+func TestReopenRoute_RecordVersion_ChecksOnlyANonZeroVersion(t *testing.T) {
+	cases := []struct {
+		name    string
+		version func(current int64) int64
+		status  int
+		code    string
+	}{
+		{"zero skips the stale-version check", func(int64) int64 { return 0 }, http.StatusOK, ""},
+		{"the current version passes", func(current int64) int64 { return current }, http.StatusOK, ""},
+		{"a stale non-zero version conflicts", func(current int64) int64 { return current + 1 }, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := authoringReopenEnv(t, "approved")
+			current := authoringForceRV(t, e)
+			require.NotZero(t, current)
+
+			resp := authoringForceAPI(t, e, nil).keyed(e.id, http.MethodPost, authoringReopenPath(e.tender, e.deliverable), authoringForceBody(tc.version(current)))
+
+			if tc.code == "" {
+				resp.ok(t, tc.status)
+				assert.Equal(t, "in_preparation", authoringForceState(t, e))
+				return
+			}
+			resp.refused(t, tc.status, tc.code)
+			assert.Contains(t, string(resp.Body), `"current_record_version":`+fmt.Sprint(current), "the problem names the current version")
+			assert.Equal(t, "approved", authoringForceState(t, e), "the Deliverable is left as it was")
+			assert.NotContains(t, entryTypes(t, e.tender), "ReviewForced")
+		})
+	}
+}
+
+func TestReopenRoute_AdminWithNoUserId_RecordsTheJobAsTheActor(t *testing.T) {
+	e := authoringReopenEnv(t, "approved")
+	caller := e.id
+	caller.UserID = uuid.Nil
+
+	authoringForceAPI(t, e, nil).keyed(caller, http.MethodPost, authoringReopenPath(e.tender, e.deliverable), authoringForceBody(authoringForceRV(t, e))).
+		ok(t, http.StatusOK)
+
+	var kind, sub string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT actor_kind::text, coalesce(actor_sub_at_time, '') FROM evidence_log
+		WHERE chain_key = $1 AND entry_type = 'ReviewForced'`, e.tender).Scan(&kind, &sub))
+	assert.Equal(t, "system", kind)
+	assert.True(t, strings.HasPrefix(sub, "tender-service/"), "the actor is the job built from the request id, got %q", sub)
+}
+
+func TestReopenRoute_EngineRefusesTheMove_AnswersReopenNotPossible(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{"an engine that cannot be reached", &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}},
+		{"an engine that refuses the step", fmt.Errorf("the step cannot move back")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := authoringReopenEnv(t, "approved")
+			steps := &authoringReopenSteps{StepActions: e.engine, forceErr: tc.err}
+			api := authoringForceAPI(t, e, func(d *svcauth.Deps) { d.Steps = steps })
+
+			api.keyed(e.id, http.MethodPost, authoringReopenPath(e.tender, e.deliverable), authoringForceBody(authoringForceRV(t, e))).
+				refused(t, http.StatusConflict, "REOPEN_NOT_POSSIBLE")
+
+			forces, _ := steps.counts()
+			assert.Equal(t, 1, forces)
+			assert.Equal(t, "approved", authoringForceState(t, e))
+			assert.NotContains(t, entryTypes(t, e.tender), "ReviewForced")
+		})
+	}
+}
+
+func TestReopenRoute_PrepareStepNotLiveAfterTheMove_AnswersReopenNotPossibleWithoutAFailureRecord(t *testing.T) {
+	cases := []struct {
+		name string
+		live string
+	}{
+		{"a live step at no node of the Deliverable", "Eng/Elsewhere"},
+		{"a live step at the review node", "Eng/Review"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := authoringReopenEnv(t, "approved")
+			e.engine.afterForce = []portlc.Step{e.step(tc.live, e.reviewer.UserID)}
+			steps := &authoringReopenSteps{StepActions: e.engine}
+			api := authoringForceAPI(t, e, func(d *svcauth.Deps) { d.Steps = steps })
+
+			api.keyed(e.id, http.MethodPost, authoringReopenPath(e.tender, e.deliverable), authoringForceBody(authoringForceRV(t, e))).
+				refused(t, http.StatusConflict, "REOPEN_NOT_POSSIBLE")
+
+			forces, _ := steps.counts()
+			assert.Equal(t, 1, forces, "the engine's step has already moved")
+			assert.Equal(t, "approved", authoringForceState(t, e), "the Deliverable is left as it was")
+			assert.Zero(t, authoringForceCount(t, `SELECT count(*) FROM terminal_failure WHERE tenant_id = $1`, e.id.TenantID), "no terminal failure is recorded")
+			assert.NotContains(t, entryTypes(t, e.tender), "ReviewForced")
+		})
+	}
+}
+
+func TestReopenRoute_DeliverableLeftApprovedBeforeTheLock_AnswersMisaligned(t *testing.T) {
+	e := authoringReopenEnv(t, "approved")
+	steps := &authoringReopenSteps{StepActions: e.engine}
+	moved := 0
+	api := authoringForceAPI(t, e, func(d *svcauth.Deps) {
+		d.Steps = steps
+		d.Store = authoringReopenStore{Store: d.Store, beforeLock: func() {
+			moved++
+			authoringForceExec(t, `UPDATE deliverable SET state = 'in_preparation' WHERE id = $1`, e.deliverable)
+		}}
+	})
+
+	api.keyed(e.id, http.MethodPost, authoringReopenPath(e.tender, e.deliverable), authoringForceBody(0)).
+		refused(t, http.StatusConflict, "DELIVERABLE_STEP_MISALIGNED")
+
+	assert.Equal(t, 1, moved, "the Deliverable changed between the first read and the lock")
+	assert.Equal(t, "in_preparation", authoringForceState(t, e), "the other writer's state stands")
+	assert.NotContains(t, entryTypes(t, e.tender), "ReviewForced")
+}
+
+func TestReopenRoute_RepeatOfAKey_AnswersTheFirstAnswerWithoutForcingAgain(t *testing.T) {
+	cases := []struct {
+		name   string
+		live   string
+		status int
+		code   string
+	}{
+		{"a success", "Eng/Prep", http.StatusOK, ""},
+		{"a stored refusal", "Eng/Elsewhere", http.StatusConflict, "REOPEN_NOT_POSSIBLE"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := authoringReopenEnv(t, "approved")
+			e.engine.afterForce = []portlc.Step{e.step(tc.live, e.preparator.UserID)}
+			steps := &authoringReopenSteps{StepActions: e.engine}
+			api := authoringForceAPI(t, e, func(d *svcauth.Deps) { d.Steps = steps })
+			key := uuid.NewString()
+			body := authoringForceBody(authoringForceRV(t, e))
+			path := authoringReopenPath(e.tender, e.deliverable)
+			eventsBefore := authoringReopenChanged(t, e)
+
+			first := api.do(e.id, http.MethodPost, path, body, "Idempotency-Key", key)
+			again := api.do(e.id, http.MethodPost, path, body, "Idempotency-Key", key)
+
+			if tc.code == "" {
+				first.ok(t, tc.status)
+				assert.Equal(t, "in_preparation", again.ok(t, tc.status).JSON(t)["state"])
+				assert.Equal(t, eventsBefore+1, authoringReopenChanged(t, e), "the repeat queues no second event")
+			} else {
+				first.refused(t, tc.status, tc.code)
+				again.refused(t, tc.status, tc.code)
+			}
+			forces, _ := steps.counts()
+			assert.Equal(t, 1, forces, "the stored answer is replayed (§10.3 rule 8)")
+		})
+	}
+}
+
+func TestReopenRoute_EffectFailsAfterTheEngineMoved_RetryWithTheKeySkipsTheForceBack(t *testing.T) {
+	e := authoringReopenEnv(t, "approved")
+	steps := &authoringReopenSteps{StepActions: e.engine}
+	log := &authoringReopenEvidence{EvidenceLog: e.deps.Evidence, fail: true}
+	api := authoringForceAPI(t, e, func(d *svcauth.Deps) {
+		d.Steps = steps
+		d.Evidence = log
+		d.Lease = time.Nanosecond
+	})
+	key := uuid.NewString()
+	body := authoringForceBody(authoringForceRV(t, e))
+	path := authoringReopenPath(e.tender, e.deliverable)
+
+	api.do(e.id, http.MethodPost, path, body, "Idempotency-Key", key).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+	forces, _ := steps.counts()
+	require.Equal(t, 1, forces, "the engine's step has moved")
+	require.Equal(t, 1, log.failed, "the effect failed at its evidence entry")
+	assert.Equal(t, "approved", authoringForceState(t, e), "no change to the Deliverable is committed")
+
+	got := api.do(e.id, http.MethodPost, path, body, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, "in_preparation", got["state"])
+	forces, views := steps.counts()
+	assert.Equal(t, 1, forces, "the retry takes the key over and does not force the step again (§10.3 rule 7)")
+	assert.Equal(t, 4, views, "each attempt reads the instance before and after")
+}
+
+func TestReopenRoute_InstanceReadFailsAfterTheMove_Answers503AndLeavesTheLeaseToExpire(t *testing.T) {
+	e := authoringReopenEnv(t, "approved")
+	steps := &authoringReopenSteps{StepActions: e.engine, failView: 2}
+	api := authoringForceAPI(t, e, func(d *svcauth.Deps) {
+		d.Steps = steps
+		d.Lease = time.Hour
+	})
+	key := uuid.NewString()
+	body := authoringForceBody(authoringForceRV(t, e))
+	path := authoringReopenPath(e.tender, e.deliverable)
+
+	api.do(e.id, http.MethodPost, path, body, "Idempotency-Key", key).refused(t, http.StatusServiceUnavailable, "WORKFLOW_ENGINE_UNAVAILABLE")
+
+	forces, _ := steps.counts()
+	assert.Equal(t, 1, forces, "the engine's step has moved")
+	assert.Equal(t, "approved", authoringForceState(t, e))
+	assert.NotContains(t, entryTypes(t, e.tender), "ReviewForced")
+	api.do(e.id, http.MethodPost, path, body, "Idempotency-Key", key).refused(t, http.StatusConflict, "IDEMPOTENCY_KEY_IN_FLIGHT")
+	forces, _ = steps.counts()
+	assert.Equal(t, 1, forces, "the key's lease is still held, so the repeat does not call the engine")
+}
+
+func TestReopenRoute_EncryptionPeerFailsSealingTheReason_AnswersUnavailableBeforeTheEngineMoves(t *testing.T) {
+	e := authoringReopenEnv(t, "approved")
+	steps := &authoringReopenSteps{StepActions: e.engine}
+	api := authoringForceAPI(t, e, func(d *svcauth.Deps) {
+		d.Steps = steps
+		d.Crypto = authoringForceCrypto{Encrypter: d.Crypto}
+	})
+	keysBefore, engineBefore := authoringForceKeys(t, e), e.engine.state()
+
+	api.keyed(e.id, http.MethodPost, authoringReopenPath(e.tender, e.deliverable), authoringForceBody(authoringForceRV(t, e))).
+		refused(t, http.StatusServiceUnavailable, "ENCRYPTION_UNAVAILABLE")
+
+	forces, _ := steps.counts()
+	assert.Zero(t, forces, "the engine's step is not moved")
+	assert.Equal(t, engineBefore, e.engine.state())
+	assert.Equal(t, keysBefore, authoringForceKeys(t, e), "the failure comes before the key is claimed")
+	assert.Equal(t, "approved", authoringForceState(t, e))
 }

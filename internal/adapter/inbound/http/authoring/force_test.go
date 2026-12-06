@@ -49,9 +49,20 @@ func TestForceRouteRefusals(t *testing.T) {
 		[]refusal{
 			invalid("an abandon with no reason", http.MethodPost, d+"/abandon", "", `{"record_version":1}`, "reason", jsonKey...),
 			invalid("a reopen with no record version", http.MethodPost, d+"/reopen", "", `{"reason":"x"}`, "record_version", jsonKey...),
+			invalid("a force-back with no reason and no record version", http.MethodPost, d+"/force-back", "", `{}`,
+				`"validationErrors":[{"field":"reason","message":"is required"},{"field":"record_version","message":"is required"}]`, jsonKey...),
 			invalid("a force-back with a reason that is too long", http.MethodPost, d+"/force-back", "",
 				`{"reason":"`+strings.Repeat("r", 501)+`","record_version":1}`, "reason", jsonKey...),
 			invalid("a profile move with no version", http.MethodPut, d+"/profile-version", "", `{"reason":"x","record_version":1}`, "profile_version", jsonKey...),
+			invalid("a profile move with no record version", http.MethodPut, d+"/profile-version", "", `{"reason":"x","profile_version":"v8"}`,
+				`"validationErrors":[{"field":"record_version","message":"is required"}]`, jsonKey...),
+			invalid("a profile move with a null record version", http.MethodPut, d+"/profile-version", "", `{"reason":"x","record_version":null,"profile_version":"v8"}`,
+				`"validationErrors":[{"field":"record_version","message":"is required"}]`, jsonKey...),
+			invalid("a profile move with nothing in the body", http.MethodPut, d+"/profile-version", "", `{}`,
+				`"validationErrors":[{"field":"reason","message":"is required"},{"field":"record_version","message":"is required"},{"field":"profile_version","message":"is required"}]`, jsonKey...),
+			invalid("a profile move with a reason that is too long", http.MethodPut, d+"/profile-version", "",
+				`{"reason":"`+strings.Repeat("r", 501)+`","record_version":1,"profile_version":"v8"}`,
+				`"validationErrors":[{"field":"reason","message":"is longer than 500 characters"}]`, jsonKey...),
 		},
 	))
 }

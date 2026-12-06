@@ -443,4 +443,35 @@ func TestAccept(t *testing.T) {
 	})
 }
 
+func TestLoad_TenderReadFails_AnswersTheCatalogueRefusalOrPassesTheStoreErrorThrough(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		storeErr error
+		wantCode *errcode.Code
+	}{
+		{"a Tender id the store does not hold for the tenant", lifecycle.ErrNotFound, &errcode.TenderNotFound},
+		{"a store failure that is not a not-found", assert.AnError, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			id, tid := admin(), uuid.New()
+			f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{}, tc.storeErr)
+
+			got, err := f.svc.load(context.Background(), id, tid, access.LevelView, false)
+
+			assert.Equal(t, lifecycle.Tender{}, got)
+			if tc.wantCode == nil {
+				assert.ErrorIs(t, err, tc.storeErr, "the failure is no catalogue code, so the route renders INTERNAL_ERROR")
+				_, catalogue := errcode.As(err)
+				assert.False(t, catalogue)
+				return
+			}
+			assert.Equal(t, *tc.wantCode, codeOf(t, err))
+		})
+	}
+}
+
 func ptr[T any](v T) *T { return &v }

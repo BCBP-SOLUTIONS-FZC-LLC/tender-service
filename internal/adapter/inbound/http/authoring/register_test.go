@@ -1,6 +1,7 @@
 package authoring
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -10,7 +11,47 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestRegisterCreate_InvalidFields_AnswersValidationFailedNamingEachField(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cases := []struct {
+		name   string
+		body   string
+		fields []string
+	}{
+		{"a question of 20,001 characters", `{"kind":"company_question","question":"` + strings.Repeat("q", 20001) + `"}`, []string{"question"}},
+		{"a kind, a question and a round that are all invalid", `{"kind":"vendor","question":"","round":0}`, []string{"kind", "question", "round"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(w)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body))
+			ctx.Request.Header.Set("Idempotency-Key", "k")
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			ctx.Params = gin.Params{{Key: "tender_id", Value: uuid.NewString()}}
+
+			(&registerHandlers{}).create(ctx)
+
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			var problem struct {
+				ErrorCode        string `json:"errorCode"`
+				ValidationErrors []struct {
+					Field string `json:"field"`
+				} `json:"validationErrors"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem))
+			assert.Equal(t, "VALIDATION_FAILED", problem.ErrorCode)
+			var got []string
+			for _, e := range problem.ValidationErrors {
+				got = append(got, e.Field)
+			}
+			assert.ElementsMatch(t, tc.fields, got)
+		})
+	}
+}
 
 func TestRegisterRequestValidation(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -81,6 +122,7 @@ func TestRegisterRouteRefusals(t *testing.T) {
 			invalid("a gap resolution without a key or a record version", http.MethodPost, gaps+"/{gap_id}/resolution", "", `{"action":"reopen"}`, "record_version"),
 			invalid("an acceptance without a key or a record version", http.MethodPost, item+"/acceptance", "", `{}`, "record_version"),
 			invalid("a response record without a key or a record version", http.MethodPost, item+"/response", "", `{"response":"R"}`, "record_version"),
+			invalid("an acceptance with a note of 4,001 characters", http.MethodPost, item+"/acceptance", "", `{"note":"`+strings.Repeat("n", 4001)+`","record_version":1}`, `"field":"note"`),
 			badCursor(gaps),
 			invalid("a gap list for a Section that is no id", http.MethodGet, gaps, "?section_id=x", "", "section_id"),
 			invalid("a gap list with an open flag that is no boolean", http.MethodGet, gaps, "?open_only=maybe", "", "open_only"),

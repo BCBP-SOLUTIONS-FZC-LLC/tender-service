@@ -711,3 +711,55 @@ func TestCancelAndReleaseRefusals(t *testing.T) {
 	_, err = e.svc.ReleaseOutline(e.ctx, e.reviewer, &write.Key{Value: "no-run", Fingerprint: "n"}, e.tender, e.deliverable, 1)
 	assert.Equal(t, "AUTOMATION_RUN_NOT_FOUND", codeName(t, err), "a Deliverable with no live run has no outline to release")
 }
+
+func TestCancelRunOfAnotherTenantIsNotFoundAndStaysLive(t *testing.T) {
+	mine := newAutomationEnv(t, nil)
+	theirs := newAutomationEnv(t, nil)
+	run, _, err := theirs.start(theirs.preparator, "theirs")
+	require.NoError(t, err)
+
+	_, err = mine.svc.CancelRun(mine.ctx, mine.id, &write.Key{Value: "cross-tenant", Fingerprint: "x"}, mine.tender, run.ID, run.RecordVersion)
+
+	assert.Equal(t, "AUTOMATION_RUN_NOT_FOUND", codeName(t, err), "the run read is scoped by tenant")
+	current, err := theirs.store.Run(theirs.ctx, theirs.id.TenantID, run.ID)
+	require.NoError(t, err)
+	assert.Nil(t, current.EndedAt, "the other tenant's run stays live")
+	assert.Zero(t, mine.gen.cancels+theirs.gen.cancels, "no cancel reaches the generation subsystem")
+}
+
+// authoringEndsFirst ends the run through another writer, committed on its own connection, just before the first end-run
+// update of the cancel, so that the update finds no live run.
+type authoringEndsFirst struct {
+	portauth.Store
+	t     *testing.T
+	ran   int
+	other string
+}
+
+func (s *authoringEndsFirst) EndRun(ctx context.Context, r authoring.Run, at time.Time, reason string) (authoring.Run, error) {
+	if s.ran == 0 {
+		s.ran++
+		_, err := admin(s.t).Exec(context.Background(), `UPDATE automation_run SET ended_at = now(), end_reason = $2 WHERE id = $1`, r.ID, s.other)
+		require.NoError(s.t, err)
+	}
+	return s.Store.EndRun(ctx, r, at, reason)
+}
+
+func TestCancelRunLosingTheEndRaceAnswersTheRunAsStoredWithoutAnEntry(t *testing.T) {
+	e := newAutomationEnv(t, nil)
+	run, _, err := e.start(e.preparator, "first")
+	require.NoError(t, err)
+	hook := &authoringEndsFirst{Store: e.store, t: t, other: authoring.EndCompleted}
+	e.deps.Store = hook
+	e.svc = svcauth.New(e.deps)
+	before := count(entryTypes(t, e.tender), "AutomationRunEnded")
+
+	got, err := e.svc.CancelRun(e.ctx, e.preparator, &write.Key{Value: "race", Fingerprint: "r"}, e.tender, run.ID, run.RecordVersion)
+
+	require.NoError(t, err)
+	require.Equal(t, 1, hook.ran, "the other writer ended the run before the cancel's update")
+	assert.Equal(t, authoring.RunEnded, got.State())
+	require.NotNil(t, got.EndReason)
+	assert.Equal(t, authoring.EndCompleted, *got.EndReason, "the answer is the run as stored now")
+	assert.Equal(t, before, count(entryTypes(t, e.tender), "AutomationRunEnded"), "the lost update appends no entry")
+}

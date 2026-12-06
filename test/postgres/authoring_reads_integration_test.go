@@ -9,6 +9,7 @@ import (
 	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	"io"
+	"net/http"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -18,10 +19,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	authoringhttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
@@ -477,6 +481,28 @@ func TestVersionTextReadFailsWithTheObjectStore(t *testing.T) {
 	assert.Equal(t, "OBJECT_STORE_UNAVAILABLE", codeName(t, err), "a body that fails mid-read is an object store failure")
 }
 
+func TestAuthoringWorkList_OtherTenantAwaitingTheSameInstanceAndDepartment_IsNotListed(t *testing.T) {
+	mine, theirs := newReadsEnv(t), newReadsEnv(t)
+	require.NotEqual(t, mine.id.TenantID, theirs.id.TenantID)
+	_, err := admin(t).Exec(context.Background(), `UPDATE deliverable SET state = 'in_preparation' WHERE id = ANY($1)`,
+		[]uuid.UUID{mine.deliverable, theirs.deliverable})
+	require.NoError(t, err)
+	caller := identity.Identity{TenantID: mine.id.TenantID, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{engDept: identity.LevelPreparator}}
+
+	mine.engine.steps = []portlc.Step{{ID: uuid.New(), InstanceID: theirs.instance, NodeKey: "Eng/Prep", Status: "READY", Holders: []uuid.UUID{caller.UserID}}}
+	page, err := mine.reads.WorkItems(mine.ctx, caller, 0, uuid.Nil, 50)
+	require.NoError(t, err)
+	assert.Equal(t, svcauth.WorkSourceEngine, page.Source)
+	assert.Empty(t, page.Items, "a step on another tenant's instance finds none of that tenant's Deliverables")
+
+	mine.engine.down = true
+	page, err = mine.reads.WorkItems(mine.ctx, caller, 0, uuid.Nil, 50)
+	require.NoError(t, err)
+	assert.Equal(t, svcauth.WorkSourceDepartment, page.Source)
+	require.Len(t, page.Items, 1, "both tenants have a Deliverable awaiting the same department; only the caller's tenant's is listed")
+	assert.Equal(t, mine.deliverable, page.Items[0].Deliverable.ID)
+}
+
 func TestWorkListFailuresPagingAndSteps(t *testing.T) {
 	e := newReadsEnv(t)
 	tenant := e.id.TenantID
@@ -589,4 +615,472 @@ func TestWorkListFailuresPagingAndSteps(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Empty(t, page.Items, "no grant, no restricted item")
+}
+
+func authoringSectionURL(tender, section uuid.UUID) string {
+	return "/api/v1/tenders/" + tender.String() + "/sections/" + section.String()
+}
+
+func authoringCaller(e *authHTTP) identity.Identity {
+	return identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+}
+
+// authoringNewSection adds an empty Section declaring the tiers to the Deliverable, so a case owns the Section it reads.
+func authoringNewSection(t *testing.T, e *authHTTP, tiers ...int16) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO section (id, tenant_id, deliverable_id, tender_id, position, title, tiers)
+		SELECT $1, tenant_id, id, tender_id, (SELECT coalesce(max(position), 0) + 1 FROM section WHERE deliverable_id = $2), 'Extra', $3
+		FROM deliverable WHERE id = $2`, id, e.deliverable, tiers)
+	require.NoError(t, err)
+	return id
+}
+
+// authoringVersion records a content version of the Section and makes it current, leaving the Section in the state at
+// the tier.
+func authoringVersion(t *testing.T, e *authHTTP, section, author uuid.UUID, kti *uuid.UUID, state string, tier int16) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	ctx := context.Background()
+	_, err := admin(t).Exec(ctx, `INSERT INTO content_version (id, tenant_id, section_id, version_no, object_key, content_hash,
+		author_subject_id, kti_version_id)
+		VALUES ($1, $2, $3, (SELECT coalesce(max(version_no), 0) + 1 FROM content_version WHERE section_id = $3), $4, 'h', $5, $6)`,
+		id, e.id.TenantID, section, "content/"+id.String(), author, kti)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(ctx, `UPDATE section SET state = 'drafting', tier_reached = 1, current_content_version_id = $2 WHERE id = $1`, section, id)
+	require.NoError(t, err)
+	if state != "drafting" {
+		_, err = admin(t).Exec(ctx, `UPDATE section SET state = $2, tier_reached = $3 WHERE id = $1`, section, state, tier)
+		require.NoError(t, err)
+	}
+	return id
+}
+
+// authoringCommentsAndGaps gives the Section open comments on its version, resolved ones, and open gaps.
+func authoringCommentsAndGaps(t *testing.T, e *authHTTP, section, version uuid.UUID, open, resolved, gaps int) {
+	t.Helper()
+	ctx := context.Background()
+	for i := range open + resolved {
+		id := uuid.New()
+		_, err := admin(t).Exec(ctx, `INSERT INTO comment (id, tenant_id, section_id, content_version_id, author_subject_id, protected)
+			VALUES ($1, $2, $3, $4, $5, 'p')`, id, e.id.TenantID, section, version, e.id.UserID)
+		require.NoError(t, err)
+		if i >= open {
+			_, err = admin(t).Exec(ctx, `UPDATE comment SET resolved_by_subject_id = $2, resolved_at = now() WHERE id = $1`, id, e.id.UserID)
+			require.NoError(t, err)
+		}
+	}
+	for range gaps {
+		_, err := admin(t).Exec(ctx, `INSERT INTO gap (id, tenant_id, tender_id, source, subject_key, section_id, protected)
+			VALUES ($1, $2, $3, 'required_fact', $4, $5, 'p')`, uuid.New(), e.id.TenantID, e.tender, uuid.NewString(), section)
+		require.NoError(t, err)
+	}
+}
+
+func authoringTwoPersonRule(t *testing.T, e *authHTTP, on bool) {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, two_person_rule) VALUES ($1, $2)
+		ON CONFLICT (tenant_id) DO UPDATE SET two_person_rule = EXCLUDED.two_person_rule`, e.id.TenantID, on)
+	require.NoError(t, err)
+}
+
+func TestSectionDetailRouteAnswersTheViewOfOneSection(t *testing.T) {
+	e := newAuthHTTP(t)
+	read := func(t *testing.T, caller identity.Identity, section uuid.UUID) map[string]any {
+		t.Helper()
+		return e.api.do(caller, http.MethodGet, authoringSectionURL(e.tender, section), nil).ok(t, http.StatusOK).JSON(t)
+	}
+	cases := []struct {
+		name string
+		run  func(t *testing.T, caller identity.Identity)
+	}{
+		{"no review outcomes answers an empty list", func(t *testing.T, caller identity.Identity) {
+			body := read(t, caller, authoringNewSection(t, e, 1, 2))
+			assert.Equal(t, []any{}, body["outcomes"])
+		}},
+		{"counts and draft are the Section's own", func(t *testing.T, caller identity.Identity) {
+			section, sibling := authoringNewSection(t, e, 1, 2), authoringNewSection(t, e, 1, 2)
+			authoringCommentsAndGaps(t, e, section, authoringVersion(t, e, section, caller.UserID, nil, "drafting", 1), 2, 1, 2)
+			authoringCommentsAndGaps(t, e, sibling, authoringVersion(t, e, sibling, caller.UserID, nil, "drafting", 1), 1, 0, 1)
+			_, err := admin(t).Exec(context.Background(), `INSERT INTO section_draft (tenant_id, section_id, saved_by_subject_id, protected)
+				VALUES ($1, $2, $3, 'p')`, e.id.TenantID, section, caller.UserID)
+			require.NoError(t, err)
+
+			body := read(t, caller, section)
+			assert.EqualValues(t, 2, body["open_comment_count"], "a resolved comment and the sibling's comments are not counted")
+			assert.EqualValues(t, 2, body["open_gap_count"])
+			assert.Equal(t, true, body["has_draft"])
+			other := read(t, caller, sibling)
+			assert.EqualValues(t, 1, other["open_comment_count"])
+			assert.EqualValues(t, 1, other["open_gap_count"])
+			assert.Equal(t, false, other["has_draft"])
+		}},
+		{"terms older than the latest key terms are superseded", func(t *testing.T, caller identity.Identity) {
+			older, newer := uuid.New(), uuid.New()
+			for i, id := range []uuid.UUID{older, newer} {
+				_, err := admin(t).Exec(context.Background(), `INSERT INTO kti_version (id, tenant_id, tender_id, version_no, profile_version, protected)
+					VALUES ($1, $2, $3, $4, '7', 'p')`, id, e.id.TenantID, e.tender, i+1)
+				require.NoError(t, err)
+			}
+			stale, fresh := authoringNewSection(t, e, 1, 2), authoringNewSection(t, e, 1, 2)
+			authoringVersion(t, e, stale, caller.UserID, &older, "drafting", 1)
+			authoringVersion(t, e, fresh, caller.UserID, &newer, "drafting", 1)
+
+			body := read(t, caller, stale)
+			assert.Equal(t, true, body["current_version"].(map[string]any)["superseded_terms"])
+			assert.Equal(t, newer.String(), body["latest_kti_version_id"])
+			body = read(t, caller, fresh)
+			assert.Equal(t, false, body["current_version"].(map[string]any)["superseded_terms"], "terms written against the latest key terms are current")
+			assert.Equal(t, newer.String(), body["latest_kti_version_id"])
+		}},
+		{"a caller who authored an earlier version is excluded from the next tier", func(t *testing.T, caller identity.Identity) {
+			authoringTwoPersonRule(t, e, true)
+			section := authoringNewSection(t, e, 1, 2)
+			authoringVersion(t, e, section, caller.UserID, nil, "drafting", 1)
+			body := read(t, caller, section)
+			assert.Equal(t, true, body["two_person_rule"])
+			assert.Equal(t, true, body["caller_excluded_by_two_person_rule"])
+		}},
+		{"a caller who acted at no earlier tier is not excluded", func(t *testing.T, caller identity.Identity) {
+			authoringTwoPersonRule(t, e, true)
+			section := authoringNewSection(t, e, 1, 2)
+			authoringVersion(t, e, section, uuid.New(), nil, "drafting", 1)
+			body := read(t, caller, section)
+			assert.Equal(t, true, body["two_person_rule"])
+			assert.Equal(t, false, body["caller_excluded_by_two_person_rule"])
+		}},
+		{"with the rule off nobody is excluded", func(t *testing.T, caller identity.Identity) {
+			authoringTwoPersonRule(t, e, false)
+			section := authoringNewSection(t, e, 1, 2)
+			authoringVersion(t, e, section, caller.UserID, nil, "drafting", 1)
+			body := read(t, caller, section)
+			assert.Equal(t, false, body["two_person_rule"])
+			assert.Equal(t, false, body["caller_excluded_by_two_person_rule"], "the author would be excluded with the rule on")
+		}},
+		{"with no tier left to reach nobody is excluded", func(t *testing.T, caller identity.Identity) {
+			authoringTwoPersonRule(t, e, true)
+			prepareOnly := authoringNewSection(t, e, 1)
+			authoringVersion(t, e, prepareOnly, caller.UserID, nil, "drafting", 1)
+			assert.Equal(t, false, read(t, caller, prepareOnly)["caller_excluded_by_two_person_rule"])
+			reached := authoringNewSection(t, e, 1, 2)
+			authoringVersion(t, e, reached, caller.UserID, nil, "in_review", 2)
+			assert.Equal(t, false, read(t, caller, reached)["caller_excluded_by_two_person_rule"])
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) { tc.run(t, authoringCaller(e)) })
+	}
+}
+
+func TestSectionDetailRouteRefusesATenderOrSectionTheCallerCannotSee(t *testing.T) {
+	e := newAuthHTTP(t)
+	foreign := newReadsEnv(t)
+	scope := e.section(t, "scope")
+	sibling := uuid.New()
+	require.NoError(t, insertTender(asTenant(e.id.TenantID), tenantPool(t, postgres.RoleApp), sibling, e.id.TenantID))
+
+	cases := []struct {
+		name            string
+		tender, section uuid.UUID
+		code            string
+	}{
+		{"an unknown Tender", uuid.New(), scope, "TENDER_NOT_FOUND"},
+		{"a Tender of another tenant", foreign.tender, scope, "TENDER_NOT_FOUND"},
+		{"an unknown Section", e.tender, uuid.New(), "SECTION_NOT_FOUND"},
+		{"a Section of another Tender of the tenant", sibling, scope, "SECTION_NOT_FOUND"},
+		{"a Section of another tenant", e.tender, foreign.section(t, "scope"), "SECTION_NOT_FOUND"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e.api.do(e.id, http.MethodGet, authoringSectionURL(tc.tender, tc.section), nil).refused(t, http.StatusNotFound, tc.code)
+		})
+	}
+}
+
+func TestSectionDetailRouteOnARestrictedTender(t *testing.T) {
+	e := newAuthHTTP(t)
+	scope := e.section(t, "scope")
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+
+	cases := []struct {
+		name   string
+		grant  access.Grant
+		peer   error
+		status int
+		code   string
+	}{
+		{"a caller with no grant", access.Grant{}, nil, http.StatusNotFound, "TENDER_NOT_FOUND"},
+		{"a caller with a view grant", access.Grant{Level: access.LevelView}, nil, http.StatusOK, ""},
+		{"the access peer unavailable", access.Grant{}, errcode.New(errcode.TenderAclUnavailable, ""), http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			grants := mocks.NewMockGrants(ctrl)
+			grants.EXPECT().Check(gomock.Any(), e.id.TenantID, e.tender, e.preparator.UserID, false).Return(tc.grant, tc.peer)
+			sys := mocks.NewMockSystemDepartments(ctrl)
+			sys.EXPECT().Resolve(gomock.Any(), e.id.TenantID).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
+			deps := e.readsEnv.deps
+			deps.Tenders = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(sys, grants, pglc.NewStore(tenantPool(t, postgres.RoleApp))), pglc.NewStore(tenantPool(t, postgres.RoleApp)),
+				nil, nil, nil, nil))
+			api := newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Reads: svcauth.NewReads(deps), Authoring: e.svc}))
+
+			got := api.do(e.preparator, http.MethodGet, authoringSectionURL(e.tender, scope), nil)
+			if tc.status != http.StatusOK {
+				got.refused(t, tc.status, tc.code)
+				return
+			}
+			assert.Equal(t, scope.String(), got.ok(t, http.StatusOK).JSON(t)["id"])
+		})
+	}
+}
+
+// authoringFailAt fails the nth call of the named dependency, by failing every call in turn until that one, and returns
+// what op answered then.
+func authoringFailAt(t *testing.T, f *armedFaults, target string, nth int, op func() *apiResponse) *apiResponse {
+	t.Helper()
+	seen := 0
+	for call := 1; call <= 50; call++ {
+		f.arm(call)
+		got := op()
+		name, fired := f.result()
+		f.arm(0)
+		require.True(t, fired, "%s is called %d times", target, nth)
+		if name == target {
+			seen++
+			if seen == nth {
+				return got
+			}
+		}
+	}
+	require.Fail(t, "the read made more than 50 dependency calls")
+	return nil
+}
+
+func TestSectionDetailRouteAnswersAServerErrorWhenAReadFails(t *testing.T) {
+	e := newAuthHTTP(t)
+	section := authoringNewSection(t, e, 1, 2)
+	cases := []struct {
+		name, target string
+		nth          int
+	}{
+		{"the Tender load", "Tenders.Load", 1},
+		{"the Section read", "Store.Section", 1},
+		{"the content versions", "Store.ContentVersionsByID", 1},
+		{"the comment counts", "Store.OpenCommentCounts", 1},
+		{"the gap counts", "Store.OpenGapCounts", 1},
+		{"the drafts", "Store.SectionsWithDraft", 1},
+		{"the latest key terms of the view", "Store.LatestKTI", 1},
+		{"the outcomes", "Store.Outcomes", 1},
+		{"the two-person rule", "Store.TwoPersonRule", 1},
+		{"the earlier actors", "Store.EarlierActors", 1},
+		{"the final latest key terms", "Store.LatestKTI", 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newArmedFaults(t)
+			api := newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Reads: svcauth.NewReads(faultyReadsDeps(f, e.readsEnv.deps)), Authoring: e.svc}))
+			got := authoringFailAt(t, f, tc.target, tc.nth, func() *apiResponse {
+				return api.do(e.id, http.MethodGet, authoringSectionURL(e.tender, section), nil)
+			})
+			got.refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+			assert.NotContains(t, string(got.Body), "injected dependency failure", "a failed read leaks no detail")
+		})
+	}
+}
+
+func authoringVersionURL(tender, section, version uuid.UUID) string {
+	return authoringSectionURL(tender, section) + "/versions/" + version.String()
+}
+
+// authoringTextVersion is authoringVersion plus the stored object a text version read opens.
+func authoringTextVersion(t *testing.T, e *authHTTP, section, author uuid.UUID, kti *uuid.UUID, state string, tier int16) uuid.UUID {
+	t.Helper()
+	id := authoringVersion(t, e, section, author, kti, state, tier)
+	cipher, err := openCrypto{}.Encrypt(context.Background(), e.id.TenantID, "content_version", id, []byte("Our method statement."))
+	require.NoError(t, err)
+	e.objects.put("content/"+id.String(), []byte(cipher))
+	return id
+}
+
+func authoringKeyTerms(t *testing.T, e *authHTTP, versionNos ...int) []uuid.UUID {
+	t.Helper()
+	var out []uuid.UUID
+	for _, no := range versionNos {
+		id := uuid.New()
+		_, err := admin(t).Exec(context.Background(), `INSERT INTO kti_version (id, tenant_id, tender_id, version_no, profile_version, protected)
+			VALUES ($1, $2, $3, $4, '7', 'p')`, id, e.id.TenantID, e.tender, no)
+		require.NoError(t, err)
+		out = append(out, id)
+	}
+	return out
+}
+
+func TestVersionRoute_VersionOfOneSection_AnswersItsFieldsAndPresentStates(t *testing.T) {
+	e := newAuthHTTP(t)
+	cases := []struct {
+		name string
+		run  func(t *testing.T, caller identity.Identity)
+	}{
+		{"no generation, key terms, comment or file link renders null keys and an empty cited list", func(t *testing.T, caller identity.Identity) {
+			section := authoringNewSection(t, e, 1, 2)
+			version := authoringTextVersion(t, e, section, caller.UserID, nil, "drafting", 1)
+
+			body := e.api.do(caller, http.MethodGet, authoringVersionURL(e.tender, section, version), nil).ok(t, http.StatusOK).JSON(t)
+			for _, key := range []string{"generation_id", "generation_section_version", "kti_version_id", "caused_by_comment_id", "file_name", "media_type",
+				"download_url", "expires_at"} {
+				assert.Contains(t, body, key)
+				assert.Nil(t, body[key], key)
+			}
+			assert.Equal(t, []any{}, body["cited_document_version_ids"], "an absent list is an empty array, not null")
+		}},
+		{"an older version answers the present states of the Section and the Deliverable", func(t *testing.T, caller identity.Identity) {
+			section := authoringNewSection(t, e, 1, 2)
+			older := authoringTextVersion(t, e, section, caller.UserID, nil, "drafting", 1)
+			current := authoringTextVersion(t, e, section, caller.UserID, nil, "in_review", 2)
+			_, err := admin(t).Exec(context.Background(), `UPDATE deliverable SET state = 'in_preparation' WHERE id = $1`, e.deliverable)
+			require.NoError(t, err)
+
+			for _, version := range []uuid.UUID{older, current} {
+				body := e.api.do(caller, http.MethodGet, authoringVersionURL(e.tender, section, version), nil).ok(t, http.StatusOK).JSON(t)
+				assert.Equal(t, version.String(), body["id"])
+				assert.Equal(t, "in_review", body["section_state"])
+				assert.Equal(t, "in_preparation", body["deliverable_state"])
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) { tc.run(t, authoringCaller(e)) })
+	}
+}
+
+func TestVersionRoute_TenderWithoutKeyTerms_VersionIsNotSuperseded(t *testing.T) {
+	e := newAuthHTTP(t)
+	caller := authoringCaller(e)
+	section := authoringNewSection(t, e, 1, 2)
+	version := authoringTextVersion(t, e, section, caller.UserID, nil, "drafting", 1)
+
+	body := e.api.do(caller, http.MethodGet, authoringVersionURL(e.tender, section, version), nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, false, body["superseded_terms"])
+}
+
+func TestVersionRoute_KeyTermsOfTheVersion_FlagSupersededTermsAgainstTheLatest(t *testing.T) {
+	e := newAuthHTTP(t)
+	caller := authoringCaller(e)
+	terms := authoringKeyTerms(t, e, 1, 2)
+	older, latest := terms[0], terms[1]
+	cases := []struct {
+		name       string
+		kti        *uuid.UUID
+		superseded bool
+	}{
+		{"older than the latest key terms", &older, true},
+		{"the latest key terms", &latest, false},
+		{"no key terms recorded on the version", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			section := authoringNewSection(t, e, 1, 2)
+			version := authoringTextVersion(t, e, section, caller.UserID, tc.kti, "drafting", 1)
+
+			body := e.api.do(caller, http.MethodGet, authoringVersionURL(e.tender, section, version), nil).ok(t, http.StatusOK).JSON(t)
+			assert.Equal(t, tc.superseded, body["superseded_terms"])
+		})
+	}
+}
+
+func TestVersionRoute_UnseenTenderSectionOrVersion_Returns404(t *testing.T) {
+	e := newAuthHTTP(t)
+	foreign := newReadsEnv(t)
+	caller := authoringCaller(e)
+	section := authoringNewSection(t, e, 1, 2)
+	version := authoringTextVersion(t, e, section, caller.UserID, nil, "drafting", 1)
+	sibling := uuid.New()
+	require.NoError(t, insertTender(asTenant(e.id.TenantID), tenantPool(t, postgres.RoleApp), sibling, e.id.TenantID))
+	foreignSection := foreign.section(t, "scope")
+	foreignVersion := foreign.version(t, foreignSection, nil)
+
+	cases := []struct {
+		name                     string
+		tender, section, version uuid.UUID
+		code                     string
+	}{
+		{"an unknown Tender", uuid.New(), section, version, "TENDER_NOT_FOUND"},
+		{"a Tender of another tenant", foreign.tender, section, version, "TENDER_NOT_FOUND"},
+		{"an unknown Section", e.tender, uuid.New(), version, "SECTION_NOT_FOUND"},
+		{"a Section of another Tender of the tenant", sibling, section, version, "SECTION_NOT_FOUND"},
+		{"a Section of another tenant", e.tender, foreignSection, foreignVersion, "SECTION_NOT_FOUND"},
+		{"a version of another tenant", e.tender, section, foreignVersion, "CONTENT_VERSION_NOT_FOUND"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e.api.do(caller, http.MethodGet, authoringVersionURL(tc.tender, tc.section, tc.version), nil).refused(t, http.StatusNotFound, tc.code)
+		})
+	}
+}
+
+func TestVersionRoute_RestrictedTender_AnswersByTheCallersGrant(t *testing.T) {
+	e := newAuthHTTP(t)
+	section := authoringNewSection(t, e, 1, 2)
+	version := authoringTextVersion(t, e, section, e.preparator.UserID, nil, "drafting", 1)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+
+	cases := []struct {
+		name   string
+		grant  access.Grant
+		peer   error
+		status int
+		code   string
+	}{
+		{"a caller with no grant", access.Grant{}, nil, http.StatusNotFound, "TENDER_NOT_FOUND"},
+		{"a caller with a view grant", access.Grant{Level: access.LevelView}, nil, http.StatusOK, ""},
+		{"the access peer unavailable", access.Grant{}, errcode.New(errcode.TenderAclUnavailable, ""), http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			grants := mocks.NewMockGrants(ctrl)
+			grants.EXPECT().Check(gomock.Any(), e.id.TenantID, e.tender, e.preparator.UserID, false).Return(tc.grant, tc.peer)
+			sys := mocks.NewMockSystemDepartments(ctrl)
+			sys.EXPECT().Resolve(gomock.Any(), e.id.TenantID).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
+			deps := e.readsEnv.deps
+			deps.Tenders = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(sys, grants, pglc.NewStore(tenantPool(t, postgres.RoleApp))), pglc.NewStore(tenantPool(t, postgres.RoleApp)),
+				nil, nil, nil, nil))
+			api := newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Reads: svcauth.NewReads(deps), Authoring: e.svc}))
+
+			got := api.do(e.preparator, http.MethodGet, authoringVersionURL(e.tender, section, version), nil)
+			if tc.status != http.StatusOK {
+				got.refused(t, tc.status, tc.code)
+				return
+			}
+			assert.Equal(t, version.String(), got.ok(t, http.StatusOK).JSON(t)["id"])
+		})
+	}
+}
+
+func TestVersionRoute_ReadFails_Returns500(t *testing.T) {
+	e := newAuthHTTP(t)
+	section := authoringNewSection(t, e, 1, 2)
+	version := authoringTextVersion(t, e, section, e.id.UserID, nil, "drafting", 1)
+	cases := []struct {
+		name, target string
+	}{
+		{"the Tender load", "Tenders.Load"},
+		{"the Section read", "Store.Section"},
+		{"the latest key terms read", "Store.LatestKTI"},
+		{"the version read", "Store.ContentVersion"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newArmedFaults(t)
+			api := newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Reads: svcauth.NewReads(faultyReadsDeps(f, e.readsEnv.deps)), Authoring: e.svc}))
+			got := authoringFailAt(t, f, tc.target, 1, func() *apiResponse {
+				return api.do(e.id, http.MethodGet, authoringVersionURL(e.tender, section, version), nil)
+			})
+			got.refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+			assert.NotContains(t, string(got.Body), "injected dependency failure", "a failed read leaks no detail")
+		})
+	}
 }

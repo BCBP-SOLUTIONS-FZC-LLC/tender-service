@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,7 +20,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
+	authoringhttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
@@ -27,6 +31,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
@@ -147,6 +152,67 @@ func TestDraftingPreferencesAreTheCallersOwn(t *testing.T) {
 	left, _, err := e.svc.Preferences(e.ctx, e.reviewer, nil, uuid.Nil, 10)
 	require.NoError(t, err)
 	assert.Empty(t, left, "MembershipRevoked deletes the user's preferences (§6.2.3.13)")
+}
+
+func TestDraftingPreferences_SameUserAndCapabilityInTwoTenants_KeepSeparateRows(t *testing.T) {
+	a := newReviewEnv(t)
+	b := newReviewEnv(t)
+	user := uuid.New()
+	inA := identity.Identity{TenantID: a.id.TenantID, UserID: user}
+	inB := identity.Identity{TenantID: b.id.TenantID, UserID: user}
+
+	pa, err := a.svc.SetPreference(a.ctx, inA, "offer_db", true)
+	require.NoError(t, err)
+	pb, err := b.svc.SetPreference(b.ctx, inB, "offer_db", false)
+	require.NoError(t, err)
+
+	assert.NotEqual(t, pa.ID, pb.ID)
+	assert.Equal(t, int64(1), pb.RecordVersion, "the second tenant's upsert inserted a row of its own")
+	rows, err := admin(t).Query(context.Background(), `SELECT tenant_id, automation FROM drafting_preference
+		WHERE user_id = $1 AND capability = 'offer_db'`, user)
+	require.NoError(t, err)
+	got := map[uuid.UUID]bool{}
+	for rows.Next() {
+		var tenant uuid.UUID
+		var automation bool
+		require.NoError(t, rows.Scan(&tenant, &automation))
+		got[tenant] = automation
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, map[uuid.UUID]bool{a.id.TenantID: true, b.id.TenantID: false}, got)
+	mineA, _, err := a.svc.Preferences(a.ctx, inA, nil, uuid.Nil, 10)
+	require.NoError(t, err)
+	require.Len(t, mineA, 1)
+	assert.True(t, mineA[0].Automation, "each tenant reads only its own row")
+}
+
+func TestDraftingPreferences_TwoConcurrentOppositeUpserts_BothSucceedAndOneRowRemains(t *testing.T) {
+	e := newReviewEnv(t)
+	start := make(chan struct{})
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i, automation := range []bool{true, false} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, errs[i] = e.svc.SetPreference(e.ctx, e.preparator, "offer_db", automation)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	require.NoError(t, errs[0])
+	require.NoError(t, errs[1])
+	var n int
+	var stored bool
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*), bool_and(automation) FROM drafting_preference
+		WHERE tenant_id = $1 AND user_id = $2 AND capability = 'offer_db'`, e.id.TenantID, e.preparator.UserID).Scan(&n, &stored))
+	assert.Equal(t, 1, n, "the unique key on tenant, user and capability leaves one row")
+	mine, _, err := e.svc.Preferences(e.ctx, e.preparator, nil, uuid.Nil, 10)
+	require.NoError(t, err)
+	require.Len(t, mine, 1)
+	assert.Equal(t, stored, mine[0].Automation, "the surviving row holds the value one of the two writers sent")
 }
 
 func TestAddendumQueueIsForTenderAdmins(t *testing.T) {
@@ -677,4 +743,210 @@ func TestMembershipRevokedLeavesRunRecipients(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []authoring.Recipient{{Kind: "user", ID: kept}, {Kind: "department", ID: revoked}}, r.Recipients,
 		"the user leaves the recipients of every live run (§6.2.1.32)")
+}
+
+func TestParticipationQuestionList_StateAndStageFilters_NarrowTheList(t *testing.T) {
+	e := newParticipationEnv(t)
+	tenant := e.id.TenantID
+	declined := e.question
+	_, _, err := e.answer(e.id, "authoring-filter-declined", false, declined.RecordVersion)
+	require.NoError(t, err)
+	openHere := e.clone(t, "authoring-open-here")
+	openElsewhere := e.clone(t, "authoring-open-elsewhere")
+	otherStage := insertStage(t, tenant, e.tender, "generic", false)
+	_, err = admin(t).Exec(context.Background(), `UPDATE participation_question SET stage_id = $2 WHERE id = $1`, openElsewhere.ID, otherStage)
+	require.NoError(t, err)
+
+	open, decl := authoring.QuestionOpen, authoring.QuestionDeclined
+	here := declined.StageID
+	cases := []struct {
+		name   string
+		filter portauth.QuestionFilter
+		want   []uuid.UUID
+	}{
+		{name: "no filter lists every question of the Tender", want: []uuid.UUID{declined.ID, openHere.ID, openElsewhere.ID}},
+		{name: "a state alone", filter: portauth.QuestionFilter{State: &open}, want: []uuid.UUID{openHere.ID, openElsewhere.ID}},
+		{name: "another state alone", filter: portauth.QuestionFilter{State: &decl}, want: []uuid.UUID{declined.ID}},
+		{name: "a Stage alone", filter: portauth.QuestionFilter{StageID: &here}, want: []uuid.UUID{declined.ID, openHere.ID}},
+		{name: "another Stage alone", filter: portauth.QuestionFilter{StageID: &otherStage}, want: []uuid.UUID{openElsewhere.ID}},
+		{name: "a state and a Stage together", filter: portauth.QuestionFilter{State: &open, StageID: &here}, want: []uuid.UUID{openHere.ID}},
+		{name: "a state and a Stage that share no question", filter: portauth.QuestionFilter{State: &decl, StageID: &otherStage}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.filter.Limit = 10
+			got, _, err := e.svc.Questions(e.ctx, e.id, e.tender, tc.filter)
+			require.NoError(t, err)
+			ids := make([]uuid.UUID, len(got))
+			for i, v := range got {
+				ids[i] = v.ID
+			}
+			assert.ElementsMatch(t, tc.want, ids)
+		})
+	}
+}
+
+func TestParticipationQuestionList_OtherTenantsTender_IsNotFound(t *testing.T) {
+	owner := newParticipationEnv(t)
+	stranger := newReviewEnv(t)
+	require.NotEqual(t, owner.id.TenantID, stranger.id.TenantID)
+	api := newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Authoring: owner.svc}))
+	path := "/api/v1/tenders/" + owner.tender.String() + "/participation-questions"
+
+	own := api.do(owner.id, http.MethodGet, path, nil).ok(t, http.StatusOK).Items(t)
+	require.Len(t, own, 1, "the owning tenant lists its question")
+	api.do(stranger.id, http.MethodGet, path, nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+}
+
+func TestAddendumQueue_TenderFilterAndTenant_ScopeTheQueue(t *testing.T) {
+	mine, theirs := newVersionsEnv(t), newVersionsEnv(t)
+	require.NotEqual(t, mine.id.TenantID, theirs.id.TenantID)
+	flag := func(e *versionsEnv, tender uuid.UUID, name string) documents.Version {
+		v := e.record(t, tender, name, []byte("%PDF-1.7 "+name))
+		_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET addendum_reasons = ARRAY['deadline_moved'] WHERE id = $1`, v.ID)
+		require.NoError(t, err)
+		return v
+	}
+	tenderA, tenderB, foreign := mine.tender(t), mine.tender(t), theirs.tender(t)
+	inA, inB := flag(mine, tenderA, "authoring-a.pdf"), flag(mine, tenderB, "authoring-b.pdf")
+	foreignVersion := flag(theirs, foreign, "authoring-foreign.pdf")
+	svc := svcauth.New(svcauth.Deps{Store: pgauth.NewStore(tenantPool(t, postgres.RoleApp))})
+	adminOf := func(e *versionsEnv) identity.Identity {
+		return identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	}
+	list := func(e *versionsEnv, tender *uuid.UUID) []uuid.UUID {
+		items, _, err := svc.AddendumQueue(e.ctx, adminOf(e), tender, svcauth.AddendumCursor{}, 100)
+		require.NoError(t, err)
+		out := make([]uuid.UUID, len(items))
+		for i, it := range items {
+			out[i] = it.VersionID
+		}
+		return out
+	}
+
+	assert.ElementsMatch(t, []uuid.UUID{inA.ID, inB.ID}, list(mine, nil), "the queue holds the caller's tenant only")
+	assert.Equal(t, []uuid.UUID{foreignVersion.ID}, list(theirs, nil))
+	assert.Equal(t, []uuid.UUID{inA.ID}, list(mine, &tenderA), "a Tender filter lists that Tender's versions only")
+	assert.Empty(t, list(mine, &foreign), "another tenant's Tender gives an empty list")
+	unknown := uuid.New()
+	assert.Empty(t, list(mine, &unknown), "an unknown Tender gives an empty list")
+}
+
+func authoringAnswerPath(tender, question uuid.UUID) string {
+	return "/api/v1/tenders/" + tender.String() + "/participation-questions/" + question.String() + "/answer"
+}
+
+func authoringAnswerBody(yes bool, rv int64) map[string]any {
+	return map[string]any{"input_required": yes, "record_version": rv}
+}
+
+func authoringAnswerAPI(t *testing.T, svc *svcauth.Authoring) *httpAPI {
+	t.Helper()
+	return newHTTPAPI(t, authoringhttp.Routes(authoringhttp.Services{Authoring: svc}))
+}
+
+// authoringAnswerRestrictedService restricts the Tender and has its gate answer the Admin's grant check with the grant.
+func authoringAnswerRestrictedService(t *testing.T, e *participationEnv, grant access.Grant) *svcauth.Authoring {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	ctrl := gomock.NewController(t)
+	grants := mocks.NewMockGrants(ctrl)
+	grants.EXPECT().Check(gomock.Any(), e.id.TenantID, e.tender, e.id.UserID, true).Return(grant, nil)
+	depts := mocks.NewMockSystemDepartments(ctrl)
+	depts.EXPECT().Resolve(gomock.Any(), e.id.TenantID).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	d := e.deps
+	d.Tenders = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(depts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), e.writes, openCrypto{}))
+	return svcauth.New(d)
+}
+
+func TestAnswerQuestionRoute_QuestionOfAnotherTender_Returns404AndChangesNothing(t *testing.T) {
+	e := newParticipationEnv(t)
+	var other uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `INSERT INTO tender (id, tenant_id, title, received_at)
+		VALUES (gen_random_uuid(), $1, 'Second works', now()) RETURNING id`, e.id.TenantID).Scan(&other))
+	before := tenantRows(t, e.id.TenantID)
+	steps := e.engine.state()
+
+	authoringAnswerAPI(t, e.svc).keyed(e.id, http.MethodPost, authoringAnswerPath(other, e.question.ID), authoringAnswerBody(false, e.question.RecordVersion)).
+		refused(t, http.StatusNotFound, "PARTICIPATION_QUESTION_NOT_FOUND")
+
+	assert.Equal(t, before, tenantRows(t, e.id.TenantID), "the question of the other Tender is not answered and nothing is written")
+	assert.Equal(t, steps, e.engine.state(), "no task is completed")
+	row, err := e.store.Question(e.ctx, e.id.TenantID, e.question.ID)
+	require.NoError(t, err)
+	assert.Equal(t, authoring.QuestionOpen, row.State)
+	e.confirmSteps(t)
+}
+
+func TestAnswerQuestionRoute_RestrictedTenderWithoutEditGrant_RefusesAndChangesNothing(t *testing.T) {
+	cases := []struct {
+		name   string
+		grant  access.Grant
+		status int
+		code   string
+	}{
+		{name: "a view grant only", grant: access.Grant{Level: access.LevelView}, status: http.StatusForbidden, code: "GRANT_LEVEL_INSUFFICIENT"},
+		{name: "no grant", status: http.StatusNotFound, code: "TENDER_NOT_FOUND"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newParticipationEnv(t)
+			svc := authoringAnswerRestrictedService(t, e, tc.grant)
+			before := tenantRows(t, e.id.TenantID)
+			steps := e.engine.state()
+
+			authoringAnswerAPI(t, svc).keyed(e.id, http.MethodPost, authoringAnswerPath(e.tender, e.question.ID), authoringAnswerBody(false, e.question.RecordVersion)).
+				refused(t, tc.status, tc.code)
+
+			assert.Equal(t, before, tenantRows(t, e.id.TenantID), "nothing is written for the tenant")
+			assert.Equal(t, steps, e.engine.state(), "no task is completed")
+			e.confirmSteps(t)
+		})
+	}
+}
+
+func TestAnswerQuestionRoute_NoOnQuestionWithoutPackage_Answers200AndLogsNullPackage(t *testing.T) {
+	e := newParticipationEnv(t)
+	_, err := admin(t).Exec(context.Background(), `UPDATE participation_question SET package_id = NULL WHERE id = $1`, e.question.ID)
+	require.NoError(t, err)
+
+	got := authoringAnswerAPI(t, e.svc).keyed(e.holder, http.MethodPost, authoringAnswerPath(e.tender, e.question.ID), authoringAnswerBody(false, e.question.RecordVersion)).
+		ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, string(authoring.QuestionDeclined), got["state"])
+	assert.Contains(t, got, "package_id")
+	assert.Nil(t, got["package_id"])
+	var kind string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT jsonb_typeof(payload::jsonb -> 'package_id') FROM evidence_log
+		WHERE chain_key = $1 AND entry_type = 'DepartmentDeclined'`, e.tender).Scan(&kind))
+	assert.Equal(t, "null", kind, "the DepartmentDeclined entry carries package_id as null, not a zero id")
+	e.confirmSteps(t)
+}
+
+func TestAnswerQuestionRoute_AnsweredQuestion_CarriesNoOverdueKey(t *testing.T) {
+	cases := []struct {
+		name string
+		yes  bool
+	}{
+		{name: "a yes", yes: true},
+		{name: "a no", yes: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newParticipationEnv(t)
+			api := authoringAnswerAPI(t, e.svc)
+			list := api.do(e.id, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/participation-questions", nil).ok(t, http.StatusOK).Items(t)
+			require.Len(t, list, 1)
+			require.Equal(t, true, list[0]["overdue"], "the open question is overdue, so the key is absent below because of the answer")
+
+			got := api.keyed(e.holder, http.MethodPost, authoringAnswerPath(e.tender, e.question.ID), authoringAnswerBody(tc.yes, e.question.RecordVersion)).
+				ok(t, http.StatusOK).JSON(t)
+
+			assert.NotEqual(t, string(authoring.QuestionOpen), got["state"])
+			assert.NotContains(t, got, "overdue")
+			e.confirmSteps(t)
+		})
+	}
 }
