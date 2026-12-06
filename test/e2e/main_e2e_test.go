@@ -12,11 +12,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -25,6 +28,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
@@ -412,6 +417,109 @@ func e2eBao(ctx context.Context, base, method, path string, body, out any) error
 		return nil
 	}
 	return json.Unmarshal(raw, out)
+}
+
+// TestServerMetricsListener_HealthzPath_Returns404 asks the running server's metrics listener for /healthz: the mux of
+// that port serves /metrics only (LLD §17.2 rule 9), and /metrics itself answers there.
+func TestServerMetricsListener_HealthzPath_Returns404(t *testing.T) {
+	var port string
+	for _, kv := range e2eSuite.server.cmd.Env {
+		if v, ok := strings.CutPrefix(kv, "METRICS_PORT="); ok {
+			port = v
+		}
+	}
+	if port == "" {
+		t.Fatal("the server was started without METRICS_PORT")
+	}
+	cases := []struct {
+		name string
+		path string
+		want int
+	}{
+		{name: "healthz is not served", path: "/healthz", want: http.StatusNotFound},
+		{name: "metrics is served", path: "/metrics", want: http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+port+tc.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode != tc.want {
+				t.Errorf("GET %s = %d, want %d", tc.path, resp.StatusCode, tc.want)
+			}
+		})
+	}
+}
+
+// TestWorkerHealthz_LoopIntervalAndBudgetSetTheStaleThreshold_Returns200Or503 starts a held worker (its loops tick and
+// claim nothing) per row and asks its /healthz. The threshold is 4*LOOP_INTERVAL + LOOP_PASS_BUDGET (LLD §17.2), so a
+// zero threshold marks every loop stale, and either term alone, set to an hour, keeps all three fresh. Loops tick
+// every interval plus a jitter of at most 3 s, far under the hour, so the answer does not depend on timing.
+func TestWorkerHealthz_LoopIntervalAndBudgetSetTheStaleThreshold_Returns200Or503(t *testing.T) {
+	cases := []struct {
+		name     string
+		interval string
+		budget   string
+		want     int
+		stale    []string
+	}{
+		{name: "zero threshold marks every loop stale", interval: "0s", budget: "0s", want: http.StatusServiceUnavailable,
+			stale: []string{"stage_retry", "document_encryption", "extraction"}},
+		{name: "interval alone keeps the loops fresh", interval: "1h", budget: "0s", want: http.StatusOK},
+		{name: "pass budget alone keeps the loops fresh", interval: "0s", budget: "1h", want: http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, port := infraStartHeldWorker(t, tc.interval, tc.budget)
+			defer p.stop()
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+port+"/healthz", nil)
+			require.NoError(t, err)
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			defer func() { _ = resp.Body.Close() }()
+			require.Equal(t, tc.want, resp.StatusCode)
+			var body struct {
+				Status string   `json:"status"`
+				Loops  []string `json:"loops"`
+			}
+			require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+			if tc.want == http.StatusOK {
+				assert.Equal(t, "ok", body.Status)
+				return
+			}
+			assert.Equal(t, "stale", body.Status)
+			assert.ElementsMatch(t, tc.stale, body.Loops)
+		})
+	}
+}
+
+// infraStartHeldWorker starts one more worker under RESTORE_HOLD with the given loop timings on its own metrics port
+// and returns it with that port. Under the hold it consumes and claims nothing, so it leaves the suite's data alone.
+func infraStartHeldWorker(t *testing.T, interval, budget string) (*e2eProcess, string) {
+	t.Helper()
+	port, err := e2eFreePort()
+	require.NoError(t, err)
+	env := maps.Clone(e2eSuite.env)
+	env["METRICS_PORT"], env["RESTORE_HOLD"] = strconv.Itoa(port), "true"
+	env["LOOP_INTERVAL"], env["LOOP_PASS_BUDGET"] = interval, budget
+	p, err := e2eSpawn("worker", "worker-infra-"+strconv.Itoa(port)+".log", env)
+	require.NoError(t, err)
+	p.base = "http://127.0.0.1:" + strconv.Itoa(port)
+	if err := p.ready(90 * time.Second); err != nil {
+		p.stop()
+		require.NoError(t, err)
+	}
+	return p, strconv.Itoa(port)
 }
 
 // e2eBuild builds the four binaries once.
