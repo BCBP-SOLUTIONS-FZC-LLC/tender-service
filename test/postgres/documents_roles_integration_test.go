@@ -4,12 +4,19 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,10 +24,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	documentshttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/domainprofile"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
@@ -328,4 +339,516 @@ func TestRoleRefusalsAndStaleRepair(t *testing.T) {
 	f.arm(0)
 	assert.ErrorIs(t, err, f.err)
 	assert.Equal(t, port.StaleLeft, outcome, "a row that could not be released is left for the next sweep")
+}
+
+func documentsQuarantine(t *testing.T, version any) {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = 'parse_failed' WHERE id = $1`, version)
+	require.NoError(t, err)
+}
+
+func documentsRetryPath(tender, document, version any) string {
+	return fmt.Sprintf("/api/v1/tenders/%v/documents/%v/versions/%v/retry", tender, document, version)
+}
+
+func TestDocumentRetryRefusals(t *testing.T) {
+	type scene struct {
+		e, other *docsHTTP
+		v        map[string]any
+		foreign  map[string]any
+		second   uuid.UUID
+	}
+	cases := []struct {
+		name    string
+		status  int
+		code    string
+		prepare func(t *testing.T, s scene)
+		path    func(s scene) string
+	}{
+		{name: "an unknown Tender", status: http.StatusNotFound, code: "TENDER_NOT_FOUND",
+			path: func(s scene) string { return documentsRetryPath(uuid.New(), s.v["document_id"], s.v["version_id"]) }},
+		{name: "a Tender of another tenant", status: http.StatusNotFound, code: "TENDER_NOT_FOUND",
+			path: func(s scene) string { return documentsRetryPath(s.other.tender, s.v["document_id"], s.v["version_id"]) }},
+		{name: "an unknown version", status: http.StatusNotFound, code: "DOCUMENT_VERSION_NOT_FOUND",
+			path: func(s scene) string { return documentsRetryPath(s.e.tender, s.v["document_id"], uuid.New()) }},
+		{name: "a version of another tenant", status: http.StatusNotFound, code: "DOCUMENT_VERSION_NOT_FOUND",
+			path: func(s scene) string {
+				return documentsRetryPath(s.e.tender, s.foreign["document_id"], s.foreign["version_id"])
+			}},
+		{name: "a version of another Tender", status: http.StatusNotFound, code: "DOCUMENT_VERSION_NOT_FOUND",
+			path: func(s scene) string { return documentsRetryPath(s.second, s.v["document_id"], s.v["version_id"]) }},
+		{name: "a version with no Tender", status: http.StatusNotFound, code: "DOCUMENT_VERSION_NOT_FOUND",
+			prepare: func(t *testing.T, s scene) {
+				_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET tender_id = NULL, tenant_level = true, tenant_purpose = 'library_item'
+					WHERE id = $1`, s.v["version_id"])
+				require.NoError(t, err)
+			},
+			path: func(s scene) string { return documentsRetryPath(s.e.tender, s.v["document_id"], s.v["version_id"]) }},
+		{name: "another document of the Tender", status: http.StatusNotFound, code: "DOCUMENT_VERSION_NOT_FOUND",
+			path: func(s scene) string { return documentsRetryPath(s.e.tender, uuid.New(), s.v["version_id"]) }},
+		{name: "a purged version", status: http.StatusGone, code: "DOCUMENT_PURGED",
+			prepare: func(t *testing.T, s scene) {
+				_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET deleted_at = now(), deleted_reason = 'person',
+					purge_due_at = now() + interval '1 day', purged_at = now(), name = NULL, folder_path = NULL WHERE id = $1`, s.v["version_id"])
+				require.NoError(t, err)
+			},
+			path: func(s scene) string { return documentsRetryPath(s.e.tender, s.v["document_id"], s.v["version_id"]) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, other := newDocsHTTP(t), newDocsHTTP(t)
+			s := scene{e: e, other: other, v: e.recordOver(t, "sheet.pdf", []byte("sheet "+tc.name), nil),
+				foreign: other.recordOver(t, "other.pdf", []byte("other "+tc.name), nil), second: e.versionsEnv.tender(t)}
+			documentsQuarantine(t, s.v["version_id"])
+			documentsQuarantine(t, s.foreign["version_id"])
+			if tc.prepare != nil {
+				tc.prepare(t, s)
+			}
+			before, foreignBefore := tenantRows(t, e.id.TenantID), tenantRows(t, other.id.TenantID)
+
+			e.api.keyed(e.id, http.MethodPost, tc.path(s), nil).refused(t, tc.status, tc.code)
+
+			assert.Zero(t, e.ing.calls, "a refused retry asks ingestion for nothing")
+			assert.Zero(t, other.ing.calls)
+			assert.Equal(t, before, tenantRows(t, e.id.TenantID), "and writes nothing")
+			assert.Equal(t, foreignBefore, tenantRows(t, other.id.TenantID))
+		})
+	}
+}
+
+func TestDocumentRetryNeedsEditGrantOnARestrictedTender(t *testing.T) {
+	cases := []struct {
+		name   string
+		level  access.Level
+		status int
+		code   string
+	}{
+		{name: "a view grant", level: access.LevelView, status: http.StatusForbidden, code: "GRANT_LEVEL_INSUFFICIENT"},
+		{name: "no grant", status: http.StatusNotFound, code: "TENDER_NOT_FOUND"},
+		{name: "an edit grant", level: access.LevelEdit, status: http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDocsHTTP(t)
+			v := e.recordOver(t, "sheet.pdf", []byte("sheet "+tc.name), nil)
+			documentsQuarantine(t, v["version_id"])
+			documentsRestrict(t, e.tender)
+			pool := tenantPool(t, postgres.RoleApp)
+			tx := postgres.NewTransactor(pool)
+			gate := documentsGate(t, documentsGrants{levels: map[uuid.UUID]access.Level{e.tender: tc.level}})
+			roles := svcdoc.NewRoles(tx, gate, pgdoc.NewStore(pool), fixedProfile{}, e.ing, pgevidence.NewLog(), postgres.NewOutbox(),
+				write.NewRunner(tx, pgidem.NewStore()), 30*time.Second)
+			api := newHTTPAPI(t, documentshttp.Routes(documentshttp.Services{Roles: roles}))
+			before := tenantRows(t, e.id.TenantID)
+
+			got := api.keyed(e.id, http.MethodPost, documentsRetryPath(e.tender, v["document_id"], v["version_id"]), nil)
+
+			if tc.status == http.StatusOK {
+				got.ok(t, http.StatusOK)
+				assert.Equal(t, 1, e.ing.calls)
+				return
+			}
+			got.refused(t, tc.status, tc.code)
+			assert.Zero(t, e.ing.calls)
+			assert.Equal(t, before, tenantRows(t, e.id.TenantID))
+		})
+	}
+}
+
+// documentsAfterGet runs a function once, after the first read of a version.
+type documentsAfterGet struct {
+	portdoc.RoleStore
+	after func()
+}
+
+func (s *documentsAfterGet) Get(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
+	v, err := s.RoleStore.Get(ctx, tenantID, versionID)
+	if f := s.after; f != nil {
+		s.after = nil
+		f()
+	}
+	return v, err
+}
+
+func documentsRolesOn(t *testing.T, e *versionsEnv, store portdoc.RoleStore, ing portdoc.Ingestion) *svcdoc.Roles {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	tx := postgres.NewTransactor(pool)
+	if store == nil {
+		store = pgdoc.NewStore(pool)
+	}
+	return svcdoc.NewRoles(tx, svclc.NewGate(e.tenders), store, fixedProfile{}, ing, pgevidence.NewLog(), postgres.NewOutbox(),
+		write.NewRunner(tx, pgidem.NewStore()), 30*time.Second)
+}
+
+func TestQuarantineRetryAnswersFromAKeyAnotherRequestCompleted(t *testing.T) {
+	cases := []struct {
+		name                   string
+		outerCalls, innerCalls int
+		viaStore               bool
+	}{
+		{name: "between the lookup and the claim", outerCalls: 0, innerCalls: 1, viaStore: true},
+		{name: "between the peer call and the effect", outerCalls: 1, innerCalls: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newVersionsEnv(t)
+			tender := e.tender(t)
+			v := e.record(t, tender, "sheet.pdf", []byte("sheet "+tc.name))
+			documentsQuarantine(t, v.ID)
+			key := e.key()
+			outerIng, innerIng := &fakeIngestion{}, &fakeIngestion{}
+			inner := documentsRolesOn(t, e, nil, innerIng)
+			complete := func() {
+				done, err := inner.Retry(e.ctx, e.id, key, tender, v.DocumentID, v.ID)
+				require.NoError(t, err)
+				require.Equal(t, documents.IngestReceived, done.IngestState)
+			}
+			var store portdoc.RoleStore
+			if tc.viaStore {
+				store = &documentsAfterGet{RoleStore: pgdoc.NewStore(tenantPool(t, postgres.RoleApp)), after: complete}
+			} else {
+				outerIng.during = func() {
+					documentsExpireLease(t, e.id.TenantID, key.Value)
+					complete()
+				}
+			}
+			outer := documentsRolesOn(t, e, store, outerIng)
+
+			got, err := outer.Retry(e.ctx, e.id, key, tender, v.DocumentID, v.ID)
+
+			require.NoError(t, err, "the key was completed by another request, so this one answers its result (§10.3 rule 8)")
+			assert.Equal(t, documents.IngestReceived, got.IngestState)
+			assert.Equal(t, tc.outerCalls, outerIng.calls)
+			assert.Equal(t, tc.innerCalls, innerIng.calls)
+			assert.Equal(t, 1, count(entryTypes(t, tender), documents.EntryIngestMoved), "the version moved once")
+		})
+	}
+}
+
+func TestQuarantineRetryWaitsForTheTenderLock(t *testing.T) {
+	e := newVersionsEnv(t)
+	tender := e.tender(t)
+	v := e.record(t, tender, "sheet.pdf", []byte("sheet"))
+	documentsQuarantine(t, v.ID)
+	reached := make(chan struct{})
+	ing := &fakeIngestion{during: func() { close(reached) }}
+	roles := documentsRolesOn(t, e, nil, ing)
+
+	ctx := context.Background()
+	tx, err := admin(t).Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(ctx) })
+	_, err = tx.Exec(ctx, `SELECT 1 FROM tender WHERE id = $1 FOR UPDATE`, tender)
+	require.NoError(t, err)
+	var holderPID int
+	require.NoError(t, tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&holderPID))
+
+	type outcome struct {
+		v   documents.Version
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		got, err := roles.Retry(e.ctx, e.id, e.key(), tender, v.DocumentID, v.ID)
+		done <- outcome{got, err}
+	}()
+	select {
+	case <-reached:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the retry never asked ingestion")
+	}
+	probe := admin(t)
+	require.Eventually(t, func() bool {
+		var waiting int
+		require.NoError(t, probe.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`, holderPID).Scan(&waiting))
+		return waiting == 1
+	}, 30*time.Second, 20*time.Millisecond, "the retry waits on the Tender row another writer holds")
+	var state string
+	require.NoError(t, probe.QueryRow(ctx, `SELECT ingest_state::text FROM document_version WHERE id = $1`, v.ID).Scan(&state))
+	assert.Equal(t, "quarantined", state, "the version is not updated before the Tender row is locked")
+
+	require.NoError(t, tx.Rollback(ctx))
+	select {
+	case got := <-done:
+		require.NoError(t, got.err)
+		assert.Equal(t, documents.IngestReceived, got.v.IngestState)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the retry never finished after the lock was released")
+	}
+}
+
+func TestQuarantineRetryRecordsTheMoveInTheTenderChain(t *testing.T) {
+	x := newRolesEnv(t, newArmedFaults(t))
+	v := x.version
+	documentsQuarantine(t, v.ID)
+	id := x.id
+	id.RequestID = "req-" + uuid.NewString()
+	eventsBefore := outboxTypes(t, x.tender.String())
+
+	_, err := x.roles.Retry(x.ctx, id, x.key(), x.tender, v.DocumentID, v.ID)
+	require.NoError(t, err)
+
+	rows, err := admin(t).Query(context.Background(), `SELECT actor_kind::text, actor_subject_id, trace_id, payload->>'document_version_id',
+		payload->>'from_state', payload->>'to_state' FROM evidence_log WHERE chain_key = $1 AND entry_type = $2`, x.tender, documents.EntryIngestMoved)
+	require.NoError(t, err)
+	defer rows.Close()
+	type entry struct {
+		kind, trace, version, from, to string
+		actor                          uuid.UUID
+	}
+	var got []entry
+	for rows.Next() {
+		var en entry
+		var trace *string
+		require.NoError(t, rows.Scan(&en.kind, &en.actor, &trace, &en.version, &en.from, &en.to))
+		if trace != nil {
+			en.trace = *trace
+		}
+		got = append(got, en)
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, []entry{{kind: "person", actor: id.UserID, trace: id.RequestID, version: v.ID.String(), from: "quarantined", to: "received"}}, got)
+	assert.Equal(t, eventsBefore, outboxTypes(t, x.tender.String()), "a retry publishes no event")
+}
+
+func documentsRolePath(tender uuid.UUID, v map[string]any) string {
+	return fmt.Sprintf("/api/v1/tenders/%v/documents/%v/versions/%v/role", tender, v["document_id"], v["version_id"])
+}
+
+func documentsRoleBody(role string, expected any) map[string]any {
+	return map[string]any{"document_role": role, "expected_role_version": expected}
+}
+
+// documentsRoleAPI is the role correction route over the real services, with the Tender gate and profile source a test chooses.
+func documentsRoleAPI(t *testing.T, gate portlc.TenderAccess, profiles port.ProfileSource) *httpAPI {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	tx := postgres.NewTransactor(pool)
+	roles := svcdoc.NewRoles(tx, gate, pgdoc.NewStore(pool), profiles, &fakeIngestion{}, pgevidence.NewLog(), postgres.NewOutbox(),
+		write.NewRunner(tx, pgidem.NewStore()), 30*time.Second)
+	return newHTTPAPI(t, documentshttp.Routes(documentshttp.Services{Roles: roles}))
+}
+
+func documentsRoleProfile(t *testing.T) profile.Profile {
+	t.Helper()
+	p, err := profile.Parse([]byte(documentsHTTPProfile))
+	require.NoError(t, err)
+	return p
+}
+
+func documentsRoleState(t *testing.T, version any) (role string, roleVersion int) {
+	t.Helper()
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT document_role::text, role_version FROM document_version WHERE id = $1`, version).
+		Scan(&role, &roleVersion))
+	return role, roleVersion
+}
+
+func TestDocumentRoleCorrection_RestrictedTender_NeedsEditGrant(t *testing.T) {
+	cases := []struct {
+		name   string
+		level  access.Level
+		status int
+		code   string
+	}{
+		{name: "a view grant", level: access.LevelView, status: http.StatusForbidden, code: "GRANT_LEVEL_INSUFFICIENT"},
+		{name: "no grant", status: http.StatusNotFound, code: "TENDER_NOT_FOUND"},
+		{name: "an edit grant", level: access.LevelEdit, status: http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDocsHTTP(t)
+			v := e.recordOver(t, "sheet.pdf", []byte("sheet "+tc.name), nil)
+			documentsRestrict(t, e.tender)
+			gate := documentsGate(t, documentsGrants{levels: map[uuid.UUID]access.Level{e.tender: tc.level}})
+			api := documentsRoleAPI(t, gate, fixedProfile{documentsRoleProfile(t)})
+			_, roleBefore := documentsRoleState(t, v["version_id"])
+			before := tenantRows(t, e.id.TenantID)
+
+			got := api.do(e.id, http.MethodPut, documentsRolePath(e.tender, v), documentsRoleBody("drawings", v["role_version"]))
+
+			if tc.status == http.StatusOK {
+				got.ok(t, http.StatusOK)
+				role, roleAfter := documentsRoleState(t, v["version_id"])
+				assert.Equal(t, "drawings", role)
+				assert.Equal(t, roleBefore+1, roleAfter)
+				return
+			}
+			got.refused(t, tc.status, tc.code)
+			_, roleAfter := documentsRoleState(t, v["version_id"])
+			assert.Equal(t, roleBefore, roleAfter)
+			assert.Equal(t, before, tenantRows(t, e.id.TenantID), "a refused correction writes nothing")
+		})
+	}
+}
+
+func TestDocumentRoleCorrection_UnknownTenderOrVersion_Answers404(t *testing.T) {
+	cases := []struct {
+		name string
+		code string
+		path func(e, other *docsHTTP, v, foreign map[string]any) string
+	}{
+		{name: "an unknown Tender", code: "TENDER_NOT_FOUND",
+			path: func(_, _ *docsHTTP, v, _ map[string]any) string { return documentsRolePath(uuid.New(), v) }},
+		{name: "a Tender of another tenant", code: "TENDER_NOT_FOUND",
+			path: func(_, other *docsHTTP, v, _ map[string]any) string { return documentsRolePath(other.tender, v) }},
+		{name: "an unknown version", code: "DOCUMENT_VERSION_NOT_FOUND",
+			path: func(e, _ *docsHTTP, v, _ map[string]any) string {
+				return documentsRolePath(e.tender, map[string]any{"document_id": v["document_id"], "version_id": uuid.New()})
+			}},
+		{name: "a version of another tenant", code: "DOCUMENT_VERSION_NOT_FOUND",
+			path: func(e, _ *docsHTTP, _, foreign map[string]any) string { return documentsRolePath(e.tender, foreign) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, other := newDocsHTTP(t), newDocsHTTP(t)
+			v := e.recordOver(t, "sheet.pdf", []byte("sheet "+tc.name), nil)
+			foreign := other.recordOver(t, "other.pdf", []byte("other "+tc.name), nil)
+			before, foreignBefore := tenantRows(t, e.id.TenantID), tenantRows(t, other.id.TenantID)
+
+			e.api.do(e.id, http.MethodPut, tc.path(e, other, v, foreign), documentsRoleBody("drawings", v["role_version"])).
+				refused(t, http.StatusNotFound, tc.code)
+
+			assert.Equal(t, before, tenantRows(t, e.id.TenantID), "a refused correction writes nothing")
+			assert.Equal(t, foreignBefore, tenantRows(t, other.id.TenantID))
+		})
+	}
+}
+
+func TestDocumentRoleCorrection_RoleLength_CountsUpToOneHundredCharacters(t *testing.T) {
+	cases := []struct {
+		name   string
+		role   string
+		status int
+		code   string
+		field  bool
+	}{
+		{name: "101 characters", role: strings.Repeat("a", 101), status: http.StatusBadRequest, code: "VALIDATION_FAILED", field: true},
+		{name: "100 characters", role: strings.Repeat("a", 100), status: http.StatusUnprocessableEntity, code: "ROLE_NOT_IN_TAXONOMY"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDocsHTTP(t)
+			v := e.recordOver(t, "sheet.pdf", []byte("sheet "+tc.name), nil)
+			_, roleBefore := documentsRoleState(t, v["version_id"])
+
+			got := e.api.do(e.id, http.MethodPut, documentsRolePath(e.tender, v), documentsRoleBody(tc.role, v["role_version"]))
+
+			got.refused(t, tc.status, tc.code)
+			if tc.field {
+				errs, _ := got.JSON(t)["validationErrors"].([]any)
+				require.Len(t, errs, 1, "body: %s", got.Body)
+				assert.Equal(t, "document_role", errs[0].(map[string]any)["field"])
+			}
+			_, roleAfter := documentsRoleState(t, v["version_id"])
+			assert.Equal(t, roleBefore, roleAfter)
+		})
+	}
+}
+
+func TestDocumentRoleCorrection_TenderGoneAtTheLock_Answers404(t *testing.T) {
+	e := newDocsHTTP(t)
+	v := e.recordOver(t, "sheet.pdf", []byte("sheet"), nil)
+	var removed int
+	hook := &lockHook{TenderAccess: svclc.NewGate(e.tenders), before: func() {
+		conn := admin(t)
+		_, err := conn.Exec(context.Background(), `SET session_replication_role = replica`)
+		require.NoError(t, err)
+		tag, err := conn.Exec(context.Background(), `DELETE FROM tender WHERE id = $1`, e.tender)
+		require.NoError(t, err)
+		removed = int(tag.RowsAffected())
+	}}
+	api := documentsRoleAPI(t, hook, fixedProfile{documentsRoleProfile(t)})
+	_, roleBefore := documentsRoleState(t, v["version_id"])
+
+	api.do(e.id, http.MethodPut, documentsRolePath(e.tender, v), documentsRoleBody("drawings", v["role_version"])).
+		refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+
+	assert.Equal(t, 1, removed, "the Tender was removed after the access check and before the lock")
+	assert.Equal(t, 1, hook.locks)
+	_, roleAfter := documentsRoleState(t, v["version_id"])
+	assert.Equal(t, roleBefore, roleAfter)
+	assert.Zero(t, count(entryTypes(t, e.tender), documents.EntryRoleChanged))
+	assert.Zero(t, count(outboxTypes(t, e.tender.String()), documents.EventDocumentRoleCorrected))
+}
+
+func TestDocumentRoleCorrection_TwoCallsWithTheSameRoleNumber_OneSucceedsAndOneConflicts(t *testing.T) {
+	e := newDocsHTTP(t)
+	v := e.recordOver(t, "sheet.pdf", []byte("sheet"), nil)
+	path := documentsRolePath(e.tender, v)
+	_, roleBefore := documentsRoleState(t, v["version_id"])
+	ctx := context.Background()
+
+	// A second connection holds the Tender row, so both requests pass their reads and meet at the lock.
+	holder, err := admin(t).Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = holder.Rollback(ctx) })
+	_, err = holder.Exec(ctx, `SELECT 1 FROM tender WHERE id = $1 FOR UPDATE`, e.tender)
+	require.NoError(t, err)
+	var holderPID int
+	require.NoError(t, holder.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&holderPID))
+
+	roles := []string{"drawings", "specification"}
+	results := make(chan *apiResponse, len(roles))
+	var wg sync.WaitGroup
+	for _, role := range roles {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results <- e.api.do(e.id, http.MethodPut, path, documentsRoleBody(role, v["role_version"]))
+		}()
+	}
+	probe := admin(t)
+	require.Eventually(t, func() bool {
+		var waiting int
+		// The second waiter queues behind the first for the row, so it is blocked by the first, not by the holder.
+		err := probe.QueryRow(ctx, `WITH RECURSIVE chain(pid) AS (
+			SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
+			UNION
+			SELECT a.pid FROM pg_stat_activity a JOIN chain c ON c.pid = ANY(pg_blocking_pids(a.pid))
+		) SELECT count(*) FROM chain`, holderPID).Scan(&waiting)
+		return err == nil && waiting == len(roles)
+	}, 30*time.Second, 20*time.Millisecond, "both corrections wait on the Tender row")
+	require.NoError(t, holder.Rollback(ctx))
+
+	var statuses, codes []string
+	for range roles {
+		select {
+		case r := <-results:
+			statuses = append(statuses, fmt.Sprint(r.Status))
+			codes = append(codes, r.Code())
+		case <-time.After(30 * time.Second):
+			t.Fatal("a correction never finished after the lock was released")
+		}
+	}
+	wg.Wait()
+
+	assert.ElementsMatch(t, []string{"200", "409"}, statuses)
+	assert.ElementsMatch(t, []string{"", "ROLE_VERSION_CONFLICT"}, codes)
+	_, roleAfter := documentsRoleState(t, v["version_id"])
+	assert.Equal(t, roleBefore+1, roleAfter, "only the winner raised the role number")
+	assert.Equal(t, 1, count(entryTypes(t, e.tender), documents.EntryRoleChanged))
+	assert.Equal(t, 1, count(outboxTypes(t, e.tender.String()), documents.EventDocumentRoleCorrected))
+}
+
+func TestDocumentRoleCorrection_CorruptProfileCacheEntry_IsAMissAndTheProfileIsFetched(t *testing.T) {
+	e := newDocsHTTP(t)
+	v := e.recordOver(t, "sheet.pdf", []byte("sheet"), nil)
+	var asked atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		_, _ = w.Write([]byte(documentsHTTPProfile))
+	}))
+	t.Cleanup(server.Close)
+	key := domainprofile.LatestKey(e.id.TenantID)
+	cache := &documentsMemCache{items: map[string][]byte{key: []byte("not json")}}
+	source := domainprofile.New(peer.New("domain_profile", server.URL, nil), cache, 10*time.Second)
+	api := documentsRoleAPI(t, svclc.NewGate(e.tenders), source)
+
+	got := api.do(e.id, http.MethodPut, documentsRolePath(e.tender, v), documentsRoleBody("drawings", v["role_version"])).ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, "drawings", got["document_role"])
+	assert.EqualValues(t, 1, asked.Load(), "the unreadable entry is no hit, so the peer is asked")
+	repaired, _ := cache.Get(context.Background(), key)
+	assert.True(t, json.Valid(repaired), "the fetched profile replaces the corrupt entry")
 }

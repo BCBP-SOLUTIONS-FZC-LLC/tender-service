@@ -125,6 +125,8 @@ func TestUploadAndRecordingRefusals(t *testing.T) {
 			status: 400, code: "IDEMPOTENCY_KEY_REQUIRED"},
 		{name: "recording with an unknown field", method: http.MethodPost, path: tender, body: `{"documents":[],"extra":1}`,
 			status: 400, code: "VALIDATION_FAILED", field: "extra", headers: key},
+		{name: "recording a document with an unknown field", method: http.MethodPost, path: tender, body: recorded(`,"bogus":1`),
+			status: 400, code: "VALIDATION_FAILED", field: "bogus", headers: key},
 		{name: "recording no document", method: http.MethodPost, path: tender, body: `{"documents":[]}`,
 			status: 400, code: "VALIDATION_FAILED", field: "documents", headers: key},
 		{name: "recording a file with no upload id", method: http.MethodPost, path: tender,
@@ -137,6 +139,43 @@ func TestUploadAndRecordingRefusals(t *testing.T) {
 		{name: "recording a role that is too long", method: http.MethodPost, path: tender, body: recorded(`,"document_role":"` + strings.Repeat("r", 65) + `"`),
 			status: 400, code: "VALIDATION_FAILED", field: "documents[0].document_role", headers: key},
 	})
+}
+
+func TestArchiveUploadURLs_BadName_RefusesOnlyTheName(t *testing.T) {
+	t.Parallel()
+	router, err := web.NewRouter(web.Config{
+		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+		AppEnv: "test", DeployedPhase: config.DeployedPhase, DB: web.PingFunc(func(context.Context) error { return nil }),
+		Routes: Routes(Services{}),
+	})
+	require.NoError(t, err)
+	rest := `"size_bytes":3,"media_type":"application/zip","sha256":"` + strings.Repeat("a", 64) + `"`
+	cases := []struct {
+		name string
+		body string
+	}{
+		{name: "name missing", body: `{` + rest + `}`},
+		{name: "name empty", body: `{"name":"",` + rest + `}`},
+		{name: "name of 501 characters", body: `{"name":"` + strings.Repeat("a", 501) + `",` + rest + `}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/tenders/"+uuid.NewString()+"/documents/archive-upload-urls", strings.NewReader(tc.body))
+			req.Header.Set("x-tenant-id", uuid.NewString())
+			req.Header.Set("x-user-id", uuid.NewString())
+			req.Header.Set("x-tenant-roles", "tender_admin")
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			var problem map[string]any
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem))
+			assert.Equal(t, "VALIDATION_FAILED", problem["errorCode"])
+			assert.Equal(t, []string{"name"}, documentsProblemFields(t, problem))
+		})
+	}
 }
 
 func TestListAndReadRefusals(t *testing.T) {
@@ -173,6 +212,94 @@ func TestDeletedViewCursorKeysOnThePurgeTime(t *testing.T) {
 	assert.Nil(t, cur.Name)
 }
 
+// documentsListProblem sends one list request as a Tender Admin over absent services and returns the status and problem.
+func documentsListProblem(t *testing.T, query string) (int, map[string]any) {
+	t.Helper()
+	router, err := web.NewRouter(web.Config{
+		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+		AppEnv: "test", DeployedPhase: config.DeployedPhase, DB: web.PingFunc(func(context.Context) error { return nil }),
+		Routes: Routes(Services{}),
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenders/"+uuid.NewString()+"/documents?"+query, nil)
+	req.Header.Set("x-tenant-id", uuid.NewString())
+	req.Header.Set("x-user-id", uuid.NewString())
+	req.Header.Set("x-tenant-roles", "tender_admin")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	var problem map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem), w.Body.String())
+	return w.Code, problem
+}
+
+// documentsProblemFields lists the field of each validation error of a problem (LLD §17.1.1 rule 7).
+func documentsProblemFields(t *testing.T, problem map[string]any) []string {
+	t.Helper()
+	errs, _ := problem["validationErrors"].([]any)
+	var fields []string
+	for _, e := range errs {
+		fields = append(fields, e.(map[string]any)["field"].(string))
+	}
+	return fields
+}
+
+func TestListQuery_BadValue_NamesTheField(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, query, field string
+	}{
+		{name: "ingest_state outside the four states", query: "ingest_state=bogus", field: "ingest_state"},
+		{name: "addendum_pending that is not a boolean", query: "addendum_pending=maybe", field: "addendum_pending"},
+		{name: "name of one character", query: "name=a", field: "name"},
+		{name: "name of 101 characters", query: "name=" + strings.Repeat("a", 101), field: "name"},
+		{name: "name of 101 multibyte characters", query: "name=" + strings.Repeat("é", 101), field: "name"},
+		{name: "name holding a control character", query: "name=ab%00cd", field: "name"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			status, problem := documentsListProblem(t, tc.query)
+			require.Equal(t, http.StatusBadRequest, status)
+			assert.Equal(t, "VALIDATION_FAILED", problem["errorCode"])
+			assert.Equal(t, []string{tc.field}, documentsProblemFields(t, problem))
+		})
+	}
+}
+
+func TestListQuery_SeveralBadValues_ListsOneErrorPerField(t *testing.T) {
+	t.Parallel()
+	status, problem := documentsListProblem(t, "view=archive&limit=0&name=a")
+	require.Equal(t, http.StatusBadRequest, status)
+	assert.Equal(t, "VALIDATION_FAILED", problem["errorCode"])
+	assert.ElementsMatch(t, []string{"view", "limit", "name"}, documentsProblemFields(t, problem))
+}
+
+func TestListCursor_NameFilter_KeysOnTheLastNameAndID(t *testing.T) {
+	t.Parallel()
+	name := "Alpha.pdf"
+	cases := []struct {
+		name     string
+		last     documents.Version
+		wantName string
+	}{
+		{name: "last item with a name", last: documents.Version{ID: uuid.New(), Name: &name}, wantName: name},
+		{name: "last item with no name", last: documents.Version{ID: uuid.New()}, wantName: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			raw, err := base64.RawURLEncoding.DecodeString(encodeListCursor(portdoc.ListFilter{NameContains: &name, View: documents.ViewCurrent}, tc.last))
+			require.NoError(t, err)
+			var cur listCursorJSON
+			require.NoError(t, json.Unmarshal(raw, &cur))
+			require.NotNil(t, cur.Name, "an empty name still keys the page")
+			assert.Equal(t, tc.wantName, *cur.Name)
+			assert.Equal(t, tc.last.ID, cur.ID)
+			assert.Nil(t, cur.At)
+		})
+	}
+}
+
 func TestBatchAndFileValidation(t *testing.T) {
 	ok := "a.pdf"
 	size := int64(10)
@@ -188,4 +315,36 @@ func TestBatchAndFileValidation(t *testing.T) {
 		fields[fe.Field] = true
 	}
 	assert.Equal(t, map[string]bool{"files[0].client_file_id": true, "files[0].size_bytes": true, "files[0].media_type": true, "files[0].sha256": true}, fields)
+}
+
+func TestRecordBody_ErrorsInSeveralItems_ListsEveryFailingField(t *testing.T) {
+	t.Parallel()
+	good := func() string {
+		return `{"upload_id":"` + uuid.NewString() + `","name":"a.pdf","size_bytes":3,"media_type":"application/pdf","sha256":"` + strings.Repeat("a", 64) + `"}`
+	}
+	badName := `{"upload_id":"` + uuid.NewString() + `","name":"","size_bytes":3,"media_type":"application/pdf","sha256":"` + strings.Repeat("a", 64) + `"}`
+	badHash := `{"upload_id":"` + uuid.NewString() + `","name":"c.pdf","size_bytes":3,"media_type":"application/pdf","sha256":"` + strings.Repeat("A", 64) + `"}`
+	noUpload := `{"name":"d.pdf","size_bytes":0,"media_type":"application/pdf","sha256":"` + strings.Repeat("a", 64) + `"}`
+	body := `{"documents":[` + strings.Join([]string{badName, good(), badHash, noUpload}, ",") + `]}`
+	router, err := web.NewRouter(web.Config{
+		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+		AppEnv: "test", DeployedPhase: config.DeployedPhase, DB: web.PingFunc(func(context.Context) error { return nil }),
+		Routes: Routes(Services{}),
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenders/"+uuid.NewString()+"/documents", strings.NewReader(body))
+	req.Header.Set("x-tenant-id", uuid.NewString())
+	req.Header.Set("x-user-id", uuid.NewString())
+	req.Header.Set("x-tenant-roles", "tender_admin")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", uuid.NewString())
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	var problem map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem))
+	assert.Equal(t, "VALIDATION_FAILED", problem["errorCode"])
+	assert.ElementsMatch(t, []string{"documents[0].name", "documents[2].sha256", "documents[3].size_bytes", "documents[3].upload_id"},
+		documentsProblemFields(t, problem), "every failing field of every item is listed, and the valid item is not")
 }

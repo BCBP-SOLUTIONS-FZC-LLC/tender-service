@@ -7,9 +7,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,8 +23,15 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/objectstore"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
+	"go.uber.org/mock/gomock"
 )
 
 func store() *objectstore.Store {
@@ -73,6 +83,90 @@ func TestPresignedPutRequiresTheDeclaredChecksum(t *testing.T) {
 	_ = resp.Body.Close()
 	require.NoError(t, err)
 	assert.Equal(t, body, got, "a presigned GET serves the stored version (§7.3.5 step 6)")
+}
+
+// documentsUploadSlot mints a slot for body through the Documents service over the real store.
+func documentsUploadSlot(t *testing.T, body []byte) (documents.Slot, string) {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+	tenders.EXPECT().Load(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(lifecycle.Tender{}, nil).AnyTimes()
+	docs := documentsmocks.NewMockStore(ctrl)
+	docs.EXPECT().LiveOriginal(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(documents.Version{}, documents.ErrNotFound).AnyTimes()
+	svc := svcdoc.New(svcdoc.Config{DocumentMaxBytes: 1 << 20, ArchiveMaxBytes: 1 << 22}, tenders, docs, store(), nil, nil, nil, nil)
+
+	sum := sha256.Sum256(body)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	slots, err := svc.UploadURLs(context.Background(), id, uuid.New(), []documents.Upload{{
+		ClientFileID: "boq.pdf", Name: "boq.pdf", SizeBytes: int64(len(body)), MediaType: "application/pdf", SHA256: hex.EncodeToString(sum[:]),
+	}}, false)
+	require.NoError(t, err)
+	require.Len(t, slots, 1)
+	return slots[0], documents.StagingKey(id.TenantID, slots[0].UploadID)
+}
+
+func TestUploadSlot_BytesOtherThanDeclared_AreRejectedByTheStore(t *testing.T) {
+	body := []byte("bill of quantities " + uuid.NewString())
+	cases := []struct {
+		name  string
+		bytes []byte
+	}{
+		{name: "same length, other bytes", bytes: append(append([]byte(nil), body[:len(body)-1]...), 'Z')},
+		{name: "shorter", bytes: body[:len(body)-3]},
+		{name: "longer", bytes: append(append([]byte(nil), body...), "extra"...)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			slot, key := documentsUploadSlot(t, body)
+			send := func(b []byte) int {
+				req, err := http.NewRequest(http.MethodPut, slot.URL, bytes.NewReader(b))
+				require.NoError(t, err)
+				for k, v := range slot.Headers {
+					req.Header.Set(k, v)
+				}
+				req.ContentLength = int64(len(b))
+				resp, err := http.DefaultClient.Do(req)
+				require.NoError(t, err)
+				_ = resp.Body.Close()
+				return resp.StatusCode
+			}
+
+			assert.NotEqual(t, http.StatusOK, send(tc.bytes), "the store refuses bytes that differ from the declared hash and size")
+			_, err := store().Head(context.Background(), key)
+			assert.ErrorIs(t, err, port.ErrObjectMissing, "nothing is stored under the slot")
+			require.Equal(t, http.StatusOK, send(body), "the declared bytes still fit the same slot")
+		})
+	}
+}
+
+func TestPresignedPut_SignedHeaders_OmitHostAndKeepTheFirstValueOfEachOther(t *testing.T) {
+	body := []byte("bill of quantities")
+	key := "staging/tenants/" + uuid.NewString() + "/" + uuid.NewString()
+	put, err := store().PresignPut(context.Background(), key, checksum(body), int64(len(body)), 15*time.Minute)
+	require.NoError(t, err)
+
+	u, err := url.Parse(put.URL)
+	require.NoError(t, err)
+	signed := strings.Split(u.Query().Get("X-Amz-SignedHeaders"), ";")
+	require.Contains(t, signed, "host", "the host is signed, and left to the client to set")
+	for k := range put.Headers {
+		assert.NotEqual(t, "host", strings.ToLower(k))
+	}
+	for _, h := range signed {
+		if h == "host" {
+			continue
+		}
+		var found bool
+		for k := range put.Headers {
+			found = found || strings.EqualFold(k, h)
+		}
+		assert.True(t, found, "signed header %s is required of the client", h)
+	}
+	for k, v := range put.Headers {
+		if strings.EqualFold(k, "x-amz-checksum-sha256") {
+			assert.Equal(t, checksum(body), v)
+		}
+	}
 }
 
 func TestMultipartUploadCopyGetAndDelete(t *testing.T) {

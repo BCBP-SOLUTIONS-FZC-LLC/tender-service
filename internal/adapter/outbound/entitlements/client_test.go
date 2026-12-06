@@ -2,9 +2,11 @@ package entitlements
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -248,4 +250,30 @@ func TestEntitlementsRenewal(t *testing.T) {
 	}, 30*time.Second, 20*time.Millisecond, "the renewed answer is served next")
 	_, _ = c.Get(context.Background(), tenant)
 	assert.Empty(t, calls, "one renewal under the lock")
+}
+
+func TestEntitlementsCorruptCacheEntryIsReadAgainAndRewritten(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_, _ = w.Write([]byte(`{"version":"4","plan":"pro","state":"active"}`))
+	}))
+	defer srv.Close()
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().CacheRequest(port.CacheEntitlements, port.CacheMiss).Times(1)
+	cache := memCache(t)
+	c := New(peer.New("entitlements", srv.URL, nil), cache, time.Second).WithMetrics(m)
+	tenant := uuid.New()
+	cache.Set(context.Background(), Key(tenant), []byte("not json"), time.Minute)
+
+	e, err := c.Get(context.Background(), tenant)
+
+	require.NoError(t, err)
+	assert.Equal(t, "pro", e.Plan)
+	assert.Equal(t, int32(1), calls.Load(), "the peer is read once")
+	raw, ok := cache.Get(context.Background(), Key(tenant))
+	require.True(t, ok)
+	var rewritten cached
+	require.NoError(t, json.Unmarshal(raw, &rewritten), "the entry is rewritten as an answer")
+	assert.Equal(t, "4", rewritten.Answer.Version)
 }

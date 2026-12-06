@@ -8,20 +8,29 @@ import (
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	"net/http"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	documentshttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -277,4 +286,272 @@ func TestExtractionRequestFailsWholeOnAnyDependencyFailure(t *testing.T) {
 		return err
 	})
 	assert.Contains(t, failed, "Requests.Due", "a replay reads the pending due time")
+}
+
+type documentsExtractionGrants struct{ level access.Level }
+
+func (g documentsExtractionGrants) Check(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
+	return access.Grant{Level: g.level}, nil
+}
+
+func (g documentsExtractionGrants) BatchCheck(context.Context, uuid.UUID, []port.GrantPair) ([]access.Grant, error) {
+	return nil, errors.New("an extraction request reads no batch of grants")
+}
+
+// documentsExtractionGate is the Tenders gate with the grants a test fixes; loaded runs after each successful Load.
+type documentsExtractionGate struct {
+	portlc.TenderAccess
+	loaded func()
+}
+
+func (g documentsExtractionGate) Load(ctx context.Context, id identity.Identity, tenderID uuid.UUID, need access.Level, strong bool) (lifecycle.Tender, error) {
+	t, err := g.TenderAccess.Load(ctx, id, tenderID, need, strong)
+	if err == nil && g.loaded != nil {
+		g.loaded()
+	}
+	return t, err
+}
+
+func documentsExtractionGrantsGate(t *testing.T, grants port.Grants) svclc.Gate {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	store := pglc.NewStore(pool)
+	return svclc.NewGate(svclc.NewTenders(svclc.NewAccess(nil, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(),
+		write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), openCrypto{}))
+}
+
+// documentsExtractionKeys wraps the idempotency store with hooks a test sets; an unset hook does nothing.
+type documentsExtractionKeys struct {
+	port.IdempotencyStore
+	claiming func()
+	complete func()
+}
+
+func (k *documentsExtractionKeys) Claim(ctx context.Context, tenantID uuid.UUID, key, fingerprint string, leaseUntil *time.Time) (*idempotency.Record, error) {
+	if k.claiming != nil {
+		k.claiming()
+	}
+	return k.IdempotencyStore.Claim(ctx, tenantID, key, fingerprint, leaseUntil)
+}
+
+func (k *documentsExtractionKeys) Complete(ctx context.Context, tenantID uuid.UUID, key string, result idempotency.Result) error {
+	if k.complete != nil {
+		k.complete()
+	}
+	return k.IdempotencyStore.Complete(ctx, tenantID, key, result)
+}
+
+// documentsExtractionRoute is the extraction request route over the real services, with the gate and key store a test chooses.
+func documentsExtractionRoute(t *testing.T, gate portlc.TenderAccess, keys port.IdempotencyStore) *httpAPI {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	lc, tx := pglc.NewStore(pool), postgres.NewTransactor(pool)
+	x := svcdoc.NewExtractions(svcdoc.ExtractionConfig{Batch: 10, Lease: time.Minute, Window: 5 * time.Minute,
+		Policy: lifecycle.RetryPolicy{Base: 30 * time.Second, Cap: 15 * time.Minute, MaxTries: 2},
+	}, svcdoc.ExtractionDeps{
+		Tx: tx, Tenders: gate, Requests: lc, Entitlements: &fixedEntitlements{state: "active"}, Profiles: fixedProfile{}, Keys: pgdoc.NewStore(pool),
+		Extractor: &fakeExtractor{}, Failures: svclc.NewRecorder(lc, pgevidence.NewLog(), "kti_extraction"),
+		Writes: write.NewRunner(tx, keys), Log: nopLog{},
+	})
+	return newHTTPAPI(t, documentshttp.Routes(documentshttp.Services{Extractions: x}))
+}
+
+func documentsExtractionPath(tender uuid.UUID) string {
+	return "/api/v1/tenders/" + tender.String() + "/extractions"
+}
+
+func documentsExtractionKeyRows(t *testing.T, tenantID uuid.UUID, key string) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = $2`,
+		tenantID, key).Scan(&n))
+	return n
+}
+
+// documentsAwaitLockWaiters polls until at least want backends wait on a lock for the query text, and reports whether they did.
+func documentsAwaitLockWaiters(t *testing.T, watcher interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, like string, want int) bool {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		var waiting int
+		err := watcher.QueryRow(context.Background(), `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()
+			AND wait_event_type = 'Lock' AND query LIKE $1`, like).Scan(&waiting)
+		if err == nil && waiting >= want {
+			return true
+		}
+		runtime.Gosched()
+	}
+	return false
+}
+
+func TestExtractionRequestRefusals(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		code   string
+		aim    func(t *testing.T, e *versionsEnv, tender uuid.UUID) (*httpAPI, identity.Identity)
+	}{
+		{name: "a restricted Tender where the caller holds a view grant only", status: http.StatusForbidden, code: "GRANT_LEVEL_INSUFFICIENT",
+			aim: func(t *testing.T, e *versionsEnv, tender uuid.UUID) (*httpAPI, identity.Identity) {
+				_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, tender)
+				require.NoError(t, err)
+				gate := documentsExtractionGrantsGate(t, documentsExtractionGrants{level: access.LevelView})
+				return documentsExtractionRoute(t, gate, pgidem.NewStore()), e.id
+			}},
+		{name: "a Tender of another tenant", status: http.StatusNotFound, code: "TENDER_NOT_FOUND",
+			aim: func(t *testing.T, e *versionsEnv, tender uuid.UUID) (*httpAPI, identity.Identity) {
+				other := e.id
+				other.TenantID, other.UserID = uuid.New(), uuid.New()
+				return documentsExtractionRoute(t, svclc.NewGate(e.tenders), pgidem.NewStore()), other
+			}},
+		{name: "a closed Tender", status: http.StatusConflict, code: "TENDER_CLOSED",
+			aim: func(t *testing.T, e *versionsEnv, tender uuid.UUID) (*httpAPI, identity.Identity) {
+				closeTender(t, tender)
+				return documentsExtractionRoute(t, svclc.NewGate(e.tenders), pgidem.NewStore()), e.id
+			}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newVersionsEnv(t)
+			tender := e.tender(t)
+			api, caller := tc.aim(t, e, tender)
+			key := uuid.NewString()
+
+			api.do(caller, http.MethodPost, documentsExtractionPath(tender), nil, "Idempotency-Key", key).refused(t, tc.status, tc.code)
+
+			assert.Nil(t, extractionOf(t, tender).Due, "no extraction was requested")
+			assert.Zero(t, documentsExtractionKeyRows(t, caller.TenantID, key), "the key was not claimed")
+		})
+	}
+}
+
+func TestExtractionRequestStoreIsScopedToTheTenant(t *testing.T) {
+	e := newVersionsEnv(t)
+	tender := e.tender(t)
+	other := uuid.New()
+	pool := tenantPool(t, postgres.RoleApp)
+	lc := pglc.NewStore(pool)
+
+	err := postgres.NewTransactor(pool).RunInTenantTx(context.Background(), other, func(ctx context.Context) error {
+		_, err := lc.Request(ctx, other, tender, 5*time.Minute)
+		return err
+	})
+
+	require.Error(t, err, "another tenant's Tender is no row to the request")
+	assert.Nil(t, extractionOf(t, tender).Due, "the owner's Tender holds no request")
+	var pending int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM tender WHERE tenant_id = $1 AND kti_extraction_due_at IS NOT NULL`, other).Scan(&pending))
+	assert.Zero(t, pending, "nor does the other tenant")
+}
+
+func TestExtractionRequestTenderClosesBeforeTheLock(t *testing.T) {
+	e := newVersionsEnv(t)
+	tender := e.tender(t)
+	var gate documentsExtractionGate
+	gate.TenderAccess = svclc.NewGate(e.tenders)
+	var closes atomic.Int32
+	gate.loaded = func() {
+		closes.Add(1)
+		closeTender(t, tender)
+	}
+	api := documentsExtractionRoute(t, gate, pgidem.NewStore())
+	key := uuid.NewString()
+
+	api.do(e.id, http.MethodPost, documentsExtractionPath(tender), nil, "Idempotency-Key", key).refused(t, http.StatusConflict, "TENDER_CLOSED")
+
+	assert.Equal(t, int32(1), closes.Load(), "the Tender closed after the first check passed")
+	assert.Nil(t, extractionOf(t, tender).Due, "no extraction was requested")
+	assert.Zero(t, documentsExtractionKeyRows(t, e.id.TenantID, key), "the key rolled back with the refusal")
+}
+
+func TestExtractionRequestTwoKeysAtOnceJoinOnePendingCall(t *testing.T) {
+	e := newVersionsEnv(t)
+	tender := e.tender(t)
+	api := documentsExtractionRoute(t, svclc.NewGate(e.tenders), pgidem.NewStore())
+	ctx := context.Background()
+	holder := admin(t)
+	tx, err := holder.Begin(ctx)
+	require.NoError(t, err)
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			_ = tx.Rollback(ctx)
+		}
+	}
+	defer release()
+	_, err = tx.Exec(ctx, `SELECT id FROM tender WHERE id = $1 FOR UPDATE`, tender)
+	require.NoError(t, err)
+
+	keys := []string{uuid.NewString(), uuid.NewString()}
+	answers := make([]*apiResponse, len(keys))
+	var wg sync.WaitGroup
+	for i := range keys {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			answers[i] = api.do(e.id, http.MethodPost, documentsExtractionPath(tender), nil, "Idempotency-Key", keys[i])
+		}()
+	}
+	bothWaiting := documentsAwaitLockWaiters(t, admin(t), "%FROM tender WHERE tenant_id%FOR UPDATE%", 2)
+	release()
+	wg.Wait()
+
+	require.True(t, bothWaiting, "both requests waited on the Tender row lock")
+	first, second := answers[0].ok(t, http.StatusAccepted).JSON(t), answers[1].ok(t, http.StatusAccepted).JSON(t)
+	assert.Equal(t, first["due_at"], second["due_at"], "the second request joins the pending call")
+	due := extractionOf(t, tender).Due
+	require.NotNil(t, due)
+	assert.Equal(t, first["due_at"], due.UTC().Format(time.RFC3339Nano), "one pending call is stored")
+	for _, k := range keys {
+		assert.Equal(t, 1, documentsExtractionKeyRows(t, e.id.TenantID, k), "each key was recorded")
+	}
+}
+
+func TestExtractionRequestSameKeyAtOnceRecordsOneRequest(t *testing.T) {
+	e := newVersionsEnv(t)
+	tender := e.tender(t)
+	watcher := admin(t)
+	var claims atomic.Int32
+	secondClaiming := make(chan struct{})
+	keys := &documentsExtractionKeys{IdempotencyStore: pgidem.NewStore()}
+	keys.claiming = func() {
+		if claims.Add(1) == 2 {
+			close(secondClaiming)
+		}
+	}
+	var waited atomic.Bool
+	keys.complete = func() {
+		select {
+		case <-secondClaiming:
+		case <-time.After(30 * time.Second):
+			t.Error("the second request did not reach the key claim")
+			return
+		}
+		waited.Store(documentsAwaitLockWaiters(t, watcher, "%INSERT INTO idempotency_key%", 1))
+	}
+	api := documentsExtractionRoute(t, svclc.NewGate(e.tenders), keys)
+	key := uuid.NewString()
+
+	answers := make([]*apiResponse, 2)
+	var wg sync.WaitGroup
+	for i := range answers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			answers[i] = api.do(e.id, http.MethodPost, documentsExtractionPath(tender), nil, "Idempotency-Key", key)
+		}()
+	}
+	wg.Wait()
+
+	assert.True(t, waited.Load(), "the second request waited on the first one's key")
+	first, second := answers[0].ok(t, http.StatusAccepted).JSON(t), answers[1].ok(t, http.StatusAccepted).JSON(t)
+	assert.Equal(t, first["due_at"], second["due_at"], "the second request replays the pending due time")
+	assert.Equal(t, int32(2), claims.Load(), "both requests claimed the key")
+	assert.Equal(t, 1, documentsExtractionKeyRows(t, e.id.TenantID, key), "one key row")
+	due := extractionOf(t, tender).Due
+	require.NotNil(t, due)
+	assert.Equal(t, first["due_at"], due.UTC().Format(time.RFC3339Nano), "one request is stored")
 }

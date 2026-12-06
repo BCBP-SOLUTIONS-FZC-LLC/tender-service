@@ -2,6 +2,7 @@ package domainprofile
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -260,6 +261,21 @@ func TestLatestUndecodable(t *testing.T) {
 	e, ok := errcode.As(err)
 	require.True(t, ok)
 	assert.Equal(t, errcode.InternalError, e.Code)
+}
+
+func TestLatest_CorruptCacheEntry_IsAMissAndTheSourceIsAsked(t *testing.T) {
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	c, stub, fake, _, tenant := setup(t)
+	c.WithMetrics(m)
+	fake.store[LatestKey(tenant)] = []byte("not json")
+	m.EXPECT().CacheRequest(port.CacheProfile, port.CacheMiss)
+
+	p, err := c.Latest(context.Background(), tenant)
+
+	require.NoError(t, err)
+	assert.Equal(t, "v1", p.Version)
+	assert.Equal(t, []string{""}, stub.queries, "the unreadable entry holds no version, so no held_version is sent")
+	assert.True(t, json.Valid(fake.store[LatestKey(tenant)]), "the fetched profile replaces the corrupt entry")
 }
 
 func TestPinned(t *testing.T) {

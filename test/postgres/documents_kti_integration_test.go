@@ -6,9 +6,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
@@ -20,16 +23,23 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	documentshttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 // openCrypto seals by encoding, so a test can write a protected object and read it back.
@@ -484,4 +494,883 @@ func TestKeyTermsReportSupportedFields(t *testing.T) {
 	present, err := keys.Present(e.ctx, e.id.TenantID, tid, gaps)
 	require.NoError(t, err)
 	assert.Equal(t, []uuid.UUID{gaps[0].ID}, present, "only a key-information gap whose field has an outcome (§7.3.20 step 11)")
+}
+
+// documentsKeyTender creates a Tender in the environment's tenant and gives it the first n Key Tender Information versions.
+func documentsKeyTender(t *testing.T, e *docsHTTP, n int) uuid.UUID {
+	t.Helper()
+	tid := e.versionsEnv.tender(t)
+	for v := 1; v <= n; v++ {
+		insertKey(t, e.id.TenantID, tid, v, keyInfo("15 January"))
+	}
+	return tid
+}
+
+func documentsKeyVersionsPath(tid uuid.UUID, query string) string {
+	return "/api/v1/tenders/" + tid.String() + "/key-information/versions" + query
+}
+
+func documentsVersionNumbers(t *testing.T, r *apiResponse) []int {
+	t.Helper()
+	items := r.Items(t)
+	out := make([]int, len(items))
+	for i, it := range items {
+		out[i] = int(it["version_no"].(float64))
+	}
+	return out
+}
+
+func documentsDescending(from, to int) []int {
+	var out []int
+	for n := from; n >= to; n-- {
+		out = append(out, n)
+	}
+	return out
+}
+
+func TestKeyVersionsRoute_PagesAndCursors(t *testing.T) {
+	e := newDocsHTTP(t)
+	enc := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+	cases := []struct {
+		name     string
+		versions int
+		query    string
+		status   int
+		code     string
+		items    []int
+		next     string
+	}{
+		{name: "a limit equal to the version count ends the list", versions: 3, query: "?limit=3", status: 200, items: []int{3, 2, 1}},
+		{name: "a zero cursor reads the first page", versions: 3, query: "?cursor=" + enc("0"), status: 200, items: []int{3, 2, 1}},
+		{name: "a Tender with no version lists none", versions: 0, status: 200, items: []int{}},
+		{name: "a bad cursor wins over a bad limit", versions: 1, query: "?cursor=@@&limit=0", status: 400, code: "INVALID_CURSOR"},
+		{name: "a cursor at the oldest version ends the list", versions: 3, query: "?cursor=" + enc("1"), status: 200, items: []int{}},
+		{name: "an empty limit takes the default page size", versions: 51, query: "?limit=", status: 200, items: documentsDescending(51, 2), next: enc("2")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tid := documentsKeyTender(t, e, tc.versions)
+			got := e.api.do(e.id, http.MethodGet, documentsKeyVersionsPath(tid, tc.query), nil)
+			if tc.code != "" {
+				got.refused(t, tc.status, tc.code)
+				body := string(got.Body)
+				assert.NotContains(t, body, "limit", "only the cursor is reported")
+				assert.NotContains(t, body, "VALIDATION_FAILED")
+				return
+			}
+			got.ok(t, tc.status)
+			assert.Equal(t, tc.items, documentsVersionNumbers(t, got))
+			assert.Equal(t, tc.next, got.Next(t))
+			if tc.next == "" {
+				got.lastPage(t)
+			}
+		})
+	}
+}
+
+func TestKeyVersionsRoute_UnknownAndForeignTender(t *testing.T) {
+	e := newDocsHTTP(t)
+	foreign := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	created, _, err := e.tenders.Create(asTenant(foreign.TenantID), foreign, e.key(), lifecycle.NewTender{Title: "Foreign works"})
+	require.NoError(t, err)
+	insertKey(t, foreign.TenantID, created.ID, 1, keyInfo("15 January"))
+	cases := []struct {
+		name   string
+		caller identity.Identity
+		tender uuid.UUID
+		status int
+		code   string
+	}{
+		{name: "a Tender id that does not exist", caller: e.id, tender: uuid.New(), status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a Tender of another tenant", caller: e.id, tender: created.ID, status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "the owning tenant reads its own versions", caller: foreign, tender: created.ID, status: 200},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := e.api.do(tc.caller, http.MethodGet, documentsKeyVersionsPath(tc.tender, ""), nil)
+			if tc.code != "" {
+				got.refused(t, tc.status, tc.code)
+				assert.NotContains(t, string(got.Body), "version_no", "no version is leaked")
+				return
+			}
+			got.ok(t, tc.status)
+			assert.Equal(t, []int{1}, documentsVersionNumbers(t, got))
+		})
+	}
+}
+
+// documentsKeyAccess serves the key-information routes over a Tender gate whose department catalogue and ACL answer as the test sets them.
+type documentsKeyAccess struct {
+	*docsHTTP
+	keys   *httpAPI
+	down   bool
+	grants map[uuid.UUID]access.Level
+}
+
+// documentsFailingKeyVersions runs the version query on a context that is already cancelled, so the real query fails.
+type documentsFailingKeyVersions struct{ portdoc.KeyStore }
+
+func (f documentsFailingKeyVersions) KeyVersions(ctx context.Context, tenantID, tenderID uuid.UUID, before *int, limit int) ([]documents.KeyVersion, error) {
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	return f.KeyStore.KeyVersions(gone, tenantID, tenderID, before, limit)
+}
+
+func newDocumentsKeyAccess(t *testing.T, wrap func(portdoc.KeyStore) portdoc.KeyStore) *documentsKeyAccess {
+	t.Helper()
+	e := &documentsKeyAccess{docsHTTP: newDocsHTTP(t), grants: map[uuid.UUID]access.Level{}}
+	ctrl := gomock.NewController(t)
+	tenant := e.id.TenantID
+	pool := tenantPool(t, postgres.RoleApp)
+	tx, lc, store := postgres.NewTransactor(pool), pglc.NewStore(pool), pgdoc.NewStore(pool)
+	sys := mocks.NewMockSystemDepartments(ctrl)
+	sys.EXPECT().Resolve(gomock.Any(), tenant).DoAndReturn(func(context.Context, uuid.UUID) (access.SystemDepartments, error) {
+		if e.down {
+			return access.SystemDepartments{}, errcode.New(errcode.DepartmentsUnavailable, "")
+		}
+		return access.SystemDepartments{TenderBD: uuid.New()}, nil
+	}).AnyTimes()
+	grants := mocks.NewMockGrants(ctrl)
+	grants.EXPECT().Check(gomock.Any(), tenant, gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _, _, user uuid.UUID, _ bool) (access.Grant, error) {
+			return access.Grant{Level: e.grants[user]}, nil
+		}).AnyTimes()
+	tenders := svclc.NewTenders(svclc.NewAccess(sys, grants, lc), lc, pgevidence.NewLog(), postgres.NewOutbox(),
+		write.NewRunner(tx, pgidem.NewStore()), openCrypto{})
+	var keyStore portdoc.KeyStore = store
+	if wrap != nil {
+		keyStore = wrap(store)
+	}
+	keys := svcdoc.NewKeys(tx, svclc.NewGate(tenders), svclc.NewDates(lc, postgres.NewOutbox()), keyStore, fixedProfile{}, openCrypto{}, pgevidence.NewLog())
+	e.keys = newHTTPAPI(t, documentshttp.Routes(documentshttp.Services{Keys: keys}))
+	return e
+}
+
+func TestKeyVersionsRoute_StandingOfTheCaller(t *testing.T) {
+	e := newDocumentsKeyAccess(t, nil)
+	shared := uuid.New()
+	member := func(depts ...uuid.UUID) identity.Identity {
+		m := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{}}
+		for _, d := range depts {
+			m.Departments[d] = identity.LevelReviewer
+		}
+		return m
+	}
+	granted := member()
+	e.grants[granted.UserID] = access.LevelView
+	cases := []struct {
+		name       string
+		restricted bool
+		shareWith  *uuid.UUID
+		caller     identity.Identity
+		down       bool
+		status     int
+		code       string
+	}{
+		{name: "a member with no department overlap and no open step", caller: member(uuid.New()), status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a member of a department the Tender is shared with", shareWith: &shared, caller: member(shared), status: 200},
+		{name: "a restricted Tender and a caller with no live grant", restricted: true, caller: member(), status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a restricted Tender and a caller holding a view grant", restricted: true, caller: granted, status: 200},
+		{name: "a department catalogue that is down", caller: member(uuid.New()), down: true, status: 503, code: "DEPARTMENTS_UNAVAILABLE"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tid := documentsKeyTender(t, e.docsHTTP, 2)
+			if tc.restricted {
+				_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, tid)
+				require.NoError(t, err)
+			}
+			if tc.shareWith != nil {
+				_, err := admin(t).Exec(context.Background(), `UPDATE tender SET shared_department_ids = ARRAY[$2::uuid] WHERE id = $1`, tid, *tc.shareWith)
+				require.NoError(t, err)
+			}
+			e.down = tc.down
+			t.Cleanup(func() { e.down = false })
+			got := e.keys.do(tc.caller, http.MethodGet, documentsKeyVersionsPath(tid, ""), nil)
+			if tc.code != "" {
+				got.refused(t, tc.status, tc.code)
+				return
+			}
+			got.ok(t, tc.status)
+			assert.Equal(t, []int{2, 1}, documentsVersionNumbers(t, got))
+		})
+	}
+}
+
+func TestKeyVersionsRoute_VersionQueryFails(t *testing.T) {
+	e := newDocumentsKeyAccess(t, func(s portdoc.KeyStore) portdoc.KeyStore { return documentsFailingKeyVersions{s} })
+	tid := documentsKeyTender(t, e.docsHTTP, 1)
+	e.keys.do(e.id, http.MethodGet, documentsKeyVersionsPath(tid, ""), nil).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+}
+
+// documentsCountingKeys counts the numbered-version lookups the read makes. The reads run one at a time, so a plain counter is safe.
+type documentsCountingKeys struct {
+	portdoc.KeyStore
+	byNumber *int
+}
+
+func (c documentsCountingKeys) KeyByNumber(ctx context.Context, tenantID, tenderID uuid.UUID, versionNo int) (documents.KeyVersion, error) {
+	*c.byNumber++
+	return c.KeyStore.KeyByNumber(ctx, tenantID, tenderID, versionNo)
+}
+
+// documentsFailingLatestKey runs the latest-version query on a context that is already cancelled, so the real query fails.
+type documentsFailingLatestKey struct{ portdoc.KeyStore }
+
+func (f documentsFailingLatestKey) LatestKey(ctx context.Context, tenantID, tenderID uuid.UUID) (documents.KeyVersion, error) {
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	return f.KeyStore.LatestKey(gone, tenantID, tenderID)
+}
+
+func documentsKeyRowsOf(t *testing.T, body map[string]any) (keys []string, closing string) {
+	t.Helper()
+	raw, ok := body["fields"].([]any)
+	require.True(t, ok, "fields is a JSON array, never null")
+	keys = []string{}
+	for _, it := range raw {
+		f := it.(map[string]any)
+		keys = append(keys, f["field_key"].(string))
+		if f["field_key"] == "closing_date" {
+			closing = f["extracts"].([]any)[0].(map[string]any)["text"].(string)
+		}
+	}
+	return keys, closing
+}
+
+func TestKeyInformationRoute_ReadsAndRefusesAVersion(t *testing.T) {
+	var lookups int
+	e := newDocumentsKeyAccess(t, func(s portdoc.KeyStore) portdoc.KeyStore {
+		return documentsCountingKeys{KeyStore: s, byNumber: &lookups}
+	})
+	all := []string{"closing_date", "bid_bond", "site_visit", "insurance"}
+	returnables := []string{"bid_bond", "site_visit", "insurance"}
+	const older, newer = "15 January", "15 Jan 2027, noon"
+	cases := []struct {
+		name    string
+		numbers []int
+		query   string
+		status  int
+		code    string
+		version float64
+		latest  bool
+		fields  []string
+		closing string
+		changed any
+		lookups int
+	}{
+		{name: "no query reads the latest version", numbers: []int{1, 2}, status: 200, version: 2, latest: true, fields: all, closing: newer},
+		{name: "a version number below the latest reads that version", numbers: []int{1, 2}, query: "?version_no=1", status: 200, version: 1,
+			fields: all, closing: older, lookups: 1},
+		{name: "the latest version number reads the latest without a second lookup", numbers: []int{1, 2}, query: "?version_no=2", status: 200, version: 2,
+			latest: true, fields: all, closing: newer},
+		{name: "the group filter leaves the comparison naming a changed key outside the group", numbers: []int{1, 2}, query: "?compare=true&group=returnables",
+			status: 200, version: 2, latest: true, fields: returnables, changed: []any{"closing_date"}, lookups: 1},
+		{name: "a group keeps only the fields of that group", numbers: []int{1, 2}, query: "?group=dates", status: 200, version: 2, latest: true,
+			fields: []string{"closing_date"}, closing: newer},
+		{name: "a repeated field_key keeps only the listed fields", numbers: []int{1, 2}, query: "?field_key=bid_bond&field_key=insurance", status: 200,
+			version: 2, latest: true, fields: []string{"bid_bond", "insurance"}},
+		{name: "an unknown group lists no field", numbers: []int{1, 2}, query: "?group=nowhere", status: 200, version: 2, latest: true, fields: []string{}},
+		{name: "an unknown field_key lists no field", numbers: []int{1, 2}, query: "?field_key=nowhere", status: 200, version: 2, latest: true, fields: []string{}},
+		{name: "a version number that does not exist", numbers: []int{1, 2}, query: "?version_no=9", status: 404, code: "KEY_INFORMATION_NOT_FOUND", lookups: 1},
+		{name: "a version number one above the int32 maximum", numbers: []int{1, 2}, query: "?version_no=2147483648", status: 404,
+			code: "KEY_INFORMATION_NOT_FOUND", lookups: 1},
+		{name: "a Tender with no key version", status: 404, code: "KEY_INFORMATION_NOT_FOUND"},
+		{name: "a comparison whose previous version row is missing", numbers: []int{2}, query: "?compare=true", status: 500, code: "INTERNAL_ERROR", lookups: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tid := e.versionsEnv.tender(t)
+			for _, n := range tc.numbers {
+				text := newer
+				if n == 1 {
+					text = older
+				}
+				insertKey(t, e.id.TenantID, tid, n, keyInfo(text))
+			}
+			lookups = 0
+			got := e.keys.do(e.id, http.MethodGet, "/api/v1/tenders/"+tid.String()+"/key-information"+tc.query, nil)
+			assert.Equal(t, tc.lookups, lookups, "numbered-version lookups")
+			if tc.code != "" {
+				got.refused(t, tc.status, tc.code)
+				return
+			}
+			body := got.ok(t, tc.status).JSON(t)
+			assert.Equal(t, tc.version, body["version_no"])
+			assert.Equal(t, tc.latest, body["is_latest"])
+			keys, closing := documentsKeyRowsOf(t, body)
+			assert.Equal(t, tc.fields, keys)
+			assert.Equal(t, tc.closing, closing)
+			if tc.changed == nil {
+				assert.NotContains(t, body, "changed_field_keys")
+			} else {
+				assert.Equal(t, tc.changed, body["changed_field_keys"])
+			}
+		})
+	}
+}
+
+func TestKeyInformationRoute_UnknownAndForeignTender(t *testing.T) {
+	e := newDocsHTTP(t)
+	foreign := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	created, _, err := e.tenders.Create(asTenant(foreign.TenantID), foreign, e.key(), lifecycle.NewTender{Title: "Foreign works"})
+	require.NoError(t, err)
+	insertKey(t, foreign.TenantID, created.ID, 1, keyInfo("15 January"))
+	cases := []struct {
+		name   string
+		caller identity.Identity
+		tender uuid.UUID
+		status int
+		code   string
+	}{
+		{name: "a Tender id that does not exist", caller: e.id, tender: uuid.New(), status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a Tender of another tenant", caller: e.id, tender: created.ID, status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "the owning tenant reads its own version", caller: foreign, tender: created.ID, status: 200},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := e.api.do(tc.caller, http.MethodGet, "/api/v1/tenders/"+tc.tender.String()+"/key-information", nil)
+			if tc.code != "" {
+				got.refused(t, tc.status, tc.code)
+				assert.NotContains(t, string(got.Body), "version_no", "no version is leaked")
+				return
+			}
+			assert.EqualValues(t, 1, got.ok(t, tc.status).JSON(t)["version_no"])
+		})
+	}
+}
+
+func TestKeyInformationRoute_StandingOfTheCaller(t *testing.T) {
+	e := newDocumentsKeyAccess(t, nil)
+	shared := uuid.New()
+	member := func(depts ...uuid.UUID) identity.Identity {
+		m := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{}}
+		for _, d := range depts {
+			m.Departments[d] = identity.LevelReviewer
+		}
+		return m
+	}
+	granted := member()
+	e.grants[granted.UserID] = access.LevelView
+	cases := []struct {
+		name       string
+		restricted bool
+		shareWith  *uuid.UUID
+		caller     identity.Identity
+		status     int
+		code       string
+	}{
+		{name: "a member with no department overlap and no open step", caller: member(uuid.New()), status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a member of a department the Tender is shared with", shareWith: &shared, caller: member(shared), status: 200},
+		{name: "a restricted Tender and a caller with no live grant", restricted: true, caller: member(), status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a restricted Tender and a caller holding a view grant", restricted: true, caller: granted, status: 200},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tid := documentsKeyTender(t, e.docsHTTP, 1)
+			if tc.restricted {
+				_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, tid)
+				require.NoError(t, err)
+			}
+			if tc.shareWith != nil {
+				_, err := admin(t).Exec(context.Background(), `UPDATE tender SET shared_department_ids = ARRAY[$2::uuid] WHERE id = $1`, tid, *tc.shareWith)
+				require.NoError(t, err)
+			}
+			got := e.keys.do(tc.caller, http.MethodGet, "/api/v1/tenders/"+tid.String()+"/key-information", nil)
+			if tc.code != "" {
+				got.refused(t, tc.status, tc.code)
+				assert.NotContains(t, string(got.Body), "evidence_grade", "no key information is leaked")
+				return
+			}
+			assert.EqualValues(t, 1, got.ok(t, tc.status).JSON(t)["version_no"])
+		})
+	}
+}
+
+func TestKeyInformationRoute_PayloadOrQueryFails(t *testing.T) {
+	cases := []struct {
+		name string
+		wrap func(portdoc.KeyStore) portdoc.KeyStore
+		seed func(t *testing.T, tenant, tender uuid.UUID)
+	}{
+		{name: "a decrypted payload that is not key information JSON", seed: func(t *testing.T, tenant, tender uuid.UUID) {
+			id := uuid.New()
+			sealed, _ := openCrypto{}.Encrypt(context.Background(), tenant, documents.KeyTable, id, []byte("not key information"))
+			_, err := admin(t).Exec(context.Background(), `INSERT INTO kti_version (id, tenant_id, tender_id, version_no, extraction_ref, profile_version, protected)
+				VALUES ($1, $2, $3, 1, $4, '7', $5)`, id, tenant, tender, id.String(), sealed)
+			require.NoError(t, err)
+		}},
+		{name: "a key-version query that fails", wrap: func(s portdoc.KeyStore) portdoc.KeyStore { return documentsFailingLatestKey{s} },
+			seed: func(t *testing.T, tenant, tender uuid.UUID) { insertKey(t, tenant, tender, 1, keyInfo("15 January")) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDocumentsKeyAccess(t, tc.wrap)
+			tid := e.versionsEnv.tender(t)
+			tc.seed(t, e.id.TenantID, tid)
+			e.keys.do(e.id, http.MethodGet, "/api/v1/tenders/"+tid.String()+"/key-information", nil).
+				refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+		})
+	}
+}
+
+func documentsFieldPath(tid uuid.UUID, field string) string {
+	return "/api/v1/tenders/" + tid.String() + "/key-information/fields/" + field
+}
+
+func documentsChange(version, revision int, change string, extra map[string]any) map[string]any {
+	body := map[string]any{"kti_version_no": version, "field_revision": revision, "change": change}
+	for k, v := range extra {
+		body[k] = v
+	}
+	return body
+}
+
+// documentsKeyBlob is the stored protected blob and record version of the Tender's first key version.
+func documentsKeyBlob(t *testing.T, tid uuid.UUID) (protected string, recordVersion int64) {
+	t.Helper()
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT protected, record_version FROM kti_version WHERE tender_id = $1 AND version_no = 1`, tid).Scan(&protected, &recordVersion))
+	return protected, recordVersion
+}
+
+func TestKeyChangeRoute_RefusesTenderTheCallerCannotEdit(t *testing.T) {
+	e := newDocumentsKeyAccess(t, nil)
+	member := func(depts ...uuid.UUID) identity.Identity {
+		m := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{}}
+		for _, d := range depts {
+			m.Departments[d] = identity.LevelReviewer
+		}
+		return m
+	}
+	viewer, editor := member(), member()
+	e.grants[viewer.UserID] = access.LevelView
+	e.grants[editor.UserID] = access.LevelEdit
+	foreign := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	other, _, err := e.tenders.Create(asTenant(foreign.TenantID), foreign, e.key(), lifecycle.NewTender{Title: "Foreign works"})
+	require.NoError(t, err)
+	insertKey(t, foreign.TenantID, other.ID, 1, keyInfo("15 January"))
+	cases := []struct {
+		name       string
+		restricted bool
+		caller     identity.Identity
+		target     func(own uuid.UUID) uuid.UUID
+		status     int
+		code       string
+	}{
+		{name: "a Tender that does not exist", caller: e.id, target: func(uuid.UUID) uuid.UUID { return uuid.New() }, status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a Tender of another tenant", caller: e.id, target: func(uuid.UUID) uuid.UUID { return other.ID }, status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a member with no department overlap and no open step", caller: member(uuid.New()), status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a restricted Tender and a caller with no live grant", restricted: true, caller: member(), status: 404, code: "TENDER_NOT_FOUND"},
+		{name: "a restricted Tender and a view grant", restricted: true, caller: viewer, status: 403, code: "GRANT_LEVEL_INSUFFICIENT"},
+		{name: "a restricted Tender and an edit grant", restricted: true, caller: editor, status: 200},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tid := documentsKeyTender(t, e.docsHTTP, 1)
+			if tc.restricted {
+				_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, tid)
+				require.NoError(t, err)
+			}
+			target := tid
+			if tc.target != nil {
+				target = tc.target(tid)
+			}
+			blob, version := documentsKeyBlob(t, tid)
+			ownerBlob, ownerVersion := documentsKeyBlob(t, other.ID)
+			path := documentsFieldPath(target, "bid_bond")
+			got := e.keys.do(tc.caller, http.MethodPatch, path, documentsChange(1, 0, documents.ChangeConfirm, nil))
+			if tc.code == "" {
+				assert.Equal(t, documents.Verified, got.ok(t, tc.status).JSON(t)["verification"])
+				return
+			}
+			got.refused(t, tc.status, tc.code)
+			assert.NotContains(t, string(got.Body), "verification", "no field is leaked")
+			afterBlob, afterVersion := documentsKeyBlob(t, tid)
+			assert.Equal(t, blob, afterBlob, "a refused change writes nothing")
+			assert.Equal(t, version, afterVersion)
+			afterOwner, afterOwnerVersion := documentsKeyBlob(t, other.ID)
+			assert.Equal(t, ownerBlob, afterOwner)
+			assert.Equal(t, ownerVersion, afterOwnerVersion)
+		})
+	}
+}
+
+// documentsKeysRoute serves the key-information routes over the environment's real stores with the profile and crypto given.
+func documentsKeysRoute(t *testing.T, e *versionsEnv, profileJSON string, crypto port.Encrypter) *httpAPI {
+	t.Helper()
+	prof, err := profile.Parse([]byte(profileJSON))
+	require.NoError(t, err)
+	pool := tenantPool(t, postgres.RoleApp)
+	keys := svcdoc.NewKeys(postgres.NewTransactor(pool), svclc.NewGate(e.tenders), svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()),
+		pgdoc.NewStore(pool), fixedProfile{prof}, crypto, pgevidence.NewLog())
+	return newHTTPAPI(t, documentshttp.Routes(documentshttp.Services{Keys: keys}))
+}
+
+func TestKeyChangeRoute_CorrectingASecondaryDeadlineEnqueuesOnlyDeadlineMoved(t *testing.T) {
+	cases := []struct {
+		name   string
+		kind   string
+		field  string
+		column string
+	}{
+		{name: "the clarification deadline", kind: "clarification_deadline", field: "clarification", column: "clarification_deadline"},
+		{name: "the offer validity", kind: "offer_validity", field: "validity", column: "offer_valid_until"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newVersionsEnv(t)
+			api := documentsKeysRoute(t, e, `{"version":"7","fact_keys":{"submission_deadline":"closing_date","`+tc.kind+`":"`+tc.field+`"}}`, openCrypto{})
+			tid := e.tender(t)
+			stage := insertStage(t, e.id.TenantID, tid, "bid_preparation", true)
+			info := keyInfo("15 January")
+			info.Fields = append(info.Fields, documents.KeyField{Key: tc.field, Group: "dates", Outcome: documents.OutcomeFound,
+				Provenance: documents.ProvenanceDocument, Verification: documents.Unverified, Extracts: []documents.Extract{{ID: "d1", Text: "next March"}},
+				Interpretation: map[string]any{"value": "2027-02-01T09:00:00Z"}})
+			insertKey(t, e.id.TenantID, tid, 1, info)
+			var stageBefore *time.Time
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT base_date FROM stage WHERE id = $1`, stage).Scan(&stageBefore))
+			eventsBefore := outboxTypes(t, tid.String())
+
+			moved := time.Date(2027, 3, 1, 9, 0, 0, 0, time.UTC)
+			api.do(e.id, http.MethodPatch, documentsFieldPath(tid, tc.field), documentsChange(1, 0, documents.ChangeCorrect,
+				map[string]any{"interpretation": map[string]any{"value": moved.Format(time.RFC3339)}})).ok(t, http.StatusOK)
+
+			assert.Equal(t, []string{"TenderDeadlineMoved"}, outboxTypes(t, tid.String())[len(eventsBefore):], "no TenderDetailsChanged for this kind")
+			var stored, submission, stageAfter *time.Time
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT `+tc.column+`, submission_deadline FROM tender WHERE id = $1`, tid).Scan(&stored, &submission))
+			require.NotNil(t, stored)
+			assert.True(t, moved.Equal(*stored), "the Tender column holds the corrected date")
+			assert.Nil(t, submission, "the submission deadline is not touched")
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT base_date FROM stage WHERE id = $1`, stage).Scan(&stageAfter))
+			assert.Equal(t, stageBefore, stageAfter, "a live Stage keeps its base date")
+		})
+	}
+}
+
+// documentsCountingCrypto counts the key-service calls of the request it serves. A request runs on one goroutine, so plain counters are safe.
+type documentsCountingCrypto struct {
+	openCrypto
+	encrypts, decrypts *int
+}
+
+func (c documentsCountingCrypto) Encrypt(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID, plain []byte) (string, error) {
+	*c.encrypts++
+	return c.openCrypto.Encrypt(ctx, tenant, table, row, plain)
+}
+
+func (c documentsCountingCrypto) Decrypt(ctx context.Context, tenant uuid.UUID, items []port.Protected) ([][]byte, error) {
+	*c.decrypts++
+	return c.openCrypto.Decrypt(ctx, tenant, items)
+}
+
+func TestKeyChangeRoute_RefusedMoveStopsBeforeEncryption(t *testing.T) {
+	cases := []struct {
+		name   string
+		body   map[string]any
+		status int
+		code   string
+	}{
+		{name: "a confirm of a verified field", body: documentsChange(1, 0, documents.ChangeConfirm, nil), status: 409, code: "KEY_FIELD_MOVE_INVALID"},
+		{name: "a choice of an extract the field does not hold", body: documentsChange(1, 0, documents.ChangeChooseExtract, map[string]any{"extract_id": "nope"}),
+			status: 422, code: "KEY_EXTRACT_NOT_FOUND"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newVersionsEnv(t)
+			var encrypts, decrypts int
+			api := documentsKeysRoute(t, e, `{"version":"7"}`, documentsCountingCrypto{encrypts: &encrypts, decrypts: &decrypts})
+			tid := e.tender(t)
+			info := keyInfo("15 January")
+			info.Fields[1].Verification = documents.Verified
+			insertKey(t, e.id.TenantID, tid, 1, info)
+			blob, version := documentsKeyBlob(t, tid)
+			entries := entryTypes(t, tid)
+
+			api.do(e.id, http.MethodPatch, documentsFieldPath(tid, "bid_bond"), tc.body).refused(t, tc.status, tc.code)
+
+			assert.Equal(t, 1, decrypts, "the stored version is read")
+			assert.Zero(t, encrypts, "nothing is encrypted for a refused move")
+			afterBlob, afterVersion := documentsKeyBlob(t, tid)
+			assert.Equal(t, blob, afterBlob)
+			assert.Equal(t, version, afterVersion)
+			assert.Equal(t, entries, entryTypes(t, tid), "no evidence entry is appended")
+		})
+	}
+}
+
+func TestKeyChangeRoute_StoredKeyInformationThatIsNotJSONAnswers500(t *testing.T) {
+	e := newVersionsEnv(t)
+	api := documentsKeysRoute(t, e, `{"version":"7"}`, openCrypto{})
+	tid := e.tender(t)
+	id := uuid.New()
+	sealed, _ := openCrypto{}.Encrypt(context.Background(), e.id.TenantID, documents.KeyTable, id, []byte("not key information"))
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO kti_version (id, tenant_id, tender_id, version_no, extraction_ref, profile_version, protected)
+		VALUES ($1, $2, $3, 1, $4, '7', $5)`, id, e.id.TenantID, tid, id.String(), sealed)
+	require.NoError(t, err)
+
+	api.do(e.id, http.MethodPatch, documentsFieldPath(tid, "bid_bond"), documentsChange(1, 0, documents.ChangeConfirm, nil)).
+		refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+	blob, _ := documentsKeyBlob(t, tid)
+	assert.Equal(t, sealed, blob, "the stored blob is left as it was")
+}
+
+func documentsReturnablesRoute(t *testing.T, e *versionsEnv, tenders portlc.TenderAccess) *httpAPI {
+	t.Helper()
+	prof, err := profile.Parse([]byte(`{"version":"7","fact_keys":{"submission_deadline":"closing_date"}}`))
+	require.NoError(t, err)
+	pool := tenantPool(t, postgres.RoleApp)
+	keys := svcdoc.NewKeys(postgres.NewTransactor(pool), tenders, svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()),
+		pgdoc.NewStore(pool), fixedProfile{prof}, openCrypto{}, pgevidence.NewLog())
+	return newHTTPAPI(t, documentshttp.Routes(documentshttp.Services{Keys: keys}))
+}
+
+func documentsReturnableStatuses(t *testing.T, body map[string]any) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, it := range body["items"].([]any) {
+		item := it.(map[string]any)
+		out[item["field_key"].(string)] = item["status"].(string)
+	}
+	return out
+}
+
+func documentsKeysOf(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+func TestReturnablesRoute_MixOfStatusesAndAddenda_CountsOnlyOutstanding(t *testing.T) {
+	e := newDocsHTTP(t)
+	supplied := documents.ReturnableSupplied
+	returnable := func(key, outcome string, mark *string) documents.KeyField {
+		return documents.KeyField{Key: key, Group: documents.ReturnablesGroup, Outcome: outcome, Provenance: documents.ProvenanceDocument,
+			Verification: documents.Unverified, Extracts: []documents.Extract{}, ReturnableMark: mark}
+	}
+	insertKey(t, e.id.TenantID, e.tender, 1, documents.KeyInformation{EvidenceGrade: "B", Fields: []documents.KeyField{
+		returnable("bid_bond", documents.OutcomeFound, nil),
+		returnable("performance_bond", documents.OutcomeFound, &supplied),
+		returnable("site_visit", documents.OutcomeNotApplicable, nil),
+		returnable("insurance", documents.OutcomeNoSupport, nil),
+	}})
+	open := insertClientDocument(t, e.id.TenantID, e.tender, documents.RoleAddendum)
+	answered := insertClientDocument(t, e.id.TenantID, e.tender, documents.RoleAddendum)
+
+	listed := e.api.do(e.id, http.MethodGet, e.path("returnables"), nil).ok(t, http.StatusOK).JSON(t)
+	var revision float64
+	for _, it := range listed["items"].([]any) {
+		if item := it.(map[string]any); item["field_key"] == documents.AddendumKey(answered) {
+			revision = item["field_revision"].(float64)
+		}
+	}
+	e.api.do(e.id, http.MethodPut, e.path("returnables", documents.AddendumKey(answered), "mark"),
+		map[string]any{"field_revision": revision, "status": "supplied"}).ok(t, http.StatusOK)
+
+	got := e.api.do(e.id, http.MethodGet, e.path("returnables"), nil).ok(t, http.StatusOK).JSON(t)
+	assert.EqualValues(t, 1, got["kti_version_no"])
+	assert.Equal(t, map[string]string{
+		"bid_bond": "outstanding", "performance_bond": "supplied", "site_visit": "not_applicable",
+		documents.AddendumKey(open): "outstanding", documents.AddendumKey(answered): "supplied",
+	}, documentsReturnableStatuses(t, got), "a field with no support is no returnable, and each addendum is one")
+	assert.EqualValues(t, 2, got["outstanding_count"], "only the bid bond and the open addendum are outstanding")
+}
+
+func TestReturnablesRoute_VersionWithoutReturnablesAndNoAddendum_AnswersEmptyList(t *testing.T) {
+	e := newDocsHTTP(t)
+	insertKey(t, e.id.TenantID, e.tender, 1, documents.KeyInformation{EvidenceGrade: "B", Fields: []documents.KeyField{
+		{Key: "closing_date", Group: "dates", Outcome: documents.OutcomeFound, Provenance: documents.ProvenanceDocument,
+			Verification: documents.Unverified, Extracts: []documents.Extract{{ID: "c1", Text: "15 January"}}},
+	}})
+
+	got := e.api.do(e.id, http.MethodGet, e.path("returnables"), nil).ok(t, http.StatusOK).JSON(t)
+
+	assert.EqualValues(t, 1, got["kti_version_no"])
+	assert.Equal(t, []any{}, got["items"], "an empty list, not null")
+	assert.EqualValues(t, 0, got["outstanding_count"])
+}
+
+func TestReturnablesRoute_NoGrantOnARestrictedTender_Answers404(t *testing.T) {
+	e := newVersionsEnv(t)
+	tid := e.tender(t)
+	insertKey(t, e.id.TenantID, tid, 1, keyInfo("15 January"))
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, tid)
+	require.NoError(t, err)
+	ctrl := gomock.NewController(t)
+	grants := mocks.NewMockGrants(ctrl)
+	grants.EXPECT().Check(gomock.Any(), e.id.TenantID, tid, e.id.UserID, false).Return(access.Grant{}, nil).Times(1)
+	pool := tenantPool(t, postgres.RoleApp)
+	store := pglc.NewStore(pool)
+	tenders := svclc.NewTenders(svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(),
+		write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), openCrypto{})
+	api := documentsReturnablesRoute(t, e, svclc.NewGate(tenders))
+
+	got := api.do(e.id, http.MethodGet, "/api/v1/tenders/"+tid.String()+"/returnables", nil)
+
+	got.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	assert.NotContains(t, string(got.Body), "bid_bond", "the refusal reveals nothing of the version")
+}
+
+func TestReturnablesRoute_StoredKeyInformationThatIsNotJSON_Answers500(t *testing.T) {
+	e := newDocsHTTP(t)
+	id := uuid.New()
+	sealed, _ := openCrypto{}.Encrypt(context.Background(), e.id.TenantID, documents.KeyTable, id, []byte("not key information"))
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO kti_version (id, tenant_id, tender_id, version_no, extraction_ref, profile_version, protected)
+		VALUES ($1, $2, $3, 1, $4, '7', $5)`, id, e.id.TenantID, e.tender, id.String(), sealed)
+	require.NoError(t, err)
+
+	e.api.do(e.id, http.MethodGet, e.path("returnables"), nil).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+}
+
+func TestReturnablesRoute_VersionNoAndCompareQuery_AreIgnored(t *testing.T) {
+	e := newDocsHTTP(t)
+	insertKey(t, e.id.TenantID, e.tender, 1, documents.KeyInformation{EvidenceGrade: "B", Fields: []documents.KeyField{
+		{Key: "old_bond", Group: documents.ReturnablesGroup, Outcome: documents.OutcomeFound, Provenance: documents.ProvenanceDocument,
+			Verification: documents.Unverified, Extracts: []documents.Extract{}},
+	}})
+	insertKey(t, e.id.TenantID, e.tender, 2, keyInfo("15 Jan 2027, noon"))
+	cases := []struct {
+		name  string
+		query string
+	}{
+		{name: "the first version asked for", query: "?version_no=1"},
+		{name: "a comparison asked for", query: "?compare=true"},
+		{name: "both together", query: "?version_no=1&compare=true"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := e.api.do(e.id, http.MethodGet, e.path("returnables")+tc.query, nil).ok(t, http.StatusOK).JSON(t)
+
+			assert.EqualValues(t, 2, got["kti_version_no"], "the latest version is read")
+			assert.Equal(t, map[string]string{"bid_bond": "outstanding", "site_visit": "not_applicable"}, documentsReturnableStatuses(t, got))
+			assert.ElementsMatch(t, []string{"kti_version_no", "items", "outstanding_count"}, documentsKeysOf(got), "no comparison answer is added")
+		})
+	}
+}
+
+func documentsMarkPath(tid uuid.UUID, field string) string {
+	return "/api/v1/tenders/" + tid.String() + "/returnables/" + field + "/mark"
+}
+
+func TestKeyMarkRoute_FieldNeverChangedStatesRevisionZero_Answers200(t *testing.T) {
+	e := newDocsHTTP(t)
+	tid := documentsKeyTender(t, e, 1)
+
+	got := e.api.do(e.id, http.MethodPut, documentsMarkPath(tid, "bid_bond"),
+		map[string]any{"kti_version_no": 1, "field_revision": 0, "status": documents.ReturnableSupplied}).ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, "bid_bond", got["field_key"])
+	assert.Equal(t, documents.ReturnableSupplied, got["status"])
+	assert.EqualValues(t, 1, got["field_revision"], "the mark raises the revision from zero")
+}
+
+func TestKeyMarkRoute_CallerIsNeitherAdminNorTenderBD_Answers403(t *testing.T) {
+	e := newDocumentsKeyAccess(t, nil)
+	cases := []struct {
+		name   string
+		caller identity.Identity
+	}{
+		{name: "a member with no department", caller: identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New()}},
+		{name: "a member of an unrelated department", caller: identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(),
+			Departments: map[uuid.UUID]identity.Level{uuid.New(): identity.LevelReviewer}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tid := documentsKeyTender(t, e.docsHTTP, 1)
+			blob, version := documentsKeyBlob(t, tid)
+			entries := entryTypes(t, tid)
+
+			got := e.keys.do(tc.caller, http.MethodPut, documentsMarkPath(tid, "bid_bond"),
+				map[string]any{"kti_version_no": 1, "field_revision": 0, "status": documents.ReturnableSupplied})
+
+			got.refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+			afterBlob, afterVersion := documentsKeyBlob(t, tid)
+			assert.Equal(t, blob, afterBlob, "a refused mark writes nothing")
+			assert.Equal(t, version, afterVersion)
+			assert.Equal(t, entries, entryTypes(t, tid), "no evidence entry is appended")
+		})
+	}
+}
+
+func TestKeyMarkRoute_KeyInformationMissingOrUnreadable_Refuses(t *testing.T) {
+	e := newDocsHTTP(t)
+	cases := []struct {
+		name   string
+		field  string
+		seed   func(t *testing.T, tid uuid.UUID)
+		status int
+		code   string
+	}{
+		{name: "a Tender with no version and an ordinary key", field: "bid_bond", status: http.StatusNotFound, code: "KEY_INFORMATION_NOT_FOUND",
+			seed: func(*testing.T, uuid.UUID) {}},
+		{name: "a field the latest version does not hold", field: "no_such_field", status: http.StatusNotFound, code: "RETURNABLE_NOT_FOUND",
+			seed: func(t *testing.T, tid uuid.UUID) { insertKey(t, e.id.TenantID, tid, 1, keyInfo("15 January")) }},
+		{name: "decrypted text that is not Key Information", field: "bid_bond", status: http.StatusInternalServerError, code: "INTERNAL_ERROR",
+			seed: func(t *testing.T, tid uuid.UUID) {
+				id := uuid.New()
+				sealed, _ := openCrypto{}.Encrypt(context.Background(), e.id.TenantID, documents.KeyTable, id, []byte("not key information"))
+				_, err := admin(t).Exec(context.Background(), `INSERT INTO kti_version (id, tenant_id, tender_id, version_no, extraction_ref, profile_version, protected)
+					VALUES ($1, $2, $3, 1, $4, '7', $5)`, id, e.id.TenantID, tid, id.String(), sealed)
+				require.NoError(t, err)
+			}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tid := e.versionsEnv.tender(t)
+			tc.seed(t, tid)
+			entries := entryTypes(t, tid)
+
+			e.api.do(e.id, http.MethodPut, documentsMarkPath(tid, tc.field),
+				map[string]any{"kti_version_no": 1, "field_revision": 0, "status": documents.ReturnableSupplied}).refused(t, tc.status, tc.code)
+
+			assert.Equal(t, entries, entryTypes(t, tid), "no evidence entry is appended")
+		})
+	}
+}
+
+func TestKeyMarkRoute_TwoMarksOfOneAddendumAtTheSameRevision_OneWinsOneConflicts(t *testing.T) {
+	e := newDocsHTTP(t)
+	addendum := insertClientDocument(t, e.id.TenantID, e.tender, documents.RoleAddendum)
+	listed := e.api.do(e.id, http.MethodGet, e.path("returnables"), nil).ok(t, http.StatusOK).Items(t)
+	require.Len(t, listed, 1)
+	body, err := json.Marshal(map[string]any{"field_revision": listed[0]["field_revision"], "status": documents.ReturnableSupplied})
+	require.NoError(t, err)
+
+	const callers = 2
+	start := make(chan struct{})
+	answers := make(chan *apiResponse, callers)
+	for range callers {
+		go func() {
+			<-start
+			answers <- e.api.do(e.id, http.MethodPut, e.path("returnables", documents.AddendumKey(addendum), "mark"), body)
+		}()
+	}
+	close(start)
+	var won, lost []*apiResponse
+	for range callers {
+		select {
+		case r := <-answers:
+			if r.Status == http.StatusOK {
+				won = append(won, r)
+			} else {
+				lost = append(lost, r)
+			}
+		case <-time.After(time.Minute):
+			require.Fail(t, "a mark did not answer")
+		}
+	}
+
+	require.Len(t, won, 1, "exactly one mark is accepted")
+	require.Len(t, lost, 1)
+	lost[0].refused(t, http.StatusConflict, "KEY_FIELD_REVISION_CONFLICT")
+	assert.Contains(t, string(lost[0].Body), "current_field_revision")
+	marks := 0
+	for _, entry := range entryTypes(t, e.tender) {
+		if entry == documents.EntryReturnableMark {
+			marks++
+		}
+	}
+	assert.Equal(t, 1, marks, "only the accepted mark appends evidence")
 }

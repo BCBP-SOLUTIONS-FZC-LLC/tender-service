@@ -1,15 +1,21 @@
 package documents
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 )
 
@@ -88,6 +94,55 @@ func TestKeyRouteRefusals(t *testing.T) {
 		{name: "an extraction request without a key", method: http.MethodPost, path: tender + "/extractions", body: `{}`,
 			status: 400, code: "IDEMPOTENCY_KEY_REQUIRED"},
 	})
+}
+
+func TestKeyChangeValidation_PointsAtEveryFailingField(t *testing.T) {
+	router, err := web.NewRouter(web.Config{
+		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+		AppEnv: "test", DeployedPhase: config.DeployedPhase, DB: web.PingFunc(func(context.Context) error { return nil }),
+		Routes: Routes(Services{}),
+	})
+	require.NoError(t, err)
+	path := "/api/v1/tenders/" + uuid.NewString() + "/key-information/fields/bid_bond"
+	token := `"kti_version_no":1,"field_revision":0`
+	cases := []struct {
+		name     string
+		body     string
+		pointers []string
+	}{
+		{name: "an extract id of 65 characters", body: `{` + token + `,"change":"choose_extract","extract_id":"` + strings.Repeat("e", 65) + `"}`,
+			pointers: []string{"extract_id"}},
+		{name: "a note of 2001 characters", body: `{` + token + `,"change":"confirm","note":"` + strings.Repeat("n", 2001) + `"}`,
+			pointers: []string{"note"}},
+		{name: "an empty object lists the tokens and the change", body: `{}`, pointers: []string{"kti_version_no", "field_revision", "change"}},
+		{name: "every failing field at once", body: `{"kti_version_no":0,"field_revision":-1,"change":"choose_extract","extract_id":"` + strings.Repeat("e", 65) +
+			`","note":""}`, pointers: []string{"kti_version_no", "field_revision", "extract_id", "note"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPatch, path, strings.NewReader(tc.body))
+			req.Header.Set("x-tenant-id", uuid.NewString())
+			req.Header.Set("x-user-id", uuid.NewString())
+			req.Header.Set("x-tenant-roles", "tender_admin")
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			var problem struct {
+				ErrorCode string `json:"errorCode"`
+				Errors    []struct {
+					Field string `json:"field"`
+				} `json:"validationErrors"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem), w.Body.String())
+			assert.Equal(t, "VALIDATION_FAILED", problem.ErrorCode)
+			pointers := make([]string, len(problem.Errors))
+			for i, e := range problem.Errors {
+				pointers[i] = e.Field
+			}
+			assert.Equal(t, tc.pointers, pointers)
+		})
+	}
 }
 
 func TestFieldWithoutExtractsListsNone(t *testing.T) {
