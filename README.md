@@ -250,7 +250,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 
 | Job | Runs |
 | :--- | :--- |
-| Validate / Test | Every test tier with the race detector, merged coverage, the per-package and total coverage gates, the stability repeat of the changed test packages, the end-to-end tier, the architecture lint; a blackbox job runs Hurl and Schemathesis against `make blackbox` |
+| Validate / Test | Every test tier with the race detector, merged coverage, the per-package and total coverage gates, the five-repeat run of the changed tests, the end-to-end tier, the architecture lint. Hurl and Schemathesis run locally in `make ci-local` |
 | Validate / Quality | Format, tidy, vet, lint, the platform guards, the test-rule, `go.mod` and doc-heading guards, actionlint, sqlc drift, `govulncheck`, Dockerfile pins, alert rules, metrics lint, Helm, design sync, event schema validation |
 | Build image | Hadolint, then the image build into the cache |
 | Trivy | The image scan, with SARIF upload |

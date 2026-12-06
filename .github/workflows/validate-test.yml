@@ -1,12 +1,10 @@
 # Reusable workflow — test gate (LLD §17.5 rule 1, §18.13).
 # Every test tier with the race detector and merged coverage (make test-ci),
-# the per-package coverage gate (make cover-check-pkg), the end-to-end tier and
-# the architecture lint. The stability job repeats the changed tests (make
-# test-stable) alongside it. The postgres, integration and e2e tiers start
-# containers through testcontainers, so this job needs Docker (present on
-# ubuntu-latest). The blackbox job runs Hurl and Schemathesis against the
-# compose stack of make blackbox. Called by ci.yml and release.yml; gates
-# trivy and push.
+# the repeat of the changed tests (make test-stable), the per-package coverage
+# gate (make cover-check-pkg), the end-to-end tier and the architecture lint.
+# The postgres, integration and e2e tiers start containers through
+# testcontainers, so this job needs Docker (present on ubuntu-latest). Called
+# by ci.yml and release.yml; gates trivy and push.
 name: Validate / Test
 
 "on":
@@ -29,7 +27,7 @@ jobs:
   test:
     name: test
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
@@ -37,6 +35,8 @@ jobs:
           ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
           token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
+          # The full history lets make test-stable compare the branch with origin/main.
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v7.0.0
@@ -73,6 +73,15 @@ jobs:
           TESTCONTAINERS_RYUK_DISABLED: 'true'
         run: make test-ci TEST_POSTGRES_PARALLEL=2
 
+      # The tests that differ from origin/main run five times, so a flaky new
+      # or changed test fails before it merges; -race on unit packages only,
+      # as the step above runs every tier once with it. No changed test is a
+      # no-op.
+      - name: Tests — changed tests repeated (stability)
+        env:
+          TESTCONTAINERS_RYUK_DISABLED: 'true'
+        run: make test-stable TEST_POSTGRES_PARALLEL=2
+
       # Every package under internal/ except generated query code must reach
       # the threshold (LLD §18.13). Do not lower it.
       - name: Coverage gate per package
@@ -106,121 +115,3 @@ jobs:
       # Layering and module boundaries of .go-arch-lint.yml.
       - name: Architecture lint
         run: make arch-lint
-
-  # The tests that differ from origin/main run five times, so a flaky new or
-  # changed test fails before it merges; -race on unit packages, the Docker
-  # tiers without it (the test job runs them once with it). A run with no
-  # changed test is a no-op. Runs alongside the test job.
-  stability:
-    name: stability
-    runs-on: ubuntu-latest
-    # On a branch where every test is new this repeats test/postgres whole.
-    timeout-minutes: 120
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7.0.1
-        with:
-          ref: ${{ inputs.ref || github.ref }}
-          persist-credentials: false
-          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
-          # The full history lets make test-stable compare the branch with origin/main.
-          fetch-depth: 0
-
-      - name: Set up Go
-        uses: actions/setup-go@v7.0.0
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: |
-            go.sum
-            go.mod
-
-      - name: Configure private module access
-        run: |
-          git config --global credential.helper store
-          echo "https://x-access-token:${{ secrets.GO_PRIVATE_TOKEN }}@github.com" > ~/.git-credentials
-          chmod 600 ~/.git-credentials
-
-      - name: Download modules
-        env:
-          GOPRIVATE: github.com/BCBP-SOLUTIONS-FZC-LLC/*
-          GONOSUMDB: github.com/BCBP-SOLUTIONS-FZC-LLC/*
-        run: go mod download
-
-      - name: Tests — changed tests repeated (stability)
-        env:
-          TESTCONTAINERS_RYUK_DISABLED: 'true'
-        run: make test-stable TEST_POSTGRES_PARALLEL=2
-
-  # The black-box tiers: the compose dependencies, WireMock for the peers and the
-  # built server and worker (make blackbox), then the Hurl suite of every phase-1
-  # route and Schemathesis over api/openapi.yaml against them.
-  blackbox:
-    name: blackbox
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      HURL_VERSION: '8.1.0'
-      UV_VERSION: '0.13.10'
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7.0.1
-        with:
-          ref: ${{ inputs.ref || github.ref }}
-          persist-credentials: false
-          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
-
-      - name: Set up Go
-        uses: actions/setup-go@v7.0.0
-        with:
-          go-version-file: go.mod
-          cache-dependency-path: |
-            go.sum
-            go.mod
-
-      - name: Configure private module access
-        run: |
-          git config --global credential.helper store
-          echo "https://x-access-token:${{ secrets.GO_PRIVATE_TOKEN }}@github.com" > ~/.git-credentials
-          chmod 600 ~/.git-credentials
-
-      - name: Download modules
-        env:
-          GOPRIVATE: github.com/BCBP-SOLUTIONS-FZC-LLC/*
-          GONOSUMDB: github.com/BCBP-SOLUTIONS-FZC-LLC/*
-        run: go mod download
-
-      - name: Install Hurl and uv
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/hurl.deb" \
-            "https://github.com/Orange-OpenSource/hurl/releases/download/${HURL_VERSION}/hurl_${HURL_VERSION}_amd64.deb"
-          sudo apt-get install -y "$RUNNER_TEMP/hurl.deb"
-          python3 -m pip install --user "uv==${UV_VERSION}"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
-      - name: Blackbox stack
-        run: make blackbox
-
-      - name: Hurl
-        run: make hurl
-
-      - name: Schemathesis
-        run: make schemathesis
-
-      - name: Service logs
-        if: failure()
-        run: tail -n 200 build/blackbox/server.log build/blackbox/worker.log || true
-
-      - name: Upload JUnit reports
-        uses: actions/upload-artifact@v7.0.1
-        if: always()
-        with:
-          name: blackbox-junit-${{ github.sha }}
-          path: |
-            build/hurl/junit.xml
-            build/schemathesis/junit.xml
-          if-no-files-found: ignore
-          retention-days: 30
-
-      - name: Stop the stack
-        if: always()
-        run: make blackbox-down
