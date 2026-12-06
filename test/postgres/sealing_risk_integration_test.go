@@ -5,7 +5,9 @@ package postgres_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,9 +25,11 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	domlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
@@ -611,6 +615,94 @@ func TestRiskRecomputeByUserReturnsEveryStoreAndPeerFailure(t *testing.T) {
 			return err
 		}}
 	}, nil, nil)
+}
+
+// sealingRiskBarrier holds the first two Tender locks of a service until both callers reached the lock, so both have read
+// their inputs before either one writes.
+type sealingRiskBarrier struct {
+	portlc.TenderAccess
+	arrived chan struct{}
+	release chan struct{}
+	locks   atomic.Int32
+}
+
+func (b *sealingRiskBarrier) Lock(ctx context.Context, tenantID, tenderID uuid.UUID) (domlc.Tender, error) {
+	if b.locks.Add(1) <= 2 {
+		b.arrived <- struct{}{}
+		select {
+		case <-b.release:
+		case <-ctx.Done():
+			return domlc.Tender{}, ctx.Err()
+		}
+	}
+	return b.TenderAccess.Lock(ctx, tenantID, tenderID)
+}
+
+// sealingRiskOver is the Risk service of e over the same stores, with its Tender lock behind the barrier and no hook that
+// counts locks, which two concurrent callers would race on.
+func sealingRiskOver(t *testing.T, e *riskEnv, barrier func(portlc.TenderAccess) portlc.TenderAccess) *svcseal.Risk {
+	t.Helper()
+	tenant := e.id.TenantID
+	pool := tenantPool(t, postgres.RoleApp)
+	ctrl := gomock.NewController(t)
+	store := pglc.NewStore(pool)
+	depts := mocks.NewMockSystemDepartments(ctrl)
+	depts.EXPECT().Resolve(gomock.Any(), tenant).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
+	grants := mocks.NewMockGrants(ctrl)
+	grants.EXPECT().Check(gomock.Any(), tenant, gomock.Any(), gomock.Any(), gomock.Any()).Return(access.Grant{}, nil).AnyTimes()
+	tx := postgres.NewTransactor(pool)
+	writes := write.NewRunner(tx, pgidem.NewStore())
+	tenders := svclc.NewTenders(svclc.NewAccess(depts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), writes, openCrypto{})
+	gate := svclc.NewGate(tenders)
+	keys := svcdoc.NewKeys(tx, gate, svclc.NewDates(store, postgres.NewOutbox()), pgdoc.NewStore(pool), e.profiles, openCrypto{}, pgevidence.NewLog())
+	return svcseal.NewRisk(svcseal.RiskDeps{Tx: tx, Store: pgseal.NewStore(pool), Keys: keys, Tenders: barrier(gate), Profiles: e.profiles,
+		Scorer: svcseal.BoundsScorer{}, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: writes})
+}
+
+func TestRiskRecompute_TwoCallsWithUnchangedInputs_InsertExactlyOneVersion(t *testing.T) {
+	e := newRiskEnv(t)
+	e.key(t, 75.0, "30")
+	b := &sealingRiskBarrier{arrived: make(chan struct{}, 2), release: make(chan struct{})}
+	svc := sealingRiskOver(t, e, func(a portlc.TenderAccess) portlc.TenderAccess { b.TenderAccess = a; return b })
+	ctx, cancel := context.WithCancel(e.ctx)
+	defer cancel()
+
+	results := make([]svcseal.RiskResult, 2)
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			k := fmt.Sprintf("sealing-concurrent-%d-%s", i, e.tender)
+			results[i], _, errs[i] = svc.RecomputeByUser(ctx, e.id, &write.Key{Value: k, Fingerprint: k}, e.tender)
+		}()
+	}
+	for range 2 {
+		select {
+		case <-b.arrived:
+		case <-time.After(30 * time.Second):
+			cancel()
+			wg.Wait()
+			require.FailNow(t, "both recomputes did not reach the Tender lock")
+		}
+	}
+	close(b.release)
+	wg.Wait()
+
+	require.NoError(t, errs[0])
+	require.NoError(t, errs[1])
+	inserted := 0
+	for _, r := range results {
+		if r.Recomputed {
+			inserted++
+		}
+		assert.Equal(t, 1, r.Profile.VersionNo)
+	}
+	assert.Equal(t, 1, inserted, "the second caller under the Tender lock finds the first one's version with an equal signature (§7.4.21 step 5)")
+	assert.Equal(t, results[0].Profile.ID, results[1].Profile.ID)
+	assert.Equal(t, 1, riskVersions(t, e.tender))
+	assert.Equal(t, 1, riskEntries(t, e.tender))
 }
 
 func TestAutomaticRiskRecomputeReturnsEveryStoreAndPeerFailure(t *testing.T) {

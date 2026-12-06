@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	lchttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
@@ -28,6 +30,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -345,6 +348,245 @@ func TestDecisionWithSlotsAwaitsApproval(t *testing.T) {
 	assert.NotEqual(t, got.ID, again.ID)
 }
 
+// sealingCancelBid takes a bid decision that waits for the engineering approver alone.
+func sealingCancelBid(t *testing.T, f *faults) (*decisionEnv, svcseal.Decision) {
+	t.Helper()
+	e := newDecisionEnvWith(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`, f)
+	d, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NoError(t, err)
+	require.Equal(t, sealing.DecisionAwaiting, d.State)
+	return e, d
+}
+
+func (e *decisionEnv) sealingCancel(key string, d svcseal.Decision) (svcseal.Decision, bool, error) {
+	return e.svc.Cancel(e.ctx, e.id, &write.Key{Value: key, Fingerprint: key}, e.tender, d.ID, d.RecordVersion)
+}
+
+// sealingDecisionColumns reads the stored state and protected column of a decision.
+func sealingDecisionColumns(t *testing.T, id uuid.UUID) (state, protected string) {
+	t.Helper()
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text, protected FROM decision_record WHERE id = $1`, id).Scan(&state, &protected))
+	return state, protected
+}
+
+func sealingEntryCount(t *testing.T, tender uuid.UUID, entryType string) int {
+	t.Helper()
+	n := 0
+	for _, got := range entryTypes(t, tender) {
+		if got == entryType {
+			n++
+		}
+	}
+	return n
+}
+
+func sealingKeyRows(t *testing.T, tenant uuid.UUID, key string) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = $2`, tenant, key).Scan(&n))
+	return n
+}
+
+func TestDecisionCancel_AwaitingDecision_AppendsTheEvidenceEntryInTheCancelTransaction(t *testing.T) {
+	f := newFaults()
+	e, d := sealingCancelBid(t, f)
+	f.armed = true
+
+	got, replayed, err := e.sealingCancel("cancel", d)
+	require.NoError(t, err)
+	assert.False(t, replayed)
+	assert.Equal(t, sealing.DecisionCancelled, got.State)
+
+	assert.Equal(t, 1, sealingEntryCount(t, e.tender, sealing.EntryDecisionCancelled), "one entry on the Tender chain (§7.4.7 step 3)")
+	var decisionID, reason, actor string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload ->> 'decision_id', payload ->> 'reason', actor_subject_id::text
+		FROM evidence_log WHERE chain_key = $1 AND entry_type = $2`, e.tender, sealing.EntryDecisionCancelled).Scan(&decisionID, &reason, &actor))
+	assert.Equal(t, d.ID.String(), decisionID)
+	assert.Equal(t, sealing.CancelByAuthor, reason)
+	assert.Equal(t, e.id.UserID.String(), actor)
+
+	inTx := map[string]bool{}
+	for _, c := range f.calls {
+		inTx[c.id] = c.inTx
+	}
+	require.Contains(t, inTx, "seal.CancelByAuthor#1")
+	require.Contains(t, inTx, "evidence.Append#1")
+	assert.True(t, inTx["seal.CancelByAuthor#1"], "the cancel update runs in the transaction")
+	assert.True(t, inTx["evidence.Append#1"], "the evidence entry is appended in the same transaction")
+}
+
+func TestDecisionCancel_StoredRationale_AnswersTheDecryptedText(t *testing.T) {
+	f := newFaults()
+	e, d := sealingCancelBid(t, f)
+	_, stored := sealingDecisionColumns(t, d.ID)
+	require.NotEqual(t, "Strong fit with our pipeline.", stored, "the column holds the ciphertext")
+	f.armed = true
+
+	got, _, err := e.sealingCancel("cancel", d)
+	require.NoError(t, err)
+	require.NotNil(t, got.Rationale)
+	assert.Equal(t, "Strong fit with our pipeline.", *got.Rationale, "§16.16 rule 5")
+	assert.True(t, sealingCalled(f, "crypto.Decrypt"))
+}
+
+func TestDecisionCancel_DecisionOfAnotherTenderOrTenant_AnswersNotFound(t *testing.T) {
+	rules := `{"bid":[{"department_id":"` + engDept.String() + `","role_level":"approver"}]}`
+	t.Run("a decision of another Tender of the tenant", func(t *testing.T) {
+		e := newDecisionEnv(t, rules)
+		other := uuid.New()
+		require.NoError(t, insertTender(e.ctx, tenantPool(t, postgres.RoleApp), other, e.id.TenantID))
+		setTenderState(t, other, "assessing")
+		foreign, _, err := e.svc.Take(e.ctx, e.id, &write.Key{Value: "o1", Fingerprint: "o1"}, other,
+			svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", Rationale: "Fit."})
+		require.NoError(t, err)
+		require.Equal(t, sealing.DecisionAwaiting, foreign.State)
+
+		_, _, err = e.svc.Cancel(e.ctx, e.id, &write.Key{Value: "m1", Fingerprint: "m1"}, e.tender, foreign.ID, foreign.RecordVersion)
+		assert.Equal(t, "DECISION_NOT_FOUND", codeName(t, err), "the decision is of another Tender (§7.4.7 step 1)")
+		state, _ := sealingDecisionColumns(t, foreign.ID)
+		assert.Equal(t, string(sealing.DecisionAwaiting), state, "the other Tender's decision is untouched")
+		assert.Zero(t, sealingEntryCount(t, other, sealing.EntryDecisionCancelled))
+	})
+	t.Run("a decision of another tenant", func(t *testing.T) {
+		e, rival := newDecisionEnv(t, rules), newDecisionEnv(t, rules)
+		foreign, _, err := rival.take("o1", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+		require.NoError(t, err)
+
+		_, _, err = e.svc.Cancel(e.ctx, e.id, &write.Key{Value: "m2", Fingerprint: "m2"}, e.tender, foreign.ID, foreign.RecordVersion)
+		assert.Equal(t, "DECISION_NOT_FOUND", codeName(t, err), "row-level security hides the other tenant's decision")
+		state, _ := sealingDecisionColumns(t, foreign.ID)
+		assert.Equal(t, string(sealing.DecisionAwaiting), state)
+	})
+}
+
+func TestDecisionCancel_SealedDecision_RefusesNotAwaitingApproval(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	sealed, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NoError(t, err)
+	require.Equal(t, sealing.DecisionSealed, sealed.State)
+
+	_, _, err = e.sealingCancel("cancel", sealed)
+	assert.Equal(t, "DECISION_NOT_AWAITING_APPROVAL", codeName(t, err), "§7.4.7 step 2")
+	state, _ := sealingDecisionColumns(t, sealed.ID)
+	assert.Equal(t, string(sealing.DecisionSealed), state)
+	assert.Zero(t, sealingEntryCount(t, e.tender, sealing.EntryDecisionCancelled))
+	assert.Zero(t, sealingKeyRows(t, e.id.TenantID, "cancel"), "the refusal released the key")
+}
+
+func TestDecisionCancel_RacingRival_LoserAnswers409(t *testing.T) {
+	cases := []struct {
+		name string
+		// rival runs just before the cancel takes the Tender lock.
+		rival   func(t *testing.T, e *decisionEnv, d svcseal.Decision)
+		code    string
+		state   string
+		cancels int
+	}{
+		{"a second cancel wins", func(t *testing.T, e *decisionEnv, d svcseal.Decision) {
+			_, _, err := e.sealingCancel("rival", d)
+			require.NoError(t, err)
+		}, "DECISION_NOT_AWAITING_APPROVAL", "cancelled", 1},
+		{"an approval of the last slot wins", func(t *testing.T, e *decisionEnv, d svcseal.Decision) {
+			_, err := e.approve(e.approver(nil, identity.LevelApprover), "rival", d, nil)
+			require.NoError(t, err)
+		}, "DECISION_NOT_AWAITING_APPROVAL", "sealed", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, d := sealingCancelBid(t, nil)
+			ran := false
+			e.hook.before = func() {
+				ran = true
+				tc.rival(t, e, d)
+			}
+
+			_, _, err := e.sealingCancel("cancel", d)
+			require.True(t, ran, "the rival finished between the cancel's checks and its lock")
+			assert.Equal(t, tc.code, codeName(t, err), "the locked read decides (§7.4.7 step 2, §10.3 rule 4)")
+			state, _ := sealingDecisionColumns(t, d.ID)
+			assert.Equal(t, tc.state, state, "the rival's outcome stands")
+			assert.Equal(t, tc.cancels, sealingEntryCount(t, e.tender, sealing.EntryDecisionCancelled))
+			assert.Zero(t, sealingKeyRows(t, e.id.TenantID, "cancel"), "the loser's key claim rolled back")
+		})
+	}
+}
+
+func TestDecisionCancel_FailingCall_ReturnsThePlainErrorAndCommitsAsTheCallOrderSays(t *testing.T) {
+	cases := []struct {
+		name   string
+		target string
+		// committed is whether the cancel had committed when the call failed.
+		committed bool
+	}{
+		{"the Tender lock fails", "tenders.Lock#1", false},
+		{"the decision read fails", "seal.Decision#1", false},
+		{"the cancel update fails", "seal.CancelByAuthor#1", false},
+		{"the evidence append fails", "evidence.Append#1", false},
+		{"the response re-read fails", "seal.Decision#2", true},
+		{"the rationale decryption fails", "crypto.Decrypt#1", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFaults()
+			e, d := sealingCancelBid(t, f)
+			f.target, f.armed = tc.target, true
+
+			_, _, err := e.sealingCancel("cancel", d)
+			require.ErrorIs(t, err, errInjected)
+			_, coded := errcode.As(err)
+			assert.False(t, coded, "a plain error carries no code of its own, so the route answers 500 INTERNAL_ERROR")
+			wantState, wantEntries, wantKeyRows := string(sealing.DecisionAwaiting), 0, 0
+			if tc.committed {
+				wantState, wantEntries, wantKeyRows = string(sealing.DecisionCancelled), 1, 1
+			}
+			state, _ := sealingDecisionColumns(t, d.ID)
+			assert.Equal(t, wantState, state)
+			assert.Equal(t, wantEntries, sealingEntryCount(t, e.tender, sealing.EntryDecisionCancelled))
+			assert.Equal(t, wantKeyRows, sealingKeyRows(t, e.id.TenantID, "cancel"), "the key claim commits or rolls back with the cancel")
+		})
+	}
+}
+
+// sealingRereadHook runs a function just before the at-th Tender load, which is the response re-read of a cancel.
+type sealingRereadHook struct {
+	portlc.TenderAccess
+	at, loads int
+	before    func()
+}
+
+func (h *sealingRereadHook) Load(ctx context.Context, id identity.Identity, tenderID uuid.UUID, need access.Level, strong bool) (lifecycle.Tender, error) {
+	h.loads++
+	if h.loads == h.at && h.before != nil {
+		h.before()
+	}
+	return h.TenderAccess.Load(ctx, id, tenderID, need, strong)
+}
+
+func TestDecisionCancel_ResponseRereadFindsNoDecisionOfTheTender_Answers404AfterTheCommit(t *testing.T) {
+	cases := []struct {
+		name   string
+		damage func(id uuid.UUID) string
+	}{
+		{"the decision is gone", func(id uuid.UUID) string { return "DELETE FROM decision_record WHERE id = '" + id.String() + "'" }},
+		{"the decision moved to another Tender", func(id uuid.UUID) string {
+			return "UPDATE decision_record SET tender_id = '" + uuid.NewString() + "' WHERE id = '" + id.String() + "'"
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, d := sealingCancelBid(t, nil)
+			hook := &sealingRereadHook{TenderAccess: e.hook.TenderAccess, at: 2}
+			hook.before = func() { asReplica(t, tc.damage(d.ID)) }
+			e.hook.TenderAccess = hook
+
+			_, _, err := e.sealingCancel("cancel", d)
+			require.Equal(t, 2, hook.loads, "the re-read loaded the Tender again")
+			assert.Equal(t, "DECISION_NOT_FOUND", codeName(t, err), "§7.4.23 step 1")
+			assert.Equal(t, 1, sealingEntryCount(t, e.tender, sealing.EntryDecisionCancelled), "the cancel committed before the re-read")
+		})
+	}
+}
+
 func TestClosingTheTenderCancelsAwaitingDecisions(t *testing.T) {
 	e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`)
 	awaiting, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
@@ -486,6 +728,548 @@ func TestIntakeRejection(t *testing.T) {
 		"a repeated key replays")
 }
 
+// sealingRejectGrants answers every caller on every Tender with the grant or the error the test sets.
+type sealingRejectGrants struct {
+	grant access.Grant
+	err   error
+}
+
+func (g *sealingRejectGrants) Check(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
+	return g.grant, g.err
+}
+
+func (g *sealingRejectGrants) BatchCheck(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+	out := make([]access.Grant, len(pairs))
+	for i := range out {
+		out[i] = g.grant
+	}
+	return out, g.err
+}
+
+// sealingRejectKeys counts the signatures asked of it. before runs at the start of each, with its number, where a
+// rival request can slip in between the key claim and the effect; its error fails the signature.
+type sealingRejectKeys struct {
+	*decisionKeys
+	calls  int
+	before func(n int) error
+}
+
+func (k *sealingRejectKeys) Sign(ctx context.Context, tenantID uuid.UUID, version int, digest []byte) ([]byte, int, error) {
+	k.calls++
+	if k.before != nil {
+		if err := k.before(k.calls); err != nil {
+			return nil, 0, err
+		}
+	}
+	return k.decisionKeys.Sign(ctx, tenantID, version, digest)
+}
+
+// sealingRejectStamps answers a fixed token, or its error.
+type sealingRejectStamps struct{ err error }
+
+func (s sealingRejectStamps) Stamp(context.Context, []byte) ([]byte, time.Time, error) {
+	if s.err != nil {
+		return nil, time.Time{}, s.err
+	}
+	return []byte("token"), time.Now(), nil
+}
+
+// sealingRejectTriggers records the sealed decisions the stage trigger check was asked about.
+type sealingRejectTriggers struct{ decisions []string }
+
+func (s *sealingRejectTriggers) DocumentRole(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string) {
+}
+
+func (s *sealingRejectTriggers) KeyFields(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, []portlc.KeyFieldValue) {
+}
+
+func (s *sealingRejectTriggers) Decision(_ context.Context, _, _, decisionID uuid.UUID, kind string) {
+	s.decisions = append(s.decisions, kind+":"+decisionID.String())
+}
+
+type sealingRejectOpts struct {
+	keys     *sealingRejectKeys
+	stamps   port.Timestamps
+	grants   *sealingRejectGrants
+	faults   *faults
+	triggers portlc.StageTriggers
+}
+
+// sealingRejectEnv is the intake rejection route over the real Tender and Decisions services, on a Received Tender.
+type sealingRejectEnv struct {
+	svc    *svcseal.Decisions
+	api    *httpAPI
+	hook   *lockHook
+	keys   *sealingRejectKeys
+	grants *sealingRejectGrants
+	id     identity.Identity
+	tender uuid.UUID
+}
+
+func newSealingRejectEnv(t *testing.T, o sealingRejectOpts) *sealingRejectEnv {
+	t.Helper()
+	if o.keys == nil {
+		o.keys = &sealingRejectKeys{decisionKeys: &decisionKeys{}}
+	}
+	if o.stamps == nil {
+		o.stamps = sealingRejectStamps{}
+	}
+	if o.grants == nil {
+		o.grants = &sealingRejectGrants{grant: access.Grant{Level: access.LevelApprove}}
+	}
+	tenant, tender := acceptedTender(t)
+	asReplica(t, "UPDATE tender SET state = 'received' WHERE id = '"+tender.String()+"'")
+	pool := tenantPool(t, postgres.RoleApp)
+	ctrl := gomock.NewController(t)
+	f := o.faults
+	store := pglc.NewStore(pool)
+	tx := postgres.NewTransactor(pool)
+	writes := write.NewRunner(tx, pgidem.NewStore())
+	sysDepts := mocks.NewMockSystemDepartments(ctrl)
+	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
+	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, o.grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), writes, openCrypto{})
+	profiles := mocks.NewMockProfileSource(ctrl)
+	profiles.EXPECT().Latest(gomock.Any(), tenant).Return(decisionProfile(t, ""), nil).AnyTimes()
+	ents := mocks.NewMockEntitlementSource(ctrl)
+	ents.EXPECT().Get(gomock.Any(), tenant).Return(port.Entitlements{State: "active"}, nil).AnyTimes()
+	engine := &fakeEngine{starts: map[uuid.UUID]error{}, started: map[uuid.UUID]uuid.UUID{}}
+	e := &sealingRejectEnv{keys: o.keys, grants: o.grants, tender: tender, hook: &lockHook{TenderAccess: svclc.NewGate(tenders)},
+		id: identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}}
+	e.svc = svcseal.NewDecisions(svcseal.DecisionDeps{
+		Grants: o.grants, Tx: tx, Tenders: portlc.TenderAccess(e.hook), Roles: &decisionRoles{}, Engine: engine, Steps: engine,
+		Store:    wrapped[portseal.DecisionStore](t, f, "seal", sealmocks.NewMockDecisionStore, portseal.DecisionStore(pgseal.NewStore(pool))),
+		Moves:    wrapped[portlc.DecisionMoves](t, f, "moves", lifecyclemocks.NewMockDecisionMoves, portlc.DecisionMoves(tenders)),
+		Failures: svclc.NewRecorder(store, pgevidence.NewLog(), "sealing"), Cited: pgdoc.NewStore(pool), Entitlements: ents, Profiles: profiles,
+		Sealer: svcseal.NewSealer(o.keys, o.stamps), Crypto: openCrypto{},
+		Evidence: wrapped[port.EvidenceLog](t, f, "evidence", mocks.NewMockEvidenceLog, port.EvidenceLog(pgevidence.NewLog())),
+		Outbox:   wrapped[port.Outbox](t, f, "outbox", mocks.NewMockOutbox, port.Outbox(postgres.NewOutbox())),
+		Writes:   writes, Lease: 10 * time.Minute,
+	})
+	tenders.WithDecisions(e.svc)
+	if o.triggers != nil {
+		e.svc.WithStageTriggers(o.triggers)
+	}
+	e.api = newHTTPAPI(t, lchttp.Routes(lchttp.Services{Tenders: tenders, Reject: e.svc.Reject}))
+	return e
+}
+
+func sealingRejectBody() map[string]any {
+	return map[string]any{"rationale": "Not our trade.", "reason_category": "scope"}
+}
+
+func (e *sealingRejectEnv) post(caller identity.Identity, tender uuid.UUID, key string, body map[string]any) *apiResponse {
+	return e.api.do(caller, http.MethodPost, "/api/v1/tenders/"+tender.String()+"/rejection", body, "Idempotency-Key", key)
+}
+
+func (e *sealingRejectEnv) reject(key string) *apiResponse {
+	return e.post(e.id, e.tender, key, sealingRejectBody())
+}
+
+func (e *sealingRejectEnv) restrict(t *testing.T) {
+	t.Helper()
+	asReplica(t, "UPDATE tender SET restricted = true WHERE id = '"+e.tender.String()+"'")
+}
+
+// sealingRejectState puts the Tender in the state the way a replica would, with the columns the state's checks tie to it.
+func sealingRejectState(t *testing.T, tender uuid.UUID, state string) {
+	t.Helper()
+	held, terminal := "NULL", "NULL"
+	switch state {
+	case "on_hold":
+		held = "'received'"
+	case "rejected", "declined", "lost", "lapsed", "withdrawn":
+		terminal = "now()"
+	}
+	asReplica(t, "UPDATE tender SET state = '"+state+"', held_from_state = "+held+", terminal_at = "+terminal+" WHERE id = '"+tender.String()+"'")
+}
+
+func sealingRejectRows(t *testing.T, tender uuid.UUID) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM decision_record WHERE tender_id = $1`, tender).Scan(&n))
+	return n
+}
+
+// sealingRejectKeyRow counts the key's rows, and those of them with an answer stored.
+func sealingRejectKeyRow(t *testing.T, tenant uuid.UUID, key string) (rows, answered int) {
+	t.Helper()
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT count(*), count(response_status) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = $2`, tenant, key).Scan(&rows, &answered))
+	return rows, answered
+}
+
+// requireSealingRejectUntouched requires that a refused rejection left the Tender in its state with no decision and no key row.
+func requireSealingRejectUntouched(t *testing.T, e *sealingRejectEnv, state, key string) {
+	t.Helper()
+	assert.Equal(t, state, tenderState(t, e.tender))
+	assert.Zero(t, sealingRejectRows(t, e.tender), "no decision was written")
+	rows, _ := sealingRejectKeyRow(t, e.id.TenantID, key)
+	assert.Zero(t, rows, "no key row was claimed")
+	assert.Zero(t, e.keys.calls, "nothing was sealed")
+}
+
+func TestRejectionRoute_CallerWithoutTenderAdminRole_Answers403(t *testing.T) {
+	cases := []struct {
+		name  string
+		roles []string
+	}{
+		{"no role", nil},
+		{"a tenant admin who is not a tender admin", []string{identity.RoleTenantAdmin}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSealingRejectEnv(t, sealingRejectOpts{})
+			caller := e.id
+			caller.Roles = tc.roles
+			key := uuid.NewString()
+			e.post(caller, e.tender, key, sealingRejectBody()).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+			requireSealingRejectUntouched(t, e, "received", key)
+		})
+	}
+}
+
+func TestRejectionRoute_TenderTheCallerCannotSee_Answers404(t *testing.T) {
+	cases := []struct {
+		name   string
+		target func(t *testing.T, e *sealingRejectEnv) uuid.UUID
+	}{
+		{"a Tender that does not exist", func(*testing.T, *sealingRejectEnv) uuid.UUID { return uuid.New() }},
+		{"a Tender of another tenant", func(t *testing.T, _ *sealingRejectEnv) uuid.UUID {
+			_, other := acceptedTender(t)
+			return other
+		}},
+		{"a restricted Tender the caller has no grant on", func(t *testing.T, e *sealingRejectEnv) uuid.UUID {
+			e.restrict(t)
+			e.grants.grant = access.Grant{}
+			return e.tender
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSealingRejectEnv(t, sealingRejectOpts{})
+			target := tc.target(t, e)
+			stateOf := func() string {
+				var s string
+				require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT coalesce(max(state::text), '') FROM tender WHERE id = $1`, target).Scan(&s))
+				return s
+			}
+			stateBefore := stateOf()
+			key := uuid.NewString()
+			e.post(e.id, target, key, sealingRejectBody()).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+			assert.Equal(t, stateBefore, stateOf(), "the Tender is left as it was")
+			assert.Zero(t, sealingRejectRows(t, target), "no decision was written")
+			rows, _ := sealingRejectKeyRow(t, e.id.TenantID, key)
+			assert.Zero(t, rows, "no key row was claimed")
+			assert.Zero(t, e.keys.calls, "nothing was sealed")
+		})
+	}
+}
+
+func TestRejectionRoute_RestrictedTenderGrantBelowApprove_Answers403(t *testing.T) {
+	cases := []struct {
+		name  string
+		level access.Level
+	}{
+		{"a view grant", access.LevelView},
+		{"an edit grant", access.LevelEdit},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSealingRejectEnv(t, sealingRejectOpts{})
+			e.restrict(t)
+			e.grants.grant = access.Grant{Level: tc.level}
+			key := uuid.NewString()
+			e.reject(key).refused(t, http.StatusForbidden, "GRANT_LEVEL_INSUFFICIENT")
+			requireSealingRejectUntouched(t, e, "received", key)
+		})
+	}
+}
+
+func TestRejectionRoute_RestrictedTenderACLServiceDown_Answers503(t *testing.T) {
+	e := newSealingRejectEnv(t, sealingRejectOpts{})
+	e.restrict(t)
+	e.grants.err = errcode.New(errcode.TenderAclUnavailable, "")
+	key := uuid.NewString()
+	e.reject(key).refused(t, http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE")
+	requireSealingRejectUntouched(t, e, "received", key)
+}
+
+func TestRejectionRoute_TenderNotReceived_Answers409AcceptanceNotReceived(t *testing.T) {
+	for _, state := range []string{"rejected", "declined", "lost", "lapsed", "withdrawn", "on_hold"} {
+		t.Run(state, func(t *testing.T) {
+			e := newSealingRejectEnv(t, sealingRejectOpts{})
+			sealingRejectState(t, e.tender, state)
+			key := uuid.NewString()
+			e.reject(key).refused(t, http.StatusConflict, "ACCEPTANCE_NOT_RECEIVED")
+			requireSealingRejectUntouched(t, e, state, key)
+		})
+	}
+}
+
+func TestRejectionRoute_TenderLeavesReceivedBeforeTheLock_Answers409AndFreesTheKey(t *testing.T) {
+	cases := []struct{ name, state string }{
+		{"the Tender is closed", "withdrawn"},
+		{"the Tender is put on hold", "on_hold"},
+		{"the Tender moves on", "assessing"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSealingRejectEnv(t, sealingRejectOpts{})
+			ran := false
+			e.hook.before = func() {
+				ran = true
+				sealingRejectState(t, e.tender, tc.state)
+			}
+			key := uuid.NewString()
+			e.reject(key).refused(t, http.StatusConflict, "ACCEPTANCE_NOT_RECEIVED")
+			require.True(t, ran, "the state changed between the pre-check and the lock")
+			assert.Equal(t, 1, e.keys.calls, "the seal call had already run")
+			assert.Zero(t, sealingRejectRows(t, e.tender), "no decision is written")
+			rows, _ := sealingRejectKeyRow(t, e.id.TenantID, key)
+			assert.Zero(t, rows, "the refusal released the key")
+
+			sealingRejectState(t, e.tender, "received")
+			got := e.reject(key).ok(t, http.StatusOK).JSON(t)
+			assert.Equal(t, "rejected", got["state"], "the same key runs again from the start")
+			assert.Equal(t, 2, e.keys.calls)
+		})
+	}
+}
+
+func TestRejectionRoute_KeyReusedForAnotherRequest_Answers422(t *testing.T) {
+	e := newSealingRejectEnv(t, sealingRejectOpts{})
+	key := uuid.NewString()
+	e.reject(key).ok(t, http.StatusOK)
+
+	cases := []struct {
+		name   string
+		tender uuid.UUID
+		body   map[string]any
+	}{
+		{"another rationale", e.tender, map[string]any{"rationale": "Another reason.", "reason_category": "scope"}},
+		{"another category", e.tender, map[string]any{"rationale": "Not our trade.", "reason_category": "capacity"}},
+		{"another Tender", uuid.New(), sealingRejectBody()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e.post(e.id, tc.tender, key, tc.body).refused(t, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED")
+			assert.Equal(t, 1, sealingRejectRows(t, e.tender), "the first rejection stands alone")
+			assert.Equal(t, 1, e.keys.calls, "nothing was sealed again")
+		})
+	}
+}
+
+func TestRejectionRoute_KeyInFlight_Answers409(t *testing.T) {
+	keys := &sealingRejectKeys{decisionKeys: &decisionKeys{}}
+	e := newSealingRejectEnv(t, sealingRejectOpts{keys: keys})
+	key := uuid.NewString()
+	var second *apiResponse
+	keys.before = func(n int) error {
+		if n == 1 {
+			second = e.reject(key)
+		}
+		return nil
+	}
+
+	first := e.reject(key)
+	require.NotNil(t, second, "the second request was sent while the first was in its seal call")
+	second.refused(t, http.StatusConflict, "IDEMPOTENCY_KEY_IN_FLIGHT")
+	first.ok(t, http.StatusOK)
+	assert.Equal(t, 1, keys.calls, "the second request sealed nothing")
+	assert.Equal(t, 1, sealingRejectRows(t, e.tender))
+}
+
+func TestRejectionRoute_SealCallFails_Answers503AndLeavesNoEffect(t *testing.T) {
+	cases := []struct {
+		name      string
+		signErr   error
+		stampErr  error
+		errorCode string
+	}{
+		{"the signing service is down", errcode.New(errcode.SealingUnavailable, ""), nil, "SEALING_UNAVAILABLE"},
+		{"the timestamp authority is down", nil, errcode.New(errcode.TimestampUnavailable, ""), "TIMESTAMP_UNAVAILABLE"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			keys := &sealingRejectKeys{decisionKeys: &decisionKeys{}, before: func(int) error { return tc.signErr }}
+			e := newSealingRejectEnv(t, sealingRejectOpts{keys: keys, stamps: sealingRejectStamps{err: tc.stampErr}})
+			writes := tenderWrites(t, e.tender)
+			written := writes()
+			key := uuid.NewString()
+
+			e.reject(key).refused(t, http.StatusServiceUnavailable, tc.errorCode)
+			assert.Equal(t, "received", tenderState(t, e.tender), "no move")
+			assert.Zero(t, sealingRejectRows(t, e.tender), "no decision")
+			assert.Equal(t, written, writes(), "no evidence entry and no event")
+			rows, answered := sealingRejectKeyRow(t, e.id.TenantID, key)
+			assert.Equal(t, 1, rows, "the key row stays until its lease runs out")
+			assert.Zero(t, answered)
+			e.reject(key).refused(t, http.StatusConflict, "IDEMPOTENCY_KEY_IN_FLIGHT")
+		})
+	}
+}
+
+func TestRejectionRoute_KeyWhoseLeaseExpired_TakesItOverAndCompletes(t *testing.T) {
+	keys := &sealingRejectKeys{decisionKeys: &decisionKeys{}, before: func(n int) error {
+		if n == 1 {
+			return errcode.New(errcode.SealingUnavailable, "")
+		}
+		return nil
+	}}
+	e := newSealingRejectEnv(t, sealingRejectOpts{keys: keys})
+	key := uuid.NewString()
+	e.reject(key).refused(t, http.StatusServiceUnavailable, "SEALING_UNAVAILABLE")
+	_, err := admin(t).Exec(context.Background(), `UPDATE idempotency_key SET lease_until = now() - interval '1 minute' WHERE tenant_id = $1 AND idempotency_key = $2`,
+		e.id.TenantID, key)
+	require.NoError(t, err)
+
+	got := e.reject(key).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "rejected", got["state"])
+	assert.Equal(t, 2, keys.calls, "the seal call ran again")
+	assert.Equal(t, 1, sealingRejectRows(t, e.tender))
+	rows, answered := sealingRejectKeyRow(t, e.id.TenantID, key)
+	assert.Equal(t, 1, rows)
+	assert.Equal(t, 1, answered, "the key is completed")
+
+	e.reject(key).ok(t, http.StatusOK)
+	assert.Equal(t, 2, keys.calls, "a repeat replays")
+	assert.Equal(t, 1, sealingRejectRows(t, e.tender))
+}
+
+func TestRejectionRoute_LeaseTakenOverDuringTheSealCall_ReplaysTheWinnerAndRunsNoTrigger(t *testing.T) {
+	triggers := &sealingRejectTriggers{}
+	keys := &sealingRejectKeys{decisionKeys: &decisionKeys{}}
+	e := newSealingRejectEnv(t, sealingRejectOpts{keys: keys, triggers: triggers})
+	key := uuid.NewString()
+	var winner *apiResponse
+	keys.before = func(n int) error {
+		if n != 1 {
+			return nil
+		}
+		_, err := admin(t).Exec(context.Background(), `UPDATE idempotency_key SET lease_until = now() - interval '1 minute' WHERE tenant_id = $1 AND idempotency_key = $2`,
+			e.id.TenantID, key)
+		require.NoError(t, err)
+		winner = e.reject(key)
+		return nil
+	}
+
+	loser := e.reject(key)
+	require.NotNil(t, winner, "a second request took the key over during the first one's seal call")
+	winner.ok(t, http.StatusOK)
+	loser.ok(t, http.StatusOK)
+	assert.Equal(t, 2, keys.calls, "both requests sealed")
+	assert.Equal(t, 1, sealingRejectRows(t, e.tender), "one decision")
+	require.Len(t, triggers.decisions, 1, "only the request that committed the decision ran the stage trigger check")
+	assert.Equal(t, "rejected", loser.JSON(t)["state"])
+}
+
+func TestRejectionRoute_CompletedKeyAfterCallerLostStanding_Answers404(t *testing.T) {
+	e := newSealingRejectEnv(t, sealingRejectOpts{})
+	e.restrict(t)
+	key := uuid.NewString()
+	e.reject(key).ok(t, http.StatusOK)
+
+	e.grants.grant = access.Grant{}
+	e.reject(key).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	assert.Equal(t, 1, sealingRejectRows(t, e.tender), "no second decision")
+	assert.Equal(t, 1, e.keys.calls, "nothing was sealed again")
+}
+
+func TestRejectionRoute_SealedRejection_RunsTheStageTriggerCheckOnceAndNotOnReplay(t *testing.T) {
+	triggers := &sealingRejectTriggers{}
+	e := newSealingRejectEnv(t, sealingRejectOpts{triggers: triggers})
+	key := uuid.NewString()
+	e.reject(key).ok(t, http.StatusOK)
+	var decision uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT id FROM decision_record WHERE tender_id = $1`, e.tender).Scan(&decision))
+	assert.Equal(t, []string{"reject:" + decision.String()}, triggers.decisions, "the check is asked once, about the sealed reject decision")
+
+	e.reject(key).ok(t, http.StatusOK)
+	assert.Len(t, triggers.decisions, 1, "a replay runs no check")
+}
+
+func TestRejectionRoute_Success_CommitsEveryWriteTogether(t *testing.T) {
+	e := newSealingRejectEnv(t, sealingRejectOpts{})
+	key := uuid.NewString()
+	e.reject(key).ok(t, http.StatusOK)
+
+	assert.Equal(t, "rejected", tenderState(t, e.tender))
+	var kind, state string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT kind::text, state::text FROM decision_record WHERE tender_id = $1`, e.tender).Scan(&kind, &state))
+	assert.Equal(t, "reject", kind)
+	assert.Equal(t, "sealed", state)
+	entries := entryTypes(t, e.tender)
+	require.GreaterOrEqual(t, len(entries), 2)
+	assert.Equal(t, []string{"DecisionRecorded", "TenderMoved"}, entries[len(entries)-2:])
+	events := outboxTypes(t, e.tender.String())
+	assert.Subset(t, events, []string{"TenderDecisionRecorded", "TenderRejected"})
+	rows, answered := sealingRejectKeyRow(t, e.id.TenantID, key)
+	assert.Equal(t, 1, rows)
+	assert.Equal(t, 1, answered, "the key is completed in the same commit")
+}
+
+func TestRejectionRoute_FailureInTheEffect_RollsBackEveryWrite(t *testing.T) {
+	cases := []struct{ name, target string }{
+		{"the decision insert", "seal.InsertDecision#1"},
+		{"the evidence entry", "evidence.Append#1"},
+		{"the Tender move", "moves.ApplyDecision#1"},
+		{"the decision event", "outbox.Enqueue#1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFaults()
+			e := newSealingRejectEnv(t, sealingRejectOpts{faults: f})
+			writes := tenderWrites(t, e.tender)
+			written := writes()
+			f.mu.Lock()
+			f.target, f.armed = tc.target, true
+			f.mu.Unlock()
+			key := uuid.NewString()
+
+			e.reject(key).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+			assert.Equal(t, "received", tenderState(t, e.tender), "the Tender did not move")
+			assert.Zero(t, sealingRejectRows(t, e.tender), "no decision row remains")
+			assert.Equal(t, written, writes(), "no evidence entry and no event remain")
+			rows, answered := sealingRejectKeyRow(t, e.id.TenantID, key)
+			assert.Equal(t, 1, rows, "an error that is not a refusal keeps the key claimed")
+			assert.Zero(t, answered, "and not completed")
+		})
+	}
+}
+
+func TestRejectionRoute_Success_EmitsTheDecisionEventAndTheMove(t *testing.T) {
+	e := newSealingRejectEnv(t, sealingRejectOpts{})
+	e.reject(uuid.NewString()).ok(t, http.StatusOK)
+
+	var decision, hash string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT id::text, canonical_hash FROM decision_record WHERE tender_id = $1`, e.tender).Scan(&decision, &hash))
+	var kind, outcome, state, gotHash, gotDecision, accountable, tender string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload->'data'->>'kind', payload->'data'->>'outcome', payload->'data'->>'state',
+		payload->'data'->>'canonical_hash', payload->'data'->>'decision_id', payload->'data'->>'accountable_user_id', payload->'data'->>'tender_id'
+		FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderDecisionRecorded'`, e.tender.String()).
+		Scan(&kind, &outcome, &state, &gotHash, &gotDecision, &accountable, &tender))
+	assert.Equal(t, "reject", kind)
+	assert.Equal(t, "reject", outcome)
+	assert.Equal(t, "sealed", state)
+	assert.Equal(t, hash, gotHash, "the event carries the hash the seal covers")
+	assert.Equal(t, decision, gotDecision)
+	assert.Equal(t, e.id.UserID.String(), accountable)
+	assert.Equal(t, e.tender.String(), tender)
+	assert.Len(t, outboxOf(t, e.tender.String(), "TenderRejected"), 1, "the move emits its own event")
+}
+
+func TestRejectionRoute_ClientRowGone_Answers200WithNullClientName(t *testing.T) {
+	e := newSealingRejectEnv(t, sealingRejectOpts{})
+	gone := uuid.New()
+	asReplica(t, "UPDATE tender SET client_id = '"+gone.String()+"' WHERE id = '"+e.tender.String()+"'")
+
+	got := e.reject(uuid.NewString()).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "rejected", got["state"])
+	assert.Equal(t, gone.String(), got["client_id"])
+	require.Contains(t, got, "client_name")
+	assert.Nil(t, got["client_name"], "a client that cannot be read leaves the name null")
+}
+
 func TestSealedDecisionMarksTheDocumentVersionsItCites(t *testing.T) {
 	e := newDecisionEnv(t, "")
 	cited, other := insertDocumentVersion(t, e.id.TenantID, e.tender), insertDocumentVersion(t, e.id.TenantID, e.tender)
@@ -495,6 +1279,93 @@ func TestSealedDecisionMarksTheDocumentVersionsItCites(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, documentCited(t, cited), "a sealed decision marks the document versions its inputs name (§7.4.2 step 20)")
 	assert.False(t, documentCited(t, other), "an input of another kind names no document version")
+}
+
+func TestCountWaitingOnMe_SlotsOutOfTheWaitingSet_AreNotCounted(t *testing.T) {
+	cases := []struct {
+		name    string
+		endWith func(t *testing.T, e *decisionEnv, d svcseal.Decision, caller identity.Identity)
+		want    int
+	}{
+		{name: "open slots of an awaiting decision", endWith: func(*testing.T, *decisionEnv, svcseal.Decision, identity.Identity) {}, want: 2},
+		{name: "a slot already approved", endWith: func(t *testing.T, e *decisionEnv, d svcseal.Decision, caller identity.Identity) {
+			_, err := e.approve(caller, "k1", d, &d.Slots[0].ID)
+			require.NoError(t, err)
+		}, want: 1},
+		{name: "a sealed decision", endWith: func(t *testing.T, e *decisionEnv, d svcseal.Decision, caller identity.Identity) {
+			_, err := e.approve(caller, "k1", d, &d.Slots[0].ID)
+			require.NoError(t, err)
+			got, err := e.approve(caller, "k2", d, &d.Slots[1].ID)
+			require.NoError(t, err)
+			require.Equal(t, sealing.DecisionSealed, got.State)
+		}, want: 0},
+		{name: "a cancelled decision", endWith: func(t *testing.T, e *decisionEnv, d svcseal.Decision, _ identity.Identity) {
+			got, _, err := e.svc.Cancel(e.ctx, e.id, &write.Key{Value: "c1", Fingerprint: "c1"}, e.tender, d.ID, d.RecordVersion)
+			require.NoError(t, err)
+			require.Equal(t, sealing.DecisionCancelled, got.State)
+		}, want: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, d := twoSlotBid(t)
+			caller := e.approver([]string{"board"}, identity.LevelApprover)
+			n, err := e.svc.CountWaitingOnMe(e.ctx, caller)
+			require.NoError(t, err)
+			require.Equal(t, 2, n, "the caller matches both open slots before anything changes")
+
+			tc.endWith(t, e, d, caller)
+			n, err = e.svc.CountWaitingOnMe(e.ctx, caller)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, n, "§7.4.8 steps 5 and 7: only open slots of awaiting decisions count")
+		})
+	}
+}
+
+func TestCountWaitingOnMe_TwoOpenSlotsOfOneDecision_CountsBoth(t *testing.T) {
+	e := newDecisionEnv(t, `{"withdraw":[{"department_id":"`+engDept.String()+`","role_level":"approver"},`+
+		`{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`)
+	d, _, err := e.take("w", svcseal.TakeInput{Kind: sealing.KindWithdraw, Outcome: "withdraw"})
+	require.NoError(t, err)
+	require.Len(t, d.Slots, 2)
+
+	n, err := e.svc.CountWaitingOnMe(e.ctx, e.approver(nil, identity.LevelApprover))
+	require.NoError(t, err)
+	assert.Equal(t, 2, n, "the badge is the number of open slots, not of decisions (§7.4.8 step 7)")
+}
+
+func TestCountWaitingOnMe_RoleSlotAndCallerWithOnlyADepartment_IsNotCounted(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`, e.id.TenantID,
+		`[{"decision_kind":"bid","min_risk_score":0,"approver_role":"board"}]`)
+	require.NoError(t, err)
+	insertRiskProfile(t, e.id.TenantID, e.tender, "40.00")
+	d, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NoError(t, err)
+	require.Len(t, d.Slots, 1)
+	require.NotNil(t, d.Slots[0].ApproverRole, "the only slot is the board's role slot")
+
+	n, err := e.svc.CountWaitingOnMe(e.ctx, e.approver(nil, identity.LevelApprover))
+	require.NoError(t, err)
+	assert.Zero(t, n, "a department level never fills a role slot (§7.4.6 step 6)")
+	n, err = e.svc.CountWaitingOnMe(e.ctx, e.approver([]string{"board"}, identity.LevelNone))
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "the role holder is counted")
+}
+
+func TestCountWaitingOnMe_MatchingSlotsInAnotherTenant_AreNotCounted(t *testing.T) {
+	approvals := `{"bid":[{"department_id":"` + engDept.String() + `","role_level":"reviewer"}]}`
+	mine := newDecisionEnv(t, approvals)
+	envs := []*decisionEnv{mine, newDecisionEnv(t, approvals), newDecisionEnv(t, approvals)}
+	for _, e := range envs {
+		d, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+		require.NoError(t, err)
+		require.Len(t, d.Slots, 1)
+	}
+	require.NotEqual(t, envs[0].id.TenantID, envs[1].id.TenantID)
+
+	n, err := mine.svc.CountWaitingOnMe(mine.ctx, mine.approver(nil, identity.LevelApprover))
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "only the caller's tenant counts, though the department id is the same elsewhere (§7.4.8 step 7)")
 }
 
 func TestSealingStoreAnswersAnUnknownTenderWithNothing(t *testing.T) {
@@ -753,6 +1624,126 @@ func TestValidityExtensionDecisionFollowsTheCurrentRequest(t *testing.T) {
 	var until time.Time
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT offer_valid_until FROM tender WHERE id = $1`, e.tender).Scan(&until))
 	assert.Equal(t, time.Date(2027, 3, 15, 23, 59, 59, 0, time.UTC), until.UTC(), "the validity ends at the end of the requested day")
+}
+
+// sealingForceState moves the Tender to any state the way a replica would, with the columns the state's checks tie to it.
+func sealingForceState(t *testing.T, tender uuid.UUID, state string) {
+	t.Helper()
+	held, terminal := "NULL", "NULL"
+	switch state {
+	case "on_hold":
+		held = "'assessing'"
+	case "withdrawn":
+		terminal = "now()"
+	}
+	asReplica(t, "UPDATE tender SET state = '"+state+"', held_from_state = "+held+", terminal_at = "+terminal+" WHERE id = '"+tender.String()+"'")
+}
+
+func TestDecisionTake_ClosedTenderWithLiveBid_RefusesAsClosed(t *testing.T) {
+	e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`)
+	live, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NoError(t, err)
+	require.Equal(t, sealing.DecisionAwaiting, live.State)
+
+	sealingForceState(t, e.tender, "withdrawn")
+	_, _, err = e.take("again", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	assert.Equal(t, "TENDER_CLOSED", codeName(t, err), "the state refusal comes before the live-decision check (§7.4.2 steps 8 to 10)")
+
+	sealingForceState(t, e.tender, "assessing")
+	_, _, err = e.take("third", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	assert.Equal(t, "DECISION_ALREADY_TAKEN", codeName(t, err), "the live decision is there, so only the order made the first answer")
+}
+
+func TestDecisionTake_ValidityExtensionAcceptedWithNoOfferEnd_Seals(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	setTenderState(t, e.tender, "submitted")
+	var unset bool
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT offer_valid_until IS NULL FROM tender WHERE id = $1`, e.tender).Scan(&unset))
+	require.True(t, unset)
+	request := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `
+		INSERT INTO counterparty_response (id, tenant_id, tender_id, kind, received_at, recorded_by_subject_id, requested_valid_until)
+		VALUES ($1, $2, $3, 'validity_extension_request', now(), $4, '2027-03-15')`, request, e.id.TenantID, e.tender, uuid.New())
+	require.NoError(t, err)
+
+	got, _, err := e.take("accept", svcseal.TakeInput{Kind: sealing.KindValidityExtension, Outcome: "accept", ResponseID: &request})
+	require.NoError(t, err)
+	assert.Equal(t, sealing.DecisionSealed, got.State)
+	var until time.Time
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT offer_valid_until FROM tender WHERE id = $1`, e.tender).Scan(&until))
+	assert.Equal(t, time.Date(2027, 3, 15, 23, 59, 59, 0, time.UTC), until.UTC(), "any requested date is accepted when no end is set")
+}
+
+func TestDecisionTake_ApprovalEntryWithStageType_RecordsItInTheSlotProvenance(t *testing.T) {
+	e := newDecisionEnv(t, `{"bid":[`+
+		`{"department_id":"`+engDept.String()+`","role_level":"approver","stage_type":"bid_no_bid"},`+
+		`{"department_id":"`+engDept.String()+`","role_level":"reviewer"},`+
+		`{"department_id":"`+engDept.String()+`","role_level":"reviewer","stage_type":"tender_strategy"}]}`)
+	stage := insertStage(t, e.id.TenantID, e.tender, "bid_no_bid", false)
+
+	got, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", StageID: &stage})
+	require.NoError(t, err)
+	require.Len(t, got.Slots, 2, "the entry of another Stage type is left out")
+	slots, ok := got.Inputs["slots"].([]any)
+	require.True(t, ok, "inputs: %v", got.Inputs)
+	require.Len(t, slots, 2)
+	named, open := slots[0].(map[string]any), slots[1].(map[string]any)
+	assert.Equal(t, "profile_approval", named["source"])
+	assert.Equal(t, "bid", named["decision_kind"])
+	assert.Equal(t, "bid_no_bid", named["stage_type"], "an entry that names a Stage type records it (§7.4.2 step 15)")
+	assert.NotContains(t, open, "stage_type", "an entry with no Stage type applies to every type and records none")
+}
+
+func TestDecisionTake_RacingBidsWithDifferentKeys_SecondIsRefusedAndItsKeyReleased(t *testing.T) {
+	e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`)
+	var rival svcseal.Decision
+	var rivalErr error
+	ran := false
+	e.hook.before = func() {
+		ran = true
+		rival, _, rivalErr = e.take("rival", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	}
+
+	_, _, err := e.take("first", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.True(t, ran, "the rival bid was taken between the first one's checks and its lock")
+	require.NoError(t, rivalErr)
+	assert.Equal(t, "DECISION_ALREADY_TAKEN", codeName(t, err), "the locked re-check finds the live decision (§7.4.2 step 18)")
+	assert.Equal(t, 1, sealingDecisionRows(t, e.tender), "exactly one decision exists")
+
+	_, _, err = e.svc.Cancel(e.ctx, e.id, &write.Key{Value: "cancel", Fingerprint: "cancel"}, e.tender, rival.ID, rival.RecordVersion)
+	require.NoError(t, err)
+	retry, replayed, err := e.take("first", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NoError(t, err, "the refused key was released, so the same key runs again")
+	assert.False(t, replayed)
+	assert.NotEqual(t, rival.ID, retry.ID)
+}
+
+func TestDecisionTake_TenderChangesBeforeTheLock_CommitRefuses(t *testing.T) {
+	cases := []struct{ name, state, code string }{
+		{"the Tender is closed", "withdrawn", "TENDER_CLOSED"},
+		{"the Tender is put on hold", "on_hold", "TENDER_ON_HOLD"},
+		{"the Tender moves to a state with no bid decision", "active", "DECISION_NOT_ALLOWED_IN_STATE"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`)
+			ran := false
+			e.hook.before = func() {
+				ran = true
+				sealingForceState(t, e.tender, tc.state)
+			}
+			_, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+			require.True(t, ran, "the state changed between the pre-check and the lock")
+			assert.Equal(t, tc.code, codeName(t, err), "the lock re-checks the state (§7.4.2 step 18)")
+			assert.Zero(t, sealingDecisionRows(t, e.tender), "no decision row is written")
+
+			sealingForceState(t, e.tender, "assessing")
+			got, replayed, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+			require.NoError(t, err, "the refusal released the key, so a retry runs again")
+			assert.False(t, replayed)
+			assert.Equal(t, sealing.DecisionAwaiting, got.State)
+		})
+	}
 }
 
 func TestVendorSelectionHasNoPackageToChoose(t *testing.T) {

@@ -5,6 +5,11 @@ package postgres_test
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,12 +18,15 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	sealinghttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
@@ -561,4 +569,1064 @@ func TestCorrectingAndReadingResponsesReturnEveryStoreFailure(t *testing.T) {
 			return err
 		}}
 	}, nil, nil)
+}
+
+// sealingDepts answers the department catalogue as set.
+type sealingDepts struct {
+	sys access.SystemDepartments
+	err error
+}
+
+func (d sealingDepts) Resolve(context.Context, uuid.UUID) (access.SystemDepartments, error) {
+	return d.sys, d.err
+}
+
+// sealingGrants answers the Tender ACL peer with one level for every caller; a level of none is no grant.
+type sealingGrants struct {
+	level access.Level
+	err   error
+}
+
+func (g *sealingGrants) Check(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
+	return access.Grant{Level: g.level}, g.err
+}
+
+func (g *sealingGrants) BatchCheck(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+	out := make([]access.Grant, len(pairs))
+	for i := range out {
+		out[i] = access.Grant{Level: g.level}
+	}
+	return out, g.err
+}
+
+// sealingCrypto counts the calls of the encryption service and fails or seals as set. A request runs on the test's
+// goroutine, so the counts need no lock.
+type sealingCrypto struct {
+	openCrypto
+	sealed     string
+	encryptErr error
+	onEncrypt  func()
+	encrypts   int
+	decrypts   int
+	decryptErr error
+	// decryptAs, when set, is what every decrypted item reads as.
+	decryptAs []byte
+}
+
+func (c *sealingCrypto) Encrypt(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, plain []byte) (string, error) {
+	c.encrypts++
+	if f := c.onEncrypt; f != nil {
+		c.onEncrypt = nil
+		f()
+	}
+	switch {
+	case c.encryptErr != nil:
+		return "", c.encryptErr
+	case c.sealed != "":
+		return c.sealed, nil
+	}
+	return c.openCrypto.Encrypt(ctx, tenantID, table, rowID, plain)
+}
+
+func (c *sealingCrypto) Decrypt(ctx context.Context, tenantID uuid.UUID, items []port.Protected) ([][]byte, error) {
+	c.decrypts++
+	if c.decryptErr != nil {
+		return nil, c.decryptErr
+	}
+	if c.decryptAs != nil {
+		out := make([][]byte, len(items))
+		for i := range out {
+			out[i] = c.decryptAs
+		}
+		return out, nil
+	}
+	return c.openCrypto.Decrypt(ctx, tenantID, items)
+}
+
+// sealingHeldKey commits the key row of another request just before the first claim: what a request that holds the key
+// leaves behind, appearing after the replay check.
+type sealingHeldKey struct {
+	port.IdempotencyStore
+	t     *testing.T
+	armed bool
+}
+
+func (k *sealingHeldKey) Claim(ctx context.Context, tenantID uuid.UUID, key, fingerprint string, lease *time.Time) (*idempotency.Record, error) {
+	if k.armed {
+		k.armed = false
+		_, err := admin(k.t).Exec(context.Background(), `INSERT INTO idempotency_key (tenant_id, idempotency_key, fingerprint, lease_until, expires_at)
+			VALUES ($1, $2, $3, now() + interval '6 hours', now() + interval '1 day')`, tenantID, key, fingerprint)
+		require.NoError(k.t, err)
+	}
+	return k.IdempotencyStore.Claim(ctx, tenantID, key, fingerprint, lease)
+}
+
+type sealingCorrectionOpts struct {
+	deptsErr error
+	grants   *sealingGrants
+	crypto   *sealingCrypto
+	faults   *faults
+	keys     port.IdempotencyStore
+}
+
+// sealingCorrection is the Responses service of a Submitted Tender behind the real router, with the peers the options set.
+type sealingCorrection struct {
+	*respEnv
+	api    *httpAPI
+	crypto *sealingCrypto
+	grants *sealingGrants
+}
+
+func newSealingCorrection(t *testing.T, o sealingCorrectionOpts) *sealingCorrection {
+	t.Helper()
+	tenant, tender := acceptedTender(t)
+	for _, s := range []string{"active", "submitted"} {
+		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = $2::tender_state WHERE id = $1`, tender, s)
+		require.NoError(t, err)
+	}
+	if o.grants == nil {
+		o.grants = &sealingGrants{level: access.LevelEdit}
+	}
+	if o.crypto == nil {
+		o.crypto = &sealingCrypto{}
+	}
+	if o.keys == nil {
+		o.keys = pgidem.NewStore()
+	}
+	pool := tenantPool(t, postgres.RoleApp)
+	store := pglc.NewStore(pool)
+	tx := postgres.NewTransactor(pool)
+	writes := write.NewRunner(tx, o.keys)
+	depts := sealingDepts{sys: access.SystemDepartments{TenderBD: uuid.New()}, err: o.deptsErr}
+	tenders := svclc.NewTenders(svclc.NewAccess(depts, o.grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), writes, openCrypto{})
+	prof, err := profile.Parse([]byte(respProfile))
+	require.NoError(t, err)
+	profiles := mocks.NewMockProfileSource(gomock.NewController(t))
+	profiles.EXPECT().Latest(gomock.Any(), tenant).Return(prof, nil).AnyTimes()
+	e := &respEnv{engine: &respEngine{live: map[uuid.UUID][]string{}}, lock: &lockHook{TenderAccess: svclc.NewGate(tenders)}, tender: tender, ctx: asTenant(tenant),
+		id: identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}}
+	deps := svcseal.ResponseDeps{
+		Tx: tx, Store: pgseal.NewStore(pool), Refs: pgseal.NewStore(pool), Tenders: e.lock, Moves: tenders, Reader: e.engine,
+		Engine: e.engine, Profiles: profiles, Failures: svclc.NewRecorder(store, pgevidence.NewLog(), "counterparty_response"),
+		Crypto: o.crypto, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: writes,
+	}
+	if o.faults != nil {
+		faultDeps(t, o.faults, &deps)
+	}
+	e.svc = svcseal.NewResponses(deps)
+	return &sealingCorrection{respEnv: e, crypto: o.crypto, grants: o.grants,
+		api: newHTTPAPI(t, sealinghttp.Routes(sealinghttp.Services{Responses: e.svc}))}
+}
+
+// recorded records a favourable award with no text and answers its id.
+func (e *sealingCorrection) recorded(t *testing.T) uuid.UUID {
+	t.Helper()
+	got, _, err := e.record("first-"+uuid.NewString(), respAward(true))
+	require.NoError(t, err)
+	return got.ID
+}
+
+// sibling makes another Tender of the same tenant and records an answer to it, answering the answer's id.
+func (e *sealingCorrection) sibling(t *testing.T) (tender, response uuid.UUID) {
+	t.Helper()
+	tender = uuid.New()
+	require.NoError(t, insertTender(asTenant(e.id.TenantID), tenantPool(t, postgres.RoleApp), tender, e.id.TenantID))
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = 'assessing' WHERE id = $1`, tender)
+	require.NoError(t, err)
+	got, _, err := e.svc.Record(e.ctx, e.id, &write.Key{Value: "sibling-" + uuid.NewString(), Fingerprint: "sibling"}, tender,
+		svcseal.ResponseInput{Kind: sealing.ResponseEOIReply, ReceivedAt: time.Now().UTC().Truncate(time.Second)})
+	require.NoError(t, err)
+	return tender, got.ID
+}
+
+func (e *sealingCorrection) path(tender, response uuid.UUID) string {
+	return "/api/v1/tenders/" + tender.String() + "/counterparty-responses/" + response.String() + "/correction"
+}
+
+// corrections counts the responses that supersede the response.
+func (e *sealingCorrection) corrections(t *testing.T, of uuid.UUID) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM counterparty_response WHERE supersedes_response_id = $1`, of).Scan(&n))
+	return n
+}
+
+func (e *sealingCorrection) keyRows(t *testing.T, key string) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = $2`,
+		e.id.TenantID, key).Scan(&n))
+	return n
+}
+
+// sealingFix is a full restatement of the award the tests record, with its texts.
+func sealingFix() map[string]any {
+	body := awardBody()
+	delete(body, "kind")
+	return body
+}
+
+func TestCorrectionRouteRefusesTheCaller(t *testing.T) {
+	tests := []struct {
+		name       string
+		member     bool
+		deptsErr   error
+		restricted bool
+		level      access.Level
+		grantErr   error
+		noTender   bool
+		status     int
+		code       string
+	}{
+		{name: "a non-admin caller while the department catalogue is down", member: true, deptsErr: errcode.New(errcode.DepartmentsUnavailable, ""),
+			status: http.StatusServiceUnavailable, code: "DEPARTMENTS_UNAVAILABLE"},
+		{name: "a restricted Tender with a view grant", restricted: true, level: access.LevelView, status: http.StatusForbidden, code: "GRANT_LEVEL_INSUFFICIENT"},
+		{name: "a restricted Tender with no grant", restricted: true, level: access.LevelNone, status: http.StatusNotFound, code: "TENDER_NOT_FOUND"},
+		{name: "a restricted Tender while the Tender ACL peer is down", restricted: true, grantErr: errcode.New(errcode.TenderAclUnavailable, ""),
+			status: http.StatusServiceUnavailable, code: "TENDER_ACL_UNAVAILABLE"},
+		{name: "a Tender that does not exist", noTender: true, status: http.StatusNotFound, code: "TENDER_NOT_FOUND"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			grants := &sealingGrants{level: access.LevelEdit}
+			e := newSealingCorrection(t, sealingCorrectionOpts{deptsErr: tt.deptsErr, grants: grants})
+			first := e.recorded(t)
+			if tt.restricted {
+				_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+				require.NoError(t, err)
+				grants.level, grants.err = tt.level, tt.grantErr
+			}
+			caller, tender := e.id, e.tender
+			if tt.member {
+				caller.Roles = []string{"tender_member"}
+			}
+			if tt.noTender {
+				tender = uuid.New()
+			}
+			writes := tenderWrites(t, e.tender)
+			before := writes()
+
+			e.api.keyed(caller, http.MethodPost, e.path(tender, first), sealingFix()).refused(t, tt.status, tt.code)
+			assert.Zero(t, e.corrections(t, first), "a refused correction writes no response")
+			assert.Equal(t, before, writes(), "and no evidence entry or event")
+		})
+	}
+}
+
+func TestCorrectionRouteNamesWhatIsNotFound(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		code   string
+		call   func(t *testing.T, e *sealingCorrection, first uuid.UUID) *apiResponse
+	}{
+		{"a response of another Tender of the same tenant", http.StatusNotFound, "RESPONSE_NOT_FOUND",
+			func(t *testing.T, e *sealingCorrection, _ uuid.UUID) *apiResponse {
+				_, elsewhere := e.sibling(t)
+				return e.api.keyed(e.id, http.MethodPost, e.path(e.tender, elsewhere), sealingFix())
+			}},
+		{"a Tender of another tenant", http.StatusNotFound, "TENDER_NOT_FOUND",
+			func(t *testing.T, e *sealingCorrection, first uuid.UUID) *apiResponse {
+				tenant, _ := acceptedTender(t)
+				other := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+				return e.api.keyed(other, http.MethodPost, e.path(e.tender, first), sealingFix())
+			}},
+		{"a response of another tenant", http.StatusNotFound, "RESPONSE_NOT_FOUND",
+			func(t *testing.T, e *sealingCorrection, first uuid.UUID) *apiResponse {
+				tenant, tender := acceptedTender(t)
+				other := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+				return e.api.keyed(other, http.MethodPost, e.path(tender, first), sealingFix())
+			}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newSealingCorrection(t, sealingCorrectionOpts{})
+			first := e.recorded(t)
+			writes := tenderWrites(t, e.tender)
+			before := writes()
+
+			tt.call(t, e, first).refused(t, tt.status, tt.code)
+			assert.Zero(t, e.corrections(t, first), "the response is not corrected")
+			assert.Equal(t, before, writes())
+		})
+	}
+}
+
+func TestCorrectionRouteAnswers500WhenAReadFails(t *testing.T) {
+	tests := []struct {
+		name   string
+		target string
+		extra  map[string]any
+	}{
+		{"the response store read", "Store.Response#1", nil},
+		{"the submission lookup", "Refs.CurrentSubmission#1", map[string]any{"submission_id": uuid.NewString()}},
+		{"the document version lookup", "Refs.LiveDocumentVersion#1", map[string]any{"document_version_id": uuid.NewString()}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFaults()
+			f.target = tt.target
+			e := newSealingCorrection(t, sealingCorrectionOpts{faults: f})
+			first := e.recorded(t)
+			writes := tenderWrites(t, e.tender)
+			before := writes()
+			body := sealingFix()
+			for k, v := range tt.extra {
+				body[k] = v
+			}
+
+			f.armed = true
+			e.api.keyed(e.id, http.MethodPost, e.path(e.tender, first), body).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+			assert.Contains(t, f.calls, faultCall{id: tt.target}, "the failing call was reached")
+			assert.Zero(t, e.corrections(t, first))
+			assert.Equal(t, before, writes())
+		})
+	}
+}
+
+func TestCorrectionRouteRefusesTheBody(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(t *testing.T, e *sealingCorrection, body map[string]any)
+		code   string
+	}{
+		{"a document version that does not exist", func(_ *testing.T, _ *sealingCorrection, body map[string]any) {
+			body["document_version_id"] = uuid.NewString()
+		}, "DOCUMENT_REFERENCE_INVALID"},
+		{"a document version of another Tender", func(t *testing.T, e *sealingCorrection, body map[string]any) {
+			elsewhere, _ := e.sibling(t)
+			body["document_version_id"] = insertDocumentVersion(t, e.id.TenantID, elsewhere).String()
+		}, "DOCUMENT_REFERENCE_INVALID"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newSealingCorrection(t, sealingCorrectionOpts{})
+			first := e.recorded(t)
+			body := sealingFix()
+			tt.change(t, e, body)
+			writes := tenderWrites(t, e.tender)
+			before := writes()
+
+			e.api.keyed(e.id, http.MethodPost, e.path(e.tender, first), body).refused(t, http.StatusUnprocessableEntity, tt.code)
+			assert.Zero(t, e.corrections(t, first))
+			assert.Equal(t, before, writes())
+		})
+	}
+}
+
+func TestCorrectionRouteStoresNoTextAsNothing(t *testing.T) {
+	tests := []struct {
+		name      string
+		sealed    string
+		dropTexts bool
+		encrypts  int
+		protected *string
+	}{
+		{name: "neither reason nor notes", dropTexts: true, encrypts: 0, protected: nil},
+		{name: "a stored text that is the redacted marker", sealed: "redacted", encrypts: 1, protected: new("redacted")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newSealingCorrection(t, sealingCorrectionOpts{crypto: &sealingCrypto{sealed: tt.sealed}})
+			first := e.recorded(t)
+			body := sealingFix()
+			if tt.dropTexts {
+				delete(body, "counterparty_reason")
+				delete(body, "notes")
+			}
+			key := uuid.NewString()
+			path := e.path(e.tender, first)
+
+			created := e.api.do(e.id, http.MethodPost, path, body, "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+			assert.Nil(t, created["counterparty_reason"])
+			assert.Nil(t, created["notes"])
+			assert.Equal(t, tt.encrypts, e.crypto.encrypts, "the encryption service is called only for a text")
+			var protected *string
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT protected FROM counterparty_response WHERE id = $1`, created["id"]).Scan(&protected))
+			assert.Equal(t, tt.protected, protected)
+
+			replayed := e.api.do(e.id, http.MethodPost, path, body, "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+			assert.Equal(t, created["id"], replayed["id"])
+			assert.Nil(t, replayed["counterparty_reason"])
+			assert.Nil(t, replayed["notes"])
+			assert.Zero(t, e.crypto.decrypts, "nothing is decrypted, on the reply or on the replay")
+		})
+	}
+}
+
+func TestCorrectionRouteAnswers503WhenTheTextCannotBeSealed(t *testing.T) {
+	e := newSealingCorrection(t, sealingCorrectionOpts{})
+	first := e.recorded(t)
+	writes := tenderWrites(t, e.tender)
+	before := writes()
+	key := uuid.NewString()
+	path := e.path(e.tender, first)
+
+	e.crypto.encryptErr = errcode.New(errcode.EncryptionUnavailable, "")
+	e.api.do(e.id, http.MethodPost, path, sealingFix(), "Idempotency-Key", key).refused(t, http.StatusServiceUnavailable, "ENCRYPTION_UNAVAILABLE")
+	assert.Zero(t, e.corrections(t, first), "no response row")
+	assert.Zero(t, e.keyRows(t, key), "no key row, so the retry runs from the start")
+	assert.Equal(t, before, writes())
+
+	e.crypto.encryptErr = nil
+	e.api.do(e.id, http.MethodPost, path, sealingFix(), "Idempotency-Key", key).ok(t, http.StatusCreated)
+	assert.Equal(t, 1, e.corrections(t, first))
+}
+
+func TestCorrectionRouteRollsBackWhenTheDepartmentLookupFails(t *testing.T) {
+	f := newFaults()
+	f.target = "Tenders.WorkingDepartments#1"
+	e := newSealingCorrection(t, sealingCorrectionOpts{faults: f})
+	first := e.recorded(t)
+	writes := tenderWrites(t, e.tender)
+	before := writes()
+	key := uuid.NewString()
+
+	f.armed = true
+	e.api.do(e.id, http.MethodPost, e.path(e.tender, first), sealingFix(), "Idempotency-Key", key).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+	assert.Contains(t, f.calls, faultCall{id: f.target, inTx: true}, "the lookup failed inside the write transaction")
+	assert.Zero(t, e.corrections(t, first), "the response insert is rolled back")
+	assert.Zero(t, e.keyRows(t, key), "so is the key claim")
+	assert.Equal(t, before, writes(), "and the evidence entry")
+}
+
+func TestCorrectionRouteAnswersARepeatedKey(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(body map[string]any)
+		status int
+		code   string
+	}{
+		{name: "the same body answers the first correction", change: func(map[string]any) {}, status: http.StatusCreated},
+		{name: "another body is refused", change: func(body map[string]any) { body["contract_value"] = "2700000.00" },
+			status: http.StatusUnprocessableEntity, code: "IDEMPOTENCY_KEY_REUSED"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newSealingCorrection(t, sealingCorrectionOpts{})
+			first := e.recorded(t)
+			key := uuid.NewString()
+			path := e.path(e.tender, first)
+			created := e.api.do(e.id, http.MethodPost, path, sealingFix(), "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+			writes := tenderWrites(t, e.tender)
+			before := writes()
+
+			again := sealingFix()
+			tt.change(again)
+			res := e.api.do(e.id, http.MethodPost, path, again, "Idempotency-Key", key)
+			if tt.code != "" {
+				res.refused(t, tt.status, tt.code)
+			} else {
+				assert.Equal(t, created["id"], res.ok(t, tt.status).JSON(t)["id"])
+			}
+			assert.Equal(t, 1, e.corrections(t, first), "one correction row")
+			assert.Equal(t, before, writes(), "no new evidence entry or event")
+		})
+	}
+}
+
+func TestCorrectionRouteReplayAfterLosingAccessIsNotFound(t *testing.T) {
+	e := newSealingCorrection(t, sealingCorrectionOpts{})
+	first := e.recorded(t)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	key := uuid.NewString()
+	path := e.path(e.tender, first)
+	e.api.do(e.id, http.MethodPost, path, sealingFix(), "Idempotency-Key", key).ok(t, http.StatusCreated)
+
+	e.grants.level = access.LevelNone
+	e.api.do(e.id, http.MethodPost, path, sealingFix(), "Idempotency-Key", key).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	assert.Equal(t, 1, e.corrections(t, first))
+}
+
+func TestCorrectionRouteReplayOfAMissingResponseIsNotFound(t *testing.T) {
+	tests := []struct {
+		name   string
+		result func(t *testing.T, e *sealingCorrection) uuid.UUID
+	}{
+		{"the stored correction row is gone", func(*testing.T, *sealingCorrection) uuid.UUID { return uuid.New() }},
+		{"the stored correction belongs to another Tender", func(t *testing.T, e *sealingCorrection) uuid.UUID {
+			_, elsewhere := e.sibling(t)
+			return elsewhere
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newSealingCorrection(t, sealingCorrectionOpts{})
+			first := e.recorded(t)
+			key := uuid.NewString()
+			path := e.path(e.tender, first)
+			e.api.do(e.id, http.MethodPost, path, sealingFix(), "Idempotency-Key", key).ok(t, http.StatusCreated)
+			_, err := admin(t).Exec(context.Background(), `UPDATE idempotency_key SET result_id = $3 WHERE tenant_id = $1 AND idempotency_key = $2`,
+				e.id.TenantID, key, tt.result(t, e))
+			require.NoError(t, err)
+
+			e.api.do(e.id, http.MethodPost, path, sealingFix(), "Idempotency-Key", key).refused(t, http.StatusNotFound, "RESPONSE_NOT_FOUND")
+		})
+	}
+}
+
+func TestCorrectionRouteAnswersAKeyThatAppearsBeforeTheWrite(t *testing.T) {
+	e := newSealingCorrection(t, sealingCorrectionOpts{})
+	first := e.recorded(t)
+	key := uuid.NewString()
+	path := e.path(e.tender, first)
+	var rival map[string]any
+	e.crypto.onEncrypt = func() {
+		rival = e.api.do(e.id, http.MethodPost, path, sealingFix(), "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+	}
+
+	got := e.api.do(e.id, http.MethodPost, path, sealingFix(), "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+	require.NotNil(t, rival, "the same request committed between the replay check and the write")
+	assert.Equal(t, rival["id"], got["id"], "the stored correction is answered")
+	assert.Equal(t, 1, e.corrections(t, first), "no second row")
+}
+
+func TestCorrectionRouteRefusesAKeyHeldByAnotherRequest(t *testing.T) {
+	keys := &sealingHeldKey{IdempotencyStore: pgidem.NewStore(), t: t}
+	e := newSealingCorrection(t, sealingCorrectionOpts{keys: keys})
+	first := e.recorded(t)
+	writes := tenderWrites(t, e.tender)
+	before := writes()
+
+	keys.armed = true
+	e.api.keyed(e.id, http.MethodPost, e.path(e.tender, first), sealingFix()).refused(t, http.StatusConflict, "IDEMPOTENCY_KEY_IN_FLIGHT")
+	assert.False(t, keys.armed, "the key was claimed while another row held it")
+	assert.Zero(t, e.corrections(t, first))
+	assert.Equal(t, before, writes())
+}
+
+func sealingRecordPath(tender uuid.UUID) string {
+	return "/api/v1/tenders/" + tender.String() + "/counterparty-responses"
+}
+
+// sealingVerdict is an answer that every working state of a Tender takes.
+func sealingVerdict() map[string]any {
+	return map[string]any{"kind": "client_verdict", "received_at": "2026-12-03T10:00:00Z"}
+}
+
+func sealingResponseCount(t *testing.T, tender uuid.UUID) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM counterparty_response WHERE tender_id = $1`, tender).Scan(&n))
+	return n
+}
+
+// sealingSetState puts the Tender in a state the move table would not reach from where it is.
+func sealingSetState(t *testing.T, tender uuid.UUID, state string) {
+	t.Helper()
+	held := "NULL"
+	if state == "on_hold" {
+		held = "'submitted'"
+	}
+	asReplica(t, "UPDATE tender SET state = '"+state+"', held_from_state = "+held+" WHERE id = '"+tender.String()+"'")
+}
+
+// sealingFields lists the field of each entry of a problem's validationErrors, in the order the problem names them.
+func sealingFields(t *testing.T, res *apiResponse) []string {
+	t.Helper()
+	var problem struct {
+		Errors []struct {
+			Field string `json:"field"`
+		} `json:"validationErrors"`
+	}
+	require.NoError(t, json.Unmarshal(res.Body, &problem), "body: %s", res.Body)
+	var out []string
+	for _, e := range problem.Errors {
+		out = append(out, e.Field)
+	}
+	return out
+}
+
+func TestRecordRouteOnAnotherTenantsTenderIsNotFound(t *testing.T) {
+	e := newSealingCorrection(t, sealingCorrectionOpts{})
+	tenant, _ := acceptedTender(t)
+	other := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	writes := tenderWrites(t, e.tender)
+	before := writes()
+
+	e.api.keyed(other, http.MethodPost, sealingRecordPath(e.tender), sealingVerdict()).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	assert.Zero(t, sealingResponseCount(t, e.tender))
+	assert.Equal(t, before, writes())
+}
+
+func TestRecordRouteRefusesTheBody(t *testing.T) {
+	valid := `"kind":"client_verdict","received_at":"2026-12-03T10:00:00Z"`
+	tests := []struct {
+		name   string
+		body   string
+		fields []string
+	}{
+		{name: "a body that is not JSON", body: `{`},
+		{name: "a second JSON value", body: `{` + valid + `}{` + valid + `}`},
+		{name: "a received_at that is not a timestamp", body: `{"kind":"client_verdict","received_at":"yesterday"}`},
+		{name: "a favourable that is not a bool", body: `{` + valid + `,"favourable":"yes"}`, fields: []string{"favourable"}},
+		{name: "an empty reason_category", body: `{` + valid + `,"reason_category":""}`, fields: []string{"reason_category"}},
+		{name: "a reason_category of 65 characters", body: `{` + valid + `,"reason_category":"` + strings.Repeat("a", 65) + `"}`, fields: []string{"reason_category"}},
+		{name: "a reason_category with a control character", body: `{` + valid + `,"reason_category":"bad\u0001token"}`, fields: []string{"reason_category"}},
+		{name: "several invalid fields", body: `{` + valid + `,"reason_category":"","awarded_on":"12/03","contract_value":"1.234","currency":"aed","notes":"` +
+			strings.Repeat("a", 5001) + `"}`, fields: []string{"reason_category", "awarded_on", "contract_value", "currency", "notes"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newSealingCorrection(t, sealingCorrectionOpts{})
+			writes := tenderWrites(t, e.tender)
+			before := writes()
+
+			res := e.api.keyed(e.id, http.MethodPost, sealingRecordPath(e.tender), tt.body)
+			res.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+			if tt.fields != nil {
+				got := sealingFields(t, res)
+				require.NotEmpty(t, got)
+				assert.ElementsMatch(t, tt.fields, got, "one entry per failing field")
+				if len(tt.fields) == 1 {
+					assert.Equal(t, tt.fields[0], got[0])
+				}
+			}
+			assert.Zero(t, sealingResponseCount(t, e.tender))
+			assert.Equal(t, before, writes())
+		})
+	}
+}
+
+func TestRecordRouteTakesTheLimits(t *testing.T) {
+	tests := []struct {
+		name string
+		add  map[string]any
+	}{
+		{"a reason_category of 64 characters", map[string]any{"reason_category": "a" + strings.Repeat("b", 63)}},
+		{"texts of 5000 characters, the notes of multi-byte ones", map[string]any{
+			"counterparty_reason": strings.Repeat("a", 5000), "notes": strings.Repeat("世", 5000)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newSealingCorrection(t, sealingCorrectionOpts{})
+			body := sealingVerdict()
+			for k, v := range tt.add {
+				body[k] = v
+			}
+
+			got := e.api.keyed(e.id, http.MethodPost, sealingRecordPath(e.tender), body).ok(t, http.StatusCreated).JSON(t)
+			for k, v := range tt.add {
+				assert.Equal(t, v, got[k], k)
+			}
+			assert.Equal(t, 1, sealingResponseCount(t, e.tender))
+		})
+	}
+}
+
+func TestRecordRouteRefusesAStateTheKindDoesNotTake(t *testing.T) {
+	for _, state := range []string{"received", "on_hold"} {
+		t.Run(state, func(t *testing.T) {
+			e := newSealingCorrection(t, sealingCorrectionOpts{})
+			sealingSetState(t, e.tender, state)
+			writes := tenderWrites(t, e.tender)
+			before := writes()
+
+			e.api.keyed(e.id, http.MethodPost, sealingRecordPath(e.tender), sealingVerdict()).refused(t, http.StatusConflict, "RESPONSE_NOT_ALLOWED_IN_STATE")
+			assert.Zero(t, sealingResponseCount(t, e.tender))
+			assert.Equal(t, before, writes())
+		})
+	}
+}
+
+func TestRecordRouteChecksTheFieldsBeforeTheState(t *testing.T) {
+	e := newSealingCorrection(t, sealingCorrectionOpts{})
+	sealingSetState(t, e.tender, "assessing")
+	missingDate := awardBody()
+	delete(missingDate, "awarded_on")
+
+	e.api.keyed(e.id, http.MethodPost, sealingRecordPath(e.tender), missingDate).refused(t, http.StatusUnprocessableEntity, "RESPONSE_FIELDS_INVALID")
+	e.api.keyed(e.id, http.MethodPost, sealingRecordPath(e.tender), awardBody()).refused(t, http.StatusConflict, "RESPONSE_NOT_ALLOWED_IN_STATE")
+	assert.Zero(t, sealingResponseCount(t, e.tender))
+}
+
+func TestRecordRouteStoresNoTextAsNothing(t *testing.T) {
+	e := newSealingCorrection(t, sealingCorrectionOpts{})
+	key := uuid.NewString()
+	path := sealingRecordPath(e.tender)
+
+	created := e.api.do(e.id, http.MethodPost, path, sealingVerdict(), "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+	assert.Nil(t, created["counterparty_reason"])
+	assert.Nil(t, created["notes"])
+	assert.Zero(t, e.crypto.encrypts, "the encryption service is called only for a text")
+	var protected *string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT protected FROM counterparty_response WHERE id = $1`, created["id"]).Scan(&protected))
+	assert.Nil(t, protected)
+
+	replayed := e.api.do(e.id, http.MethodPost, path, sealingVerdict(), "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+	assert.Equal(t, created["id"], replayed["id"])
+	assert.Zero(t, e.crypto.decrypts, "nothing is decrypted, on the reply or on the replay")
+}
+
+func TestRecordRouteReplayOfRedactedTextsAnswersNull(t *testing.T) {
+	e := newSealingCorrection(t, sealingCorrectionOpts{})
+	key := uuid.NewString()
+	path := sealingRecordPath(e.tender)
+	created := e.api.do(e.id, http.MethodPost, path, awardBody(), "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+	require.NotNil(t, created["counterparty_reason"])
+	asReplica(t, "UPDATE counterparty_response SET protected = 'redacted' WHERE id = '"+created["id"].(string)+"'")
+	e.crypto.decrypts = 0
+
+	replayed := e.api.do(e.id, http.MethodPost, path, awardBody(), "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+	assert.Equal(t, created["id"], replayed["id"])
+	assert.Nil(t, replayed["counterparty_reason"])
+	assert.Nil(t, replayed["notes"])
+	assert.Zero(t, e.crypto.decrypts, "a redacted text is not decrypted")
+}
+
+func TestRecordRouteReplayAfterLosingAccessIsNotFound(t *testing.T) {
+	e := newSealingCorrection(t, sealingCorrectionOpts{})
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	key := uuid.NewString()
+	path := sealingRecordPath(e.tender)
+	e.api.do(e.id, http.MethodPost, path, sealingVerdict(), "Idempotency-Key", key).ok(t, http.StatusCreated)
+
+	e.grants.level = access.LevelNone
+	e.api.do(e.id, http.MethodPost, path, sealingVerdict(), "Idempotency-Key", key).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	assert.Equal(t, 1, sealingResponseCount(t, e.tender))
+}
+
+func TestRecordRouteReplayAfterLosingTheRoleStillAnswers(t *testing.T) {
+	e := newSealingCorrection(t, sealingCorrectionOpts{})
+	working := uuid.New()
+	stage := insertStage(t, e.id.TenantID, e.tender, "bid_preparation", false)
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, deliverable_key, title, profile_version,
+		eligibility, owning_department_id, contributing_department_ids) VALUES ($1, $2, $3, $4, 'offer', 'Offer', 'v1', 'generatable', $5, $6)`,
+		uuid.New(), e.id.TenantID, e.tender, stage, working, []uuid.UUID{})
+	require.NoError(t, err)
+	key := uuid.NewString()
+	path := sealingRecordPath(e.tender)
+	created := e.api.do(e.id, http.MethodPost, path, sealingVerdict(), "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+
+	member := identity.Identity{TenantID: e.id.TenantID, UserID: e.id.UserID, Departments: map[uuid.UUID]identity.Level{working: identity.LevelPreparator}}
+	replayed := e.api.do(member, http.MethodPost, path, sealingVerdict(), "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+	assert.Equal(t, created["id"], replayed["id"], "the stored response is answered to a caller still in a working department")
+
+	outsider := identity.Identity{TenantID: e.id.TenantID, UserID: e.id.UserID, Departments: map[uuid.UUID]identity.Level{uuid.New(): identity.LevelPreparator}}
+	e.api.do(outsider, http.MethodPost, path, sealingVerdict(), "Idempotency-Key", key).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	assert.Equal(t, 1, sealingResponseCount(t, e.tender))
+}
+
+func TestRecordRouteRefusesAKeyUsedForAnotherRequest(t *testing.T) {
+	tests := []struct {
+		name string
+		path func(t *testing.T, e *sealingCorrection) string
+		body func() map[string]any
+	}{
+		{"another body", func(_ *testing.T, e *sealingCorrection) string { return sealingRecordPath(e.tender) },
+			func() map[string]any { b := sealingVerdict(); b["notes"] = "another"; return b }},
+		{"another Tender", func(t *testing.T, e *sealingCorrection) string {
+			elsewhere, _ := e.sibling(t)
+			return sealingRecordPath(elsewhere)
+		}, sealingVerdict},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newSealingCorrection(t, sealingCorrectionOpts{})
+			key := uuid.NewString()
+			e.api.do(e.id, http.MethodPost, sealingRecordPath(e.tender), sealingVerdict(), "Idempotency-Key", key).ok(t, http.StatusCreated)
+			writes := tenderWrites(t, e.tender)
+			before := writes()
+			path := tt.path(t, e)
+
+			e.api.do(e.id, http.MethodPost, path, tt.body(), "Idempotency-Key", key).refused(t, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED")
+			assert.Equal(t, 1, sealingResponseCount(t, e.tender))
+			assert.Equal(t, before, writes())
+		})
+	}
+}
+
+func TestRecordRouteAnswersAKeyThatAppearsBeforeTheWrite(t *testing.T) {
+	e := newSealingCorrection(t, sealingCorrectionOpts{})
+	award := insertStage(t, e.id.TenantID, e.tender, "post_bid_award", true)
+	var instance uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT workflow_instance_id FROM stage WHERE id = $1`, award).Scan(&instance))
+	e.engine.live[instance] = []string{"AwaitAward"}
+	key := uuid.NewString()
+	path := sealingRecordPath(e.tender)
+	var rival map[string]any
+	e.crypto.onEncrypt = func() {
+		rival = e.api.do(e.id, http.MethodPost, path, awardBody(), "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+		e.engine.live[instance] = []string{"AwaitAward"}
+	}
+
+	got := e.api.do(e.id, http.MethodPost, path, awardBody(), "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+	require.NotNil(t, rival, "the same request committed between the replay check and the write")
+	assert.Equal(t, rival["id"], got["id"], "the stored response is answered")
+	assert.Equal(t, 1, sealingResponseCount(t, e.tender), "no second row")
+	assert.Len(t, e.engine.calls, 1, "the replay posts no outside answer, though the receive task still waits")
+}
+
+func TestRecordRouteReplayOfAMissingResponseIsNotFound(t *testing.T) {
+	tests := []struct {
+		name   string
+		result func(t *testing.T, e *sealingCorrection) uuid.UUID
+	}{
+		{"the stored response row is gone", func(*testing.T, *sealingCorrection) uuid.UUID { return uuid.New() }},
+		{"the stored response belongs to another Tender", func(t *testing.T, e *sealingCorrection) uuid.UUID {
+			_, elsewhere := e.sibling(t)
+			return elsewhere
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newSealingCorrection(t, sealingCorrectionOpts{})
+			key := uuid.NewString()
+			path := sealingRecordPath(e.tender)
+			e.api.do(e.id, http.MethodPost, path, sealingVerdict(), "Idempotency-Key", key).ok(t, http.StatusCreated)
+			_, err := admin(t).Exec(context.Background(), `UPDATE idempotency_key SET result_id = $3 WHERE tenant_id = $1 AND idempotency_key = $2`,
+				e.id.TenantID, key, tt.result(t, e))
+			require.NoError(t, err)
+
+			e.api.do(e.id, http.MethodPost, path, sealingVerdict(), "Idempotency-Key", key).refused(t, http.StatusNotFound, "RESPONSE_NOT_FOUND")
+		})
+	}
+}
+
+func TestRecordRouteRefusesAKeyHeldByAnotherRequest(t *testing.T) {
+	keys := &sealingHeldKey{IdempotencyStore: pgidem.NewStore(), t: t}
+	e := newSealingCorrection(t, sealingCorrectionOpts{keys: keys})
+	writes := tenderWrites(t, e.tender)
+	before := writes()
+
+	keys.armed = true
+	e.api.keyed(e.id, http.MethodPost, sealingRecordPath(e.tender), sealingVerdict()).refused(t, http.StatusConflict, "IDEMPOTENCY_KEY_IN_FLIGHT")
+	assert.False(t, keys.armed, "the key was claimed while another row held it")
+	assert.Zero(t, sealingResponseCount(t, e.tender))
+	assert.Equal(t, before, writes())
+}
+
+// sealingListIDs is the ids of the items of a listed page.
+func sealingListIDs(t *testing.T, r *apiResponse) []string {
+	t.Helper()
+	var ids []string
+	for _, it := range r.Items(t) {
+		ids = append(ids, it["id"].(string))
+	}
+	return ids
+}
+
+func TestResponseListRoute_EmptyKind_ListsUnfiltered(t *testing.T) {
+	e := newSealingCorrection(t, sealingCorrectionOpts{})
+	received := time.Now().UTC().Truncate(time.Second)
+	verdict, _, err := e.record("verdict-"+uuid.NewString(), svcseal.ResponseInput{Kind: sealing.ResponseClientVerdict, ReceivedAt: received.Add(-time.Hour)})
+	require.NoError(t, err)
+	revised, _, err := e.record("revised-"+uuid.NewString(), svcseal.ResponseInput{Kind: sealing.ResponseRevisedOfferRequestKind, ReceivedAt: received})
+	require.NoError(t, err)
+
+	both := e.api.do(e.id, http.MethodGet, sealingRecordPath(e.tender)+"?kind=", nil).ok(t, http.StatusOK)
+	assert.Equal(t, []string{revised.ID.String(), verdict.ID.String()}, sealingListIDs(t, both), "an empty kind filters nothing")
+	both.lastPage(t)
+	only := e.api.do(e.id, http.MethodGet, sealingRecordPath(e.tender)+"?kind=client_verdict", nil).ok(t, http.StatusOK)
+	assert.Equal(t, []string{verdict.ID.String()}, sealingListIDs(t, only), "a named kind still filters")
+}
+
+func TestResponseListRoute_EqualReceivedAt_PagesByIDWithoutRepeat(t *testing.T) {
+	e := newSealingCorrection(t, sealingCorrectionOpts{})
+	received := time.Now().UTC().Truncate(time.Second)
+	var want []string
+	for i := range 2 {
+		got, _, err := e.record("same-"+strconv.Itoa(i)+"-"+uuid.NewString(), svcseal.ResponseInput{Kind: sealing.ResponseClientVerdict, ReceivedAt: received})
+		require.NoError(t, err)
+		want = append(want, got.ID.String())
+	}
+	slices.Sort(want)
+	slices.Reverse(want)
+
+	first := e.api.do(e.id, http.MethodGet, sealingRecordPath(e.tender)+"?limit=1", nil).ok(t, http.StatusOK)
+	require.NotEmpty(t, first.Next(t))
+	second := e.api.do(e.id, http.MethodGet, sealingRecordPath(e.tender)+"?limit=1&cursor="+url.QueryEscape(first.Next(t)), nil).ok(t, http.StatusOK)
+	second.lastPage(t)
+	assert.Equal(t, want, append(sealingListIDs(t, first), sealingListIDs(t, second)...), "ties on received_at break by id, no response repeats or is skipped")
+}
+
+func TestResponseListRoute_RestrictedTender_AnswersByGrant(t *testing.T) {
+	tests := []struct {
+		name   string
+		level  access.Level
+		status int
+		code   string
+	}{
+		{name: "a view grant", level: access.LevelView, status: http.StatusOK},
+		{name: "no grant", level: access.LevelNone, status: http.StatusNotFound, code: "TENDER_NOT_FOUND"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			grants := &sealingGrants{level: access.LevelEdit}
+			e := newSealingCorrection(t, sealingCorrectionOpts{grants: grants})
+			first := e.recorded(t)
+			_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+			require.NoError(t, err)
+			grants.level = tt.level
+
+			got := e.api.do(e.id, http.MethodGet, sealingRecordPath(e.tender), nil)
+			if tt.code != "" {
+				got.refused(t, tt.status, tt.code)
+				assert.NotContains(t, string(got.Body), first.String(), "a refused read lists no response")
+				return
+			}
+			assert.Equal(t, []string{first.String()}, sealingListIDs(t, got.ok(t, tt.status)))
+		})
+	}
+}
+
+func TestResponseListRoute_OtherTenant_AnswersTenderNotFound(t *testing.T) {
+	e := newSealingCorrection(t, sealingCorrectionOpts{})
+	first := e.recorded(t)
+	tenant, _ := acceptedTender(t)
+	other := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+
+	got := e.api.do(other, http.MethodGet, sealingRecordPath(e.tender), nil)
+	got.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	assert.NotContains(t, string(got.Body), first.String(), "the other tenant's response is not listed")
+}
+
+func TestResponseListRoute_TenantWithTwoTenders_ListsOnlyTheTendersResponses(t *testing.T) {
+	e := newSealingCorrection(t, sealingCorrectionOpts{})
+	first := e.recorded(t)
+	elsewhereTender, elsewhere := e.sibling(t)
+
+	own := e.api.do(e.id, http.MethodGet, sealingRecordPath(e.tender), nil).ok(t, http.StatusOK)
+	assert.Equal(t, []string{first.String()}, sealingListIDs(t, own))
+	sibling := e.api.do(e.id, http.MethodGet, sealingRecordPath(elsewhereTender), nil).ok(t, http.StatusOK)
+	assert.Equal(t, []string{elsewhere.String()}, sealingListIDs(t, sibling), "each Tender lists its own response")
+}
+
+func TestResponseListRoute_ProtectedText_AnswersByWhatIsStored(t *testing.T) {
+	tests := []struct {
+		name     string
+		sealed   string
+		readsAs  []byte
+		decrypts int
+		status   int
+		code     string
+	}{
+		{name: "an erased text reads as null without a decrypt", sealed: "redacted", decrypts: 0, status: http.StatusOK},
+		{name: "a decrypted text that is not the text object", readsAs: []byte("not json"),
+			decrypts: 1, status: http.StatusInternalServerError, code: "INTERNAL_ERROR"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			crypto := &sealingCrypto{sealed: tt.sealed}
+			e := newSealingCorrection(t, sealingCorrectionOpts{crypto: crypto})
+			got, _, err := e.record("text-"+uuid.NewString(), svcseal.ResponseInput{Kind: sealing.ResponseClientVerdict,
+				Text: sealing.ResponseText{CounterpartyReason: new("a reason"), Notes: new("a note")}})
+			require.NoError(t, err)
+			crypto.decrypts, crypto.decryptAs = 0, tt.readsAs
+
+			res := e.api.do(e.id, http.MethodGet, sealingRecordPath(e.tender), nil)
+			assert.Equal(t, tt.decrypts, crypto.decrypts)
+			if tt.code != "" {
+				res.refused(t, tt.status, tt.code)
+				return
+			}
+			items := res.ok(t, tt.status).Items(t)
+			require.Len(t, items, 1)
+			assert.Equal(t, got.ID.String(), items[0]["id"])
+			assert.Nil(t, items[0]["counterparty_reason"])
+			assert.Nil(t, items[0]["notes"])
+		})
+	}
+}
+
+func TestResponseListRoute_DecryptFails_Answers503WithNoList(t *testing.T) {
+	crypto := &sealingCrypto{}
+	e := newSealingCorrection(t, sealingCorrectionOpts{crypto: crypto})
+	_, _, err := e.record("text-"+uuid.NewString(), svcseal.ResponseInput{Kind: sealing.ResponseClientVerdict,
+		Text: sealing.ResponseText{Notes: new("a note")}})
+	require.NoError(t, err)
+	crypto.decrypts, crypto.decryptErr = 0, errcode.New(errcode.EncryptionUnavailable, "")
+
+	res := e.api.do(e.id, http.MethodGet, sealingRecordPath(e.tender), nil)
+	res.refused(t, http.StatusServiceUnavailable, "ENCRYPTION_UNAVAILABLE")
+	assert.Equal(t, 1, crypto.decrypts, "the failing call was reached")
+	assert.NotContains(t, res.JSON(t), "items", "no partial list")
+}
+
+func sealingGetPath(tender, response uuid.UUID) string {
+	return sealingRecordPath(tender) + "/" + response.String()
+}
+
+func TestResponseGetRoute_RestrictedTender_AnswersByGrant(t *testing.T) {
+	tests := []struct {
+		name   string
+		level  access.Level
+		status int
+		code   string
+	}{
+		{name: "a view grant", level: access.LevelView, status: http.StatusOK},
+		{name: "no grant", level: access.LevelNone, status: http.StatusNotFound, code: "TENDER_NOT_FOUND"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			grants := &sealingGrants{level: access.LevelEdit}
+			e := newSealingCorrection(t, sealingCorrectionOpts{grants: grants})
+			first := e.recorded(t)
+			_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+			require.NoError(t, err)
+			grants.level = tt.level
+
+			got := e.api.do(e.id, http.MethodGet, sealingGetPath(e.tender, first), nil)
+			if tt.code != "" {
+				got.refused(t, tt.status, tt.code)
+				assert.NotContains(t, got.JSON(t), "kind", "a refused read carries no response")
+				return
+			}
+			assert.Equal(t, first.String(), got.ok(t, tt.status).JSON(t)["id"])
+		})
+	}
+}
+
+func TestResponseGetRoute_ResponseOfAnotherTender_AnswersResponseNotFound(t *testing.T) {
+	e := newSealingCorrection(t, sealingCorrectionOpts{})
+	e.recorded(t)
+	elsewhereTender, elsewhere := e.sibling(t)
+
+	e.api.do(e.id, http.MethodGet, sealingGetPath(e.tender, elsewhere), nil).refused(t, http.StatusNotFound, "RESPONSE_NOT_FOUND")
+	got := e.api.do(e.id, http.MethodGet, sealingGetPath(elsewhereTender, elsewhere), nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, elsewhere.String(), got["id"], "the response reads under the Tender it belongs to")
+}
+
+func TestResponseGetRoute_ProtectedText_AnswersByWhatIsStored(t *testing.T) {
+	tests := []struct {
+		name       string
+		text       sealing.ResponseText
+		sealed     string
+		readsAs    []byte
+		decryptErr error
+		decrypts   int
+		status     int
+		code       string
+	}{
+		{name: "no text stored", decrypts: 0, status: http.StatusOK},
+		{name: "an erased text", text: sealing.ResponseText{CounterpartyReason: new("a reason"), Notes: new("a note")},
+			sealed: "redacted", decrypts: 0, status: http.StatusOK},
+		{name: "the encryption service is unavailable", text: sealing.ResponseText{Notes: new("a note")},
+			decryptErr: errcode.New(errcode.EncryptionUnavailable, ""), decrypts: 1, status: http.StatusServiceUnavailable, code: "ENCRYPTION_UNAVAILABLE"},
+		{name: "a decrypted text that is not the text object", text: sealing.ResponseText{Notes: new("a note")},
+			readsAs: []byte("not json"), decrypts: 1, status: http.StatusInternalServerError, code: "INTERNAL_ERROR"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			crypto := &sealingCrypto{sealed: tt.sealed}
+			e := newSealingCorrection(t, sealingCorrectionOpts{crypto: crypto})
+			got, _, err := e.record("text-"+uuid.NewString(), svcseal.ResponseInput{Kind: sealing.ResponseClientVerdict, Text: tt.text})
+			require.NoError(t, err)
+			crypto.decrypts, crypto.decryptAs, crypto.decryptErr = 0, tt.readsAs, tt.decryptErr
+
+			res := e.api.do(e.id, http.MethodGet, sealingGetPath(e.tender, got.ID), nil)
+			assert.Equal(t, tt.decrypts, crypto.decrypts)
+			if tt.code != "" {
+				res.refused(t, tt.status, tt.code)
+				assert.NotContains(t, res.JSON(t), "id", "no partial body")
+				return
+			}
+			body := res.ok(t, tt.status).JSON(t)
+			assert.Equal(t, got.ID.String(), body["id"])
+			assert.Nil(t, body["counterparty_reason"])
+			assert.Nil(t, body["notes"])
+		})
+	}
 }
