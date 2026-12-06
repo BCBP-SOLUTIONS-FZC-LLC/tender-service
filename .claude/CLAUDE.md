@@ -29,7 +29,7 @@
 - Tests come first. Unit tests sit beside the code; database behaviour goes in `test/postgres` with the `integration` tag; the end-to-end flows over the built binaries go in `test/e2e` with the `e2e` tag.
 - A route has its main path and refusals in the Hurl suite (`test/hurl`) and a WireMock mapping for each peer it calls (`test/stubs`). `make schemathesis` fuzzes the spec against the blackbox stack; a finding that is a code-versus-spec or LLD difference goes, with its reason, into `test/schemathesis/baseline.json`, never a behaviour change.
 - A test file is named after the one source file it tests (`stages.go` → `stages_test.go`). No work-item names, no `_internal_test` split, no extra test files.
-- A test is deterministic: no sleep, no `os.Setenv`, no fixed port, no host clock against a time another clock set, no dependence on map order. `check-test-rules.sh` scans for them and `make test-stable` repeats the changed test packages five times with `-race`.
+- A test is deterministic: no sleep, no `os.Setenv`, no fixed port, no host clock against a time another clock set, no dependence on map order. `check-test-rules.sh` scans for them and `make test-stable` repeats the changed tests five times, with `-race` on unit packages.
 - Code is organised by module (LLD §1.3) in every layer, and `.go-arch-lint.yml` holds one component per module and layer. A module reaches another only through its port.
 - Every package under `internal/` holds 95% coverage, generated code excepted (`make cover-check-pkg`).
 - A comment cites its reason by LLD section, such as "LLD §8.3 rule 5".

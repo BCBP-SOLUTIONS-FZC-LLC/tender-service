@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# Proves that every test file a branch adds or changes is stable: the packages holding a *_test.go file that
-# differs from the base run five times with the race detector. A test that flakes, depends on the order of
-# another or leaks state into the next run fails here before it reaches main.
+# Proves that every test a branch adds or changes is stable: each one runs five times, so a test that flakes,
+# depends on the order of another or leaks state into the next run fails here before it reaches main.
 #
-# The changed files are those of "git diff <base>...HEAD" (the commits of the branch) , of the working tree
-# against HEAD, and the untracked test files (what is not yet committed). Every package runs with the integration tags, so test/postgres and
-# test/integration are included. Nothing changed, or no <base> to compare with, is a no-op.
+# The changes are those between the merge base with <base> and the working tree, plus untracked test files.
+# Within a changed *_test.go file only the Test functions whose lines changed are repeated. A new file repeats
+# every Test function in it. A change outside any Test function of an existing file (a helper, an import, a
+# TestMain) repeats the whole package. Unit packages run with the race detector; the Docker tiers under test/
+# do not, because make test-ci already runs them once with it.
+#
+# STABLE_FULL=1 repeats every changed package whole, all of them with the race detector (make test-stable-full).
 #
 # Environment: STABLE_BASE (default origin/main), STABLE_COUNT (default 5), TEST_POSTGRES_PARALLEL (default 4),
-# STABLE_TAGS (default integration,e2e), STABLE_TIMEOUT (default 5400s, for all repeats of one package).
+# STABLE_TAGS (default integration,e2e), STABLE_TIMEOUT (default 5400s, per package), STABLE_FULL (default 0).
 set -euo pipefail
 
 base="${STABLE_BASE:-origin/main}"
@@ -16,33 +19,71 @@ count="${STABLE_COUNT:-5}"
 parallel="${TEST_POSTGRES_PARALLEL:-4}"
 tags="${STABLE_TAGS:-integration,e2e}"
 timeout="${STABLE_TIMEOUT:-5400s}"
+full="${STABLE_FULL:-0}"
 
 if ! git rev-parse --verify --quiet "$base" >/dev/null; then
   echo "test-stable: $base is not available, so there is nothing to compare with; skipped"
   exit 0
 fi
+mb=$(git merge-base "$base" HEAD)
 
 changed=$( {
-  git diff --name-only --diff-filter=ACMR "$base"...HEAD -- '*_test.go'
-  git diff --name-only --diff-filter=ACMR HEAD -- '*_test.go'
+  git diff --name-only --diff-filter=ACMR "$mb" -- '*_test.go'
   git ls-files --others --exclude-standard -- '*_test.go'
 } | sort -u)
-if [ -z "$changed" ]; then
-  echo "test-stable: no test file changed since $base; nothing to repeat"
-  exit 0
-fi
 
-pkgs=$(printf '%s\n' "$changed" | while IFS= read -r file; do
-  if [ -f "$file" ]; then
-    echo "./$(dirname "$file")"
+# tests_in prints the Test functions declared in a file.
+tests_in() {
+  sed -n 's/^func \(Test[A-Za-z0-9_]*\)(.*/\1/p' "$1"
+}
+
+# changed_tests prints the Test functions enclosing the file's changed lines, or "*" when a changed line lies
+# outside every Test function.
+changed_tests() {
+  local file=$1
+  git diff -U0 "$mb" -- "$file" |
+    sed -n 's/^@@ -[0-9,]* +\([0-9]*\)\(,\([0-9]*\)\)\{0,1\} @@.*/\1 \3/p' |
+    while read -r start len; do
+      len=${len:-1}
+      if [ "$len" -eq 0 ]; then len=1; fi
+      awk -v s="$start" -v n="$len" '
+        /^func / { name = $0; sub(/^func /, "", name); sub(/\(.*/, "", name); if ($0 ~ /^func \(/) name = "" }
+        NR >= s && NR < s + n { if (name ~ /^Test[A-Za-z0-9_]*$/) print name; else print "*" }
+      ' "$file"
+    done | sort -u
+}
+
+# One "package name" line per Test function to repeat; the name "*" repeats the whole package.
+plan=$(printf '%s\n' "$changed" | while IFS= read -r file; do
+  [ -n "$file" ] && [ -f "$file" ] || continue
+  pkg="./$(dirname "$file")"
+  if [ "$full" = 1 ]; then
+    echo "$pkg *"
+  elif git cat-file -e "$mb:$file" 2>/dev/null; then
+    changed_tests "$file" | sed "s|^|$pkg |"
+  else
+    tests_in "$file" | sed "s|^|$pkg |"
   fi
-done | sort -u)
+done | sed 's/ TestMain$/ */' | sort -u)
+
+pkgs=$(printf '%s\n' "$plan" | awk 'NF { print $1 }' | sort -u)
 if [ -z "$pkgs" ]; then
-  echo "test-stable: every changed test file is deleted in the working tree; nothing to repeat"
+  echo "test-stable: no test changed since $base; nothing to repeat"
   exit 0
 fi
 
-echo "test-stable: packages with a changed test file, -count=$count -race"
-printf '%s\n' "$pkgs" | sed 's/^/  /'
-# shellcheck disable=SC2086 # the package list is newline-separated paths without spaces
-go test $pkgs -tags="$tags" -race -count="$count" -timeout "$timeout" -parallel "$parallel"
+status=0
+for pkg in $pkgs; do
+  set -- -tags="$tags" -count="$count" -timeout "$timeout" -parallel "$parallel"
+  case "$pkg" in
+    ./test/*) if [ "$full" = 1 ]; then set -- "$@" -race; fi ;;
+    *) set -- "$@" -race ;;
+  esac
+  names=$(printf '%s\n' "$plan" | awk -v p="$pkg" '$1 == p { print $2 }')
+  if ! printf '%s\n' "$names" | grep -qx '\*'; then
+    set -- "$@" -run "^($(printf '%s\n' "$names" | paste -sd '|' -))\$"
+  fi
+  echo "test-stable: $pkg $*"
+  go test "$pkg" "$@" || status=1
+done
+exit "$status"

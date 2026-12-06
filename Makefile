@@ -49,7 +49,8 @@ help:
 	@echo "make test-unit         unit tests only (no Docker)"
 	@echo "make test-postgres     schema, row-level security, trigger and repository tests, and the server wiring test (Docker)"
 	@echo "make test-integration  cross-layer tests against containers (Docker)"
-	@echo "make test-stable       repeat the test packages changed since origin/main five times with -race (Docker)"
+	@echo "make test-stable       repeat the tests changed since origin/main five times; -race on unit packages (Docker)"
+	@echo "make test-stable-full  repeat every changed test package whole five times, all with -race (Docker; before release)"
 	@echo "make test-e2e          end-to-end tests of the built server, worker and reconciler (Docker)"
 	@echo "make test-ci           every tier with -race and merged coverage"
 	@echo "make cover-check-pkg   fail when a package is below $(COVERAGE_THRESHOLD)% (after test-ci)"
@@ -202,6 +203,10 @@ test-integration:
 .PHONY: test-stable
 test-stable:
 	@TEST_POSTGRES_PARALLEL=$(TEST_POSTGRES_PARALLEL) STABLE_TAGS=$(ALL_TEST_TAGS) bash .github/scripts/test-stable.sh
+
+.PHONY: test-stable-full
+test-stable-full:
+	@STABLE_FULL=1 TEST_POSTGRES_PARALLEL=$(TEST_POSTGRES_PARALLEL) STABLE_TAGS=$(ALL_TEST_TAGS) bash .github/scripts/test-stable.sh
 
 .PHONY: test-e2e
 test-e2e:

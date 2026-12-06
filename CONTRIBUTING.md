@@ -88,7 +88,7 @@ A CronJob is a row of the job table in `cmd/reconciler/main.go`, with its phase,
 - Every package under `internal/` holds 95% coverage, generated code and mocks excepted. `make test-ci` then `make cover-check-pkg` checks it. The threshold is not lowered.
 - A test runs clean under the race detector.
 - A test is deterministic: no `time.Sleep`, no `os.Setenv` (use `t.Setenv`), no fixed port, no assertion that compares the host clock with a time the database or another clock set, and no assertion that depends on map order. `check-test-rules.sh` scans for the first four.
-- A new or changed test passes five repeats with the race detector. `make test-stable` repeats the packages whose test files differ from `origin/main`; `make ci-local` and the test workflow run it.
+- A new or changed test passes five repeats, with the race detector for a unit test. `make test-stable` repeats the changed Test functions since `origin/main` (the whole package when a helper or `TestMain` changed); `make ci-local` and the stability job of the test workflow run it. `make test-stable-full` repeats every changed package whole with the race detector on every tier, before a release.
 
 ## Linting
 

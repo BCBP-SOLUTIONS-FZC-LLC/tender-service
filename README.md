@@ -233,7 +233,8 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 | Integration | `make test-integration` | Docker |
 | End to end | `make test-e2e` | Docker |
 | All tiers with race and coverage | `make test-ci` | Docker |
-| Changed test packages, five repeats with race | `make test-stable` | Docker; compares with `origin/main` |
+| Changed tests, five repeats (race on unit packages) | `make test-stable` | Docker; compares with `origin/main` |
+| Changed test packages whole, five repeats with race on every tier | `make test-stable-full` | Docker; before a release |
 | Blackbox HTTP suite | `make hurl` | Docker and [Hurl](https://hurl.dev) 8: `brew install hurl`, or a release binary from the Hurl GitHub releases |
 | Contract fuzzing | `make schemathesis` | Docker and [uv](https://docs.astral.sh/uv/) (`brew install uv`); runs Schemathesis 4.33.2 through `uvx` |
 
