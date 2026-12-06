@@ -3,6 +3,7 @@
 package postgres_test
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"testing"
@@ -215,6 +216,73 @@ func TestTenantSettingsRoutes(t *testing.T) {
 	assert.Len(t, e.changes(t), 3, "a refusal appends nothing")
 }
 
+// settingsRows counts the tenant's rows of tenant_settings, read with the admin role so row-level security does not hide them.
+func settingsRows(t *testing.T, tenant uuid.UUID) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM tenant_settings WHERE tenant_id = $1`, tenant).Scan(&n))
+	return n
+}
+
+func TestTenantSettingsRoutes_ReadCreatesOnlyTheCallersTenantRow(t *testing.T) {
+	a, b := newSettingsHTTP(t), newSettingsHTTP(t)
+	const path = "/api/v1/tenant-settings"
+
+	require.Zero(t, settingsRows(t, a.tenant))
+	require.Zero(t, settingsRows(t, b.tenant))
+	a.api.do(a.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK)
+	assert.Equal(t, 1, settingsRows(t, a.tenant))
+	assert.Zero(t, settingsRows(t, b.tenant), "a read by one tenant creates no row for another")
+
+	a.api.do(a.tenantAdmin, http.MethodPatch, path, map[string]any{"record_version": 1, "won_review_days": 60}).ok(t, http.StatusOK)
+	other := b.api.do(b.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
+	assert.EqualValues(t, 90, other["won_review_days"], "the other tenant reads its own defaults")
+	assert.EqualValues(t, 1, other["record_version"])
+	own := a.api.do(a.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
+	assert.EqualValues(t, 60, own["won_review_days"])
+	assert.EqualValues(t, 2, own["record_version"])
+}
+
+func TestTenantSettingsRoutes_UpdateChangesOnlyTheCallersTenantRow(t *testing.T) {
+	a, b := newSettingsHTTP(t), newSettingsHTTP(t)
+	const path = "/api/v1/tenant-settings"
+	rowOf := func(tenant uuid.UUID) string {
+		var raw string
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT row_to_json(s)::text FROM tenant_settings s WHERE tenant_id = $1`, tenant).Scan(&raw))
+		return raw
+	}
+
+	a.api.do(a.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK)
+	b.api.do(b.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK)
+	aBefore, bBefore := rowOf(a.tenant), rowOf(b.tenant)
+
+	a.api.do(a.tenantAdmin, http.MethodPatch, path, map[string]any{"record_version": 1, "won_review_days": 60, "two_person_rule": false}).
+		ok(t, http.StatusOK)
+	assert.NotEqual(t, aBefore, rowOf(a.tenant), "the caller's row changed")
+	assert.Equal(t, bBefore, rowOf(b.tenant), "the other tenant's row is untouched")
+	assert.Len(t, a.changes(t), 2)
+	assert.Empty(t, b.changes(t), "the other tenant's chain has no entry")
+
+	other := b.api.do(b.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
+	assert.EqualValues(t, 90, other["won_review_days"])
+	assert.Equal(t, true, other["two_person_rule"])
+	assert.EqualValues(t, 1, other["record_version"])
+}
+
+func TestTenantSettingsRoutes_SecondReadOfANewTenantCreatesNothing(t *testing.T) {
+	e := newSettingsHTTP(t)
+	const path = "/api/v1/tenant-settings"
+
+	require.Zero(t, settingsRows(t, e.tenant))
+	first := e.api.do(e.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
+	require.Equal(t, 1, settingsRows(t, e.tenant))
+	second := e.api.do(e.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, first, second)
+	assert.EqualValues(t, 1, second["record_version"])
+	assert.Equal(t, 1, settingsRows(t, e.tenant), "the second read inserts no second row")
+	assert.Empty(t, e.changes(t), "a read appends no evidence entry")
+}
+
 func TestApprovalLimitRoutes(t *testing.T) {
 	e := newSettingsHTTP(t)
 	const path = "/api/v1/approval-limits"
@@ -253,6 +321,77 @@ func TestApprovalLimitRoutes(t *testing.T) {
 	cleared := e.api.do(e.owner, http.MethodPut, path, map[string]any{"record_version": 2, "limits": []any{}}).ok(t, http.StatusOK).JSON(t)
 	assert.Equal(t, []any{}, cleared["limits"], "an empty list removes every limit")
 	assert.EqualValues(t, 3, cleared["record_version"])
+}
+
+func TestApprovalLimitRoutes_PutChangesOnlyTheCallersTenantRow(t *testing.T) {
+	a, b := newSettingsHTTP(t), newSettingsHTTP(t)
+	const path = "/api/v1/approval-limits"
+	rowOf := func(tenant uuid.UUID) string {
+		var raw string
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT row_to_json(s)::text FROM tenant_settings s WHERE tenant_id = $1`, tenant).Scan(&raw))
+		return raw
+	}
+
+	a.api.do(a.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK)
+	b.api.do(b.tenantAdmin, http.MethodPut, path, map[string]any{"record_version": 1, "limits": []any{
+		map[string]any{"decision_kind": "price", "min_value": "300", "approver_role": "board"}}}).ok(t, http.StatusOK)
+	bBefore := rowOf(b.tenant)
+	bChains := len(b.changes(t))
+
+	a.api.do(a.tenantAdmin, http.MethodPut, path, map[string]any{"record_version": 1, "limits": []any{
+		map[string]any{"decision_kind": "bid", "min_value": "5000000", "approver_role": "cfo"}}}).ok(t, http.StatusOK)
+
+	assert.Len(t, a.changes(t), 1, "the caller's chain has the entry")
+	assert.Equal(t, bBefore, rowOf(b.tenant), "the other tenant's row is untouched")
+	assert.Len(t, b.changes(t), bChains, "the other tenant's chain gains no entry")
+	other := b.api.do(b.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
+	assert.EqualValues(t, 2, other["record_version"])
+	require.Len(t, other["limits"], 1)
+	assert.Equal(t, "board", other["limits"].([]any)[0].(map[string]any)["approver_role"])
+}
+
+func TestApprovalLimitRoutes_RefusedReadCreatesNoSettingsRow(t *testing.T) {
+	e := newSettingsHTTP(t)
+
+	require.Zero(t, settingsRows(t, e.tenant))
+	e.api.do(e.nobody, http.MethodGet, "/api/v1/approval-limits", nil).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+	assert.Zero(t, settingsRows(t, e.tenant), "a refused read creates no row")
+}
+
+func TestApprovalLimitRoutes_ReadAnswersOnlyTheCallersTenantLimits(t *testing.T) {
+	a, b := newSettingsHTTP(t), newSettingsHTTP(t)
+	const path = "/api/v1/approval-limits"
+
+	a.api.do(a.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK)
+	a.api.do(a.tenantAdmin, http.MethodPut, path, map[string]any{"record_version": 1, "limits": []any{
+		map[string]any{"decision_kind": "bid", "min_value": "5000000", "approver_role": "board"}}}).ok(t, http.StatusOK)
+
+	own := a.api.do(a.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
+	require.Len(t, own["limits"], 1)
+	assert.EqualValues(t, 2, own["record_version"])
+	other := b.api.do(b.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, []any{}, other["limits"], "the other tenant reads none of tenant A's limits")
+	assert.EqualValues(t, 1, other["record_version"])
+}
+
+func TestApprovalLimitRoutes_StoredJSONThatCannotBeDecodedAnswers500(t *testing.T) {
+	cases := []struct{ name, column string }{
+		{"approval limits", "approval_limits"},
+		{"contract positions", "contract_positions"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSettingsHTTP(t)
+			const path = "/api/v1/approval-limits"
+
+			e.api.do(e.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK)
+			// A JSON string is valid jsonb but not the list the adapter decodes into.
+			_, err := admin(t).Exec(context.Background(), `UPDATE tenant_settings SET `+tc.column+` = '"corrupt"' WHERE tenant_id = $1`, e.tenant)
+			require.NoError(t, err)
+
+			e.api.do(e.tenantAdmin, http.MethodGet, path, nil).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+		})
+	}
 }
 
 func TestContractPositionRoutes(t *testing.T) {

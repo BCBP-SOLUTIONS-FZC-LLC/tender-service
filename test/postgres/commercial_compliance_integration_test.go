@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -558,6 +559,82 @@ func TestComplianceWritersWaitOnTheItemRowAndRecheckUnderIt(t *testing.T) {
 	}
 }
 
+// holdFirstInsert parks the first Insert inside its transaction until release closes, and says so on entered.
+type holdFirstInsert struct {
+	portcomm.ComplianceStore
+	inserts atomic.Int32
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (h *holdFirstInsert) Insert(ctx context.Context, it commercial.Item) error {
+	if h.inserts.Add(1) == 1 {
+		close(h.entered)
+		select {
+		case <-h.release:
+		case <-time.After(30 * time.Second):
+			return errors.New("the first insert was never released")
+		}
+	}
+	return h.ComplianceStore.Insert(ctx, it)
+}
+
+func TestComplianceCreateWithAKeyStillInItsFirstTransactionWaitsAndReplays(t *testing.T) {
+	e := newCommEnv(t)
+	held := &holdFirstInsert{ComplianceStore: e.deps.Store, entered: make(chan struct{}), release: make(chan struct{})}
+	e.deps.Store = held
+	e.svc = svccomm.NewCompliance(e.deps)
+	key := e.key()
+	type outcome struct {
+		item     commercial.Item
+		replayed bool
+		err      error
+	}
+	start := func(out chan<- outcome) {
+		go func() {
+			it, replayed, err := e.svc.Create(e.ctx, e.admin, key, e.tender, e.matrix())
+			out <- outcome{it, replayed, err}
+		}()
+	}
+	wait := func(out <-chan outcome, who string) outcome {
+		select {
+		case o := <-out:
+			return o
+		case <-time.After(30 * time.Second):
+			t.Fatalf("the %s request did not finish", who)
+			return outcome{}
+		}
+	}
+
+	first, second := make(chan outcome, 1), make(chan outcome, 1)
+	start(first)
+	select {
+	case <-held.entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first request did not reach its insert")
+	}
+	start(second)
+	watcher := admin(t)
+	require.Eventually(t, func() bool {
+		var waiting int
+		err := watcher.QueryRow(context.Background(), `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()
+			AND wait_event_type = 'Lock' AND query LIKE '%INSERT INTO idempotency_key%'`).Scan(&waiting)
+		return err == nil && waiting >= 1
+	}, 30*time.Second, 5*time.Millisecond, "the second request waits on the first one's key row (§10.3 rule 4)")
+
+	close(held.release)
+	won, again := wait(first, "first"), wait(second, "second")
+	require.NoError(t, won.err)
+	require.NoError(t, again.err, "the second request is not answered IDEMPOTENCY_KEY_IN_FLIGHT")
+	assert.False(t, won.replayed)
+	assert.True(t, again.replayed)
+	assert.Equal(t, won.item.ID, again.item.ID)
+	assert.EqualValues(t, 1, held.inserts.Load(), "the second request inserts nothing")
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM compliance_item WHERE tender_id = $1`, e.tender).Scan(&n))
+	assert.Equal(t, 1, n)
+}
+
 // staleVersion writes with the version before the one it was given, as a writer that lost a race would.
 type staleVersion struct{ portcomm.ComplianceStore }
 
@@ -604,4 +681,33 @@ func TestComplianceWritesMatchOnlyTheItemsOfTheirTender(t *testing.T) {
 	require.NoError(t, err)
 	err = e.deps.Store.Restore(e.ctx, e.tenant, other, it.ID, withdrawn.RecordVersion)
 	assert.ErrorIs(t, err, commercial.ErrNotFound, "a restore names the Tender of the item")
+}
+
+func TestComplianceItemsList_ItemsOfAnotherTenderOrTenant_AreNotListed(t *testing.T) {
+	e := newCommEnv(t)
+	a := e.create(t, e.admin, e.matrix())
+	b := e.create(t, e.admin, e.deviation())
+
+	otherTender, _, _, _ := commOtherTender(t, e.tenant)
+	require.NoError(t, e.deps.Store.Insert(e.ctx, commercial.Item{
+		ID: uuid.New(), TenantID: e.tenant, TenderID: otherTender, Statement: commercial.StatementComplies, RecordedBy: e.admin.UserID, Protected: "x",
+	}))
+	foreign := newCommEnv(t)
+	foreign.create(t, foreign.admin, foreign.matrix())
+
+	page, more, err := e.svc.List(e.ctx, e.admin, e.tender, portcomm.ComplianceFilter{Limit: 10, IncludeWithdrawn: true})
+	require.NoError(t, err)
+	assert.False(t, more)
+	got := make([]uuid.UUID, len(page))
+	for i, it := range page {
+		got[i] = it.ID
+	}
+	assert.ElementsMatch(t, []uuid.UUID{a.ID, b.ID}, got)
+
+	rows, err := e.deps.Store.List(e.ctx, e.tenant, foreign.tender, portcomm.ComplianceFilter{Limit: 10, IncludeWithdrawn: true})
+	require.NoError(t, err)
+	assert.Empty(t, rows, "another tenant's Tender holds nothing visible to this tenant")
+	rows, err = e.deps.Store.List(e.ctx, foreign.tenant, foreign.tender, portcomm.ComplianceFilter{Limit: 10, IncludeWithdrawn: true})
+	require.NoError(t, err)
+	assert.Empty(t, rows, "row-level security hides another tenant's items even when its ids are named")
 }
