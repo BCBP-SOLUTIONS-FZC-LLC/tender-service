@@ -100,6 +100,12 @@ func (r *Restriction) Restrict(ctx context.Context, id identity.Identity, key *w
 	if err != nil {
 		return RestrictionResult{}, false, err
 	}
+	if _, done, err := r.grants.writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err != nil {
+			return RestrictionResult{}, false, err
+		}
+		return r.replay(ctx, id, t, retained)
+	}
 	steps, complete, err := r.openSteps(ctx, id, t)
 	if err != nil {
 		return RestrictionResult{}, false, err
@@ -146,12 +152,30 @@ func (r *Restriction) Restrict(ctx context.Context, id identity.Identity, key *w
 			}
 		}
 	}
-	after, err := r.tenders.store.Get(ctx, id.TenantID, tenderID)
-	if err != nil {
-		return res, replayed, err
-	}
-	res.Tender, err = r.tenders.detail(ctx, after)
+	res.Tender, err = r.currentTender(ctx, id.TenantID, tenderID)
 	return res, replayed, err
+}
+
+// replay answers a completed key from the stored outcome of the first call: no seal, and the open steps are read
+// only to name the holders without a grant, so a failed read leaves them empty (§10.3 rule 8).
+func (r *Restriction) replay(ctx context.Context, id identity.Identity, t lifecycle.Tender, retained []lifecycle.AccessGrant,
+) (RestrictionResult, bool, error) {
+	steps, complete, err := r.openSteps(ctx, id, t)
+	if err != nil {
+		steps, complete = nil, false
+	}
+	res := RestrictionResult{Grants: r.outcomesFromList(ctx, id, t.ID, retained), OpenStepHoldersComplete: complete}
+	res.HoldersWithoutGrant = r.withoutGrant(steps, res.Grants)
+	res.Tender, err = r.currentTender(ctx, id.TenantID, t.ID)
+	return res, true, err
+}
+
+func (r *Restriction) currentTender(ctx context.Context, tenantID, tenderID uuid.UUID) (Detail, error) {
+	after, err := r.tenders.store.Get(ctx, tenantID, tenderID)
+	if err != nil {
+		return Detail{}, err
+	}
+	return r.tenders.detail(ctx, after)
 }
 
 // apply is the restricting transaction (§7.1.27 steps 4 to 8). A Tender
