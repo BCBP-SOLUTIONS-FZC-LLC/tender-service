@@ -69,7 +69,8 @@ func TestParticipationYesCreatesTheDeliverable(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, listed, 1)
 	assert.Equal(t, e.task, *listed[0].TaskID, "the open participation task is joined from the engine (§7.3.29 step 2)")
-	assert.True(t, listed[0].Overdue, "an open question past its task's due time is overdue")
+	require.NotNil(t, listed[0].Overdue)
+	assert.True(t, *listed[0].Overdue, "an open question past its task's due time is overdue")
 	assert.Equal(t, "HSE plan", listed[0].Plan.Title)
 
 	_, _, err = e.answer(e.preparator, "a0", true, e.question.RecordVersion)
@@ -971,6 +972,52 @@ func TestAnswerQuestionRoute_NoOnQuestionWithoutPackage_Answers200AndLogsNullPac
 		WHERE chain_key = $1 AND entry_type = 'DepartmentDeclined'`, e.tender).Scan(&kind))
 	assert.Equal(t, "null", kind, "the DepartmentDeclined entry carries package_id as null, not a zero id")
 	e.confirmSteps(t)
+}
+
+func TestParticipationQuestionsRoute_NoTaskShown_CarriesNullTaskAndDueAndNoOverdueKey(t *testing.T) {
+	cases := []struct {
+		name  string
+		serve func(e *participationEnv) svcauth.Deps
+	}{
+		{"the engine read fails", func(e *participationEnv) svcauth.Deps {
+			d := e.deps
+			d.Engine = authoringFileDownEngine{e.engine}
+			return d
+		}},
+		{"the engine shows no task of the question's node", func(e *participationEnv) svcauth.Deps {
+			e.engine.steps = nil
+			return e.deps
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newParticipationEnv(t)
+			api := authoringAnswerAPI(t, svcauth.New(tc.serve(e)))
+
+			list := api.do(e.id, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/participation-questions", nil).ok(t, http.StatusOK).Items(t)
+
+			require.Len(t, list, 1)
+			assert.Equal(t, string(authoring.QuestionOpen), list[0]["state"])
+			assert.Contains(t, list[0], "task_id")
+			assert.Nil(t, list[0]["task_id"])
+			assert.Nil(t, list[0]["due_at"])
+			assert.NotContains(t, list[0], "overdue", "whether the question is overdue is unknown")
+		})
+	}
+}
+
+func TestParticipationQuestionsRoute_TaskShownWithNoDueTime_CarriesOverdueFalse(t *testing.T) {
+	e := newParticipationEnv(t)
+	for i := range e.engine.steps {
+		if e.engine.steps[i].ID == e.task {
+			e.engine.steps[i].DueAt = nil
+		}
+	}
+
+	list := authoringAnswerAPI(t, e.svc).do(e.id, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/participation-questions", nil).ok(t, http.StatusOK).Items(t)
+
+	require.Len(t, list, 1)
+	assert.Equal(t, false, list[0]["overdue"])
 }
 
 func TestAnswerQuestionRoute_AnsweredQuestion_CarriesNoOverdueKey(t *testing.T) {

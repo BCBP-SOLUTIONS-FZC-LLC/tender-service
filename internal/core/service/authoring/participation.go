@@ -29,9 +29,10 @@ const (
 // QuestionView is a participation question with its open task, when the engine shows one.
 type QuestionView struct {
 	authoring.Question
-	TaskID  *uuid.UUID
-	DueAt   *time.Time
-	Overdue bool
+	TaskID *uuid.UUID
+	DueAt  *time.Time
+	// Overdue is set only when the engine showed the question's task.
+	Overdue *bool
 }
 
 // Questions lists a Tender's participation questions with the open participation task of each, read from the engine
@@ -65,7 +66,8 @@ func (a *Authoring) Questions(ctx context.Context, id identity.Identity, tenderI
 		}
 		if s, found := questionStep(open, q); found {
 			out[i].TaskID, out[i].DueAt = &s.ID, s.DueAt
-			out[i].Overdue = s.DueAt != nil && s.DueAt.Before(a.now())
+			overdue := s.DueAt != nil && s.DueAt.Before(a.now())
+			out[i].Overdue = &overdue
 		}
 	}
 	return out, next, nil

@@ -127,12 +127,14 @@ func TestAuthoringQuestions_OpenQuestion_JoinsItsLiveTask(t *testing.T) {
 			require.NoError(t, err)
 			assert.Nil(t, next)
 			require.Len(t, views, 1)
-			assert.Equal(t, tc.wantOverdue, views[0].Overdue)
 			assert.Equal(t, tc.wantDue, views[0].DueAt)
 			if !tc.wantTask {
 				assert.Nil(t, views[0].TaskID)
+				assert.Nil(t, views[0].Overdue, "with no task shown, whether it is overdue is unknown")
 				return
 			}
+			require.NotNil(t, views[0].Overdue)
+			assert.Equal(t, tc.wantOverdue, *views[0].Overdue)
 			require.NotNil(t, views[0].TaskID)
 			assert.Equal(t, steps[tc.pick].ID, *views[0].TaskID)
 		})
