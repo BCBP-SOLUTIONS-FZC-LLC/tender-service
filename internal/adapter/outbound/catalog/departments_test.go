@@ -39,12 +39,17 @@ func TestResolve(t *testing.T) {
 	var down atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
+		assert.Equal(t, "/api/v1/internal/departments", r.URL.Path)
 		assert.Equal(t, "iam-system", r.Header.Get("x-user-id"))
+		assert.Equal(t, "iam-system", r.Header.Get("x-tenant-roles"))
 		if down.Load() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		_, _ = w.Write([]byte(`{"items":[{"id":"` + bd.String() + `","code":"TENDER_BD"},{"id":"` + proc.String() + `","code":"PROCUREMENT"},{"id":"` + con.String() + `","code":"CONTRACTS"},{"id":"` + uuid.NewString() + `","code":"FINANCE"}]}`))
+		_, _ = w.Write([]byte(`{"departments":[{"id":"` + bd.String() + `","code":"TENDER_BD","name":"Tender and BD","is_system":true,"is_active":true,"record_version":1},` +
+			`{"id":"` + proc.String() + `","code":"PROCUREMENT","is_system":true,"is_active":true,"record_version":1},` +
+			`{"id":"` + con.String() + `","code":"CONTRACTS","is_system":true,"is_active":true,"record_version":1},` +
+			`{"id":"` + uuid.NewString() + `","code":"FINANCE","is_system":true,"is_active":true,"record_version":1}],"as_of":"2026-12-03T12:00:00Z"}`))
 	}))
 	defer srv.Close()
 
@@ -87,7 +92,7 @@ func TestResolveCacheRequestsAreCounted(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		_, _ = w.Write([]byte(`{"items":[{"id":"` + uuid.NewString() + `","code":"TENDER_BD"}]}`))
+		_, _ = w.Write([]byte(`{"departments":[{"id":"` + uuid.NewString() + `","code":"TENDER_BD"}]}`))
 	}))
 	defer srv.Close()
 	m := mocks.NewMockMetrics(gomock.NewController(t))
@@ -125,7 +130,7 @@ func (errorCache) HashGetChecked(context.Context, string, []string) (map[string]
 
 func TestResolveFailedCacheReadIsCountedAsAnError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"items":[{"id":"` + uuid.NewString() + `","code":"TENDER_BD"}]}`))
+		_, _ = w.Write([]byte(`{"departments":[{"id":"` + uuid.NewString() + `","code":"TENDER_BD"}]}`))
 	}))
 	defer srv.Close()
 	m := mocks.NewMockMetrics(gomock.NewController(t))

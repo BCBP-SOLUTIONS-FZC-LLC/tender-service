@@ -90,20 +90,20 @@ func (d *Departments) failure(err error) error {
 
 func (d *Departments) fetch(ctx context.Context, tenantID uuid.UUID) (access.SystemDepartments, error) {
 	var resp struct {
-		Items []struct {
+		Departments []struct {
 			ID   uuid.UUID `json:"id"`
 			Code string    `json:"code"`
-		} `json:"items"`
+		} `json:"departments"`
 	}
 	err := d.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: "/api/v1/departments", Tenant: tenantID, Caller: peer.System,
+		Method: http.MethodGet, Path: "/api/v1/internal/departments", Tenant: tenantID, Caller: peer.System,
 		Timeout: d.timeout, Retries: 1, Response: &resp,
 	})
 	if err != nil {
 		return access.SystemDepartments{}, err
 	}
 	var ids access.SystemDepartments
-	for _, it := range resp.Items {
+	for _, it := range resp.Departments {
 		switch it.Code {
 		case access.CodeTenderBD:
 			ids.TenderBD = it.ID

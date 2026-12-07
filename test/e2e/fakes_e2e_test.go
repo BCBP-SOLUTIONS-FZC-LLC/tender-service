@@ -561,8 +561,8 @@ func (f *e2eFakes) aclRoutes(mux *http.ServeMux) {
 }
 
 func (f *e2eFakes) catalogRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/departments", f.locked("CATALOG", func(w http.ResponseWriter, _ *http.Request, tf *e2eTenantFake) {
-		e2eWrite(w, http.StatusOK, map[string]any{"items": []map[string]any{{"id": tf.tenderBD, "code": "TENDER_BD"}}})
+	mux.HandleFunc("GET /api/v1/internal/departments", f.locked("CATALOG", func(w http.ResponseWriter, _ *http.Request, tf *e2eTenantFake) {
+		e2eWrite(w, http.StatusOK, map[string]any{"departments": []map[string]any{{"id": tf.tenderBD, "code": "TENDER_BD"}}})
 	}))
 }
 
