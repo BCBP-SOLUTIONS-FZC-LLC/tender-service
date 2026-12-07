@@ -437,8 +437,16 @@ func (s *Documents) Versions(ctx context.Context, id identity.Identity, tenderID
 	if err != nil {
 		return Page{}, err
 	}
-	if len(rows) == 0 && after == nil {
-		return Page{}, errcode.New(errcode.DocumentNotFound, "")
+	if len(rows) == 0 {
+		if after != nil {
+			if rows, err = s.store.Versions(ctx, id.TenantID, tenderID, documentID, nil, 1); err != nil {
+				return Page{}, err
+			}
+		}
+		if len(rows) == 0 {
+			return Page{}, errcode.New(errcode.DocumentNotFound, "")
+		}
+		return Page{}, nil
 	}
 	page := Page{Items: rows}
 	if len(rows) > limit {

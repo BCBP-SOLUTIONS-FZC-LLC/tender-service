@@ -1586,6 +1586,29 @@ func TestDocumentRoutesRecord_ObjectStoreHeadFails_MapsTheStoreAnswer(t *testing
 	}
 }
 
+func TestDocumentVersions_CursorOnAnUnknownDocument_Answers404AndOnAKnownOneAnEmptyPage(t *testing.T) {
+	svc, tenders, objects := documentsService(t)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload("one.pdf", []byte("one"))}, false)
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), []byte("one"))
+	recorded, _, err := svc.Record(ctx, id, &write.Key{Value: "r", Fingerprint: "r"}, d.ID,
+		[]documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("one.pdf", []byte("one"))}})
+	require.NoError(t, err)
+	pastTheEnd := 1
+
+	_, err = svc.Versions(ctx, id, d.ID, uuid.New(), &pastTheEnd, 10)
+	assert.Equal(t, "DOCUMENT_NOT_FOUND", codeName(t, err), "a cursor does not make an unknown Document an empty list")
+
+	page, err := svc.Versions(ctx, id, d.ID, recorded[0].DocumentID, &pastTheEnd, 10)
+	require.NoError(t, err)
+	assert.Empty(t, page.Items, "a Document read past its last version is an empty page")
+	assert.Nil(t, page.Next)
+}
+
 // documentsLoggedContentAPI is documentsContentAPI with the service and the route logging to log.
 func documentsLoggedContentAPI(t *testing.T, tenders portlc.TenderAccess, objects port.ObjectStore, keys port.KeyService, log port.Logger) *httpAPI {
 	t.Helper()
