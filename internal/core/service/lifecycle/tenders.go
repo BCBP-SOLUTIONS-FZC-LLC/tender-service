@@ -103,6 +103,13 @@ func (s *Tenders) Create(ctx context.Context, id identity.Identity, key *write.K
 	if err := s.access.RequireTenderBDOrAdmin(ctx, id); err != nil {
 		return Detail{}, false, err
 	}
+	if stored, done, err := s.writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err != nil {
+			return Detail{}, false, err
+		}
+		d, err := s.Get(ctx, id, stored.ID)
+		return d, true, err
+	}
 	if err := in.Validate(); err != nil {
 		return Detail{}, false, err
 	}

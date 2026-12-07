@@ -89,6 +89,7 @@ func TestCreate(t *testing.T) {
 		f := newFixture(t)
 		id := admin()
 		var created lifecycle.Tender
+		f.keys.EXPECT().Lookup(gomock.Any(), id.TenantID, "k").Return(nil, nil)
 		f.keys.EXPECT().Claim(gomock.Any(), id.TenantID, "k", "fp", nil).Return(nil, nil)
 		f.store.EXPECT().Insert(gomock.Any(), gomock.Any(), id.TenantID, gomock.Any(), gomock.Any()).DoAndReturn(
 			func(_ context.Context, tid, tenant uuid.UUID, in lifecycle.NewTender, at time.Time) (lifecycle.Tender, error) {
@@ -113,11 +114,25 @@ func TestCreate(t *testing.T) {
 		f := newFixture(t)
 		id := admin()
 		tid := uuid.New()
-		f.keys.EXPECT().Claim(gomock.Any(), id.TenantID, "k", "fp", nil).Return(&idempotency.Record{
+		f.keys.EXPECT().Lookup(gomock.Any(), id.TenantID, "k").Return(&idempotency.Record{
 			Fingerprint: "fp", Result: &idempotency.Result{Status: 201, Type: resultTender, ID: tid}}, nil)
 		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateReceived}, nil)
 		d, replayed, err := f.svc.Create(ctx, id, key, lifecycle.NewTender{Title: "Bridge"})
 		require.NoError(t, err)
+		assert.True(t, replayed)
+		assert.Equal(t, tid, d.ID)
+	})
+
+	t.Run("a replay answers before the client and the reissued Tender are checked", func(t *testing.T) {
+		f := newFixture(t)
+		id := admin()
+		tid := uuid.New()
+		f.keys.EXPECT().Lookup(gomock.Any(), id.TenantID, "k").Return(&idempotency.Record{
+			Fingerprint: "fp", Result: &idempotency.Result{Status: 201, Type: resultTender, ID: tid}}, nil)
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateReceived}, nil)
+		in := lifecycle.NewTender{Title: "Bridge", ClientID: ptr(uuid.New()), ReissuesTenderID: ptr(uuid.New())}
+		d, replayed, err := f.svc.Create(ctx, id, key, in)
+		require.NoError(t, err, "the client was archived and the reissued Tender removed after the first answer")
 		assert.True(t, replayed)
 		assert.Equal(t, tid, d.ID)
 	})
@@ -151,6 +166,7 @@ func TestCreate(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
 			id := tt.id(f)
+			f.keys.EXPECT().Lookup(gomock.Any(), gomock.Any(), "k").Return(nil, nil).MaxTimes(1)
 			if tt.setup != nil {
 				tt.setup(f, id)
 			}
