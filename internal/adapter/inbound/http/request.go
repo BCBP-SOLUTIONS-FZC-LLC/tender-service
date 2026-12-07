@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"reflect"
@@ -308,6 +309,7 @@ func EncodeOffset(n int) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(n)))
 }
 
+// DecodeOffset reads an offset cursor. The stores narrow it to int32, so a larger number is an unreadable cursor.
 func DecodeOffset(c *gin.Context) (int, error) {
 	s := c.Query("cursor")
 	if s == "" {
@@ -315,7 +317,7 @@ func DecodeOffset(c *gin.Context) (int, error) {
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(s)
 	n, convErr := strconv.Atoi(string(raw))
-	if err != nil || convErr != nil || n < 0 {
+	if err != nil || convErr != nil || n < 0 || n > math.MaxInt32 {
 		return 0, errcode.New(errcode.InvalidCursor, "")
 	}
 	return n, nil

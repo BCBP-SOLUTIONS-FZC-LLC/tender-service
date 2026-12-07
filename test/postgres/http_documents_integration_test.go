@@ -512,6 +512,20 @@ func TestDocumentRoutesVersions_CursorOfZero_AnswersTheFirstPageAgain(t *testing
 	assert.Equal(t, want.Next(t), got.Next(t))
 }
 
+func TestDocumentRoutesVersions_CursorAboveInt32_AnswersInvalidCursor(t *testing.T) {
+	e := newDocsHTTP(t)
+	first := e.recordOver(t, "plan.pdf", []byte("plan, first issue"), nil)
+	doc := first["document_id"].(string)
+	e.recordOver(t, "plan-b.pdf", []byte("plan, second issue"), map[string]any{"replaces_document_id": doc})
+	for name, digits := range map[string]string{"the first number past int32": "2147483648", "a number that wraps to 1": "4294967297"} {
+		t.Run(name, func(t *testing.T) {
+			cursor := base64.RawURLEncoding.EncodeToString([]byte(digits))
+			e.api.do(e.id, http.MethodGet, e.path("documents", doc, "versions")+"?cursor="+cursor, nil).refused(t, http.StatusBadRequest, "INVALID_CURSOR")
+			e.api.do(e.id, http.MethodGet, e.path("key-information", "versions")+"?cursor="+cursor, nil).refused(t, http.StatusBadRequest, "INVALID_CURSOR")
+		})
+	}
+}
+
 // documentsVersionsReadFailingStore fails the read of a Document's versions.
 type documentsVersionsReadFailingStore struct {
 	portdoc.Store

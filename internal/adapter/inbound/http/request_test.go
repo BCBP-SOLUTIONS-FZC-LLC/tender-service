@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -299,7 +300,11 @@ func TestIDAndOffsetCursors(t *testing.T) {
 	n, err = DecodeOffset(queryContext(""))
 	require.NoError(t, err)
 	assert.Zero(t, n)
-	for _, bad := range []string{"@@", EncodeID(id), EncodeOffset(-1)} {
+	offsetOf := func(digits string) string { return base64.RawURLEncoding.EncodeToString([]byte(digits)) }
+	n, err = DecodeOffset(queryContext("cursor=" + offsetOf("2147483647")))
+	require.NoError(t, err, "the largest offset a store can narrow to int32")
+	assert.Equal(t, 2147483647, n)
+	for _, bad := range []string{"@@", EncodeID(id), EncodeOffset(-1), offsetOf("2147483648"), offsetOf("4294967297")} {
 		_, err = DecodeOffset(queryContext("cursor=" + bad))
 		assert.Equal(t, "INVALID_CURSOR", codeOf(t, err), bad)
 	}
