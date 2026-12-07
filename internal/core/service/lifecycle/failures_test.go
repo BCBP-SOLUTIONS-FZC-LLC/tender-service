@@ -18,11 +18,15 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/tenderacl"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 func TestFailureGaugesSetFromOneQuery(t *testing.T) {
@@ -117,6 +121,50 @@ func TestFailureList_MoreThan50RestrictedTenders_ChecksGrantsInChunksOfFiftyAndM
 		want = append(want, rows[i].ID)
 	}
 	assert.Equal(t, want, got, "only the Tenders the caller holds a view grant for stay, each matched by its place in the chunk")
+}
+
+func TestFailureDismiss_RestrictedTender_NeedsOnlyAViewGrant(t *testing.T) {
+	cases := []struct {
+		name    string
+		level   access.Level
+		visible bool
+	}{
+		{name: "a view grant dismisses the failure", level: access.LevelView, visible: true},
+		{name: "no grant hides the failure", level: access.LevelNone, visible: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			store, tenders := lifecyclemocks.NewMockFailureStore(ctrl), lifecyclemocks.NewMockStore(ctrl)
+			grants, keys, log := mocks.NewMockGrants(ctrl), mocks.NewMockIdempotencyStore(ctrl), mocks.NewMockEvidenceLog(ctrl)
+			tx := mocks.NewMockTransactor(ctrl)
+			tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+			id := admin()
+			tender := uuid.New()
+			failure := lifecycle.Failure{ID: uuid.New(), TenantID: id.TenantID, TenderID: &tender, Operation: "stage_start"}
+			store.EXPECT().Failure(gomock.Any(), id.TenantID, failure.ID).Return(failure, nil).AnyTimes()
+			store.EXPECT().RestrictedTenders(gomock.Any(), id.TenantID, []uuid.UUID{tender}).Return([]uuid.UUID{tender}, nil).AnyTimes()
+			grants.EXPECT().BatchCheck(gomock.Any(), id.TenantID, []port.GrantPair{{TenderID: tender, UserID: id.UserID}}).
+				Return([]access.Grant{{Level: tc.level}}, nil).AnyTimes()
+			if tc.visible {
+				keys.EXPECT().Claim(gomock.Any(), id.TenantID, "k", "fp", nil).Return(nil, nil)
+				keys.EXPECT().Complete(gomock.Any(), id.TenantID, "k", gomock.Any()).Return(nil)
+				tenders.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tender).Return(lifecycle.Tender{}, nil)
+				store.EXPECT().LockFailure(gomock.Any(), id.TenantID, failure.ID).Return(failure, nil)
+				store.EXPECT().ResolveFailure(gomock.Any(), id.TenantID, failure.ID, id.UserID, lifecycle.ResolutionDismissed).Return(failure, nil)
+				log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, nil)
+			}
+			svc := NewFailures(NewAccess(nil, grants, tenders), store, write.NewRunner(tx, keys), log, nil)
+
+			_, _, err := svc.Dismiss(context.Background(), id, &write.Key{Value: "k", Fingerprint: "fp"}, failure.ID, nil)
+			if tc.visible {
+				require.NoError(t, err)
+				return
+			}
+			assert.Equal(t, errcode.TerminalFailureNotFound, codeOf(t, err))
+		})
+	}
 }
 
 func TestFailureGaugesKeepTheirValueWhenTheReadFails(t *testing.T) {
