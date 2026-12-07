@@ -22,7 +22,7 @@ import (
 const GradeNotComputed = "NOT_COMPUTED"
 
 const (
-	outcomeReadLimit = 100
+	outcomeReadLimit = 50
 	workListLimit    = 200
 	sectionReadLimit = 500
 	tableContent     = "content_version"
@@ -67,6 +67,7 @@ type DeliverableDetail struct {
 	Step                *CurrentStep
 	StepKnown           bool
 	LiveRunID           *uuid.UUID
+	Artifact            *authoring.ArtifactSummary
 	NewerProfileVersion *string
 	Grade               string
 	NotComputedPresent  bool
@@ -133,7 +134,10 @@ func (r *Reads) Deliverable(ctx context.Context, id identity.Identity, tenderID,
 	if out.LiveRunID, err = r.d.Store.LiveRunID(ctx, id.TenantID, d.ID); err != nil {
 		return out, err
 	}
-	if latest, err := r.d.Profiles.Latest(ctx, id.TenantID); err == nil && latest.Version != d.ProfileVersion {
+	if out.Artifact, err = r.d.Store.LiveArtifact(ctx, id.TenantID, d.ID); err != nil {
+		return out, err
+	}
+	if latest, err := r.d.Profiles.Latest(ctx, id.TenantID); err == nil && newerVersion(latest.Version, d.ProfileVersion) > 0 {
 		out.NewerProfileVersion = &latest.Version
 	}
 	kti, err := r.d.Store.LatestKTI(ctx, id.TenantID, tenderID)

@@ -142,8 +142,9 @@ func TestAuthoringReadRoutes(t *testing.T) {
 	assert.Equal(t, "NOT_COMPUTED", one["evidence_grade"])
 	assert.Equal(t, engDept.String(), one["owning_department_id"])
 	e.api.do(e.id, http.MethodGet, e.path("deliverables", uuid.NewString()), nil).refused(t, http.StatusNotFound, "DELIVERABLE_NOT_FOUND")
-	assert.NotContains(t, e.api.do(e.id, http.MethodGet, e.path("deliverables", second.String()), nil).ok(t, http.StatusOK).JSON(t), "current_step",
-		"a Deliverable no step names has no current step")
+	bare := e.api.do(e.id, http.MethodGet, e.path("deliverables", second.String()), nil).ok(t, http.StatusOK).JSON(t)
+	require.Contains(t, bare, "current_step", "a Deliverable no step names answers the key")
+	assert.Nil(t, bare["current_step"], "a Deliverable no step names has no current step")
 
 	sections := e.api.do(e.id, http.MethodGet, e.path("deliverables", e.deliverable.String(), "sections")+"?limit=1", nil).ok(t, http.StatusOK)
 	require.Len(t, sections.Items(t), 1)
@@ -1204,7 +1205,8 @@ func TestClarificationRoutes(t *testing.T) {
 	assert.Equal(t, "drafted", next["state"])
 	assert.Equal(t, q1["id"], next["parent_item_id"])
 	assert.EqualValues(t, 3, next["round"])
-	assert.Len(t, next["chain"], 2)
+	assert.NotContains(t, next, "chain", "a follow-up answers the item fields; the chain is on the single-item read")
+	assert.Len(t, e.api.do(e.preparator, http.MethodGet, item(next["id"]), nil).ok(t, http.StatusOK).JSON(t)["chain"], 2)
 
 	// A counterparty item is accepted with a note; a drafted item is discarded under its record version.
 	acceptance := item(bulletin["id"]) + "/acceptance"
@@ -1701,13 +1703,14 @@ func TestAcceptClarificationRoute_AcceptableItem_Returns200(t *testing.T) {
 			}
 			assert.Equal(t, note, got["acceptance_note"], "a note is stored in full, and none is stored when none is sent")
 			assert.Equal(t, impact, got["impact"], "an acceptance leaves the impact as it was")
-			chain := got["chain"].([]any)
+			assert.NotContains(t, got, "chain", "an acceptance answers the item fields; the chain is on the single-item read")
+			fresh := e.api.do(e.id, http.MethodGet, e.path("clarifications", id), nil).ok(t, http.StatusOK).JSON(t)
+			chain := fresh["chain"].([]any)
 			require.Len(t, chain, len(wantChain), "the chain lists every link, this item last")
 			for i, link := range chain {
 				assert.Equal(t, wantChain[i], link.(map[string]any)["id"])
 			}
 			assert.Equal(t, "accepted", chain[len(chain)-1].(map[string]any)["state"], "the chain is read after the commit")
-			fresh := e.api.do(e.id, http.MethodGet, e.path("clarifications", id), nil).ok(t, http.StatusOK).JSON(t)
 			assert.Equal(t, note, fresh["acceptance_note"])
 
 			facts := authoringAcceptFacts(t, e.tender, id)
@@ -2150,7 +2153,8 @@ func TestSectionListRoute_CurrentVersionAgainstLatestKeyTerms_FlagsSupersededTer
 			assert.EqualValues(t, 1, current["version_no"])
 			assert.Equal(t, e.id.UserID.String(), current["author_subject_id"])
 			assert.Equal(t, tc.want, current["superseded_terms"])
-			assert.NotContains(t, got[method.String()], "current_version", "only a Section with a current version carries one")
+			require.Contains(t, got[method.String()], "current_version")
+			assert.Nil(t, got[method.String()]["current_version"], "a Section with no current version carries current_version null")
 		})
 	}
 }
@@ -2383,4 +2387,56 @@ func TestSectionListRoute_DependencyFailure_Answers500(t *testing.T) {
 			resp.refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
 		})
 	}
+}
+
+func TestDeliverableRoute_NoArtifactAndTheLatestProfileVersionInUse_AnswersNullForEachOptionalKey(t *testing.T) {
+	e := newAuthHTTP(t)
+	deliverable, _ := authoringFileDeliverable(t, e, false, authoringFileTierless)
+	path := e.path("deliverables", deliverable.String())
+
+	body := e.api.do(e.id, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
+
+	for _, key := range []string{"current_step", "artifact", "newer_profile_version", "live_run_id"} {
+		require.Contains(t, body, key)
+		assert.Nil(t, body[key], key)
+	}
+}
+
+func TestDeliverableRoute_RenderedArtifactAfterAVoidedOne_AnswersTheRenderedSummary(t *testing.T) {
+	e := newAuthHTTP(t)
+	deliverable, _ := authoringFileDeliverable(t, e, false, authoringFileTierless)
+	for _, state := range []string{"voided", "rendered"} {
+		authoringFileExec(t, `INSERT INTO artifact (id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key,
+			rendered_hash) VALUES ($1, $2, $3, 'builtin:plain', 'rendered', '[]', $4, $5)`,
+			uuid.New(), e.id.TenantID, deliverable, "k-"+state, "hash-"+state)
+		if state == "voided" {
+			authoringFileExec(t, `UPDATE artifact SET state = 'voided' WHERE deliverable_id = $1`, deliverable)
+		}
+	}
+	var live uuid.UUID
+	var renderedAt time.Time
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT id, created_at FROM artifact WHERE deliverable_id = $1 AND state = 'rendered'`,
+		deliverable).Scan(&live, &renderedAt))
+
+	body := e.api.do(e.id, http.MethodGet, e.path("deliverables", deliverable.String()), nil).ok(t, http.StatusOK).JSON(t)
+
+	artifact, ok := body["artifact"].(map[string]any)
+	require.True(t, ok, "the Deliverable carries its live artifact: %v", body["artifact"])
+	assert.Equal(t, live.String(), artifact["id"])
+	assert.Equal(t, "rendered", artifact["state"])
+	assert.Equal(t, "hash-rendered", artifact["rendered_hash"])
+	assert.Equal(t, renderedAt.UTC().Format(time.RFC3339Nano), artifact["rendered_at"])
+}
+
+func TestDeliverableRoute_OnlyAVoidedArtifact_AnswersNullArtifact(t *testing.T) {
+	e := newAuthHTTP(t)
+	deliverable, _ := authoringFileDeliverable(t, e, false, authoringFileTierless)
+	authoringFileExec(t, `INSERT INTO artifact (id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key,
+		rendered_hash) VALUES ($1, $2, $3, 'builtin:plain', 'rendered', '[]', 'k', 'h')`, uuid.New(), e.id.TenantID, deliverable)
+	authoringFileExec(t, `UPDATE artifact SET state = 'voided' WHERE deliverable_id = $1`, deliverable)
+
+	body := e.api.do(e.id, http.MethodGet, e.path("deliverables", deliverable.String()), nil).ok(t, http.StatusOK).JSON(t)
+
+	require.Contains(t, body, "artifact")
+	assert.Nil(t, body["artifact"])
 }

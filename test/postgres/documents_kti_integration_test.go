@@ -342,6 +342,31 @@ func TestKeyChangeOfARiskBearingFieldAsksForARecompute(t *testing.T) {
 	assert.Len(t, risk.calls, 2)
 }
 
+// documentsKTIDownProfile is a profile source whose pinned read fails.
+type documentsKTIDownProfile struct{ fixedProfile }
+
+func (documentsKTIDownProfile) Pinned(context.Context, uuid.UUID, string) (profile.Profile, error) {
+	return profile.Profile{}, errcode.New(errcode.ProfileUnresolvable, "")
+}
+
+func TestKeyChangeOfARiskBearingFieldWhenTheProfileReadFails_Answers200AndComputesNothing(t *testing.T) {
+	e := newVersionsEnv(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	risk := &commRisk{}
+	keys := svcdoc.NewKeys(postgres.NewTransactor(pool), svclc.NewGate(e.tenders), svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()),
+		pgdoc.NewStore(pool), documentsKTIDownProfile{}, openCrypto{}, pgevidence.NewLog()).WithRisk(risk, nopLog{})
+	tid := e.tender(t)
+	insertKey(t, e.id.TenantID, tid, 1, keyInfo("15 January"))
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = 'assessing' WHERE id = $1`, tid)
+	require.NoError(t, err)
+
+	field, err := keys.Change(e.ctx, e.id, tid, "bid_bond", svcdoc.KeyChange{VersionNo: 1, Revision: 0, Change: documents.FieldChange{Kind: documents.ChangeConfirm}})
+
+	require.NoError(t, err, "a confirmation reads no profile before the risk check, so the change is saved")
+	assert.Equal(t, documents.Verified, field.Verification)
+	assert.Empty(t, risk.calls, "the Tender is left to the risk reconciler (§7.4.20 step 12)")
+}
+
 func TestKeyInformationFailsWholeOnAnyDependencyFailure(t *testing.T) {
 	f := newArmedFaults(t)
 	e := newVersionsEnv(t)

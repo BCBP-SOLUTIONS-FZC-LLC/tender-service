@@ -33,6 +33,8 @@ type ReadStore interface {
 	SectionCounts(ctx context.Context, tenantID, tenderID uuid.UUID, deliverables []uuid.UUID) (map[uuid.UUID]map[authoring.SectionState]int, error)
 	StageInstance(ctx context.Context, tenantID, stageID uuid.UUID) (*uuid.UUID, error)
 	LiveRunID(ctx context.Context, tenantID, deliverableID uuid.UUID) (*uuid.UUID, error)
+	// LiveArtifact is the Deliverable's newest artifact that is not voided, or nil when it has none.
+	LiveArtifact(ctx context.Context, tenantID, deliverableID uuid.UUID) (*authoring.ArtifactSummary, error)
 	LatestKTI(ctx context.Context, tenantID, tenderID uuid.UUID) (*uuid.UUID, error)
 	// StaleSections counts, per Deliverable, the Sections written against an older extraction than latest.
 	StaleSections(ctx context.Context, tenantID, tenderID, latest uuid.UUID) (map[uuid.UUID]int, error)

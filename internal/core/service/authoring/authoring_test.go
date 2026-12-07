@@ -17,6 +17,8 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 )
 
 // peerBatchLimit is the most pairs the Tender ACL Service takes in one batch check (§16.3).
@@ -123,6 +125,42 @@ func TestTarget_SectionNotInTheTender_AnswersSectionNotFoundAndCallsNoPeer(t *te
 			assert.Nil(t, body)
 			got, ok := errcode.As(err)
 			require.True(t, ok)
+			assert.Equal(t, tc.want, got.Code)
+		})
+	}
+}
+
+// authoringEngineRefusals are the failures of an engine read with the answer each maps to (§16.1.5 rule 4).
+var authoringEngineRefusals = []struct {
+	name string
+	err  error
+	want errcode.Code
+}{
+	{"a transport failure", errors.New("connection reset"), errcode.WorkflowEngineUnavailable},
+	{"an engine that cannot be reached", &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}, errcode.WorkflowEngineUnavailable},
+	{"a refusal the engine's 5xx carries", &portlc.EngineError{Kind: portlc.EngineRefused, Code: "INTERNAL"}, errcode.WorkflowEngineUnavailable},
+	{"an answer the service does not map", &portlc.EngineError{Kind: portlc.EngineUnmapped, Code: "SOMETHING_NEW"}, errcode.InternalError},
+	{"a refusal of the service's rights", &portlc.EngineError{Kind: portlc.EngineForbidden, Code: "FORBIDDEN"}, errcode.InternalError},
+}
+
+func TestSteps_EngineReadFails_AnswersByTheKindOfTheFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range authoringEngineRefusals {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctrl := gomock.NewController(t)
+			reads, engine := authoringmocks.NewMockReadStore(ctrl), lifecyclemocks.NewMockWorkflowEngine(ctrl)
+			a := New(Deps{Reads: reads, Engine: engine})
+			id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+			d := authoring.Deliverable{ID: uuid.New(), StageID: uuid.New()}
+			instance := uuid.New()
+			reads.EXPECT().StageInstance(gomock.Any(), id.TenantID, d.StageID).Return(&instance, nil)
+			engine.EXPECT().OpenSteps(gomock.Any(), id, &instance, (*uuid.UUID)(nil)).Return(nil, tc.err)
+
+			_, err := a.steps(context.Background(), id, d)
+
+			got, ok := errcode.As(err)
+			require.True(t, ok, "%v", err)
 			assert.Equal(t, tc.want, got.Code)
 		})
 	}

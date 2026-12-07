@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -302,6 +303,16 @@ func TestIDAndOffsetCursors(t *testing.T) {
 	for _, bad := range []string{"@@", EncodeID(id), EncodeOffset(-1)} {
 		_, err = DecodeOffset(queryContext("cursor=" + bad))
 		assert.Equal(t, "INVALID_CURSOR", codeOf(t, err), bad)
+	}
+}
+
+func TestDecodeOffset_AboveInt32_AnswersInvalidCursor(t *testing.T) {
+	n, err := DecodeOffset(queryContext("cursor=" + EncodeOffset(math.MaxInt32)))
+	require.NoError(t, err)
+	assert.Equal(t, math.MaxInt32, n)
+	for _, tooBig := range []int{math.MaxInt32 + 1, 1 << 32} {
+		_, err = DecodeOffset(queryContext("cursor=" + EncodeOffset(tooBig)))
+		assert.Equal(t, "INVALID_CURSOR", codeOf(t, err), tooBig)
 	}
 }
 

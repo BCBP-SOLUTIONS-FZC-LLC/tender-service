@@ -29,15 +29,22 @@ type Services struct {
 	Keys        *svcdoc.Keys
 	Extractions *svcdoc.Extractions
 	Addenda     *svcdoc.Addenda
+	Log         errorLogger
+}
+
+// errorLogger is the part of the service logger the handlers use.
+type errorLogger interface {
+	Error(msg string, fields map[string]any)
 }
 
 type handlers struct {
 	docs *svcdoc.Documents
+	log  errorLogger
 }
 
 // Routes lists the module's routes. Nil services still list them, for the spec checks.
 func Routes(s Services) web.Routes {
-	h := &handlers{docs: s.Documents}
+	h := &handlers{docs: s.Documents, log: s.Log}
 	base := "/tenders/:tender_id/documents"
 	version := base + "/:document_id/versions/:version_id"
 	return web.Routes{User: append(versionRoutes(s), []web.Route{
@@ -390,7 +397,11 @@ func (h *handlers) content(c *gin.Context) {
 	c.Header("Content-Length", strconv.FormatInt(v.SizeBytes, 10))
 	c.Status(http.StatusOK)
 	c.Header("Content-Type", v.MediaType)
-	_, _ = io.Copy(c.Writer, body)
+	if _, err := io.Copy(c.Writer, body); err != nil && h.log != nil {
+		h.log.Error("document content stream ended early", map[string]any{
+			"tender_id": tid.String(), "document_id": did.String(), "version_id": vid.String(), "error": err.Error(),
+		})
+	}
 }
 
 func versionsJSON(vs []documents.Version) []gin.H {

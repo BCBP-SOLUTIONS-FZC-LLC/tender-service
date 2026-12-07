@@ -145,6 +145,7 @@ func (e *authoringUploadEnv) at(s authoringUploadStage) error {
 func (e *authoringUploadEnv) wire() {
 	reach := func(s authoringUploadStage) bool { return s <= e.through }
 	ctx := gomock.Any()
+	e.keys.EXPECT().Lookup(ctx, e.tenant, authoringUploadKey).Return(nil, nil)
 	if reach(uploadTender) {
 		e.tenders.EXPECT().Load(ctx, e.caller, e.tender.ID, access.LevelEdit, true).Return(e.tender, e.at(uploadTender))
 	}
@@ -206,10 +207,7 @@ func TestFileUploadURL_AllowedCaller_RecordsTheUploadOnTheChosenSection(t *testi
 			e.deliverable.NativeFile = false
 			e.request.SectionID = &e.sections[0].ID
 		}},
-		{"a tiered Section and the open Prepare step holder, whatever the department level", func(e *authoringUploadEnv) {
-			e.tiered()
-			e.caller.Departments = nil
-		}},
+		{"a tiered Section and the open Prepare step holder at preparator level in the owning department", func(e *authoringUploadEnv) { e.tiered() }},
 		{"a Deliverable already in preparation", func(e *authoringUploadEnv) { e.deliverable.State = authoring.DeliverableInPreparation }},
 	}
 	for _, tc := range cases {
@@ -249,6 +247,11 @@ func TestFileUploadURL_Refused_AnswersItsCodeAndStopsAtTheLastCallMade(t *testin
 		{name: "a Tender with a terminal time", through: uploadTender, want: errcode.TenderClosed,
 			arrange: func(e *authoringUploadEnv) { e.tender.TerminalAt = new(e.now) }},
 		{name: "a Deliverable that does not exist under the Tender", through: uploadDeliverable, failure: authoring.ErrNotFound, want: errcode.DeliverableNotFound},
+		{name: "a tiered Section and a Prepare step holder with no level in the owning department", through: uploadSections, want: errcode.RoleInsufficient,
+			arrange: func(e *authoringUploadEnv) {
+				e.tiered()
+				e.caller.Departments = map[uuid.UUID]identity.Level{uuid.New(): identity.LevelApprover}
+			}},
 		{name: "a tiered Section and a caller who holds no Prepare step", through: uploadSteps, want: errcode.NotStepHolder,
 			arrange: func(e *authoringUploadEnv) { e.tiered(); e.steps[0].Holders = []uuid.UUID{uuid.New()} }},
 		{name: "a tiered Section and a Prepare step the caller held that is completed", through: uploadSteps, want: errcode.NotStepHolder,

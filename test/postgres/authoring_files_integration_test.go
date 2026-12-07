@@ -335,6 +335,51 @@ func TestFileUploadRoute_RestrictedTenderBelowEdit_Returns403AndKeepsNoKey(t *te
 	}
 }
 
+func TestFileUploadRoute_SameKeyAfterTheDeliverableLeftPreparation_AnswersTheFirstUpload(t *testing.T) {
+	e := newAuthHTTP(t)
+	deliverable, ids := authoringFileDeliverable(t, e, false, authoringFileTierless)
+	content := []byte("%PDF " + deliverable.String())
+	path := e.path("deliverables", deliverable.String(), "file-upload-urls")
+	body := authoringUploadBody(ids[0], "bond.pdf", content)
+	key := uuid.NewString()
+	first := e.api.do(e.preparator, http.MethodPost, path, body, "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+	authoringFileExec(t, `UPDATE deliverable SET state = 'in_preparation' WHERE id = $1`, deliverable)
+	authoringFileExec(t, `UPDATE deliverable SET state = 'in_review' WHERE id = $1`, deliverable)
+
+	replayed := e.api.do(e.preparator, http.MethodPost, path, body, "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+
+	assert.Equal(t, first["upload_id"], replayed["upload_id"])
+	assert.NotEmpty(t, replayed["url"], "the replay carries a presigned URL")
+}
+
+func TestFileUploadRoute_TieredSectionHolderWithNoLevelInTheOwningDepartment_Returns403AndKeepsNoKey(t *testing.T) {
+	e := newAuthHTTP(t)
+	deliverable, ids := authoringFileDeliverable(t, e, true, authoringFilePrepare)
+	content := []byte("%PDF " + deliverable.String())
+	elsewhere := identity.Identity{TenantID: e.id.TenantID, UserID: e.preparator.UserID, Departments: map[uuid.UUID]identity.Level{finDept: identity.LevelApprover}}
+	keys := func() (n int) {
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1`, e.id.TenantID).Scan(&n))
+		return n
+	}
+	before := keys()
+
+	e.api.keyed(elsewhere, http.MethodPost, e.path("deliverables", deliverable.String(), "file-upload-urls"),
+		authoringUploadBody(ids[0], "bond.pdf", content)).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+
+	assert.Equal(t, before, keys(), "the refusal comes before the key is claimed")
+}
+
+func TestFileConfirmRoute_TieredSectionHolderWithNoLevelInTheOwningDepartment_Returns403AndWritesNothing(t *testing.T) {
+	e := newAuthHTTP(t)
+	s := authoringFileUploaded(t, e, true, authoringFilePrepare)
+	s.who = identity.Identity{TenantID: e.id.TenantID, UserID: e.preparator.UserID, Departments: map[uuid.UUID]identity.Level{finDept: identity.LevelApprover}}
+	before := authoringFileRowsOf(t, e, s.section)
+
+	authoringFileConfirm(t, s, 1, "").refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+
+	assert.Equal(t, before, authoringFileRowsOf(t, e, s.section), "a refused confirmation writes no version, entry or event")
+}
+
 func TestFileConfirmRoute_Refused_AnswersItsCodeAndWritesNothing(t *testing.T) {
 	setState := func(states ...string) func(*testing.T, *authHTTP, *authoringFileScene) {
 		return func(t *testing.T, _ *authHTTP, s *authoringFileScene) {
@@ -558,6 +603,286 @@ func TestFileConfirmRoute_LockFails_Answers500AndWritesNothing(t *testing.T) {
 
 			resp.refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
 			assert.Equal(t, before, authoringFileRowsOf(t, e, s.section), "a failed lock leaves no version, entry or event")
+		})
+	}
+}
+
+func TestFileConfirmRoute_UnknownUploadWithoutAccessToTheTender_AnswersTheAccessRefusalNotUploadNotFound(t *testing.T) {
+	cases := []struct {
+		name    string
+		status  int
+		code    string
+		arrange func(t *testing.T, e *authHTTP, s *authoringFileScene)
+	}{
+		{"a restricted Tender where the caller has no grant", http.StatusNotFound, "TENDER_NOT_FOUND",
+			func(t *testing.T, e *authHTTP, s *authoringFileScene) {
+				s.api = authoringFileRestrictedAPI(t, e, s.who, access.Grant{})
+			}},
+		{"a restricted Tender where the grant is below edit", http.StatusForbidden, "GRANT_LEVEL_INSUFFICIENT",
+			func(t *testing.T, e *authHTTP, s *authoringFileScene) {
+				s.api = authoringFileRestrictedAPI(t, e, s.who, access.Grant{Level: access.LevelView})
+			}},
+		{"a closed Tender", http.StatusConflict, "TENDER_CLOSED",
+			func(t *testing.T, e *authHTTP, _ *authoringFileScene) { closeTender(t, e.tender) }},
+		{"an open Tender", http.StatusNotFound, "UPLOAD_NOT_FOUND", func(*testing.T, *authHTTP, *authoringFileScene) {}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			s := authoringFileUploaded(t, e, false, authoringFileTierless)
+			tc.arrange(t, e, &s)
+			s.upload = uuid.New()
+			before := authoringFileRowsOf(t, e, s.section)
+
+			authoringFileConfirm(t, s, 1, "").refused(t, tc.status, tc.code)
+
+			assert.Equal(t, before, authoringFileRowsOf(t, e, s.section))
+		})
+	}
+}
+
+func TestFileConfirmRoute_UploadOfAnotherDeliverable_Answers404UploadNotFound(t *testing.T) {
+	e := newAuthHTTP(t)
+	s := authoringFileUploaded(t, e, false, authoringFileTierless)
+	other, _ := authoringFileDeliverable(t, e, false, authoringFileTierless)
+	s.deliverable = other
+	before := authoringFileRowsOf(t, e, s.section)
+
+	authoringFileConfirm(t, s, 1, "").refused(t, http.StatusNotFound, "UPLOAD_NOT_FOUND")
+
+	assert.Equal(t, before, authoringFileRowsOf(t, e, s.section))
+}
+
+func TestFileConfirmRoute_SectionIdOtherThanTheUploads_Answers404UploadNotFound(t *testing.T) {
+	e := newAuthHTTP(t)
+	s := authoringFileUploaded(t, e, false, authoringFileTierless)
+	before := authoringFileRowsOf(t, e, s.section)
+
+	s.api.keyed(s.who, http.MethodPut, "/api/v1/tenders/"+s.tender.String()+"/deliverables/"+s.deliverable.String()+"/file",
+		map[string]any{"upload_id": s.upload, "section_id": uuid.New(), "sha256": hexSum(s.content), "section_record_version": 1}).
+		refused(t, http.StatusNotFound, "UPLOAD_NOT_FOUND")
+
+	assert.Equal(t, before, authoringFileRowsOf(t, e, s.section))
+}
+
+func TestFileConfirmRoute_TieredSectionWithoutAnOpenPrepareStep_Returns403NotStepHolder(t *testing.T) {
+	cases := []struct {
+		name    string
+		arrange func(t *testing.T, e *authHTTP, s *authoringFileScene)
+	}{
+		{"the caller holds no open step", func(_ *testing.T, e *authHTTP, _ *authoringFileScene) { e.engine.steps = nil }},
+		{"the Stage has no workflow instance", func(t *testing.T, e *authHTTP, s *authoringFileScene) {
+			s.api = authoringFileAPI(t, e, func(d *svcauth.Deps) { d.Reads = authoringNoInstanceReads{d.Reads} })
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			s := authoringFileUploaded(t, e, true, authoringFilePrepare)
+			tc.arrange(t, e, &s)
+			before := authoringFileRowsOf(t, e, s.section)
+
+			authoringFileConfirm(t, s, 1, "").refused(t, http.StatusForbidden, "NOT_STEP_HOLDER")
+
+			assert.Equal(t, before, authoringFileRowsOf(t, e, s.section))
+		})
+	}
+}
+
+func TestFileUploadRoute_SizeAtTheLimit_Returns201AndOneByteOverReturns413(t *testing.T) {
+	const limit = 1 << 30
+	cases := []struct {
+		name   string
+		size   int64
+		status int
+	}{
+		{"the maximum", limit, http.StatusCreated},
+		{"one byte over", limit + 1, http.StatusRequestEntityTooLarge},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			deliverable, ids := authoringFileDeliverable(t, e, false, authoringFileTierless)
+			body := authoringUploadBody(ids[0], "bond.pdf", []byte("%PDF"))
+			body["size_bytes"] = tc.size
+
+			resp := e.api.keyed(e.preparator, http.MethodPost, e.path("deliverables", deliverable.String(), "file-upload-urls"), body)
+
+			if tc.status == http.StatusCreated {
+				resp.ok(t, tc.status)
+				return
+			}
+			resp.refused(t, tc.status, "UPLOAD_TOO_LARGE")
+			assert.EqualValues(t, limit, resp.JSON(t)["max_bytes"])
+		})
+	}
+}
+
+func TestFileConfirmRoute_SameKeyAfterTheUploadRecordWasPurged_AnswersTheFirstVersion(t *testing.T) {
+	e := newAuthHTTP(t)
+	s := authoringFileUploaded(t, e, false, authoringFileTierless)
+	key := uuid.NewString()
+	first := authoringFileConfirm(t, s, 1, key).ok(t, http.StatusCreated).JSON(t)
+	written := authoringFileRowsOf(t, e, s.section)
+	authoringFileExec(t, `DELETE FROM idempotency_key WHERE tenant_id = $1 AND result_type = 'file_upload' AND result_id = $2`, e.id.TenantID, s.upload)
+
+	replayed := authoringFileConfirm(t, s, 1, key).ok(t, http.StatusCreated).JSON(t)
+
+	for _, field := range []string{"id", "version_no", "content_hash", "file_name", "section_state", "deliverable_state"} {
+		assert.Equal(t, first[field], replayed[field], field)
+	}
+	assert.Equal(t, written, authoringFileRowsOf(t, e, s.section), "the replay writes nothing")
+}
+
+func TestFileConfirmRoute_StoredSizeDiffersFromTheRecordedOne_Returns422WithTheHashMismatchCode(t *testing.T) {
+	e := newAuthHTTP(t)
+	deliverable, ids := authoringFileDeliverable(t, e, false, authoringFileTierless)
+	content := []byte("%PDF " + deliverable.String())
+	body := authoringUploadBody(ids[0], "bond.pdf", content)
+	body["size_bytes"] = len(content) + 1
+	slot := e.api.keyed(e.preparator, http.MethodPost, e.path("deliverables", deliverable.String(), "file-upload-urls"), body).ok(t, http.StatusCreated).JSON(t)
+	upload := uuid.MustParse(slot["upload_id"].(string))
+	e.objects.put(authoring.FileObjectKey(e.id.TenantID, ids[0], upload), content)
+	s := authoringFileScene{api: e.api, who: e.preparator, tender: e.tender, deliverable: deliverable, section: ids[0], upload: upload, content: content}
+
+	authoringFileConfirm(t, s, 1, "").refused(t, http.StatusUnprocessableEntity, "UPLOAD_HASH_MISMATCH")
+
+	assert.Zero(t, authoringFileRowsOf(t, e, s.section).versions, "the checksum matches, the size does not, and nothing is recorded")
+}
+
+func TestFileConfirmRoute_SectionWithAnOpenRequiredFactGap_Returns201AndLeavesTheGapOpen(t *testing.T) {
+	e := newAuthHTTP(t)
+	s := authoringFileUploaded(t, e, false, authoringFileTierless)
+	gap := uuid.New()
+	authoringFileExec(t, `INSERT INTO gap (id, tenant_id, tender_id, source, subject_key, section_id, protected)
+		VALUES ($1, $2, $3, 'required_fact', 'liquidated_damages', $4, 'p')`, gap, e.id.TenantID, e.tender, s.section)
+
+	authoringFileConfirm(t, s, 1, "").ok(t, http.StatusCreated)
+
+	var state string
+	var total int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM gap WHERE id = $1`, gap).Scan(&state))
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM gap WHERE section_id = $1`, s.section).Scan(&total))
+	assert.Equal(t, "open", state, "a file version names no fact, so it closes no gap")
+	assert.Equal(t, 1, total, "and raises none")
+}
+
+func TestFileUploadRoute_NoSectionResolves_Returns409FileUploadNotAllowed(t *testing.T) {
+	cases := []struct {
+		name  string
+		build func(t *testing.T, e *authHTTP) (deliverable uuid.UUID, body func(content []byte) map[string]any)
+	}{
+		{"a section_id that names no Section", func(t *testing.T, e *authHTTP) (uuid.UUID, func([]byte) map[string]any) {
+			d, _ := authoringFileDeliverable(t, e, false, authoringFileTierless)
+			return d, func(c []byte) map[string]any { return authoringUploadBody(uuid.New(), "a.pdf", c) }
+		}},
+		{"a Section of another Deliverable", func(t *testing.T, e *authHTTP) (uuid.UUID, func([]byte) map[string]any) {
+			d, _ := authoringFileDeliverable(t, e, false, authoringFileTierless)
+			_, others := authoringFileDeliverable(t, e, false, authoringFileTierless)
+			return d, func(c []byte) map[string]any { return authoringUploadBody(others[0], "a.pdf", c) }
+		}},
+		{"a Deliverable that is not native-file and names no Section", func(t *testing.T, e *authHTTP) (uuid.UUID, func([]byte) map[string]any) {
+			d, _ := authoringFileDeliverable(t, e, false, authoringFileTierless)
+			authoringFileExec(t, `UPDATE deliverable SET native_file = false WHERE id = $1`, d)
+			return d, func(c []byte) map[string]any {
+				b := authoringUploadBody(uuid.New(), "a.pdf", c)
+				delete(b, "section_id")
+				return b
+			}
+		}},
+		{"a native-file Deliverable that has no Section", func(t *testing.T, e *authHTTP) (uuid.UUID, func([]byte) map[string]any) {
+			d, _ := authoringFileDeliverable(t, e, false)
+			return d, func(c []byte) map[string]any {
+				b := authoringUploadBody(uuid.New(), "a.pdf", c)
+				delete(b, "section_id")
+				return b
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			deliverable, body := tc.build(t, e)
+			keys := func() (n int) {
+				require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1`, e.id.TenantID).Scan(&n))
+				return n
+			}
+			before := keys()
+
+			e.api.keyed(e.preparator, http.MethodPost, e.path("deliverables", deliverable.String(), "file-upload-urls"), body([]byte("%PDF"))).
+				refused(t, http.StatusConflict, "FILE_UPLOAD_NOT_ALLOWED")
+
+			assert.Equal(t, before, keys(), "no upload record is kept")
+		})
+	}
+}
+
+func TestFileUploadRoute_MediaTypeAbsentEmptyOrTooLong_Returns400NamingTheField(t *testing.T) {
+	cases := []struct {
+		name  string
+		media func(body map[string]any)
+		ok    bool
+	}{
+		{"absent", func(b map[string]any) { delete(b, "media_type") }, false},
+		{"empty", func(b map[string]any) { b["media_type"] = "" }, false},
+		{"255 characters", func(b map[string]any) { b["media_type"] = strings.Repeat("a", 255) }, true},
+		{"256 characters", func(b map[string]any) { b["media_type"] = strings.Repeat("a", 256) }, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			deliverable, ids := authoringFileDeliverable(t, e, false, authoringFileTierless)
+			body := authoringUploadBody(ids[0], "bond.pdf", []byte("%PDF "+deliverable.String()))
+			tc.media(body)
+
+			resp := e.api.keyed(e.preparator, http.MethodPost, e.path("deliverables", deliverable.String(), "file-upload-urls"), body)
+
+			if tc.ok {
+				resp.ok(t, http.StatusCreated)
+				return
+			}
+			resp.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+			assert.Contains(t, string(resp.Body), `"field":"media_type"`)
+		})
+	}
+}
+
+func TestFileUploadRoute_OversizeUpload_IsRefusedAfterTheAccessAndFileRuleChecks(t *testing.T) {
+	const tooLarge = 1 << 40
+	cases := []struct {
+		name    string
+		status  int
+		code    string
+		arrange func(t *testing.T, e *authHTTP, deliverable uuid.UUID) *httpAPI
+	}{
+		{"a restricted Tender where the caller has no grant", http.StatusNotFound, "TENDER_NOT_FOUND",
+			func(t *testing.T, e *authHTTP, _ uuid.UUID) *httpAPI {
+				return authoringFileRestrictedAPI(t, e, e.preparator, access.Grant{})
+			}},
+		{"a restricted Tender where the grant is below edit", http.StatusForbidden, "GRANT_LEVEL_INSUFFICIENT",
+			func(t *testing.T, e *authHTTP, _ uuid.UUID) *httpAPI {
+				return authoringFileRestrictedAPI(t, e, e.preparator, access.Grant{Level: access.LevelView})
+			}},
+		{"a closed Tender", http.StatusConflict, "TENDER_CLOSED",
+			func(t *testing.T, e *authHTTP, _ uuid.UUID) *httpAPI { closeTender(t, e.tender); return e.api }},
+		{"a Section that takes no file", http.StatusConflict, "FILE_UPLOAD_NOT_ALLOWED",
+			func(t *testing.T, e *authHTTP, d uuid.UUID) *httpAPI {
+				authoringFileExec(t, `UPDATE deliverable SET native_file = false WHERE id = $1`, d)
+				authoringFileExec(t, `UPDATE section SET tiers = '{1}' WHERE deliverable_id = $1`, d)
+				return e.api
+			}},
+		{"a file the Section takes", http.StatusRequestEntityTooLarge, "UPLOAD_TOO_LARGE",
+			func(_ *testing.T, e *authHTTP, _ uuid.UUID) *httpAPI { return e.api }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			deliverable, ids := authoringFileDeliverable(t, e, false, authoringFileTierless)
+			api := tc.arrange(t, e, deliverable)
+			body := authoringUploadBody(ids[0], "bond.pdf", []byte("%PDF"))
+			body["size_bytes"] = tooLarge
+
+			api.keyed(e.preparator, http.MethodPost, e.path("deliverables", deliverable.String(), "file-upload-urls"), body).refused(t, tc.status, tc.code)
 		})
 	}
 }

@@ -89,9 +89,18 @@ func (h *reviewHandlers) outcome(c *gin.Context) {
 	}
 	if req.SectionRecordVersion == nil {
 		bad = append(bad, &errcode.FieldError{Field: "section_record_version", Message: "is required"})
+	} else if *req.SectionRecordVersion < 1 {
+		bad = append(bad, &errcode.FieldError{Field: "section_record_version", Message: "is a positive integer"})
 	}
 	in := svcauth.OutcomeInput{Comments: comments("comments", req.Comments, &bad)}
+	returnsOnApprove := req.Outcome != nil && *req.Outcome == "approve" && len(req.AdditionalReturns) > 0
+	if returnsOnApprove {
+		bad = append(bad, &errcode.FieldError{Field: "additional_returns", Message: "is allowed only with the outcome return"})
+	}
 	for _, r := range req.AdditionalReturns {
+		if returnsOnApprove {
+			break
+		}
 		if r.SectionID == nil || r.ContentVersionID == nil {
 			bad = append(bad, &errcode.FieldError{Field: "additional_returns", Message: "names a section_id and a content_version_id"})
 			continue

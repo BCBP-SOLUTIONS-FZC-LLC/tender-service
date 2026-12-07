@@ -3,7 +3,10 @@ package authoring
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,14 +23,15 @@ import (
 )
 
 const (
-	resultRun     = "automation_run"
-	limiterName   = "generation"
-	entryRunEnded = "AutomationRunEnded"
-	entryRunStart = "AutomationRunStarted"
-	entryOutline  = "OutlineReleased"
-	sourcePerson  = "person"
-	sourceEvent   = "event"
-	sourceJob     = "reconciliation"
+	resultRun         = "automation_run"
+	limiterName       = "generation"
+	renderLimiterName = "render"
+	entryRunEnded     = "AutomationRunEnded"
+	entryRunStart     = "AutomationRunStarted"
+	entryOutline      = "OutlineReleased"
+	sourcePerson      = "person"
+	sourceEvent       = "event"
+	sourceJob         = "reconciliation"
 )
 
 // RunView is a run with the generation subsystem's progress, read for a live started run.
@@ -104,10 +108,14 @@ func (a *Authoring) StartRun(ctx context.Context, id identity.Identity, key *wri
 	if err := a.d.Limiter.Allow(ctx, id.TenantID, id.UserID, limiterName, a.d.GenerationLimit); err != nil {
 		return RunView{}, false, err
 	}
+	recipients := in.Recipients
+	if len(recipients) == 0 {
+		recipients = []authoring.Recipient{{Kind: "user", ID: id.UserID}}
+	}
 	r := authoring.Run{
 		ID: runID, TenantID: id.TenantID, DeliverableID: d.ID, StartedBy: id.UserID,
 		StarterRoles: id.Roles, StarterDepartments: id.Departments, Plan: id.Plan, FeatureFlags: id.FeatureFlags, Residency: id.ResidencyMode,
-		PrincipalID: principal.ID, Recipients: in.Recipients, AutoRelease: in.AutoRelease,
+		PrincipalID: principal.ID, Recipients: recipients, AutoRelease: in.AutoRelease,
 	}
 	var started portauth.RunStarted
 	var callErr error
@@ -203,17 +211,32 @@ func (a *Authoring) startAnswer(ctx context.Context, actor evidence.Actor, trace
 			return res, err
 		}
 		if e, ok := errcode.As(callErr); ok {
-			res.Status, res.Type = e.Code.Status(), resultRefusal+e.Code.Name()
+			res.Status, res.Type = e.Code.Status(), resultRefusal+e.Code.Name()+retrySuffix(e.RetryAfter)
 		}
 	}
 	return res, nil
 }
 
+// retrySeparator ends the code name of a refusal kept as a key's answer, and the seconds of its Retry-After follow.
+const retrySeparator = ":"
+
+func retrySuffix(wait time.Duration) string {
+	if wait <= 0 {
+		return ""
+	}
+	return retrySeparator + strconv.Itoa(int(math.Ceil(wait.Seconds())))
+}
+
 // runAnswer answers a start from its key's result: the run, or the refusal kept as the answer.
 func (a *Authoring) runAnswer(ctx context.Context, id identity.Identity, res idempotency.Result) (RunView, bool, error) {
 	if code, refused := cutRefusal(res.Type); refused {
-		c, _ := errcode.Lookup(code)
-		return RunView{}, false, errcode.New(c, "")
+		name, wait, _ := strings.Cut(code, retrySeparator)
+		c, _ := errcode.Lookup(name)
+		refusal := errcode.New(c, "")
+		if secs, err := strconv.Atoi(wait); err == nil {
+			refusal = refusal.WithRetryAfter(time.Duration(secs) * time.Second)
+		}
+		return RunView{}, false, refusal
 	}
 	r, err := a.d.Store.Run(ctx, id.TenantID, res.ID)
 	if err != nil {
@@ -309,15 +332,29 @@ func (a *Authoring) GenerationProgress(ctx context.Context, id identity.Identity
 	}
 	notFound := errcode.New(errcode.GenerationNotFound, "")
 	var runID *uuid.UUID
-	if r, err := a.d.Store.RunByGeneration(ctx, id.TenantID, generationID); err == nil {
-		if _, err := a.d.Reads.Deliverable(ctx, id.TenantID, tenderID, r.DeliverableID); err != nil {
+	r, err := a.d.Store.RunByGeneration(ctx, id.TenantID, generationID)
+	switch {
+	case err == nil:
+		if _, err := a.d.Reads.Deliverable(ctx, id.TenantID, tenderID, r.DeliverableID); errors.Is(err, authoring.ErrNotFound) {
 			return portauth.RunState{}, nil, notFound
+		} else if err != nil {
+			return portauth.RunState{}, nil, err
 		}
 		runID = &r.ID
-	} else if c, err := a.d.Store.Citation(ctx, id.TenantID, generationID); err != nil {
-		return portauth.RunState{}, nil, notFound
-	} else if _, err := a.d.Reads.Section(ctx, id.TenantID, tenderID, c.SectionID); err != nil {
-		return portauth.RunState{}, nil, notFound
+	case errors.Is(err, authoring.ErrNotFound):
+		c, err := a.d.Store.Citation(ctx, id.TenantID, generationID)
+		if errors.Is(err, authoring.ErrNotFound) {
+			return portauth.RunState{}, nil, notFound
+		} else if err != nil {
+			return portauth.RunState{}, nil, err
+		}
+		if _, err := a.d.Reads.Section(ctx, id.TenantID, tenderID, c.SectionID); errors.Is(err, authoring.ErrNotFound) {
+			return portauth.RunState{}, nil, notFound
+		} else if err != nil {
+			return portauth.RunState{}, nil, err
+		}
+	default:
+		return portauth.RunState{}, nil, err
 	}
 	p, err := a.d.Generation.Run(ctx, id.TenantID, generationID)
 	return p, runID, err

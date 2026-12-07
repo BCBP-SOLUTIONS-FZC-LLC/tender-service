@@ -35,6 +35,8 @@ type profileTarget struct {
 	plan        authoring.ProfilePlan
 	eligibility authoring.Eligibility
 	returns     bool
+	// seen is the record version of each Section the plan was computed from.
+	seen map[uuid.UUID]int64
 }
 
 // MoveProfile moves a Deliverable to a newer profile version and applies the Section moves (§7.3.14).
@@ -76,6 +78,9 @@ func (a *Authoring) MoveProfile(ctx context.Context, id identity.Identity, key *
 	if pt.returns && t.State == lifecycle.StateOnHold {
 		return Forced{}, false, errcode.New(errcode.TenderOnHold, "")
 	}
+	if d.RecordVersion != recordVersion {
+		return Forced{}, false, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", d.RecordVersion)
+	}
 	entryID := a.newID()
 	text, err := write.EntryText(ctx, a.d.Crypto, id, entryID, map[string]string{"reason": reason})
 	if err != nil {
@@ -113,7 +118,7 @@ func (a *Authoring) MoveProfile(ctx context.Context, id identity.Identity, key *
 			}
 			var err error
 			out, err = a.moveProfile(ctx, id, d, recordVersion, version, pt, entryID, text)
-			return idempotency.Result{Status: 200, Type: resultDeliverable, ID: d.ID}, err
+			return idempotency.Result{Status: 200, Type: movedResultType(out.ArtifactVoided), ID: d.ID}, err
 		},
 	})
 	if err != nil {
@@ -148,8 +153,10 @@ func (a *Authoring) profileTarget(ctx context.Context, id identity.Identity, d a
 		return profileTarget{}, err
 	}
 	ids := make([]uuid.UUID, len(sections))
+	pt.seen = make(map[uuid.UUID]int64, len(sections))
 	for i, s := range sections {
 		ids[i] = s.ID
+		pt.seen[s.ID] = s.RecordVersion
 	}
 	drafts, err := a.d.Reads.SectionsWithDraft(ctx, id.TenantID, ids)
 	if err != nil {
@@ -167,6 +174,14 @@ func (a *Authoring) profileTarget(ctx context.Context, id identity.Identity, d a
 	pastReview := d.State == authoring.DeliverableAwaitingApproval || d.State == authoring.DeliverableApproved
 	pt.returns = (pt.plan.Drafting && inReviewOrLater) || (pt.plan.Reviewing && pastReview)
 	return pt, err
+}
+
+// sectionsUnchanged reports whether the locked Sections are those the plan read, each at the record version it read.
+func sectionsUnchanged(locked []authoring.Section, seen map[uuid.UUID]int64) bool {
+	return len(locked) == len(seen) && !slices.ContainsFunc(locked, func(s authoring.Section) bool {
+		v, ok := seen[s.ID]
+		return !ok || v != s.RecordVersion
+	})
 }
 
 // eligibilityIn is the eligibility the version's Deliverable set gives the Deliverable's key.
@@ -200,6 +215,9 @@ func (a *Authoring) moveProfile(ctx context.Context, id identity.Identity, d aut
 	sections, err := a.d.Store.LockSections(ctx, id.TenantID, d.ID)
 	if err != nil {
 		return Forced{}, err
+	}
+	if pt.seen != nil && !sectionsUnchanged(sections, pt.seen) {
+		return Forced{}, errcode.New(errcode.OptimisticLockConflict, "")
 	}
 	moves := pt.plan.Moves
 	maxPos := 0
@@ -238,7 +256,7 @@ func (a *Authoring) moveProfile(ctx context.Context, id identity.Identity, d aut
 			}
 		}
 	}
-	voided, err := a.d.Artifacts.Void(ctx, id.TenantID, d.TenderID, d.ID, authoring.CauseProfileMoved, person(id), id.RequestID)
+	voidedID, err := a.d.Artifacts.Void(ctx, id.TenantID, d.TenderID, d.ID, authoring.CauseProfileMoved, person(id), id.RequestID)
 	if err != nil {
 		return Forced{}, err
 	}
@@ -251,7 +269,7 @@ func (a *Authoring) moveProfile(ctx context.Context, id identity.Identity, d aut
 	}); err != nil {
 		return Forced{}, err
 	}
-	out := Forced{Moved: Moved{Deliverable: locked, ArtifactVoided: voided}, Moves: moves}
+	out := Forced{Moved: Moved{Deliverable: locked, ArtifactVoided: voidedID != uuid.Nil}, Moves: moves}
 	if pt.returns {
 		out.Deliverable, err = a.moveDeliverable(ctx, id, locked, authoring.DeliverableInPreparation, authoring.CauseProfileMoved, sectionIDs(moves))
 	}

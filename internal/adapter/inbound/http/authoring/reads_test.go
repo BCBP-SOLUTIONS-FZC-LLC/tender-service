@@ -57,11 +57,45 @@ func TestReadRouteRefusals(t *testing.T) {
 	))
 }
 
+func TestVersionsRoute_CursorTheRouteNeverIssued_AnswersInvalidCursor(t *testing.T) {
+	versions := "/tenders/{tender_id}/sections/{section_id}/versions"
+	cursor := func(name string, n int) refusal {
+		return refusal{name: name, method: http.MethodGet, path: at(versions, "") + "?cursor=" + web.EncodeOffset(n),
+			status: http.StatusBadRequest, code: "INVALID_CURSOR"}
+	}
+	serveRefusals(t, []refusal{
+		cursor("a cursor of 0", 0),
+		cursor("a cursor of 4294967296", 1<<32),
+		cursor("a cursor of 2147483648", 1<<31),
+	})
+}
+
+func TestSectionsRoute_CursorAboveInt32_AnswersInvalidCursor(t *testing.T) {
+	sections := "/tenders/{tender_id}/deliverables/{deliverable_id}/sections"
+	serveRefusals(t, []refusal{
+		{name: "a cursor of 4294967296", method: http.MethodGet, path: at(sections, "") + "?cursor=" + web.EncodeOffset(1<<32),
+			status: http.StatusBadRequest, code: "INVALID_CURSOR"},
+	})
+}
+
 func TestStepNamesAndEmptyIDLists(t *testing.T) {
 	assert.Equal(t, "", stepName(0), "a tier no step names has no name")
 	assert.Equal(t, []uuid.UUID{}, nonNil(nil), "a list with no ids answers an empty list, not null")
 	id := uuid.New()
 	assert.Equal(t, []uuid.UUID{id}, nonNil([]uuid.UUID{id}))
+}
+
+func TestSectionJSON_NoContentVersion_WritesCurrentVersionNull(t *testing.T) {
+	t.Parallel()
+	out := sectionJSON(svcauth.SectionView{ID: uuid.New()})
+
+	raw, err := json.Marshal(out)
+	require.NoError(t, err)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(raw, &body))
+	value, present := body["current_version"]
+	assert.True(t, present, "the key is written before the first submission")
+	assert.Nil(t, value)
 }
 
 func TestDeliverableRoute_ServedByTheReads_AnswersTheOutcomeOfTheRow(t *testing.T) {

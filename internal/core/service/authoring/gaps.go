@@ -222,6 +222,9 @@ func (a *Authoring) ResolveGap(ctx context.Context, id identity.Identity, key *w
 		if err != nil {
 			return GapView{}, err
 		}
+		if _, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelView, false); err != nil {
+			return GapView{}, err
+		}
 		return a.gapView(ctx, id.TenantID, tenderID, gapID)
 	}
 	t, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, true)

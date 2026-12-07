@@ -172,7 +172,7 @@ type authoringGetDraftWiring struct {
 }
 
 func (w *authoringGetDraftWiring) loadsTender() {
-	w.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), w.tender, access.LevelView, false).Return(lifecycle.Tender{ID: w.tender, State: lifecycle.StateActive}, nil)
+	w.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), w.tender, access.LevelEdit, true).Return(lifecycle.Tender{ID: w.tender, State: lifecycle.StateActive}, nil)
 }
 
 func (w *authoringGetDraftWiring) readsSection() {
@@ -200,14 +200,14 @@ func TestDraftRoute_ServedByTheService_AnswersTheOutcomeOfTheRow(t *testing.T) {
 		{
 			name: "a Tender id that is no Tender answers TENDER_NOT_FOUND and reads nothing else",
 			wire: func(w *authoringGetDraftWiring) {
-				w.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), w.tender, access.LevelView, false).Return(lifecycle.Tender{}, errcode.New(errcode.TenderNotFound, ""))
+				w.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), w.tender, access.LevelEdit, true).Return(lifecycle.Tender{}, errcode.New(errcode.TenderNotFound, ""))
 			},
 			wantStatus: http.StatusNotFound, wantCode: "TENDER_NOT_FOUND",
 		},
 		{
 			name: "an unavailable department catalogue answers DEPARTMENTS_UNAVAILABLE and reads nothing else",
 			wire: func(w *authoringGetDraftWiring) {
-				w.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), w.tender, access.LevelView, false).Return(lifecycle.Tender{}, errcode.New(errcode.DepartmentsUnavailable, ""))
+				w.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), w.tender, access.LevelEdit, true).Return(lifecycle.Tender{}, errcode.New(errcode.DepartmentsUnavailable, ""))
 			},
 			wantStatus: http.StatusServiceUnavailable, wantCode: "DEPARTMENTS_UNAVAILABLE",
 		},
@@ -248,7 +248,7 @@ func TestDraftRoute_ServedByTheService_AnswersTheOutcomeOfTheRow(t *testing.T) {
 		{
 			name: "a failed Tender read answers INTERNAL_ERROR",
 			wire: func(w *authoringGetDraftWiring) {
-				w.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), w.tender, access.LevelView, false).Return(lifecycle.Tender{}, storeDown)
+				w.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), w.tender, access.LevelEdit, true).Return(lifecycle.Tender{}, storeDown)
 			},
 			wantStatus: http.StatusInternalServerError, wantCode: "INTERNAL_ERROR",
 		},
@@ -308,6 +308,7 @@ func TestDraftRoute_ServedByTheService_AnswersTheOutcomeOfTheRow(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, path, nil)
 			req.Header.Set("x-tenant-id", w.callerTenant.String())
 			req.Header.Set("x-user-id", uuid.NewString())
+			req.Header.Set("x-tenant-roles", identity.RoleTenderAdmin)
 			rec := httptest.NewRecorder()
 
 			router.ServeHTTP(rec, req)

@@ -24,6 +24,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
@@ -413,6 +414,91 @@ func TestProfileMoveRoute_Refused_AnswersTheProblemAndChangesNothing(t *testing.
 			assert.Equal(t, before, authoringProfileSnapshot(t, e), "no key is claimed and nothing is written")
 		})
 	}
+}
+
+func TestProfileMoveRoute_StaleRecordVersion_AnswersConflictBeforeTheEngineMoves(t *testing.T) {
+	cases := []struct {
+		name    string
+		version func(current int64) int64
+	}{
+		{"zero", func(int64) int64 { return 0 }},
+		{"a stale non-zero version", func(current int64) int64 { return current + 7 }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := authoringProfileReviewed(t)
+			steps := &authoringProfileSteps{StepActions: e.engine}
+			current := e.recordVersion(t)
+			before := authoringProfileSnapshot(t, e)
+			api := authoringProfileAPI(t, e, func(d *svcauth.Deps) { d.Steps = steps })
+
+			resp := api.keyed(e.id, http.MethodPut, authoringProfilePath(e.tender, e.deliverable), authoringProfileBody("v8", tc.version(current)))
+
+			resp.refused(t, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT")
+			assert.Contains(t, string(resp.Body), `"current_record_version":`+fmt.Sprint(current), "the problem names the current version")
+			forces, _ := steps.counts()
+			assert.Zero(t, forces, "a refused request never moves the workflow")
+			assert.Equal(t, before, authoringProfileSnapshot(t, e), "no key is claimed and nothing is written")
+		})
+	}
+}
+
+// authoringProfileStore runs beforeLockSections just before the Sections of the Deliverable are locked.
+type authoringProfileStore struct {
+	portauth.Store
+	beforeLockSections func()
+}
+
+func (s authoringProfileStore) LockSections(ctx context.Context, tenantID, deliverableID uuid.UUID) ([]authoring.Section, error) {
+	s.beforeLockSections()
+	return s.Store.LockSections(ctx, tenantID, deliverableID)
+}
+
+func TestProfileMoveRoute_SectionChangesAfterThePlanWasRead_AnswersConflictAndChangesNothing(t *testing.T) {
+	e := newReviewEnv(t)
+	e.pin(profileOf(t, "v8", func(s string) string { return strings.Replace(s, methodEntry, riskEntry, 1) }))
+	method := e.section(t, "method")
+	changed := 0
+	api := authoringProfileAPI(t, e, func(d *svcauth.Deps) {
+		d.Store = authoringProfileStore{Store: d.Store, beforeLockSections: func() {
+			changed++
+			authoringForceExec(t, `UPDATE section SET title = title || ' edited' WHERE id = $1`, method)
+		}}
+	})
+	before := authoringProfileSnapshot(t, e)
+
+	api.keyed(e.id, http.MethodPut, authoringProfilePath(e.tender, e.deliverable), authoringProfileBody("v8", e.recordVersion(t))).
+		refused(t, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT")
+
+	assert.Equal(t, 1, changed, "another writer changed a Section between the plan and the lock")
+	assert.Equal(t, before.state, authoringProfileSnapshot(t, e).state)
+	assert.Equal(t, "v7", authoringProfileSnapshot(t, e).version, "the move is not applied on a stale plan")
+	assert.Equal(t, 1, authoringProfileScalar[int](t, `SELECT count(*) FROM section WHERE id = $1 AND state <> 'abandoned'`, method),
+		"the Section the plan would have abandoned is left as the other writer changed it")
+	assert.NotContains(t, entryTypes(t, e.tender), "DeliverableProfileMoved")
+}
+
+func TestProfileMoveRoute_ReplayOfAMoveThatVoidedAnArtifact_AnswersArtifactVoided(t *testing.T) {
+	e, d := awaitingApproval(t)
+	require.NoError(t, e.deps.Tx.RunInTx(e.ctx, func(ctx context.Context) error {
+		_, err := e.svc.Approved(ctx, e.approver, d)
+		return err
+	}))
+	require.Positive(t, authoringProfileScalar[int](t, `SELECT count(*) FROM artifact WHERE deliverable_id = $1 AND state = 'rendered'`, e.deliverable))
+	e.pin(profileOf(t, "v8", func(s string) string {
+		return strings.Replace(s, scopeEntry, strings.Replace(scopeEntry, `["prepare","review"]`, `[]`, 1), 1)
+	}))
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	api := authoringProfileAPI(t, e, nil)
+	key := uuid.NewString()
+	path := authoringProfilePath(e.tender, e.deliverable)
+	body := authoringProfileBody("v8", e.recordVersion(t))
+
+	first, _ := api.do(e.id, http.MethodPut, path, body, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)["deliverable"].(map[string]any)
+	again, _ := api.do(e.id, http.MethodPut, path, body, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)["deliverable"].(map[string]any)
+
+	assert.Equal(t, true, first["artifact_voided"])
+	assert.Equal(t, true, again["artifact_voided"], "a client that lost the first answer still learns the artifact was voided")
 }
 
 func TestProfileMoveRoute_LongestReasonAndVersion_AreAccepted(t *testing.T) {

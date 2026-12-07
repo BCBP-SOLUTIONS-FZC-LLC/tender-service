@@ -53,6 +53,7 @@ type Documents struct {
 	limiter  *ratelimit.Limiter
 	limit    ratelimit.Limit
 	triggers portlc.StageTriggers
+	log      port.Logger
 	now      func() time.Time
 	newID    func() uuid.UUID
 }
@@ -66,6 +67,12 @@ func New(cfg Config, tenders portlc.TenderAccess, store portdoc.Store, objects p
 
 func (s *Documents) WithKeys(k port.KeyService) *Documents {
 	s.keys = k
+	return s
+}
+
+// WithLogger names the log that records a version whose object is gone (§7.2.4 step 4).
+func (s *Documents) WithLogger(l port.Logger) *Documents {
+	s.log = l
 	return s
 }
 
@@ -430,8 +437,16 @@ func (s *Documents) Versions(ctx context.Context, id identity.Identity, tenderID
 	if err != nil {
 		return Page{}, err
 	}
-	if len(rows) == 0 && after == nil {
-		return Page{}, errcode.New(errcode.DocumentNotFound, "")
+	if len(rows) == 0 {
+		if after != nil {
+			if rows, err = s.store.Versions(ctx, id.TenantID, tenderID, documentID, nil, 1); err != nil {
+				return Page{}, err
+			}
+		}
+		if len(rows) == 0 {
+			return Page{}, errcode.New(errcode.DocumentNotFound, "")
+		}
+		return Page{}, nil
 	}
 	page := Page{Items: rows}
 	if len(rows) > limit {
@@ -464,7 +479,7 @@ func (s *Documents) Content(ctx context.Context, id identity.Identity, tenderID,
 			staged = *v.DuplicateOfID
 		}
 		body, err := s.objects.Get(ctx, documents.StagingKey(id.TenantID, staged), "")
-		return v, body, err
+		return v, body, objectGone(s.log, v, err)
 	}
 	keyRow := v.ID
 	if v.DuplicateOfID != nil {
@@ -474,11 +489,29 @@ func (s *Documents) Content(ctx context.Context, id identity.Identity, tenderID,
 	if err != nil {
 		return v, nil, err
 	}
+	if err := envelope.CheckKey(key); err != nil {
+		return v, nil, errcode.Wrap(errcode.EncryptionUnavailable, "", err)
+	}
 	object, err := s.objects.Get(ctx, v.ObjectKey, deref(v.ObjectVersionID))
 	if err != nil {
-		return v, nil, err
+		return v, nil, objectGone(s.log, v, err)
 	}
 	return v, decrypted{Reader: envelope.NewDecryptReader(key, object), Closer: object}, nil
+}
+
+// objectGone answers a version whose object is no longer in the bucket as a version that is not found, and logs it.
+func objectGone(log port.Logger, v documents.Version, err error) error {
+	if !errors.Is(err, port.ErrObjectMissing) {
+		return err
+	}
+	if log != nil {
+		fields := map[string]any{"document_id": v.DocumentID.String(), "version_id": v.ID.String()}
+		if v.TenderID != nil {
+			fields["tender_id"] = v.TenderID.String()
+		}
+		log.Error("document version object is missing", fields)
+	}
+	return errcode.New(errcode.DocumentVersionNotFound, "")
 }
 
 type decrypted struct {

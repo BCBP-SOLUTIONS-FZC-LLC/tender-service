@@ -609,6 +609,12 @@ SELECT EXISTS (SELECT 1 FROM vendor_copy WHERE tenant_id = sqlc.arg(tenant_id) A
 -- name: PackageOfTender :one
 SELECT EXISTS (SELECT 1 FROM package WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(package_id))::boolean AS present;
 
+-- name: StageOfTender :one
+SELECT EXISTS (SELECT 1 FROM stage WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(stage_id))::boolean AS present;
+
+-- name: DocumentVersionOfTender :one
+SELECT EXISTS (SELECT 1 FROM document_version WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(version_id))::boolean AS present;
+
 -- name: ListUnresolvedClarificationItems :many
 -- Obligations still open at submission, leaving out items of an abandoned procurement Package.
 SELECT c.id, c.round, c.state, c.package_id, c.vendor_id, c.from_counterparty
@@ -650,6 +656,13 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(run_id);
 -- name: GetLiveRunOfDeliverable :one
 SELECT * FROM automation_run
 WHERE tenant_id = sqlc.arg(tenant_id) AND deliverable_id = sqlc.arg(deliverable_id) AND ended_at IS NULL;
+
+-- name: GetLiveArtifactOfDeliverable :one
+-- The newest artifact that is not voided: the rendered one awaiting approval, or the one sealed or left unattached.
+SELECT id, state, rendered_hash, created_at FROM artifact
+WHERE tenant_id = sqlc.arg(tenant_id) AND deliverable_id = sqlc.arg(deliverable_id) AND state <> 'voided'
+ORDER BY id DESC
+LIMIT 1;
 
 -- name: GetAutomationRunByGeneration :one
 SELECT * FROM automation_run

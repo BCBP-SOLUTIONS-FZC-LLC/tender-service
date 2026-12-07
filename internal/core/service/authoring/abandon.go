@@ -49,6 +49,8 @@ func (a *Authoring) Abandon(ctx context.Context, id identity.Identity, key *writ
 		return Forced{}, false, errcode.New(errcode.DeliverableBelongsToPackage, "")
 	case d.State == authoring.DeliverableAbandoned:
 		return Forced{}, false, errcode.New(errcode.DeliverableAbandoned, "")
+	case d.RecordVersion != recordVersion:
+		return Forced{}, false, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", d.RecordVersion)
 	}
 	target, view, err := a.forwardPlan(ctx, id, d)
 	if err != nil {
@@ -60,10 +62,11 @@ func (a *Authoring) Abandon(ctx context.Context, id identity.Identity, key *writ
 		return Forced{}, false, err
 	}
 	var out Forced
-	_, replayed, err := a.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
+	var artifactID uuid.UUID
+	res, replayed, err := a.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease: a.d.Lease,
-		Call: func(ctx context.Context, repeat bool) error {
-			if target == "" || repeat {
+		Call: func(ctx context.Context, _ bool) error {
+			if target == "" {
 				return nil
 			}
 			if err := a.d.Steps.ForceForward(ctx, id, view, target, "force-forward-"+view.ID.String()+"-"+key.Value); err != nil {
@@ -73,15 +76,15 @@ func (a *Authoring) Abandon(ctx context.Context, id identity.Identity, key *writ
 		},
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
 			var err error
-			out, err = a.abandon(ctx, id, d, recordVersion, entryID, text)
-			return idempotency.Result{Status: 200, Type: resultDeliverable, ID: d.ID}, err
+			out, artifactID, err = a.abandon(ctx, id, d, recordVersion, entryID, text)
+			return idempotency.Result{Status: 200, Type: resultDeliverable, ID: d.ID, ArtifactID: artifactID}, err
 		},
 	})
 	if err != nil || !replayed {
 		return out, replayed, err
 	}
 	d, err = a.deliverable(ctx, id.TenantID, tenderID, d.ID)
-	return Forced{Moved: Moved{Deliverable: d}}, true, err
+	return Forced{Moved: Moved{Deliverable: d, ArtifactVoided: res.ArtifactID != uuid.Nil}}, true, err
 }
 
 // forwardPlan finds whether a node of the Deliverable is live and, when one is, the node to force the workflow to.
@@ -112,34 +115,35 @@ func (a *Authoring) forwardPlan(ctx context.Context, id identity.Identity, d aut
 	return target, view, nil
 }
 
-func (a *Authoring) abandon(ctx context.Context, id identity.Identity, d authoring.Deliverable, recordVersion int64, entryID uuid.UUID, text *evidence.Text) (Forced, error) {
+func (a *Authoring) abandon(ctx context.Context, id identity.Identity, d authoring.Deliverable, recordVersion int64, entryID uuid.UUID, text *evidence.Text) (Forced, uuid.UUID, error) {
 	if _, err := a.d.Tenders.Lock(ctx, id.TenantID, d.TenderID); err != nil {
-		return Forced{}, err
+		return Forced{}, uuid.Nil, err
 	}
 	locked, err := a.d.Store.LockDeliverable(ctx, id.TenantID, d.TenderID, d.ID)
 	if err != nil {
-		return Forced{}, err
+		return Forced{}, uuid.Nil, err
 	}
 	if locked.RecordVersion != recordVersion {
-		return Forced{}, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", locked.RecordVersion)
+		return Forced{}, uuid.Nil, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", locked.RecordVersion)
 	}
 	if locked.State == authoring.DeliverableAbandoned {
-		return Forced{}, errcode.New(errcode.DeliverableAbandoned, "")
+		return Forced{}, uuid.Nil, errcode.New(errcode.DeliverableAbandoned, "")
 	}
 	after, moved, err := abandonRows(ctx, a.d.Store, locked)
 	if errors.Is(err, authoring.ErrNotFound) {
-		return Forced{}, errcode.New(errcode.OptimisticLockConflict, "")
+		return Forced{}, uuid.Nil, errcode.New(errcode.OptimisticLockConflict, "")
 	}
 	if err != nil {
-		return Forced{}, err
+		return Forced{}, uuid.Nil, err
 	}
 	if err := a.cancelStartingRuns(ctx, id, locked); err != nil {
-		return Forced{}, err
+		return Forced{}, uuid.Nil, err
 	}
-	voided, err := a.d.Artifacts.Void(ctx, id.TenantID, d.TenderID, d.ID, authoring.CauseAbandoned, person(id), id.RequestID)
+	artifactID, err := a.d.Artifacts.Void(ctx, id.TenantID, d.TenderID, d.ID, authoring.CauseAbandoned, person(id), id.RequestID)
 	if err != nil {
-		return Forced{}, err
+		return Forced{}, uuid.Nil, err
 	}
+	voided := artifactID != uuid.Nil
 	from := locked.State
 	e, err := a.d.Evidence.Append(ctx, evidence.Draft{
 		ID: entryID, TenantID: id.TenantID, ChainKey: d.TenderID, OccurredAt: a.now(), EntryType: authoring.EntryDeliverableMoved,
@@ -147,22 +151,22 @@ func (a *Authoring) abandon(ctx context.Context, id identity.Identity, d authori
 		Payload: authoring.MovedFacts(after, &from, authoring.CauseAbandoned, moved, &text.SHA256),
 	})
 	if err != nil {
-		return Forced{}, err
+		return Forced{}, uuid.Nil, err
 	}
 	if err := a.enqueue(ctx, id.TenantID, d.TenderID, authoring.EventDeliverableChanged, authoring.ChangedEvent(after, e.Seq, a.now())); err != nil {
-		return Forced{}, err
+		return Forced{}, uuid.Nil, err
 	}
 	if err := a.enqueue(ctx, id.TenantID, d.TenderID, authoring.EventDeliverableAbandoned, map[string]any{
 		"tender_id": d.TenderID, "deliverable_id": d.ID, "stage_id": d.StageID, "owning_department_id": d.OwningDepartmentID,
 		"abandoned_by": id.UserID, "section_count": len(moved), "artifact_voided": voided, "reason_hash": text.SHA256, "cause": "by_user",
 		"occurred_at": a.at(), "chain_seq": e.Seq,
 	}); err != nil {
-		return Forced{}, err
+		return Forced{}, uuid.Nil, err
 	}
 	payload, err := a.d.Tenders.DepartmentsChanged(ctx, id.TenantID, d.TenderID, e.Seq)
 	if err != nil {
-		return Forced{}, err
+		return Forced{}, uuid.Nil, err
 	}
 	err = a.enqueue(ctx, id.TenantID, d.TenderID, lifecycle.EventDepartmentsChanged, payload)
-	return Forced{Moved: Moved{Deliverable: after, ArtifactVoided: voided}}, err
+	return Forced{Moved: Moved{Deliverable: after, ArtifactVoided: voided}}, artifactID, err
 }

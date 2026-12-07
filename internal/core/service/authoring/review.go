@@ -23,9 +23,11 @@ import (
 
 const (
 	resultDeliverable = "deliverable"
-	resultOutcome     = "review_outcome"
-	resultRefusal     = "refused:"
-	tableComment      = "comment"
+	// resultDeliverableVoided is the type of a stored move that voided the Deliverable's rendered artifact.
+	resultDeliverableVoided = resultDeliverable + ":artifact_voided"
+	resultOutcome           = "review_outcome"
+	resultRefusal           = "refused:"
+	tableComment            = "comment"
 
 	OpStepCompletionUnapplied = "step_completion_unapplied"
 	OpStepDeferralUnapplied   = "step_deferral_unapplied"
@@ -91,12 +93,9 @@ func (a *Authoring) completeStep(ctx context.Context, id identity.Identity, step
 	return nil
 }
 
-// unapplied records that the engine moved a step whose transaction then failed, and answers INTERNAL_ERROR. The
-// retry with the same key repairs it (§7.3.1 rule 11).
+// unapplied records that the engine moved a step whose transaction then failed, whatever the failure, and answers
+// INTERNAL_ERROR. The retry with the same key repairs it (§7.3.1 rule 11).
 func (a *Authoring) unapplied(ctx context.Context, id identity.Identity, op string, d authoring.Deliverable, step portlc.Step, cause error) error {
-	if _, ok := errcode.As(cause); ok {
-		return cause
-	}
 	tenderID, deliverableID := d.TenderID, d.ID
 	_ = a.d.Tx.RunInTx(ctx, func(ctx context.Context) error {
 		return a.d.Failures.Record(ctx, portlc.TerminalFailure{
@@ -195,6 +194,9 @@ func (a *Authoring) SubmitForReview(ctx context.Context, id identity.Identity, k
 	if err != nil {
 		return Moved{}, false, err
 	}
+	if id.LevelIn(d.OwningDepartmentID) < identity.LevelPreparator {
+		return Moved{}, false, errcode.New(errcode.RoleInsufficient, "")
+	}
 	steps, err := a.steps(ctx, id, d)
 	if err != nil {
 		return Moved{}, false, err
@@ -219,10 +221,13 @@ func (a *Authoring) SubmitForReview(ctx context.Context, id identity.Identity, k
 	if len(unsubmitted) > 0 {
 		return Moved{}, false, errcode.New(errcode.MandatorySectionsNotSubmitted, "").With("section_ids", unsubmitted)
 	}
+	if d.RecordVersion != recordVersion {
+		return Moved{}, false, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", d.RecordVersion)
+	}
 	target := ReviewTarget(d)
 	var rendered *portauth.Rendered
 	if target == authoring.DeliverableAwaitingApproval {
-		if rendered, err = a.render(ctx, id.TenantID, d); err != nil {
+		if rendered, err = a.render(ctx, id, d); err != nil {
 			return Moved{}, false, err
 		}
 	}
@@ -264,12 +269,16 @@ func replayedMove(d authoring.Deliverable, res idempotency.Result) Moved {
 	return m
 }
 
-func (a *Authoring) render(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable) (*portauth.Rendered, error) {
-	src, err := a.renderSource(ctx, tenantID, d)
+// render counts the render limiter of §14.5 and renders the Deliverable's artifact.
+func (a *Authoring) render(ctx context.Context, id identity.Identity, d authoring.Deliverable) (*portauth.Rendered, error) {
+	if err := a.d.Limiter.Allow(ctx, id.TenantID, id.UserID, renderLimiterName, a.d.RenderLimit); err != nil {
+		return nil, err
+	}
+	src, err := a.renderSource(ctx, id.TenantID, d)
 	if err != nil {
 		return nil, err
 	}
-	r, err := a.d.Artifacts.Render(ctx, tenantID, d.ID, src)
+	r, err := a.d.Artifacts.Render(ctx, id.TenantID, d.ID, src)
 	return &r, err
 }
 

@@ -24,6 +24,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
@@ -536,4 +537,98 @@ func TestAbandonRoute_TwoRequestsOnTheSameVersion_OneAbandonsAndTheOtherIsRefuse
 	assert.Equal(t, won.JSON(t)["record_version"], lost.JSON(t)["current_record_version"], "the loser is told the version the winner left")
 	assert.Equal(t, "abandoned", authoringAbandonState(t, e))
 	assert.Equal(t, movesBefore+1, authoringAbandonEntries(t, e, "DeliverableMoved"), "one abandon is recorded")
+}
+
+// authoringAbandonSteps counts the force-forwards an abandon sends to the engine.
+type authoringAbandonSteps struct {
+	portlc.StepActions
+	forwards atomic.Int32
+}
+
+func (s *authoringAbandonSteps) ForceForward(ctx context.Context, id identity.Identity, view portlc.InstanceView, node, key string) error {
+	s.forwards.Add(1)
+	return s.StepActions.ForceForward(ctx, id, view, node, key)
+}
+
+func authoringAbandonApproved(t *testing.T) *reviewEnv {
+	t.Helper()
+	e, d := awaitingApproval(t)
+	require.NoError(t, e.deps.Tx.RunInTx(e.ctx, func(ctx context.Context) error {
+		_, err := e.svc.Approved(ctx, e.approver, d)
+		return err
+	}))
+	e.engine.steps = nil
+	return e
+}
+
+func TestAbandonRoute_ReplayOfAnAbandonThatVoidedAnArtifact_ReportsTheArtifactAsVoided(t *testing.T) {
+	e := authoringAbandonApproved(t)
+	api := authoringAbandonAPI(t, e, nil)
+	path, body := authoringAbandonPath(e.tender, e.deliverable), authoringAbandonBody(authoringAbandonRV(t, e))
+
+	first := api.do(e.id, http.MethodPost, path, body, "Idempotency-Key", "voided-replay").ok(t, http.StatusOK).JSON(t)
+	again := api.do(e.id, http.MethodPost, path, body, "Idempotency-Key", "voided-replay").ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, true, first["artifact_voided"])
+	assert.Equal(t, true, again["artifact_voided"], "the replay answers the first result")
+}
+
+func TestAbandonRoute_KeyCompletedByAnotherRequestBeforeTheClaim_ReportsTheArtifactAsVoided(t *testing.T) {
+	e := authoringAbandonApproved(t)
+	path, body := authoringAbandonPath(e.tender, e.deliverable), authoringAbandonBody(authoringAbandonRV(t, e))
+	var api *httpAPI
+	var inner *apiResponse
+	hooks := 0
+	api = authoringAbandonAPI(t, e, func(d *svcauth.Deps) {
+		d.Store = authoringAbandonStore{Store: d.Store, beforeStageWorkflow: func() error {
+			hooks++
+			if hooks == 1 {
+				inner = api.do(e.id, http.MethodPost, path, body, "Idempotency-Key", "voided-race")
+			}
+			return nil
+		}}
+	})
+
+	got := api.do(e.id, http.MethodPost, path, body, "Idempotency-Key", "voided-race").ok(t, http.StatusOK).JSON(t)
+
+	require.Equal(t, 2, hooks, "the second request ran its whole abandon between the first one's checks and its claim")
+	inner.ok(t, http.StatusOK)
+	assert.Equal(t, true, got["artifact_voided"], "the loser answers the result the winner stored")
+}
+
+func TestAbandonRoute_StaleRecordVersion_AnswersTheConflictBeforeTheKeyIsClaimedOrTheEngineMoved(t *testing.T) {
+	e := newReviewEnv(t)
+	e.withCatalog(t, "Eng/Prep", "Eng/Review", "Ops/Next")
+	e.prepared(t)
+	e.engine.afterForce = []portlc.Step{e.step("Ops/Next", e.reviewer.UserID)}
+	steps := &authoringAbandonSteps{StepActions: e.engine}
+	api := authoringAbandonAPI(t, e, func(d *svcauth.Deps) { d.Steps = steps })
+	rv := authoringAbandonRV(t, e)
+
+	resp := api.do(e.id, http.MethodPost, authoringAbandonPath(e.tender, e.deliverable), authoringAbandonBody(rv-1), "Idempotency-Key", "stale-version")
+
+	resp.refused(t, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT")
+	assert.EqualValues(t, rv, resp.JSON(t)["current_record_version"])
+	assert.Zero(t, steps.forwards.Load(), "the workflow is not moved for a request that cannot abandon")
+	assert.Zero(t, authoringAbandonCount(t, `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = 'stale-version'`, e.id.TenantID))
+	assert.Equal(t, "in_review", authoringAbandonState(t, e))
+}
+
+func TestAbandon_TakeoverOfAKeyWhileANodeOfTheDeliverableIsStillLive_ForcesTheWorkflowForward(t *testing.T) {
+	e := newReviewEnv(t)
+	e.withCatalog(t, "Eng/Prep", "Eng/Review", "Ops/Next")
+	e.prepared(t)
+	e.engine.afterForce = []portlc.Step{e.step("Ops/Next", e.reviewer.UserID)}
+	steps := &authoringAbandonSteps{StepActions: e.engine}
+	d := e.deps
+	d.Steps = steps
+	svc := svcauth.New(d)
+	authoringAbandonExec(t, `INSERT INTO idempotency_key (tenant_id, idempotency_key, fingerprint, lease_until, expires_at)
+		VALUES ($1, 'takeover-abandon', 'a', to_timestamp(0), now() + interval '1 day')`, e.id.TenantID)
+
+	got, _, err := svc.Abandon(e.ctx, e.id, &write.Key{Value: "takeover-abandon", Fingerprint: "a"}, e.tender, e.deliverable, "Not needed.", e.recordVersion(t))
+
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, steps.forwards.Load(), "the first holder may have died before the engine call, so the takeover sends it")
+	assert.Equal(t, authoring.DeliverableAbandoned, got.State)
 }

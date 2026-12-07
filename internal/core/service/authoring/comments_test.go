@@ -121,6 +121,25 @@ func TestSetResolved_FlagAlreadyHeld_AnswersCommentStateConflictAndWritesNothing
 	}
 }
 
+func TestSetResolved_CallerNeitherAuthorNorStepHolderOnAComment_AnswersRoleInsufficientBeforeTheStateConflict(t *testing.T) {
+	t.Parallel()
+	resolvedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	e := newAuthoringCommentEnv(t)
+	e.comment.AuthorID = uuid.New()
+	e.comment.ResolvedAt = &resolvedAt
+	e.loadsTender()
+	e.readsTarget()
+	e.readsComment()
+	e.decrypts([]byte(`{"body":"b"}`), nil)
+	e.reads.EXPECT().StageInstance(gomock.Any(), e.tenant, e.deliverable.StageID).Return(nil, nil)
+
+	_, err := e.setResolved(true)
+
+	got, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.RoleInsufficient, got.Code, "the comment already holds the flag, yet the role check answers first")
+}
+
 func TestSetResolved_SectionNotInTheTender_AnswersSectionNotFoundAndReadsNoComment(t *testing.T) {
 	t.Parallel()
 	e := newAuthoringCommentEnv(t)

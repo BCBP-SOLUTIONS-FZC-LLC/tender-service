@@ -22,9 +22,17 @@ const (
 
 var ErrTampered = errors.New("envelope: authentication failed")
 
-func newGCM(key []byte) (cipher.AEAD, error) {
+// CheckKey reports whether key can seal and open parts, so a wrong-length key is refused before any byte is sent.
+func CheckKey(key []byte) error {
 	if len(key) != keySize {
-		return nil, fmt.Errorf("envelope: key is %d bytes, want %d", len(key), keySize)
+		return fmt.Errorf("envelope: key is %d bytes, want %d", len(key), keySize)
+	}
+	return nil
+}
+
+func newGCM(key []byte) (cipher.AEAD, error) {
+	if err := CheckKey(key); err != nil {
+		return nil, err
 	}
 	block, err := aes.NewCipher(key)
 	if err != nil {

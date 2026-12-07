@@ -51,6 +51,10 @@ func TestClarificationQuestionIssueResponseAndFollowUp(t *testing.T) {
 		Roles: []string{identity.RoleTenderAdmin}}
 	_, err = e.svc.CreateClarification(e.ctx, stranger, &write.Key{Value: "x3", Fingerprint: "x3"}, e.tender,
 		svcauth.NewClarification{Question: "Q?", DepartmentID: &elsewhere})
+	assert.Equal(t, "ROLE_INSUFFICIENT", codeName(t, err), "a caller who holds a level in no working department raises no question (§7.3.21 step 1)")
+	member := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{engDept: identity.LevelPreparator, elsewhere: identity.LevelPreparator}}
+	_, err = e.svc.CreateClarification(e.ctx, member, &write.Key{Value: "x3b", Fingerprint: "x3b"}, e.tender,
+		svcauth.NewClarification{Question: "Q?", DepartmentID: &elsewhere})
 	assert.Equal(t, "DEPARTMENT_NOT_WORKING", codeName(t, err), "the raising department works on the Tender (§7.3.21 step 1)")
 	_, err = e.svc.CreateClarification(e.ctx, e.preparator, &write.Key{Value: "x4", Fingerprint: "x4"}, e.tender,
 		svcauth.NewClarification{Question: "Q?", DepartmentID: &engDept, VendorID: &elsewhere})
@@ -563,12 +567,35 @@ func TestListClarificationsRoute_CallerStanding_DecidesWhetherConfidentialItemsA
 			assert.Equal(t, want, authoringListIDs(t, got))
 			got.lastPage(t)
 			for _, it := range got.Items(t) {
-				assert.Equal(t, []any{}, it["chain"], "a list item carries an empty chain array, never null")
+				assert.NotContains(t, it, "chain", "a list item carries the item fields; the chain is on the single-item read")
 				assert.NotEmpty(t, it["question"])
 			}
 			assert.Equal(t, tc.confidential, strings.Contains(string(got.Body), "Confidential question?"))
 		})
 	}
+}
+
+func TestClarificationRoutes_ItemWithFollowUps_ChainIsOnTheSingleItemReadOnly(t *testing.T) {
+	e := newAuthHTTP(t)
+	root := authoringFollowUpResponded(t, e, nil)
+	followed := e.api.keyed(e.id, http.MethodPost, e.path("clarifications", root["id"].(string), "follow-up"), authoringFollowUpBody(root, nil)).
+		ok(t, http.StatusCreated).JSON(t)
+	next := followed["follow_up"].(map[string]any)
+	created := authoringItemReadRaise(t, e, nil)
+	edited := e.api.do(e.preparator, http.MethodPatch, e.path("clarifications", created["id"].(string)),
+		map[string]any{"record_version": created["record_version"], "question": "Edited?"}).ok(t, http.StatusOK).JSON(t)
+
+	listed := e.api.do(e.id, http.MethodGet, e.path("clarifications"), nil).ok(t, http.StatusOK).Items(t)
+	detail := e.api.do(e.id, http.MethodGet, e.path("clarifications", next["id"].(string)), nil).ok(t, http.StatusOK).JSON(t)
+
+	require.Len(t, listed, 3)
+	for _, it := range listed {
+		assert.NotContains(t, it, "chain")
+	}
+	for name, body := range map[string]map[string]any{"created": created, "edited": edited, "previous": followed["previous"].(map[string]any), "follow_up": next} {
+		assert.NotContains(t, body, "chain", name)
+	}
+	assert.Len(t, detail["chain"], 2, "the detail lists the parent and the item")
 }
 
 func TestListClarificationsRoute_Paging_CursorIsTheIDOfTheLastItemReturned(t *testing.T) {
@@ -733,14 +760,14 @@ func TestListClarificationsRoute_ItemsOnAPage_EachCarriesItsOwnDecryptedText(t *
 	}
 }
 
-func TestListClarificationsRoute_RoundAboveInt32_FiltersOnTheNarrowedRound(t *testing.T) {
+func TestListClarificationsRoute_RoundAboveInt32_Returns400NamingRound(t *testing.T) {
 	e := newAuthHTTP(t)
-	one := authoringListRaise(t, e, "Round one?", nil)["id"].(string)
-	authoringListRaise(t, e, "Round two?", map[string]any{"round": 2})
+	authoringListRaise(t, e, "Round one?", nil)
 
-	got := e.api.do(e.id, http.MethodGet, e.path("clarifications")+"?round=4294967297", nil).ok(t, http.StatusOK)
+	resp := e.api.do(e.id, http.MethodGet, e.path("clarifications")+"?round=4294967297", nil)
 
-	assert.Equal(t, []string{one}, authoringListIDs(t, got), "4294967297 narrows to 1")
+	resp.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	assert.Contains(t, string(resp.Body), `"field":"round"`)
 }
 
 func TestClarificationRefusals(t *testing.T) {
@@ -1472,7 +1499,6 @@ func TestIssueClarificationRoute_ClosedTender_Returns409(t *testing.T) {
 		caller func(e *authHTTP) identity.Identity
 	}{
 		{"a Tender Admin", func(e *authHTTP) identity.Identity { return e.id }},
-		{"a caller without the Tender/BD role", func(e *authHTTP) identity.Identity { return e.preparator }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2895,6 +2921,341 @@ func TestFollowUpClarificationRoute_CounterpartyItem_Returns409(t *testing.T) {
 	}
 }
 
+func TestFollowUpClarificationRoute_ConfidentialOmitted_FollowsTheEarlierItem(t *testing.T) {
+	cases := []struct {
+		name     string
+		earlier  bool
+		extra    map[string]any
+		wantFlag bool
+	}{
+		{"a confidential item with the flag omitted", true, nil, true},
+		{"a confidential item with the flag false", true, map[string]any{"confidential": false}, false},
+		{"an item that is not confidential with the flag omitted", false, nil, false},
+		{"an item that is not confidential with the flag true", false, map[string]any{"confidential": true}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			item := authoringFollowUpResponded(t, e, map[string]any{"confidential": tc.earlier})
+
+			got := e.api.keyed(e.id, http.MethodPost, e.path("clarifications", item["id"].(string), "follow-up"), authoringFollowUpBody(item, tc.extra)).
+				ok(t, http.StatusCreated).JSON(t)
+
+			assert.Equal(t, tc.wantFlag, got["follow_up"].(map[string]any)["confidential"])
+		})
+	}
+}
+
+func TestClarificationRoutes_HighestRoundIsTheMaximum_DefaultRoundIsRefusedNamingRound(t *testing.T) {
+	const maxRound = 2147483647
+	e := newAuthHTTP(t)
+	item := authoringFollowUpResponded(t, e, map[string]any{"round": maxRound})
+	before := authoringFollowUpStateOf(t, e, item["id"].(string))
+
+	created := e.api.keyed(e.preparator, http.MethodPost, e.path("clarifications"),
+		map[string]any{"kind": "company_question", "question": "One more?", "raised_by_department_id": engDept})
+	followed := e.api.keyed(e.id, http.MethodPost, e.path("clarifications", item["id"].(string), "follow-up"), authoringFollowUpBody(item, nil))
+
+	created.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	assert.Contains(t, string(created.Body), `"field":"round"`)
+	followed.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	assert.Contains(t, string(followed.Body), `"field":"round"`)
+	assert.Equal(t, before, authoringFollowUpStateOf(t, e, item["id"].(string)), "a refused follow-up moves nothing and inserts nothing")
+}
+
+// authoringClosedStranger is a Tenant Admin, who has standing on any Tender, holds a level in no working department and
+// is neither a Tender/BD user nor a Tender Admin.
+func authoringClosedStranger(e *authHTTP) identity.Identity {
+	return identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Roles: []string{identity.RoleTenantAdmin}}
+}
+
+// authoringLinkRows are the Stage and document version ids a Register request may name, with those it may not.
+type authoringLinkRows struct {
+	stage, version uuid.UUID
+	foreign        map[string]uuid.UUID
+}
+
+func authoringLinkSetup(t *testing.T, e *authHTTP) authoringLinkRows {
+	t.Helper()
+	tenant := e.id.TenantID
+	sibling := uuid.New()
+	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), sibling, tenant))
+	otherTenant, otherTender := acceptedTender(t)
+	return authoringLinkRows{
+		stage: insertStage(t, tenant, e.tender, "bid_preparation", false), version: insertDocumentVersion(t, tenant, e.tender),
+		foreign: map[string]uuid.UUID{
+			"a Stage of another Tender":            insertStage(t, tenant, sibling, "bid_preparation", false),
+			"a Stage of another tenant":            insertStage(t, otherTenant, otherTender, "bid_preparation", false),
+			"a document version of another Tender": insertDocumentVersion(t, tenant, sibling),
+			"a document version of another tenant": insertDocumentVersion(t, otherTenant, otherTender),
+			"an unknown id":                        uuid.New(),
+		},
+	}
+}
+
+func authoringLinkItems(t *testing.T, e *authHTTP) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM clarification_item WHERE tender_id = $1`, e.tender).Scan(&n))
+	return n
+}
+
+func TestCreateClarificationRoute_StageAndSourceVersion_MustBelongToTheTender(t *testing.T) {
+	e := newAuthHTTP(t)
+	rows := authoringLinkSetup(t, e)
+	cases := []struct {
+		name    string
+		field   string
+		counter bool
+		id      uuid.UUID
+		ok      bool
+	}{
+		{"the Tender's own Stage", "stage_id", false, rows.stage, true},
+		{"the Tender's own document version", "source_document_version_id", true, rows.version, true},
+		{"a Stage of another Tender", "stage_id", false, rows.foreign["a Stage of another Tender"], false},
+		{"a Stage of another tenant", "stage_id", false, rows.foreign["a Stage of another tenant"], false},
+		{"an unknown Stage", "stage_id", false, rows.foreign["an unknown id"], false},
+		{"a document version of another Tender", "source_document_version_id", true, rows.foreign["a document version of another Tender"], false},
+		{"a document version of another tenant", "source_document_version_id", true, rows.foreign["a document version of another tenant"], false},
+		{"an unknown document version", "source_document_version_id", true, rows.foreign["an unknown id"], false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := map[string]any{"kind": "company_question", "question": "Q?", "raised_by_department_id": engDept, tc.field: tc.id}
+			caller := e.preparator
+			if tc.counter {
+				body = map[string]any{"kind": "counterparty_item", "question": "Bulletin.", tc.field: tc.id}
+				caller = e.id
+			}
+			before := authoringLinkItems(t, e)
+
+			resp := e.api.keyed(caller, http.MethodPost, e.path("clarifications"), body)
+
+			if tc.ok {
+				resp.ok(t, http.StatusCreated)
+				assert.Equal(t, before+1, authoringLinkItems(t, e))
+				return
+			}
+			resp.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+			assert.Contains(t, string(resp.Body), `"field":"`+tc.field+`"`)
+			assert.Equal(t, before, authoringLinkItems(t, e), "nothing is stored")
+		})
+	}
+}
+
+func TestPatchClarificationRoute_Stage_MustBelongToTheTender(t *testing.T) {
+	e := newAuthHTTP(t)
+	rows := authoringLinkSetup(t, e)
+	cases := []struct {
+		name string
+		id   uuid.UUID
+		ok   bool
+	}{
+		{"the Tender's own Stage", rows.stage, true},
+		{"a Stage of another Tender", rows.foreign["a Stage of another Tender"], false},
+		{"a Stage of another tenant", rows.foreign["a Stage of another tenant"], false},
+		{"an unknown Stage", rows.foreign["an unknown id"], false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			item := authoringItemReadRaise(t, e, nil)
+
+			resp := e.api.do(e.preparator, http.MethodPatch, e.path("clarifications", item["id"].(string)),
+				map[string]any{"record_version": item["record_version"], "stage_id": tc.id})
+
+			if tc.ok {
+				assert.Equal(t, tc.id.String(), resp.ok(t, http.StatusOK).JSON(t)["stage_id"])
+				return
+			}
+			resp.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+			assert.Contains(t, string(resp.Body), `"field":"stage_id"`)
+			after := e.api.do(e.preparator, http.MethodGet, e.path("clarifications", item["id"].(string)), nil).ok(t, http.StatusOK).JSON(t)
+			assert.Nil(t, after["stage_id"])
+			assert.Equal(t, item["record_version"], after["record_version"])
+		})
+	}
+}
+
+func TestClarificationRoutes_ClosedTender_CallerWithoutTheRoleIsRefusedForItsRoleNotForTheClosedTender(t *testing.T) {
+	e := newAuthHTTP(t)
+	stranger := authoringClosedStranger(e)
+	drafted := authoringItemReadRaise(t, e, nil)
+	issued := authoringItemReadRaise(t, e, nil)
+	record := insertSubmission(t, e.id.TenantID, e.tender, "clarification", harnessClock)
+	issued = e.api.keyed(e.id, http.MethodPost, e.path("clarifications", issued["id"].(string), "issue"),
+		map[string]any{"submission_id": record, "record_version": issued["record_version"]}).ok(t, http.StatusOK).JSON(t)
+	responded := authoringFollowUpResponded(t, e, nil)
+	closeTender(t, e.tender)
+	writes := tenderWrites(t, e.tender)
+	wrote := writes()
+	item := func(m map[string]any, parts ...string) string {
+		return e.path(append([]string{"clarifications", m["id"].(string)}, parts...)...)
+	}
+	cases := []struct {
+		name   string
+		caller identity.Identity
+		method string
+		path   string
+		body   any
+	}{
+		{"a counterparty item recorded by a preparator", e.preparator, http.MethodPost, e.path("clarifications"),
+			map[string]any{"kind": "counterparty_item", "question": "Bulletin 2."}},
+		{"a company question raised by a caller in no working department", stranger, http.MethodPost, e.path("clarifications"),
+			map[string]any{"kind": "company_question", "question": "Q?", "raised_by_department_id": engDept}},
+		{"a Drafted item edited by a caller outside its department", stranger, http.MethodPatch, item(drafted),
+			map[string]any{"record_version": drafted["record_version"], "question": "Edited?"}},
+		{"an Issued item assessed by a preparator", e.preparator, http.MethodPatch, item(issued),
+			map[string]any{"record_version": issued["record_version"], "impact": "price"}},
+		{"a Drafted item discarded by a caller outside its department", stranger, http.MethodDelete,
+			item(drafted) + "?record_version=" + fmt.Sprint(drafted["record_version"]), nil},
+		{"a Drafted item issued by a preparator", e.preparator, http.MethodPost, item(drafted, "issue"),
+			map[string]any{"submission_id": record, "record_version": drafted["record_version"]}},
+		{"a response recorded by a preparator", e.preparator, http.MethodPost, item(issued, "response"),
+			map[string]any{"response": "R", "record_version": issued["record_version"]}},
+		{"an acceptance by a preparator", e.preparator, http.MethodPost, item(responded, "acceptance"),
+			map[string]any{"record_version": responded["record_version"]}},
+		{"a follow-up by a preparator", e.preparator, http.MethodPost, item(responded, "follow-up"), authoringFollowUpBody(responded, nil)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e.api.do(tc.caller, tc.method, tc.path, tc.body, "Idempotency-Key", uuid.NewString()).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+
+			assert.Equal(t, wrote, writes(), "a refused write leaves no entry and no event")
+		})
+	}
+}
+
+func TestDiscardClarificationRoute_ClosedTenderAndConfidentialItemOfAnOutsider_Returns404(t *testing.T) {
+	e := newAuthHTTP(t)
+	id, version := authoringDiscardDraft(t, e, map[string]any{"confidential": true})
+	outsider, api := authoringDiscardOutsider(t, e)
+	closeTender(t, e.tender)
+
+	api.do(outsider, http.MethodDelete, authoringDiscardPath(e.tender.String(), id, version), nil).refused(t, http.StatusNotFound, "CLARIFICATION_NOT_FOUND")
+
+	rows, _ := authoringDiscardRow(t, id)
+	assert.Equal(t, 1, rows)
+}
+
+func TestAcceptClarificationRoute_UnknownItemHiddenItemAndClosedTender_AnswerEachOwnRefusal(t *testing.T) {
+	e := newAuthHTTP(t)
+	open := authoringAcceptMove(t, e, authoringAcceptRaise(t, e, false, nil), "", "responded")
+	hidden := authoringAcceptMove(t, e, authoringAcceptRaise(t, e, false, map[string]any{"confidential": true}), "", "responded")
+	outsider, outsiderAPI := authoringDiscardOutsider(t, e)
+	writes := tenderWrites(t, e.tender)
+	wrote := writes()
+	accept := func(item map[string]any) string { return e.path("clarifications", item["id"].(string), "acceptance") }
+
+	e.api.keyed(e.id, http.MethodPost, e.path("clarifications", uuid.NewString(), "acceptance"), map[string]any{"record_version": 1}).
+		refused(t, http.StatusNotFound, "CLARIFICATION_NOT_FOUND")
+	outsiderAPI.keyed(outsider, http.MethodPost, accept(hidden), map[string]any{"record_version": hidden["record_version"]}).
+		refused(t, http.StatusNotFound, "CLARIFICATION_NOT_FOUND")
+	closeTender(t, e.tender)
+	e.api.keyed(e.id, http.MethodPost, accept(open), map[string]any{"record_version": open["record_version"]}).refused(t, http.StatusConflict, "TENDER_CLOSED")
+
+	assert.Equal(t, wrote, writes(), "a refused acceptance writes no entry and no event")
+	state, _ := authoringAcceptRow(t, open["id"].(string))
+	assert.Equal(t, "responded", state)
+}
+
+// authoringReplayStore holds the first read each request makes of a clarification, or of the highest round, until two
+// requests have made one, so that two requests of one key both pass the replay check before either writes.
+type authoringReplayStore struct {
+	portauth.Store
+	mu    sync.Mutex
+	reads int
+	both  chan struct{}
+}
+
+func (s *authoringReplayStore) wait() error {
+	s.mu.Lock()
+	s.reads++
+	if s.reads == 2 {
+		close(s.both)
+	}
+	s.mu.Unlock()
+	select {
+	case <-s.both:
+		return nil
+	case <-time.After(30 * time.Second):
+		return errors.New("the other request never reached the read")
+	}
+}
+
+func (s *authoringReplayStore) Clarification(ctx context.Context, tenantID, tenderID, itemID uuid.UUID) (authoring.Clarification, error) {
+	c, err := s.Store.Clarification(ctx, tenantID, tenderID, itemID)
+	if werr := s.wait(); werr != nil {
+		return c, werr
+	}
+	return c, err
+}
+
+func (s *authoringReplayStore) MaxClarificationRound(ctx context.Context, tenantID, tenderID uuid.UUID, packageID *uuid.UUID) (int, error) {
+	n, err := s.Store.MaxClarificationRound(ctx, tenantID, tenderID, packageID)
+	if werr := s.wait(); werr != nil {
+		return n, werr
+	}
+	return n, err
+}
+
+func TestClarificationRoutes_SameKeyRaced_LoserAnswersTheFirstAnswer(t *testing.T) {
+	cases := []struct {
+		name    string
+		status  int
+		prepare func(t *testing.T, e *authHTTP) (caller identity.Identity, path string, body any)
+	}{
+		{"a creation", http.StatusCreated, func(t *testing.T, e *authHTTP) (identity.Identity, string, any) {
+			return e.preparator, e.path("clarifications"), map[string]any{"kind": "company_question", "question": "Q?", "raised_by_department_id": engDept}
+		}},
+		{"an issue", http.StatusOK, func(t *testing.T, e *authHTTP) (identity.Identity, string, any) {
+			item := authoringIssueDraft(t, e, nil)
+			record := insertSubmission(t, e.id.TenantID, e.tender, "clarification", harnessClock)
+			return e.id, e.path("clarifications", item["id"].(string), "issue"), map[string]any{"submission_id": record, "record_version": item["record_version"]}
+		}},
+		{"a response", http.StatusOK, func(t *testing.T, e *authHTTP) (identity.Identity, string, any) {
+			item := authoringRespondIssued(t, e, nil)
+			return e.id, e.path("clarifications", item["id"].(string), "response"), map[string]any{"response": "R", "record_version": item["record_version"]}
+		}},
+		{"an acceptance", http.StatusOK, func(t *testing.T, e *authHTTP) (identity.Identity, string, any) {
+			item := authoringFollowUpResponded(t, e, nil)
+			return e.id, e.path("clarifications", item["id"].(string), "acceptance"), map[string]any{"note": "ok", "record_version": item["record_version"]}
+		}},
+		{"a follow-up", http.StatusCreated, func(t *testing.T, e *authHTTP) (identity.Identity, string, any) {
+			item := authoringFollowUpResponded(t, e, nil)
+			return e.id, e.path("clarifications", item["id"].(string), "follow-up"), authoringFollowUpBody(item, nil)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			caller, path, body := tc.prepare(t, e)
+			barrier := &authoringReplayStore{both: make(chan struct{})}
+			api := authoringFollowUpAPI(t, e, func(d *svcauth.Deps) { barrier.Store, d.Store = d.Store, barrier })
+			key := uuid.NewString()
+			before := authoringLinkItems(t, e)
+
+			answers := make([]*apiResponse, 2)
+			var wg sync.WaitGroup
+			for i := range answers {
+				wg.Go(func() { answers[i] = api.do(caller, http.MethodPost, path, body, "Idempotency-Key", key) })
+			}
+			wg.Wait()
+
+			barrier.mu.Lock()
+			reads := barrier.reads
+			barrier.mu.Unlock()
+			require.GreaterOrEqual(t, reads, 2, "both requests passed the replay check before either wrote")
+			first, second := answers[0].ok(t, tc.status), answers[1].ok(t, tc.status)
+			assert.Equal(t, first.JSON(t), second.JSON(t), "the loser answers what the winner answered")
+			created := 0
+			if tc.status == http.StatusCreated {
+				created = 1
+			}
+			assert.Equal(t, before+created, authoringLinkItems(t, e), "the key wrote once")
+		})
+	}
+}
+
 func TestFollowUpClarificationRoute_ClosedTender_Returns409(t *testing.T) {
 	e := newAuthHTTP(t)
 	item := authoringFollowUpResponded(t, e, nil)
@@ -3592,4 +3953,42 @@ func TestCreateClarificationRoute_RestrictedTenderWithAViewGrantOnly_Returns403(
 
 	assert.Zero(t, authoringCreateItems(t, e.tender))
 	assert.Equal(t, wrote, writes(), "a refused item writes no entry and no event")
+}
+
+func TestPatchClarificationRoute_LinkFieldsGivenAsNull_Return200AndKeepTheStoredLinks(t *testing.T) {
+	for _, field := range []string{"package_id", "vendor_id", "stage_id"} {
+		t.Run(field, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			pkg, vendor, stage := authoringPatchFixture(t, e)
+			item := authoringIssueDraft(t, e, map[string]any{"package_id": pkg, "vendor_id": vendor, "stage_id": stage})
+			id := item["id"].(string)
+			before := authoringPatchRow(t, id)
+
+			got := e.api.do(e.preparator, http.MethodPatch, e.path("clarifications", id),
+				map[string]any{"record_version": item["record_version"], field: nil}).ok(t, http.StatusOK).JSON(t)
+
+			after := authoringPatchRow(t, id)
+			before.Version, after.Version = 0, 0
+			assert.Equal(t, before, after, "a null field leaves the stored link as it was")
+			assert.Equal(t, item[field], got[field])
+			assert.NotNil(t, got[field])
+		})
+	}
+}
+
+func TestAcceptClarificationRoute_StaleRecordVersion_Returns409AndWritesNothing(t *testing.T) {
+	e := newAuthHTTP(t)
+	item := authoringAcceptMove(t, e, authoringAcceptRaise(t, e, false, nil), "", "responded")
+	id := item["id"].(string)
+	stateBefore, versionBefore := authoringAcceptRow(t, id)
+	writes := tenderWrites(t, e.tender)
+	wrote := writes()
+
+	e.api.keyed(e.id, http.MethodPost, e.path("clarifications", id, "acceptance"), map[string]any{"note": "Agreed.", "record_version": versionBefore - 1}).
+		refused(t, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT")
+
+	state, version := authoringAcceptRow(t, id)
+	assert.Equal(t, stateBefore, state)
+	assert.Equal(t, versionBefore, version)
+	assert.Equal(t, wrote, writes(), "no entry and no event follow a stale acceptance")
 }

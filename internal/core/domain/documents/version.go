@@ -98,6 +98,7 @@ type Version struct {
 	ArchiveExpansion *string
 	DuplicateOfID    *uuid.UUID
 	RecordVersion    int64
+	Cited            bool
 }
 
 func (v Version) Searchable() bool { return v.IngestState == IngestIndexed && v.DeletedAt == nil }

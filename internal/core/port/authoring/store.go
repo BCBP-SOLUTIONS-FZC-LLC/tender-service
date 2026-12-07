@@ -96,6 +96,8 @@ type Store interface {
 	SubmissionRecord(ctx context.Context, tenantID, submissionID uuid.UUID) (authoring.SubmissionRecord, error)
 	VendorExists(ctx context.Context, tenantID, vendorID uuid.UUID) (bool, error)
 	PackageOfTender(ctx context.Context, tenantID, tenderID, packageID uuid.UUID) (bool, error)
+	StageOfTender(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (bool, error)
+	DocumentVersionOfTender(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (bool, error)
 
 	// InsertRun answers authoring.ErrRunLive when the Deliverable holds a live run.
 	InsertRun(ctx context.Context, r authoring.Run) (authoring.Run, error)

@@ -200,6 +200,70 @@ func TestAutomationRunStartCancelAndRefusals(t *testing.T) {
 	assert.Equal(t, e.preparator.UserID, e.gen.startCaller(e.id.TenantID).UserID, "with the starter's stored headers")
 }
 
+func TestStartRun_QuotaRefusalWithRetryAfter_FirstAnswerAndReplayCarryIt(t *testing.T) {
+	e := newAutomationEnv(t, nil)
+	refusal := errcode.Wrap(errcode.GenerationQuotaExhausted, "", errors.Join(portauth.ErrRefused, errors.New("429"))).WithRetryAfter(45 * time.Second)
+	e.gen.startErr = refusal
+
+	_, _, first := e.start(e.preparator, "quota")
+	_, _, replay := e.start(e.preparator, "quota")
+
+	for name, err := range map[string]error{"the first answer": first, "the replay": replay} {
+		coded, ok := errcode.As(err)
+		require.True(t, ok, name)
+		assert.Equal(t, errcode.GenerationQuotaExhausted, coded.Code, name)
+		assert.Equal(t, 45*time.Second, coded.RetryAfter, name)
+	}
+	assert.Equal(t, 1, e.gen.starts, "the replay makes no second call")
+}
+
+// authoringRecipientsGeneration records the call a run start makes.
+type authoringRecipientsGeneration struct {
+	portauth.Generation
+	call portauth.RunCall
+}
+
+func (g *authoringRecipientsGeneration) StartRun(ctx context.Context, tenant uuid.UUID, who portauth.Caller, call portauth.RunCall) (portauth.RunStarted, error) {
+	g.call = call
+	return g.Generation.StartRun(ctx, tenant, who, call)
+}
+
+func TestStartRun_Recipients_DefaultToTheStarter(t *testing.T) {
+	someone := portauth.Recipient{Kind: "department", ID: uuid.New()}
+	cases := []struct {
+		name  string
+		given []authoring.Recipient
+		want  func(starter uuid.UUID) []authoring.Recipient
+	}{
+		{"no recipients named", nil, func(starter uuid.UUID) []authoring.Recipient {
+			return []authoring.Recipient{{Kind: "user", ID: starter}}
+		}},
+		{"an empty list", []authoring.Recipient{}, func(starter uuid.UUID) []authoring.Recipient {
+			return []authoring.Recipient{{Kind: "user", ID: starter}}
+		}},
+		{"recipients named", []authoring.Recipient{someone}, func(uuid.UUID) []authoring.Recipient { return []authoring.Recipient{someone} }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAutomationEnv(t, nil)
+			recorder := &authoringRecipientsGeneration{Generation: e.gen}
+			d := e.deps
+			d.Generation = recorder
+			svc := svcauth.New(d)
+
+			v, _, err := svc.StartRun(e.ctx, e.preparator, &write.Key{Value: "recipients", Fingerprint: "recipients"}, e.tender, e.deliverable,
+				svcauth.RunStart{AutoRelease: true, Recipients: tc.given})
+
+			require.NoError(t, err)
+			want := tc.want(e.preparator.UserID)
+			assert.Equal(t, want, recorder.call.Recipients, "the start call carries the recipients")
+			stored, err := e.store.Run(e.ctx, e.id.TenantID, v.ID)
+			require.NoError(t, err)
+			assert.Equal(t, want, stored.Recipients, "the run stores the recipients")
+		})
+	}
+}
+
 func TestStartRefusalsAndPrincipal(t *testing.T) {
 	e := newAutomationEnv(t, errcode.New(errcode.AutomationPrincipalRevoked, ""))
 	_, _, err := e.start(e.preparator, "s1")
@@ -600,8 +664,6 @@ func TestGenerationProgressOfARunOrADraft(t *testing.T) {
 	require.NoError(t, e.store.UpsertCitation(e.ctx, authoring.Citation{TenantID: tenant, GenerationID: draftGeneration, SectionID: scope, ArtefactID: "art-3", VersionNo: 1}))
 	e.gen.state = portauth.RunState{Status: "running"}
 	f := newArmedFaults(t)
-	// A lookup that fails reads as an unknown generation (§5.2.3, getGeneration), which is checked on its own below.
-	f.spare("Store.RunByGeneration", "Reads.Deliverable", "Store.Citation", "Reads.Section")
 	svc := e.failing(f)
 
 	var state portauth.RunState
@@ -631,11 +693,13 @@ func TestGenerationProgressOfARunOrADraft(t *testing.T) {
 	} {
 		unspared := newArmedFaults(t)
 		other := e.failing(unspared)
-		err := failNamedCallAs(t, unspared, call.target, false, func() error {
+		err := failNamedCall(t, unspared, call.target, func() error {
 			_, _, err := other.GenerationProgress(e.ctx, e.id, e.tender, call.generation)
 			return err
 		})
-		assert.Equal(t, "GENERATION_NOT_FOUND", codeName(t, err), "a failed %s reads as an unknown generation", call.target)
+		assert.ErrorIs(t, err, unspared.err, "a failed %s is the failure, not an unknown generation", call.target)
+		_, isCode := errcode.As(err)
+		assert.False(t, isCode)
 	}
 
 	_, _, err = e.svc.GenerationProgress(e.ctx, e.id, e.tender, "unknown")

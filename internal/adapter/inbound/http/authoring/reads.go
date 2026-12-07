@@ -1,6 +1,7 @@
 package authoring
 
 import (
+	"math"
 	"net/http"
 	"slices"
 	"time"
@@ -76,6 +77,7 @@ func (h *readHandlers) deliverable(c *gin.Context) {
 	}
 	out := deliverableJSON(d.DeliverableView)
 	out["step_known"] = d.StepKnown
+	out["current_step"] = nil
 	if d.Step != nil {
 		out["current_step"] = gin.H{
 			"tier": d.Step.Tier, "node_key": d.Step.NodeKey, "task_id": d.Step.TaskID, "assignee_user_ids": nonNil(d.Step.Assignees),
@@ -83,6 +85,10 @@ func (h *readHandlers) deliverable(c *gin.Context) {
 		}
 	}
 	out["live_run_id"] = d.LiveRunID
+	out["artifact"] = nil
+	if d.Artifact != nil {
+		out["artifact"] = gin.H{"id": d.Artifact.ID, "state": d.Artifact.State, "rendered_hash": d.Artifact.RenderedHash, "rendered_at": web.Time(&d.Artifact.RenderedAt)}
+	}
 	out["newer_profile_version"] = d.NewerProfileVersion
 	out["evidence_grade"] = d.Grade
 	out["not_computed_present"] = d.NotComputedPresent
@@ -154,8 +160,11 @@ func (h *readHandlers) versions(c *gin.Context) {
 		web.AbortWithError(c, err)
 		return
 	}
-	if before == 0 {
-		before = int(^uint32(0) >> 1)
+	if c.Query("cursor") == "" {
+		before = math.MaxInt32
+	} else if before == 0 {
+		web.AbortWithError(c, errcode.New(errcode.InvalidCursor, ""))
+		return
 	}
 	page, err := h.reads.Versions(c.Request.Context(), web.Caller(c), ids[0], ids[1], before, limit)
 	if err != nil {
@@ -253,6 +262,7 @@ func sectionJSON(s svcauth.SectionView) gin.H {
 		"depends_on_section_ids": nonNil(s.DependsOn), "record_version": s.RecordVersion, "open_comment_count": s.OpenComments,
 		"open_gap_count": s.OpenGaps, "has_draft": s.HasDraft, "evidence_grade": s.Grade,
 	}
+	out["current_version"] = nil
 	if s.Current != nil {
 		out["current_version"] = gin.H{
 			"id": s.Current.ID, "version_no": s.Current.VersionNo, "author_subject_id": s.Current.AuthorID,

@@ -43,6 +43,7 @@ type Versions struct {
 	crypto     port.Encrypter
 	keys       port.KeyService
 	extraction portlc.ExtractionTrigger
+	log        port.Logger
 }
 
 func NewVersions(tenders portlc.TenderAccess, store portdoc.Store, writer portdoc.VersionWriter, objects port.ObjectStore,
@@ -50,6 +51,12 @@ func NewVersions(tenders portlc.TenderAccess, store portdoc.Store, writer portdo
 ) *Versions {
 	return &Versions{tenders: tenders, store: store, writer: writer, objects: objects, evidence: log, outbox: out, writes: writes,
 		crypto: crypto, lease: lease, now: time.Now}
+}
+
+// WithLogger names the log that records a version whose object is gone.
+func (s *Versions) WithLogger(l port.Logger) *Versions {
+	s.log = l
+	return s
 }
 
 // WithKeys names the key service that wraps the data key of a moved encrypted version for its new row.
@@ -170,6 +177,13 @@ func (s *Versions) Delete(ctx context.Context, id identity.Identity, key *write.
 	tender, err := s.authorize(ctx, id, tenderID)
 	if err != nil {
 		return documents.Version{}, false, err
+	}
+	if res, done, err := s.writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err != nil {
+			return documents.Version{}, false, err
+		}
+		out, err := s.read(ctx, id.TenantID, res.ID)
+		return out, true, err
 	}
 	entryID := s.newID()
 	text, err := s.reasonText(ctx, id, entryID, reason)
@@ -326,19 +340,27 @@ func (s *Versions) Move(ctx context.Context, id identity.Identity, key *write.Ke
 	extract := s.extractionAllowed(ctx, id.TenantID)
 	var draft documents.Version
 	var notice portdoc.SourceRecipients
-	res, replayed, err := s.writes.Remote(ctx, id.TenantID, key, write.Remote{
-		Lease: s.lease,
-		Call: func(ctx context.Context, _ bool) error {
-			var err error
-			if draft, err = s.copyToTarget(ctx, id.TenantID, tenderID, documentID, versionID, targetID, newID, newDocID); err != nil {
+	var res idempotency.Result
+	var replayed bool
+	// A recording of the same bytes in the target that commits after the copy makes the effect lose the live original.
+	// The key is released then, and the second run builds the move as a duplicate of that original with no copy.
+	err = rerunOnOriginal(func() (err error) {
+		res, replayed, err = s.writes.Remote(ctx, id.TenantID, key, write.Remote{
+			Lease: s.lease,
+			Call: func(ctx context.Context, _ bool) error {
+				var err error
+				if draft, err = s.copyToTarget(ctx, id.TenantID, tenderID, documentID, versionID, targetID, newID, newDocID); err != nil {
+					return err
+				}
+				notice, err = s.removalNotice(ctx, id, src, versionID)
 				return err
-			}
-			notice, err = s.removalNotice(ctx, id, src, versionID)
-			return err
-		},
-		Effect: func(ctx context.Context) (idempotency.Result, error) {
-			return s.applyMove(ctx, id, tenderID, documentID, versionID, targetID, draft, entryID, text, extract, notice)
-		},
+			},
+			Effect: func(ctx context.Context) (idempotency.Result, error) {
+				return s.applyMove(ctx, id, tenderID, documentID, versionID, targetID, draft, entryID, text, extract, notice)
+			},
+			Release: func(err error) bool { return errors.Is(err, documents.ErrOriginalExists) },
+		})
+		return err
 	})
 	if err != nil {
 		return Moved{}, false, err
@@ -391,7 +413,7 @@ func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documen
 		}
 		info, err := s.objects.Copy(ctx, v.ObjectKey, *v.ObjectVersionID, nv.ObjectKey)
 		if err != nil {
-			return nv, err
+			return nv, objectGone(s.log, v, err)
 		}
 		nv.ObjectVersionID, nv.WrappedDataKey, nv.DataKeyVersion, nv.EncryptedAt = &info.VersionID, &wrapped, &keyVersion, v.EncryptedAt
 		return nv, nil
@@ -401,7 +423,7 @@ func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documen
 		staged = *v.DuplicateOfID
 	}
 	_, err = s.objects.Copy(ctx, documents.StagingKey(tenantID, staged), "", documents.StagingKey(tenantID, newID))
-	return nv, err
+	return nv, objectGone(s.log, v, err)
 }
 
 // wrapForCopy unwraps the source's data key and wraps it for the copy's row id, because transit binds a wrapped key to
@@ -494,15 +516,15 @@ func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID
 
 // Purge deletes and purges at once a version that belongs to no Tender (§7.2.8).
 func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.Key, documentID, versionID uuid.UUID) (documents.Version, bool, error) {
+	if !id.IsTenantAdmin() {
+		return documents.Version{}, false, errcode.New(errcode.RoleInsufficient, "")
+	}
 	if res, done, err := s.writes.Replay(ctx, id.TenantID, key); done || err != nil {
 		if err != nil {
 			return documents.Version{}, false, err
 		}
 		out, err := s.read(ctx, id.TenantID, res.ID)
 		return out, true, err
-	}
-	if !id.IsTenantAdmin() {
-		return documents.Version{}, false, errcode.New(errcode.RoleInsufficient, "")
 	}
 	v, err := s.store.Get(ctx, id.TenantID, versionID)
 	if err == nil && v.DocumentID != documentID {
@@ -564,6 +586,8 @@ func purgeable(v documents.Version) error {
 		return errcode.New(errcode.PurgeNotAllowed, "")
 	case v.PurgedAt != nil:
 		return errcode.New(errcode.DocumentPurged, "")
+	case v.Cited:
+		return errcode.New(errcode.PurgeNotAllowed, "")
 	}
 	return nil
 }

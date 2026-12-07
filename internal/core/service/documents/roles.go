@@ -76,7 +76,7 @@ func (r *Roles) Correct(ctx context.Context, id identity.Identity, tenderID, doc
 		}
 		out, err = r.store.SetRoleByPerson(ctx, id.TenantID, versionID, role, expected)
 		if errors.Is(err, documents.ErrNotFound) {
-			return errcode.New(errcode.RoleVersionConflict, "")
+			return r.correctionRefusal(ctx, id.TenantID, versionID)
 		}
 		if err != nil {
 			return err
@@ -105,6 +105,18 @@ func (r *Roles) Correct(ctx context.Context, id identity.Identity, tenderID, doc
 		r.triggers.DocumentRole(ctx, id.TenantID, tenderID, out.ID, out.Role)
 	}
 	return out, err
+}
+
+// correctionRefusal names why a role correction matched no row: the version was deleted, or its role number moved.
+func (r *Roles) correctionRefusal(ctx context.Context, tenantID, versionID uuid.UUID) error {
+	cur, err := r.store.Get(ctx, tenantID, versionID)
+	if err != nil {
+		return err
+	}
+	if cur.DeletedAt != nil {
+		return errcode.New(errcode.DocumentAlreadyDeleted, "")
+	}
+	return errcode.New(errcode.RoleVersionConflict, "")
 }
 
 // WithAuthoring names the Authoring module's required-document check, run on a role change (§7.2.20).

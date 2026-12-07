@@ -347,6 +347,34 @@ func TestSectionVersionAnswersAMissingVersionRead(t *testing.T) {
 	assert.Equal(t, errcode.GenerationVersionNotFound, e.Code, "the text read, the groundedness read refused")
 }
 
+func TestDraft_ArtefactNotFound_AnswersNotFoundOnARegenerationAndUnavailableOnAPlainDraft(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		problem(w, http.StatusNotFound, "ARTEFACT_NOT_FOUND")
+	}))
+	defer srv.Close()
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	c := New(peer.New("llm_generation", srv.URL, nil, peer.WithMetrics(m)), time.Second, time.Second)
+	cases := []struct {
+		name string
+		call portauth.DraftCall
+		want errcode.Code
+	}{
+		{name: "a regeneration", want: errcode.GenerationNotFound,
+			call: portauth.DraftCall{SectionRef: "scope", Key: "k", Regenerate: &portauth.Regeneration{ArtefactID: "a1", BaseVersionID: "v2"}}},
+		{name: "a plain draft", want: errcode.LlmUnavailable, call: portauth.DraftCall{SectionRef: "scope", Key: "k"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body, err := c.Draft(context.Background(), uuid.New(), portauth.Caller{UserID: uuid.New()}, tc.call)
+
+			assert.Nil(t, body, "a refused stream opens no body")
+			e, ok := errcode.As(err)
+			require.True(t, ok)
+			assert.Equal(t, tc.want, e.Code)
+		})
+	}
+}
+
 func TestDraft_PeerQuotaExhausted_AnswersGenerationQuotaExhaustedWithThePeersRetryAfter(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		problem(w, http.StatusTooManyRequests, "QUOTA_EXHAUSTED")

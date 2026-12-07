@@ -29,9 +29,10 @@ const (
 // QuestionView is a participation question with its open task, when the engine shows one.
 type QuestionView struct {
 	authoring.Question
-	TaskID  *uuid.UUID
-	DueAt   *time.Time
-	Overdue bool
+	TaskID *uuid.UUID
+	DueAt  *time.Time
+	// Overdue is set only when the engine showed the question's task.
+	Overdue *bool
 }
 
 // Questions lists a Tender's participation questions with the open participation task of each, read from the engine
@@ -65,7 +66,8 @@ func (a *Authoring) Questions(ctx context.Context, id identity.Identity, tenderI
 		}
 		if s, found := questionStep(open, q); found {
 			out[i].TaskID, out[i].DueAt = &s.ID, s.DueAt
-			out[i].Overdue = s.DueAt != nil && s.DueAt.Before(a.now())
+			overdue := s.DueAt != nil && s.DueAt.Before(a.now())
+			out[i].Overdue = &overdue
 		}
 	}
 	return out, next, nil
@@ -127,7 +129,7 @@ func (a *Authoring) AnswerQuestion(ctx context.Context, id identity.Identity, ke
 	}
 	open, err := a.d.Engine.OpenSteps(ctx, id, q.InstanceID, nil)
 	if err != nil {
-		return QuestionView{}, "", errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)
+		return QuestionView{}, "", engineReadError(err)
 	}
 	step, found := questionStep(open, q)
 	if !found {
@@ -138,7 +140,7 @@ func (a *Authoring) AnswerQuestion(ctx context.Context, id identity.Identity, ke
 		return QuestionView{}, "", errcode.New(errcode.NotStepHolder, "")
 	}
 	var out authoring.Question
-	_, _, err = a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+	res, replayed, err := a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		res := idempotency.Result{Status: 200, Type: resultQuestion, ID: q.ID}
 		locked, err := a.d.Tenders.Lock(ctx, id.TenantID, tenderID)
 		if err != nil {
@@ -156,6 +158,9 @@ func (a *Authoring) AnswerQuestion(ctx context.Context, id identity.Identity, ke
 	})
 	if err != nil {
 		return QuestionView{}, "", err
+	}
+	if replayed {
+		return a.answered(ctx, id.TenantID, res.ID)
 	}
 	return QuestionView{Question: out}, a.completeParticipation(ctx, id, out, step), nil
 }

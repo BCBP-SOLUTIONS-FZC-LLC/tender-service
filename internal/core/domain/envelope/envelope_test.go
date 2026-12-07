@@ -79,6 +79,9 @@ func TestKeyLength(t *testing.T) {
 	assert.Error(t, err)
 	_, err = io.ReadAll(NewDecryptReader([]byte("short"), bytes.NewReader(nil)))
 	assert.Error(t, err)
+	assert.NoError(t, CheckKey(testKey()))
+	assert.Error(t, CheckKey(make([]byte, 16)))
+	assert.Error(t, CheckKey(nil))
 }
 
 type failingReader struct{}

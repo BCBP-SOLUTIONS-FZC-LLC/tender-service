@@ -1,6 +1,7 @@
 package documents
 
 import (
+	"math"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -42,8 +43,11 @@ func (h *roleHandlers) correct(c *gin.Context) {
 		return
 	}
 	bad := []*errcode.FieldError{web.Required("document_role", req.Role, 100)}
-	if req.Expected == nil || *req.Expected < 1 {
+	switch {
+	case req.Expected == nil || *req.Expected < 1:
 		bad = append(bad, &errcode.FieldError{Field: "expected_role_version", Message: "is required"})
+	case *req.Expected > math.MaxInt32:
+		bad = append(bad, &errcode.FieldError{Field: "expected_role_version", Message: "is above 2147483647"})
 	}
 	if err := web.Fields(bad...); err != nil {
 		web.AbortWithError(c, err)

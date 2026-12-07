@@ -85,6 +85,50 @@ func TestCommentList_BadCursorAndBadLimit_AnswersInvalidCursorWithNoFieldErrors(
 	}
 }
 
+func TestCommentPatch_MissingFields_NameEachMissingField(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		body   string
+		fields []string
+	}{
+		{name: "no record version", body: `{"resolved":true}`, fields: []string{"record_version"}},
+		{name: "no flag", body: `{"record_version":1}`, fields: []string{"resolved"}},
+		{name: "neither", body: `{}`, fields: []string{"resolved", "record_version"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			router, err := web.NewRouter(web.Config{
+				Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+				AppEnv: "test", DeployedPhase: config.DeployedPhase, DB: web.PingFunc(func(context.Context) error { return nil }),
+				Routes: Routes(Services{}),
+			})
+			require.NoError(t, err)
+			req := httptest.NewRequest(http.MethodPatch, at("/tenders/{tender_id}/sections/{section_id}/comments/{comment_id}", ""), strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("x-tenant-id", uuid.NewString())
+			req.Header.Set("x-user-id", uuid.NewString())
+			w := httptest.NewRecorder()
+
+			router.ServeHTTP(w, req)
+
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			var problem struct {
+				Errors []struct {
+					Field string `json:"field"`
+				} `json:"validationErrors"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem))
+			var got []string
+			for _, e := range problem.Errors {
+				got = append(got, e.Field)
+			}
+			assert.Equal(t, tc.fields, got)
+		})
+	}
+}
+
 func TestCommentPatch_StoredPassagePosition_AnswersTheStoredValueOrNull(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

@@ -92,6 +92,14 @@ func (n NodeKeys) HeldTier(live []string) Tier {
 	return held
 }
 
+// ArtifactSummary is a Deliverable's live artifact as the detail read shows it.
+type ArtifactSummary struct {
+	ID           uuid.UUID
+	State        string
+	RenderedHash string
+	RenderedAt   time.Time
+}
+
 type Deliverable struct {
 	ID                      uuid.UUID
 	TenantID                uuid.UUID

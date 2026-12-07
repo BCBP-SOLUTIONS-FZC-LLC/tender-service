@@ -1388,7 +1388,8 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Recipient'
-          description: The users the stream gateway delivers this event to.
+          description: The users the stream gateway delivers this event to. Omitted or empty, the
+            starter is the one recipient.
       description: Request body of `POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/automation-runs`.
     BidCostRequest:
       type: object
@@ -1483,6 +1484,7 @@ components:
         round:
           type: integer
           minimum: 1
+          maximum: 2147483647
           description: Round of the item. Defaults to the next round.
       description: Request body of `POST /api/v1/tenders/{tender_id}/clarifications`.
     ClarificationIssueRequest:
@@ -3842,7 +3844,7 @@ components:
           $ref: '#/components/schemas/Uuid'
         confidential:
           type: boolean
-          description: Confidential to the company.
+          description: Confidential to the company. Omitted, it takes the earlier item's value.
         record_version:
           type: integer
           format: int64
@@ -7373,6 +7375,7 @@ components:
         section_record_version:
           type: integer
           format: int64
+          minimum: 1
           description: Record version of the Section as read.
         comments:
           type: array
@@ -7383,7 +7386,7 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ReturnedSection'
-          description: Further Sections returned with the same step.
+          description: Further Sections returned with the same step. An approve carries none.
       description: An approve or return recorded at the review tier or the approval tier of a Section
         (§2.10).
     ReviewResult:
@@ -7588,6 +7591,8 @@ components:
           description: A Domain-defined role. 'unknown' when nothing resolves it, never absent.
         expected_role_version:
           type: integer
+          minimum: 1
+          maximum: 2147483647
           description: Role version of the document version as read. The concurrency token of the correction.
       required:
       - document_role
@@ -13773,6 +13778,7 @@ paths:
         '404':
         - DOCUMENT_VERSION_NOT_FOUND
         '409':
+        - DOCUMENT_ALREADY_DELETED
         - ROLE_VERSION_CONFLICT
         '410':
         - DOCUMENT_PURGED
@@ -14435,6 +14441,8 @@ paths:
         - IDENTITY_MISSING
         '403':
         - GRANT_LEVEL_INSUFFICIENT
+        - NOT_STEP_HOLDER
+        - ROLE_INSUFFICIENT
         '404':
         - UPLOAD_NOT_FOUND
         '409':
@@ -14503,6 +14511,8 @@ paths:
         - IDENTITY_MISSING
         '403':
         - GRANT_LEVEL_INSUFFICIENT
+        - NOT_STEP_HOLDER
+        - ROLE_INSUFFICIENT
         '409':
         - DELIVERABLE_STATE_CONFLICT
         - FILE_UPLOAD_NOT_ALLOWED
@@ -14697,6 +14707,7 @@ paths:
         - REOPEN_NOT_POSSIBLE
         - TENDER_CLOSED
         - TENDER_ON_HOLD
+        - WORKFLOW_STEP_CONFLICT
         '503':
         - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:
@@ -15044,10 +15055,12 @@ paths:
         - IDENTITY_MISSING
         '403':
         - GRANT_LEVEL_INSUFFICIENT
+        - NOT_STEP_HOLDER
         '404':
         - DRAFT_NOT_FOUND
         '503':
         - ENCRYPTION_UNAVAILABLE
+        - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'
@@ -15149,6 +15162,8 @@ paths:
         - IDENTITY_MISSING
         '403':
         - GRANT_LEVEL_INSUFFICIENT
+        - NOT_STEP_HOLDER
+        - ROLE_INSUFFICIENT
         '404':
         - DRAFT_NOT_FOUND
         '409':
@@ -16024,6 +16039,8 @@ paths:
         '403':
         - GRANT_LEVEL_INSUFFICIENT
         - TENANT_NOT_ACTIVE
+        '404':
+        - GENERATION_NOT_FOUND
         '409':
         - DELIVERABLE_NOT_GENERATABLE
         - TENDER_CLOSED
@@ -16259,6 +16276,8 @@ paths:
         required: false
         schema:
           type: integer
+          minimum: 1
+          maximum: 2147483647
         description: Round number.
       - name: package_id
         in: query

@@ -69,7 +69,8 @@ func TestParticipationYesCreatesTheDeliverable(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, listed, 1)
 	assert.Equal(t, e.task, *listed[0].TaskID, "the open participation task is joined from the engine (§7.3.29 step 2)")
-	assert.True(t, listed[0].Overdue, "an open question past its task's due time is overdue")
+	require.NotNil(t, listed[0].Overdue)
+	assert.True(t, *listed[0].Overdue, "an open question past its task's due time is overdue")
 	assert.Equal(t, "HSE plan", listed[0].Plan.Title)
 
 	_, _, err = e.answer(e.preparator, "a0", true, e.question.RecordVersion)
@@ -95,6 +96,54 @@ func TestParticipationYesCreatesTheDeliverable(t *testing.T) {
 	assert.Equal(t, svcauth.StepCompleted, completion)
 	_, _, err = e.answer(e.holder, "a3", false, got.RecordVersion)
 	assert.Equal(t, "PARTICIPATION_ALREADY_ANSWERED", codeName(t, err))
+}
+
+// authoringParticipationEngine runs afterOpen once, after the first read of an instance's open steps and before the
+// caller sees the answer.
+type authoringParticipationEngine struct {
+	portlc.WorkflowEngine
+	mu        sync.Mutex
+	afterOpen func()
+}
+
+func (g *authoringParticipationEngine) OpenSteps(ctx context.Context, id identity.Identity, instance *uuid.UUID, node *uuid.UUID) ([]portlc.Step, error) {
+	steps, err := g.WorkflowEngine.OpenSteps(ctx, id, instance, node)
+	g.mu.Lock()
+	hook := g.afterOpen
+	g.afterOpen = nil
+	g.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return steps, err
+}
+
+func TestAnswerQuestion_SameKeyCompletedBetweenTheChecksAndTheClaim_AnswersTheStoredQuestion(t *testing.T) {
+	e := newParticipationEnv(t)
+	key := "twice"
+	var first svcauth.QuestionView
+	var firstErr error
+	ran := 0
+	d := e.deps
+	d.Engine = &authoringParticipationEngine{WorkflowEngine: e.deps.Engine, afterOpen: func() {
+		ran++
+		first, _, firstErr = e.answer(e.holder, key, true, e.question.RecordVersion)
+	}}
+
+	got, completion, err := e.holderAnswerWith(svcauth.New(d), key, true)
+
+	require.Equal(t, 1, ran, "the first request completed after the second read the open steps and before its claim")
+	require.NoError(t, firstErr)
+	require.NoError(t, err)
+	assert.Equal(t, first.ID, got.ID, "the duplicate answers the question the first request stored")
+	assert.Equal(t, authoring.QuestionYes, got.State)
+	require.NotNil(t, got.DeliverableID)
+	assert.Equal(t, svcauth.StepCompleted, completion)
+	assert.Equal(t, 1, authoringForceCount(t, `SELECT count(*) FROM deliverable WHERE tender_id = $1 AND deliverable_key = 'hse'`, e.tender), "the yes created one Deliverable")
+}
+
+func (e *participationEnv) holderAnswerWith(svc *svcauth.Authoring, key string, yes bool) (svcauth.QuestionView, string, error) {
+	return svc.AnswerQuestion(e.ctx, e.holder, &write.Key{Value: key, Fingerprint: key}, e.tender, e.question.ID, yes, e.question.RecordVersion)
 }
 
 func TestParticipationNoOnBehalfAndTheStepJob(t *testing.T) {
@@ -923,6 +972,52 @@ func TestAnswerQuestionRoute_NoOnQuestionWithoutPackage_Answers200AndLogsNullPac
 		WHERE chain_key = $1 AND entry_type = 'DepartmentDeclined'`, e.tender).Scan(&kind))
 	assert.Equal(t, "null", kind, "the DepartmentDeclined entry carries package_id as null, not a zero id")
 	e.confirmSteps(t)
+}
+
+func TestParticipationQuestionsRoute_NoTaskShown_CarriesNullTaskAndDueAndNoOverdueKey(t *testing.T) {
+	cases := []struct {
+		name  string
+		serve func(e *participationEnv) svcauth.Deps
+	}{
+		{"the engine read fails", func(e *participationEnv) svcauth.Deps {
+			d := e.deps
+			d.Engine = authoringFileDownEngine{e.engine}
+			return d
+		}},
+		{"the engine shows no task of the question's node", func(e *participationEnv) svcauth.Deps {
+			e.engine.steps = nil
+			return e.deps
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newParticipationEnv(t)
+			api := authoringAnswerAPI(t, svcauth.New(tc.serve(e)))
+
+			list := api.do(e.id, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/participation-questions", nil).ok(t, http.StatusOK).Items(t)
+
+			require.Len(t, list, 1)
+			assert.Equal(t, string(authoring.QuestionOpen), list[0]["state"])
+			assert.Contains(t, list[0], "task_id")
+			assert.Nil(t, list[0]["task_id"])
+			assert.Nil(t, list[0]["due_at"])
+			assert.NotContains(t, list[0], "overdue", "whether the question is overdue is unknown")
+		})
+	}
+}
+
+func TestParticipationQuestionsRoute_TaskShownWithNoDueTime_CarriesOverdueFalse(t *testing.T) {
+	e := newParticipationEnv(t)
+	for i := range e.engine.steps {
+		if e.engine.steps[i].ID == e.task {
+			e.engine.steps[i].DueAt = nil
+		}
+	}
+
+	list := authoringAnswerAPI(t, e.svc).do(e.id, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/participation-questions", nil).ok(t, http.StatusOK).Items(t)
+
+	require.Len(t, list, 1)
+	assert.Equal(t, false, list[0]["overdue"])
 }
 
 func TestAnswerQuestionRoute_AnsweredQuestion_CarriesNoOverdueKey(t *testing.T) {

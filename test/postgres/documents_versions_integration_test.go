@@ -1951,22 +1951,27 @@ func TestDocumentMovesInOppositeDirectionsLockTheTendersInAscendingOrder(t *test
 	}
 }
 
-func TestDocumentMoveWhenTheTargetGainsALiveOriginalAfterTheCopyFailsWhole(t *testing.T) {
+func TestDocumentMoveWhenTheTargetGainsALiveOriginalAfterTheCopyMovesAsADuplicateOfIt(t *testing.T) {
 	e := newVersionsEnv(t)
 	src, dst := e.tender(t), e.tender(t)
 	content := []byte("site drawing")
 	v := e.record(t, src, "site.pdf", content)
-	var before map[string]string
-	hook := &lockHook{TenderAccess: svclc.NewGate(e.tenders), before: func() {
-		e.record(t, dst, "late.pdf", content)
-		before = tenantRows(t, e.id.TenantID)
-	}}
-	api := documentsMoveAPI(t, e.documentsVersions(t, documentsMoveParts{gate: hook}))
+	var late documents.Version
+	hook := &lockHook{TenderAccess: svclc.NewGate(e.tenders), before: func() { late = e.record(t, dst, "late.pdf", content) }}
+	objects := &documentsMoveObjects{ObjectStore: e.objects}
+	api := documentsMoveAPI(t, e.documentsVersions(t, documentsMoveParts{gate: hook, objects: objects}))
+	key := uuid.NewString()
 
-	documentsMoveCall(api, e.id, uuid.NewString(), documentsMoveOf(src, v, dst, "")).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+	got := documentsMoveCall(api, e.id, key, documentsMoveOf(src, v, dst, "")).ok(t, http.StatusOK).JSON(t)
 
-	require.Equal(t, 2, hook.locks, "the effect reached the lock of both Tenders")
-	assert.Equal(t, before, tenantRows(t, e.id.TenantID), "the effect is rolled back")
+	require.NotEqual(t, uuid.Nil, late.ID, "the live original was recorded after the copy and before the effect")
+	assert.Equal(t, 4, hook.locks, "the effect ran twice, locking both Tenders each time")
+	assert.Equal(t, late.ID.String(), got["target"].(map[string]any)["duplicate_of_version_id"], "the moved version is a duplicate of the live original")
+	assert.Len(t, objects.copied(), 1, "the second run copies no object")
+	assert.Equal(t, 1, documentsCount(t, `SELECT count(*) FROM document_version WHERE id = $1 AND deleted_reason = 'moved'`, v.ID))
+	rows, results, _ := documentsKeyState(t, e.id.TenantID, key)
+	assert.Equal(t, []int{1, 1}, []int{rows, results}, "the key is completed once")
+	assert.Equal(t, 1, count(outboxTypes(t, src.String()), "TenderDocumentDeleted"), "one deletion event")
 }
 
 func TestDocumentMoveWhenTheReadAfterTheCommitFailsStaysCommitted(t *testing.T) {
@@ -2048,17 +2053,21 @@ func TestDocumentMoveWhenTheEntitlementLookupFailsStillRequestsExtraction(t *tes
 	assert.Equal(t, 1, requested(), "the move succeeded and extraction is requested for the open source Tender")
 }
 
-func TestDocumentMoveWhenTheSourceObjectIsMissingAnswersInternalError(t *testing.T) {
+func TestDocumentMoveWhenTheSourceObjectIsMissingAnswersVersionNotFound(t *testing.T) {
 	e := newVersionsEnv(t)
 	src, dst := e.tender(t), e.tender(t)
 	v := e.record(t, src, "site.pdf", []byte("site drawing"))
 	objects := &documentsMoveObjects{ObjectStore: e.objects}
 	objects.failCopies(port.ErrObjectMissing)
-	api := documentsMoveAPI(t, e.documentsVersions(t, documentsMoveParts{objects: objects}))
+	log := &errorLog{}
+	api := documentsMoveAPI(t, e.documentsVersions(t, documentsMoveParts{objects: objects}).WithLogger(log))
 	key := uuid.NewString()
 	before := tenantRows(t, e.id.TenantID)
 
-	documentsMoveCall(api, e.id, key, documentsMoveOf(src, v, dst, "")).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+	documentsMoveCall(api, e.id, key, documentsMoveOf(src, v, dst, "")).refused(t, http.StatusNotFound, "DOCUMENT_VERSION_NOT_FOUND")
+
+	require.Len(t, log.loggedFor(src), 1, "the lost object is logged once")
+	assert.Equal(t, v.ID.String(), log.loggedFor(src)[0]["version_id"])
 
 	assert.Equal(t, before, tenantRows(t, e.id.TenantID), "nothing is written for a version whose bytes are gone")
 	rows, results, _ := documentsKeyState(t, e.id.TenantID, key)
@@ -2854,4 +2863,101 @@ func TestDocumentPurge_AnotherPurgeCommitsBeforeTheLock_AnswersPurgedAndStoresNo
 	require.NoError(t, rivalErr)
 	assert.Zero(t, documentsPurgeKeyRows(t, e.id.TenantID, key), "the refused request's key is not stored")
 	assert.Equal(t, []string{documents.EntryDeleted, documents.EntryPurged}, entryTypes(t, e.id.TenantID), "only the rival's purge wrote entries")
+}
+
+// documentsReplayCrypto encrypts like openCrypto until fail is set.
+type documentsReplayCrypto struct {
+	openCrypto
+	fail bool
+}
+
+func (c *documentsReplayCrypto) Encrypt(ctx context.Context, tenant uuid.UUID, purpose string, row uuid.UUID, plain []byte) (string, error) {
+	if c.fail {
+		return "", errcode.New(errcode.EncryptionUnavailable, "")
+	}
+	return c.openCrypto.Encrypt(ctx, tenant, purpose, row, plain)
+}
+
+func TestVersionDelete_ReplayOfACommittedDeletion_AnswersWithoutTheNoticeReadOrTheReasonEncryption(t *testing.T) {
+	e := newVersionsEnv(t)
+	tender := e.tender(t)
+	v := e.record(t, tender, "site.pdf", []byte("site drawing"))
+	crypto := &documentsReplayCrypto{}
+	hooks := &documentsNoticeHooks{}
+	vers := e.documentsVersions(t, documentsMoveParts{crypto: crypto, hooks: hooks})
+	key := e.key()
+	first, replayed, err := vers.Delete(e.ctx, e.id, key, tender, v.DocumentID, v.ID, "filed on the wrong Tender")
+	require.NoError(t, err)
+	require.False(t, replayed)
+	crypto.fail, hooks.fail = true, true
+
+	again, replayed, err := vers.Delete(e.ctx, e.id, key, tender, v.DocumentID, v.ID, "filed on the wrong Tender")
+
+	require.NoError(t, err, "the stored answer does not depend on the peers the first request read")
+	assert.True(t, replayed)
+	assert.Equal(t, first.ID, again.ID)
+	assert.Equal(t, 1, count(outboxTypes(t, tender.String()), "TenderDocumentDeleted"), "the replay writes no second event")
+}
+
+func documentsPurgeCite(t *testing.T, version uuid.UUID) {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET cited = true WHERE id = $1`, version)
+	require.NoError(t, err)
+}
+
+func TestDocumentPurge_CitedVersion_Answers409PurgeNotAllowedAndChangesNothing(t *testing.T) {
+	e := newDocumentsPurgeEnv(t)
+	version, document := e.insert(t, documentsPurgeRow{})
+	documentsPurgeCite(t, version)
+	e.objects.put(documents.StagingKey(e.id.TenantID, version), []byte("staged"))
+	objects := &documentsPurgeObjects{ObjectStore: e.objects}
+	api := documentsPurgeAPI(t, e.documentsPurgeVersions(t, documentsPurgeParts{objects: objects}))
+	before := tenantRows(t, e.id.TenantID)
+	key := uuid.NewString()
+
+	documentsPurgeCall(api, e.caller, document, version, key).refused(t, http.StatusConflict, "PURGE_NOT_ALLOWED")
+
+	assert.Empty(t, objects.calls(), "the cited version's object is kept")
+	purged, deleted := documentsPurgeState(t, version)
+	assert.False(t, purged)
+	assert.False(t, deleted)
+	assert.Equal(t, before, tenantRows(t, e.id.TenantID))
+	assert.Zero(t, documentsPurgeKeyRows(t, e.id.TenantID, key), "a refused purge stores no key")
+}
+
+func TestDocumentPurge_VersionCitedAfterTheFirstRead_Answers409AndPurgesNothing(t *testing.T) {
+	e := newDocumentsPurgeEnv(t)
+	version, document := e.insert(t, documentsPurgeRow{})
+	var citations int
+	api := documentsPurgeAPI(t, e.documentsPurgeVersions(t, documentsPurgeParts{writer: func(w portdoc.VersionWriter) portdoc.VersionWriter {
+		return documentsPurgeWriter{VersionWriter: w, beforeLock: func() {
+			citations++
+			documentsPurgeCite(t, version)
+		}}
+	}}))
+	key := uuid.NewString()
+
+	documentsPurgeCall(api, e.caller, document, version, key).refused(t, http.StatusConflict, "PURGE_NOT_ALLOWED")
+
+	assert.Equal(t, 1, citations, "the citation committed between the first read and the lock")
+	purged, deleted := documentsPurgeState(t, version)
+	assert.False(t, purged)
+	assert.False(t, deleted)
+	assert.Empty(t, entryTypes(t, e.id.TenantID), "the refused purge wrote no entry")
+	assert.Zero(t, documentsPurgeKeyRows(t, e.id.TenantID, key), "a refused purge stores no key")
+}
+
+func TestDocumentPurge_ReplayByACallerWhoIsNoLongerTenantAdmin_Answers403(t *testing.T) {
+	e := newDocumentsPurgeEnv(t)
+	version, document := e.insert(t, documentsPurgeRow{})
+	api := documentsPurgeAPI(t, e.documentsPurgeVersions(t, documentsPurgeParts{}))
+	key := uuid.NewString()
+	documentsPurgeCall(api, e.caller, document, version, key).ok(t, http.StatusOK)
+	demoted := e.caller
+	demoted.Roles = []string{identity.RoleTenderAdmin}
+
+	got := documentsPurgeCall(api, demoted, document, version, key)
+
+	got.refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+	assert.NotContains(t, string(got.Body), "purged_at", "the stored answer is not shown to a caller who may not purge")
 }

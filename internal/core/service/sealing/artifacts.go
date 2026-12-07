@@ -103,13 +103,13 @@ func (a *Artifacts) Record(ctx context.Context, tenantID, tenderID, deliverableI
 	return row.ID, err
 }
 
-func (a *Artifacts) Void(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID, cause string, actor evidence.Actor, trace string) (bool, error) {
+func (a *Artifacts) Void(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID, cause string, actor evidence.Actor, trace string) (uuid.UUID, error) {
 	voided, err := a.store.VoidRendered(ctx, tenantID, deliverableID)
 	if errors.Is(err, sealing.ErrNotFound) {
-		return false, nil
+		return uuid.Nil, nil
 	}
 	if err != nil {
-		return false, err
+		return uuid.Nil, err
 	}
 	_, err = a.evidence.Append(ctx, evidence.Draft{
 		ID: a.newID(), TenantID: tenantID, ChainKey: tenderID, OccurredAt: a.now(), EntryType: sealing.EntryArtifactVoided, Actor: actor,
@@ -117,5 +117,8 @@ func (a *Artifacts) Void(ctx context.Context, tenantID, tenderID, deliverableID 
 			"artifact_id": voided.ID, "deliverable_id": deliverableID, "rendered_hash": voided.RenderedHash, "cause": cause,
 		},
 	})
-	return err == nil, err
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return voided.ID, nil
 }

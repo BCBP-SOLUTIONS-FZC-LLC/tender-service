@@ -127,16 +127,32 @@ func TestAuthoringQuestions_OpenQuestion_JoinsItsLiveTask(t *testing.T) {
 			require.NoError(t, err)
 			assert.Nil(t, next)
 			require.Len(t, views, 1)
-			assert.Equal(t, tc.wantOverdue, views[0].Overdue)
 			assert.Equal(t, tc.wantDue, views[0].DueAt)
 			if !tc.wantTask {
 				assert.Nil(t, views[0].TaskID)
+				assert.Nil(t, views[0].Overdue, "with no task shown, whether it is overdue is unknown")
 				return
 			}
+			require.NotNil(t, views[0].Overdue)
+			assert.Equal(t, tc.wantOverdue, *views[0].Overdue)
 			require.NotNil(t, views[0].TaskID)
 			assert.Equal(t, steps[tc.pick].ID, *views[0].TaskID)
 		})
 	}
+}
+
+func TestAuthoringQuestions_OpenQuestionWithNoInstance_ReadsNoStepAndCarriesNoOverdue(t *testing.T) {
+	e := newAuthoringQuestionsEnv(t)
+	e.loadsTender()
+	e.store.EXPECT().Questions(gomock.Any(), e.tenant, e.id0, gomock.Any()).Return([]authoring.Question{authoringOpenQuestion(nil, "Fin/Ask")}, nil)
+
+	views, _, err := e.list(portauth.QuestionFilter{Limit: 10})
+
+	require.NoError(t, err)
+	require.Len(t, views, 1)
+	assert.Nil(t, views[0].TaskID)
+	assert.Nil(t, views[0].DueAt)
+	assert.Nil(t, views[0].Overdue, "no task was read, so whether the question is overdue is unknown")
 }
 
 func TestAuthoringQuestions_SeveralOpenQuestions_ReadsEachInstanceOnce(t *testing.T) {
@@ -227,6 +243,27 @@ func TestAuthoringQuestions_Failure_StopsBeforeListing(t *testing.T) {
 			if tc.wantError != nil {
 				assert.ErrorIs(t, err, tc.wantError)
 			}
+		})
+	}
+}
+
+func TestAnswerQuestion_EngineReadFails_AnswersByTheKindOfTheFailure(t *testing.T) {
+	t.Parallel()
+	for _, tc := range authoringEngineRefusals {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newAuthoringQuestionsEnv(t)
+			instance := uuid.New()
+			q := authoring.Question{ID: uuid.New(), TenderID: e.id0, State: authoring.QuestionOpen, InstanceID: &instance, RecordVersion: 3}
+			e.tender.EXPECT().Load(gomock.Any(), e.id, e.id0, access.LevelEdit, true).Return(lifecycle.Tender{ID: e.id0, State: lifecycle.StateActive}, nil)
+			e.store.EXPECT().Question(gomock.Any(), e.tenant, q.ID).Return(q, nil)
+			e.engine.EXPECT().OpenSteps(gomock.Any(), e.id, &instance, (*uuid.UUID)(nil)).Return(nil, tc.err)
+
+			_, _, err := e.svc.AnswerQuestion(context.Background(), e.id, nil, e.id0, q.ID, true, 3)
+
+			got, ok := errcode.As(err)
+			require.True(t, ok, "%v", err)
+			assert.Equal(t, tc.want, got.Code)
 		})
 	}
 }

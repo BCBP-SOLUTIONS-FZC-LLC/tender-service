@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"time"
 
@@ -146,21 +147,23 @@ func (a *Authoring) replayItem(ctx context.Context, id identity.Identity, key *w
 	if !done || err != nil {
 		return ClarificationView{}, done, err
 	}
-	c, err := a.d.Store.Clarification(ctx, id.TenantID, tenderID, res.ID)
-	if err != nil {
-		return ClarificationView{}, true, err
-	}
-	v, err := a.clarificationView(ctx, c)
+	v, err := a.storedItem(ctx, id.TenantID, tenderID, res.ID)
 	return v, true, err
 }
 
-// writable loads the Tender for a Register write and refuses a closed one.
-func (a *Authoring) writableTender(ctx context.Context, id identity.Identity, tenderID uuid.UUID) (lifecycle.Tender, error) {
-	t, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, true)
+// storedItem reads the item a completed key names. A request that lost a race on its key answers with it.
+func (a *Authoring) storedItem(ctx context.Context, tenantID, tenderID, itemID uuid.UUID) (ClarificationView, error) {
+	c, err := a.d.Store.Clarification(ctx, tenantID, tenderID, itemID)
 	if err != nil {
-		return t, err
+		return ClarificationView{}, err
 	}
-	return t, open(t)
+	return a.clarificationView(ctx, c)
+}
+
+// writableTender loads the Tender for a Register write at edit level. A write refuses a closed Tender with open
+// after its role check, so a caller without the role learns nothing of the Tender's state.
+func (a *Authoring) writableTender(ctx context.Context, id identity.Identity, tenderID uuid.UUID) (lifecycle.Tender, error) {
+	return a.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, true)
 }
 
 // NewClarification is a company question or a recorded counterparty clarification or bulletin.
@@ -183,20 +186,36 @@ func (a *Authoring) CreateClarification(ctx context.Context, id identity.Identit
 	if v, done, err := a.replayItem(ctx, id, key, tenderID); done || err != nil {
 		return v, err
 	}
-	if _, err := a.writableTender(ctx, id, tenderID); err != nil {
+	t, err := a.writableTender(ctx, id, tenderID)
+	if err != nil {
 		return ClarificationView{}, err
 	}
 	if in.Counterparty == (in.DepartmentID != nil) {
 		return ClarificationView{}, errcode.New(errcode.ClarificationDirectionInvalid, "")
 	}
+	var working []uuid.UUID
 	if in.Counterparty {
-		if err := a.d.Tenders.RequireTenderBDOrAdmin(ctx, id); err != nil {
-			return ClarificationView{}, err
-		}
-	} else if err := a.raisingDepartment(ctx, id, tenderID, *in.DepartmentID, true); err != nil {
+		err = a.d.Tenders.RequireTenderBDOrAdmin(ctx, id)
+	} else {
+		working, err = a.workingMember(ctx, id, tenderID)
+	}
+	if err == nil {
+		err = open(t)
+	}
+	if err == nil && !in.Counterparty && (!slices.Contains(working, *in.DepartmentID) || id.LevelIn(*in.DepartmentID) == identity.LevelNone) {
+		err = errcode.New(errcode.DepartmentNotWorking, "")
+	}
+	if err != nil {
 		return ClarificationView{}, err
 	}
 	if err := a.counterparty(ctx, id.TenantID, tenderID, in.PackageID, in.VendorID); err != nil {
+		return ClarificationView{}, err
+	}
+	var source *uuid.UUID
+	if in.Counterparty {
+		source = in.SourceVersionID
+	}
+	if err := a.links(ctx, id.TenantID, tenderID, in.StageID, source); err != nil {
 		return ClarificationView{}, err
 	}
 	round, err := a.round(ctx, id.TenantID, tenderID, in.PackageID, in.Round)
@@ -216,7 +235,7 @@ func (a *Authoring) CreateClarification(ctx context.Context, id identity.Identit
 		return ClarificationView{}, err
 	}
 	var out authoring.Clarification
-	_, _, err = a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+	done, replayed, err := a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		var err error
 		if out, err = a.d.Store.InsertClarification(ctx, c); err != nil {
 			return idempotency.Result{}, err
@@ -232,15 +251,27 @@ func (a *Authoring) CreateClarification(ctx context.Context, id identity.Identit
 	if err != nil {
 		return ClarificationView{}, err
 	}
+	if replayed {
+		return a.storedItem(ctx, id.TenantID, tenderID, done.ID)
+	}
 	return a.clarificationView(ctx, out)
 }
 
-// raisingDepartment requires a working department of the Tender and, for a new question, one of the caller's own
-// (§7.3.21 step 1).
-func (a *Authoring) raisingDepartment(ctx context.Context, id identity.Identity, tenderID, dept uuid.UUID, own bool) error {
-	if own && id.LevelIn(dept) == identity.LevelNone {
-		return errcode.New(errcode.RoleInsufficient, "")
+// workingMember reads the Tender's working departments and requires the caller to hold a level in one of them, as a
+// new question needs (§7.3.21 step 1).
+func (a *Authoring) workingMember(ctx context.Context, id identity.Identity, tenderID uuid.UUID) ([]uuid.UUID, error) {
+	working, err := a.d.Tenders.WorkingDepartments(ctx, id.TenantID, tenderID)
+	if err != nil {
+		return nil, err
 	}
+	if !slices.ContainsFunc(working, func(d uuid.UUID) bool { return id.LevelIn(d) != identity.LevelNone }) {
+		return nil, errcode.New(errcode.RoleInsufficient, "")
+	}
+	return working, nil
+}
+
+// raisingDepartment requires a working department of the Tender for a follow-up (§7.3.21 step 12).
+func (a *Authoring) raisingDepartment(ctx context.Context, id identity.Identity, tenderID, dept uuid.UUID) error {
 	working, err := a.d.Tenders.WorkingDepartments(ctx, id.TenantID, tenderID)
 	if err != nil {
 		return err
@@ -278,6 +309,29 @@ func (a *Authoring) counterparty(ctx context.Context, tenantID, tenderID uuid.UU
 	return nil
 }
 
+// links checks that a named Stage and a named source document version belong to the Tender (§7.3.21 step 2).
+func (a *Authoring) links(ctx context.Context, tenantID, tenderID uuid.UUID, stageID, versionID *uuid.UUID) error {
+	if stageID != nil {
+		ok, err := a.d.Store.StageOfTender(ctx, tenantID, tenderID, *stageID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "stage_id", Message: "is not a Stage of the Tender"})
+		}
+	}
+	if versionID != nil {
+		ok, err := a.d.Store.DocumentVersionOfTender(ctx, tenantID, tenderID, *versionID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "source_document_version_id", Message: "is not a document version of the Tender"})
+		}
+	}
+	return nil
+}
+
 // round is the requested round, or one more than the highest round of the client's items or of the Package's items
 // (§7.3.21 step 1).
 func (a *Authoring) round(ctx context.Context, tenantID, tenderID uuid.UUID, packageID *uuid.UUID, requested *int) (int, error) {
@@ -285,6 +339,9 @@ func (a *Authoring) round(ctx context.Context, tenantID, tenderID uuid.UUID, pac
 		return *requested, nil
 	}
 	n, err := a.d.Store.MaxClarificationRound(ctx, tenantID, tenderID, packageID)
+	if err == nil && n >= math.MaxInt32 {
+		err = errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "round", Message: "no round follows 2147483647"})
+	}
 	return n + 1, err
 }
 
@@ -303,10 +360,25 @@ type ClarificationPatch struct {
 // PatchClarification edits a Drafted item, which needs a member of the raising department or a Tender Admin, or
 // assesses an Issued or Responded item, which needs a Tender/BD user or a Tender Admin (§7.3.21 step 5).
 func (a *Authoring) PatchClarification(ctx context.Context, id identity.Identity, tenderID, itemID uuid.UUID, p ClarificationPatch) (ClarificationView, error) {
-	if _, err := a.writableTender(ctx, id, tenderID); err != nil {
+	t, err := a.writableTender(ctx, id, tenderID)
+	if err != nil {
 		return ClarificationView{}, err
 	}
 	cur, err := a.item(ctx, id, tenderID, itemID)
+	if err != nil {
+		return ClarificationView{}, err
+	}
+	switch cur.State {
+	case authoring.ClarificationDrafted:
+		err = a.raiser(id, cur)
+	case authoring.ClarificationIssued, authoring.ClarificationResponded:
+		err = a.d.Tenders.RequireTenderBDOrAdmin(ctx, id)
+	case authoring.ClarificationAccepted, authoring.ClarificationFollowedUp:
+		// The state conflict below answers an item in these states.
+	}
+	if err == nil {
+		err = open(t)
+	}
 	if err != nil {
 		return ClarificationView{}, err
 	}
@@ -324,9 +396,6 @@ func (a *Authoring) PatchClarification(ctx context.Context, id identity.Identity
 		if p.Impact != nil {
 			return ClarificationView{}, conflict
 		}
-		if err := a.raiser(id, cur); err != nil {
-			return ClarificationView{}, err
-		}
 		next.PackageID, next.VendorID, next.StageID = or(p.PackageID, cur.PackageID), or(p.VendorID, cur.VendorID), or(p.StageID, cur.StageID)
 		if p.Confidential != nil {
 			next.Confidential = *p.Confidential
@@ -337,13 +406,13 @@ func (a *Authoring) PatchClarification(ctx context.Context, id identity.Identity
 		if err := a.counterparty(ctx, id.TenantID, tenderID, next.PackageID, next.VendorID); err != nil {
 			return ClarificationView{}, err
 		}
+		if err := a.links(ctx, id.TenantID, tenderID, p.StageID, nil); err != nil {
+			return ClarificationView{}, err
+		}
 		write = a.d.Store.EditClarification
 	case authoring.ClarificationIssued, authoring.ClarificationResponded:
 		if p.Question != nil || p.PackageID != nil || p.VendorID != nil || p.StageID != nil || p.Confidential != nil {
 			return ClarificationView{}, conflict
-		}
-		if err := a.d.Tenders.RequireTenderBDOrAdmin(ctx, id); err != nil {
-			return ClarificationView{}, err
 		}
 		next.Impact = or(p.Impact, cur.Impact)
 		write = a.d.Store.AssessClarification
@@ -387,7 +456,8 @@ func or[T any](v, fallback *T) *T {
 // DiscardClarification deletes a Drafted item that continues no earlier item, where its record version matches. A
 // gap that waited on it returns to Open with GapMoved. The discard writes no entry (§7.3.21 step 6, §7.3.20 step 13).
 func (a *Authoring) DiscardClarification(ctx context.Context, id identity.Identity, tenderID, itemID uuid.UUID, recordVersion int64) error {
-	if _, err := a.writableTender(ctx, id, tenderID); err != nil {
+	t, err := a.writableTender(ctx, id, tenderID)
+	if err != nil {
 		return err
 	}
 	c, err := a.item(ctx, id, tenderID, itemID)
@@ -395,6 +465,9 @@ func (a *Authoring) DiscardClarification(ctx context.Context, id identity.Identi
 		return err
 	}
 	if err := a.raiser(id, c); err != nil {
+		return err
+	}
+	if err := open(t); err != nil {
 		return err
 	}
 	if c.State != authoring.ClarificationDrafted || c.ParentItemID != nil {
@@ -442,6 +515,9 @@ func (a *Authoring) IssueClarification(ctx context.Context, id identity.Identity
 	if err := a.d.Tenders.RequireTenderBDOrAdmin(ctx, id); err != nil {
 		return ClarificationView{}, err
 	}
+	if err := open(t); err != nil {
+		return ClarificationView{}, err
+	}
 	c, err := a.item(ctx, id, tenderID, itemID)
 	if err != nil {
 		return ClarificationView{}, err
@@ -461,13 +537,16 @@ func (a *Authoring) IssueClarification(ctx context.Context, id identity.Identity
 	}
 	c.RecordVersion = recordVersion
 	var out authoring.Clarification
-	_, _, err = a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+	done, replayed, err := a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		var err error
 		out, err = a.IssueItem(ctx, id, t, c, r)
 		return idempotency.Result{Status: 200, Type: resultClarification, ID: itemID}, err
 	})
 	if err != nil {
 		return ClarificationView{}, err
+	}
+	if replayed {
+		return a.storedItem(ctx, id.TenantID, tenderID, done.ID)
 	}
 	return a.clarificationView(ctx, out)
 }
@@ -535,7 +614,7 @@ func (a *Authoring) RespondClarification(ctx context.Context, id identity.Identi
 		at = *in.RespondedAt
 	}
 	var out authoring.Clarification
-	_, _, err = a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+	done, replayed, err := a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		res := idempotency.Result{Status: 200, Type: resultClarification, ID: itemID}
 		var err error
 		if out, err = a.d.Store.RespondClarification(ctx, next, at); errors.Is(err, authoring.ErrNotFound) {
@@ -562,15 +641,22 @@ func (a *Authoring) RespondClarification(ctx context.Context, id identity.Identi
 	if err != nil {
 		return ClarificationView{}, err
 	}
+	if replayed {
+		return a.storedItem(ctx, id.TenantID, tenderID, done.ID)
+	}
 	return a.clarificationView(ctx, out)
 }
 
 // registerTarget loads an item for a Tender/BD write with its decrypted text.
 func (a *Authoring) registerTarget(ctx context.Context, id identity.Identity, tenderID, itemID uuid.UUID) (authoring.Clarification, authoring.ClarificationText, error) {
-	if _, err := a.writableTender(ctx, id, tenderID); err != nil {
+	t, err := a.writableTender(ctx, id, tenderID)
+	if err != nil {
 		return authoring.Clarification{}, authoring.ClarificationText{}, err
 	}
 	if err := a.d.Tenders.RequireTenderBDOrAdmin(ctx, id); err != nil {
+		return authoring.Clarification{}, authoring.ClarificationText{}, err
+	}
+	if err := open(t); err != nil {
 		return authoring.Clarification{}, authoring.ClarificationText{}, err
 	}
 	c, err := a.item(ctx, id, tenderID, itemID)
@@ -604,7 +690,7 @@ func (a *Authoring) AcceptClarification(ctx context.Context, id identity.Identit
 		return ClarificationView{}, err
 	}
 	var out authoring.Clarification
-	_, _, err = a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+	done, replayed, err := a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		res := idempotency.Result{Status: 200, Type: resultClarification, ID: itemID}
 		var err error
 		if out, err = a.d.Store.AcceptClarification(ctx, next); errors.Is(err, authoring.ErrNotFound) {
@@ -618,6 +704,9 @@ func (a *Authoring) AcceptClarification(ctx context.Context, id identity.Identit
 	if err != nil {
 		return ClarificationView{}, err
 	}
+	if replayed {
+		return a.storedItem(ctx, id.TenantID, tenderID, done.ID)
+	}
 	return a.clarificationView(ctx, out)
 }
 
@@ -625,7 +714,7 @@ func (a *Authoring) AcceptClarification(ctx context.Context, id identity.Identit
 type FollowUp struct {
 	Question      string
 	DepartmentID  uuid.UUID
-	Confidential  bool
+	Confidential  *bool
 	RecordVersion int64
 }
 
@@ -645,7 +734,7 @@ func (a *Authoring) FollowUpClarification(ctx context.Context, id identity.Ident
 	if cur.State != authoring.ClarificationResponded || cur.FromCounterparty {
 		return ClarificationView{}, ClarificationView{}, errcode.New(errcode.ClarificationStateConflict, "")
 	}
-	if err := a.raisingDepartment(ctx, id, tenderID, in.DepartmentID, false); err != nil {
+	if err := a.raisingDepartment(ctx, id, tenderID, in.DepartmentID); err != nil {
 		return ClarificationView{}, ClarificationView{}, err
 	}
 	round, err := a.round(ctx, id.TenantID, tenderID, cur.PackageID, nil)
@@ -655,14 +744,17 @@ func (a *Authoring) FollowUpClarification(ctx context.Context, id identity.Ident
 	next := authoring.Clarification{
 		ID: a.newID(), TenantID: id.TenantID, TenderID: tenderID, StageID: cur.StageID, PackageID: cur.PackageID, VendorID: cur.VendorID,
 		RaisedByDepartmentID: &in.DepartmentID, Round: round, ParentItemID: &cur.ID, State: authoring.ClarificationDrafted,
-		Confidential: in.Confidential,
+		Confidential: cur.Confidential,
+	}
+	if in.Confidential != nil {
+		next.Confidential = *in.Confidential
 	}
 	if next.Protected, err = a.sealClarification(ctx, id.TenantID, next.ID, authoring.ClarificationText{Question: in.Question}); err != nil {
 		return ClarificationView{}, ClarificationView{}, err
 	}
 	prev := cur
 	prev.RecordVersion = in.RecordVersion
-	_, _, err = a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+	done, replayed, err := a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		res := idempotency.Result{Status: 201, Type: resultClarification, ID: next.ID}
 		moved, err := a.d.Store.FollowUpClarification(ctx, prev)
 		if errors.Is(err, authoring.ErrNotFound) {
@@ -683,6 +775,9 @@ func (a *Authoring) FollowUpClarification(ctx context.Context, id identity.Ident
 	})
 	if err != nil {
 		return ClarificationView{}, ClarificationView{}, err
+	}
+	if replayed {
+		return a.followUpPair(ctx, id.TenantID, tenderID, itemID, done.ID)
 	}
 	return a.followUpPair(ctx, id.TenantID, tenderID, itemID, next.ID)
 }

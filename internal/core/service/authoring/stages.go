@@ -120,9 +120,11 @@ func (s *Stages) Ended(ctx context.Context, in portauth.StageEnd) error {
 		}
 		voided := false
 		if s.artifacts != nil {
-			if voided, err = s.artifacts.Void(ctx, d.TenantID, d.TenderID, d.ID, authoring.CauseStageEnd, in.Actor, in.TraceID); err != nil {
+			voidedID, err := s.artifacts.Void(ctx, d.TenantID, d.TenderID, d.ID, authoring.CauseStageEnd, in.Actor, in.TraceID)
+			if err != nil {
 				return err
 			}
+			voided = voidedID != uuid.Nil
 		}
 		seq, err := s.moved(ctx, in.Actor, in.TraceID, after, &d.State, authoring.CauseStageEnd, moved, &hash)
 		if err != nil {

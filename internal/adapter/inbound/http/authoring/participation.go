@@ -116,8 +116,8 @@ func questionJSON(v svcauth.QuestionView) gin.H {
 		"department_id": v.DepartmentID, "state": v.State, "answered_by_user_id": v.AnsweredBy, "answered_at": web.Time(v.AnsweredAt),
 		"deliverable_id": v.DeliverableID, "task_id": v.TaskID, "due_at": web.Time(v.DueAt), "record_version": v.RecordVersion,
 	}
-	if v.State == authoring.QuestionOpen {
-		out["overdue"] = v.Overdue
+	if v.State == authoring.QuestionOpen && v.Overdue != nil {
+		out["overdue"] = *v.Overdue
 	}
 	return out
 }

@@ -313,6 +313,13 @@ func TestStreamAnswers(t *testing.T) {
 	assert.Equal(t, "PACK_INVALID", se.Code)
 	assert.Equal(t, 7*time.Second, se.RetryAfter)
 
+	status, code = http.StatusFound, ""
+	body, err = c.Stream(context.Background(), call)
+	assert.Nil(t, body, "a redirect opens no stream")
+	se = nil
+	require.ErrorAs(t, err, &se)
+	assert.Equal(t, http.StatusFound, se.Status)
+
 	status = http.StatusBadGateway
 	body, err = c.Stream(context.Background(), call)
 	assert.Nil(t, body)

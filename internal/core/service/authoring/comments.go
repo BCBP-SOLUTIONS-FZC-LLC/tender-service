@@ -123,7 +123,7 @@ func (a *Authoring) AddComment(ctx context.Context, id identity.Identity, key *w
 		return CommentView{}, err
 	}
 	var out authoring.Comment
-	_, _, err = a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+	res, replayed, err := a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		var err error
 		out, err = a.d.Store.InsertComment(ctx, authoring.Comment{
 			ID: sealed[0].id, TenantID: id.TenantID, SectionID: sectionID, ContentVersionID: version, ParentID: in.ParentID,
@@ -134,6 +134,9 @@ func (a *Authoring) AddComment(ctx context.Context, id identity.Identity, key *w
 		}
 		return idempotency.Result{Status: 201, Type: resultComment, ID: sealed[0].id}, err
 	})
+	if err == nil && replayed {
+		return a.comment(ctx, id.TenantID, sectionID, res.ID)
+	}
 	return CommentView{Comment: out, CommentInput: in.CommentInput}, err
 }
 
@@ -166,9 +169,6 @@ func (a *Authoring) SetResolved(ctx context.Context, id identity.Identity, tende
 	if err != nil {
 		return CommentView{}, err
 	}
-	if (cur.ResolvedAt != nil) == resolved {
-		return CommentView{}, errcode.New(errcode.CommentStateConflict, "")
-	}
 	if cur.AuthorID != id.UserID {
 		steps, err := a.steps(ctx, id, tg.deliverable)
 		if err != nil {
@@ -177,6 +177,9 @@ func (a *Authoring) SetResolved(ctx context.Context, id identity.Identity, tende
 		if !slices.ContainsFunc(steps, func(s portlc.Step) bool { return slices.Contains(s.Holders, id.UserID) }) {
 			return CommentView{}, errcode.New(errcode.RoleInsufficient, "")
 		}
+	}
+	if (cur.ResolvedAt != nil) == resolved {
+		return CommentView{}, errcode.New(errcode.CommentStateConflict, "")
 	}
 	cur.RecordVersion = recordVersion
 	var out authoring.Comment

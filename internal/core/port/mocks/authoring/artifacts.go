@@ -74,10 +74,10 @@ func (mr *MockArtifactsMockRecorder) Render(ctx, tenantID, deliverableID, src an
 }
 
 // Void mocks base method.
-func (m *MockArtifacts) Void(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID, cause string, actor evidence.Actor, trace string) (bool, error) {
+func (m *MockArtifacts) Void(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID, cause string, actor evidence.Actor, trace string) (uuid.UUID, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Void", ctx, tenantID, tenderID, deliverableID, cause, actor, trace)
-	ret0, _ := ret[0].(bool)
+	ret0, _ := ret[0].(uuid.UUID)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
