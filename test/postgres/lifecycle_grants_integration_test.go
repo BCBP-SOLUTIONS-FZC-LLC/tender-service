@@ -101,6 +101,42 @@ func (a *fakeACL) Revoke(_ context.Context, _ identity.Identity, _, userID uuid.
 	return nil
 }
 
+// goneGrantsACL answers a grant request with a duplicate and then lists no grant, as when the grant was revoked between the
+// two calls.
+type goneGrantsACL struct{ *fakeACL }
+
+func (goneGrantsACL) Grant(context.Context, identity.Identity, uuid.UUID, lifecycle.AccessGrant) (lifecycle.AccessGrant, error) {
+	return lifecycle.AccessGrant{}, lifecycle.ErrGrantExists
+}
+
+func (goneGrantsACL) Grants(context.Context, identity.Identity, uuid.UUID, int, int) ([]lifecycle.AccessGrant, bool, error) {
+	return nil, false, nil
+}
+
+func TestAccessGrantDuplicateWhoseGrantIsGoneFromTheList_AnswersGrantNotFound(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, tender)
+	require.NoError(t, err)
+	pool := tenantPool(t, postgres.RoleApp)
+	tx := postgres.NewTransactor(pool)
+	ctrl := gomock.NewController(t)
+	cache := mocks.NewMockCache(ctrl)
+	cache.EXPECT().Delete(gomock.Any(), gomock.Any()).AnyTimes()
+	crypto := mocks.NewMockEncrypter(ctrl)
+	crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("vault:v1:reason", nil).AnyTimes()
+	svc := svclc.NewGrants(svclc.GrantDeps{
+		Store: pglc.NewStore(pool), ACL: goneGrantsACL{&fakeACL{grants: map[uuid.UUID]lifecycle.AccessGrant{}}}, Engine: &fakeEngine{},
+		Writes: write.NewRunner(tx, pgidem.NewStore()), Tx: tx, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Cache: cache,
+		Crypto: crypto, Log: mocks.NewMockLogger(ctrl), Lease: 30 * time.Second,
+	})
+	id := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+
+	_, _, err = svc.Grant(asTenant(tenant), id, &write.Key{Value: "g1", Fingerprint: "g1"}, tender,
+		lifecycle.AccessGrant{UserID: uuid.New(), Level: access.LevelView})
+
+	assert.Equal(t, "GRANT_NOT_FOUND", codeName(t, err))
+}
+
 func TestAccessGrantAndRevoke(t *testing.T) {
 	tenant, tender := acceptedTender(t)
 	stage := insertStage(t, tenant, tender, "bid_preparation", true)
