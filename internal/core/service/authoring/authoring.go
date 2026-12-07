@@ -121,6 +121,8 @@ func engineReadError(err error) error {
 			return errcode.Wrap(errcode.InternalError, "the service's rights at the Workflow Engine are wrong", err)
 		case portlc.EngineUnmapped:
 			return errcode.Wrap(errcode.InternalError, "", err)
+		case portlc.EngineUnavailable, portlc.EngineRefused, portlc.EngineDuplicate, portlc.EngineAlreadyTerminal, portlc.EngineInvalidState:
+			return errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)
 		}
 	}
 	return errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)

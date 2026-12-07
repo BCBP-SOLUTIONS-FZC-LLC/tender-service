@@ -234,7 +234,7 @@ func (a *Authoring) runAnswer(ctx context.Context, id identity.Identity, res ide
 		c, _ := errcode.Lookup(name)
 		refusal := errcode.New(c, "")
 		if secs, err := strconv.Atoi(wait); err == nil {
-			refusal.WithRetryAfter(time.Duration(secs) * time.Second)
+			refusal = refusal.WithRetryAfter(time.Duration(secs) * time.Second)
 		}
 		return RunView{}, false, refusal
 	}

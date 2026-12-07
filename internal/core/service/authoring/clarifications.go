@@ -373,6 +373,8 @@ func (a *Authoring) PatchClarification(ctx context.Context, id identity.Identity
 		err = a.raiser(id, cur)
 	case authoring.ClarificationIssued, authoring.ClarificationResponded:
 		err = a.d.Tenders.RequireTenderBDOrAdmin(ctx, id)
+	case authoring.ClarificationAccepted, authoring.ClarificationFollowedUp:
+		// The state conflict below answers an item in these states.
 	}
 	if err == nil {
 		err = open(t)

@@ -18,7 +18,6 @@ import (
 	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 )
@@ -30,12 +29,17 @@ type Services struct {
 	Keys        *svcdoc.Keys
 	Extractions *svcdoc.Extractions
 	Addenda     *svcdoc.Addenda
-	Log         port.Logger
+	Log         errorLogger
+}
+
+// errorLogger is the part of the service logger the handlers use.
+type errorLogger interface {
+	Error(msg string, fields map[string]any)
 }
 
 type handlers struct {
 	docs *svcdoc.Documents
-	log  port.Logger
+	log  errorLogger
 }
 
 // Routes lists the module's routes. Nil services still list them, for the spec checks.

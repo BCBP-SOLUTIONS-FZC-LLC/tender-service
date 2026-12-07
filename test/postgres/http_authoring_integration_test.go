@@ -2153,7 +2153,8 @@ func TestSectionListRoute_CurrentVersionAgainstLatestKeyTerms_FlagsSupersededTer
 			assert.EqualValues(t, 1, current["version_no"])
 			assert.Equal(t, e.id.UserID.String(), current["author_subject_id"])
 			assert.Equal(t, tc.want, current["superseded_terms"])
-			assert.NotContains(t, got[method.String()], "current_version", "only a Section with a current version carries one")
+			require.Contains(t, got[method.String()], "current_version")
+			assert.Nil(t, got[method.String()]["current_version"], "a Section with no current version carries current_version null")
 		})
 	}
 }
