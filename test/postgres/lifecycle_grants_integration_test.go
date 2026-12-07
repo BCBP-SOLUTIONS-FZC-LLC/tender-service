@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -549,6 +550,51 @@ func TestRevokeRoute_RetryAfterTheAnswerWasLostAndTheLeaseLapsed_Returns204(t *t
 	require.True(t, found)
 	require.NotNil(t, status)
 	assert.Equal(t, http.StatusNoContent, *status)
+}
+
+// lifecycleGrantSwitchCrypto seals as the open test crypto does until down is set, then fails as an unreachable key service.
+type lifecycleGrantSwitchCrypto struct {
+	openCrypto
+	down atomic.Bool
+}
+
+func (c *lifecycleGrantSwitchCrypto) Encrypt(ctx context.Context, tenant uuid.UUID, table string, id uuid.UUID, plain []byte) (string, error) {
+	if c.down.Load() {
+		return "", errcode.New(errcode.EncryptionUnavailable, "")
+	}
+	return c.openCrypto.Encrypt(ctx, tenant, table, id, plain)
+}
+
+func TestRevokeRoute_RepeatOfACompletedKeyWhileTheEngineAndEncryptionAreDown_Returns204WithoutAnyPeerCall(t *testing.T) {
+	crypto := &lifecycleGrantSwitchCrypto{}
+	e := newLifecycleRevokeEnv(t, lifecycleRevokeSetup{crypto: crypto})
+	key := uuid.NewString()
+	e.revoke(e.admin, e.tender, e.user, key).ok(t, http.StatusNoContent)
+	require.Equal(t, 1, e.acl.revokeCount())
+	crypto.down.Store(true)
+	e.engine.mu.Lock()
+	e.engine.down = true
+	e.engine.mu.Unlock()
+
+	e.revoke(e.admin, e.tender, e.user, key).ok(t, http.StatusNoContent)
+
+	assert.Equal(t, 1, e.acl.revokeCount(), "the repeat makes no second revoke call")
+	assert.Equal(t, 1, lifecycleRevokeOutboxCount(t, e.tender, "TenderAccessRevoked"), "the event is published once")
+}
+
+func TestGrantRoute_RepeatOfACompletedKeyWhileEncryptionIsDown_Returns201WithTheMintedGrant(t *testing.T) {
+	crypto := &lifecycleGrantSwitchCrypto{}
+	e := newLifecycleGrantEnv(t, lifecycleGrantSetup{crypto: crypto})
+	key, user := uuid.NewString(), uuid.New()
+	body := lifecycleGrantBody(user, "view", nil)
+	e.grant(e.admin, e.tender, body, key).ok(t, http.StatusCreated)
+	crypto.down.Store(true)
+
+	got := e.grant(e.admin, e.tender, body, key).ok(t, http.StatusCreated).JSON(t)
+
+	assert.Equal(t, user.String(), got["user_id"])
+	assert.Equal(t, 1, lifecycleGrantCount(t, `SELECT count(*) FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderAccessGranted'`, e.tender.String()),
+		"the event is published once")
 }
 
 func TestRevokeRoute_EncryptionServiceUnavailable_Returns503AndRecordsNothing(t *testing.T) {
