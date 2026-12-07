@@ -35,6 +35,8 @@ func TestKeyRequestValidation(t *testing.T) {
 		{"an empty note", http.MethodPatch, h.change, `{"kti_version_no":1,"field_revision":0,"change":"confirm","note":""}`, ""},
 		{"an unknown mark", http.MethodPut, h.mark, `{"kti_version_no":1,"field_revision":0,"status":"lost"}`, ""},
 		{"a version number that is no number", http.MethodGet, h.get, "", "?version_no=x"},
+		{"a version number above the column bound", http.MethodGet, h.get, "", "?version_no=2147483648"},
+		{"a version number that wraps to version one", http.MethodGet, h.get, "", "?version_no=4294967297"},
 		{"a compare that is no boolean", http.MethodGet, h.get, "", "?compare=yes"},
 	}
 	for _, tt := range tests {
@@ -46,6 +48,16 @@ func TestKeyRequestValidation(t *testing.T) {
 			assert.Equal(t, http.StatusBadRequest, c.Writer.Status())
 		})
 	}
+}
+
+func TestKeyVersionBoundNamesTheParameter(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/?version_no=4294967297", nil)
+	c.Params = gin.Params{{Key: "tender_id", Value: uuid.NewString()}}
+	(&keyHandlers{}).get(c)
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), `"version_no"`)
 }
 
 func TestAddendumMarkStatesNoKeyInformationVersion(t *testing.T) {

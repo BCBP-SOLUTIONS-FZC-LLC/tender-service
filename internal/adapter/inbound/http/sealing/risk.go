@@ -34,11 +34,12 @@ func (h *riskHandlers) get(c *gin.Context) {
 	}
 	var version *int
 	if raw := c.Query("version"); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 {
-			web.AbortWithError(c, web.Validation("version", "is not a version number"))
+		n64, err := strconv.ParseInt(raw, 10, 32)
+		if err != nil || n64 < 1 {
+			web.AbortWithError(c, web.Validation("version", "is not a version number up to 2147483647"))
 			return
 		}
+		n := int(n64)
 		version = &n
 	}
 	p, err := h.svc.Get(c.Request.Context(), web.Caller(c), ids[0], version)

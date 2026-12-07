@@ -25,6 +25,8 @@ func TestRiskRouteRefusals(t *testing.T) {
 		{"get a malformed Tender", call(h.get, http.MethodGet, "", "", false, gin.Param{Key: "tender_id", Value: "x"}), "TENDER_NOT_FOUND"},
 		{"get a bad version", call(h.get, http.MethodGet, "?version=x", "", false, tender), "VALIDATION_FAILED"},
 		{"get version zero", call(h.get, http.MethodGet, "?version=0", "", false, tender), "VALIDATION_FAILED"},
+		{"get a version above the column bound", call(h.get, http.MethodGet, "?version=2147483648", "", false, tender), "VALIDATION_FAILED"},
+		{"get a version that wraps to version one", call(h.get, http.MethodGet, "?version=4294967297", "", false, tender), "VALIDATION_FAILED"},
 		{"versions with a bad cursor", call(h.versions, http.MethodGet, "?cursor=@@", "", false, tender), "INVALID_CURSOR"},
 		{"versions with a bad limit", call(h.versions, http.MethodGet, "?limit=0", "", false, tender), "VALIDATION_FAILED"},
 		{"versions with a bad limit and a bad cursor", call(h.versions, http.MethodGet, "?limit=0&cursor=bad", "", false, tender), "INVALID_CURSOR"},
@@ -37,6 +39,12 @@ func TestRiskRouteRefusals(t *testing.T) {
 			assert.Equal(t, tt.code, code(tt.w), tt.w.Body.String())
 		})
 	}
+}
+
+func TestRiskVersionBoundNamesTheParameter(t *testing.T) {
+	w := call((&riskHandlers{}).get, http.MethodGet, "?version=4294967297", "", false, gin.Param{Key: "tender_id", Value: uuid.NewString()})
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), `"version"`)
 }
 
 func TestRiskResponseBody(t *testing.T) {

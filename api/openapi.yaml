@@ -13909,6 +13909,7 @@ paths:
         schema:
           type: integer
           minimum: 1
+          maximum: 2147483647
       - name: group
         in: query
         required: false
@@ -18272,6 +18273,8 @@ paths:
         description: The version to read. Absent reads the latest.
         schema:
           type: integer
+          minimum: 1
+          maximum: 2147483647
       responses:
         '200':
           description: OK.
