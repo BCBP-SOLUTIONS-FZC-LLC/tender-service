@@ -81,10 +81,19 @@ func (a *Authoring) RequestGeneration(ctx context.Context, id identity.Identity,
 		if v.GenerationID == "" || v.ArtefactID == "" {
 			return
 		}
-		_ = a.d.Store.UpsertCitation(ctx, authoring.Citation{
+		err := a.d.Store.UpsertCitation(ctx, authoring.Citation{
 			TenantID: id.TenantID, GenerationID: v.GenerationID, SectionID: sectionID, ArtefactID: v.ArtefactID, VersionNo: v.VersionNo,
 			Cited: v.cited(),
 		})
+		if err == nil {
+			return
+		}
+		a.d.Metrics.CitationStoreFailure()
+		if a.d.Log != nil {
+			a.d.Log.Error("the citation of an Assistance draft was not stored", map[string]any{
+				"trace_id": id.RequestID, "generation_id": v.GenerationID, "section_id": sectionID.String(), "error": err.Error(),
+			})
+		}
 	}}, nil
 }
 

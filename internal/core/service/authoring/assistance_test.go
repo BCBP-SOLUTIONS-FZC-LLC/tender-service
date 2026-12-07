@@ -2,6 +2,7 @@ package authoring
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -158,6 +159,38 @@ func TestRequestGeneration_PeerCall_CarriesSectionTypeRegimeAndStructureOnlyWhen
 			}, call)
 		})
 	}
+}
+
+func TestRequestGeneration_CitationWriteFails_CountsAndLogsTheFailureWithTheTraceID(t *testing.T) {
+	t.Parallel()
+	ctrl := gomock.NewController(t)
+	e := newAuthoringDraftEnv(t)
+	store, metrics, logger := authoringmocks.NewMockStore(ctrl), mocks.NewMockMetrics(ctrl), mocks.NewMockLogger(ctrl)
+	e.svc = New(Deps{
+		Reads: e.reads, Tenders: e.tenders, Entitlements: e.ents, Generation: e.gen, Store: store, Metrics: metrics, Log: logger,
+		Limiter: ratelimit.New(e.counter), GenerationLimit: ratelimit.Limit{PerUser: 2, PerTenant: 5},
+	})
+	e.loadsTender(1)
+	e.readsSection(1)
+	e.tenantActive(1)
+	e.countsWindows(2)
+	e.noOpenSteps(1)
+	e.gen.EXPECT().Draft(gomock.Any(), e.tenant, portauth.CallerOf(e.caller), gomock.Any()).Return(io.NopCloser(strings.NewReader(
+		"event: verdict\ndata: {\"generation_id\":\"gen-1\",\"artefact_id\":\"art-1\",\"version_no\":2}\n\n")), nil)
+	store.EXPECT().UpsertCitation(gomock.Any(), gomock.Any()).Return(errors.New("database down"))
+	metrics.EXPECT().CitationStoreFailure().Times(1)
+	var fields map[string]any
+	logger.EXPECT().Error(gomock.Any(), gomock.Any()).DoAndReturn(func(_ string, f map[string]any) { fields = f })
+
+	body, err := e.request(GenerationRequest{Prompt: "p"})
+	require.NoError(t, err)
+	_, err = io.ReadAll(body)
+	require.NoError(t, err)
+	require.NoError(t, body.Close())
+
+	assert.Equal(t, "req-draft", fields["trace_id"])
+	assert.Equal(t, "gen-1", fields["generation_id"])
+	assert.Equal(t, "database down", fields["error"])
 }
 
 func TestRecipientsOf_UnparseableIDs_AreDropped(t *testing.T) {

@@ -33,7 +33,7 @@ type Metrics struct {
 	decryptFailures, cacheRequests, evidenceFailures                                    *gincommon.CounterVec
 	approvalStages                                                                      *gincommon.HistogramVec
 	quietRuns                                                                           *gincommon.GaugeVec
-	stagingMismatches, resultStoreFailures                                              gincommon.Counter
+	stagingMismatches, resultStoreFailures, citationStoreFailures                       gincommon.Counter
 	recorded                                                                            *gincommon.HistogramVec
 	lastSuccess, lastOutcome, lastItems, lastDuration, lastTick, backlog                *gincommon.GaugeVec
 	interval, staleAfter                                                                *gincommon.GaugeVec
@@ -94,6 +94,9 @@ func New(reg gincommon.Registerer, jobLabel string) (*Metrics, error) {
 	add(err)
 	m.resultStoreFailures, err = reuse(gincommon.NewCounter(reg, "tender_management_tender_service_response_result_store_failures_total",
 		"Outside answer results, or their terminal-failure records, that were not stored after the retry."))
+	add(err)
+	m.citationStoreFailures, err = reuse(gincommon.NewCounter(reg, "tender_management_tender_service_citation_store_failures_total",
+		"Assistance drafts whose citation row was not stored."))
 	add(err)
 	m.approvalStages, err = reuse(gincommon.NewHistogramVec(reg, "tender_management_tender_service_approval_stage_duration_seconds",
 		"Time of each step of a Deliverable approval, and of the whole call.", buckets, "stage"))
@@ -161,6 +164,7 @@ func (m *Metrics) EvidenceIntegrityFailure(kind, reason string) {
 }
 
 func (m *Metrics) ResponseResultStoreFailure() { m.resultStoreFailures.Inc() }
+func (m *Metrics) CitationStoreFailure()       { m.citationStoreFailures.Inc() }
 
 func (m *Metrics) CacheRequest(family, result string) {
 	m.cacheRequests.WithLabelValues(family, result).Inc()

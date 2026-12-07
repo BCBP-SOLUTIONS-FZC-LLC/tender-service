@@ -125,6 +125,18 @@ func (mr *MockMetricsMockRecorder) CheckpointAnchor(outcome any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckpointAnchor", reflect.TypeOf((*MockMetrics)(nil).CheckpointAnchor), outcome)
 }
 
+// CitationStoreFailure mocks base method.
+func (m *MockMetrics) CitationStoreFailure() {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "CitationStoreFailure")
+}
+
+// CitationStoreFailure indicates an expected call of CitationStoreFailure.
+func (mr *MockMetricsMockRecorder) CitationStoreFailure() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CitationStoreFailure", reflect.TypeOf((*MockMetrics)(nil).CitationStoreFailure))
+}
+
 // DecryptFailure mocks base method.
 func (m *MockMetrics) DecryptFailure(reason string) {
 	m.ctrl.T.Helper()
