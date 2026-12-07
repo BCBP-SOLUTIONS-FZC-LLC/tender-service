@@ -935,6 +935,18 @@ func TestRejectionRoute_CallerWithoutTenderAdminRole_Answers403(t *testing.T) {
 	}
 }
 
+func TestRejectionRoute_ReasonCategoryNotAToken_Answers422(t *testing.T) {
+	for name, category := range map[string]string{"empty": "", "of 65 characters": "a" + strings.Repeat("b", 64), "not snake case": "Not-A-Token", "a control character": "bad\u0001token"} {
+		t.Run(name, func(t *testing.T) {
+			e := newSealingRejectEnv(t, sealingRejectOpts{})
+			key := uuid.NewString()
+			e.post(e.id, e.tender, key, map[string]any{"rationale": "Not our trade.", "reason_category": category}).
+				refused(t, http.StatusUnprocessableEntity, "REASON_CATEGORY_INVALID")
+			requireSealingRejectUntouched(t, e, "received", key)
+		})
+	}
+}
+
 func TestRejectionRoute_TenderTheCallerCannotSee_Answers404(t *testing.T) {
 	cases := []struct {
 		name   string

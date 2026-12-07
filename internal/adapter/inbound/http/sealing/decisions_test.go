@@ -98,12 +98,6 @@ func TestDecisionRequestsRefusedBeforeTheService(t *testing.T) {
 			code: "VALIDATION_FAILED", headers: key},
 		{name: "a decision with a control character in the rationale", method: http.MethodPost, path: tender, status: 400, code: "VALIDATION_FAILED",
 			field: "rationale", body: `{"kind":"bid","outcome":"bid","rationale":"a\u0001b"}`, headers: key},
-		{name: "a decision with a control character in the reason category", method: http.MethodPost, path: tender, body: base(`,"reason_category":"a\u0001b"`),
-			status: 400, code: "VALIDATION_FAILED", field: "reason_category", headers: key},
-		{name: "a decision with an empty reason category", method: http.MethodPost, path: tender, body: base(`,"reason_category":""`), status: 400,
-			code: "VALIDATION_FAILED", field: "reason_category", headers: key},
-		{name: "a decision with a reason category over 64 characters", method: http.MethodPost, path: tender,
-			body: base(`,"reason_category":"` + strings.Repeat("a", 65) + `"`), status: 400, code: "VALIDATION_FAILED", field: "reason_category", headers: key},
 		{name: "a decision with an empty step key", method: http.MethodPost, path: tender, body: base(`,"step_key":""`), status: 400,
 			code: "VALIDATION_FAILED", field: "step_key", headers: key},
 		{name: "a decision with a step key over 255 characters", method: http.MethodPost, path: tender,
@@ -152,8 +146,8 @@ func TestDecisionTake_InvalidFields_ListsEveryOne(t *testing.T) {
 		fields []string
 	}{
 		{"outcome and rationale missing and an unknown kind", `{"kind":"x"}`, []string{"outcome", "rationale", "kind"}},
-		{"every optional text empty beside a missing kind", `{"outcome":"bid","rationale":"r","reason_category":"","step_key":""}`,
-			[]string{"reason_category", "step_key", "kind"}},
+		{"an empty step key beside a missing kind", `{"outcome":"bid","rationale":"r","step_key":""}`,
+			[]string{"step_key", "kind"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

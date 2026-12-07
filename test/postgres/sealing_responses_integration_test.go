@@ -1260,11 +1260,8 @@ func TestRecordRouteRefusesTheBody(t *testing.T) {
 		{name: "a second JSON value", body: `{` + valid + `}{` + valid + `}`},
 		{name: "a received_at that is not a timestamp", body: `{"kind":"client_verdict","received_at":"yesterday"}`},
 		{name: "a favourable that is not a bool", body: `{` + valid + `,"favourable":"yes"}`, fields: []string{"favourable"}},
-		{name: "an empty reason_category", body: `{` + valid + `,"reason_category":""}`, fields: []string{"reason_category"}},
-		{name: "a reason_category of 65 characters", body: `{` + valid + `,"reason_category":"` + strings.Repeat("a", 65) + `"}`, fields: []string{"reason_category"}},
-		{name: "a reason_category with a control character", body: `{` + valid + `,"reason_category":"bad\u0001token"}`, fields: []string{"reason_category"}},
-		{name: "several invalid fields", body: `{` + valid + `,"reason_category":"","awarded_on":"12/03","contract_value":"1.234","currency":"aed","notes":"` +
-			strings.Repeat("a", 5001) + `"}`, fields: []string{"reason_category", "awarded_on", "contract_value", "currency", "notes"}},
+		{name: "several invalid fields", body: `{` + valid + `,"awarded_on":"12/03","contract_value":"1.234","currency":"aed","notes":"` +
+			strings.Repeat("a", 5001) + `"}`, fields: []string{"awarded_on", "contract_value", "currency", "notes"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

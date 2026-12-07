@@ -150,6 +150,15 @@ func TestDecisionApprovalRoute_RecordVersionOutOfRange_Answers409(t *testing.T) 
 	}
 }
 
+func TestDecisionRoutes_ReasonCategoryNotAToken_Answers422(t *testing.T) {
+	e := newDecisionsHTTP(t, "")
+	for _, category := range []string{"", "a" + strings.Repeat("b", 64), "Not-A-Token", "bad\u0001token"} {
+		e.api.keyed(e.id, http.MethodPost, e.path(), map[string]any{"kind": "no_bid", "outcome": "no_bid", "rationale": "Out of scope.", "reason_category": category}).
+			refused(t, http.StatusUnprocessableEntity, "REASON_CATEGORY_INVALID")
+	}
+	assert.Zero(t, sealingDecisionRows(t, e.tender), "no refused request stored a decision")
+}
+
 func TestDecisionRoutesCancelAndPage(t *testing.T) {
 	e := newDecisionsHTTP(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
 	first := e.twoSlotBidOver(t)
@@ -692,6 +701,18 @@ func TestResponseRoutesRefuseWhatTheServiceRefuses(t *testing.T) {
 	assert.Equal(t, "none", done["workflow_completion"], "a kind the profile maps to no node completes nothing")
 	assert.Len(t, e.api.do(e.id, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/counterparty-responses", nil).ok(t, http.StatusOK).Items(t), 1)
 	e.api.do(e.id, http.MethodGet, "/api/v1/tenders/"+uuid.NewString()+"/counterparty-responses", nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+}
+
+func TestResponseRoutes_ReasonCategoryNotAToken_Answers422(t *testing.T) {
+	e := newResponsesHTTP(t, "active", "submitted")
+	valid := e.api.keyed(e.id, http.MethodPost, e.path(), awardBody()).ok(t, http.StatusCreated).JSON(t)["id"].(string)
+	for _, category := range []string{"", "a" + strings.Repeat("b", 64), "Best-Value", "bad\u0001token"} {
+		bad := awardBody()
+		bad["reason_category"] = category
+		e.api.keyed(e.id, http.MethodPost, e.path(), bad).refused(t, http.StatusUnprocessableEntity, "REASON_CATEGORY_INVALID")
+		e.api.keyed(e.id, http.MethodPost, e.path(valid, "correction"), bad).refused(t, http.StatusUnprocessableEntity, "REASON_CATEGORY_INVALID")
+	}
+	assert.Len(t, e.api.do(e.id, http.MethodGet, e.path()+"?include_superseded=true", nil).ok(t, http.StatusOK).Items(t), 1, "no refused request stored a response")
 }
 
 // riskHTTP is the Risk service of the risk env behind the real router.

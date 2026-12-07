@@ -22,8 +22,6 @@ func TestRejectionRouteRefusals(t *testing.T) {
 		{name: "without a key", body: `{"rationale":"r"}`, code: "IDEMPOTENCY_KEY_REQUIRED"},
 		{name: "without a rationale", body: `{}`, key: true, code: "VALIDATION_FAILED"},
 		{name: "with a rationale over 10000", body: `{"rationale":"` + strings.Repeat("a", 10001) + `"}`, key: true, code: "VALIDATION_FAILED"},
-		{name: "with a reason category over 64", body: `{"rationale":"r","reason_category":"` + strings.Repeat("a", 65) + `"}`, key: true,
-			code: "VALIDATION_FAILED"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
