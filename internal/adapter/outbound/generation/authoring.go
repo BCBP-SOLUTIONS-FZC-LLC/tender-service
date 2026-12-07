@@ -73,6 +73,10 @@ func (c *Client) Draft(ctx context.Context, tenantID uuid.UUID, who portauth.Cal
 		notFound = errcode.GenerationNotFound
 	}
 	body, err := c.peer.Stream(ctx, p)
+	var down *peer.UnavailableError
+	if errors.As(err, &down) && down.Code == "PACK_UNAVAILABLE" {
+		return body, errcode.Wrap(errcode.ProfileUnresolvable, "", err)
+	}
 	return body, c.generationError(err, notFound)
 }
 
