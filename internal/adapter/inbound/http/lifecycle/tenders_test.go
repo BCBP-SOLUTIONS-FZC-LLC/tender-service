@@ -492,6 +492,17 @@ func TestEditTenderRoute_TitleSetToNull_Returns400NamingTheTitle(t *testing.T) {
 	})
 }
 
+func TestEditTenderRoute_ClosedTenderWithAClientThatIsMissing_AnswersTenderClosed(t *testing.T) {
+	a := newTenderAPI(t)
+	tenant, tid := uuid.MustParse(adminHeaders["x-tenant-id"]), uuid.New()
+	a.store.EXPECT().Get(gomock.Any(), tenant, tid).Return(lifecycle.Tender{ID: tid, TenantID: tenant, State: lifecycle.StateLost, RecordVersion: 2}, nil)
+
+	w := a.do(http.MethodPatch, "/api/v1/tenders/"+tid.String(), `{"record_version":2,"client_id":"`+uuid.NewString()+`"}`, nil)
+
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	assert.Equal(t, "TENDER_CLOSED", errorCode(w))
+}
+
 func TestDecodePatch(t *testing.T) {
 	p, err := decodePatch([]byte(`{"record_version":3,"client_id":null,"sector":"roads","win_probability_pct":40}`))
 	require.NoError(t, err)

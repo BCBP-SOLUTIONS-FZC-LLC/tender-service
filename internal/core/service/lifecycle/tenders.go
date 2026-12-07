@@ -242,6 +242,9 @@ func (s *Tenders) Edit(ctx context.Context, id identity.Identity, tenderID uuid.
 	if err != nil {
 		return Detail{}, err
 	}
+	if loaded.State.Closed() {
+		return Detail{}, errcode.New(errcode.TenderClosed, "")
+	}
 	if p.ClientID.Set && !sameClient(loaded.ClientID, p.ClientID.Value) {
 		if err := s.checkClient(ctx, id.TenantID, p.ClientID.Value); err != nil {
 			return Detail{}, err
