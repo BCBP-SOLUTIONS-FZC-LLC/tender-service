@@ -241,7 +241,7 @@ func requireAdmin(id identity.Identity) error {
 	return nil
 }
 
-// securityEpochTTL outlives a dashboard item's 120 second freshness (§11.2).
+// securityEpochTTL outlives a dashboard item's 60 second freshness (§11.2).
 const securityEpochTTL = 180 * time.Second
 
 // setSecurityEpoch makes dashboard items built before a change of who may see
