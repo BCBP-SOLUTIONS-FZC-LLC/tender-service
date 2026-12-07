@@ -483,6 +483,15 @@ func TestEditTenderRoute_LiveStageOfAPackage_ListsItWithPackageCountOne(t *testi
 	assert.Equal(t, float64(1), body.LiveStages[0]["package_count"])
 }
 
+func TestEditTenderRoute_TitleSetToNull_Returns400NamingTheTitle(t *testing.T) {
+	serveRefusals(t, []refusal{
+		{name: "a title that is null", method: http.MethodPatch, path: "/api/v1/tenders/" + uuid.NewString(), body: `{"record_version":1,"title":null}`,
+			status: 400, code: "VALIDATION_FAILED", field: "title"},
+		{name: "a null title beside a field that changes", method: http.MethodPatch, path: "/api/v1/tenders/" + uuid.NewString(),
+			body: `{"record_version":1,"title":null,"sector":"roads"}`, status: 400, code: "VALIDATION_FAILED", field: "title"},
+	})
+}
+
 func TestDecodePatch(t *testing.T) {
 	p, err := decodePatch([]byte(`{"record_version":3,"client_id":null,"sector":"roads","win_probability_pct":40}`))
 	require.NoError(t, err)

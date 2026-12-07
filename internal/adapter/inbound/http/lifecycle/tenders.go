@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"unicode/utf8"
@@ -180,6 +181,9 @@ func decodePatch(body []byte) (lifecycle.Patch, error) {
 		bad = append(bad, &errcode.FieldError{Field: "record_version", Message: "is required"})
 	} else {
 		p.RecordVersion = *version
+	}
+	if bytes.Equal(bytes.TrimSpace(raw["title"]), []byte("null")) {
+		bad = append(bad, &errcode.FieldError{Field: "title", Message: "is not nullable"})
 	}
 	field("title", &p.Title)
 	p.ClientID.Set = field("client_id", &p.ClientID.Value)
