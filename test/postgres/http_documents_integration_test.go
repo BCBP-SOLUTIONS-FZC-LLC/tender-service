@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -510,6 +511,44 @@ func TestDocumentRoutesVersions_CursorOfZero_AnswersTheFirstPageAgain(t *testing
 	assert.Equal(t, want.Items(t)[0]["version_id"], got.Items(t)[0]["version_id"])
 	assert.NotEmpty(t, got.Next(t))
 	assert.Equal(t, want.Next(t), got.Next(t))
+}
+
+// recordArchiveOver uploads and records one archive through the routes and returns the answer.
+func (e *docsHTTP) recordArchiveOver(t *testing.T, name string, content []byte) *apiResponse {
+	t.Helper()
+	slot := e.api.do(e.id, http.MethodPost, e.path("documents", "archive-upload-urls"), e.fileBody(name, content)).ok(t, http.StatusOK).
+		JSON(t)["slots"].([]any)[0].(map[string]any)
+	uploadID := uuid.MustParse(slot["upload_id"].(string))
+	e.objects.put(documents.StagingKey(e.id.TenantID, uploadID), content)
+	doc := e.fileBody(name, content)
+	delete(doc, "client_file_id")
+	doc["upload_id"], doc["kind"] = uploadID, "archive"
+	return e.api.keyed(e.id, http.MethodPost, e.path("documents"), map[string]any{"documents": []any{doc}}).ok(t, http.StatusCreated)
+}
+
+func TestDocumentRoutesRecord_ArchiveThatDuplicatesAnArchiveOriginal_AnswersExpansionDone(t *testing.T) {
+	e := newDocsHTTP(t)
+	zip := []byte("zip bytes of a bundle")
+
+	first := e.recordArchiveOver(t, "bundle.zip", zip)
+	again := e.recordArchiveOver(t, "bundle-copy.zip", zip)
+
+	assert.Equal(t, "pending", first.JSON(t)["archive_expansion"], "a new archive is expanded later")
+	assert.Equal(t, "done", again.JSON(t)["archive_expansion"], "a duplicate of an archive original records its files already")
+}
+
+func TestDocumentRoutesRecord_MoreThanTheBatch_AnswersUploadBatchTooLarge(t *testing.T) {
+	e := newDocsHTTP(t)
+	items := make([]any, 21)
+	for i := range items {
+		doc := e.fileBody(fmt.Sprintf("f%d.pdf", i), []byte{byte(i)})
+		delete(doc, "client_file_id")
+		doc["upload_id"] = uuid.New()
+		items[i] = doc
+	}
+
+	e.api.keyed(e.id, http.MethodPost, e.path("documents"), map[string]any{"documents": items}).refused(t, http.StatusRequestEntityTooLarge, "UPLOAD_BATCH_TOO_LARGE")
+	e.api.keyed(e.id, http.MethodPost, e.path("documents"), map[string]any{"documents": []any{}}).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
 }
 
 func TestDocumentRoutesVersions_CursorAboveInt32_AnswersInvalidCursor(t *testing.T) {

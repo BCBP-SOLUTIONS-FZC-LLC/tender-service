@@ -184,8 +184,8 @@ func (h *handlers) record(c *gin.Context) {
 		web.AbortWithError(c, err)
 		return
 	}
-	if len(req.Documents) == 0 || len(req.Documents) > documents.MaxBatch {
-		web.AbortWithError(c, web.Validation("documents", "holds 1 to 20 items"))
+	if len(req.Documents) == 0 {
+		web.AbortWithError(c, web.Validation("documents", "holds at least 1 item"))
 		return
 	}
 	items := make([]documents.Recording, len(req.Documents))
@@ -222,12 +222,26 @@ func (h *handlers) record(c *gin.Context) {
 		return
 	}
 	out := gin.H{"versions": versionsJSON(versions)}
-	for _, it := range items {
-		if it.Archive {
-			out["archive_expansion"] = "pending"
-		}
+	if expansion := archiveExpansion(versions); expansion != "" {
+		out["archive_expansion"] = expansion
 	}
 	c.JSON(http.StatusCreated, out)
+}
+
+// archiveExpansion is pending while any recorded archive awaits its expansion and done when every recorded archive holds
+// its files already (§7.2.2 step 12); it is empty when no archive was recorded.
+func archiveExpansion(versions []documents.Version) string {
+	out := ""
+	for _, v := range versions {
+		if v.ArchiveExpansion == nil {
+			continue
+		}
+		if *v.ArchiveExpansion == "pending" {
+			return "pending"
+		}
+		out = "done"
+	}
+	return out
 }
 
 func (h *handlers) list(c *gin.Context) {

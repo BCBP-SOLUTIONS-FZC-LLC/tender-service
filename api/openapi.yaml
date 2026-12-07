@@ -3366,6 +3366,7 @@ components:
           type: string
           enum:
           - pending
+          - done
           description: Set only on an uploaded archive. Pending until its files are recorded, then done,
             or failed when the expansion was refused.
       required:
@@ -13179,6 +13180,7 @@ paths:
         '409':
         - TENDER_CLOSED
         '413':
+        - UPLOAD_BATCH_TOO_LARGE
         - UPLOAD_TOO_LARGE
         '422':
         - REPLACED_DOCUMENT_NOT_FOUND
