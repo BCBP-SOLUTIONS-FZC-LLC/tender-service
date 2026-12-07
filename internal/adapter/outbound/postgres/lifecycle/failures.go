@@ -34,7 +34,7 @@ func (s *Store) Failures(ctx context.Context, tenantID uuid.UUID, f lifecycle.Fa
 		out[i] = failure(sqlcgen.TerminalFailure{
 			ID: r.ID, TenantID: tenantID, TenderID: r.TenderID, Operation: r.Operation, SubjectID: r.SubjectID,
 			Attempts: r.Attempts, ErrorCode: r.ErrorCode, LastAttemptAt: r.LastAttemptAt, ResolvedAt: r.ResolvedAt,
-			Resolution: r.Resolution, CreatedAt: r.CreatedAt, RecordVersion: r.RecordVersion,
+			Resolution: r.Resolution, ResolvedBySubjectID: r.ResolvedBySubjectID, CreatedAt: r.CreatedAt, RecordVersion: r.RecordVersion,
 		})
 	}
 	return out, err

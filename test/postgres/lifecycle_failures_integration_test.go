@@ -127,6 +127,28 @@ func TestTerminalFailureReplayAndDismiss(t *testing.T) {
 	assert.Equal(t, 3, entries)
 }
 
+func TestTerminalFailureListCarriesWhoResolvedAResolvedRecord(t *testing.T) {
+	tenant, tender := acceptedTender(t)
+	svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	id := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(tenant)
+	resolved := insertFailure(t, tx, store, tenant, &tender, nil, "archive_expansion")
+	open := insertFailure(t, tx, store, tenant, &tender, nil, "archive_expansion")
+	_, _, err := svc.Dismiss(ctx, id, &write.Key{Value: "dismiss", Fingerprint: "d"}, resolved, nil)
+	require.NoError(t, err)
+
+	page, err := svc.List(ctx, id, lifecycle.FailureFilter{Limit: 10, IncludeResolved: true})
+	require.NoError(t, err)
+	by := map[uuid.UUID]*uuid.UUID{}
+	for _, f := range page.Items {
+		by[f.ID] = f.ResolvedBySubjectID
+	}
+	require.Len(t, by, 2)
+	require.NotNil(t, by[resolved], "a resolved item names its resolver")
+	assert.Equal(t, id.UserID, *by[resolved])
+	assert.Nil(t, by[open])
+}
+
 func TestOpenFailureStatsCountOnlyOpenRecordsByOperation(t *testing.T) {
 	tenant, tender := acceptedTender(t)
 	svc, store, tx := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
