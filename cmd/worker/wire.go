@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 
@@ -28,6 +29,9 @@ import (
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 )
 
+// loopStaleAfter is the age of a loop's last success after which TenderJobStale reads it as stale (§15.2).
+const loopStaleAfter = 10 * time.Minute
+
 func loops(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, m port.Metrics, log port.Logger) ([]*job.Loop, error) {
 	r := cfg.Rules
 	lcStore := pglc.NewStore(pool)
@@ -44,9 +48,9 @@ func loops(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache p
 	extractions := extraction.Service(cfg, pool, cache, svclc.NewLockGate(lcStore), m, log)
 	held := cfg.Process.RestoreHold
 	return []*job.Loop{
-		job.NewLoop("stage_retry", retry.RunOnce, r.LoopInterval, r.LoopPassBudget, log).WithMetrics(m).WithHold(held),
-		job.NewLoop("document_encryption", encryption.RunOnce, r.LoopInterval, r.LoopPassBudget, log).WithMetrics(m).WithHold(held),
-		job.NewLoop("extraction", extractions.RunOnce, r.LoopInterval, r.LoopPassBudget, log).WithMetrics(m).WithHold(held),
+		job.NewLoop("stage_retry", retry.RunOnce, r.LoopInterval, r.LoopPassBudget, log).WithMetrics(m).WithHold(held).WithStaleAfter(loopStaleAfter),
+		job.NewLoop("document_encryption", encryption.RunOnce, r.LoopInterval, r.LoopPassBudget, log).WithMetrics(m).WithHold(held).WithStaleAfter(loopStaleAfter),
+		job.NewLoop("extraction", extractions.RunOnce, r.LoopInterval, r.LoopPassBudget, log).WithMetrics(m).WithHold(held).WithStaleAfter(loopStaleAfter),
 	}, nil
 }
 

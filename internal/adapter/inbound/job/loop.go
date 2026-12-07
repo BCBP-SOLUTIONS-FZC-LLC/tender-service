@@ -15,16 +15,17 @@ type Pass func(ctx context.Context) (int, error)
 // Loop runs one pass per interval, each bounded by the pass budget. Its last
 // tick feeds the worker's liveness check (§17.2).
 type Loop struct {
-	name     string
-	pass     Pass
-	interval time.Duration
-	budget   time.Duration
-	log      port.Logger
-	metrics  port.Metrics
-	held     bool
-	last     atomic.Int64
-	jitter   func() time.Duration
-	after    func(time.Duration) <-chan time.Time
+	name       string
+	pass       Pass
+	interval   time.Duration
+	budget     time.Duration
+	log        port.Logger
+	metrics    port.Metrics
+	held       bool
+	staleAfter time.Duration
+	last       atomic.Int64
+	jitter     func() time.Duration
+	after      func(time.Duration) <-chan time.Time
 }
 
 // maxJitter spreads the replicas' claims so they do not run in step (§15.4 rule 4).
@@ -51,11 +52,18 @@ func (l *Loop) WithHold(held bool) *Loop {
 	return l
 }
 
+// WithStaleAfter sets the success age after which the loop reads as stale (§15.2).
+func (l *Loop) WithStaleAfter(d time.Duration) *Loop {
+	l.staleAfter = d
+	return l
+}
+
 func (l *Loop) Name() string { return l.name }
 
 func (l *Loop) LastTick() time.Time { return time.Unix(0, l.last.Load()) }
 
 func (l *Loop) Run(ctx context.Context) error {
+	l.metrics.LoopStarted(l.name, l.staleAfter)
 	for {
 		l.once(ctx)
 		select {

@@ -89,6 +89,31 @@ func TestLoopReportsABacklogWhenAPassStopsAtItsBatch(t *testing.T) {
 	assert.False(t, m.seen[1].Backlog, "the signal belongs to one pass")
 }
 
+type starts struct {
+	port.NopMetrics
+	name  string
+	after time.Duration
+}
+
+func (s *starts) LoopStarted(name string, staleAfter time.Duration) {
+	s.name, s.after = name, staleAfter
+}
+
+func TestLoopExportsItsSeriesBeforeTheFirstPass(t *testing.T) {
+	log := mocks.NewMockLogger(gomock.NewController(t))
+	log.EXPECT().Debug(gomock.Any(), gomock.Any()).AnyTimes()
+	m := &starts{}
+	ctx, cancel := context.WithCancel(context.Background())
+	l := NewLoop("extraction", func(context.Context) (int, error) {
+		assert.Equal(t, "extraction", m.name, "the series exist before the pass runs")
+		cancel()
+		return 0, nil
+	}, time.Hour, time.Hour, log).WithMetrics(m).WithStaleAfter(10 * time.Minute)
+
+	require.NoError(t, l.Run(ctx))
+	assert.Equal(t, 10*time.Minute, m.after)
+}
+
 func TestHeldLoopClaimsNothingButKeepsTicking(t *testing.T) {
 	log := mocks.NewMockLogger(gomock.NewController(t))
 	log.EXPECT().Debug(gomock.Any(), gomock.Any()).AnyTimes()

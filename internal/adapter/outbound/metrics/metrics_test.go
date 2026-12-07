@@ -210,6 +210,37 @@ func TestConsumerAfterStepFailuresAreCountedByEventType(t *testing.T) {
 	assert.InDelta(t, 1, got[`tender_management_tender_service_consumer_after_step_failures_total{event_type="WorkflowTaskReassigned"}`], 0)
 }
 
+func TestLoopStartedExportsALastSuccessOfZeroAndTheStaleThreshold(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m, err := New(reg, LabelWorkload)
+	require.NoError(t, err)
+	m.LoopStarted("document_encryption", 10*time.Minute)
+
+	got := series(t, reg)
+	assert.Contains(t, got, `tender_management_tender_service_job_last_success_timestamp_seconds{workload="document_encryption"}`)
+	assert.InDelta(t, 0, got[`tender_management_tender_service_job_last_success_timestamp_seconds{workload="document_encryption"}`], 0)
+	assert.InDelta(t, 600, got[`tender_management_tender_service_job_stale_after_seconds{workload="document_encryption"}`], 0)
+
+	at := time.Unix(1_800_000_000, 0)
+	m.JobRun("document_encryption", port.JobRun{Outcome: port.JobSuccess, Succeeded: true, At: at})
+	m.LoopStarted("document_encryption", 10*time.Minute)
+	got = series(t, reg)
+	assert.InDelta(t, float64(at.Unix()), got[`tender_management_tender_service_job_last_success_timestamp_seconds{workload="document_encryption"}`], 0,
+		"a start does not erase a success")
+}
+
+func TestLoopStartedExportsNothingForACronJob(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m, err := New(reg, LabelCronJob)
+	require.NoError(t, err)
+	m.LoopStarted("deadline", time.Minute)
+
+	for name := range series(t, reg) {
+		assert.NotContains(t, name, "job_last_success")
+		assert.NotContains(t, name, "job_stale_after")
+	}
+}
+
 func TestPushGroupsByCronJobWithPostSemantics(t *testing.T) {
 	var method, path, body string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

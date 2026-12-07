@@ -220,6 +220,16 @@ func (m *Metrics) job(name string, extra ...string) []string {
 	return append([]string{name}, extra...)
 }
 
+// LoopStarted creates the loop's last-success series at 0, which a later success replaces, and sets its staleness
+// threshold. CronJobs have no loop series.
+func (m *Metrics) LoopStarted(name string, staleAfter time.Duration) {
+	if !m.loops {
+		return
+	}
+	m.lastSuccess.WithLabelValues(m.job(name)...)
+	m.staleAfter.WithLabelValues(m.job(name)...).Set(staleAfter.Seconds())
+}
+
 func (m *Metrics) JobRun(name string, r port.JobRun) {
 	for _, o := range []string{port.JobSuccess, port.JobFailure, port.JobError} {
 		v := 0.0
