@@ -746,6 +746,24 @@ func TestDocumentRoleCorrection_RoleLength_CountsUpToOneHundredCharacters(t *tes
 	}
 }
 
+func TestDocumentRoleCorrection_RoleTheVersionAlreadyHolds_Answers200AndRecordsACorrection(t *testing.T) {
+	e := newDocsHTTP(t)
+	v := e.recordOver(t, "sheet.pdf", []byte("sheet"), nil)
+	path := documentsRolePath(e.tender, v)
+	first := e.api.do(e.id, http.MethodPut, path, documentsRoleBody("drawings", v["role_version"])).ok(t, http.StatusOK).JSON(t)
+	_, roleBefore := documentsRoleState(t, v["version_id"])
+	entries, events := count(entryTypes(t, e.tender), documents.EntryRoleChanged), count(outboxTypes(t, e.tender.String()), documents.EventDocumentRoleCorrected)
+
+	again := e.api.do(e.id, http.MethodPut, path, documentsRoleBody("drawings", first["role_version"])).ok(t, http.StatusOK).JSON(t)
+
+	role, roleAfter := documentsRoleState(t, v["version_id"])
+	assert.Equal(t, "drawings", role)
+	assert.Equal(t, roleBefore+1, roleAfter, "a person confirming the role raises the role number, which keeps an ingestion proposal from replacing it")
+	assert.Equal(t, "person", again["role_source"])
+	assert.Equal(t, entries+1, count(entryTypes(t, e.tender), documents.EntryRoleChanged))
+	assert.Equal(t, events+1, count(outboxTypes(t, e.tender.String()), documents.EventDocumentRoleCorrected))
+}
+
 func TestDocumentRoleCorrection_DeletedVersion_Answers409AlreadyDeleted(t *testing.T) {
 	e := newDocsHTTP(t)
 	v := e.recordOver(t, "sheet.pdf", []byte("sheet"), nil)

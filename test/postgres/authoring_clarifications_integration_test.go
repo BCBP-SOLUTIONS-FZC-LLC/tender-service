@@ -3954,3 +3954,41 @@ func TestCreateClarificationRoute_RestrictedTenderWithAViewGrantOnly_Returns403(
 	assert.Zero(t, authoringCreateItems(t, e.tender))
 	assert.Equal(t, wrote, writes(), "a refused item writes no entry and no event")
 }
+
+func TestPatchClarificationRoute_LinkFieldsGivenAsNull_Return200AndKeepTheStoredLinks(t *testing.T) {
+	for _, field := range []string{"package_id", "vendor_id", "stage_id"} {
+		t.Run(field, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			pkg, vendor, stage := authoringPatchFixture(t, e)
+			item := authoringIssueDraft(t, e, map[string]any{"package_id": pkg, "vendor_id": vendor, "stage_id": stage})
+			id := item["id"].(string)
+			before := authoringPatchRow(t, id)
+
+			got := e.api.do(e.preparator, http.MethodPatch, e.path("clarifications", id),
+				map[string]any{"record_version": item["record_version"], field: nil}).ok(t, http.StatusOK).JSON(t)
+
+			after := authoringPatchRow(t, id)
+			before.Version, after.Version = 0, 0
+			assert.Equal(t, before, after, "a null field leaves the stored link as it was")
+			assert.Equal(t, item[field], got[field])
+			assert.NotNil(t, got[field])
+		})
+	}
+}
+
+func TestAcceptClarificationRoute_StaleRecordVersion_Returns409AndWritesNothing(t *testing.T) {
+	e := newAuthHTTP(t)
+	item := authoringAcceptMove(t, e, authoringAcceptRaise(t, e, false, nil), "", "responded")
+	id := item["id"].(string)
+	stateBefore, versionBefore := authoringAcceptRow(t, id)
+	writes := tenderWrites(t, e.tender)
+	wrote := writes()
+
+	e.api.keyed(e.id, http.MethodPost, e.path("clarifications", id, "acceptance"), map[string]any{"note": "Agreed.", "record_version": versionBefore - 1}).
+		refused(t, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT")
+
+	state, version := authoringAcceptRow(t, id)
+	assert.Equal(t, stateBefore, state)
+	assert.Equal(t, versionBefore, version)
+	assert.Equal(t, wrote, writes(), "no entry and no event follow a stale acceptance")
+}

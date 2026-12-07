@@ -437,6 +437,20 @@ func TestDocumentRoutesVersionsAndContent(t *testing.T) {
 	e.api.do(e.id, http.MethodGet, e.path("documents", doc, "versions", "x", "content"), nil).refused(t, http.StatusNotFound, "DOCUMENT_VERSION_NOT_FOUND")
 }
 
+func TestDocumentRoutesVersions_BadLimitWithABadCursor_AnswersInvalidCursorWithoutTheLimitError(t *testing.T) {
+	e := newDocsHTTP(t)
+	doc := e.recordOver(t, "plan.pdf", []byte("plan"), nil)["document_id"].(string)
+	versions := e.path("documents", doc, "versions")
+
+	alone := e.api.do(e.id, http.MethodGet, versions+"?limit=0", nil)
+	both := e.api.do(e.id, http.MethodGet, versions+"?limit=0&cursor=@@", nil)
+
+	alone.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	assert.Contains(t, string(alone.Body), `"field":"limit"`)
+	both.refused(t, http.StatusBadRequest, "INVALID_CURSOR")
+	assert.NotContains(t, string(both.Body), "validationErrors", "the cursor error is a different problem type from the field errors")
+}
+
 func TestDocumentRoutesVersions_DeletedAndPurgedVersions_AreListedWithTheirState(t *testing.T) {
 	e := newDocsHTTP(t)
 	first := e.recordOver(t, "plan.pdf", []byte("plan, first issue"), nil)
