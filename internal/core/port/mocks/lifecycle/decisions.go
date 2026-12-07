@@ -72,3 +72,42 @@ func (mr *MockDecisionMovesMockRecorder) CountTowardLimit(ctx, tenantID any) *go
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CountTowardLimit", reflect.TypeOf((*MockDecisionMoves)(nil).CountTowardLimit), ctx, tenantID)
 }
+
+// MockDecisionSteps is a mock of DecisionSteps interface.
+type MockDecisionSteps struct {
+	ctrl     *gomock.Controller
+	recorder *MockDecisionStepsMockRecorder
+	isgomock struct{}
+}
+
+// MockDecisionStepsMockRecorder is the mock recorder for MockDecisionSteps.
+type MockDecisionStepsMockRecorder struct {
+	mock *MockDecisionSteps
+}
+
+// NewMockDecisionSteps creates a new mock instance.
+func NewMockDecisionSteps(ctrl *gomock.Controller) *MockDecisionSteps {
+	mock := &MockDecisionSteps{ctrl: ctrl}
+	mock.recorder = &MockDecisionStepsMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockDecisionSteps) EXPECT() *MockDecisionStepsMockRecorder {
+	return m.recorder
+}
+
+// StepDecided mocks base method.
+func (m *MockDecisionSteps) StepDecided(ctx context.Context, tenantID, tenderID, stageID uuid.UUID, stepKey string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StepDecided", ctx, tenantID, tenderID, stageID, stepKey)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// StepDecided indicates an expected call of StepDecided.
+func (mr *MockDecisionStepsMockRecorder) StepDecided(ctx, tenantID, tenderID, stageID, stepKey any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StepDecided", reflect.TypeOf((*MockDecisionSteps)(nil).StepDecided), ctx, tenantID, tenderID, stageID, stepKey)
+}

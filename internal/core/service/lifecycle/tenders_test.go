@@ -89,6 +89,7 @@ func TestCreate(t *testing.T) {
 		f := newFixture(t)
 		id := admin()
 		var created lifecycle.Tender
+		f.keys.EXPECT().Lookup(gomock.Any(), id.TenantID, "k").Return(nil, nil)
 		f.keys.EXPECT().Claim(gomock.Any(), id.TenantID, "k", "fp", nil).Return(nil, nil)
 		f.store.EXPECT().Insert(gomock.Any(), gomock.Any(), id.TenantID, gomock.Any(), gomock.Any()).DoAndReturn(
 			func(_ context.Context, tid, tenant uuid.UUID, in lifecycle.NewTender, at time.Time) (lifecycle.Tender, error) {
@@ -113,11 +114,25 @@ func TestCreate(t *testing.T) {
 		f := newFixture(t)
 		id := admin()
 		tid := uuid.New()
-		f.keys.EXPECT().Claim(gomock.Any(), id.TenantID, "k", "fp", nil).Return(&idempotency.Record{
+		f.keys.EXPECT().Lookup(gomock.Any(), id.TenantID, "k").Return(&idempotency.Record{
 			Fingerprint: "fp", Result: &idempotency.Result{Status: 201, Type: resultTender, ID: tid}}, nil)
 		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateReceived}, nil)
 		d, replayed, err := f.svc.Create(ctx, id, key, lifecycle.NewTender{Title: "Bridge"})
 		require.NoError(t, err)
+		assert.True(t, replayed)
+		assert.Equal(t, tid, d.ID)
+	})
+
+	t.Run("a replay answers before the client and the reissued Tender are checked", func(t *testing.T) {
+		f := newFixture(t)
+		id := admin()
+		tid := uuid.New()
+		f.keys.EXPECT().Lookup(gomock.Any(), id.TenantID, "k").Return(&idempotency.Record{
+			Fingerprint: "fp", Result: &idempotency.Result{Status: 201, Type: resultTender, ID: tid}}, nil)
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateReceived}, nil)
+		in := lifecycle.NewTender{Title: "Bridge", ClientID: ptr(uuid.New()), ReissuesTenderID: ptr(uuid.New())}
+		d, replayed, err := f.svc.Create(ctx, id, key, in)
+		require.NoError(t, err, "the client was archived and the reissued Tender removed after the first answer")
 		assert.True(t, replayed)
 		assert.Equal(t, tid, d.ID)
 	})
@@ -151,6 +166,7 @@ func TestCreate(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newFixture(t)
 			id := tt.id(f)
+			f.keys.EXPECT().Lookup(gomock.Any(), gomock.Any(), "k").Return(nil, nil).MaxTimes(1)
 			if tt.setup != nil {
 				tt.setup(f, id)
 			}
@@ -336,6 +352,34 @@ func TestEdit(t *testing.T) {
 	}
 }
 
+func TestEditRepeatingTheCurrentClientReadsNoClient(t *testing.T) {
+	ctx := context.Background()
+	id := admin()
+	tid, client, name := uuid.New(), uuid.New(), "Ministry"
+	current := lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateAssessing, ClientID: &client, ClientName: &name}
+	f := newFixture(t)
+	f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(current, nil)
+	f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(current, nil)
+	f.store.EXPECT().UpdateMetadata(gomock.Any(), id.TenantID, tid, gomock.Any()).Return(current, nil)
+	f.appends(lifecycle.EntryTenderUpdated, 5)
+	f.enqueues(t, "TenderDetailsChanged")
+	repeated := client
+	_, err := f.svc.Edit(ctx, id, tid, lifecycle.Patch{RecordVersion: 1, ClientID: lifecycle.Field[uuid.UUID]{Set: true, Value: &repeated}})
+	require.NoError(t, err, "the client was archived after it was set; a repeated value is not checked again")
+}
+
+func TestEditToAnotherArchivedClientIsRefused(t *testing.T) {
+	ctx := context.Background()
+	id := admin()
+	tid, client, other := uuid.New(), uuid.New(), uuid.New()
+	current := lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateAssessing, ClientID: &client}
+	f := newFixture(t)
+	f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(current, nil)
+	f.store.EXPECT().Client(gomock.Any(), id.TenantID, other).Return(portlc.Client{Archived: true}, nil)
+	_, err := f.svc.Edit(ctx, id, tid, lifecycle.Patch{RecordVersion: 1, ClientID: lifecycle.Field[uuid.UUID]{Set: true, Value: &other}})
+	assert.Equal(t, errcode.ClientArchived, codeOf(t, err))
+}
+
 func TestEditConflictCarriesVersion(t *testing.T) {
 	id := admin()
 	tid := uuid.New()
@@ -349,6 +393,59 @@ func TestEditConflictCarriesVersion(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, errcode.OptimisticLockConflict, e.Code)
 	assert.Equal(t, int64(7), e.Extensions["current_record_version"], "§10.1 rule 2")
+}
+
+func TestCreate_DepartmentLookupFailsOnTheReadBack_AnswersUnavailableAfterTheCommitAndARetryReplays(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store, keys := lifecyclemocks.NewMockStore(ctrl), mocks.NewMockIdempotencyStore(ctrl)
+	log, out, crypto := mocks.NewMockEvidenceLog(ctrl), mocks.NewMockOutbox(ctrl), mocks.NewMockEncrypter(ctrl)
+	bd := uuid.New()
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{bd: identity.LevelPreparator}}
+	key := &write.Key{Value: "k", Fingerprint: "fp"}
+	resolves := 0
+	catalogueUp := false
+	depts := mocks.NewMockSystemDepartments(ctrl)
+	depts.EXPECT().Resolve(gomock.Any(), id.TenantID).DoAndReturn(func(context.Context, uuid.UUID) (access.SystemDepartments, error) {
+		resolves++
+		if resolves > 1 && !catalogueUp {
+			return access.SystemDepartments{}, errcode.New(errcode.DepartmentsUnavailable, "")
+		}
+		return access.SystemDepartments{TenderBD: bd}, nil
+	}).AnyTimes()
+	tx := mocks.NewMockTransactor(ctrl)
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	store.EXPECT().LiveStages(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[uuid.UUID][]lifecycle.LiveStage{}, nil).AnyTimes()
+	svc := NewTenders(NewAccess(depts, mocks.NewMockGrants(ctrl), store), store, log, out, write.NewRunner(tx, keys), crypto)
+	var created lifecycle.Tender
+	keys.EXPECT().Lookup(gomock.Any(), id.TenantID, "k").Return(nil, nil)
+	keys.EXPECT().Claim(gomock.Any(), id.TenantID, "k", "fp", nil).Return(nil, nil)
+	store.EXPECT().Insert(gomock.Any(), gomock.Any(), id.TenantID, gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, tid, tenant uuid.UUID, in lifecycle.NewTender, at time.Time) (lifecycle.Tender, error) {
+			created = lifecycle.Tender{ID: tid, TenantID: tenant, Title: in.Title, State: lifecycle.StateReceived, ReceivedAt: at, StateChangedAt: at}
+			return created, nil
+		})
+	log.EXPECT().CreateTenderChain(gomock.Any(), id.TenantID, gomock.Any()).Return(nil)
+	log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{Seq: 1}, nil)
+	out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(nil)
+	var completed idempotency.Result
+	keys.EXPECT().Complete(gomock.Any(), id.TenantID, "k", gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, _ string, r idempotency.Result) error {
+			completed = r
+			return nil
+		})
+
+	_, _, err := svc.Create(context.Background(), id, key, lifecycle.NewTender{Title: "Bridge"})
+	assert.Equal(t, errcode.DepartmentsUnavailable, codeOf(t, err))
+	assert.Equal(t, created.ID, completed.ID, "the Tender, its events and the key were committed before the read-back failed")
+
+	catalogueUp = true
+	keys.EXPECT().Lookup(gomock.Any(), id.TenantID, "k").Return(&idempotency.Record{Fingerprint: "fp", Result: &completed}, nil)
+	store.EXPECT().Get(gomock.Any(), id.TenantID, created.ID).Return(created, nil)
+	d, replayed, err := svc.Create(context.Background(), id, key, lifecycle.NewTender{Title: "Bridge"})
+	require.NoError(t, err)
+	assert.True(t, replayed, "the retry with the same key answers the first result")
+	assert.Equal(t, created.ID, d.ID)
 }
 
 func TestDetailClientRead(t *testing.T) {
@@ -448,6 +545,24 @@ func TestAccept(t *testing.T) {
 		f.keys.EXPECT().Complete(gomock.Any(), id.TenantID, "k", gomock.Any()).Return(nil)
 		_, _, err := f.svc.Accept(ctx, id, key, tid, ptr("go ahead"))
 		require.NoError(t, err)
+	})
+
+	t.Run("an entitlements outage still requests the extraction", func(t *testing.T) {
+		f := newFixture(t)
+		ctrl := gomock.NewController(t)
+		ent, requests := mocks.NewMockEntitlementSource(ctrl), lifecyclemocks.NewMockExtractions(ctrl)
+		ent.EXPECT().Get(gomock.Any(), id.TenantID).Return(port.Entitlements{}, errcode.New(errcode.EntitlementsUnavailable, ""))
+		f.svc.WithExtractions(NewExtractionTrigger(requests, ent, time.Minute))
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(received, nil).Times(2)
+		f.keys.EXPECT().Claim(gomock.Any(), id.TenantID, "k", "fp", nil).Return(nil, nil)
+		f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(received, nil)
+		f.store.EXPECT().Move(gomock.Any(), id.TenantID, tid, lifecycle.StateReceived, lifecycle.StateAssessing).Return(lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateAssessing}, nil)
+		f.appends(lifecycle.EntryTenderMoved, 2)
+		f.enqueues(t, "TenderAccepted")
+		requests.EXPECT().Request(gomock.Any(), id.TenantID, tid, time.Minute).Return(time.Time{}, nil)
+		f.keys.EXPECT().Complete(gomock.Any(), id.TenantID, "k", gomock.Any()).Return(nil)
+		_, _, err := f.svc.Accept(ctx, id, key, tid, nil)
+		require.NoError(t, err, "the extraction job rechecks the tenant before it calls the peer (§7.2.18 step 7)")
 	})
 
 	t.Run("a Tender past Received", func(t *testing.T) {

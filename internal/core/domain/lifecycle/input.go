@@ -37,8 +37,8 @@ func (n *NewTender) Validate() error {
 	v := &validator{}
 	v.text("title", &n.Title, 1, 300)
 	v.optText("client_reference", n.ClientReference, 1, 200)
-	v.optText("sector", n.Sector, 1, 100)
-	v.optText("region", n.Region, 1, 100)
+	v.optText("sector", n.Sector, 1, 64)
+	v.optText("region", n.Region, 1, 64)
 	v.date("expected_issue_date", n.ExpectedIssueDate)
 	v.amount("estimated_value", "estimated_value_currency", n.EstimatedValue, n.EstimatedValueCurrency)
 	v.percent("win_probability_pct", n.WinProbabilityPct)

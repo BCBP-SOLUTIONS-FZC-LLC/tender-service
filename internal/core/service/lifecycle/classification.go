@@ -42,14 +42,14 @@ type Classification struct {
 // Classify confirms or corrects the Tender's Regime and Structure. A change after the Tender left Received flags the
 // latest version as a possible addendum, and a Regime change re-runs the required-document check (§7.1.7, §7.2.20).
 func (s *Tenders) Classify(ctx context.Context, id identity.Identity, tenderID uuid.UUID, in Classification) (lifecycle.Tender, error) {
-	if in.Regime == nil && in.Structure == nil {
-		return lifecycle.Tender{}, errcode.New(errcode.ClassificationEmpty, "")
-	}
 	if err := s.access.RequireTenderBDOrAdmin(ctx, id); err != nil {
 		return lifecycle.Tender{}, err
 	}
 	if _, err := s.load(ctx, id, tenderID, access.LevelEdit, true); err != nil {
 		return lifecycle.Tender{}, err
+	}
+	if in.Regime == nil && in.Structure == nil {
+		return lifecycle.Tender{}, errcode.New(errcode.ClassificationEmpty, "")
 	}
 	prof, err := s.profiles.Latest(ctx, id.TenantID)
 	if err != nil {

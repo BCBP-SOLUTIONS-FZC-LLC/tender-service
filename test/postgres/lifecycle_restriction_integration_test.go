@@ -327,6 +327,11 @@ func TestRestrictionReturnsEveryStoreAndPeerFailure(t *testing.T) {
 			}}
 		}, absorbed, mapped)
 	})
+	const bestEffort = "a repeat reads the open steps only to name the holders without a grant, and a failed read leaves them empty (§7.1.27)"
+	repeatAbsorbed := map[string]string{"Store.Stages#1": bestEffort, "Engine.OpenSteps#1": bestEffort}
+	for k, v := range absorbed {
+		repeatAbsorbed[k] = v
+	}
 	t.Run("the repeat of a restriction", func(t *testing.T) {
 		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
 			e := newRestrictionEnvWith(t, f)
@@ -336,7 +341,7 @@ func TestRestrictionReturnsEveryStoreAndPeerFailure(t *testing.T) {
 				_, _, err := e.restrict("restrict", lifecycle.AccessGrant{UserID: e.kept, Level: access.LevelEdit})
 				return err
 			}}
-		}, absorbed, mapped)
+		}, repeatAbsorbed, nil)
 	})
 }
 
@@ -679,6 +684,121 @@ func TestRestrictionRouteGoesOnWhenTheEngineAnswersForSomeStages(t *testing.T) {
 	assert.Equal(t, []any{f.left.String()}, got.JSON(t)["holders_without_grant"], "the steps of the Stage that answered name the holders left without a grant")
 	assert.Equal(t, 1, lifecycleCount(t, `SELECT count(*) FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderGrantRequired'`, f.tender.String()),
 		"one holder of the one step read is announced")
+}
+
+func TestRestrictionRouteReportsWhetherTheOpenStepReadWasComplete(t *testing.T) {
+	cases := []struct {
+		name string
+		opts lifecycleRestrictOpts
+		want bool
+	}{
+		{name: "every Stage answered", opts: lifecycleRestrictOpts{stages: 2}, want: true},
+		{name: "one Stage did not answer", opts: lifecycleRestrictOpts{stages: 2, engineFails: 1}, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLifecycleRestrictFixture(t, tc.opts)
+			got := f.put(lifecycleRetained(lifecycleRetain(f.kept, "edit"))).ok(t, http.StatusOK)
+			assert.Equal(t, tc.want, got.JSON(t)["open_step_holders_complete"])
+		})
+	}
+}
+
+// lifecycleReplayEngine reads the open steps of the fixture's Stage until down is set.
+type lifecycleReplayEngine struct {
+	*fakeEngine
+	down  atomic.Bool
+	reads atomic.Int64
+}
+
+func (e *lifecycleReplayEngine) OpenSteps(ctx context.Context, caller identity.Identity, instanceID, assignee *uuid.UUID) ([]portlc.Step, error) {
+	e.reads.Add(1)
+	if e.down.Load() {
+		return nil, errors.New("engine unavailable")
+	}
+	return e.fakeEngine.OpenSteps(ctx, caller, instanceID, assignee)
+}
+
+// lifecycleReplayCrypto seals until down is set, and counts the seals.
+type lifecycleReplayCrypto struct {
+	openCrypto
+	down    atomic.Bool
+	encrypt atomic.Int64
+}
+
+func (c *lifecycleReplayCrypto) Encrypt(ctx context.Context, tenantID uuid.UUID, keyName string, entryID uuid.UUID, plain []byte) (string, error) {
+	c.encrypt.Add(1)
+	if c.down.Load() {
+		return "", errors.New("transit engine unavailable")
+	}
+	return c.openCrypto.Encrypt(ctx, tenantID, keyName, entryID, plain)
+}
+
+func TestRestrictionReplayOfACompletedKeyNeedsNeitherTheEngineNorTheTransitEngine(t *testing.T) {
+	cases := []struct {
+		name       string
+		engineDown bool
+		wantHolder []uuid.UUID
+		wantFull   bool
+	}{
+		{name: "the engine answers", wantFull: true},
+		{name: "the engine is down", engineDown: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLifecycleRestrictFixture(t, lifecycleRestrictOpts{})
+			var instance uuid.UUID
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT workflow_instance_id FROM stage WHERE tender_id = $1`, f.tender).Scan(&instance))
+			engine := &lifecycleReplayEngine{fakeEngine: &fakeEngine{steps: []portlc.Step{
+				{ID: uuid.New(), InstanceID: instance, NodeKey: "prep", Holders: []uuid.UUID{f.kept, f.left}},
+			}}}
+			crypto := &lifecycleReplayCrypto{}
+			ctrl := gomock.NewController(t)
+			standing := svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), mocks.NewMockGrants(ctrl), f.locks)
+			log, outbox := pgevidence.NewLog(), postgres.NewOutbox()
+			writes := write.NewRunner(f.tx, f.keys)
+			tenders := svclc.NewTenders(standing, f.locks, log, outbox, writes, crypto)
+			grantSvc := svclc.NewGrants(svclc.GrantDeps{
+				Store: f.locks, ACL: tenderacl.New(peer.New("tender_acl", f.acl.srv.URL, nil), time.Minute, time.Minute, time.Minute), Engine: engine,
+				Writes: writes, Tx: f.tx, Evidence: log, Outbox: outbox, Cache: f.cache, Crypto: crypto, Log: mocks.NewMockLogger(ctrl), Lease: 30 * time.Second,
+			})
+			sharing := svclc.NewSharing(standing, f.tx, f.locks, directory{}, log, outbox, f.cache)
+			svc := svclc.NewRestriction(tenders, grantSvc, sharing, standing, f.keys)
+
+			ctx := asTenant(f.tenant)
+			key := &write.Key{Value: "replay-" + uuid.NewString(), Fingerprint: "fp"}
+			retained := []lifecycle.AccessGrant{{UserID: f.kept, Level: access.LevelEdit}}
+			first, replayed, err := svc.Restrict(ctx, f.admin, key, f.tender, retained)
+			require.NoError(t, err)
+			require.False(t, replayed)
+			require.True(t, first.Grants[0].Granted)
+
+			engine.down.Store(tc.engineDown)
+			crypto.down.Store(true)
+			sealed := crypto.encrypt.Load()
+			got, replayed, err := svc.Restrict(ctx, f.admin, key, f.tender, retained)
+			require.NoError(t, err, "the replay is answered from the stored key")
+			assert.True(t, replayed)
+			assert.Equal(t, sealed, crypto.encrypt.Load(), "a replay seals nothing")
+			assert.True(t, got.Tender.Restricted)
+			require.Len(t, got.Grants, 1)
+			assert.True(t, got.Grants[0].Granted, "the grant is read from the ACL list")
+			if tc.engineDown {
+				assert.Empty(t, got.HoldersWithoutGrant, "a failed best-effort read leaves the holders empty")
+			} else {
+				assert.Equal(t, []uuid.UUID{f.left}, got.HoldersWithoutGrant)
+			}
+			assert.Equal(t, tc.wantFull, got.OpenStepHoldersComplete)
+		})
+	}
+}
+
+func TestRestrictionRouteRefusesARepeatedRetainedUser(t *testing.T) {
+	f := newLifecycleRestrictFixture(t, lifecycleRestrictOpts{})
+	f.put(lifecycleRetained(lifecycleRetain(f.kept, "edit"), lifecycleRetain(f.kept, "view"))).
+		refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	assert.Zero(t, lifecycleCount(t, `SELECT count(*) FROM tender WHERE id = $1 AND restricted`, f.tender), "nothing is written")
+	assert.Zero(t, f.acl.size(), "and nothing is minted")
 }
 
 func TestRestrictionRouteReportsEachGrantThatCannotBeMinted(t *testing.T) {

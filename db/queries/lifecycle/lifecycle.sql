@@ -474,7 +474,7 @@ GROUP BY operation;
 
 -- name: ListTerminalFailures :many
 -- Open failures first by default. Newest first.
-SELECT id, tender_id, operation, subject_id, attempts, error_code, last_attempt_at, resolved_at, resolution, created_at, record_version
+SELECT id, tender_id, operation, subject_id, attempts, error_code, last_attempt_at, resolved_at, resolution, resolved_by_subject_id, created_at, record_version
 FROM terminal_failure
 WHERE tenant_id = sqlc.arg(tenant_id)
   AND (sqlc.arg(include_resolved)::boolean OR resolved_at IS NULL)

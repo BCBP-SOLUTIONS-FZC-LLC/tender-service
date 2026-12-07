@@ -137,7 +137,7 @@ func (h *decisionHandlers) take(c *gin.Context) {
 		web.AbortWithError(c, err)
 		return
 	}
-	bad := []*errcode.FieldError{web.Required("outcome", req.Outcome, 32), web.Required("rationale", req.Rationale, 10000),
+	bad := []*errcode.FieldError{web.Required("outcome", req.Outcome, 32), web.RequiredNonBlank("rationale", req.Rationale, 10000),
 		web.Optional("reason_category", req.ReasonCategory, 64), web.Optional("step_key", req.StepKey, 255)}
 	if req.Kind == nil || !kinds[*req.Kind] {
 		bad = append(bad, &errcode.FieldError{Field: "kind", Message: "is not a decision kind"})

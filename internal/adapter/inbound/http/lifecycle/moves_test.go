@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -43,6 +44,33 @@ func TestHoldRoute(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	assert.Equal(t, float64(1), body["engine_calls_pending"])
 	assert.Contains(t, body, "tender")
+}
+
+func TestHoldRoute_RepeatOfACompletedKeyWhileEncryptionIsDown_Answers503EncryptionUnavailable(t *testing.T) {
+	a := newTenderAPI(t)
+	tenant, tid := uuid.MustParse(adminHeaders["x-tenant-id"]), uuid.New()
+	cur := lifecycle.Tender{ID: tid, TenantID: tenant, State: lifecycle.StateActive}
+	held := lifecycle.Tender{ID: tid, TenantID: tenant, State: lifecycle.StateOnHold}
+	a.store.EXPECT().Get(gomock.Any(), tenant, tid).Return(cur, nil).Times(3)
+	gomock.InOrder(
+		a.crypto.EXPECT().Encrypt(gomock.Any(), tenant, "evidence_entry_text", gomock.Any(), gomock.Any()).Return("vault:v1:x", nil),
+		a.crypto.EXPECT().Encrypt(gomock.Any(), tenant, "evidence_entry_text", gomock.Any(), gomock.Any()).Return("", errcode.New(errcode.EncryptionUnavailable, "")),
+	)
+	a.keys.EXPECT().Claim(gomock.Any(), tenant, "k1", gomock.Any(), nil).Return(nil, nil).Times(1)
+	a.store.EXPECT().GetForUpdate(gomock.Any(), tenant, tid).Return(cur, nil)
+	a.store.EXPECT().Move(gomock.Any(), tenant, tid, lifecycle.StateActive, lifecycle.StateOnHold).Return(held, nil)
+	a.store.EXPECT().SetStagesWanted(gomock.Any(), tenant, tid, lifecycle.PosturePaused).Return(nil)
+	a.log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{Seq: 3}, nil)
+	a.out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(nil)
+	a.keys.EXPECT().Complete(gomock.Any(), tenant, "k1", gomock.Any()).Return(nil)
+	a.store.EXPECT().PendingEngineCalls(gomock.Any(), tenant, tid).Return(0, nil)
+	body := `{"reason":"client asked"}`
+	require.Equal(t, http.StatusOK, holdPost(a, tid, body).Code)
+
+	w := holdPost(a, tid, body)
+
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+	assert.Equal(t, "ENCRYPTION_UNAVAILABLE", errorCode(w))
 }
 
 func TestMoveRouteRefusals(t *testing.T) {

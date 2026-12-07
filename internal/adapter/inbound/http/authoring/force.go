@@ -36,7 +36,7 @@ func readReason(c *gin.Context, body []byte, profile bool) (reasonRequest, bool)
 		web.AbortWithError(c, err)
 		return req, false
 	}
-	bad := []*errcode.FieldError{web.Required("reason", req.Reason, 500)}
+	bad := []*errcode.FieldError{web.RequiredNonBlank("reason", req.Reason, 500)}
 	if req.RecordVersion == nil {
 		bad = append(bad, &errcode.FieldError{Field: "record_version", Message: "is required"})
 	}

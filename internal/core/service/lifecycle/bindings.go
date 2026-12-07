@@ -42,7 +42,7 @@ func (b *Bindings) Put(ctx context.Context, id identity.Identity, in lifecycle.B
 		return lifecycle.Binding{}, errcode.New(errcode.RoleInsufficient, "")
 	}
 	if !lifecycle.ValidStageType(in.StageType) {
-		return lifecycle.Binding{}, errcode.New(errcode.ValidationFailed, "stage_type is not a stage type")
+		return lifecycle.Binding{}, errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "stage_type", Message: "is not a stage type"})
 	}
 	if in.PerPackage && !lifecycle.PackageCapable(in.StageType) {
 		return lifecycle.Binding{}, errcode.New(errcode.WorkflowBindingInvalid, "only subcontractor procurement and vendor bid evaluation run per package")
@@ -85,8 +85,12 @@ func (b *Bindings) Delete(ctx context.Context, id identity.Identity, workflowID 
 		if err != nil {
 			return err
 		}
-		if _, err := b.store.DeleteBinding(ctx, id.TenantID, workflowID); err != nil {
+		deleted, err := b.store.DeleteBinding(ctx, id.TenantID, workflowID)
+		if err != nil {
 			return err
+		}
+		if !deleted {
+			return nil
 		}
 		return b.append(ctx, id, map[string]any{
 			"workflow_id": workflowID, "stage_type": cur.StageType, "per_package": cur.PerPackage, "removed": true,

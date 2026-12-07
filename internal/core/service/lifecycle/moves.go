@@ -313,9 +313,9 @@ func lapseDue(t lifecycle.Tender, now time.Time) (string, time.Time, error) {
 	if t.LapseProposedAt == nil || t.LapseProposedAt.Before(t.StateChangedAt) {
 		return "", time.Time{}, errcode.New(errcode.LapseNotProposed, "")
 	}
-	basis, due := "submission_deadline", t.SubmissionDeadline
+	basis, due := lifecycle.DeadlineSubmission, t.SubmissionDeadline
 	if t.State == lifecycle.StateSubmitted {
-		basis, due = "offer_valid_until", t.OfferValidUntil
+		basis, due = lifecycle.DeadlineOfferValidity, t.OfferValidUntil
 	}
 	if due == nil || due.After(now) {
 		return "", time.Time{}, errcode.New(errcode.LapseNotDue, "")

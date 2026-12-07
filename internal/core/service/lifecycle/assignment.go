@@ -90,6 +90,12 @@ func (a *Assignment) Assign(ctx context.Context, id identity.Identity, key *writ
 	if err != nil {
 		return Assigned{}, false, err
 	}
+	if stored, done, err := a.t.writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err != nil {
+			return Assigned{}, false, err
+		}
+		return a.answer(ctx, id, tenderID, stored, true)
+	}
 	ent, err := a.entitlements.Get(ctx, id.TenantID)
 	if err != nil {
 		return Assigned{}, false, err
@@ -151,6 +157,11 @@ func (a *Assignment) Assign(ctx context.Context, id identity.Identity, key *writ
 	if err != nil {
 		return Assigned{}, false, err
 	}
+	return a.answer(ctx, id, tenderID, res, replayed)
+}
+
+// answer builds the response of a completed start from its stored result (§7.1.21 step 16).
+func (a *Assignment) answer(ctx context.Context, id identity.Identity, tenderID uuid.UUID, res idempotency.Result, replayed bool) (Assigned, bool, error) {
 	if code, ok := strings.CutPrefix(res.Type, resultStageRefused); ok {
 		c, known := engineRefusals[code]
 		if !known {

@@ -2591,7 +2591,7 @@ func (q *Queries) ListTendersByIds(ctx context.Context, arg ListTendersByIdsPara
 }
 
 const listTerminalFailures = `-- name: ListTerminalFailures :many
-SELECT id, tender_id, operation, subject_id, attempts, error_code, last_attempt_at, resolved_at, resolution, created_at, record_version
+SELECT id, tender_id, operation, subject_id, attempts, error_code, last_attempt_at, resolved_at, resolution, resolved_by_subject_id, created_at, record_version
 FROM terminal_failure
 WHERE tenant_id = $1
   AND ($2::boolean OR resolved_at IS NULL)
@@ -2614,17 +2614,18 @@ type ListTerminalFailuresParams struct {
 }
 
 type ListTerminalFailuresRow struct {
-	ID            uuid.UUID             `db:"id"`
-	TenderID      pgtype.UUID           `db:"tender_id"`
-	Operation     string                `db:"operation"`
-	SubjectID     pgtype.UUID           `db:"subject_id"`
-	Attempts      int32                 `db:"attempts"`
-	ErrorCode     string                `db:"error_code"`
-	LastAttemptAt time.Time             `db:"last_attempt_at"`
-	ResolvedAt    pgtype.Timestamptz    `db:"resolved_at"`
-	Resolution    NullFailureResolution `db:"resolution"`
-	CreatedAt     time.Time             `db:"created_at"`
-	RecordVersion int64                 `db:"record_version"`
+	ID                  uuid.UUID             `db:"id"`
+	TenderID            pgtype.UUID           `db:"tender_id"`
+	Operation           string                `db:"operation"`
+	SubjectID           pgtype.UUID           `db:"subject_id"`
+	Attempts            int32                 `db:"attempts"`
+	ErrorCode           string                `db:"error_code"`
+	LastAttemptAt       time.Time             `db:"last_attempt_at"`
+	ResolvedAt          pgtype.Timestamptz    `db:"resolved_at"`
+	Resolution          NullFailureResolution `db:"resolution"`
+	ResolvedBySubjectID pgtype.UUID           `db:"resolved_by_subject_id"`
+	CreatedAt           time.Time             `db:"created_at"`
+	RecordVersion       int64                 `db:"record_version"`
 }
 
 // Open failures first by default. Newest first.
@@ -2655,6 +2656,7 @@ func (q *Queries) ListTerminalFailures(ctx context.Context, arg ListTerminalFail
 			&i.LastAttemptAt,
 			&i.ResolvedAt,
 			&i.Resolution,
+			&i.ResolvedBySubjectID,
 			&i.CreatedAt,
 			&i.RecordVersion,
 		); err != nil {

@@ -17,6 +17,6 @@ var _ portlc.NodeCompleter = (*Execution)(nil)
 func (e *Execution) CompleteNode(ctx context.Context, caller identity.Identity, instanceID uuid.UUID, nodeKey string,
 	variables map[string]any, k string,
 ) error {
-	return e.act(ctx, caller, "/api/v1/instances/"+instanceID.String()+"/nodes/"+url.PathEscape(nodeKey)+"/complete",
-		map[string]any{"variables": variables}, k)
+	return e.send(ctx, caller, "/api/v1/instances/"+instanceID.String()+"/nodes/"+url.PathEscape(nodeKey)+"/complete",
+		map[string]any{"variables": variables}, k, e.classify)
 }

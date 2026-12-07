@@ -2254,6 +2254,34 @@ func (q *Queries) SetDecisionStepTask(ctx context.Context, arg SetDecisionStepTa
 	return err
 }
 
+const stageStepHasDecision = `-- name: StageStepHasDecision :one
+SELECT EXISTS (
+  SELECT 1 FROM decision_record
+  WHERE tenant_id = $1 AND tender_id = $2 AND stage_id = $3
+    AND step_key = $4 AND state <> 'cancelled'
+) AS decided
+`
+
+type StageStepHasDecisionParams struct {
+	TenantID uuid.UUID   `db:"tenant_id"`
+	TenderID uuid.UUID   `db:"tender_id"`
+	StageID  pgtype.UUID `db:"stage_id"`
+	StepKey  pgtype.Text `db:"step_key"`
+}
+
+// A decision that is not cancelled holds the step of its Stage, which the generic step routes refuse (§7.1.24 step 3).
+func (q *Queries) StageStepHasDecision(ctx context.Context, arg StageStepHasDecisionParams) (bool, error) {
+	row := q.db.QueryRow(ctx, stageStepHasDecision,
+		arg.TenantID,
+		arg.TenderID,
+		arg.StageID,
+		arg.StepKey,
+	)
+	var decided bool
+	err := row.Scan(&decided)
+	return decided, err
+}
+
 const voidRenderedArtifact = `-- name: VoidRenderedArtifact :one
 UPDATE artifact SET state = 'voided'
 WHERE tenant_id = $1 AND deliverable_id = $2 AND state = 'rendered'

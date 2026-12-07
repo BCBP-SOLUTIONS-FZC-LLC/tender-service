@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/google/uuid"
@@ -17,7 +18,10 @@ import (
 
 	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
@@ -190,6 +194,270 @@ func TestAssigneeOverrideRoute_DependencyFails_Returns500(t *testing.T) {
 
 			require.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
 			assert.Equal(t, "INTERNAL_ERROR", errorCode(w))
+		})
+	}
+}
+
+// stepFlowKeys keeps an Idempotency-Key row from its claim to its completion, as the store does.
+type stepFlowKeys struct {
+	rows      map[string]*idempotency.Record
+	completed []idempotency.Result
+}
+
+func (k *stepFlowKeys) Claim(_ context.Context, _ uuid.UUID, key, fingerprint string, lease *time.Time) (*idempotency.Record, error) {
+	if row, ok := k.rows[key]; ok {
+		out := *row
+		return &out, nil
+	}
+	k.rows[key] = &idempotency.Record{Fingerprint: fingerprint, LeaseUntil: lease}
+	return nil, nil
+}
+
+func (k *stepFlowKeys) Lookup(_ context.Context, _ uuid.UUID, key string) (*idempotency.Record, error) {
+	row, ok := k.rows[key]
+	if !ok {
+		return nil, nil
+	}
+	out := *row
+	return &out, nil
+}
+
+func (k *stepFlowKeys) Complete(_ context.Context, _ uuid.UUID, key string, r idempotency.Result) error {
+	row := k.rows[key]
+	if row == nil || row.Result != nil {
+		return errors.New("the key is not in flight")
+	}
+	row.Result, row.LeaseUntil = &r, nil
+	k.completed = append(k.completed, r)
+	return nil
+}
+
+func (k *stepFlowKeys) TakeOver(context.Context, uuid.UUID, string, time.Time) error { return nil }
+
+func (k *stepFlowKeys) SetPending(context.Context, uuid.UUID, string, string, uuid.UUID) error {
+	return nil
+}
+
+func (k *stepFlowKeys) SetPendingRequest(context.Context, uuid.UUID, string, string) error {
+	return nil
+}
+
+func (k *stepFlowKeys) Release(_ context.Context, _ uuid.UUID, key string) error {
+	delete(k.rows, key)
+	return nil
+}
+
+// stepFlowAPI is the step routes over an active Tender with a keyed store that remembers its rows. The task the engine
+// answers is the test's, in task.
+type stepFlowAPI struct {
+	router                            http.Handler
+	keys                              *stepFlowKeys
+	actions                           *lifecyclemocks.MockStepActions
+	task                              portlc.Task
+	decided                           bool
+	tenant, tender, stage, step, inst uuid.UUID
+	user                              uuid.UUID
+}
+
+func newStepFlowAPI(t *testing.T) *stepFlowAPI {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	a := &stepFlowAPI{
+		keys:    &stepFlowKeys{rows: map[string]*idempotency.Record{}},
+		actions: lifecyclemocks.NewMockStepActions(ctrl),
+		tenant:  uuid.MustParse(adminHeaders["x-tenant-id"]), user: uuid.MustParse(adminHeaders["x-user-id"]),
+		tender: uuid.New(), stage: uuid.New(), step: uuid.New(), inst: uuid.New(),
+	}
+	store, owned, cache := lifecyclemocks.NewMockStore(ctrl), authoringmocks.NewMockOwnedNodes(ctrl), mocks.NewMockCache(ctrl)
+	depts := mocks.NewMockSystemDepartments(ctrl)
+	depts.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(access.SystemDepartments{}, nil).AnyTimes()
+	tx := mocks.NewMockTransactor(ctrl)
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	store.EXPECT().Get(gomock.Any(), a.tenant, a.tender).Return(lifecycle.Tender{ID: a.tender, TenantID: a.tenant, State: lifecycle.StateActive}, nil).AnyTimes()
+	store.EXPECT().Stage(gomock.Any(), a.tenant, a.tender, a.stage).Return(lifecycle.Stage{ID: a.stage, TenderID: a.tender, InstanceID: &a.inst}, nil).AnyTimes()
+	owned.EXPECT().NodeOwned(gomock.Any(), a.tenant, a.tender, a.stage, gomock.Any()).Return(false, nil).AnyTimes()
+	cache.EXPECT().Delete(gomock.Any(), gomock.Any()).AnyTimes()
+	a.actions.EXPECT().Task(gomock.Any(), gomock.Any(), a.step).DoAndReturn(
+		func(context.Context, identity.Identity, uuid.UUID) (portlc.Task, error) { return a.task, nil }).AnyTimes()
+	profiles := mocks.NewMockProfileSource(ctrl)
+	profiles.EXPECT().Latest(gomock.Any(), a.tenant).Return(profile.Profile{}, nil).AnyTimes()
+	tenders := svclc.NewTenders(svclc.NewAccess(depts, mocks.NewMockGrants(ctrl), store), store, mocks.NewMockEvidenceLog(ctrl),
+		mocks.NewMockOutbox(ctrl), write.NewRunner(tx, a.keys), mocks.NewMockEncrypter(ctrl))
+	decisions := lifecyclemocks.NewMockDecisionSteps(ctrl)
+	decisions.EXPECT().StepDecided(gomock.Any(), a.tenant, a.tender, a.stage, "Ops/Check").DoAndReturn(
+		func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string) (bool, error) { return a.decided, nil }).AnyTimes()
+	steps := svclc.NewSteps(tenders, lifecyclemocks.NewMockWorkflowEngine(ctrl), a.actions, owned, profiles, cache, 0).WithDecisionSteps(decisions)
+	r, err := web.NewRouter(web.Config{
+		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+		AppEnv: "dev", DeployedPhase: 1, DB: web.PingFunc(func(context.Context) error { return nil }),
+		Routes: Routes(Services{Tenders: tenders, Steps: steps}),
+	})
+	require.NoError(t, err)
+	a.router = r
+	a.task = portlc.Task{ID: a.step, InstanceID: a.inst, NodeKey: "Ops/Check", RecordVersion: 4}
+	return a
+}
+
+func (a *stepFlowAPI) post(action, key, roles, body string) *httptest.ResponseRecorder {
+	path := "/api/v1/tenders/" + a.tender.String() + "/workflows/" + a.stage.String() + "/steps/" + a.step.String() + "/" + action
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	for k, v := range adminHeaders {
+		req.Header.Set(k, v)
+	}
+	req.Header.Set("x-tenant-roles", roles)
+	req.Header.Set("Idempotency-Key", key)
+	w := httptest.NewRecorder()
+	a.router.ServeHTTP(w, req)
+	return w
+}
+
+func stepFlowAnswer(t *testing.T, w *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var out map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &out))
+	return out
+}
+
+func TestAssigneeOverrideRoute_ValidRequest_AnswersTheStepAndBothHolders(t *testing.T) {
+	a := newStepFlowAPI(t)
+	previous, next := uuid.New(), uuid.New()
+	a.actions.EXPECT().OverrideAssignee(gomock.Any(), gomock.Any(), gomock.Any(), next, "cover", "k1").Return(&previous, nil)
+
+	out := stepFlowAnswer(t, a.post("assignee-override", "k1", "tender_admin", `{"new_user_id":"`+next.String()+`","reason":"cover","record_version":4}`))
+
+	assert.Equal(t, map[string]any{"step_id": a.step.String(), "previous_user_id": previous.String(), "new_user_id": next.String()}, out)
+	require.Len(t, a.keys.completed, 1)
+	assert.Equal(t, "step_completion", a.keys.completed[0].Type)
+	assert.Equal(t, a.step, a.keys.completed[0].ID)
+}
+
+func TestAssigneeOverrideRoute_CallerWithoutAnAdminRole_Answers403(t *testing.T) {
+	cases := []struct {
+		roles string
+		ok    bool
+	}{
+		{roles: "tender_member"},
+		{roles: ""},
+		{roles: "tender_admin", ok: true},
+		{roles: "tenant_admin", ok: true},
+		{roles: "tenant_owner", ok: true},
+	}
+	for _, tc := range cases {
+		t.Run("roles "+tc.roles, func(t *testing.T) {
+			a := newStepFlowAPI(t)
+			next := uuid.New()
+			if tc.ok {
+				a.actions.EXPECT().OverrideAssignee(gomock.Any(), gomock.Any(), gomock.Any(), next, "", gomock.Any()).Return(nil, nil)
+			}
+
+			w := a.post("assignee-override", "k1", tc.roles, `{"new_user_id":"`+next.String()+`","record_version":4}`)
+
+			if tc.ok {
+				assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+				return
+			}
+			require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+			assert.Equal(t, "ROLE_INSUFFICIENT", errorCode(w))
+		})
+	}
+}
+
+func TestAssigneeOverrideRoute_RepeatOfACompletedKey_AnswersTheFirstAnswerAgain(t *testing.T) {
+	previous := uuid.New()
+	cases := []struct {
+		name  string
+		first *uuid.UUID
+	}{
+		{name: "a step that had a holder", first: &previous},
+		{name: "a step that had no holder"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newStepFlowAPI(t)
+			next := uuid.New()
+			body := `{"new_user_id":"` + next.String() + `","record_version":4}`
+			a.actions.EXPECT().OverrideAssignee(gomock.Any(), gomock.Any(), gomock.Any(), next, "", "k1").Return(tc.first, nil).Times(1)
+
+			first := stepFlowAnswer(t, a.post("assignee-override", "k1", "tender_admin", body))
+			repeat := stepFlowAnswer(t, a.post("assignee-override", "k1", "tender_admin", body))
+
+			assert.Equal(t, first, repeat)
+			if tc.first == nil {
+				assert.Nil(t, repeat["previous_user_id"])
+			} else {
+				assert.Equal(t, previous.String(), repeat["previous_user_id"])
+			}
+		})
+	}
+}
+
+// engineDown is an engine answer that leaves the step's key row claimed, so a repeat with the key takes it over.
+var engineDown = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
+
+func TestAssigneeOverrideRoute_TakeoverOfAnOverrideThatTookEffect_AnswersWithoutAnotherEngineCall(t *testing.T) {
+	a := newStepFlowAPI(t)
+	holder, next := uuid.New(), uuid.New()
+	body := `{"new_user_id":"` + next.String() + `","record_version":4}`
+	a.task.Assignments = []portlc.Assignment{{UserID: holder, Active: true}}
+	a.actions.EXPECT().OverrideAssignee(gomock.Any(), gomock.Any(), gomock.Any(), next, "", "k1").Return(nil, engineDown).Times(1)
+	require.Equal(t, http.StatusServiceUnavailable, a.post("assignee-override", "k1", "tender_admin", body).Code)
+	a.task.Assignments = []portlc.Assignment{{UserID: holder}, {UserID: next, Active: true}}
+
+	out := stepFlowAnswer(t, a.post("assignee-override", "k1", "tender_admin", body))
+
+	assert.Equal(t, map[string]any{"step_id": a.step.String(), "previous_user_id": nil, "new_user_id": next.String()}, out)
+	require.Len(t, a.keys.completed, 1, "the takeover completes the key row")
+}
+
+func TestAssigneeOverrideRoute_TakeoverOfAnOverrideThatDidNotTakeEffect_CallsTheEngineAgain(t *testing.T) {
+	a := newStepFlowAPI(t)
+	holder, next := uuid.New(), uuid.New()
+	body := `{"new_user_id":"` + next.String() + `","record_version":4}`
+	a.task.Assignments = []portlc.Assignment{{UserID: holder, Active: true}}
+	gomock.InOrder(
+		a.actions.EXPECT().OverrideAssignee(gomock.Any(), gomock.Any(), gomock.Any(), next, "", "k1").Return(nil, engineDown),
+		a.actions.EXPECT().OverrideAssignee(gomock.Any(), gomock.Any(), gomock.Any(), next, "", "k1").Return(&holder, nil),
+	)
+	require.Equal(t, http.StatusServiceUnavailable, a.post("assignee-override", "k1", "tender_admin", body).Code)
+
+	out := stepFlowAnswer(t, a.post("assignee-override", "k1", "tender_admin", body))
+
+	assert.Equal(t, holder.String(), out["previous_user_id"])
+}
+
+func TestStepCompletionRoute_TakeoverOfACompletionThatTookEffect_AnswersWithoutAnotherEngineCall(t *testing.T) {
+	a := newStepFlowAPI(t)
+	done := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	body := `{"outcome":"done","record_version":4}`
+	a.task.Assignments = []portlc.Assignment{{UserID: a.user, Active: true}}
+	a.actions.EXPECT().CompleteTask(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), "k1").Return(engineDown).Times(1)
+	require.Equal(t, http.StatusServiceUnavailable, a.post("completion", "k1", "tender_admin", body).Code)
+	a.task.Status, a.task.Assignments = "COMPLETED", []portlc.Assignment{{UserID: a.user, Active: true, CompletedAt: &done}}
+
+	out := stepFlowAnswer(t, a.post("completion", "k1", "tender_admin", body))
+
+	assert.Equal(t, true, out["completed"])
+	require.Len(t, a.keys.completed, 1, "the takeover completes the key row")
+}
+
+func TestStepRoutes_StepOfADecision_Answers409StepOwnedByDeliverable(t *testing.T) {
+	next := uuid.New()
+	actions := map[string]string{
+		"completion":        `{"outcome":"done","record_version":4}`,
+		"assignee-override": `{"new_user_id":"` + next.String() + `","record_version":4}`,
+	}
+	for action, body := range actions {
+		t.Run(action, func(t *testing.T) {
+			a := newStepFlowAPI(t)
+			a.decided = true
+			a.task.Assignments = []portlc.Assignment{{UserID: a.user, Active: true}}
+
+			w := a.post(action, "k1", "tender_admin", body)
+
+			require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+			assert.Equal(t, "STEP_OWNED_BY_DELIVERABLE", errorCode(w))
 		})
 	}
 }

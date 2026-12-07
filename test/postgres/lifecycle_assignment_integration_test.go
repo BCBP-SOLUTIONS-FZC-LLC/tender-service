@@ -199,6 +199,45 @@ func TestAssignWorkflowCreatesTheStageAndItsDeliverables(t *testing.T) {
 	assert.Equal(t, "STAGE_ALREADY_LIVE", codeName(t, err))
 }
 
+func TestAssignWorkflowReplayOfACompletedKeyIgnoresTheChecksOfTheWorldNow(t *testing.T) {
+	cases := []struct {
+		name  string
+		start error
+		want  string
+	}{
+		{name: "an accepted start", want: ""},
+		{name: "a refused start", start: &portlc.EngineError{Kind: portlc.EngineRefused, Code: "ASSIGNEE_INELIGIBLE"}, want: "ASSIGNEE_INELIGIBLE"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAssignEnv(t)
+			e.engine.every = &tc.start
+			first, _, err := e.run("assign-1")
+			if tc.want == "" {
+				require.NoError(t, err)
+			} else {
+				require.Equal(t, tc.want, codeName(t, err))
+			}
+
+			e.inactive, e.unpublished = true, true
+			_, err = admin(t).Exec(context.Background(), `DELETE FROM stage_workflow_binding WHERE workflow_id = $1`, e.workflow)
+			require.NoError(t, err)
+			_, err = admin(t).Exec(context.Background(), `UPDATE tender SET state = 'on_hold', held_from_state = 'assessing' WHERE id = $1`, e.tender)
+			require.NoError(t, err)
+
+			got, replayed, err := e.run("assign-1")
+			assert.True(t, replayed, "the stored answer is replayed, not the refusal of today's checks")
+			if tc.want == "" {
+				require.NoError(t, err)
+				assert.Equal(t, first.Stage.ID, got.Stage.ID)
+				assert.Equal(t, first.Accepted, got.Accepted)
+				return
+			}
+			assert.Equal(t, tc.want, codeName(t, err))
+		})
+	}
+}
+
 func TestAssignWorkflowWithTheEngineDownLeavesTheStartPending(t *testing.T) {
 	e := newAssignEnv(t)
 	got, _, err := e.run("assign-1")
@@ -685,6 +724,7 @@ func TestAssignWorkflowRoute_BodyThatIsNotAValidRequest_Returns400NamingTheField
 		field string
 	}{
 		{name: "a workflow_id that is a JSON number", body: `{"workflow_id":5}`, field: "workflow_id"},
+		{name: "a workflow_id that is not a UUID", body: `{"workflow_id":"not-a-uuid"}`, field: "workflow_id"},
 		{name: "assignee_overrides given as an array", body: `{"workflow_id":"` + uuid.NewString() + `","assignee_overrides":[]}`, field: "assignee_overrides"},
 		{name: "invalid JSON", body: `{`},
 		{name: "an empty body", body: ``},
@@ -706,4 +746,17 @@ func TestAssignWorkflowRoute_BodyThatIsNotAValidRequest_Returns400NamingTheField
 			assert.Equal(t, -1, lifecycleAssignKey(t, e.admin.TenantID, key), "nothing was claimed")
 		})
 	}
+}
+
+func TestAssignWorkflowRoute_AssigneeOverrideThatIsNoUUID_Returns422NamingTheNode(t *testing.T) {
+	e := newLCHTTP(t)
+	id := e.accepted(t, "Culvert")
+	e.classified(t, id)
+
+	got := e.api.keyed(e.admin, http.MethodPost, lifecycleAssignPath(id),
+		map[string]any{"workflow_id": e.workflow, "assignee_overrides": map[string]any{"No/Such": "not-a-uuid"}})
+
+	got.refused(t, http.StatusUnprocessableEntity, "OVERRIDE_MAP_INVALID")
+	assert.Equal(t, "No/Such", got.JSON(t)["node_key"])
+	assert.Empty(t, lifecycleAssignStages(t, id), "nothing was started")
 }

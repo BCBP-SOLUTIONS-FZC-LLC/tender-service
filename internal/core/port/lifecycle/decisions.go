@@ -25,3 +25,9 @@ type DecisionMoves interface {
 	ApplyDecision(ctx context.Context, id identity.Identity, cur lifecycle.Tender, m DecisionMove) error
 	CountTowardLimit(ctx context.Context, tenantID uuid.UUID) (int, error)
 }
+
+// DecisionSteps reports whether a decision holds a step of a Stage, which the generic step routes refuse (§7.1.24 step 3).
+type DecisionSteps interface {
+	// StepDecided is true when a decision of the Stage that is not cancelled names the step key.
+	StepDecided(ctx context.Context, tenantID, tenderID, stageID uuid.UUID, stepKey string) (bool, error)
+}

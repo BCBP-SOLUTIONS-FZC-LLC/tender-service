@@ -103,6 +103,13 @@ func (s *Tenders) Create(ctx context.Context, id identity.Identity, key *write.K
 	if err := s.access.RequireTenderBDOrAdmin(ctx, id); err != nil {
 		return Detail{}, false, err
 	}
+	if stored, done, err := s.writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err != nil {
+			return Detail{}, false, err
+		}
+		d, err := s.Get(ctx, id, stored.ID)
+		return d, true, err
+	}
 	if err := in.Validate(); err != nil {
 		return Detail{}, false, err
 	}
@@ -231,16 +238,20 @@ func (s *Tenders) Edit(ctx context.Context, id identity.Identity, tenderID uuid.
 	if err := p.Validate(); err != nil {
 		return Detail{}, err
 	}
-	if _, err := s.load(ctx, id, tenderID, access.LevelEdit, true); err != nil {
+	loaded, err := s.load(ctx, id, tenderID, access.LevelEdit, true)
+	if err != nil {
 		return Detail{}, err
 	}
-	if p.ClientID.Set {
+	if loaded.State.Closed() {
+		return Detail{}, errcode.New(errcode.TenderClosed, "")
+	}
+	if p.ClientID.Set && !sameClient(loaded.ClientID, p.ClientID.Value) {
 		if err := s.checkClient(ctx, id.TenantID, p.ClientID.Value); err != nil {
 			return Detail{}, err
 		}
 	}
 	var out lifecycle.Tender
-	_, _, err := s.writes.Local(ctx, id.TenantID, nil, func(ctx context.Context) (idempotency.Result, error) {
+	_, _, err = s.writes.Local(ctx, id.TenantID, nil, func(ctx context.Context) (idempotency.Result, error) {
 		cur, err := s.lock(ctx, id.TenantID, tenderID)
 		if err != nil {
 			return idempotency.Result{}, err
@@ -269,6 +280,14 @@ func (s *Tenders) Edit(ctx context.Context, id identity.Identity, tenderID uuid.
 		return Detail{}, err
 	}
 	return s.detail(ctx, out)
+}
+
+// sameClient reports whether a patch names the client the Tender already has, which is not checked again.
+func sameClient(current, patched *uuid.UUID) bool {
+	if current == nil || patched == nil {
+		return current == nil && patched == nil
+	}
+	return *current == *patched
 }
 
 func (s *Tenders) SetBidCost(ctx context.Context, id identity.Identity, tenderID uuid.UUID, b lifecycle.BidCost) (Detail, error) {

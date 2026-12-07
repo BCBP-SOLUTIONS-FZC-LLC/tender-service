@@ -32,6 +32,11 @@ type CheckedCache interface {
 	HashGetChecked(ctx context.Context, key string, fields []string) (map[string][]byte, error)
 }
 
+// CheckedManyCache is a cache that tells a failed read of several keys from keys it does not hold. The Valkey cache is one.
+type CheckedManyCache interface {
+	GetManyChecked(ctx context.Context, keys []string) (map[string][]byte, error)
+}
+
 // Results of a cache read of §11.1 rule 8.
 const (
 	CacheHit   = "hit"
@@ -81,4 +86,17 @@ func LookupFields(ctx context.Context, c Cache, key string, fields []string) (ma
 		return v, CacheHit
 	}
 	return c.HashGet(ctx, key, fields), CacheHit
+}
+
+// LookupMany reads several keys and says whether the read failed. A cache that cannot tell answers CacheHit, and a
+// key it lacks is left out.
+func LookupMany(ctx context.Context, c Cache, keys []string) (map[string][]byte, string) {
+	if cc, ok := c.(CheckedManyCache); ok {
+		v, err := cc.GetManyChecked(ctx, keys)
+		if err != nil {
+			return map[string][]byte{}, CacheError
+		}
+		return v, CacheHit
+	}
+	return c.GetMany(ctx, keys), CacheHit
 }

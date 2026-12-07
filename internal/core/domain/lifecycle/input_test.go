@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -42,6 +43,9 @@ func TestNewTenderValidate(t *testing.T) {
 		{name: "percent over 100", in: NewTender{Title: "x", WinProbabilityPct: ptr(101)}, fields: []string{"win_probability_pct"}},
 		{name: "bad date", in: NewTender{Title: "x", ExpectedIssueDate: ptr("2026-13-01")}, fields: []string{"expected_issue_date"}},
 		{name: "empty client reference", in: NewTender{Title: "x", ClientReference: ptr("")}, fields: []string{"client_reference"}},
+		{name: "sector and region of 64 characters", in: NewTender{Title: "x", Sector: ptr(strings.Repeat("a", 64)), Region: ptr(strings.Repeat("b", 64))}},
+		{name: "sector over 64", in: NewTender{Title: "x", Sector: ptr(strings.Repeat("a", 65))}, fields: []string{"sector"}},
+		{name: "region over 64", in: NewTender{Title: "x", Region: ptr(strings.Repeat("a", 65))}, fields: []string{"region"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

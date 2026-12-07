@@ -147,20 +147,29 @@ func (c *Cache) HashSet(ctx context.Context, key string, fields map[string][]byt
 
 // GetMany reads several keys. A missing key or a failed read is left out.
 func (c *Cache) GetMany(ctx context.Context, keys []string) map[string][]byte {
+	out, err := c.GetManyChecked(ctx, keys)
+	if err != nil {
+		return map[string][]byte{}
+	}
+	return out
+}
+
+// GetManyChecked reads several keys and tells a failed read from missing keys, which are left out.
+func (c *Cache) GetManyChecked(ctx context.Context, keys []string) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	if len(keys) == 0 {
-		return out
+		return out, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	vals, err := c.rdb.MGet(ctx, keys...).Result()
 	if err != nil {
-		return out
+		return nil, err
 	}
 	for i, v := range vals {
 		if s, ok := v.(string); ok {
 			out[keys[i]] = []byte(s)
 		}
 	}
-	return out
+	return out, nil
 }

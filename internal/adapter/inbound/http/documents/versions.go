@@ -64,7 +64,7 @@ func (r reasonJSON) text() (string, error) {
 	if r.Reason == nil {
 		return "", nil
 	}
-	if err := web.Fields(web.Required("reason", r.Reason, 2000)); err != nil {
+	if err := web.Fields(web.RequiredNonBlank("reason", r.Reason, 2000)); err != nil {
 		return "", err
 	}
 	return *r.Reason, nil

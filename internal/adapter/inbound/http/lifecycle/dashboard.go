@@ -39,7 +39,7 @@ func (h *dashboardHandlers) batch(c *gin.Context) {
 	for i, it := range page.Items {
 		live := make([]gin.H, len(it.LiveStages))
 		for j, s := range it.LiveStages {
-			live[j] = gin.H{"stage_id": s.ID, "stage_type": s.Type, "state": s.State, "package_count": 0, "workflow_ended": s.WorkflowEnded}
+			live[j] = gin.H{"stage_id": s.ID, "stage_type": s.Type, "state": s.State, "package_count": packageCount(s), "workflow_ended": s.WorkflowEnded}
 		}
 		items[i] = gin.H{
 			"tender_id": it.TenderID, "title": it.Title, "client_name": it.ClientName, "state": it.State, "headline": it.Headline,

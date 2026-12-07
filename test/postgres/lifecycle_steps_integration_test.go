@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -165,6 +166,11 @@ func TestAssigneeOverride(t *testing.T) {
 	require.NotNil(t, previous)
 	assert.Equal(t, e.holder.UserID, *previous)
 	assert.NotContains(t, e.cache.m, svclc.DashboardKey(e.id.TenantID, next), "the new holder's dashboard is dropped (§7.1.24 step 9)")
+
+	repeated, err := e.steps.Override(e.ctx, e.id, &write.Key{Value: "o1", Fingerprint: "o1"}, e.tender, e.stage, e.step.ID, next, "on leave", 4)
+	require.NoError(t, err)
+	require.NotNil(t, repeated, "a repeat of the completed key answers the holder the first answer named")
+	assert.Equal(t, e.holder.UserID, *repeated)
 
 	e.engine.overrideErr = &portlc.EngineError{Kind: portlc.EngineRefused, Code: "OVERRIDE_NO_OP"}
 	_, err = e.steps.Override(e.ctx, e.id, &write.Key{Value: "o2", Fingerprint: "o2"}, e.tender, e.stage, e.step.ID, next, "", 4)
@@ -708,6 +714,72 @@ func TestStepCompletionRoute_EngineDownOnReadBack_Returns503AndReplays(t *testin
 	got := api.do(c.admin, http.MethodPost, c.route(), c.body(), "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
 	assert.Equal(t, true, got["completed"], "the key row was completed, so the retry replays and reads the task again")
 	assert.Equal(t, 1, c.completions(), "the retry made no second completion")
+}
+
+func TestStepCompletionRoute_ReplayOfACompletedKeyChecksTheAccessToTheTender(t *testing.T) {
+	c := newLifecycleStepCompletion(t)
+	key := uuid.NewString()
+	c.steps.do(c.admin, http.MethodPost, c.route(), c.body(), "Idempotency-Key", key).ok(t, http.StatusOK)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, c.tender)
+	require.NoError(t, err)
+
+	c.steps.do(c.admin, http.MethodPost, c.route(), c.body(), "Idempotency-Key", key).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	assert.Equal(t, 1, c.completions())
+}
+
+func TestStepCompletionRoute_ReplayAfterTheTenderWentOnHold_AnswersTheFirstResult(t *testing.T) {
+	c := newLifecycleStepCompletion(t)
+	key := uuid.NewString()
+	c.steps.do(c.admin, http.MethodPost, c.route(), c.body(), "Idempotency-Key", key).ok(t, http.StatusOK)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = 'on_hold', held_from_state = 'assessing' WHERE id = $1`, c.tender)
+	require.NoError(t, err)
+
+	c.steps.do(c.admin, http.MethodPost, c.route(), c.body(), "Idempotency-Key", key).ok(t, http.StatusOK)
+	assert.Equal(t, 1, c.completions())
+}
+
+func TestAssigneeOverrideRoute_ReplayOfACompletedKeyChecksTheAccessToTheTender(t *testing.T) {
+	o := newLifecycleOverride(t)
+	key := uuid.NewString()
+	o.api.do(o.admin, http.MethodPost, o.route(), o.body(), "Idempotency-Key", key).ok(t, http.StatusOK)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, o.tender)
+	require.NoError(t, err)
+
+	o.api.do(o.admin, http.MethodPost, o.route(), o.body(), "Idempotency-Key", key).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	assert.Equal(t, []uuid.UUID{o.next}, o.holders())
+}
+
+// lifecycleListEngine fails the open-step read with err.
+type lifecycleListEngine struct {
+	portlc.WorkflowEngine
+	err error
+}
+
+func (e lifecycleListEngine) OpenSteps(context.Context, identity.Identity, *uuid.UUID, *uuid.UUID) ([]portlc.Step, error) {
+	return nil, e.err
+}
+
+func TestStepListAnswersTheEngineFailureByItsKind(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want errcode.Code
+	}{
+		{name: "the service's rights at the engine are refused", err: &portlc.EngineError{Kind: portlc.EngineForbidden, Code: "FORBIDDEN"}, want: errcode.InternalError},
+		{name: "a refusal the table does not name", err: &portlc.EngineError{Kind: portlc.EngineUnmapped, Code: "BAD_QUERY"}, want: errcode.InternalError},
+		{name: "an outage", err: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}, want: errcode.WorkflowEngineUnavailable},
+		{name: "a failure that is no engine answer", err: errors.New("connection refused"), want: errcode.WorkflowEngineUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newStepsEnv(t)
+			svc := svclc.NewSteps(e.tenders, lifecycleListEngine{WorkflowEngine: e.engine, err: tc.err}, e.engine, e.svc, mocks.NewMockProfileSource(gomock.NewController(t)), e.cache, 0)
+			_, err := svc.List(e.ctx, e.id, e.tender, e.stage)
+			got, ok := errcode.As(err)
+			require.True(t, ok, "%v", err)
+			assert.Equal(t, tc.want, got.Code)
+		})
+	}
 }
 
 func TestStepCompletionRoute_CompletedStep_ListsNoAssigneeIDsAsEmptyArray(t *testing.T) {

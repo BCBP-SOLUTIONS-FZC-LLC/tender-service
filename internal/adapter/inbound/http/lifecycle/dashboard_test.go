@@ -129,3 +129,46 @@ func TestBatchRoute_DepartmentCatalogueDown_Returns503(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem))
 	assert.Equal(t, "DEPARTMENTS_UNAVAILABLE", problem["errorCode"])
 }
+
+func TestBatchRoute_LiveStagesOfAPackageAndOfAnOrdinaryStage_CountPackagesOneAndZero(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store, engine, cache := lifecyclemocks.NewMockStore(ctrl), lifecyclemocks.NewMockWorkflowEngine(ctrl), mocks.NewMockCache(ctrl)
+	tid, packageStage, plainStage, packageID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	cache.EXPECT().HashGet(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[string][]byte{})
+	cache.EXPECT().GetMany(gomock.Any(), gomock.Any()).Return(map[string][]byte{})
+	cache.EXPECT().HashSet(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any())
+	store.EXPECT().TendersByIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return([]lifecycle.Tender{{ID: tid, State: lifecycle.StateActive}}, nil)
+	engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return(nil, true, nil)
+	store.EXPECT().LiveStages(gomock.Any(), gomock.Any(), []uuid.UUID{tid}).Return(map[uuid.UUID][]lifecycle.LiveStage{tid: {
+		{ID: packageStage, TenderID: tid, Type: "subcontractor_procurement", State: "in_progress", PackageID: &packageID},
+		{ID: plainStage, TenderID: tid, Type: "bid_preparation", State: "in_progress"},
+	}}, nil)
+	store.EXPECT().StagesOfInstances(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[uuid.UUID]lifecycle.LiveStage{}, nil)
+	router, err := web.NewRouter(web.Config{
+		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+		AppEnv: "test", DeployedPhase: 1, DB: web.PingFunc(func(context.Context) error { return nil }),
+		Routes: Routes(Services{Dashboard: svclc.NewDashboard(svclc.NewAccess(nil, nil, store), store, engine, cache)}),
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/tenders:batch?ids="+tid.String(), nil)
+	req.Header.Set("x-tenant-id", uuid.NewString())
+	req.Header.Set("x-user-id", uuid.NewString())
+	req.Header.Set("x-tenant-roles", "tender_admin")
+	w := httptest.NewRecorder()
+
+	router.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var body struct {
+		Items []struct {
+			LiveStages []map[string]any `json:"live_stages"`
+		} `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	require.Len(t, body.Items, 1)
+	counts := map[string]any{}
+	for _, s := range body.Items[0].LiveStages {
+		counts[s["stage_id"].(string)] = s["package_count"]
+	}
+	assert.Equal(t, map[string]any{packageStage.String(): float64(1), plainStage.String(): float64(0)}, counts)
+}

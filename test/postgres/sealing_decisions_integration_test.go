@@ -680,6 +680,31 @@ func TestDecisionStepAndReferenceChecks(t *testing.T) {
 	assert.Equal(t, "ROLE_INSUFFICIENT", codeName(t, err))
 }
 
+func TestStageStepIsDecidedWhileADecisionNamesItAndIsNotCancelled(t *testing.T) {
+	e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`)
+	stage := insertStage(t, e.id.TenantID, e.tender, "bid_no_bid", true)
+	var instance uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT workflow_instance_id FROM stage WHERE id = $1`, stage).Scan(&instance))
+	e.engine.steps = []portlc.Step{{ID: uuid.New(), InstanceID: instance, NodeKey: "BidDecision", Holders: []uuid.UUID{e.id.UserID}}}
+	store := pgseal.NewStore(tenantPool(t, postgres.RoleApp))
+	decided := func(stage uuid.UUID, key string) bool {
+		got, err := store.StepDecided(e.ctx, e.id.TenantID, e.tender, stage, key)
+		require.NoError(t, err)
+		return got
+	}
+	assert.False(t, decided(stage, "BidDecision"), "no decision names the step yet")
+
+	got, _, err := e.take("d1", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", StageID: &stage, StepKey: new("BidDecision")})
+	require.NoError(t, err)
+	assert.True(t, decided(stage, "BidDecision"), "a decision awaiting approval holds its step")
+	assert.False(t, decided(stage, "Other"), "another step of the Stage is free")
+	assert.False(t, decided(uuid.New(), "BidDecision"), "the same key on another Stage is free")
+
+	_, _, err = e.svc.Cancel(e.ctx, e.id, &write.Key{Value: "c1", Fingerprint: "c1"}, e.tender, got.ID, got.RecordVersion)
+	require.NoError(t, err)
+	assert.False(t, decided(stage, "BidDecision"), "a cancelled decision frees its step")
+}
+
 func TestDecisionListPagesNewestFirst(t *testing.T) {
 	e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`)
 	first, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
@@ -1423,6 +1448,7 @@ func TestSealingStoreAnswersADeadConnection(t *testing.T) {
 		"CancelByAuthor":            func() error { return store.CancelByAuthor(ctx, id, other, id, now) },
 		"CancelOnClose":             func() error { _, err := store.CancelOnClose(ctx, id, other, now); return err },
 		"LiveBidDecision":           func() error { _, err := store.LiveBidDecision(ctx, id, other); return err },
+		"StepDecided":               func() error { _, err := store.StepDecided(ctx, id, other, id, "node"); return err },
 		"LatestRiskProfile":         func() error { _, err := store.LatestRiskProfile(ctx, id, other); return err },
 		"RiskProfile":               func() error { _, err := store.RiskProfile(ctx, id, other, id); return err },
 		"ApprovalLimits":            func() error { _, err := store.ApprovalLimits(ctx, id); return err },

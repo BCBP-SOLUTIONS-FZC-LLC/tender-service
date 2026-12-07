@@ -1,6 +1,7 @@
 package lifecycle
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"unicode/utf8"
@@ -181,6 +182,9 @@ func decodePatch(body []byte) (lifecycle.Patch, error) {
 	} else {
 		p.RecordVersion = *version
 	}
+	if bytes.Equal(bytes.TrimSpace(raw["title"]), []byte("null")) {
+		bad = append(bad, &errcode.FieldError{Field: "title", Message: "is not nullable"})
+	}
 	field("title", &p.Title)
 	p.ClientID.Set = field("client_id", &p.ClientID.Value)
 	p.ClientReference.Set = field("client_reference", &p.ClientReference.Value)
@@ -289,11 +293,9 @@ func (h *tenderHandlers) accept(c *gin.Context) {
 		web.AbortWithError(c, err)
 		return
 	}
-	if req.Note != nil {
-		if err := web.Fields(web.CheckText("note", *req.Note, 2000)); err != nil {
-			web.AbortWithError(c, err)
-			return
-		}
+	if err := web.Fields(web.Optional("note", req.Note, 2000)); err != nil {
+		web.AbortWithError(c, err)
+		return
 	}
 	d, _, err := h.Tenders.Accept(c.Request.Context(), web.Caller(c), key, tid, req.Note)
 	if err != nil {
@@ -310,6 +312,14 @@ func tenderID(c *gin.Context) (uuid.UUID, bool) {
 		return uuid.Nil, false
 	}
 	return id, true
+}
+
+// packageCount is the number of Packages whose workflow runs under a live Stage row: 1 for a package row, 0 otherwise.
+func packageCount(s lifecycle.LiveStage) int {
+	if s.PackageID != nil {
+		return 1
+	}
+	return 0
 }
 
 func summaryJSON(d svclc.Detail) map[string]any {
@@ -331,7 +341,7 @@ func detailJSON(d svclc.Detail) map[string]any {
 	live := make([]map[string]any, 0, len(d.LiveStages))
 	for _, s := range d.LiveStages {
 		live = append(live, map[string]any{"stage_id": s.ID, "stage_type": s.Type, "state": s.State,
-			"package_count": 0, "workflow_ended": s.WorkflowEnded})
+			"package_count": packageCount(s), "workflow_ended": s.WorkflowEnded})
 	}
 	for k, v := range map[string]any{
 		"reissues_tender_id": t.ReissuesTenderID, "expected_issue_date": t.ExpectedIssueDate,

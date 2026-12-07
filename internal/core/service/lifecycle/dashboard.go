@@ -121,7 +121,7 @@ func (d *Dashboard) refreshAhead(ctx context.Context, id identity.Identity, ids 
 }
 
 // cached reads the caller's fresh items. An item older than 120 seconds, or
-// built before its Tender's security epoch, is a miss.
+// built before its Tender's security epoch, is a miss. A failed read of the items or of the epochs leaves every item a miss.
 func (d *Dashboard) cached(ctx context.Context, id identity.Identity, ids []uuid.UUID, now time.Time) map[uuid.UUID]DashboardItem {
 	out := map[uuid.UUID]DashboardItem{}
 	fields := make([]string, len(ids))
@@ -131,9 +131,9 @@ func (d *Dashboard) cached(ctx context.Context, id identity.Identity, ids []uuid
 		epochKeys[i] = epochKey(id.TenantID, tid)
 	}
 	raw, read := port.LookupFields(ctx, d.cache, DashboardKey(id.TenantID, id.UserID), fields)
-	epochs := d.cache.GetMany(ctx, epochKeys)
+	epochs, epochRead := port.LookupMany(ctx, d.cache, epochKeys)
 	for i, tid := range ids {
-		if read == port.CacheError {
+		if read == port.CacheError || epochRead == port.CacheError {
 			d.metrics.CacheRequest(port.CacheDashboard, port.CacheError)
 			continue
 		}

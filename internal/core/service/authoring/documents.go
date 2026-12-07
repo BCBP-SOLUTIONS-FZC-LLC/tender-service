@@ -221,7 +221,7 @@ func (a *Authoring) KeyFieldsExtracted(ctx context.Context, tenantID, tenderID u
 var _ portauth.OwnedNodes = (*Authoring)(nil)
 
 // NodeOwned reports whether the node is a tier node of a Deliverable of the Stage or the participation node of one of
-// its questions (§7.1.24 step 3).
+// its questions, read to the last page (§7.1.24 step 3).
 func (a *Authoring) NodeOwned(ctx context.Context, tenantID, tenderID, stageID uuid.UUID, nodeKey string) (bool, error) {
 	deliverables, err := a.d.Reads.DeliverablesOfStage(ctx, tenantID, stageID)
 	if err != nil {
@@ -232,11 +232,20 @@ func (a *Authoring) NodeOwned(ctx context.Context, tenantID, tenderID, stageID u
 			return true, nil
 		}
 	}
-	questions, err := a.d.Store.Questions(ctx, tenantID, tenderID, portauth.QuestionFilter{StageID: &stageID, Limit: gapPage})
-	if err != nil {
-		return false, err
+	var after uuid.UUID
+	for {
+		page, err := a.d.Store.Questions(ctx, tenantID, tenderID, portauth.QuestionFilter{StageID: &stageID, After: after, Limit: gapPage})
+		if err != nil {
+			return false, err
+		}
+		if slices.ContainsFunc(page, func(q authoring.Question) bool { return q.NodeKey == nodeKey }) {
+			return true, nil
+		}
+		if len(page) < gapPage {
+			return false, nil
+		}
+		after = page[len(page)-1].ID
 	}
-	return slices.ContainsFunc(questions, func(q authoring.Question) bool { return q.NodeKey == nodeKey }), nil
 }
 
 var _ portauth.RoledDeliverables = (*Authoring)(nil)

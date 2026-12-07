@@ -1221,7 +1221,7 @@ components:
           format: uuid
           nullable: true
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
-          description: Id of the previous user.
+          description: Id of the user who held the step, null when it had no holder.
         new_user_id:
           type: string
           format: uuid
@@ -5081,7 +5081,8 @@ components:
           description: The current state.
         package_count:
           type: integer
-          description: Number of Package.
+          description: Number of Packages whose workflow runs under this Stage row, 1 for a package row and 0 for any
+            other Stage.
         workflow_ended:
           type: boolean
           description: True when the Stage's workflow instance ended while the Stage is still In progress.
@@ -5091,7 +5092,7 @@ components:
       - state
       - package_count
       - workflow_ended
-      description: One live Stage, or the live package Stages of one stage type grouped together.
+      description: One live Stage row.
     MalwareScan:
       type: object
       description: The mail intake's scan verdict for one attachment. infected refuses the handover with
@@ -7135,7 +7136,7 @@ components:
           items:
             $ref: '#/components/schemas/GrantInput'
           maxItems: 100
-          description: The holders who keep access, each given a grant, at most 100; absent or null for none.
+          description: The holders who keep access, each given a grant, at most 100, a user at most once; absent or null for none.
       description: Request body of `PUT /api/v1/tenders/{tender_id}/restriction`; an absent or null body retains no grants.
     RestrictionResult:
       type: object
@@ -7154,10 +7155,15 @@ components:
             format: uuid
             example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: Ids of the open-step holders left without a grant.
+        open_step_holders_complete:
+          type: boolean
+          description: False when the engine read was partial; holders of a Stage whose read failed receive no
+            `TenderGrantRequired` from this call.
       required:
       - tender
       - grants
       - holders_without_grant
+      - open_step_holders_complete
       description: Response of `PUT /api/v1/tenders/{tender_id}/restriction`.
     RestrictionState:
       type: object
@@ -9372,12 +9378,12 @@ components:
         sector:
           type: string
           minLength: 1
-          maxLength: 100
+          maxLength: 64
           description: Pipeline and analytics field. A Domain-defined value.
         region:
           type: string
           minLength: 1
-          maxLength: 100
+          maxLength: 64
           description: Pipeline and analytics field.
       required:
       - title
@@ -11571,7 +11577,8 @@ paths:
       tags:
       - Workflows and Stages
       summary: Assignee override
-      description: Names another eligible person as the holder of a step.
+      description: Names another eligible person as the holder of a step. Needs a Tender Admin or a Tenant Admin. A repeat
+        of a completed Idempotency-Key answers the first answer again, with the same previous_user_id.
       operationId: overrideAssignee
       x-error-codes:
         '400':
@@ -11580,15 +11587,19 @@ paths:
         - IDENTITY_MISSING
         '403':
         - GRANT_LEVEL_INSUFFICIENT
+        - ROLE_INSUFFICIENT
         '404':
         - STAGE_NOT_FOUND
         - STEP_NOT_FOUND
         '409':
+        - IDEMPOTENCY_KEY_IN_FLIGHT
+        - STEP_OWNED_BY_DELIVERABLE
         - TENDER_CLOSED
         - TENDER_ON_HOLD
         - WORKFLOW_STEP_CONFLICT
         '422':
         - ASSIGNEE_INELIGIBLE
+        - OVERRIDE_MAP_INVALID
         '503':
         - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:
@@ -11652,12 +11663,14 @@ paths:
         - STAGE_NOT_FOUND
         - STEP_NOT_FOUND
         '409':
+        - IDEMPOTENCY_KEY_IN_FLIGHT
         - STEP_OWNED_BY_DELIVERABLE
         - TENDER_CLOSED
         - TENDER_ON_HOLD
         - WORKFLOW_STEP_CONFLICT
         '422':
         - ASSIGNEE_INELIGIBLE
+        - OVERRIDE_MAP_INVALID
         '503':
         - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:
@@ -12043,6 +12056,7 @@ paths:
         - TENDER_NOT_RESTRICTED
         '503':
         - TENDER_ACL_UNAVAILABLE
+        - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'
@@ -14376,6 +14390,7 @@ paths:
         '403':
         - GRANT_LEVEL_INSUFFICIENT
         '409':
+        - IDEMPOTENCY_KEY_IN_FLIGHT
         - DELIVERABLE_ABANDONED
         - DELIVERABLE_BELONGS_TO_PACKAGE
         - OPTIMISTIC_LOCK_CONFLICT
@@ -14572,6 +14587,7 @@ paths:
         '403':
         - GRANT_LEVEL_INSUFFICIENT
         '409':
+        - IDEMPOTENCY_KEY_IN_FLIGHT
         - DELIVERABLE_STATE_CONFLICT
         - DELIVERABLE_STEP_MISALIGNED
         - OPTIMISTIC_LOCK_CONFLICT
@@ -14769,6 +14785,7 @@ paths:
         - GRANT_LEVEL_INSUFFICIENT
         - NOT_STEP_HOLDER
         '409':
+        - IDEMPOTENCY_KEY_IN_FLIGHT
         - DELIVERABLE_STATE_CONFLICT
         - MANDATORY_SECTIONS_NOT_SUBMITTED
         - OPTIMISTIC_LOCK_CONFLICT
@@ -15218,6 +15235,7 @@ paths:
         - GRANT_LEVEL_INSUFFICIENT
         - NOT_STEP_HOLDER
         '409':
+        - IDEMPOTENCY_KEY_IN_FLIGHT
         - CONTENT_VERSION_NOT_CURRENT
         - OPTIMISTIC_LOCK_CONFLICT
         - OUTCOME_ALREADY_RECORDED

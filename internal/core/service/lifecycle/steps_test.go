@@ -23,6 +23,11 @@ func TestStepFailureAnswersTheEngineAnswers(t *testing.T) {
 		{name: "a step that moved", err: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "RECORD_VERSION_CONFLICT"}, want: errcode.WorkflowStepConflict},
 		{name: "a force-back with no step to return to", err: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "FORCE_BACK_NO_SAVED_BRANCH"}, want: errcode.WorkflowStepConflict},
 		{name: "a force target the workflow cannot run", err: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "TARGET_NODE_NOT_FOUND"}, want: errcode.WorkflowStepConflict},
+		{name: "a key the engine still runs", err: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "IDEMPOTENCY_KEY_REPLAY"}, want: errcode.IdempotencyKeyInFlight},
+		{name: "an override map the engine refuses", err: &portlc.EngineError{Kind: portlc.EngineRefused, Code: "OVERRIDE_MAP_INVALID"}, want: errcode.OverrideMapInvalid},
+		{name: "a receive-step answer on a step action", err: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "WAIT_NOT_FOUND"}, want: errcode.InternalError},
+		{name: "a receive-step refusal on a step action", err: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "NOT_WAITING"}, want: errcode.InternalError},
+		{name: "a refusal the step actions do not map", err: &portlc.EngineError{Kind: portlc.EngineRefused, Code: "VERSION_NOT_FOUND"}, want: errcode.InternalError},
 		{name: "an outage", err: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}, want: errcode.WorkflowEngineUnavailable},
 	}
 	for _, tt := range tests {

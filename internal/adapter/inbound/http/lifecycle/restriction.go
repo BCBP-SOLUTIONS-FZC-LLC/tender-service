@@ -83,6 +83,7 @@ func (h *restrictionHandlers) restrict(c *gin.Context) {
 		bad = append(bad, &errcode.FieldError{Field: "retained_grants", Message: "holds more than 100 grants"})
 	}
 	retained := make([]lifecycle.AccessGrant, 0, len(req.RetainedGrants))
+	listed := map[uuid.UUID]bool{}
 	for _, g := range req.RetainedGrants {
 		level := access.LevelNone
 		if g.AccessLevel != nil {
@@ -92,6 +93,11 @@ func (h *restrictionHandlers) restrict(c *gin.Context) {
 			bad = append(bad, &errcode.FieldError{Field: "retained_grants", Message: "each grant needs a user_id and an access_level"})
 			break
 		}
+		if listed[*g.UserID] {
+			bad = append(bad, &errcode.FieldError{Field: "retained_grants", Message: "lists user " + g.UserID.String() + " more than once"})
+			break
+		}
+		listed[*g.UserID] = true
 		if fe := web.Optional("reason", g.Reason, 500); fe != nil {
 			bad = append(bad, fe)
 		}
@@ -114,5 +120,8 @@ func (h *restrictionHandlers) restrict(c *gin.Context) {
 		}
 		grants[i] = g
 	}
-	c.JSON(http.StatusOK, gin.H{"tender": detailJSON(res.Tender), "grants": grants, "holders_without_grant": res.HoldersWithoutGrant})
+	c.JSON(http.StatusOK, gin.H{
+		"tender": detailJSON(res.Tender), "grants": grants, "holders_without_grant": res.HoldersWithoutGrant,
+		"open_step_holders_complete": res.OpenStepHoldersComplete,
+	})
 }

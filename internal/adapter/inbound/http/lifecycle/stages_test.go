@@ -35,6 +35,8 @@ func TestStageRouteRefusals(t *testing.T) {
 	var rows []refusal
 	rows = append(rows, pathRefusals("a Stage assignment", http.MethodPost, "/api/v1/tenders/%s/workflows", true, `{}`)...)
 	rows = append(rows,
+		refusal{name: "a Stage assignment with a workflow_id that is not a UUID", method: http.MethodPost, path: base, body: `{"workflow_id":"not-a-uuid"}`,
+			status: 400, code: "VALIDATION_FAILED", field: `"field":"workflow_id"`, headers: key},
 		refusal{name: "a Stage list on a malformed Tender", method: http.MethodGet, path: "/api/v1/tenders/x/workflows", status: 404, code: "TENDER_NOT_FOUND"},
 		refusal{name: "a Stage read on a malformed Tender", method: http.MethodGet, path: "/api/v1/tenders/x/workflows/" + stage, status: 404, code: "TENDER_NOT_FOUND"},
 		refusal{name: "a Stage read on a malformed Stage", method: http.MethodGet, path: base + "/x", status: 404, code: "STAGE_NOT_FOUND"},
@@ -51,6 +53,8 @@ func TestStageRouteRefusals(t *testing.T) {
 		refusal{name: "a cancellation with a null reason", method: http.MethodPost, path: base + "/" + stage + "/cancel", body: `{"reason":null}`, status: 400,
 			code: "VALIDATION_FAILED", field: "reason", headers: key},
 		refusal{name: "a cancellation with an empty reason", method: http.MethodPost, path: base + "/" + stage + "/cancel", body: `{"reason":""}`, status: 400,
+			code: "VALIDATION_FAILED", field: "reason", headers: key},
+		refusal{name: "a cancellation with a reason of spaces only", method: http.MethodPost, path: base + "/" + stage + "/cancel", body: `{"reason":" \t\n "}`, status: 400,
 			code: "VALIDATION_FAILED", field: "reason", headers: key},
 		refusal{name: "a cancellation with a key over 255 bytes", method: http.MethodPost, path: base + "/" + stage + "/cancel", body: `{"reason":"x"}`, status: 400,
 			code: "VALIDATION_FAILED", field: "Idempotency-Key", headers: []string{"Idempotency-Key", strings.Repeat("k", 256)}},

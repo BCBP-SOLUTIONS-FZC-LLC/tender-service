@@ -18,8 +18,14 @@ func (c plainCache) Get(_ context.Context, k string) ([]byte, bool) {
 }
 func (plainCache) Set(context.Context, string, []byte, time.Duration) {}
 func (plainCache) Delete(context.Context, ...string)                  {}
-func (plainCache) GetMany(context.Context, []string) map[string][]byte {
-	return nil
+func (c plainCache) GetMany(_ context.Context, keys []string) map[string][]byte {
+	out := map[string][]byte{}
+	for _, k := range keys {
+		if v, ok := c.values[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
 }
 func (c plainCache) HashGet(_ context.Context, _ string, fields []string) map[string][]byte {
 	out := map[string][]byte{}
@@ -57,6 +63,13 @@ func (c checkedCache) HashGetChecked(ctx context.Context, k string, fields []str
 	return c.HashGet(ctx, k, fields), nil
 }
 
+func (c checkedCache) GetManyChecked(ctx context.Context, keys []string) (map[string][]byte, error) {
+	if c.err != nil {
+		return nil, c.err
+	}
+	return c.GetMany(ctx, keys), nil
+}
+
 func TestLookupTellsTheOutcomeOfARead(t *testing.T) {
 	ctx := context.Background()
 	values := map[string][]byte{"k": []byte("v")}
@@ -90,5 +103,21 @@ func TestLookupFieldsTellsAFailedRead(t *testing.T) {
 
 	got, res = LookupFields(ctx, plainCache{values}, "h", []string{"f1"})
 	assert.Equal(t, map[string][]byte{"f1": []byte("a")}, got)
+	assert.Equal(t, CacheHit, res)
+}
+
+func TestLookupManyTellsAFailedRead(t *testing.T) {
+	ctx := context.Background()
+	values := map[string][]byte{"k1": []byte("a")}
+
+	got, res := LookupMany(ctx, checkedCache{plainCache: plainCache{values}}, []string{"k1", "k2"})
+	assert.Equal(t, map[string][]byte{"k1": []byte("a")}, got)
+	assert.Equal(t, CacheHit, res)
+	got, res = LookupMany(ctx, checkedCache{plainCache: plainCache{values}, err: errors.New("timeout")}, []string{"k1"})
+	assert.Empty(t, got)
+	assert.Equal(t, CacheError, res, "a failed read is no empty answer")
+
+	got, res = LookupMany(ctx, plainCache{values}, []string{"k1"})
+	assert.Equal(t, map[string][]byte{"k1": []byte("a")}, got)
 	assert.Equal(t, CacheHit, res)
 }

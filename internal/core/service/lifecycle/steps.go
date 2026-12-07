@@ -33,6 +33,7 @@ type Steps struct {
 	engine   portlc.WorkflowEngine
 	actions  portlc.StepActions
 	owned    portauth.OwnedNodes
+	decided  portlc.DecisionSteps
 	profiles port.ProfileSource
 	cache    port.Cache
 	lease    time.Duration
@@ -44,6 +45,12 @@ func NewSteps(t *Tenders, engine portlc.WorkflowEngine, actions portlc.StepActio
 	return &Steps{t: t, engine: engine, actions: actions, owned: owned, profiles: profiles, cache: cache, lease: lease}
 }
 
+// WithDecisionSteps names the source of the decisions that hold a step, which the routes refuse like a Deliverable's.
+func (s *Steps) WithDecisionSteps(d portlc.DecisionSteps) *Steps {
+	s.decided = d
+	return s
+}
+
 // List reads the open tasks of the Stage's instance with the caller's identity, uncached.
 func (s *Steps) List(ctx context.Context, id identity.Identity, tenderID, stageID uuid.UUID) ([]portlc.Step, error) {
 	st, err := s.t.Stage(ctx, id, tenderID, stageID)
@@ -52,7 +59,7 @@ func (s *Steps) List(ctx context.Context, id identity.Identity, tenderID, stageI
 	}
 	steps, err := s.engine.OpenSteps(ctx, id, st.InstanceID, nil)
 	if err != nil {
-		return nil, errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)
+		return nil, stepFailure(err)
 	}
 	return steps, nil
 }
@@ -91,6 +98,15 @@ func (s *Steps) target(ctx context.Context, id identity.Identity, tenderID, stag
 			return st, task, errcode.New(errcode.StepOwnedByDeliverable, "")
 		}
 	}
+	if s.decided != nil {
+		decided, err := s.decided.StepDecided(ctx, id.TenantID, tenderID, stageID, task.NodeKey)
+		if err != nil {
+			return st, task, err
+		}
+		if decided {
+			return st, task, errcode.New(errcode.StepOwnedByDeliverable, "")
+		}
+	}
 	return st, task, nil
 }
 
@@ -101,6 +117,9 @@ func (s *Steps) Complete(ctx context.Context, id identity.Identity, key *write.K
 ) (portlc.Task, bool, error) {
 	if _, done, err := s.t.writes.Replay(ctx, id.TenantID, key); done || err != nil {
 		if err != nil {
+			return portlc.Task{}, false, err
+		}
+		if _, err := s.t.load(ctx, id, tenderID, access.LevelEdit, true); err != nil {
 			return portlc.Task{}, false, err
 		}
 		return s.readBack(ctx, id, stepID)
@@ -121,7 +140,17 @@ func (s *Steps) Complete(ctx context.Context, id identity.Identity, key *write.K
 	task.RecordVersion = recordVersion
 	_, _, err = s.t.writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease: s.lease,
-		Call: func(ctx context.Context, _ bool) error {
+		Call: func(ctx context.Context, repeat bool) error {
+			if repeat {
+				// A takeover finds the step already completed by the caller when the earlier attempt took effect (§8.6).
+				cur, err := s.actions.Task(ctx, id, stepID)
+				if err != nil {
+					return stepFailure(err)
+				}
+				if cur.CompletedBy(id.UserID) {
+					return nil
+				}
+			}
 			return stepFailure(s.actions.CompleteTask(ctx, id, task, merged, key.Value))
 		},
 		Effect: func(context.Context) (idempotency.Result, error) {
@@ -162,13 +191,20 @@ func (s *Steps) readBack(ctx context.Context, id identity.Identity, stepID uuid.
 	return back, back.CompletedBy(id.UserID), nil
 }
 
-// Override hands a step to another user through the engine (§7.1.24 step 8). It answers the previous holder, which a
-// replay of the same key no longer knows.
+// Override hands a step to another user through the engine (§7.1.24 step 8). It answers the previous holder, which the
+// key row keeps for a replay.
 func (s *Steps) Override(ctx context.Context, id identity.Identity, key *write.Key, tenderID, stageID, stepID, newUser uuid.UUID,
 	reason string, recordVersion int64,
 ) (*uuid.UUID, error) {
-	if _, done, err := s.t.writes.Replay(ctx, id.TenantID, key); done || err != nil {
+	if err := s.t.access.RequireAdmin(id); err != nil {
 		return nil, err
+	}
+	if res, done, err := s.t.writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err != nil {
+			return nil, err
+		}
+		_, err = s.t.load(ctx, id, tenderID, access.LevelEdit, true)
+		return holderOf(res), err
 	}
 	_, task, err := s.target(ctx, id, tenderID, stageID, stepID)
 	if err != nil {
@@ -176,22 +212,47 @@ func (s *Steps) Override(ctx context.Context, id identity.Identity, key *write.K
 	}
 	task.RecordVersion = recordVersion
 	var previous *uuid.UUID
-	_, _, err = s.t.writes.Remote(ctx, id.TenantID, key, write.Remote{
+	res, replayed, err := s.t.writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease: s.lease,
-		Call: func(ctx context.Context, _ bool) error {
+		Call: func(ctx context.Context, repeat bool) error {
+			if repeat {
+				// A takeover finds the step already held by the new user when the earlier attempt took effect (§8.6).
+				cur, err := s.actions.Task(ctx, id, stepID)
+				if err != nil {
+					return stepFailure(err)
+				}
+				if slices.ContainsFunc(cur.Assignments, func(a portlc.Assignment) bool { return a.Active && a.UserID == newUser }) {
+					return nil
+				}
+			}
 			var err error
 			previous, err = s.actions.OverrideAssignee(ctx, id, task, newUser, reason, key.Value)
 			return overrideFailure(err)
 		},
 		Effect: func(context.Context) (idempotency.Result, error) {
-			return idempotency.Result{Status: 200, Type: resultStepCompletion, ID: stepID}, nil
+			res := idempotency.Result{Status: 200, Type: resultStepCompletion, ID: stepID}
+			if previous != nil {
+				res.UserID = *previous
+			}
+			return res, nil
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
+	if replayed {
+		previous = holderOf(res)
+	}
 	s.dropDashboards(ctx, id, task, &newUser)
 	return previous, nil
+}
+
+// holderOf is the previous holder a completed override's key row kept, or nil when the step had none.
+func holderOf(res idempotency.Result) *uuid.UUID {
+	if res.UserID == uuid.Nil {
+		return nil
+	}
+	return &res.UserID
 }
 
 // dropDashboards deletes the dashboard entries of the step's holders, the new holder and the caller (§7.1.24 step 9).
@@ -231,6 +292,12 @@ func stepFailure(err error) error {
 		return errcode.New(errcode.StepNotFound, "")
 	case e.Code == "ASSIGNEE_INELIGIBLE":
 		return errcode.New(errcode.AssigneeIneligible, "")
+	case e.Code == "OVERRIDE_MAP_INVALID":
+		return errcode.New(errcode.OverrideMapInvalid, "")
+	case e.Code == "WAIT_NOT_FOUND" || e.Code == "NOT_WAITING" || e.Kind == portlc.EngineRefused:
+		return errcode.Wrap(errcode.InternalError, "", err)
+	case e.Code == "IDEMPOTENCY_KEY_REPLAY":
+		return errcode.New(errcode.IdempotencyKeyInFlight, "")
 	case e.Kind == portlc.EngineForbidden:
 		return errcode.Wrap(errcode.InternalError, "the service's rights at the Workflow Engine are wrong", err)
 	case e.Kind == portlc.EngineUnmapped:
