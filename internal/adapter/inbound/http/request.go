@@ -213,10 +213,19 @@ func Caller(c *gin.Context) identity.Identity {
 }
 
 func Required(field string, s *string, maxRunes int) *errcode.FieldError {
-	if s == nil || strings.TrimSpace(*s) == "" {
+	if s == nil || *s == "" {
 		return &errcode.FieldError{Field: field, Message: "is required"}
 	}
 	return CheckText(field, *s, maxRunes)
+}
+
+// RequiredNonBlank is Required for the explanation sealed into an evidence record: a value of whitespace only holds no
+// explanation and is refused as absent. The service does not trim an accepted value.
+func RequiredNonBlank(field string, s *string, maxRunes int) *errcode.FieldError {
+	if s != nil && strings.TrimSpace(*s) == "" {
+		return &errcode.FieldError{Field: field, Message: "is required"}
+	}
+	return Required(field, s, maxRunes)
 }
 
 func Optional(field string, s *string, maxRunes int) *errcode.FieldError {

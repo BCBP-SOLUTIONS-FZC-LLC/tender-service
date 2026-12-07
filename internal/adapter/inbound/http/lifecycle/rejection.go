@@ -50,7 +50,7 @@ func (h *rejectionHandlers) rejectEnquiry(c *gin.Context) {
 		web.AbortWithError(c, err)
 		return
 	}
-	if err := web.Fields(web.Required("rationale", req.Rationale, 10000), web.Optional("reason_category", req.ReasonCategory, 64)); err != nil {
+	if err := web.Fields(web.RequiredNonBlank("rationale", req.Rationale, 10000), web.Optional("reason_category", req.ReasonCategory, 64)); err != nil {
 		web.AbortWithError(c, err)
 		return
 	}

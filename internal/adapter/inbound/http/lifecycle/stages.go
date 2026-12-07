@@ -94,7 +94,7 @@ func (h *tenderHandlers) cancelStage(c *gin.Context) {
 		web.AbortWithError(c, err)
 		return
 	}
-	if err := web.Fields(web.Required("reason", req.Reason, 2000)); err != nil {
+	if err := web.Fields(web.RequiredNonBlank("reason", req.Reason, 2000)); err != nil {
 		web.AbortWithError(c, err)
 		return
 	}
