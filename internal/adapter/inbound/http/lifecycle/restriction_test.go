@@ -18,6 +18,8 @@ func TestRestrictionRouteRefusals(t *testing.T) {
 		refusal{name: "a restriction state on a malformed Tender", method: http.MethodGet, path: "/api/v1/tenders/x/restriction", status: 404, code: "TENDER_NOT_FOUND"},
 		refusal{name: "a restriction without a key", method: http.MethodPut, path: "/api/v1/tenders/" + uuid.NewString() + "/restriction", body: `{}`,
 			status: 400, code: "IDEMPOTENCY_KEY_REQUIRED"},
+		refusal{name: "an empty body", method: http.MethodPut, path: put, headers: keyed, body: ``,
+			status: 400, code: "VALIDATION_FAILED", field: "the body is not a valid request"},
 		refusal{name: "a retained grant without a user_id", method: http.MethodPut, path: put, headers: keyed,
 			body: grant(`"access_level":"edit"`), status: 400, code: "VALIDATION_FAILED", field: `"field":"retained_grants"`},
 		refusal{name: "a retained grant with an unknown access level", method: http.MethodPut, path: put, headers: keyed,
