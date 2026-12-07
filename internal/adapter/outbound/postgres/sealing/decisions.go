@@ -13,14 +13,10 @@ import (
 	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing/sqlcgen"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
-	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
 )
 
-var (
-	_ portseal.DecisionStore = (*Store)(nil)
-	_ portlc.DecisionSteps   = (*Store)(nil)
-)
+var _ portseal.DecisionStore = (*Store)(nil)
 
 // StepDecided reports whether a decision of the Stage that is not cancelled names the step key.
 func (s *Store) StepDecided(ctx context.Context, tenantID, tenderID, stageID uuid.UUID, stepKey string) (bool, error) {
