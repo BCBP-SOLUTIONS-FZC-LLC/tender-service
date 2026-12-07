@@ -119,6 +119,19 @@ func TestStageRetryDuplicateStartReadsTheInstance(t *testing.T) {
 	f.run(t)
 }
 
+func TestStageRetryDuplicateStartRecordsTheBaseDateTheInstanceHolds(t *testing.T) {
+	f := newRetryFixture(t)
+	wanted := f.now.Add(72 * time.Hour)
+	held := f.now.Add(24 * time.Hour)
+	f.stage.BaseDate = &wanted
+	inst := uuid.New()
+	f.claims()
+	f.engine.EXPECT().Start(gomock.Any(), gomock.Any(), gomock.Any()).Return(portlc.Instance{}, engineErr(portlc.EngineDuplicate, "DUPLICATE_BUSINESS_KEY"))
+	f.engine.EXPECT().FindByBusinessKey(gomock.Any(), f.stage.TenantID, f.stage.TenderID, f.stage.ID).Return(portlc.Instance{ID: inst, BaseDate: &held}, true, nil)
+	f.store.EXPECT().RecordStartAccepted(gomock.Any(), f.stage.TenantID, f.stage.ID, inst, &held).Return(nil)
+	f.run(t)
+}
+
 func TestStageRetryTransientStartBacksOff(t *testing.T) {
 	f := newRetryFixture(t)
 	f.stage.Attempts = 2

@@ -183,17 +183,19 @@ func (r *StageRetry) start(ctx context.Context, st lifecycle.EngineStage) (strin
 		WorkflowVersionID: st.WorkflowVersionID, TenderID: st.TenderID, StageID: st.ID,
 		OverrideMap: st.AssigneeOverrides, BaseDate: st.BaseDate, StartedBy: st.StartedBySubjectID,
 	})
+	applied := st.BaseDate
 	if kind, ok := portlc.EngineErrorKindOf(err); ok && kind == portlc.EngineDuplicate {
 		var found bool
 		inst, found, err = r.engine.FindByBusinessKey(ctx, st.TenantID, st.TenderID, st.ID)
 		if err == nil && !found {
 			err = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "DUPLICATE_BUSINESS_KEY"}
 		}
+		applied = inst.BaseDate
 	}
 	if err == nil {
 		r.engineCall(OpStageStart, "applied")
 		return "", r.result(ctx, st, func(ctx context.Context) error {
-			return r.store.RecordStartAccepted(ctx, st.TenantID, st.ID, inst.ID, st.BaseDate)
+			return r.store.RecordStartAccepted(ctx, st.TenantID, st.ID, inst.ID, applied)
 		})
 	}
 	if kind, _ := portlc.EngineErrorKindOf(err); kind == portlc.EngineRefused &&

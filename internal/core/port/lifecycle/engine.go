@@ -21,6 +21,8 @@ type Instance struct {
 	RecordVersion int64
 	// LiveNodes are the nodes of the instance's open tasks, when the read returns its tasks.
 	LiveNodes []string
+	// BaseDate is the date the instance's relative due dates count from, when the read returns one.
+	BaseDate *time.Time
 }
 
 type StartRequest struct {

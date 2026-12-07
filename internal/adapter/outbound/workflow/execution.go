@@ -38,11 +38,12 @@ type instanceJSON struct {
 	Status          string     `json:"status"`
 	RecordVersion   int64      `json:"record_version"`
 	CurrentNodeKeys []string   `json:"current_node_keys"`
+	BaseDate        *time.Time `json:"base_date"`
 	Tasks           []taskJSON `json:"tasks"`
 }
 
 func (j instanceJSON) instance() portlc.Instance {
-	inst := portlc.Instance{ID: j.ID, SubjectID: j.SubjectID, BusinessKey: j.BusinessKey, Status: lifecycle.InstanceStatus(j.Status), RecordVersion: j.RecordVersion}
+	inst := portlc.Instance{ID: j.ID, SubjectID: j.SubjectID, BusinessKey: j.BusinessKey, Status: lifecycle.InstanceStatus(j.Status), RecordVersion: j.RecordVersion, BaseDate: j.BaseDate}
 	for _, t := range j.Tasks {
 		if t.open() {
 			inst.LiveNodes = append(inst.LiveNodes, t.NodeKey)
@@ -59,6 +60,7 @@ func (j instanceJSON) listed() portlc.Instance {
 }
 
 // Start sends the start as the person who started the Stage, the same caller on every retry (§7.1.0 Peer identity item 2).
+// Its idempotency key names the Stage and the base date sent, so a changed date is a new request to the engine.
 func (e *Execution) Start(ctx context.Context, tenantID uuid.UUID, req portlc.StartRequest) (portlc.Instance, error) {
 	ctx = identity.With(ctx, identity.Identity{TenantID: tenantID, UserID: req.StartedBy})
 	body := map[string]any{
@@ -68,13 +70,15 @@ func (e *Execution) Start(ctx context.Context, tenantID uuid.UUID, req portlc.St
 	if len(req.OverrideMap) > 0 && string(req.OverrideMap) != "{}" {
 		body["override_map"] = req.OverrideMap
 	}
+	startKey := "stage-start-" + req.StageID.String()
 	if req.BaseDate != nil {
 		body["base_date"] = engineTime(*req.BaseDate)
+		startKey += "-" + engineTime(*req.BaseDate)
 	}
 	var out instanceJSON
 	err := e.peer.Do(ctx, peer.Call{
 		Method: http.MethodPost, Path: "/api/v1/instances", Tenant: tenantID, Caller: peer.Person, Body: body,
-		Header: key("stage-start-" + req.StageID.String()), Timeout: e.writes, Response: &out, KeepErrorBody: true,
+		Header: key(startKey), Timeout: e.writes, Response: &out, KeepErrorBody: true,
 	})
 	if err != nil {
 		return portlc.Instance{}, e.classify(err)

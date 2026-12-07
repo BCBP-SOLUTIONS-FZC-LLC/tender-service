@@ -37,7 +37,7 @@ func TestStart(t *testing.T) {
 	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/api/v1/instances", r.URL.Path)
 		assert.Equal(t, starter.String(), r.Header.Get("x-user-id"), "the person who started the Stage")
-		assert.Equal(t, "stage-start-"+stage.String(), r.Header.Get("Idempotency-Key"))
+		assert.Equal(t, "stage-start-"+stage.String()+"-2026-12-20T09:00:00.123456Z", r.Header.Get("Idempotency-Key"))
 		var body map[string]any
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 		assert.Equal(t, tender.String(), body["subject_id"])
@@ -58,6 +58,48 @@ func internalCaller(t *testing.T, r *http.Request) {
 	assert.Equal(t, "iam-system", r.Header.Get("x-user-id"))
 	assert.Equal(t, "iam-system", r.Header.Get("x-tenant-roles"))
 	assert.Empty(t, r.Header.Get("x-tenant-id"), "the tenant travels in tenant_id")
+}
+
+func TestStartKeyNamesTheStageAndTheBaseDateSent(t *testing.T) {
+	stage := uuid.New()
+	first := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	second := first.Add(24 * time.Hour)
+	var keys []string
+	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"` + uuid.NewString() + `","status":"RUNNING"}`))
+	})
+	start := func(base *time.Time) {
+		_, err := e.Start(context.Background(), uuid.New(), portlc.StartRequest{TenderID: uuid.New(), StageID: stage, StartedBy: uuid.New(), BaseDate: base})
+		require.NoError(t, err)
+	}
+
+	start(&first)
+	start(&first)
+	start(&second)
+	start(nil)
+
+	require.Len(t, keys, 4)
+	assert.Equal(t, keys[0], keys[1], "a retry with the same date repeats the key")
+	assert.NotEqual(t, keys[0], keys[2], "a changed date is a new request")
+	assert.Contains(t, keys[3], stage.String())
+	assert.NotEqual(t, keys[0], keys[3])
+}
+
+func TestFindByBusinessKeyReadsTheBaseDate(t *testing.T) {
+	stage, inst := uuid.New(), uuid.New()
+	e := engine(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[{"id":"` + inst.String() + `","business_key":"` + stage.String() + `","status":"RUNNING","base_date":"2026-12-20T09:00:00.123456Z"}]}`))
+	})
+
+	got, ok, err := e.FindByBusinessKey(context.Background(), uuid.New(), uuid.New(), stage)
+
+	require.NoError(t, err)
+	require.True(t, ok)
+	want := time.Date(2026, 12, 20, 9, 0, 0, 123456000, time.UTC)
+	require.NotNil(t, got.BaseDate)
+	assert.True(t, want.Equal(*got.BaseDate))
 }
 
 func TestFindByBusinessKey(t *testing.T) {
