@@ -219,6 +219,7 @@ func version(r sqlcgen.DocumentVersion) documents.Version {
 		RoleSource: documents.RoleSource(r.RoleSource), RoleVersion: int(r.RoleVersion), DeletedAt: pg.FromTimestamp(r.DeletedAt),
 		PurgeDueAt: pg.FromTimestamp(r.PurgeDueAt), PurgedAt: pg.FromTimestamp(r.PurgedAt), Name: pg.FromText(r.Name),
 		FolderPath: pg.FromText(r.FolderPath), DuplicateOfID: pg.FromUUID(r.DuplicateOfID), RecordVersion: r.RecordVersion,
+		Cited: r.Cited,
 	}
 	v.UploadID, v.PendingKey, v.Attempts = pg.FromText(r.EncryptionUploadID), pg.FromText(r.EncryptionWrappedKeyPending), int(r.EncryptionAttempts)
 	v.ArchiveAttempts = int(r.ArchiveAttempts)

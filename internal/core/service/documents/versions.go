@@ -494,15 +494,15 @@ func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID
 
 // Purge deletes and purges at once a version that belongs to no Tender (§7.2.8).
 func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.Key, documentID, versionID uuid.UUID) (documents.Version, bool, error) {
+	if !id.IsTenantAdmin() {
+		return documents.Version{}, false, errcode.New(errcode.RoleInsufficient, "")
+	}
 	if res, done, err := s.writes.Replay(ctx, id.TenantID, key); done || err != nil {
 		if err != nil {
 			return documents.Version{}, false, err
 		}
 		out, err := s.read(ctx, id.TenantID, res.ID)
 		return out, true, err
-	}
-	if !id.IsTenantAdmin() {
-		return documents.Version{}, false, errcode.New(errcode.RoleInsufficient, "")
 	}
 	v, err := s.store.Get(ctx, id.TenantID, versionID)
 	if err == nil && v.DocumentID != documentID {
@@ -564,6 +564,8 @@ func purgeable(v documents.Version) error {
 		return errcode.New(errcode.PurgeNotAllowed, "")
 	case v.PurgedAt != nil:
 		return errcode.New(errcode.DocumentPurged, "")
+	case v.Cited:
+		return errcode.New(errcode.PurgeNotAllowed, "")
 	}
 	return nil
 }

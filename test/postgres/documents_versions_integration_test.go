@@ -2855,3 +2855,66 @@ func TestDocumentPurge_AnotherPurgeCommitsBeforeTheLock_AnswersPurgedAndStoresNo
 	assert.Zero(t, documentsPurgeKeyRows(t, e.id.TenantID, key), "the refused request's key is not stored")
 	assert.Equal(t, []string{documents.EntryDeleted, documents.EntryPurged}, entryTypes(t, e.id.TenantID), "only the rival's purge wrote entries")
 }
+
+func documentsPurgeCite(t *testing.T, version uuid.UUID) {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET cited = true WHERE id = $1`, version)
+	require.NoError(t, err)
+}
+
+func TestDocumentPurge_CitedVersion_Answers409PurgeNotAllowedAndChangesNothing(t *testing.T) {
+	e := newDocumentsPurgeEnv(t)
+	version, document := e.insert(t, documentsPurgeRow{})
+	documentsPurgeCite(t, version)
+	e.objects.put(documents.StagingKey(e.id.TenantID, version), []byte("staged"))
+	objects := &documentsPurgeObjects{ObjectStore: e.objects}
+	api := documentsPurgeAPI(t, e.documentsPurgeVersions(t, documentsPurgeParts{objects: objects}))
+	before := tenantRows(t, e.id.TenantID)
+	key := uuid.NewString()
+
+	documentsPurgeCall(api, e.caller, document, version, key).refused(t, http.StatusConflict, "PURGE_NOT_ALLOWED")
+
+	assert.Empty(t, objects.calls(), "the cited version's object is kept")
+	purged, deleted := documentsPurgeState(t, version)
+	assert.False(t, purged)
+	assert.False(t, deleted)
+	assert.Equal(t, before, tenantRows(t, e.id.TenantID))
+	assert.Zero(t, documentsPurgeKeyRows(t, e.id.TenantID, key), "a refused purge stores no key")
+}
+
+func TestDocumentPurge_VersionCitedAfterTheFirstRead_Answers409AndPurgesNothing(t *testing.T) {
+	e := newDocumentsPurgeEnv(t)
+	version, document := e.insert(t, documentsPurgeRow{})
+	var citations int
+	api := documentsPurgeAPI(t, e.documentsPurgeVersions(t, documentsPurgeParts{writer: func(w portdoc.VersionWriter) portdoc.VersionWriter {
+		return documentsPurgeWriter{VersionWriter: w, beforeLock: func() {
+			citations++
+			documentsPurgeCite(t, version)
+		}}
+	}}))
+	key := uuid.NewString()
+
+	documentsPurgeCall(api, e.caller, document, version, key).refused(t, http.StatusConflict, "PURGE_NOT_ALLOWED")
+
+	assert.Equal(t, 1, citations, "the citation committed between the first read and the lock")
+	purged, deleted := documentsPurgeState(t, version)
+	assert.False(t, purged)
+	assert.False(t, deleted)
+	assert.Empty(t, entryTypes(t, e.id.TenantID), "the refused purge wrote no entry")
+	assert.Zero(t, documentsPurgeKeyRows(t, e.id.TenantID, key), "a refused purge stores no key")
+}
+
+func TestDocumentPurge_ReplayByACallerWhoIsNoLongerTenantAdmin_Answers403(t *testing.T) {
+	e := newDocumentsPurgeEnv(t)
+	version, document := e.insert(t, documentsPurgeRow{})
+	api := documentsPurgeAPI(t, e.documentsPurgeVersions(t, documentsPurgeParts{}))
+	key := uuid.NewString()
+	documentsPurgeCall(api, e.caller, document, version, key).ok(t, http.StatusOK)
+	demoted := e.caller
+	demoted.Roles = []string{identity.RoleTenderAdmin}
+
+	got := documentsPurgeCall(api, demoted, document, version, key)
+
+	got.refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+	assert.NotContains(t, string(got.Body), "purged_at", "the stored answer is not shown to a caller who may not purge")
+}

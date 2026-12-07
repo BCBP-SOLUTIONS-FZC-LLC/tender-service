@@ -772,7 +772,7 @@ func TestDocumentRoleCorrection_RoleNumberOutsideTheInt32Range_Answers400(t *tes
 		code     string
 	}{
 		{name: "number that wraps to the current one", expected: int64(1<<32) + 1, status: http.StatusBadRequest, code: "VALIDATION_FAILED"},
-		{name: "one above the largest number", expected: int64(1<<31), status: http.StatusBadRequest, code: "VALIDATION_FAILED"},
+		{name: "one above the largest number", expected: int64(1 << 31), status: http.StatusBadRequest, code: "VALIDATION_FAILED"},
 		{name: "the largest number", expected: int64(1<<31 - 1), status: http.StatusConflict, code: "ROLE_VERSION_CONFLICT"},
 	}
 	for _, tc := range cases {
