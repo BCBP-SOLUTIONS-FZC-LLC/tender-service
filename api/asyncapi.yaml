@@ -934,7 +934,7 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/TenderTenantKeyDestroyedPayload'
-      x-audit-entry-type: tender.tenant.key_destroyed
+      x-audit-entry-type: tender.tenant_key.destroyed
       x-audit-tier: compliance_7y
       x-ordering-key: tenant_id
       x-queues:
@@ -954,7 +954,7 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/TenderTenantExportDownloadedPayload'
-      x-audit-entry-type: tender.tenant.export_downloaded
+      x-audit-entry-type: tender.tenant_export.downloaded
       x-audit-tier: compliance_7y
       x-ordering-key: tenant_id
       x-queues:
@@ -1124,7 +1124,7 @@ components:
           properties:
             data:
               $ref: '#/components/schemas/TenderTenantExportReadyPayload'
-      x-audit-entry-type: tender.tenant.export_ready
+      x-audit-entry-type: tender.tenant_export.ready
       x-audit-tier: compliance_7y
       x-ordering-key: tenant_id
       x-queues:
