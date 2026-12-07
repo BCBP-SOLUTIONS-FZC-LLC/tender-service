@@ -76,6 +76,14 @@ func TestSlotMatching(t *testing.T) {
 	assert.False(t, Slot{}.Matches([]string{"board"}, nil), "a slot with neither")
 }
 
+func TestSlotMatching_UnknownLevel_MatchesNobody(t *testing.T) {
+	dept := uuid.New()
+	level := "director"
+	slot := Slot{DepartmentID: &dept, RoleLevel: &level}
+	assert.False(t, slot.Matches(nil, map[uuid.UUID]int{dept: 3}), "a level outside preparator, reviewer and approver matches nobody")
+	assert.False(t, slot.Matches(nil, map[uuid.UUID]int{}), "a caller with no level in the department does not match an unknown level")
+}
+
 func TestStepResultKeys(t *testing.T) {
 	for kind, key := range map[DecisionKind]string{KindBid: "bid_decision", KindNoBid: "bid_decision", KindEOIResponse: "eoi_decision",
 		KindPrequalificationPursue: "prequalification_decision", KindStrategyApproval: "strategy_decision",

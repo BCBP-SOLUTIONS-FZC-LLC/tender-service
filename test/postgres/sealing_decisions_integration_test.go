@@ -307,6 +307,13 @@ func TestDecisionRefusesAnApprovalEntryNamingNoDepartment(t *testing.T) {
 	assert.Equal(t, "assessing", tenderState(t, e.tender))
 }
 
+func TestDecisionRefusesAnApprovalEntryWithAnUnknownRoleLevel(t *testing.T) {
+	e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"director"}]}`)
+	_, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	assert.Equal(t, "PROFILE_UNRESOLVABLE", codeName(t, err), "an approval entry whose level is not preparator, reviewer or approver cannot make a slot (§7.4.2 step 14)")
+	assert.Equal(t, "assessing", tenderState(t, e.tender))
+}
+
 func TestDecisionWithSlotsAwaitsApproval(t *testing.T) {
 	e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`)
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`, e.id.TenantID,

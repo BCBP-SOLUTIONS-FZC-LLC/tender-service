@@ -447,6 +447,9 @@ func (s *Decisions) slots(ctx context.Context, tenantID uuid.UUID, t lifecycle.T
 		if err != nil {
 			return nil, nil, errcode.Wrap(errcode.ProfileUnresolvable, "", err)
 		}
+		if !sealing.KnownRoleLevel(a.RoleLevel) {
+			return nil, nil, errcode.New(errcode.ProfileUnresolvable, "")
+		}
 		level := a.RoleLevel
 		slots = append(slots, sealing.Slot{ID: s.newID(), DepartmentID: &dept, RoleLevel: &level})
 		provenance = append(provenance, approvalProvenance(prof, kind, a))
