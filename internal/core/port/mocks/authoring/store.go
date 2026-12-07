@@ -567,6 +567,21 @@ func (mr *MockStoreMockRecorder) EndRun(ctx, r, at, reason any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EndRun", reflect.TypeOf((*MockStore)(nil).EndRun), ctx, r, at, reason)
 }
 
+// EndStartingRun mocks base method.
+func (m *MockStore) EndStartingRun(ctx context.Context, r authoring.Run, at time.Time, reason string) (authoring.Run, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "EndStartingRun", ctx, r, at, reason)
+	ret0, _ := ret[0].(authoring.Run)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// EndStartingRun indicates an expected call of EndStartingRun.
+func (mr *MockStoreMockRecorder) EndStartingRun(ctx, r, at, reason any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EndStartingRun", reflect.TypeOf((*MockStore)(nil).EndStartingRun), ctx, r, at, reason)
+}
+
 // EndStartingRuns mocks base method.
 func (m *MockStore) EndStartingRuns(ctx context.Context, tenantID, tenderID uuid.UUID) ([]authoring.Run, error) {
 	m.ctrl.T.Helper()

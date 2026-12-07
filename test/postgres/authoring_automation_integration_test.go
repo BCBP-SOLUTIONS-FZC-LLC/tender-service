@@ -811,7 +811,7 @@ func TestOutlineReleaseAndCancelFailWholeOnAnyDependencyFailure(t *testing.T) {
 		return err
 	}, nil)
 	require.NoError(t, answer)
-	assert.Contains(t, failed, "Store.EndRun")
+	assert.Contains(t, failed, "Store.EndStartingRun")
 	assert.Equal(t, cancels, e.gen.cancels, "a run in Starting is cancelled with no call")
 	e.endRuns(t)
 }
@@ -882,4 +882,44 @@ func TestCancelRunLosingTheEndRaceAnswersTheRunAsStoredWithoutAnEntry(t *testing
 	require.NotNil(t, got.EndReason)
 	assert.Equal(t, authoring.EndCompleted, *got.EndReason, "the answer is the run as stored now")
 	assert.Equal(t, before, count(entryTypes(t, e.tender), "AutomationRunEnded"), "the lost update appends no entry")
+}
+
+// authoringStartAnswersFirst stores the run's generation identity through another writer, committed on its own
+// connection, just before the first end of a run in Starting, so that the end finds a run that has started.
+type authoringStartAnswersFirst struct {
+	portauth.Store
+	t    *testing.T
+	base context.Context
+	ran  int
+}
+
+func (s *authoringStartAnswersFirst) EndStartingRun(ctx context.Context, r authoring.Run, at time.Time, reason string) (authoring.Run, error) {
+	if s.ran == 0 {
+		s.ran++
+		_, err := s.Store.SetRunGeneration(s.base, r, "gen-late-"+r.ID.String(), "art-late")
+		require.NoError(s.t, err)
+	}
+	return s.Store.EndStartingRun(ctx, r, at, reason)
+}
+
+func TestCancelRun_StartAnswerLandsBeforeTheEnd_CancelsTheGenerationAndEndsTheRun(t *testing.T) {
+	e := newAutomationEnv(t, nil)
+	e.gen.startErr = errcode.Wrap(errcode.LlmUnavailable, "", errors.New("timeout"))
+	run, started, err := e.start(e.preparator, "unanswered")
+	require.NoError(t, err)
+	require.False(t, started, "the start got no answer, so the run is in Starting")
+	hook := &authoringStartAnswersFirst{Store: e.store, t: t, base: e.ctx}
+	e.deps.Store = hook
+	e.svc = svcauth.New(e.deps)
+	cancels := e.gen.cancels
+
+	got, err := e.svc.CancelRun(e.ctx, e.preparator, &write.Key{Value: "late-answer", Fingerprint: "l"}, e.tender, run.ID, run.RecordVersion)
+
+	require.NoError(t, err)
+	require.Equal(t, 1, hook.ran, "the start answer landed before the cancel's update")
+	assert.Equal(t, cancels+1, e.gen.cancels, "the generation subsystem is asked to cancel the generation")
+	assert.Equal(t, authoring.RunEnded, got.State())
+	require.NotNil(t, got.GenerationID)
+	assert.Equal(t, "gen-late-"+run.ID.String(), *got.GenerationID)
+	e.endRuns(t)
 }

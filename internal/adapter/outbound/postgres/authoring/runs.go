@@ -113,6 +113,15 @@ func (s *Store) EndRun(ctx context.Context, r authoring.Run, at time.Time, reaso
 	})
 }
 
+func (s *Store) EndStartingRun(ctx context.Context, r authoring.Run, at time.Time, reason string) (authoring.Run, error) {
+	return s.oneRun(ctx, func(q *sqlcgen.Queries) (sqlcgen.AutomationRun, error) {
+		return q.EndStartingAutomationRun(ctx, sqlcgen.EndStartingAutomationRunParams{
+			EndedAt: pg.Timestamp(&at), EndReason: sqlcgen.NullAutomationEndReason{AutomationEndReason: sqlcgen.AutomationEndReason(reason), Valid: true},
+			TenantID: r.TenantID, RunID: r.ID,
+		})
+	})
+}
+
 func (s *Store) EndStartingRuns(ctx context.Context, tenantID, tenderID uuid.UUID) ([]authoring.Run, error) {
 	var rows []sqlcgen.AutomationRun
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

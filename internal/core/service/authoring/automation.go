@@ -120,6 +120,7 @@ func (a *Authoring) StartRun(ctx context.Context, id identity.Identity, key *wri
 	}
 	var started portauth.RunStarted
 	var callErr error
+	orphan := ""
 	res, _, err := a.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease: a.d.Lease,
 		Claimed: func(ctx context.Context) error {
@@ -138,12 +139,16 @@ func (a *Authoring) StartRun(ctx context.Context, id identity.Identity, key *wri
 			return nil
 		},
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
-			return a.startAnswer(ctx, person(id), id.RequestID, tenderID, r, started, callErr)
+			var res idempotency.Result
+			var err error
+			res, orphan, err = a.startAnswer(ctx, person(id), id.RequestID, tenderID, r, started, callErr)
+			return res, err
 		},
 	})
 	if err != nil {
 		return RunView{}, false, err
 	}
+	a.cancelOrphan(ctx, id.TenantID, portauth.CallerOf(id), r.ID, orphan)
 	return a.runAnswer(ctx, id, res)
 }
 
@@ -192,30 +197,52 @@ func (a *Authoring) runCall(t lifecycle.Tender, d authoring.Deliverable, r autho
 
 // startAnswer records a start call's outcome in one transaction: a 202 sets the generation identity, a definitive
 // refusal ends the run as start_failed and is kept as the key's answer, and no answer leaves the run in Starting
-// (§7.3.17 steps 8 to 10).
+// (§7.3.17 steps 8 to 10). It answers the generation identity of a start that succeeded for a run that ended
+// meanwhile, which the caller cancels at the generation subsystem after the commit.
 func (a *Authoring) startAnswer(ctx context.Context, actor evidence.Actor, trace string, tenderID uuid.UUID, r authoring.Run,
 	started portauth.RunStarted, callErr error,
-) (idempotency.Result, error) {
+) (idempotency.Result, string, error) {
 	res := idempotency.Result{Status: http.StatusAccepted, Type: resultRun, ID: r.ID}
+	orphan := ""
 	r, err := a.d.Store.Run(ctx, r.TenantID, r.ID)
 	if err != nil {
-		return res, err
+		return res, orphan, err
 	}
 	switch {
 	case callErr == nil:
-		if _, err := a.d.Store.SetRunGeneration(ctx, r, started.GenerationID, started.ArtefactID); err != nil && !errors.Is(err, authoring.ErrNotFound) {
-			return res, err
+		_, err := a.d.Store.SetRunGeneration(ctx, r, started.GenerationID, started.ArtefactID)
+		if errors.Is(err, authoring.ErrNotFound) {
+			cur, readErr := a.d.Store.Run(ctx, r.TenantID, r.ID)
+			if readErr != nil {
+				return res, orphan, readErr
+			}
+			if cur.EndedAt != nil && cur.GenerationID == nil {
+				orphan = started.GenerationID
+			}
+			err = nil
+		}
+		if err != nil {
+			return res, orphan, err
 		}
 		res.Status = http.StatusCreated
 	case errors.Is(callErr, portauth.ErrRefused):
 		if err := a.endRun(ctx, actor, trace, tenderID, r, a.now(), authoring.EndStartFailed, sourcePerson); err != nil {
-			return res, err
+			return res, orphan, err
 		}
 		if e, ok := errcode.As(callErr); ok {
 			res.Status, res.Type = e.Code.Status(), resultRefusal+e.Code.Name()+retrySuffix(e.RetryAfter)
 		}
 	}
-	return res, nil
+	return res, orphan, nil
+}
+
+// cancelOrphan asks the generation subsystem to cancel a generation whose run ended before its start answer. The
+// run is already ended and kept, so a failed call is left to the subsystem's own end of the generation.
+func (a *Authoring) cancelOrphan(ctx context.Context, tenantID uuid.UUID, caller portauth.Caller, runID uuid.UUID, generationID string) {
+	if generationID == "" {
+		return
+	}
+	_ = a.d.Generation.CancelRun(ctx, tenantID, caller, generationID, "orphan:"+runID.String())
 }
 
 // retrySeparator ends the code name of a refusal kept as a key's answer, and the seconds of its Retry-After follow.
@@ -263,8 +290,14 @@ func endRunRow(ctx context.Context, store portauth.Store, log port.EvidenceLog, 
 	if err != nil {
 		return err
 	}
-	_, err = log.Append(ctx, evidence.Draft{
-		ID: newID(), TenantID: r.TenantID, ChainKey: tenderID, OccurredAt: now(), EntryType: entryRunEnded, Actor: actor,
+	return runEnded(ctx, log, newID(), now(), actor, trace, tenderID, ended, reason, source)
+}
+
+func runEnded(ctx context.Context, log port.EvidenceLog, entryID uuid.UUID, at time.Time, actor evidence.Actor, trace string,
+	tenderID uuid.UUID, ended authoring.Run, reason, source string,
+) error {
+	_, err := log.Append(ctx, evidence.Draft{
+		ID: entryID, TenantID: ended.TenantID, ChainKey: tenderID, OccurredAt: at, EntryType: entryRunEnded, Actor: actor,
 		Payload: map[string]any{"run_id": ended.ID, "end_reason": reason, "source": source}, TraceID: trace,
 	})
 	return err
@@ -489,20 +522,28 @@ func (a *Authoring) CancelRun(ctx context.Context, id identity.Identity, key *wr
 	if r.RecordVersion != recordVersion {
 		return RunView{}, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", r.RecordVersion)
 	}
-	effect := func(ctx context.Context) (idempotency.Result, error) {
-		return idempotency.Result{Status: http.StatusOK, Type: resultRun, ID: r.ID},
-			a.endRun(ctx, person(id), id.RequestID, tenderID, r, a.now(), authoring.EndCancelled, sourcePerson)
-	}
 	var res idempotency.Result
 	if r.GenerationID == nil {
-		res, _, err = a.d.Writes.Local(ctx, id.TenantID, key, effect)
-	} else {
+		res, _, err = a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+			return idempotency.Result{Status: http.StatusOK, Type: resultRun, ID: r.ID}, a.endStartingRun(ctx, id, tenderID, r)
+		})
+		if errors.Is(err, errRunStarted) {
+			// The start answer stored the generation identity after the run was read, so the generation subsystem cancels it.
+			if r, err = a.d.Store.Run(ctx, id.TenantID, r.ID); err == nil && (r.EndedAt != nil || r.GenerationID == nil) {
+				err = errcode.New(errcode.AutomationRunEnded, "")
+			}
+		}
+	}
+	if err == nil && res.ID == uuid.Nil {
 		res, _, err = a.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
 			Lease: a.d.Lease,
 			Call: func(ctx context.Context, _ bool) error {
 				return a.d.Generation.CancelRun(ctx, id.TenantID, portauth.CallerOf(id), *r.GenerationID, key.Value)
 			},
-			Effect: effect,
+			Effect: func(ctx context.Context) (idempotency.Result, error) {
+				return idempotency.Result{Status: http.StatusOK, Type: resultRun, ID: r.ID},
+					a.endRun(ctx, person(id), id.RequestID, tenderID, r, a.now(), authoring.EndCancelled, sourcePerson)
+			},
 		})
 	}
 	if err != nil {
@@ -510,6 +551,22 @@ func (a *Authoring) CancelRun(ctx context.Context, id identity.Identity, key *wr
 	}
 	v, _, err := a.runAnswer(ctx, id, res)
 	return v, err
+}
+
+// errRunStarted reports that a cancel of a run in Starting found its generation identity stored.
+var errRunStarted = errors.New("the run has started")
+
+// endStartingRun ends the run in Starting as cancelled while it holds no generation identity (§7.3.19 step 3). A run
+// that has one answers errRunStarted, and one that has ended is left as it is.
+func (a *Authoring) endStartingRun(ctx context.Context, id identity.Identity, tenderID uuid.UUID, r authoring.Run) error {
+	ended, err := a.d.Store.EndStartingRun(ctx, r, a.now(), authoring.EndCancelled)
+	if errors.Is(err, authoring.ErrNotFound) {
+		return errRunStarted
+	}
+	if err != nil {
+		return err
+	}
+	return runEnded(ctx, a.d.Evidence, a.newID(), a.now(), person(id), id.RequestID, tenderID, ended, authoring.EndCancelled, sourcePerson)
 }
 
 // cancelStartingRuns ends the Deliverable's live run in Starting as cancelled with no call; a started run is

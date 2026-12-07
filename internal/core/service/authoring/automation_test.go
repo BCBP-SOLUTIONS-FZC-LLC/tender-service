@@ -191,10 +191,11 @@ func TestCancelRun_PermittedCaller_EndsTheRunAsCancelled(t *testing.T) {
 			if tc.hasGenerated {
 				e.claims(2)
 				e.gen.EXPECT().CancelRun(gomock.Any(), e.tenant, portauth.CallerOf(id), e.generationID, authoringCancelKey).Return(nil)
+				e.store.EXPECT().EndRun(gomock.Any(), e.run, gomock.Any(), authoring.EndCancelled).Return(after, nil)
 			} else {
 				e.claims(1)
+				e.store.EXPECT().EndStartingRun(gomock.Any(), e.run, gomock.Any(), authoring.EndCancelled).Return(after, nil)
 			}
-			e.store.EXPECT().EndRun(gomock.Any(), e.run, gomock.Any(), authoring.EndCancelled).Return(after, nil)
 			e.appends()
 			e.keys.EXPECT().Complete(gomock.Any(), e.tenant, authoringCancelKey,
 				idempotency.Result{Status: 200, Type: resultRun, ID: e.run.ID}).Return(nil)
@@ -427,6 +428,33 @@ func TestCancelRun_StoredRefusalKey_RepeatsTheRefusal(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, errcode.ReopenNotPossible, got.Code, "the stored code answers, with no other read or write")
 	assert.Equal(t, 409, got.Code.Status())
+}
+
+func TestCancelRun_RunStartedAfterItWasRead_CancelsItAtTheGenerationSubsystem(t *testing.T) {
+	t.Parallel()
+	e := newAuthoringCancelEnv(t)
+	starting, started := e.run, e.run
+	starting.GenerationID = nil
+	after := e.ended(started)
+	e.freshKey()
+	e.loadsTender()
+	e.store.EXPECT().Run(gomock.Any(), e.tenant, e.run.ID).Return(starting, nil)
+	e.reads.EXPECT().Deliverable(gomock.Any(), e.tenant, e.tender, e.deliverable.ID).Return(e.deliverable, nil)
+	e.claims(3)
+	e.store.EXPECT().EndStartingRun(gomock.Any(), starting, gomock.Any(), authoring.EndCancelled).Return(authoring.Run{}, authoring.ErrNotFound)
+	e.store.EXPECT().Run(gomock.Any(), e.tenant, e.run.ID).Return(started, nil)
+	e.gen.EXPECT().CancelRun(gomock.Any(), e.tenant, portauth.CallerOf(e.starter), e.generationID, authoringCancelKey).Return(nil)
+	e.store.EXPECT().EndRun(gomock.Any(), started, gomock.Any(), authoring.EndCancelled).Return(after, nil)
+	e.appends()
+	e.keys.EXPECT().Complete(gomock.Any(), e.tenant, authoringCancelKey, idempotency.Result{Status: 200, Type: resultRun, ID: e.run.ID}).Return(nil)
+	e.store.EXPECT().Run(gomock.Any(), e.tenant, e.run.ID).Return(after, nil)
+
+	got, err := e.cancel(e.starter, starting.RecordVersion)
+
+	require.NoError(t, err)
+	assert.Equal(t, authoring.RunEnded, got.State())
+	require.Len(t, e.appended, 1)
+	assert.Equal(t, entryRunEnded, e.appended[0].EntryType)
 }
 
 const authoringStartKey = "start-key"
@@ -835,6 +863,31 @@ func TestStartRun_PeerRefuses_EndsTheRunAsStartFailedAndAnswersTheCode(t *testin
 			assert.Equal(t, evidence.Actor{Kind: evidence.ActorPerson, SubjectID: e.admin.UserID}, ended.Actor)
 		})
 	}
+}
+
+func TestStartRun_RunCancelledWhileTheStartCallRan_CancelsTheNewGeneration(t *testing.T) {
+	t.Parallel()
+	e := newAuthoringStartEnv(t)
+	e.checksPass(nil)
+	e.claimsAndInserts()
+	e.gen.EXPECT().StartRun(gomock.Any(), e.tenant, portauth.CallerOf(e.admin), gomock.Any()).Return(portauth.RunStarted{GenerationID: "gen-1", ArtefactID: "art-1"}, nil)
+	cancelled := authoring.EndCancelled
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	e.store.EXPECT().Run(gomock.Any(), e.tenant, e.runID()).DoAndReturn(func(context.Context, uuid.UUID, uuid.UUID) (authoring.Run, error) {
+		return e.current, nil
+	})
+	e.store.EXPECT().SetRunGeneration(gomock.Any(), gomock.Any(), "gen-1", "art-1").Return(authoring.Run{}, authoring.ErrNotFound)
+	e.store.EXPECT().Run(gomock.Any(), e.tenant, e.runID()).DoAndReturn(func(context.Context, uuid.UUID, uuid.UUID) (authoring.Run, error) {
+		r := e.current
+		r.EndedAt, r.EndReason = &at, &cancelled
+		return r, nil
+	}).Times(2)
+	e.keys.EXPECT().Complete(gomock.Any(), e.tenant, authoringStartKey, idempotency.Result{Status: 201, Type: resultRun, ID: e.runID()}).Return(nil)
+	e.gen.EXPECT().CancelRun(gomock.Any(), e.tenant, portauth.CallerOf(e.admin), "gen-1", "orphan:"+e.runID().String()).Return(nil)
+
+	_, _, err := e.start(e.admin)
+
+	require.NoError(t, err)
 }
 
 func TestStartRun_RunReadAfterThePeerCallFails_LeavesTheRunStartingAndTheKeyUnfinished(t *testing.T) {

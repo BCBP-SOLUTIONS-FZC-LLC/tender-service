@@ -1176,6 +1176,59 @@ func (q *Queries) EndAutomationRun(ctx context.Context, arg EndAutomationRunPara
 	return i, err
 }
 
+const endStartingAutomationRun = `-- name: EndStartingAutomationRun :one
+UPDATE automation_run
+SET ended_at = $1, end_reason = $2
+WHERE tenant_id = $3 AND id = $4 AND ended_at IS NULL AND generation_id IS NULL
+RETURNING id, tenant_id, deliverable_id, generation_id, artefact_id, started_by_subject_id, starter_tenant_roles, starter_departments, plan, feature_flags, residency_mode, principal_id, recipients, auto_release_outline, outline_version, outline_released_by_subject_id, outline_released_at, outline_released_automatically, ended_at, job_lease_until, end_reason, record_version, created_at, updated_at
+`
+
+type EndStartingAutomationRunParams struct {
+	EndedAt   pgtype.Timestamptz      `db:"ended_at"`
+	EndReason NullAutomationEndReason `db:"end_reason"`
+	TenantID  uuid.UUID               `db:"tenant_id"`
+	RunID     uuid.UUID               `db:"run_id"`
+}
+
+// A cancel of a run in Starting ends it only while no generation identity is stored, so it never ends a run whose start
+// answer has landed (§7.3.19 step 3).
+func (q *Queries) EndStartingAutomationRun(ctx context.Context, arg EndStartingAutomationRunParams) (AutomationRun, error) {
+	row := q.db.QueryRow(ctx, endStartingAutomationRun,
+		arg.EndedAt,
+		arg.EndReason,
+		arg.TenantID,
+		arg.RunID,
+	)
+	var i AutomationRun
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.DeliverableID,
+		&i.GenerationID,
+		&i.ArtefactID,
+		&i.StartedBySubjectID,
+		&i.StarterTenantRoles,
+		&i.StarterDepartments,
+		&i.Plan,
+		&i.FeatureFlags,
+		&i.ResidencyMode,
+		&i.PrincipalID,
+		&i.Recipients,
+		&i.AutoReleaseOutline,
+		&i.OutlineVersion,
+		&i.OutlineReleasedBySubjectID,
+		&i.OutlineReleasedAt,
+		&i.OutlineReleasedAutomatically,
+		&i.EndedAt,
+		&i.JobLeaseUntil,
+		&i.EndReason,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const endStartingRunsOfTender = `-- name: EndStartingRunsOfTender :many
 UPDATE automation_run r
 SET ended_at = now(), end_reason = 'cancelled'

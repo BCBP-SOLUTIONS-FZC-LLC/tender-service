@@ -701,6 +701,14 @@ SET ended_at = sqlc.arg(ended_at), end_reason = sqlc.arg(end_reason)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(run_id) AND ended_at IS NULL
 RETURNING *;
 
+-- name: EndStartingAutomationRun :one
+-- A cancel of a run in Starting ends it only while no generation identity is stored, so it never ends a run whose start
+-- answer has landed (§7.3.19 step 3).
+UPDATE automation_run
+SET ended_at = sqlc.arg(ended_at), end_reason = sqlc.arg(end_reason)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(run_id) AND ended_at IS NULL AND generation_id IS NULL
+RETURNING *;
+
 -- name: EndStartingRunsOfTender :many
 -- A closed Tender ends its runs in Starting as cancelled in the lifecycle transaction (§6.2.3.14).
 UPDATE automation_run r
