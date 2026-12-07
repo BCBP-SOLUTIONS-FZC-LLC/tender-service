@@ -239,14 +239,18 @@ func (e *Execution) OverrideAssignee(ctx context.Context, caller identity.Identi
 		Tenant: caller.TenantID, Caller: peer.Person, Header: key(k), Timeout: e.writes, Retries: 1, Response: &out,
 		Body: map[string]any{"new_user_id": newUser, "reason": reason, "record_version": task.RecordVersion},
 	})
-	return out.PreviousUserID, e.classify(err)
+	return out.PreviousUserID, e.classifyStep(err)
 }
 
 func (e *Execution) act(ctx context.Context, caller identity.Identity, path string, body map[string]any, k string) error {
+	return e.send(ctx, caller, path, body, k, e.classifyStep)
+}
+
+func (e *Execution) send(ctx context.Context, caller identity.Identity, path string, body map[string]any, k string, classify func(error) error) error {
 	err := e.peer.Do(identity.With(ctx, caller), peer.Call{
 		Method: http.MethodPost, Path: path, Tenant: caller.TenantID, Caller: peer.Person, Body: body, Header: key(k), Timeout: e.writes,
 	})
-	return e.classify(err)
+	return classify(err)
 }
 
 const (
@@ -443,6 +447,24 @@ var engineCodes = map[string]bool{
 	"ASSIGNEE_INELIGIBLE": true, "OVERRIDE_MAP_INVALID": true, "VERSION_NOT_FOUND": true,
 	"VERSION_NOT_PUBLISHED": true, "VERSION_INVALID": true, "TENANT_NOT_ACTIVE": true, "DUPLICATE_BUSINESS_KEY": true,
 	"IDEMPOTENCY_KEY_REPLAY": true,
+}
+
+// classifyStep is classify for a step action. §16.2.1 maps WAIT_NOT_FOUND and NOT_WAITING to a receive-step completion
+// only, and of the refusals only ASSIGNEE_INELIGIBLE and OVERRIDE_MAP_INVALID to a step action, so any other refusal is
+// unmapped there.
+func (e *Execution) classifyStep(err error) error {
+	out := e.classify(err)
+	var ee *portlc.EngineError
+	var se *peer.StatusError
+	if !errors.As(out, &ee) || !errors.As(err, &se) {
+		return out
+	}
+	waits := ee.Code == "WAIT_NOT_FOUND" || ee.Code == "NOT_WAITING"
+	refused := ee.Kind == portlc.EngineRefused && ee.Code != "ASSIGNEE_INELIGIBLE" && ee.Code != "OVERRIDE_MAP_INVALID"
+	if !waits && !refused {
+		return out
+	}
+	return &portlc.EngineError{Kind: portlc.EngineUnmapped, Code: ee.Code, Err: e.peer.Unmapped(se)}
 }
 
 // classify maps the engine's answers to the kinds of §16.2.1. A refusal the table does not name is counted and

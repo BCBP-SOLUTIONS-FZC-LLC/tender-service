@@ -238,6 +238,10 @@ func stepFailure(err error) error {
 		return errcode.New(errcode.StepNotFound, "")
 	case e.Code == "ASSIGNEE_INELIGIBLE":
 		return errcode.New(errcode.AssigneeIneligible, "")
+	case e.Code == "OVERRIDE_MAP_INVALID":
+		return errcode.New(errcode.OverrideMapInvalid, "")
+	case e.Code == "WAIT_NOT_FOUND" || e.Code == "NOT_WAITING" || e.Kind == portlc.EngineRefused:
+		return errcode.Wrap(errcode.InternalError, "", err)
 	case e.Code == "IDEMPOTENCY_KEY_REPLAY":
 		return errcode.New(errcode.IdempotencyKeyInFlight, "")
 	case e.Kind == portlc.EngineForbidden:

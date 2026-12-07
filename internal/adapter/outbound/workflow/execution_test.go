@@ -568,3 +568,55 @@ func TestOverrideAssignee(t *testing.T) {
 	assert.Equal(t, "/api/v1/instances/"+inst.String()+"/nodes/Ops%2FCheck%20one/override", path, "the node key is one escaped segment")
 	assert.Equal(t, map[string]any{"new_user_id": next.String(), "reason": "on leave", "record_version": float64(3)}, body)
 }
+
+// A step action the engine refuses with a code §16.2.1 does not map to it is unmapped and counted; the two refusals it
+// maps are not.
+func TestStepActionRefusalsTheMappingDoesNotNameAreUnmapped(t *testing.T) {
+	tests := []struct {
+		status  int
+		code    string
+		counted bool
+		want    portlc.EngineErrorKind
+	}{
+		{status: 404, code: "WAIT_NOT_FOUND", counted: true, want: portlc.EngineUnmapped},
+		{status: 409, code: "NOT_WAITING", counted: true, want: portlc.EngineUnmapped},
+		{status: 404, code: "VERSION_NOT_FOUND", counted: true, want: portlc.EngineUnmapped},
+		{status: 422, code: "OVERRIDE_MAP_INVALID", want: portlc.EngineRefused},
+		{status: 422, code: "ASSIGNEE_INELIGIBLE", want: portlc.EngineRefused},
+	}
+	actions := map[string]func(e *Execution) error{
+		"completion": func(e *Execution) error {
+			return e.CompleteTask(context.Background(), identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}, portlc.Task{ID: uuid.New()}, nil, "k")
+		},
+		"override": func(e *Execution) error {
+			_, err := e.OverrideAssignee(context.Background(), identity.Identity{TenantID: uuid.New(), UserID: uuid.New()},
+				portlc.Task{ID: uuid.New(), InstanceID: uuid.New(), NodeKey: "n"}, uuid.New(), "", "k")
+			return err
+		},
+	}
+	for action, run := range actions {
+		for _, tt := range tests {
+			t.Run(action+"_"+tt.code, func(t *testing.T) {
+				m := mocks.NewMockMetrics(gomock.NewController(t))
+				if tt.counted {
+					m.EXPECT().PeerUnmapped("workflow_execution", tt.code)
+				}
+				e := engine(t, func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(tt.status)
+					_, _ = w.Write([]byte(`{"errorCode":"` + tt.code + `"}`))
+				}, peer.WithMetrics(m))
+
+				err := run(e)
+
+				kind, ok := portlc.EngineErrorKindOf(err)
+				require.True(t, ok)
+				assert.Equal(t, tt.want, kind)
+				if tt.want == portlc.EngineUnmapped {
+					ec, ok := errcode.As(err)
+					require.True(t, ok)
+					assert.Equal(t, errcode.InternalError, ec.Code)
+				}
+			})
+		}
+	}
+}
