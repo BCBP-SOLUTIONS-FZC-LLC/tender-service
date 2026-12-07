@@ -84,6 +84,11 @@ func serve(conn net.Conn, values map[string]string) {
 			_, _ = io.WriteString(conn, "*0\r\n")
 		case "GET":
 			writeBulk(conn, values, args[1])
+		case "MGET":
+			_, _ = io.WriteString(conn, "*"+strconv.Itoa(len(args)-1)+"\r\n")
+			for _, k := range args[1:] {
+				writeBulk(conn, values, k)
+			}
 		case "HMGET":
 			_, _ = io.WriteString(conn, "*"+strconv.Itoa(len(args)-2)+"\r\n")
 			for _, f := range args[2:] {
@@ -153,7 +158,16 @@ func TestCheckedReadsTellAMissFromAFailure(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, none)
 
+	many, err := c.GetManyChecked(ctx, []string{"tnd:k", "tnd:absent"})
+	require.NoError(t, err)
+	assert.Equal(t, map[string][]byte{"tnd:k": []byte("v")}, many, "a key the cache lacks is left out")
+	none, err = c.GetManyChecked(ctx, nil)
+	require.NoError(t, err)
+	assert.Empty(t, none)
+
 	down := New(Dial("127.0.0.1:1", ""), 50*time.Millisecond)
+	_, err = down.GetManyChecked(ctx, []string{"tnd:k"})
+	assert.Error(t, err, "an unreachable cache is a failure, not an empty answer")
 	_, err = down.GetChecked(ctx, "tnd:k")
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, port.ErrCacheMiss, "an unreachable cache is a failure")

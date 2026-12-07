@@ -194,6 +194,40 @@ func TestDashboardCountsEachItemAsAnErrorWhenTheCacheFails(t *testing.T) {
 	assert.Len(t, page.Items, 2)
 }
 
+// lifecycleEpochDownCache reads the dashboard hash and fails the read of the security epochs.
+type lifecycleEpochDownCache struct{ port.Cache }
+
+func (c lifecycleEpochDownCache) GetChecked(context.Context, string) ([]byte, error) {
+	return nil, port.ErrCacheMiss
+}
+
+func (c lifecycleEpochDownCache) HashGetChecked(ctx context.Context, key string, fields []string) (map[string][]byte, error) {
+	return c.HashGet(ctx, key, fields), nil
+}
+
+func (lifecycleEpochDownCache) GetManyChecked(context.Context, []string) (map[string][]byte, error) {
+	return nil, assert.AnError
+}
+
+func TestDashboardRebuildsEveryItemWhenTheEpochReadFails(t *testing.T) {
+	f := newDashFixture(t, true)
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	f.svc.WithMetrics(m)
+	f.svc.cache = lifecycleEpochDownCache{f.svc.cache}
+	tid := uuid.New()
+	b, _ := json.Marshal(DashboardItem{TenderID: tid, Title: "cached", BuiltAt: f.now.Add(-30 * time.Second)})
+	f.hash[tid.String()] = b
+	f.store.EXPECT().TendersByIDs(gomock.Any(), f.id.TenantID, []uuid.UUID{tid}).
+		Return([]lifecycle.Tender{{ID: tid, Title: "from the database", State: lifecycle.StateActive}}, nil)
+	f.engine.EXPECT().MyOpenSteps(gomock.Any(), f.id).Return([]portlc.Step{}, true, nil)
+	m.EXPECT().CacheRequest(port.CacheDashboard, port.CacheError).Times(1)
+
+	page, err := f.svc.Read(context.Background(), f.id, []uuid.UUID{tid})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, "from the database", page.Items[0].Title, "an epoch that cannot be read leaves no cached item fresh (§11.1 rule 3)")
+}
+
 func TestDashboardRefreshesAheadOfExpiry(t *testing.T) {
 	f := newDashFixture(t, true)
 	ageing := uuid.New()

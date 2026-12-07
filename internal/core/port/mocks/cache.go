@@ -231,3 +231,42 @@ func (mr *MockCheckedCacheMockRecorder) HashGetChecked(ctx, key, fields any) *go
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HashGetChecked", reflect.TypeOf((*MockCheckedCache)(nil).HashGetChecked), ctx, key, fields)
 }
+
+// MockCheckedManyCache is a mock of CheckedManyCache interface.
+type MockCheckedManyCache struct {
+	ctrl     *gomock.Controller
+	recorder *MockCheckedManyCacheMockRecorder
+	isgomock struct{}
+}
+
+// MockCheckedManyCacheMockRecorder is the mock recorder for MockCheckedManyCache.
+type MockCheckedManyCacheMockRecorder struct {
+	mock *MockCheckedManyCache
+}
+
+// NewMockCheckedManyCache creates a new mock instance.
+func NewMockCheckedManyCache(ctrl *gomock.Controller) *MockCheckedManyCache {
+	mock := &MockCheckedManyCache{ctrl: ctrl}
+	mock.recorder = &MockCheckedManyCacheMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockCheckedManyCache) EXPECT() *MockCheckedManyCacheMockRecorder {
+	return m.recorder
+}
+
+// GetManyChecked mocks base method.
+func (m *MockCheckedManyCache) GetManyChecked(ctx context.Context, keys []string) (map[string][]byte, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetManyChecked", ctx, keys)
+	ret0, _ := ret[0].(map[string][]byte)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetManyChecked indicates an expected call of GetManyChecked.
+func (mr *MockCheckedManyCacheMockRecorder) GetManyChecked(ctx, keys any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetManyChecked", reflect.TypeOf((*MockCheckedManyCache)(nil).GetManyChecked), ctx, keys)
+}
