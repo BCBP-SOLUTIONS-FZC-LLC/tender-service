@@ -68,8 +68,12 @@ func (c *Client) Draft(ctx context.Context, tenantID uuid.UUID, who portauth.Cal
 			"recipients": recipients(call.Recipients),
 		}
 	}
+	notFound := errcode.LlmUnavailable
+	if call.Regenerate != nil {
+		notFound = errcode.GenerationNotFound
+	}
 	body, err := c.peer.Stream(ctx, p)
-	return body, c.generationError(err, errcode.LlmUnavailable)
+	return body, c.generationError(err, notFound)
 }
 
 func optional(s string) any {

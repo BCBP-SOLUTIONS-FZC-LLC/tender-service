@@ -16039,6 +16039,8 @@ paths:
         '403':
         - GRANT_LEVEL_INSUFFICIENT
         - TENANT_NOT_ACTIVE
+        '404':
+        - GENERATION_NOT_FOUND
         '409':
         - DELIVERABLE_NOT_GENERATABLE
         - TENDER_CLOSED
