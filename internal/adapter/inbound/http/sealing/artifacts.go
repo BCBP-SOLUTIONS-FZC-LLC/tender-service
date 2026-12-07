@@ -82,7 +82,12 @@ func (h *artifactHandlers) render(c *gin.Context) {
 	if !ok {
 		return
 	}
-	key, err := web.IdempotencyKey(c, nil)
+	body, err := web.ReadOptionalBody(c)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	key, err := web.IdempotencyKey(c, body)
 	if err != nil {
 		web.AbortWithError(c, err)
 		return

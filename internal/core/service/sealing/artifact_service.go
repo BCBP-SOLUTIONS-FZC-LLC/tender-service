@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -230,17 +231,25 @@ func (s *ArtifactService) nativeContent(ctx context.Context, a sealing.Artifact)
 	return out, nil
 }
 
-// Render renders the Deliverable's artifact again and replaces the live one (§7.4.10).
+// Render renders the Deliverable's artifact again and replaces the live one (§7.4.10). The key is claimed before the
+// render stores its object, and the object is stored outside any transaction.
 func (s *ArtifactService) Render(ctx context.Context, id identity.Identity, key *write.Key, tenderID, deliverableID uuid.UUID) (sealing.Artifact, bool, error) {
 	if res, done, err := s.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if _, loadErr := s.d.Tenders.Load(ctx, id, tenderID, access.LevelView, false); loadErr != nil {
+			return sealing.Artifact{}, false, loadErr
+		}
 		if err != nil {
 			return sealing.Artifact{}, false, err
 		}
 		got, err := s.artifact(ctx, id.TenantID, tenderID, res.ID)
 		return got, true, err
 	}
-	if _, err := s.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, false); err != nil {
+	t, err := s.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, false)
+	if err != nil {
 		return sealing.Artifact{}, false, err
+	}
+	if t.TerminalAt != nil || t.State.Closed() {
+		return sealing.Artifact{}, false, errcode.New(errcode.TenderClosed, "")
 	}
 	d, err := s.deliverable(ctx, id.TenantID, tenderID, deliverableID)
 	if err != nil {
@@ -259,31 +268,48 @@ func (s *ArtifactService) Render(ctx context.Context, id identity.Identity, key 
 	if err != nil {
 		return sealing.Artifact{}, false, err
 	}
-	rendered, err := s.d.Artifacts.Render(ctx, id.TenantID, d.ID, src)
-	if err != nil {
-		return sealing.Artifact{}, false, err
-	}
-	res, replayed, err := s.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
-		if _, err := s.d.Tenders.Lock(ctx, id.TenantID, tenderID); err != nil {
-			return idempotency.Result{}, err
-		}
-		locked, err := s.d.Handoff.LockDeliverable(ctx, id.TenantID, tenderID, deliverableID)
-		if errors.Is(err, authoring.ErrNotFound) {
-			return idempotency.Result{}, errcode.New(errcode.DeliverableNotFound, "")
-		}
-		if err != nil {
-			return idempotency.Result{}, err
-		}
-		if locked.State != authoring.DeliverableAwaitingApproval {
-			return idempotency.Result{}, errcode.New(errcode.DeliverableNotAwaitingApproval, "")
-		}
-		artifactID, err := s.d.Artifacts.Record(ctx, id.TenantID, tenderID, deliverableID, rendered,
-			evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, id.RequestID)
-		return idempotency.Result{Status: 201, Type: resultArtifact, ID: artifactID}, err
+	var rendered portauth.Rendered
+	res, replayed, err := s.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
+		Lease:   s.d.Lease,
+		Release: refusedRender,
+		Call: func(ctx context.Context, _ bool) error {
+			var err error
+			rendered, err = s.d.Artifacts.Render(ctx, id.TenantID, d.ID, src)
+			return err
+		},
+		Effect: func(ctx context.Context) (idempotency.Result, error) {
+			cur, err := s.d.Tenders.Lock(ctx, id.TenantID, tenderID)
+			if err != nil {
+				return idempotency.Result{}, err
+			}
+			if cur.TerminalAt != nil || cur.State.Closed() {
+				return idempotency.Result{}, errcode.New(errcode.TenderClosed, "")
+			}
+			locked, err := s.d.Handoff.LockDeliverable(ctx, id.TenantID, tenderID, deliverableID)
+			if errors.Is(err, authoring.ErrNotFound) {
+				return idempotency.Result{}, errcode.New(errcode.DeliverableNotFound, "")
+			}
+			if err != nil {
+				return idempotency.Result{}, err
+			}
+			if locked.State != authoring.DeliverableAwaitingApproval {
+				return idempotency.Result{}, errcode.New(errcode.DeliverableNotAwaitingApproval, "")
+			}
+			artifactID, err := s.d.Artifacts.Record(ctx, id.TenantID, tenderID, deliverableID, rendered,
+				evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, id.RequestID)
+			return idempotency.Result{Status: 201, Type: resultArtifact, ID: artifactID}, err
+		},
 	})
 	if err != nil {
 		return sealing.Artifact{}, false, err
 	}
 	got, err := s.artifact(ctx, id.TenantID, tenderID, res.ID)
 	return got, replayed, err
+}
+
+// refusedRender reports a refusal of the effect transaction, after which the key is released so a retry runs again
+// (§7.4.10).
+func refusedRender(err error) bool {
+	e, ok := errcode.As(err)
+	return ok && slices.Contains([]errcode.Code{errcode.TenderClosed, errcode.DeliverableNotFound, errcode.DeliverableNotAwaitingApproval}, e.Code)
 }

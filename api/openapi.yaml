@@ -17621,6 +17621,7 @@ paths:
         '409':
         - DELIVERABLE_NOT_AWAITING_APPROVAL
         - IDEMPOTENCY_KEY_IN_FLIGHT
+        - TENDER_CLOSED
         '415':
         - UNSUPPORTED_MEDIA_TYPE
         '422':
