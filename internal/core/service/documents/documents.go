@@ -456,7 +456,7 @@ func (s *Documents) Versions(ctx context.Context, id identity.Identity, tenderID
 	return page, nil
 }
 
-// Content opens a version's bytes (§7.2.4 step 4). A deleted version is read by a Tender Admin only.
+// Content opens a version's bytes (§7.2.4 step 4). A deleted or quarantined version is read by a Tender Admin only.
 func (s *Documents) Content(ctx context.Context, id identity.Identity, tenderID, documentID, versionID uuid.UUID) (documents.Version, io.ReadCloser, error) {
 	if _, err := s.tenders.Load(ctx, id, tenderID, access.LevelView, false); err != nil {
 		return documents.Version{}, nil, err
@@ -470,7 +470,7 @@ func (s *Documents) Content(ctx context.Context, id identity.Identity, tenderID,
 		return v, nil, err
 	case v.PurgedAt != nil:
 		return v, nil, errcode.New(errcode.DocumentPurged, "")
-	case v.DeletedAt != nil && !id.HasRole(identity.RoleTenderAdmin):
+	case (v.DeletedAt != nil || v.IngestState == documents.IngestQuarantined) && !id.HasRole(identity.RoleTenderAdmin):
 		return v, nil, errcode.New(errcode.DocumentVersionNotFound, "")
 	}
 	if !v.Encrypted() {
