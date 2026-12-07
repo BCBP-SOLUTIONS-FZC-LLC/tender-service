@@ -1483,6 +1483,7 @@ components:
         round:
           type: integer
           minimum: 1
+          maximum: 2147483647
           description: Round of the item. Defaults to the next round.
       description: Request body of `POST /api/v1/tenders/{tender_id}/clarifications`.
     ClarificationIssueRequest:
@@ -16259,6 +16260,8 @@ paths:
         required: false
         schema:
           type: integer
+          minimum: 1
+          maximum: 2147483647
         description: Round number.
       - name: package_id
         in: query

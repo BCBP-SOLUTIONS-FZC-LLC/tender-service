@@ -100,6 +100,47 @@ func TestRegisterRequestValidation(t *testing.T) {
 	}
 }
 
+func TestRegisterRound_AboveInt32_AnswersValidationFailedNamingRound(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := &registerHandlers{}
+	cases := []struct {
+		name    string
+		handler gin.HandlerFunc
+		method  string
+		target  string
+		body    string
+	}{
+		{"an item list round of 4294967297", h.items, http.MethodGet, "/?round=4294967297", ""},
+		{"an item list round of 2147483648", h.items, http.MethodGet, "/?round=2147483648", ""},
+		{"an item round of 4294967297", h.create, http.MethodPost, "/", `{"kind":"company_question","question":"Q?","round":4294967297}`},
+		{"an item round of 2147483648", h.create, http.MethodPost, "/", `{"kind":"company_question","question":"Q?","round":2147483648}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(w)
+			ctx.Request = httptest.NewRequest(tc.method, tc.target, strings.NewReader(tc.body))
+			ctx.Request.Header.Set("Idempotency-Key", "k")
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			ctx.Params = gin.Params{{Key: "tender_id", Value: uuid.NewString()}}
+
+			tc.handler(ctx)
+
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			var problem struct {
+				ErrorCode        string `json:"errorCode"`
+				ValidationErrors []struct {
+					Field string `json:"field"`
+				} `json:"validationErrors"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &problem))
+			assert.Equal(t, "VALIDATION_FAILED", problem.ErrorCode)
+			require.Len(t, problem.ValidationErrors, 1)
+			assert.Equal(t, "round", problem.ValidationErrors[0].Field)
+		})
+	}
+}
+
 func TestRegisterRouteRefusals(t *testing.T) {
 	gaps := "/tenders/{tender_id}/gaps"
 	list := "/tenders/{tender_id}/clarifications"

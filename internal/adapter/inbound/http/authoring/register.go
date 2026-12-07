@@ -1,6 +1,7 @@
 package authoring
 
 import (
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -20,6 +21,8 @@ const (
 	maxNote     = 4000
 	maxQuestion = 20000
 	maxRef      = 200
+
+	roundMessage = "is not a positive integer no greater than 2147483647"
 )
 
 var (
@@ -191,8 +194,8 @@ func (h *registerHandlers) items(c *gin.Context) {
 	}
 	if raw, given := c.GetQuery("round"); given {
 		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 {
-			bad = append(bad, &errcode.FieldError{Field: "round", Message: "is not a positive integer"})
+		if err != nil || n < 1 || n > math.MaxInt32 {
+			bad = append(bad, &errcode.FieldError{Field: "round", Message: roundMessage})
 		}
 		f.Round = &n
 	}
@@ -261,8 +264,8 @@ func (h *registerHandlers) create(c *gin.Context) {
 		}
 	}
 	var roundBad *errcode.FieldError
-	if req.Round != nil && *req.Round < 1 {
-		roundBad = &errcode.FieldError{Field: "round", Message: "is not a positive integer"}
+	if req.Round != nil && (*req.Round < 1 || *req.Round > math.MaxInt32) {
+		roundBad = &errcode.FieldError{Field: "round", Message: roundMessage}
 	}
 	if err := web.Fields(required("kind", req.Kind != nil), kindBad, web.Required("question", req.Question, maxQuestion),
 		web.Optional("reference", req.Reference, maxRef), roundBad); err != nil {

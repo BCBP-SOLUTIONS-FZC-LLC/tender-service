@@ -1,6 +1,7 @@
 package authoring
 
 import (
+	"math"
 	"net/http"
 	"slices"
 	"time"
@@ -154,8 +155,11 @@ func (h *readHandlers) versions(c *gin.Context) {
 		web.AbortWithError(c, err)
 		return
 	}
-	if before == 0 {
-		before = int(^uint32(0) >> 1)
+	if c.Query("cursor") == "" {
+		before = math.MaxInt32
+	} else if before == 0 {
+		web.AbortWithError(c, errcode.New(errcode.InvalidCursor, ""))
+		return
 	}
 	page, err := h.reads.Versions(c.Request.Context(), web.Caller(c), ids[0], ids[1], before, limit)
 	if err != nil {
