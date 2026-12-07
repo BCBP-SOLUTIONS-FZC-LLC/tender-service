@@ -16,6 +16,11 @@ type Metrics interface {
 	IdempotencyOutcome(result string)
 	InboundUnmatched(eventType string)
 	InboundUnknownType(queue, eventType string)
+	// ConsumerAfterStepFailure counts an after-commit step of an inbound event that failed and was acknowledged (§6.3.2 step 10).
+	ConsumerAfterStepFailure(eventType string)
+	// LoopStarted exports a loop's series before its first pass: a last success of 0 until a pass succeeds, and the
+	// threshold after which TenderJobStale reads the loop as stale (§13.5).
+	LoopStarted(name string, staleAfter time.Duration)
 	// ChainVerificationBroken sets the broken chains a verification run found; run is daily or full (§13.4).
 	ChainVerificationBroken(run string, broken int)
 	// CheckpointAnchor counts a tenant checkpoint's anchor by outcome, success or error (§13.4).
@@ -91,6 +96,8 @@ func (NopMetrics) EvidenceAppend(string)                   {}
 func (NopMetrics) IdempotencyOutcome(string)               {}
 func (NopMetrics) InboundUnmatched(string)                 {}
 func (NopMetrics) InboundUnknownType(string, string)       {}
+func (NopMetrics) ConsumerAfterStepFailure(string)         {}
+func (NopMetrics) LoopStarted(string, time.Duration)       {}
 func (NopMetrics) JobRun(string, JobRun)                   {}
 func (NopMetrics) PeerUnmapped(string, string)             {}
 func (NopMetrics) DecryptFailure(string)                   {}

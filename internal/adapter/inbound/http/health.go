@@ -24,7 +24,8 @@ type Dependency struct {
 
 const readyTimeout = time.Second
 
-func readyz(db Pinger, info []Dependency, shuttingDown func() bool) gin.HandlerFunc {
+// readyz answers ready while the database answers and, when schema is set, holds a schema version the image supports.
+func readyz(db, schema Pinger, info []Dependency, shuttingDown func() bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if shuttingDown != nil && shuttingDown() {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "shutting_down"})
@@ -36,8 +37,15 @@ func readyz(db Pinger, info []Dependency, shuttingDown func() bool) gin.HandlerF
 		infoResults := probeAll(ctx, info)
 		dbErr := db.Ping(ctx)
 
-		body := gin.H{"checks": gin.H{"database": status(dbErr)}, "info": infoResults}
-		if dbErr != nil {
+		checks := gin.H{"database": status(dbErr)}
+		failed := dbErr != nil
+		if schema != nil && dbErr == nil {
+			schemaErr := schema.Ping(ctx)
+			checks["schema"] = status(schemaErr)
+			failed = schemaErr != nil
+		}
+		body := gin.H{"checks": checks, "info": infoResults}
+		if failed {
 			body["status"] = "unavailable"
 			c.JSON(http.StatusServiceUnavailable, body)
 			return

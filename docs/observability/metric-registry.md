@@ -213,6 +213,7 @@ Source: LLD §13.4.
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `..._inbound_unmatched_total` | counter | `event_type` | `event_type`: the consumed types of §6.3.1 | An event that names no row (§10.6 rule 8) | yes |
 | `..._inbound_unknown_type_total` | counter | `queue`, `type` | `queue`: the eight queues of §6.3.1; `type`: the envelope type, at most 50 values per process (§13.1 label rule 4) | A type no row of §6.3.1 handles, claimed and acknowledged (§6.3.5) | yes |
+| `..._consumer_after_step_failures_total` | counter | `event_type` | `event_type`: the consumed types of §6.3.1 that have an after-commit step | An after-commit step of an inbound event failed and the message was acknowledged without a retry (§6.3.2 step 10) | yes |
 
 ### Privacy
 

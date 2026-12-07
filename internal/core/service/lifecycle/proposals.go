@@ -46,7 +46,7 @@ func (p *Proposals) RunOnce(ctx context.Context) (int, error) {
 		if err != nil {
 			failed++
 			p.log.Error("deadline proposal failed", map[string]any{
-				"job": deadlineDailyJob, "kind": kind, "tenant_id": key.TenantID.String(), "tender_id": key.TenderID.String(), "error": err.Error(),
+				"cronjob": deadlineDailyJob, "kind": kind, "tenant_id": key.TenantID.String(), "tender_id": key.TenderID.String(), "error": err.Error(),
 			})
 		}
 		if ok {

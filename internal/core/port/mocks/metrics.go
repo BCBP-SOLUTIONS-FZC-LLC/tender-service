@@ -137,6 +137,18 @@ func (mr *MockMetricsMockRecorder) CitationStoreFailure() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CitationStoreFailure", reflect.TypeOf((*MockMetrics)(nil).CitationStoreFailure))
 }
 
+// ConsumerAfterStepFailure mocks base method.
+func (m *MockMetrics) ConsumerAfterStepFailure(eventType string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ConsumerAfterStepFailure", eventType)
+}
+
+// ConsumerAfterStepFailure indicates an expected call of ConsumerAfterStepFailure.
+func (mr *MockMetricsMockRecorder) ConsumerAfterStepFailure(eventType any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ConsumerAfterStepFailure", reflect.TypeOf((*MockMetrics)(nil).ConsumerAfterStepFailure), eventType)
+}
+
 // DecryptFailure mocks base method.
 func (m *MockMetrics) DecryptFailure(reason string) {
 	m.ctrl.T.Helper()
@@ -291,6 +303,18 @@ func (m *MockMetrics) JobRun(name string, r port.JobRun) {
 func (mr *MockMetricsMockRecorder) JobRun(name, r any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "JobRun", reflect.TypeOf((*MockMetrics)(nil).JobRun), name, r)
+}
+
+// LoopStarted mocks base method.
+func (m *MockMetrics) LoopStarted(name string, staleAfter time.Duration) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "LoopStarted", name, staleAfter)
+}
+
+// LoopStarted indicates an expected call of LoopStarted.
+func (mr *MockMetricsMockRecorder) LoopStarted(name, staleAfter any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LoopStarted", reflect.TypeOf((*MockMetrics)(nil).LoopStarted), name, staleAfter)
 }
 
 // PeerUnmapped mocks base method.

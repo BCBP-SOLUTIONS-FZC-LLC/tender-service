@@ -7,6 +7,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
@@ -15,16 +19,19 @@ type Pass func(ctx context.Context) (int, error)
 // Loop runs one pass per interval, each bounded by the pass budget. Its last
 // tick feeds the worker's liveness check (§17.2).
 type Loop struct {
-	name     string
-	pass     Pass
-	interval time.Duration
-	budget   time.Duration
-	log      port.Logger
-	metrics  port.Metrics
-	held     bool
-	last     atomic.Int64
-	jitter   func() time.Duration
-	after    func(time.Duration) <-chan time.Time
+	name       string
+	pass       Pass
+	interval   time.Duration
+	budget     time.Duration
+	log        port.Logger
+	metrics    port.Metrics
+	held       bool
+	tracer     *gincommon.SpanTracer
+	grace      time.Duration
+	staleAfter time.Duration
+	last       atomic.Int64
+	jitter     func() time.Duration
+	after      func(time.Duration) <-chan time.Time
 }
 
 // maxJitter spreads the replicas' claims so they do not run in step (§15.4 rule 4).
@@ -34,7 +41,7 @@ func defaultJitter() time.Duration { return rand.N(maxJitter) }
 
 func NewLoop(name string, pass Pass, interval, budget time.Duration, log port.Logger) *Loop {
 	l := &Loop{name: name, pass: pass, interval: interval, budget: budget, log: log, metrics: port.NopMetrics{},
-		jitter: defaultJitter, after: time.After}
+		jitter: defaultJitter, after: time.After, tracer: gincommon.NewSpanTracer("tender-service/loop")}
 	l.last.Store(time.Now().UnixNano())
 	return l
 }
@@ -51,12 +58,31 @@ func (l *Loop) WithHold(held bool) *Loop {
 	return l
 }
 
+// WithStaleAfter sets the success age after which the loop reads as stale (§15.2).
+func (l *Loop) WithStaleAfter(d time.Duration) *Loop {
+	l.staleAfter = d
+	return l
+}
+
+// WithGrace lets a pass in hand run for the grace after the loop's context ends, instead of cancelling it at once
+// (§15.4 rule 8). A loop with no grace cancels the pass with its context.
+func (l *Loop) WithGrace(d time.Duration) *Loop {
+	l.grace = d
+	return l
+}
+
 func (l *Loop) Name() string { return l.name }
 
 func (l *Loop) LastTick() time.Time { return time.Unix(0, l.last.Load()) }
 
 func (l *Loop) Run(ctx context.Context) error {
+	l.metrics.LoopStarted(l.name, l.staleAfter)
 	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		default:
+		}
 		l.once(ctx)
 		select {
 		case <-ctx.Done():
@@ -73,26 +99,41 @@ func (l *Loop) once(ctx context.Context) {
 		l.last.Store(time.Now().UnixNano())
 		return
 	}
-	pctx, cancel := context.WithTimeout(ctx, l.budget)
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), l.budget)
 	defer cancel()
+	var grace atomic.Pointer[time.Timer]
+	stopWatch := context.AfterFunc(ctx, func() { grace.Store(time.AfterFunc(l.grace, cancel)) })
+	defer func() {
+		if !stopWatch() {
+			if t := grace.Load(); t != nil {
+				t.Stop()
+			}
+		}
+	}()
+	pctx = identity.WithRun(pctx, uuid.NewString())
+	pctx, endSpan := l.tracer.StartSpan(pctx, "loop "+l.name)
+	defer endSpan()
 	pctx = port.WithTick(pctx, l.tick)
+	var more atomic.Bool
+	pctx = port.WithBacklog(pctx, func() { more.Store(true) })
 	start := time.Now()
 	n, err := l.pass(pctx)
 	now := time.Now()
 	l.last.Store(now.UnixNano())
-	outcome, backlog := port.JobSuccess, pctx.Err() != nil && ctx.Err() == nil
+	budgetEnded := pctx.Err() != nil && ctx.Err() == nil
+	outcome, backlog := port.JobSuccess, budgetEnded || more.Load()
 	if err != nil {
 		outcome = port.JobError
 	}
 	l.metrics.JobRun(l.name, port.JobRun{
 		Outcome: outcome, Items: map[string]int{"done": n}, Duration: now.Sub(start),
-		Succeeded: err == nil && !backlog, At: now, Backlog: backlog,
+		Succeeded: err == nil && !budgetEnded, At: now, Backlog: backlog,
 	})
 	if err != nil && ctx.Err() == nil {
-		l.log.Error("loop pass failed", map[string]any{"job": l.name, "error": err.Error()})
+		l.log.Error("loop pass failed", map[string]any{"workload": l.name, "error": err.Error()})
 		return
 	}
 	if n > 0 {
-		l.log.Debug("loop pass", map[string]any{"job": l.name, "items": n})
+		l.log.Debug("loop pass", map[string]any{"workload": l.name, "items": n})
 	}
 }

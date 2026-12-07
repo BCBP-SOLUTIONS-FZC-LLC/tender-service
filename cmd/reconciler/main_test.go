@@ -21,12 +21,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
@@ -420,4 +422,56 @@ func TestHelmValuesHaveOneCronJobPerJob(t *testing.T) {
 		assert.Contains(t, jobs, name, "cronjobs entry %s names no job", name)
 	}
 	assert.Empty(t, values.CronJobs[restoreJob].Schedule, "the restore job is a one-off Job, not a CronJob")
+}
+
+func TestHelmPeerEgressCoversTheArchiveExpansionProfileRead(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "helm", "tender-service", "values.yaml"))
+	require.NoError(t, err)
+	var values struct {
+		Mesh struct {
+			Peers []struct {
+				Name      string   `yaml:"name"`
+				Workloads []string `yaml:"workloads"`
+			} `yaml:"peers"`
+		} `yaml:"mesh"`
+	}
+	require.NoError(t, yaml.Unmarshal(raw, &values))
+
+	for _, peer := range values.Mesh.Peers {
+		if peer.Name == "domain-profile" {
+			assert.Contains(t, peer.Workloads, "archive_expansion", "the archive job reads the latest Domain Profile (§17.11)")
+			return
+		}
+	}
+	t.Fatal("no domain-profile peer")
+}
+
+func TestJobRunStartsARootSpanWithARunId(t *testing.T) {
+	orig := jobs["deadline"]
+	t.Cleanup(func() { jobs["deadline"] = orig })
+	var runID, traceID string
+	jobs["deadline"] = Job{Phase: 1, Run: func(ctx context.Context, _ *config.Config, _ port.Metrics, _ port.Logger) (int, error) {
+		runID, traceID = identity.RunID(ctx), gincommon.SpanTraceID(ctx)
+		return 0, nil
+	}}
+
+	require.Equal(t, exitOK, run([]string{"--job", "deadline"}, env(), &bytes.Buffer{}))
+	assert.NotEmpty(t, runID, "the run has an id (§13.6 rule 5)")
+	assert.NotEmpty(t, traceID, "the run is inside a root span")
+}
+
+type fieldsLog struct {
+	port.Logger
+	got map[string]any
+}
+
+func (l *fieldsLog) Info(_ string, f map[string]any) { l.got = f }
+
+func TestRunLoggerAddsTheRunIdToEveryLine(t *testing.T) {
+	inner := &fieldsLog{}
+	in := map[string]any{"cronjob": "deadline"}
+	runLogger{Logger: inner, runID: "run-3"}.Info("deadline finished", in)
+
+	assert.Equal(t, map[string]any{"cronjob": "deadline", "request_id": "run-3", "correlation_id": "run-3"}, inner.got)
+	assert.Equal(t, map[string]any{"cronjob": "deadline"}, in, "the caller's fields are not changed")
 }

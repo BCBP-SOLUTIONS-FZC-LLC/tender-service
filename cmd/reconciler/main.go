@@ -9,15 +9,18 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"sort"
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
+	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/boot"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
@@ -98,28 +101,50 @@ func run(args []string, src config.Source, stderr io.Writer) int {
 		return exitFailed
 	}
 	if cfg.Process.RestoreHold && *name != restoreJob {
-		log.Info("job skipped under the restore hold", map[string]any{"job": *name})
+		log.Info("job skipped under the restore hold", map[string]any{"cronjob": *name})
 		return exitOK
 	}
 	if job.Run == nil {
-		log.Error("job failed", map[string]any{"job": *name, "error": ErrNotBuilt.Error()})
+		log.Error("job failed", map[string]any{"cronjob": *name, "error": ErrNotBuilt.Error()})
 		return exitFailed
 	}
 	m, flush, err := boot.Telemetry(cfg, log, metrics.LabelCronJob)
 	if err != nil {
-		log.Error("job failed", map[string]any{"job": *name, "error": err.Error()})
+		log.Error("job failed", map[string]any{"cronjob": *name, "error": err.Error()})
 		return exitFailed
 	}
 	defer flush()
+	runID := uuid.NewString()
+	log = runLogger{Logger: log, runID: runID}
+	ctx, endSpan := gincommon.NewSpanTracer("tender-service/job").StartSpan(identity.WithRun(context.Background(), runID), "job "+*name)
+	defer endSpan()
 	start := time.Now()
-	n, err := job.Run(context.Background(), cfg, m, log)
+	n, err := job.Run(ctx, cfg, m, log)
 	report(cfg, m, log, *name, start, n, err)
 	if err != nil {
-		log.Error("job failed", map[string]any{"job": *name, "error": err.Error()})
+		log.Error("job failed", map[string]any{"cronjob": *name, "error": err.Error()})
 		return exitFailed
 	}
 	return exitOK
 }
+
+// runLogger adds the run id as the request and correlation id of every line of a job run (§13.2).
+type runLogger struct {
+	port.Logger
+	runID string
+}
+
+func (l runLogger) with(f map[string]any) map[string]any {
+	out := make(map[string]any, len(f)+2)
+	maps.Copy(out, f)
+	out["request_id"], out["correlation_id"] = l.runID, l.runID
+	return out
+}
+
+func (l runLogger) Debug(msg string, f map[string]any) { l.Logger.Debug(msg, l.with(f)) }
+func (l runLogger) Info(msg string, f map[string]any)  { l.Logger.Info(msg, l.with(f)) }
+func (l runLogger) Warn(msg string, f map[string]any)  { l.Logger.Warn(msg, l.with(f)) }
+func (l runLogger) Error(msg string, f map[string]any) { l.Logger.Error(msg, l.with(f)) }
 
 // report records the run and pushes it to the Pushgateway; with no Pushgateway the push is skipped (§15.5).
 func report(cfg *config.Config, m *metrics.Metrics, log port.Logger, name string, start time.Time, n int, err error) {
@@ -141,6 +166,6 @@ func report(cfg *config.Config, m *metrics.Metrics, log port.Logger, name string
 		return metrics.Push(context.Background(), cfg.Process.PushgatewayURL, name, gincommon.MetricsGatherer())
 	}
 	if perr := push(); perr != nil {
-		log.Warn("metrics push failed", map[string]any{"job": name, "error": perr.Error()})
+		log.Warn("metrics push failed", map[string]any{"cronjob": name, "error": perr.Error()})
 	}
 }

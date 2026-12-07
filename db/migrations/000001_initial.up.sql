@@ -2598,7 +2598,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 $$;
 
 -- Decision step job (every minute), section 7.3.29 step 13: answered participation questions whose step
--- completion is not confirmed, older than 30 seconds.
+-- completion is not confirmed, older than 30 seconds, with no terminal-failure record.
 CREATE FUNCTION claim_participation_steps(p_limit int, p_lease interval)
 RETURNS TABLE (tenant_id uuid, question_id uuid)
 LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
@@ -2607,6 +2607,9 @@ LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
     SELECT x.id FROM participation_question x
     WHERE x.state <> 'open' AND x.step_completed_at IS NULL AND x.answered_at < now() - interval '30 seconds'
       AND (x.step_lease_until IS NULL OR x.step_lease_until <= now())
+      AND NOT EXISTS (SELECT 1 FROM terminal_failure f
+                      WHERE f.tenant_id = x.tenant_id AND f.subject_id = x.id
+                        AND f.operation = 'participation_step_completion')
     ORDER BY x.answered_at
     LIMIT p_limit
     FOR UPDATE SKIP LOCKED)
@@ -2966,3 +2969,10 @@ CREATE FUNCTION evidence_default_partition_rows() RETURNS bigint LANGUAGE sql ST
 SET search_path = public, pg_temp AS $$ SELECT count(*) FROM evidence_log_default $$;
 REVOKE EXECUTE ON FUNCTION evidence_default_partition_rows() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION evidence_default_partition_rows() TO tender_loop;
+
+-- The readiness check reads the applied schema version (LLD section 17.2 rule 6). The tracking table of the
+-- migration runner belongs to the schema owner, so the owner's definer function reads it for the service roles.
+CREATE FUNCTION schema_version() RETURNS TABLE (version bigint, dirty boolean) LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = public, pg_temp AS $$ SELECT version, dirty FROM pgcommon_migrations $$;
+REVOKE EXECUTE ON FUNCTION schema_version() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION schema_version() TO tender_app, tender_loop;

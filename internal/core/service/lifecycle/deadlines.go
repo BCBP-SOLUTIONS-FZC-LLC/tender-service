@@ -74,7 +74,7 @@ func (d *Deadlines) RunOnce(ctx context.Context) (int, error) {
 			if err != nil {
 				failed++
 				d.log.Error("deadline warning failed", map[string]any{
-					"job": deadlineJob, "tenant_id": page[i].TenantID.String(), "tender_id": page[i].TenderID.String(), "error": err.Error(),
+					"cronjob": deadlineJob, "tenant_id": page[i].TenantID.String(), "tender_id": page[i].TenderID.String(), "error": err.Error(),
 				})
 			}
 			i = j

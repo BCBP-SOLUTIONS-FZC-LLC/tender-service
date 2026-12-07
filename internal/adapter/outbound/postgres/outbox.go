@@ -7,6 +7,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/events"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-events/v2/pkg/outbox"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
@@ -50,15 +51,22 @@ func envelope(ctx context.Context, ev port.Event) (events.Envelope[json.RawMessa
 		return events.Envelope[json.RawMessage]{}, fmt.Errorf("encode %s: %w", ev.Type, err)
 	}
 	opts := []events.EnvelopeOpt{events.WithTenantID(ev.TenantID.String()), events.WithSchemaVersion(schemaVersion)}
-	if trace := events.TraceIDFromContext(ctx); trace != "" {
+	trace := events.TraceIDFromContext(ctx)
+	if trace == "" {
+		trace = gincommon.SpanTraceID(ctx)
+	}
+	if trace != "" {
 		opts = append(opts, events.WithTraceID(trace))
 	}
 	if ev.Subject != "" {
 		opts = append(opts, events.WithSubject(ev.Subject))
 	}
 	id, _ := identity.From(ctx)
-	if id.CorrelationID != "" {
+	switch {
+	case id.CorrelationID != "":
 		opts = append(opts, events.WithCorrelationID(id.CorrelationID))
+	case identity.RunID(ctx) != "":
+		opts = append(opts, events.WithCorrelationID(identity.RunID(ctx)))
 	}
 	switch {
 	case ev.Job != "":

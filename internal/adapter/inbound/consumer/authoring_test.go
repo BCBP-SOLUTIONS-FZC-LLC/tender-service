@@ -86,10 +86,20 @@ func TestSupersededTaskRefusesWhatItCannotRead(t *testing.T) {
 
 func TestGenerationHandlersCoverEverySubscribedType(t *testing.T) {
 	handlers := AuthoringGenerationHandlers(svcauth.New(svcauth.Deps{}))
-	assert.Len(t, handlers, 6)
+	assert.Len(t, handlers, 9)
 	for _, eventType := range []string{svcauth.GenerationProgressed, svcauth.OutlineReady, svcauth.SectionCompleted,
 		svcauth.GenerationCompleted, svcauth.GenerationFailed, svcauth.GenerationCancelled} {
 		require.Len(t, handlers[eventType], 1, eventType)
+	}
+}
+
+func TestGenerationTypesTheModuleSkipsAreAcknowledgedNotUnknown(t *testing.T) {
+	handlers := AuthoringGenerationHandlers(svcauth.New(svcauth.Deps{}))
+	for _, eventType := range []string{"GenerationStarted", "GenerationGapReported", "ArtefactRegenerated"} {
+		require.Len(t, handlers[eventType], 1, eventType)
+		keys, err := handlers[eventType][0].Apply(context.Background(), testEvent(eventType, uuid.New(), `{}`), nil)
+		require.NoError(t, err, eventType)
+		assert.Empty(t, keys, eventType)
 	}
 }
 

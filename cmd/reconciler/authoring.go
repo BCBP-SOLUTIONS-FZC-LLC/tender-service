@@ -33,9 +33,7 @@ const (
 
 // authoringAlignment aligns the Deliverables whose instance's live step is earlier than their state (§7.3.26 item 7).
 func authoringAlignment(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
-	pool, err := postgres.Open(ctx, postgres.PoolSpec{
-		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
-	}, cfg.Database, log)
+	pool, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return 0, err
 	}
@@ -51,16 +49,14 @@ func authoringAlignment(ctx context.Context, cfg *config.Config, m port.Metrics,
 		batch = alignmentBatch
 	}
 	n, err := svc.AlignmentPass(ctx, batch, alignmentLease)
-	log.Info("authoring alignment finished", map[string]any{"job": "authoring_alignment", "aligned": n})
+	log.Info("authoring alignment finished", map[string]any{"cronjob": "authoring_alignment", "aligned": n})
 	return n, err
 }
 
 // authoringRuns repeats unanswered run starts, reads quiet runs, releases ready outlines automatically and cancels
 // the runs of closed Tenders and abandoned Deliverables (§7.3.26 items 3 to 6).
 func authoringRuns(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
-	pool, err := postgres.Open(ctx, postgres.PoolSpec{
-		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
-	}, cfg.Database, log)
+	pool, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return 0, err
 	}
@@ -85,16 +81,14 @@ func authoringRuns(ctx context.Context, cfg *config.Config, m port.Metrics, log 
 		Batch: batch, Lease: runsLease, Interval: runsInterval, StartWindow: cfg.Rules.AutomationStartWindow,
 		QuietBound: cfg.Rules.AutomationQuietBound, OnQuiet: m.AutomationRunsQuiet,
 	})
-	log.Info("authoring runs finished", map[string]any{"job": "authoring_runs", "changed": n})
+	log.Info("authoring runs finished", map[string]any{"cronjob": "authoring_runs", "changed": n})
 	return n, err
 }
 
 // decisionStep repeats the participation task completions whose answer committed but whose completion was not
 // confirmed (§7.3.29 step 13) and the step completions of sealed decisions (§7.4.9 step 8).
 func decisionStep(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
-	pool, err := postgres.Open(ctx, postgres.PoolSpec{
-		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
-	}, cfg.Database, log)
+	pool, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return 0, err
 	}
@@ -104,6 +98,7 @@ func decisionStep(ctx context.Context, cfg *config.Config, m port.Metrics, log p
 	svc := svcauth.New(svcauth.Deps{
 		Tx: postgres.NewTransactor(pool), Store: store, Reads: store, Tenders: svclc.NewLockGate(lcStore), Engine: client, Steps: client,
 		Evidence: evidence, Outbox: postgres.NewOutbox(),
+		Failures: svclc.NewRecorder(lcStore, evidence, "decision_step"), Log: log,
 	})
 	decisions := svcseal.NewDecisions(svcseal.DecisionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: svclc.NewLockGate(lcStore), Engine: client, Steps: client,
@@ -113,9 +108,9 @@ func decisionStep(ctx context.Context, cfg *config.Config, m port.Metrics, log p
 	if batch <= 0 {
 		batch = alignmentBatch
 	}
-	questions, qerr := svc.ParticipationStepsPass(ctx, batch, runsLease)
+	questions, qerr := svc.ParticipationStepsPass(ctx, batch, stepsLease)
 	completed, derr := decisions.StepsPass(ctx, batch, stepsLease)
-	log.Info("decision step finished", map[string]any{"job": "decision_step", "completed": questions, "decisions": completed})
+	log.Info("decision step finished", map[string]any{"cronjob": "decision_step", "completed": questions, "decisions": completed})
 	return questions + completed, errors.Join(qerr, derr)
 }
 
@@ -138,9 +133,7 @@ func projectionRebuild(ctx context.Context, cfg *config.Config, _ port.Metrics, 
 // projection re-creates the content version and review outcome rows their entries name, or with repair false only
 // compares them, and logs what it found (§7.3.26 items 1, 2 and 9).
 func projection(ctx context.Context, cfg *config.Config, log port.Logger, job string, since *time.Time, repair bool) (int, error) {
-	pool, err := postgres.Open(ctx, postgres.PoolSpec{
-		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
-	}, cfg.Database, log)
+	pool, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return 0, err
 	}
@@ -157,7 +150,7 @@ func projection(ctx context.Context, cfg *config.Config, log port.Logger, job st
 	}
 	r, err := svc.ProjectionPass(ctx, since, batch, repair)
 	fields := map[string]any{
-		"job": job, "chains": r.Chains, "inserted": r.Inserted, "absent": r.Absent, "differing": r.Differing,
+		"cronjob": job, "chains": r.Chains, "inserted": r.Inserted, "absent": r.Absent, "differing": r.Differing,
 		"missing_objects": r.MissingObjects, "failed": r.Failed,
 	}
 	if r.Absent+r.Differing+r.MissingObjects+r.Failed > 0 {

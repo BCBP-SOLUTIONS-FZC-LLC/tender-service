@@ -41,7 +41,10 @@ type Deps struct {
 	Steps    portlc.StepActions
 	Catalog  portlc.WorkflowCatalog
 	Failures portlc.FailureRecorder
-	Grants   port.Grants
+	// Log receives the failed attempts of the decision step job and the error lines of store failures; nil logs
+	// nothing.
+	Log    port.Logger
+	Grants port.Grants
 	// Artifacts is the sealing module's render and void (§7.4.10).
 	Artifacts portauth.Artifacts
 	// Keys records a supplied key information field (§7.3.20 step 6).
@@ -68,8 +71,6 @@ type Deps struct {
 	FileMaxBytes int64
 	// Metrics counts the failures the module cannot answer; nil records nothing.
 	Metrics port.Metrics
-	// Log writes the error lines of those failures; nil writes none.
-	Log port.Logger
 }
 
 // Authoring holds the module's write use cases (§7.3).

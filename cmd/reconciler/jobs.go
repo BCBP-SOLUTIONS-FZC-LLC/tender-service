@@ -33,9 +33,7 @@ const (
 )
 
 func documentPurge(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
-	pool, err := postgres.Open(ctx, postgres.PoolSpec{
-		Name: "purge", URLFile: cfg.Database.PurgeURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RolePurge,
-	}, cfg.Database, log)
+	pool, err := postgres.Open(ctx, purgeSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return 0, err
 	}
@@ -50,14 +48,12 @@ func documentPurge(ctx context.Context, cfg *config.Config, m port.Metrics, log 
 	}
 	n, err := svcdoc.NewPurge(postgres.NewTransactor(pool), pgdoc.NewStore(pool), objects, pgevidence.NewLog().WithMetrics(m),
 		postgres.NewOutbox(), log, batch).RunOnce(ctx)
-	log.Info("document purge finished", map[string]any{"job": "document_purge", "purged": n})
+	log.Info("document purge finished", map[string]any{"cronjob": "document_purge", "purged": n})
 	return n, err
 }
 
 func archiveExpansion(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
-	pool, err := postgres.Open(ctx, postgres.PoolSpec{
-		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
-	}, cfg.Database, log)
+	pool, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return 0, err
 	}
@@ -88,7 +84,7 @@ func archiveExpansion(ctx context.Context, cfg *config.Config, m port.Metrics, l
 			MaxTries: int(cfg.Rules.EngineRetryMaxAttempts),
 		},
 	}, tx, store, docs, svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), "archive_expansion"), log).WithMetrics(m).RunOnce(ctx)
-	log.Info("archive expansion finished", map[string]any{"job": "archive_expansion", "archives": n})
+	log.Info("archive expansion finished", map[string]any{"cronjob": "archive_expansion", "archives": n})
 	return n, err
 }
 
@@ -98,9 +94,7 @@ const pruneBatch = 10000
 // pruning removes expired idempotency keys, old integrity checks, expired generation citations, published
 // outbox rows and old inbox claims under the retention purge role (§15.2).
 func pruning(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
-	pool, err := postgres.Open(ctx, postgres.PoolSpec{
-		Name: "purge", URLFile: cfg.Database.PurgeURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RolePurge,
-	}, cfg.Database, log)
+	pool, err := postgres.Open(ctx, purgeSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return 0, err
 	}
@@ -129,7 +123,7 @@ func pruning(ctx context.Context, cfg *config.Config, m port.Metrics, log port.L
 			return inbox.Prune(ctx, cfg.Events.InboxRetention, limit)
 		}},
 	).RunOnce(ctx)
-	log.Info("pruning finished", map[string]any{"job": "pruning", "rows": n})
+	log.Info("pruning finished", map[string]any{"cronjob": "pruning", "rows": n})
 	return n, err
 }
 

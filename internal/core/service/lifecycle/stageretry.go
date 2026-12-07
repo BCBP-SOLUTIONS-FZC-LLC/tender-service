@@ -80,10 +80,11 @@ func (r *StageRetry) RunOnce(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	port.FullBatch(ctx, len(refs), r.cfg.Batch)
 	for _, ref := range refs {
 		if _, err := r.process(ctx, ref); err != nil {
 			r.log.Error("stage engine call failed", map[string]any{
-				"job": stageRetryJob, "tenant_id": ref.TenantID.String(), "stage_id": ref.StageID.String(), "error": err.Error(),
+				"workload": stageRetryJob, "tenant_id": ref.TenantID.String(), "stage_id": ref.StageID.String(), "error": err.Error(),
 			})
 		}
 		port.Tick(ctx)

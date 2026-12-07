@@ -131,6 +131,9 @@ func AuthoringGenerationHandlers(s *svcauth.Authoring) map[string][]Handler {
 	} {
 		out[t] = []Handler{h}
 	}
+	for _, t := range []string{"GenerationStarted", "GenerationGapReported", "ArtefactRegenerated"} {
+		out[t] = []Handler{Acknowledge()}
+	}
 	return out
 }
 

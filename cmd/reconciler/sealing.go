@@ -37,9 +37,7 @@ const (
 
 // sealingLoopPool opens the loop-role pool of the sealing jobs, with the tenant set per item.
 func sealingLoopPool(ctx context.Context, cfg *config.Config, log port.Logger) (*pgcommon.Pool, error) {
-	return postgres.Open(ctx, postgres.PoolSpec{
-		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
-	}, cfg.Database, log)
+	return postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 }
 
 func sealingBatch(cfg *config.Config, def int) int {
@@ -69,7 +67,7 @@ func riskReconciler(ctx context.Context, cfg *config.Config, m port.Metrics, log
 		Evidence: evidence, Outbox: postgres.NewOutbox(),
 	})
 	n, err := risk.RiskPass(ctx, sealingBatch(cfg, riskBatch), riskLease)
-	log.Info("risk reconciler finished", map[string]any{"job": "risk_reconciler", "computed": n})
+	log.Info("risk reconciler finished", map[string]any{"cronjob": "risk_reconciler", "computed": n})
 	return n, err
 }
 
@@ -97,7 +95,7 @@ func durabilityReconciler(ctx context.Context, cfg *config.Config, m port.Metric
 		Store: pgseal.NewStore(pool), Sealed: sealed, Listing: sealed, Metrics: m, Log: log,
 	}).Run(ctx, shard)
 	log.Info("durability reconciler finished", map[string]any{
-		"job": "durability_reconciler", "shard": shard, "artifacts": res.Artifacts, "rehashed": res.Rehashed,
+		"cronjob": "durability_reconciler", "shard": shard, "artifacts": res.Artifacts, "rehashed": res.Rehashed,
 		"mismatches": res.Mismatches, "orphans": res.Orphans,
 	})
 	return res.Artifacts, err
@@ -147,7 +145,7 @@ func approvalReconciler(ctx context.Context, cfg *config.Config, m port.Metrics,
 	res, err := write.NewSweep(pgidem.NewClaims(pool)).Repair(artifacts, svcseal.ResultArtifactApproval).
 		Repair(roles, svcdoc.ResultQuarantineRetry).Repair(grants, svclc.ResultAccessGrant, svclc.ResultAccessRevoke).Run(ctx, sealingBatch(cfg, approvalBatch), approvalLease)
 	log.Info("approval reconciler finished", map[string]any{
-		"job": "approval_reconciler", "repaired": res.Repaired, "released": res.Released, "left": res.Left, "unhandled": res.Unhandled,
+		"cronjob": "approval_reconciler", "repaired": res.Repaired, "released": res.Released, "left": res.Left, "unhandled": res.Unhandled,
 	})
 	return res.Repaired + res.Released, err
 }

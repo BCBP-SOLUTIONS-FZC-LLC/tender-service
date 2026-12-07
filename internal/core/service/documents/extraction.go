@@ -145,10 +145,11 @@ func (x *Extractions) RunOnce(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	port.FullBatch(ctx, len(claims), x.cfg.Batch)
 	for _, c := range claims {
 		if err := x.process(ctx, c); err != nil {
 			x.log.Error("extraction call failed", map[string]any{
-				"job": extractionJob, "tenant_id": c.TenantID.String(), "tender_id": c.TenderID.String(), "error": err.Error(),
+				"workload": extractionJob, "tenant_id": c.TenantID.String(), "tender_id": c.TenderID.String(), "error": err.Error(),
 			})
 		}
 		port.Tick(ctx)
@@ -201,7 +202,7 @@ func (x *Extractions) process(ctx context.Context, c portlc.ExtractionClaim) err
 	if refusal.Code == errcode.TenderClosed || refusal.Code == errcode.TenantNotActive {
 		x.metrics.ExtractionCall("skipped")
 		x.log.Warn("extraction call refused", map[string]any{
-			"job": extractionJob, "tenant_id": c.TenantID.String(), "tender_id": c.TenderID.String(), "error": err.Error(),
+			"workload": extractionJob, "tenant_id": c.TenantID.String(), "tender_id": c.TenderID.String(), "error": err.Error(),
 		})
 		return x.inTenant(ctx, c, func(ctx context.Context) error { return x.requests.Clear(ctx, c.TenantID, c.TenderID) })
 	}

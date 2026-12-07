@@ -1,11 +1,14 @@
 package http
 
 import (
+	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -34,4 +37,40 @@ func TestReadyzHead_NotReady_Returns503WithNoBody(t *testing.T) {
 			assert.Empty(t, body, "a HEAD response carries no body")
 		})
 	}
+}
+
+func TestReadyzHoldsBackAPodOnAnUnsupportedSchema(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		schema Pinger
+		code   int
+		checks map[string]any
+	}{
+		{name: "supported schema", schema: okPing(), code: http.StatusOK, checks: map[string]any{"database": "ok", "schema": "ok"}},
+		{name: "unsupported schema", schema: downPing(), code: http.StatusServiceUnavailable, checks: map[string]any{"database": "ok", "schema": "unavailable"}},
+		{name: "no schema check", schema: nil, code: http.StatusOK, checks: map[string]any{"database": "ok"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := gin.New()
+			r.GET("/readyz", readyz(okPing(), tc.schema, nil, nil))
+			w := serve(r, http.MethodGet, "/readyz")
+			assert.Equal(t, tc.code, w.Code)
+			var body struct {
+				Checks map[string]any `json:"checks"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			assert.Equal(t, tc.checks, body.Checks)
+		})
+	}
+}
+
+func TestReadyzSkipsTheSchemaCheckWhenTheDatabaseIsDown(t *testing.T) {
+	t.Parallel()
+	r := gin.New()
+	r.GET("/readyz", readyz(downPing(), PingFunc(func(context.Context) error { t.Error("the schema was read"); return nil }), nil, nil))
+	w := serve(r, http.MethodGet, "/readyz")
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 }

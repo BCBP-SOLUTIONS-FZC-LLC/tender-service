@@ -35,6 +35,7 @@ const (
 	OpStepCompletionUnapplied = "step_completion_unapplied"
 	OpStepDeferralUnapplied   = "step_deferral_unapplied"
 	OpForceBackUnaligned      = "force_back_unaligned"
+	OpParticipationStep       = "participation_step_completion"
 
 	StepNone      = "none"
 	StepCompleted = "completed"

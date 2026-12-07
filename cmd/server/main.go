@@ -9,6 +9,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/boot"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/db/migrations"
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
@@ -71,6 +72,7 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		DeployedPhase:   config.DeployedPhase,
 		RequestDeadline: cfg.Process.RequestDeadline,
 		DB:              pool,
+		Schema:          postgres.NewSchemaGate(pool, postgres.SchemaRange(migrations.Supported()), log),
 		ShuttingDown:    proc.Draining,
 		Info:            []httpadapter.Dependency{{Name: "cache", Ping: httpadapter.PingFunc(cache.Ping)}},
 		Routes:          table,

@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestParseDepartments(t *testing.T) {
@@ -93,4 +94,19 @@ func TestContextRoundTrip(t *testing.T) {
 	assert.True(t, got.ReadOnly())
 	assert.Equal(t, []string{"a", "b"}, ParseList(" a, ,b "))
 	assert.Equal(t, LevelNone, id.LevelIn(uuid.New()))
+}
+
+func TestRunIdBecomesTheRequestAndCorrelationIdOfAnIdentity(t *testing.T) {
+	ctx := WithRun(context.Background(), "run-1")
+	assert.Equal(t, "run-1", RunID(ctx))
+	assert.Empty(t, RunID(context.Background()))
+
+	got, ok := From(With(ctx, Identity{UserID: uuid.New(), RequestID: "decision_step"}))
+	require.True(t, ok)
+	assert.Equal(t, "run-1", got.RequestID, "a job item's identity carries the run id")
+	assert.Equal(t, "run-1", got.CorrelationID)
+
+	got, _ = From(With(context.Background(), Identity{RequestID: "req-1", CorrelationID: "cor-1"}))
+	assert.Equal(t, "req-1", got.RequestID, "a request outside a run keeps its own ids")
+	assert.Equal(t, "cor-1", got.CorrelationID)
 }

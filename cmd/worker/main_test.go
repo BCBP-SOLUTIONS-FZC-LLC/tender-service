@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
@@ -99,3 +100,25 @@ func (nopLog) Debug(string, map[string]any) {}
 func (nopLog) Info(string, map[string]any)  {}
 func (nopLog) Warn(string, map[string]any)  {}
 func (nopLog) Error(string, map[string]any) {}
+
+func TestHelmPeerEgressCoversTheWorkersGrantReads(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "helm", "tender-service", "values.yaml"))
+	require.NoError(t, err)
+	var values struct {
+		Mesh struct {
+			Peers []struct {
+				Name      string   `yaml:"name"`
+				Workloads []string `yaml:"workloads"`
+			} `yaml:"peers"`
+		} `yaml:"mesh"`
+	}
+	require.NoError(t, yaml.Unmarshal(raw, &values))
+
+	for _, peer := range values.Mesh.Peers {
+		if peer.Name == "tender-acl" {
+			assert.Contains(t, peer.Workloads, "worker", "the worker reads the Tender ACL grant after the commit (§6.2.1.30)")
+			return
+		}
+	}
+	t.Fatal("no tender-acl peer")
+}
