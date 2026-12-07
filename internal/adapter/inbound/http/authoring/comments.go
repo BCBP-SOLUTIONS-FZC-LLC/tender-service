@@ -1,6 +1,7 @@
 package authoring
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -163,6 +164,10 @@ func comments(field string, in []commentJSON, bad *[]*errcode.FieldError) []svca
 		}
 		if fe := web.Optional(field+"quoted_passage", c.Quote, 2000); fe != nil {
 			*bad = append(*bad, fe)
+		}
+		if pos := bytes.TrimSpace(c.Position); len(pos) > 0 && !bytes.Equal(pos, []byte("null")) && pos[0] != '{' {
+			*bad = append(*bad, &errcode.FieldError{Field: field + "passage_position", Message: "is a JSON object"})
+			continue
 		}
 		out = append(out, svcauth.CommentInput{Body: *c.Body, Quote: c.Quote, Position: c.Position})
 	}

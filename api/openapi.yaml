@@ -1854,6 +1854,7 @@ components:
           description: Text of the comment.
         quoted_passage:
           type: string
+          minLength: 1
           maxLength: 2000
           description: The passage of the content version the comment attaches to. Omit it for a comment
             on the Section as a whole.
