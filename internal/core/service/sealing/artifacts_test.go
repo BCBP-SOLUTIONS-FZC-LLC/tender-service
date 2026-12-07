@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -127,4 +128,38 @@ func TestRecordAndVoidReturnTheStoreFailure(t *testing.T) {
 	voided, err := r.svc.Void(context.Background(), r.tenant, tender, deliverable, "rendered_again", actor, "trace")
 	assert.ErrorIs(t, err, down)
 	assert.False(t, voided, "a void whose entry was not written reports nothing voided")
+}
+
+func TestLive_ListedDeliverables_AnswersTheRenderedArtifactOfEachByDeliverableId(t *testing.T) {
+	t.Parallel()
+	r := newArtifactRig(t)
+	withArtifact, without := uuid.New(), uuid.New()
+	rendered := sealing.Artifact{ID: uuid.New(), DeliverableID: withArtifact, State: sealing.ArtifactRendered, RenderedHash: "abc",
+		CreatedAt: time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)}
+	r.store.EXPECT().RenderedOf(gomock.Any(), r.tenant, []uuid.UUID{withArtifact, without}).Return([]sealing.Artifact{rendered}, nil)
+
+	got, err := r.svc.Live(context.Background(), r.tenant, []uuid.UUID{withArtifact, without})
+
+	require.NoError(t, err)
+	assert.Equal(t, map[uuid.UUID]portauth.ArtifactSummary{withArtifact: {ID: rendered.ID, State: "rendered", RenderedHash: "abc", RenderedAt: rendered.CreatedAt}}, got)
+}
+
+func TestLive_StoreFails_ReturnsTheFailure(t *testing.T) {
+	t.Parallel()
+	r := newArtifactRig(t)
+	r.store.EXPECT().RenderedOf(gomock.Any(), r.tenant, gomock.Any()).Return(nil, assert.AnError)
+
+	_, err := r.svc.Live(context.Background(), r.tenant, []uuid.UUID{uuid.New()})
+
+	assert.ErrorIs(t, err, assert.AnError)
+}
+
+func TestLive_NoDeliverables_ReadsNothing(t *testing.T) {
+	t.Parallel()
+	r := newArtifactRig(t)
+
+	got, err := r.svc.Live(context.Background(), r.tenant, nil)
+
+	require.NoError(t, err)
+	assert.Empty(t, got)
 }

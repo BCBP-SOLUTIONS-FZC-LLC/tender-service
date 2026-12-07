@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/google/uuid"
@@ -249,4 +250,42 @@ func TestWorkItemsRoute_ReadFails_Returns500(t *testing.T) {
 			assert.NotContains(t, body, "items")
 		})
 	}
+}
+
+func TestWorkItemsRoute_ApproveItem_CarriesTheArtifactAndOtherItemsNull(t *testing.T) {
+	t.Parallel()
+	ctrl := gomock.NewController(t)
+	engine, reads, artifacts := lifecyclemocks.NewMockWorkflowEngine(ctrl), authoringmocks.NewMockReadStore(ctrl), authoringmocks.NewMockArtifacts(ctrl)
+	engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return(nil, false, errors.New("engine unreachable"))
+	tenant := uuid.New()
+	approving := domauth.Deliverable{ID: uuid.MustParse("00000000-0000-7000-8000-000000000001"), TenderID: uuid.New(), State: domauth.DeliverableAwaitingApproval}
+	preparing := domauth.Deliverable{ID: uuid.MustParse("00000000-0000-7000-8000-000000000002"), TenderID: uuid.New(), State: domauth.DeliverableInPreparation}
+	reads.EXPECT().AwaitingByDepartments(gomock.Any(), tenant, gomock.Any(), gomock.Any()).Return([]portauth.WorkCandidate{
+		{Deliverable: approving}, {Deliverable: preparing}}, nil)
+	reads.EXPECT().Sections(gomock.Any(), tenant, gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
+	rendered := portauth.ArtifactSummary{ID: uuid.New(), State: "rendered", RenderedHash: "abc", RenderedAt: time.Date(2026, 12, 1, 9, 30, 0, 123000000, time.UTC)}
+	artifacts.EXPECT().Live(gomock.Any(), tenant, []uuid.UUID{approving.ID}).Return(map[uuid.UUID]portauth.ArtifactSummary{approving.ID: rendered}, nil)
+	router, err := web.NewRouter(web.Config{
+		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+		AppEnv: "test", DeployedPhase: config.DeployedPhase, DB: web.PingFunc(func(context.Context) error { return nil }),
+		Routes: Routes(Services{Reads: svcauth.NewReads(svcauth.ReadsDeps{Store: reads, Engine: engine, Artifacts: artifacts})}),
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/deliverable-work-items", nil)
+	req.Header.Set("x-tenant-id", tenant.String())
+	req.Header.Set("x-user-id", uuid.NewString())
+	w := httptest.NewRecorder()
+
+	router.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var body struct {
+		Items []map[string]any `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	require.Len(t, body.Items, 2)
+	assert.Equal(t, map[string]any{"id": rendered.ID.String(), "state": "rendered", "rendered_hash": "abc", "rendered_at": "2026-12-01T09:30:00.123Z"},
+		body.Items[0]["artifact"])
+	assert.Contains(t, body.Items[1], "artifact", "the key is present for every item")
+	assert.Nil(t, body.Items[1]["artifact"])
 }

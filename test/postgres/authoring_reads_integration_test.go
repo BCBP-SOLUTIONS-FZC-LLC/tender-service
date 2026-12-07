@@ -23,6 +23,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
@@ -33,6 +34,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 )
 
 type readsEnv struct {
@@ -68,7 +70,7 @@ func newReadsEnv(t *testing.T) *readsEnv {
 	pool := tenantPool(t, postgres.RoleApp)
 	deps := svcauth.ReadsDeps{
 		Store: pgauth.NewStore(pool), Tenders: svclc.NewGate(e.tenders), Engine: e.engine, Grants: grants, Profiles: profiles,
-		Objects: objects, Crypto: crypto,
+		Objects: objects, Crypto: crypto, Artifacts: svcseal.NewArtifacts(pgseal.NewStore(pool), objects, crypto, nil),
 	}
 	reads := svcauth.NewReads(deps)
 	return &readsEnv{assignEnv: e, reads: reads, deps: deps, objects: objects, grants: grants, stage: got.Stage.ID, instance: *got.Stage.InstanceID,
@@ -319,6 +321,7 @@ func faultyReadsDeps(f *armedFaults, d svcauth.ReadsDeps) svcauth.ReadsDeps {
 	d.Profiles = faulty[port.ProfileSource](f, "Profiles", mocks.NewMockProfileSource(c), d.Profiles)
 	d.Objects = faulty[port.ObjectStore](f, "Objects", mocks.NewMockObjectStore(c), d.Objects)
 	d.Crypto = faulty[port.Encrypter](f, "Crypto", mocks.NewMockEncrypter(c), d.Crypto)
+	d.Artifacts = faulty[portauth.Artifacts](f, "Artifacts", authoringmocks.NewMockArtifacts(c), d.Artifacts)
 	return d
 }
 
@@ -539,17 +542,22 @@ func TestWorkListFailuresPagingAndSteps(t *testing.T) {
 	assert.NotEqual(t, page.Items[0].Deliverable.ID, rest.Items[0].Deliverable.ID)
 	assert.Nil(t, rest.Next)
 
-	for i, target := range []string{"Engine.MyOpenSteps", "Store.AwaitingByInstances"} {
-		ft := newArmedFaults(t)
-		ft.spare([]string{"Engine.MyOpenSteps"}[:i]...)
-		err := failNamedCall(t, ft, target, func() error {
-			var err error
-			page, err = svcauth.NewReads(faultyReadsDeps(ft, e.deps)).WorkItems(e.ctx, e.id, 0, uuid.Nil, 10)
-			return err
-		})
-		require.NoError(t, err, target)
-		assert.Equal(t, svcauth.WorkSourceDepartment, page.Source, "a failed %s answers from the caller's departments", target)
-	}
+	ft := newArmedFaults(t)
+	err = failNamedCall(t, ft, "Engine.MyOpenSteps", func() error {
+		var err error
+		page, err = svcauth.NewReads(faultyReadsDeps(ft, e.deps)).WorkItems(e.ctx, e.id, 0, uuid.Nil, 10)
+		return err
+	})
+	require.NoError(t, err)
+	assert.Equal(t, svcauth.WorkSourceDepartment, page.Source, "a failed engine read answers from the caller's departments")
+
+	fi := newArmedFaults(t)
+	fi.spare("Engine.MyOpenSteps")
+	err = failNamedCall(t, fi, "Store.AwaitingByInstances", func() error {
+		_, err := svcauth.NewReads(faultyReadsDeps(fi, e.deps)).WorkItems(e.ctx, e.id, 0, uuid.Nil, 10)
+		return err
+	})
+	require.Error(t, err, "a failed read of the service's own store is an error and not a department list")
 
 	// Only the first 200 steps of the engine's list are read.
 	crowd := make([]portlc.Step, 0, 201)
@@ -605,7 +613,24 @@ func TestWorkListFailuresPagingAndSteps(t *testing.T) {
 	exec(`UPDATE deliverable SET state = 'awaiting_approval', approve_node_key = 'Eng/Review', review_node_key = NULL WHERE id = $1`, e.deliverable)
 	page, err = e.reads.WorkItems(e.ctx, e.id, authoring.TierApprove, uuid.Nil, 10)
 	require.NoError(t, err)
-	assert.Len(t, page.Items, 1, "the approve step asks for the approve level, which the grant holds")
+	require.Len(t, page.Items, 1, "the approve step asks for the approve level, which the grant holds")
+	assert.Nil(t, page.Items[0].Artifact, "a Deliverable with no rendered artifact")
+	artifactID := uuid.New()
+	exec(`INSERT INTO artifact (id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash)
+		VALUES ($1, $2, $3, 'builtin:plain', 'rendered', '[]', 'k', 'abc')`, artifactID, tenant, e.deliverable)
+	page, err = e.reads.WorkItems(e.ctx, e.id, authoring.TierApprove, uuid.Nil, 10)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	require.NotNil(t, page.Items[0].Artifact, "the approve item carries the rendered artifact")
+	assert.Equal(t, artifactID, page.Items[0].Artifact.ID)
+	assert.Equal(t, "abc", page.Items[0].Artifact.RenderedHash)
+	fa := newArmedFaults(t)
+	fa.spare("Engine.MyOpenSteps", "Store.AwaitingByInstances", "Grants.BatchCheck")
+	err = failNamedCall(t, fa, "Artifacts.Live", func() error {
+		_, err := svcauth.NewReads(faultyReadsDeps(fa, e.deps)).WorkItems(e.ctx, e.id, authoring.TierApprove, uuid.Nil, 10)
+		return err
+	})
+	require.Error(t, err, "a failed artifact read is an error and not an item without its artifact")
 	fg := newArmedFaults(t)
 	fg.spare("Engine.MyOpenSteps", "Store.AwaitingByInstances")
 	err = failNamedCall(t, fg, "Grants.BatchCheck", func() error {

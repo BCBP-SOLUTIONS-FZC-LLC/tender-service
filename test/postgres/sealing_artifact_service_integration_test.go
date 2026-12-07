@@ -166,6 +166,29 @@ func TestArtifactRenderReplacesTheLiveArtifact(t *testing.T) {
 	assert.Equal(t, "DELIVERABLE_NOT_AWAITING_APPROVAL", codeName(t, err), "§7.4.10 step 2")
 }
 
+func TestArtifactLive_ListedDeliverables_AnswersOnlyTheRenderedArtifact(t *testing.T) {
+	e := newArtifactEnv(t)
+	other := uuid.New()
+
+	got, err := e.deps.Artifacts.Live(e.ctx, e.id.TenantID, []uuid.UUID{e.deliverable, other})
+	require.NoError(t, err)
+	require.Len(t, got, 1, "a Deliverable with no artifact is absent")
+	assert.Equal(t, e.artifact, got[e.deliverable].ID)
+	assert.Equal(t, "rendered", got[e.deliverable].State)
+	assert.NotEmpty(t, got[e.deliverable].RenderedHash)
+	assert.False(t, got[e.deliverable].RenderedAt.IsZero())
+
+	renewed, _, err := e.render(e.approver, "live-1")
+	require.NoError(t, err)
+	got, err = e.deps.Artifacts.Live(e.ctx, e.id.TenantID, []uuid.UUID{e.deliverable})
+	require.NoError(t, err)
+	assert.Equal(t, renewed.ID, got[e.deliverable].ID, "a voided artifact is not the live one")
+
+	none, err := e.deps.Artifacts.Live(e.ctx, uuid.New(), []uuid.UUID{e.deliverable})
+	require.NoError(t, err)
+	assert.Empty(t, none, "another tenant reads nothing")
+}
+
 func TestArtifactContentOfANativeFile(t *testing.T) {
 	tests := []struct {
 		name      string

@@ -217,9 +217,17 @@ func (h *readHandlers) workItems(c *gin.Context) {
 			"tender_id": w.Deliverable.TenderID, "tender_title": w.TenderTitle, "deliverable_id": w.Deliverable.ID,
 			"title": w.Deliverable.Title, "step": stepName(w.Step), "deliverable_state": w.Deliverable.State, "task_id": w.TaskID,
 			"due_at": web.Time(w.DueAt), "sections_needing_action": w.SectionsNeedingAction, "holder_verified": w.HolderVerified,
+			"artifact": artifactSummaryJSON(w.Artifact),
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"items": items, "source": page.Source, "next_cursor": idCursor(page.Next)})
+}
+
+func artifactSummaryJSON(a *portauth.ArtifactSummary) any {
+	if a == nil {
+		return nil
+	}
+	return gin.H{"id": a.ID, "state": a.State, "rendered_hash": a.RenderedHash, "rendered_at": a.RenderedAt.UTC().Format(time.RFC3339Nano)}
 }
 
 func stepName(t authoring.Tier) string {

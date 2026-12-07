@@ -2,6 +2,7 @@ package authoring
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -33,6 +34,14 @@ type Rendered struct {
 	Versions  []uuid.UUID
 }
 
+// ArtifactSummary is a rendered artifact as the work list shows it.
+type ArtifactSummary struct {
+	ID           uuid.UUID
+	State        string
+	RenderedHash string
+	RenderedAt   time.Time
+}
+
 // Artifacts is the sealing module's render and void of a Deliverable's artifact (§7.4.10).
 type Artifacts interface {
 	// Render renders and stores the artifact before any transaction. A failure answers RENDER_UNAVAILABLE or
@@ -41,6 +50,8 @@ type Artifacts interface {
 	// Record voids the Deliverable's rendered artifact and inserts the new one in state rendered, in the caller's
 	// transaction after its Deliverable lock.
 	Record(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID, r Rendered, actor evidence.Actor, trace string) (uuid.UUID, error)
+	// Live reads the rendered artifact of each listed Deliverable that has one, by Deliverable id.
+	Live(ctx context.Context, tenantID uuid.UUID, deliverableIDs []uuid.UUID) (map[uuid.UUID]ArtifactSummary, error)
 	// Void voids the Deliverable's rendered artifact with ArtifactVoided, in the caller's transaction. It reports false
 	// when there was none.
 	Void(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID, cause string, actor evidence.Actor, trace string) (bool, error)

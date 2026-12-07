@@ -38,6 +38,20 @@ func (s *Store) Rendered(ctx context.Context, tenantID, deliverableID uuid.UUID)
 	return artifact(row), err
 }
 
+func (s *Store) RenderedOf(ctx context.Context, tenantID uuid.UUID, deliverableIDs []uuid.UUID) ([]sealing.Artifact, error) {
+	var rows []sqlcgen.Artifact
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ListRenderedArtifactsForDeliverables(ctx, sqlcgen.ListRenderedArtifactsForDeliverablesParams{TenantID: tenantID, DeliverableIds: pg.UUIDs(deliverableIDs)})
+		return e
+	})
+	out := make([]sealing.Artifact, len(rows))
+	for i, r := range rows {
+		out[i] = artifact(r)
+	}
+	return out, err
+}
+
 func (s *Store) InsertRendered(ctx context.Context, a sealing.Artifact) (sealing.Artifact, error) {
 	sources, err := json.Marshal(a.SourceVersions)
 	if err != nil {

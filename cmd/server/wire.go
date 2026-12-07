@@ -115,7 +115,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	authoring := authoringhttp.Services{
 		Reads: svcauth.NewReads(svcauth.ReadsDeps{
 			Store: authStore, Tenders: svclc.NewGate(tenders), Engine: client, Grants: grants, Profiles: profiles,
-			Objects: objects, Crypto: crypto,
+			Objects: objects, Crypto: crypto, Artifacts: artifacts,
 		}),
 		Authoring: svcauth.New(svcauth.Deps{
 			Tx: tx, Store: authStore, Reads: authStore, Tenders: svclc.NewGate(tenders), Engine: client, Grants: grants,

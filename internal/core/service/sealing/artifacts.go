@@ -103,6 +103,21 @@ func (a *Artifacts) Record(ctx context.Context, tenantID, tenderID, deliverableI
 	return row.ID, err
 }
 
+func (a *Artifacts) Live(ctx context.Context, tenantID uuid.UUID, deliverableIDs []uuid.UUID) (map[uuid.UUID]portauth.ArtifactSummary, error) {
+	if len(deliverableIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := a.store.RenderedOf(ctx, tenantID, deliverableIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]portauth.ArtifactSummary, len(rows))
+	for _, r := range rows {
+		out[r.DeliverableID] = portauth.ArtifactSummary{ID: r.ID, State: string(r.State), RenderedHash: r.RenderedHash, RenderedAt: r.CreatedAt}
+	}
+	return out, nil
+}
+
 func (a *Artifacts) Void(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID, cause string, actor evidence.Actor, trace string) (bool, error) {
 	voided, err := a.store.VoidRendered(ctx, tenantID, deliverableID)
 	if errors.Is(err, sealing.ErrNotFound) {
