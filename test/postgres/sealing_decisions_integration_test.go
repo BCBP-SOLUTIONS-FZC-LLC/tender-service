@@ -626,7 +626,9 @@ func TestRejectAndDeclineDecisions(t *testing.T) {
 	_, _, err = e.take("x", svcseal.TakeInput{Kind: sealing.KindReject, Outcome: "bid"})
 	assert.Equal(t, "DECISION_OUTCOME_INVALID", codeName(t, err))
 	_, _, err = e.take("ro", svcseal.TakeInput{Kind: sealing.KindRevisedOffer, Outcome: "make"})
-	assert.Equal(t, "DECISION_OUTCOME_INVALID", codeName(t, err), "a revised offer is phase 2")
+	assert.Equal(t, "DECISION_NOT_ALLOWED_IN_STATE", codeName(t, err), "a revised offer decision is phase 2, whatever the state")
+	_, _, err = e.take("ro-bad", svcseal.TakeInput{Kind: sealing.KindRevisedOffer, Outcome: "approved"})
+	assert.Equal(t, "DECISION_OUTCOME_INVALID", codeName(t, err), "an outcome the kind does not have is refused first")
 	_, _, err = e.take("rc", svcseal.TakeInput{Kind: sealing.KindReject, Outcome: "reject", ReasonCategory: new("Not A Token")})
 	assert.Equal(t, "REASON_CATEGORY_INVALID", codeName(t, err))
 
