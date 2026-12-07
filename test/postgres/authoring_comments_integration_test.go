@@ -5,14 +5,18 @@ package postgres_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
@@ -213,4 +217,73 @@ func TestCommentReadsRefusalsAndReplays(t *testing.T) {
 	assert.Equal(t, "TENDER_CLOSED", codeName(t, err))
 	_, err = e.svc.SetResolved(e.ctx, e.preparator, e.tender, scope, first.ID, true, 1)
 	assert.Equal(t, "TENDER_CLOSED", codeName(t, err), "a closed Tender takes no comment and no resolution")
+}
+
+// authoringReplayCrypto holds the first encryption of a table by each of two requests until both have made it, so that
+// two requests of one key both pass the replay check before either writes.
+type authoringReplayCrypto struct {
+	port.Encrypter
+	table string
+	mu    sync.Mutex
+	calls int
+	both  chan struct{}
+}
+
+func newAuthoringReplayCrypto(table string) *authoringReplayCrypto {
+	return &authoringReplayCrypto{Encrypter: openCrypto{}, table: table, both: make(chan struct{})}
+}
+
+func (c *authoringReplayCrypto) Encrypt(ctx context.Context, tenantID uuid.UUID, table string, rowID uuid.UUID, plain []byte) (string, error) {
+	if table == c.table {
+		c.mu.Lock()
+		c.calls++
+		if c.calls == 2 {
+			close(c.both)
+		}
+		c.mu.Unlock()
+		select {
+		case <-c.both:
+		case <-time.After(30 * time.Second):
+			return "", errors.New("the other request never reached the encryption")
+		}
+	}
+	return c.Encrypter.Encrypt(ctx, tenantID, table, rowID, plain)
+}
+
+func (c *authoringReplayCrypto) reached() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.calls
+}
+
+func TestAddComment_SameKeyRaced_LoserAnswersTheFirstComment(t *testing.T) {
+	e := newReviewEnv(t)
+	scope := e.section(t, "scope")
+	_, _, err := e.submitDraft(t, scope, "Scope.", "s1")
+	require.NoError(t, err)
+	barrier := newAuthoringReplayCrypto("comment")
+	d := e.deps
+	d.Crypto = barrier
+	svc := svcauth.New(d)
+	key := &write.Key{Value: "raced-comment", Fingerprint: "raced-comment"}
+
+	answers := make([]svcauth.CommentView, 2)
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i := range answers {
+		wg.Go(func() {
+			answers[i], errs[i] = svc.AddComment(e.ctx, e.reviewer, key, e.tender, scope, svcauth.NewComment{CommentInput: svcauth.CommentInput{Body: "Name the bridge."}})
+		})
+	}
+	wg.Wait()
+
+	require.GreaterOrEqual(t, barrier.reached(), 2, "both requests passed the replay check before either wrote")
+	require.NoError(t, errs[0])
+	require.NoError(t, errs[1])
+	assert.NotEqual(t, uuid.Nil, answers[0].ID)
+	assert.Equal(t, answers[0].ID, answers[1].ID, "the loser answers the comment the winner wrote")
+	assert.Equal(t, "Name the bridge.", answers[1].Body)
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM comment WHERE section_id = $1`, scope).Scan(&n))
+	assert.Equal(t, 1, n, "the key wrote once")
 }

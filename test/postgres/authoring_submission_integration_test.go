@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -611,4 +612,43 @@ func TestSubmissionRoute_FieldsOfTheOtherSource_AreIgnored(t *testing.T) {
 	assert.Equal(t, gid, fromGeneration["content_version"].(map[string]any)["generation_id"])
 	kept := e.api.do(e.preparator, http.MethodGet, e.path("sections", method.String(), "draft"), nil).ok(t, http.StatusOK).JSON(t)
 	assert.Equal(t, "A draft left alone.", kept["text"], "a generation submission neither reads nor deletes the draft")
+}
+
+func TestSubmitGeneration_SameKeyRaced_LoserAnswersTheFirstVersion(t *testing.T) {
+	e := newAutomationEnv(t, nil)
+	scope := e.section(t, "scope")
+	gid := "assist-" + uuid.NewString()
+	require.NoError(t, e.store.UpsertCitation(e.ctx, authoring.Citation{
+		TenantID: e.id.TenantID, GenerationID: gid, SectionID: scope, ArtefactID: "art-9", VersionNo: 2,
+	}))
+	e.gen.version = portauth.SectionVersion{Text: "Scope with liquidated damages."}
+	barrier := newAuthoringReplayCrypto("content_version")
+	d := e.deps
+	d.Crypto = barrier
+	svc := svcauth.New(d)
+	s, err := e.reads.Section(e.ctx, e.id, e.tender, scope)
+	require.NoError(t, err)
+	key := &write.Key{Value: "raced-generation", Fingerprint: "raced-generation"}
+
+	answers := make([]svcauth.Submitted, 2)
+	replays := make([]bool, 2)
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i := range answers {
+		wg.Go(func() {
+			answers[i], replays[i], errs[i] = svc.SubmitGeneration(e.ctx, e.preparator, key, e.tender, scope,
+				svcauth.Submission{SectionRecordVersion: s.RecordVersion, GenerationID: &gid})
+		})
+	}
+	wg.Wait()
+
+	require.GreaterOrEqual(t, barrier.reached(), 2, "both requests passed the replay check before either wrote")
+	require.NoError(t, errs[0])
+	require.NoError(t, errs[1])
+	assert.NotEqual(t, uuid.Nil, answers[0].Version.ID)
+	assert.Equal(t, answers[0].Version.ID, answers[1].Version.ID, "the loser answers the version the winner recorded")
+	assert.Equal(t, 1, count([]string{fmt.Sprint(replays[0]), fmt.Sprint(replays[1])}, "true"), "exactly one request is a replay")
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM content_version WHERE section_id = $1 AND generation_id = $2`, scope, gid).Scan(&n))
+	assert.Equal(t, 1, n, "the key wrote once")
 }

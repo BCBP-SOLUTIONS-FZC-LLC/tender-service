@@ -189,12 +189,15 @@ func (a *Authoring) SubmitGeneration(ctx context.Context, id identity.Identity, 
 		return Submitted{}, false, err
 	}
 	var out Submitted
-	_, _, err = a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+	res, replayed, err := a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		var err error
 		out, err = a.record(ctx, id, tenderID, tg.deliverable.ID, in.SectionRecordVersion, prep, nil)
 		return idempotency.Result{Status: 201, Type: resultContentVersion, ID: prep.version.ID}, err
 	})
-	return out, false, err
+	if err != nil || !replayed {
+		return out, false, err
+	}
+	return a.submitted(ctx, id, tenderID, sectionID, res.ID)
 }
 
 // prepareGeneration reads a generated version's text and groundedness before any write. An Automation run's version
