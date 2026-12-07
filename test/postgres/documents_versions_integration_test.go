@@ -982,20 +982,20 @@ func TestVersionImmediatePurge(t *testing.T) {
 	}
 	a, b := insert("a.pdf", "shared"), insert("b.pdf", "shared")
 
-	_, _, err = e.vers.Purge(e.ctx, e.id, e.key(), docOf(a), a)
+	_, _, err = e.vers.Purge(e.ctx, e.id, e.key(), docOf(a), a, "")
 	assert.Equal(t, "ROLE_INSUFFICIENT", codeName(t, err), "a Tender Admin is not a Tenant Admin")
-	_, _, err = e.vers.Purge(e.ctx, admin1, e.key(), uuid.New(), a)
+	_, _, err = e.vers.Purge(e.ctx, admin1, e.key(), uuid.New(), a, "")
 	assert.Equal(t, "DOCUMENT_VERSION_NOT_FOUND", codeName(t, err))
 	tid := e.tender(t)
 	tv := e.record(t, tid, "site.pdf", []byte("site drawing"))
-	_, _, err = e.vers.Purge(e.ctx, admin1, e.key(), tv.DocumentID, tv.ID)
+	_, _, err = e.vers.Purge(e.ctx, admin1, e.key(), tv.DocumentID, tv.ID, "")
 	assert.Equal(t, "PURGE_NOT_ALLOWED", codeName(t, err), "a version with a Tender")
 
 	purgeKey := e.key()
-	purged, replayed, err := e.vers.Purge(e.ctx, admin1, purgeKey, docOf(a), a)
+	purged, replayed, err := e.vers.Purge(e.ctx, admin1, purgeKey, docOf(a), a, "uploaded to the wrong tenant")
 	require.NoError(t, err)
 	assert.False(t, replayed)
-	again, replayed, err := e.vers.Purge(e.ctx, admin1, purgeKey, docOf(a), a)
+	again, replayed, err := e.vers.Purge(e.ctx, admin1, purgeKey, docOf(a), a, "uploaded to the wrong tenant")
 	require.NoError(t, err, "a repeated key replays its first answer before the purged check (§10.3 rule 4)")
 	assert.True(t, replayed)
 	assert.Equal(t, purged.ID, again.ID)
@@ -1006,11 +1006,15 @@ func TestVersionImmediatePurge(t *testing.T) {
 	_, err = e.objects.Head(e.ctx, documents.StagingKey(e.id.TenantID, a))
 	assert.NoError(t, err, "a sharing row keeps the stored object")
 	assert.Equal(t, []string{documents.EntryDeleted, documents.EntryPurged}, entryTypes(t, e.id.TenantID))
+	var texts int
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT count(*) FROM evidence_entry_text x JOIN evidence_log l ON l.id = x.entry_id
+		WHERE l.chain_key = $1 AND l.entry_type = $2`, e.id.TenantID, documents.EntryPurged).Scan(&texts))
+	assert.Equal(t, 1, texts, "the purge reason is kept once, in the entry text of the purge entry")
 	assert.Empty(t, outboxTypes(t, e.id.TenantID.String()), "ingestion never saw the version")
-	_, _, err = e.vers.Purge(e.ctx, admin1, e.key(), docOf(a), a)
+	_, _, err = e.vers.Purge(e.ctx, admin1, e.key(), docOf(a), a, "")
 	assert.Equal(t, "DOCUMENT_PURGED", codeName(t, err))
 
-	_, _, err = e.vers.Purge(e.ctx, admin1, e.key(), docOf(b), b)
+	_, _, err = e.vers.Purge(e.ctx, admin1, e.key(), docOf(b), b, "")
 	require.NoError(t, err)
 	_, err = e.objects.Head(e.ctx, documents.StagingKey(e.id.TenantID, b))
 	assert.ErrorIs(t, err, port.ErrObjectMissing, "the last row that shares an object deletes it")
@@ -1032,7 +1036,7 @@ func TestVersionImmediatePurgeOfAnAlreadyDeletedVersion(t *testing.T) {
 	require.NoError(t, err)
 	e.objects.put(documents.StagingKey(e.id.TenantID, id), []byte("foreign"))
 
-	purged, _, err := e.vers.Purge(e.ctx, tenantAdmin, e.key(), document, id)
+	purged, _, err := e.vers.Purge(e.ctx, tenantAdmin, e.key(), document, id, "")
 	require.NoError(t, err, "a version a job already deleted is purged at once")
 	assert.NotNil(t, purged.PurgedAt)
 	assert.Nil(t, purged.Name)
@@ -1247,14 +1251,14 @@ func TestVersionPurgeFailsWholeOnAnyDependencyFailure(t *testing.T) {
 	admin1.Roles = []string{identity.RoleTenantAdmin}
 
 	f.arm(1)
-	_, _, err = vers.Purge(e.ctx, admin1, e.keyOf(0, "purge"), document, version)
+	_, _, err = vers.Purge(e.ctx, admin1, e.keyOf(0, "purge"), document, version, "")
 	name, fired := f.result()
 	assert.True(t, fired)
 	assert.Equal(t, "Store.Get", name, "the first read is of the version to purge")
 	assert.ErrorIs(t, err, f.err)
 	f.spare("Store.Get")
 	failed := failEveryDependency(t, f, e.id.TenantID, func(attempt int) error {
-		_, _, err := vers.Purge(e.ctx, admin1, e.keyOf(attempt, "purge"), document, version)
+		_, _, err := vers.Purge(e.ctx, admin1, e.keyOf(attempt, "purge"), document, version, "")
 		return err
 	})
 	for _, call := range []string{"Objects.Delete", "Writer.ObjectSharers", "Writer.GetForUpdate", "Writer.SoftDeleteAtOnce", "Writer.MarkPurged", "Evidence.Append"} {
@@ -2595,7 +2599,7 @@ func TestVersionPurgeOfEncryptedAndSharedVersions(t *testing.T) {
 	var objectKey string
 	require.NoError(t, admin(t).QueryRow(ctx, `SELECT object_key FROM document_version WHERE id = $1`, sealed).Scan(&objectKey))
 	e.objects.put(objectKey, []byte("sealed"))
-	_, _, err = e.vers.Purge(e.ctx, admin1, e.key(), sealedDoc, sealed)
+	_, _, err = e.vers.Purge(e.ctx, admin1, e.key(), sealedDoc, sealed, "")
 	require.NoError(t, err)
 	_, err = e.objects.Head(ctx, objectKey)
 	assert.ErrorIs(t, err, port.ErrObjectMissing, "an encrypted version's stored object is deleted by key and version")
@@ -2615,7 +2619,7 @@ func TestVersionPurgeOfEncryptedAndSharedVersions(t *testing.T) {
 	_, err = admin(t).Exec(ctx, `UPDATE document_version SET duplicate_of_id = $2 WHERE id = $1`, twin, original)
 	require.NoError(t, err)
 	e.objects.put(documents.StagingKey(e.id.TenantID, original), []byte("foreign"))
-	_, _, err = e.vers.Purge(e.ctx, admin1, e.key(), twinDoc, twin)
+	_, _, err = e.vers.Purge(e.ctx, admin1, e.key(), twinDoc, twin, "")
 	require.NoError(t, err)
 	_, err = e.objects.Head(ctx, documents.StagingKey(e.id.TenantID, original))
 	assert.NoError(t, err, "a duplicate owns no object, so purging it keeps its original's")
@@ -2623,7 +2627,7 @@ func TestVersionPurgeOfEncryptedAndSharedVersions(t *testing.T) {
 	late, lateDoc := insert("late-"+uuid.NewString(), "")
 	before := tenantRows(t, e.id.TenantID)
 	racing := e.versionsOn(t, svclc.NewGate(e.tenders), func(w portdoc.VersionWriter) portdoc.VersionWriter { return purgedAtLockWriter{w} })
-	_, _, err = racing.Purge(e.ctx, admin1, e.key(), lateDoc, late)
+	_, _, err = racing.Purge(e.ctx, admin1, e.key(), lateDoc, late, "")
 	assert.Equal(t, "DOCUMENT_PURGED", codeName(t, err), "a version purged by another request after the first read (§7.2.8 step 4)")
 	assert.Equal(t, before, tenantRows(t, e.id.TenantID))
 }
@@ -2976,7 +2980,7 @@ func TestDocumentPurge_AnotherPurgeCommitsBeforeTheLock_AnswersPurgedAndStoresNo
 	api := documentsPurgeAPI(t, e.documentsPurgeVersions(t, documentsPurgeParts{writer: func(w portdoc.VersionWriter) portdoc.VersionWriter {
 		return documentsPurgeWriter{VersionWriter: w, beforeLock: func() {
 			rivalRuns++
-			_, _, rivalErr = rival.Purge(e.ctx, e.caller, e.key(), document, version)
+			_, _, rivalErr = rival.Purge(e.ctx, e.caller, e.key(), document, version, "")
 		}}
 	}}))
 	key := uuid.NewString()

@@ -552,7 +552,7 @@ func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID
 }
 
 // Purge deletes and purges at once a version that belongs to no Tender (§7.2.8).
-func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.Key, documentID, versionID uuid.UUID) (documents.Version, bool, error) {
+func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.Key, documentID, versionID uuid.UUID, reason string) (documents.Version, bool, error) {
 	if !id.IsTenantAdmin() {
 		return documents.Version{}, false, errcode.New(errcode.RoleInsufficient, "")
 	}
@@ -574,6 +574,11 @@ func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.K
 		return v, false, err
 	}
 	if err := purgeable(v); err != nil {
+		return v, false, err
+	}
+	entryID := s.newID()
+	text, err := s.reasonText(ctx, id, entryID, reason)
+	if err != nil {
 		return v, false, err
 	}
 	if err := removeObject(ctx, s.objects, s.writer.ObjectSharers, v); err != nil {
@@ -605,7 +610,7 @@ func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.K
 				return idempotency.Result{}, err
 			}
 		}
-		if err := s.append(ctx, id, id.TenantID, documents.EntryPurged, documents.PurgedFacts(purged)); err != nil {
+		if err := s.appendText(ctx, id, entryID, id.TenantID, documents.EntryPurged, documents.PurgedFacts(purged), text); err != nil {
 			return idempotency.Result{}, err
 		}
 		return idempotency.Result{Status: 200, Type: resultPurged, ID: versionID}, nil

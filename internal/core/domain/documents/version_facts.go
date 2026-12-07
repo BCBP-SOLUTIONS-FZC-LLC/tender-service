@@ -36,7 +36,7 @@ func init() {
 	evidence.RegisterShape(EntryRestored, "document_version_id", "document_id", "tender_id", "version_no", "duplicate_of_id")
 	evidence.RegisterShape(EntryMoved, "source_tender_id", "target_tender_id", "source_document_version_id", "source_document_id",
 		"target_document_version_id", "target_document_id", "text_sha256")
-	evidence.RegisterShape(EntryPurged, "document_version_id", "document_id", "version_no")
+	evidence.RegisterShape(EntryPurged, "document_version_id", "document_id", "version_no", "text_sha256")
 	evidence.RegisterShape(EntryAddendumFlagged, "document_version_id", "reasons")
 }
 
