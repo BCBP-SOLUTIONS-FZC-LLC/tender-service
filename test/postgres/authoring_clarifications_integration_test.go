@@ -3137,6 +3137,104 @@ func TestDiscardClarificationRoute_ClosedTenderAndConfidentialItemOfAnOutsider_R
 	assert.Equal(t, 1, rows)
 }
 
+// authoringReplayStore holds the first read each request makes of a clarification, or of the highest round, until two
+// requests have made one, so that two requests of one key both pass the replay check before either writes.
+type authoringReplayStore struct {
+	portauth.Store
+	mu    sync.Mutex
+	reads int
+	both  chan struct{}
+}
+
+func (s *authoringReplayStore) wait() error {
+	s.mu.Lock()
+	s.reads++
+	if s.reads == 2 {
+		close(s.both)
+	}
+	s.mu.Unlock()
+	select {
+	case <-s.both:
+		return nil
+	case <-time.After(30 * time.Second):
+		return errors.New("the other request never reached the read")
+	}
+}
+
+func (s *authoringReplayStore) Clarification(ctx context.Context, tenantID, tenderID, itemID uuid.UUID) (authoring.Clarification, error) {
+	c, err := s.Store.Clarification(ctx, tenantID, tenderID, itemID)
+	if werr := s.wait(); werr != nil {
+		return c, werr
+	}
+	return c, err
+}
+
+func (s *authoringReplayStore) MaxClarificationRound(ctx context.Context, tenantID, tenderID uuid.UUID, packageID *uuid.UUID) (int, error) {
+	n, err := s.Store.MaxClarificationRound(ctx, tenantID, tenderID, packageID)
+	if werr := s.wait(); werr != nil {
+		return n, werr
+	}
+	return n, err
+}
+
+func TestClarificationRoutes_SameKeyRaced_LoserAnswersTheFirstAnswer(t *testing.T) {
+	cases := []struct {
+		name    string
+		status  int
+		prepare func(t *testing.T, e *authHTTP) (caller identity.Identity, path string, body any)
+	}{
+		{"a creation", http.StatusCreated, func(t *testing.T, e *authHTTP) (identity.Identity, string, any) {
+			return e.preparator, e.path("clarifications"), map[string]any{"kind": "company_question", "question": "Q?", "raised_by_department_id": engDept}
+		}},
+		{"an issue", http.StatusOK, func(t *testing.T, e *authHTTP) (identity.Identity, string, any) {
+			item := authoringIssueDraft(t, e, nil)
+			record := insertSubmission(t, e.id.TenantID, e.tender, "clarification", harnessClock)
+			return e.id, e.path("clarifications", item["id"].(string), "issue"), map[string]any{"submission_id": record, "record_version": item["record_version"]}
+		}},
+		{"a response", http.StatusOK, func(t *testing.T, e *authHTTP) (identity.Identity, string, any) {
+			item := authoringRespondIssued(t, e, nil)
+			return e.id, e.path("clarifications", item["id"].(string), "response"), map[string]any{"response": "R", "record_version": item["record_version"]}
+		}},
+		{"an acceptance", http.StatusOK, func(t *testing.T, e *authHTTP) (identity.Identity, string, any) {
+			item := authoringFollowUpResponded(t, e, nil)
+			return e.id, e.path("clarifications", item["id"].(string), "acceptance"), map[string]any{"note": "ok", "record_version": item["record_version"]}
+		}},
+		{"a follow-up", http.StatusCreated, func(t *testing.T, e *authHTTP) (identity.Identity, string, any) {
+			item := authoringFollowUpResponded(t, e, nil)
+			return e.id, e.path("clarifications", item["id"].(string), "follow-up"), authoringFollowUpBody(item, nil)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			caller, path, body := tc.prepare(t, e)
+			barrier := &authoringReplayStore{both: make(chan struct{})}
+			api := authoringFollowUpAPI(t, e, func(d *svcauth.Deps) { barrier.Store, d.Store = d.Store, barrier })
+			key := uuid.NewString()
+			before := authoringLinkItems(t, e)
+
+			answers := make([]*apiResponse, 2)
+			var wg sync.WaitGroup
+			for i := range answers {
+				wg.Go(func() { answers[i] = api.do(caller, http.MethodPost, path, body, "Idempotency-Key", key) })
+			}
+			wg.Wait()
+
+			barrier.mu.Lock()
+			reads := barrier.reads
+			barrier.mu.Unlock()
+			require.GreaterOrEqual(t, reads, 2, "both requests passed the replay check before either wrote")
+			first, second := answers[0].ok(t, tc.status), answers[1].ok(t, tc.status)
+			assert.Equal(t, first.JSON(t), second.JSON(t), "the loser answers what the winner answered")
+			created := 0
+			if tc.status == http.StatusCreated {
+				created = 1
+			}
+			assert.Equal(t, before+created, authoringLinkItems(t, e), "the key wrote once")
+		})
+	}
+}
+
 func TestFollowUpClarificationRoute_ClosedTender_Returns409(t *testing.T) {
 	e := newAuthHTTP(t)
 	item := authoringFollowUpResponded(t, e, nil)
