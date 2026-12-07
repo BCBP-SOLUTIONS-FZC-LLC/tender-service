@@ -169,9 +169,6 @@ func (a *Authoring) SetResolved(ctx context.Context, id identity.Identity, tende
 	if err != nil {
 		return CommentView{}, err
 	}
-	if (cur.ResolvedAt != nil) == resolved {
-		return CommentView{}, errcode.New(errcode.CommentStateConflict, "")
-	}
 	if cur.AuthorID != id.UserID {
 		steps, err := a.steps(ctx, id, tg.deliverable)
 		if err != nil {
@@ -180,6 +177,9 @@ func (a *Authoring) SetResolved(ctx context.Context, id identity.Identity, tende
 		if !slices.ContainsFunc(steps, func(s portlc.Step) bool { return slices.Contains(s.Holders, id.UserID) }) {
 			return CommentView{}, errcode.New(errcode.RoleInsufficient, "")
 		}
+	}
+	if (cur.ResolvedAt != nil) == resolved {
+		return CommentView{}, errcode.New(errcode.CommentStateConflict, "")
 	}
 	cur.RecordVersion = recordVersion
 	var out authoring.Comment
