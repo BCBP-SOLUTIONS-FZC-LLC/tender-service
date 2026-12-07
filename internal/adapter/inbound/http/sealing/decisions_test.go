@@ -83,7 +83,7 @@ func TestDecisionRequestsRefusedBeforeTheService(t *testing.T) {
 	decision := tender + "/" + uuid.NewString()
 	text := []string{"Content-Type", "text/plain"}
 	key := []string{"Idempotency-Key", "k1"}
-	refs := strings.TrimSuffix(strings.Repeat(`{"kind":"document_version","id":"`+uuid.NewString()+`"},`, 101), ",")
+	refs := strings.TrimSuffix(strings.Repeat(`{"kind":"document_version","id":"`+uuid.NewString()+`"},`, 51), ",")
 	base := func(extra string) string { return `{"kind":"bid","outcome":"bid","rationale":"r"` + extra + `}` }
 	oversize := `{"kind":"bid","outcome":"bid","rationale":"` + strings.Repeat("a", 1<<20) + `"}`
 	serveRefusals(t, []refusal{
@@ -106,7 +106,7 @@ func TestDecisionRequestsRefusedBeforeTheService(t *testing.T) {
 			headers: key},
 		{name: "a list for a malformed Tender", method: http.MethodGet, path: "/api/v1/tenders/x/decisions", status: 404, code: "TENDER_NOT_FOUND"},
 		{name: "a decision with a body that is not JSON", method: http.MethodPost, path: tender, body: `x`, status: 415, code: "UNSUPPORTED_MEDIA_TYPE", headers: text},
-		{name: "a decision citing more than 100 inputs", method: http.MethodPost, path: tender, status: 400, code: "VALIDATION_FAILED", field: "input_refs",
+		{name: "a decision citing more than 50 inputs", method: http.MethodPost, path: tender, status: 400, code: "VALIDATION_FAILED", field: "input_refs",
 			body: `{"kind":"bid","outcome":"bid","rationale":"r","input_refs":[` + refs + `]}`, headers: key},
 		{name: "a cancellation of a malformed Tender", method: http.MethodPost, path: "/api/v1/tenders/x/decisions/" + uuid.NewString() + "/cancel",
 			body: `{}`, status: 404, code: "TENDER_NOT_FOUND"},

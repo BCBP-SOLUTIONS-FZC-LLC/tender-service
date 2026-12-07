@@ -3039,6 +3039,7 @@ components:
             the client's request affects. Each starts a new round when the decision is sealed.
         input_refs:
           type: array
+          maxItems: 50
           items:
             $ref: '#/components/schemas/InputRef'
           description: Further inputs to cite, at most 50.
