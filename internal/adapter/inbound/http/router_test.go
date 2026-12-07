@@ -206,6 +206,14 @@ func TestWorkerRouterChecksLoopHeartbeats(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, serve(r, http.MethodGet, "/api/v1/tenders").Code, "the worker serves no user route")
 }
 
+func TestWorkerRouterAnswersHeadOnTheProbePathsWithNotFound(t *testing.T) {
+	r := NewWorkerRouter(Config{Gin: ginConfig(), AppEnv: "dev", DB: okPing()}, nil, time.Minute)
+	for _, path := range []string{"/healthz", "/readyz"} {
+		assert.Equal(t, http.StatusNotFound, serve(r, http.MethodHead, path).Code, "the worker's probes are GET only, %s", path)
+		assert.Equal(t, http.StatusOK, serve(r, http.MethodGet, path).Code)
+	}
+}
+
 func TestMetricsHandler(t *testing.T) {
 	_ = newTestRouter(t, okPing(), Routes{}, nil)
 	assert.Equal(t, http.StatusOK, serve(MetricsHandler(), http.MethodGet, "/metrics").Code)
