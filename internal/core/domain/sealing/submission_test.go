@@ -1,6 +1,7 @@
 package sealing
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -54,11 +55,16 @@ func TestCheckSentAt(t *testing.T) {
 func TestSubmissionBodyShape(t *testing.T) {
 	ok := SubmissionBody{Channel: "portal", ExternalInputs: []ExternalInput{{Name: "Price book"}}}
 	assert.NoError(t, ok.CheckShape())
+	atLimits := ok
+	atLimits.ArtifactIDs = make([]uuid.UUID, 200)
+	atLimits.ExternalInputs = slices.Repeat([]ExternalInput{{Name: "Price book"}}, 100)
+	atLimits.AttachmentVersions = make([]uuid.UUID, 100)
+	assert.NoError(t, atLimits.CheckShape(), "200 artifacts, 100 external inputs and 100 attachments are the limits of the API contract")
 	for name, edit := range map[string]func(b *SubmissionBody){
 		"a channel":         func(b *SubmissionBody) { b.Channel = "fax" },
-		"many artifacts":    func(b *SubmissionBody) { b.ArtifactIDs = make([]uuid.UUID, 101) },
+		"many artifacts":    func(b *SubmissionBody) { b.ArtifactIDs = make([]uuid.UUID, 201) },
 		"many inputs":       func(b *SubmissionBody) { b.ExternalInputs = make([]ExternalInput, 101) },
-		"many attachments":  func(b *SubmissionBody) { b.AttachmentVersions = make([]uuid.UUID, 201) },
+		"many attachments":  func(b *SubmissionBody) { b.AttachmentVersions = make([]uuid.UUID, 101) },
 		"a nameless input":  func(b *SubmissionBody) { b.ExternalInputs = []ExternalInput{{}} },
 		"a long input name": func(b *SubmissionBody) { b.ExternalInputs = []ExternalInput{{Name: strings.Repeat("a", 201)}} },
 	} {
