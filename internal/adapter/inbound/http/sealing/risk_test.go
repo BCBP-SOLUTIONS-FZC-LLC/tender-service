@@ -31,7 +31,6 @@ func TestRiskRouteRefusals(t *testing.T) {
 		{"versions with a bad limit", call(h.versions, http.MethodGet, "?limit=0", "", false, tender), "VALIDATION_FAILED"},
 		{"versions with a bad limit and a bad cursor", call(h.versions, http.MethodGet, "?limit=0&cursor=bad", "", false, tender), "INVALID_CURSOR"},
 		{"recompute without a key", call(h.recompute, http.MethodPost, "", `{}`, false, tender), "IDEMPOTENCY_KEY_REQUIRED"},
-		{"recompute with a body that names a field", call(h.recompute, http.MethodPost, "", `{"force":true}`, true, tender), "VALIDATION_FAILED"},
 		{"recompute on a malformed Tender", call(h.recompute, http.MethodPost, "", `{}`, true, gin.Param{Key: "tender_id", Value: "x"}), "TENDER_NOT_FOUND"},
 	}
 	for _, tt := range tests {

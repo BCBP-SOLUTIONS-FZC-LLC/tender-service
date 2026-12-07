@@ -714,6 +714,20 @@ func (e *riskHTTP) path(parts ...string) string {
 	return p
 }
 
+func TestRiskRecomputeRoute_Body_IsIgnoredAndKeptInTheKeyFingerprint(t *testing.T) {
+	e := newRiskHTTP(t)
+	e.key(t, 75.0, "30")
+	key := uuid.NewString()
+	first := e.api.do(e.id, http.MethodPost, e.path("recompute"), map[string]any{"force": true}, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, true, first["recomputed"], "a body that holds a field is read and ignored")
+	replay := e.api.do(e.id, http.MethodPost, e.path("recompute"), map[string]any{"force": true}, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, first["risk_profile"], replay["risk_profile"], "the same key and body replay the first answer")
+	e.api.do(e.id, http.MethodPost, e.path("recompute"), nil, "Idempotency-Key", key, "Content-Type", "").refused(t, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED")
+	for _, body := range []string{`[1]`, `"x"`, `{"a":1} {"b":2}`} {
+		e.api.do(e.id, http.MethodPost, e.path("recompute"), body, "Idempotency-Key", uuid.NewString()).ok(t, http.StatusOK)
+	}
+}
+
 func TestRiskProfileRoutes(t *testing.T) {
 	e := newRiskHTTP(t)
 	e.api.do(e.id, http.MethodGet, e.path(), nil).refused(t, http.StatusNotFound, "RISK_PROFILE_NOT_FOUND")
@@ -733,7 +747,6 @@ func TestRiskProfileRoutes(t *testing.T) {
 	assert.Equal(t, profile["id"], again["risk_profile"].(map[string]any)["id"])
 	replay := e.api.do(e.id, http.MethodPost, e.path("recompute"), nil, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
 	assert.Equal(t, true, replay["recomputed"], "a replay answers as the first call did")
-	e.api.keyed(e.id, http.MethodPost, e.path("recompute"), map[string]any{"force": true}).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
 
 	e.key(t, 120.0, "6")
 	worse := e.api.keyed(e.id, http.MethodPost, e.path("recompute"), nil).ok(t, http.StatusOK).JSON(t)["risk_profile"].(map[string]any)

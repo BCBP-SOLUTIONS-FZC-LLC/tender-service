@@ -1,7 +1,6 @@
 package sealing
 
 import (
-	"bytes"
 	"net/http"
 	"strconv"
 	"time"
@@ -89,9 +88,6 @@ func (h *riskHandlers) recompute(c *gin.Context) {
 		return
 	}
 	body, err := web.ReadOptionalBody(c)
-	if err == nil && len(bytes.TrimSpace(body)) > 0 {
-		err = web.DecodeJSON(body, &struct{}{})
-	}
 	if err != nil {
 		web.AbortWithError(c, err)
 		return
