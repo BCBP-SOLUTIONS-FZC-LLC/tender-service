@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -88,6 +89,79 @@ func TestDraftSubmissionRecordsAVersion(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, authoring.SectionApproved, once.SectionState, "a Section declaring only tier 1 is approved (§7.3.6 step 11)")
 	assert.Equal(t, authoring.DeliverableInPreparation, once.DeliverableState)
+}
+
+// submissionHookCrypto runs a hook at its first Encrypt, which a submission calls after its reads and before its
+// transaction. The hook runs on the caller's goroutine, so the interleaving it makes is the same on every run.
+type submissionHookCrypto struct {
+	port.Encrypter
+	once sync.Once
+	hook func()
+	ran  bool
+}
+
+func (c *submissionHookCrypto) Encrypt(ctx context.Context, tenantID uuid.UUID, table string, id uuid.UUID, plain []byte) (string, error) {
+	c.once.Do(func() {
+		c.ran = true
+		c.hook()
+	})
+	return c.Encrypter.Encrypt(ctx, tenantID, table, id, plain)
+}
+
+func TestDraftSubmission_DraftChangedAfterTheRead_AnswersTheOutcomeAndRecordsNothing(t *testing.T) {
+	cases := []struct {
+		name        string
+		change      func(e *authoringEnv, scope uuid.UUID, draftVersion int64) error
+		wantCode    string
+		wantCurrent any
+		wantText    string
+	}{
+		{
+			name: "a draft saved again answers 409 with its current version and stays",
+			change: func(e *authoringEnv, scope uuid.UUID, draftVersion int64) error {
+				_, err := e.svc.SaveDraft(e.ctx, e.preparator, e.tender, scope, "Newer text.", draftVersion)
+				return err
+			},
+			wantCode: "OPTIMISTIC_LOCK_CONFLICT", wantCurrent: int64(2), wantText: "Newer text.",
+		},
+		{
+			name: "a draft discarded answers 404",
+			change: func(e *authoringEnv, scope uuid.UUID, draftVersion int64) error {
+				return e.svc.DiscardDraft(e.ctx, e.id, e.tender, scope, draftVersion)
+			},
+			wantCode: "DRAFT_NOT_FOUND",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthoringEnv(t)
+			scope := e.section(t, "scope")
+			draft, err := e.svc.SaveDraft(e.ctx, e.preparator, e.tender, scope, "First text.", 0)
+			require.NoError(t, err)
+			s, err := e.reads.Section(e.ctx, e.id, e.tender, scope)
+			require.NoError(t, err)
+			hooked := &submissionHookCrypto{Encrypter: openCrypto{}, hook: func() { require.NoError(t, tc.change(e, scope, draft.RecordVersion)) }}
+			deps := e.deps
+			deps.Crypto = hooked
+
+			_, _, err = svcauth.New(deps).SubmitDraft(e.ctx, e.preparator, &write.Key{Value: "race", Fingerprint: "race"}, e.tender, scope,
+				svcauth.Submission{SectionRecordVersion: s.RecordVersion, DraftRecordVersion: draft.RecordVersion})
+
+			require.True(t, hooked.ran, "the draft changed between the read and the transaction")
+			got, ok := errcode.As(err)
+			require.True(t, ok, "%v", err)
+			assert.Equal(t, tc.wantCode, got.Code.Name())
+			assert.Equal(t, tc.wantCurrent, got.Extensions["current_record_version"])
+			var versions int
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM content_version WHERE section_id = $1`, scope).Scan(&versions))
+			assert.Zero(t, versions, "no version is recorded from a draft the caller did not see")
+			if tc.wantText != "" {
+				kept, err := e.svc.Draft(e.ctx, e.id, e.tender, scope)
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantText, kept.Text, "the newer draft is not deleted")
+			}
+		})
+	}
 }
 
 func TestNamingTheFactClosesItsGap(t *testing.T) {
