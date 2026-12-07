@@ -15,6 +15,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
@@ -53,25 +54,27 @@ type UploadURL struct {
 	MaxBytes  int64
 }
 
-// FileTarget resolves the Section a file is recorded on and checks the file rule, the role and the state (§7.3.7 steps 1 to 3).
-func (a *Authoring) fileTarget(ctx context.Context, id identity.Identity, tenderID, deliverableID uuid.UUID, sectionID *uuid.UUID) (target, []portlc.Step, error) {
+// fileTender loads the Tender and checks standing and the grant at edit level (§7.3.7 step 1).
+func (a *Authoring) fileTender(ctx context.Context, id identity.Identity, tenderID uuid.UUID) (lifecycle.Tender, error) {
 	t, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, true)
 	if err != nil {
-		return target{}, nil, err
+		return lifecycle.Tender{}, err
 	}
-	if err := open(t); err != nil {
-		return target{}, nil, err
-	}
-	d, err := a.d.Reads.Deliverable(ctx, id.TenantID, tenderID, deliverableID)
+	return t, open(t)
+}
+
+// fileSection resolves the Section a file is recorded on and checks the file rule (§7.3.7 step 1).
+func (a *Authoring) fileSection(ctx context.Context, id identity.Identity, t lifecycle.Tender, deliverableID uuid.UUID, sectionID *uuid.UUID) (target, error) {
+	d, err := a.d.Reads.Deliverable(ctx, id.TenantID, t.ID, deliverableID)
 	if errors.Is(err, authoring.ErrNotFound) {
-		return target{}, nil, errcode.New(errcode.DeliverableNotFound, "")
+		return target{}, errcode.New(errcode.DeliverableNotFound, "")
 	}
 	if err != nil {
-		return target{}, nil, err
+		return target{}, err
 	}
 	sections, err := a.d.Reads.Sections(ctx, id.TenantID, d.ID, 0, sectionReadLimit)
 	if err != nil {
-		return target{}, nil, err
+		return target{}, err
 	}
 	var s *authoring.Section
 	for i := range sections {
@@ -81,39 +84,42 @@ func (a *Authoring) fileTarget(ctx context.Context, id identity.Identity, tender
 		}
 	}
 	if s == nil || (!d.NativeFile && len(s.Tiers) > 0) {
-		return target{}, nil, errcode.New(errcode.FileUploadNotAllowed, "")
+		return target{}, errcode.New(errcode.FileUploadNotAllowed, "")
 	}
-	tg := target{tender: t, section: *s, deliverable: d}
+	return target{tender: t, section: *s, deliverable: d}, nil
+}
+
+// fileHolder checks the role and the states of the target (§7.3.7 steps 2 and 3) and returns the open steps it read.
+func (a *Authoring) fileHolder(ctx context.Context, id identity.Identity, tg target) ([]portlc.Step, error) {
+	d, s := tg.deliverable, tg.section
 	var steps []portlc.Step
 	if len(s.Tiers) == 0 {
 		if id.LevelIn(d.OwningDepartmentID) == identity.LevelNone {
-			return target{}, nil, errcode.New(errcode.RoleInsufficient, "")
+			return nil, errcode.New(errcode.RoleInsufficient, "")
 		}
 	} else {
 		if id.LevelIn(d.OwningDepartmentID) < identity.LevelPreparator {
-			return target{}, nil, errcode.New(errcode.RoleInsufficient, "")
+			return nil, errcode.New(errcode.RoleInsufficient, "")
 		}
+		var err error
 		if steps, err = a.steps(ctx, id, d); err != nil {
-			return target{}, nil, err
+			return nil, err
 		}
 		if !holds(steps, d, id.UserID) {
-			return target{}, nil, errcode.New(errcode.NotStepHolder, "")
+			return nil, errcode.New(errcode.NotStepHolder, "")
 		}
 	}
 	if d.State != authoring.DeliverableNotStarted && d.State != authoring.DeliverableInPreparation {
-		return target{}, nil, errcode.New(errcode.DeliverableStateConflict, "")
+		return nil, errcode.New(errcode.DeliverableStateConflict, "")
 	}
 	if s.State == authoring.SectionAbandoned {
-		return target{}, nil, errcode.New(errcode.SectionStateConflict, "")
+		return nil, errcode.New(errcode.SectionStateConflict, "")
 	}
-	return tg, steps, nil
+	return steps, nil
 }
 
 // FileUploadURL stores the upload record on the idempotency row of its key and returns a presigned PUT (§7.3.7 steps 1 to 4).
 func (a *Authoring) FileUploadURL(ctx context.Context, id identity.Identity, key *write.Key, tenderID, deliverableID uuid.UUID, in FileUpload) (UploadURL, error) {
-	if in.SizeBytes > a.d.FileMaxBytes {
-		return UploadURL{}, errcode.New(errcode.UploadTooLarge, "").With("max_bytes", a.d.FileMaxBytes)
-	}
 	if res, done, err := a.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
 		if err != nil {
 			return UploadURL{}, err
@@ -127,8 +133,18 @@ func (a *Authoring) FileUploadURL(ctx context.Context, id identity.Identity, key
 		}
 		return a.presignUpload(ctx, res.ID, rec)
 	}
-	tg, _, err := a.fileTarget(ctx, id, tenderID, deliverableID, in.SectionID)
+	t, err := a.fileTender(ctx, id, tenderID)
 	if err != nil {
+		return UploadURL{}, err
+	}
+	tg, err := a.fileSection(ctx, id, t, deliverableID, in.SectionID)
+	if err != nil {
+		return UploadURL{}, err
+	}
+	if in.SizeBytes > a.d.FileMaxBytes {
+		return UploadURL{}, errcode.New(errcode.UploadTooLarge, "").With("max_bytes", a.d.FileMaxBytes)
+	}
+	if _, err := a.fileHolder(ctx, id, tg); err != nil {
 		return UploadURL{}, err
 	}
 	res, _, err := a.d.Writes.Local(ctx, id.TenantID, key, func(context.Context) (idempotency.Result, error) {
@@ -192,20 +208,28 @@ type FileConfirm struct {
 // ConfirmFile records the uploaded file as the Section's new version once its stored size and checksum match
 // (§7.3.7 steps 5 to 10).
 func (a *Authoring) ConfirmFile(ctx context.Context, id identity.Identity, key *write.Key, tenderID, deliverableID uuid.UUID, in FileConfirm) (Submitted, bool, error) {
-	rec, err := a.upload(ctx, id.TenantID, in.UploadID)
-	if res, done, rerr := a.d.Writes.Replay(ctx, id.TenantID, key); done || rerr != nil {
-		if rerr != nil || err != nil {
-			return Submitted{}, false, errors.Join(rerr, err)
+	if res, done, err := a.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err != nil {
+			return Submitted{}, false, err
 		}
-		return a.submitted(ctx, id, tenderID, rec.SectionID, res.ID)
+		return a.confirmReplay(ctx, id, tenderID, res.ID)
 	}
+	t, err := a.fileTender(ctx, id, tenderID)
+	if err != nil {
+		return Submitted{}, false, err
+	}
+	rec, err := a.upload(ctx, id.TenantID, in.UploadID)
 	if err != nil {
 		return Submitted{}, false, err
 	}
 	if rec.DeliverableID != deliverableID || (in.SectionID != nil && *in.SectionID != rec.SectionID) {
 		return Submitted{}, false, errcode.New(errcode.UploadNotFound, "")
 	}
-	tg, steps, err := a.fileTarget(ctx, id, tenderID, deliverableID, &rec.SectionID)
+	tg, err := a.fileSection(ctx, id, t, deliverableID, &rec.SectionID)
+	if err != nil {
+		return Submitted{}, false, err
+	}
+	steps, err := a.fileHolder(ctx, id, tg)
 	if err != nil {
 		return Submitted{}, false, err
 	}
@@ -239,6 +263,20 @@ func (a *Authoring) ConfirmFile(ctx context.Context, id identity.Identity, key *
 		return out, replayed, err
 	}
 	return a.submitted(ctx, id, tenderID, rec.SectionID, res.ID)
+}
+
+// confirmReplay answers a completed confirmation from its content version alone, because the upload record dies with the
+// upload-URL key row, earlier than the confirmation's own key row (§10.3 rule 8).
+func (a *Authoring) confirmReplay(ctx context.Context, id identity.Identity, tenderID, versionID uuid.UUID) (Submitted, bool, error) {
+	versions, err := a.d.Reads.ContentVersionsByID(ctx, id.TenantID, []uuid.UUID{versionID})
+	if err != nil {
+		return Submitted{}, true, err
+	}
+	v, ok := versions[versionID]
+	if !ok {
+		return Submitted{}, true, errcode.New(errcode.ContentVersionNotFound, "")
+	}
+	return a.submitted(ctx, id, tenderID, v.SectionID, versionID)
 }
 
 // base64SHA256 turns a hex SHA-256 into the base64 form object storage reports.
