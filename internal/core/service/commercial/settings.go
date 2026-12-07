@@ -36,12 +36,20 @@ func NewSettings(d SettingsDeps) *Settings {
 	return &Settings{d: d, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
 }
 
-// Get reads the whole row for a Tenant Admin, a Tender Admin or a Contracts member (§5.2.6.7.1).
+// Get reads the row for a Tenant Admin, a Tender Admin or a Contracts member (§5.2.6.7.1). The approval limits are
+// left empty for a caller who is neither a Tenant Admin nor a Tender Admin, as the approval-limits route refuses them.
 func (s *Settings) Get(ctx context.Context, id identity.Identity) (commercial.Settings, error) {
 	if err := s.requireReader(ctx, id); err != nil {
 		return commercial.Settings{}, err
 	}
-	return s.load(ctx, id.TenantID)
+	row, err := s.load(ctx, id.TenantID)
+	if err != nil {
+		return commercial.Settings{}, err
+	}
+	if !id.IsTenantAdmin() && !id.HasRole(identity.RoleTenderAdmin) {
+		row.ApprovalLimits = nil
+	}
+	return row, nil
 }
 
 // Limits reads the row for a Tenant Admin or a Tender Admin (§5.2.6.7.3).
