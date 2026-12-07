@@ -85,6 +85,19 @@ func TestStepNamesAndEmptyIDLists(t *testing.T) {
 	assert.Equal(t, []uuid.UUID{id}, nonNil([]uuid.UUID{id}))
 }
 
+func TestSectionJSON_NoContentVersion_WritesCurrentVersionNull(t *testing.T) {
+	t.Parallel()
+	out := sectionJSON(svcauth.SectionView{ID: uuid.New()})
+
+	raw, err := json.Marshal(out)
+	require.NoError(t, err)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(raw, &body))
+	value, present := body["current_version"]
+	assert.True(t, present, "the key is written before the first submission")
+	assert.Nil(t, value)
+}
+
 func TestDeliverableRoute_ServedByTheReads_AnswersTheOutcomeOfTheRow(t *testing.T) {
 	t.Parallel()
 	storeDown := errors.New("deliverable read failed")

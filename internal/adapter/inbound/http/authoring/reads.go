@@ -262,6 +262,7 @@ func sectionJSON(s svcauth.SectionView) gin.H {
 		"depends_on_section_ids": nonNil(s.DependsOn), "record_version": s.RecordVersion, "open_comment_count": s.OpenComments,
 		"open_gap_count": s.OpenGaps, "has_draft": s.HasDraft, "evidence_grade": s.Grade,
 	}
+	out["current_version"] = nil
 	if s.Current != nil {
 		out["current_version"] = gin.H{
 			"id": s.Current.ID, "version_no": s.Current.VersionNo, "author_subject_id": s.Current.AuthorID,
