@@ -5079,7 +5079,8 @@ components:
           description: The current state.
         package_count:
           type: integer
-          description: Number of Package.
+          description: Number of Packages whose workflow runs under this Stage row, 1 for a package row and 0 for any
+            other Stage.
         workflow_ended:
           type: boolean
           description: True when the Stage's workflow instance ended while the Stage is still In progress.
@@ -5089,7 +5090,7 @@ components:
       - state
       - package_count
       - workflow_ended
-      description: One live Stage, or the live package Stages of one stage type grouped together.
+      description: One live Stage row.
     MalwareScan:
       type: object
       description: The mail intake's scan verdict for one attachment. infected refuses the handover with

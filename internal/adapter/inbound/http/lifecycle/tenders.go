@@ -312,6 +312,14 @@ func tenderID(c *gin.Context) (uuid.UUID, bool) {
 	return id, true
 }
 
+// packageCount is the number of Packages whose workflow runs under a live Stage row: 1 for a package row, 0 otherwise.
+func packageCount(s lifecycle.LiveStage) int {
+	if s.PackageID != nil {
+		return 1
+	}
+	return 0
+}
+
 func summaryJSON(d svclc.Detail) map[string]any {
 	t := d.Tender
 	return map[string]any{
@@ -331,7 +339,7 @@ func detailJSON(d svclc.Detail) map[string]any {
 	live := make([]map[string]any, 0, len(d.LiveStages))
 	for _, s := range d.LiveStages {
 		live = append(live, map[string]any{"stage_id": s.ID, "stage_type": s.Type, "state": s.State,
-			"package_count": 0, "workflow_ended": s.WorkflowEnded})
+			"package_count": packageCount(s), "workflow_ended": s.WorkflowEnded})
 	}
 	for k, v := range map[string]any{
 		"reissues_tender_id": t.ReissuesTenderID, "expected_issue_date": t.ExpectedIssueDate,

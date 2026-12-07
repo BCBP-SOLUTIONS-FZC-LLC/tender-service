@@ -438,6 +438,42 @@ func TestEditTenderRoute_LiveStageOfAnOrdinaryStage_ListsItWithPackageCountZero(
 	}, body.LiveStages[0])
 }
 
+func TestEditTenderRoute_LiveStageOfAPackage_ListsItWithPackageCountOne(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store, log := lifecyclemocks.NewMockStore(ctrl), mocks.NewMockEvidenceLog(ctrl)
+	tx := mocks.NewMockTransactor(ctrl)
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	tenders := svclc.NewTenders(svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), mocks.NewMockGrants(ctrl), store), store, log,
+		mocks.NewMockOutbox(ctrl), write.NewRunner(tx, mocks.NewMockIdempotencyStore(ctrl)), mocks.NewMockEncrypter(ctrl))
+	router, err := web.NewRouter(web.Config{
+		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+		AppEnv: "dev", DeployedPhase: 1, DB: web.PingFunc(func(context.Context) error { return nil }),
+		Routes: Routes(Services{Tenders: tenders}),
+	})
+	require.NoError(t, err)
+	tenant, tid, stageID, packageID := uuid.MustParse(adminHeaders["x-tenant-id"]), uuid.New(), uuid.New(), uuid.New()
+	open := lifecycle.Tender{ID: tid, TenantID: tenant, State: lifecycle.StateAssessing, Title: "New", RecordVersion: 2}
+	store.EXPECT().Get(gomock.Any(), tenant, tid).Return(open, nil)
+	store.EXPECT().GetForUpdate(gomock.Any(), tenant, tid).Return(open, nil)
+	store.EXPECT().UpdateMetadata(gomock.Any(), tenant, tid, gomock.Any()).Return(open, nil)
+	log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{Seq: 5}, nil)
+	store.EXPECT().LiveStages(gomock.Any(), tenant, []uuid.UUID{tid}).Return(map[uuid.UUID][]lifecycle.LiveStage{
+		tid: {{ID: stageID, TenderID: tid, Type: "subcontractor_procurement", State: "in_progress", PackageID: &packageID}},
+	}, nil)
+	a := &tenderAPI{router: router}
+
+	w := a.do(http.MethodPatch, "/api/v1/tenders/"+tid.String(), `{"record_version":1,"title":"New"}`, nil)
+
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var body struct {
+		LiveStages []map[string]any `json:"live_stages"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	require.Len(t, body.LiveStages, 1)
+	assert.Equal(t, float64(1), body.LiveStages[0]["package_count"])
+}
+
 func TestDecodePatch(t *testing.T) {
 	p, err := decodePatch([]byte(`{"record_version":3,"client_id":null,"sector":"roads","win_probability_pct":40}`))
 	require.NoError(t, err)
