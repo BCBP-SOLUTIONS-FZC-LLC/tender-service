@@ -3137,6 +3137,27 @@ func TestDiscardClarificationRoute_ClosedTenderAndConfidentialItemOfAnOutsider_R
 	assert.Equal(t, 1, rows)
 }
 
+func TestAcceptClarificationRoute_UnknownItemHiddenItemAndClosedTender_AnswerEachOwnRefusal(t *testing.T) {
+	e := newAuthHTTP(t)
+	open := authoringAcceptMove(t, e, authoringAcceptRaise(t, e, false, nil), "", "responded")
+	hidden := authoringAcceptMove(t, e, authoringAcceptRaise(t, e, false, map[string]any{"confidential": true}), "", "responded")
+	outsider, outsiderAPI := authoringDiscardOutsider(t, e)
+	writes := tenderWrites(t, e.tender)
+	wrote := writes()
+	accept := func(item map[string]any) string { return e.path("clarifications", item["id"].(string), "acceptance") }
+
+	e.api.keyed(e.id, http.MethodPost, e.path("clarifications", uuid.NewString(), "acceptance"), map[string]any{"record_version": 1}).
+		refused(t, http.StatusNotFound, "CLARIFICATION_NOT_FOUND")
+	outsiderAPI.keyed(outsider, http.MethodPost, accept(hidden), map[string]any{"record_version": hidden["record_version"]}).
+		refused(t, http.StatusNotFound, "CLARIFICATION_NOT_FOUND")
+	closeTender(t, e.tender)
+	e.api.keyed(e.id, http.MethodPost, accept(open), map[string]any{"record_version": open["record_version"]}).refused(t, http.StatusConflict, "TENDER_CLOSED")
+
+	assert.Equal(t, wrote, writes(), "a refused acceptance writes no entry and no event")
+	state, _ := authoringAcceptRow(t, open["id"].(string))
+	assert.Equal(t, "responded", state)
+}
+
 // authoringReplayStore holds the first read each request makes of a clarification, or of the highest round, until two
 // requests have made one, so that two requests of one key both pass the replay check before either writes.
 type authoringReplayStore struct {
