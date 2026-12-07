@@ -104,14 +104,14 @@ func (r *Reads) engineItems(ctx context.Context, id identity.Identity, steps []p
 	listed := map[uuid.UUID]bool{}
 	for _, s := range steps {
 		for _, c := range candidates {
-			if c.InstanceID == nil || *c.InstanceID != s.InstanceID || listed[c.Deliverable.ID] {
+			if c.InstanceID == nil || *c.InstanceID != s.InstanceID || listed[c.ID] {
 				continue
 			}
 			tier := c.Nodes.TierOf(s.NodeKey)
 			if tier == 0 || stepStates[tier] != c.State {
 				continue
 			}
-			listed[c.Deliverable.ID] = true
+			listed[c.ID] = true
 			task := s.ID
 			items = append(items, WorkItem{Deliverable: c.Deliverable, TenderTitle: c.TenderTitle, Step: tier, TaskID: &task,
 				DueAt: s.DueAt, HolderVerified: true, restricted: c.Restricted})
