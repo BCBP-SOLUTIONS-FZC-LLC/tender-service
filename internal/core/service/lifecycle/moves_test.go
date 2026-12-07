@@ -317,6 +317,19 @@ func lapseSucceeds(t *testing.T, c *moveCase, moved lifecycle.Tender, live []lif
 	return w
 }
 
+func TestConfirmLapse_SubmittedTender_EventNamesTheOfferValidityBasis(t *testing.T) {
+	cur := lapsableTender()
+	cur.State = lifecycle.StateSubmitted
+	validUntil := lapseNow.Add(-time.Hour)
+	cur.OfferValidUntil = &validUntil
+	c := newLapseCase(t, cur, false)
+	w := lapseSucceeds(t, c, lifecycle.Tender{}, nil, 0)
+
+	_, _, err := c.f.svc.ConfirmLapse(context.Background(), c.id, moveKey, c.tid, Lapse{})
+	require.NoError(t, err)
+	assert.Equal(t, lifecycle.DeadlineOfferValidity, w.event.Payload.(map[string]any)["basis"])
+}
+
 func TestConfirmLapse_TenderNotVisible_ReturnsTenderNotFound(t *testing.T) {
 	owner := uuid.New()
 	cases := []struct {
