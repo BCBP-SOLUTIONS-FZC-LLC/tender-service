@@ -226,7 +226,7 @@ func (k *Keys) change(ctx context.Context, id identity.Identity, t lifecycle.Ten
 		for kind, key := range prof.DateFields() {
 			if key == fieldKey && kind != "submission_envelopes" {
 				dateKind = kind
-				dateAt, err = documents.KeyDate(f.Interpretation, t.SubmissionDeadline)
+				dateAt, err = documents.KeyDate(kind, f.Interpretation, t.SubmissionDeadline)
 				return err
 			}
 		}

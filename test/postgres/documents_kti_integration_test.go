@@ -163,6 +163,9 @@ func TestKeyInformationReadsAndChanges(t *testing.T) {
 	_, err = keys.Change(e.ctx, e.id, tid, "closing_date", svcdoc.KeyChange{VersionNo: 2, Change: documents.FieldChange{
 		Kind: documents.ChangeCorrect, Interpretation: map[string]any{"value": "next week"}}})
 	assert.Equal(t, "KEY_VALUE_INVALID", codeName(t, err), "a date field needs a date")
+	_, err = keys.Change(e.ctx, e.id, tid, "closing_date", svcdoc.KeyChange{VersionNo: 2, Change: documents.FieldChange{
+		Kind: documents.ChangeCorrect, Interpretation: map[string]any{"duration_days": float64(7)}}})
+	assert.Equal(t, "KEY_VALUE_INVALID", codeName(t, err), "the submission deadline is not given as a duration from itself")
 	f, err = keys.Change(e.ctx, e.id, tid, "closing_date", svcdoc.KeyChange{VersionNo: 2, Change: documents.FieldChange{
 		Kind: documents.ChangeCorrect, Interpretation: map[string]any{"value": moved.Format(time.RFC3339)}}})
 	require.NoError(t, err)

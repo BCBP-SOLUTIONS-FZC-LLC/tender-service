@@ -113,18 +113,26 @@ func TestChangedKeys(t *testing.T) {
 
 func TestKeyDate(t *testing.T) {
 	sub := time.Date(2027, 1, 15, 12, 0, 0, 0, time.UTC)
-	got, err := KeyDate(map[string]any{"value": "2027-01-15T12:00:00+02:00"}, nil)
+	got, err := KeyDate(DateSubmission, map[string]any{"value": "2027-01-15T12:00:00+02:00"}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, time.Date(2027, 1, 15, 10, 0, 0, 0, time.UTC), got)
-	got, err = KeyDate(map[string]any{"value": "2027-02-01"}, nil)
+	got, err = KeyDate(DateClarification, map[string]any{"value": "2027-02-01"}, nil)
 	require.NoError(t, err)
 	assert.Equal(t, time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC), got)
-	got, err = KeyDate(map[string]any{"duration_days": float64(90)}, &sub)
+	got, err = KeyDate(DateOfferValidity, map[string]any{"duration_days": float64(90)}, &sub)
 	require.NoError(t, err)
 	assert.Equal(t, sub.AddDate(0, 0, 90), got, "a validity given as a duration counts from the submission deadline")
 	for _, bad := range []map[string]any{{"value": "soon"}, {"duration_days": float64(90)}, {"duration_days": 1.5}, {}} {
-		_, err = KeyDate(bad, nil)
+		_, err = KeyDate(DateOfferValidity, bad, nil)
 		assert.Equal(t, "KEY_VALUE_INVALID", codeOf(err), bad)
+	}
+}
+
+func TestKeyDate_DurationOnADateOtherThanTheOfferValidity_IsInvalid(t *testing.T) {
+	sub := time.Date(2027, 1, 15, 12, 0, 0, 0, time.UTC)
+	for _, kind := range []string{DateSubmission, DateClarification} {
+		_, err := KeyDate(kind, map[string]any{"duration_days": float64(7)}, &sub)
+		assert.Equal(t, "KEY_VALUE_INVALID", codeOf(err), kind, "a duration is counted from the submission deadline, so it names no other deadline")
 	}
 }
 
