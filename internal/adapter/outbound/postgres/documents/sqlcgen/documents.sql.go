@@ -593,7 +593,8 @@ const fileHandoverVersions = `-- name: FileHandoverVersions :many
 UPDATE document_version v SET tender_id = $1,
   duplicate_of_id = (SELECT o.id FROM document_version o
                      WHERE o.tenant_id = v.tenant_id AND o.tender_id = $1 AND o.content_hash = v.content_hash
-                       AND o.deleted_at IS NULL AND o.duplicate_of_id IS NULL AND o.id <> v.id
+                       AND o.deleted_at IS NULL AND o.duplicate_of_id IS NULL AND o.quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch'
+                       AND o.id <> v.id
                      LIMIT 1)
 WHERE v.tenant_id = $2 AND v.handover_id = $3 AND v.tender_id IS NULL
   AND v.deleted_at IS NULL
@@ -643,7 +644,7 @@ func (q *Queries) FileHandoverVersions(ctx context.Context, arg FileHandoverVers
 const findLiveOriginalByHash = `-- name: FindLiveOriginalByHash :one
 SELECT id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, content_hash, malware_scan_verdict, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at FROM document_version
 WHERE tenant_id = $1 AND tender_id = $2 AND content_hash = $3
-  AND deleted_at IS NULL AND duplicate_of_id IS NULL
+  AND deleted_at IS NULL AND duplicate_of_id IS NULL AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch'
 `
 
 type FindLiveOriginalByHashParams struct {
@@ -652,7 +653,8 @@ type FindLiveOriginalByHashParams struct {
 	ContentHash string      `db:"content_hash"`
 }
 
-// Duplicate arrival test within one Tender.
+// Duplicate arrival test within one Tender. A version quarantined for a staging hash mismatch holds no bytes of that
+// hash and is no original.
 func (q *Queries) FindLiveOriginalByHash(ctx context.Context, arg FindLiveOriginalByHashParams) (DocumentVersion, error) {
 	row := q.db.QueryRow(ctx, findLiveOriginalByHash, arg.TenantID, arg.TenderID, arg.ContentHash)
 	var i DocumentVersion

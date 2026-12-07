@@ -1232,8 +1232,8 @@ CREATE INDEX document_version_addendum_queue_idx ON document_version (tenant_id,
 CREATE INDEX document_version_client_addenda_idx ON document_version (tenant_id, tender_id, received_at, id) WHERE deleted_at IS NULL AND purged_at IS NULL AND package_id IS NULL AND vendor_id IS NULL AND partner_id IS NULL;
 CREATE INDEX document_tender_list_idx ON document_version (tenant_id, tender_id, received_at) WHERE tender_id IS NOT NULL;
 CREATE INDEX document_version_encryption_due_idx ON document_version (encryption_next_attempt_at NULLS FIRST, created_at) WHERE wrapped_data_key IS NULL AND purged_at IS NULL AND ingest_state <> 'quarantined';
-CREATE UNIQUE INDEX document_tender_hash_uq ON document_version (tenant_id, tender_id, content_hash) WHERE tender_id IS NOT NULL AND deleted_at IS NULL AND duplicate_of_id IS NULL;
-CREATE UNIQUE INDEX document_tenant_hash_uq ON document_version (tenant_id, content_hash) WHERE tenant_level AND deleted_at IS NULL AND duplicate_of_id IS NULL;
+CREATE UNIQUE INDEX document_tender_hash_uq ON document_version (tenant_id, tender_id, content_hash) WHERE tender_id IS NOT NULL AND deleted_at IS NULL AND duplicate_of_id IS NULL AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch';
+CREATE UNIQUE INDEX document_tenant_hash_uq ON document_version (tenant_id, content_hash) WHERE tenant_level AND deleted_at IS NULL AND duplicate_of_id IS NULL AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch';
 CREATE INDEX document_quarantine_idx ON document_version (tenant_id, tender_id) WHERE ingest_state = 'quarantined';
 CREATE INDEX document_purge_due_idx ON document_version (purge_due_at) WHERE purged_at IS NULL AND NOT cited AND deleted_at IS NOT NULL;
 CREATE INDEX document_tenant_unnamed_idx ON document_version (tenant_id, received_at) WHERE tenant_level AND NOT cited AND deleted_at IS NULL AND purged_at IS NULL;

@@ -29,10 +29,11 @@ FROM document_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND document_id = sqlc.arg(document_id) AND tender_id = sqlc.arg(tender_id);
 
 -- name: FindLiveOriginalByHash :one
--- Duplicate arrival test within one Tender.
+-- Duplicate arrival test within one Tender. A version quarantined for a staging hash mismatch holds no bytes of that
+-- hash and is no original.
 SELECT * FROM document_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND content_hash = sqlc.arg(content_hash)
-  AND deleted_at IS NULL AND duplicate_of_id IS NULL;
+  AND deleted_at IS NULL AND duplicate_of_id IS NULL AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch';
 
 -- name: ListDocuments :many
 -- Document list: the latest live version of each Document. Sorted by receipt time, newest first.
@@ -112,7 +113,8 @@ RETURNING id;
 UPDATE document_version v SET tender_id = sqlc.arg(tender_id),
   duplicate_of_id = (SELECT o.id FROM document_version o
                      WHERE o.tenant_id = v.tenant_id AND o.tender_id = sqlc.arg(tender_id) AND o.content_hash = v.content_hash
-                       AND o.deleted_at IS NULL AND o.duplicate_of_id IS NULL AND o.id <> v.id
+                       AND o.deleted_at IS NULL AND o.duplicate_of_id IS NULL AND o.quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch'
+                       AND o.id <> v.id
                      LIMIT 1)
 WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.handover_id = sqlc.arg(handover_id) AND v.tender_id IS NULL
   AND v.deleted_at IS NULL
