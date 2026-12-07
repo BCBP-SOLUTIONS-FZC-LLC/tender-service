@@ -388,3 +388,39 @@ tests:
   - eval_time: 65m
     alertname: TenderAvailabilityFastBurn
     exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_job_last_success_timestamp_seconds{domain="tender_management", service="tender-service",
+      environment="prod", workload="stage_retry"}
+    values: _x14 0 900
+  - series: tender_management_tender_service_job_stale_after_seconds{domain="tender_management", service="tender-service",
+      environment="prod", workload="stage_retry"}
+    values: _x14 600 600
+  alert_rule_test:
+  - eval_time: 14m
+    alertname: TenderJobStale
+    exp_alerts: []
+  - eval_time: 15m
+    alertname: TenderJobStale
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_job_last_success_timestamp_seconds{domain="tender_management", service="tender-service",
+      environment="prod", workload="stage_retry"}
+    values: _x14 0x5
+  - series: tender_management_tender_service_job_stale_after_seconds{domain="tender_management", service="tender-service",
+      environment="prod", workload="stage_retry"}
+    values: _x14 600x5
+  alert_rule_test:
+  - eval_time: 18m
+    alertname: TenderJobStale
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        workload: stage_retry
+        severity: ticket
+      exp_annotations:
+        summary: The CronJob or loop stage_retry has not succeeded within its interval
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#job-stale

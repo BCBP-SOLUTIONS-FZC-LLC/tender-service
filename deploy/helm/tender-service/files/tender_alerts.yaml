@@ -588,6 +588,7 @@ groups:
           or
           (time() - max by (domain, service, environment, workload) (tender_management_tender_service_job_last_success_timestamp_seconds{service="tender-service",workload!=""}))
           > on (domain, service, environment, workload) max by (domain, service, environment, workload) (tender_management_tender_service_job_stale_after_seconds{service="tender-service",workload!=""})
+        for: 2m
         labels:
           severity: ticket
         annotations:
