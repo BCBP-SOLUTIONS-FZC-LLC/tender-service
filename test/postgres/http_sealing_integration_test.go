@@ -1496,3 +1496,81 @@ func TestSubmissionRoutesNameAndServeTheSealedRecord(t *testing.T) {
 	assert.Contains(t, string(content.Body), `"record_sha256"`, "the decrypted sealed record")
 	api.do(e.id, http.MethodGet, base+"/"+uuid.NewString()+"/content", nil).refused(t, http.StatusNotFound, "SUBMISSION_NOT_FOUND")
 }
+
+// sealingBelowViewCase is a grant that gives no view, so a restricted Tender answers a caller holding it as it answers
+// one with no grant.
+type sealingBelowViewCase struct {
+	name  string
+	grant access.Grant
+}
+
+func sealingBelowViewCases() []sealingBelowViewCase {
+	past := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	return []sealingBelowViewCase{
+		{"a grant at none level", access.Grant{Level: access.LevelNone}},
+		{"a view grant that has expired", access.Grant{Level: access.LevelView, ExpiresAt: &past}},
+	}
+}
+
+func TestArtifactRoutesApprovalChecks_RestrictedTenderGrantBelowView_Answers404(t *testing.T) {
+	for _, tc := range sealingBelowViewCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			e := sealingChecksHTTP(t, sealingChecksAccess{grants: &sealingRejectGrants{grant: tc.grant}})
+			asReplica(t, "UPDATE tender SET restricted = true WHERE id = '"+e.tender.String()+"'")
+			writes := tenderWrites(t, e.tender)
+			before := writes()
+
+			res := e.api.do(e.approver, http.MethodGet, e.deliverablePath("approval-checks"), nil)
+
+			res.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+			assert.NotContains(t, res.JSON(t), "artifact_id", "a refused read carries no checks")
+			assert.Equal(t, before, writes(), "the refusal wrote no evidence entry or event")
+		})
+	}
+}
+
+// sealingBelowViewDecision takes a decision on the Tender, restricts the Tender and makes the grant check answer the
+// grant.
+func sealingBelowViewDecision(t *testing.T, grant access.Grant) (*decisionsHTTP, string) {
+	t.Helper()
+	e := newDecisionsHTTP(t, sealingGetRules())
+	id := sealingGetTake(t, e, e.tender)
+	asReplica(t, "UPDATE tender SET restricted = true WHERE id = '"+e.tender.String()+"'")
+	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+	e.hook.TenderAccess = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(nil, &sealingRejectGrants{grant: grant}, store), store, nil, nil, nil, nil))
+	return e, id
+}
+
+func TestDecisionList_RestrictedTenderGrantBelowView_Answers404(t *testing.T) {
+	for _, tc := range sealingBelowViewCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			e, id := sealingBelowViewDecision(t, tc.grant)
+			writes := tenderWrites(t, e.tender)
+			before := writes()
+
+			res := e.api.do(e.id, http.MethodGet, e.path(), nil)
+
+			res.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+			assert.NotContains(t, string(res.Body), id, "a refused list names no decision")
+			assert.Equal(t, 1, sealingDecisionRows(t, e.tender), "the decision is untouched")
+			assert.Equal(t, before, writes(), "the refusal wrote no evidence entry or event")
+		})
+	}
+}
+
+func TestDecisionGet_RestrictedTenderGrantBelowView_Answers404(t *testing.T) {
+	for _, tc := range sealingBelowViewCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			e, id := sealingBelowViewDecision(t, tc.grant)
+			writes := tenderWrites(t, e.tender)
+			before := writes()
+
+			res := e.api.do(e.id, http.MethodGet, e.path(id), nil)
+
+			res.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+			assert.NotContains(t, string(res.Body), "Strong fit with our pipeline.", "a refused read carries no rationale")
+			assert.Equal(t, 1, sealingDecisionRows(t, e.tender), "the decision is untouched")
+			assert.Equal(t, before, writes(), "the refusal wrote no evidence entry or event")
+		})
+	}
+}

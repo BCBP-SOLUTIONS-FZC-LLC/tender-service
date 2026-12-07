@@ -5,11 +5,14 @@ package postgres_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1096,6 +1099,102 @@ func TestCorrectionRouteRefusesAKeyHeldByAnotherRequest(t *testing.T) {
 	assert.Equal(t, before, writes())
 }
 
+// sealingParkedClaim parks the armed claim after it has inserted the key row, so that request holds the row inside its
+// transaction until release closes. pid is the database backend of that transaction.
+type sealingParkedClaim struct {
+	port.IdempotencyStore
+	armed   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+	pid     int32
+}
+
+func (k *sealingParkedClaim) Claim(ctx context.Context, tenantID uuid.UUID, key, fingerprint string, lease *time.Time) (*idempotency.Record, error) {
+	parked := k.armed.CompareAndSwap(true, false)
+	rec, err := k.IdempotencyStore.Claim(ctx, tenantID, key, fingerprint, lease)
+	if !parked || err != nil {
+		return rec, err
+	}
+	tx, ok := postgres.TxFrom(ctx)
+	if !ok {
+		return nil, postgres.ErrNoTx
+	}
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&k.pid); err != nil {
+		return nil, err
+	}
+	close(k.entered)
+	select {
+	case <-k.release:
+		return rec, nil
+	case <-time.After(30 * time.Second):
+		return nil, errors.New("the parked claim was never released")
+	}
+}
+
+func TestCorrectionRoute_TwoRequestsWithOneKeyAndBody_SecondWaitsOnTheKeyRowAndReplaysTheFirstAnswer(t *testing.T) {
+	keys := &sealingParkedClaim{IdempotencyStore: pgidem.NewStore(), entered: make(chan struct{}), release: make(chan struct{})}
+	e := newSealingCorrection(t, sealingCorrectionOpts{keys: keys})
+	first := e.recorded(t)
+	path, key := e.path(e.tender, first), uuid.NewString()
+	// Without a text neither request calls the encryption fake, whose counters are unguarded.
+	body := sealingFix()
+	delete(body, "counterparty_reason")
+	delete(body, "notes")
+	var running sync.WaitGroup
+	release := sync.OnceFunc(func() { close(keys.release) })
+	t.Cleanup(func() {
+		release()
+		running.Wait()
+	})
+	send := func() <-chan *apiResponse {
+		out := make(chan *apiResponse, 1)
+		running.Add(1)
+		go func() {
+			defer running.Done()
+			out <- e.api.do(e.id, http.MethodPost, path, body, "Idempotency-Key", key)
+		}()
+		return out
+	}
+	answer := func(from <-chan *apiResponse, who string) *apiResponse {
+		select {
+		case res := <-from:
+			return res
+		case <-time.After(30 * time.Second):
+			t.Fatalf("the %s request was not answered", who)
+			return nil
+		}
+	}
+
+	keys.armed.Store(true)
+	firstAnswer := send()
+	select {
+	case <-keys.entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first request did not claim the key")
+	}
+	secondAnswer := send()
+	watcher := admin(t)
+	require.Eventually(t, func() bool {
+		var waiting int
+		err := watcher.QueryRow(context.Background(), `SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
+			AND wait_event_type = 'Lock' AND query LIKE '%INSERT INTO idempotency_key%'`, keys.pid).Scan(&waiting)
+		return err == nil && waiting == 1
+	}, 30*time.Second, 5*time.Millisecond, "the second request waits on the key row the first one holds (§10.3 rule 4)")
+	select {
+	case res := <-secondAnswer:
+		t.Fatalf("the second request was answered while the first held the key: %d %s", res.Status, res.Body)
+	default:
+	}
+
+	release()
+	won, again := answer(firstAnswer, "first"), answer(secondAnswer, "second")
+
+	created := won.ok(t, http.StatusCreated).JSON(t)
+	assert.NotEmpty(t, created["id"])
+	assert.Equal(t, created, again.ok(t, http.StatusCreated).JSON(t), "the second request replays the first answer, not IDEMPOTENCY_KEY_IN_FLIGHT")
+	assert.Equal(t, 1, e.corrections(t, first), "one correction stored")
+}
+
 func sealingRecordPath(tender uuid.UUID) string {
 	return "/api/v1/tenders/" + tender.String() + "/counterparty-responses"
 }
@@ -1627,6 +1726,27 @@ func TestResponseGetRoute_ProtectedText_AnswersByWhatIsStored(t *testing.T) {
 			assert.Equal(t, got.ID.String(), body["id"])
 			assert.Nil(t, body["counterparty_reason"])
 			assert.Nil(t, body["notes"])
+		})
+	}
+}
+
+func TestResponseGetRoute_RestrictedTenderGrantBelowView_Answers404(t *testing.T) {
+	for _, tc := range sealingBelowViewCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSealingCorrection(t, sealingCorrectionOpts{})
+			first := e.recorded(t)
+			asReplica(t, "UPDATE tender SET restricted = true WHERE id = '"+e.tender.String()+"'")
+			store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
+			e.lock.TenderAccess = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(nil, &sealingRejectGrants{grant: tc.grant}, store), store, nil, nil, nil, nil))
+			writes := tenderWrites(t, e.tender)
+			before := writes()
+
+			res := e.api.do(e.id, http.MethodGet, sealingGetPath(e.tender, first), nil)
+
+			res.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+			assert.NotContains(t, res.JSON(t), "kind", "a refused read carries no response")
+			assert.Equal(t, 1, sealingResponseCount(t, e.tender), "the response is untouched")
+			assert.Equal(t, before, writes(), "the refusal wrote no evidence entry or event")
 		})
 	}
 }

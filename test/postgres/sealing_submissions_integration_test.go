@@ -1895,3 +1895,44 @@ func TestSubmissionContent_PeerFails_Answers503(t *testing.T) {
 		})
 	}
 }
+
+func TestSubmissionGetRoute_RestrictedTenderGrantBelowView_Answers404(t *testing.T) {
+	for _, tc := range sealingBelowViewCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSubEnv(t)
+			rec, _, err := e.record("read", sealingLetter())
+			require.NoError(t, err)
+			sealingRestricted(t, e, func() (access.Grant, error) { return tc.grant, nil })
+			api := newHTTPAPI(t, sealinghttp.Routes(sealinghttp.Services{Submissions: e.submissions}))
+			writes := tenderWrites(t, e.tender)
+			before := writes()
+
+			res := api.do(e.id, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/submissions/"+rec.ID.String(), nil)
+
+			res.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+			assert.NotContains(t, res.JSON(t), "sealed_download_url", "a refused read carries no Submission")
+			assert.Equal(t, before, writes(), "the refusal wrote no evidence entry or event")
+		})
+	}
+}
+
+func TestSubmissionContentRoute_RestrictedTenderGrantBelowView_Answers404(t *testing.T) {
+	for _, tc := range sealingBelowViewCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newSubEnv(t)
+			rec, _, err := e.record("content", sealingLetter())
+			require.NoError(t, err)
+			sealingRestricted(t, e, func() (access.Grant, error) { return tc.grant, nil })
+			api := newHTTPAPI(t, sealinghttp.Routes(sealinghttp.Services{Submissions: e.submissions}))
+			writes := tenderWrites(t, e.tender)
+			before := writes()
+
+			res := api.do(e.id, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/submissions/"+rec.ID.String()+"/content", nil)
+
+			res.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+			assert.NotContains(t, string(res.Body), "record_sha256", "no sealed record leaves with the refusal")
+			assert.Empty(t, res.Header.Get("Content-Disposition"), "a refusal is no attachment")
+			assert.Equal(t, before, writes(), "the refusal wrote no evidence entry or event")
+		})
+	}
+}
