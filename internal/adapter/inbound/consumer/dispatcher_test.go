@@ -78,3 +78,30 @@ func TestDeadLetterWithoutTheSourceMessageFails(t *testing.T) {
 	assert.NotErrorIs(t, err, ErrPoison)
 	assert.Empty(t, dlq.Sent())
 }
+
+type afterStepSpy struct {
+	port.NopMetrics
+	failed []string
+}
+
+func (s *afterStepSpy) ConsumerAfterStepFailure(eventType string) {
+	s.failed = append(s.failed, eventType)
+}
+
+func TestFailedAfterStepIsCountedAndAcknowledged(t *testing.T) {
+	spy, dlq := &afterStepSpy{}, &mock.DLQPublisher{}
+	d := NewDispatcher(Queue{Name: "q", Consumer: "membership", Handlers: map[string][]Handler{
+		"Failing": {{After: func(context.Context, Event, any) error { return errors.New("acl down") }}},
+		"Fine":    {{After: func(context.Context, Event, any) error { return nil }}},
+	}}, &countingClaimer{}, nil, dlq, spy, nopLogger{})
+	d.now = func() time.Time { return time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC) }
+	c := &mock.Consumer{QueueURL: "https://sqs.test/q"}
+	c.SetHandler(d.Handle)
+
+	require.NoError(t, c.Inject(envelopeOf(uuid.New(), "Fine")))
+	assert.Empty(t, spy.failed)
+
+	require.NoError(t, c.Inject(envelopeOf(uuid.New(), "Failing")), "the message is acknowledged")
+	assert.Equal(t, []string{"Failing"}, spy.failed)
+	assert.Empty(t, dlq.Sent())
+}

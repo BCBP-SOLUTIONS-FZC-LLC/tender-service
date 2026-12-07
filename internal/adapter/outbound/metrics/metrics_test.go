@@ -197,6 +197,19 @@ func TestPeerUnmappedCodeIsCapped(t *testing.T) {
 		"event types do not use up the code values")
 }
 
+func TestConsumerAfterStepFailuresAreCountedByEventType(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m, err := New(reg, LabelWorkload)
+	require.NoError(t, err)
+	m.ConsumerAfterStepFailure("MembershipRevoked")
+	m.ConsumerAfterStepFailure("MembershipRevoked")
+	m.ConsumerAfterStepFailure("WorkflowTaskReassigned")
+
+	got := series(t, reg)
+	assert.InDelta(t, 2, got[`tender_management_tender_service_consumer_after_step_failures_total{event_type="MembershipRevoked"}`], 0)
+	assert.InDelta(t, 1, got[`tender_management_tender_service_consumer_after_step_failures_total{event_type="WorkflowTaskReassigned"}`], 0)
+}
+
 func TestPushGroupsByCronJobWithPostSemantics(t *testing.T) {
 	var method, path, body string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

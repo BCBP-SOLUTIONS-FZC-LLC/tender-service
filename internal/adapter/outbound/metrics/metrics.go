@@ -28,16 +28,16 @@ const (
 )
 
 type Metrics struct {
-	engineCalls, moves, archives, ingestionRetries, extractionCalls, extractionOutcomes *gincommon.CounterVec
-	evidence, idempotency, unmatched, unknownType, securityEvents, peerUnmapped         *gincommon.CounterVec
-	decryptFailures, cacheRequests, evidenceFailures                                    *gincommon.CounterVec
-	approvalStages                                                                      *gincommon.HistogramVec
-	quietRuns                                                                           *gincommon.GaugeVec
-	stagingMismatches, resultStoreFailures                                              gincommon.Counter
-	recorded                                                                            *gincommon.HistogramVec
-	lastSuccess, lastOutcome, lastItems, lastDuration, lastTick, backlog                *gincommon.GaugeVec
-	interval, staleAfter                                                                *gincommon.GaugeVec
-	loops                                                                               bool
+	engineCalls, moves, archives, ingestionRetries, extractionCalls, extractionOutcomes            *gincommon.CounterVec
+	evidence, idempotency, unmatched, unknownType, securityEvents, peerUnmapped, afterStepFailures *gincommon.CounterVec
+	decryptFailures, cacheRequests, evidenceFailures                                               *gincommon.CounterVec
+	approvalStages                                                                                 *gincommon.HistogramVec
+	quietRuns                                                                                      *gincommon.GaugeVec
+	stagingMismatches, resultStoreFailures                                                         gincommon.Counter
+	recorded                                                                                       *gincommon.HistogramVec
+	lastSuccess, lastOutcome, lastItems, lastDuration, lastTick, backlog                           *gincommon.GaugeVec
+	interval, staleAfter                                                                           *gincommon.GaugeVec
+	loops                                                                                          bool
 	integrityMetrics
 	durability *durabilityGauges
 
@@ -80,6 +80,8 @@ func New(reg gincommon.Registerer, jobLabel string) (*Metrics, error) {
 	m.unmatched, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_inbound_unmatched_total", "Inbound events that name no row.", "event_type"))
 	add(err)
 	m.unknownType, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_inbound_unknown_type_total", "Inbound events of a type no handler takes.", "queue", "type"))
+	add(err)
+	m.afterStepFailures, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_consumer_after_step_failures_total", "After-commit steps of inbound events that failed and were acknowledged.", "event_type"))
 	add(err)
 	m.securityEvents, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_security_events_total", "Security events by name.", "event"))
 	add(err)
@@ -174,6 +176,10 @@ func (m *Metrics) ApprovalStage(stage string, d time.Duration) {
 
 func (m *Metrics) ExtractionOutcome(outcome string, n int) {
 	m.extractionOutcomes.WithLabelValues(outcome).Add(float64(n))
+}
+
+func (m *Metrics) ConsumerAfterStepFailure(eventType string) {
+	m.afterStepFailures.WithLabelValues(eventType).Inc()
 }
 
 func (m *Metrics) InboundUnknownType(queue, eventType string) {

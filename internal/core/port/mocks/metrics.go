@@ -125,6 +125,18 @@ func (mr *MockMetricsMockRecorder) CheckpointAnchor(outcome any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckpointAnchor", reflect.TypeOf((*MockMetrics)(nil).CheckpointAnchor), outcome)
 }
 
+// ConsumerAfterStepFailure mocks base method.
+func (m *MockMetrics) ConsumerAfterStepFailure(eventType string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ConsumerAfterStepFailure", eventType)
+}
+
+// ConsumerAfterStepFailure indicates an expected call of ConsumerAfterStepFailure.
+func (mr *MockMetricsMockRecorder) ConsumerAfterStepFailure(eventType any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ConsumerAfterStepFailure", reflect.TypeOf((*MockMetrics)(nil).ConsumerAfterStepFailure), eventType)
+}
+
 // DecryptFailure mocks base method.
 func (m *MockMetrics) DecryptFailure(reason string) {
 	m.ctrl.T.Helper()

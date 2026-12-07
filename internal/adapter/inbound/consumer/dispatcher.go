@@ -142,6 +142,7 @@ func (d *Dispatcher) Handle(ctx context.Context, env events.Envelope[json.RawMes
 			continue
 		}
 		if err := h.After(ctx, ev, prepared[i]); err != nil {
+			d.metrics.ConsumerAfterStepFailure(env.Type)
 			d.log.Warn("after-commit step of an inbound event failed", map[string]any{
 				"queue": d.queue.Name, "type": env.Type, "event_id": env.ID, "error": err.Error(),
 			})
