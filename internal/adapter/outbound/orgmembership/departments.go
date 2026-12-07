@@ -15,7 +15,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
-// LLD §11.6.
+// LLD §11.6. namesStale is the age from the fetch up to which the last good map serves after a failed read.
 const (
 	namesFresh = 60 * time.Second
 	namesStale = 10 * time.Minute
@@ -86,11 +86,11 @@ func (d *Departments) Names(ctx context.Context, tenantID uuid.UUID) map[uuid.UU
 	if err == nil {
 		d.metrics.CacheRequest(port.CacheDepartments, result)
 		raw, _ := json.Marshal(names{Names: fresh, FetchedAt: now})
-		d.cache.Set(ctx, key(tenantID), raw, namesFresh+namesStale)
+		d.cache.Set(ctx, key(tenantID), raw, namesStale)
 		return fresh
 	}
 	_ = d.failure(err)
-	if cached != nil && now.Sub(cached.FetchedAt) < namesFresh+namesStale {
+	if cached != nil && now.Sub(cached.FetchedAt) < namesStale {
 		d.metrics.CacheRequest(port.CacheDepartments, port.CacheStale)
 		return cached.Names
 	}

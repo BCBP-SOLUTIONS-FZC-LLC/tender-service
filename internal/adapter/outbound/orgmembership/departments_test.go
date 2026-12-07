@@ -66,6 +66,42 @@ func TestNamesCacheRequestsAreCounted(t *testing.T) {
 	assert.Empty(t, d.Names(context.Background(), tenant))
 }
 
+func TestNamesLastGoodMapServesForTenMinutesFromTheFetch(t *testing.T) {
+	tenant, roads := uuid.New(), uuid.New()
+	var down atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if down.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"items":[{"department_id":"` + roads.String() + `","name":"Roads","is_active":true}]}`))
+	}))
+	defer srv.Close()
+	store := map[string][]byte{}
+	var ttl time.Duration
+	c := mocks.NewMockCache(gomock.NewController(t))
+	c.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, k string) ([]byte, bool) {
+		v, ok := store[k]
+		return v, ok
+	}).AnyTimes()
+	c.EXPECT().Set(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Do(func(_ context.Context, k string, v []byte, d time.Duration) {
+		store[k], ttl = v, d
+	}).AnyTimes()
+	d := NewDepartments(peer.New("org_membership", srv.URL, nil), c, time.Second)
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	d.now = func() time.Time { return now }
+	ctx := context.Background()
+
+	assert.Equal(t, "Roads", d.Names(ctx, tenant)[roads])
+	assert.Equal(t, 10*time.Minute, ttl, "the key lives as long as the last good map may serve")
+
+	down.Store(true)
+	now = now.Add(10*time.Minute - time.Second)
+	assert.Equal(t, "Roads", d.Names(ctx, tenant)[roads], "the last good map serves while it is under 10 minutes old")
+	now = now.Add(2 * time.Second)
+	assert.Empty(t, d.Names(ctx, tenant), "after 10 minutes from the fetch the names are unknown")
+}
+
 // errorCache is a cache whose reads fail.
 type errorCache struct{ *mocks.MockCache }
 
