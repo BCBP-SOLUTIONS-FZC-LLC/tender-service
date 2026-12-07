@@ -352,6 +352,23 @@ func TestCorrectResponse(t *testing.T) {
 	assert.Equal(t, "price", *corrected.ReasonCategory)
 }
 
+func TestCorrectResponse_RequestedValidityNotAfterTheOfferValidityEnd_AnswersResponseFieldsInvalid(t *testing.T) {
+	e := newRespEnv(t, "active", "submitted")
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET offer_valid_until = '2027-01-31T23:59:59Z' WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	extension := func(until string) svcseal.ResponseInput {
+		return svcseal.ResponseInput{Kind: sealing.ResponseValidityExtensionReq, RequestedValidUntil: &until}
+	}
+	first, _, err := e.record("extension", extension("2027-03-01"))
+	require.NoError(t, err)
+
+	_, _, err = e.correct("extension-early", first.ID, svcseal.CorrectInput{ResponseInput: extension("2027-01-31")})
+	assert.Equal(t, "RESPONSE_FIELDS_INVALID", codeName(t, err), "a correction applies the offer validity rule of the kind it inherits (§7.4.18 step 2)")
+	fixed, _, err := e.correct("extension-later", first.ID, svcseal.CorrectInput{ResponseInput: extension("2027-04-01")})
+	require.NoError(t, err)
+	assert.Equal(t, "2027-04-01", *fixed.RequestedValidUntil)
+}
+
 func TestListAndGetResponses(t *testing.T) {
 	e := newRespEnv(t, "active", "submitted")
 	received := time.Now().UTC().Truncate(time.Second)
