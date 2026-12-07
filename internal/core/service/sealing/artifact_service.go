@@ -268,6 +268,9 @@ func (s *ArtifactService) Render(ctx context.Context, id identity.Identity, key 
 			return idempotency.Result{}, err
 		}
 		locked, err := s.d.Handoff.LockDeliverable(ctx, id.TenantID, tenderID, deliverableID)
+		if errors.Is(err, authoring.ErrNotFound) {
+			return idempotency.Result{}, errcode.New(errcode.DeliverableNotFound, "")
+		}
 		if err != nil {
 			return idempotency.Result{}, err
 		}
