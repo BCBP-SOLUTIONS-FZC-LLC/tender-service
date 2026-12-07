@@ -544,7 +544,7 @@ mesh:
       port: 8080
       namespace: iam
       podLabel: iam-tender-acl
-      workloads: [api, subject_access, approval_reconciler]
+      workloads: [api, worker, subject_access, approval_reconciler]
     - name: catalog
       host: iam-catalog-admin.iam.svc.cluster.local
       port: 8080
