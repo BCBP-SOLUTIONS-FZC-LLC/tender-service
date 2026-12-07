@@ -297,7 +297,7 @@ func (a *Authoring) record(ctx context.Context, id identity.Identity, tenderID, 
 		return Submitted{}, err
 	}
 	if draftVersion != nil {
-		if _, err := a.d.Store.DeleteDraft(ctx, id.TenantID, sec.ID, nil); err != nil {
+		if err := a.deleteSubmittedDraft(ctx, id.TenantID, sec.ID, *draftVersion); err != nil {
 			return Submitted{}, err
 		}
 	}
@@ -325,6 +325,23 @@ func (a *Authoring) record(ctx context.Context, id identity.Identity, tenderID, 
 		"recipients": p.recipients, "occurred_at": a.at(), "chain_seq": seq,
 	})
 	return Submitted{Version: v, SectionState: sec.State, TierReached: sec.TierReached, DeliverableState: d.State}, err
+}
+
+// deleteSubmittedDraft deletes the draft the submission read. A draft saved again or discarded since the read is not
+// deleted unseen: the submission answers the conflict and the transaction rolls back (§7.3.6 step 10).
+func (a *Authoring) deleteSubmittedDraft(ctx context.Context, tenantID, sectionID uuid.UUID, draftVersion int64) error {
+	deleted, err := a.d.Store.DeleteDraft(ctx, tenantID, sectionID, &draftVersion)
+	if err != nil || deleted {
+		return err
+	}
+	current, err := a.d.Store.Draft(ctx, tenantID, sectionID)
+	if errors.Is(err, authoring.ErrNotFound) {
+		return errcode.New(errcode.DraftNotFound, "")
+	}
+	if err != nil {
+		return err
+	}
+	return errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", current.RecordVersion)
 }
 
 // afterFirstContent moves a Not started Deliverable to In preparation on its first content version. A Deliverable

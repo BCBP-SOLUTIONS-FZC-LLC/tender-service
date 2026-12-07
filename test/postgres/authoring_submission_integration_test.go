@@ -614,6 +614,131 @@ func TestSubmissionRoute_FieldsOfTheOtherSource_AreIgnored(t *testing.T) {
 	assert.Equal(t, "A draft left alone.", kept["text"], "a generation submission neither reads nor deletes the draft")
 }
 
+// authoringSubmitHookCrypto runs a hook at its first Encrypt, which a draft submission calls after reading the draft and
+// before its transaction. The hook runs on the caller's goroutine, so the interleaving is the same on every run.
+type authoringSubmitHookCrypto struct {
+	port.Encrypter
+	once sync.Once
+	hook func()
+	ran  bool
+}
+
+func (c *authoringSubmitHookCrypto) Encrypt(ctx context.Context, tenantID uuid.UUID, table string, id uuid.UUID, plain []byte) (string, error) {
+	c.once.Do(func() {
+		c.ran = true
+		c.hook()
+	})
+	return c.Encrypter.Encrypt(ctx, tenantID, table, id, plain)
+}
+
+func TestSubmitDraft_DraftChangedAfterTheRead_AnswersTheOutcomeAndRecordsNothing(t *testing.T) {
+	cases := []struct {
+		name        string
+		change      func(e *authoringEnv, scope uuid.UUID, draftVersion int64) error
+		wantCode    string
+		wantCurrent any
+		wantText    string
+	}{
+		{
+			name: "a draft saved again answers 409 with its current version and stays",
+			change: func(e *authoringEnv, scope uuid.UUID, draftVersion int64) error {
+				_, err := e.svc.SaveDraft(e.ctx, e.preparator, e.tender, scope, "Newer text.", draftVersion)
+				return err
+			},
+			wantCode: "OPTIMISTIC_LOCK_CONFLICT", wantCurrent: int64(2), wantText: "Newer text.",
+		},
+		{
+			name: "a draft discarded answers 404",
+			change: func(e *authoringEnv, scope uuid.UUID, draftVersion int64) error {
+				return e.svc.DiscardDraft(e.ctx, e.id, e.tender, scope, draftVersion)
+			},
+			wantCode: "DRAFT_NOT_FOUND",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthoringEnv(t)
+			scope := e.section(t, "scope")
+			draft, err := e.svc.SaveDraft(e.ctx, e.preparator, e.tender, scope, "First text.", 0)
+			require.NoError(t, err)
+			s, err := e.reads.Section(e.ctx, e.id, e.tender, scope)
+			require.NoError(t, err)
+			hooked := &authoringSubmitHookCrypto{Encrypter: openCrypto{}, hook: func() { require.NoError(t, tc.change(e, scope, draft.RecordVersion)) }}
+			deps := e.deps
+			deps.Crypto = hooked
+
+			_, _, err = svcauth.New(deps).SubmitDraft(e.ctx, e.preparator, &write.Key{Value: "race", Fingerprint: "race"}, e.tender, scope,
+				svcauth.Submission{SectionRecordVersion: s.RecordVersion, DraftRecordVersion: draft.RecordVersion})
+
+			require.True(t, hooked.ran, "the draft changed between the read and the transaction")
+			got, ok := errcode.As(err)
+			require.True(t, ok, "%v", err)
+			assert.Equal(t, tc.wantCode, got.Code.Name())
+			assert.Equal(t, tc.wantCurrent, got.Extensions["current_record_version"])
+			var versions int
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM content_version WHERE section_id = $1`, scope).Scan(&versions))
+			assert.Zero(t, versions, "no version is recorded from a draft the caller did not see")
+			if tc.wantText != "" {
+				kept, err := e.svc.Draft(e.ctx, e.id, e.tender, scope)
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantText, kept.Text, "the newer draft is not deleted")
+			}
+		})
+	}
+}
+
+func TestSubmissionRoute_AbandonedOrTierlessSection_Returns409AndRecordsNothing(t *testing.T) {
+	cases := []struct {
+		name   string
+		change string
+	}{
+		{"an abandoned Section", `UPDATE section SET state = 'abandoned' WHERE id = $1`},
+		{"a Section that declares no tier", `UPDATE section SET tiers = '{}' WHERE id = $1`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			scope := e.section(t, "scope")
+			draft := e.api.do(e.preparator, http.MethodPut, e.path("sections", scope.String(), "draft"), map[string]any{"text": "Scope.", "record_version": 0}).
+				ok(t, http.StatusOK).JSON(t)
+			_, err := admin(t).Exec(context.Background(), tc.change, scope)
+			require.NoError(t, err)
+
+			e.api.keyed(e.preparator, http.MethodPost, e.path("sections", scope.String(), "versions"), map[string]any{
+				"source": "draft", "section_record_version": e.sectionRV(t, scope), "draft_record_version": draft["record_version"],
+			}).refused(t, http.StatusConflict, "SECTION_STATE_CONFLICT")
+
+			var versions int
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM content_version WHERE section_id = $1`, scope).Scan(&versions))
+			assert.Zero(t, versions)
+		})
+	}
+}
+
+func TestSubmitDraft_SectionAbandonedAfterTheStateCheck_AnswersOptimisticLockConflictAndRecordsNothing(t *testing.T) {
+	e := newAuthoringEnv(t)
+	scope := e.section(t, "scope")
+	draft, err := e.svc.SaveDraft(e.ctx, e.preparator, e.tender, scope, "First text.", 0)
+	require.NoError(t, err)
+	s, err := e.reads.Section(e.ctx, e.id, e.tender, scope)
+	require.NoError(t, err)
+	hooked := &authoringSubmitHookCrypto{Encrypter: openCrypto{}, hook: func() {
+		_, err := admin(t).Exec(context.Background(), `UPDATE section SET state = 'abandoned' WHERE id = $1`, scope)
+		require.NoError(t, err)
+	}}
+	deps := e.deps
+	deps.Crypto = hooked
+
+	_, _, err = svcauth.New(deps).SubmitDraft(e.ctx, e.preparator, &write.Key{Value: "abandon-race", Fingerprint: "abandon-race"}, e.tender, scope,
+		svcauth.Submission{SectionRecordVersion: s.RecordVersion, DraftRecordVersion: draft.RecordVersion})
+
+	require.True(t, hooked.ran, "the Section was abandoned between the state check and the lock")
+	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err), "abandoning bumps the Section's record version")
+	var versions int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM content_version WHERE section_id = $1`, scope).Scan(&versions))
+	assert.Zero(t, versions, "no version is stored on an abandoned Section")
+}
+
 func TestSubmitGeneration_SameKeyRaced_LoserAnswersTheFirstVersion(t *testing.T) {
 	e := newAutomationEnv(t, nil)
 	scope := e.section(t, "scope")
