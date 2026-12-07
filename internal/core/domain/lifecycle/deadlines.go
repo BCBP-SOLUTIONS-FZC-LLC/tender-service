@@ -34,9 +34,16 @@ func WarningEnvelopeID(tenderID uuid.UUID, kind string, warnDays int, due time.T
 		"warning/"+tenderID.String()+"/"+kind+"/"+strconv.Itoa(warnDays)+"/"+due.UTC().Format(time.RFC3339Nano)))
 }
 
-// ProposalEnvelopeID derives a proposal's envelope id from the kind, the Tender and the repeat number (§7.1.32 rule 5).
+// ProposalEnvelopeID derives a Won review's envelope id from the kind, the Tender and the repeat number (§7.1.32 rule 5).
 func ProposalEnvelopeID(tenderID uuid.UUID, kind string, repeat int) uuid.UUID {
 	return uuid.NewSHA1(envelopeSpace, []byte("proposal/"+kind+"/"+tenderID.String()+"/"+strconv.Itoa(repeat)))
+}
+
+// LapseEnvelopeID derives a lapse proposal's envelope id from the Tender, the repeat number and the base instant the
+// repeats are counted from, so a state move that restarts the count gets its own proposals (§7.1.32 rule 5).
+func LapseEnvelopeID(tenderID uuid.UUID, repeat int, base time.Time) uuid.UUID {
+	return uuid.NewSHA1(envelopeSpace, []byte("proposal/"+DeadlineLapseProposal+"/"+tenderID.String()+"/"+strconv.Itoa(repeat)+
+		"/"+base.UTC().Format(time.RFC3339Nano)))
 }
 
 // RepeatInWindow returns the repeat boundary of the period that falls in (since, until], counted from base, the
