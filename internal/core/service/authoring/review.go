@@ -26,8 +26,11 @@ const (
 	// resultDeliverableVoided is the type of a stored move that voided the Deliverable's rendered artifact.
 	resultDeliverableVoided = resultDeliverable + ":artifact_voided"
 	resultOutcome           = "review_outcome"
-	resultRefusal           = "refused:"
-	tableComment            = "comment"
+	// resultStepClaim names the task a claimed step request acts on, so a retry after the lease can take it over when
+	// the engine no longer lists the task as open.
+	resultStepClaim = "authoring_step"
+	resultRefusal   = "refused:"
+	tableComment    = "comment"
 
 	OpStepCompletionUnapplied = "step_completion_unapplied"
 	OpStepDeferralUnapplied   = "step_deferral_unapplied"
@@ -73,6 +76,23 @@ func stepOf(steps []portlc.Step, d authoring.Deliverable, tier authoring.Tier, u
 		}
 	}
 	return portlc.Step{}, false
+}
+
+// heldStep is the caller's open task at the node of the tier. A task the engine no longer lists is the one the key's
+// lapsed request completed before it stopped, and the retry takes that request over (§7.3.1 rule 9).
+func (a *Authoring) heldStep(ctx context.Context, id identity.Identity, key *write.Key, d authoring.Deliverable, tier authoring.Tier, steps []portlc.Step) (portlc.Step, bool, error) {
+	if step, held := stepOf(steps, d, tier, id.UserID); held {
+		return step, true, nil
+	}
+	taskID, lapsed, err := a.d.Writes.LapsedActsOn(ctx, id.TenantID, key, resultStepClaim)
+	if err != nil || !lapsed {
+		return portlc.Step{}, false, err
+	}
+	step := portlc.Step{ID: taskID}
+	if node := d.Nodes.Of(tier); node != nil {
+		step.NodeKey = *node
+	}
+	return step, true, nil
 }
 
 // completeStep completes the caller's task and reads it back; a repeat after the lease reads it back first and
@@ -219,7 +239,10 @@ func (a *Authoring) SubmitForReview(ctx context.Context, id identity.Identity, k
 	if err != nil {
 		return Moved{}, false, err
 	}
-	step, held := stepOf(steps, d, authoring.TierPrepare, id.UserID)
+	step, held, err := a.heldStep(ctx, id, key, d, authoring.TierPrepare, steps)
+	if err != nil {
+		return Moved{}, false, err
+	}
 	if !held {
 		return Moved{}, false, errcode.New(errcode.NotStepHolder, "")
 	}
@@ -252,7 +275,8 @@ func (a *Authoring) SubmitForReview(ctx context.Context, id identity.Identity, k
 	var out Moved
 	called := false
 	res, replayed, err := a.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
-		Lease: a.d.Lease,
+		Lease:   a.d.Lease,
+		Pending: &write.Pending{Type: resultStepClaim, ID: step.ID},
 		Call: func(ctx context.Context, repeat bool) error {
 			err := a.completeStep(ctx, id, step, "prepared", repeat)
 			called = err == nil

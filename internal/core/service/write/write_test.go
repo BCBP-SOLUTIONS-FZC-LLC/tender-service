@@ -150,6 +150,47 @@ func TestLocal(t *testing.T) {
 
 func ptr[T any](v T) *T { return &v }
 
+func TestLapsedActsOn(t *testing.T) {
+	t.Parallel()
+	tenant, acted := uuid.New(), uuid.New()
+	key := &Key{Value: "k", Fingerprint: "fp"}
+	past, future := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	claimed := func(fingerprint string, lease *time.Time, kind string, id uuid.UUID, result *idempotency.Result) *idempotency.Record {
+		return &idempotency.Record{Fingerprint: fingerprint, LeaseUntil: lease, ActsOnType: kind, ActsOnID: id, Result: result}
+	}
+	cases := []struct {
+		name string
+		rec  *idempotency.Record
+		want bool
+	}{
+		{"a lapsed claim of the kind names its row", claimed("fp", &past, "step", acted, nil), true},
+		{"a missing key names nothing", nil, false},
+		{"a claim inside its lease names nothing", claimed("fp", &future, "step", acted, nil), false},
+		{"a claim of another body names nothing", claimed("other", &past, "step", acted, nil), false},
+		{"a claim of another kind names nothing", claimed("fp", &past, "grant", acted, nil), false},
+		{"a claim that named no row names nothing", claimed("fp", &past, "step", uuid.Nil, nil), false},
+		{"a completed key names nothing", claimed("fp", &past, "step", acted, &idempotency.Result{Status: 200}), false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r, keys := runner(t)
+			keys.EXPECT().Lookup(gomock.Any(), tenant, "k").Return(c.rec, nil)
+
+			got, ok, err := r.LapsedActsOn(context.Background(), tenant, key, "step")
+
+			require.NoError(t, err)
+			assert.Equal(t, c.want, ok)
+			if c.want {
+				assert.Equal(t, acted, got)
+			}
+		})
+	}
+	_, ok, err := (&Runner{}).LapsedActsOn(context.Background(), tenant, nil, "step")
+	require.NoError(t, err)
+	assert.False(t, ok, "a request with no key has no claim")
+}
+
 func TestRemote(t *testing.T) {
 	tenant := uuid.New()
 	key := &Key{Value: "k", Fingerprint: "fp"}

@@ -43,6 +43,9 @@ type Record struct {
 	LeaseUntil  *time.Time
 	// Pending is the ciphertext of the request a repair needs, set at the claim of a call-then-commit request.
 	Pending string
+	// ActsOnType and ActsOnID name the row an unfinished call-then-commit request acts on, set at its claim.
+	ActsOnType string
+	ActsOnID   uuid.UUID
 }
 
 type Outcome int
