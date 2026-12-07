@@ -13849,6 +13849,8 @@ paths:
         - TENDER_CLOSED
         '422':
         - IDEMPOTENCY_KEY_REUSED
+        '429':
+        - RATE_LIMITED
         '503':
         - ENTITLEMENTS_UNAVAILABLE
       parameters:
@@ -13878,6 +13880,8 @@ paths:
           $ref: '#/components/responses/StateConflict'
         '422':
           $ref: '#/components/responses/BusinessRuleViolation'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '503':

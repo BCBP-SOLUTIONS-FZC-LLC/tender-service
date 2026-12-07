@@ -14,12 +14,14 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/ratelimit"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 const (
-	extractionJob    = "kti_extraction"
-	resultExtraction = "extraction_request"
+	extractionJob     = "kti_extraction"
+	extractionLimiter = "extraction"
+	resultExtraction  = "extraction_request"
 )
 
 type ExtractionConfig struct {
@@ -46,6 +48,8 @@ type Extractions struct {
 	writes       *write.Runner
 	log          port.Logger
 	metrics      port.Metrics
+	limiter      *ratelimit.Limiter
+	limit        ratelimit.Limit
 	now          func() time.Time
 }
 
@@ -72,6 +76,12 @@ func (x *Extractions) WithMetrics(m port.Metrics) *Extractions {
 	return x
 }
 
+// WithLimiter names the extraction limiter and its calls per user and per tenant (§14.5).
+func (x *Extractions) WithLimiter(l *ratelimit.Limiter, lim ratelimit.Limit) *Extractions {
+	x.limiter, x.limit = l, lim
+	return x
+}
+
 // Request is a Tender Admin's request; it joins the coalesced call and answers its due time (§7.2.18 steps 2 to 5).
 func (x *Extractions) Request(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID) (time.Time, error) {
 	if !id.HasRole(identity.RoleTenderAdmin) {
@@ -80,6 +90,11 @@ func (x *Extractions) Request(ctx context.Context, id identity.Identity, key *wr
 	t, err := x.tenders.Load(ctx, id, tenderID, access.LevelEdit, true)
 	if err != nil {
 		return time.Time{}, err
+	}
+	if _, done, err := x.writes.Replay(ctx, id.TenantID, key); err != nil {
+		return time.Time{}, err
+	} else if done {
+		return x.replayDue(ctx, id.TenantID, tenderID)
 	}
 	if t.State.Closed() {
 		return time.Time{}, errcode.New(errcode.TenderClosed, "")
@@ -90,6 +105,9 @@ func (x *Extractions) Request(ctx context.Context, id identity.Identity, key *wr
 	}
 	if !ent.Active() {
 		return time.Time{}, errcode.New(errcode.TenantNotActive, "")
+	}
+	if err := x.limiter.Allow(ctx, id.TenantID, id.UserID, extractionLimiter, x.limit); err != nil {
+		return time.Time{}, err
 	}
 	var due time.Time
 	_, replayed, err := x.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
@@ -108,8 +126,12 @@ func (x *Extractions) Request(ctx context.Context, id identity.Identity, key *wr
 	if err != nil || !replayed {
 		return due, err
 	}
-	// A replay answers the pending due time, or now once the call has been made.
-	pending, err := x.requests.Due(ctx, id.TenantID, tenderID)
+	return x.replayDue(ctx, id.TenantID, tenderID)
+}
+
+// replayDue answers the pending due time, or now once the call has been made.
+func (x *Extractions) replayDue(ctx context.Context, tenantID, tenderID uuid.UUID) (time.Time, error) {
+	pending, err := x.requests.Due(ctx, tenantID, tenderID)
 	if err != nil || pending == nil {
 		return x.now(), err
 	}
