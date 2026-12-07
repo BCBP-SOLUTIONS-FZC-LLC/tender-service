@@ -78,9 +78,18 @@ func TestReadOptionalBody(t *testing.T) {
 }
 
 func TestDecodeJSON(t *testing.T) {
+	type inner struct {
+		Item uuid.UUID `json:"item"`
+	}
 	type req struct {
-		Title string `json:"title"`
-		Count int    `json:"count"`
+		Title       string               `json:"title"`
+		Count       int                  `json:"count"`
+		PackageID   *uuid.UUID           `json:"package_id"`
+		VendorID    uuid.UUID            `json:"vendor_id"`
+		RespondedAt *time.Time           `json:"responded_at"`
+		Items       []uuid.UUID          `json:"items"`
+		ByNode      map[string]uuid.UUID `json:"by_node"`
+		Nested      *inner               `json:"nested"`
 	}
 	tests := []struct {
 		name  string
@@ -89,6 +98,14 @@ func TestDecodeJSON(t *testing.T) {
 		ok    bool
 	}{
 		{name: "valid", body: `{"title":"x","count":2}`, ok: true},
+		{name: "a UUID", body: `{"title":"x","package_id":"` + uuid.NewString() + `","responded_at":"2026-01-02T03:04:05Z"}`, ok: true},
+		{name: "a pointer UUID that is no UUID", body: `{"title":"x","package_id":"nope"}`, field: "package_id"},
+		{name: "a UUID that is no UUID", body: `{"vendor_id":"1234"}`, field: "vendor_id"},
+		{name: "a timestamp that is no timestamp", body: `{"responded_at":"yesterday"}`, field: "responded_at"},
+		{name: "a UUID list entry that is no UUID", body: `{"items":["` + uuid.NewString() + `","x"]}`, field: "items"},
+		{name: "a UUID map value that is no UUID", body: `{"by_node":{"a":"x"}}`, field: "by_node"},
+		{name: "a nested UUID that is no UUID", body: `{"nested":{"item":"x"}}`, field: "nested.item"},
+		{name: "the first failing field in order", body: `{"responded_at":"x","package_id":"y"}`, field: "package_id"},
 		{name: "unknown field", body: `{"title":"x","colour":"red"}`, field: "colour"},
 		{name: "wrong type", body: `{"count":"two"}`, field: "count"},
 		{name: "two values", body: `{} {}`},

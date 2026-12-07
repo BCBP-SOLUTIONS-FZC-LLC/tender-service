@@ -39,10 +39,11 @@ func (h *keyHandlers) get(c *gin.Context) {
 	q := svcdoc.KeyQuery{Group: c.Query("group"), FieldKeys: c.QueryArray("field_key"), Compare: c.Query("compare") == "true"}
 	var bad []*errcode.FieldError
 	if s, ok := c.GetQuery("version_no"); ok {
-		n, err := strconv.Atoi(s)
-		if err != nil || n < 1 {
-			bad = append(bad, &errcode.FieldError{Field: "version_no", Message: "is not a positive integer"})
+		n64, err := strconv.ParseInt(s, 10, 32)
+		if err != nil || n64 < 1 {
+			bad = append(bad, &errcode.FieldError{Field: "version_no", Message: "is not a positive integer up to 2147483647"})
 		}
+		n := int(n64)
 		q.VersionNo = &n
 	}
 	if s, ok := c.GetQuery("compare"); ok && s != "true" && s != "false" {

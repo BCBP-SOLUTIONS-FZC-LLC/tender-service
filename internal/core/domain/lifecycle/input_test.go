@@ -84,4 +84,7 @@ func TestBidCostValidate(t *testing.T) {
 	assert.Nil(t, fieldsOf(t, (&BidCost{}).Validate()), "clearing everything")
 	assert.Equal(t, []string{"hours"}, fieldsOf(t, (&BidCost{Hours: ptr("x")}).Validate()))
 	assert.Equal(t, []string{"amount"}, fieldsOf(t, (&BidCost{Amount: ptr("10")}).Validate()))
+	assert.Nil(t, fieldsOf(t, (&BidCost{Hours: ptr("9999999.99")}).Validate()), "largest numeric(9,2) value")
+	assert.Equal(t, []string{"hours"}, fieldsOf(t, (&BidCost{Hours: ptr("10000000")}).Validate()), "eight integer digits")
+	assert.Nil(t, fieldsOf(t, (&BidCost{Amount: ptr("9999999999999999.99"), Currency: ptr("USD")}).Validate()))
 }

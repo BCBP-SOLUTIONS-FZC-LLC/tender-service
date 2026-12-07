@@ -118,26 +118,42 @@ func TestRunAnswersCountACodeNoMappingCovers(t *testing.T) {
 }
 
 func TestOutlineApprovalAnswers(t *testing.T) {
-	var status int
-	var code string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/v1/generations/g1/outline/approve", r.URL.Path)
-		if status == http.StatusAccepted {
-			w.WriteHeader(status)
-			return
-		}
-		problem(w, status, code)
-	}))
-	defer srv.Close()
-	c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
-	status = http.StatusAccepted
+	tests := []struct {
+		name    string
+		status  int
+		code    string
+		counted string
+		want    errcode.Code
+	}{
+		{name: "a stale version", status: http.StatusConflict, code: "WORKFLOW_STATE_CONFLICT", want: errcode.OutlineVersionStale},
+		{name: "a gate that is not open", status: http.StatusConflict, code: "GATE_NOT_OPEN", want: errcode.OutlineNotReady},
+		{name: "a closed Tender", status: http.StatusConflict, code: "TENDER_CLOSED", want: errcode.TenderClosed},
+		{name: "a key reused with another body", status: http.StatusConflict, code: "IDEMPOTENCY_KEY_CONFLICT", want: errcode.InternalError},
+		{name: "any other conflict is counted", status: http.StatusConflict, code: "SOMETHING_NEW", counted: "SOMETHING_NEW", want: errcode.InternalError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "/api/v1/generations/g1/outline/approve", r.URL.Path)
+				problem(w, tt.status, tt.code)
+			}))
+			defer srv.Close()
+			m := mocks.NewMockMetrics(gomock.NewController(t))
+			if tt.counted != "" {
+				m.EXPECT().PeerUnmapped("llm_generation", tt.counted).Times(1)
+			}
+			c := New(peer.New("llm_generation", srv.URL, nil, peer.WithMetrics(m)), time.Second, time.Second)
+
+			e, ok := errcode.As(c.ApproveOutline(context.Background(), uuid.New(), portauth.Caller{}, "g1", 2, "k"))
+
+			require.True(t, ok)
+			assert.Equal(t, tt.want, e.Code)
+		})
+	}
+	accepted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) }))
+	defer accepted.Close()
+	c := New(peer.New("llm_generation", accepted.URL, nil), time.Second, time.Second)
 	require.NoError(t, c.ApproveOutline(context.Background(), uuid.New(), portauth.Caller{}, "g1", 2, "k"))
-	status, code = http.StatusConflict, "WORKFLOW_STATE_CONFLICT"
-	e, _ := errcode.As(c.ApproveOutline(context.Background(), uuid.New(), portauth.Caller{}, "g1", 2, "k"))
-	assert.Equal(t, errcode.OutlineVersionStale, e.Code, "§16.10")
-	code = "GATE_NOT_OPEN"
-	e, _ = errcode.As(c.ApproveOutline(context.Background(), uuid.New(), portauth.Caller{}, "g1", 2, "k"))
-	assert.Equal(t, errcode.OutlineNotReady, e.Code)
 }
 
 func TestSectionVersionReadsTextAndGroundedness(t *testing.T) {

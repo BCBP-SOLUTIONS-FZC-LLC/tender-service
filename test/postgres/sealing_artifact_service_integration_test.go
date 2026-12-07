@@ -439,6 +439,27 @@ func TestArtifactRender_DeliverableLeavesApprovalBeforeTheLock_Answers409(t *tes
 	assert.Zero(t, sealingRenderRows(t, e.deliverable, "voided"))
 }
 
+// sealingGoneHandoff answers the lock of a Deliverable that retention removed after the render's first read, as the
+// store answers a lock that finds no row.
+type sealingGoneHandoff struct {
+	portauth.ApprovalHandoff
+}
+
+func (sealingGoneHandoff) LockDeliverable(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (authoring.Deliverable, error) {
+	return authoring.Deliverable{}, authoring.ErrNotFound
+}
+
+func TestArtifactRender_DeliverableGoneAtTheLock_Answers404AndStoresNothing(t *testing.T) {
+	e := sealingRenderHTTP(t, func(e *approvalEnv) {
+		e.deps.Handoff = sealingGoneHandoff{ApprovalHandoff: e.deps.Handoff}
+	})
+
+	e.api.keyed(e.approver, http.MethodPost, e.deliverablePath("artifacts"), nil).refused(t, http.StatusNotFound, "DELIVERABLE_NOT_FOUND")
+	assert.Equal(t, "rendered", artifactState(t, e.artifact), "the refused render voided nothing")
+	assert.Equal(t, 1, sealingRenderRows(t, e.deliverable, "rendered"))
+	assert.Zero(t, sealingRenderRows(t, e.deliverable, "voided"))
+}
+
 func TestArtifactRender_TwoRendersWithDifferentKeys_BothAnswer201AndTheSecondVoidsTheFirst(t *testing.T) {
 	meet, arrived := sealingRenderMeet(2)
 	e := sealingRenderHTTP(t, func(e *approvalEnv) {

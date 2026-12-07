@@ -210,6 +210,28 @@ func TestStartRefusalsAndPrincipal(t *testing.T) {
 	assert.Equal(t, "DELIVERABLE_NOT_GENERATABLE", codeName(t, err), "only a generatable Deliverable runs (§7.3.17 step 2)")
 }
 
+func TestStartRunRetryOfAClaimedKeyIgnoresItsOwnRun(t *testing.T) {
+	e := newAutomationEnv(t, nil)
+	first, _, err := e.start(e.preparator, "claimed-key")
+	require.NoError(t, err)
+	require.Equal(t, 1, e.gen.starts)
+	// The request died after it committed the run and the claim, so the key has no answer.
+	authoringExec(t, `UPDATE idempotency_key SET response_status = NULL, result_type = NULL, result_id = NULL, lease_until = now() + interval '1 hour'
+		WHERE tenant_id = $1 AND idempotency_key = 'claimed-key'`, e.id.TenantID)
+
+	_, _, err = e.start(e.preparator, "claimed-key")
+	assert.Equal(t, "IDEMPOTENCY_KEY_IN_FLIGHT", codeName(t, err), "a retry during the lease waits")
+	assert.Equal(t, 1, e.gen.starts)
+	_, _, err = e.start(e.preparator, "another-key")
+	assert.Equal(t, "AUTOMATION_RUN_LIVE", codeName(t, err), "another key still meets the live run")
+
+	authoringExec(t, `UPDATE idempotency_key SET lease_until = to_timestamp(0) WHERE tenant_id = $1 AND idempotency_key = 'claimed-key'`, e.id.TenantID)
+	retried, _, err := e.start(e.preparator, "claimed-key")
+	require.NoError(t, err, "a retry after the lease takes the request over")
+	assert.Equal(t, first.ID, retried.ID)
+	assert.Equal(t, 2, e.gen.starts, "the takeover repeats the call with the run id as key")
+}
+
 func TestOutlineReleaseAndGenerationEvents(t *testing.T) {
 	e := newAutomationEnv(t, nil)
 	v, _, err := e.start(e.preparator, "s1")

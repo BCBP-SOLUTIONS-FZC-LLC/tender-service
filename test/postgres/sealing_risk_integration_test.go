@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -197,6 +198,41 @@ func TestRecomputeRiskProfile(t *testing.T) {
 	closeTender(t, e.tender)
 	_, _, err = e.recompute("closed")
 	assert.Equal(t, "TENDER_CLOSED", codeName(t, err), "§7.4.21 step 2")
+}
+
+// sealingRiskRewriteKey edits a Key Tender Information version in place, as a field correction does, so its id stays.
+func sealingRiskRewriteKey(t *testing.T, e *riskEnv, id uuid.UUID, payment, warranty any) {
+	t.Helper()
+	field := func(key string, v any) documents.KeyField {
+		return documents.KeyField{Key: key, Group: "commercial", Outcome: documents.OutcomeFound, Provenance: documents.ProvenanceDocument,
+			Verification: documents.Unverified, Extracts: []documents.Extract{}, Interpretation: map[string]any{"value": v}}
+	}
+	b, err := json.Marshal(documents.KeyInformation{Fields: []documents.KeyField{field("payment_days", payment), field("warranty_months", warranty)}})
+	require.NoError(t, err)
+	sealed, err := openCrypto{}.Encrypt(context.Background(), e.id.TenantID, documents.KeyTable, id, b)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE kti_version SET protected = $1 WHERE id = $2`, sealed, id)
+	require.NoError(t, err)
+}
+
+func TestRiskRecomputeAfterAFieldEditedInPlaceStoresANewVersion(t *testing.T) {
+	e := newRiskEnv(t)
+	kti := e.key(t, 75.0, "30")
+	first, _, err := e.recompute("first")
+	require.NoError(t, err)
+	require.True(t, first.Recomputed)
+	require.Equal(t, "37.50", first.Profile.Score)
+
+	sealingRiskRewriteKey(t, e, kti, 120.0, "30")
+	second, _, err := e.recompute("second")
+
+	require.NoError(t, err)
+	assert.True(t, second.Recomputed, "a changed value is a changed input")
+	assert.Equal(t, 2, second.Profile.VersionNo)
+	assert.Equal(t, kti, second.Profile.KTIVersionID, "the version id did not change")
+	assert.Equal(t, "75.00", second.Profile.Score, "payment is beyond both bounds now: 3*100 / 4")
+	assert.NotEqual(t, first.Profile.Inputs.Signature, second.Profile.Inputs.Signature)
+	assert.Equal(t, 2, riskEntries(t, e.tender))
 }
 
 func TestRiskProfileNotesAnUnreadableValue(t *testing.T) {

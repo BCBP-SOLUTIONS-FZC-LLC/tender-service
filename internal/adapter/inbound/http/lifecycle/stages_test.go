@@ -18,6 +18,16 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 )
 
+func TestSplitOverrides(t *testing.T) {
+	id := uuid.New()
+	good, bad := splitOverrides(map[string]string{"B/node": "x", "A/node": id.String(), "C/node": "", "D/node": id.String()})
+	assert.Equal(t, map[string]uuid.UUID{"A/node": id, "D/node": id}, good)
+	assert.Equal(t, []string{"B/node", "C/node"}, bad, "sorted, so the answer names the same node on every call")
+	good, bad = splitOverrides(nil)
+	assert.Empty(t, good)
+	assert.Empty(t, bad)
+}
+
 func TestStageRouteRefusals(t *testing.T) {
 	tender, stage := uuid.NewString(), uuid.NewString()
 	base := "/api/v1/tenders/" + tender + "/workflows"

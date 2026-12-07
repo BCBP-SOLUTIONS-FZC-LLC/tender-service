@@ -14,6 +14,7 @@ import (
 
 var (
 	money    = regexp.MustCompile(`^-?\d{1,16}(\.\d{1,2})?$`)
+	hours    = regexp.MustCompile(`^-?\d{1,7}(\.\d{1,2})?$`)
 	currency = regexp.MustCompile(`^[A-Z]{3}$`)
 )
 
@@ -114,8 +115,8 @@ type BidCost struct {
 
 func (b *BidCost) Validate() error {
 	v := &validator{}
-	if b.Hours != nil && !money.MatchString(*b.Hours) {
-		v.fail("hours", "is not a decimal with at most two places")
+	if b.Hours != nil && !hours.MatchString(*b.Hours) {
+		v.fail("hours", "is not a decimal with at most seven integer digits and two places")
 	}
 	v.amount("amount", "currency", b.Amount, b.Currency)
 	return v.err()

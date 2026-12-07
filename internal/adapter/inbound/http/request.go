@@ -2,6 +2,7 @@ package http
 
 import (
 	"bytes"
+	"encoding"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -64,7 +66,11 @@ func DecodeJSON(body []byte, dst any) error {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		return Validation(jsonField(err), "the body is not a valid request")
+		field := jsonField(err)
+		if field == "" {
+			field = parseFailureField(body, dst)
+		}
+		return Validation(field, "the body is not a valid request")
 	}
 	if dec.More() {
 		return Validation("", "the body holds more than one JSON value")
@@ -82,6 +88,56 @@ func jsonField(err error) string {
 	}
 	return ""
 }
+
+// parseFailureField names the field whose value a UUID or timestamp parser refused. encoding/json reports such a
+// failure without a field, so each field is decoded again on its own, in declaration order.
+func parseFailureField(body []byte, dst any) string {
+	t := reflect.TypeOf(dst)
+	if t == nil || t.Kind() != reflect.Pointer || t.Elem().Kind() != reflect.Struct {
+		return ""
+	}
+	return failingField(body, t.Elem())
+}
+
+func failingField(body []byte, t reflect.Type) string {
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(body, &raw) != nil {
+		return ""
+	}
+	for i := range t.NumField() {
+		f := t.Field(i)
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		value, present := raw[name]
+		if !f.IsExported() || name == "" || name == "-" || !present {
+			continue
+		}
+		if json.Unmarshal(value, reflect.New(f.Type).Interface()) == nil {
+			continue
+		}
+		if inner := nestedStruct(f.Type); inner != nil {
+			if nested := failingField(value, inner); nested != "" {
+				return name + "." + nested
+			}
+		}
+		return name
+	}
+	return ""
+}
+
+func nestedStruct(t reflect.Type) reflect.Type {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct || reflect.PointerTo(t).Implements(textUnmarshaler) || reflect.PointerTo(t).Implements(jsonUnmarshaler) {
+		return nil
+	}
+	return t
+}
+
+var (
+	textUnmarshaler = reflect.TypeFor[encoding.TextUnmarshaler]()
+	jsonUnmarshaler = reflect.TypeFor[json.Unmarshaler]()
+)
 
 func CheckText(field, s string, maxRunes int) *errcode.FieldError {
 	if !utf8.ValidString(s) {

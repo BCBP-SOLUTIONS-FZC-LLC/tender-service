@@ -103,11 +103,13 @@ type RiskScore struct {
 	Score   float64
 }
 
-// RiskSignature is the SHA-256 of the canonical JSON of the Key Tender Information version, the rule version, the
-// positions, the active deviations and the outcome ids (§7.4.20 step 5).
-func RiskSignature(ktiVersionID uuid.UUID, ruleVersion string, in RiskInputsRecord) (string, error) {
+// RiskSignature is the SHA-256 of the canonical JSON of the Key Tender Information version, the values of its fields
+// found with evidence, the rule version, the positions, the active deviations and the outcome ids (§7.4.20 step 5). A
+// field edited in place keeps the version id, so its value is part of the signature. The values are hashed and never
+// stored.
+func RiskSignature(ktiVersionID uuid.UUID, ruleVersion string, values map[string]any, in RiskInputsRecord) (string, error) {
 	canonical, err := Canonical(map[string]any{
-		"kti_version_id": ktiVersionID, "rule_version": ruleVersion, "positions": nonNil(in.Positions),
+		"kti_version_id": ktiVersionID, "values": nonNilMap(values), "rule_version": ruleVersion, "positions": nonNil(in.Positions),
 		"deviations": nonNil(in.Deviations), "outcome_ids": nonNil(in.OutcomeIDs),
 	})
 	if err != nil {
@@ -115,6 +117,13 @@ func RiskSignature(ktiVersionID uuid.UUID, ruleVersion string, in RiskInputsReco
 	}
 	sum := sha256.Sum256(canonical)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+func nonNilMap(m map[string]any) map[string]any {
+	if m == nil {
+		return map[string]any{}
+	}
+	return m
 }
 
 func nonNil[T any](s []T) []T {
