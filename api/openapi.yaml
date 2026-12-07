@@ -13723,9 +13723,12 @@ paths:
         '404':
         - DOCUMENT_VERSION_NOT_FOUND
         '409':
+        - DOCUMENT_ALREADY_DELETED
         - INGESTION_REFUSED
         - QUARANTINE_NOT_RETRYABLE
         - VERSION_NOT_QUARANTINED
+        '410':
+        - DOCUMENT_PURGED
         '503':
         - INGESTION_UNAVAILABLE
       parameters:
@@ -13755,6 +13758,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/StateConflict'
+        '410':
+          $ref: '#/components/responses/Gone'
         '422':
           $ref: '#/components/responses/BusinessRuleViolation'
         '500':

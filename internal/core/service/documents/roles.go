@@ -122,15 +122,18 @@ func (r *Roles) WithStageTriggers(t portlc.StageTriggers) *Roles {
 // Retry returns a quarantined version to Received after asking ingestion to
 // re-index it; an archive returns without a call (§7.2.11).
 func (r *Roles) Retry(ctx context.Context, id identity.Identity, key *write.Key, tenderID, documentID, versionID uuid.UUID) (documents.Version, error) {
+	v, err := r.version(ctx, id, tenderID, documentID, versionID)
+	if err != nil {
+		return v, err
+	}
 	if _, done, err := r.writes.Replay(ctx, id.TenantID, key); done || err != nil {
 		if err != nil {
 			return documents.Version{}, err
 		}
 		return r.store.Get(ctx, id.TenantID, versionID)
 	}
-	v, err := r.version(ctx, id, tenderID, documentID, versionID)
-	if err != nil {
-		return v, err
+	if v.DeletedAt != nil {
+		return v, errcode.New(errcode.DocumentAlreadyDeleted, "")
 	}
 	switch {
 	case v.IngestState != documents.IngestQuarantined:
