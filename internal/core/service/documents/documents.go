@@ -479,7 +479,7 @@ func (s *Documents) Content(ctx context.Context, id identity.Identity, tenderID,
 			staged = *v.DuplicateOfID
 		}
 		body, err := s.objects.Get(ctx, documents.StagingKey(id.TenantID, staged), "")
-		return v, body, s.objectGone(v, err)
+		return v, body, objectGone(s.log, v, err)
 	}
 	keyRow := v.ID
 	if v.DuplicateOfID != nil {
@@ -494,20 +494,22 @@ func (s *Documents) Content(ctx context.Context, id identity.Identity, tenderID,
 	}
 	object, err := s.objects.Get(ctx, v.ObjectKey, deref(v.ObjectVersionID))
 	if err != nil {
-		return v, nil, s.objectGone(v, err)
+		return v, nil, objectGone(s.log, v, err)
 	}
 	return v, decrypted{Reader: envelope.NewDecryptReader(key, object), Closer: object}, nil
 }
 
 // objectGone answers a version whose object is no longer in the bucket as a version that is not found, and logs it.
-func (s *Documents) objectGone(v documents.Version, err error) error {
+func objectGone(log port.Logger, v documents.Version, err error) error {
 	if !errors.Is(err, port.ErrObjectMissing) {
 		return err
 	}
-	if s.log != nil {
-		s.log.Error("document version object is missing", map[string]any{
-			"tender_id": v.TenderID.String(), "document_id": v.DocumentID.String(), "version_id": v.ID.String(),
-		})
+	if log != nil {
+		fields := map[string]any{"document_id": v.DocumentID.String(), "version_id": v.ID.String()}
+		if v.TenderID != nil {
+			fields["tender_id"] = v.TenderID.String()
+		}
+		log.Error("document version object is missing", fields)
 	}
 	return errcode.New(errcode.DocumentVersionNotFound, "")
 }

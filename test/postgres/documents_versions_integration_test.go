@@ -1951,22 +1951,27 @@ func TestDocumentMovesInOppositeDirectionsLockTheTendersInAscendingOrder(t *test
 	}
 }
 
-func TestDocumentMoveWhenTheTargetGainsALiveOriginalAfterTheCopyFailsWhole(t *testing.T) {
+func TestDocumentMoveWhenTheTargetGainsALiveOriginalAfterTheCopyMovesAsADuplicateOfIt(t *testing.T) {
 	e := newVersionsEnv(t)
 	src, dst := e.tender(t), e.tender(t)
 	content := []byte("site drawing")
 	v := e.record(t, src, "site.pdf", content)
-	var before map[string]string
-	hook := &lockHook{TenderAccess: svclc.NewGate(e.tenders), before: func() {
-		e.record(t, dst, "late.pdf", content)
-		before = tenantRows(t, e.id.TenantID)
-	}}
-	api := documentsMoveAPI(t, e.documentsVersions(t, documentsMoveParts{gate: hook}))
+	var late documents.Version
+	hook := &lockHook{TenderAccess: svclc.NewGate(e.tenders), before: func() { late = e.record(t, dst, "late.pdf", content) }}
+	objects := &documentsMoveObjects{ObjectStore: e.objects}
+	api := documentsMoveAPI(t, e.documentsVersions(t, documentsMoveParts{gate: hook, objects: objects}))
+	key := uuid.NewString()
 
-	documentsMoveCall(api, e.id, uuid.NewString(), documentsMoveOf(src, v, dst, "")).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+	got := documentsMoveCall(api, e.id, key, documentsMoveOf(src, v, dst, "")).ok(t, http.StatusOK).JSON(t)
 
-	require.Equal(t, 2, hook.locks, "the effect reached the lock of both Tenders")
-	assert.Equal(t, before, tenantRows(t, e.id.TenantID), "the effect is rolled back")
+	require.NotEqual(t, uuid.Nil, late.ID, "the live original was recorded after the copy and before the effect")
+	assert.Equal(t, 4, hook.locks, "the effect ran twice, locking both Tenders each time")
+	assert.Equal(t, late.ID.String(), got["target"].(map[string]any)["duplicate_of_version_id"], "the moved version is a duplicate of the live original")
+	assert.Len(t, objects.copied(), 1, "the second run copies no object")
+	assert.Equal(t, 1, documentsCount(t, `SELECT count(*) FROM document_version WHERE id = $1 AND deleted_reason = 'moved'`, v.ID))
+	rows, results, _ := documentsKeyState(t, e.id.TenantID, key)
+	assert.Equal(t, []int{1, 1}, []int{rows, results}, "the key is completed once")
+	assert.Equal(t, 1, count(outboxTypes(t, src.String()), "TenderDocumentDeleted"), "one deletion event")
 }
 
 func TestDocumentMoveWhenTheReadAfterTheCommitFailsStaysCommitted(t *testing.T) {
@@ -2048,17 +2053,21 @@ func TestDocumentMoveWhenTheEntitlementLookupFailsStillRequestsExtraction(t *tes
 	assert.Equal(t, 1, requested(), "the move succeeded and extraction is requested for the open source Tender")
 }
 
-func TestDocumentMoveWhenTheSourceObjectIsMissingAnswersInternalError(t *testing.T) {
+func TestDocumentMoveWhenTheSourceObjectIsMissingAnswersVersionNotFound(t *testing.T) {
 	e := newVersionsEnv(t)
 	src, dst := e.tender(t), e.tender(t)
 	v := e.record(t, src, "site.pdf", []byte("site drawing"))
 	objects := &documentsMoveObjects{ObjectStore: e.objects}
 	objects.failCopies(port.ErrObjectMissing)
-	api := documentsMoveAPI(t, e.documentsVersions(t, documentsMoveParts{objects: objects}))
+	log := &errorLog{}
+	api := documentsMoveAPI(t, e.documentsVersions(t, documentsMoveParts{objects: objects}).WithLogger(log))
 	key := uuid.NewString()
 	before := tenantRows(t, e.id.TenantID)
 
-	documentsMoveCall(api, e.id, key, documentsMoveOf(src, v, dst, "")).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+	documentsMoveCall(api, e.id, key, documentsMoveOf(src, v, dst, "")).refused(t, http.StatusNotFound, "DOCUMENT_VERSION_NOT_FOUND")
+
+	require.Len(t, log.loggedFor(src), 1, "the lost object is logged once")
+	assert.Equal(t, v.ID.String(), log.loggedFor(src)[0]["version_id"])
 
 	assert.Equal(t, before, tenantRows(t, e.id.TenantID), "nothing is written for a version whose bytes are gone")
 	rows, results, _ := documentsKeyState(t, e.id.TenantID, key)
