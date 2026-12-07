@@ -158,6 +158,7 @@ Source: LLD §13.4.
 | `..._approval_orphan_sealed_objects` | gauge, pushed by `durability_reconciler` only | `shard` | `shard`: 0 to 23 | Sealed objects under the sealed prefixes of the run's tenant shard older than 24 hours with no evidence entry (§7.4.14 rule 7). The count never reads idempotency rows | yes |
 | `..._durability_mismatches` | gauge, pushed by `durability_reconciler` only | `check`, `shard` | `check`: `missing_object`, `lock_expired`, `checksum`, `no_entry`; `shard`: 0 to 23 | Mismatches the run found in its shard. The durability objective of Tender HLD §3.4 | yes |
 | `..._decision_step_completions_total` | counter | `result` | `result`: `completed`, `retry`, `terminal` | Decision steps waiting on the engine | not built |
+| `..._evidence_integrity_failures_total` | counter | `kind`, `reason` | `kind`: `submission`, `artifact`; `reason`: `missing`, `mismatch` | A sealed copy that a download found missing from the bucket, or failing authentication or its recorded hash. Any increase raises `TenderEvidenceIntegrityFailed` | yes |
 
 ### Procurement and commercial records
 

@@ -56,6 +56,10 @@ type SubmissionDeps struct {
 	// LockYears is the compliance retention of a sealed record after its sent time (ARTIFACT_LOCK_YEARS).
 	LockYears int
 	Lease     time.Duration
+	// Metrics counts the sealed copies a download finds missing or failing their integrity check; nil counts nothing.
+	Metrics port.Metrics
+	// Log records those failures at error; nil logs nothing.
+	Log port.Logger
 }
 
 // Submissions records, corrects and reads the Submission records of a Tender (§7.4.15, §7.4.16, §7.4.23).
@@ -66,6 +70,9 @@ type Submissions struct {
 }
 
 func NewSubmissions(d SubmissionDeps) *Submissions {
+	if d.Metrics == nil {
+		d.Metrics = port.NopMetrics{}
+	}
 	return &Submissions{d: d, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
 }
 
@@ -712,18 +719,15 @@ func (s *Submissions) Content(ctx context.Context, id identity.Identity, tenderI
 	}
 	body, meta, err := s.d.Sealed.GetSealed(ctx, rec.SealedObjectKey)
 	if errors.Is(err, port.ErrObjectMissing) {
-		return Content{}, errcode.New(errcode.SubmissionNotFound, "")
+		return Content{}, integrityFailure(s.d.Metrics, s.d.Log, integrityKindSubmission, integrityMissing, rec.ID, err)
 	}
 	if err != nil {
 		return Content{}, objectStoreError(err)
 	}
-	key, err := s.d.KeyService.UnwrapDataKey(ctx, rec.TenantID, sealing.TableSubmission, rec.ID, meta[metaWrappedKey])
+	plain, err := openSealedCopy(ctx, s.d.KeyService, s.d.Metrics, s.d.Log, sealedCopy{kind: integrityKindSubmission, table: sealing.TableSubmission,
+		tenantID: rec.TenantID, rowID: rec.ID, wrapped: meta[metaWrappedKey], hash: rec.SealedHash}, body)
 	if err != nil {
 		return Content{}, err
-	}
-	plain, err := io.ReadAll(envelope.NewDecryptReader(key, bytes.NewReader(body)))
-	if err != nil {
-		return Content{}, errcode.Wrap(errcode.EncryptionUnavailable, "", err)
 	}
 	return Content{MediaType: "application/json", Name: rec.ID.String() + ".json", Body: io.NopCloser(bytes.NewReader(plain))}, nil
 }

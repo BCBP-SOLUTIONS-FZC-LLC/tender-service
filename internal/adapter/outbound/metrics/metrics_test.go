@@ -144,6 +144,19 @@ func TestDecryptFailuresCountByReason(t *testing.T) {
 	assert.InDelta(t, 1, got[`tender_management_tender_service_decrypt_failures_total{reason="engine_unavailable"}`], 0)
 }
 
+func TestEvidenceIntegrityFailuresCountByKindAndReason(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m, err := New(reg, LabelWorkload)
+	require.NoError(t, err)
+	m.EvidenceIntegrityFailure("submission", "missing")
+	m.EvidenceIntegrityFailure("artifact", "mismatch")
+	m.EvidenceIntegrityFailure("artifact", "mismatch")
+
+	got := series(t, reg)
+	assert.InDelta(t, 1, got[`tender_management_tender_service_evidence_integrity_failures_total{kind="submission",reason="missing"}`], 0)
+	assert.InDelta(t, 2, got[`tender_management_tender_service_evidence_integrity_failures_total{kind="artifact",reason="mismatch"}`], 0)
+}
+
 func TestCacheRequestsCountByFamilyAndResult(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m, err := New(reg, LabelWorkload)

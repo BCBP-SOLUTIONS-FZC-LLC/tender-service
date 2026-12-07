@@ -14,7 +14,7 @@ Each section below names what its procedure covers.
 | [`document-recording`](#document-recording) | `TenderDocumentRecordingFastBurn`, `TenderDocumentRecordingSlowBurn` |
 | [`deadline-job`](#deadline-job) | `TenderDeadlineWarningLagFastBurn`, `TenderDeadlineWarningLagSlowBurn`, `TenderDeadlineJobStale` |
 | [`chain-break-triage`](#chain-break-triage) | `TenderEvidenceChainBroken`, `TenderChainAppendRefused`, `TenderEvidenceVerificationStale` |
-| [`artifact-durability`](#artifact-durability) | `TenderArtifactDurabilityMismatch` |
+| [`artifact-durability`](#artifact-durability) | `TenderArtifactDurabilityMismatch`, `TenderEvidenceIntegrityFailed` |
 | [`cross-tenant-violation`](#cross-tenant-violation) | `TenderCrossTenantViolation` |
 | [`key-store-restore-and-custody`](#key-store-restore-and-custody) | `TenderKeyStoreUnavailable`, `TenderErasureKeyMissing`, `TenderErasureKeyFoundAfterDestruction` |
 | [`signing-failure`](#signing-failure) | `TenderApprovalOrphanSealedObjects` |
@@ -134,8 +134,9 @@ Anchor `artifact-durability`.
 | Alert | Severity |
 | :--- | :--- |
 | `TenderArtifactDurabilityMismatch` | page |
+| `TenderEvidenceIntegrityFailed` | page |
 
-Procedure covers: Restore a sealed object from its version or replica, re-run the reconciler.
+Procedure covers: Restore a sealed object from its version or replica, re-run the reconciler. A download that answers `502 EVIDENCE_INTEGRITY_FAILED` names the record in the error log line; `kind` and `reason` on the series say whether the object is missing or fails authentication or its recorded hash.
 
 ## Cross-tenant violation
 

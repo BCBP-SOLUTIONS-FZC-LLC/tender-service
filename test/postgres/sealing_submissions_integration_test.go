@@ -619,7 +619,7 @@ func TestSubmissionContentDecryptsTheSealedRecord(t *testing.T) {
 	delete(e.sealed.objects, letter.SealedObjectKey)
 	e.sealed.mu.Unlock()
 	_, err = e.submissions.Content(e.ctx, e.id, e.tender, letter.ID)
-	assert.Equal(t, "SUBMISSION_NOT_FOUND", codeName(t, err), "a record whose object is gone has no content")
+	assert.Equal(t, "EVIDENCE_INTEGRITY_FAILED", codeName(t, err), "a record whose object is gone is an integrity fault of retained evidence")
 }
 
 func TestRecordReusesTheObjectOfALostAttempt(t *testing.T) {
@@ -1898,19 +1898,6 @@ func TestSubmissionContent_PeerFails_Answers503(t *testing.T) {
 			d.KeyService = keys
 			return keys
 		}, "ENCRYPTION_UNAVAILABLE", []string{"wrapped-key"}},
-		{"the sealed object has no wrapped-key metadata", func(_ *testing.T, e *subEnv, rec sealing.Submission, d *svcseal.SubmissionDeps) *sealingKeys {
-			e.sealed.mu.Lock()
-			delete(e.sealed.meta[rec.SealedObjectKey], "wrapped-data-key")
-			e.sealed.mu.Unlock()
-			keys := &sealingKeys{unwrap: func(wrapped string) ([]byte, error) {
-				if wrapped == "" {
-					return nil, errcode.New(errcode.EncryptionUnavailable, "")
-				}
-				return subKey, nil
-			}}
-			d.KeyService = keys
-			return keys
-		}, "ENCRYPTION_UNAVAILABLE", []string{""}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1927,6 +1914,49 @@ func TestSubmissionContent_PeerFails_Answers503(t *testing.T) {
 			if keys != nil {
 				assert.Equal(t, tt.wanted, keys.wrappedKeysAsked(), "the key service was asked once, with the wrapped key the object carries")
 			}
+		})
+	}
+}
+
+func TestSubmissionContent_SealedCopyFails_Answers502CountsAndWritesNoBytes(t *testing.T) {
+	tests := []struct {
+		name   string
+		reason string
+		damage func(e *subEnv, rec sealing.Submission)
+	}{
+		{"the sealed object is gone", "missing", func(e *subEnv, rec sealing.Submission) {
+			e.sealed.mu.Lock()
+			delete(e.sealed.objects, rec.SealedObjectKey)
+			e.sealed.mu.Unlock()
+		}},
+		{"the sealed object has no wrapped-key metadata", "missing", func(e *subEnv, rec sealing.Submission) {
+			e.sealed.mu.Lock()
+			delete(e.sealed.meta[rec.SealedObjectKey], "wrapped-data-key")
+			e.sealed.mu.Unlock()
+		}},
+		{"the ciphertext of the sealed object fails authentication", "mismatch", func(e *subEnv, rec sealing.Submission) {
+			e.sealed.mu.Lock()
+			e.sealed.objects[rec.SealedObjectKey] = append([]byte(nil), e.sealed.objects[rec.SealedObjectKey]...)
+			e.sealed.objects[rec.SealedObjectKey][0] ^= 1
+			e.sealed.mu.Unlock()
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newSubEnv(t)
+			rec, _, err := e.record("content", sealingLetter())
+			require.NoError(t, err)
+			tt.damage(e, rec)
+			metrics := mocks.NewMockMetrics(gomock.NewController(t))
+			metrics.EXPECT().EvidenceIntegrityFailure("submission", tt.reason).Times(1)
+			svc := sealingSubmissions(t, e, func(d *svcseal.SubmissionDeps) { d.Metrics = metrics })
+			api := newHTTPAPI(t, sealinghttp.Routes(sealinghttp.Services{Submissions: svc}))
+
+			got := api.do(e.id, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/submissions/"+rec.ID.String()+"/content", nil)
+
+			got.refused(t, http.StatusBadGateway, "EVIDENCE_INTEGRITY_FAILED")
+			assert.Empty(t, got.Header.Get("Content-Disposition"), "a refusal is no attachment")
+			assert.NotContains(t, string(got.Body), "record_sha256", "no sealed record leaves with the refusal")
 		})
 	}
 }

@@ -30,7 +30,7 @@ const (
 type Metrics struct {
 	engineCalls, moves, archives, ingestionRetries, extractionCalls, extractionOutcomes *gincommon.CounterVec
 	evidence, idempotency, unmatched, unknownType, securityEvents, peerUnmapped         *gincommon.CounterVec
-	decryptFailures, cacheRequests                                                      *gincommon.CounterVec
+	decryptFailures, cacheRequests, evidenceFailures                                    *gincommon.CounterVec
 	approvalStages                                                                      *gincommon.HistogramVec
 	quietRuns                                                                           *gincommon.GaugeVec
 	stagingMismatches                                                                   gincommon.Counter
@@ -88,6 +88,9 @@ func New(reg gincommon.Registerer, jobLabel string) (*Metrics, error) {
 	m.decryptFailures, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_decrypt_failures_total", "Failed decrypts and data key unwraps by reason.", "reason"))
 	add(err)
 	m.cacheRequests, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_cache_requests_total", "Cache requests by family and result.", "family", "result"))
+	add(err)
+	m.evidenceFailures, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_evidence_integrity_failures_total",
+		"Sealed copies a download found missing or failing their integrity check.", "kind", "reason"))
 	add(err)
 	m.approvalStages, err = reuse(gincommon.NewHistogramVec(reg, "tender_management_tender_service_approval_stage_duration_seconds",
 		"Time of each step of a Deliverable approval, and of the whole call.", buckets, "stage"))
@@ -150,6 +153,10 @@ func (m *Metrics) PeerUnmapped(dependency, code string) {
 }
 
 func (m *Metrics) DecryptFailure(reason string) { m.decryptFailures.WithLabelValues(reason).Inc() }
+func (m *Metrics) EvidenceIntegrityFailure(kind, reason string) {
+	m.evidenceFailures.WithLabelValues(kind, reason).Inc()
+}
+
 func (m *Metrics) CacheRequest(family, result string) {
 	m.cacheRequests.WithLabelValues(family, result).Inc()
 }

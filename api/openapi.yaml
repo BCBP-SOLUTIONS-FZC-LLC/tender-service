@@ -672,7 +672,8 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
     BadGateway:
-      description: A peer returned data that failed an integrity check.
+      description: A peer returned data that failed an integrity check, or a recorded sealed copy is missing
+        or failed its integrity check.
       content:
         application/problem+json:
           schema:
@@ -17418,7 +17419,8 @@ paths:
       summary: Artifact download
       description: Streams the decrypted bytes of the artifact, the rendered PDF while rendered and the
         sealed PDF once sealed or unattached. A voided artifact is not found. The answer carries Content-Disposition
-        attachment.
+        attachment. A sealed copy that is missing from the artifact bucket, or that fails authentication or
+        the recorded hash, answers 502 EVIDENCE_INTEGRITY_FAILED, which is not retryable.
       operationId: downloadArtifact
       x-error-codes:
         '401':
@@ -17429,6 +17431,8 @@ paths:
         '404':
         - ARTIFACT_NOT_FOUND
         - TENDER_NOT_FOUND
+        '502':
+        - EVIDENCE_INTEGRITY_FAILED
         '503':
         - ENCRYPTION_UNAVAILABLE
         - OBJECT_STORE_UNAVAILABLE
@@ -17456,6 +17460,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/approval:
@@ -17919,7 +17925,10 @@ paths:
       - Submissions
       summary: Submission record download
       description: Streams the decrypted sealed record of the Submission record, the canonical record with
-        its signature and timestamp token. The answer carries Content-Disposition attachment.
+        its signature and timestamp token. The answer carries Content-Disposition attachment. A sealed
+        copy that is missing from the artifact bucket, or that fails authentication or the recorded hash,
+        or whose object carries no wrapped data key, answers 502 EVIDENCE_INTEGRITY_FAILED, which is not
+        retryable.
       operationId: downloadSubmission
       x-error-codes:
         '401':
@@ -17930,6 +17939,8 @@ paths:
         '404':
         - SUBMISSION_NOT_FOUND
         - TENDER_NOT_FOUND
+        '502':
+        - EVIDENCE_INTEGRITY_FAILED
         '503':
         - ENCRYPTION_UNAVAILABLE
         - OBJECT_STORE_UNAVAILABLE
@@ -17956,6 +17967,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
   /api/v1/tenders/{tender_id}/submissions/{submission_id}/correction:

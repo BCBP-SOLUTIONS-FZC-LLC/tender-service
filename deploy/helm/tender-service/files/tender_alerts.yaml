@@ -503,6 +503,14 @@ groups:
         annotations:
           summary: "A sealed object failed the durability check {{ $labels.check }}"
           runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#artifact-durability
+      - alert: TenderEvidenceIntegrityFailed
+        expr: |
+          sum by (domain, service, environment, kind, reason) (increase(tender_management_tender_service_evidence_integrity_failures_total{service="tender-service"}[15m])) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: "A download found a sealed {{ $labels.kind }} copy {{ $labels.reason }}"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#artifact-durability
       - alert: TenderCrossTenantViolation
         expr: |
           sum by (domain, service, environment) (increase(tender_management_tender_service_security_events_total{service="tender-service",event="tenancy_violation"}[5m])) > 0

@@ -1,0 +1,156 @@
+package sealing_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	sealingmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
+	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
+)
+
+type artDownloadRig struct {
+	svc      *svcseal.ArtifactService
+	sealed   *mocks.MockSealedObjects
+	keys     *mocks.MockKeyService
+	metrics  *mocks.MockMetrics
+	log      *mocks.MockLogger
+	id       identity.Identity
+	artifact sealing.Artifact
+	tender   uuid.UUID
+	plain    []byte
+}
+
+func newArtDownloadRig(t *testing.T) *artDownloadRig {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	tenant, tender, key := uuid.New(), uuid.New(), "tenants/t/artifacts/a/sealed.pdf"
+	plain := []byte("%PDF-1.7 sealed")
+	sum := sha256.Sum256(plain)
+	hash := hex.EncodeToString(sum[:])
+	r := &artDownloadRig{
+		sealed: mocks.NewMockSealedObjects(ctrl), keys: mocks.NewMockKeyService(ctrl), metrics: mocks.NewMockMetrics(ctrl), log: mocks.NewMockLogger(ctrl),
+		id: identity.Identity{TenantID: tenant, UserID: uuid.New()}, tender: tender, plain: plain,
+		artifact: sealing.Artifact{ID: uuid.New(), TenantID: tenant, DeliverableID: uuid.New(), State: sealing.ArtifactSealed, SealedObjectKey: &key, SealedHash: &hash},
+	}
+	store := sealingmocks.NewMockArtifactStore(ctrl)
+	store.EXPECT().Artifact(gomock.Any(), tenant, r.artifact.ID).Return(r.artifact, nil)
+	handoff := authoringmocks.NewMockApprovalHandoff(ctrl)
+	handoff.EXPECT().Deliverable(gomock.Any(), tenant, tender, r.artifact.DeliverableID).Return(authoring.Deliverable{ID: r.artifact.DeliverableID}, nil)
+	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
+	tenders.EXPECT().Load(gomock.Any(), r.id, tender, access.LevelView, false).Return(lifecycle.Tender{ID: tender, TenantID: tenant}, nil)
+	r.svc = svcseal.NewArtifactService(svcseal.ArtifactDeps{Tenders: tenders, Store: store, Handoff: handoff, Sealed: r.sealed, Keys: r.keys, Metrics: r.metrics, Log: r.log})
+	return r
+}
+
+func (r *artDownloadRig) ciphertext(t *testing.T, plain []byte) []byte {
+	t.Helper()
+	sealed, err := envelope.SealAll(subDownloadKey, plain)
+	require.NoError(t, err)
+	return sealed
+}
+
+func (r *artDownloadRig) unwrapped() {
+	r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.artifact.TenantID, "artifact", r.artifact.ID, "w").Return(subDownloadKey, nil)
+}
+
+func (r *artDownloadRig) content() (svcseal.Content, error) {
+	return r.svc.Content(context.Background(), r.id, r.tender, r.artifact.ID)
+}
+
+func TestArtifactServiceContent_SealedCopyFailsItsIntegrityCheck_AnswersEvidenceIntegrityFailedAndCounts(t *testing.T) {
+	flipped := func(b []byte) []byte { c := bytes.Clone(b); c[len(c)-1] ^= 1; return c }
+	cases := []struct {
+		name   string
+		reason string
+		setup  func(t *testing.T, r *artDownloadRig)
+	}{
+		{"the sealed object is missing from the bucket", "missing", func(_ *testing.T, r *artDownloadRig) {
+			r.sealed.EXPECT().GetSealed(gomock.Any(), *r.artifact.SealedObjectKey).Return(nil, nil, port.ErrObjectMissing)
+		}},
+		{"the object carries no wrapped data key", "missing", func(t *testing.T, r *artDownloadRig) {
+			r.sealed.EXPECT().GetSealed(gomock.Any(), *r.artifact.SealedObjectKey).Return(r.ciphertext(t, r.plain), map[string]string{}, nil)
+		}},
+		{"the ciphertext fails authentication", "mismatch", func(t *testing.T, r *artDownloadRig) {
+			r.sealed.EXPECT().GetSealed(gomock.Any(), *r.artifact.SealedObjectKey).Return(flipped(r.ciphertext(t, r.plain)), map[string]string{"wrapped-data-key": "w"}, nil)
+			r.unwrapped()
+		}},
+		{"the opened PDF differs from the hash the row keeps", "mismatch", func(t *testing.T, r *artDownloadRig) {
+			r.sealed.EXPECT().GetSealed(gomock.Any(), *r.artifact.SealedObjectKey).Return(r.ciphertext(t, []byte("another PDF")), map[string]string{"wrapped-data-key": "w"}, nil)
+			r.unwrapped()
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newArtDownloadRig(t)
+			tc.setup(t, r)
+			r.metrics.EXPECT().EvidenceIntegrityFailure("artifact", tc.reason)
+			r.log.EXPECT().Error(gomock.Any(), gomock.Any()).Do(func(_ string, fields map[string]any) {
+				assert.Equal(t, r.artifact.ID, fields["record_id"])
+			})
+
+			got, err := r.content()
+
+			requireCode(t, err, errcode.EvidenceIntegrityFailed)
+			assert.Nil(t, got.Body, "a refused download carries no bytes")
+		})
+	}
+}
+
+func TestArtifactServiceContent_OutageOfAPeer_StaysUnavailableAndCountsNothing(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, r *artDownloadRig)
+		want  errcode.Code
+	}{
+		{"the object store read fails", func(_ *testing.T, r *artDownloadRig) {
+			r.sealed.EXPECT().GetSealed(gomock.Any(), *r.artifact.SealedObjectKey).Return(nil, nil, errors.New("store down"))
+		}, errcode.ObjectStoreUnavailable},
+		{"the key service cannot unwrap the data key", func(t *testing.T, r *artDownloadRig) {
+			r.sealed.EXPECT().GetSealed(gomock.Any(), *r.artifact.SealedObjectKey).Return(r.ciphertext(t, r.plain), map[string]string{"wrapped-data-key": "w"}, nil)
+			r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.artifact.TenantID, "artifact", r.artifact.ID, "w").Return(nil, errcode.New(errcode.EncryptionUnavailable, ""))
+		}, errcode.EncryptionUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newArtDownloadRig(t) // no expectation on the metrics or the log: any call fails the test
+			tc.setup(t, r)
+
+			_, err := r.content()
+
+			requireCode(t, err, tc.want)
+		})
+	}
+}
+
+func TestArtifactServiceContent_IntactSealedCopy_StreamsThePDF(t *testing.T) {
+	r := newArtDownloadRig(t)
+	r.sealed.EXPECT().GetSealed(gomock.Any(), *r.artifact.SealedObjectKey).Return(r.ciphertext(t, r.plain), map[string]string{"wrapped-data-key": "w"}, nil)
+	r.unwrapped()
+
+	got, err := r.content()
+	require.NoError(t, err)
+	body, err := io.ReadAll(got.Body)
+	require.NoError(t, err)
+	assert.Equal(t, r.plain, body)
+}
