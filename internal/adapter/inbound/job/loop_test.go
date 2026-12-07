@@ -114,6 +114,69 @@ func TestLoopExportsItsSeriesBeforeTheFirstPass(t *testing.T) {
 	assert.Equal(t, 10*time.Minute, m.after)
 }
 
+func (l *Loop) withTestJitter() *Loop {
+	l.jitter = func() time.Duration { return 0 }
+	return l
+}
+
+// runShutdown starts the loop with a pass that hands its context over and then runs until finish says so, and
+// cancels the loop's context once the pass is in hand.
+func runShutdown(t *testing.T, grace time.Duration, finish func(pctx context.Context)) (calls *atomic.Int32, pctx context.Context, cancel func(), done chan struct{}) {
+	t.Helper()
+	log := mocks.NewMockLogger(gomock.NewController(t))
+	log.EXPECT().Debug(gomock.Any(), gomock.Any()).AnyTimes()
+	log.EXPECT().Error(gomock.Any(), gomock.Any()).AnyTimes()
+	calls = &atomic.Int32{}
+	started := make(chan context.Context, 1)
+	ctx, stop := context.WithCancel(context.Background())
+	t.Cleanup(stop)
+	l := NewLoop("stage_retry", func(p context.Context) (int, error) {
+		calls.Add(1)
+		started <- p
+		finish(p)
+		return 1, nil
+	}, time.Millisecond, time.Hour, log).WithGrace(grace).withTestJitter()
+	done = make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = l.Run(ctx)
+	}()
+	select {
+	case pctx = <-started:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the pass did not start")
+	}
+	return calls, pctx, stop, done
+}
+
+func awaitDone(t *testing.T, done <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the loop did not stop")
+	}
+}
+
+func TestLoopFinishesThePassInHandOnShutdownAndClaimsNoMore(t *testing.T) {
+	release := make(chan struct{})
+	calls, pctx, cancel, done := runShutdown(t, time.Hour, func(context.Context) { <-release })
+
+	cancel()
+	assert.NoError(t, pctx.Err(), "the termination signal does not cancel the item in hand (§15.4 rule 8)")
+	close(release)
+	awaitDone(t, done)
+	assert.Equal(t, int32(1), calls.Load(), "no pass starts after the signal")
+}
+
+func TestLoopCancelsThePassInHandAtTheShutdownGrace(t *testing.T) {
+	_, pctx, cancel, done := runShutdown(t, time.Millisecond, func(p context.Context) { <-p.Done() })
+
+	cancel()
+	awaitDone(t, done)
+	assert.ErrorIs(t, pctx.Err(), context.Canceled, "a pass still running when the grace ends is cancelled")
+}
+
 func TestHeldLoopClaimsNothingButKeepsTicking(t *testing.T) {
 	log := mocks.NewMockLogger(gomock.NewController(t))
 	log.EXPECT().Debug(gomock.Any(), gomock.Any()).AnyTimes()

@@ -48,9 +48,9 @@ func loops(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache p
 	extractions := extraction.Service(cfg, pool, cache, svclc.NewLockGate(lcStore), m, log)
 	held := cfg.Process.RestoreHold
 	return []*job.Loop{
-		job.NewLoop("stage_retry", retry.RunOnce, r.LoopInterval, r.LoopPassBudget, log).WithMetrics(m).WithHold(held).WithStaleAfter(loopStaleAfter),
-		job.NewLoop("document_encryption", encryption.RunOnce, r.LoopInterval, r.LoopPassBudget, log).WithMetrics(m).WithHold(held).WithStaleAfter(loopStaleAfter),
-		job.NewLoop("extraction", extractions.RunOnce, r.LoopInterval, r.LoopPassBudget, log).WithMetrics(m).WithHold(held).WithStaleAfter(loopStaleAfter),
+		job.NewLoop("stage_retry", retry.RunOnce, r.LoopInterval, r.LoopPassBudget, log).WithMetrics(m).WithHold(held).WithStaleAfter(loopStaleAfter).WithGrace(cfg.Process.ShutdownGrace),
+		job.NewLoop("document_encryption", encryption.RunOnce, r.LoopInterval, r.LoopPassBudget, log).WithMetrics(m).WithHold(held).WithStaleAfter(loopStaleAfter).WithGrace(cfg.Process.ShutdownGrace),
+		job.NewLoop("extraction", extractions.RunOnce, r.LoopInterval, r.LoopPassBudget, log).WithMetrics(m).WithHold(held).WithStaleAfter(loopStaleAfter).WithGrace(cfg.Process.ShutdownGrace),
 	}, nil
 }
 

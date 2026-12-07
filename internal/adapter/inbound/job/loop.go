@@ -22,6 +22,7 @@ type Loop struct {
 	log        port.Logger
 	metrics    port.Metrics
 	held       bool
+	grace      time.Duration
 	staleAfter time.Duration
 	last       atomic.Int64
 	jitter     func() time.Duration
@@ -58,6 +59,13 @@ func (l *Loop) WithStaleAfter(d time.Duration) *Loop {
 	return l
 }
 
+// WithGrace lets a pass in hand run for the grace after the loop's context ends, instead of cancelling it at once
+// (§15.4 rule 8). A loop with no grace cancels the pass with its context.
+func (l *Loop) WithGrace(d time.Duration) *Loop {
+	l.grace = d
+	return l
+}
+
 func (l *Loop) Name() string { return l.name }
 
 func (l *Loop) LastTick() time.Time { return time.Unix(0, l.last.Load()) }
@@ -65,6 +73,9 @@ func (l *Loop) LastTick() time.Time { return time.Unix(0, l.last.Load()) }
 func (l *Loop) Run(ctx context.Context) error {
 	l.metrics.LoopStarted(l.name, l.staleAfter)
 	for {
+		if ctx.Err() != nil {
+			return nil
+		}
 		l.once(ctx)
 		select {
 		case <-ctx.Done():
@@ -81,8 +92,17 @@ func (l *Loop) once(ctx context.Context) {
 		l.last.Store(time.Now().UnixNano())
 		return
 	}
-	pctx, cancel := context.WithTimeout(ctx, l.budget)
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), l.budget)
 	defer cancel()
+	var grace atomic.Pointer[time.Timer]
+	stopWatch := context.AfterFunc(ctx, func() { grace.Store(time.AfterFunc(l.grace, cancel)) })
+	defer func() {
+		if !stopWatch() {
+			if t := grace.Load(); t != nil {
+				t.Stop()
+			}
+		}
+	}()
 	pctx = port.WithTick(pctx, l.tick)
 	var more atomic.Bool
 	pctx = port.WithBacklog(pctx, func() { more.Store(true) })
