@@ -53,6 +53,8 @@ func stepError(err error) error {
 		return errcode.New(errcode.WorkflowStepConflict, "")
 	case e.Code == "TASK_NOT_FOUND" || e.Code == "INSTANCE_NOT_FOUND":
 		return errcode.New(errcode.StepNotFound, "")
+	case e.Code == "IDEMPOTENCY_KEY_REPLAY":
+		return errcode.New(errcode.IdempotencyKeyInFlight, "")
 	case e.Kind == portlc.EngineForbidden:
 		return errcode.Wrap(errcode.InternalError, "the service's rights at the Workflow Engine are wrong", err)
 	case e.Kind == portlc.EngineUnmapped:

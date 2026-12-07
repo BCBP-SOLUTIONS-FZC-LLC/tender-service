@@ -52,7 +52,7 @@ func (s *Steps) List(ctx context.Context, id identity.Identity, tenderID, stageI
 	}
 	steps, err := s.engine.OpenSteps(ctx, id, st.InstanceID, nil)
 	if err != nil {
-		return nil, errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)
+		return nil, stepFailure(err)
 	}
 	return steps, nil
 }
@@ -101,6 +101,9 @@ func (s *Steps) Complete(ctx context.Context, id identity.Identity, key *write.K
 ) (portlc.Task, bool, error) {
 	if _, done, err := s.t.writes.Replay(ctx, id.TenantID, key); done || err != nil {
 		if err != nil {
+			return portlc.Task{}, false, err
+		}
+		if _, err := s.t.load(ctx, id, tenderID, access.LevelEdit, true); err != nil {
 			return portlc.Task{}, false, err
 		}
 		return s.readBack(ctx, id, stepID)
@@ -168,6 +171,10 @@ func (s *Steps) Override(ctx context.Context, id identity.Identity, key *write.K
 	reason string, recordVersion int64,
 ) (*uuid.UUID, error) {
 	if _, done, err := s.t.writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err != nil {
+			return nil, err
+		}
+		_, err = s.t.load(ctx, id, tenderID, access.LevelEdit, true)
 		return nil, err
 	}
 	_, task, err := s.target(ctx, id, tenderID, stageID, stepID)
@@ -231,6 +238,8 @@ func stepFailure(err error) error {
 		return errcode.New(errcode.StepNotFound, "")
 	case e.Code == "ASSIGNEE_INELIGIBLE":
 		return errcode.New(errcode.AssigneeIneligible, "")
+	case e.Code == "IDEMPOTENCY_KEY_REPLAY":
+		return errcode.New(errcode.IdempotencyKeyInFlight, "")
 	case e.Kind == portlc.EngineForbidden:
 		return errcode.Wrap(errcode.InternalError, "the service's rights at the Workflow Engine are wrong", err)
 	case e.Kind == portlc.EngineUnmapped:

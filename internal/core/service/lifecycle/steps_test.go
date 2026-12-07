@@ -23,6 +23,7 @@ func TestStepFailureAnswersTheEngineAnswers(t *testing.T) {
 		{name: "a step that moved", err: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "RECORD_VERSION_CONFLICT"}, want: errcode.WorkflowStepConflict},
 		{name: "a force-back with no step to return to", err: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "FORCE_BACK_NO_SAVED_BRANCH"}, want: errcode.WorkflowStepConflict},
 		{name: "a force target the workflow cannot run", err: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "TARGET_NODE_NOT_FOUND"}, want: errcode.WorkflowStepConflict},
+		{name: "a key the engine still runs", err: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "IDEMPOTENCY_KEY_REPLAY"}, want: errcode.IdempotencyKeyInFlight},
 		{name: "an outage", err: &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}, want: errcode.WorkflowEngineUnavailable},
 	}
 	for _, tt := range tests {
