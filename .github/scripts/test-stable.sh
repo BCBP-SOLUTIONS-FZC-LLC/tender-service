@@ -80,7 +80,8 @@ for pkg in $pkgs; do
     *) set -- "$@" -race ;;
   esac
   names=$(printf '%s\n' "$plan" | awk -v p="$pkg" '$1 == p { print $2 }')
-  if ! printf '%s\n' "$names" | grep -qx '\*'; then
+  # A here-string, not a pipe: under pipefail, grep -q stopping early on a long list fails the printf with SIGPIPE.
+  if ! grep -qx '\*' <<<"$names"; then
     set -- "$@" -run "^($(printf '%s\n' "$names" | paste -sd '|' -))\$"
   fi
   echo "test-stable: $pkg $*"
