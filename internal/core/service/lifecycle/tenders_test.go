@@ -395,6 +395,59 @@ func TestEditConflictCarriesVersion(t *testing.T) {
 	assert.Equal(t, int64(7), e.Extensions["current_record_version"], "§10.1 rule 2")
 }
 
+func TestCreate_DepartmentLookupFailsOnTheReadBack_AnswersUnavailableAfterTheCommitAndARetryReplays(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store, keys := lifecyclemocks.NewMockStore(ctrl), mocks.NewMockIdempotencyStore(ctrl)
+	log, out, crypto := mocks.NewMockEvidenceLog(ctrl), mocks.NewMockOutbox(ctrl), mocks.NewMockEncrypter(ctrl)
+	bd := uuid.New()
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{bd: identity.LevelPreparator}}
+	key := &write.Key{Value: "k", Fingerprint: "fp"}
+	resolves := 0
+	catalogueUp := false
+	depts := mocks.NewMockSystemDepartments(ctrl)
+	depts.EXPECT().Resolve(gomock.Any(), id.TenantID).DoAndReturn(func(context.Context, uuid.UUID) (access.SystemDepartments, error) {
+		resolves++
+		if resolves > 1 && !catalogueUp {
+			return access.SystemDepartments{}, errcode.New(errcode.DepartmentsUnavailable, "")
+		}
+		return access.SystemDepartments{TenderBD: bd}, nil
+	}).AnyTimes()
+	tx := mocks.NewMockTransactor(ctrl)
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	store.EXPECT().LiveStages(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[uuid.UUID][]lifecycle.LiveStage{}, nil).AnyTimes()
+	svc := NewTenders(NewAccess(depts, mocks.NewMockGrants(ctrl), store), store, log, out, write.NewRunner(tx, keys), crypto)
+	var created lifecycle.Tender
+	keys.EXPECT().Lookup(gomock.Any(), id.TenantID, "k").Return(nil, nil)
+	keys.EXPECT().Claim(gomock.Any(), id.TenantID, "k", "fp", nil).Return(nil, nil)
+	store.EXPECT().Insert(gomock.Any(), gomock.Any(), id.TenantID, gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, tid, tenant uuid.UUID, in lifecycle.NewTender, at time.Time) (lifecycle.Tender, error) {
+			created = lifecycle.Tender{ID: tid, TenantID: tenant, Title: in.Title, State: lifecycle.StateReceived, ReceivedAt: at, StateChangedAt: at}
+			return created, nil
+		})
+	log.EXPECT().CreateTenderChain(gomock.Any(), id.TenantID, gomock.Any()).Return(nil)
+	log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{Seq: 1}, nil)
+	out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(nil)
+	var completed idempotency.Result
+	keys.EXPECT().Complete(gomock.Any(), id.TenantID, "k", gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, _ string, r idempotency.Result) error {
+			completed = r
+			return nil
+		})
+
+	_, _, err := svc.Create(context.Background(), id, key, lifecycle.NewTender{Title: "Bridge"})
+	assert.Equal(t, errcode.DepartmentsUnavailable, codeOf(t, err))
+	assert.Equal(t, created.ID, completed.ID, "the Tender, its events and the key were committed before the read-back failed")
+
+	catalogueUp = true
+	keys.EXPECT().Lookup(gomock.Any(), id.TenantID, "k").Return(&idempotency.Record{Fingerprint: "fp", Result: &completed}, nil)
+	store.EXPECT().Get(gomock.Any(), id.TenantID, created.ID).Return(created, nil)
+	d, replayed, err := svc.Create(context.Background(), id, key, lifecycle.NewTender{Title: "Bridge"})
+	require.NoError(t, err)
+	assert.True(t, replayed, "the retry with the same key answers the first result")
+	assert.Equal(t, created.ID, d.ID)
+}
+
 func TestDetailClientRead(t *testing.T) {
 	id := admin()
 	tid, cid := uuid.New(), uuid.New()
