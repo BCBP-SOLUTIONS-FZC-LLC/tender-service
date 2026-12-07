@@ -12,6 +12,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
@@ -106,8 +107,34 @@ func (s *IngestEvents) Received(ctx context.Context, tenantID, versionID, collec
 	return s.tenders.SetCollection(ctx, tenantID, *v.TenderID, collectionID)
 }
 
-// Proposed reconciles a proposed role; a role a person set stays (§7.2.10 steps 5 and 6).
-func (s *IngestEvents) Proposed(ctx context.Context, tenantID, versionID uuid.UUID, role string, confidence float64) error {
+// PrepareProposed reads the Domain Profile and seals the gap descriptions of the required-document check that a
+// proposal changing the version's role runs, before the inbox transaction (§7.2.20 step 2). A proposal that leaves the
+// role as it is, a role a person set, and a version with no Tender need nothing.
+func (s *IngestEvents) PrepareProposed(ctx context.Context, tenantID, versionID uuid.UUID, role string) (profile.RequiredDocumentsInput, error) {
+	if s.hooks == nil {
+		return profile.RequiredDocumentsInput{}, nil
+	}
+	var regime *string
+	if err := s.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		v, err := s.store.Get(ctx, tenantID, versionID)
+		if errors.Is(err, documents.ErrNotFound) || (err == nil && (v.TenderID == nil || v.RoleSource == documents.RolePerson || v.Role == role)) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		t, err := s.tenders.Lock(ctx, tenantID, *v.TenderID)
+		regime = t.Regime
+		return err
+	}); err != nil || regime == nil {
+		return profile.RequiredDocumentsInput{}, err
+	}
+	return s.hooks.PrepareRequiredDocuments(ctx, tenantID, regime)
+}
+
+// Proposed reconciles a proposed role; a role a person set stays (§7.2.10 steps 5 and 6). The required-document check
+// takes the input PrepareProposed read.
+func (s *IngestEvents) Proposed(ctx context.Context, tenantID, versionID uuid.UUID, role string, confidence float64, required profile.RequiredDocumentsInput) error {
 	v, ok, err := s.version(ctx, tenantID, versionID, "DocumentClassificationProposed")
 	if err != nil || !ok || v.RoleSource == documents.RolePerson || v.TenderID == nil {
 		return err
@@ -146,7 +173,7 @@ func (s *IngestEvents) Proposed(ctx context.Context, tenantID, versionID uuid.UU
 	}); err != nil || s.hooks == nil {
 		return err
 	}
-	return s.hooks.CheckRequiredDocuments(ctx, identity.Identity{TenantID: tenantID, System: true, RequestID: ingestConsumer}, t.ID)
+	return s.hooks.CheckRequiredDocuments(ctx, identity.Identity{TenantID: tenantID, System: true, RequestID: ingestConsumer}, t.ID, required)
 }
 
 // AfterProposed runs the stage trigger check for the role the version holds, once the proposal's transaction has

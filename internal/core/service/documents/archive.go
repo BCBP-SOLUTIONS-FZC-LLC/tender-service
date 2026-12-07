@@ -283,8 +283,12 @@ func (a *Archives) flush(ctx context.Context, archive documents.Version, batch [
 	if len(batch) == 0 {
 		return nil
 	}
+	required, err := a.prepareRequired(ctx, archive)
+	if err != nil {
+		return err
+	}
 	var dups []string
-	err := rerunOnOriginal(func() error {
+	err = rerunOnOriginal(func() error {
 		return a.tx.RunInTenantTx(ctx, archive.TenantID, func(ctx context.Context) error {
 			dups = nil
 			t, err := a.docs.tenders.Lock(ctx, archive.TenantID, *archive.TenderID)
@@ -304,13 +308,30 @@ func (a *Archives) flush(ctx context.Context, archive documents.Version, batch [
 				return nil
 			}
 			system := identity.Identity{TenantID: archive.TenantID, System: true, RequestID: archiveJob}
-			return a.docs.hooks.CheckRequiredDocuments(ctx, system, *archive.TenderID)
+			return a.docs.hooks.CheckRequiredDocuments(ctx, system, *archive.TenderID, required)
 		})
 	})
 	for _, k := range dups {
 		_ = a.docs.objects.Delete(ctx, k, "")
 	}
 	return err
+}
+
+// prepareRequired reads the Tender's Regime in its own short transaction, then the Domain Profile and the sealed gap
+// descriptions of the required-document check, before the flush transaction opens (§7.2.20 step 2).
+func (a *Archives) prepareRequired(ctx context.Context, archive documents.Version) (profile.RequiredDocumentsInput, error) {
+	if a.docs.hooks == nil {
+		return profile.RequiredDocumentsInput{}, nil
+	}
+	var regime *string
+	if err := a.tx.RunInTenantTx(ctx, archive.TenantID, func(ctx context.Context) error {
+		t, err := a.docs.tenders.Lock(ctx, archive.TenantID, *archive.TenderID)
+		regime = t.Regime
+		return err
+	}); err != nil || regime == nil {
+		return profile.RequiredDocumentsInput{}, err
+	}
+	return a.docs.hooks.PrepareRequiredDocuments(ctx, archive.TenantID, regime)
 }
 
 func (a *Archives) quarantine(ctx context.Context, v documents.Version, reason string) error {

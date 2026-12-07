@@ -13,6 +13,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
@@ -58,7 +59,8 @@ func (r *Roles) WithMetrics(m port.Metrics) *Roles {
 }
 
 func (r *Roles) Correct(ctx context.Context, id identity.Identity, tenderID, documentID, versionID uuid.UUID, role string, expected int) (documents.Version, error) {
-	if _, err := r.version(ctx, id, tenderID, documentID, versionID); err != nil {
+	_, tender, err := r.version(ctx, id, tenderID, documentID, versionID)
+	if err != nil {
 		return documents.Version{}, err
 	}
 	prof, err := r.profiles.Latest(ctx, id.TenantID)
@@ -67,6 +69,10 @@ func (r *Roles) Correct(ctx context.Context, id identity.Identity, tenderID, doc
 	}
 	if !prof.HasRole(role) {
 		return documents.Version{}, errcode.New(errcode.RoleNotInTaxonomy, "")
+	}
+	required, err := prepareRequired(ctx, r.hooks, id.TenantID, tender.Regime)
+	if err != nil {
+		return documents.Version{}, err
 	}
 	var out documents.Version
 	err = r.tx.RunInTx(ctx, func(ctx context.Context) error {
@@ -97,7 +103,7 @@ func (r *Roles) Correct(ctx context.Context, id identity.Identity, tenderID, doc
 			return err
 		}
 		if r.hooks != nil {
-			return r.hooks.CheckRequiredDocuments(ctx, id, tenderID)
+			return r.hooks.CheckRequiredDocuments(ctx, id, tenderID, required)
 		}
 		return nil
 	})
@@ -134,7 +140,7 @@ func (r *Roles) WithStageTriggers(t portlc.StageTriggers) *Roles {
 // Retry returns a quarantined version to Received after asking ingestion to
 // re-index it; an archive returns without a call (§7.2.11).
 func (r *Roles) Retry(ctx context.Context, id identity.Identity, key *write.Key, tenderID, documentID, versionID uuid.UUID) (documents.Version, error) {
-	v, err := r.version(ctx, id, tenderID, documentID, versionID)
+	v, _, err := r.version(ctx, id, tenderID, documentID, versionID)
 	if err != nil {
 		return v, err
 	}
@@ -199,21 +205,22 @@ func (r *Roles) RepairStale(ctx context.Context, row port.StaleRow) (port.StaleO
 }
 
 // version reads a live, unpurged version of the Document for a Tender Admin with edit standing.
-func (r *Roles) version(ctx context.Context, id identity.Identity, tenderID, documentID, versionID uuid.UUID) (documents.Version, error) {
+func (r *Roles) version(ctx context.Context, id identity.Identity, tenderID, documentID, versionID uuid.UUID) (documents.Version, lifecycle.Tender, error) {
 	if !id.HasRole(identity.RoleTenderAdmin) {
-		return documents.Version{}, errcode.New(errcode.RoleInsufficient, "")
+		return documents.Version{}, lifecycle.Tender{}, errcode.New(errcode.RoleInsufficient, "")
 	}
-	if _, err := r.tenders.Load(ctx, id, tenderID, access.LevelEdit, false); err != nil {
-		return documents.Version{}, err
+	t, err := r.tenders.Load(ctx, id, tenderID, access.LevelEdit, false)
+	if err != nil {
+		return documents.Version{}, t, err
 	}
 	v, err := r.store.Get(ctx, id.TenantID, versionID)
 	if errors.Is(err, documents.ErrNotFound) || (err == nil && (v.TenderID == nil || *v.TenderID != tenderID || v.DocumentID != documentID)) {
-		return v, errcode.New(errcode.DocumentVersionNotFound, "")
+		return v, t, errcode.New(errcode.DocumentVersionNotFound, "")
 	}
 	if err == nil && v.PurgedAt != nil {
-		return v, errcode.New(errcode.DocumentPurged, "")
+		return v, t, errcode.New(errcode.DocumentPurged, "")
 	}
-	return v, err
+	return v, t, err
 }
 
 func (r *Roles) append(ctx context.Context, id identity.Identity, tenderID uuid.UUID, entryType string, facts map[string]any) error {

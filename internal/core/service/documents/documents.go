@@ -90,7 +90,7 @@ func (s *Documents) WithLimiter(l *ratelimit.Limiter, lim ratelimit.Limit) *Docu
 
 // UploadURLs mints one staging slot per file. It writes no row (§7.2.1).
 func (s *Documents) UploadURLs(ctx context.Context, id identity.Identity, tenderID uuid.UUID, files []documents.Upload, archive bool) ([]documents.Slot, error) {
-	if err := s.openTender(ctx, id, tenderID); err != nil {
+	if _, err := s.openTender(ctx, id, tenderID); err != nil {
 		return nil, err
 	}
 	if len(files) > documents.MaxBatch {
@@ -130,7 +130,8 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 		recorded, err := s.stored(ctx, id.TenantID, items)
 		return recorded, true, err
 	}
-	if err := s.openTender(ctx, id, tenderID); err != nil {
+	tender, err := s.openTender(ctx, id, tenderID)
+	if err != nil {
 		return nil, false, err
 	}
 	if len(items) > documents.MaxBatch {
@@ -167,6 +168,10 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 			drafts[i].ArchiveExpansion = &pending
 		}
 	}
+	required, err := prepareRequired(ctx, s.hooks, id.TenantID, tender.Regime)
+	if err != nil {
+		return nil, false, err
+	}
 	var recorded []documents.Version
 	var dupObjects []string
 	_, replayed, err := s.local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
@@ -189,7 +194,7 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 			}
 		}
 		if s.hooks != nil {
-			if err := s.hooks.CheckRequiredDocuments(ctx, id, tenderID); err != nil {
+			if err := s.hooks.CheckRequiredDocuments(ctx, id, tenderID, required); err != nil {
 				return idempotency.Result{}, err
 			}
 		}
@@ -398,12 +403,21 @@ func (s *Documents) checkSize(size int64, archive bool) error {
 }
 
 // openTender loads a Tender for an upload: standing at edit level and a Tender that is not closed (§7.2.1).
-func (s *Documents) openTender(ctx context.Context, id identity.Identity, tenderID uuid.UUID) error {
+func (s *Documents) openTender(ctx context.Context, id identity.Identity, tenderID uuid.UUID) (lifecycle.Tender, error) {
 	t, err := s.tenders.Load(ctx, id, tenderID, access.LevelEdit, false)
 	if err == nil && t.State.Closed() {
 		err = errcode.New(errcode.TenderClosed, "")
 	}
-	return err
+	return t, err
+}
+
+// prepareRequired reads the Domain Profile and seals the gap descriptions that a required-document check of a Tender
+// with the Regime takes, before the transaction that runs the check opens (§7.2.20 step 2).
+func prepareRequired(ctx context.Context, h portdoc.AuthoringHooks, tenantID uuid.UUID, regime *string) (profile.RequiredDocumentsInput, error) {
+	if h == nil {
+		return profile.RequiredDocumentsInput{}, nil
+	}
+	return h.PrepareRequiredDocuments(ctx, tenantID, regime)
 }
 
 type Page struct {

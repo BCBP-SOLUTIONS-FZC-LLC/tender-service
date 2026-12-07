@@ -47,7 +47,11 @@ func (c *classifyCalls) FlagLatest(_ context.Context, _ identity.Identity, _ lif
 	return nil
 }
 
-func (c *classifyCalls) CheckRequiredDocuments(context.Context, identity.Identity, uuid.UUID) error {
+func (c *classifyCalls) PrepareRequiredDocuments(context.Context, uuid.UUID, *string) (profile.RequiredDocumentsInput, error) {
+	return profile.RequiredDocumentsInput{}, nil
+}
+
+func (c *classifyCalls) CheckRequiredDocuments(context.Context, identity.Identity, uuid.UUID, profile.RequiredDocumentsInput) error {
 	c.required++
 	return nil
 }
@@ -392,6 +396,73 @@ func TestClassificationRoute_ChangedRegime_RaisesGapsWhoseEventsCarryTheEnvelope
 		_, err := time.Parse(time.RFC3339Nano, occurred)
 		assert.NoError(t, err)
 	}
+}
+
+// classifyProbe records whether a transaction is open at each call a classification makes to the profile source and the
+// encryption service.
+type classifyProbe struct {
+	mu    sync.Mutex
+	calls []faultCall
+}
+
+func (p *classifyProbe) note(ctx context.Context, name string) {
+	_, inTx := postgres.TxFrom(ctx)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls = append(p.calls, faultCall{id: name, inTx: inTx})
+}
+
+type classifyProbeProfiles struct {
+	fixedProfile
+	probe *classifyProbe
+}
+
+func (p classifyProbeProfiles) Latest(ctx context.Context, tenantID uuid.UUID) (profile.Profile, error) {
+	p.probe.note(ctx, "Profiles.Latest")
+	return p.fixedProfile.Latest(ctx, tenantID)
+}
+
+type classifyProbeCrypto struct {
+	openCrypto
+	probe *classifyProbe
+}
+
+func (c classifyProbeCrypto) Encrypt(ctx context.Context, tenantID uuid.UUID, table string, id uuid.UUID, plain []byte) (string, error) {
+	c.probe.note(ctx, "Crypto.Encrypt")
+	return c.openCrypto.Encrypt(ctx, tenantID, table, id, plain)
+}
+
+func TestClassification_RegimeChange_MakesNoProfileOrEncryptionCallInsideItsTransaction(t *testing.T) {
+	probe := &classifyProbe{}
+	svc, id := tenderServiceWith(t, nil), tenderAdmin()
+	prof, err := profile.Parse([]byte(regimeProfile))
+	require.NoError(t, err)
+	pool := tenantPool(t, postgres.RoleApp)
+	store := pgauth.NewStore(pool)
+	profiles := classifyProbeProfiles{fixedProfile: fixedProfile{prof}, probe: probe}
+	auth := svcauth.New(svcauth.Deps{
+		Tx: postgres.NewTransactor(pool), Store: store, Reads: store, Tenders: svclc.NewGate(svc), Profiles: profiles,
+		Crypto: classifyProbeCrypto{probe: probe}, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(),
+	})
+	svc.WithClassification(profiles, nil, auth)
+	tender := movedTender(t, svc, id)
+
+	_, err = svc.Classify(asTenant(id.TenantID), id, tender, svclc.Classification{Regime: new("public")})
+	require.NoError(t, err)
+
+	var gaps int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM gap WHERE tender_id = $1`, tender).Scan(&gaps))
+	assert.Equal(t, 2, gaps, "the transaction ran the check and raised one gap for each role the Regime expects")
+	probe.mu.Lock()
+	defer probe.mu.Unlock()
+	encrypts := 0
+	for _, c := range probe.calls {
+		assert.False(t, c.inTx, "%s ran with a transaction open", c.id)
+		if c.id == "Crypto.Encrypt" {
+			encrypts++
+		}
+	}
+	assert.Equal(t, 2, encrypts, "one gap description is sealed for each role before the transaction opens")
 }
 
 func TestClassificationRoute_SatisfiedGapChangedBeforeItCloses_Returns409AndRollsBack(t *testing.T) {

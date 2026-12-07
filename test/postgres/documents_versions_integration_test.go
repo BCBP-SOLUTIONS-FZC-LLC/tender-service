@@ -42,6 +42,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
@@ -295,11 +296,18 @@ type documentsRestoreHooks struct {
 	fail          error
 	tenders       []uuid.UUID
 	inTx          bool
+	preparedInTx  []bool
 	queuedInTx    int
 	queuedOutside int
 }
 
-func (h *documentsRestoreHooks) CheckRequiredDocuments(ctx context.Context, _ identity.Identity, tenderID uuid.UUID) error {
+func (h *documentsRestoreHooks) PrepareRequiredDocuments(ctx context.Context, _ uuid.UUID, _ *string) (profile.RequiredDocumentsInput, error) {
+	_, inTx := postgres.TxFrom(ctx)
+	h.preparedInTx = append(h.preparedInTx, inTx)
+	return profile.RequiredDocumentsInput{}, nil
+}
+
+func (h *documentsRestoreHooks) CheckRequiredDocuments(ctx context.Context, _ identity.Identity, tenderID uuid.UUID, _ profile.RequiredDocumentsInput) error {
 	const queued = `SELECT count(*) FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderDocumentRestored'`
 	h.tenders = append(h.tenders, tenderID)
 	tx, ok := postgres.TxFrom(ctx)
@@ -533,8 +541,8 @@ func TestDocumentRestore_RefusedUnderTheLock_RollsTheKeyBack(t *testing.T) {
 }
 
 func TestDocumentRestore_EvidenceOrOutboxFailsAfterTheUpdate_Answers500AndRestoresNothing(t *testing.T) {
-	calls := []string{"Tenders.Load", "Tenders.Lock", "Writer.GetForUpdate", "Store.LiveOriginal", "Writer.Restore", "Evidence.Append",
-		"Outbox.Enqueue", "Hooks.CheckRequiredDocuments", "Store.Get"}
+	calls := []string{"Tenders.Load", "Hooks.PrepareRequiredDocuments", "Tenders.Lock", "Writer.GetForUpdate", "Store.LiveOriginal", "Writer.Restore",
+		"Evidence.Append", "Outbox.Enqueue", "Hooks.CheckRequiredDocuments", "Store.Get"}
 	for _, failing := range []string{"Evidence.Append", "Outbox.Enqueue"} {
 		t.Run(failing, func(t *testing.T) {
 			f := newArmedFaults(t)
@@ -578,6 +586,7 @@ func TestDocumentRestore_RequiredDocumentsHook_RunsInTheRestoreTransaction(t *te
 
 	assert.Equal(t, []uuid.UUID{tid}, hooks.tenders, "the check runs once, for the Tender of the version")
 	assert.True(t, hooks.inTx, "the check runs in the restore's transaction")
+	assert.Equal(t, []bool{false}, hooks.preparedInTx, "the input of the check is prepared once, before the transaction opens")
 	assert.Equal(t, 1, hooks.queuedInTx, "the check runs after the restore event is queued")
 	assert.Zero(t, hooks.queuedOutside, "the queued event is not yet committed when the check runs")
 	_, events := documentsRestoreEffects(t, e.id.TenantID, tid)
@@ -925,7 +934,11 @@ func TestVersionImmediatePurgeOfAnAlreadyDeletedVersion(t *testing.T) {
 // permissiveHooks accept every call, so that a sweep reaches the Authoring hooks of a write.
 type permissiveHooks struct{}
 
-func (permissiveHooks) CheckRequiredDocuments(context.Context, identity.Identity, uuid.UUID) error {
+func (permissiveHooks) PrepareRequiredDocuments(context.Context, uuid.UUID, *string) (profile.RequiredDocumentsInput, error) {
+	return profile.RequiredDocumentsInput{}, nil
+}
+
+func (permissiveHooks) CheckRequiredDocuments(context.Context, identity.Identity, uuid.UUID, profile.RequiredDocumentsInput) error {
 	return nil
 }
 

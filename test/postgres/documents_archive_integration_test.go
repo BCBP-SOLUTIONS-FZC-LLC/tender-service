@@ -430,8 +430,11 @@ func TestArchiveExpansionRunsTheRequiredDocumentCheck(t *testing.T) {
 	_, err = admin(t).Exec(ctx, `UPDATE tender SET regime = 'public' WHERE id = $1`, x.tender)
 	require.NoError(t, err)
 	system := identity.Identity{TenantID: x.id.TenantID, System: true, RequestID: "test"}
+	regime := "public"
+	in, err := auth.PrepareRequiredDocuments(ctx, x.id.TenantID, &regime)
+	require.NoError(t, err)
 	require.NoError(t, x.tx.RunInTenantTx(ctx, x.id.TenantID, func(ctx context.Context) error {
-		return auth.CheckRequiredDocuments(ctx, system, x.tender)
+		return auth.CheckRequiredDocuments(ctx, system, x.tender, in)
 	}))
 	open := func(role string) int {
 		var n int

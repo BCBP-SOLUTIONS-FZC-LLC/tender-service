@@ -7,6 +7,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 )
 
 // KeySupplier records a person's value for a Key Tender Information field with no supporting evidence. Supply reads
@@ -21,8 +22,11 @@ type GapTerms interface {
 	Present(ctx context.Context, tenantID, tenderID uuid.UUID, gaps []authoring.Gap) ([]uuid.UUID, error)
 }
 
-// RequiredDocuments runs the required-document check of a Tender inside the caller's transaction: a gap for each
-// role the Regime expects with no live version, and the close of a gap whose role now has one (§7.2.20).
+// RequiredDocuments runs the required-document check of a Tender: a gap for each role the Regime expects with no live
+// version, and the close of a gap whose role now has one (§7.2.20). PrepareRequiredDocuments reads the Domain Profile
+// and seals one gap description per role of the Regime before the caller's transaction opens, and the check runs
+// inside it with that input and makes no peer call. A nil regime prepares nothing.
 type RequiredDocuments interface {
-	CheckRequiredDocuments(ctx context.Context, id identity.Identity, tenderID uuid.UUID) error
+	PrepareRequiredDocuments(ctx context.Context, tenantID uuid.UUID, regime *string) (profile.RequiredDocumentsInput, error)
+	CheckRequiredDocuments(ctx context.Context, id identity.Identity, tenderID uuid.UUID, in profile.RequiredDocumentsInput) error
 }
