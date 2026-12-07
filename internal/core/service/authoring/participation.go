@@ -127,7 +127,7 @@ func (a *Authoring) AnswerQuestion(ctx context.Context, id identity.Identity, ke
 	}
 	open, err := a.d.Engine.OpenSteps(ctx, id, q.InstanceID, nil)
 	if err != nil {
-		return QuestionView{}, "", errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)
+		return QuestionView{}, "", engineReadError(err)
 	}
 	step, found := questionStep(open, q)
 	if !found {
@@ -138,7 +138,7 @@ func (a *Authoring) AnswerQuestion(ctx context.Context, id identity.Identity, ke
 		return QuestionView{}, "", errcode.New(errcode.NotStepHolder, "")
 	}
 	var out authoring.Question
-	_, _, err = a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+	res, replayed, err := a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		res := idempotency.Result{Status: 200, Type: resultQuestion, ID: q.ID}
 		locked, err := a.d.Tenders.Lock(ctx, id.TenantID, tenderID)
 		if err != nil {
@@ -156,6 +156,9 @@ func (a *Authoring) AnswerQuestion(ctx context.Context, id identity.Identity, ke
 	})
 	if err != nil {
 		return QuestionView{}, "", err
+	}
+	if replayed {
+		return a.answered(ctx, id.TenantID, res.ID)
 	}
 	return QuestionView{Question: out}, a.completeParticipation(ctx, id, out, step), nil
 }

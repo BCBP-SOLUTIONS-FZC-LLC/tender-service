@@ -97,6 +97,54 @@ func TestParticipationYesCreatesTheDeliverable(t *testing.T) {
 	assert.Equal(t, "PARTICIPATION_ALREADY_ANSWERED", codeName(t, err))
 }
 
+// authoringParticipationEngine runs afterOpen once, after the first read of an instance's open steps and before the
+// caller sees the answer.
+type authoringParticipationEngine struct {
+	portlc.WorkflowEngine
+	mu        sync.Mutex
+	afterOpen func()
+}
+
+func (g *authoringParticipationEngine) OpenSteps(ctx context.Context, id identity.Identity, instance *uuid.UUID, node *uuid.UUID) ([]portlc.Step, error) {
+	steps, err := g.WorkflowEngine.OpenSteps(ctx, id, instance, node)
+	g.mu.Lock()
+	hook := g.afterOpen
+	g.afterOpen = nil
+	g.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return steps, err
+}
+
+func TestAnswerQuestion_SameKeyCompletedBetweenTheChecksAndTheClaim_AnswersTheStoredQuestion(t *testing.T) {
+	e := newParticipationEnv(t)
+	key := "twice"
+	var first svcauth.QuestionView
+	var firstErr error
+	ran := 0
+	d := e.deps
+	d.Engine = &authoringParticipationEngine{WorkflowEngine: e.deps.Engine, afterOpen: func() {
+		ran++
+		first, _, firstErr = e.answer(e.holder, key, true, e.question.RecordVersion)
+	}}
+
+	got, completion, err := e.holderAnswerWith(svcauth.New(d), key, true)
+
+	require.Equal(t, 1, ran, "the first request completed after the second read the open steps and before its claim")
+	require.NoError(t, firstErr)
+	require.NoError(t, err)
+	assert.Equal(t, first.ID, got.ID, "the duplicate answers the question the first request stored")
+	assert.Equal(t, authoring.QuestionYes, got.State)
+	require.NotNil(t, got.DeliverableID)
+	assert.Equal(t, svcauth.StepCompleted, completion)
+	assert.Equal(t, 1, authoringForceCount(t, `SELECT count(*) FROM deliverable WHERE tender_id = $1 AND deliverable_key = 'hse'`, e.tender), "the yes created one Deliverable")
+}
+
+func (e *participationEnv) holderAnswerWith(svc *svcauth.Authoring, key string, yes bool) (svcauth.QuestionView, string, error) {
+	return svc.AnswerQuestion(e.ctx, e.holder, &write.Key{Value: key, Fingerprint: key}, e.tender, e.question.ID, yes, e.question.RecordVersion)
+}
+
 func TestParticipationNoOnBehalfAndTheStepJob(t *testing.T) {
 	e := newParticipationEnv(t)
 	got, _, err := e.answer(e.id, "n1", false, e.question.RecordVersion)

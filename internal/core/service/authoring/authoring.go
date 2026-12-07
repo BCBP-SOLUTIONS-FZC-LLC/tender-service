@@ -108,6 +108,22 @@ func open(t lifecycle.Tender) error {
 	return nil
 }
 
+// engineReadError maps a failed read of the Workflow Engine: a refusal of the service's rights and an answer the
+// service does not map are INTERNAL_ERROR; a transport failure, a timeout and a 5xx are WORKFLOW_ENGINE_UNAVAILABLE
+// (§16.1.5 rule 4).
+func engineReadError(err error) error {
+	var e *portlc.EngineError
+	if errors.As(err, &e) {
+		switch e.Kind {
+		case portlc.EngineForbidden:
+			return errcode.Wrap(errcode.InternalError, "the service's rights at the Workflow Engine are wrong", err)
+		case portlc.EngineUnmapped:
+			return errcode.Wrap(errcode.InternalError, "", err)
+		}
+	}
+	return errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)
+}
+
 // steps reads the open tasks at the Deliverable's nodes with the caller's identity (§7.3.1 rule 6).
 func (a *Authoring) steps(ctx context.Context, id identity.Identity, d authoring.Deliverable) ([]portlc.Step, error) {
 	instance, err := a.d.Reads.StageInstance(ctx, id.TenantID, d.StageID)
@@ -116,7 +132,7 @@ func (a *Authoring) steps(ctx context.Context, id identity.Identity, d authoring
 	}
 	all, err := a.d.Engine.OpenSteps(ctx, id, instance, nil)
 	if err != nil {
-		return nil, errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)
+		return nil, engineReadError(err)
 	}
 	return slices.DeleteFunc(all, func(s portlc.Step) bool {
 		return d.Nodes.TierOf(s.NodeKey) == 0 || (s.Status != "READY" && s.Status != "IN_PROGRESS")
