@@ -174,7 +174,7 @@ func (a *Assignment) answer(ctx context.Context, id identity.Identity, tenderID 
 				return Assigned{}, replayed, err
 			}
 			if len(refusal.NodeKeys) > 0 {
-				refused.With("node_keys", refusal.NodeKeys)
+				refused = refused.With("node_keys", refusal.NodeKeys)
 			}
 		}
 		return Assigned{}, replayed, refused

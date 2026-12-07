@@ -293,7 +293,7 @@ func stepFailure(err error) error {
 	case e.Code == "ASSIGNEE_INELIGIBLE":
 		out := errcode.New(errcode.AssigneeIneligible, "")
 		if len(e.NodeKeys) > 0 {
-			out.With("node_keys", e.NodeKeys)
+			out = out.With("node_keys", e.NodeKeys)
 		}
 		return out
 	case e.Code == "OVERRIDE_MAP_INVALID":
