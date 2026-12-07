@@ -97,19 +97,28 @@ func TestRiskSignatureChangesWithEachInput(t *testing.T) {
 	kti, dev, outcome := uuid.New(), uuid.New(), uuid.New()
 	in := RiskInputsRecord{Positions: []ContractPosition{{FieldKey: "a", Direction: DirectionAtMost, AcceptedBound: 1}},
 		Deviations: []Deviation{{ID: dev}}, OutcomeIDs: []uuid.UUID{outcome}}
-	base, err := RiskSignature(kti, "r1", in)
+	values := map[string]any{"payment_days": 75.0, "warranty_months": "30"}
+	base, err := RiskSignature(kti, "r1", values, in)
 	require.NoError(t, err)
 	assert.Len(t, base, 64)
-	again, err := RiskSignature(kti, "r1", in)
+	again, err := RiskSignature(kti, "r1", values, in)
 	require.NoError(t, err)
 	assert.Equal(t, base, again)
+	reordered, err := RiskSignature(kti, "r1", map[string]any{"warranty_months": "30", "payment_days": 75.0}, in)
+	require.NoError(t, err)
+	assert.Equal(t, base, reordered, "the order of the fields does not matter")
 
 	changed := []func() (string, error){
-		func() (string, error) { return RiskSignature(uuid.New(), "r1", in) },
-		func() (string, error) { return RiskSignature(kti, "r2", in) },
-		func() (string, error) { c := in; c.Positions = nil; return RiskSignature(kti, "r1", c) },
-		func() (string, error) { c := in; c.Deviations = nil; return RiskSignature(kti, "r1", c) },
-		func() (string, error) { c := in; c.OutcomeIDs = nil; return RiskSignature(kti, "r1", c) },
+		func() (string, error) { return RiskSignature(uuid.New(), "r1", values, in) },
+		func() (string, error) { return RiskSignature(kti, "r2", values, in) },
+		func() (string, error) { c := in; c.Positions = nil; return RiskSignature(kti, "r1", values, c) },
+		func() (string, error) { c := in; c.Deviations = nil; return RiskSignature(kti, "r1", values, c) },
+		func() (string, error) { c := in; c.OutcomeIDs = nil; return RiskSignature(kti, "r1", values, c) },
+		func() (string, error) {
+			return RiskSignature(kti, "r1", map[string]any{"payment_days": 120.0, "warranty_months": "30"}, in)
+		},
+		func() (string, error) { return RiskSignature(kti, "r1", map[string]any{"payment_days": 75.0}, in) },
+		func() (string, error) { return RiskSignature(kti, "r1", nil, in) },
 	}
 	for i, f := range changed {
 		got, err := f()

@@ -225,6 +225,7 @@ func (r *Risk) RiskPass(ctx context.Context, batch int, lease time.Duration) (in
 type riskRead struct {
 	tenantID uuid.UUID
 	kti      documents.KeyVersion
+	values   map[string]any
 	rules    profile.RiskRules
 	record   sealing.RiskInputsRecord
 	score    sealing.RiskScore
@@ -248,20 +249,22 @@ func (r *Risk) read(ctx context.Context, tenantID, tenderID uuid.UUID) (riskRead
 	if !ok {
 		return riskRead{}, errcode.New(errcode.ProfileUnresolvable, "")
 	}
-	record, err := r.inputs(ctx, tenantID, tenderID, v.ID, rules.RuleVersion)
+	values := keyValues(info)
+	record, err := r.inputs(ctx, tenantID, tenderID, v.ID, rules.RuleVersion, values)
 	if err != nil {
 		return riskRead{}, err
 	}
-	score, err := r.d.Scorer.Score(ctx, sealing.RiskInputs{Rules: rules, Values: keyValues(info), Positions: record.Positions, Deviations: record.Deviations})
+	score, err := r.d.Scorer.Score(ctx, sealing.RiskInputs{Rules: rules, Values: values, Positions: record.Positions, Deviations: record.Deviations})
 	if err != nil {
 		return riskRead{}, err
 	}
-	return riskRead{tenantID: tenantID, kti: v, rules: rules, record: record, score: score}, nil
+	return riskRead{tenantID: tenantID, kti: v, values: values, rules: rules, record: record, score: score}, nil
 }
 
-// inputs reads the positions, the active deviations and the earlier outcomes and signs them with the version and the rule
-// version (§7.4.20 steps 3 and 5). The outcomes of restricted Tenders are left out by the store.
-func (r *Risk) inputs(ctx context.Context, tenantID, tenderID, ktiID uuid.UUID, ruleVersion string) (sealing.RiskInputsRecord, error) {
+// inputs reads the positions, the active deviations and the earlier outcomes and signs them with the version, the field
+// values and the rule version (§7.4.20 steps 3 and 5). The transaction cannot read the fields again, so it signs the
+// values read before it; a field edited after that read is computed by the recompute that edit triggers (§7.4.20 step 12). The outcomes of restricted Tenders are left out by the store.
+func (r *Risk) inputs(ctx context.Context, tenantID, tenderID, ktiID uuid.UUID, ruleVersion string, values map[string]any) (sealing.RiskInputsRecord, error) {
 	var rec sealing.RiskInputsRecord
 	t, err := r.d.Store.RiskTender(ctx, tenantID, tenderID)
 	if err != nil {
@@ -278,7 +281,7 @@ func (r *Risk) inputs(ctx context.Context, tenantID, tenderID, ktiID uuid.UUID, 
 			return rec, err
 		}
 	}
-	rec.Signature, err = sealing.RiskSignature(ktiID, ruleVersion, rec)
+	rec.Signature, err = sealing.RiskSignature(ktiID, ruleVersion, values, rec)
 	return rec, err
 }
 
@@ -311,7 +314,7 @@ func (r *Risk) apply(ctx context.Context, tenderID uuid.UUID, in riskRead, actor
 	if err != nil {
 		return sealing.RiskProfile{}, false, err
 	}
-	now, err := r.inputs(ctx, in.tenantID, tenderID, in.kti.ID, in.rules.RuleVersion)
+	now, err := r.inputs(ctx, in.tenantID, tenderID, in.kti.ID, in.rules.RuleVersion, in.values)
 	if err != nil {
 		return sealing.RiskProfile{}, false, err
 	}
