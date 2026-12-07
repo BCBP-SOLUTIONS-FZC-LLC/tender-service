@@ -368,11 +368,21 @@ x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"question": "Is the cap 10%?", "raised_by_department_id": "{{dept_eng}}", "record_version": {{q1_rv}}}
 HTTP 201
+[Captures]
+q1_follow_up: jsonpath "$.follow_up.id"
 [Asserts]
 jsonpath "$.previous.state" == "followed_up"
 jsonpath "$.follow_up.state" == "drafted"
 jsonpath "$.follow_up.parent_item_id" == "{{q1}}"
-jsonpath "$.follow_up.chain" count == 2
+jsonpath "$.follow_up.chain" not exists
+
+GET {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{q1_follow_up}}
+x-tenant-id: {{tenant}}
+x-user-id: {{admin_user}}
+x-tenant-roles: tender_admin,tenant_admin
+HTTP 200
+[Asserts]
+jsonpath "$.chain" count == 2
 
 POST {{base_url}}/api/v1/tenders/{{tender}}/clarifications/{{newUuid}}/follow-up
 x-tenant-id: {{tenant}}
