@@ -48,7 +48,7 @@ func documentPurge(ctx context.Context, cfg *config.Config, m port.Metrics, log 
 	}
 	n, err := svcdoc.NewPurge(postgres.NewTransactor(pool), pgdoc.NewStore(pool), objects, pgevidence.NewLog().WithMetrics(m),
 		postgres.NewOutbox(), log, batch).RunOnce(ctx)
-	log.Info("document purge finished", map[string]any{"job": "document_purge", "purged": n})
+	log.Info("document purge finished", map[string]any{"cronjob": "document_purge", "purged": n})
 	return n, err
 }
 
@@ -84,7 +84,7 @@ func archiveExpansion(ctx context.Context, cfg *config.Config, m port.Metrics, l
 			MaxTries: int(cfg.Rules.EngineRetryMaxAttempts),
 		},
 	}, tx, store, docs, svclc.NewRecorder(lcStore, pgevidence.NewLog().WithMetrics(m), "archive_expansion"), log).WithMetrics(m).RunOnce(ctx)
-	log.Info("archive expansion finished", map[string]any{"job": "archive_expansion", "archives": n})
+	log.Info("archive expansion finished", map[string]any{"cronjob": "archive_expansion", "archives": n})
 	return n, err
 }
 
@@ -123,7 +123,7 @@ func pruning(ctx context.Context, cfg *config.Config, m port.Metrics, log port.L
 			return inbox.Prune(ctx, cfg.Events.InboxRetention, limit)
 		}},
 	).RunOnce(ctx)
-	log.Info("pruning finished", map[string]any{"job": "pruning", "rows": n})
+	log.Info("pruning finished", map[string]any{"cronjob": "pruning", "rows": n})
 	return n, err
 }
 

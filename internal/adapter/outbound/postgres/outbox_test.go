@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -11,6 +12,41 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
+
+func TestEnvelopeOfAJobRunCarriesTheRunIdAsCorrelationId(t *testing.T) {
+	tenant := uuid.New()
+	ctx := identity.WithRun(context.Background(), "run-7")
+
+	env, err := envelope(ctx, port.Event{Type: "TenderLapsed", TenantID: tenant, Job: "deadline"})
+	require.NoError(t, err)
+	assert.Equal(t, "run-7", env.CorrelationID)
+
+	env, err = envelope(identity.With(ctx, identity.Identity{UserID: uuid.New()}), port.Event{Type: "TenderLapsed", TenantID: tenant})
+	require.NoError(t, err)
+	assert.Equal(t, "run-7", env.CorrelationID, "an item identity inside the run joins the same run")
+}
+
+func TestEnvelopeCarriesTheTraceOfTheActiveSpan(t *testing.T) {
+	t.Setenv("OTEL_TRACES_EXPORTER", "none")
+	ratio := 1.0
+	shutdown, err := gincommon.InitTracingWithConfig(gincommon.TracingConfig{
+		ServiceName: "tender-service", Domain: "tender_management", Environment: "dev", Tracing: &gincommon.TracingOptions{SampleRatio: &ratio},
+	})
+	require.NoError(t, err)
+	t.Cleanup(shutdown)
+	ctx, end := gincommon.NewSpanTracer("outbox-test").StartSpan(context.Background(), "job run")
+	defer end()
+	want := gincommon.SpanTraceID(ctx)
+	require.NotEmpty(t, want)
+
+	env, err := envelope(ctx, port.Event{Type: "TenderLapsed", TenantID: uuid.New(), Job: "deadline"})
+	require.NoError(t, err)
+	assert.Equal(t, want, env.TraceID)
+
+	env, err = envelope(context.Background(), port.Event{Type: "TenderLapsed", TenantID: uuid.New(), Job: "deadline"})
+	require.NoError(t, err)
+	assert.Empty(t, env.TraceID, "with no span and no envelope trace there is none to stamp")
+}
 
 func TestEnvelope(t *testing.T) {
 	tenant, user := uuid.New(), uuid.New()

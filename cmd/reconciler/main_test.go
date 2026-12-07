@@ -21,12 +21,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
@@ -442,4 +444,34 @@ func TestHelmPeerEgressCoversTheArchiveExpansionProfileRead(t *testing.T) {
 		}
 	}
 	t.Fatal("no domain-profile peer")
+}
+
+func TestJobRunStartsARootSpanWithARunId(t *testing.T) {
+	orig := jobs["deadline"]
+	t.Cleanup(func() { jobs["deadline"] = orig })
+	var runID, traceID string
+	jobs["deadline"] = Job{Phase: 1, Run: func(ctx context.Context, _ *config.Config, _ port.Metrics, _ port.Logger) (int, error) {
+		runID, traceID = identity.RunID(ctx), gincommon.SpanTraceID(ctx)
+		return 0, nil
+	}}
+
+	require.Equal(t, exitOK, run([]string{"--job", "deadline"}, env(), &bytes.Buffer{}))
+	assert.NotEmpty(t, runID, "the run has an id (§13.6 rule 5)")
+	assert.NotEmpty(t, traceID, "the run is inside a root span")
+}
+
+type fieldsLog struct {
+	port.Logger
+	got map[string]any
+}
+
+func (l *fieldsLog) Info(_ string, f map[string]any) { l.got = f }
+
+func TestRunLoggerAddsTheRunIdToEveryLine(t *testing.T) {
+	inner := &fieldsLog{}
+	in := map[string]any{"cronjob": "deadline"}
+	runLogger{Logger: inner, runID: "run-3"}.Info("deadline finished", in)
+
+	assert.Equal(t, map[string]any{"cronjob": "deadline", "request_id": "run-3", "correlation_id": "run-3"}, inner.got)
+	assert.Equal(t, map[string]any{"cronjob": "deadline"}, in, "the caller's fields are not changed")
 }

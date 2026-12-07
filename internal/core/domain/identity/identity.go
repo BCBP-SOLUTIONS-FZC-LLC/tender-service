@@ -122,7 +122,24 @@ func (i Identity) FreshWithin(now time.Time, maxAge time.Duration) bool {
 type contextKey struct{}
 
 func With(ctx context.Context, id Identity) context.Context {
+	if run := RunID(ctx); run != "" {
+		id.RequestID, id.CorrelationID = run, run
+	}
 	return context.WithValue(ctx, contextKey{}, id)
+}
+
+type runKey struct{}
+
+// WithRun marks the context as one job run, whose id is the request and correlation id of every item identity
+// made inside it (§13.6 rule 5).
+func WithRun(ctx context.Context, runID string) context.Context {
+	return context.WithValue(ctx, runKey{}, runID)
+}
+
+// RunID is the id of the job run the context belongs to, or empty outside a run.
+func RunID(ctx context.Context) string {
+	run, _ := ctx.Value(runKey{}).(string)
+	return run
 }
 
 func From(ctx context.Context) (Identity, bool) {

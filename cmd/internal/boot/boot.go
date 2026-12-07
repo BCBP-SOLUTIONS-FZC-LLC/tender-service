@@ -75,10 +75,21 @@ func SignalStop() <-chan struct{} {
 	return stop
 }
 
+// traceRatio is the root-span sampling ratio of a workload: every span of a CronJob process is a job run, and a job
+// run is always sampled (§13.6 rule 9).
+func traceRatio(cfg *config.Config, jobLabel string) float64 {
+	if jobLabel == metrics.LabelCronJob {
+		return 1
+	}
+	return cfg.Process.TraceSampleRatio
+}
+
 // Telemetry starts tracing, registers the platform libraries' metrics and returns the service's own
 // metrics with the given workload label (§13.1, §13.6). The returned function flushes the tracer.
 func Telemetry(cfg *config.Config, log port.Logger, jobLabel string) (*metrics.Metrics, func(), error) {
 	ginCfg := GinConfig(cfg, log)
+	ratio := traceRatio(cfg, jobLabel)
+	ginCfg.Tracing.SampleRatio = &ratio
 	if cfg.Process.OTLPEndpoint == "" && os.Getenv("OTEL_TRACES_EXPORTER") == "" {
 		_ = os.Setenv("OTEL_TRACES_EXPORTER", "none")
 	}

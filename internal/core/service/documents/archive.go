@@ -76,7 +76,7 @@ func (a *Archives) RunOnce(ctx context.Context) (int, error) {
 	for _, ref := range refs {
 		if err := a.expand(ctx, ref); err != nil {
 			a.log.Error("archive expansion failed", map[string]any{
-				"job": archiveJob, "tenant_id": ref.TenantID.String(), "document_version_id": ref.VersionID.String(), "error": err.Error(),
+				"cronjob": archiveJob, "tenant_id": ref.TenantID.String(), "document_version_id": ref.VersionID.String(), "error": err.Error(),
 			})
 		}
 	}

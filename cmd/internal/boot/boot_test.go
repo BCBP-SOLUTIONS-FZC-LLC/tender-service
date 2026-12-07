@@ -62,6 +62,12 @@ func TestGinConfigCarriesIdentity(t *testing.T) {
 	assert.Equal(t, ":8080", NewServer(8080, nil).Addr)
 }
 
+func TestJobRunsAreAlwaysSampledAndOtherWorkloadsUseTheConfiguredRatio(t *testing.T) {
+	cfg := &config.Config{Process: config.Process{TraceSampleRatio: 0.1}}
+	assert.InDelta(t, 1, traceRatio(cfg, metrics.LabelCronJob), 0, "a CronJob process holds only job runs (§13.6 rule 9)")
+	assert.InDelta(t, 0.1, traceRatio(cfg, metrics.LabelWorkload), 0)
+}
+
 func TestNewServerBoundsReadsAndIdleConnectionsButNotStreamedResponses(t *testing.T) {
 	srv := NewServer(8080, nil)
 	assert.Equal(t, 5*time.Second, srv.ReadHeaderTimeout)

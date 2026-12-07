@@ -50,7 +50,7 @@ func (r *Retention) WithReplica(objects port.RetentionObjects) *Retention {
 // stays for the next run, and the run reports the failure.
 func (r *Retention) RunOnce(ctx context.Context) (int, error) {
 	if r.replica == nil {
-		r.log.Info("retention purge has no replica bucket configured", map[string]any{"job": retentionJob})
+		r.log.Info("retention purge has no replica bucket configured", map[string]any{"cronjob": retentionJob})
 	}
 	due, err := r.store.DueForPurge(ctx, r.batch)
 	if err != nil {
@@ -62,7 +62,7 @@ func (r *Retention) RunOnce(ctx context.Context) (int, error) {
 		if err != nil {
 			failed++
 			r.log.Error("retention purge failed", map[string]any{
-				"job": retentionJob, "tenant_id": d.TenantID.String(), "tender_id": d.TenderID.String(), "error": err.Error(),
+				"cronjob": retentionJob, "tenant_id": d.TenantID.String(), "tender_id": d.TenderID.String(), "error": err.Error(),
 			})
 		}
 		if ok {

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 )
@@ -175,6 +176,22 @@ func TestLoopCancelsThePassInHandAtTheShutdownGrace(t *testing.T) {
 	cancel()
 	awaitDone(t, done)
 	assert.ErrorIs(t, pctx.Err(), context.Canceled, "a pass still running when the grace ends is cancelled")
+}
+
+func TestEachPassIsOneRunWithItsOwnId(t *testing.T) {
+	log := mocks.NewMockLogger(gomock.NewController(t))
+	log.EXPECT().Debug(gomock.Any(), gomock.Any()).AnyTimes()
+	var ids []string
+	l := NewLoop("extraction", func(ctx context.Context) (int, error) {
+		ids = append(ids, identity.RunID(ctx))
+		return 0, nil
+	}, time.Hour, time.Hour, log)
+	l.once(context.Background())
+	l.once(context.Background())
+
+	require.Len(t, ids, 2)
+	assert.NotEmpty(t, ids[0])
+	assert.NotEqual(t, ids[0], ids[1], "a pass is one run (§13.6 rule 5)")
 }
 
 func TestHeldLoopClaimsNothingButKeepsTicking(t *testing.T) {

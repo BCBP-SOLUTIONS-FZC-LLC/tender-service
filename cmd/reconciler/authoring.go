@@ -49,7 +49,7 @@ func authoringAlignment(ctx context.Context, cfg *config.Config, m port.Metrics,
 		batch = alignmentBatch
 	}
 	n, err := svc.AlignmentPass(ctx, batch, alignmentLease)
-	log.Info("authoring alignment finished", map[string]any{"job": "authoring_alignment", "aligned": n})
+	log.Info("authoring alignment finished", map[string]any{"cronjob": "authoring_alignment", "aligned": n})
 	return n, err
 }
 
@@ -81,7 +81,7 @@ func authoringRuns(ctx context.Context, cfg *config.Config, m port.Metrics, log 
 		Batch: batch, Lease: runsLease, Interval: runsInterval, StartWindow: cfg.Rules.AutomationStartWindow,
 		QuietBound: cfg.Rules.AutomationQuietBound, OnQuiet: m.AutomationRunsQuiet,
 	})
-	log.Info("authoring runs finished", map[string]any{"job": "authoring_runs", "changed": n})
+	log.Info("authoring runs finished", map[string]any{"cronjob": "authoring_runs", "changed": n})
 	return n, err
 }
 
@@ -110,7 +110,7 @@ func decisionStep(ctx context.Context, cfg *config.Config, m port.Metrics, log p
 	}
 	questions, qerr := svc.ParticipationStepsPass(ctx, batch, stepsLease)
 	completed, derr := decisions.StepsPass(ctx, batch, stepsLease)
-	log.Info("decision step finished", map[string]any{"job": "decision_step", "completed": questions, "decisions": completed})
+	log.Info("decision step finished", map[string]any{"cronjob": "decision_step", "completed": questions, "decisions": completed})
 	return questions + completed, errors.Join(qerr, derr)
 }
 
@@ -150,7 +150,7 @@ func projection(ctx context.Context, cfg *config.Config, log port.Logger, job st
 	}
 	r, err := svc.ProjectionPass(ctx, since, batch, repair)
 	fields := map[string]any{
-		"job": job, "chains": r.Chains, "inserted": r.Inserted, "absent": r.Absent, "differing": r.Differing,
+		"cronjob": job, "chains": r.Chains, "inserted": r.Inserted, "absent": r.Absent, "differing": r.Differing,
 		"missing_objects": r.MissingObjects, "failed": r.Failed,
 	}
 	if r.Absent+r.Differing+r.MissingObjects+r.Failed > 0 {

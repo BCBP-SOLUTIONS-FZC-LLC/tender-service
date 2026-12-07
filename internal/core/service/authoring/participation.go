@@ -288,7 +288,7 @@ func (a *Authoring) ParticipationStepsPass(ctx context.Context, batch int, lease
 func (a *Authoring) participationAttemptFailed(ctx context.Context, q authoring.Question, cause error) {
 	if a.d.Log != nil {
 		a.d.Log.Warn("participation step completion failed", map[string]any{
-			"job": participationJob, "question_id": q.ID, "tender_id": q.TenderID, "error": cause.Error(),
+			"cronjob": participationJob, "question_id": q.ID, "tender_id": q.TenderID, "error": cause.Error(),
 		})
 	}
 	if q.AnsweredAt == nil || a.now().Sub(*q.AnsweredAt) < participationRetryWindow {
@@ -302,7 +302,7 @@ func (a *Authoring) participationAttemptFailed(ctx context.Context, q authoring.
 		})
 	})
 	if err != nil && a.d.Log != nil {
-		a.d.Log.Error("participation step failure record not written", map[string]any{"job": participationJob, "question_id": q.ID, "error": err.Error()})
+		a.d.Log.Error("participation step failure record not written", map[string]any{"cronjob": participationJob, "question_id": q.ID, "error": err.Error()})
 	}
 }
 

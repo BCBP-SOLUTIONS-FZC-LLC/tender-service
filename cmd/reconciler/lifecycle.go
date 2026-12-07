@@ -37,7 +37,7 @@ func deadline(ctx context.Context, cfg *config.Config, _ port.Metrics, log port.
 	}
 	n, err := svclc.NewDeadlines(postgres.NewTransactor(pool), pglc.NewStore(pool), postgres.NewOutbox(), log,
 		int(cfg.Database.ReconcilerBatch)).WithMetrics(lag).RunOnce(ctx)
-	log.Info("deadline finished", map[string]any{"job": "deadline", "warnings": n})
+	log.Info("deadline finished", map[string]any{"cronjob": "deadline", "warnings": n})
 	return n, err
 }
 
@@ -50,7 +50,7 @@ func deadlineDaily(ctx context.Context, cfg *config.Config, _ port.Metrics, log 
 	defer func() { _ = pool.DrainAndClose(context.Background()) }()
 	n, err := svclc.NewProposals(postgres.NewTransactor(pool), pglc.NewStore(pool), postgres.NewOutbox(), log,
 		int(cfg.Database.ReconcilerBatch)).RunOnce(ctx)
-	log.Info("deadline_daily finished", map[string]any{"job": "deadline_daily", "proposals": n})
+	log.Info("deadline_daily finished", map[string]any{"cronjob": "deadline_daily", "proposals": n})
 	return n, err
 }
 
@@ -76,7 +76,7 @@ func retentionPurge(ctx context.Context, cfg *config.Config, m port.Metrics, log
 		job.WithReplica(replica)
 	}
 	n, err := job.RunOnce(ctx)
-	log.Info("retention purge finished", map[string]any{"job": "retention_purge", "purged": n})
+	log.Info("retention purge finished", map[string]any{"cronjob": "retention_purge", "purged": n})
 	return n, err
 }
 
@@ -111,6 +111,6 @@ func restoreReconciliation(ctx context.Context, cfg *config.Config, m port.Metri
 	})
 	reports, err := svclc.NewRestore(tx, store, store, engine.Client(cfg, m), pgevidence.NewLog().WithMetrics(m), log,
 		int(cfg.Database.ReconcilerBatch)).WithChains(chains).WithSealed(objects).RunOnce(ctx, point)
-	log.Info("restore reconciliation finished", map[string]any{"job": "restore_reconciliation", "tenants": len(reports)})
+	log.Info("restore reconciliation finished", map[string]any{"cronjob": "restore_reconciliation", "tenants": len(reports)})
 	return len(reports), err
 }

@@ -147,7 +147,7 @@ func (r *Restore) RunOnce(ctx context.Context, point time.Time) ([]RestoreReport
 			reports = append(reports, rep)
 			if err != nil {
 				failed++
-				r.log.Error("restore reconciliation failed", map[string]any{"job": restoreJob, "tenant_id": id.String(), "error": err.Error()})
+				r.log.Error("restore reconciliation failed", map[string]any{"cronjob": restoreJob, "tenant_id": id.String(), "error": err.Error()})
 			}
 		}
 		if len(tenants) < r.batch {
@@ -198,7 +198,7 @@ func (r *Restore) tenant(ctx context.Context, id uuid.UUID, point time.Time) (Re
 		err = r.verifyChains(ctx, &rep)
 	}
 	r.log.Info("restore reconciliation report", map[string]any{
-		"job": restoreJob, "tenant_id": id.String(), "restore_applied": rep.RestoreApplied, "superseded_anchors": rep.SupersededAnchors,
+		"cronjob": restoreJob, "tenant_id": id.String(), "restore_applied": rep.RestoreApplied, "superseded_anchors": rep.SupersededAnchors,
 		"copy_resync_requested": rep.CopyResyncRequested, "instances_checked": rep.InstancesChecked, "instances_ended": rep.InstancesEnded,
 		"instances_unreadable": rep.InstancesUnreadable, "unreadable_stages": rep.UnreadableStages,
 		"engine_unreadable": rep.EngineUnreadable, "engine_unreadable_reason": rep.EngineUnreadableReason,

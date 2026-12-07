@@ -53,7 +53,7 @@ func (p *Purge) RunOnce(ctx context.Context) (int, error) {
 		done, err := p.purge(ctx, v)
 		if err != nil {
 			p.log.Error("document purge failed", map[string]any{
-				"job": purgeJob, "tenant_id": v.TenantID.String(), "document_version_id": v.ID.String(), "error": err.Error(),
+				"cronjob": purgeJob, "tenant_id": v.TenantID.String(), "document_version_id": v.ID.String(), "error": err.Error(),
 			})
 		}
 		if done {

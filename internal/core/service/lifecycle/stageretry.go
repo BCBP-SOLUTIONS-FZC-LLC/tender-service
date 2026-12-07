@@ -84,7 +84,7 @@ func (r *StageRetry) RunOnce(ctx context.Context) (int, error) {
 	for _, ref := range refs {
 		if _, err := r.process(ctx, ref); err != nil {
 			r.log.Error("stage engine call failed", map[string]any{
-				"job": stageRetryJob, "tenant_id": ref.TenantID.String(), "stage_id": ref.StageID.String(), "error": err.Error(),
+				"workload": stageRetryJob, "tenant_id": ref.TenantID.String(), "stage_id": ref.StageID.String(), "error": err.Error(),
 			})
 		}
 		port.Tick(ctx)

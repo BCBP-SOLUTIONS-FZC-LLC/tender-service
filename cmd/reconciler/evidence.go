@@ -65,7 +65,7 @@ func verify(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Lo
 	}
 	defer closePool()
 	report, err := run(svcevidence.NewVerification(tx, integrity, integrity, m, log, evidenceBatchOf(cfg)))
-	log.Info("chain verification finished", map[string]any{"job": name, "chains": report.Chains, "broken": report.Broken})
+	log.Info("chain verification finished", map[string]any{"cronjob": name, "chains": report.Chains, "broken": report.Broken})
 	return report.Chains, err
 }
 
@@ -81,7 +81,7 @@ func tenantCheckpoint(ctx context.Context, cfg *config.Config, m port.Metrics, l
 	}
 	defer closePool()
 	n, err := svcevidence.NewCheckpoints(tx, integrity, integrity, anchors, m, log, evidenceBatchOf(cfg)).Run(ctx)
-	log.Info("tenant checkpoint finished", map[string]any{"job": "tenant_checkpoint", "tenants": n})
+	log.Info("tenant checkpoint finished", map[string]any{"cronjob": "tenant_checkpoint", "tenants": n})
 	return n, err
 }
 
@@ -94,6 +94,6 @@ func partitionMaintenance(ctx context.Context, cfg *config.Config, m port.Metric
 	}
 	defer closePool()
 	made, err := svcevidence.NewPartitions(integrity, m, log, partitionMonthsAhead).Run(ctx)
-	log.Info("partition maintenance finished", map[string]any{"job": "partition_maintenance", "created": made})
+	log.Info("partition maintenance finished", map[string]any{"cronjob": "partition_maintenance", "created": made})
 	return made, err
 }
