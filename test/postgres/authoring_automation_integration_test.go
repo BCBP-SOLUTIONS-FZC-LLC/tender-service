@@ -896,7 +896,7 @@ type authoringStartAnswersFirst struct {
 func (s *authoringStartAnswersFirst) EndStartingRun(ctx context.Context, r authoring.Run, at time.Time, reason string) (authoring.Run, error) {
 	if s.ran == 0 {
 		s.ran++
-		_, err := s.Store.SetRunGeneration(s.base, r, "gen-late-"+r.ID.String(), "art-late")
+		_, err := s.SetRunGeneration(s.base, r, "gen-late-"+r.ID.String(), "art-late")
 		require.NoError(s.t, err)
 	}
 	return s.Store.EndStartingRun(ctx, r, at, reason)
