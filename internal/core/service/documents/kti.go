@@ -286,9 +286,6 @@ func (k *Keys) markAddendum(ctx context.Context, id identity.Identity, tenderID,
 		if err != nil {
 			return err
 		}
-		if t.State.Closed() {
-			return errcode.New(errcode.TenderClosed, "")
-		}
 		ack, err := k.store.AddendumAckForUpdate(ctx, id.TenantID, tenderID, versionID)
 		if errors.Is(err, documents.ErrNotFound) {
 			return errcode.New(errcode.ReturnableNotFound, "")
@@ -303,6 +300,9 @@ func (k *Keys) markAddendum(ctx context.Context, id identity.Identity, tenderID,
 		at := k.now()
 		if err := field.Mark(status, id.UserID, at); err != nil {
 			return err
+		}
+		if t.State.Closed() {
+			return errcode.New(errcode.TenderClosed, "")
 		}
 		next, err := k.store.SetAddendumMark(ctx, id.TenantID, versionID, field.ReturnableMark, id.UserID, at)
 		if err != nil {

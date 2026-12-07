@@ -308,6 +308,10 @@ func TestAddendumAcknowledgedReturnableIsListedAndMarked(t *testing.T) {
 	assert.Equal(t, "supplied", state)
 
 	closeTender(t, tid)
+	_, err = keys.Mark(e.ctx, e.id, tid, documents.AddendumKey(uuid.New()), 0, 0, documents.ReturnableSupplied)
+	assert.Equal(t, "RETURNABLE_NOT_FOUND", codeName(t, err), "a closed Tender answers the closed state after the returnable lookup")
+	_, err = keys.Mark(e.ctx, e.id, tid, documents.AddendumKey(second), 0, revision[documents.AddendumKey(second)]+7, documents.ReturnableSupplied)
+	assert.Equal(t, "KEY_FIELD_REVISION_CONFLICT", codeName(t, err), "and after the revision check, as an ordinary key does")
 	_, err = keys.Mark(e.ctx, e.id, tid, documents.AddendumKey(second), 0, revision[documents.AddendumKey(second)], documents.ReturnableSupplied)
 	assert.Equal(t, "TENDER_CLOSED", codeName(t, err))
 }
