@@ -124,7 +124,17 @@ func (s *Steps) Complete(ctx context.Context, id identity.Identity, key *write.K
 	task.RecordVersion = recordVersion
 	_, _, err = s.t.writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease: s.lease,
-		Call: func(ctx context.Context, _ bool) error {
+		Call: func(ctx context.Context, repeat bool) error {
+			if repeat {
+				// A takeover finds the step already completed by the caller when the earlier attempt took effect (§8.6).
+				cur, err := s.actions.Task(ctx, id, stepID)
+				if err != nil {
+					return stepFailure(err)
+				}
+				if cur.CompletedBy(id.UserID) {
+					return nil
+				}
+			}
 			return stepFailure(s.actions.CompleteTask(ctx, id, task, merged, key.Value))
 		},
 		Effect: func(context.Context) (idempotency.Result, error) {
@@ -165,17 +175,20 @@ func (s *Steps) readBack(ctx context.Context, id identity.Identity, stepID uuid.
 	return back, back.CompletedBy(id.UserID), nil
 }
 
-// Override hands a step to another user through the engine (§7.1.24 step 8). It answers the previous holder, which a
-// replay of the same key no longer knows.
+// Override hands a step to another user through the engine (§7.1.24 step 8). It answers the previous holder, which the
+// key row keeps for a replay.
 func (s *Steps) Override(ctx context.Context, id identity.Identity, key *write.Key, tenderID, stageID, stepID, newUser uuid.UUID,
 	reason string, recordVersion int64,
 ) (*uuid.UUID, error) {
-	if _, done, err := s.t.writes.Replay(ctx, id.TenantID, key); done || err != nil {
+	if err := s.t.access.RequireAdmin(id); err != nil {
+		return nil, err
+	}
+	if res, done, err := s.t.writes.Replay(ctx, id.TenantID, key); done || err != nil {
 		if err != nil {
 			return nil, err
 		}
 		_, err = s.t.load(ctx, id, tenderID, access.LevelEdit, true)
-		return nil, err
+		return holderOf(res), err
 	}
 	_, task, err := s.target(ctx, id, tenderID, stageID, stepID)
 	if err != nil {
@@ -183,22 +196,47 @@ func (s *Steps) Override(ctx context.Context, id identity.Identity, key *write.K
 	}
 	task.RecordVersion = recordVersion
 	var previous *uuid.UUID
-	_, _, err = s.t.writes.Remote(ctx, id.TenantID, key, write.Remote{
+	res, replayed, err := s.t.writes.Remote(ctx, id.TenantID, key, write.Remote{
 		Lease: s.lease,
-		Call: func(ctx context.Context, _ bool) error {
+		Call: func(ctx context.Context, repeat bool) error {
+			if repeat {
+				// A takeover finds the step already held by the new user when the earlier attempt took effect (§8.6).
+				cur, err := s.actions.Task(ctx, id, stepID)
+				if err != nil {
+					return stepFailure(err)
+				}
+				if slices.ContainsFunc(cur.Assignments, func(a portlc.Assignment) bool { return a.Active && a.UserID == newUser }) {
+					return nil
+				}
+			}
 			var err error
 			previous, err = s.actions.OverrideAssignee(ctx, id, task, newUser, reason, key.Value)
 			return overrideFailure(err)
 		},
 		Effect: func(context.Context) (idempotency.Result, error) {
-			return idempotency.Result{Status: 200, Type: resultStepCompletion, ID: stepID}, nil
+			res := idempotency.Result{Status: 200, Type: resultStepCompletion, ID: stepID}
+			if previous != nil {
+				res.UserID = *previous
+			}
+			return res, nil
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
+	if replayed {
+		previous = holderOf(res)
+	}
 	s.dropDashboards(ctx, id, task, &newUser)
 	return previous, nil
+}
+
+// holderOf is the previous holder a completed override's key row kept, or nil when the step had none.
+func holderOf(res idempotency.Result) *uuid.UUID {
+	if res.UserID == uuid.Nil {
+		return nil
+	}
+	return &res.UserID
 }
 
 // dropDashboards deletes the dashboard entries of the step's holders, the new holder and the caller (§7.1.24 step 9).

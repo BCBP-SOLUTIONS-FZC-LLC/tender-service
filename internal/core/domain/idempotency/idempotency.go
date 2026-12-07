@@ -32,6 +32,9 @@ type Result struct {
 	ID     uuid.UUID
 	// ArtifactID is the artifact the request rendered, kept so a replay answers with it (LLD §10.3 rule 4).
 	ArtifactID uuid.UUID
+	// UserID is the person the request names in its answer, kept so a replay answers with it: the previous holder of an
+	// assignee override (LLD §10.3 rule 8).
+	UserID uuid.UUID
 }
 
 type Record struct {

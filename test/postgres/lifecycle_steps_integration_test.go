@@ -167,6 +167,11 @@ func TestAssigneeOverride(t *testing.T) {
 	assert.Equal(t, e.holder.UserID, *previous)
 	assert.NotContains(t, e.cache.m, svclc.DashboardKey(e.id.TenantID, next), "the new holder's dashboard is dropped (§7.1.24 step 9)")
 
+	repeated, err := e.steps.Override(e.ctx, e.id, &write.Key{Value: "o1", Fingerprint: "o1"}, e.tender, e.stage, e.step.ID, next, "on leave", 4)
+	require.NoError(t, err)
+	require.NotNil(t, repeated, "a repeat of the completed key answers the holder the first answer named")
+	assert.Equal(t, e.holder.UserID, *repeated)
+
 	e.engine.overrideErr = &portlc.EngineError{Kind: portlc.EngineRefused, Code: "OVERRIDE_NO_OP"}
 	_, err = e.steps.Override(e.ctx, e.id, &write.Key{Value: "o2", Fingerprint: "o2"}, e.tender, e.stage, e.step.ID, next, "", 4)
 	assert.Equal(t, "VALIDATION_FAILED", codeName(t, err), "OVERRIDE_NO_OP (§7.1.24 step 8)")

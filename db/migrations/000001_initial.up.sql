@@ -125,6 +125,7 @@ CREATE TABLE idempotency_key (
   result_type text,
   result_id uuid,
   result_artifact_id uuid,
+  result_user_id uuid,
   pending_protected text,
   expires_at timestamptz NOT NULL,
   record_version bigint NOT NULL DEFAULT 1,

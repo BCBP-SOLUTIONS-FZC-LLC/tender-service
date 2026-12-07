@@ -2537,6 +2537,7 @@ type IdempotencyKey struct {
 	ResultType       pgtype.Text        `db:"result_type"`
 	ResultID         pgtype.UUID        `db:"result_id"`
 	ResultArtifactID pgtype.UUID        `db:"result_artifact_id"`
+	ResultUserID     pgtype.UUID        `db:"result_user_id"`
 	PendingProtected pgtype.Text        `db:"pending_protected"`
 	ExpiresAt        time.Time          `db:"expires_at"`
 	RecordVersion    int64              `db:"record_version"`

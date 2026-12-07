@@ -1221,7 +1221,7 @@ components:
           format: uuid
           nullable: true
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
-          description: Id of the previous user.
+          description: Id of the user who held the step, null when it had no holder.
         new_user_id:
           type: string
           format: uuid
@@ -11572,7 +11572,8 @@ paths:
       tags:
       - Workflows and Stages
       summary: Assignee override
-      description: Names another eligible person as the holder of a step.
+      description: Names another eligible person as the holder of a step. Needs a Tender Admin or a Tenant Admin. A repeat
+        of a completed Idempotency-Key answers the first answer again, with the same previous_user_id.
       operationId: overrideAssignee
       x-error-codes:
         '400':
@@ -11581,6 +11582,7 @@ paths:
         - IDENTITY_MISSING
         '403':
         - GRANT_LEVEL_INSUFFICIENT
+        - ROLE_INSUFFICIENT
         '404':
         - STAGE_NOT_FOUND
         - STEP_NOT_FOUND
@@ -11591,6 +11593,7 @@ paths:
         - WORKFLOW_STEP_CONFLICT
         '422':
         - ASSIGNEE_INELIGIBLE
+        - OVERRIDE_MAP_INVALID
         '503':
         - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:
@@ -11661,6 +11664,7 @@ paths:
         - WORKFLOW_STEP_CONFLICT
         '422':
         - ASSIGNEE_INELIGIBLE
+        - OVERRIDE_MAP_INVALID
         '503':
         - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:

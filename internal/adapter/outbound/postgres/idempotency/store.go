@@ -79,6 +79,9 @@ func record(row sqlcgen.GetIdempotencyKeyRow) *idempotency.Record {
 		if row.ResultArtifactID.Valid {
 			rec.Result.ArtifactID = row.ResultArtifactID.Bytes
 		}
+		if row.ResultUserID.Valid {
+			rec.Result.UserID = row.ResultUserID.Bytes
+		}
 	}
 	return rec
 }
@@ -107,6 +110,7 @@ func (s *Store) Complete(ctx context.Context, tenantID uuid.UUID, key string, r 
 		ResultType:       pgtype.Text{String: r.Type, Valid: r.Type != ""},
 		ResultID:         pgtype.UUID{Bytes: r.ID, Valid: r.ID != uuid.Nil},
 		ResultArtifactID: pgtype.UUID{Bytes: r.ArtifactID, Valid: r.ArtifactID != uuid.Nil},
+		ResultUserID:     pgtype.UUID{Bytes: r.UserID, Valid: r.UserID != uuid.Nil},
 		TenantID:         tenantID,
 		IdempotencyKey:   key,
 	})

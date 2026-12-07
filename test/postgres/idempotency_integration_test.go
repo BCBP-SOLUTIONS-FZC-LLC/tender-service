@@ -42,7 +42,7 @@ func TestIdempotencyKeyLifecycle(t *testing.T) {
 	assert.Equal(t, idempotency.Reused, idempotency.Decide(*rec, "other", time.Now()))
 
 	later := time.Now().Add(2 * time.Minute)
-	result := idempotency.Result{Status: 201, Type: "tender", ID: uuid.New(), ArtifactID: uuid.New()}
+	result := idempotency.Result{Status: 201, Type: "tender", ID: uuid.New(), ArtifactID: uuid.New(), UserID: uuid.New()}
 	require.NoError(t, tx.RunInTx(ctx, func(ctx context.Context) error {
 		require.NoError(t, store.TakeOver(ctx, tenant, "key-1", later))
 		return store.Complete(ctx, tenant, "key-1", result)

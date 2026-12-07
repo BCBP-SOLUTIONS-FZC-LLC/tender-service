@@ -43,6 +43,14 @@ func (a *Access) RequireTenderAdmin(id identity.Identity) error {
 	return nil
 }
 
+// RequireAdmin admits a Tender Admin or a Tenant Admin (§5.2.1.6.7).
+func (a *Access) RequireAdmin(id identity.Identity) error {
+	if !id.HasRole(identity.RoleTenderAdmin) && !id.IsTenantAdmin() {
+		return errcode.New(errcode.RoleInsufficient, "")
+	}
+	return nil
+}
+
 func (a *Access) RequireTenderBDOrAdmin(ctx context.Context, id identity.Identity) error {
 	if id.HasRole(identity.RoleTenderAdmin) {
 		return nil
