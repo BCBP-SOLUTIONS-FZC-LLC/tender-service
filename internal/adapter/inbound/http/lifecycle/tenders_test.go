@@ -144,6 +144,15 @@ func TestTenderRouteRefusals(t *testing.T) {
 	}
 }
 
+func TestAcceptRoute_NoteEmptyOrOver2000Characters_Returns400NamingTheField(t *testing.T) {
+	path, key := "/api/v1/tenders/"+uuid.NewString()+"/acceptance", []string{"Idempotency-Key", "k1"}
+	serveRefusals(t, []refusal{
+		{name: "an empty note", method: http.MethodPost, path: path, body: `{"note":""}`, status: 400, code: "VALIDATION_FAILED", field: "note", headers: key},
+		{name: "a note of 2001 characters", method: http.MethodPost, path: path, body: `{"note":"` + strings.Repeat("n", 2001) + `"}`,
+			status: 400, code: "VALIDATION_FAILED", field: "note", headers: key},
+	})
+}
+
 func TestClassifyRoute_NoteOver2000Characters_Returns400NamingTheField(t *testing.T) {
 	cases := []struct {
 		name string

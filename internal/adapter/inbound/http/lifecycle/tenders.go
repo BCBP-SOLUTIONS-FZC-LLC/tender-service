@@ -289,11 +289,9 @@ func (h *tenderHandlers) accept(c *gin.Context) {
 		web.AbortWithError(c, err)
 		return
 	}
-	if req.Note != nil {
-		if err := web.Fields(web.CheckText("note", *req.Note, 2000)); err != nil {
-			web.AbortWithError(c, err)
-			return
-		}
+	if err := web.Fields(web.Optional("note", req.Note, 2000)); err != nil {
+		web.AbortWithError(c, err)
+		return
 	}
 	d, _, err := h.Tenders.Accept(c.Request.Context(), web.Caller(c), key, tid, req.Note)
 	if err != nil {
