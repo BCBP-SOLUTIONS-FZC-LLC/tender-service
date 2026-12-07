@@ -1399,7 +1399,7 @@ components:
             `409 OPTIMISTIC_LOCK_CONFLICT`.
         hours:
           type: string
-          pattern: ^-?\d{1,16}(\.\d{1,2})?$
+          pattern: ^-?\d{1,7}(\.\d{1,2})?$
           nullable: true
           description: Hours spent on the bid. Null clears it.
         amount:
