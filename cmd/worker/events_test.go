@@ -15,6 +15,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/consumer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/token"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
@@ -184,4 +188,18 @@ func TestConsumersSampleQueueAndDeadLetterDepth(t *testing.T) {
 	dead, _ := gaugeValue(t, reg, "platform_dlq_depth", "wf-q")
 	assert.InDelta(t, 3, depth, 0)
 	assert.InDelta(t, 2, dead, 0)
+}
+
+func TestServiceAccountRegisteredDeletesTheCachedPrincipal(t *testing.T) {
+	hs := handlers(moduleHandlers{})["iam_serviceaccount"]["ServiceAccountRegistered"]
+	require.Len(t, hs, 1)
+	tenant := uuid.New()
+
+	keys, err := hs[0].Apply(context.Background(), consumer.Event{Type: "ServiceAccountRegistered", TenantID: tenant}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{token.Key(tenant)}, keys)
+
+	keys, err = hs[0].Apply(context.Background(), consumer.Event{Type: "ServiceAccountRegistered"}, nil)
+	require.NoError(t, err)
+	assert.Empty(t, keys, "an event about no tenant deletes nothing")
 }

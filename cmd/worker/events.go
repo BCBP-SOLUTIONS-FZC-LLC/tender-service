@@ -14,6 +14,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/domainprofile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/entitlements"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/token"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
@@ -117,10 +118,16 @@ func handlers(modules moduleHandlers) map[string]map[string][]consumer.Handler {
 		}
 		return []string{domainprofile.LatestKey(ev.TenantID)}
 	}
+	principalKey := func(ev consumer.Event) []string {
+		if ev.TenantID == uuid.Nil {
+			return nil
+		}
+		return []string{token.Key(ev.TenantID)}
+	}
 	out := map[string]map[string][]consumer.Handler{
 		"entitlements":       {"TenantEntitlementsChanged": {consumer.Invalidate(entitlementKey)}},
 		"domainprofile":      {"DomainProfilePublished": {consumer.Invalidate(profileKey)}},
-		"iam_serviceaccount": {"ServiceAccountRegistered": {consumer.Acknowledge()}},
+		"iam_serviceaccount": {"ServiceAccountRegistered": {consumer.Invalidate(principalKey)}},
 		"membership":         {"TenantStateChanged": {consumer.Invalidate(entitlementKey)}},
 	}
 	for key, byType := range modules {
