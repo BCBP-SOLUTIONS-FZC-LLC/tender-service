@@ -20,10 +20,17 @@ type DraftView struct {
 	DeliverableState authoring.DeliverableState
 }
 
+// Draft reads the unsubmitted working text of a Section; only the holder of the prepare step and a Tender Admin may
+// read it (§5.2.3.2.5).
 func (a *Authoring) Draft(ctx context.Context, id identity.Identity, tenderID, sectionID uuid.UUID) (DraftView, error) {
-	tg, err := a.target(ctx, id, tenderID, sectionID, access.LevelView)
+	tg, err := a.target(ctx, id, tenderID, sectionID, access.LevelEdit)
 	if err != nil {
 		return DraftView{}, err
+	}
+	if !id.HasRole(identity.RoleTenderAdmin) {
+		if err := a.holder(ctx, id, tg.deliverable, true); err != nil {
+			return DraftView{}, err
+		}
 	}
 	d, err := a.d.Store.Draft(ctx, id.TenantID, sectionID)
 	if errors.Is(err, authoring.ErrNotFound) {
@@ -100,6 +107,9 @@ func (a *Authoring) DiscardDraft(ctx context.Context, id identity.Identity, tend
 		return err
 	}
 	if !id.HasRole(identity.RoleTenderAdmin) {
+		if id.LevelIn(tg.deliverable.OwningDepartmentID) < identity.LevelPreparator {
+			return errcode.New(errcode.RoleInsufficient, "")
+		}
 		if err := a.holder(ctx, id, tg.deliverable, false); err != nil {
 			return err
 		}

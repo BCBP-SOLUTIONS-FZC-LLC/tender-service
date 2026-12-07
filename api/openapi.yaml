@@ -15046,10 +15046,12 @@ paths:
         - IDENTITY_MISSING
         '403':
         - GRANT_LEVEL_INSUFFICIENT
+        - NOT_STEP_HOLDER
         '404':
         - DRAFT_NOT_FOUND
         '503':
         - ENCRYPTION_UNAVAILABLE
+        - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'
@@ -15151,6 +15153,8 @@ paths:
         - IDENTITY_MISSING
         '403':
         - GRANT_LEVEL_INSUFFICIENT
+        - NOT_STEP_HOLDER
+        - ROLE_INSUFFICIENT
         '404':
         - DRAFT_NOT_FOUND
         '409':

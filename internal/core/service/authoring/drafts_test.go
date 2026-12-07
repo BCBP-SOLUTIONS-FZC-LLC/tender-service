@@ -304,6 +304,91 @@ func TestDiscardDraft_StepHolderWhoDidNotSaveTheDraft_DeletesItAtTheCurrentVersi
 	assert.NotEqual(t, saver, e.holder.UserID)
 }
 
+func TestDiscardDraft_NonAdminBelowPreparatorInTheOwningDepartment_AnswersRoleInsufficientAndCallsNoPeer(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		level func(e *authoringDiscardEnv) map[uuid.UUID]identity.Level
+	}{
+		{"a preparator of another department only", func(*authoringDiscardEnv) map[uuid.UUID]identity.Level {
+			return map[uuid.UUID]identity.Level{uuid.New(): identity.LevelPreparator}
+		}},
+		{"a caller of no department", func(*authoringDiscardEnv) map[uuid.UUID]identity.Level { return nil }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newAuthoringDiscardEnv(t)
+			caller := e.holder
+			caller.Departments = tc.level(e)
+			e.loadsTender(caller)
+			e.readsTarget()
+
+			err := e.discard(caller)
+
+			assert.Equal(t, errcode.RoleInsufficient, authoringDiscardCode(t, err), "no step read and no delete follow")
+		})
+	}
+}
+
+func TestDraft_CallerIsNotTheStepHolder_AnswersNotStepHolderAndReadsNoDraft(t *testing.T) {
+	t.Parallel()
+	e := newAuthoringDiscardEnv(t)
+	caller := e.holder
+	caller.Departments = map[uuid.UUID]identity.Level{e.department: identity.LevelReviewer}
+	e.tenders.EXPECT().Load(gomock.Any(), caller, e.tender, access.LevelEdit, true).Return(e.tenderRow, nil)
+	e.readsTarget()
+	e.reads.EXPECT().StageInstance(gomock.Any(), e.tenant, e.deliverable.StageID).Return(&e.stageInstance, nil)
+	e.cache.EXPECT().Get(gomock.Any(), StepHolderKey(e.tenant, e.deliverable.ID, caller.UserID)).Return(nil, false)
+	e.engine.EXPECT().OpenSteps(gomock.Any(), caller, &e.stageInstance, (*uuid.UUID)(nil)).Return(
+		[]portlc.Step{{NodeKey: authoringDiscardNode, Status: "READY", Holders: []uuid.UUID{uuid.New()}}}, nil)
+
+	_, err := e.svc.Draft(context.Background(), caller, e.tender, e.section.ID)
+
+	assert.Equal(t, errcode.NotStepHolder, authoringDiscardCode(t, err), "a caller who shares the department sees no unsubmitted working text")
+}
+
+func TestDraft_ViewGrantOnly_AnswersTheGrantRefusalAndReadsNothingElse(t *testing.T) {
+	t.Parallel()
+	e := newAuthoringDiscardEnv(t)
+	e.tenders.EXPECT().Load(gomock.Any(), e.holder, e.tender, access.LevelEdit, true).Return(lifecycle.Tender{}, errcode.New(errcode.GrantLevelInsufficient, ""))
+
+	_, err := e.svc.Draft(context.Background(), e.holder, e.tender, e.section.ID)
+
+	assert.Equal(t, errcode.GrantLevelInsufficient, authoringDiscardCode(t, err))
+}
+
+func TestDraft_StepHolderOrTenderAdmin_ReachesTheDraftRead(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		caller  func(e *authoringDiscardEnv) identity.Identity
+		arrange func(e *authoringDiscardEnv, caller identity.Identity)
+	}{
+		{"the holder of the prepare step", func(e *authoringDiscardEnv) identity.Identity { return e.holder },
+			func(e *authoringDiscardEnv, caller identity.Identity) {
+				e.cache.EXPECT().Get(gomock.Any(), StepHolderKey(e.tenant, e.deliverable.ID, caller.UserID)).Return(nil, false)
+				e.holds(caller)
+			}},
+		{"a Tender Admin who holds no step", func(e *authoringDiscardEnv) identity.Identity { return e.admin }, func(*authoringDiscardEnv, identity.Identity) {}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newAuthoringDiscardEnv(t)
+			caller := tc.caller(e)
+			e.tenders.EXPECT().Load(gomock.Any(), caller, e.tender, access.LevelEdit, true).Return(e.tenderRow, nil)
+			e.readsTarget()
+			tc.arrange(e, caller)
+			e.store.EXPECT().Draft(gomock.Any(), e.tenant, e.section.ID).Return(authoring.Draft{}, authoring.ErrNotFound)
+
+			_, err := e.svc.Draft(context.Background(), caller, e.tender, e.section.ID)
+
+			assert.Equal(t, errcode.DraftNotFound, authoringDiscardCode(t, err), "the checks passed and the draft read ran")
+		})
+	}
+}
+
 func TestDiscardDraft_DraftGoneBetweenTheReadAndTheDelete_AnswersLockConflictNotNotFound(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
