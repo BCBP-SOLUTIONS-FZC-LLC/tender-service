@@ -149,7 +149,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	}
 	decisions := svcseal.NewDecisions(svcseal.DecisionDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: authoring.Authoring, Engine: client,
-		Steps: client, Failures: svclc.NewRecorder(store, log, "sealing"), Cited: docStore,
+		Steps: client, Failures: svclc.NewRecorder(store, log, "sealing"), Cited: docStore, Refs: pgseal.NewStore(pool),
 		Entitlements: extraction.Entitlements(cfg, cache, m), Grants: grants, Profiles: profiles, Sealer: svcseal.NewSealer(crypto, stamps),
 		Crypto:   crypto,
 		Evidence: log, Outbox: postgres.NewOutbox(), Writes: writes, Lease: cfg.Process.SealingRequestDeadline,

@@ -4512,7 +4512,7 @@ components:
           type: string
           format: uuid
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
-          description: Id of the record.
+          description: Id of the record. For kind document_version it names a live document version of the Tender, otherwise the decision answers 422 DECISION_REFERENCE_INVALID.
       required:
       - kind
       - id

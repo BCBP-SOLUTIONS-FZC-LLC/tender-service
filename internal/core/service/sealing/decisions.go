@@ -54,6 +54,7 @@ type DecisionDeps struct {
 	Engine       portlc.WorkflowEngine
 	Steps        portlc.StepActions
 	Cited        portdoc.CitedMarker
+	Refs         portseal.References
 	Failures     portlc.FailureRecorder
 	Entitlements port.EntitlementSource
 	Grants       port.Grants
@@ -256,6 +257,9 @@ func (s *Decisions) check(ctx context.Context, id identity.Identity, tenderID uu
 	if err != nil {
 		return draft{}, err
 	}
+	if err := s.inputRefs(ctx, id.TenantID, tenderID, in.InputRefs); err != nil {
+		return draft{}, err
+	}
 	if err := s.stepHeld(ctx, id, tenderID, in); err != nil {
 		return draft{}, err
 	}
@@ -317,8 +321,11 @@ func (s *Decisions) references(ctx context.Context, id identity.Identity, dr *dr
 	var stageType string
 	if in.StageID != nil {
 		st, err := s.d.Tenders.Stage(ctx, id.TenantID, dr.t.ID, *in.StageID)
-		if err != nil || st.EndedAt != nil {
+		if e, ok := errcode.As(err); (ok && e.Code == errcode.StageNotFound) || errors.Is(err, lifecycle.ErrNotFound) || (err == nil && st.EndedAt != nil) {
 			return "", refInvalid("the Stage is not a live Stage of the Tender")
+		}
+		if err != nil {
+			return "", err
 		}
 		stageType = st.Type
 		inputs["stage_id"] = st.ID
@@ -359,8 +366,12 @@ func (s *Decisions) references(ctx context.Context, id identity.Identity, dr *dr
 		var err error
 		if in.RiskProfileID != nil {
 			var ref sealing.RiskRef
-			if ref, err = s.d.Store.RiskProfile(ctx, id.TenantID, dr.t.ID, *in.RiskProfileID); err != nil {
+			ref, err = s.d.Store.RiskProfile(ctx, id.TenantID, dr.t.ID, *in.RiskProfileID)
+			if errors.Is(err, sealing.ErrNotFound) {
 				return "", refInvalid("the Risk Profile is not a version of the Tender")
+			}
+			if err != nil {
+				return "", err
 			}
 			dr.risk = &ref
 		} else if dr.risk, err = s.d.Store.LatestRiskProfile(ctx, id.TenantID, dr.t.ID); err != nil {
@@ -379,6 +390,23 @@ func (s *Decisions) references(ctx context.Context, id identity.Identity, dr *dr
 		}
 	}
 	return stageType, nil
+}
+
+// inputRefs checks each document version an input reference names (§7.4.2 step 11).
+func (s *Decisions) inputRefs(ctx context.Context, tenantID, tenderID uuid.UUID, refs []InputRef) error {
+	for _, r := range refs {
+		if r.Kind != inputKindDocumentVersion {
+			continue
+		}
+		live, err := s.d.Refs.LiveDocumentVersion(ctx, tenantID, tenderID, r.ID)
+		if err != nil {
+			return err
+		}
+		if !live {
+			return refInvalid("an input reference is not a live document version of the Tender")
+		}
+	}
+	return nil
 }
 
 // roledDeliverable checks the named Deliverable holds the role in a Stage of the type, approved when asked.
@@ -611,7 +639,7 @@ func (s *Decisions) commit(ctx context.Context, id identity.Identity, rec sealin
 			OfferValidUntil: dr.validUntil}); err != nil {
 			return idempotency.Result{}, err
 		}
-		if err := s.d.Cited.MarkCited(ctx, id.TenantID, citedDocuments(rec.Inputs)); err != nil {
+		if err := s.d.Cited.MarkCited(ctx, id.TenantID, rec.TenderID, citedDocuments(rec.Inputs)); err != nil {
 			return idempotency.Result{}, err
 		}
 	}

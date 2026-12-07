@@ -505,7 +505,7 @@ func (s *ArtifactService) record(ctx context.Context, id identity.Identity, r re
 	if err := s.sealRow(ctx, id, r, st); err != nil {
 		return idempotency.Result{}, err
 	}
-	if err := s.d.Cited.MarkCited(ctx, id.TenantID, st.cited); err != nil {
+	if err := s.d.Cited.MarkCited(ctx, id.TenantID, r.t.ID, st.cited); err != nil {
 		return idempotency.Result{}, err
 	}
 	e, err := s.d.Evidence.Append(ctx, evidence.Draft{

@@ -31,12 +31,12 @@ func (s *Store) q(ctx context.Context, fn func(*sqlcgen.Queries) error) error {
 }
 
 // MarkCited sets cited on the versions, in the caller's transaction.
-func (s *Store) MarkCited(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error {
+func (s *Store) MarkCited(ctx context.Context, tenantID, tenderID uuid.UUID, versionIDs []uuid.UUID) error {
 	if len(versionIDs) == 0 {
 		return nil
 	}
 	return s.q(ctx, func(q *sqlcgen.Queries) error {
-		return q.MarkDocumentVersionsCited(ctx, sqlcgen.MarkDocumentVersionsCitedParams{TenantID: tenantID, Ids: pg.UUIDs(versionIDs)})
+		return q.MarkDocumentVersionsCited(ctx, sqlcgen.MarkDocumentVersionsCitedParams{TenantID: tenantID, TenderID: pg.UUID(&tenderID), Ids: pg.UUIDs(versionIDs)})
 	})
 }
 

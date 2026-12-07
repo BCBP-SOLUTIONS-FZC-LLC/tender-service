@@ -2004,17 +2004,19 @@ func (q *Queries) ListVersionsDueForPurge(ctx context.Context, batchLimit int32)
 const markDocumentVersionsCited = `-- name: MarkDocumentVersionsCited :exec
 UPDATE document_version SET cited = true
 WHERE tenant_id = $1 AND id = ANY($2::text[]::uuid[]) AND NOT cited
+  AND (tender_id = $3 OR (tender_id IS NULL AND tenant_level))
 `
 
 type MarkDocumentVersionsCitedParams struct {
-	TenantID uuid.UUID `db:"tenant_id"`
-	Ids      []string  `db:"ids"`
+	TenantID uuid.UUID   `db:"tenant_id"`
+	Ids      []string    `db:"ids"`
+	TenderID pgtype.UUID `db:"tender_id"`
 }
 
-// Sets cited on the named versions, in the transaction of the citing record (a sealed decision or artifact). A cited
-// version is never purged.
+// Sets cited on the named versions of the Tender, and on tenant-level versions, in the transaction of the citing record
+// (a sealed decision or artifact). A cited version is never purged. A version of another Tender is left alone.
 func (q *Queries) MarkDocumentVersionsCited(ctx context.Context, arg MarkDocumentVersionsCitedParams) error {
-	_, err := q.db.Exec(ctx, markDocumentVersionsCited, arg.TenantID, arg.Ids)
+	_, err := q.db.Exec(ctx, markDocumentVersionsCited, arg.TenantID, arg.Ids, arg.TenderID)
 	return err
 }
 

@@ -399,7 +399,8 @@ UPDATE document_version SET role_reindexed_version = GREATEST(role_reindexed_ver
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 
 -- name: MarkDocumentVersionsCited :exec
--- Sets cited on the named versions, in the transaction of the citing record (a sealed decision or artifact). A cited
--- version is never purged.
+-- Sets cited on the named versions of the Tender, and on tenant-level versions, in the transaction of the citing record
+-- (a sealed decision or artifact). A cited version is never purged. A version of another Tender is left alone.
 UPDATE document_version SET cited = true
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::text[]::uuid[]) AND NOT cited;
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::text[]::uuid[]) AND NOT cited
+  AND (tender_id = sqlc.arg(tender_id) OR (tender_id IS NULL AND tenant_level));
