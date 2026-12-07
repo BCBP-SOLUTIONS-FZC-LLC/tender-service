@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"math"
 	"net/http"
@@ -1607,4 +1608,47 @@ func TestDecisionGet_RestrictedTenderGrantBelowView_Answers404(t *testing.T) {
 			assert.Equal(t, before, writes(), "the refusal wrote no evidence entry or event")
 		})
 	}
+}
+
+func TestSubmissionRoutesList_CursorReusedUnderAnotherFilter_ContinuesFromItsPositionUnderTheNewFilter(t *testing.T) {
+	e := newSubmissionsHTTP(t)
+	e.activate(t)
+	e.api.keyed(e.id, http.MethodPost, e.path(), e.offerBody(t)).ok(t, http.StatusCreated)
+	e.api.keyed(e.id, http.MethodPost, e.path(), map[string]any{"kind": "client_letter", "channel": "email", "sent_at": sentAt(t, 20)}).ok(t, http.StatusCreated)
+
+	page := e.api.do(e.id, http.MethodGet, e.path()+"?limit=1", nil).ok(t, http.StatusOK)
+	require.Len(t, page.Items(t), 1)
+	head := page.Items(t)[0]
+	cursor := "&cursor=" + url.QueryEscape(page.Next(t))
+	rest := e.api.do(e.id, http.MethodGet, e.path()+"?limit=1"+cursor, nil).ok(t, http.StatusOK)
+	require.Len(t, rest.Items(t), 1)
+	tail := rest.Items(t)[0]
+	require.NotEqual(t, head["kind"], tail["kind"])
+
+	same := e.api.do(e.id, http.MethodGet, e.path()+"?kind="+tail["kind"].(string)+cursor, nil).ok(t, http.StatusOK)
+	require.Len(t, same.Items(t), 1, "a cursor reused under the kind of the next record continues there")
+	assert.Equal(t, tail["id"], same.Items(t)[0]["id"])
+	before := e.api.do(e.id, http.MethodGet, e.path()+"?kind="+head["kind"].(string)+cursor, nil).ok(t, http.StatusOK)
+	assert.Empty(t, before.Items(t), "the record the cursor passed is not listed again under its own kind")
+	other := e.api.do(e.id, http.MethodGet, e.path()+"?package_id="+uuid.NewString()+cursor, nil).ok(t, http.StatusOK)
+	assert.Empty(t, other.Items(t), "a cursor reused under another package_id answers 200, with that package's records after it")
+}
+
+func TestArtifactRoutesList_HandMadeCursorOfAnyIdAndTime_AnswersFromThatIdWithoutLeaking(t *testing.T) {
+	e := newArtifactsHTTP(t)
+	rows := sealingArtSeed(t, e)
+	foreign := uuid.New()
+	sealingArtInsert(t, uuid.New(), e.deliverable, foreign, "sealed")
+	cursor := func(id uuid.UUID, at string) string {
+		raw := fmt.Sprintf(`{"r":%q,"i":%q}`, at, id)
+		return "&cursor=" + url.QueryEscape(base64.RawURLEncoding.EncodeToString([]byte(raw)))
+	}
+	path := e.deliverablePath("artifacts") + "?state=sealed"
+
+	got := e.api.do(e.id, http.MethodGet, path+cursor(rows.sealedNew, "2001-02-03T04:05:06Z"), nil).ok(t, http.StatusOK)
+	assert.Equal(t, []string{rows.sealedOld.String()}, sealingArtPageIDs(t, got), "the page starts after the cursor id whatever its time")
+	same := e.api.do(e.id, http.MethodGet, path+cursor(rows.sealedNew, "2099-12-31T23:59:59Z"), nil).ok(t, http.StatusOK)
+	assert.Equal(t, sealingArtPageIDs(t, got), sealingArtPageIDs(t, same), "the cursor time is not used")
+	unknown := e.api.do(e.id, http.MethodGet, path+cursor(uuid.MustParse("ffffffff-ffff-ffff-ffff-ffffffffffff"), "2001-02-03T04:05:06Z"), nil).ok(t, http.StatusOK)
+	assert.ElementsMatch(t, []string{rows.sealedNew.String(), rows.sealedOld.String()}, sealingArtPageIDs(t, unknown), "an arbitrary id lists only the Deliverable's own artifacts")
 }

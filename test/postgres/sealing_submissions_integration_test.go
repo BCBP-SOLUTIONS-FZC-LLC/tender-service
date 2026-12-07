@@ -1971,3 +1971,26 @@ func TestSubmissionContentRoute_RestrictedTenderGrantBelowView_Answers404(t *tes
 		})
 	}
 }
+
+func TestCorrection_MainOfferWithoutAnArtifactOfTheCompiledOffer_AnswersOfferNotApprovedAndStoresNothing(t *testing.T) {
+	cases := []struct {
+		name    string
+		arrange func(e *subEnv, in *svcseal.CorrectionInput)
+	}{
+		{name: "no included artifact", arrange: func(_ *subEnv, in *svcseal.CorrectionInput) { in.ArtifactIDs = nil }},
+		{name: "artifacts of other roles only", arrange: func(e *subEnv, _ *svcseal.CorrectionInput) { e.roles[e.deliverable] = sealing.RoleProofOfDelivery }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, first := sealingCorrectable(t)
+			stored := len(e.sealed.objects)
+			in := svcseal.CorrectionInput{SubmissionBody: e.offer()}
+			tc.arrange(e, &in)
+
+			_, _, err := e.correct("no-compiled-offer", first.ID, in)
+			sealingRefused(t, err, "OFFER_NOT_APPROVED", 409)
+			assert.Zero(t, sealingCorrections(t, e.tender, first.ID))
+			assert.Len(t, e.sealed.objects, stored, "a refused correction seals nothing")
+		})
+	}
+}
