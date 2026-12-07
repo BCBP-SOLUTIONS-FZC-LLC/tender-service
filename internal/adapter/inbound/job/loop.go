@@ -78,8 +78,10 @@ func (l *Loop) LastTick() time.Time { return time.Unix(0, l.last.Load()) }
 func (l *Loop) Run(ctx context.Context) error {
 	l.metrics.LoopStarted(l.name, l.staleAfter)
 	for {
-		if ctx.Err() != nil {
+		select {
+		case <-ctx.Done():
 			return nil
+		default:
 		}
 		l.once(ctx)
 		select {
