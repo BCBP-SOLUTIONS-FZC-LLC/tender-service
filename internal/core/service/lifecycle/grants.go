@@ -86,6 +86,14 @@ func (s *Grants) List(ctx context.Context, id identity.Identity, tenderID uuid.U
 
 // Grant mints a grant (§7.1.29 steps 4 to 7).
 func (s *Grants) Grant(ctx context.Context, id identity.Identity, key *write.Key, tenderID uuid.UUID, g lifecycle.AccessGrant) (lifecycle.AccessGrant, bool, error) {
+	if done, err := s.replayed(ctx, id, key); done || err != nil {
+		if err != nil {
+			return lifecycle.AccessGrant{}, false, err
+		}
+		s.cache.Delete(ctx, DashboardKey(id.TenantID, g.UserID))
+		minted, err := s.find(ctx, id, tenderID, g.UserID)
+		return minted, true, err
+	}
 	if _, err := s.restricted(ctx, id, tenderID, true); err != nil {
 		return lifecycle.AccessGrant{}, false, err
 	}
@@ -138,6 +146,9 @@ func (s *Grants) Grant(ctx context.Context, id identity.Identity, key *write.Key
 // each open step its holder can no longer open (§7.1.29 steps 8 and 9). The
 // steps are read before the revoke, so a failed read changes nothing.
 func (s *Grants) Revoke(ctx context.Context, id identity.Identity, key *write.Key, tenderID, userID uuid.UUID) (bool, error) {
+	if done, err := s.replayed(ctx, id, key); done || err != nil {
+		return done, err
+	}
 	if _, err := s.restricted(ctx, id, tenderID, true); err != nil {
 		return false, err
 	}
@@ -311,6 +322,16 @@ func (s *Grants) append(ctx context.Context, id identity.Identity, entryID, tend
 
 // restricted reads the Tender for an administrator. A write needs it to be
 // restricted (§7.1.29 step 2).
+// replayed reports a completed key before the route's state checks and before any peer call, so a repeat of a finished
+// request does not depend on the Tender's state or on the engine or encryption being up (§10.3 rule 8).
+func (s *Grants) replayed(ctx context.Context, id identity.Identity, key *write.Key) (bool, error) {
+	if err := requireAdmin(id); err != nil {
+		return false, err
+	}
+	_, done, err := s.writes.Replay(ctx, id.TenantID, key)
+	return done, err
+}
+
 func (s *Grants) restricted(ctx context.Context, id identity.Identity, tenderID uuid.UUID, write bool) (lifecycle.Tender, error) {
 	if err := requireAdmin(id); err != nil {
 		return lifecycle.Tender{}, err
