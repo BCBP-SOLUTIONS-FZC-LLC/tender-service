@@ -134,7 +134,7 @@ func (s *Compliance) Create(ctx context.Context, id identity.Identity, key *writ
 	if assessing && it.Deviation() {
 		s.recompute(ctx, id.TenantID, tenderID)
 	}
-	got, err := s.read(ctx, id.TenantID, tenderID, it.ID)
+	got, err := s.reread(ctx, id.TenantID, tenderID, it.ID, it.Text)
 	return got, false, err
 }
 

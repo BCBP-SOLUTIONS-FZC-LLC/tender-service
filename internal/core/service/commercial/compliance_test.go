@@ -819,3 +819,21 @@ func TestComplianceConflictsCarryTheCurrentVersion(t *testing.T) {
 		assert.Equal(t, int64(9), e.Extensions["current_record_version"])
 	})
 }
+
+func TestComplianceCreateAnswersWithTheTextItStoredAndDecryptsNothing(t *testing.T) {
+	r := newComplianceRig(t)
+	r.loads(lifecycle.StateActive)
+	r.store.EXPECT().References(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(portcomm.References{Package: true, Section: true, Clarification: true}, nil)
+	r.crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("ct", nil)
+	r.tenders.EXPECT().Lock(gomock.Any(), r.id.TenantID, r.tender).Return(lifecycle.Tender{ID: r.tender, State: lifecycle.StateActive}, nil)
+	r.store.EXPECT().Insert(gomock.Any(), gomock.Any()).Return(nil)
+	r.store.EXPECT().Get(gomock.Any(), r.id.TenantID, r.tender, r.item).Return(commercial.Item{ID: r.item, Protected: "ct", RecordVersion: 1}, nil)
+
+	got, replayed, err := r.svc.Create(context.Background(), r.id, nil, r.tender,
+		NewItem{Statement: commercial.StatementComplies, Text: commercial.Text{Requirement: "ISO 9001"}})
+
+	require.NoError(t, err)
+	assert.False(t, replayed)
+	assert.Equal(t, "ISO 9001", got.Text.Requirement, "the answer carries the text the request sent")
+}
