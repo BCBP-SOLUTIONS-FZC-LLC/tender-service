@@ -12976,6 +12976,7 @@ paths:
         '410':
         - DOCUMENT_PURGED
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - OBJECT_STORE_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
