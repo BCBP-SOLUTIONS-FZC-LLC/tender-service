@@ -14805,6 +14805,8 @@ paths:
         - MANDATORY_SECTIONS_NOT_SUBMITTED
         - OPTIMISTIC_LOCK_CONFLICT
         - WORKFLOW_STEP_CONFLICT
+        '422':
+        - ARTIFACT_CHARACTER_UNSUPPORTED
         '503':
         - RENDER_UNAVAILABLE
         - WORKFLOW_ENGINE_UNAVAILABLE
@@ -15258,6 +15260,7 @@ paths:
         - TWO_PERSON_RULE_VIOLATION
         - WORKFLOW_STEP_CONFLICT
         '422':
+        - ARTIFACT_CHARACTER_UNSUPPORTED
         - RETURN_COMMENT_REQUIRED
         - TIER_NOT_DECLARED
         - TIER_THREE_APPROVE_NOT_ALLOWED
@@ -17662,7 +17665,9 @@ paths:
       - Artifacts
       summary: Artifact render
       description: Render the Deliverable's live artifact again. The first render runs when the Deliverable
-        reaches the approver tier. This route repeats it after a failed render or after a void.
+        reaches the approver tier. This route repeats it after a failed render or after a void. Text with
+        a character that the built-in plain template's font cannot show, Arabic for one, answers 422 ARTIFACT_CHARACTER_UNSUPPORTED
+        naming the Section and the first such character as a code point, and stores nothing.
       operationId: renderArtifact
       x-error-codes:
         '400':
@@ -17683,6 +17688,7 @@ paths:
         '415':
         - UNSUPPORTED_MEDIA_TYPE
         '422':
+        - ARTIFACT_CHARACTER_UNSUPPORTED
         - IDEMPOTENCY_KEY_REUSED
         '503':
         - OBJECT_STORE_UNAVAILABLE

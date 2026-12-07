@@ -11,6 +11,7 @@ var (
 	ApprovalLimitInvalid             = register("APPROVAL_LIMIT_INVALID", 422, false)
 	ApprovalSlotFilled               = register("APPROVAL_SLOT_FILLED", 409, false)
 	ArchiveTooLarge                  = register("ARCHIVE_TOO_LARGE", 413, false)
+	ArtifactCharacterUnsupported     = register("ARTIFACT_CHARACTER_UNSUPPORTED", 422, false)
 	ArtifactNotCurrent               = register("ARTIFACT_NOT_CURRENT", 409, true)
 	ArtifactNotFound                 = register("ARTIFACT_NOT_FOUND", 404, false)
 	ArtifactSealPending              = register("ARTIFACT_SEAL_PENDING", 409, true)

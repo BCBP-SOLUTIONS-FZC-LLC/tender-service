@@ -245,6 +245,36 @@ func (e *artifactsHTTP) artifactPath(id any, parts ...string) string {
 	return p
 }
 
+func TestArtifactRenderRoute_SectionTextTheFontCannotShow_Answers422AndStoresNothing(t *testing.T) {
+	e := newArtifactsHTTP(t)
+	var objectKey string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT v.object_key FROM section s JOIN content_version v ON v.id = s.current_content_version_id
+		WHERE s.deliverable_id = $1 AND s.skeleton_entry_key = 'scope'`, e.deliverable).Scan(&objectKey))
+	latin := e.objects.objects[objectKey]
+	e.objects.put(objectKey, []byte("vault:v1:"+base64.StdEncoding.EncodeToString([]byte("Payment within 30 days: عقد"))))
+	objects := func() int { e.objects.mu.Lock(); defer e.objects.mu.Unlock(); return len(e.objects.objects) }
+	artifacts := func() int {
+		var n int
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM artifact WHERE deliverable_id = $1`, e.deliverable).Scan(&n))
+		return n
+	}
+	writes, storedObjects, storedArtifacts := tenderWrites(t, e.tender), objects(), artifacts()
+	before := writes()
+	key := uuid.NewString()
+
+	got := e.api.do(e.approver, http.MethodPost, e.deliverablePath("artifacts"), nil, "Idempotency-Key", key)
+
+	got.refused(t, http.StatusUnprocessableEntity, "ARTIFACT_CHARACTER_UNSUPPORTED")
+	assert.Contains(t, got.JSON(t)["detail"], "U+0639", "the first character the font cannot show, as a code point")
+	assert.Contains(t, got.JSON(t)["detail"], "Section", "the Section that holds it")
+	assert.Equal(t, before, writes(), "no evidence entry or event")
+	assert.Equal(t, storedObjects, objects(), "no rendered object")
+	assert.Equal(t, storedArtifacts, artifacts(), "the live artifact stays")
+
+	e.objects.put(objectKey, latin)
+	e.api.keyed(e.id, http.MethodPost, e.deliverablePath("artifacts"), nil).ok(t, http.StatusCreated)
+}
+
 func TestArtifactRoutesListRenderAndRead(t *testing.T) {
 	e := newArtifactsHTTP(t)
 	list := e.api.do(e.id, http.MethodGet, e.deliverablePath("artifacts"), nil).ok(t, http.StatusOK)
