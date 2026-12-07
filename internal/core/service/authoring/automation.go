@@ -332,15 +332,29 @@ func (a *Authoring) GenerationProgress(ctx context.Context, id identity.Identity
 	}
 	notFound := errcode.New(errcode.GenerationNotFound, "")
 	var runID *uuid.UUID
-	if r, err := a.d.Store.RunByGeneration(ctx, id.TenantID, generationID); err == nil {
-		if _, err := a.d.Reads.Deliverable(ctx, id.TenantID, tenderID, r.DeliverableID); err != nil {
+	r, err := a.d.Store.RunByGeneration(ctx, id.TenantID, generationID)
+	switch {
+	case err == nil:
+		if _, err := a.d.Reads.Deliverable(ctx, id.TenantID, tenderID, r.DeliverableID); errors.Is(err, authoring.ErrNotFound) {
 			return portauth.RunState{}, nil, notFound
+		} else if err != nil {
+			return portauth.RunState{}, nil, err
 		}
 		runID = &r.ID
-	} else if c, err := a.d.Store.Citation(ctx, id.TenantID, generationID); err != nil {
-		return portauth.RunState{}, nil, notFound
-	} else if _, err := a.d.Reads.Section(ctx, id.TenantID, tenderID, c.SectionID); err != nil {
-		return portauth.RunState{}, nil, notFound
+	case errors.Is(err, authoring.ErrNotFound):
+		c, err := a.d.Store.Citation(ctx, id.TenantID, generationID)
+		if errors.Is(err, authoring.ErrNotFound) {
+			return portauth.RunState{}, nil, notFound
+		} else if err != nil {
+			return portauth.RunState{}, nil, err
+		}
+		if _, err := a.d.Reads.Section(ctx, id.TenantID, tenderID, c.SectionID); errors.Is(err, authoring.ErrNotFound) {
+			return portauth.RunState{}, nil, notFound
+		} else if err != nil {
+			return portauth.RunState{}, nil, err
+		}
+	default:
+		return portauth.RunState{}, nil, err
 	}
 	p, err := a.d.Generation.Run(ctx, id.TenantID, generationID)
 	return p, runID, err

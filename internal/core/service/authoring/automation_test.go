@@ -1010,3 +1010,62 @@ func TestGenerationProgress_IdWithPathCharacters_AnswersGenerationNotFoundWithou
 		})
 	}
 }
+
+func TestGenerationProgress_LookupFails_ReturnsTheDatabaseErrorAndOnlyAnAbsentRowIsNotFound(t *testing.T) {
+	t.Parallel()
+	down := errors.New("database down")
+	cases := []struct {
+		name       string
+		arrange    func(e *authoringCancelEnv)
+		wantAbsent bool
+	}{
+		{name: "the run lookup fails", arrange: func(e *authoringCancelEnv) {
+			e.store.EXPECT().RunByGeneration(gomock.Any(), e.tenant, "gen-1").Return(authoring.Run{}, down)
+		}},
+		{name: "the Deliverable of the run fails to read", arrange: func(e *authoringCancelEnv) {
+			e.store.EXPECT().RunByGeneration(gomock.Any(), e.tenant, "gen-1").Return(e.run, nil)
+			e.reads.EXPECT().Deliverable(gomock.Any(), e.tenant, e.tender, e.run.DeliverableID).Return(authoring.Deliverable{}, down)
+		}},
+		{name: "the Deliverable of the run is not of the Tender", wantAbsent: true, arrange: func(e *authoringCancelEnv) {
+			e.store.EXPECT().RunByGeneration(gomock.Any(), e.tenant, "gen-1").Return(e.run, nil)
+			e.reads.EXPECT().Deliverable(gomock.Any(), e.tenant, e.tender, e.run.DeliverableID).Return(authoring.Deliverable{}, authoring.ErrNotFound)
+		}},
+		{name: "the citation lookup fails", arrange: func(e *authoringCancelEnv) {
+			e.store.EXPECT().RunByGeneration(gomock.Any(), e.tenant, "gen-1").Return(authoring.Run{}, authoring.ErrNotFound)
+			e.store.EXPECT().Citation(gomock.Any(), e.tenant, "gen-1").Return(authoring.Citation{}, down)
+		}},
+		{name: "the Section of the citation fails to read", arrange: func(e *authoringCancelEnv) {
+			c := authoring.Citation{SectionID: uuid.New()}
+			e.store.EXPECT().RunByGeneration(gomock.Any(), e.tenant, "gen-1").Return(authoring.Run{}, authoring.ErrNotFound)
+			e.store.EXPECT().Citation(gomock.Any(), e.tenant, "gen-1").Return(c, nil)
+			e.reads.EXPECT().Section(gomock.Any(), e.tenant, e.tender, c.SectionID).Return(authoring.Section{}, down)
+		}},
+		{name: "the Section of the citation is not of the Tender", wantAbsent: true, arrange: func(e *authoringCancelEnv) {
+			c := authoring.Citation{SectionID: uuid.New()}
+			e.store.EXPECT().RunByGeneration(gomock.Any(), e.tenant, "gen-1").Return(authoring.Run{}, authoring.ErrNotFound)
+			e.store.EXPECT().Citation(gomock.Any(), e.tenant, "gen-1").Return(c, nil)
+			e.reads.EXPECT().Section(gomock.Any(), e.tenant, e.tender, c.SectionID).Return(authoring.Section{}, authoring.ErrNotFound)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newAuthoringCancelEnv(t)
+			e.tenders.EXPECT().Load(gomock.Any(), e.starter, e.tender, access.LevelView, false).Return(lifecycle.Tender{ID: e.tender}, nil)
+			tc.arrange(e)
+
+			_, runID, err := e.svc.GenerationProgress(context.Background(), e.starter, e.tender, "gen-1")
+
+			assert.Nil(t, runID)
+			if tc.wantAbsent {
+				got, ok := errcode.As(err)
+				require.True(t, ok)
+				assert.Equal(t, errcode.GenerationNotFound, got.Code)
+				return
+			}
+			require.ErrorIs(t, err, down)
+			_, isCode := errcode.As(err)
+			assert.False(t, isCode, "a database failure is no catalogue code, so the route answers INTERNAL_ERROR")
+		})
+	}
+}
