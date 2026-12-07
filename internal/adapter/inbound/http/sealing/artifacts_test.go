@@ -120,6 +120,18 @@ func TestApproveRequestRefusals(t *testing.T) {
 	}
 }
 
+func TestApproveRequest_OutcomeOtherThanApproved_NamesTheOutcomeField(t *testing.T) {
+	h := &artifactHandlers{}
+	args := []gin.Param{{Key: "tender_id", Value: uuid.NewString()}, {Key: "deliverable_id", Value: uuid.NewString()}}
+	for _, outcome := range []string{"rejected", "Approved", "return"} {
+		body := `{"artifact_id":"` + uuid.NewString() + `","rendered_hash":"` + strings.Repeat("a", 64) + `","outcome":"` + outcome + `"}`
+		w := call(h.approve, http.MethodPost, "", body, true, args...)
+		require.Equal(t, http.StatusBadRequest, w.Code, outcome+": "+w.Body.String())
+		assert.Equal(t, "VALIDATION_FAILED", code(w))
+		assert.Contains(t, w.Body.String(), `"field":"outcome"`, "the outcome is named")
+	}
+}
+
 func TestArtifactApprovalRefusedBeforeTheService(t *testing.T) {
 	path := "/api/v1/tenders/" + uuid.NewString() + "/deliverables/" + uuid.NewString() + "/approval"
 	serveRefusals(t, []refusal{

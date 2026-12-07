@@ -976,8 +976,9 @@ components:
           description: The hash the approver was shown.
         outcome:
           type: string
-          maxLength: 32
-          description: The step outcome. Default approved.
+          enum:
+          - approved
+          description: The step outcome. Approved when given, and the default.
       required:
       - artifact_id
       - rendered_hash

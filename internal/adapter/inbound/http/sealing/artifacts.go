@@ -164,6 +164,9 @@ func (h *artifactHandlers) approve(c *gin.Context) {
 		bad = append(bad, &errcode.FieldError{Field: "rendered_hash", Message: "is required, 64 lower-case hex digits"})
 	}
 	bad = append(bad, web.Optional("outcome", req.Outcome, 32))
+	if req.Outcome != nil && *req.Outcome != "approved" {
+		bad = append(bad, &errcode.FieldError{Field: "outcome", Message: "is approved when given"})
+	}
 	if err := web.Fields(bad...); err != nil {
 		web.AbortWithError(c, err)
 		return
