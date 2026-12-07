@@ -141,6 +141,20 @@ func TestAuthoringQuestions_OpenQuestion_JoinsItsLiveTask(t *testing.T) {
 	}
 }
 
+func TestAuthoringQuestions_OpenQuestionWithNoInstance_ReadsNoStepAndCarriesNoOverdue(t *testing.T) {
+	e := newAuthoringQuestionsEnv(t)
+	e.loadsTender()
+	e.store.EXPECT().Questions(gomock.Any(), e.tenant, e.id0, gomock.Any()).Return([]authoring.Question{authoringOpenQuestion(nil, "Fin/Ask")}, nil)
+
+	views, _, err := e.list(portauth.QuestionFilter{Limit: 10})
+
+	require.NoError(t, err)
+	require.Len(t, views, 1)
+	assert.Nil(t, views[0].TaskID)
+	assert.Nil(t, views[0].DueAt)
+	assert.Nil(t, views[0].Overdue, "no task was read, so whether the question is overdue is unknown")
+}
+
 func TestAuthoringQuestions_SeveralOpenQuestions_ReadsEachInstanceOnce(t *testing.T) {
 	e := newAuthoringQuestionsEnv(t)
 	a, b := uuid.New(), uuid.New()

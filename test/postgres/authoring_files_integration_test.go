@@ -653,6 +653,71 @@ func TestFileConfirmRoute_UploadOfAnotherDeliverable_Answers404UploadNotFound(t 
 	assert.Equal(t, before, authoringFileRowsOf(t, e, s.section))
 }
 
+func TestFileConfirmRoute_SectionIdOtherThanTheUploads_Answers404UploadNotFound(t *testing.T) {
+	e := newAuthHTTP(t)
+	s := authoringFileUploaded(t, e, false, authoringFileTierless)
+	before := authoringFileRowsOf(t, e, s.section)
+
+	s.api.keyed(s.who, http.MethodPut, "/api/v1/tenders/"+s.tender.String()+"/deliverables/"+s.deliverable.String()+"/file",
+		map[string]any{"upload_id": s.upload, "section_id": uuid.New(), "sha256": hexSum(s.content), "section_record_version": 1}).
+		refused(t, http.StatusNotFound, "UPLOAD_NOT_FOUND")
+
+	assert.Equal(t, before, authoringFileRowsOf(t, e, s.section))
+}
+
+func TestFileConfirmRoute_TieredSectionWithoutAnOpenPrepareStep_Returns403NotStepHolder(t *testing.T) {
+	cases := []struct {
+		name    string
+		arrange func(t *testing.T, e *authHTTP, s *authoringFileScene)
+	}{
+		{"the caller holds no open step", func(_ *testing.T, e *authHTTP, _ *authoringFileScene) { e.engine.steps = nil }},
+		{"the Stage has no workflow instance", func(t *testing.T, e *authHTTP, s *authoringFileScene) {
+			s.api = authoringFileAPI(t, e, func(d *svcauth.Deps) { d.Reads = authoringNoInstanceReads{d.Reads} })
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			s := authoringFileUploaded(t, e, true, authoringFilePrepare)
+			tc.arrange(t, e, &s)
+			before := authoringFileRowsOf(t, e, s.section)
+
+			authoringFileConfirm(t, s, 1, "").refused(t, http.StatusForbidden, "NOT_STEP_HOLDER")
+
+			assert.Equal(t, before, authoringFileRowsOf(t, e, s.section))
+		})
+	}
+}
+
+func TestFileUploadRoute_SizeAtTheLimit_Returns201AndOneByteOverReturns413(t *testing.T) {
+	const limit = 1 << 30
+	cases := []struct {
+		name   string
+		size   int64
+		status int
+	}{
+		{"the maximum", limit, http.StatusCreated},
+		{"one byte over", limit + 1, http.StatusRequestEntityTooLarge},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			deliverable, ids := authoringFileDeliverable(t, e, false, authoringFileTierless)
+			body := authoringUploadBody(ids[0], "bond.pdf", []byte("%PDF"))
+			body["size_bytes"] = tc.size
+
+			resp := e.api.keyed(e.preparator, http.MethodPost, e.path("deliverables", deliverable.String(), "file-upload-urls"), body)
+
+			if tc.status == http.StatusCreated {
+				resp.ok(t, tc.status)
+				return
+			}
+			resp.refused(t, tc.status, "UPLOAD_TOO_LARGE")
+			assert.EqualValues(t, limit, resp.JSON(t)["max_bytes"])
+		})
+	}
+}
+
 func TestFileConfirmRoute_SameKeyAfterTheUploadRecordWasPurged_AnswersTheFirstVersion(t *testing.T) {
 	e := newAuthHTTP(t)
 	s := authoringFileUploaded(t, e, false, authoringFileTierless)
