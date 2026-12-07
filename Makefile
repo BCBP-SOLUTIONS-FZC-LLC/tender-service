@@ -204,9 +204,12 @@ test-integration:
 test-stable:
 	@TEST_POSTGRES_PARALLEL=$(TEST_POSTGRES_PARALLEL) STABLE_TAGS=$(ALL_TEST_TAGS) bash .github/scripts/test-stable.sh
 
+# Five race-instrumented runs of the whole database tier take longer than the per-package default.
+STABLE_FULL_TIMEOUT ?= 14400s
+
 .PHONY: test-stable-full
 test-stable-full:
-	@STABLE_FULL=1 TEST_POSTGRES_PARALLEL=$(TEST_POSTGRES_PARALLEL) STABLE_TAGS=$(ALL_TEST_TAGS) bash .github/scripts/test-stable.sh
+	@STABLE_FULL=1 STABLE_TIMEOUT=$(STABLE_FULL_TIMEOUT) TEST_POSTGRES_PARALLEL=$(TEST_POSTGRES_PARALLEL) STABLE_TAGS=$(ALL_TEST_TAGS) bash .github/scripts/test-stable.sh
 
 .PHONY: test-e2e
 test-e2e:
