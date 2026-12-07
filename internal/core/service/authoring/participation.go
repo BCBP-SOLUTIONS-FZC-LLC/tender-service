@@ -314,21 +314,41 @@ type AddendumCursor struct {
 }
 
 // AddendumQueue lists the flagged versions awaiting a decision, oldest first, for a Tender Admin. A restricted
-// Tender's item is kept only when the batch grant check allows the caller; a failed check omits them (§5.2.3.7.1).
+// Tender's item is kept only when the batch grant check allows the caller; a failed check omits them. Rows are read
+// until the page holds limit kept items or the rows end, so next_cursor is null only at the end of the queue
+// (§5.2.3.7.1).
 func (a *Authoring) AddendumQueue(ctx context.Context, id identity.Identity, tenderID *uuid.UUID, after AddendumCursor, limit int) ([]authoring.AddendumItem, *AddendumCursor, error) {
 	if !id.HasRole(identity.RoleTenderAdmin) {
 		return nil, nil, errcode.New(errcode.RoleInsufficient, "")
 	}
-	rows, err := a.d.Store.AddendumQueue(ctx, id.TenantID, tenderID, after.At, after.ID, limit+1)
-	if err != nil {
-		return nil, nil, err
+	var shown []authoring.AddendumItem
+	for {
+		rows, err := a.d.Store.AddendumQueue(ctx, id.TenantID, tenderID, after.At, after.ID, limit+1)
+		if err != nil {
+			return nil, nil, err
+		}
+		allowed := a.viewableRestricted(ctx, id, rows)
+		for _, r := range rows {
+			if r.Restricted && !allowed[r.TenderID] {
+				continue
+			}
+			if len(shown) == limit {
+				last := shown[limit-1]
+				return shown, &AddendumCursor{At: last.ReceivedAt, ID: last.VersionID}, nil
+			}
+			shown = append(shown, r)
+		}
+		if len(rows) < limit+1 {
+			return shown, nil, nil
+		}
+		last := rows[len(rows)-1]
+		after = AddendumCursor{At: last.ReceivedAt, ID: last.VersionID}
 	}
-	var next *AddendumCursor
-	if len(rows) > limit {
-		rows = rows[:limit]
-		last := rows[limit-1]
-		next = &AddendumCursor{At: last.ReceivedAt, ID: last.VersionID}
-	}
+}
+
+// viewableRestricted names the restricted Tenders of the rows on which the caller holds a view grant. A failed batch
+// check names none.
+func (a *Authoring) viewableRestricted(ctx context.Context, id identity.Identity, rows []authoring.AddendumItem) map[uuid.UUID]bool {
 	var pairs []port.GrantPair
 	seen := map[uuid.UUID]bool{}
 	for _, r := range rows {
@@ -337,10 +357,10 @@ func (a *Authoring) AddendumQueue(ctx context.Context, id identity.Identity, ten
 			pairs = append(pairs, port.GrantPair{TenderID: r.TenderID, UserID: id.UserID})
 		}
 	}
-	if len(pairs) == 0 {
-		return rows, next, nil
-	}
 	allowed := map[uuid.UUID]bool{}
+	if len(pairs) == 0 {
+		return allowed
+	}
 	if grants, err := batchCheck(ctx, a.d.Grants, id.TenantID, pairs); err == nil {
 		for i, g := range grants {
 			if i < len(pairs) && g.Allows(access.LevelView, a.now()) {
@@ -348,5 +368,5 @@ func (a *Authoring) AddendumQueue(ctx context.Context, id identity.Identity, ten
 			}
 		}
 	}
-	return slices.DeleteFunc(rows, func(r authoring.AddendumItem) bool { return r.Restricted && !allowed[r.TenderID] }), next, nil
+	return allowed
 }

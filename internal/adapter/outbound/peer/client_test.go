@@ -340,3 +340,46 @@ func TestStreamWaitsForHeadersOnlyUnderItsTimeout(t *testing.T) {
 	assert.Nil(t, body)
 	assert.ErrorIs(t, err, ErrUnavailable, "no headers within the call timeout")
 }
+
+func TestServerError_AnswerBody_KeepsItsErrorCodeAndStaysUnavailable(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"a problem body", `{"errorCode":"PACK_UNAVAILABLE"}`, "PACK_UNAVAILABLE"},
+		{"the older code member", `{"code":"OLD_CODE"}`, "OLD_CODE"},
+		{"a body that is not a problem", `upstream down`, ""},
+		{"no body", ``, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			c := New("llm", srv.URL, nil)
+			_, streamErr := c.Stream(context.Background(), Call{Method: http.MethodPost, Path: "/s", Timeout: time.Second})
+			answers := []struct {
+				name string
+				err  error
+			}{
+				{"Do", c.Do(context.Background(), Call{Method: http.MethodGet, Path: "/x", Timeout: time.Second})},
+				{"Stream", streamErr},
+			}
+
+			for _, a := range answers {
+				require.ErrorIs(t, a.err, ErrUnavailable, a.name)
+				var ue *UnavailableError
+				require.ErrorAs(t, a.err, &ue, a.name)
+				assert.Equal(t, tc.want, ue.Code, a.name)
+				assert.Equal(t, http.StatusServiceUnavailable, ue.Status, a.name)
+				var se *StatusError
+				assert.False(t, errors.As(a.err, &se), "%s: a 5xx stays an outage, not a refusal", a.name)
+				assert.Contains(t, a.err.Error(), "llm answered 503", a.name)
+			}
+		})
+	}
+}

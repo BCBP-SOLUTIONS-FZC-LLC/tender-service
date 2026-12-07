@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
@@ -286,4 +288,19 @@ func TestAddComment_SameKeyRaced_LoserAnswersTheFirstComment(t *testing.T) {
 	var n int
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM comment WHERE section_id = $1`, scope).Scan(&n))
 	assert.Equal(t, 1, n, "the key wrote once")
+}
+
+func TestAddCommentRoute_ReplayAfterTheCallerLostAccessToTheTender_Returns404AndNamesNoComment(t *testing.T) {
+	e := newAuthHTTP(t)
+	scope := e.section(t, "scope")
+	e.submitOver(t, scope, "Scope.")
+	body := map[string]any{"body": "Confirm the bridge name."}
+	key := uuid.NewString()
+	e.api.do(e.preparator, http.MethodPost, e.authoringCommentsPath(scope), body, "Idempotency-Key", key).ok(t, http.StatusCreated)
+	api := authoringResolveRestrictedAPI(t, e, e.preparator, access.Grant{})
+
+	resp := api.do(e.preparator, http.MethodPost, e.authoringCommentsPath(scope), body, "Idempotency-Key", key)
+
+	resp.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	assert.NotContains(t, string(resp.Body), "bridge", "a refused replay names no comment text")
 }

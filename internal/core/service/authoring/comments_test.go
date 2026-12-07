@@ -246,6 +246,11 @@ func (e *authoringAddCommentEnv) add() (CommentView, error) {
 	return e.svc.AddComment(context.Background(), e.caller, e.key, e.tender, e.section.ID, NewComment{CommentInput: CommentInput{Body: "b"}})
 }
 
+// seesTender answers the view-level Tender read of a replay.
+func (e *authoringAddCommentEnv) seesTender() {
+	e.tenders.EXPECT().Load(gomock.Any(), e.caller, e.tender, access.LevelView, false).Return(lifecycle.Tender{ID: e.tender, State: lifecycle.StateActive}, nil)
+}
+
 // completedKey answers the key lookup with a finished first request that created the comment.
 func (e *authoringAddCommentEnv) completedKey() {
 	e.keys.EXPECT().Lookup(gomock.Any(), e.tenant, e.key.Value).Return(&idempotency.Record{
@@ -290,16 +295,31 @@ func TestAddComment_TargetRefused_AnswersTheCodeAndWritesNothing(t *testing.T) {
 	}
 }
 
-func TestAddComment_ReplayAfterAccessWasLost_AnswersTheStoredCommentWithoutCheckingTheTender(t *testing.T) {
+func TestAddComment_ReplayAfterAccessWasLost_AnswersTenderNotFoundAndReadsNothingStored(t *testing.T) {
 	t.Parallel()
 	e := newAuthoringAddCommentEnv(t)
 	e.completedKey()
+	e.tenders.EXPECT().Load(gomock.Any(), e.caller, e.tender, access.LevelView, false).Return(lifecycle.Tender{}, errcode.New(errcode.TenderNotFound, ""))
+
+	view, err := e.add()
+
+	got, ok := errcode.As(err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, errcode.TenderNotFound, got.Code, "the strict store and encrypter fakes fail the test if the comment is read")
+	assert.Equal(t, CommentView{}, view)
+}
+
+func TestAddComment_ReplayWithViewAccess_AnswersTheStoredCommentWithoutTheWriteChecks(t *testing.T) {
+	t.Parallel()
+	e := newAuthoringAddCommentEnv(t)
+	e.completedKey()
+	e.seesTender()
 	e.readsComment()
 	e.decrypts([]byte(`{"body":"stored body"}`), nil)
 
 	view, err := e.add()
 
-	require.NoError(t, err, "the strict Tender fake fails the test if the access check runs")
+	require.NoError(t, err)
 	assert.Equal(t, e.comment.ID, view.ID)
 	assert.Equal(t, "stored body", view.Body)
 }
@@ -338,6 +358,7 @@ func TestAddComment_ReplayOfAStoredCommentThatCannotBeRead_ReturnsTheErrorUnchan
 			t.Parallel()
 			e := newAuthoringAddCommentEnv(t)
 			e.completedKey()
+			e.seesTender()
 			tc.setup(e)
 
 			_, err := e.add()

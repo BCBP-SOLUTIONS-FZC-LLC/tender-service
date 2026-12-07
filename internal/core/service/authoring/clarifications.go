@@ -147,8 +147,18 @@ func (a *Authoring) replayItem(ctx context.Context, id identity.Identity, key *w
 	if !done || err != nil {
 		return ClarificationView{}, done, err
 	}
+	if err := a.replayVisible(ctx, id, tenderID); err != nil {
+		return ClarificationView{}, true, err
+	}
 	v, err := a.storedItem(ctx, id.TenantID, tenderID, res.ID)
 	return v, true, err
+}
+
+// replayVisible refuses a replay to a caller who no longer has the Tender at view level. The route's not-found answer
+// names nothing of the stored result; the closed, role and state checks stay skipped (§10.3 rule 8).
+func (a *Authoring) replayVisible(ctx context.Context, id identity.Identity, tenderID uuid.UUID) error {
+	_, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelView, false)
+	return err
 }
 
 // storedItem reads the item a completed key names. A request that lost a race on its key answers with it.
@@ -722,6 +732,9 @@ type FollowUp struct {
 // next round, the same counterparty and the earlier item as parent, in one transaction (§7.3.21 step 12).
 func (a *Authoring) FollowUpClarification(ctx context.Context, id identity.Identity, key *write.Key, tenderID, itemID uuid.UUID, in FollowUp) (ClarificationView, ClarificationView, error) {
 	if res, done, err := a.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err == nil {
+			err = a.replayVisible(ctx, id, tenderID)
+		}
 		if err != nil {
 			return ClarificationView{}, ClarificationView{}, err
 		}

@@ -905,3 +905,16 @@ func TestFileUploadRoute_OversizeUpload_IsRefusedAfterTheAccessAndFileRuleChecks
 		})
 	}
 }
+
+func TestFileConfirmRoute_ReplayAfterTheCallerLostAccessToTheTender_Returns404AndNamesNoVersion(t *testing.T) {
+	e := newAuthHTTP(t)
+	s := authoringFileUploaded(t, e, false, authoringFileTierless)
+	key := uuid.NewString()
+	authoringFileConfirm(t, s, 1, key).ok(t, http.StatusCreated)
+	s.api = authoringFileRestrictedAPI(t, e, e.preparator, access.Grant{})
+
+	resp := authoringFileConfirm(t, s, 1, key)
+
+	resp.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	assert.NotContains(t, string(resp.Body), "bond.pdf", "a refused replay names no file")
+}

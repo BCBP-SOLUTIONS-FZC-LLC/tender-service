@@ -549,3 +549,50 @@ func TestRun_IdWithPathCharacters_StaysOneEscapedSegmentOfTheGenerationsRoute(t 
 		})
 	}
 }
+
+func TestDraft_PeerUnavailableWithAPackCode_AnswersProfileUnresolvableOnlyForPackUnavailable(t *testing.T) {
+	cases := []struct {
+		name string
+		code string
+		call portauth.DraftCall
+		want errcode.Code
+	}{
+		{name: "a plain draft", code: "PACK_UNAVAILABLE", call: portauth.DraftCall{SectionRef: "scope", Key: "k"}, want: errcode.ProfileUnresolvable},
+		{name: "a regeneration", code: "PACK_UNAVAILABLE", want: errcode.ProfileUnresolvable,
+			call: portauth.DraftCall{SectionRef: "scope", Key: "k", Regenerate: &portauth.Regeneration{ArtefactID: "a1", BaseVersionID: "v2"}}},
+		{name: "another code on a 503", code: "SOMETHING_NEW", call: portauth.DraftCall{SectionRef: "scope", Key: "k"}, want: errcode.LlmUnavailable},
+		{name: "a 503 without a code", code: "", call: portauth.DraftCall{SectionRef: "scope", Key: "k"}, want: errcode.LlmUnavailable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				problem(w, http.StatusServiceUnavailable, tc.code)
+			}))
+			defer srv.Close()
+			c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
+
+			body, err := c.Draft(context.Background(), uuid.New(), portauth.Caller{UserID: uuid.New()}, tc.call)
+
+			assert.Nil(t, body, "a refused stream opens no body")
+			e, ok := errcode.As(err)
+			require.True(t, ok)
+			assert.Equal(t, tc.want, e.Code)
+		})
+	}
+}
+
+func TestStartRun_PeerUnavailableWithPackUnavailable_LeavesTheStartUnanswered(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		problem(w, http.StatusServiceUnavailable, "PACK_UNAVAILABLE")
+	}))
+	defer srv.Close()
+	c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
+
+	_, err := c.StartRun(context.Background(), uuid.New(), portauth.Caller{UserID: uuid.New()}, portauth.RunCall{RunID: uuid.New()})
+
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.LlmUnavailable, e.Code, "the run start keeps answering 202 starting on any 5xx")
+	assert.NotErrorIs(t, err, portauth.ErrRefused)
+}

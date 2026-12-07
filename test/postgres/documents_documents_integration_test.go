@@ -1210,6 +1210,8 @@ func TestDocumentRoutesContentByVersionState(t *testing.T) {
 	reader := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Roles: []string{identity.RoleTenantAdmin}}
 	deleted := `deleted_at = now(), deleted_reason = 'person', purge_due_at = now() + interval '1 day'`
 	purged := deleted + `, purged_at = now(), name = NULL, folder_path = NULL`
+	quarantined := `ingest_state = 'quarantined', quarantine_reason = 'scan_failed'`
+	mismatched := `ingest_state = 'quarantined', quarantine_reason = 'staging_hash_mismatch'`
 	cases := []struct {
 		name   string
 		update string
@@ -1221,6 +1223,10 @@ func TestDocumentRoutesContentByVersionState(t *testing.T) {
 		{name: "deleted, read without Tender Admin", update: deleted, caller: reader, status: http.StatusNotFound, code: "DOCUMENT_VERSION_NOT_FOUND"},
 		{name: "purged, read by a Tender Admin", update: purged, caller: e.id, status: http.StatusGone, code: "DOCUMENT_PURGED"},
 		{name: "purged, read without Tender Admin", update: purged, caller: reader, status: http.StatusGone, code: "DOCUMENT_PURGED"},
+		{name: "quarantined, read by a Tender Admin", update: quarantined, caller: e.id, status: http.StatusOK},
+		{name: "quarantined, read without Tender Admin", update: quarantined, caller: reader, status: http.StatusNotFound, code: "DOCUMENT_VERSION_NOT_FOUND"},
+		{name: "quarantined by a staging hash mismatch, read by a Tender Admin", update: mismatched, caller: e.id, status: http.StatusOK},
+		{name: "quarantined by a staging hash mismatch, read without Tender Admin", update: mismatched, caller: reader, status: http.StatusNotFound, code: "DOCUMENT_VERSION_NOT_FOUND"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

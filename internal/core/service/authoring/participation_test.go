@@ -41,7 +41,7 @@ func TestAddendumQueueKeepsEveryGrantedRestrictedItemOfAFullPage(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, items, limit, "every restricted item the caller holds a grant on is listed")
 	assert.NotNil(t, next)
-	assert.Equal(t, []int{50, 50}, g.sizes)
+	assert.Equal(t, []int{50, 50, 1}, g.sizes)
 }
 
 // authoringQuestionsEnv wires Questions over strict fakes: a call a case does not expect fails the test.
@@ -376,4 +376,56 @@ func TestAddendumQueue_Page_CutsAtTheLimit(t *testing.T) {
 			assert.Equal(t, rows[tc.wantRows-1].ReceivedAt, next.At)
 		})
 	}
+}
+
+func addendumRows(restricted bool, n int, from time.Time) []authoring.AddendumItem {
+	rows := make([]authoring.AddendumItem, n)
+	for i := range rows {
+		rows[i] = authoring.AddendumItem{VersionID: uuid.New(), TenderID: uuid.New(), Restricted: restricted, ReceivedAt: from.Add(time.Duration(i) * time.Minute)}
+	}
+	return rows
+}
+
+func TestAddendumQueue_PageOfHiddenItems_RefillsFromFurtherRowsBeforeCutting(t *testing.T) {
+	const limit = 2
+	start := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	hidden := addendumRows(true, limit+1, start)
+	open := addendumRows(false, limit+1, start.Add(time.Hour))
+	lastHidden := hidden[limit]
+	store := authoringmocks.NewMockStore(gomock.NewController(t))
+	gomock.InOrder(
+		store.EXPECT().AddendumQueue(gomock.Any(), gomock.Any(), nil, time.Time{}, uuid.Nil, limit+1).Return(hidden, nil),
+		store.EXPECT().AddendumQueue(gomock.Any(), gomock.Any(), nil, lastHidden.ReceivedAt, lastHidden.VersionID, limit+1).Return(open, nil),
+	)
+	a := New(Deps{Store: store, Grants: newPeerGrants(nil)})
+	admin := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+
+	items, next, err := a.AddendumQueue(context.Background(), admin, nil, AddendumCursor{}, limit)
+
+	require.NoError(t, err)
+	require.Len(t, items, limit, "the page is refilled from the rows after the hidden ones")
+	assert.Equal(t, open[0].VersionID, items[0].VersionID)
+	assert.Equal(t, open[1].VersionID, items[1].VersionID)
+	require.NotNil(t, next, "a further visible row remains")
+	assert.Equal(t, AddendumCursor{At: open[1].ReceivedAt, ID: open[1].VersionID}, *next, "the cursor is the last item shown")
+}
+
+func TestAddendumQueue_OnlyHiddenItemsToTheEnd_AnswersNoItemsAndNoNextCursor(t *testing.T) {
+	const limit = 2
+	start := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
+	first := addendumRows(true, limit+1, start)
+	second := addendumRows(true, 1, start.Add(time.Hour))
+	store := authoringmocks.NewMockStore(gomock.NewController(t))
+	gomock.InOrder(
+		store.EXPECT().AddendumQueue(gomock.Any(), gomock.Any(), nil, time.Time{}, uuid.Nil, limit+1).Return(first, nil),
+		store.EXPECT().AddendumQueue(gomock.Any(), gomock.Any(), nil, first[limit].ReceivedAt, first[limit].VersionID, limit+1).Return(second, nil),
+	)
+	a := New(Deps{Store: store, Grants: newPeerGrants(nil)})
+	admin := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+
+	items, next, err := a.AddendumQueue(context.Background(), admin, nil, AddendumCursor{}, limit)
+
+	require.NoError(t, err)
+	assert.Empty(t, items)
+	assert.Nil(t, next, "the cursor is null only when the rows end")
 }

@@ -25,6 +25,26 @@ import (
 
 var ErrUnavailable = errors.New("peer unavailable")
 
+// UnavailableError is a peer's 5xx answer. It matches ErrUnavailable and keeps the errorCode of the answer's body, for
+// a caller whose mapping names a code on a 5xx.
+type UnavailableError struct {
+	Peer   string
+	Status int
+	Code   string
+}
+
+func (e *UnavailableError) Error() string {
+	return fmt.Sprintf("%s: %s answered %d", ErrUnavailable, e.Peer, e.Status)
+}
+
+func (e *UnavailableError) Unwrap() error { return ErrUnavailable }
+
+// serverError reads a 5xx answer's body for its errorCode.
+func (c *Client) serverError(resp *http.Response) *UnavailableError {
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+	return &UnavailableError{Peer: c.name, Status: resp.StatusCode, Code: problemCode(bytes.NewReader(raw))}
+}
+
 // ErrNotModified is a 304 answer to a conditional read (LLD §16.12).
 var ErrNotModified = errors.New("peer answered not modified")
 
@@ -185,8 +205,7 @@ func (c *Client) once(ctx context.Context, call Call) error {
 	case resp.StatusCode == http.StatusNotModified:
 		return ErrNotModified
 	case resp.StatusCode >= 500:
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBody))
-		return fmt.Errorf("%w: %s answered %d", ErrUnavailable, c.name, resp.StatusCode)
+		return c.serverError(resp)
 	case resp.StatusCode >= 300:
 		return c.statusError(resp, call.KeepErrorBody)
 	}
@@ -226,10 +245,10 @@ func (c *Client) Stream(ctx context.Context, call Call) (io.ReadCloser, error) {
 	}
 	switch {
 	case resp.StatusCode >= 500:
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBody))
+		err := c.serverError(resp)
 		_ = resp.Body.Close()
 		cancel()
-		return nil, fmt.Errorf("%w: %s answered %d", ErrUnavailable, c.name, resp.StatusCode)
+		return nil, err
 	case resp.StatusCode >= 300:
 		defer cancel()
 		defer func() { _ = resp.Body.Close() }()
