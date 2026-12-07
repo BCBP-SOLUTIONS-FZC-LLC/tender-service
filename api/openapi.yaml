@@ -11404,6 +11404,7 @@ paths:
         - GRANT_LEVEL_INSUFFICIENT
         - TENANT_NOT_ACTIVE
         '404':
+        - TENANT_NOT_FOUND
         - WORKFLOW_NOT_FOUND
         '409':
         - CLASSIFICATION_REQUIRED
@@ -13597,6 +13598,7 @@ paths:
         - TENANT_NOT_ACTIVE
         '404':
         - DOCUMENT_VERSION_NOT_FOUND
+        - TENANT_NOT_FOUND
         '409':
         - ADDENDUM_ALREADY_DECIDED
         - ADDENDUM_NOT_PENDING
@@ -13919,6 +13921,7 @@ paths:
         - ROLE_INSUFFICIENT
         - TENANT_NOT_ACTIVE
         '404':
+        - TENANT_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
         - IDEMPOTENCY_KEY_IN_FLIGHT
@@ -15925,6 +15928,8 @@ paths:
         - GRANT_LEVEL_INSUFFICIENT
         - NOT_STEP_HOLDER
         - TENANT_NOT_ACTIVE
+        '404':
+        - TENANT_NOT_FOUND
         '409':
         - AUTOMATION_PRINCIPAL_REVOKED
         - AUTOMATION_RUN_LIVE
@@ -16126,6 +16131,7 @@ paths:
         - TENANT_NOT_ACTIVE
         '404':
         - GENERATION_NOT_FOUND
+        - TENANT_NOT_FOUND
         '409':
         - DELIVERABLE_NOT_GENERATABLE
         - TENDER_CLOSED
@@ -17149,6 +17155,7 @@ paths:
         - ROLE_INSUFFICIENT
         - TENANT_NOT_ACTIVE
         '404':
+        - TENANT_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
         - AUTOMATION_PRINCIPAL_REVOKED
@@ -17288,6 +17295,7 @@ paths:
         - TENANT_NOT_ACTIVE
         '404':
         - DECISION_NOT_FOUND
+        - TENANT_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
         - APPROVAL_SLOT_FILLED

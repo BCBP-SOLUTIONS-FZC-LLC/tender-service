@@ -94,7 +94,7 @@ func TestEntitlementsCache(t *testing.T) {
 	c.Invalidate(context.Background(), tenant)
 	_, err = c.Get(context.Background(), tenant)
 	ec, _ = errcode.As(err)
-	assert.Equal(t, "ENTITLEMENTS_UNAVAILABLE", ec.Code.Name(), "a tenant with no computed set")
+	assert.Equal(t, "TENANT_NOT_FOUND", ec.Code.Name(), "a tenant unknown to the platform")
 }
 
 // A request is counted once: a miss when the source is asked, a hit while the answer is fresh, a stale when the held
@@ -188,7 +188,7 @@ func TestEntitlementFailedCacheReadIsCountedAsAnError(t *testing.T) {
 	assert.Equal(t, "pro", e.Plan)
 }
 
-// A 404 is the mapped answer of a tenant with no computed set (§16.9). Any other refusal is unmapped.
+// A 404 is the mapped answer of a tenant unknown to the platform (§16.9). Any other refusal is unmapped.
 func TestEntitlementsCountsARefusalThatIsNotMapped(t *testing.T) {
 	tests := []struct {
 		status  int
@@ -197,7 +197,7 @@ func TestEntitlementsCountsARefusalThatIsNotMapped(t *testing.T) {
 		want    errcode.Code
 	}{
 		{status: http.StatusBadRequest, code: "bad_request", counted: true, want: errcode.InternalError},
-		{status: http.StatusNotFound, code: "tenant_not_found", want: errcode.EntitlementsUnavailable},
+		{status: http.StatusNotFound, code: "tenant_not_found", want: errcode.TenantNotFound},
 	}
 	for _, tt := range tests {
 		t.Run(tt.code, func(t *testing.T) {
@@ -218,6 +218,27 @@ func TestEntitlementsCountsARefusalThatIsNotMapped(t *testing.T) {
 			assert.Equal(t, tt.want, ec.Code)
 		})
 	}
+}
+
+func TestEntitlementsUnknownTenantIsAskedOnceAndNotCached(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"errorCode":"tenant_not_found"}`))
+	}))
+	defer srv.Close()
+	c := New(peer.New("entitlements", srv.URL, nil), memCache(t), time.Second)
+	tenant := uuid.New()
+
+	for range 2 {
+		_, err := c.Get(context.Background(), tenant)
+		ec, ok := errcode.As(err)
+		require.True(t, ok)
+		assert.Equal(t, errcode.TenantNotFound, ec.Code)
+		assert.False(t, ec.Code.Retryable())
+	}
+	assert.Equal(t, int32(2), calls.Load(), "each read asks once, with no retry and no cached answer")
 }
 
 func TestEntitlementsRenewal(t *testing.T) {

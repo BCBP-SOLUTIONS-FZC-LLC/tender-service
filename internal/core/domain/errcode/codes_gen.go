@@ -225,6 +225,7 @@ var (
 	SupersedeMismatch                = register("SUPERSEDE_MISMATCH", 422, false)
 	TenantExportNotFound             = register("TENANT_EXPORT_NOT_FOUND", 404, false)
 	TenantNotActive                  = register("TENANT_NOT_ACTIVE", 403, false)
+	TenantNotFound                   = register("TENANT_NOT_FOUND", 404, false)
 	TenantPathMismatch               = register("TENANT_PATH_MISMATCH", 403, false)
 	TenantReadOnly                   = register("TENANT_READ_ONLY", 403, false)
 	TenderAclUnavailable             = register("TENDER_ACL_UNAVAILABLE", 503, true)

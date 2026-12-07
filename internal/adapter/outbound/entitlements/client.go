@@ -113,9 +113,12 @@ func (c *Client) Get(ctx context.Context, tenantID uuid.UUID) (port.Entitlements
 		return held.Answer.entitlements(), nil
 	}
 	c.metrics.CacheRequest(port.CacheEntitlements, result)
-	// A 404 is a tenant with no computed set (§16.9); any other refusal is unmapped.
+	// A 404 is a tenant unknown to the platform, which a retry never changes (§16.9).
 	var se *peer.StatusError
-	if errors.As(err, &se) && se.Status != http.StatusNotFound {
+	if errors.As(err, &se) {
+		if se.Status == http.StatusNotFound {
+			return port.Entitlements{}, errcode.Wrap(errcode.TenantNotFound, "", err)
+		}
 		return port.Entitlements{}, c.peer.Unmapped(se)
 	}
 	return port.Entitlements{}, errcode.Wrap(errcode.EntitlementsUnavailable, "", err)
