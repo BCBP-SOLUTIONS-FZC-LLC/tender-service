@@ -90,6 +90,7 @@ func TestCreateTenderRoute(t *testing.T) {
 	a := newTenderAPI(t)
 	tenant := uuid.MustParse(adminHeaders["x-tenant-id"])
 	var created lifecycle.Tender
+	a.keys.EXPECT().Lookup(gomock.Any(), tenant, "k1").Return(nil, nil)
 	a.keys.EXPECT().Claim(gomock.Any(), tenant, "k1", gomock.Any(), nil).Return(nil, nil)
 	a.store.EXPECT().Insert(gomock.Any(), gomock.Any(), tenant, gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, id, tn uuid.UUID, in lifecycle.NewTender, at time.Time) (lifecycle.Tender, error) {
