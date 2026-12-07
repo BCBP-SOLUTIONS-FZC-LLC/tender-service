@@ -772,6 +772,40 @@ func TestVersionMove(t *testing.T) {
 	assert.Equal(t, v.ID, afterClose.Source.ID)
 }
 
+func TestVersionMoveOfAnArchiveIsExpandedInTheTarget(t *testing.T) {
+	e := newVersionsEnv(t)
+	src, dst := e.tender(t), e.tender(t)
+	body := zipOf(t, map[string]string{"boq.xlsx": "quantities"})
+	recordArchive := func(tender uuid.UUID, name string) documents.Version {
+		t.Helper()
+		u := upload(name, body)
+		u.MediaType = "application/zip"
+		slots, err := e.docs.UploadURLs(e.ctx, e.id, tender, []documents.Upload{u}, true)
+		require.NoError(t, err)
+		e.objects.put(documents.StagingKey(e.id.TenantID, slots[0].UploadID), body)
+		got, _, err := e.docs.Record(e.ctx, e.id, e.key(), tender, []documents.Recording{{UploadID: slots[0].UploadID, Upload: u, Archive: true}})
+		require.NoError(t, err)
+		return got[0]
+	}
+	archive := recordArchive(src, "bundle.zip")
+	e.encrypt(t, src, archive, body)
+
+	moved, _, err := e.vers.Move(e.ctx, e.id, e.key(), src, archive.DocumentID, archive.ID, dst, "")
+	require.NoError(t, err)
+	require.NotNil(t, moved.Target.ArchiveExpansion, "the copy of an archive is an archive")
+	assert.Equal(t, "pending", *moved.Target.ArchiveExpansion, "the copy is expanded in the target")
+	assert.Equal(t, []string{"TenderReceived"}, outboxTypes(t, dst.String()), "an archive is not handed to ingestion")
+
+	twin := recordArchive(src, "twin.zip")
+	e.encrypt(t, src, twin, body)
+	dup, _, err := e.vers.Move(e.ctx, e.id, e.key(), src, twin.DocumentID, twin.ID, dst, "")
+	require.NoError(t, err)
+	require.NotNil(t, dup.Target.DuplicateOfID, "the target holds a live original of the same bytes")
+	require.NotNil(t, dup.Target.ArchiveExpansion)
+	assert.Equal(t, "done", *dup.Target.ArchiveExpansion, "an archive original's expansion records the files")
+	assert.Equal(t, []string{"TenderReceived"}, outboxTypes(t, dst.String()))
+}
+
 func TestVersionMoveOfEncryptedAndDuplicateBytes(t *testing.T) {
 	e := newVersionsEnv(t)
 	src, dst := e.tender(t), e.tender(t)

@@ -417,10 +417,18 @@ func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documen
 		ContentHash: v.ContentHash, SizeBytes: v.SizeBytes, MediaType: v.MediaType, Role: v.Role, RoleSource: v.RoleSource,
 		RoleConfidence: v.RoleConfidence, Name: v.Name, FolderPath: v.FolderPath,
 	}
+	if v.ArchiveExpansion != nil {
+		pending := "pending"
+		nv.ArchiveExpansion = &pending
+	}
 	switch orig, err := s.store.LiveOriginal(ctx, tenantID, targetID, v.ContentHash); {
 	case err == nil:
 		nv.DuplicateOfID, nv.ObjectKey, nv.ObjectVersionID = &orig.ID, orig.ObjectKey, orig.ObjectVersionID
 		nv.WrappedDataKey, nv.DataKeyVersion, nv.EncryptedAt = orig.WrappedDataKey, orig.DataKeyVersion, orig.EncryptedAt
+		if nv.ArchiveExpansion != nil && orig.ArchiveExpansion != nil {
+			done := "done"
+			nv.ArchiveExpansion = &done
+		}
 		return nv, nil
 	case !errors.Is(err, documents.ErrNotFound):
 		return nv, err
@@ -506,8 +514,8 @@ func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID
 		return idempotency.Result{}, err
 	}
 	events := []port.Event{deletedEvent(src, deleted)}
-	// An unencrypted target is announced by the encryption job (§7.2.19).
-	if target.Encrypted() {
+	// An unencrypted target is announced by the encryption job (§7.2.19), and an archive is never announced.
+	if target.Encrypted() && target.ArchiveExpansion == nil {
 		events = append(events, port.Event{
 			Type: documents.EventDocumentVersionReceived, TenantID: tgt.TenantID, OrderingKey: tgt.ID, Subject: tgt.ID.String(),
 			Payload: documents.ReceivedEvent(target, tgt.Restricted),
