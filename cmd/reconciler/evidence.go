@@ -30,9 +30,7 @@ func evidenceBatchOf(cfg *config.Config) int {
 }
 
 func openEvidencePool(ctx context.Context, cfg *config.Config, log port.Logger) (*pgevidence.Integrity, *postgres.Transactor, func(), error) {
-	pool, err := postgres.Open(ctx, postgres.PoolSpec{
-		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
-	}, cfg.Database, log)
+	pool, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return nil, nil, nil, err
 	}

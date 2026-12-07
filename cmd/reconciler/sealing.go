@@ -37,9 +37,7 @@ const (
 
 // sealingLoopPool opens the loop-role pool of the sealing jobs, with the tenant set per item.
 func sealingLoopPool(ctx context.Context, cfg *config.Config, log port.Logger) (*pgcommon.Pool, error) {
-	return postgres.Open(ctx, postgres.PoolSpec{
-		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
-	}, cfg.Database, log)
+	return postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 }
 
 func sealingBatch(cfg *config.Config, def int) int {

@@ -33,9 +33,7 @@ const (
 
 // authoringAlignment aligns the Deliverables whose instance's live step is earlier than their state (§7.3.26 item 7).
 func authoringAlignment(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
-	pool, err := postgres.Open(ctx, postgres.PoolSpec{
-		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
-	}, cfg.Database, log)
+	pool, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return 0, err
 	}
@@ -58,9 +56,7 @@ func authoringAlignment(ctx context.Context, cfg *config.Config, m port.Metrics,
 // authoringRuns repeats unanswered run starts, reads quiet runs, releases ready outlines automatically and cancels
 // the runs of closed Tenders and abandoned Deliverables (§7.3.26 items 3 to 6).
 func authoringRuns(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
-	pool, err := postgres.Open(ctx, postgres.PoolSpec{
-		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
-	}, cfg.Database, log)
+	pool, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return 0, err
 	}
@@ -92,9 +88,7 @@ func authoringRuns(ctx context.Context, cfg *config.Config, m port.Metrics, log 
 // decisionStep repeats the participation task completions whose answer committed but whose completion was not
 // confirmed (§7.3.29 step 13) and the step completions of sealed decisions (§7.4.9 step 8).
 func decisionStep(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
-	pool, err := postgres.Open(ctx, postgres.PoolSpec{
-		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
-	}, cfg.Database, log)
+	pool, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return 0, err
 	}
@@ -138,9 +132,7 @@ func projectionRebuild(ctx context.Context, cfg *config.Config, _ port.Metrics, 
 // projection re-creates the content version and review outcome rows their entries name, or with repair false only
 // compares them, and logs what it found (§7.3.26 items 1, 2 and 9).
 func projection(ctx context.Context, cfg *config.Config, log port.Logger, job string, since *time.Time, repair bool) (int, error) {
-	pool, err := postgres.Open(ctx, postgres.PoolSpec{
-		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
-	}, cfg.Database, log)
+	pool, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return 0, err
 	}

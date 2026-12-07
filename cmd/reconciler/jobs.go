@@ -33,9 +33,7 @@ const (
 )
 
 func documentPurge(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
-	pool, err := postgres.Open(ctx, postgres.PoolSpec{
-		Name: "purge", URLFile: cfg.Database.PurgeURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RolePurge,
-	}, cfg.Database, log)
+	pool, err := postgres.Open(ctx, purgeSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return 0, err
 	}
@@ -55,9 +53,7 @@ func documentPurge(ctx context.Context, cfg *config.Config, m port.Metrics, log 
 }
 
 func archiveExpansion(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
-	pool, err := postgres.Open(ctx, postgres.PoolSpec{
-		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
-	}, cfg.Database, log)
+	pool, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return 0, err
 	}
@@ -98,9 +94,7 @@ const pruneBatch = 10000
 // pruning removes expired idempotency keys, old integrity checks, expired generation citations, published
 // outbox rows and old inbox claims under the retention purge role (§15.2).
 func pruning(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
-	pool, err := postgres.Open(ctx, postgres.PoolSpec{
-		Name: "purge", URLFile: cfg.Database.PurgeURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RolePurge,
-	}, cfg.Database, log)
+	pool, err := postgres.Open(ctx, purgeSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return 0, err
 	}

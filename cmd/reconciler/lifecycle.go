@@ -26,9 +26,7 @@ import (
 // deadline publishes the date warnings due before the next pass (§7.1.33). Handovers, Packages and securities
 // belong to release phase 2.
 func deadline(ctx context.Context, cfg *config.Config, _ port.Metrics, log port.Logger) (int, error) {
-	pool, err := postgres.Open(ctx, postgres.PoolSpec{
-		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
-	}, cfg.Database, log)
+	pool, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return 0, err
 	}
@@ -45,9 +43,7 @@ func deadline(ctx context.Context, cfg *config.Config, _ port.Metrics, log port.
 
 // deadlineDaily proposes the lapses and the Won reviews that fell due in the last 49 hours (§7.1.32).
 func deadlineDaily(ctx context.Context, cfg *config.Config, _ port.Metrics, log port.Logger) (int, error) {
-	pool, err := postgres.Open(ctx, postgres.PoolSpec{
-		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
-	}, cfg.Database, log)
+	pool, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return 0, err
 	}
@@ -61,9 +57,7 @@ func deadlineDaily(ctx context.Context, cfg *config.Config, _ port.Metrics, log 
 // retentionPurge removes the Tenders whose record retention has ended, with their objects, under the retention purge
 // role (§19.2). It deletes in the replica buckets as well when they are configured.
 func retentionPurge(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
-	pool, err := postgres.Open(ctx, postgres.PoolSpec{
-		Name: "purge", URLFile: cfg.Database.PurgeURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RolePurge,
-	}, cfg.Database, log)
+	pool, err := postgres.Open(ctx, purgeSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return 0, err
 	}
@@ -100,9 +94,7 @@ func restoreReconciliation(ctx context.Context, cfg *config.Config, m port.Metri
 	if err != nil {
 		return 0, fmt.Errorf("%s: %w", restorePointVar, err)
 	}
-	pool, err := postgres.Open(ctx, postgres.PoolSpec{
-		Name: "loop", URLFile: cfg.Database.LoopURLFile, MaxConns: cfg.Database.MaxConns, Role: postgres.RoleLoop, TenantScoped: true,
-	}, cfg.Database, log)
+	pool, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return 0, err
 	}
