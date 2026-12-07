@@ -507,6 +507,21 @@ func (mr *MockStoreMockRecorder) DeliverableByID(ctx, tenantID, deliverableID an
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeliverableByID", reflect.TypeOf((*MockStore)(nil).DeliverableByID), ctx, tenantID, deliverableID)
 }
 
+// DocumentVersionOfTender mocks base method.
+func (m *MockStore) DocumentVersionOfTender(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DocumentVersionOfTender", ctx, tenantID, tenderID, versionID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DocumentVersionOfTender indicates an expected call of DocumentVersionOfTender.
+func (mr *MockStoreMockRecorder) DocumentVersionOfTender(ctx, tenantID, tenderID, versionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DocumentVersionOfTender", reflect.TypeOf((*MockStore)(nil).DocumentVersionOfTender), ctx, tenantID, tenderID, versionID)
+}
+
 // Draft mocks base method.
 func (m *MockStore) Draft(ctx context.Context, tenantID, sectionID uuid.UUID) (authoring.Draft, error) {
 	m.ctrl.T.Helper()
@@ -1342,6 +1357,21 @@ func (m *MockStore) SetUploadRecord(ctx context.Context, tenantID uuid.UUID, key
 func (mr *MockStoreMockRecorder) SetUploadRecord(ctx, tenantID, key, protected any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetUploadRecord", reflect.TypeOf((*MockStore)(nil).SetUploadRecord), ctx, tenantID, key, protected)
+}
+
+// StageOfTender mocks base method.
+func (m *MockStore) StageOfTender(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StageOfTender", ctx, tenantID, tenderID, stageID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// StageOfTender indicates an expected call of StageOfTender.
+func (mr *MockStoreMockRecorder) StageOfTender(ctx, tenantID, tenderID, stageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StageOfTender", reflect.TypeOf((*MockStore)(nil).StageOfTender), ctx, tenantID, tenderID, stageID)
 }
 
 // StageWorkflow mocks base method.

@@ -51,6 +51,10 @@ func TestClarificationQuestionIssueResponseAndFollowUp(t *testing.T) {
 		Roles: []string{identity.RoleTenderAdmin}}
 	_, err = e.svc.CreateClarification(e.ctx, stranger, &write.Key{Value: "x3", Fingerprint: "x3"}, e.tender,
 		svcauth.NewClarification{Question: "Q?", DepartmentID: &elsewhere})
+	assert.Equal(t, "ROLE_INSUFFICIENT", codeName(t, err), "a caller who holds a level in no working department raises no question (§7.3.21 step 1)")
+	member := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{engDept: identity.LevelPreparator, elsewhere: identity.LevelPreparator}}
+	_, err = e.svc.CreateClarification(e.ctx, member, &write.Key{Value: "x3b", Fingerprint: "x3b"}, e.tender,
+		svcauth.NewClarification{Question: "Q?", DepartmentID: &elsewhere})
 	assert.Equal(t, "DEPARTMENT_NOT_WORKING", codeName(t, err), "the raising department works on the Tender (§7.3.21 step 1)")
 	_, err = e.svc.CreateClarification(e.ctx, e.preparator, &write.Key{Value: "x4", Fingerprint: "x4"}, e.tender,
 		svcauth.NewClarification{Question: "Q?", DepartmentID: &engDept, VendorID: &elsewhere})
@@ -1495,7 +1499,6 @@ func TestIssueClarificationRoute_ClosedTender_Returns409(t *testing.T) {
 		caller func(e *authHTTP) identity.Identity
 	}{
 		{"a Tender Admin", func(e *authHTTP) identity.Identity { return e.id }},
-		{"a caller without the Tender/BD role", func(e *authHTTP) identity.Identity { return e.preparator }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2958,6 +2961,180 @@ func TestClarificationRoutes_HighestRoundIsTheMaximum_DefaultRoundIsRefusedNamin
 	followed.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
 	assert.Contains(t, string(followed.Body), `"field":"round"`)
 	assert.Equal(t, before, authoringFollowUpStateOf(t, e, item["id"].(string)), "a refused follow-up moves nothing and inserts nothing")
+}
+
+// authoringClosedStranger is a Tenant Admin, who has standing on any Tender, holds a level in no working department and
+// is neither a Tender/BD user nor a Tender Admin.
+func authoringClosedStranger(e *authHTTP) identity.Identity {
+	return identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Roles: []string{identity.RoleTenantAdmin}}
+}
+
+// authoringLinkRows are the Stage and document version ids a Register request may name, with those it may not.
+type authoringLinkRows struct {
+	stage, version uuid.UUID
+	foreign        map[string]uuid.UUID
+}
+
+func authoringLinkSetup(t *testing.T, e *authHTTP) authoringLinkRows {
+	t.Helper()
+	tenant := e.id.TenantID
+	sibling := uuid.New()
+	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), sibling, tenant))
+	otherTenant, otherTender := acceptedTender(t)
+	return authoringLinkRows{
+		stage: insertStage(t, tenant, e.tender, "bid_preparation", false), version: insertDocumentVersion(t, tenant, e.tender),
+		foreign: map[string]uuid.UUID{
+			"a Stage of another Tender":            insertStage(t, tenant, sibling, "bid_preparation", false),
+			"a Stage of another tenant":            insertStage(t, otherTenant, otherTender, "bid_preparation", false),
+			"a document version of another Tender": insertDocumentVersion(t, tenant, sibling),
+			"a document version of another tenant": insertDocumentVersion(t, otherTenant, otherTender),
+			"an unknown id":                        uuid.New(),
+		},
+	}
+}
+
+func authoringLinkItems(t *testing.T, e *authHTTP) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM clarification_item WHERE tender_id = $1`, e.tender).Scan(&n))
+	return n
+}
+
+func TestCreateClarificationRoute_StageAndSourceVersion_MustBelongToTheTender(t *testing.T) {
+	e := newAuthHTTP(t)
+	rows := authoringLinkSetup(t, e)
+	cases := []struct {
+		name    string
+		field   string
+		counter bool
+		id      uuid.UUID
+		ok      bool
+	}{
+		{"the Tender's own Stage", "stage_id", false, rows.stage, true},
+		{"the Tender's own document version", "source_document_version_id", true, rows.version, true},
+		{"a Stage of another Tender", "stage_id", false, rows.foreign["a Stage of another Tender"], false},
+		{"a Stage of another tenant", "stage_id", false, rows.foreign["a Stage of another tenant"], false},
+		{"an unknown Stage", "stage_id", false, rows.foreign["an unknown id"], false},
+		{"a document version of another Tender", "source_document_version_id", true, rows.foreign["a document version of another Tender"], false},
+		{"a document version of another tenant", "source_document_version_id", true, rows.foreign["a document version of another tenant"], false},
+		{"an unknown document version", "source_document_version_id", true, rows.foreign["an unknown id"], false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := map[string]any{"kind": "company_question", "question": "Q?", "raised_by_department_id": engDept, tc.field: tc.id}
+			caller := e.preparator
+			if tc.counter {
+				body = map[string]any{"kind": "counterparty_item", "question": "Bulletin.", tc.field: tc.id}
+				caller = e.id
+			}
+			before := authoringLinkItems(t, e)
+
+			resp := e.api.keyed(caller, http.MethodPost, e.path("clarifications"), body)
+
+			if tc.ok {
+				resp.ok(t, http.StatusCreated)
+				assert.Equal(t, before+1, authoringLinkItems(t, e))
+				return
+			}
+			resp.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+			assert.Contains(t, string(resp.Body), `"field":"`+tc.field+`"`)
+			assert.Equal(t, before, authoringLinkItems(t, e), "nothing is stored")
+		})
+	}
+}
+
+func TestPatchClarificationRoute_Stage_MustBelongToTheTender(t *testing.T) {
+	e := newAuthHTTP(t)
+	rows := authoringLinkSetup(t, e)
+	cases := []struct {
+		name string
+		id   uuid.UUID
+		ok   bool
+	}{
+		{"the Tender's own Stage", rows.stage, true},
+		{"a Stage of another Tender", rows.foreign["a Stage of another Tender"], false},
+		{"a Stage of another tenant", rows.foreign["a Stage of another tenant"], false},
+		{"an unknown Stage", rows.foreign["an unknown id"], false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			item := authoringItemReadRaise(t, e, nil)
+
+			resp := e.api.do(e.preparator, http.MethodPatch, e.path("clarifications", item["id"].(string)),
+				map[string]any{"record_version": item["record_version"], "stage_id": tc.id})
+
+			if tc.ok {
+				assert.Equal(t, tc.id.String(), resp.ok(t, http.StatusOK).JSON(t)["stage_id"])
+				return
+			}
+			resp.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+			assert.Contains(t, string(resp.Body), `"field":"stage_id"`)
+			after := e.api.do(e.preparator, http.MethodGet, e.path("clarifications", item["id"].(string)), nil).ok(t, http.StatusOK).JSON(t)
+			assert.Nil(t, after["stage_id"])
+			assert.Equal(t, item["record_version"], after["record_version"])
+		})
+	}
+}
+
+func TestClarificationRoutes_ClosedTender_CallerWithoutTheRoleIsRefusedForItsRoleNotForTheClosedTender(t *testing.T) {
+	e := newAuthHTTP(t)
+	stranger := authoringClosedStranger(e)
+	drafted := authoringItemReadRaise(t, e, nil)
+	issued := authoringItemReadRaise(t, e, nil)
+	record := insertSubmission(t, e.id.TenantID, e.tender, "clarification", harnessClock)
+	issued = e.api.keyed(e.id, http.MethodPost, e.path("clarifications", issued["id"].(string), "issue"),
+		map[string]any{"submission_id": record, "record_version": issued["record_version"]}).ok(t, http.StatusOK).JSON(t)
+	responded := authoringFollowUpResponded(t, e, nil)
+	closeTender(t, e.tender)
+	writes := tenderWrites(t, e.tender)
+	wrote := writes()
+	item := func(m map[string]any, parts ...string) string {
+		return e.path(append([]string{"clarifications", m["id"].(string)}, parts...)...)
+	}
+	cases := []struct {
+		name   string
+		caller identity.Identity
+		method string
+		path   string
+		body   any
+	}{
+		{"a counterparty item recorded by a preparator", e.preparator, http.MethodPost, e.path("clarifications"),
+			map[string]any{"kind": "counterparty_item", "question": "Bulletin 2."}},
+		{"a company question raised by a caller in no working department", stranger, http.MethodPost, e.path("clarifications"),
+			map[string]any{"kind": "company_question", "question": "Q?", "raised_by_department_id": engDept}},
+		{"a Drafted item edited by a caller outside its department", stranger, http.MethodPatch, item(drafted),
+			map[string]any{"record_version": drafted["record_version"], "question": "Edited?"}},
+		{"an Issued item assessed by a preparator", e.preparator, http.MethodPatch, item(issued),
+			map[string]any{"record_version": issued["record_version"], "impact": "price"}},
+		{"a Drafted item discarded by a caller outside its department", stranger, http.MethodDelete,
+			item(drafted) + "?record_version=" + fmt.Sprint(drafted["record_version"]), nil},
+		{"a Drafted item issued by a preparator", e.preparator, http.MethodPost, item(drafted, "issue"),
+			map[string]any{"submission_id": record, "record_version": drafted["record_version"]}},
+		{"a response recorded by a preparator", e.preparator, http.MethodPost, item(issued, "response"),
+			map[string]any{"response": "R", "record_version": issued["record_version"]}},
+		{"an acceptance by a preparator", e.preparator, http.MethodPost, item(responded, "acceptance"),
+			map[string]any{"record_version": responded["record_version"]}},
+		{"a follow-up by a preparator", e.preparator, http.MethodPost, item(responded, "follow-up"), authoringFollowUpBody(responded, nil)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e.api.do(tc.caller, tc.method, tc.path, tc.body, "Idempotency-Key", uuid.NewString()).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+
+			assert.Equal(t, wrote, writes(), "a refused write leaves no entry and no event")
+		})
+	}
+}
+
+func TestDiscardClarificationRoute_ClosedTenderAndConfidentialItemOfAnOutsider_Returns404(t *testing.T) {
+	e := newAuthHTTP(t)
+	id, version := authoringDiscardDraft(t, e, map[string]any{"confidential": true})
+	outsider, api := authoringDiscardOutsider(t, e)
+	closeTender(t, e.tender)
+
+	api.do(outsider, http.MethodDelete, authoringDiscardPath(e.tender.String(), id, version), nil).refused(t, http.StatusNotFound, "CLARIFICATION_NOT_FOUND")
+
+	rows, _ := authoringDiscardRow(t, id)
+	assert.Equal(t, 1, rows)
 }
 
 func TestFollowUpClarificationRoute_ClosedTender_Returns409(t *testing.T) {

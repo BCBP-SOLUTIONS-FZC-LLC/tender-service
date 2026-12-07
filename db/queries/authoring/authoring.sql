@@ -609,6 +609,12 @@ SELECT EXISTS (SELECT 1 FROM vendor_copy WHERE tenant_id = sqlc.arg(tenant_id) A
 -- name: PackageOfTender :one
 SELECT EXISTS (SELECT 1 FROM package WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(package_id))::boolean AS present;
 
+-- name: StageOfTender :one
+SELECT EXISTS (SELECT 1 FROM stage WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(stage_id))::boolean AS present;
+
+-- name: DocumentVersionOfTender :one
+SELECT EXISTS (SELECT 1 FROM document_version WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(version_id))::boolean AS present;
+
 -- name: ListUnresolvedClarificationItems :many
 -- Obligations still open at submission, leaving out items of an abandoned procurement Package.
 SELECT c.id, c.round, c.state, c.package_id, c.vendor_id, c.from_counterparty

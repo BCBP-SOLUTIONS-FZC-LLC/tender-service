@@ -1046,6 +1046,23 @@ func (q *Queries) DeleteSectionDraft(ctx context.Context, arg DeleteSectionDraft
 	return result.RowsAffected(), nil
 }
 
+const documentVersionOfTender = `-- name: DocumentVersionOfTender :one
+SELECT EXISTS (SELECT 1 FROM document_version WHERE tenant_id = $1 AND tender_id = $2 AND id = $3)::boolean AS present
+`
+
+type DocumentVersionOfTenderParams struct {
+	TenantID  uuid.UUID   `db:"tenant_id"`
+	TenderID  pgtype.UUID `db:"tender_id"`
+	VersionID uuid.UUID   `db:"version_id"`
+}
+
+func (q *Queries) DocumentVersionOfTender(ctx context.Context, arg DocumentVersionOfTenderParams) (bool, error) {
+	row := q.db.QueryRow(ctx, documentVersionOfTender, arg.TenantID, arg.TenderID, arg.VersionID)
+	var present bool
+	err := row.Scan(&present)
+	return present, err
+}
+
 const editDraftedClarificationItem = `-- name: EditDraftedClarificationItem :one
 UPDATE clarification_item
 SET package_id = $1, vendor_id = $2, stage_id = $3,
@@ -5596,6 +5613,23 @@ type SetUploadRecordParams struct {
 func (q *Queries) SetUploadRecord(ctx context.Context, arg SetUploadRecordParams) error {
 	_, err := q.db.Exec(ctx, setUploadRecord, arg.Protected, arg.TenantID, arg.IdempotencyKey)
 	return err
+}
+
+const stageOfTender = `-- name: StageOfTender :one
+SELECT EXISTS (SELECT 1 FROM stage WHERE tenant_id = $1 AND tender_id = $2 AND id = $3)::boolean AS present
+`
+
+type StageOfTenderParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+	StageID  uuid.UUID `db:"stage_id"`
+}
+
+func (q *Queries) StageOfTender(ctx context.Context, arg StageOfTenderParams) (bool, error) {
+	row := q.db.QueryRow(ctx, stageOfTender, arg.TenantID, arg.TenderID, arg.StageID)
+	var present bool
+	err := row.Scan(&present)
+	return present, err
 }
 
 const startDeliverableRound = `-- name: StartDeliverableRound :one

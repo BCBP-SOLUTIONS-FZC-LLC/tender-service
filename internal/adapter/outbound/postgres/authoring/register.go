@@ -249,6 +249,26 @@ func (s *Store) PackageOfTender(ctx context.Context, tenantID, tenderID, package
 	return ok, err
 }
 
+func (s *Store) StageOfTender(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (bool, error) {
+	var ok bool
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		ok, e = q.StageOfTender(ctx, sqlcgen.StageOfTenderParams{TenantID: tenantID, TenderID: tenderID, StageID: stageID})
+		return e
+	})
+	return ok, err
+}
+
+func (s *Store) DocumentVersionOfTender(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (bool, error) {
+	var ok bool
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		ok, e = q.DocumentVersionOfTender(ctx, sqlcgen.DocumentVersionOfTenderParams{TenantID: tenantID, TenderID: pg.UUID(&tenderID), VersionID: versionID})
+		return e
+	})
+	return ok, err
+}
+
 func (s *Store) oneItem(ctx context.Context, fn func(*sqlcgen.Queries) (sqlcgen.ClarificationItem, error)) (authoring.Clarification, error) {
 	var row sqlcgen.ClarificationItem
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
