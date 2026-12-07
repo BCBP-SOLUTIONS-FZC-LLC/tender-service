@@ -114,6 +114,111 @@ func TestCreateTenderRoute(t *testing.T) {
 	assert.Contains(t, body, "live_stages")
 }
 
+func TestCreateTenderRoute_NegativeEstimatedValue_IsStoredAndAnswers201(t *testing.T) {
+	a := newTenderAPI(t)
+	tenant := uuid.MustParse(adminHeaders["x-tenant-id"])
+	var stored lifecycle.NewTender
+	var created lifecycle.Tender
+	a.keys.EXPECT().Lookup(gomock.Any(), tenant, "k1").Return(nil, nil)
+	a.keys.EXPECT().Claim(gomock.Any(), tenant, "k1", gomock.Any(), nil).Return(nil, nil)
+	a.store.EXPECT().Insert(gomock.Any(), gomock.Any(), tenant, gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, id, tn uuid.UUID, in lifecycle.NewTender, at time.Time) (lifecycle.Tender, error) {
+			stored = in
+			created = lifecycle.Tender{ID: id, TenantID: tn, Title: in.Title, State: lifecycle.StateReceived, ReceivedAt: at,
+				EstimatedValue: in.EstimatedValue, EstimatedValueCurrency: in.EstimatedValueCurrency}
+			return created, nil
+		})
+	a.log.EXPECT().CreateTenderChain(gomock.Any(), tenant, gomock.Any()).Return(nil)
+	a.log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{Seq: 1}, nil)
+	a.out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(nil)
+	a.keys.EXPECT().Complete(gomock.Any(), tenant, "k1", gomock.Any()).Return(nil)
+	a.store.EXPECT().Get(gomock.Any(), tenant, gomock.Any()).DoAndReturn(
+		func(context.Context, uuid.UUID, uuid.UUID) (lifecycle.Tender, error) { return created, nil })
+
+	w := a.do(http.MethodPost, "/api/v1/tenders", `{"title":"Bridge works","estimated_value":"-5.00","estimated_value_currency":"USD"}`,
+		map[string]string{"Idempotency-Key": "k1"})
+
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	require.NotNil(t, stored.EstimatedValue)
+	assert.Equal(t, "-5.00", *stored.EstimatedValue)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	assert.Equal(t, "-5.00", body["estimated_value"])
+}
+
+func TestBidCostRoute_TenantAdminWithoutTheTenderAdminRole_Answers403(t *testing.T) {
+	a := newTenderAPI(t)
+
+	w := a.do(http.MethodPut, "/api/v1/tenders/"+uuid.NewString()+"/bid-cost", `{"record_version":1,"amount":"10.00","currency":"USD"}`,
+		map[string]string{"x-tenant-roles": "tenant_admin"})
+
+	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Equal(t, "ROLE_INSUFFICIENT", errorCode(w))
+}
+
+func TestEditTenderRoute_BDOwnerOfAnyUUID_IsStoredWithoutAMembershipRead(t *testing.T) {
+	a := newTenderAPI(t)
+	tenant, tid, owner := uuid.MustParse(adminHeaders["x-tenant-id"]), uuid.New(), uuid.New()
+	open := lifecycle.Tender{ID: tid, TenantID: tenant, State: lifecycle.StateAssessing, Title: "New", RecordVersion: 2}
+	a.store.EXPECT().Get(gomock.Any(), tenant, tid).Return(open, nil)
+	a.store.EXPECT().GetForUpdate(gomock.Any(), tenant, tid).Return(open, nil)
+	var patched lifecycle.Patch
+	a.store.EXPECT().UpdateMetadata(gomock.Any(), tenant, tid, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _, _ uuid.UUID, p lifecycle.Patch) (lifecycle.Tender, error) {
+			patched = p
+			updated := open
+			updated.BDOwnerUserID = p.BDOwnerUserID.Value
+			return updated, nil
+		})
+	a.log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{Seq: 5}, nil)
+	a.out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(nil)
+
+	w := a.do(http.MethodPatch, "/api/v1/tenders/"+tid.String(), `{"record_version":1,"bd_owner_user_id":"`+owner.String()+`"}`, nil)
+
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.True(t, patched.BDOwnerUserID.Set)
+	assert.Equal(t, owner, *patched.BDOwnerUserID.Value)
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	assert.Equal(t, owner.String(), body["bd_owner_user_id"])
+}
+
+func TestTenderWriteRoutes_RequestShapeIsJudgedBeforeTheRole(t *testing.T) {
+	member := map[string]string{"x-tenant-roles": "tenant_member"}
+	withKey := func(extra map[string]string) map[string]string {
+		out := map[string]string{"Idempotency-Key": "k1"}
+		for k, v := range member {
+			out[k] = v
+		}
+		for k, v := range extra {
+			out[k] = v
+		}
+		return out
+	}
+	path := "/api/v1/tenders/" + uuid.NewString()
+	cases := []struct {
+		name, method, path, body string
+		headers                  map[string]string
+		status                   int
+		code                     string
+	}{
+		{name: "an acceptance with no key", method: http.MethodPost, path: path + "/acceptance", body: `{}`, headers: member, status: 400, code: "IDEMPOTENCY_KEY_REQUIRED"},
+		{name: "an acceptance with an empty note", method: http.MethodPost, path: path + "/acceptance", body: `{"note":""}`, headers: withKey(nil), status: 400, code: "VALIDATION_FAILED"},
+		{name: "an acceptance of another media type", method: http.MethodPost, path: path + "/acceptance", body: `{}`, headers: withKey(map[string]string{"Content-Type": "text/plain"}), status: 415, code: "UNSUPPORTED_MEDIA_TYPE"},
+		{name: "a classification with a regime over 100 characters", method: http.MethodPut, path: path + "/classification", body: `{"regime":"` + strings.Repeat("r", 101) + `"}`, headers: member, status: 400, code: "VALIDATION_FAILED"},
+		{name: "a bid cost with no version", method: http.MethodPut, path: path + "/bid-cost", body: `{}`, headers: member, status: 400, code: "VALIDATION_FAILED"},
+		{name: "an edit with an unknown field", method: http.MethodPatch, path: path, body: `{"record_version":1,"colour":"red"}`, headers: member, status: 400, code: "VALIDATION_FAILED"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newTenderAPI(t).do(tc.method, tc.path, tc.body, tc.headers)
+
+			assert.Equal(t, tc.status, w.Code, w.Body.String())
+			assert.Equal(t, tc.code, errorCode(w))
+		})
+	}
+}
+
 func TestTenderRouteRefusals(t *testing.T) {
 	tests := []struct {
 		name, method, path, body string
