@@ -2918,6 +2918,31 @@ func TestFollowUpClarificationRoute_CounterpartyItem_Returns409(t *testing.T) {
 	}
 }
 
+func TestFollowUpClarificationRoute_ConfidentialOmitted_FollowsTheEarlierItem(t *testing.T) {
+	cases := []struct {
+		name     string
+		earlier  bool
+		extra    map[string]any
+		wantFlag bool
+	}{
+		{"a confidential item with the flag omitted", true, nil, true},
+		{"a confidential item with the flag false", true, map[string]any{"confidential": false}, false},
+		{"an item that is not confidential with the flag omitted", false, nil, false},
+		{"an item that is not confidential with the flag true", false, map[string]any{"confidential": true}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAuthHTTP(t)
+			item := authoringFollowUpResponded(t, e, map[string]any{"confidential": tc.earlier})
+
+			got := e.api.keyed(e.id, http.MethodPost, e.path("clarifications", item["id"].(string), "follow-up"), authoringFollowUpBody(item, tc.extra)).
+				ok(t, http.StatusCreated).JSON(t)
+
+			assert.Equal(t, tc.wantFlag, got["follow_up"].(map[string]any)["confidential"])
+		})
+	}
+}
+
 func TestFollowUpClarificationRoute_ClosedTender_Returns409(t *testing.T) {
 	e := newAuthHTTP(t)
 	item := authoringFollowUpResponded(t, e, nil)

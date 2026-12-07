@@ -374,7 +374,7 @@ func (h *registerHandlers) followUp(c *gin.Context) {
 	var req struct {
 		Question      *string    `json:"question"`
 		DepartmentID  *uuid.UUID `json:"raised_by_department_id"`
-		Confidential  bool       `json:"confidential"`
+		Confidential  *bool      `json:"confidential"`
 		RecordVersion *int64     `json:"record_version"`
 	}
 	if err := web.DecodeJSON(body, &req); err != nil {

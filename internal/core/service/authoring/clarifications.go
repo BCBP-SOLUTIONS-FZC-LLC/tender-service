@@ -625,7 +625,7 @@ func (a *Authoring) AcceptClarification(ctx context.Context, id identity.Identit
 type FollowUp struct {
 	Question      string
 	DepartmentID  uuid.UUID
-	Confidential  bool
+	Confidential  *bool
 	RecordVersion int64
 }
 
@@ -655,7 +655,10 @@ func (a *Authoring) FollowUpClarification(ctx context.Context, id identity.Ident
 	next := authoring.Clarification{
 		ID: a.newID(), TenantID: id.TenantID, TenderID: tenderID, StageID: cur.StageID, PackageID: cur.PackageID, VendorID: cur.VendorID,
 		RaisedByDepartmentID: &in.DepartmentID, Round: round, ParentItemID: &cur.ID, State: authoring.ClarificationDrafted,
-		Confidential: in.Confidential,
+		Confidential: cur.Confidential,
+	}
+	if in.Confidential != nil {
+		next.Confidential = *in.Confidential
 	}
 	if next.Protected, err = a.sealClarification(ctx, id.TenantID, next.ID, authoring.ClarificationText{Question: in.Question}); err != nil {
 		return ClarificationView{}, ClarificationView{}, err

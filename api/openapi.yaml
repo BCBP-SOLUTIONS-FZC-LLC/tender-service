@@ -3843,7 +3843,7 @@ components:
           $ref: '#/components/schemas/Uuid'
         confidential:
           type: boolean
-          description: Confidential to the company.
+          description: Confidential to the company. Omitted, it takes the earlier item's value.
         record_version:
           type: integer
           format: int64
