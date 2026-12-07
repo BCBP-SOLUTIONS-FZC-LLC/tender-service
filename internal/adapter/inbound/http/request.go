@@ -91,7 +91,8 @@ func jsonField(err error) string {
 }
 
 // parseFailureField names the field whose value a UUID or timestamp parser refused. encoding/json reports such a
-// failure without a field, so each field is decoded again on its own, in declaration order.
+// failure without a field, so each field is decoded again on its own, in declaration order. The fields of an embedded
+// struct belong to the body itself.
 func parseFailureField(body []byte, dst any) string {
 	t := reflect.TypeOf(dst)
 	if t == nil || t.Kind() != reflect.Pointer || t.Elem().Kind() != reflect.Struct {
@@ -108,6 +109,14 @@ func failingField(body []byte, t reflect.Type) string {
 	for i := range t.NumField() {
 		f := t.Field(i)
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if f.Anonymous && name == "" {
+			if inner := nestedStruct(f.Type); inner != nil {
+				if embedded := failingField(body, inner); embedded != "" {
+					return embedded
+				}
+			}
+			continue
+		}
 		value, present := raw[name]
 		if !f.IsExported() || name == "" || name == "-" || !present {
 			continue
