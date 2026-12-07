@@ -131,7 +131,8 @@ func (c *Client) Run(ctx context.Context, tenantID uuid.UUID, generationID strin
 }
 
 // ApproveOutline approves the outline version the caller saw (§7.3.18 step 3). A stale version answers
-// OUTLINE_VERSION_STALE and a gate that is not open OUTLINE_NOT_READY.
+// OUTLINE_VERSION_STALE and a gate that is not open OUTLINE_NOT_READY. Any other 409 is mapped as §16.10 states
+// or answers 500 and is counted.
 func (c *Client) ApproveOutline(ctx context.Context, tenantID uuid.UUID, who portauth.Caller, generationID string, version int, key string) error {
 	err := c.peer.Do(ctx, peer.Call{
 		Method: http.MethodPost, Path: "/api/v1/generations/" + url.PathEscape(generationID) + "/outline/approve", Tenant: tenantID,
@@ -139,10 +140,15 @@ func (c *Client) ApproveOutline(ctx context.Context, tenantID uuid.UUID, who por
 	})
 	var se *peer.StatusError
 	if errors.As(err, &se) && se.Status == http.StatusConflict {
-		if se.Code == "WORKFLOW_STATE_CONFLICT" {
+		switch se.Code {
+		case "WORKFLOW_STATE_CONFLICT":
 			return errcode.Wrap(errcode.OutlineVersionStale, "", err)
+		case "GATE_NOT_OPEN":
+			return errcode.Wrap(errcode.OutlineNotReady, "", err)
+		case "TENDER_CLOSED", "IDEMPOTENCY_KEY_CONFLICT":
+		default:
+			return c.peer.Unmapped(se)
 		}
-		return errcode.Wrap(errcode.OutlineNotReady, "", err)
 	}
 	return c.generationError(err, errcode.LlmUnavailable)
 }
