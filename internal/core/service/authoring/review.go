@@ -109,20 +109,28 @@ func (a *Authoring) unapplied(ctx context.Context, id identity.Identity, op stri
 	return errcode.Wrap(errcode.InternalError, "", cause)
 }
 
-// renderSource reads the Sections' current versions in position order for the artifact (§7.4.10 step 4).
-func (a *Authoring) renderSource(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable) (portauth.RenderSource, error) {
-	src := portauth.RenderSource{Title: d.Title}
+// allSections reads every Section of the Deliverable in position order, page by page.
+func (a *Authoring) allSections(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable) ([]authoring.Section, error) {
 	var sections []authoring.Section
 	for after := 0; ; {
 		page, err := a.d.Reads.Sections(ctx, tenantID, d.ID, after, sectionReadLimit)
 		if err != nil {
-			return src, err
+			return nil, err
 		}
 		sections = append(sections, page...)
 		if len(page) < sectionReadLimit {
-			break
+			return sections, nil
 		}
 		after = page[len(page)-1].Position
+	}
+}
+
+// renderSource reads the Sections' current versions in position order for the artifact (§7.4.10 step 4).
+func (a *Authoring) renderSource(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable) (portauth.RenderSource, error) {
+	src := portauth.RenderSource{Title: d.Title}
+	sections, err := a.allSections(ctx, tenantID, d)
+	if err != nil {
+		return src, err
 	}
 	var ids []uuid.UUID
 	for _, s := range sections {
