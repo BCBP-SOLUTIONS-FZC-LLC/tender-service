@@ -93,7 +93,8 @@ func (a *Authoring) StartRun(ctx context.Context, id identity.Identity, key *wri
 			return RunView{}, false, err
 		}
 	}
-	if err := a.startable(ctx, id, t, d); err != nil {
+	runID := uuid.NewSHA1(id.TenantID, []byte("automation-run:"+key.Value))
+	if err := a.startable(ctx, id, t, d, runID); err != nil {
 		return RunView{}, false, err
 	}
 	principal, err := a.d.Principals.Principal(ctx, id.TenantID)
@@ -104,7 +105,7 @@ func (a *Authoring) StartRun(ctx context.Context, id identity.Identity, key *wri
 		return RunView{}, false, err
 	}
 	r := authoring.Run{
-		ID: uuid.NewSHA1(id.TenantID, []byte("automation-run:"+key.Value)), TenantID: id.TenantID, DeliverableID: d.ID, StartedBy: id.UserID,
+		ID: runID, TenantID: id.TenantID, DeliverableID: d.ID, StartedBy: id.UserID,
 		StarterRoles: id.Roles, StarterDepartments: id.Departments, Plan: id.Plan, FeatureFlags: id.FeatureFlags, Residency: id.ResidencyMode,
 		PrincipalID: principal.ID, Recipients: in.Recipients, AutoRelease: in.AutoRelease,
 	}
@@ -137,8 +138,9 @@ func (a *Authoring) StartRun(ctx context.Context, id identity.Identity, key *wri
 	return a.runAnswer(ctx, id, res)
 }
 
-// startable refuses a start in the order of §7.3.17 step 2.
-func (a *Authoring) startable(ctx context.Context, id identity.Identity, t lifecycle.Tender, d authoring.Deliverable) error {
+// startable refuses a start in the order of §7.3.17 step 2. The run the same key created is no live run, so a retry
+// reaches the key's lease check.
+func (a *Authoring) startable(ctx context.Context, id identity.Identity, t lifecycle.Tender, d authoring.Deliverable, ownRun uuid.UUID) error {
 	switch {
 	case d.Eligibility != authoring.Generatable || d.NativeFile:
 		return errcode.New(errcode.DeliverableNotGeneratable, "")
@@ -153,8 +155,10 @@ func (a *Authoring) startable(ctx context.Context, id identity.Identity, t lifec
 	if err := open(t); err != nil {
 		return err
 	}
-	if _, err := a.d.Store.LiveRun(ctx, id.TenantID, d.ID); err == nil {
-		return errcode.New(errcode.AutomationRunLive, "")
+	if live, err := a.d.Store.LiveRun(ctx, id.TenantID, d.ID); err == nil {
+		if live.ID != ownRun {
+			return errcode.New(errcode.AutomationRunLive, "")
+		}
 	} else if !errors.Is(err, authoring.ErrNotFound) {
 		return err
 	}
