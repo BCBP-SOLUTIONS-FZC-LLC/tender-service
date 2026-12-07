@@ -11588,6 +11588,7 @@ paths:
         - STEP_NOT_FOUND
         '409':
         - IDEMPOTENCY_KEY_IN_FLIGHT
+        - STEP_OWNED_BY_DELIVERABLE
         - TENDER_CLOSED
         - TENDER_ON_HOLD
         - WORKFLOW_STEP_CONFLICT

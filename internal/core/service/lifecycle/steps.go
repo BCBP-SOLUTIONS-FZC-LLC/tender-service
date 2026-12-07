@@ -33,6 +33,7 @@ type Steps struct {
 	engine   portlc.WorkflowEngine
 	actions  portlc.StepActions
 	owned    portauth.OwnedNodes
+	decided  portlc.DecisionSteps
 	profiles port.ProfileSource
 	cache    port.Cache
 	lease    time.Duration
@@ -42,6 +43,12 @@ func NewSteps(t *Tenders, engine portlc.WorkflowEngine, actions portlc.StepActio
 	cache port.Cache, lease time.Duration,
 ) *Steps {
 	return &Steps{t: t, engine: engine, actions: actions, owned: owned, profiles: profiles, cache: cache, lease: lease}
+}
+
+// WithDecisionSteps names the source of the decisions that hold a step, which the routes refuse like a Deliverable's.
+func (s *Steps) WithDecisionSteps(d portlc.DecisionSteps) *Steps {
+	s.decided = d
+	return s
 }
 
 // List reads the open tasks of the Stage's instance with the caller's identity, uncached.
@@ -88,6 +95,15 @@ func (s *Steps) target(ctx context.Context, id identity.Identity, tenderID, stag
 			return st, task, err
 		}
 		if owned {
+			return st, task, errcode.New(errcode.StepOwnedByDeliverable, "")
+		}
+	}
+	if s.decided != nil {
+		decided, err := s.decided.StepDecided(ctx, id.TenantID, tenderID, stageID, task.NodeKey)
+		if err != nil {
+			return st, task, err
+		}
+		if decided {
 			return st, task, errcode.New(errcode.StepOwnedByDeliverable, "")
 		}
 	}

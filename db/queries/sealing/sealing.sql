@@ -131,6 +131,14 @@ SET state = 'cancelled', cancelled_at = sqlc.arg(cancelled_at), cancel_reason = 
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND state = 'awaiting_approval'
 RETURNING id, kind;
 
+-- name: StageStepHasDecision :one
+-- A decision that is not cancelled holds the step of its Stage, which the generic step routes refuse (§7.1.24 step 3).
+SELECT EXISTS (
+  SELECT 1 FROM decision_record
+  WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND stage_id = sqlc.arg(stage_id)
+    AND step_key = sqlc.arg(step_key) AND state <> 'cancelled'
+) AS decided;
+
 -- name: SetDecisionStepCompleted :one
 UPDATE decision_record
 SET step_completed_at = sqlc.arg(step_completed_at)

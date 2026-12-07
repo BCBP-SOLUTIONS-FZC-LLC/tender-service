@@ -254,6 +254,7 @@ type stepFlowAPI struct {
 	keys                              *stepFlowKeys
 	actions                           *lifecyclemocks.MockStepActions
 	task                              portlc.Task
+	decided                           bool
 	tenant, tender, stage, step, inst uuid.UUID
 	user                              uuid.UUID
 }
@@ -283,7 +284,10 @@ func newStepFlowAPI(t *testing.T) *stepFlowAPI {
 	profiles.EXPECT().Latest(gomock.Any(), a.tenant).Return(profile.Profile{}, nil).AnyTimes()
 	tenders := svclc.NewTenders(svclc.NewAccess(depts, mocks.NewMockGrants(ctrl), store), store, mocks.NewMockEvidenceLog(ctrl),
 		mocks.NewMockOutbox(ctrl), write.NewRunner(tx, a.keys), mocks.NewMockEncrypter(ctrl))
-	steps := svclc.NewSteps(tenders, lifecyclemocks.NewMockWorkflowEngine(ctrl), a.actions, owned, profiles, cache, 0)
+	decisions := lifecyclemocks.NewMockDecisionSteps(ctrl)
+	decisions.EXPECT().StepDecided(gomock.Any(), a.tenant, a.tender, a.stage, "Ops/Check").DoAndReturn(
+		func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, string) (bool, error) { return a.decided, nil }).AnyTimes()
+	steps := svclc.NewSteps(tenders, lifecyclemocks.NewMockWorkflowEngine(ctrl), a.actions, owned, profiles, cache, 0).WithDecisionSteps(decisions)
 	r, err := web.NewRouter(web.Config{
 		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
 		AppEnv: "dev", DeployedPhase: 1, DB: web.PingFunc(func(context.Context) error { return nil }),
@@ -436,4 +440,24 @@ func TestStepCompletionRoute_TakeoverOfACompletionThatTookEffect_AnswersWithoutA
 
 	assert.Equal(t, true, out["completed"])
 	require.Len(t, a.keys.completed, 1, "the takeover completes the key row")
+}
+
+func TestStepRoutes_StepOfADecision_Answers409StepOwnedByDeliverable(t *testing.T) {
+	next := uuid.New()
+	actions := map[string]string{
+		"completion":        `{"outcome":"done","record_version":4}`,
+		"assignee-override": `{"new_user_id":"` + next.String() + `","record_version":4}`,
+	}
+	for action, body := range actions {
+		t.Run(action, func(t *testing.T) {
+			a := newStepFlowAPI(t)
+			a.decided = true
+			a.task.Assignments = []portlc.Assignment{{UserID: a.user, Active: true}}
+
+			w := a.post(action, "k1", "tender_admin", body)
+
+			require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+			assert.Equal(t, "STEP_OWNED_BY_DELIVERABLE", errorCode(w))
+		})
+	}
 }
