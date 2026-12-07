@@ -399,3 +399,24 @@ func TestStageRetryRefusedStartOfAnEndedStageKeepsItsState(t *testing.T) {
 	f.store.EXPECT().RecordApplied(gomock.Any(), f.stage.TenantID, f.stage.ID, lifecycle.PostureCancelled).Return(nil)
 	f.run(t)
 }
+
+func TestStageRetryReportsABacklogForAFullBatch(t *testing.T) {
+	f := newRetryFixture(t)
+	f.job.cfg.Batch = 1
+	f.logger.EXPECT().Error(gomock.Any(), gomock.Any()).AnyTimes()
+	raised := 0
+	ctx := port.WithBacklog(context.Background(), func() { raised++ })
+	ref := portlc.StageRef{TenantID: f.stage.TenantID, StageID: f.stage.ID}
+	f.store.EXPECT().EngineStage(gomock.Any(), f.stage.TenantID, f.stage.ID).Return(lifecycle.EngineStage{}, assert.AnError).AnyTimes()
+
+	f.store.EXPECT().ClaimEngineCalls(gomock.Any(), 1, 2*time.Minute).Return([]portlc.StageRef{ref}, nil)
+	n, err := f.job.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, 1, raised, "a claim that returned its whole batch may leave due Stages")
+
+	f.store.EXPECT().ClaimEngineCalls(gomock.Any(), 1, 2*time.Minute).Return(nil, nil)
+	_, err = f.job.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, raised, "a short claim leaves none")
+}

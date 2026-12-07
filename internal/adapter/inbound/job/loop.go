@@ -76,17 +76,20 @@ func (l *Loop) once(ctx context.Context) {
 	pctx, cancel := context.WithTimeout(ctx, l.budget)
 	defer cancel()
 	pctx = port.WithTick(pctx, l.tick)
+	var more atomic.Bool
+	pctx = port.WithBacklog(pctx, func() { more.Store(true) })
 	start := time.Now()
 	n, err := l.pass(pctx)
 	now := time.Now()
 	l.last.Store(now.UnixNano())
-	outcome, backlog := port.JobSuccess, pctx.Err() != nil && ctx.Err() == nil
+	budgetEnded := pctx.Err() != nil && ctx.Err() == nil
+	outcome, backlog := port.JobSuccess, budgetEnded || more.Load()
 	if err != nil {
 		outcome = port.JobError
 	}
 	l.metrics.JobRun(l.name, port.JobRun{
 		Outcome: outcome, Items: map[string]int{"done": n}, Duration: now.Sub(start),
-		Succeeded: err == nil && !backlog, At: now, Backlog: backlog,
+		Succeeded: err == nil && !budgetEnded, At: now, Backlog: backlog,
 	})
 	if err != nil && ctx.Err() == nil {
 		l.log.Error("loop pass failed", map[string]any{"job": l.name, "error": err.Error()})

@@ -65,6 +65,7 @@ func (e *Encryption) RunOnce(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	port.FullBatch(ctx, len(refs), e.cfg.Batch)
 	for _, ref := range refs {
 		if err := e.process(ctx, ref); err != nil {
 			e.log.Error("document encryption failed", map[string]any{

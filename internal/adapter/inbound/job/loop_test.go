@@ -71,6 +71,24 @@ func TestLoopRecordsEachPass(t *testing.T) {
 	assert.False(t, m.seen[2].Succeeded)
 }
 
+func TestLoopReportsABacklogWhenAPassStopsAtItsBatch(t *testing.T) {
+	log := mocks.NewMockLogger(gomock.NewController(t))
+	log.EXPECT().Debug(gomock.Any(), gomock.Any()).AnyTimes()
+	m := &runs{}
+	l := NewLoop("stage_retry", func(ctx context.Context) (int, error) {
+		port.FullBatch(ctx, 50, 50)
+		return 50, nil
+	}, time.Hour, time.Hour, log).WithMetrics(m)
+	l.once(context.Background())
+	l.pass = func(context.Context) (int, error) { return 3, nil }
+	l.once(context.Background())
+
+	require.Len(t, m.seen, 2)
+	assert.True(t, m.seen[0].Backlog, "a full batch may leave due items")
+	assert.True(t, m.seen[0].Succeeded, "every claimed item finished, so the pass counts as a success")
+	assert.False(t, m.seen[1].Backlog, "the signal belongs to one pass")
+}
+
 func TestHeldLoopClaimsNothingButKeepsTicking(t *testing.T) {
 	log := mocks.NewMockLogger(gomock.NewController(t))
 	log.EXPECT().Debug(gomock.Any(), gomock.Any()).AnyTimes()

@@ -144,6 +144,7 @@ func (x *Extractions) RunOnce(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	port.FullBatch(ctx, len(claims), x.cfg.Batch)
 	for _, c := range claims {
 		if err := x.process(ctx, c); err != nil {
 			x.log.Error("extraction call failed", map[string]any{
