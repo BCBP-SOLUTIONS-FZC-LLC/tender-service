@@ -50,6 +50,9 @@ type RestrictionResult struct {
 	Tender              Detail
 	Grants              []GrantOutcome
 	HoldersWithoutGrant []uuid.UUID
+	// OpenStepHoldersComplete is false when the engine read was partial; holders of a Stage whose read failed get no
+	// TenderGrantRequired from the call.
+	OpenStepHoldersComplete bool
 }
 
 // Restriction reads and applies the restriction of a Tender (§7.1.27).
@@ -97,7 +100,7 @@ func (r *Restriction) Restrict(ctx context.Context, id identity.Identity, key *w
 	if err != nil {
 		return RestrictionResult{}, false, err
 	}
-	steps, _, err := r.openSteps(ctx, id, t)
+	steps, complete, err := r.openSteps(ctx, id, t)
 	if err != nil {
 		return RestrictionResult{}, false, err
 	}
@@ -128,7 +131,7 @@ func (r *Restriction) Restrict(ctx context.Context, id identity.Identity, key *w
 	if err != nil {
 		return RestrictionResult{}, false, err
 	}
-	res := RestrictionResult{Grants: []GrantOutcome{}}
+	res := RestrictionResult{Grants: []GrantOutcome{}, OpenStepHoldersComplete: complete}
 	if applied {
 		res.Grants = r.mintAll(ctx, id, key, tenderID, retained)
 		setSecurityEpoch(ctx, r.grants.cache, r.grants.now(), id.TenantID, tenderID)

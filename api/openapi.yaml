@@ -7133,7 +7133,7 @@ components:
           items:
             $ref: '#/components/schemas/GrantInput'
           maxItems: 100
-          description: The holders who keep access, each given a grant, at most 100; absent or null for none.
+          description: The holders who keep access, each given a grant, at most 100, a user at most once; absent or null for none.
       description: Request body of `PUT /api/v1/tenders/{tender_id}/restriction`; an absent or null body retains no grants.
     RestrictionResult:
       type: object
@@ -7152,10 +7152,15 @@ components:
             format: uuid
             example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: Ids of the open-step holders left without a grant.
+        open_step_holders_complete:
+          type: boolean
+          description: False when the engine read was partial; holders of a Stage whose read failed receive no
+            `TenderGrantRequired` from this call.
       required:
       - tender
       - grants
       - holders_without_grant
+      - open_step_holders_complete
       description: Response of `PUT /api/v1/tenders/{tender_id}/restriction`.
     RestrictionState:
       type: object

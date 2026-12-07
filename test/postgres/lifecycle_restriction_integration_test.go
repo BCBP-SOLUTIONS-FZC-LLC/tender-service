@@ -681,6 +681,32 @@ func TestRestrictionRouteGoesOnWhenTheEngineAnswersForSomeStages(t *testing.T) {
 		"one holder of the one step read is announced")
 }
 
+func TestRestrictionRouteReportsWhetherTheOpenStepReadWasComplete(t *testing.T) {
+	cases := []struct {
+		name string
+		opts lifecycleRestrictOpts
+		want bool
+	}{
+		{name: "every Stage answered", opts: lifecycleRestrictOpts{stages: 2}, want: true},
+		{name: "one Stage did not answer", opts: lifecycleRestrictOpts{stages: 2, engineFails: 1}, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLifecycleRestrictFixture(t, tc.opts)
+			got := f.put(lifecycleRetained(lifecycleRetain(f.kept, "edit"))).ok(t, http.StatusOK)
+			assert.Equal(t, tc.want, got.JSON(t)["open_step_holders_complete"])
+		})
+	}
+}
+
+func TestRestrictionRouteRefusesARepeatedRetainedUser(t *testing.T) {
+	f := newLifecycleRestrictFixture(t, lifecycleRestrictOpts{})
+	f.put(lifecycleRetained(lifecycleRetain(f.kept, "edit"), lifecycleRetain(f.kept, "view"))).
+		refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	assert.Zero(t, lifecycleCount(t, `SELECT count(*) FROM tender WHERE id = $1 AND restricted`, f.tender), "nothing is written")
+	assert.Zero(t, f.acl.size(), "and nothing is minted")
+}
+
 func TestRestrictionRouteReportsEachGrantThatCannotBeMinted(t *testing.T) {
 	cases := []struct {
 		name string
