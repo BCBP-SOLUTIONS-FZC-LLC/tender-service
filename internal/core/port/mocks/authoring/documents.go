@@ -15,6 +15,7 @@ import (
 
 	authoring "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	identity "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	profile "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -122,15 +123,30 @@ func (m *MockRequiredDocuments) EXPECT() *MockRequiredDocumentsMockRecorder {
 }
 
 // CheckRequiredDocuments mocks base method.
-func (m *MockRequiredDocuments) CheckRequiredDocuments(ctx context.Context, id identity.Identity, tenderID uuid.UUID) error {
+func (m *MockRequiredDocuments) CheckRequiredDocuments(ctx context.Context, id identity.Identity, tenderID uuid.UUID, in profile.RequiredDocumentsInput) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "CheckRequiredDocuments", ctx, id, tenderID)
+	ret := m.ctrl.Call(m, "CheckRequiredDocuments", ctx, id, tenderID, in)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // CheckRequiredDocuments indicates an expected call of CheckRequiredDocuments.
-func (mr *MockRequiredDocumentsMockRecorder) CheckRequiredDocuments(ctx, id, tenderID any) *gomock.Call {
+func (mr *MockRequiredDocumentsMockRecorder) CheckRequiredDocuments(ctx, id, tenderID, in any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckRequiredDocuments", reflect.TypeOf((*MockRequiredDocuments)(nil).CheckRequiredDocuments), ctx, id, tenderID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckRequiredDocuments", reflect.TypeOf((*MockRequiredDocuments)(nil).CheckRequiredDocuments), ctx, id, tenderID, in)
+}
+
+// PrepareRequiredDocuments mocks base method.
+func (m *MockRequiredDocuments) PrepareRequiredDocuments(ctx context.Context, tenantID uuid.UUID, regime *string) (profile.RequiredDocumentsInput, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PrepareRequiredDocuments", ctx, tenantID, regime)
+	ret0, _ := ret[0].(profile.RequiredDocumentsInput)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PrepareRequiredDocuments indicates an expected call of PrepareRequiredDocuments.
+func (mr *MockRequiredDocumentsMockRecorder) PrepareRequiredDocuments(ctx, tenantID, regime any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PrepareRequiredDocuments", reflect.TypeOf((*MockRequiredDocuments)(nil).PrepareRequiredDocuments), ctx, tenantID, regime)
 }

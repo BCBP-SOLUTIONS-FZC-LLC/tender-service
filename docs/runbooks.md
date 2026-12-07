@@ -14,14 +14,14 @@ Each section below names what its procedure covers.
 | [`document-recording`](#document-recording) | `TenderDocumentRecordingFastBurn`, `TenderDocumentRecordingSlowBurn` |
 | [`deadline-job`](#deadline-job) | `TenderDeadlineWarningLagFastBurn`, `TenderDeadlineWarningLagSlowBurn`, `TenderDeadlineJobStale` |
 | [`chain-break-triage`](#chain-break-triage) | `TenderEvidenceChainBroken`, `TenderChainAppendRefused`, `TenderEvidenceVerificationStale` |
-| [`artifact-durability`](#artifact-durability) | `TenderArtifactDurabilityMismatch` |
+| [`artifact-durability`](#artifact-durability) | `TenderArtifactDurabilityMismatch`, `TenderEvidenceIntegrityFailed` |
 | [`cross-tenant-violation`](#cross-tenant-violation) | `TenderCrossTenantViolation` |
 | [`key-store-restore-and-custody`](#key-store-restore-and-custody) | `TenderKeyStoreUnavailable`, `TenderErasureKeyMissing`, `TenderErasureKeyFoundAfterDestruction` |
 | [`signing-failure`](#signing-failure) | `TenderApprovalOrphanSealedObjects` |
 | [`pod-restarting`](#pod-restarting) | `TenderPodRestarting` |
 | [`job-stale`](#job-stale) | `TenderJobStale`, `TenderCronJobRunFailed`, `TenderLoopStalled`, `TenderJobNeverSucceeded`, `TenderShardStale` |
 | [`loop-lagging`](#loop-lagging) | `TenderLoopLagging` |
-| [`terminal-failure-replay`](#terminal-failure-replay) | `TenderTerminalFailuresOpen` |
+| [`terminal-failure-replay`](#terminal-failure-replay) | `TenderTerminalFailuresOpen`, `TenderResponseResultLost` |
 | [`outbox-stuck`](#outbox-stuck) | `TenderEventPropagationFastBurn`, `TenderEventPropagationSlowBurn`, `TenderOutboxStuck` |
 | [`dlq-drain`](#dlq-drain) | `TenderDeadLetters`, `TenderInboundBacklog` |
 | [`peer-outage`](#peer-outage) | `TenderPeerDegraded` |
@@ -134,8 +134,9 @@ Anchor `artifact-durability`.
 | Alert | Severity |
 | :--- | :--- |
 | `TenderArtifactDurabilityMismatch` | page |
+| `TenderEvidenceIntegrityFailed` | page |
 
-Procedure covers: Restore a sealed object from its version or replica, re-run the reconciler.
+Procedure covers: Restore a sealed object from its version or replica, re-run the reconciler. A download that answers `502 EVIDENCE_INTEGRITY_FAILED` names the record in the error log line; `kind` and `reason` on the series say whether the object is missing or fails authentication or its recorded hash.
 
 ## Cross-tenant violation
 
@@ -224,8 +225,9 @@ Anchor `terminal-failure-replay`.
 | Alert | Severity |
 | :--- | :--- |
 | `TenderTerminalFailuresOpen` | ticket |
+| `TenderResponseResultLost` | ticket |
 
-Procedure covers: Read the record, fix the cause, replay or dismiss through LLD §7.1.30.
+Procedure covers: Read the record, fix the cause, replay or dismiss through LLD §7.1.30. `TenderResponseResultLost` marks a counterparty response whose outside answer result could not be stored: the error log line names the response, its `workflow_completion` stays unset and no terminal-failure record exists, so find the Stage task by hand and answer it.
 
 ## Stuck outbox
 

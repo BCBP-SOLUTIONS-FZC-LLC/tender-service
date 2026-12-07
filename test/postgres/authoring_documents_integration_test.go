@@ -41,7 +41,12 @@ func TestRequiredDocumentCheckFailsWholeOnAnyDependencyFailure(t *testing.T) {
 		Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(),
 	}))
 	check := func(int) error {
-		return tx.RunInTx(e.ctx, func(ctx context.Context) error { return svc.CheckRequiredDocuments(ctx, e.id, e.tender) })
+		regime := "public"
+		in, err := svc.PrepareRequiredDocuments(e.ctx, e.id.TenantID, &regime)
+		if err != nil {
+			return err
+		}
+		return tx.RunInTx(e.ctx, func(ctx context.Context) error { return svc.CheckRequiredDocuments(ctx, e.id, e.tender, in) })
 	}
 
 	failed := sweepInSubtest(t, "raise", f, e.id.TenantID, check)

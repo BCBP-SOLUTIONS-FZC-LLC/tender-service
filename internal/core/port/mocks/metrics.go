@@ -185,6 +185,18 @@ func (mr *MockMetricsMockRecorder) EvidenceDefaultPartitionRows(rows any) *gomoc
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EvidenceDefaultPartitionRows", reflect.TypeOf((*MockMetrics)(nil).EvidenceDefaultPartitionRows), rows)
 }
 
+// EvidenceIntegrityFailure mocks base method.
+func (m *MockMetrics) EvidenceIntegrityFailure(kind, reason string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "EvidenceIntegrityFailure", kind, reason)
+}
+
+// EvidenceIntegrityFailure indicates an expected call of EvidenceIntegrityFailure.
+func (mr *MockMetricsMockRecorder) EvidenceIntegrityFailure(kind, reason any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EvidenceIntegrityFailure", reflect.TypeOf((*MockMetrics)(nil).EvidenceIntegrityFailure), kind, reason)
+}
+
 // ExtractionCall mocks base method.
 func (m *MockMetrics) ExtractionCall(result string) {
 	m.ctrl.T.Helper()
@@ -279,6 +291,18 @@ func (m *MockMetrics) PeerUnmapped(dependency, code string) {
 func (mr *MockMetricsMockRecorder) PeerUnmapped(dependency, code any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PeerUnmapped", reflect.TypeOf((*MockMetrics)(nil).PeerUnmapped), dependency, code)
+}
+
+// ResponseResultStoreFailure mocks base method.
+func (m *MockMetrics) ResponseResultStoreFailure() {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ResponseResultStoreFailure")
+}
+
+// ResponseResultStoreFailure indicates an expected call of ResponseResultStoreFailure.
+func (mr *MockMetricsMockRecorder) ResponseResultStoreFailure() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ResponseResultStoreFailure", reflect.TypeOf((*MockMetrics)(nil).ResponseResultStoreFailure))
 }
 
 // SecurityEvent mocks base method.

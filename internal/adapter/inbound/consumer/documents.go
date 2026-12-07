@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 )
 
@@ -27,6 +28,7 @@ type ingestEvent struct {
 type ingestPrepared struct {
 	allowExtraction bool
 	audience        []uuid.UUID
+	required        profile.RequiredDocumentsInput
 }
 
 func decodeIngest(ev Event) (ingestEvent, error) {
@@ -72,12 +74,21 @@ func IngestHandlers(s *svcdoc.IngestEvents) map[string][]Handler {
 		audience, err := s.Audience(ctx, ev.TenantID, in.DocumentVersionID)
 		return ingestPrepared{audience: audience}, err
 	}
-	proposed := apply(func(ctx context.Context, ev Event, in ingestEvent, _ any) error {
+	proposed := apply(func(ctx context.Context, ev Event, in ingestEvent, p any) error {
 		if in.DocumentRole == "" {
 			return ErrPoison
 		}
-		return s.Proposed(ctx, ev.TenantID, in.DocumentVersionID, in.DocumentRole, in.RoleConfidence)
+		pre, _ := p.(ingestPrepared)
+		return s.Proposed(ctx, ev.TenantID, in.DocumentVersionID, in.DocumentRole, in.RoleConfidence, pre.required)
 	})
+	proposed.Prepare = func(ctx context.Context, ev Event) (any, error) {
+		in, err := decodeIngest(ev)
+		if err != nil || in.DocumentRole == "" {
+			return nil, err
+		}
+		required, err := s.PrepareProposed(ctx, ev.TenantID, in.DocumentVersionID, in.DocumentRole)
+		return ingestPrepared{required: required}, err
+	}
 	proposed.After = func(ctx context.Context, ev Event, _ any) error {
 		in, err := decodeIngest(ev)
 		if err != nil {

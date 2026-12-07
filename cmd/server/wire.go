@@ -169,7 +169,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Crypto: crypto, Keys: crypto, Signatures: storage.Signatures(cfg, m), PDF: pdfSealer, Evidence: log, Outbox: postgres.NewOutbox(),
 		Writes: writes, Idempotency: keys, Limiter: ratelimit.New(counter).WithMetrics(m),
 		RenderLimit: ratelimit.Limit{PerUser: cfg.Limits.Render.PerUser, PerTenant: cfg.Limits.Render.PerTenant},
-		LockYears:   int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline, Metrics: m,
+		LockYears:   int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline, Metrics: m, Log: logger,
 	})
 	tenders.WithDecisions(decisions)
 	lifecycle.Failures.WithDecisionSteps(decisions).
@@ -179,7 +179,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	responses := svcseal.NewResponses(svcseal.ResponseDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Refs: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), Moves: tenders, Reader: client,
 		Engine: client, Profiles: profiles, Failures: svclc.NewRecorder(store, log, "counterparty_response"), Crypto: crypto, Evidence: log,
-		Outbox: postgres.NewOutbox(), Writes: writes, Log: logger,
+		Outbox: postgres.NewOutbox(), Writes: writes, Log: logger, Metrics: m,
 	})
 	risk := svcseal.NewRisk(svcseal.RiskDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Keys: docs.Keys, Tenders: svclc.NewGate(tenders), Profiles: profiles, Scorer: svcseal.BoundsScorer{},
@@ -189,6 +189,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Tx: tx, Store: sealStore, Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: authoring.Authoring, Authoring: authoring.Authoring,
 		Keys: docs.Keys, Cited: docStore, Addenda: docStore, Sealer: svcseal.NewSealer(crypto, stamps), KeyService: crypto, Sealed: sealed, Evidence: log,
 		Outbox: postgres.NewOutbox(), Writes: writes, LockYears: int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline,
+		Metrics: m, Log: logger,
 	})
 	docs.Keys.WithRisk(risk, logger)
 	compliance := svccomm.NewCompliance(svccomm.ComplianceDeps{

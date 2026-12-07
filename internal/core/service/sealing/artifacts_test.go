@@ -31,6 +31,63 @@ func TestPlainRendersAPDF(t *testing.T) {
 	assert.True(t, bytes.HasPrefix(pdf, []byte("%PDF-")), "the built-in plain template renders PDF in process (§7.4.10 step 4)")
 }
 
+func TestPlainRefusesACharacterTheFontCannotShow(t *testing.T) {
+	cases := []struct {
+		name   string
+		src    portauth.RenderSource
+		detail []string
+	}{
+		{"Arabic text in a Section", portauth.RenderSource{Title: "Offer", Sections: []portauth.RenderSection{
+			{Title: "Scope", Text: "Bridge works."}, {Title: "Terms", Text: "Payment عقد within 30 days"}}}, []string{"Terms", "U+0639"}},
+		{"Arabic in a Section title", portauth.RenderSource{Title: "Offer", Sections: []portauth.RenderSection{{Title: "نطاق", Text: "Bridge works."}}}, []string{"U+0646"}},
+		{"Arabic in the Deliverable title", portauth.RenderSource{Title: "عرض", Sections: []portauth.RenderSection{{Title: "Scope", Text: "Bridge works."}}}, []string{"Deliverable title", "U+0639"}},
+		{"a character outside the basic plane", portauth.RenderSource{Title: "Offer", Sections: []portauth.RenderSection{{Title: "Scope", Text: "Done \U0001F600"}}}, []string{"Scope", "U+1F600"}},
+		{"a control character", portauth.RenderSource{Title: "Offer", Sections: []portauth.RenderSection{{Title: "Scope", Text: "line\x0bbreak"}}}, []string{"Scope", "U+000B"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pdf, err := svcseal.Plain(tc.src)
+
+			e, ok := errcode.As(err)
+			require.True(t, ok, "want a coded error, got %v", err)
+			assert.Equal(t, errcode.ArtifactCharacterUnsupported, e.Code)
+			for _, want := range tc.detail {
+				assert.Contains(t, e.Detail, want)
+			}
+			assert.Nil(t, pdf)
+		})
+	}
+}
+
+func TestPlainNamesTheFirstUnsupportedCharacterOnly(t *testing.T) {
+	_, err := svcseal.Plain(portauth.RenderSource{Title: "Offer", Sections: []portauth.RenderSection{{Title: "Scope", Text: "ok عقد then \U0001F600"}}})
+
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Contains(t, e.Detail, "U+0639")
+	assert.NotContains(t, e.Detail, "U+1F600")
+}
+
+func TestPlainShowsEveryLatinCodePageCharacter(t *testing.T) {
+	pdf, err := svcseal.Plain(portauth.RenderSource{Title: "Prix € ‘offre’", Sections: []portauth.RenderSection{
+		{Title: "Étendue", Text: "Façade — ñ ü ß “quoted” …\r\n\tindented"}}})
+	require.NoError(t, err)
+	assert.True(t, bytes.HasPrefix(pdf, []byte("%PDF-")))
+}
+
+func TestRenderOfTextTheFontCannotShowStoresNothing(t *testing.T) {
+	r := newArtifactRig(t) // no expectation on the store, the objects, the encrypter or the evidence log: calling any fails the test
+	src := portauth.RenderSource{Title: "Offer", Sections: []portauth.RenderSection{{Title: "Terms", Text: "عقد"}}, Versions: []uuid.UUID{uuid.New()}}
+
+	_, err := r.svc.Render(context.Background(), r.tenant, uuid.New(), src)
+
+	e, ok := errcode.As(err)
+	require.True(t, ok, "want a coded error, got %v", err)
+	assert.Equal(t, errcode.ArtifactCharacterUnsupported, e.Code, "the render refuses with its own code, not RENDER_UNAVAILABLE")
+	assert.Contains(t, e.Detail, "Terms")
+	assert.Contains(t, e.Detail, "U+0639")
+}
+
 type artifactRig struct {
 	svc     *svcseal.Artifacts
 	store   *sealingmocks.MockArtifactStore

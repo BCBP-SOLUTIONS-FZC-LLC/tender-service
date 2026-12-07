@@ -12,7 +12,6 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
@@ -62,6 +61,8 @@ type ArtifactDeps struct {
 	Lease       time.Duration
 	// Metrics records the approval's stage durations; nil records nothing.
 	Metrics port.Metrics
+	// Log records a sealed copy that a download finds missing or failing its integrity check; nil logs nothing.
+	Log port.Logger
 }
 
 // ArtifactService reads, renders and approves the artifacts of a Deliverable (§7.4.10 to §7.4.13).
@@ -152,12 +153,18 @@ func (s *ArtifactService) Content(ctx context.Context, id identity.Identity, ten
 	switch {
 	case a.SealedObjectKey != nil:
 		body, err := s.sealedBytes(ctx, a)
-		return Content{MediaType: pdfMediaType, Name: name, Body: io.NopCloser(bytes.NewReader(body))}, err
+		if err != nil {
+			return Content{}, err
+		}
+		return Content{MediaType: pdfMediaType, Name: name, Body: io.NopCloser(bytes.NewReader(body))}, nil
 	case a.RenderingTemplate == sealing.TemplateNativeFile:
 		return s.nativeContent(ctx, a)
 	}
 	plain, err := s.renderedBytes(ctx, a)
-	return Content{MediaType: pdfMediaType, Name: name, Body: io.NopCloser(bytes.NewReader(plain))}, err
+	if err != nil {
+		return Content{}, err
+	}
+	return Content{MediaType: pdfMediaType, Name: name, Body: io.NopCloser(bytes.NewReader(plain))}, nil
 }
 
 // renderedBytes reads and decrypts a rendered PDF, which is stored as one transit ciphertext (§7.4.10 step 5).
@@ -193,20 +200,16 @@ func (s *ArtifactService) readObject(ctx context.Context, key string) ([]byte, e
 func (s *ArtifactService) sealedBytes(ctx context.Context, a sealing.Artifact) ([]byte, error) {
 	body, meta, err := s.d.Sealed.GetSealed(ctx, *a.SealedObjectKey)
 	if errors.Is(err, port.ErrObjectMissing) {
-		return nil, errcode.New(errcode.ArtifactNotFound, "")
+		return nil, integrityFailure(s.d.Metrics, s.d.Log, integrityKindArtifact, integrityMissing, a.ID, err)
 	}
 	if err != nil {
-		return nil, err
+		return nil, objectStoreError(err)
 	}
-	key, err := s.d.Keys.UnwrapDataKey(ctx, a.TenantID, tableArtifact, a.ID, meta[metaWrappedKey])
-	if err != nil {
-		return nil, err
+	c := sealedCopy{kind: integrityKindArtifact, table: tableArtifact, tenantID: a.TenantID, rowID: a.ID, wrapped: meta[metaWrappedKey]}
+	if a.SealedHash != nil {
+		c.hash = *a.SealedHash
 	}
-	plain, err := io.ReadAll(envelope.NewDecryptReader(key, bytes.NewReader(body)))
-	if err != nil {
-		return nil, errcode.Wrap(errcode.EncryptionUnavailable, "", err)
-	}
-	return plain, nil
+	return openSealedCopy(ctx, s.d.Keys, s.d.Metrics, s.d.Log, c, body)
 }
 
 // nativeContent streams the file version a native-file artifact names, with the file's own media type.

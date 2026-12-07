@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
@@ -28,6 +29,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
@@ -325,6 +327,41 @@ func TestDeliverableApprovalSealsTheArtifactAndAdvancesTheWorkflow(t *testing.T)
 	assert.Equal(t, plain, sealedObject.body)
 	assert.Equal(t, e.signer().UserID.String(), sealedObject.meta["approver"])
 	assert.True(t, sealedObject.retain.Equal(markerSealedAt.AddDate(10, 0, 0)), "locked for ARTIFACT_LOCK_YEARS after the seal")
+}
+
+func TestSealedArtifactContent_CopyGoneOrTampered_AnswersEvidenceIntegrityFailedAndCounts(t *testing.T) {
+	tests := []struct {
+		name   string
+		reason string
+		damage func(o sealedObject, key string, e *approvalEnv)
+	}{
+		{"the sealed object is gone", "missing", func(_ sealedObject, key string, e *approvalEnv) { delete(e.sealed.objects, key) }},
+		{"the stored bytes fail authentication", "mismatch", func(o sealedObject, key string, e *approvalEnv) {
+			body := append([]byte(nil), o.body...)
+			body[0] ^= 1
+			e.sealed.objects[key] = sealedObject{body: body, meta: o.meta, retain: o.retain}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newApprovalEnv(t)
+			_, _, err := e.approve(e.signer(), "sealed")
+			require.NoError(t, err)
+			key := sealing.SealedKey(e.id.TenantID, e.artifact)
+			e.sealed.mu.Lock()
+			tt.damage(e.sealed.objects[key], key, e)
+			e.sealed.mu.Unlock()
+			metrics := mocks.NewMockMetrics(gomock.NewController(t))
+			metrics.EXPECT().EvidenceIntegrityFailure("artifact", tt.reason).Times(1)
+			e.deps.Metrics = metrics
+			svc := svcseal.NewArtifactService(e.deps)
+
+			got, err := svc.Content(e.ctx, e.id, e.tender, e.artifact)
+
+			assert.Equal(t, "EVIDENCE_INTEGRITY_FAILED", codeName(t, err))
+			assert.Nil(t, got.Body, "a refused download carries no bytes")
+		})
+	}
 }
 
 func TestApprovalOfAStepThatMovedLeavesTheArtifactUnattached(t *testing.T) {

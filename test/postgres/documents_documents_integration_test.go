@@ -595,7 +595,11 @@ func TestDocumentRecordingFailsWholeOnAnyDependencyFailure(t *testing.T) {
 
 type failingHooks struct{ err error }
 
-func (h failingHooks) CheckRequiredDocuments(context.Context, identity.Identity, uuid.UUID) error {
+func (h failingHooks) PrepareRequiredDocuments(context.Context, uuid.UUID, *string) (profile.RequiredDocumentsInput, error) {
+	return profile.RequiredDocumentsInput{}, h.err
+}
+
+func (h failingHooks) CheckRequiredDocuments(context.Context, identity.Identity, uuid.UUID, profile.RequiredDocumentsInput) error {
 	return h.err
 }
 

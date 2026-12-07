@@ -78,7 +78,10 @@ type noteAddenda struct{}
 func (noteAddenda) FlagLatest(context.Context, identity.Identity, lifecycle.Tender, string) error {
 	return nil
 }
-func (noteAddenda) CheckRequiredDocuments(context.Context, identity.Identity, uuid.UUID) error {
+func (noteAddenda) PrepareRequiredDocuments(context.Context, uuid.UUID, *string) (profile.RequiredDocumentsInput, error) {
+	return profile.RequiredDocumentsInput{}, nil
+}
+func (noteAddenda) CheckRequiredDocuments(context.Context, identity.Identity, uuid.UUID, profile.RequiredDocumentsInput) error {
 	return nil
 }
 

@@ -7,6 +7,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 )
 
 // SourceRecipients are the recipients of the citation notices of a removed version, by Deliverable id (§6.2.3.1). They
@@ -15,9 +16,10 @@ type SourceRecipients = map[uuid.UUID][]map[string]any
 
 // AuthoringHooks are the Authoring module's parts of a documents write: the required-document check (§7.2.20) and the
 // citation notice of a removed version (§7.2.5 step 6). The check and SourceRemoved run in the write's transaction;
-// RemovalNotice makes the peer calls and runs before it.
+// PrepareRequiredDocuments and RemovalNotice make the peer calls and run before it.
 type AuthoringHooks interface {
-	CheckRequiredDocuments(ctx context.Context, id identity.Identity, tenderID uuid.UUID) error
+	PrepareRequiredDocuments(ctx context.Context, tenantID uuid.UUID, regime *string) (profile.RequiredDocumentsInput, error)
+	CheckRequiredDocuments(ctx context.Context, id identity.Identity, tenderID uuid.UUID, in profile.RequiredDocumentsInput) error
 	RemovalNotice(ctx context.Context, id identity.Identity, tenderID uuid.UUID, restricted bool, versionID uuid.UUID) (SourceRecipients, error)
 	SourceRemoved(ctx context.Context, id identity.Identity, tenderID, versionID uuid.UUID, cause string, recipients SourceRecipients) error
 }

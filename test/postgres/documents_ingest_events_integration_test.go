@@ -27,6 +27,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
@@ -206,8 +207,10 @@ func TestRoleProposalRunsTheRequiredDocumentCheck(t *testing.T) {
 	tx := postgres.NewTransactor(tenantPool(t, postgres.RoleLoop))
 	propose := func(role string) {
 		t.Helper()
+		in, err := svc.PrepareProposed(context.Background(), e.id.TenantID, got[0].ID, role)
+		require.NoError(t, err)
 		require.NoError(t, tx.RunInTenantTx(context.Background(), e.id.TenantID, func(ctx context.Context) error {
-			return svc.Proposed(ctx, e.id.TenantID, got[0].ID, role, 0.8)
+			return svc.Proposed(ctx, e.id.TenantID, got[0].ID, role, 0.8, in)
 		}))
 	}
 	propose("drawings")
@@ -353,7 +356,7 @@ func TestRoleProposalKeepsTheStateTheMoveTableRefuses(t *testing.T) {
 	v := claimed(t, e, tid, "boq.xlsx", []byte("quantities"))
 
 	require.NoError(t, postgres.NewTransactor(pool).RunInTenantTx(context.Background(), e.id.TenantID, func(ctx context.Context) error {
-		return svc.Proposed(ctx, e.id.TenantID, v.ID, "drawings", 0.8)
+		return svc.Proposed(ctx, e.id.TenantID, v.ID, "drawings", 0.8, profile.RequiredDocumentsInput{})
 	}))
 
 	r := ingestOf(t, v.ID)
@@ -411,7 +414,9 @@ func TestIngestionEventsFailWholeOnAnyDependencyFailure(t *testing.T) {
 		assert.Contains(t, failed, call)
 	}
 	failed = failEveryDependency(t, f, e.id.TenantID, func(int) error {
-		return inTx(func(ctx context.Context) error { return svc.Proposed(ctx, e.id.TenantID, v.ID, "drawings", 0.8) })
+		return inTx(func(ctx context.Context) error {
+			return svc.Proposed(ctx, e.id.TenantID, v.ID, "drawings", 0.8, profile.RequiredDocumentsInput{})
+		})
 	})
 	for _, call := range []string{"Tenders.Lock", "Store.SetRoleByProposal", "Evidence.Append", "Outbox.Enqueue", "Hooks.CheckRequiredDocuments"} {
 		assert.Contains(t, failed, call)

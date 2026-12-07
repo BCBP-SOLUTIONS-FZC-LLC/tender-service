@@ -15,6 +15,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
@@ -75,14 +76,16 @@ const (
 
 // afterRemoval sends the citation notice of a removed version and re-runs the required-document check without it, in
 // the removing transaction (§7.2.5 step 6, §7.2.7 step 9).
-func (s *Versions) afterRemoval(ctx context.Context, id identity.Identity, tenderID, versionID uuid.UUID, cause string, notice portdoc.SourceRecipients) error {
+func (s *Versions) afterRemoval(ctx context.Context, id identity.Identity, tenderID, versionID uuid.UUID, cause string, notice portdoc.SourceRecipients,
+	required profile.RequiredDocumentsInput,
+) error {
 	if s.hooks == nil {
 		return nil
 	}
 	if err := s.hooks.SourceRemoved(ctx, id, tenderID, versionID, cause, notice); err != nil {
 		return err
 	}
-	return s.hooks.CheckRequiredDocuments(ctx, id, tenderID)
+	return s.hooks.CheckRequiredDocuments(ctx, id, tenderID, required)
 }
 
 // removalNotice reads the recipients of the citation notice with the peer calls it needs, before the removing
@@ -195,6 +198,10 @@ func (s *Versions) Delete(ctx context.Context, id identity.Identity, key *write.
 	if err != nil {
 		return documents.Version{}, false, err
 	}
+	required, err := prepareRequired(ctx, s.hooks, id.TenantID, tender.Regime)
+	if err != nil {
+		return documents.Version{}, false, err
+	}
 	res, replayed, err := s.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		t, v, err := s.lockVersion(ctx, id.TenantID, tenderID, documentID, versionID)
 		switch {
@@ -224,7 +231,7 @@ func (s *Versions) Delete(ctx context.Context, id identity.Identity, key *write.
 		if err := s.askExtraction(ctx, extract, t); err != nil {
 			return idempotency.Result{}, err
 		}
-		if err := s.afterRemoval(ctx, id, tenderID, versionID, removedDeleted, notice); err != nil {
+		if err := s.afterRemoval(ctx, id, tenderID, versionID, removedDeleted, notice, required); err != nil {
 			return idempotency.Result{}, err
 		}
 		return idempotency.Result{Status: 200, Type: resultDeleted, ID: versionID}, nil
@@ -242,7 +249,12 @@ func deletedEvent(t lifecycle.Tender, v documents.Version) port.Event {
 
 // Restore restores a version a person deleted, before its purge time (§7.2.6).
 func (s *Versions) Restore(ctx context.Context, id identity.Identity, key *write.Key, tenderID, documentID, versionID uuid.UUID) (documents.Version, bool, error) {
-	if _, err := s.authorize(ctx, id, tenderID); err != nil {
+	tender, err := s.authorize(ctx, id, tenderID)
+	if err != nil {
+		return documents.Version{}, false, err
+	}
+	required, err := prepareRequired(ctx, s.hooks, id.TenantID, tender.Regime)
+	if err != nil {
 		return documents.Version{}, false, err
 	}
 	res, replayed, err := s.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
@@ -281,7 +293,7 @@ func (s *Versions) Restore(ctx context.Context, id identity.Identity, key *write
 			return idempotency.Result{}, err
 		}
 		if s.hooks != nil {
-			if err := s.hooks.CheckRequiredDocuments(ctx, id, tenderID); err != nil {
+			if err := s.hooks.CheckRequiredDocuments(ctx, id, tenderID, required); err != nil {
 				return idempotency.Result{}, err
 			}
 		}
@@ -340,6 +352,7 @@ func (s *Versions) Move(ctx context.Context, id identity.Identity, key *write.Ke
 	extract := s.extractionAllowed(ctx, id.TenantID)
 	var draft documents.Version
 	var notice portdoc.SourceRecipients
+	var srcRequired, tgtRequired profile.RequiredDocumentsInput
 	var res idempotency.Result
 	var replayed bool
 	// A recording of the same bytes in the target that commits after the copy makes the effect lose the live original.
@@ -352,11 +365,17 @@ func (s *Versions) Move(ctx context.Context, id identity.Identity, key *write.Ke
 				if draft, err = s.copyToTarget(ctx, id.TenantID, tenderID, documentID, versionID, targetID, newID, newDocID); err != nil {
 					return err
 				}
-				notice, err = s.removalNotice(ctx, id, src, versionID)
+				if notice, err = s.removalNotice(ctx, id, src, versionID); err != nil {
+					return err
+				}
+				if srcRequired, err = prepareRequired(ctx, s.hooks, id.TenantID, src.Regime); err != nil {
+					return err
+				}
+				tgtRequired, err = prepareRequired(ctx, s.hooks, id.TenantID, tgt.Regime)
 				return err
 			},
 			Effect: func(ctx context.Context) (idempotency.Result, error) {
-				return s.applyMove(ctx, id, tenderID, documentID, versionID, targetID, draft, entryID, text, extract, notice)
+				return s.applyMove(ctx, id, tenderID, documentID, versionID, targetID, draft, entryID, text, extract, notice, srcRequired, tgtRequired)
 			},
 			Release: func(err error) bool { return errors.Is(err, documents.ErrOriginalExists) },
 		})
@@ -443,6 +462,7 @@ func (s *Versions) wrapForCopy(ctx context.Context, v documents.Version, newID u
 
 func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID, documentID, versionID, targetID uuid.UUID,
 	draft documents.Version, entryID uuid.UUID, text *evidence.Text, extract bool, notice portdoc.SourceRecipients,
+	srcRequired, tgtRequired profile.RequiredDocumentsInput,
 ) (idempotency.Result, error) {
 	ids := []uuid.UUID{tenderID, targetID}
 	slices.SortFunc(ids, func(a, b uuid.UUID) int { return slices.Compare(a[:], b[:]) })
@@ -503,11 +523,11 @@ func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID
 	if err := s.askExtraction(ctx, extract, src); err != nil {
 		return idempotency.Result{}, err
 	}
-	if err := s.afterRemoval(ctx, id, tenderID, versionID, removedMoved, notice); err != nil {
+	if err := s.afterRemoval(ctx, id, tenderID, versionID, removedMoved, notice, srcRequired); err != nil {
 		return idempotency.Result{}, err
 	}
 	if s.hooks != nil {
-		if err := s.hooks.CheckRequiredDocuments(ctx, id, targetID); err != nil {
+		if err := s.hooks.CheckRequiredDocuments(ctx, id, targetID, tgtRequired); err != nil {
 			return idempotency.Result{}, err
 		}
 	}

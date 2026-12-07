@@ -8,6 +8,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 )
@@ -16,33 +17,48 @@ var _ portauth.RequiredDocuments = (*Authoring)(nil)
 
 const gapPage = 500
 
+// PrepareRequiredDocuments reads the Domain Profile and seals one gap description for each role the Regime expects, before
+// the transaction that checks the Tender's documents opens (§7.2.20 step 2). A Tender with no Regime needs nothing.
+func (a *Authoring) PrepareRequiredDocuments(ctx context.Context, tenantID uuid.UUID, regime *string) (profile.RequiredDocumentsInput, error) {
+	if regime == nil {
+		return profile.RequiredDocumentsInput{}, nil
+	}
+	prof, err := a.d.Profiles.Latest(ctx, tenantID)
+	if err != nil {
+		return profile.RequiredDocumentsInput{}, err
+	}
+	gaps := map[string]profile.SealedGap{}
+	for _, role := range prof.ExpectedRoles(*regime) {
+		g, err := a.sealGap(ctx, tenantID, authoring.GapText{Description: "No document of role " + role + " has been received."})
+		if err != nil {
+			return profile.RequiredDocumentsInput{}, err
+		}
+		gaps[role] = profile.SealedGap{ID: g.id, Protected: g.protected}
+	}
+	return profile.RequiredDocumentsInput{Profile: prof, Gaps: gaps}, nil
+}
+
 // CheckRequiredDocuments raises a required-document gap for each role the Tender's Regime expects with no live version,
 // and closes as re-extracted an open one whose role now has a live version, inside the caller's transaction. A Tender
-// with no Regime is not checked (§7.2.20).
-func (a *Authoring) CheckRequiredDocuments(ctx context.Context, id identity.Identity, tenderID uuid.UUID) error {
+// with no Regime is not checked (§7.2.20). It makes no peer call: a role the input holds no sealed description for, because
+// the Regime changed after the input was prepared, raises no gap, since the change ran its own check.
+func (a *Authoring) CheckRequiredDocuments(ctx context.Context, id identity.Identity, tenderID uuid.UUID, in profile.RequiredDocumentsInput) error {
 	t, err := a.d.Tenders.Lock(ctx, id.TenantID, tenderID)
 	if err != nil || t.Regime == nil {
-		return err
-	}
-	prof, err := a.d.Profiles.Latest(ctx, id.TenantID)
-	if err != nil {
 		return err
 	}
 	live, err := a.d.Store.LiveDocumentRoles(ctx, id.TenantID, tenderID)
 	if err != nil {
 		return err
 	}
-	for _, role := range prof.ExpectedRoles(*t.Regime) {
-		if slices.Contains(live, role) {
+	for _, role := range in.Profile.ExpectedRoles(*t.Regime) {
+		g, sealed := in.Gaps[role]
+		if slices.Contains(live, role) || !sealed {
 			continue
-		}
-		g, err := a.sealGap(ctx, id.TenantID, authoring.GapText{Description: "No document of role " + role + " has been received."})
-		if err != nil {
-			return err
 		}
 		r := role
 		if err := a.raiseGap(ctx, id, tenderID, nil, authoring.NewGap{
-			ID: g.id, Source: authoring.GapRequiredDocument, SubjectKey: &r, Protected: g.protected,
+			ID: g.ID, Source: authoring.GapRequiredDocument, SubjectKey: &r, Protected: g.Protected,
 		}); err != nil {
 			return err
 		}

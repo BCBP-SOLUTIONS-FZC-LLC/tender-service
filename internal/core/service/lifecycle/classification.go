@@ -11,6 +11,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
@@ -45,7 +46,8 @@ func (s *Tenders) Classify(ctx context.Context, id identity.Identity, tenderID u
 	if err := s.access.RequireTenderBDOrAdmin(ctx, id); err != nil {
 		return lifecycle.Tender{}, err
 	}
-	if _, err := s.load(ctx, id, tenderID, access.LevelEdit, true); err != nil {
+	current, err := s.load(ctx, id, tenderID, access.LevelEdit, true)
+	if err != nil {
 		return lifecycle.Tender{}, err
 	}
 	if in.Regime == nil && in.Structure == nil {
@@ -65,15 +67,21 @@ func (s *Tenders) Classify(ctx context.Context, id identity.Identity, tenderID u
 			return lifecycle.Tender{}, err
 		}
 	}
+	var required profile.RequiredDocumentsInput
+	if s.required != nil && differs(current.Regime, in.Regime) {
+		if required, err = s.required.PrepareRequiredDocuments(ctx, id.TenantID, in.Regime); err != nil {
+			return lifecycle.Tender{}, err
+		}
+	}
 	var out lifecycle.Tender
 	_, _, err = s.writes.Local(ctx, id.TenantID, nil, func(ctx context.Context) (idempotency.Result, error) {
-		return idempotency.Result{}, s.classify(ctx, id, tenderID, in, entryID, text, &out)
+		return idempotency.Result{}, s.classify(ctx, id, tenderID, in, entryID, text, required, &out)
 	})
 	return out, err
 }
 
 func (s *Tenders) classify(ctx context.Context, id identity.Identity, tenderID uuid.UUID, in Classification, entryID uuid.UUID,
-	text *evidence.Text, out *lifecycle.Tender,
+	text *evidence.Text, required profile.RequiredDocumentsInput, out *lifecycle.Tender,
 ) error {
 	t, err := s.lock(ctx, id.TenantID, tenderID)
 	if err != nil {
@@ -122,7 +130,7 @@ func (s *Tenders) classify(ctx context.Context, id identity.Identity, tenderID u
 		}
 	}
 	if regimeChanged && s.required != nil {
-		return s.required.CheckRequiredDocuments(ctx, id, tenderID)
+		return s.required.CheckRequiredDocuments(ctx, id, tenderID, required)
 	}
 	return nil
 }

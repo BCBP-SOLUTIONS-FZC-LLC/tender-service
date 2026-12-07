@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/go-pdf/fpdf"
@@ -48,6 +49,9 @@ func (a *Artifacts) Render(ctx context.Context, tenantID, _ uuid.UUID, src porta
 			Versions: []uuid.UUID{src.File.ID}}, nil
 	}
 	pdf, err := Plain(src)
+	if _, coded := errcode.As(err); coded {
+		return portauth.Rendered{}, err
+	}
 	if err != nil {
 		return portauth.Rendered{}, errcode.Wrap(errcode.RenderUnavailable, "", err)
 	}
@@ -70,10 +74,15 @@ func (a *Artifacts) Render(ctx context.Context, tenantID, _ uuid.UUID, src porta
 	return portauth.Rendered{ID: id, ObjectKey: key, Hash: hex.EncodeToString(sum[:]), Template: sealing.TemplatePlain, Versions: src.Versions}, nil
 }
 
-// Plain renders the built-in plain template: the Deliverable's title, then each Section's title and text.
+// Plain renders the built-in plain template: the Deliverable's title, then each Section's title and text. The template's
+// font is the PDF core Helvetica over the Windows Latin code page; text with a character the font cannot show is refused
+// with ARTIFACT_CHARACTER_UNSUPPORTED naming the first one (§7.4.10 step 4).
 func Plain(src portauth.RenderSource) ([]byte, error) {
 	doc := fpdf.New("P", "mm", "A4", "")
 	tr := doc.UnicodeTranslatorFromDescriptor("")
+	if err := checkPlainCharacters(src, tr); err != nil {
+		return nil, err
+	}
 	doc.SetMargins(20, 20, 20)
 	doc.AddPage()
 	doc.SetFont("Helvetica", "B", 16)
@@ -90,6 +99,45 @@ func Plain(src portauth.RenderSource) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// checkPlainCharacters finds the first character of the laid-out text that the font cannot show. The translator keeps
+// every ASCII character and replaces an unmapped one with a full stop, so a character above the ASCII range is shown only
+// when the translator changes it. Of the ASCII range the font shows the printable characters, and the layout takes tab and
+// the line breaks.
+func checkPlainCharacters(src portauth.RenderSource, tr func(string) string) error {
+	shown := func(r rune) bool {
+		switch {
+		case r == '\t' || r == '\n' || r == '\r':
+			return true
+		case r < ' ' || r == 0x7f:
+			return false
+		case r < 0x80:
+			return true
+		}
+		return tr(string(r)) != "."
+	}
+	check := func(where, text string) error {
+		for _, r := range text {
+			if !shown(r) {
+				return errcode.New(errcode.ArtifactCharacterUnsupported, fmt.Sprintf("%s holds the character U+%04X, which the plain template's font cannot show.", where, r))
+			}
+		}
+		return nil
+	}
+	if err := check("The Deliverable title", src.Title); err != nil {
+		return err
+	}
+	for _, s := range src.Sections {
+		where := fmt.Sprintf("Section %q", s.Title)
+		if err := check(where, s.Title); err != nil {
+			return err
+		}
+		if err := check(where, s.Text); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *Artifacts) Record(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID, r portauth.Rendered, actor evidence.Actor, trace string) (uuid.UUID, error) {

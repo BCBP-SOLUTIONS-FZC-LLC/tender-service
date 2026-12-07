@@ -43,6 +43,12 @@ type Metrics interface {
 	DecryptFailure(reason string)
 	// CacheRequest counts one cache read of a family by result: hit, miss, stale or error (§11.1 rule 8).
 	CacheRequest(family, result string)
+	// EvidenceIntegrityFailure counts a sealed copy that a download found missing or failing its integrity check, by kind
+	// (submission or artifact) and reason (missing or mismatch).
+	EvidenceIntegrityFailure(kind, reason string)
+	// ResponseResultStoreFailure counts an outside answer result, or its terminal-failure record, that was not stored
+	// after the retry.
+	ResponseResultStoreFailure()
 }
 
 type JobRun struct {
@@ -70,22 +76,24 @@ type NopMetrics struct{}
 
 var _ Metrics = NopMetrics{}
 
-func (NopMetrics) StageEngineCall(string, string)    {}
-func (NopMetrics) TenderMoved(string)                {}
-func (NopMetrics) DocumentRecorded(time.Duration)    {}
-func (NopMetrics) ArchiveExpansion(string)           {}
-func (NopMetrics) IngestionRetry(string)             {}
-func (NopMetrics) ExtractionCall(string)             {}
-func (NopMetrics) ExtractionOutcome(string, int)     {}
-func (NopMetrics) StagingHashMismatch()              {}
-func (NopMetrics) EvidenceAppend(string)             {}
-func (NopMetrics) IdempotencyOutcome(string)         {}
-func (NopMetrics) InboundUnmatched(string)           {}
-func (NopMetrics) InboundUnknownType(string, string) {}
-func (NopMetrics) JobRun(string, JobRun)             {}
-func (NopMetrics) PeerUnmapped(string, string)       {}
-func (NopMetrics) DecryptFailure(string)             {}
-func (NopMetrics) CacheRequest(string, string)       {}
+func (NopMetrics) StageEngineCall(string, string)          {}
+func (NopMetrics) TenderMoved(string)                      {}
+func (NopMetrics) DocumentRecorded(time.Duration)          {}
+func (NopMetrics) ArchiveExpansion(string)                 {}
+func (NopMetrics) IngestionRetry(string)                   {}
+func (NopMetrics) ExtractionCall(string)                   {}
+func (NopMetrics) ExtractionOutcome(string, int)           {}
+func (NopMetrics) StagingHashMismatch()                    {}
+func (NopMetrics) EvidenceAppend(string)                   {}
+func (NopMetrics) IdempotencyOutcome(string)               {}
+func (NopMetrics) InboundUnmatched(string)                 {}
+func (NopMetrics) InboundUnknownType(string, string)       {}
+func (NopMetrics) JobRun(string, JobRun)                   {}
+func (NopMetrics) PeerUnmapped(string, string)             {}
+func (NopMetrics) DecryptFailure(string)                   {}
+func (NopMetrics) CacheRequest(string, string)             {}
+func (NopMetrics) EvidenceIntegrityFailure(string, string) {}
+func (NopMetrics) ResponseResultStoreFailure()             {}
 
 func (NopMetrics) ChainAppendRefused()                          {}
 func (NopMetrics) SecurityEvent(string)                         {}

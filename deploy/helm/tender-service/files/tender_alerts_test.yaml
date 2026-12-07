@@ -67,6 +67,51 @@ tests:
         runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#artifact-durability
 - interval: 1m
   input_series:
+  - series: tender_management_tender_service_evidence_integrity_failures_total{domain="tender_management", service="tender-service",
+      environment="prod", kind="submission", reason="missing"}
+    values: 0 0 1 1
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: TenderEvidenceIntegrityFailed
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        kind: submission
+        reason: missing
+        severity: page
+      exp_annotations:
+        summary: A download found a sealed submission copy missing
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#artifact-durability
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_evidence_integrity_failures_total{domain="tender_management", service="tender-service",
+      environment="prod", kind="artifact", reason="mismatch"}
+    values: '3x4'
+  alert_rule_test:
+  - eval_time: 4m
+    alertname: TenderEvidenceIntegrityFailed
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: tender_management_tender_service_response_result_store_failures_total{domain="tender_management", service="tender-service",
+      environment="prod"}
+    values: 0 0 1 1
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: TenderResponseResultLost
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        severity: ticket
+      exp_annotations:
+        summary: The result of an outside answer to a counterparty response could not be stored; no replay record exists
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#terminal-failure-replay
+- interval: 1m
+  input_series:
   - series: tender_management_tender_service_security_events_total{domain="tender_management", service="tender-service", environment="prod",
       event="tenancy_violation"}
     values: 0 1 1
