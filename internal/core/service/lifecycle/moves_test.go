@@ -327,7 +327,9 @@ func TestConfirmLapse_SubmittedTender_EventNamesTheOfferValidityBasis(t *testing
 
 	_, _, err := c.f.svc.ConfirmLapse(context.Background(), c.id, moveKey, c.tid, Lapse{})
 	require.NoError(t, err)
-	assert.Equal(t, lifecycle.DeadlineOfferValidity, w.event.Payload.(map[string]any)["basis"])
+	payload := w.event.Payload.(map[string]any)
+	assert.Equal(t, lifecycle.DeadlineOfferValidity, payload["basis"])
+	assert.Equal(t, validUntil.UTC().Format(time.RFC3339Nano), payload["due_at"])
 }
 
 func TestConfirmLapse_TenderNotVisible_ReturnsTenderNotFound(t *testing.T) {
