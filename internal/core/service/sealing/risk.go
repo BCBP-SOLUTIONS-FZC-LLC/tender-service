@@ -310,6 +310,9 @@ func (r *Risk) apply(ctx context.Context, tenderID uuid.UUID, in riskRead, actor
 	if assessingOnly && t.State != lifecycle.StateAssessing {
 		return sealing.RiskProfile{}, false, nil
 	}
+	if !assessingOnly && t.State.Closed() {
+		return sealing.RiskProfile{}, false, errcode.New(errcode.TenderClosed, "")
+	}
 	latestKey, err := r.d.Store.LatestKeyVersion(ctx, in.tenantID, tenderID)
 	if err != nil {
 		return sealing.RiskProfile{}, false, err
