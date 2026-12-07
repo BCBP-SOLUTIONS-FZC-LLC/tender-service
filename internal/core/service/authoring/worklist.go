@@ -201,7 +201,7 @@ func (r *Reads) attachArtifacts(ctx context.Context, tenantID uuid.UUID, items [
 
 // needingAction counts the Sections not yet at the tier the caller works (§7.3.11 step 4).
 func (r *Reads) needingAction(ctx context.Context, tenantID uuid.UUID, w WorkItem) (int, error) {
-	sections, err := r.d.Store.Sections(ctx, tenantID, w.Deliverable.ID, 0, sectionReadLimit)
+	sections, err := allSections(ctx, r.d.Store, tenantID, w.Deliverable.ID)
 	if err != nil {
 		return 0, err
 	}

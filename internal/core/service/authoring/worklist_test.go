@@ -224,3 +224,19 @@ func TestWorkItems_EngineStepsAndEmptyDepartments_ListsPerStepAndAnswersAnEmptyD
 		})
 	}
 }
+
+func TestNeedingAction_UnsubmittedSectionOnASecondPage_IsCounted(t *testing.T) {
+	_, store, _, r := workPrepare(t)
+	tenant := uuid.New()
+	w := WorkItem{Deliverable: authoring.Deliverable{ID: uuid.New()}, Step: authoring.TierPrepare}
+	late := authoring.Section{ID: uuid.New(), Position: sectionReadLimit + 1, Mandatory: true, State: authoring.SectionNotStarted}
+	gomock.InOrder(
+		store.EXPECT().Sections(gomock.Any(), tenant, w.Deliverable.ID, 0, sectionReadLimit).Return(numberedSections(1, sectionReadLimit), nil),
+		store.EXPECT().Sections(gomock.Any(), tenant, w.Deliverable.ID, sectionReadLimit, sectionReadLimit).Return([]authoring.Section{late}, nil),
+	)
+
+	n, err := r.needingAction(context.Background(), tenant, w)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "a Section past the first page still needs action")
+}

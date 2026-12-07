@@ -306,3 +306,24 @@ func TestFileUploadURL_Refused_AnswersItsCodeAndStopsAtTheLastCallMade(t *testin
 		})
 	}
 }
+
+func TestFileSection_SectionOnASecondPage_ResolvesIt(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	reads := authoringmocks.NewMockReadStore(ctrl)
+	a := New(Deps{Reads: reads})
+	tenant := uuid.New()
+	tender := lifecycle.Tender{ID: uuid.New(), State: lifecycle.StateActive}
+	d := authoring.Deliverable{ID: uuid.New(), TenderID: tender.ID}
+	late := authoring.Section{ID: uuid.New(), Position: sectionReadLimit + 1}
+
+	reads.EXPECT().Deliverable(gomock.Any(), tenant, tender.ID, d.ID).Return(d, nil)
+	gomock.InOrder(
+		reads.EXPECT().Sections(gomock.Any(), tenant, d.ID, 0, sectionReadLimit).Return(numberedSections(1, sectionReadLimit), nil),
+		reads.EXPECT().Sections(gomock.Any(), tenant, d.ID, sectionReadLimit, sectionReadLimit).Return([]authoring.Section{late}, nil),
+	)
+
+	got, err := a.fileSection(context.Background(), identity.Identity{TenantID: tenant}, tender, d.ID, &late.ID)
+
+	require.NoError(t, err)
+	assert.Equal(t, late.ID, got.section.ID)
+}
