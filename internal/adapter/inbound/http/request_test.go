@@ -239,6 +239,9 @@ func TestRequiredAndOptionalText(t *testing.T) {
 	assert.Equal(t, "is required", Required("title", nil, 10).Message)
 	assert.Equal(t, "is required", Required("title", &empty, 10).Message)
 	assert.Nil(t, Required("title", &word, 10))
+	blank, padded := " \t\r\n  ", "  tender  "
+	assert.Equal(t, "is required", Required("title", &blank, 10).Message, "a value of whitespace only holds no text")
+	assert.Nil(t, Required("title", &padded, 10), "a value with text is accepted as given")
 	assert.Equal(t, "title", Required("title", &long, 10).Field, "the length limit is the text check's")
 	assert.Nil(t, Optional("title", nil, 10), "an absent optional text passes")
 	assert.Equal(t, "is required", Optional("title", &empty, 10).Message, "a present optional text is not empty")

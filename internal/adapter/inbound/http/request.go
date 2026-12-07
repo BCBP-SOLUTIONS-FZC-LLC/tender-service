@@ -213,7 +213,7 @@ func Caller(c *gin.Context) identity.Identity {
 }
 
 func Required(field string, s *string, maxRunes int) *errcode.FieldError {
-	if s == nil || *s == "" {
+	if s == nil || strings.TrimSpace(*s) == "" {
 		return &errcode.FieldError{Field: field, Message: "is required"}
 	}
 	return CheckText(field, *s, maxRunes)

@@ -52,6 +52,8 @@ func TestStageRouteRefusals(t *testing.T) {
 			code: "VALIDATION_FAILED", field: "reason", headers: key},
 		refusal{name: "a cancellation with an empty reason", method: http.MethodPost, path: base + "/" + stage + "/cancel", body: `{"reason":""}`, status: 400,
 			code: "VALIDATION_FAILED", field: "reason", headers: key},
+		refusal{name: "a cancellation with a reason of spaces only", method: http.MethodPost, path: base + "/" + stage + "/cancel", body: `{"reason":" \t\n "}`, status: 400,
+			code: "VALIDATION_FAILED", field: "reason", headers: key},
 		refusal{name: "a cancellation with a key over 255 bytes", method: http.MethodPost, path: base + "/" + stage + "/cancel", body: `{"reason":"x"}`, status: 400,
 			code: "VALIDATION_FAILED", field: "Idempotency-Key", headers: []string{"Idempotency-Key", strings.Repeat("k", 256)}},
 		refusal{name: "a cancellation with a control character in the key", method: http.MethodPost, path: base + "/" + stage + "/cancel", body: `{"reason":"x"}`,
