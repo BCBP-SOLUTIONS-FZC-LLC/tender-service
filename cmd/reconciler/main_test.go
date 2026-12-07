@@ -421,3 +421,25 @@ func TestHelmValuesHaveOneCronJobPerJob(t *testing.T) {
 	}
 	assert.Empty(t, values.CronJobs[restoreJob].Schedule, "the restore job is a one-off Job, not a CronJob")
 }
+
+func TestHelmPeerEgressCoversTheArchiveExpansionProfileRead(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "helm", "tender-service", "values.yaml"))
+	require.NoError(t, err)
+	var values struct {
+		Mesh struct {
+			Peers []struct {
+				Name      string   `yaml:"name"`
+				Workloads []string `yaml:"workloads"`
+			} `yaml:"peers"`
+		} `yaml:"mesh"`
+	}
+	require.NoError(t, yaml.Unmarshal(raw, &values))
+
+	for _, peer := range values.Mesh.Peers {
+		if peer.Name == "domain-profile" {
+			assert.Contains(t, peer.Workloads, "archive_expansion", "the archive job reads the latest Domain Profile (§17.11)")
+			return
+		}
+	}
+	t.Fatal("no domain-profile peer")
+}

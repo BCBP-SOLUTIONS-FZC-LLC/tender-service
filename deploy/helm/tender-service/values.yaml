@@ -598,7 +598,7 @@ mesh:
       port: 8080
       namespace: tender-app
       podLabel: domain-profile
-      workloads: [api, worker, risk_reconciler, departure]
+      workloads: [api, worker, risk_reconciler, archive_expansion, departure]
     - name: openbao
       host: openbao.openbao.svc.cluster.local
       port: 8200
