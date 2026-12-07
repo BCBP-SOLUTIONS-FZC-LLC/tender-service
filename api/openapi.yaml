@@ -14437,6 +14437,8 @@ paths:
         - IDENTITY_MISSING
         '403':
         - GRANT_LEVEL_INSUFFICIENT
+        - NOT_STEP_HOLDER
+        - ROLE_INSUFFICIENT
         '404':
         - UPLOAD_NOT_FOUND
         '409':
@@ -14505,6 +14507,8 @@ paths:
         - IDENTITY_MISSING
         '403':
         - GRANT_LEVEL_INSUFFICIENT
+        - NOT_STEP_HOLDER
+        - ROLE_INSUFFICIENT
         '409':
         - DELIVERABLE_STATE_CONFLICT
         - FILE_UPLOAD_NOT_ALLOWED

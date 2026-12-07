@@ -335,6 +335,51 @@ func TestFileUploadRoute_RestrictedTenderBelowEdit_Returns403AndKeepsNoKey(t *te
 	}
 }
 
+func TestFileUploadRoute_SameKeyAfterTheDeliverableLeftPreparation_AnswersTheFirstUpload(t *testing.T) {
+	e := newAuthHTTP(t)
+	deliverable, ids := authoringFileDeliverable(t, e, false, authoringFileTierless)
+	content := []byte("%PDF " + deliverable.String())
+	path := e.path("deliverables", deliverable.String(), "file-upload-urls")
+	body := authoringUploadBody(ids[0], "bond.pdf", content)
+	key := uuid.NewString()
+	first := e.api.do(e.preparator, http.MethodPost, path, body, "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+	authoringFileExec(t, `UPDATE deliverable SET state = 'in_preparation' WHERE id = $1`, deliverable)
+	authoringFileExec(t, `UPDATE deliverable SET state = 'in_review' WHERE id = $1`, deliverable)
+
+	replayed := e.api.do(e.preparator, http.MethodPost, path, body, "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+
+	assert.Equal(t, first["upload_id"], replayed["upload_id"])
+	assert.NotEmpty(t, replayed["url"], "the replay carries a presigned URL")
+}
+
+func TestFileUploadRoute_TieredSectionHolderWithNoLevelInTheOwningDepartment_Returns403AndKeepsNoKey(t *testing.T) {
+	e := newAuthHTTP(t)
+	deliverable, ids := authoringFileDeliverable(t, e, true, authoringFilePrepare)
+	content := []byte("%PDF " + deliverable.String())
+	elsewhere := identity.Identity{TenantID: e.id.TenantID, UserID: e.preparator.UserID, Departments: map[uuid.UUID]identity.Level{finDept: identity.LevelApprover}}
+	keys := func() (n int) {
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1`, e.id.TenantID).Scan(&n))
+		return n
+	}
+	before := keys()
+
+	e.api.keyed(elsewhere, http.MethodPost, e.path("deliverables", deliverable.String(), "file-upload-urls"),
+		authoringUploadBody(ids[0], "bond.pdf", content)).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+
+	assert.Equal(t, before, keys(), "the refusal comes before the key is claimed")
+}
+
+func TestFileConfirmRoute_TieredSectionHolderWithNoLevelInTheOwningDepartment_Returns403AndWritesNothing(t *testing.T) {
+	e := newAuthHTTP(t)
+	s := authoringFileUploaded(t, e, true, authoringFilePrepare)
+	s.who = identity.Identity{TenantID: e.id.TenantID, UserID: e.preparator.UserID, Departments: map[uuid.UUID]identity.Level{finDept: identity.LevelApprover}}
+	before := authoringFileRowsOf(t, e, s.section)
+
+	authoringFileConfirm(t, s, 1, "").refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+
+	assert.Equal(t, before, authoringFileRowsOf(t, e, s.section), "a refused confirmation writes no version, entry or event")
+}
+
 func TestFileConfirmRoute_Refused_AnswersItsCodeAndWritesNothing(t *testing.T) {
 	setState := func(states ...string) func(*testing.T, *authHTTP, *authoringFileScene) {
 		return func(t *testing.T, _ *authHTTP, s *authoringFileScene) {

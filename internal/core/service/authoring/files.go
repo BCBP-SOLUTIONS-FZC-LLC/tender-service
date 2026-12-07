@@ -90,6 +90,9 @@ func (a *Authoring) fileTarget(ctx context.Context, id identity.Identity, tender
 			return target{}, nil, errcode.New(errcode.RoleInsufficient, "")
 		}
 	} else {
+		if id.LevelIn(d.OwningDepartmentID) < identity.LevelPreparator {
+			return target{}, nil, errcode.New(errcode.RoleInsufficient, "")
+		}
 		if steps, err = a.steps(ctx, id, d); err != nil {
 			return target{}, nil, err
 		}
@@ -110,6 +113,19 @@ func (a *Authoring) fileTarget(ctx context.Context, id identity.Identity, tender
 func (a *Authoring) FileUploadURL(ctx context.Context, id identity.Identity, key *write.Key, tenderID, deliverableID uuid.UUID, in FileUpload) (UploadURL, error) {
 	if in.SizeBytes > a.d.FileMaxBytes {
 		return UploadURL{}, errcode.New(errcode.UploadTooLarge, "").With("max_bytes", a.d.FileMaxBytes)
+	}
+	if res, done, err := a.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err != nil {
+			return UploadURL{}, err
+		}
+		if _, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelView, false); err != nil {
+			return UploadURL{}, err
+		}
+		rec, err := a.upload(ctx, id.TenantID, res.ID)
+		if err != nil {
+			return UploadURL{}, err
+		}
+		return a.presignUpload(ctx, res.ID, rec)
 	}
 	tg, _, err := a.fileTarget(ctx, id, tenderID, deliverableID, in.SectionID)
 	if err != nil {
@@ -138,11 +154,15 @@ func (a *Authoring) FileUploadURL(ctx context.Context, id identity.Identity, key
 	if err := a.d.Store.SetUploadRecord(ctx, id.TenantID, key.Value, protected); err != nil {
 		return UploadURL{}, err
 	}
+	return a.presignUpload(ctx, res.ID, rec)
+}
+
+func (a *Authoring) presignUpload(ctx context.Context, uploadID uuid.UUID, rec uploadRecord) (UploadURL, error) {
 	put, err := a.d.Objects.PresignPut(ctx, rec.ObjectKey, base64SHA256(rec.SHA256), rec.SizeBytes, uploadTTL)
 	if err != nil {
 		return UploadURL{}, errcode.Wrap(errcode.ObjectStoreUnavailable, "", err)
 	}
-	return UploadURL{ID: res.ID, Put: put, ExpiresAt: a.now().Add(uploadTTL), MaxBytes: a.d.FileMaxBytes}, nil
+	return UploadURL{ID: uploadID, Put: put, ExpiresAt: a.now().Add(uploadTTL), MaxBytes: a.d.FileMaxBytes}, nil
 }
 
 func (a *Authoring) upload(ctx context.Context, tenantID, uploadID uuid.UUID) (uploadRecord, error) {
