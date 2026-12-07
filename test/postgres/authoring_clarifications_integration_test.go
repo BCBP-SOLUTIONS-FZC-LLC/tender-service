@@ -733,14 +733,14 @@ func TestListClarificationsRoute_ItemsOnAPage_EachCarriesItsOwnDecryptedText(t *
 	}
 }
 
-func TestListClarificationsRoute_RoundAboveInt32_FiltersOnTheNarrowedRound(t *testing.T) {
+func TestListClarificationsRoute_RoundAboveInt32_Returns400NamingRound(t *testing.T) {
 	e := newAuthHTTP(t)
-	one := authoringListRaise(t, e, "Round one?", nil)["id"].(string)
-	authoringListRaise(t, e, "Round two?", map[string]any{"round": 2})
+	authoringListRaise(t, e, "Round one?", nil)
 
-	got := e.api.do(e.id, http.MethodGet, e.path("clarifications")+"?round=4294967297", nil).ok(t, http.StatusOK)
+	resp := e.api.do(e.id, http.MethodGet, e.path("clarifications")+"?round=4294967297", nil)
 
-	assert.Equal(t, []string{one}, authoringListIDs(t, got), "4294967297 narrows to 1")
+	resp.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	assert.Contains(t, string(resp.Body), `"field":"round"`)
 }
 
 func TestClarificationRefusals(t *testing.T) {
