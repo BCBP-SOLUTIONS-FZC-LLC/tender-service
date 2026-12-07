@@ -199,11 +199,21 @@ func (s *IngestEvents) AfterProposed(ctx context.Context, tenantID, versionID uu
 }
 
 // Indexed moves the version to Indexed, records the role number ingestion indexed, and asks for an extraction
-// on a live Tender (§7.2.12 step 3).
+// on a live Tender (§7.2.12 step 3). The echo of a re-index on a version that is already Indexed moves no state
+// and writes no entry; it changes only the role number.
 func (s *IngestEvents) Indexed(ctx context.Context, tenantID, versionID uuid.UUID, roleVersion int, allowExtraction bool, audience []uuid.UUID) error {
-	t, v, ok, err := s.move(ctx, tenantID, versionID, "DocumentIndexed", portdoc.IngestMove{To: documents.IngestIndexed})
-	if err != nil || !ok {
+	v, ok, err := s.version(ctx, tenantID, versionID, "DocumentIndexed")
+	if err != nil || !ok || v.TenderID == nil {
 		return err
+	}
+	t, err := s.tenders.Lock(ctx, tenantID, *v.TenderID)
+	if err != nil {
+		return err
+	}
+	if v.IngestState != documents.IngestIndexed {
+		if t, v, ok, err = s.applyMove(ctx, t, v, "DocumentIndexed", portdoc.IngestMove{To: documents.IngestIndexed}); err != nil || !ok {
+			return err
+		}
 	}
 	if roleVersion > 0 {
 		if err := s.store.RaiseRoleReindexed(ctx, tenantID, versionID, roleVersion); err != nil {
@@ -264,6 +274,13 @@ func (s *IngestEvents) move(ctx context.Context, tenantID, versionID uuid.UUID, 
 	if err != nil {
 		return t, v, false, err
 	}
+	return s.applyMove(ctx, t, v, eventType, m)
+}
+
+// applyMove checks the move of a locked Tender's version against document_ingest, applies it and appends DocumentIngestMoved.
+func (s *IngestEvents) applyMove(ctx context.Context, t lifecycle.Tender, v documents.Version, eventType string, m portdoc.IngestMove,
+) (lifecycle.Tender, documents.Version, bool, error) {
+	tenantID, versionID := v.TenantID, v.ID
 	m.From = v.IngestState
 	allowed, err := s.store.IngestMoveAllowed(ctx, m.From, m.To)
 	if err != nil {
