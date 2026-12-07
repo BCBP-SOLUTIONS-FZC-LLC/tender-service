@@ -159,6 +159,7 @@ Source: LLD §13.4.
 | `..._durability_mismatches` | gauge, pushed by `durability_reconciler` only | `check`, `shard` | `check`: `missing_object`, `lock_expired`, `checksum`, `no_entry`; `shard`: 0 to 23 | Mismatches the run found in its shard. The durability objective of Tender HLD §3.4 | yes |
 | `..._decision_step_completions_total` | counter | `result` | `result`: `completed`, `retry`, `terminal` | Decision steps waiting on the engine | not built |
 | `..._evidence_integrity_failures_total` | counter | `kind`, `reason` | `kind`: `submission`, `artifact`; `reason`: `missing`, `mismatch` | A sealed copy that a download found missing from the bucket, or failing authentication or its recorded hash. Any increase raises `TenderEvidenceIntegrityFailed` | yes |
+| `..._response_result_store_failures_total` | counter | none | - | An outside answer result, or its terminal-failure record, that was not stored after one retry. The response stands and no replay record exists for the Tender Admin. Any increase raises `TenderResponseResultLost` | yes |
 
 ### Procurement and commercial records
 

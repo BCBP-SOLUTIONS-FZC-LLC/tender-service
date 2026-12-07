@@ -511,6 +511,14 @@ groups:
         annotations:
           summary: "A download found a sealed {{ $labels.kind }} copy {{ $labels.reason }}"
           runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#artifact-durability
+      - alert: TenderResponseResultLost
+        expr: |
+          sum by (domain, service, environment) (increase(tender_management_tender_service_response_result_store_failures_total{service="tender-service"}[15m])) > 0
+        labels:
+          severity: ticket
+        annotations:
+          summary: "The result of an outside answer to a counterparty response could not be stored; no replay record exists"
+          runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#terminal-failure-replay
       - alert: TenderCrossTenantViolation
         expr: |
           sum by (domain, service, environment) (increase(tender_management_tender_service_security_events_total{service="tender-service",event="tenancy_violation"}[5m])) > 0

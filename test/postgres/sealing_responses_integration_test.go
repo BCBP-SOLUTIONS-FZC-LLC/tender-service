@@ -37,6 +37,7 @@ import (
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
@@ -1761,6 +1762,147 @@ func TestResponseGetRoute_RestrictedTenderGrantBelowView_Answers404(t *testing.T
 			assert.NotContains(t, res.JSON(t), "kind", "a refused read carries no response")
 			assert.Equal(t, 1, sealingResponseCount(t, e.tender), "the response is untouched")
 			assert.Equal(t, before, writes(), "the refusal wrote no evidence entry or event")
+		})
+	}
+}
+
+// respRetryStore fails the first writes of the outside answer's result.
+type respRetryStore struct {
+	portseal.ResponseStore
+	failing atomic.Int32
+}
+
+func (s *respRetryStore) SetWorkflowCompletion(ctx context.Context, tenantID, id uuid.UUID, completion string) (bool, error) {
+	if s.failing.Add(-1) >= 0 {
+		return false, errors.New("result store down")
+	}
+	return s.ResponseStore.SetWorkflowCompletion(ctx, tenantID, id, completion)
+}
+
+// respRetryFailures fails the first writes of the terminal-failure record.
+type respRetryFailures struct {
+	portlc.FailureRecorder
+	failing atomic.Int32
+}
+
+func (r *respRetryFailures) Record(ctx context.Context, f portlc.TerminalFailure) error {
+	if r.failing.Add(-1) >= 0 {
+		return errors.New("failure store down")
+	}
+	return r.FailureRecorder.Record(ctx, f)
+}
+
+// respRetryEnv is a Tender in state submitted with a live award wait, answered by an engine that refuses, over the
+// service with the dependencies mutate changes.
+func respRetryEnv(t *testing.T, mutate func(d *svcseal.ResponseDeps)) *respEnv {
+	t.Helper()
+	tenant, tender := acceptedTender(t)
+	for _, s := range []string{"active", "submitted"} {
+		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = $2::tender_state WHERE id = $1`, tender, s)
+		require.NoError(t, err)
+	}
+	pool := tenantPool(t, postgres.RoleApp)
+	ctrl := gomock.NewController(t)
+	store := pglc.NewStore(pool)
+	sysDepts := mocks.NewMockSystemDepartments(ctrl)
+	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
+	grants := mocks.NewMockGrants(ctrl)
+	grants.EXPECT().Check(gomock.Any(), tenant, gomock.Any(), gomock.Any(), gomock.Any()).Return(access.Grant{Level: access.LevelEdit}, nil).AnyTimes()
+	tx := postgres.NewTransactor(pool)
+	writes := write.NewRunner(tx, pgidem.NewStore())
+	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(), writes, openCrypto{})
+	prof, err := profile.Parse([]byte(respProfile))
+	require.NoError(t, err)
+	profiles := mocks.NewMockProfileSource(ctrl)
+	profiles.EXPECT().Latest(gomock.Any(), tenant).Return(prof, nil).AnyTimes()
+	e := &respEnv{engine: &respEngine{live: map[uuid.UUID][]string{}}, lock: &lockHook{TenderAccess: svclc.NewGate(tenders)}, tender: tender, ctx: asTenant(tenant),
+		id: identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}}
+	deps := svcseal.ResponseDeps{
+		Tx: tx, Store: pgseal.NewStore(pool), Refs: pgseal.NewStore(pool), Tenders: e.lock, Moves: tenders, Reader: e.engine,
+		Engine: e.engine, Profiles: profiles, Failures: svclc.NewRecorder(store, pgevidence.NewLog(), "counterparty_response"),
+		Crypto: openCrypto{}, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: writes,
+	}
+	mutate(&deps)
+	e.svc = svcseal.NewResponses(deps)
+	award := insertStage(t, e.id.TenantID, e.tender, "post_bid_award", true)
+	var instance uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT workflow_instance_id FROM stage WHERE id = $1`, award).Scan(&instance))
+	e.engine.live[instance] = []string{"AwaitAward"}
+	e.engine.err = &portlc.EngineError{Kind: portlc.EngineRefused, Code: "NOT_WAITING"}
+	return e
+}
+
+func TestRecordStoringTheOutsideAnswerFailsOnce_RetriesInAFreshTransaction(t *testing.T) {
+	var store *respRetryStore
+	var failures *respRetryFailures
+	tests := []struct {
+		name  string
+		setup func(d *svcseal.ResponseDeps)
+	}{
+		{"the write of the result fails once", func(d *svcseal.ResponseDeps) {
+			store = &respRetryStore{ResponseStore: d.Store}
+			store.failing.Store(1)
+			d.Store = store
+		}},
+		{"the write of the terminal-failure record fails once", func(d *svcseal.ResponseDeps) {
+			failures = &respRetryFailures{FailureRecorder: d.Failures}
+			failures.failing.Store(1)
+			d.Failures = failures
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			metrics := mocks.NewMockMetrics(gomock.NewController(t)) // a counted failure fails the test
+			e := respRetryEnv(t, func(d *svcseal.ResponseDeps) { tt.setup(d); d.Metrics = metrics })
+
+			got, _, err := e.record("retry", respAward(true))
+
+			require.NoError(t, err)
+			require.NotNil(t, got.WorkflowCompletion, "the retry stored the result")
+			assert.Equal(t, "failed", *got.WorkflowCompletion)
+			var records int
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM terminal_failure WHERE tender_id = $1 AND operation = 'response_receive_completion'`,
+				e.tender).Scan(&records))
+			assert.Equal(t, 1, records, "the replay record exists once")
+		})
+	}
+}
+
+func TestRecordStoringTheOutsideAnswerFailsTwice_AnswersCreatedLogsAndCounts(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(d *svcseal.ResponseDeps)
+	}{
+		{"the write of the result fails twice", func(d *svcseal.ResponseDeps) {
+			store := &respRetryStore{ResponseStore: d.Store}
+			store.failing.Store(2)
+			d.Store = store
+		}},
+		{"the write of the terminal-failure record fails twice", func(d *svcseal.ResponseDeps) {
+			failures := &respRetryFailures{FailureRecorder: d.Failures}
+			failures.failing.Store(2)
+			d.Failures = failures
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			metrics, logger := mocks.NewMockMetrics(ctrl), mocks.NewMockLogger(ctrl)
+			metrics.EXPECT().ResponseResultStoreFailure().Times(1)
+			var logged map[string]any
+			logger.EXPECT().Error(gomock.Any(), gomock.Any()).Do(func(_ string, fields map[string]any) { logged = fields }).Times(1)
+			e := respRetryEnv(t, func(d *svcseal.ResponseDeps) { tt.setup(d); d.Metrics, d.Log = metrics, logger })
+
+			got, replayed, err := e.record("lost", respAward(true))
+
+			require.NoError(t, err, "the recorded response stands and the caller gets 201")
+			assert.False(t, replayed)
+			assert.Nil(t, got.WorkflowCompletion, "no result was stored")
+			var records int
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM terminal_failure WHERE tender_id = $1`, e.tender).Scan(&records))
+			assert.Zero(t, records, "no replay record exists for the Tender Admin")
+			assert.Equal(t, got.ID.String(), logged["response_id"])
+			assert.Equal(t, "response_receive_completion", logged["operation"])
 		})
 	}
 }

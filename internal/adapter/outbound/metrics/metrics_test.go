@@ -157,6 +157,16 @@ func TestEvidenceIntegrityFailuresCountByKindAndReason(t *testing.T) {
 	assert.InDelta(t, 2, got[`tender_management_tender_service_evidence_integrity_failures_total{kind="artifact",reason="mismatch"}`], 0)
 }
 
+func TestResponseResultStoreFailuresCount(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m, err := New(reg, LabelWorkload)
+	require.NoError(t, err)
+	m.ResponseResultStoreFailure()
+	m.ResponseResultStoreFailure()
+
+	assert.InDelta(t, 2, series(t, reg)[`tender_management_tender_service_response_result_store_failures_total{}`], 0)
+}
+
 func TestCacheRequestsCountByFamilyAndResult(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m, err := New(reg, LabelWorkload)

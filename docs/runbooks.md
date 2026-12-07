@@ -21,7 +21,7 @@ Each section below names what its procedure covers.
 | [`pod-restarting`](#pod-restarting) | `TenderPodRestarting` |
 | [`job-stale`](#job-stale) | `TenderJobStale`, `TenderCronJobRunFailed`, `TenderLoopStalled`, `TenderJobNeverSucceeded`, `TenderShardStale` |
 | [`loop-lagging`](#loop-lagging) | `TenderLoopLagging` |
-| [`terminal-failure-replay`](#terminal-failure-replay) | `TenderTerminalFailuresOpen` |
+| [`terminal-failure-replay`](#terminal-failure-replay) | `TenderTerminalFailuresOpen`, `TenderResponseResultLost` |
 | [`outbox-stuck`](#outbox-stuck) | `TenderEventPropagationFastBurn`, `TenderEventPropagationSlowBurn`, `TenderOutboxStuck` |
 | [`dlq-drain`](#dlq-drain) | `TenderDeadLetters`, `TenderInboundBacklog` |
 | [`peer-outage`](#peer-outage) | `TenderPeerDegraded` |
@@ -225,8 +225,9 @@ Anchor `terminal-failure-replay`.
 | Alert | Severity |
 | :--- | :--- |
 | `TenderTerminalFailuresOpen` | ticket |
+| `TenderResponseResultLost` | ticket |
 
-Procedure covers: Read the record, fix the cause, replay or dismiss through LLD §7.1.30.
+Procedure covers: Read the record, fix the cause, replay or dismiss through LLD §7.1.30. `TenderResponseResultLost` marks a counterparty response whose outside answer result could not be stored: the error log line names the response, its `workflow_completion` stays unset and no terminal-failure record exists, so find the Stage task by hand and answer it.
 
 ## Stuck outbox
 

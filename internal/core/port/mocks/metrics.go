@@ -293,6 +293,18 @@ func (mr *MockMetricsMockRecorder) PeerUnmapped(dependency, code any) *gomock.Ca
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PeerUnmapped", reflect.TypeOf((*MockMetrics)(nil).PeerUnmapped), dependency, code)
 }
 
+// ResponseResultStoreFailure mocks base method.
+func (m *MockMetrics) ResponseResultStoreFailure() {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ResponseResultStoreFailure")
+}
+
+// ResponseResultStoreFailure indicates an expected call of ResponseResultStoreFailure.
+func (mr *MockMetricsMockRecorder) ResponseResultStoreFailure() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ResponseResultStoreFailure", reflect.TypeOf((*MockMetrics)(nil).ResponseResultStoreFailure))
+}
+
 // SecurityEvent mocks base method.
 func (m *MockMetrics) SecurityEvent(event string) {
 	m.ctrl.T.Helper()

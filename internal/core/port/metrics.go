@@ -46,6 +46,9 @@ type Metrics interface {
 	// EvidenceIntegrityFailure counts a sealed copy that a download found missing or failing its integrity check, by kind
 	// (submission or artifact) and reason (missing or mismatch).
 	EvidenceIntegrityFailure(kind, reason string)
+	// ResponseResultStoreFailure counts an outside answer result, or its terminal-failure record, that was not stored
+	// after the retry.
+	ResponseResultStoreFailure()
 }
 
 type JobRun struct {
@@ -90,6 +93,7 @@ func (NopMetrics) PeerUnmapped(string, string)             {}
 func (NopMetrics) DecryptFailure(string)                   {}
 func (NopMetrics) CacheRequest(string, string)             {}
 func (NopMetrics) EvidenceIntegrityFailure(string, string) {}
+func (NopMetrics) ResponseResultStoreFailure()             {}
 
 func (NopMetrics) ChainAppendRefused()                          {}
 func (NopMetrics) SecurityEvent(string)                         {}

@@ -110,6 +110,7 @@ func TestStandard_LibrariesShareRegistryCollectors(t *testing.T) {
 	m.DecryptFailure("key_missing")
 	m.CacheRequest("profile", "stale")
 	m.EvidenceIntegrityFailure("submission", "missing")
+	m.ResponseResultStoreFailure()
 	failures, err := metrics.NewFailureGauges(gincommon.MetricsRegisterer())
 	require.NoError(t, err)
 	failures.OpenFailures([]portlc.FailureStat{{Operation: "stage_start", Open: 1, OldestAge: time.Minute}})

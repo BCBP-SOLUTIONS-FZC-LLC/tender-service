@@ -45,6 +45,8 @@ type ResponseDeps struct {
 	Outbox   port.Outbox
 	Writes   *write.Runner
 	Log      port.Logger
+	// Metrics counts the outside answer results that are not stored; nil counts nothing.
+	Metrics port.Metrics
 }
 
 // Responses records, corrects and reads the counterparty responses of a Tender (§7.4.18, §7.4.19, §7.4.23).
@@ -55,6 +57,9 @@ type Responses struct {
 }
 
 func NewResponses(d ResponseDeps) *Responses {
+	if d.Metrics == nil {
+		d.Metrics = port.NopMetrics{}
+	}
 	return &Responses{d: d, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
 }
 
@@ -298,10 +303,11 @@ func outcome(r sealing.Response) string {
 }
 
 // answer posts the outside answer after the commit and stores its result on the response; the recorded response stands
-// whatever the engine did (§7.4.18 steps 12 to 15).
+// whatever the engine did (§7.4.18 steps 12 to 15). A store that fails is tried once more in a fresh transaction. When
+// that fails too the caller still gets the response, and the loss is logged and counted.
 func (s *Responses) answer(ctx context.Context, id identity.Identity, rec sealing.Response) {
 	completion, fail := s.post(ctx, id, rec)
-	err := s.d.Tx.RunInTx(ctx, func(ctx context.Context) error {
+	store := func(ctx context.Context) error {
 		if _, err := s.d.Store.SetWorkflowCompletion(ctx, rec.TenantID, rec.ID, completion); err != nil {
 			return err
 		}
@@ -311,10 +317,18 @@ func (s *Responses) answer(ctx context.Context, id identity.Identity, rec sealin
 		fail.ID, fail.TenantID, fail.TenderID, fail.SubjectID = uuid.Nil, rec.TenantID, &rec.TenderID, &rec.ID
 		fail.Operation, fail.Attempts, fail.At = opResponseReceive, 1, s.now()
 		return s.d.Failures.Record(ctx, *fail)
-	})
-	if err != nil && s.d.Log != nil {
+	}
+	err := s.d.Tx.RunInTx(ctx, store)
+	if err != nil {
+		err = s.d.Tx.RunInTx(ctx, store)
+	}
+	if err == nil {
+		return
+	}
+	s.d.Metrics.ResponseResultStoreFailure()
+	if s.d.Log != nil {
 		s.d.Log.Error("the outside answer of a counterparty response was not stored", map[string]any{
-			"response_id": rec.ID.String(), "completion": completion, "error": err.Error(),
+			"response_id": rec.ID.String(), "operation": opResponseReceive, "completion": completion, "error": err.Error(),
 		})
 	}
 }
