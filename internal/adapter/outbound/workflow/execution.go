@@ -234,10 +234,14 @@ func (e *Execution) OverrideAssignee(ctx context.Context, caller identity.Identi
 	var out struct {
 		PreviousUserID *uuid.UUID `json:"previous_user_id"`
 	}
+	body := map[string]any{"new_user_id": newUser, "record_version": task.RecordVersion}
+	if reason != "" {
+		body["reason"] = reason
+	}
 	err := e.peer.Do(identity.With(ctx, caller), peer.Call{
 		Method: http.MethodPost, Path: "/api/v1/instances/" + task.InstanceID.String() + "/nodes/" + url.PathEscape(task.NodeKey) + "/override",
 		Tenant: caller.TenantID, Caller: peer.Person, Header: key(k), Timeout: e.writes, Retries: 1, Response: &out,
-		Body: map[string]any{"new_user_id": newUser, "reason": reason, "record_version": task.RecordVersion},
+		Body: body,
 	})
 	return out.PreviousUserID, e.classifyStep(err)
 }

@@ -569,6 +569,19 @@ func TestOverrideAssignee(t *testing.T) {
 	assert.Equal(t, map[string]any{"new_user_id": next.String(), "reason": "on leave", "record_version": float64(3)}, body)
 }
 
+func TestOverrideAssigneeLeavesOutAnEmptyReason(t *testing.T) {
+	caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{"tender_admin"}}
+	next := uuid.New()
+	var body map[string]any
+	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		_, _ = w.Write([]byte(`{}`))
+	})
+	_, err := e.OverrideAssignee(context.Background(), caller, portlc.Task{InstanceID: uuid.New(), NodeKey: "n", RecordVersion: 3}, next, "", "k")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"new_user_id": next.String(), "record_version": float64(3)}, body)
+}
+
 // A step action the engine refuses with a code §16.2.1 does not map to it is unmapped and counted; the two refusals it
 // maps are not.
 func TestStepActionRefusalsTheMappingDoesNotNameAreUnmapped(t *testing.T) {
