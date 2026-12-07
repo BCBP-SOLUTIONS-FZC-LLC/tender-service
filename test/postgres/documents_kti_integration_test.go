@@ -201,6 +201,34 @@ func TestKeyInformationReadsAndChanges(t *testing.T) {
 	assert.Equal(t, "TENDER_CLOSED", codeName(t, err))
 }
 
+func TestKeyChange_ConfirmOrDisputeWithAnInterpretation_LeavesTheInterpretationAndTheTenderDate(t *testing.T) {
+	e := newVersionsEnv(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	prof, err := profile.Parse([]byte(`{"version":"7","fact_keys":{"submission_deadline":"closing_date"}}`))
+	require.NoError(t, err)
+	keys := svcdoc.NewKeys(postgres.NewTransactor(pool), svclc.NewGate(e.tenders), svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()),
+		pgdoc.NewStore(pool), fixedProfile{prof}, openCrypto{}, pgevidence.NewLog())
+	tid := e.tender(t)
+	insertKey(t, e.id.TenantID, tid, 1, keyInfo("15 January"))
+	var before *time.Time
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT submission_deadline FROM tender WHERE id = $1`, tid).Scan(&before))
+	moved := map[string]any{"value": "2027-03-01T12:00:00Z"}
+
+	f, err := keys.Change(e.ctx, e.id, tid, "closing_date", svcdoc.KeyChange{VersionNo: 1, Revision: 0,
+		Change: documents.FieldChange{Kind: documents.ChangeConfirm, Interpretation: moved}})
+	require.NoError(t, err)
+	assert.Equal(t, documents.Verified, f.Verification)
+	assert.Equal(t, "2027-01-15T12:00:00Z", f.Interpretation["value"], "a confirmation keeps the interpretation the version holds")
+	f, err = keys.Change(e.ctx, e.id, tid, "closing_date", svcdoc.KeyChange{VersionNo: 1, Revision: 1,
+		Change: documents.FieldChange{Kind: documents.ChangeDispute, Interpretation: moved}})
+	require.NoError(t, err)
+	assert.Equal(t, "2027-01-15T12:00:00Z", f.Interpretation["value"], "a dispute keeps it too")
+
+	var after *time.Time
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT submission_deadline FROM tender WHERE id = $1`, tid).Scan(&after))
+	assert.Equal(t, before, after, "neither change copies a date onto the Tender")
+}
+
 // insertClientDocument inserts a live client document of the Tender with the role.
 func insertClientDocument(t *testing.T, tenant, tender uuid.UUID, role string) uuid.UUID {
 	t.Helper()

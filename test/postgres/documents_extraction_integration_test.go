@@ -405,6 +405,21 @@ func TestExtractionRequest_LimitExceeded_AnswersRateLimitedBeforeTheKeyIsClaimed
 	api.do(e.id, http.MethodPost, documentsExtractionPath(tender), nil, "Idempotency-Key", admitted).ok(t, http.StatusAccepted)
 }
 
+func TestExtractionRequest_JSONBodyOfAnyShape_IsIgnoredAndTheKeyBindsTheBody(t *testing.T) {
+	e := newVersionsEnv(t)
+	tender := e.tender(t)
+	api := documentsExtractionRoute(t, svclc.NewGate(e.tenders), pgidem.NewStore())
+	path := documentsExtractionPath(tender)
+
+	api.do(e.id, http.MethodPost, path, "{not json", "Idempotency-Key", uuid.NewString()).ok(t, http.StatusAccepted)
+	api.do(e.id, http.MethodPost, path, `{"unknown_field": 1}`, "Idempotency-Key", uuid.NewString()).ok(t, http.StatusAccepted)
+
+	key := uuid.NewString()
+	api.do(e.id, http.MethodPost, path, `{"a": 1}`, "Idempotency-Key", key).ok(t, http.StatusAccepted)
+	api.do(e.id, http.MethodPost, path, `{"a": 1}`, "Idempotency-Key", key).ok(t, http.StatusAccepted)
+	api.do(e.id, http.MethodPost, path, `{"a": 2}`, "Idempotency-Key", key).refused(t, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED")
+}
+
 func documentsExtractionPath(tender uuid.UUID) string {
 	return "/api/v1/tenders/" + tender.String() + "/extractions"
 }

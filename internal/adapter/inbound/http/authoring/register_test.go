@@ -134,6 +134,7 @@ func TestRegisterRouteRefusals(t *testing.T) {
 			invalid("an item list for a Package that is no id", http.MethodGet, list, "?package_id=x", "", "package_id"),
 			invalid("an item list with a limit out of range", http.MethodGet, list, "?limit=0", "", "limit"),
 			invalid("an item with a reference that is too long", http.MethodPost, list, "", `{"kind":"company_question","question":"Q?","reference":"`+strings.Repeat("r", 201)+`"}`, "reference", jsonKey...),
+			invalid("an item with a reference that is present and empty", http.MethodPost, list, "", `{"kind":"company_question","question":"Q?","reference":""}`, "reference", jsonKey...),
 			invalid("a patch with a question that is too long", http.MethodPatch, item, "", `{"record_version":1,"question":"`+strings.Repeat("q", 20001)+`"}`, "question"),
 			invalid("a follow-up with no question", http.MethodPost, item+"/follow-up", "", `{"raised_by_department_id":"`+uuid.NewString()+`","record_version":1}`, "question", jsonKey...),
 			invalid("a response with an impact that is none of the four", http.MethodPost, item+"/response", "", `{"response":"x","impact":"cost","record_version":1}`, "impact", jsonKey...),
