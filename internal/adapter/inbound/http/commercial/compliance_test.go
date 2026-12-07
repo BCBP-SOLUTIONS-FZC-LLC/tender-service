@@ -606,3 +606,70 @@ func TestComplianceGet_ReadOutcomes(t *testing.T) {
 		})
 	}
 }
+
+func TestComplianceList_NilUUIDCursor_AnswersTheFirstPage(t *testing.T) {
+	r := newUpdateRig(t)
+	r.loads(lifecycle.StateActive, nil)
+	var got portcomm.ComplianceFilter
+	r.store.EXPECT().List(gomock.Any(), gomock.Any(), r.tender, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _, _ uuid.UUID, f portcomm.ComplianceFilter) ([]commercial.Item, error) {
+			got = f
+			return nil, nil
+		})
+
+	w := complianceListGet(r, "?cursor="+web.EncodeID(uuid.Nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, uuid.Nil, got.After, "a cursor before every id is the read of the first page")
+}
+
+func TestComplianceUpdate_NullRequirementAndStatement_AreAbsentAndChangeNothing(t *testing.T) {
+	r := newUpdateRig(t)
+	r.loads(lifecycle.StateActive, nil)
+	r.holds()
+
+	w := r.patch(`{"record_version":1,"requirement":null,"statement":null}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var body map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	assert.Equal(t, "stored", body["requirement"])
+	assert.Equal(t, string(commercial.StatementComplies), body["statement"])
+	assert.EqualValues(t, 1, body["record_version"], "no write moved the version")
+}
+
+func TestComplianceUpdate_SameIdempotencyKeyRepeated_AnswersTheVersionConflictNotAReplay(t *testing.T) {
+	r := newUpdateRig(t)
+	version := int64(1)
+	r.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), r.tender, gomock.Any(), gomock.Any()).
+		Return(lifecycle.Tender{ID: r.tender, State: lifecycle.StateActive}, nil).Times(2)
+	r.tenders.EXPECT().Lock(gomock.Any(), gomock.Any(), r.tender).Return(lifecycle.Tender{ID: r.tender, State: lifecycle.StateActive}, nil)
+	stored := func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (commercial.Item, error) {
+		return commercial.Item{ID: r.item, TenderID: r.tender, Statement: commercial.StatementComplies, Protected: "ct", RecordVersion: version}, nil
+	}
+	r.store.EXPECT().Get(gomock.Any(), gomock.Any(), r.tender, r.item).DoAndReturn(stored).Times(3)
+	r.store.EXPECT().GetForUpdate(gomock.Any(), gomock.Any(), r.tender, r.item).DoAndReturn(stored)
+	r.store.EXPECT().References(gomock.Any(), gomock.Any(), r.tender, gomock.Any(), gomock.Any(), gomock.Any()).Return(portcomm.References{Package: true, Section: true, Clarification: true}, nil)
+	r.store.EXPECT().Update(gomock.Any(), gomock.Any(), r.tender, r.item, int64(1), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, int64, commercial.ItemPatch, *string) error {
+			version++
+			return nil
+		})
+	r.crypto.EXPECT().Decrypt(gomock.Any(), gomock.Any(), gomock.Any()).Return([][]byte{[]byte(`{"requirement":"stored"}`)}, nil).AnyTimes()
+	send := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/tenders/"+r.tender.String()+"/compliance-items/"+r.item.String(),
+			strings.NewReader(`{"record_version":1,"statement":"deviates"}`))
+		req.Header.Set("x-tenant-id", uuid.NewString())
+		req.Header.Set("x-user-id", uuid.NewString())
+		req.Header.Set("x-tenant-roles", "tender_admin")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "same-key")
+		w := httptest.NewRecorder()
+		r.router.ServeHTTP(w, req)
+		return w
+	}
+
+	first := send()
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	second := send()
+	require.Equal(t, http.StatusConflict, second.Code, second.Body.String())
+	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", decodeUpdateProblem(t, second).ErrorCode)
+}
