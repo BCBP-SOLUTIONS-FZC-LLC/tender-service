@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
 	"time"
 
@@ -285,6 +286,9 @@ func (a *Authoring) round(ctx context.Context, tenantID, tenderID uuid.UUID, pac
 		return *requested, nil
 	}
 	n, err := a.d.Store.MaxClarificationRound(ctx, tenantID, tenderID, packageID)
+	if err == nil && n >= math.MaxInt32 {
+		err = errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "round", Message: "no round follows 2147483647"})
+	}
 	return n + 1, err
 }
 

@@ -2943,6 +2943,23 @@ func TestFollowUpClarificationRoute_ConfidentialOmitted_FollowsTheEarlierItem(t 
 	}
 }
 
+func TestClarificationRoutes_HighestRoundIsTheMaximum_DefaultRoundIsRefusedNamingRound(t *testing.T) {
+	const maxRound = 2147483647
+	e := newAuthHTTP(t)
+	item := authoringFollowUpResponded(t, e, map[string]any{"round": maxRound})
+	before := authoringFollowUpStateOf(t, e, item["id"].(string))
+
+	created := e.api.keyed(e.preparator, http.MethodPost, e.path("clarifications"),
+		map[string]any{"kind": "company_question", "question": "One more?", "raised_by_department_id": engDept})
+	followed := e.api.keyed(e.id, http.MethodPost, e.path("clarifications", item["id"].(string), "follow-up"), authoringFollowUpBody(item, nil))
+
+	created.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	assert.Contains(t, string(created.Body), `"field":"round"`)
+	followed.refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	assert.Contains(t, string(followed.Body), `"field":"round"`)
+	assert.Equal(t, before, authoringFollowUpStateOf(t, e, item["id"].(string)), "a refused follow-up moves nothing and inserts nothing")
+}
+
 func TestFollowUpClarificationRoute_ClosedTender_Returns409(t *testing.T) {
 	e := newAuthHTTP(t)
 	item := authoringFollowUpResponded(t, e, nil)
