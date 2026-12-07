@@ -72,6 +72,7 @@ func TestRegisterRequestValidation(t *testing.T) {
 		{"an item names its kind", h.create, http.MethodPost, "/", `{"question":"Q?"}`},
 		{"an item kind is company or counterparty", h.create, http.MethodPost, "/", `{"kind":"vendor","question":"Q?"}`},
 		{"an item names its question", h.create, http.MethodPost, "/", `{"kind":"company_question"}`},
+		{"a round is at most 2147483647", h.create, http.MethodPost, "/", `{"kind":"company_question","question":"Q?","round":4294967298}`},
 		{"a round is positive", h.create, http.MethodPost, "/", `{"kind":"company_question","question":"Q?","round":0}`},
 		{"a patch names the record version", h.patch, http.MethodPatch, "/", `{"question":"Q?"}`},
 		{"an impact is one of four", h.patch, http.MethodPatch, "/", `{"record_version":1,"impact":"cost"}`},
@@ -81,6 +82,8 @@ func TestRegisterRequestValidation(t *testing.T) {
 		{"a follow-up names its department", h.followUp, http.MethodPost, "/", `{"question":"Q?","record_version":1}`},
 		{"an acceptance names the record version", h.accept, http.MethodPost, "/", `{"note":"ok"}`},
 		{"an item list round is positive", h.items, http.MethodGet, "/?round=0", ""},
+		{"an item list round is at most 2147483647", h.items, http.MethodGet, "/?round=2147483648", ""},
+		{"an item list round does not wrap to a smaller one", h.items, http.MethodGet, "/?round=4294967298", ""},
 		{"an item list flag is a boolean", h.items, http.MethodGet, "/?from_counterparty=maybe", ""},
 	}
 	for _, c := range cases {
@@ -172,6 +175,7 @@ func TestRegisterRouteRefusals(t *testing.T) {
 			invalid("an item list for a Package that is no id", http.MethodGet, list, "?package_id=x", "", "package_id"),
 			invalid("an item list with a limit out of range", http.MethodGet, list, "?limit=0", "", "limit"),
 			invalid("an item with a reference that is too long", http.MethodPost, list, "", `{"kind":"company_question","question":"Q?","reference":"`+strings.Repeat("r", 201)+`"}`, "reference", jsonKey...),
+			invalid("an item with a reference that is present and empty", http.MethodPost, list, "", `{"kind":"company_question","question":"Q?","reference":""}`, "reference", jsonKey...),
 			invalid("a patch with a question that is too long", http.MethodPatch, item, "", `{"record_version":1,"question":"`+strings.Repeat("q", 20001)+`"}`, "question"),
 			invalid("a follow-up with no question", http.MethodPost, item+"/follow-up", "", `{"raised_by_department_id":"`+uuid.NewString()+`","record_version":1}`, "question", jsonKey...),
 			invalid("a response with an impact that is none of the four", http.MethodPost, item+"/response", "", `{"response":"x","impact":"cost","record_version":1}`, "impact", jsonKey...),

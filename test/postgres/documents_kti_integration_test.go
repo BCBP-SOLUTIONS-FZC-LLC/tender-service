@@ -163,6 +163,9 @@ func TestKeyInformationReadsAndChanges(t *testing.T) {
 	_, err = keys.Change(e.ctx, e.id, tid, "closing_date", svcdoc.KeyChange{VersionNo: 2, Change: documents.FieldChange{
 		Kind: documents.ChangeCorrect, Interpretation: map[string]any{"value": "next week"}}})
 	assert.Equal(t, "KEY_VALUE_INVALID", codeName(t, err), "a date field needs a date")
+	_, err = keys.Change(e.ctx, e.id, tid, "closing_date", svcdoc.KeyChange{VersionNo: 2, Change: documents.FieldChange{
+		Kind: documents.ChangeCorrect, Interpretation: map[string]any{"duration_days": float64(7)}}})
+	assert.Equal(t, "KEY_VALUE_INVALID", codeName(t, err), "the submission deadline is not given as a duration from itself")
 	f, err = keys.Change(e.ctx, e.id, tid, "closing_date", svcdoc.KeyChange{VersionNo: 2, Change: documents.FieldChange{
 		Kind: documents.ChangeCorrect, Interpretation: map[string]any{"value": moved.Format(time.RFC3339)}}})
 	require.NoError(t, err)
@@ -196,6 +199,34 @@ func TestKeyInformationReadsAndChanges(t *testing.T) {
 	closeTender(t, tid)
 	_, err = keys.Mark(e.ctx, e.id, tid, "bid_bond", 2, 2, documents.ReturnableOutstanding)
 	assert.Equal(t, "TENDER_CLOSED", codeName(t, err))
+}
+
+func TestKeyChange_ConfirmOrDisputeWithAnInterpretation_LeavesTheInterpretationAndTheTenderDate(t *testing.T) {
+	e := newVersionsEnv(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	prof, err := profile.Parse([]byte(`{"version":"7","fact_keys":{"submission_deadline":"closing_date"}}`))
+	require.NoError(t, err)
+	keys := svcdoc.NewKeys(postgres.NewTransactor(pool), svclc.NewGate(e.tenders), svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()),
+		pgdoc.NewStore(pool), fixedProfile{prof}, openCrypto{}, pgevidence.NewLog())
+	tid := e.tender(t)
+	insertKey(t, e.id.TenantID, tid, 1, keyInfo("15 January"))
+	var before *time.Time
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT submission_deadline FROM tender WHERE id = $1`, tid).Scan(&before))
+	moved := map[string]any{"value": "2027-03-01T12:00:00Z"}
+
+	f, err := keys.Change(e.ctx, e.id, tid, "closing_date", svcdoc.KeyChange{VersionNo: 1, Revision: 0,
+		Change: documents.FieldChange{Kind: documents.ChangeConfirm, Interpretation: moved}})
+	require.NoError(t, err)
+	assert.Equal(t, documents.Verified, f.Verification)
+	assert.Equal(t, "2027-01-15T12:00:00Z", f.Interpretation["value"], "a confirmation keeps the interpretation the version holds")
+	f, err = keys.Change(e.ctx, e.id, tid, "closing_date", svcdoc.KeyChange{VersionNo: 1, Revision: 1,
+		Change: documents.FieldChange{Kind: documents.ChangeDispute, Interpretation: moved}})
+	require.NoError(t, err)
+	assert.Equal(t, "2027-01-15T12:00:00Z", f.Interpretation["value"], "a dispute keeps it too")
+
+	var after *time.Time
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT submission_deadline FROM tender WHERE id = $1`, tid).Scan(&after))
+	assert.Equal(t, before, after, "neither change copies a date onto the Tender")
 }
 
 // insertClientDocument inserts a live client document of the Tender with the role.
@@ -305,6 +336,10 @@ func TestAddendumAcknowledgedReturnableIsListedAndMarked(t *testing.T) {
 	assert.Equal(t, "supplied", state)
 
 	closeTender(t, tid)
+	_, err = keys.Mark(e.ctx, e.id, tid, documents.AddendumKey(uuid.New()), 0, 0, documents.ReturnableSupplied)
+	assert.Equal(t, "RETURNABLE_NOT_FOUND", codeName(t, err), "a closed Tender answers the closed state after the returnable lookup")
+	_, err = keys.Mark(e.ctx, e.id, tid, documents.AddendumKey(second), 0, revision[documents.AddendumKey(second)]+7, documents.ReturnableSupplied)
+	assert.Equal(t, "KEY_FIELD_REVISION_CONFLICT", codeName(t, err), "and after the revision check, as an ordinary key does")
 	_, err = keys.Mark(e.ctx, e.id, tid, documents.AddendumKey(second), 0, revision[documents.AddendumKey(second)], documents.ReturnableSupplied)
 	assert.Equal(t, "TENDER_CLOSED", codeName(t, err))
 }

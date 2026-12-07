@@ -201,7 +201,7 @@ func keyDates(info documents.KeyInformation, fields map[string]string) map[strin
 		if s, ok := out[documents.DateSubmission]; ok {
 			submission = &s
 		}
-		if at, err := documents.KeyDate(f.Interpretation, submission); err == nil {
+		if at, err := documents.KeyDate(kind, f.Interpretation, submission); err == nil {
 			out[kind] = at
 		}
 	}

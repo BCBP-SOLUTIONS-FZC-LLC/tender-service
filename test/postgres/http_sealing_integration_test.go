@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"math"
 	"net/http"
@@ -148,6 +149,15 @@ func TestDecisionApprovalRoute_RecordVersionOutOfRange_Answers409(t *testing.T) 
 			}
 		})
 	}
+}
+
+func TestDecisionRoutes_ReasonCategoryNotAToken_Answers422(t *testing.T) {
+	e := newDecisionsHTTP(t, "")
+	for _, category := range []string{"", "a" + strings.Repeat("b", 64), "Not-A-Token", "bad\u0001token"} {
+		e.api.keyed(e.id, http.MethodPost, e.path(), map[string]any{"kind": "no_bid", "outcome": "no_bid", "rationale": "Out of scope.", "reason_category": category}).
+			refused(t, http.StatusUnprocessableEntity, "REASON_CATEGORY_INVALID")
+	}
+	assert.Zero(t, sealingDecisionRows(t, e.tender), "no refused request stored a decision")
 }
 
 func TestDecisionRoutesCancelAndPage(t *testing.T) {
@@ -694,6 +704,18 @@ func TestResponseRoutesRefuseWhatTheServiceRefuses(t *testing.T) {
 	e.api.do(e.id, http.MethodGet, "/api/v1/tenders/"+uuid.NewString()+"/counterparty-responses", nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
 }
 
+func TestResponseRoutes_ReasonCategoryNotAToken_Answers422(t *testing.T) {
+	e := newResponsesHTTP(t, "active", "submitted")
+	valid := e.api.keyed(e.id, http.MethodPost, e.path(), awardBody()).ok(t, http.StatusCreated).JSON(t)["id"].(string)
+	for _, category := range []string{"", "a" + strings.Repeat("b", 64), "Best-Value", "bad\u0001token"} {
+		bad := awardBody()
+		bad["reason_category"] = category
+		e.api.keyed(e.id, http.MethodPost, e.path(), bad).refused(t, http.StatusUnprocessableEntity, "REASON_CATEGORY_INVALID")
+		e.api.keyed(e.id, http.MethodPost, e.path(valid, "correction"), bad).refused(t, http.StatusUnprocessableEntity, "REASON_CATEGORY_INVALID")
+	}
+	assert.Len(t, e.api.do(e.id, http.MethodGet, e.path()+"?include_superseded=true", nil).ok(t, http.StatusOK).Items(t), 1, "no refused request stored a response")
+}
+
 // riskHTTP is the Risk service of the risk env behind the real router.
 type riskHTTP struct {
 	*riskEnv
@@ -712,6 +734,20 @@ func (e *riskHTTP) path(parts ...string) string {
 		p += "/" + s
 	}
 	return p
+}
+
+func TestRiskRecomputeRoute_Body_IsIgnoredAndKeptInTheKeyFingerprint(t *testing.T) {
+	e := newRiskHTTP(t)
+	e.key(t, 75.0, "30")
+	key := uuid.NewString()
+	first := e.api.do(e.id, http.MethodPost, e.path("recompute"), map[string]any{"force": true}, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, true, first["recomputed"], "a body that holds a field is read and ignored")
+	replay := e.api.do(e.id, http.MethodPost, e.path("recompute"), map[string]any{"force": true}, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, first["risk_profile"], replay["risk_profile"], "the same key and body replay the first answer")
+	e.api.do(e.id, http.MethodPost, e.path("recompute"), nil, "Idempotency-Key", key, "Content-Type", "").refused(t, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED")
+	for _, body := range []string{`[1]`, `"x"`, `{"a":1} {"b":2}`} {
+		e.api.do(e.id, http.MethodPost, e.path("recompute"), body, "Idempotency-Key", uuid.NewString()).ok(t, http.StatusOK)
+	}
 }
 
 func TestRiskProfileRoutes(t *testing.T) {
@@ -733,7 +769,6 @@ func TestRiskProfileRoutes(t *testing.T) {
 	assert.Equal(t, profile["id"], again["risk_profile"].(map[string]any)["id"])
 	replay := e.api.do(e.id, http.MethodPost, e.path("recompute"), nil, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
 	assert.Equal(t, true, replay["recomputed"], "a replay answers as the first call did")
-	e.api.keyed(e.id, http.MethodPost, e.path("recompute"), map[string]any{"force": true}).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
 
 	e.key(t, 120.0, "6")
 	worse := e.api.keyed(e.id, http.MethodPost, e.path("recompute"), nil).ok(t, http.StatusOK).JSON(t)["risk_profile"].(map[string]any)
@@ -1573,4 +1608,47 @@ func TestDecisionGet_RestrictedTenderGrantBelowView_Answers404(t *testing.T) {
 			assert.Equal(t, before, writes(), "the refusal wrote no evidence entry or event")
 		})
 	}
+}
+
+func TestSubmissionRoutesList_CursorReusedUnderAnotherFilter_ContinuesFromItsPositionUnderTheNewFilter(t *testing.T) {
+	e := newSubmissionsHTTP(t)
+	e.activate(t)
+	e.api.keyed(e.id, http.MethodPost, e.path(), e.offerBody(t)).ok(t, http.StatusCreated)
+	e.api.keyed(e.id, http.MethodPost, e.path(), map[string]any{"kind": "client_letter", "channel": "email", "sent_at": sentAt(t, 20)}).ok(t, http.StatusCreated)
+
+	page := e.api.do(e.id, http.MethodGet, e.path()+"?limit=1", nil).ok(t, http.StatusOK)
+	require.Len(t, page.Items(t), 1)
+	head := page.Items(t)[0]
+	cursor := "&cursor=" + url.QueryEscape(page.Next(t))
+	rest := e.api.do(e.id, http.MethodGet, e.path()+"?limit=1"+cursor, nil).ok(t, http.StatusOK)
+	require.Len(t, rest.Items(t), 1)
+	tail := rest.Items(t)[0]
+	require.NotEqual(t, head["kind"], tail["kind"])
+
+	same := e.api.do(e.id, http.MethodGet, e.path()+"?kind="+tail["kind"].(string)+cursor, nil).ok(t, http.StatusOK)
+	require.Len(t, same.Items(t), 1, "a cursor reused under the kind of the next record continues there")
+	assert.Equal(t, tail["id"], same.Items(t)[0]["id"])
+	before := e.api.do(e.id, http.MethodGet, e.path()+"?kind="+head["kind"].(string)+cursor, nil).ok(t, http.StatusOK)
+	assert.Empty(t, before.Items(t), "the record the cursor passed is not listed again under its own kind")
+	other := e.api.do(e.id, http.MethodGet, e.path()+"?package_id="+uuid.NewString()+cursor, nil).ok(t, http.StatusOK)
+	assert.Empty(t, other.Items(t), "a cursor reused under another package_id answers 200, with that package's records after it")
+}
+
+func TestArtifactRoutesList_HandMadeCursorOfAnyIdAndTime_AnswersFromThatIdWithoutLeaking(t *testing.T) {
+	e := newArtifactsHTTP(t)
+	rows := sealingArtSeed(t, e)
+	foreign := uuid.New()
+	sealingArtInsert(t, uuid.New(), e.deliverable, foreign, "sealed")
+	cursor := func(id uuid.UUID, at string) string {
+		raw := fmt.Sprintf(`{"r":%q,"i":%q}`, at, id)
+		return "&cursor=" + url.QueryEscape(base64.RawURLEncoding.EncodeToString([]byte(raw)))
+	}
+	path := e.deliverablePath("artifacts") + "?state=sealed"
+
+	got := e.api.do(e.id, http.MethodGet, path+cursor(rows.sealedNew, "2001-02-03T04:05:06Z"), nil).ok(t, http.StatusOK)
+	assert.Equal(t, []string{rows.sealedOld.String()}, sealingArtPageIDs(t, got), "the page starts after the cursor id whatever its time")
+	same := e.api.do(e.id, http.MethodGet, path+cursor(rows.sealedNew, "2099-12-31T23:59:59Z"), nil).ok(t, http.StatusOK)
+	assert.Equal(t, sealingArtPageIDs(t, got), sealingArtPageIDs(t, same), "the cursor time is not used")
+	unknown := e.api.do(e.id, http.MethodGet, path+cursor(uuid.MustParse("ffffffff-ffff-ffff-ffff-ffffffffffff"), "2001-02-03T04:05:06Z"), nil).ok(t, http.StatusOK)
+	assert.ElementsMatch(t, []string{rows.sealedNew.String(), rows.sealedOld.String()}, sealingArtPageIDs(t, unknown), "an arbitrary id lists only the Deliverable's own artifacts")
 }

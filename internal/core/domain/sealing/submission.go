@@ -54,9 +54,9 @@ const (
 	TableSubmission      = "submission_record"
 	TableArtifact        = "artifact"
 	sentAtFuture         = 5 * time.Minute
-	maxIncluded          = 100
+	maxIncluded          = 200
 	maxExternalInputs    = 100
-	maxAttachments       = 200
+	maxAttachments       = 100
 	maxExternalInputName = 200
 )
 
@@ -201,11 +201,11 @@ func (b SubmissionBody) CheckShape() error {
 	}
 	switch {
 	case len(b.ArtifactIDs) > maxIncluded:
-		return bad("included_artifact_ids", "has more than 100 entries")
+		return bad("included_artifact_ids", "has more than 200 entries")
 	case len(b.ExternalInputs) > maxExternalInputs:
 		return bad("external_inputs", "has more than 100 entries")
 	case len(b.AttachmentVersions) > maxAttachments:
-		return bad("attachment_document_version_ids", "has more than 200 entries")
+		return bad("attachment_document_version_ids", "has more than 100 entries")
 	case !slices.Contains(Channels, b.Channel):
 		return bad("channel", "is not a channel")
 	}

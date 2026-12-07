@@ -148,6 +148,21 @@ func (mr *MockArtifactStoreMockRecorder) Rendered(ctx, tenantID, deliverableID a
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Rendered", reflect.TypeOf((*MockArtifactStore)(nil).Rendered), ctx, tenantID, deliverableID)
 }
 
+// RenderedOf mocks base method.
+func (m *MockArtifactStore) RenderedOf(ctx context.Context, tenantID uuid.UUID, deliverableIDs []uuid.UUID) ([]sealing.Artifact, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RenderedOf", ctx, tenantID, deliverableIDs)
+	ret0, _ := ret[0].([]sealing.Artifact)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RenderedOf indicates an expected call of RenderedOf.
+func (mr *MockArtifactStoreMockRecorder) RenderedOf(ctx, tenantID, deliverableIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RenderedOf", reflect.TypeOf((*MockArtifactStore)(nil).RenderedOf), ctx, tenantID, deliverableIDs)
+}
+
 // SealArtifact mocks base method.
 func (m *MockArtifactStore) SealArtifact(ctx context.Context, tenantID, id uuid.UUID, seal sealing.ArtifactSeal) error {
 	m.ctrl.T.Helper()

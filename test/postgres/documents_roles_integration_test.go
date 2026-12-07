@@ -216,6 +216,62 @@ func TestQuarantineRetryReplaysItsFirstAnswer(t *testing.T) {
 	assert.Equal(t, "VERSION_NOT_QUARANTINED", codeName(t, err), "a new key still meets the check")
 }
 
+// documentsRolesWithGate is the Roles service over the real store with the Tender access a test chooses.
+func documentsRolesWithGate(t *testing.T, gate portlc.TenderAccess, ing portdoc.Ingestion) *svcdoc.Roles {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	tx := postgres.NewTransactor(pool)
+	return svcdoc.NewRoles(tx, gate, pgdoc.NewStore(pool), fixedProfile{}, ing, pgevidence.NewLog(), postgres.NewOutbox(),
+		write.NewRunner(tx, pgidem.NewStore()), 30*time.Second)
+}
+
+func TestQuarantineRetry_CompletedKeyRepeated_AuthorisesAndLocatesLikeARead(t *testing.T) {
+	x := newRolesEnv(t, newArmedFaults(t))
+	v := x.version
+	documentsQuarantine(t, v.ID)
+	key := x.key()
+	_, err := x.roles.Retry(x.ctx, x.id, key, x.tender, v.DocumentID, v.ID)
+	require.NoError(t, err)
+	otherTender := x.tender2(t)
+	viewer := x.id
+	viewer.Roles = nil
+
+	_, err = x.roles.Retry(x.ctx, viewer, key, x.tender, v.DocumentID, v.ID)
+	assert.Equal(t, "ROLE_INSUFFICIENT", codeName(t, err), "a caller who lost the Tender Admin role gets no replay")
+	_, err = x.roles.Retry(x.ctx, x.id, key, otherTender, v.DocumentID, v.ID)
+	assert.Equal(t, "DOCUMENT_VERSION_NOT_FOUND", codeName(t, err), "a version of another Tender is not returned for the key")
+	_, err = x.roles.Retry(x.ctx, x.id, key, x.tender, uuid.New(), v.ID)
+	assert.Equal(t, "DOCUMENT_VERSION_NOT_FOUND", codeName(t, err), "nor is a version of another Document")
+
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, x.tender)
+	require.NoError(t, err)
+	viewOnly := documentsRolesWithGate(t, documentsExtractionGrantsGate(t, documentsExtractionGrants{level: access.LevelView}), x.ing)
+	_, err = viewOnly.Retry(x.ctx, x.id, key, x.tender, v.DocumentID, v.ID)
+	assert.Equal(t, "GRANT_LEVEL_INSUFFICIENT", codeName(t, err), "a caller who lost edit access gets no replay")
+	assert.Equal(t, 1, x.ing.calls, "ingestion was asked once")
+
+	editor := documentsRolesWithGate(t, documentsExtractionGrantsGate(t, documentsExtractionGrants{level: access.LevelEdit}), x.ing)
+	again, err := editor.Retry(x.ctx, x.id, key, x.tender, v.DocumentID, v.ID)
+	require.NoError(t, err, "a caller with the role and edit access still replays")
+	assert.Equal(t, v.ID, again.ID)
+}
+
+func TestQuarantineRetry_DeletedVersion_AnswersDocumentAlreadyDeletedAndCallsNoPeer(t *testing.T) {
+	x := newRolesEnv(t, newArmedFaults(t))
+	v := x.version
+	documentsQuarantine(t, v.ID)
+	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now() + interval '1 day' WHERE id = $1`, v.ID)
+	require.NoError(t, err)
+
+	_, err = x.roles.Retry(x.ctx, x.id, x.key(), x.tender, v.DocumentID, v.ID)
+
+	assert.Equal(t, "DOCUMENT_ALREADY_DELETED", codeName(t, err))
+	assert.Zero(t, x.ing.calls, "the re-index peer is not called for a deleted version")
+	var state string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT ingest_state::text FROM document_version WHERE id = $1`, v.ID).Scan(&state))
+	assert.Equal(t, "quarantined", state)
+}
+
 type rolesEnv struct {
 	*versionsEnv
 	roles   *svcdoc.Roles
@@ -224,6 +280,9 @@ type rolesEnv struct {
 	tender  uuid.UUID
 	version documents.Version
 }
+
+// tender2 creates another Tender of the tenant.
+func (x *rolesEnv) tender2(t *testing.T) uuid.UUID { return x.versionsEnv.tender(t) }
 
 func newRolesEnv(t *testing.T, f *armedFaults) *rolesEnv {
 	t.Helper()
@@ -292,10 +351,13 @@ func TestRoleRetryReadsTheVersionBeforeAndAfter(t *testing.T) {
 		}
 	}
 	name, err := failCall(t, f, 1, 0, retry)
-	assert.Equal(t, "Tx.RunInTx", name, "the first call of a retry looks for the answer of its key (§10.3 rule 4)")
+	assert.Equal(t, "Tenders.Load", name, "the first call of a retry checks the caller's access to the Tender, before the answer of its key is read (§10.3 rule 8)")
+	assert.ErrorIs(t, err, f.err)
+	name, err = failCall(t, f, 2, 0, retry)
+	assert.Equal(t, "Store.Get", name, "the second call reads the version the path names")
 	assert.ErrorIs(t, err, f.err)
 	name, err = failCall(t, f, 3, 0, retry)
-	assert.Equal(t, "Store.Get", name, "the third call of a retry reads the version to retry")
+	assert.Equal(t, "Tx.RunInTx", name, "the third call looks for the answer of its key (§10.3 rule 4)")
 	assert.ErrorIs(t, err, f.err)
 	name, err = failCall(t, f, 0, 1, retry)
 	assert.Equal(t, "Store.Get", name, "the last call reads the version back after the commit")
@@ -487,7 +549,7 @@ func TestQuarantineRetryAnswersFromAKeyAnotherRequestCompleted(t *testing.T) {
 		outerCalls, innerCalls int
 		viaStore               bool
 	}{
-		{name: "between the lookup and the claim", outerCalls: 0, innerCalls: 1, viaStore: true},
+		{name: "after the read of the version", outerCalls: 0, innerCalls: 1, viaStore: true},
 		{name: "between the peer call and the effect", outerCalls: 1, innerCalls: 1},
 	}
 	for _, tc := range cases {

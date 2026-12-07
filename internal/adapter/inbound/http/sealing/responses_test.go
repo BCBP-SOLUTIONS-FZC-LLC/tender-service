@@ -62,6 +62,19 @@ func TestResponseRequestsRefusedBeforeTheService(t *testing.T) {
 	})
 }
 
+func TestResponseBody_UnknownAwardKind_AnswersValidationFailedNamingTheField(t *testing.T) {
+	tender := uuid.NewString()
+	body := `{"kind":"award","received_at":"2026-12-01T09:30:00Z","favourable":true,"awarded_on":"2026-12-01","award_kind":"prize"}`
+	key := []string{"Idempotency-Key", "award-kind-key"}
+	serveRefusals(t, []refusal{
+		{name: "recording", method: http.MethodPost, path: "/api/v1/tenders/" + tender + "/counterparty-responses", body: body,
+			status: 400, code: "VALIDATION_FAILED", field: "award_kind", headers: key},
+		{name: "correction", method: http.MethodPost,
+			path: "/api/v1/tenders/" + tender + "/counterparty-responses/" + uuid.NewString() + "/correction", body: body,
+			status: 400, code: "VALIDATION_FAILED", field: "award_kind", headers: key},
+	})
+}
+
 func TestResponseList_InvalidParams_AnswersEveryRefusal(t *testing.T) {
 	h := &responseHandlers{}
 	tender := gin.Param{Key: "tender_id", Value: uuid.NewString()}

@@ -238,6 +238,9 @@ func TestCommentAdd_BadBodyOrId_AnswersValidationFailedNamingTheField(t *testing
 	}{
 		{name: "a body holding the bell character", body: `{"body":"a\u0007b"}`, wantField: "body", wantText: "holds a control character"},
 		{name: "a quoted passage holding a null character", body: `{"body":"b","quoted_passage":"a\u0000b"}`, wantField: "quoted_passage", wantText: "holds a control character"},
+		{name: "a passage position that is a string", body: `{"body":"b","passage_position":"start"}`, wantField: "passage_position", wantText: "is a JSON object"},
+		{name: "a passage position that is a number", body: `{"body":"b","passage_position":4}`, wantField: "passage_position", wantText: "is a JSON object"},
+		{name: "a passage position that is an array", body: `{"body":"b","passage_position":[4,9]}`, wantField: "passage_position", wantText: "is a JSON object"},
 		{name: "a content version that is no id", body: `{"body":"b","content_version_id":"abc"}`, wantField: "content_version_id", wantText: "the body is not a valid request"},
 		{name: "a parent comment that is no id", body: `{"body":"b","parent_comment_id":"abc"}`, wantField: "parent_comment_id", wantText: "the body is not a valid request"},
 	}

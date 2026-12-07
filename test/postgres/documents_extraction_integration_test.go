@@ -37,6 +37,7 @@ import (
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/ratelimit"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -354,6 +355,69 @@ func documentsExtractionRoute(t *testing.T, gate portlc.TenderAccess, keys port.
 		Writes: write.NewRunner(tx, keys), Log: nopLog{},
 	})
 	return newHTTPAPI(t, documentshttp.Routes(documentshttp.Services{Extractions: x}))
+}
+
+// documentsExtractionStatefulRoute is the extraction request route with the tenant state and the limiter a test chooses.
+func documentsExtractionStatefulRoute(t *testing.T, gate portlc.TenderAccess, ent port.EntitlementSource, limiter *ratelimit.Limiter, lim ratelimit.Limit) *httpAPI {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	lc, tx := pglc.NewStore(pool), postgres.NewTransactor(pool)
+	x := svcdoc.NewExtractions(svcdoc.ExtractionConfig{Batch: 10, Lease: time.Minute, Window: 5 * time.Minute,
+		Policy: lifecycle.RetryPolicy{Base: 30 * time.Second, Cap: 15 * time.Minute, MaxTries: 2},
+	}, svcdoc.ExtractionDeps{
+		Tx: tx, Tenders: gate, Requests: lc, Entitlements: ent, Profiles: fixedProfile{}, Keys: pgdoc.NewStore(pool),
+		Extractor: &fakeExtractor{}, Failures: svclc.NewRecorder(lc, pgevidence.NewLog(), "kti_extraction"),
+		Writes: write.NewRunner(tx, pgidem.NewStore()), Log: nopLog{},
+	}).WithLimiter(limiter, lim)
+	return newHTTPAPI(t, documentshttp.Routes(documentshttp.Services{Extractions: x}))
+}
+
+func TestExtractionRequest_CompletedKeyRepeated_ReplaysBeforeTheStateChecks(t *testing.T) {
+	e := newVersionsEnv(t)
+	tender := e.tender(t)
+	ent := &fixedEntitlements{state: "active"}
+	api := documentsExtractionStatefulRoute(t, svclc.NewGate(e.tenders), ent, nil, ratelimit.Limit{})
+	key := uuid.NewString()
+	first := api.do(e.id, http.MethodPost, documentsExtractionPath(tender), nil, "Idempotency-Key", key).ok(t, http.StatusAccepted).JSON(t)
+
+	closeTender(t, tender)
+	ent.state = "suspended"
+	replay := api.do(e.id, http.MethodPost, documentsExtractionPath(tender), nil, "Idempotency-Key", key).ok(t, http.StatusAccepted).JSON(t)
+	assert.Equal(t, first["due_at"], replay["due_at"], "a completed request is answered before the closed-Tender and tenant-state checks")
+
+	viewer := e.id
+	viewer.Roles = nil
+	api.do(viewer, http.MethodPost, documentsExtractionPath(tender), nil, "Idempotency-Key", key).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+	api.do(e.id, http.MethodPost, documentsExtractionPath(tender), nil, "Idempotency-Key", uuid.NewString()).refused(t, http.StatusConflict, "TENDER_CLOSED")
+}
+
+func TestExtractionRequest_LimitExceeded_AnswersRateLimitedBeforeTheKeyIsClaimed(t *testing.T) {
+	e := newVersionsEnv(t)
+	tender := e.tender(t)
+	api := documentsExtractionStatefulRoute(t, svclc.NewGate(e.tenders), &fixedEntitlements{state: "active"},
+		ratelimit.New(&memCounter{n: map[string]int64{}}), ratelimit.Limit{PerUser: 1, PerTenant: 100})
+	admitted, limited := uuid.NewString(), uuid.NewString()
+
+	api.do(e.id, http.MethodPost, documentsExtractionPath(tender), nil, "Idempotency-Key", admitted).ok(t, http.StatusAccepted)
+	api.do(e.id, http.MethodPost, documentsExtractionPath(tender), nil, "Idempotency-Key", limited).refused(t, http.StatusTooManyRequests, "RATE_LIMITED")
+
+	assert.Zero(t, documentsExtractionKeyRows(t, e.id.TenantID, limited), "the limited request claimed no key")
+	api.do(e.id, http.MethodPost, documentsExtractionPath(tender), nil, "Idempotency-Key", admitted).ok(t, http.StatusAccepted)
+}
+
+func TestExtractionRequest_JSONBodyOfAnyShape_IsIgnoredAndTheKeyBindsTheBody(t *testing.T) {
+	e := newVersionsEnv(t)
+	tender := e.tender(t)
+	api := documentsExtractionRoute(t, svclc.NewGate(e.tenders), pgidem.NewStore())
+	path := documentsExtractionPath(tender)
+
+	api.do(e.id, http.MethodPost, path, "{not json", "Idempotency-Key", uuid.NewString()).ok(t, http.StatusAccepted)
+	api.do(e.id, http.MethodPost, path, `{"unknown_field": 1}`, "Idempotency-Key", uuid.NewString()).ok(t, http.StatusAccepted)
+
+	key := uuid.NewString()
+	api.do(e.id, http.MethodPost, path, `{"a": 1}`, "Idempotency-Key", key).ok(t, http.StatusAccepted)
+	api.do(e.id, http.MethodPost, path, `{"a": 1}`, "Idempotency-Key", key).ok(t, http.StatusAccepted)
+	api.do(e.id, http.MethodPost, path, `{"a": 2}`, "Idempotency-Key", key).refused(t, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED")
 }
 
 func documentsExtractionPath(tender uuid.UUID) string {

@@ -148,10 +148,17 @@ func (s Slot) Matches(roles []string, departments map[uuid.UUID]int) bool {
 	if s.DepartmentID == nil || s.RoleLevel == nil {
 		return false
 	}
-	return departments[*s.DepartmentID] >= levelRank[*s.RoleLevel]
+	rank, ok := levelRank[*s.RoleLevel]
+	return ok && departments[*s.DepartmentID] >= rank
 }
 
 var levelRank = map[string]int{"preparator": 1, "reviewer": 2, "approver": 3}
+
+// KnownRoleLevel reports whether level is one a decision approval slot can hold.
+func KnownRoleLevel(level string) bool {
+	_, ok := levelRank[level]
+	return ok
+}
 
 // Slot warnings (§7.4.6 step 7).
 const (

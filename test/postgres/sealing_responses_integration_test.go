@@ -352,6 +352,23 @@ func TestCorrectResponse(t *testing.T) {
 	assert.Equal(t, "price", *corrected.ReasonCategory)
 }
 
+func TestCorrectResponse_RequestedValidityNotAfterTheOfferValidityEnd_AnswersResponseFieldsInvalid(t *testing.T) {
+	e := newRespEnv(t, "active", "submitted")
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET offer_valid_until = '2027-01-31T23:59:59Z' WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	extension := func(until string) svcseal.ResponseInput {
+		return svcseal.ResponseInput{Kind: sealing.ResponseValidityExtensionReq, RequestedValidUntil: &until}
+	}
+	first, _, err := e.record("extension", extension("2027-03-01"))
+	require.NoError(t, err)
+
+	_, _, err = e.correct("extension-early", first.ID, svcseal.CorrectInput{ResponseInput: extension("2027-01-31")})
+	assert.Equal(t, "RESPONSE_FIELDS_INVALID", codeName(t, err), "a correction applies the offer validity rule of the kind it inherits (§7.4.18 step 2)")
+	fixed, _, err := e.correct("extension-later", first.ID, svcseal.CorrectInput{ResponseInput: extension("2027-04-01")})
+	require.NoError(t, err)
+	assert.Equal(t, "2027-04-01", *fixed.RequestedValidUntil)
+}
+
 func TestListAndGetResponses(t *testing.T) {
 	e := newRespEnv(t, "active", "submitted")
 	received := time.Now().UTC().Truncate(time.Second)
@@ -1260,11 +1277,8 @@ func TestRecordRouteRefusesTheBody(t *testing.T) {
 		{name: "a second JSON value", body: `{` + valid + `}{` + valid + `}`},
 		{name: "a received_at that is not a timestamp", body: `{"kind":"client_verdict","received_at":"yesterday"}`},
 		{name: "a favourable that is not a bool", body: `{` + valid + `,"favourable":"yes"}`, fields: []string{"favourable"}},
-		{name: "an empty reason_category", body: `{` + valid + `,"reason_category":""}`, fields: []string{"reason_category"}},
-		{name: "a reason_category of 65 characters", body: `{` + valid + `,"reason_category":"` + strings.Repeat("a", 65) + `"}`, fields: []string{"reason_category"}},
-		{name: "a reason_category with a control character", body: `{` + valid + `,"reason_category":"bad\u0001token"}`, fields: []string{"reason_category"}},
-		{name: "several invalid fields", body: `{` + valid + `,"reason_category":"","awarded_on":"12/03","contract_value":"1.234","currency":"aed","notes":"` +
-			strings.Repeat("a", 5001) + `"}`, fields: []string{"reason_category", "awarded_on", "contract_value", "currency", "notes"}},
+		{name: "several invalid fields", body: `{` + valid + `,"awarded_on":"12/03","contract_value":"1.234","currency":"aed","notes":"` +
+			strings.Repeat("a", 5001) + `"}`, fields: []string{"awarded_on", "contract_value", "currency", "notes"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

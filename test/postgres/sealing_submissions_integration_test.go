@@ -625,7 +625,7 @@ func TestSubmissionContentDecryptsTheSealedRecord(t *testing.T) {
 func TestRecordReusesTheObjectOfALostAttempt(t *testing.T) {
 	e := newSubEnv(t)
 	body := sealing.SubmissionBody{Kind: sealing.SubmissionClientLetter, Channel: "portal", SentAt: time.Now().UTC()}
-	id := uuid.NewSHA1(e.id.TenantID, []byte("submission:lost"))
+	id := svcseal.SubmissionRecordID(e.id.TenantID, &write.Key{Value: "lost", Fingerprint: "lost"})
 	key := "tenants/" + e.id.TenantID.String() + "/submissions/" + id.String() + "/record.json"
 	stored := []byte("sealed by an attempt that lost its lease")
 	plainSum := sha256.Sum256([]byte("the record before encryption"))
@@ -736,7 +736,7 @@ func TestSubmissionRefusedUnderTheTenderLockReleasesItsKey(t *testing.T) {
 
 			_, _, err := a.record("late")
 			assert.Equal(t, tt.code, codeName(t, err), "the check repeated under the lock refuses (§7.4.15 step 15)")
-			recordID := uuid.NewSHA1(e.id.TenantID, []byte("submission:late"))
+			recordID := svcseal.SubmissionRecordID(e.id.TenantID, &write.Key{Value: "late", Fingerprint: "late"})
 			assert.Contains(t, e.sealed.objects, "tenants/"+e.id.TenantID.String()+"/submissions/"+recordID.String()+"/record.json", "the object was stored before the refusal")
 			var rows int
 			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM submission_record WHERE id = $1`, recordID).Scan(&rows))
@@ -1184,7 +1184,7 @@ func TestCorrectionReplayOnATenderNoLongerVisibleIsNotFound(t *testing.T) {
 
 func TestCorrectionAfterALostLeaseReusesTheStoredObject(t *testing.T) {
 	e, first := sealingCorrectable(t)
-	id := uuid.NewSHA1(e.id.TenantID, []byte("submission:lost"))
+	id := svcseal.SubmissionRecordID(e.id.TenantID, &write.Key{Value: "lost", Fingerprint: "lost"})
 	objectKey := "tenants/" + e.id.TenantID.String() + "/submissions/" + id.String() + "/record.json"
 	stored := []byte("sealed by an attempt that lost its lease")
 	plainSum := sha256.Sum256([]byte("the record before encryption"))
@@ -1351,6 +1351,41 @@ func sealingRecords(t *testing.T, tender uuid.UUID) int {
 
 func sealingLetter() sealing.SubmissionBody {
 	return sealing.SubmissionBody{Kind: sealing.SubmissionClientLetter, Channel: "email", SentAt: time.Now().UTC()}
+}
+
+func TestRecord_RevisedSubmissionNamedOnAnotherKind_AnswersReferenceInvalidAndStoresNothing(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	for name, body := range map[string]sealing.SubmissionBody{"a main offer": e.offer(), "a client letter": sealingLetter()} {
+		revises := uuid.New()
+		body.RevisesID = &revises
+		_, _, err := e.record("revises-"+name, body)
+		assert.Equal(t, "SUBMISSION_REFERENCE_INVALID", codeName(t, err), name+" names no revised record (§7.4.15)")
+	}
+	assert.Empty(t, e.sealed.objects, "a refused record stores no object")
+	assert.Zero(t, sealingRecords(t, e.tender))
+}
+
+func TestRecord_ChangedBodyUnderAKeyReleasedByARefusal_StoresItsOwnObject(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	setState := func(state string) {
+		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = $2::tender_state WHERE id = $1`, e.tender, state)
+		require.NoError(t, err)
+	}
+	e.lock.before = func() { setState("on_hold") }
+	first := e.offer()
+	_, _, err := e.submissions.Record(e.ctx, e.id, &write.Key{Value: "released", Fingerprint: "body-a"}, e.tender, first)
+	require.Equal(t, "SUBMISSION_NOT_ALLOWED_IN_STATE", codeName(t, err), "the lock-time check refuses and releases the key")
+	require.Len(t, e.sealed.objects, 1, "the first body's object was stored before the refusal")
+	setState("active")
+
+	changed := e.offer()
+	changed.Channel = "email"
+	got, _, err := e.submissions.Record(e.ctx, e.id, &write.Key{Value: "released", Fingerprint: "body-b"}, e.tender, changed)
+	require.NoError(t, err)
+	assert.Len(t, e.sealed.objects, 2, "the changed body is sealed under an object of its own")
+	assert.Equal(t, "email", e.open(t, got)["channel"], "the stored hash and object describe the record that was recorded")
 }
 
 func TestRecordOnARestrictedTenderNamesTheIssuerAndTheBDOwnerOnly(t *testing.T) {
@@ -1556,7 +1591,7 @@ func TestRecordWithAnExistingObjectLackingItsMetadataAnswersInternalError(t *tes
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			e := newSubEnv(t)
-			id := uuid.NewSHA1(e.id.TenantID, []byte("submission:corrupt"))
+			id := svcseal.SubmissionRecordID(e.id.TenantID, &write.Key{Value: "corrupt", Fingerprint: "corrupt"})
 			objectKey := "tenants/" + e.id.TenantID.String() + "/submissions/" + id.String() + "/record.json"
 			require.NoError(t, e.sealed.PutSealed(context.Background(), objectKey, []byte("an object of a lost attempt"), time.Now().AddDate(10, 0, 0), tt.meta))
 
@@ -1933,6 +1968,29 @@ func TestSubmissionContentRoute_RestrictedTenderGrantBelowView_Answers404(t *tes
 			assert.NotContains(t, string(res.Body), "record_sha256", "no sealed record leaves with the refusal")
 			assert.Empty(t, res.Header.Get("Content-Disposition"), "a refusal is no attachment")
 			assert.Equal(t, before, writes(), "the refusal wrote no evidence entry or event")
+		})
+	}
+}
+
+func TestCorrection_MainOfferWithoutAnArtifactOfTheCompiledOffer_AnswersOfferNotApprovedAndStoresNothing(t *testing.T) {
+	cases := []struct {
+		name    string
+		arrange func(e *subEnv, in *svcseal.CorrectionInput)
+	}{
+		{name: "no included artifact", arrange: func(_ *subEnv, in *svcseal.CorrectionInput) { in.ArtifactIDs = nil }},
+		{name: "artifacts of other roles only", arrange: func(e *subEnv, _ *svcseal.CorrectionInput) { e.roles[e.deliverable] = sealing.RoleProofOfDelivery }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, first := sealingCorrectable(t)
+			stored := len(e.sealed.objects)
+			in := svcseal.CorrectionInput{SubmissionBody: e.offer()}
+			tc.arrange(e, &in)
+
+			_, _, err := e.correct("no-compiled-offer", first.ID, in)
+			sealingRefused(t, err, "OFFER_NOT_APPROVED", 409)
+			assert.Zero(t, sealingCorrections(t, e.tender, first.ID))
+			assert.Len(t, e.sealed.objects, stored, "a refused correction seals nothing")
 		})
 	}
 }

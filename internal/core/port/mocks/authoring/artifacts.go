@@ -43,6 +43,21 @@ func (m *MockArtifacts) EXPECT() *MockArtifactsMockRecorder {
 	return m.recorder
 }
 
+// Live mocks base method.
+func (m *MockArtifacts) Live(ctx context.Context, tenantID uuid.UUID, deliverableIDs []uuid.UUID) (map[uuid.UUID]authoring.ArtifactSummary, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Live", ctx, tenantID, deliverableIDs)
+	ret0, _ := ret[0].(map[uuid.UUID]authoring.ArtifactSummary)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Live indicates an expected call of Live.
+func (mr *MockArtifactsMockRecorder) Live(ctx, tenantID, deliverableIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Live", reflect.TypeOf((*MockArtifacts)(nil).Live), ctx, tenantID, deliverableIDs)
+}
+
 // Record mocks base method.
 func (m *MockArtifacts) Record(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID, r authoring.Rendered, actor evidence.Actor, trace string) (uuid.UUID, error) {
 	m.ctrl.T.Helper()

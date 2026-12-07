@@ -1888,6 +1888,59 @@ func (q *Queries) ListPurgedTenders(ctx context.Context, arg ListPurgedTendersPa
 	return items, nil
 }
 
+const listRenderedArtifactsForDeliverables = `-- name: ListRenderedArtifactsForDeliverables :many
+SELECT id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash, sealed_object_key, sealed_hash, embedded_file_hash, approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, protected, record_version, created_at, updated_at FROM artifact
+WHERE tenant_id = $1 AND deliverable_id = ANY($2::text[]::uuid[]) AND state = 'rendered'
+`
+
+type ListRenderedArtifactsForDeliverablesParams struct {
+	TenantID       uuid.UUID `db:"tenant_id"`
+	DeliverableIds []string  `db:"deliverable_ids"`
+}
+
+// The live rendered artifact of each listed Deliverable; the work list shows it at the approve step.
+func (q *Queries) ListRenderedArtifactsForDeliverables(ctx context.Context, arg ListRenderedArtifactsForDeliverablesParams) ([]Artifact, error) {
+	rows, err := q.db.Query(ctx, listRenderedArtifactsForDeliverables, arg.TenantID, arg.DeliverableIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Artifact{}
+	for rows.Next() {
+		var i Artifact
+		if err := rows.Scan(
+			&i.ID,
+			&i.TenantID,
+			&i.DeliverableID,
+			&i.RenderingTemplate,
+			&i.State,
+			&i.SourceVersions,
+			&i.RenderedObjectKey,
+			&i.RenderedHash,
+			&i.SealedObjectKey,
+			&i.SealedHash,
+			&i.EmbeddedFileHash,
+			&i.ApproverSubjectID,
+			&i.ApproverDepartmentID,
+			&i.SignatureImageHash,
+			&i.AuthTime,
+			&i.SealingKeyVersion,
+			&i.SealedAt,
+			&i.Protected,
+			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRiskProfileVersions = `-- name: ListRiskProfileVersions :many
 SELECT id, version_no, kti_version_id, rule_version, score, recommend_bid, created_at
 FROM risk_profile

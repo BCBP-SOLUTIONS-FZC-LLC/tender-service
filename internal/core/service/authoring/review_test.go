@@ -15,6 +15,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 )
 
@@ -68,4 +69,32 @@ func TestUnappliedStepIsRecorded(t *testing.T) {
 		assert.Equal(t, errcode.InternalError, e.Code, "%s after the engine moved answers INTERNAL_ERROR and records the failure (§7.3.1 rule 11)", name)
 		assert.ErrorIs(t, err, cause, name)
 	}
+}
+
+func TestRenderSource_MoreSectionsThanOnePage_ReadsEveryPage(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	reads := authoringmocks.NewMockReadStore(ctrl)
+	a := New(Deps{Reads: reads})
+	tenant := uuid.New()
+	d := authoring.Deliverable{ID: uuid.New(), Title: "Offer", NativeFile: true}
+
+	first := make([]authoring.Section, sectionReadLimit)
+	for i := range first {
+		first[i] = authoring.Section{ID: uuid.New(), Position: i + 1, State: authoring.SectionAbandoned}
+	}
+	versionID := uuid.New()
+	fileName := "offer.pdf"
+	late := authoring.Section{ID: uuid.New(), Position: sectionReadLimit + 1, CurrentContentVersionID: &versionID}
+
+	gomock.InOrder(
+		reads.EXPECT().Sections(gomock.Any(), tenant, d.ID, 0, sectionReadLimit).Return(first, nil),
+		reads.EXPECT().Sections(gomock.Any(), tenant, d.ID, sectionReadLimit, sectionReadLimit).Return([]authoring.Section{late}, nil),
+	)
+	reads.EXPECT().ContentVersionsByID(gomock.Any(), tenant, []uuid.UUID{versionID}).Return(
+		map[uuid.UUID]authoring.ContentVersion{versionID: {ID: versionID, FileName: &fileName}}, nil)
+
+	src, err := a.renderSource(context.Background(), tenant, d)
+	require.NoError(t, err)
+	require.NotNil(t, src.File, "a Section past the first page is part of the artifact")
+	assert.Equal(t, []uuid.UUID{versionID}, src.Versions)
 }

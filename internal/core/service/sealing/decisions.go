@@ -229,8 +229,11 @@ func (s *Decisions) check(ctx context.Context, id identity.Identity, tenderID uu
 	if err != nil {
 		return draft{}, err
 	}
-	if in.Kind == sealing.KindRevisedOffer || !sealing.LegalOutcome(in.Kind, in.Outcome) {
+	if !sealing.LegalOutcome(in.Kind, in.Outcome) {
 		return draft{}, errcode.New(errcode.DecisionOutcomeInvalid, "")
+	}
+	if in.Kind == sealing.KindRevisedOffer {
+		return draft{}, errcode.New(errcode.DecisionNotAllowedInState, "a revised offer decision is taken from release phase 2")
 	}
 	if in.Rationale == "" || len([]rune(in.Rationale)) > rationaleMax {
 		return draft{}, errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "rationale", Message: "is required, at most 10000 characters"})
@@ -446,6 +449,9 @@ func (s *Decisions) slots(ctx context.Context, tenantID uuid.UUID, t lifecycle.T
 		dept, err := uuid.Parse(a.DepartmentID)
 		if err != nil {
 			return nil, nil, errcode.Wrap(errcode.ProfileUnresolvable, "", err)
+		}
+		if !sealing.KnownRoleLevel(a.RoleLevel) {
+			return nil, nil, errcode.New(errcode.ProfileUnresolvable, "")
 		}
 		level := a.RoleLevel
 		slots = append(slots, sealing.Slot{ID: s.newID(), DepartmentID: &dept, RoleLevel: &level})

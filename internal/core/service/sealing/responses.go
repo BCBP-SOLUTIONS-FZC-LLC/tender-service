@@ -391,7 +391,8 @@ func (s *Responses) Correct(ctx context.Context, id identity.Identity, key *writ
 	if err := s.requireRecorder(ctx, id); err != nil {
 		return Response{}, false, err
 	}
-	if _, err := s.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, true); err != nil {
+	t, err := s.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, true)
+	if err != nil {
 		return Response{}, false, err
 	}
 	old, err := s.find(ctx, id.TenantID, tenderID, responseID)
@@ -407,7 +408,7 @@ func (s *Responses) Correct(ctx context.Context, id identity.Identity, key *writ
 	in.Kind, in.Favourable = old.Kind, old.Favourable
 	rec := s.newResponse(id, tenderID, in.ResponseInput)
 	rec.SupersedesID = &old.ID
-	if err := responseFields(rec).Validate(nil); err != nil {
+	if err := responseFields(rec).Validate(t.OfferValidUntil); err != nil {
 		return Response{}, false, err
 	}
 	if err := sealing.CheckReasonCategory(rec.ReasonCategory); err != nil {

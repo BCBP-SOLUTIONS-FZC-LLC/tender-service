@@ -190,6 +190,8 @@ func TestAuthoringReadRoutes(t *testing.T) {
 	assert.Equal(t, e.deliverable.String(), work.Items(t)[0]["deliverable_id"])
 	assert.Equal(t, "prepare", work.Items(t)[0]["step"])
 	assert.Equal(t, true, work.Items(t)[0]["holder_verified"])
+	assert.Contains(t, work.Items(t)[0], "artifact", "the key is present on every item")
+	assert.Nil(t, work.Items(t)[0]["artifact"], "a prepare item has no artifact")
 	assert.Empty(t, e.api.do(mine, http.MethodGet, "/api/v1/deliverable-work-items?step=review&limit=5", nil).ok(t, http.StatusOK).Items(t))
 	e.api.do(mine, http.MethodGet, "/api/v1/deliverable-work-items?step=audit", nil).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
 }

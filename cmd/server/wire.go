@@ -116,7 +116,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	authoring := authoringhttp.Services{
 		Reads: svcauth.NewReads(svcauth.ReadsDeps{
 			Store: authStore, Tenders: svclc.NewGate(tenders), Engine: client, Grants: grants, Profiles: profiles,
-			Objects: objects, Crypto: crypto,
+			Objects: objects, Crypto: crypto, Artifacts: artifacts,
 		}),
 		Authoring: svcauth.New(svcauth.Deps{
 			Tx: tx, Store: authStore, Reads: authStore, Tenders: svclc.NewGate(tenders), Engine: client, Grants: grants,
@@ -135,6 +135,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	docs.Roles.WithStageTriggers(stageTriggers)
 	docs.Documents.WithAuthoring(authoring.Authoring).WithStageTriggers(stageTriggers).
 		WithLimiter(ratelimit.New(counter).WithMetrics(m), ratelimit.Limit{PerUser: cfg.Limits.UploadURL.PerUser, PerTenant: cfg.Limits.UploadURL.PerTenant})
+	docs.Extractions.WithLimiter(ratelimit.New(counter).WithMetrics(m), ratelimit.Limit{PerUser: cfg.Limits.Extraction.PerUser, PerTenant: cfg.Limits.Extraction.PerTenant})
 	docs.Roles.WithAuthoring(authoring.Authoring)
 	docs.Versions.WithAuthoring(authoring.Authoring)
 	docs.Addenda = svcdoc.NewAddenda(svclc.NewGate(tenders), docStore, docStore, docStore, lifecycle.Assignment,

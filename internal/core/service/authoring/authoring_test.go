@@ -176,3 +176,35 @@ func TestRecipientsConfirmEveryHolderOfARestrictedTender(t *testing.T) {
 	got := a.recipients(context.Background(), identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}, tender, authoring.Deliverable{}, steps)
 	assert.Len(t, got, len(holders), "a restricted Tender names its holders only, and every one of them")
 }
+
+func TestSteps_EngineReadRefused_AnswersByTheKindOfTheRefusal(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		err  error
+		want errcode.Code
+	}{
+		{"a transport error", errors.New("connection reset"), errcode.WorkflowEngineUnavailable},
+		{"an engine that is unavailable", &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "HTTP_503"}, errcode.WorkflowEngineUnavailable},
+		{"a refusal the table does not map", &portlc.EngineError{Kind: portlc.EngineUnmapped, Code: "SOMETHING_NEW"}, errcode.InternalError},
+		{"a refusal of the service's own rights", &portlc.EngineError{Kind: portlc.EngineForbidden, Code: "FORBIDDEN"}, errcode.InternalError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctrl := gomock.NewController(t)
+			reads, engine := authoringmocks.NewMockReadStore(ctrl), lifecyclemocks.NewMockWorkflowEngine(ctrl)
+			tenant, instance := uuid.New(), uuid.New()
+			d := authoring.Deliverable{ID: uuid.New(), StageID: uuid.New()}
+			reads.EXPECT().StageInstance(gomock.Any(), tenant, d.StageID).Return(&instance, nil)
+			engine.EXPECT().OpenSteps(gomock.Any(), gomock.Any(), &instance, nil).Return(nil, tc.err)
+			a := New(Deps{Reads: reads, Engine: engine})
+
+			_, err := a.steps(context.Background(), identity.Identity{TenantID: tenant, UserID: uuid.New()}, d)
+
+			got, ok := errcode.As(err)
+			require.True(t, ok)
+			assert.Equal(t, tc.want, got.Code)
+		})
+	}
+}

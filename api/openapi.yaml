@@ -976,8 +976,9 @@ components:
           description: The hash the approver was shown.
         outcome:
           type: string
-          maxLength: 32
-          description: The step outcome. Default approved.
+          enum:
+          - approved
+          description: The step outcome. Approved when given, and the default.
       required:
       - artifact_id
       - rendered_hash
@@ -1855,6 +1856,7 @@ components:
           description: Text of the comment.
         quoted_passage:
           type: string
+          minLength: 1
           maxLength: 2000
           description: The passage of the content version the comment attaches to. Omit it for a comment
             on the Section as a whole.
@@ -3041,6 +3043,7 @@ components:
             the client's request affects. Each starts a new round when the decision is sealed.
         input_refs:
           type: array
+          maxItems: 50
           items:
             $ref: '#/components/schemas/InputRef'
           description: Further inputs to cite, at most 50.
@@ -3365,6 +3368,7 @@ components:
           type: string
           enum:
           - pending
+          - done
           description: Set only on an uploaded archive. Pending until its files are recorded, then done,
             or failed when the expansion was refused.
       required:
@@ -13195,6 +13199,7 @@ paths:
         '409':
         - TENDER_CLOSED
         '413':
+        - UPLOAD_BATCH_TOO_LARGE
         - UPLOAD_TOO_LARGE
         '422':
         - REPLACED_DOCUMENT_NOT_FOUND
@@ -13739,9 +13744,12 @@ paths:
         '404':
         - DOCUMENT_VERSION_NOT_FOUND
         '409':
+        - DOCUMENT_ALREADY_DELETED
         - INGESTION_REFUSED
         - QUARANTINE_NOT_RETRYABLE
         - VERSION_NOT_QUARANTINED
+        '410':
+        - DOCUMENT_PURGED
         '503':
         - INGESTION_UNAVAILABLE
       parameters:
@@ -13771,6 +13779,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/StateConflict'
+        '410':
+          $ref: '#/components/responses/Gone'
         '422':
           $ref: '#/components/responses/BusinessRuleViolation'
         '500':
@@ -13866,6 +13876,8 @@ paths:
         - TENDER_CLOSED
         '422':
         - IDEMPOTENCY_KEY_REUSED
+        '429':
+        - RATE_LIMITED
         '503':
         - ENTITLEMENTS_UNAVAILABLE
       parameters:
@@ -13895,6 +13907,8 @@ paths:
           $ref: '#/components/responses/StateConflict'
         '422':
           $ref: '#/components/responses/BusinessRuleViolation'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '503':
@@ -15952,6 +15966,7 @@ paths:
         '409':
         - OUTLINE_NOT_READY
         - OUTLINE_VERSION_STALE
+        - TENDER_CLOSED
         '503':
         - LLM_UNAVAILABLE
       parameters:
@@ -17465,6 +17480,7 @@ paths:
         - ROLE_INSUFFICIENT
         '404':
         - DELIVERABLE_NOT_FOUND
+        - STEP_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
         - ARTIFACT_NOT_CURRENT
@@ -17657,6 +17673,7 @@ paths:
         '409':
         - DELIVERABLE_NOT_AWAITING_APPROVAL
         - IDEMPOTENCY_KEY_IN_FLIGHT
+        - TENDER_CLOSED
         '415':
         - UNSUPPORTED_MEDIA_TYPE
         '422':
@@ -18230,7 +18247,9 @@ paths:
         '422':
         - DOCUMENT_REFERENCE_INVALID
         - IDEMPOTENCY_KEY_REUSED
+        - REASON_CATEGORY_INVALID
         - RESPONSE_FIELDS_INVALID
+        - SUBMISSION_REFERENCE_INVALID
         - SUPERSEDE_MISMATCH
         '503':
         - TENDER_ACL_UNAVAILABLE

@@ -226,7 +226,7 @@ func (k *Keys) change(ctx context.Context, id identity.Identity, t lifecycle.Ten
 		for kind, key := range prof.DateFields() {
 			if key == fieldKey && kind != "submission_envelopes" {
 				dateKind = kind
-				dateAt, err = documents.KeyDate(f.Interpretation, t.SubmissionDeadline)
+				dateAt, err = documents.KeyDate(kind, f.Interpretation, t.SubmissionDeadline)
 				return err
 			}
 		}
@@ -286,9 +286,6 @@ func (k *Keys) markAddendum(ctx context.Context, id identity.Identity, tenderID,
 		if err != nil {
 			return err
 		}
-		if t.State.Closed() {
-			return errcode.New(errcode.TenderClosed, "")
-		}
 		ack, err := k.store.AddendumAckForUpdate(ctx, id.TenantID, tenderID, versionID)
 		if errors.Is(err, documents.ErrNotFound) {
 			return errcode.New(errcode.ReturnableNotFound, "")
@@ -303,6 +300,9 @@ func (k *Keys) markAddendum(ctx context.Context, id identity.Identity, tenderID,
 		at := k.now()
 		if err := field.Mark(status, id.UserID, at); err != nil {
 			return err
+		}
+		if t.State.Closed() {
+			return errcode.New(errcode.TenderClosed, "")
 		}
 		next, err := k.store.SetAddendumMark(ctx, id.TenantID, versionID, field.ReturnableMark, id.UserID, at)
 		if err != nil {

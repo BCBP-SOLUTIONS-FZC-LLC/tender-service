@@ -279,7 +279,7 @@ func runJSON(v svcauth.RunView) gin.H {
 		"outline_version": v.OutlineVersion, "outline_released_by_subject_id": v.OutlineReleasedBy,
 		"outline_released_at": web.Time(v.OutlineReleasedAt), "outline_released_automatically": v.OutlineAutomatic,
 		"ended_at": web.Time(v.EndedAt), "end_reason": v.EndReason, "record_version": v.RecordVersion,
-		"created_at": v.CreatedAt.UTC().Format(time.RFC3339Nano),
+		"created_at": v.CreatedAt.UTC().Format(time.RFC3339Nano), "progress": nil,
 	}
 	if v.Progress != nil {
 		out["progress"] = progressJSON(*v.Progress)

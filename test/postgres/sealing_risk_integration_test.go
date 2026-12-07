@@ -344,6 +344,22 @@ func TestRiskRecomputeAfterATrigger(t *testing.T) {
 	assert.False(t, inserted, "only a Tender in Assessing is computed automatically (§7.4.20 step 1)")
 }
 
+func TestRiskRecomputeByUser_TenderClosesBeforeTheLock_AnswersTenderClosedAndStoresNothing(t *testing.T) {
+	e := newRiskEnv(t)
+	e.key(t, 75.0, "30")
+	e.lock.before = func() { closeTender(t, e.tender) }
+
+	_, _, err := e.recompute("closing")
+	require.Nil(t, e.lock.before, "the Tender closed between the first check and the lock")
+	assert.Equal(t, "TENDER_CLOSED", codeName(t, err), "the state is checked again under the lock (§7.4.21 step 2)")
+	assert.Zero(t, riskVersions(t, e.tender), "no version is stored")
+	assert.Zero(t, riskEntries(t, e.tender), "no evidence entry is appended")
+	var keys int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = 'closing'`,
+		e.id.TenantID).Scan(&keys))
+	assert.Zero(t, keys, "the key is not stored")
+}
+
 func TestRiskComputationRepeatsItsReadsWhenItsInputsMovedBeforeTheLock(t *testing.T) {
 	moves := []struct {
 		name string

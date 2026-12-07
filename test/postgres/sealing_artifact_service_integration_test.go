@@ -29,6 +29,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
@@ -163,6 +164,29 @@ func TestArtifactRenderReplacesTheLiveArtifact(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = e.render(e.id, "r5")
 	assert.Equal(t, "DELIVERABLE_NOT_AWAITING_APPROVAL", codeName(t, err), "§7.4.10 step 2")
+}
+
+func TestArtifactLive_ListedDeliverables_AnswersOnlyTheRenderedArtifact(t *testing.T) {
+	e := newArtifactEnv(t)
+	other := uuid.New()
+
+	got, err := e.deps.Artifacts.Live(e.ctx, e.id.TenantID, []uuid.UUID{e.deliverable, other})
+	require.NoError(t, err)
+	require.Len(t, got, 1, "a Deliverable with no artifact is absent")
+	assert.Equal(t, e.artifact, got[e.deliverable].ID)
+	assert.Equal(t, "rendered", got[e.deliverable].State)
+	assert.NotEmpty(t, got[e.deliverable].RenderedHash)
+	assert.False(t, got[e.deliverable].RenderedAt.IsZero())
+
+	renewed, _, err := e.render(e.approver, "live-1")
+	require.NoError(t, err)
+	got, err = e.deps.Artifacts.Live(e.ctx, e.id.TenantID, []uuid.UUID{e.deliverable})
+	require.NoError(t, err)
+	assert.Equal(t, renewed.ID, got[e.deliverable].ID, "a voided artifact is not the live one")
+
+	none, err := e.deps.Artifacts.Live(e.ctx, uuid.New(), []uuid.UUID{e.deliverable})
+	require.NoError(t, err)
+	assert.Empty(t, none, "another tenant reads nothing")
 }
 
 func TestArtifactContentOfANativeFile(t *testing.T) {
@@ -484,6 +508,123 @@ func TestArtifactRender_TwoRendersWithDifferentKeys_BothAnswer201AndTheSecondVoi
 	assert.ElementsMatch(t, []string{"rendered", "voided"}, states, "the render that locked second voided the one the first inserted")
 	assert.Equal(t, "voided", artifactState(t, e.artifact))
 	assert.Equal(t, 1, sealingRenderRows(t, e.deliverable, "rendered"))
+}
+
+// sealingRenderAccess refuses every Tender load as TENDER_NOT_FOUND once lost is set, as a caller who lost access sees it.
+type sealingRenderAccess struct {
+	portlc.TenderAccess
+	lost atomic.Bool
+}
+
+func (a *sealingRenderAccess) Load(ctx context.Context, id identity.Identity, tenderID uuid.UUID, need access.Level, strong bool) (lifecycle.Tender, error) {
+	if a.lost.Load() {
+		return lifecycle.Tender{}, errcode.New(errcode.TenderNotFound, "")
+	}
+	return a.TenderAccess.Load(ctx, id, tenderID, need, strong)
+}
+
+func TestArtifactRender_ReplayAfterLosingAccess_Answers404TenderNotFound(t *testing.T) {
+	denied := &sealingRenderAccess{}
+	e := sealingRenderHTTP(t, func(e *approvalEnv) {
+		denied.TenderAccess = e.deps.Tenders
+		e.deps.Tenders = denied
+	})
+	key := uuid.NewString()
+	first := e.api.do(e.approver, http.MethodPost, e.deliverablePath("artifacts"), nil, "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+	denied.lost.Store(true)
+
+	e.api.do(e.approver, http.MethodPost, e.deliverablePath("artifacts"), nil, "Idempotency-Key", key).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	e.api.do(e.approver, http.MethodPost, e.deliverablePath("artifacts"), map[string]any{"changed": true}, "Idempotency-Key", key).
+		refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	assert.Equal(t, "rendered", artifactState(t, uuid.MustParse(first["id"].(string))), "the refused replays changed nothing")
+}
+
+func TestArtifactRender_ClosedTender_Answers409TenderClosedAndRendersNothing(t *testing.T) {
+	e := sealingRenderHTTP(t, nil)
+	closeTender(t, e.tender)
+
+	e.api.keyed(e.approver, http.MethodPost, e.deliverablePath("artifacts"), nil).refused(t, http.StatusConflict, "TENDER_CLOSED")
+	assert.Equal(t, "rendered", artifactState(t, e.artifact), "the live artifact is untouched")
+	assert.Equal(t, 1, sealingRenderRows(t, e.deliverable, "rendered"))
+	assert.Zero(t, sealingRenderRows(t, e.deliverable, "voided"))
+}
+
+func TestArtifactRender_TenderOnHold_Renders(t *testing.T) {
+	e := sealingRenderHTTP(t, nil)
+	asReplica(t, "UPDATE tender SET state = 'on_hold', held_from_state = 'assessing' WHERE id = '"+e.tender.String()+"'")
+
+	e.api.keyed(e.approver, http.MethodPost, e.deliverablePath("artifacts"), nil).ok(t, http.StatusCreated)
+}
+
+// sealingRenderArtifacts runs a function when the first render starts, so a test holds a render where its key is claimed.
+type sealingRenderArtifacts struct {
+	portauth.Artifacts
+	renders atomic.Int32
+	started chan struct{}
+	release chan struct{}
+}
+
+func (a *sealingRenderArtifacts) Render(ctx context.Context, tenantID, deliverableID uuid.UUID, src portauth.RenderSource) (portauth.Rendered, error) {
+	if a.renders.Add(1) == 1 {
+		close(a.started)
+		select {
+		case <-a.release:
+		case <-time.After(30 * time.Second):
+			return portauth.Rendered{}, errors.New("the held render was never released")
+		}
+	}
+	return a.Artifacts.Render(ctx, tenantID, deliverableID, src)
+}
+
+func TestArtifactRender_SameKeyWhileTheFirstRenderRuns_Answers409InFlightAndRendersOnce(t *testing.T) {
+	held := &sealingRenderArtifacts{started: make(chan struct{}), release: make(chan struct{})}
+	e := sealingRenderHTTP(t, func(e *approvalEnv) {
+		held.Artifacts = e.deps.Artifacts
+		e.deps.Artifacts = held
+	})
+	key := uuid.NewString()
+	var first *apiResponse
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		first = e.api.do(e.approver, http.MethodPost, e.deliverablePath("artifacts"), nil, "Idempotency-Key", key)
+	}()
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			close(held.release)
+		}
+	}
+	defer func() {
+		release()
+		wg.Wait()
+	}()
+	select {
+	case <-held.started:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first render never started")
+	}
+
+	e.api.do(e.approver, http.MethodPost, e.deliverablePath("artifacts"), nil, "Idempotency-Key", key).refused(t, http.StatusConflict, "IDEMPOTENCY_KEY_IN_FLIGHT")
+	assert.Equal(t, int32(1), held.renders.Load(), "the key was claimed before the render, so the second request rendered nothing (§10.3 rule 5)")
+	release()
+	wg.Wait()
+	first.ok(t, http.StatusCreated)
+	assert.Equal(t, 1, sealingRenderRows(t, e.deliverable, "rendered"))
+}
+
+func TestArtifactRender_Body_IsIgnoredAndKeptInTheKeyFingerprint(t *testing.T) {
+	e := sealingRenderHTTP(t, nil)
+	key := uuid.NewString()
+	first := e.api.do(e.approver, http.MethodPost, e.deliverablePath("artifacts"), map[string]any{"note": 1}, "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+	replay := e.api.do(e.approver, http.MethodPost, e.deliverablePath("artifacts"), map[string]any{"note": 1}, "Idempotency-Key", key).ok(t, http.StatusCreated).JSON(t)
+	assert.Equal(t, first["id"], replay["id"], "the same key and body replay the first render")
+	e.api.do(e.approver, http.MethodPost, e.deliverablePath("artifacts"), nil, "Idempotency-Key", key, "Content-Type", "").
+		refused(t, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REUSED")
+	e.api.do(e.approver, http.MethodPost, e.deliverablePath("artifacts"), "render", "Idempotency-Key", uuid.NewString(), "Content-Type", "text/plain").
+		refused(t, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE")
 }
 
 // sealingGetArtAccess is the Tender access of the artifact service: a department catalogue and a grant check that answer

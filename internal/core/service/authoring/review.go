@@ -112,9 +112,17 @@ func (a *Authoring) unapplied(ctx context.Context, id identity.Identity, op stri
 // renderSource reads the Sections' current versions in position order for the artifact (§7.4.10 step 4).
 func (a *Authoring) renderSource(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable) (portauth.RenderSource, error) {
 	src := portauth.RenderSource{Title: d.Title}
-	sections, err := a.d.Reads.Sections(ctx, tenantID, d.ID, 0, sectionReadLimit)
-	if err != nil {
-		return src, err
+	var sections []authoring.Section
+	for after := 0; ; {
+		page, err := a.d.Reads.Sections(ctx, tenantID, d.ID, after, sectionReadLimit)
+		if err != nil {
+			return src, err
+		}
+		sections = append(sections, page...)
+		if len(page) < sectionReadLimit {
+			break
+		}
+		after = page[len(page)-1].Position
 	}
 	var ids []uuid.UUID
 	for _, s := range sections {

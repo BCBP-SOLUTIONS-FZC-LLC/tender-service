@@ -99,6 +99,9 @@ func (h *decisionHandlers) get(c *gin.Context) {
 	c.JSON(http.StatusOK, decisionJSON(d))
 }
 
+// maxInputRefs is the number of further inputs a decision may cite.
+const maxInputRefs = 50
+
 type takeBody struct {
 	Kind                   *string             `json:"kind"`
 	Outcome                *string             `json:"outcome"`
@@ -138,12 +141,12 @@ func (h *decisionHandlers) take(c *gin.Context) {
 		return
 	}
 	bad := []*errcode.FieldError{web.Required("outcome", req.Outcome, 32), web.RequiredNonBlank("rationale", req.Rationale, 10000),
-		web.Optional("reason_category", req.ReasonCategory, 64), web.Optional("step_key", req.StepKey, 255)}
+		web.Optional("step_key", req.StepKey, 255)}
 	if req.Kind == nil || !kinds[*req.Kind] {
 		bad = append(bad, &errcode.FieldError{Field: "kind", Message: "is not a decision kind"})
 	}
-	if len(req.InputRefs) > 100 {
-		bad = append(bad, &errcode.FieldError{Field: "input_refs", Message: "has more than 100 entries"})
+	if len(req.InputRefs) > maxInputRefs {
+		bad = append(bad, &errcode.FieldError{Field: "input_refs", Message: "has more than 50 entries"})
 	}
 	if err := web.Fields(bad...); err != nil {
 		web.AbortWithError(c, err)

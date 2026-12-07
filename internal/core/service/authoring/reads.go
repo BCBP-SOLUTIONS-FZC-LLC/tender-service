@@ -38,6 +38,8 @@ type ReadsDeps struct {
 	Profiles port.ProfileSource
 	Objects  port.ObjectStore
 	Crypto   port.Encrypter
+	// Artifacts reads the rendered artifact the approve items of the work list carry (§7.3.11 step 5).
+	Artifacts portauth.Artifacts
 }
 
 // Reads serves the module's reads and projections (§7.3.5, §7.3.11).

@@ -537,6 +537,25 @@ func TestFileConfirmRoute_SameKeyReplayed_AnswersTheFirstVersionAndWritesNothing
 	assert.Equal(t, authoringFileRows{versions: 1, submitted: 1, changed: written.changed, content: 1, moves: written.moves}, written)
 }
 
+func TestFileConfirmRoute_SameUploadWithTwoKeys_RecordsTwoVersionsOfOneObject(t *testing.T) {
+	e := newAuthHTTP(t)
+	s := authoringFileUploaded(t, e, false, authoringFileTierless, authoringFileTierless)
+
+	first := authoringFileConfirm(t, s, 1, "").ok(t, http.StatusCreated).JSON(t)
+	var current int64
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT record_version FROM section WHERE id = $1`, s.section).Scan(&current))
+	second := authoringFileConfirm(t, s, current, "").ok(t, http.StatusCreated).JSON(t)
+
+	assert.NotEqual(t, first["id"], second["id"], "a second key confirms the upload again")
+	assert.EqualValues(t, 1, first["version_no"])
+	assert.EqualValues(t, 2, second["version_no"])
+	assert.Equal(t, first["content_hash"], second["content_hash"])
+	var objects int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(DISTINCT object_key) FROM content_version WHERE section_id = $1`, s.section).Scan(&objects))
+	assert.Equal(t, 1, objects, "both versions name the one object, which is never deleted")
+	assert.Equal(t, 2, authoringFileRowsOf(t, e, s.section).versions)
+}
+
 func TestFileConfirmRoute_UnrestrictedTender_NamesTheDepartmentAndTheOtherOpenStepHolders(t *testing.T) {
 	e := newAuthHTTP(t)
 	other, reviewer, finished, stranger := uuid.New(), uuid.New(), uuid.New(), uuid.New()

@@ -403,6 +403,40 @@ func TestSubmissionFromAGeneration(t *testing.T) {
 	assert.Equal(t, "GENERATION_VERSION_NOT_FOUND", codeName(t, err))
 }
 
+func TestGenerationSubmission_SameKeyCompletesBeforeTheTransaction_AnswersTheRecordedVersionAsAReplay(t *testing.T) {
+	e := newAutomationEnv(t, nil)
+	scope := e.section(t, "scope")
+	gid := "assist-" + uuid.NewString()
+	require.NoError(t, e.store.UpsertCitation(e.ctx, authoring.Citation{
+		TenantID: e.id.TenantID, GenerationID: gid, SectionID: scope, ArtefactID: "art-9", VersionNo: 2,
+	}))
+	e.gen.version = portauth.SectionVersion{Text: "Scope with liquidated damages."}
+	s, err := e.reads.Section(e.ctx, e.id, e.tender, scope)
+	require.NoError(t, err)
+	key := &write.Key{Value: "dup", Fingerprint: "dup"}
+	in := svcauth.Submission{SectionRecordVersion: s.RecordVersion, GenerationID: &gid}
+	var first svcauth.Submitted
+	hooked := &submissionHookCrypto{Encrypter: openCrypto{}, hook: func() {
+		var err error
+		first, _, err = e.svc.SubmitGeneration(e.ctx, e.preparator, key, e.tender, scope, in)
+		require.NoError(t, err)
+	}}
+	deps := e.deps
+	deps.Crypto = hooked
+
+	got, replayed, err := svcauth.New(deps).SubmitGeneration(e.ctx, e.preparator, key, e.tender, scope, in)
+
+	require.NoError(t, err)
+	require.True(t, hooked.ran, "the same key completed between the read and the transaction")
+	assert.True(t, replayed, "the duplicate that finds the key complete is a replay")
+	require.NotEqual(t, uuid.Nil, first.Version.ID)
+	assert.Equal(t, first.Version.ID, got.Version.ID, "it answers the recorded version, not an empty one")
+	assert.Equal(t, first.SectionState, got.SectionState)
+	var versions int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM content_version WHERE section_id = $1`, scope).Scan(&versions))
+	assert.Equal(t, 1, versions)
+}
+
 func TestAssistanceRelayKeepsTheVerdict(t *testing.T) {
 	e := newAutomationEnv(t, nil)
 	scope := e.section(t, "scope")

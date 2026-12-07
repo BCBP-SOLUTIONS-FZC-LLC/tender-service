@@ -307,6 +307,13 @@ func TestDecisionRefusesAnApprovalEntryNamingNoDepartment(t *testing.T) {
 	assert.Equal(t, "assessing", tenderState(t, e.tender))
 }
 
+func TestDecisionRefusesAnApprovalEntryWithAnUnknownRoleLevel(t *testing.T) {
+	e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"director"}]}`)
+	_, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	assert.Equal(t, "PROFILE_UNRESOLVABLE", codeName(t, err), "an approval entry whose level is not preparator, reviewer or approver cannot make a slot (§7.4.2 step 14)")
+	assert.Equal(t, "assessing", tenderState(t, e.tender))
+}
+
 func TestDecisionWithSlotsAwaitsApproval(t *testing.T) {
 	e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`)
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`, e.id.TenantID,
@@ -619,7 +626,9 @@ func TestRejectAndDeclineDecisions(t *testing.T) {
 	_, _, err = e.take("x", svcseal.TakeInput{Kind: sealing.KindReject, Outcome: "bid"})
 	assert.Equal(t, "DECISION_OUTCOME_INVALID", codeName(t, err))
 	_, _, err = e.take("ro", svcseal.TakeInput{Kind: sealing.KindRevisedOffer, Outcome: "make"})
-	assert.Equal(t, "DECISION_OUTCOME_INVALID", codeName(t, err), "a revised offer is phase 2")
+	assert.Equal(t, "DECISION_NOT_ALLOWED_IN_STATE", codeName(t, err), "a revised offer decision is phase 2, whatever the state")
+	_, _, err = e.take("ro-bad", svcseal.TakeInput{Kind: sealing.KindRevisedOffer, Outcome: "approved"})
+	assert.Equal(t, "DECISION_OUTCOME_INVALID", codeName(t, err), "an outcome the kind does not have is refused first")
 	_, _, err = e.take("rc", svcseal.TakeInput{Kind: sealing.KindReject, Outcome: "reject", ReasonCategory: new("Not A Token")})
 	assert.Equal(t, "REASON_CATEGORY_INVALID", codeName(t, err))
 
@@ -948,6 +957,18 @@ func TestRejectionRoute_CallerWithoutTenderAdminRole_Answers403(t *testing.T) {
 			caller.Roles = tc.roles
 			key := uuid.NewString()
 			e.post(caller, e.tender, key, sealingRejectBody()).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+			requireSealingRejectUntouched(t, e, "received", key)
+		})
+	}
+}
+
+func TestRejectionRoute_ReasonCategoryNotAToken_Answers422(t *testing.T) {
+	for name, category := range map[string]string{"empty": "", "of 65 characters": "a" + strings.Repeat("b", 64), "not snake case": "Not-A-Token", "a control character": "bad\u0001token"} {
+		t.Run(name, func(t *testing.T) {
+			e := newSealingRejectEnv(t, sealingRejectOpts{})
+			key := uuid.NewString()
+			e.post(e.id, e.tender, key, map[string]any{"rationale": "Not our trade.", "reason_category": category}).
+				refused(t, http.StatusUnprocessableEntity, "REASON_CATEGORY_INVALID")
 			requireSealingRejectUntouched(t, e, "received", key)
 		})
 	}

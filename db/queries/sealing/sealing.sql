@@ -215,6 +215,11 @@ LIMIT sqlc.arg(page_size);
 SELECT * FROM artifact
 WHERE tenant_id = sqlc.arg(tenant_id) AND deliverable_id = sqlc.arg(deliverable_id) AND state = 'rendered';
 
+-- name: ListRenderedArtifactsForDeliverables :many
+-- The live rendered artifact of each listed Deliverable; the work list shows it at the approve step.
+SELECT * FROM artifact
+WHERE tenant_id = sqlc.arg(tenant_id) AND deliverable_id = ANY(sqlc.arg(deliverable_ids)::text[]::uuid[]) AND state = 'rendered';
+
 -- name: VoidRenderedArtifact :one
 -- Runs first in a new render, and in the transaction of a return, an abandon or a content change.
 UPDATE artifact SET state = 'voided'

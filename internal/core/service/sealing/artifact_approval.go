@@ -130,11 +130,11 @@ func (s *ArtifactService) answer(ctx context.Context, id identity.Identity, res 
 // replayed answers a completed key with its first answer; the checks are read again.
 func (s *ArtifactService) replayed(ctx context.Context, id identity.Identity, tenderID, deliverableID uuid.UUID, res idempotency.Result) (Approved, error) {
 	var checks Checks
+	t, err := s.d.Tenders.Load(ctx, id, tenderID, access.LevelView, false)
+	if err != nil {
+		return Approved{}, err
+	}
 	if res.Status != 409 {
-		t, err := s.d.Tenders.Load(ctx, id, tenderID, access.LevelView, false)
-		if err != nil {
-			return Approved{}, err
-		}
 		d, err := s.deliverable(ctx, id.TenantID, tenderID, deliverableID)
 		if err != nil {
 			return Approved{}, err
@@ -220,7 +220,7 @@ func (s *ArtifactService) approvalStep(ctx context.Context, id identity.Identity
 	}
 	steps, err := s.d.Engine.OpenSteps(ctx, id, stage.InstanceID, nil)
 	if err != nil {
-		return portlc.Step{}, errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)
+		return portlc.Step{}, approvalEngineError(err)
 	}
 	i := slices.IndexFunc(steps, func(st portlc.Step) bool { return st.NodeKey == *d.Nodes.Approve })
 	switch {
@@ -443,20 +443,41 @@ func (s *ArtifactService) advance(ctx context.Context, id identity.Identity, r r
 	err := s.d.Steps.CompleteTask(ctx, id, task, map[string]any{"outcome": outcome}, "artifact-approval-"+r.artifact.ID.String())
 	if err != nil {
 		var e *portlc.EngineError
-		switch {
-		case !errors.As(err, &e):
-			return false, errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)
-		case e.Code == "INVALID_INSTANCE_STATE":
-			return false, errcode.New(errcode.StepNotOpen, "")
-		case !slices.Contains([]string{"RECORD_VERSION_CONFLICT", "NOT_ASSIGNEE", "INVALID_TASK_STATE"}, e.Code):
-			return false, errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)
+		if !errors.As(err, &e) || !slices.Contains(approvalConflicts, e.Code) {
+			return false, approvalEngineError(err)
 		}
 	}
 	back, err := s.d.Steps.Task(ctx, id, r.step.ID)
 	if err != nil {
-		return false, errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)
+		return false, approvalEngineError(err)
 	}
 	return back.CompletedBy(id.UserID), nil
+}
+
+// approvalConflicts are the engine answers to the completion that leave the artifact unattached when the read-back shows
+// another completer (§16.2.1).
+var approvalConflicts = []string{"RECORD_VERSION_CONFLICT", "INVALID_TASK_STATE", "TASK_ALREADY_CLAIMED", "NODE_ALREADY_RESOLVED",
+	"INSTANCE_ALREADY_TERMINAL", "NOT_ASSIGNEE"}
+
+// approvalEngineError maps the engine's answer to a call of the approval (§16.2.1). Only an unreachable engine answers 503.
+func approvalEngineError(err error) error {
+	var e *portlc.EngineError
+	if !errors.As(err, &e) {
+		return errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)
+	}
+	switch {
+	case e.Code == "INVALID_INSTANCE_STATE":
+		return errcode.New(errcode.StepNotOpen, "")
+	case e.Code == "IDEMPOTENCY_KEY_REPLAY":
+		return errcode.New(errcode.IdempotencyKeyInFlight, "")
+	case e.Code == "TASK_NOT_FOUND" || e.Code == "INSTANCE_NOT_FOUND":
+		return errcode.New(errcode.StepNotFound, "")
+	case e.Kind == portlc.EngineForbidden:
+		return errcode.Wrap(errcode.InternalError, "the service's rights at the Workflow Engine are wrong", err)
+	case e.Kind == portlc.EngineUnmapped:
+		return errcode.Wrap(errcode.InternalError, "", err)
+	}
+	return errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)
 }
 
 // record writes the approval after an attached completion, or the unattached attempt after a conflict

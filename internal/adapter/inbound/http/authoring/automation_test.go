@@ -474,6 +474,21 @@ func TestRunRoute_LiveRun_AnswersTheStateAndTheLiveProgress(t *testing.T) {
 	}
 }
 
+func TestRunJSON_ProgressNotRead_EmitsProgressAsNull(t *testing.T) {
+	t.Parallel()
+	generation := "gen-1"
+	run := authoring.Run{ID: uuid.New(), GenerationID: &generation, CreatedAt: time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)}
+
+	body := runJSON(svcauth.RunView{Run: run})
+
+	got, present := body["progress"]
+	assert.True(t, present, "the key is present when the run ended or the progress could not be read")
+	assert.Nil(t, got)
+
+	live := runJSON(svcauth.RunView{Run: run, Progress: &portauth.RunState{GenerationID: generation, Status: "running"}})
+	assert.NotNil(t, live["progress"])
+}
+
 func TestRunRoute_RefusedOrFailedRead_AnswersTheCodeOfTheRow(t *testing.T) {
 	t.Parallel()
 	boom := errors.New("database unavailable")

@@ -122,9 +122,9 @@ x-tenant-roles: tender_admin,tenant_admin
 x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"force": true}
-HTTP 400
+HTTP 409
 [Asserts]
-jsonpath "$.errorCode" == "VALIDATION_FAILED"
+jsonpath "$.errorCode" == "NO_KEY_INFORMATION"
 
 POST {{base_url}}/api/v1/tenders/{{tender_id}}/risk-profile/recompute
 x-tenant-id: {{tenant}}
