@@ -1585,3 +1585,90 @@ func TestDocumentRoutesRecord_ObjectStoreHeadFails_MapsTheStoreAnswer(t *testing
 		})
 	}
 }
+
+// documentsLoggedContentAPI is documentsContentAPI with the service and the route logging to log.
+func documentsLoggedContentAPI(t *testing.T, tenders portlc.TenderAccess, objects port.ObjectStore, keys port.KeyService, log port.Logger) *httpAPI {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	svc := svcdoc.New(svcdoc.Config{DocumentMaxBytes: 1 << 20, ArchiveMaxBytes: 1 << 22}, tenders, pgdoc.NewStore(pool), objects, fixedProfile{testProfile(t)},
+		pgevidence.NewLog(), postgres.NewOutbox(), write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore())).WithKeys(keys).WithLogger(log)
+	return newHTTPAPI(t, documentshttp.Routes(documentshttp.Services{Documents: svc, Log: log}))
+}
+
+// documentsShortKeys unwraps every data key to half its length.
+type documentsShortKeys struct{ port.KeyService }
+
+func (k documentsShortKeys) UnwrapDataKey(ctx context.Context, tenant uuid.UUID, table string, row uuid.UUID, wrapped string) ([]byte, error) {
+	key, err := k.KeyService.UnwrapDataKey(ctx, tenant, table, row, wrapped)
+	return key[:len(key)/2], err
+}
+
+func TestDocumentRoutesContent_ObjectGoneFromTheBucket_Answers404AndLogsTheVersion(t *testing.T) {
+	cases := []struct {
+		name      string
+		encrypted bool
+	}{
+		{name: "staged object", encrypted: false},
+		{name: "sealed object", encrypted: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDocsHTTP(t)
+			content := []byte("content of " + tc.name)
+			v := e.record(t, e.tender, "plan.pdf", content)
+			key := documents.StagingKey(e.id.TenantID, v.ID)
+			if tc.encrypted {
+				e.encrypt(t, e.tender, v, content)
+				key = documents.ObjectKey(e.id.TenantID, e.tender, v.ID)
+			}
+			require.NoError(t, e.objects.Delete(context.Background(), key, ""))
+			log := &errorLog{}
+			api := documentsLoggedContentAPI(t, svclc.NewGate(e.tenders), e.objects, e.dataKey, log)
+
+			api.do(e.id, http.MethodGet, documentsContentPath(e, v), nil).refused(t, http.StatusNotFound, "DOCUMENT_VERSION_NOT_FOUND")
+
+			require.Len(t, log.loggedFor(e.tender), 1, "the lost object is logged once")
+			logged := log.loggedFor(e.tender)[0]
+			assert.Equal(t, v.ID.String(), logged["version_id"])
+			assert.Equal(t, v.DocumentID.String(), logged["document_id"])
+		})
+	}
+}
+
+func TestDocumentRoutesContent_UnwrappedKeyOfTheWrongLength_Answers503EncryptionUnavailable(t *testing.T) {
+	e := newDocsHTTP(t)
+	content := []byte("sealed plan")
+	v := e.record(t, e.tender, "plan.pdf", content)
+	e.encrypt(t, e.tender, v, content)
+	api := documentsLoggedContentAPI(t, svclc.NewGate(e.tenders), e.objects, documentsShortKeys{e.dataKey}, nopLog{})
+
+	got := api.do(e.id, http.MethodGet, documentsContentPath(e, v), nil)
+
+	got.refused(t, http.StatusServiceUnavailable, "ENCRYPTION_UNAVAILABLE")
+	assert.NotContains(t, string(got.Body), string(content))
+}
+
+func TestDocumentRoutesContent_SealedPartFailsToOpenAfterTheHeaders_LogsTheStreamFailure(t *testing.T) {
+	e := newDocsHTTP(t)
+	content := []byte("sealed plan")
+	v := e.record(t, e.tender, "plan.pdf", content)
+	e.encrypt(t, e.tender, v, content)
+	objectKey := documents.ObjectKey(e.id.TenantID, e.tender, v.ID)
+	sealed, err := e.objects.Get(context.Background(), objectKey, "")
+	require.NoError(t, err)
+	tampered, err := io.ReadAll(sealed)
+	require.NoError(t, err)
+	tampered[0] ^= 0xff
+	e.objects.put(objectKey, tampered)
+	log := &errorLog{}
+	api := documentsLoggedContentAPI(t, svclc.NewGate(e.tenders), e.objects, e.dataKey, log)
+
+	got := api.do(e.id, http.MethodGet, documentsContentPath(e, v), nil)
+
+	assert.Equal(t, http.StatusOK, got.Status, "the headers are sent before the first part is opened")
+	assert.Empty(t, got.Body)
+	require.Len(t, log.loggedFor(e.tender), 1, "the failed stream is logged once")
+	logged := log.loggedFor(e.tender)[0]
+	assert.Equal(t, v.ID.String(), logged["version_id"])
+	assert.Equal(t, v.DocumentID.String(), logged["document_id"])
+}

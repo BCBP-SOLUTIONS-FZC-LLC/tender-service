@@ -98,7 +98,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Documents: svcdoc.New(
 			svcdoc.Config{DocumentMaxBytes: cfg.Rules.DocumentMaxBytes, ArchiveMaxBytes: cfg.Rules.ArchiveMaxBytes},
 			svclc.NewGate(tenders), docStore, objects, profiles, log, postgres.NewOutbox(), writes,
-		).WithKeys(crypto),
+		).WithKeys(crypto).WithLogger(logger),
 		Versions: svcdoc.NewVersions(svclc.NewGate(tenders), docStore, docStore, objects, log, postgres.NewOutbox(), writes, crypto, cfg.Process.RequestDeadline).
 			WithExtractions(trigger).WithKeys(crypto),
 		Roles: svcdoc.NewRoles(tx, svclc.NewGate(tenders), docStore, profiles,
@@ -106,6 +106,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 			cfg.Process.RequestDeadline).WithMetrics(m),
 		Extractions: extraction.Service(cfg, pool, cache, svclc.NewGate(tenders), m, logger),
 		Keys:        svcdoc.NewKeys(tx, svclc.NewGate(tenders), svclc.NewDates(store, postgres.NewOutbox()), docStore, profiles, crypto, log),
+		Log:         logger,
 	}
 	authStore := pgauth.NewStore(pool)
 	gen, tok := cfg.Peers["LLM_GENERATION"], cfg.Peers["TOKEN_SERVICE"]
