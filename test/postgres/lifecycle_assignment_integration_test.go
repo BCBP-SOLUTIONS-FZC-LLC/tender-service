@@ -199,6 +199,45 @@ func TestAssignWorkflowCreatesTheStageAndItsDeliverables(t *testing.T) {
 	assert.Equal(t, "STAGE_ALREADY_LIVE", codeName(t, err))
 }
 
+func TestAssignWorkflowReplayOfACompletedKeyIgnoresTheChecksOfTheWorldNow(t *testing.T) {
+	cases := []struct {
+		name  string
+		start error
+		want  string
+	}{
+		{name: "an accepted start", want: ""},
+		{name: "a refused start", start: &portlc.EngineError{Kind: portlc.EngineRefused, Code: "ASSIGNEE_INELIGIBLE"}, want: "ASSIGNEE_INELIGIBLE"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAssignEnv(t)
+			e.engine.every = &tc.start
+			first, _, err := e.run("assign-1")
+			if tc.want == "" {
+				require.NoError(t, err)
+			} else {
+				require.Equal(t, tc.want, codeName(t, err))
+			}
+
+			e.inactive, e.unpublished = true, true
+			_, err = admin(t).Exec(context.Background(), `DELETE FROM stage_workflow_binding WHERE workflow_id = $1`, e.workflow)
+			require.NoError(t, err)
+			_, err = admin(t).Exec(context.Background(), `UPDATE tender SET state = 'on_hold', held_from_state = 'assessing' WHERE id = $1`, e.tender)
+			require.NoError(t, err)
+
+			got, replayed, err := e.run("assign-1")
+			assert.True(t, replayed, "the stored answer is replayed, not the refusal of today's checks")
+			if tc.want == "" {
+				require.NoError(t, err)
+				assert.Equal(t, first.Stage.ID, got.Stage.ID)
+				assert.Equal(t, first.Accepted, got.Accepted)
+				return
+			}
+			assert.Equal(t, tc.want, codeName(t, err))
+		})
+	}
+}
+
 func TestAssignWorkflowWithTheEngineDownLeavesTheStartPending(t *testing.T) {
 	e := newAssignEnv(t)
 	got, _, err := e.run("assign-1")
