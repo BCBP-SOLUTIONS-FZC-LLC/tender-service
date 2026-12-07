@@ -651,6 +651,13 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(run_id);
 SELECT * FROM automation_run
 WHERE tenant_id = sqlc.arg(tenant_id) AND deliverable_id = sqlc.arg(deliverable_id) AND ended_at IS NULL;
 
+-- name: GetLiveArtifactOfDeliverable :one
+-- The newest artifact that is not voided: the rendered one awaiting approval, or the one sealed or left unattached.
+SELECT id, state, rendered_hash, created_at FROM artifact
+WHERE tenant_id = sqlc.arg(tenant_id) AND deliverable_id = sqlc.arg(deliverable_id) AND state <> 'voided'
+ORDER BY id DESC
+LIMIT 1;
+
 -- name: GetAutomationRunByGeneration :one
 SELECT * FROM automation_run
 WHERE tenant_id = sqlc.arg(tenant_id) AND generation_id = sqlc.arg(generation_id);

@@ -91,6 +91,22 @@ func (s *Store) LiveRunID(ctx context.Context, tenantID, deliverableID uuid.UUID
 	return &row.ID, err
 }
 
+func (s *Store) LiveArtifact(ctx context.Context, tenantID, deliverableID uuid.UUID) (*authoring.ArtifactSummary, error) {
+	var row sqlcgen.GetLiveArtifactOfDeliverableRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.GetLiveArtifactOfDeliverable(ctx, sqlcgen.GetLiveArtifactOfDeliverableParams{TenantID: tenantID, DeliverableID: deliverableID})
+		return e
+	})
+	if errors.Is(err, authoring.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &authoring.ArtifactSummary{ID: row.ID, State: string(row.State), RenderedHash: row.RenderedHash, RenderedAt: row.CreatedAt}, nil
+}
+
 func (s *Store) LatestKTI(ctx context.Context, tenantID, tenderID uuid.UUID) (*uuid.UUID, error) {
 	var row sqlcgen.AuthoringGetLatestKtiVersionRow
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

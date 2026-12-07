@@ -77,6 +77,7 @@ func (h *readHandlers) deliverable(c *gin.Context) {
 	}
 	out := deliverableJSON(d.DeliverableView)
 	out["step_known"] = d.StepKnown
+	out["current_step"] = nil
 	if d.Step != nil {
 		out["current_step"] = gin.H{
 			"tier": d.Step.Tier, "node_key": d.Step.NodeKey, "task_id": d.Step.TaskID, "assignee_user_ids": nonNil(d.Step.Assignees),
@@ -84,6 +85,10 @@ func (h *readHandlers) deliverable(c *gin.Context) {
 		}
 	}
 	out["live_run_id"] = d.LiveRunID
+	out["artifact"] = nil
+	if d.Artifact != nil {
+		out["artifact"] = gin.H{"id": d.Artifact.ID, "state": d.Artifact.State, "rendered_hash": d.Artifact.RenderedHash, "rendered_at": web.Time(&d.Artifact.RenderedAt)}
+	}
 	out["newer_profile_version"] = d.NewerProfileVersion
 	out["evidence_grade"] = d.Grade
 	out["not_computed_present"] = d.NotComputedPresent

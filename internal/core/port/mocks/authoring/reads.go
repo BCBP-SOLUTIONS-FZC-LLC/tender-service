@@ -193,6 +193,21 @@ func (mr *MockReadStoreMockRecorder) LatestKTI(ctx, tenantID, tenderID any) *gom
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LatestKTI", reflect.TypeOf((*MockReadStore)(nil).LatestKTI), ctx, tenantID, tenderID)
 }
 
+// LiveArtifact mocks base method.
+func (m *MockReadStore) LiveArtifact(ctx context.Context, tenantID, deliverableID uuid.UUID) (*authoring.ArtifactSummary, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LiveArtifact", ctx, tenantID, deliverableID)
+	ret0, _ := ret[0].(*authoring.ArtifactSummary)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LiveArtifact indicates an expected call of LiveArtifact.
+func (mr *MockReadStoreMockRecorder) LiveArtifact(ctx, tenantID, deliverableID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LiveArtifact", reflect.TypeOf((*MockReadStore)(nil).LiveArtifact), ctx, tenantID, deliverableID)
+}
+
 // LiveRunID mocks base method.
 func (m *MockReadStore) LiveRunID(ctx context.Context, tenantID, deliverableID uuid.UUID) (*uuid.UUID, error) {
 	m.ctrl.T.Helper()

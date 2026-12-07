@@ -1818,6 +1818,38 @@ func (q *Queries) GetGenerationCitation(ctx context.Context, arg GetGenerationCi
 	return i, err
 }
 
+const getLiveArtifactOfDeliverable = `-- name: GetLiveArtifactOfDeliverable :one
+SELECT id, state, rendered_hash, created_at FROM artifact
+WHERE tenant_id = $1 AND deliverable_id = $2 AND state <> 'voided'
+ORDER BY id DESC
+LIMIT 1
+`
+
+type GetLiveArtifactOfDeliverableParams struct {
+	TenantID      uuid.UUID `db:"tenant_id"`
+	DeliverableID uuid.UUID `db:"deliverable_id"`
+}
+
+type GetLiveArtifactOfDeliverableRow struct {
+	ID           uuid.UUID     `db:"id"`
+	State        ArtifactState `db:"state"`
+	RenderedHash string        `db:"rendered_hash"`
+	CreatedAt    time.Time     `db:"created_at"`
+}
+
+// The newest artifact that is not voided: the rendered one awaiting approval, or the one sealed or left unattached.
+func (q *Queries) GetLiveArtifactOfDeliverable(ctx context.Context, arg GetLiveArtifactOfDeliverableParams) (GetLiveArtifactOfDeliverableRow, error) {
+	row := q.db.QueryRow(ctx, getLiveArtifactOfDeliverable, arg.TenantID, arg.DeliverableID)
+	var i GetLiveArtifactOfDeliverableRow
+	err := row.Scan(
+		&i.ID,
+		&i.State,
+		&i.RenderedHash,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getLiveRunOfDeliverable = `-- name: GetLiveRunOfDeliverable :one
 SELECT id, tenant_id, deliverable_id, generation_id, artefact_id, started_by_subject_id, starter_tenant_roles, starter_departments, plan, feature_flags, residency_mode, principal_id, recipients, auto_release_outline, outline_version, outline_released_by_subject_id, outline_released_at, outline_released_automatically, ended_at, job_lease_until, end_reason, record_version, created_at, updated_at FROM automation_run
 WHERE tenant_id = $1 AND deliverable_id = $2 AND ended_at IS NULL

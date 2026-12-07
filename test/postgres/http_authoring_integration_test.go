@@ -142,8 +142,9 @@ func TestAuthoringReadRoutes(t *testing.T) {
 	assert.Equal(t, "NOT_COMPUTED", one["evidence_grade"])
 	assert.Equal(t, engDept.String(), one["owning_department_id"])
 	e.api.do(e.id, http.MethodGet, e.path("deliverables", uuid.NewString()), nil).refused(t, http.StatusNotFound, "DELIVERABLE_NOT_FOUND")
-	assert.NotContains(t, e.api.do(e.id, http.MethodGet, e.path("deliverables", second.String()), nil).ok(t, http.StatusOK).JSON(t), "current_step",
-		"a Deliverable no step names has no current step")
+	bare := e.api.do(e.id, http.MethodGet, e.path("deliverables", second.String()), nil).ok(t, http.StatusOK).JSON(t)
+	require.Contains(t, bare, "current_step", "a Deliverable no step names answers the key")
+	assert.Nil(t, bare["current_step"], "a Deliverable no step names has no current step")
 
 	sections := e.api.do(e.id, http.MethodGet, e.path("deliverables", e.deliverable.String(), "sections")+"?limit=1", nil).ok(t, http.StatusOK)
 	require.Len(t, sections.Items(t), 1)
@@ -2383,4 +2384,56 @@ func TestSectionListRoute_DependencyFailure_Answers500(t *testing.T) {
 			resp.refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
 		})
 	}
+}
+
+func TestDeliverableRoute_NoArtifactAndTheLatestProfileVersionInUse_AnswersNullForEachOptionalKey(t *testing.T) {
+	e := newAuthHTTP(t)
+	deliverable, _ := authoringFileDeliverable(t, e, false, authoringFileTierless)
+	path := e.path("deliverables", deliverable.String())
+
+	body := e.api.do(e.id, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
+
+	for _, key := range []string{"current_step", "artifact", "newer_profile_version", "live_run_id"} {
+		require.Contains(t, body, key)
+		assert.Nil(t, body[key], key)
+	}
+}
+
+func TestDeliverableRoute_RenderedArtifactAfterAVoidedOne_AnswersTheRenderedSummary(t *testing.T) {
+	e := newAuthHTTP(t)
+	deliverable, _ := authoringFileDeliverable(t, e, false, authoringFileTierless)
+	for _, state := range []string{"voided", "rendered"} {
+		authoringFileExec(t, `INSERT INTO artifact (id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key,
+			rendered_hash) VALUES ($1, $2, $3, 'builtin:plain', 'rendered', '[]', $4, $5)`,
+			uuid.New(), e.id.TenantID, deliverable, "k-"+state, "hash-"+state)
+		if state == "voided" {
+			authoringFileExec(t, `UPDATE artifact SET state = 'voided' WHERE deliverable_id = $1`, deliverable)
+		}
+	}
+	var live uuid.UUID
+	var renderedAt time.Time
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT id, created_at FROM artifact WHERE deliverable_id = $1 AND state = 'rendered'`,
+		deliverable).Scan(&live, &renderedAt))
+
+	body := e.api.do(e.id, http.MethodGet, e.path("deliverables", deliverable.String()), nil).ok(t, http.StatusOK).JSON(t)
+
+	artifact, ok := body["artifact"].(map[string]any)
+	require.True(t, ok, "the Deliverable carries its live artifact: %v", body["artifact"])
+	assert.Equal(t, live.String(), artifact["id"])
+	assert.Equal(t, "rendered", artifact["state"])
+	assert.Equal(t, "hash-rendered", artifact["rendered_hash"])
+	assert.Equal(t, renderedAt.UTC().Format(time.RFC3339Nano), artifact["rendered_at"])
+}
+
+func TestDeliverableRoute_OnlyAVoidedArtifact_AnswersNullArtifact(t *testing.T) {
+	e := newAuthHTTP(t)
+	deliverable, _ := authoringFileDeliverable(t, e, false, authoringFileTierless)
+	authoringFileExec(t, `INSERT INTO artifact (id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key,
+		rendered_hash) VALUES ($1, $2, $3, 'builtin:plain', 'rendered', '[]', 'k', 'h')`, uuid.New(), e.id.TenantID, deliverable)
+	authoringFileExec(t, `UPDATE artifact SET state = 'voided' WHERE deliverable_id = $1`, deliverable)
+
+	body := e.api.do(e.id, http.MethodGet, e.path("deliverables", deliverable.String()), nil).ok(t, http.StatusOK).JSON(t)
+
+	require.Contains(t, body, "artifact")
+	assert.Nil(t, body["artifact"])
 }
