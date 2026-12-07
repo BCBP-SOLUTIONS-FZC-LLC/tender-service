@@ -664,8 +664,6 @@ func TestGenerationProgressOfARunOrADraft(t *testing.T) {
 	require.NoError(t, e.store.UpsertCitation(e.ctx, authoring.Citation{TenantID: tenant, GenerationID: draftGeneration, SectionID: scope, ArtefactID: "art-3", VersionNo: 1}))
 	e.gen.state = portauth.RunState{Status: "running"}
 	f := newArmedFaults(t)
-	// A lookup that fails reads as an unknown generation (§5.2.3, getGeneration), which is checked on its own below.
-	f.spare("Store.RunByGeneration", "Reads.Deliverable", "Store.Citation", "Reads.Section")
 	svc := e.failing(f)
 
 	var state portauth.RunState
@@ -695,11 +693,13 @@ func TestGenerationProgressOfARunOrADraft(t *testing.T) {
 	} {
 		unspared := newArmedFaults(t)
 		other := e.failing(unspared)
-		err := failNamedCallAs(t, unspared, call.target, false, func() error {
+		err := failNamedCall(t, unspared, call.target, func() error {
 			_, _, err := other.GenerationProgress(e.ctx, e.id, e.tender, call.generation)
 			return err
 		})
-		assert.Equal(t, "GENERATION_NOT_FOUND", codeName(t, err), "a failed %s reads as an unknown generation", call.target)
+		assert.ErrorIs(t, err, unspared.err, "a failed %s is the failure, not an unknown generation", call.target)
+		_, isCode := errcode.As(err)
+		assert.False(t, isCode)
 	}
 
 	_, _, err = e.svc.GenerationProgress(e.ctx, e.id, e.tender, "unknown")
