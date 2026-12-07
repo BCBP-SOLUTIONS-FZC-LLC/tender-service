@@ -48,7 +48,9 @@ const (
 type EngineError struct {
 	Kind EngineErrorKind
 	Code string
-	Err  error
+	// NodeKeys are the workflow nodes an ASSIGNEE_INELIGIBLE refusal names.
+	NodeKeys []string
+	Err      error
 }
 
 func (e *EngineError) Error() string { return "workflow engine: " + e.Code }

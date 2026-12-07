@@ -166,6 +166,22 @@ func TestStageRetryRefusedPersonStartEndsAtOnce(t *testing.T) {
 	f.run(t)
 }
 
+func TestStageRetryRefusedStartKeepsTheOffendingNodes(t *testing.T) {
+	f := newRetryFixture(t)
+	f.claims()
+	refusal := &portlc.EngineError{Kind: portlc.EngineRefused, Code: "ASSIGNEE_INELIGIBLE", NodeKeys: []string{"review", "approve"}}
+	f.engine.EXPECT().Start(gomock.Any(), gomock.Any(), gomock.Any()).Return(portlc.Instance{}, refusal)
+	f.store.EXPECT().CancelStage(gomock.Any(), f.stage.TenantID, f.stage.ID, "in_progress").Return(nil)
+	f.entries(t, lifecycle.EntryStageCancelled, lifecycle.EntryStartRefused, lifecycle.EntryFailureRecord)
+	f.store.EXPECT().InsertTerminalFailure(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, tf portlc.TerminalFailure) error {
+		assert.Equal(t, []string{"review", "approve"}, tf.Inputs["node_keys"])
+		return nil
+	})
+	f.out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(nil)
+	f.store.EXPECT().RecordApplied(gomock.Any(), f.stage.TenantID, f.stage.ID, lifecycle.PostureCancelled).Return(nil)
+	f.run(t)
+}
+
 func TestStageRetryRefusedServiceStartRetries(t *testing.T) {
 	f := newRetryFixture(t)
 	f.stage.StartedByService = true

@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
@@ -10,6 +11,7 @@ import (
 	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle/sqlcgen"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 )
 
 func (s *Store) Stages(ctx context.Context, tenantID, tenderID uuid.UUID, liveOnly bool, after *lifecycle.Cursor, limit int) ([]lifecycle.Stage, error) {
@@ -98,17 +100,24 @@ func (s *Store) LiveStageLevelRows(ctx context.Context, tenantID, tenderID uuid.
 	return int(n), err
 }
 
-func (s *Store) StartRefusalCode(ctx context.Context, tenantID, stageID uuid.UUID) (string, error) {
-	var code string
+func (s *Store) StartRefusal(ctx context.Context, tenantID, stageID uuid.UUID) (portlc.StartRefusal, error) {
+	var row sqlcgen.GetStartRefusalRow
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
 		var e error
-		code, e = q.GetStartRefusalCode(ctx, sqlcgen.GetStartRefusalCodeParams{TenantID: tenantID, StageID: pg.UUID(&stageID)})
+		row, e = q.GetStartRefusal(ctx, sqlcgen.GetStartRefusalParams{TenantID: tenantID, StageID: pg.UUID(&stageID)})
 		return e
 	})
 	if errors.Is(err, pgcommon.ErrNoRows) {
-		return "", nil
+		return portlc.StartRefusal{}, nil
 	}
-	return code, err
+	if err != nil {
+		return portlc.StartRefusal{}, err
+	}
+	out := portlc.StartRefusal{Code: row.ErrorCode}
+	if err := json.Unmarshal(row.NodeKeys, &out.NodeKeys); err != nil {
+		return portlc.StartRefusal{}, err
+	}
+	return out, nil
 }
 
 func stageOrNotFound(r sqlcgen.Stage, err error) (lifecycle.Stage, error) {

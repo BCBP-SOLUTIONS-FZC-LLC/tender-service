@@ -472,6 +472,52 @@ func TestCallsInsideAPersonsRequestCarryTheirDepartments(t *testing.T) {
 	}
 }
 
+func TestAssigneeIneligibleCarriesTheNodesTheEngineNames(t *testing.T) {
+	body := `{"errorCode":"ASSIGNEE_INELIGIBLE","validationErrors":[{"field":"review_finance","message":"x"},{"field":"Eng/Review","message":"y"}]}`
+	caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	task := portlc.Task{ID: uuid.New(), InstanceID: uuid.New(), NodeKey: "n"}
+	calls := map[string]func(e *Execution) error{
+		"start": func(e *Execution) error {
+			_, err := e.Start(context.Background(), caller.TenantID, portlc.StartRequest{TenderID: uuid.New(), StageID: uuid.New(), StartedBy: caller.UserID})
+			return err
+		},
+		"completion": func(e *Execution) error { return e.CompleteTask(context.Background(), caller, task, nil, "k") },
+		"deferral":   func(e *Execution) error { return e.DeferTask(context.Background(), caller, task, "r", "k") },
+		"override": func(e *Execution) error {
+			_, err := e.OverrideAssignee(context.Background(), caller, task, uuid.New(), "", "k")
+			return err
+		},
+	}
+	for name, run := range calls {
+		t.Run(name, func(t *testing.T) {
+			e := engine(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(body))
+			})
+
+			err := run(e)
+
+			var ee *portlc.EngineError
+			require.ErrorAs(t, err, &ee)
+			assert.Equal(t, "ASSIGNEE_INELIGIBLE", ee.Code)
+			assert.Equal(t, []string{"review_finance", "Eng/Review"}, ee.NodeKeys)
+		})
+	}
+}
+
+func TestOtherRefusalsCarryNoNodes(t *testing.T) {
+	e := engine(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"errorCode":"OVERRIDE_MAP_INVALID","validationErrors":[{"field":"x","message":"y"}]}`))
+	})
+
+	_, err := e.Start(context.Background(), uuid.New(), portlc.StartRequest{TenderID: uuid.New(), StageID: uuid.New(), StartedBy: uuid.New()})
+
+	var ee *portlc.EngineError
+	require.ErrorAs(t, err, &ee)
+	assert.Empty(t, ee.NodeKeys)
+}
+
 func TestStartSendsAnOverrideMap(t *testing.T) {
 	var body map[string]any
 	e := engine(t, func(w http.ResponseWriter, r *http.Request) {

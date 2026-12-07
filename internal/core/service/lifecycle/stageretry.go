@@ -200,7 +200,7 @@ func (r *StageRetry) start(ctx context.Context, st lifecycle.EngineStage) (strin
 		(!st.StartedByService || st.Attempts+1 >= r.cfg.Policy.MaxTries) {
 		r.engineCall(OpStageStart, "refused")
 		code := errorCode(err)
-		return code, r.endStart(ctx, st, code)
+		return code, r.endStart(ctx, st, code, nodeKeysOf(err))
 	}
 	r.engineCall(OpStageStart, "retry")
 	return "", r.failed(ctx, st, OpStageStart, err)
@@ -251,7 +251,7 @@ func (r *StageRetry) failed(ctx context.Context, st lifecycle.EngineStage, op st
 		if !forbidden && n != r.cfg.Policy.MaxTries {
 			return nil
 		}
-		if err := r.recordFailure(ctx, st, op, code, n); err != nil {
+		if err := r.recordFailure(ctx, st, op, code, n, nil); err != nil {
 			return err
 		}
 		if forbidden || op == OpStageStart {
@@ -264,7 +264,7 @@ func (r *StageRetry) failed(ctx context.Context, st lifecycle.EngineStage, op st
 // endStart ends a refused start (§7.1.20 step 15): the Stage is cancelled with
 // cause start_refused by §7.1.23 steps 4 to 6, and its applied posture becomes
 // cancelled with no call.
-func (r *StageRetry) endStart(ctx context.Context, st lifecycle.EngineStage, code string) error {
+func (r *StageRetry) endStart(ctx context.Context, st lifecycle.EngineStage, code string, nodeKeys []string) error {
 	attempts := st.Attempts + 1
 	return r.lockedResult(ctx, st, func(ctx context.Context, locked lifecycle.EngineStage) error {
 		facts := map[string]any{"stage_id": st.ID, "tender_id": st.TenderID, "stage_type": st.Type}
@@ -277,7 +277,7 @@ func (r *StageRetry) endStart(ctx context.Context, st lifecycle.EngineStage, cod
 		if err := r.append(ctx, st, lifecycle.EntryStartRefused, merge(facts, refused)); err != nil {
 			return err
 		}
-		if err := r.recordFailure(ctx, st, OpStageStart, code, attempts); err != nil {
+		if err := r.recordFailure(ctx, st, OpStageStart, code, attempts, nodeKeys); err != nil {
 			return err
 		}
 		return r.store.RecordApplied(ctx, st.TenantID, st.ID, lifecycle.PostureCancelled)
@@ -304,15 +304,19 @@ func (r *StageRetry) cancelRefused(ctx context.Context, locked lifecycle.EngineS
 }
 
 // recordFailure writes the terminal-failure record of §7.1.0: the row, its
-// entry on the Tender chain and, for a start, TenderStageStartFailed.
-func (r *StageRetry) recordFailure(ctx context.Context, st lifecycle.EngineStage, op, code string, attempts int) error {
+// entry on the Tender chain and, for a start, TenderStageStartFailed. nodeKeys are the nodes an
+// ASSIGNEE_INELIGIBLE refusal named, kept for the answer of a replayed start.
+func (r *StageRetry) recordFailure(ctx context.Context, st lifecycle.EngineStage, op, code string, attempts int, nodeKeys []string) error {
 	id := r.newID()
 	tenderID, stageID := st.TenderID, st.ID
 	rec := &Recorder{store: r.store, evidence: r.evidence, job: stageRetryJob, now: r.now, newID: r.newID}
+	inputs := map[string]any{"stage_id": st.ID, "stage_type": st.Type, "workflow_version_id": st.WorkflowVersionID}
+	if len(nodeKeys) > 0 {
+		inputs["node_keys"] = nodeKeys
+	}
 	err := rec.Record(ctx, portlc.TerminalFailure{
 		ID: id, TenantID: st.TenantID, TenderID: &tenderID, Operation: op, SubjectID: &stageID,
-		Inputs:   map[string]any{"stage_id": st.ID, "stage_type": st.Type, "workflow_version_id": st.WorkflowVersionID},
-		Attempts: attempts, ErrorCode: code, At: r.now(),
+		Inputs: inputs, Attempts: attempts, ErrorCode: code, At: r.now(),
 	})
 	if err != nil || op != OpStageStart {
 		return err
@@ -372,6 +376,14 @@ func errorCode(err error) string {
 		return e.Code
 	}
 	return "UNAVAILABLE"
+}
+
+func nodeKeysOf(err error) []string {
+	var e *portlc.EngineError
+	if errors.As(err, &e) {
+		return e.NodeKeys
+	}
+	return nil
 }
 
 func merge(a, b map[string]any) map[string]any {

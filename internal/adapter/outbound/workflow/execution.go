@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/problem"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
@@ -72,7 +74,7 @@ func (e *Execution) Start(ctx context.Context, tenantID uuid.UUID, req portlc.St
 	var out instanceJSON
 	err := e.peer.Do(ctx, peer.Call{
 		Method: http.MethodPost, Path: "/api/v1/instances", Tenant: tenantID, Caller: peer.Person, Body: body,
-		Header: key("stage-start-" + req.StageID.String()), Timeout: e.writes, Response: &out,
+		Header: key("stage-start-" + req.StageID.String()), Timeout: e.writes, Response: &out, KeepErrorBody: true,
 	})
 	if err != nil {
 		return portlc.Instance{}, e.classify(err)
@@ -240,7 +242,7 @@ func (e *Execution) OverrideAssignee(ctx context.Context, caller identity.Identi
 	}
 	err := e.peer.Do(identity.With(ctx, caller), peer.Call{
 		Method: http.MethodPost, Path: "/api/v1/instances/" + task.InstanceID.String() + "/nodes/" + url.PathEscape(task.NodeKey) + "/override",
-		Tenant: caller.TenantID, Caller: peer.PersonWithDepartments, Header: key(k), Timeout: e.writes, Retries: 1, Response: &out,
+		Tenant: caller.TenantID, Caller: peer.PersonWithDepartments, Header: key(k), Timeout: e.writes, Retries: 1, Response: &out, KeepErrorBody: true,
 		Body: body,
 	})
 	return out.PreviousUserID, e.classifyStep(err)
@@ -253,6 +255,7 @@ func (e *Execution) act(ctx context.Context, caller identity.Identity, path stri
 func (e *Execution) send(ctx context.Context, caller identity.Identity, path string, body map[string]any, k string, classify func(error) error) error {
 	err := e.peer.Do(identity.With(ctx, caller), peer.Call{
 		Method: http.MethodPost, Path: path, Tenant: caller.TenantID, Caller: peer.PersonWithDepartments, Body: body, Header: key(k), Timeout: e.writes,
+		KeepErrorBody: true,
 	})
 	return classify(err)
 }
@@ -496,5 +499,26 @@ func (e *Execution) classify(err error) error {
 	case !engineCodes[se.Code]:
 		return &portlc.EngineError{Kind: portlc.EngineUnmapped, Code: se.Code, Err: e.peer.Unmapped(se)}
 	}
-	return &portlc.EngineError{Kind: kind, Code: se.Code, Err: err}
+	return &portlc.EngineError{Kind: kind, Code: se.Code, NodeKeys: nodeKeys(se), Err: err}
+}
+
+// maxNodeKeys is the longest node_keys list the Tender Service's problem carries.
+const maxNodeKeys = 200
+
+// nodeKeys reads the nodes an ASSIGNEE_INELIGIBLE refusal names from the validationErrors of the engine's problem.
+func nodeKeys(se *peer.StatusError) []string {
+	if se.Code != "ASSIGNEE_INELIGIBLE" || len(se.Body) == 0 {
+		return nil
+	}
+	p, err := problem.Decode(bytes.NewReader(se.Body))
+	if err != nil {
+		return nil
+	}
+	var keys []string
+	for _, f := range p.ValidationErrors {
+		if f.Field != "" && len(keys) < maxNodeKeys {
+			keys = append(keys, f.Field)
+		}
+	}
+	return keys
 }

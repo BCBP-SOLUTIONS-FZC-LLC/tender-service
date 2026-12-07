@@ -146,8 +146,8 @@ func (a *Assignment) Assign(ctx context.Context, id identity.Identity, key *writ
 			}
 			switch {
 			case st.State == lifecycle.StageCancelled:
-				code, err := a.t.store.StartRefusalCode(ctx, id.TenantID, stageID)
-				return idempotency.Result{Status: 422, Type: resultStageRefused + code, ID: stageID}, err
+				refusal, err := a.t.store.StartRefusal(ctx, id.TenantID, stageID)
+				return idempotency.Result{Status: 422, Type: resultStageRefused + refusal.Code, ID: stageID}, err
 			case st.InstanceID != nil:
 				return idempotency.Result{Status: 201, Type: resultStage, ID: stageID}, nil
 			}
@@ -167,7 +167,17 @@ func (a *Assignment) answer(ctx context.Context, id identity.Identity, tenderID 
 		if !known {
 			c = errcode.WorkflowBindingInvalid
 		}
-		return Assigned{}, replayed, errcode.New(c, "the Workflow Engine refused the start").With("engine_code", code)
+		refused := errcode.New(c, "the Workflow Engine refused the start").With("engine_code", code)
+		if code == "ASSIGNEE_INELIGIBLE" {
+			refusal, err := a.t.store.StartRefusal(ctx, id.TenantID, res.ID)
+			if err != nil {
+				return Assigned{}, replayed, err
+			}
+			if len(refusal.NodeKeys) > 0 {
+				refused.With("node_keys", refusal.NodeKeys)
+			}
+		}
+		return Assigned{}, replayed, refused
 	}
 	st, err := a.t.readStage(ctx, id.TenantID, tenderID, res.ID)
 	return Assigned{Stage: st, Accepted: res.Status == 201}, replayed, err

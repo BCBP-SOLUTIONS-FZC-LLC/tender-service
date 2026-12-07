@@ -291,7 +291,11 @@ func stepFailure(err error) error {
 	case e.Code == "TASK_NOT_FOUND" || e.Code == "INSTANCE_NOT_FOUND":
 		return errcode.New(errcode.StepNotFound, "")
 	case e.Code == "ASSIGNEE_INELIGIBLE":
-		return errcode.New(errcode.AssigneeIneligible, "")
+		out := errcode.New(errcode.AssigneeIneligible, "")
+		if len(e.NodeKeys) > 0 {
+			out.With("node_keys", e.NodeKeys)
+		}
+		return out
 	case e.Code == "OVERRIDE_MAP_INVALID":
 		return errcode.New(errcode.OverrideMapInvalid, "")
 	case e.Code == "WAIT_NOT_FOUND" || e.Code == "NOT_WAITING" || e.Kind == portlc.EngineRefused:
