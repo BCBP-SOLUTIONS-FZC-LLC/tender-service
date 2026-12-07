@@ -559,6 +559,20 @@ func TestResolveGapRoute_Refusals_AnswerTheStatusAndCodeAndWriteNothing(t *testi
 	}
 }
 
+func TestResolveGapRoute_ReplayAfterTheCallerLostAccessToTheTender_Returns404AndNamesNoGap(t *testing.T) {
+	e := newAuthHTTP(t)
+	gap := authoringResolveInsertGap(t, e.id.TenantID, e.tender, "drawings")
+	body := authoringResolveBody("not_in_scope", nil)
+	key := uuid.NewString()
+	e.api.do(e.preparator, http.MethodPost, authoringResolvePath(e, gap), body, "Idempotency-Key", key).ok(t, http.StatusOK)
+	api := authoringResolveRestrictedAPI(t, e, e.preparator, access.Grant{})
+
+	resp := api.do(e.preparator, http.MethodPost, authoringResolvePath(e, gap), body, "Idempotency-Key", key)
+
+	resp.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	assert.NotContains(t, string(resp.Body), "drawings", "a refused replay names no gap text")
+}
+
 func TestResolveGapRoute_Resolutions_AnswerTheGapAsItIsNow(t *testing.T) {
 	assumption := "The drawings follow the client's standard set."
 	tenderAdmin := func(e *authHTTP) identity.Identity { return e.id }
