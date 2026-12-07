@@ -181,3 +181,12 @@ func TestBindingFailuresOfThePeersAreReturned(t *testing.T) {
 		assert.ErrorIs(t, f.svc.Delete(context.Background(), f.id, wid), down, "no evidence entry follows a failed delete")
 	})
 }
+
+func TestBindingPutUnknownStageTypeNamesTheField(t *testing.T) {
+	f := newBindingFixture(t)
+	_, err := f.svc.Put(context.Background(), f.id, lifecycle.Binding{StageType: "nope"})
+	e, ok := errcode.As(err)
+	require.True(t, ok)
+	assert.Equal(t, errcode.ValidationFailed, e.Code)
+	assert.Equal(t, []errcode.FieldError{{Field: "stage_type", Message: "is not a stage type"}}, e.Fields)
+}

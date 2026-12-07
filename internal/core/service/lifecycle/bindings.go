@@ -42,7 +42,7 @@ func (b *Bindings) Put(ctx context.Context, id identity.Identity, in lifecycle.B
 		return lifecycle.Binding{}, errcode.New(errcode.RoleInsufficient, "")
 	}
 	if !lifecycle.ValidStageType(in.StageType) {
-		return lifecycle.Binding{}, errcode.New(errcode.ValidationFailed, "stage_type is not a stage type")
+		return lifecycle.Binding{}, errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "stage_type", Message: "is not a stage type"})
 	}
 	if in.PerPackage && !lifecycle.PackageCapable(in.StageType) {
 		return lifecycle.Binding{}, errcode.New(errcode.WorkflowBindingInvalid, "only subcontractor procurement and vendor bid evaluation run per package")
