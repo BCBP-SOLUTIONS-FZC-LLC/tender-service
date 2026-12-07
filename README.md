@@ -180,7 +180,7 @@ Configuration comes from environment variables, read and validated per workload 
 | Dependency | Used for | LLD |
 | :--- | :--- | :--- |
 | PostgreSQL 19 through PgBouncer | Every table, the outbox and the inbox | §3, §17.1.2 |
-| Valkey | Caches, idempotency hints and rate-limit counters | §11 |
+| Valkey | Caches and rate-limit counters | §11 |
 | SNS, SQS and the Glue schema registry | Events out and in | §6, §17.1.3 |
 | S3 with object lock | Documents and sealed artifacts | §16.15 |
 | OpenBao transit engine | Erasure and sealing keys | §16.16 |
