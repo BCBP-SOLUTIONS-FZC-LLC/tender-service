@@ -12045,6 +12045,7 @@ paths:
         - TENDER_NOT_RESTRICTED
         '503':
         - TENDER_ACL_UNAVAILABLE
+        - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'

@@ -143,7 +143,7 @@ func (s *Grants) Revoke(ctx context.Context, id identity.Identity, key *write.Ke
 	}
 	steps, err := s.engine.OpenSteps(ctx, id, nil, &userID)
 	if err != nil {
-		return false, err
+		return false, stepFailure(err)
 	}
 	protected, err := s.sealRequest(ctx, id, grantRequest{Kind: kindRevoke, TenderID: tenderID, UserID: userID, Actor: newActor(id)})
 	if err != nil {
