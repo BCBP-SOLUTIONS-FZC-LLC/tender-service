@@ -98,6 +98,7 @@ func decisionStep(ctx context.Context, cfg *config.Config, m port.Metrics, log p
 	svc := svcauth.New(svcauth.Deps{
 		Tx: postgres.NewTransactor(pool), Store: store, Reads: store, Tenders: svclc.NewLockGate(lcStore), Engine: client, Steps: client,
 		Evidence: evidence, Outbox: postgres.NewOutbox(),
+		Failures: svclc.NewRecorder(lcStore, evidence, "decision_step"), Log: log,
 	})
 	decisions := svcseal.NewDecisions(svcseal.DecisionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: svclc.NewLockGate(lcStore), Engine: client, Steps: client,
@@ -107,7 +108,7 @@ func decisionStep(ctx context.Context, cfg *config.Config, m port.Metrics, log p
 	if batch <= 0 {
 		batch = alignmentBatch
 	}
-	questions, qerr := svc.ParticipationStepsPass(ctx, batch, runsLease)
+	questions, qerr := svc.ParticipationStepsPass(ctx, batch, stepsLease)
 	completed, derr := decisions.StepsPass(ctx, batch, stepsLease)
 	log.Info("decision step finished", map[string]any{"job": "decision_step", "completed": questions, "decisions": completed})
 	return questions + completed, errors.Join(qerr, derr)

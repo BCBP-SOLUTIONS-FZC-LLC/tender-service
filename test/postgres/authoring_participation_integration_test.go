@@ -1045,3 +1045,85 @@ func TestAnswerQuestionRoute_AnsweredQuestion_CarriesNoOverdueKey(t *testing.T) 
 		})
 	}
 }
+
+// pstepLog keeps the warning lines the step job logs.
+type pstepLog struct {
+	nopLog
+	mu    sync.Mutex
+	warns []string
+}
+
+func (l *pstepLog) Warn(msg string, _ map[string]any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.warns = append(l.warns, msg)
+}
+
+func (l *pstepLog) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.warns)
+}
+
+func TestParticipationStepJobEndsTheRetriesAfterTwentyFourHours(t *testing.T) {
+	e := newParticipationEnv(t)
+	tenant := e.id.TenantID
+	loop := tenantPool(t, postgres.RoleLoop)
+	store := pgauth.NewStore(loop)
+	log := &pstepLog{}
+	job := svcauth.New(svcauth.Deps{
+		Tx: postgres.NewTransactor(loop), Store: ownClaims{Store: store, tenant: tenant}, Reads: store,
+		Tenders: svclc.NewLockGate(pglc.NewStore(loop)), Engine: e.engine, Steps: e.engine, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(),
+		Failures: svclc.NewRecorder(pglc.NewStore(loop), pgevidence.NewLog(), "decision_step"), Log: log,
+	})
+	answeredAgo := func(age string) {
+		t.Helper()
+		_, err := admin(t).Exec(context.Background(), `UPDATE participation_question SET answered_at = clock_timestamp() - $2::interval WHERE id = $1`, e.question.ID, age)
+		require.NoError(t, err)
+	}
+	failures := func() []string {
+		t.Helper()
+		rows, err := admin(t).Query(context.Background(), `SELECT error_code FROM terminal_failure WHERE subject_id = $1 AND operation = 'participation_step_completion'`, e.question.ID)
+		require.NoError(t, err)
+		defer rows.Close()
+		var codes []string
+		for rows.Next() {
+			var c string
+			require.NoError(t, rows.Scan(&c))
+			codes = append(codes, c)
+		}
+		return codes
+	}
+
+	e.engine.mu.Lock()
+	e.engine.completeErr = errors.New("the engine refuses the answerer")
+	e.engine.mu.Unlock()
+	_, completion, err := e.answer(e.holder, "p24", false, e.question.RecordVersion)
+	require.NoError(t, err)
+	require.Equal(t, svcauth.StepPending, completion)
+
+	answeredAgo("1 minute")
+	n, err := job.ParticipationStepsPass(context.Background(), 100, 0)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	assert.Equal(t, 1, log.count(), "each failed attempt is logged")
+	assert.Empty(t, failures(), "an answer younger than 24 hours is retried without a record")
+
+	answeredAgo("25 hours")
+	n, err = job.ParticipationStepsPass(context.Background(), 100, 0)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	assert.Equal(t, 2, log.count())
+	assert.Equal(t, []string{"RETRY_WINDOW_ELAPSED"}, failures(), "a completion still failing 24 hours after the answer gets the record (§7.3.29 step 13)")
+
+	e.engine.mu.Lock()
+	e.engine.completeErr = nil
+	e.engine.mu.Unlock()
+	n, err = job.ParticipationStepsPass(context.Background(), 100, 0)
+	require.NoError(t, err)
+	assert.Zero(t, n, "the job skips the question from then on")
+	assert.Len(t, failures(), 1)
+	q, err := e.store.Question(e.ctx, tenant, e.question.ID)
+	require.NoError(t, err)
+	assert.Nil(t, q.StepCompletedAt)
+}

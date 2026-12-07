@@ -24,7 +24,12 @@ const (
 	resultQuestion   = "participation_question"
 	StepPending      = "pending"
 	participationJob = "decision_step"
+	// participationRetryWindow is how long after the answer the step job retries a completion (§7.3.29 step 13).
+	participationRetryWindow = 24 * time.Hour
+	codeRetryWindowElapsed   = "RETRY_WINDOW_ELAPSED"
 )
+
+var errTaskNotCompleted = errors.New("the participation task is not completed after the completion")
 
 // QuestionView is a participation question with its open task, when the engine shows one.
 type QuestionView struct {
@@ -199,21 +204,28 @@ func lockConflict(err error) error {
 // completeParticipation completes the participation task with the answer, reads it back, and records the confirmed
 // completion. An unconfirmed completion is pending for the decision step job (§7.3.29 steps 12 and 13).
 func (a *Authoring) completeParticipation(ctx context.Context, id identity.Identity, q authoring.Question, step portlc.Step) string {
-	task := portlc.Task{ID: step.ID, RecordVersion: step.RecordVersion}
-	result := map[string]any{"input_required": q.State == authoring.QuestionYes}
-	if err := a.d.Steps.CompleteTask(ctx, id, task, result, "participation-step-"+q.ID.String()); err != nil {
-		return StepPending
-	}
-	back, err := a.d.Steps.Task(ctx, id, step.ID)
-	if err != nil || back.Status != "COMPLETED" {
-		return StepPending
-	}
-	if err := a.d.Tx.RunInTenantTx(ctx, id.TenantID, func(ctx context.Context) error {
-		return a.d.Store.SetQuestionStepCompleted(ctx, id.TenantID, q.ID)
-	}); err != nil {
+	if a.confirmParticipationStep(ctx, id, q, step) != nil {
 		return StepPending
 	}
 	return StepCompleted
+}
+
+func (a *Authoring) confirmParticipationStep(ctx context.Context, id identity.Identity, q authoring.Question, step portlc.Step) error {
+	task := portlc.Task{ID: step.ID, RecordVersion: step.RecordVersion}
+	result := map[string]any{"input_required": q.State == authoring.QuestionYes}
+	if err := a.d.Steps.CompleteTask(ctx, id, task, result, "participation-step-"+q.ID.String()); err != nil {
+		return err
+	}
+	back, err := a.d.Steps.Task(ctx, id, step.ID)
+	if err != nil {
+		return err
+	}
+	if back.Status != "COMPLETED" {
+		return errTaskNotCompleted
+	}
+	return a.d.Tx.RunInTenantTx(ctx, id.TenantID, func(ctx context.Context) error {
+		return a.d.Store.SetQuestionStepCompleted(ctx, id.TenantID, q.ID)
+	})
 }
 
 func (a *Authoring) answered(ctx context.Context, tenantID, questionID uuid.UUID) (QuestionView, string, error) {
@@ -250,11 +262,15 @@ func (a *Authoring) ParticipationStepsPass(ctx context.Context, batch int, lease
 		who := identity.Identity{TenantID: ref.TenantID, UserID: *q.AnsweredBy, RequestID: participationJob}
 		open, err := a.d.Engine.OpenSteps(ctx, who, q.InstanceID, nil)
 		if err != nil {
+			a.participationAttemptFailed(ctx, q, err)
 			continue
 		}
 		state := StepCompleted
 		if step, found := questionStep(open, q); found {
-			state = a.completeParticipation(ctx, who, q, step)
+			if cerr := a.confirmParticipationStep(ctx, who, q, step); cerr != nil {
+				state = StepPending
+				a.participationAttemptFailed(ctx, q, cerr)
+			}
 		} else if err := a.d.Tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
 			return a.d.Store.SetQuestionStepCompleted(ctx, ref.TenantID, q.ID)
 		}); err != nil {
@@ -265,6 +281,29 @@ func (a *Authoring) ParticipationStepsPass(ctx context.Context, batch int, lease
 		}
 	}
 	return done, nil
+}
+
+// participationAttemptFailed logs a failed attempt of the step job and, once the answer is 24 hours old, writes the
+// terminal-failure record that stops the claims (§7.3.29 step 13).
+func (a *Authoring) participationAttemptFailed(ctx context.Context, q authoring.Question, cause error) {
+	if a.d.Log != nil {
+		a.d.Log.Warn("participation step completion failed", map[string]any{
+			"job": participationJob, "question_id": q.ID, "tender_id": q.TenderID, "error": cause.Error(),
+		})
+	}
+	if q.AnsweredAt == nil || a.now().Sub(*q.AnsweredAt) < participationRetryWindow {
+		return
+	}
+	err := a.d.Tx.RunInTenantTx(ctx, q.TenantID, func(ctx context.Context) error {
+		return a.d.Failures.Record(ctx, portlc.TerminalFailure{
+			ID: a.newID(), TenantID: q.TenantID, TenderID: &q.TenderID, Operation: OpParticipationStep, SubjectID: &q.ID,
+			Inputs:   map[string]any{"question_id": q.ID, "deliverable_key": q.DeliverableKey, "department_id": q.DepartmentID, "answered_by": q.AnsweredBy},
+			Attempts: 1, ErrorCode: codeRetryWindowElapsed, At: a.now(),
+		})
+	})
+	if err != nil && a.d.Log != nil {
+		a.d.Log.Error("participation step failure record not written", map[string]any{"job": participationJob, "question_id": q.ID, "error": err.Error()})
+	}
 }
 
 // Preferences lists the caller's own drafting preferences (§7.3.23 step 5).
