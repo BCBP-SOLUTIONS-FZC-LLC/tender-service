@@ -563,12 +563,35 @@ func TestListClarificationsRoute_CallerStanding_DecidesWhetherConfidentialItemsA
 			assert.Equal(t, want, authoringListIDs(t, got))
 			got.lastPage(t)
 			for _, it := range got.Items(t) {
-				assert.Equal(t, []any{}, it["chain"], "a list item carries an empty chain array, never null")
+				assert.NotContains(t, it, "chain", "a list item carries the item fields; the chain is on the single-item read")
 				assert.NotEmpty(t, it["question"])
 			}
 			assert.Equal(t, tc.confidential, strings.Contains(string(got.Body), "Confidential question?"))
 		})
 	}
+}
+
+func TestClarificationRoutes_ItemWithFollowUps_ChainIsOnTheSingleItemReadOnly(t *testing.T) {
+	e := newAuthHTTP(t)
+	root := authoringFollowUpResponded(t, e, nil)
+	followed := e.api.keyed(e.id, http.MethodPost, e.path("clarifications", root["id"].(string), "follow-up"), authoringFollowUpBody(root, nil)).
+		ok(t, http.StatusCreated).JSON(t)
+	next := followed["follow_up"].(map[string]any)
+	created := authoringItemReadRaise(t, e, nil)
+	edited := e.api.do(e.preparator, http.MethodPatch, e.path("clarifications", created["id"].(string)),
+		map[string]any{"record_version": created["record_version"], "question": "Edited?"}).ok(t, http.StatusOK).JSON(t)
+
+	listed := e.api.do(e.id, http.MethodGet, e.path("clarifications"), nil).ok(t, http.StatusOK).Items(t)
+	detail := e.api.do(e.id, http.MethodGet, e.path("clarifications", next["id"].(string)), nil).ok(t, http.StatusOK).JSON(t)
+
+	require.Len(t, listed, 3)
+	for _, it := range listed {
+		assert.NotContains(t, it, "chain")
+	}
+	for name, body := range map[string]map[string]any{"created": created, "edited": edited, "previous": followed["previous"].(map[string]any), "follow_up": next} {
+		assert.NotContains(t, body, "chain", name)
+	}
+	assert.Len(t, detail["chain"], 2, "the detail lists the parent and the item")
 }
 
 func TestListClarificationsRoute_Paging_CursorIsTheIDOfTheLastItemReturned(t *testing.T) {

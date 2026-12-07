@@ -233,7 +233,7 @@ func (h *registerHandlers) item(c *gin.Context) {
 		web.AbortWithError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, itemJSON(v))
+	c.JSON(http.StatusOK, itemDetailJSON(v))
 }
 
 func (h *registerHandlers) create(c *gin.Context) {
@@ -451,18 +451,25 @@ func (h *registerHandlers) respond(c *gin.Context) {
 	c.JSON(http.StatusOK, itemJSON(v))
 }
 
-func itemJSON(v svcauth.ClarificationView) gin.H {
+// itemDetailJSON is the item fields with the chain, which only the single-item read gives.
+func itemDetailJSON(v svcauth.ClarificationView) gin.H {
+	out := itemJSON(v)
 	chain := make([]gin.H, len(v.Chain))
 	for i, l := range v.Chain {
 		chain[i] = gin.H{"id": l.ID, "state": l.State, "round": l.Round}
 	}
+	out["chain"] = chain
+	return out
+}
+
+func itemJSON(v svcauth.ClarificationView) gin.H {
 	return gin.H{
 		"id": v.ID, "stage_id": v.StageID, "package_id": v.PackageID, "vendor_id": v.VendorID, "from_counterparty": v.FromCounterparty,
 		"raised_by_department_id": v.RaisedByDepartmentID, "round": v.Round, "parent_item_id": v.ParentItemID, "state": v.State,
 		"reference": v.Reference, "impact": v.Impact, "confidential": v.Confidential, "late": v.Late,
 		"source_document_version_id": v.SourceDocumentVersionID, "issued_in_submission_id": v.IssuedInSubmissionID,
 		"issued_at": web.Time(v.IssuedAt), "responded_at": web.Time(v.RespondedAt), "accepted_at": web.Time(v.AcceptedAt),
-		"question": v.Question, "response": v.Response, "acceptance_note": v.AcceptanceNote, "chain": chain,
+		"question": v.Question, "response": v.Response, "acceptance_note": v.AcceptanceNote,
 		"record_version": v.RecordVersion,
 	}
 }

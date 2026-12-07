@@ -1205,7 +1205,8 @@ func TestClarificationRoutes(t *testing.T) {
 	assert.Equal(t, "drafted", next["state"])
 	assert.Equal(t, q1["id"], next["parent_item_id"])
 	assert.EqualValues(t, 3, next["round"])
-	assert.Len(t, next["chain"], 2)
+	assert.NotContains(t, next, "chain", "a follow-up answers the item fields; the chain is on the single-item read")
+	assert.Len(t, e.api.do(e.preparator, http.MethodGet, item(next["id"]), nil).ok(t, http.StatusOK).JSON(t)["chain"], 2)
 
 	// A counterparty item is accepted with a note; a drafted item is discarded under its record version.
 	acceptance := item(bulletin["id"]) + "/acceptance"
@@ -1702,13 +1703,14 @@ func TestAcceptClarificationRoute_AcceptableItem_Returns200(t *testing.T) {
 			}
 			assert.Equal(t, note, got["acceptance_note"], "a note is stored in full, and none is stored when none is sent")
 			assert.Equal(t, impact, got["impact"], "an acceptance leaves the impact as it was")
-			chain := got["chain"].([]any)
+			assert.NotContains(t, got, "chain", "an acceptance answers the item fields; the chain is on the single-item read")
+			fresh := e.api.do(e.id, http.MethodGet, e.path("clarifications", id), nil).ok(t, http.StatusOK).JSON(t)
+			chain := fresh["chain"].([]any)
 			require.Len(t, chain, len(wantChain), "the chain lists every link, this item last")
 			for i, link := range chain {
 				assert.Equal(t, wantChain[i], link.(map[string]any)["id"])
 			}
 			assert.Equal(t, "accepted", chain[len(chain)-1].(map[string]any)["state"], "the chain is read after the commit")
-			fresh := e.api.do(e.id, http.MethodGet, e.path("clarifications", id), nil).ok(t, http.StatusOK).JSON(t)
 			assert.Equal(t, note, fresh["acceptance_note"])
 
 			facts := authoringAcceptFacts(t, e.tender, id)
