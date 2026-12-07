@@ -110,10 +110,10 @@ func (a *Authoring) unapplied(ctx context.Context, id identity.Identity, op stri
 }
 
 // allSections reads every Section of the Deliverable in position order, page by page.
-func (a *Authoring) allSections(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable) ([]authoring.Section, error) {
+func allSections(ctx context.Context, reads portauth.ReadStore, tenantID, deliverableID uuid.UUID) ([]authoring.Section, error) {
 	var sections []authoring.Section
 	for after := 0; ; {
-		page, err := a.d.Reads.Sections(ctx, tenantID, d.ID, after, sectionReadLimit)
+		page, err := reads.Sections(ctx, tenantID, deliverableID, after, sectionReadLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -128,7 +128,7 @@ func (a *Authoring) allSections(ctx context.Context, tenantID uuid.UUID, d autho
 // renderSource reads the Sections' current versions in position order for the artifact (§7.4.10 step 4).
 func (a *Authoring) renderSource(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable) (portauth.RenderSource, error) {
 	src := portauth.RenderSource{Title: d.Title}
-	sections, err := a.allSections(ctx, tenantID, d)
+	sections, err := allSections(ctx, a.d.Reads, tenantID, d.ID)
 	if err != nil {
 		return src, err
 	}
@@ -226,7 +226,7 @@ func (a *Authoring) SubmitForReview(ctx context.Context, id identity.Identity, k
 	if d.State != authoring.DeliverableInPreparation {
 		return Moved{}, false, errcode.New(errcode.DeliverableStateConflict, "")
 	}
-	sections, err := a.d.Reads.Sections(ctx, id.TenantID, d.ID, 0, sectionReadLimit)
+	sections, err := allSections(ctx, a.d.Reads, id.TenantID, d.ID)
 	if err != nil {
 		return Moved{}, false, err
 	}

@@ -148,7 +148,7 @@ func (a *Authoring) profileTarget(ctx context.Context, id identity.Identity, d a
 	if err != nil {
 		return profileTarget{}, errcode.Wrap(errcode.ProfileSkeletonInvalid, "", err)
 	}
-	sections, err := a.d.Reads.Sections(ctx, id.TenantID, d.ID, 0, sectionReadLimit)
+	sections, err := allSections(ctx, a.d.Reads, id.TenantID, d.ID)
 	if err != nil {
 		return profileTarget{}, err
 	}

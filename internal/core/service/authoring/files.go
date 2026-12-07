@@ -72,7 +72,7 @@ func (a *Authoring) fileSection(ctx context.Context, id identity.Identity, t lif
 	if err != nil {
 		return target{}, err
 	}
-	sections, err := a.d.Reads.Sections(ctx, id.TenantID, d.ID, 0, sectionReadLimit)
+	sections, err := allSections(ctx, a.d.Reads, id.TenantID, d.ID)
 	if err != nil {
 		return target{}, err
 	}

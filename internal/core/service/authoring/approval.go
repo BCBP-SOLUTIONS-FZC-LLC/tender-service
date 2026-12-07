@@ -33,7 +33,7 @@ func (a *Authoring) ContentVersions(ctx context.Context, tenantID uuid.UUID, ids
 
 // tierThreeSections are the Deliverable's Sections that declare tier 3 and are not abandoned.
 func (a *Authoring) tierThreeSections(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable) ([]authoring.Section, error) {
-	all, err := a.allSections(ctx, tenantID, d)
+	all, err := allSections(ctx, a.d.Reads, tenantID, d.ID)
 	if err != nil {
 		return nil, err
 	}

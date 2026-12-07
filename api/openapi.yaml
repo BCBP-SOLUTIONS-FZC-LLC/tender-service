@@ -238,7 +238,8 @@ components:
       name: Idempotency-Key
       in: header
       required: true
-      description: Client key that makes a retried request safe. Kept 24 hours.
+      description: Client key that makes a retried request safe. Kept 24 hours. 1 to 255 bytes of text with
+        no control character other than tab, carriage return and line feed.
       schema:
         type: string
         minLength: 1
@@ -248,7 +249,8 @@ components:
       name: Idempotency-Key
       in: header
       required: false
-      description: Client key that makes a retried request safe. Kept 24 hours.
+      description: Client key that makes a retried request safe. Kept 24 hours. 1 to 255 bytes of text with
+        no control character other than tab, carriage return and line feed.
       schema:
         type: string
         minLength: 1
@@ -8348,12 +8350,6 @@ components:
         node_key:
           type: string
           description: The participation node of the owning department in the published workflow version.
-        department_id:
-          type: string
-          format: uuid
-          nullable: true
-          example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
-          description: Id of the department.
         status:
           type: string
           description: The current status.
@@ -8569,6 +8565,34 @@ components:
     SubmissionCorrect:
       type: object
       properties:
+        kind:
+          type: string
+          enum:
+          - main_offer
+          - revised_offer
+          - expression_of_interest
+          - prequalification
+          - clarification
+          - vendor_package
+          - client_letter
+          description: Optional. Must equal the kind of the corrected record, otherwise `422 CORRECTION_MISMATCH`.
+        envelope:
+          type: string
+          enum:
+          - technical
+          - commercial
+          description: Optional. Must equal the envelope of the corrected record, otherwise `422 CORRECTION_MISMATCH`.
+            A value other than technical or commercial answers `400 VALIDATION_FAILED`.
+        submission_group_id:
+          type: string
+          format: uuid
+          example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
+          description: Optional. Must equal the submission group of the corrected record, otherwise `422 CORRECTION_MISMATCH`.
+        package_id:
+          type: string
+          format: uuid
+          example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
+          description: Optional. Must equal the Package of the corrected record, otherwise `422 CORRECTION_MISMATCH`.
         channel:
           type: string
           enum:
@@ -8595,7 +8619,7 @@ components:
           type: string
           format: uuid
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
-          description: Id of the revises submission.
+          description: Optional. Must equal the submission the corrected record revises, otherwise `422 CORRECTION_MISMATCH`.
         included_artifact_ids:
           type: array
           items:
@@ -8632,8 +8656,9 @@ components:
       required:
       - channel
       - sent_at
-      description: A correcting record states every field in full. Kind, Package, envelope and submission
-        group are those of the corrected record.
+      description: A correcting record states every field in full. Kind, Package, envelope, submission
+        group and revised submission are those of the corrected record. A body may repeat them, and a value
+        that differs answers `422 CORRECTION_MISMATCH`.
     SubmissionCreate:
       type: object
       properties:
@@ -10778,6 +10803,7 @@ paths:
         - GRANT_LEVEL_INSUFFICIENT
         '409':
         - OPTIMISTIC_LOCK_CONFLICT
+        - TENDER_CLOSED
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'
@@ -12100,8 +12126,9 @@ paths:
         '401':
         - IDENTITY_MISSING
         '403':
-        - GRANT_LEVEL_INSUFFICIENT
+        - ROLE_INSUFFICIENT
         '503':
+        - TENDER_ACL_UNAVAILABLE
         - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -13513,7 +13540,22 @@ paths:
       - $ref: '#/components/parameters/VersionIdPath'
       responses:
         '200':
-          description: OK.
+          description: OK. The decrypted bytes of the version.
+          headers:
+            Content-Type:
+              description: The media type recorded for the version.
+              schema:
+                type: string
+            Content-Length:
+              description: The plaintext size recorded for the version, in bytes.
+              schema:
+                type: integer
+                format: int64
+            Content-Disposition:
+              description: '`attachment` with the stored file name as `filename`, or `document` when the
+                version has no file name.'
+              schema:
+                type: string
           content:
             application/octet-stream:
               schema:
@@ -20808,14 +20850,12 @@ paths:
         - TENDER_NOT_FOUND
         '409':
         - COMPLIANCE_ITEM_STATE_INVALID
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - OPTIMISTIC_LOCK_CONFLICT
         - TENDER_CLOSED
         '415':
         - UNSUPPORTED_MEDIA_TYPE
         '422':
         - COMPLIANCE_FIELDS_INVALID
-        - IDEMPOTENCY_KEY_REUSED
         '503':
         - TENDER_ACL_UNAVAILABLE
       parameters:

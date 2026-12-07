@@ -146,7 +146,7 @@ func stepJSON(id uuid.UUID, node, status string, due *time.Time, holders []uuid.
 		holders = []uuid.UUID{}
 	}
 	return gin.H{
-		"step_id": id, "node_key": node, "department_id": nil, "status": status, "due_at": web.Time(due),
+		"step_id": id, "node_key": node, "status": status, "due_at": web.Time(due),
 		"assignee_user_ids": holders, "record_version": version,
 	}
 }
