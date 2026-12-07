@@ -227,16 +227,17 @@ func (s *Submissions) prepare(ctx context.Context, id identity.Identity, key *wr
 	if err := s.checkItems(ctx, t, &p); err != nil {
 		return p, err
 	}
-	p.id, p.tenderID = recordID(id.TenantID, key), t.ID
+	p.id, p.tenderID = SubmissionRecordID(id.TenantID, key), t.ID
 	p.objectKey = "tenants/" + id.TenantID.String() + "/submissions/" + p.id.String() + "/record.json"
 	var err error
 	p.record, err = s.sealedRecord(ctx, id, t, &p)
 	return p, err
 }
 
-// recordID is the record id a key stands for, so a repeat after a lost lease finds the object it stored.
-func recordID(tenantID uuid.UUID, key *write.Key) uuid.UUID {
-	return uuid.NewSHA1(tenantID, []byte("submission:"+key.Value))
+// SubmissionRecordID is the record id a key and its request stand for, so a repeat of the same request after a lost
+// lease finds the object it stored while a changed request under a released key gets an object of its own.
+func SubmissionRecordID(tenantID uuid.UUID, key *write.Key) uuid.UUID {
+	return uuid.NewSHA1(tenantID, []byte("submission:"+key.Value+":"+key.Fingerprint))
 }
 
 // checkDocuments checks the proof of delivery, the attachments and the document a record is about (§7.4.15 steps 5 and 8).
