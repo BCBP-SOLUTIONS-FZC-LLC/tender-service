@@ -85,8 +85,12 @@ func (b *Bindings) Delete(ctx context.Context, id identity.Identity, workflowID 
 		if err != nil {
 			return err
 		}
-		if _, err := b.store.DeleteBinding(ctx, id.TenantID, workflowID); err != nil {
+		deleted, err := b.store.DeleteBinding(ctx, id.TenantID, workflowID)
+		if err != nil {
 			return err
+		}
+		if !deleted {
+			return nil
 		}
 		return b.append(ctx, id, map[string]any{
 			"workflow_id": workflowID, "stage_type": cur.StageType, "per_package": cur.PerPackage, "removed": true,

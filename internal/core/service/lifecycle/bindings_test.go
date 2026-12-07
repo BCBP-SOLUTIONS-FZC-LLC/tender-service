@@ -182,6 +182,14 @@ func TestBindingFailuresOfThePeersAreReturned(t *testing.T) {
 	})
 }
 
+func TestBindingDeleteLostRaceWritesNoEntry(t *testing.T) {
+	f := newBindingFixture(t)
+	wid := uuid.New()
+	f.store.EXPECT().Binding(gomock.Any(), f.id.TenantID, wid).Return(lifecycle.Binding{WorkflowID: wid, StageType: "generic"}, nil)
+	f.store.EXPECT().DeleteBinding(gomock.Any(), f.id.TenantID, wid).Return(false, nil)
+	require.NoError(t, f.svc.Delete(context.Background(), f.id, wid), "a concurrent removal already took the row; the evidence chain holds one removal")
+}
+
 func TestBindingPutUnknownStageTypeNamesTheField(t *testing.T) {
 	f := newBindingFixture(t)
 	_, err := f.svc.Put(context.Background(), f.id, lifecycle.Binding{StageType: "nope"})
