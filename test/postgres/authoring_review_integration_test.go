@@ -32,6 +32,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/ratelimit"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
@@ -999,4 +1000,112 @@ func TestSubmitForReview_ToApproval_SkipsSectionsWithoutACurrentVersionAndAbando
 			assert.Equal(t, []string{scopeVersion.String()}, versions, "only the Section with a current version that is not abandoned feeds the artifact")
 		})
 	}
+}
+
+// authoringRenderCounter answers every count with n and keeps the keys it counted, to tell which limiter was asked.
+type authoringRenderCounter struct {
+	mu   sync.Mutex
+	n    int64
+	keys []string
+}
+
+func (c *authoringRenderCounter) Incr(_ context.Context, key string, _ time.Duration) (int64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.keys = append(c.keys, key)
+	return c.n, nil
+}
+
+// counted is how many counts the named limiter has made.
+func (c *authoringRenderCounter) counted(limiter string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for _, k := range c.keys {
+		if strings.Contains(k, ":"+limiter+":") {
+			n++
+		}
+	}
+	return n
+}
+
+// authoringRenderDeps are the env's dependencies with a render limiter of one call per user and tenant that counts n.
+func authoringRenderDeps(e *reviewEnv, counter *authoringRenderCounter) svcauth.Deps {
+	d := e.deps
+	d.Limiter = ratelimit.New(counter)
+	d.RenderLimit = ratelimit.Limit{PerUser: 1, PerTenant: 1}
+	return d
+}
+
+func TestSubmitForReview_ToApproval_RenderCountsAgainstTheRenderLimiter(t *testing.T) {
+	cases := []struct {
+		name    string
+		count   int64
+		refused bool
+	}{
+		{"a render within the limit", 1, false},
+		{"a render over the limit", 2, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := authoringApproveEnv(t)
+			_, _, err := e.submitDraft(t, e.section(t, "scope"), "Scope.", "lim-scope")
+			require.NoError(t, err)
+			_, _, err = e.submitDraft(t, e.section(t, "method"), "Method.", "lim-method")
+			require.NoError(t, err)
+			e.engine.afterComplete = []portlc.Step{e.step("Eng/Approve", e.approver.UserID)}
+			counter := &authoringRenderCounter{n: tc.count}
+			engineBefore := e.engine.state()
+			api := authoringReviewAPI(t, e, func(d *svcauth.Deps) { *d = authoringRenderDeps(e, counter) })
+
+			resp := api.keyed(e.preparator, http.MethodPost, authoringSubmitPath(e, e.deliverable), map[string]any{"record_version": authoringDeliverableRV(t, e)})
+
+			wantCounts := 2
+			if tc.refused {
+				wantCounts = 1
+			}
+			assert.Equal(t, wantCounts, counter.counted("render"), "a render within the limit counts the user and the tenant; one over it stops at the user")
+			if !tc.refused {
+				resp.ok(t, http.StatusOK)
+				return
+			}
+			resp.refused(t, http.StatusTooManyRequests, "RATE_LIMITED")
+			assert.Equal(t, engineBefore, e.engine.state(), "the step is not completed")
+			assert.Equal(t, "in_preparation", authoringDeliverableState(t, e))
+		})
+	}
+}
+
+func TestSubmitForReview_ToReview_NoRenderIsCounted(t *testing.T) {
+	e := newReviewEnv(t)
+	_, _, err := e.submitDraft(t, e.section(t, "scope"), "Scope.", "lim-scope")
+	require.NoError(t, err)
+	_, _, err = e.submitDraft(t, e.section(t, "method"), "Method.", "lim-method")
+	require.NoError(t, err)
+	e.engine.afterComplete = []portlc.Step{e.step("Eng/Review", e.reviewer.UserID)}
+	counter := &authoringRenderCounter{n: 99}
+	api := authoringReviewAPI(t, e, func(d *svcauth.Deps) { *d = authoringRenderDeps(e, counter) })
+
+	api.keyed(e.preparator, http.MethodPost, authoringSubmitPath(e, e.deliverable), map[string]any{"record_version": authoringDeliverableRV(t, e)}).ok(t, http.StatusOK)
+
+	assert.Zero(t, counter.counted("render"), "a submission to review renders nothing")
+}
+
+func TestSubmitForReview_StepHolderBelowPreparatorInTheOwningDepartment_Returns403(t *testing.T) {
+	e := newReviewEnv(t)
+	_, _, err := e.submitDraft(t, e.section(t, "scope"), "Scope.", "lvl-scope")
+	require.NoError(t, err)
+	_, _, err = e.submitDraft(t, e.section(t, "method"), "Method.", "lvl-method")
+	require.NoError(t, err)
+	holder := identity.Identity{TenantID: e.id.TenantID, UserID: e.preparator.UserID, Roles: []string{identity.RoleTenderAdmin}}
+	steps := &authoringSteps{StepActions: e.engine}
+	engineBefore, keysBefore := e.engine.state(), authoringKeyCount(t, e)
+	api := authoringReviewAPI(t, e, func(d *svcauth.Deps) { d.Steps = steps })
+
+	api.keyed(holder, http.MethodPost, authoringSubmitPath(e, e.deliverable), map[string]any{"record_version": authoringDeliverableRV(t, e)}).
+		refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
+
+	assert.Zero(t, steps.completeCalls(), "no step is completed")
+	assert.Equal(t, engineBefore, e.engine.state())
+	assert.Equal(t, keysBefore, authoringKeyCount(t, e), "no key is claimed")
 }

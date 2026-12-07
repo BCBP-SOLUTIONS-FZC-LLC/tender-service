@@ -62,6 +62,8 @@ type Deps struct {
 	// Limiter applies the generation limiter of §14.5 with GenerationLimit.
 	Limiter         *ratelimit.Limiter
 	GenerationLimit ratelimit.Limit
+	// RenderLimit is the render limiter of §14.5, counted by a submission that renders the artifact for approval.
+	RenderLimit ratelimit.Limit
 	// FileMaxBytes is the native-file limit of an uploaded file version (§7.3.7 step 1).
 	FileMaxBytes int64
 }

@@ -194,6 +194,9 @@ func (a *Authoring) SubmitForReview(ctx context.Context, id identity.Identity, k
 	if err != nil {
 		return Moved{}, false, err
 	}
+	if id.LevelIn(d.OwningDepartmentID) < identity.LevelPreparator {
+		return Moved{}, false, errcode.New(errcode.RoleInsufficient, "")
+	}
 	steps, err := a.steps(ctx, id, d)
 	if err != nil {
 		return Moved{}, false, err
@@ -224,7 +227,7 @@ func (a *Authoring) SubmitForReview(ctx context.Context, id identity.Identity, k
 	target := ReviewTarget(d)
 	var rendered *portauth.Rendered
 	if target == authoring.DeliverableAwaitingApproval {
-		if rendered, err = a.render(ctx, id.TenantID, d); err != nil {
+		if rendered, err = a.render(ctx, id, d); err != nil {
 			return Moved{}, false, err
 		}
 	}
@@ -266,12 +269,16 @@ func replayedMove(d authoring.Deliverable, res idempotency.Result) Moved {
 	return m
 }
 
-func (a *Authoring) render(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable) (*portauth.Rendered, error) {
-	src, err := a.renderSource(ctx, tenantID, d)
+// render counts the render limiter of §14.5 and renders the Deliverable's artifact.
+func (a *Authoring) render(ctx context.Context, id identity.Identity, d authoring.Deliverable) (*portauth.Rendered, error) {
+	if err := a.d.Limiter.Allow(ctx, id.TenantID, id.UserID, renderLimiterName, a.d.RenderLimit); err != nil {
+		return nil, err
+	}
+	src, err := a.renderSource(ctx, id.TenantID, d)
 	if err != nil {
 		return nil, err
 	}
-	r, err := a.d.Artifacts.Render(ctx, tenantID, d.ID, src)
+	r, err := a.d.Artifacts.Render(ctx, id.TenantID, d.ID, src)
 	return &r, err
 }
 

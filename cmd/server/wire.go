@@ -127,6 +127,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 			Principals:   token.New(peer.New("token-service", tok.BaseURL, nil, withM), cache, tok.Timeout("")).WithMetrics(m),
 			Entitlements: extraction.Entitlements(cfg, cache, m), Limiter: ratelimit.New(counter).WithMetrics(m),
 			GenerationLimit: ratelimit.Limit{PerUser: cfg.Limits.Generation.PerUser, PerTenant: cfg.Limits.Generation.PerTenant},
+			RenderLimit:     ratelimit.Limit{PerUser: cfg.Limits.Render.PerUser, PerTenant: cfg.Limits.Render.PerTenant},
 		}),
 	}
 	stageTriggers := svclc.NewStageTriggers(tx, store, profiles, postgres.NewOutbox(), logger)

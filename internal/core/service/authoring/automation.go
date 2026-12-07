@@ -23,14 +23,15 @@ import (
 )
 
 const (
-	resultRun     = "automation_run"
-	limiterName   = "generation"
-	entryRunEnded = "AutomationRunEnded"
-	entryRunStart = "AutomationRunStarted"
-	entryOutline  = "OutlineReleased"
-	sourcePerson  = "person"
-	sourceEvent   = "event"
-	sourceJob     = "reconciliation"
+	resultRun         = "automation_run"
+	limiterName       = "generation"
+	renderLimiterName = "render"
+	entryRunEnded     = "AutomationRunEnded"
+	entryRunStart     = "AutomationRunStarted"
+	entryOutline      = "OutlineReleased"
+	sourcePerson      = "person"
+	sourceEvent       = "event"
+	sourceJob         = "reconciliation"
 )
 
 // RunView is a run with the generation subsystem's progress, read for a live started run.

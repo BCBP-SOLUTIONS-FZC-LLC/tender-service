@@ -309,7 +309,7 @@ func (a *Authoring) completeReview(ctx context.Context, id identity.Identity, ke
 	if d.Nodes.Approve != nil {
 		target = authoring.DeliverableAwaitingApproval
 		var err error
-		if rendered, err = a.render(ctx, id.TenantID, d); err != nil {
+		if rendered, err = a.render(ctx, id, d); err != nil {
 			return OutcomeResult{}, false, err
 		}
 	}

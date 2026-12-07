@@ -813,3 +813,44 @@ func TestRecordOutcome_ReadOfAFurtherSectionFails_AnswersTheErrorOfTheRead(t *te
 	assert.Zero(t, authoringOutcomeCount(t, scope))
 	assert.Zero(t, authoringOutcomeCount(t, method))
 }
+
+func TestRecordOutcome_CompletingApproveBeforeAnApproveNode_RenderCountsAgainstTheRenderLimiter(t *testing.T) {
+	cases := []struct {
+		name    string
+		count   int64
+		refused bool
+	}{
+		{"a render within the limit", 1, false},
+		{"a render over the limit", 2, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newReviewEnv(t)
+			_, err := admin(t).Exec(context.Background(), `UPDATE deliverable SET approve_node_key = 'Eng/Approve' WHERE id = $1`, e.deliverable)
+			require.NoError(t, err)
+			_, err = admin(t).Exec(context.Background(), `UPDATE section SET tiers = '{1,2,3}' WHERE deliverable_id = $1 AND skeleton_entry_key = 'scope'`, e.deliverable)
+			require.NoError(t, err)
+			scope, version := e.prepared(t)
+			e.engine.afterComplete = []portlc.Step{e.step("Eng/Approve", e.approver.UserID)}
+			counter := &authoringRenderCounter{n: tc.count}
+			e.svc = svcauth.New(authoringRenderDeps(e, counter))
+			engineBefore := e.engine.state()
+
+			res, _, err := e.outcome(e.reviewer, "approve", scope, version, authoring.TierReview, true)
+
+			wantCounts := 2
+			if tc.refused {
+				wantCounts = 1
+			}
+			assert.Equal(t, wantCounts, counter.counted("render"), "a render within the limit counts the user and the tenant; one over it stops at the user")
+			if !tc.refused {
+				require.NoError(t, err)
+				assert.NotNil(t, res.ArtifactID)
+				return
+			}
+			assert.Equal(t, "RATE_LIMITED", codeName(t, err))
+			assert.Equal(t, engineBefore, e.engine.state(), "the step is not completed")
+			assert.Equal(t, "in_review", authoringDeliverableState(t, e))
+		})
+	}
+}
