@@ -3,7 +3,10 @@ package authoring
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -104,10 +107,14 @@ func (a *Authoring) StartRun(ctx context.Context, id identity.Identity, key *wri
 	if err := a.d.Limiter.Allow(ctx, id.TenantID, id.UserID, limiterName, a.d.GenerationLimit); err != nil {
 		return RunView{}, false, err
 	}
+	recipients := in.Recipients
+	if len(recipients) == 0 {
+		recipients = []authoring.Recipient{{Kind: "user", ID: id.UserID}}
+	}
 	r := authoring.Run{
 		ID: runID, TenantID: id.TenantID, DeliverableID: d.ID, StartedBy: id.UserID,
 		StarterRoles: id.Roles, StarterDepartments: id.Departments, Plan: id.Plan, FeatureFlags: id.FeatureFlags, Residency: id.ResidencyMode,
-		PrincipalID: principal.ID, Recipients: in.Recipients, AutoRelease: in.AutoRelease,
+		PrincipalID: principal.ID, Recipients: recipients, AutoRelease: in.AutoRelease,
 	}
 	var started portauth.RunStarted
 	var callErr error
@@ -203,17 +210,32 @@ func (a *Authoring) startAnswer(ctx context.Context, actor evidence.Actor, trace
 			return res, err
 		}
 		if e, ok := errcode.As(callErr); ok {
-			res.Status, res.Type = e.Code.Status(), resultRefusal+e.Code.Name()
+			res.Status, res.Type = e.Code.Status(), resultRefusal+e.Code.Name()+retrySuffix(e.RetryAfter)
 		}
 	}
 	return res, nil
 }
 
+// retrySeparator ends the code name of a refusal kept as a key's answer, and the seconds of its Retry-After follow.
+const retrySeparator = ":"
+
+func retrySuffix(wait time.Duration) string {
+	if wait <= 0 {
+		return ""
+	}
+	return retrySeparator + strconv.Itoa(int(math.Ceil(wait.Seconds())))
+}
+
 // runAnswer answers a start from its key's result: the run, or the refusal kept as the answer.
 func (a *Authoring) runAnswer(ctx context.Context, id identity.Identity, res idempotency.Result) (RunView, bool, error) {
 	if code, refused := cutRefusal(res.Type); refused {
-		c, _ := errcode.Lookup(code)
-		return RunView{}, false, errcode.New(c, "")
+		name, wait, _ := strings.Cut(code, retrySeparator)
+		c, _ := errcode.Lookup(name)
+		refusal := errcode.New(c, "")
+		if secs, err := strconv.Atoi(wait); err == nil {
+			refusal.WithRetryAfter(time.Duration(secs) * time.Second)
+		}
+		return RunView{}, false, refusal
 	}
 	r, err := a.d.Store.Run(ctx, id.TenantID, res.ID)
 	if err != nil {

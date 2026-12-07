@@ -760,13 +760,17 @@ func TestStartRun_PeerCall_CarriesTheDeliverableAndTenderFieldsWhenSet(t *testin
 				return portauth.RunCall{
 					RunID: e.runID(), TenderID: e.tender, DeliverableID: e.deliverable.ID, ProfileVersion: "pv-1",
 					Capability: skeleton, Regime: regime, Structure: structure,
+					Recipients: []authoring.Recipient{{Kind: "user", ID: e.admin.UserID}},
 				}
 			},
 		},
 		{
 			name: "each is empty when unset",
 			want: func(e *authoringStartEnv) portauth.RunCall {
-				return portauth.RunCall{RunID: e.runID(), TenderID: e.tender, DeliverableID: e.deliverable.ID, ProfileVersion: "pv-1"}
+				return portauth.RunCall{
+					RunID: e.runID(), TenderID: e.tender, DeliverableID: e.deliverable.ID, ProfileVersion: "pv-1",
+					Recipients: []authoring.Recipient{{Kind: "user", ID: e.admin.UserID}},
+				}
 			},
 		},
 	}

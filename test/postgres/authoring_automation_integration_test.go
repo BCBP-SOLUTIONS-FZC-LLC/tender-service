@@ -200,6 +200,70 @@ func TestAutomationRunStartCancelAndRefusals(t *testing.T) {
 	assert.Equal(t, e.preparator.UserID, e.gen.startCaller(e.id.TenantID).UserID, "with the starter's stored headers")
 }
 
+func TestStartRun_QuotaRefusalWithRetryAfter_FirstAnswerAndReplayCarryIt(t *testing.T) {
+	e := newAutomationEnv(t, nil)
+	refusal := errcode.Wrap(errcode.GenerationQuotaExhausted, "", errors.Join(portauth.ErrRefused, errors.New("429"))).WithRetryAfter(45 * time.Second)
+	e.gen.startErr = refusal
+
+	_, _, first := e.start(e.preparator, "quota")
+	_, _, replay := e.start(e.preparator, "quota")
+
+	for name, err := range map[string]error{"the first answer": first, "the replay": replay} {
+		coded, ok := errcode.As(err)
+		require.True(t, ok, name)
+		assert.Equal(t, errcode.GenerationQuotaExhausted, coded.Code, name)
+		assert.Equal(t, 45*time.Second, coded.RetryAfter, name)
+	}
+	assert.Equal(t, 1, e.gen.starts, "the replay makes no second call")
+}
+
+// authoringRecipientsGeneration records the call a run start makes.
+type authoringRecipientsGeneration struct {
+	portauth.Generation
+	call portauth.RunCall
+}
+
+func (g *authoringRecipientsGeneration) StartRun(ctx context.Context, tenant uuid.UUID, who portauth.Caller, call portauth.RunCall) (portauth.RunStarted, error) {
+	g.call = call
+	return g.Generation.StartRun(ctx, tenant, who, call)
+}
+
+func TestStartRun_Recipients_DefaultToTheStarter(t *testing.T) {
+	someone := portauth.Recipient{Kind: "department", ID: uuid.New()}
+	cases := []struct {
+		name  string
+		given []authoring.Recipient
+		want  func(starter uuid.UUID) []authoring.Recipient
+	}{
+		{"no recipients named", nil, func(starter uuid.UUID) []authoring.Recipient {
+			return []authoring.Recipient{{Kind: "user", ID: starter}}
+		}},
+		{"an empty list", []authoring.Recipient{}, func(starter uuid.UUID) []authoring.Recipient {
+			return []authoring.Recipient{{Kind: "user", ID: starter}}
+		}},
+		{"recipients named", []authoring.Recipient{someone}, func(uuid.UUID) []authoring.Recipient { return []authoring.Recipient{someone} }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newAutomationEnv(t, nil)
+			recorder := &authoringRecipientsGeneration{Generation: e.gen}
+			d := e.deps
+			d.Generation = recorder
+			svc := svcauth.New(d)
+
+			v, _, err := svc.StartRun(e.ctx, e.preparator, &write.Key{Value: "recipients", Fingerprint: "recipients"}, e.tender, e.deliverable,
+				svcauth.RunStart{AutoRelease: true, Recipients: tc.given})
+
+			require.NoError(t, err)
+			want := tc.want(e.preparator.UserID)
+			assert.Equal(t, want, recorder.call.Recipients, "the start call carries the recipients")
+			stored, err := e.store.Run(e.ctx, e.id.TenantID, v.ID)
+			require.NoError(t, err)
+			assert.Equal(t, want, stored.Recipients, "the run stores the recipients")
+		})
+	}
+}
+
 func TestStartRefusalsAndPrincipal(t *testing.T) {
 	e := newAutomationEnv(t, errcode.New(errcode.AutomationPrincipalRevoked, ""))
 	_, _, err := e.start(e.preparator, "s1")

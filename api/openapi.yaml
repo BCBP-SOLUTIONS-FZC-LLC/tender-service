@@ -1388,7 +1388,8 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Recipient'
-          description: The users the stream gateway delivers this event to.
+          description: The users the stream gateway delivers this event to. Omitted or empty, the
+            starter is the one recipient.
       description: Request body of `POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/automation-runs`.
     BidCostRequest:
       type: object
