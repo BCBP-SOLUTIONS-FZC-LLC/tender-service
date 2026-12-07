@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -423,6 +424,52 @@ func TestStepActions(t *testing.T) {
 	assert.Equal(t, float64(9), seen["/api/v1/instances/"+inst.String()+"/force-back"]["record_version"])
 	require.NoError(t, e.ForceForward(ctx, caller, view, "Eng/Next", "k4"))
 	assert.Equal(t, "Eng/Next", seen["/api/v1/instances/"+inst.String()+"/force-forward"]["target_node_key"])
+}
+
+func TestCallsInsideAPersonsRequestCarryTheirDepartments(t *testing.T) {
+	dept := uuid.New()
+	caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{dept: identity.LevelReviewer}}
+	task, inst := portlc.Task{ID: uuid.New(), InstanceID: uuid.New(), NodeKey: "n"}, portlc.InstanceView{ID: uuid.New()}
+	calls := map[string]func(e *Execution) error{
+		"task": func(e *Execution) error { _, err := e.Task(context.Background(), caller, task.ID); return err },
+		"complete": func(e *Execution) error {
+			return e.CompleteTask(context.Background(), caller, task, nil, "k")
+		},
+		"defer":      func(e *Execution) error { return e.DeferTask(context.Background(), caller, task, "r", "k") },
+		"view":       func(e *Execution) error { _, err := e.InstanceView(context.Background(), caller, inst.ID); return err },
+		"force back": func(e *Execution) error { return e.ForceBack(context.Background(), caller, inst, "k") },
+		"force forward": func(e *Execution) error {
+			return e.ForceForward(context.Background(), caller, inst, "t", "k")
+		},
+		"override": func(e *Execution) error {
+			_, err := e.OverrideAssignee(context.Background(), caller, task, uuid.New(), "r", "k")
+			return err
+		},
+		"open steps of an instance": func(e *Execution) error {
+			_, err := e.OpenSteps(context.Background(), caller, &inst.ID, nil)
+			return err
+		},
+		"my open steps": func(e *Execution) error { _, _, err := e.MyOpenSteps(context.Background(), caller); return err },
+	}
+	for name, run := range calls {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			var got []string
+			e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				got = append(got, r.Header.Get("x-departments"))
+				mu.Unlock()
+				_, _ = w.Write([]byte(`{"items":[]}`))
+			})
+
+			require.NoError(t, run(e))
+
+			require.NotEmpty(t, got)
+			for _, h := range got {
+				assert.Equal(t, dept.String()+":reviewer", h)
+			}
+		})
+	}
 }
 
 func TestStartSendsAnOverrideMap(t *testing.T) {

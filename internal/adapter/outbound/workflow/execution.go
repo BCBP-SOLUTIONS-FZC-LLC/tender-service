@@ -240,7 +240,7 @@ func (e *Execution) OverrideAssignee(ctx context.Context, caller identity.Identi
 	}
 	err := e.peer.Do(identity.With(ctx, caller), peer.Call{
 		Method: http.MethodPost, Path: "/api/v1/instances/" + task.InstanceID.String() + "/nodes/" + url.PathEscape(task.NodeKey) + "/override",
-		Tenant: caller.TenantID, Caller: peer.Person, Header: key(k), Timeout: e.writes, Retries: 1, Response: &out,
+		Tenant: caller.TenantID, Caller: peer.PersonWithDepartments, Header: key(k), Timeout: e.writes, Retries: 1, Response: &out,
 		Body: body,
 	})
 	return out.PreviousUserID, e.classifyStep(err)
@@ -252,7 +252,7 @@ func (e *Execution) act(ctx context.Context, caller identity.Identity, path stri
 
 func (e *Execution) send(ctx context.Context, caller identity.Identity, path string, body map[string]any, k string, classify func(error) error) error {
 	err := e.peer.Do(identity.With(ctx, caller), peer.Call{
-		Method: http.MethodPost, Path: path, Tenant: caller.TenantID, Caller: peer.Person, Body: body, Header: key(k), Timeout: e.writes,
+		Method: http.MethodPost, Path: path, Tenant: caller.TenantID, Caller: peer.PersonWithDepartments, Body: body, Header: key(k), Timeout: e.writes,
 	})
 	return classify(err)
 }
@@ -276,7 +276,7 @@ func (e *Execution) MyOpenSteps(ctx context.Context, caller identity.Identity) (
 				Items []taskJSON `json:"items"`
 			}
 			errs[i] = e.classify(e.peer.Do(ctx, peer.Call{
-				Method: http.MethodGet, Path: "/api/v1/tasks?" + q.Encode(), Tenant: caller.TenantID, Caller: peer.Person,
+				Method: http.MethodGet, Path: "/api/v1/tasks?" + q.Encode(), Tenant: caller.TenantID, Caller: peer.PersonWithDepartments,
 				Timeout: e.dashboard, Response: &page,
 			}))
 			pages[i] = page.Items
@@ -396,7 +396,7 @@ func (e *Execution) holders(ctx context.Context, tenantID, taskID uuid.UUID) ([]
 
 func (e *Execution) get(ctx context.Context, tenantID uuid.UUID, path string, out any) error {
 	err := e.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: path, Tenant: tenantID, Caller: peer.Person, Timeout: e.read, Retries: 1, Response: out,
+		Method: http.MethodGet, Path: path, Tenant: tenantID, Caller: peer.PersonWithDepartments, Timeout: e.read, Retries: 1, Response: out,
 	})
 	return e.classify(err)
 }
