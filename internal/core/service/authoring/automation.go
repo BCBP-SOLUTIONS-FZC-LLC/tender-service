@@ -18,6 +18,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
@@ -249,15 +250,21 @@ func (a *Authoring) runAnswer(ctx context.Context, id identity.Identity, res ide
 func (a *Authoring) endRun(ctx context.Context, actor evidence.Actor, trace string, tenderID uuid.UUID, r authoring.Run, at time.Time,
 	reason, source string,
 ) error {
-	ended, err := a.d.Store.EndRun(ctx, r, at, reason)
+	return endRunRow(ctx, a.d.Store, a.d.Evidence, a.newID, a.now, actor, trace, tenderID, r, at, reason, source)
+}
+
+func endRunRow(ctx context.Context, store portauth.Store, log port.EvidenceLog, newID func() uuid.UUID, now func() time.Time,
+	actor evidence.Actor, trace string, tenderID uuid.UUID, r authoring.Run, at time.Time, reason, source string,
+) error {
+	ended, err := store.EndRun(ctx, r, at, reason)
 	if errors.Is(err, authoring.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	_, err = a.d.Evidence.Append(ctx, evidence.Draft{
-		ID: a.newID(), TenantID: r.TenantID, ChainKey: tenderID, OccurredAt: a.now(), EntryType: entryRunEnded, Actor: actor,
+	_, err = log.Append(ctx, evidence.Draft{
+		ID: newID(), TenantID: r.TenantID, ChainKey: tenderID, OccurredAt: now(), EntryType: entryRunEnded, Actor: actor,
 		Payload: map[string]any{"run_id": ended.ID, "end_reason": reason, "source": source}, TraceID: trace,
 	})
 	return err
