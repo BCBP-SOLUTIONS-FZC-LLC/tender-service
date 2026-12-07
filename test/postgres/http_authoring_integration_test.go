@@ -2053,7 +2053,8 @@ func TestSectionListRoute_DeliverableWithSections_AnswersEachSectionWithItsDefau
 	assert.Equal(t, []any{}, items[0]["depends_on_section_ids"], "a Section with no dependency answers an empty list, not null")
 	assert.Equal(t, []any{scope.String()}, items[1]["depends_on_section_ids"])
 	for _, it := range items {
-		assert.NotContains(t, it, "current_version", "a Section with no current version carries no current_version")
+		require.Contains(t, it, "current_version")
+		assert.Nil(t, it["current_version"], "a Section with no current version carries current_version null")
 		assert.EqualValues(t, 0, it["open_comment_count"])
 		assert.EqualValues(t, 0, it["open_gap_count"])
 		assert.Equal(t, false, it["has_draft"])
