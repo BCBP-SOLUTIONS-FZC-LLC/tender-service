@@ -163,6 +163,63 @@ func TestEncryptionJobEncryptsTheFileRecordedAgainAfterAHashMismatch(t *testing.
 	assert.Equal(t, []byte("bill of quantities"), plain, "the file recorded again downloads its own bytes")
 }
 
+// emptyEntryBucket refuses to complete an upload that has no part, as S3 does.
+type emptyEntryBucket struct {
+	*memObjects
+	mu    sync.Mutex
+	parts map[string]int
+}
+
+func (b *emptyEntryBucket) UploadPart(ctx context.Context, key, uploadID string, part int32, body []byte) error {
+	b.mu.Lock()
+	b.parts[uploadID]++
+	b.mu.Unlock()
+	return b.memObjects.UploadPart(ctx, key, uploadID, part, body)
+}
+
+func (b *emptyEntryBucket) CompleteUpload(ctx context.Context, key, uploadID string) (string, error) {
+	b.mu.Lock()
+	n := b.parts[uploadID]
+	b.mu.Unlock()
+	if n == 0 {
+		return "", errors.New("MalformedXML: the upload has no parts")
+	}
+	return b.memObjects.CompleteUpload(ctx, key, uploadID)
+}
+
+func TestEncryptionJobSealsAnEmptyFileAsOneEmptyPart(t *testing.T) {
+	svc, tenders, objects := documentsService(t)
+	keys := fixedKeys{key: []byte("0123456789abcdef0123456789abcdef")}
+	svc.WithKeys(keys)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload("empty.txt", nil)}, false)
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), nil)
+	got, _, err := svc.Record(ctx, id, &write.Key{Value: "r", Fingerprint: "r"}, d.ID, []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("empty.txt", nil)}})
+	require.NoError(t, err)
+
+	pool := tenantPool(t, postgres.RoleLoop)
+	lcStore := pglc.NewStore(pool)
+	job := svcdoc.NewEncryption(svcdoc.EncryptionConfig{Batch: 500, Lease: time.Minute,
+		Policy: lifecycle.RetryPolicy{Base: time.Second, Cap: time.Minute, MaxTries: 24}},
+		postgres.NewTransactor(pool),
+		ownedClaims{EncryptionStore: pgdoc.NewStore(pool), refs: []portdoc.VersionRef{{TenantID: id.TenantID, VersionID: got[0].ID}}},
+		svclc.NewLockGate(lcStore), &emptyEntryBucket{memObjects: objects, parts: map[string]int{}}, keys, postgres.NewOutbox(),
+		svclc.NewRecorder(lcStore, pgevidence.NewLog(), "document_encryption"), nopLog{})
+	_, err = job.RunOnce(context.Background())
+	require.NoError(t, err)
+
+	v, body, err := svc.Content(ctx, id, d.ID, got[0].DocumentID, got[0].ID)
+	require.NoError(t, err)
+	assert.True(t, v.Encrypted(), "an empty file is encrypted like any other")
+	plain, err := io.ReadAll(body)
+	require.NoError(t, err)
+	assert.Empty(t, plain)
+}
+
 // ownedClaims hands the job the versions of one test instead of claiming the due versions of every tenant, so that
 // a pass touches no other test's rows.
 type ownedClaims struct {
