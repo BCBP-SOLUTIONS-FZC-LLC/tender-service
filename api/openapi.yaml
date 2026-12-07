@@ -7591,6 +7591,8 @@ components:
           description: A Domain-defined role. 'unknown' when nothing resolves it, never absent.
         expected_role_version:
           type: integer
+          minimum: 1
+          maximum: 2147483647
           description: Role version of the document version as read. The concurrency token of the correction.
       required:
       - document_role
@@ -13776,6 +13778,7 @@ paths:
         '404':
         - DOCUMENT_VERSION_NOT_FOUND
         '409':
+        - DOCUMENT_ALREADY_DELETED
         - ROLE_VERSION_CONFLICT
         '410':
         - DOCUMENT_PURGED

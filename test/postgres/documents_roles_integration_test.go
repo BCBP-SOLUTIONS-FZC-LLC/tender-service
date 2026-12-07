@@ -746,6 +746,57 @@ func TestDocumentRoleCorrection_RoleLength_CountsUpToOneHundredCharacters(t *tes
 	}
 }
 
+func TestDocumentRoleCorrection_DeletedVersion_Answers409AlreadyDeleted(t *testing.T) {
+	e := newDocsHTTP(t)
+	v := e.recordOver(t, "sheet.pdf", []byte("sheet"), nil)
+	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET deleted_at = now(), deleted_reason = 'person',
+		purge_due_at = now() + interval '1 day' WHERE id = $1`, v["version_id"])
+	require.NoError(t, err)
+	roleBefore, numberBefore := documentsRoleState(t, v["version_id"])
+	before := tenantRows(t, e.id.TenantID)
+
+	e.api.do(e.id, http.MethodPut, documentsRolePath(e.tender, v), documentsRoleBody("drawings", v["role_version"])).
+		refused(t, http.StatusConflict, "DOCUMENT_ALREADY_DELETED")
+
+	role, number := documentsRoleState(t, v["version_id"])
+	assert.Equal(t, roleBefore, role)
+	assert.Equal(t, numberBefore, number)
+	assert.Equal(t, before, tenantRows(t, e.id.TenantID), "a refused correction writes nothing")
+}
+
+func TestDocumentRoleCorrection_RoleNumberOutsideTheInt32Range_Answers400(t *testing.T) {
+	cases := []struct {
+		name     string
+		expected any
+		status   int
+		code     string
+	}{
+		{name: "number that wraps to the current one", expected: int64(1<<32) + 1, status: http.StatusBadRequest, code: "VALIDATION_FAILED"},
+		{name: "one above the largest number", expected: int64(1<<31), status: http.StatusBadRequest, code: "VALIDATION_FAILED"},
+		{name: "the largest number", expected: int64(1<<31 - 1), status: http.StatusConflict, code: "ROLE_VERSION_CONFLICT"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDocsHTTP(t)
+			v := e.recordOver(t, "sheet.pdf", []byte("sheet "+tc.name), nil)
+			require.EqualValues(t, 1, v["role_version"], "a wrapped number can only match a current number of 1")
+			roleBefore, numberBefore := documentsRoleState(t, v["version_id"])
+
+			got := e.api.do(e.id, http.MethodPut, documentsRolePath(e.tender, v), documentsRoleBody("drawings", tc.expected))
+
+			got.refused(t, tc.status, tc.code)
+			if tc.status == http.StatusBadRequest {
+				errs, _ := got.JSON(t)["validationErrors"].([]any)
+				require.Len(t, errs, 1, "body: %s", got.Body)
+				assert.Equal(t, "expected_role_version", errs[0].(map[string]any)["field"])
+			}
+			role, number := documentsRoleState(t, v["version_id"])
+			assert.Equal(t, roleBefore, role)
+			assert.Equal(t, numberBefore, number)
+		})
+	}
+}
+
 func TestDocumentRoleCorrection_TenderGoneAtTheLock_Answers404(t *testing.T) {
 	e := newDocsHTTP(t)
 	v := e.recordOver(t, "sheet.pdf", []byte("sheet"), nil)
