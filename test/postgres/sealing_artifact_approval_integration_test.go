@@ -790,6 +790,80 @@ func TestApproval_EnvelopeEncryptionFails_Returns503(t *testing.T) {
 	}
 }
 
+func TestApproval_ReplayOfAStoredConflictAfterLosingAccess_Answers404TenderNotFound(t *testing.T) {
+	e := newApprovalEnv(t)
+	denied := &sealingRenderAccess{TenderAccess: e.deps.Tenders}
+	e.deps.Tenders = denied
+	e.svc = svcseal.NewArtifactService(e.deps)
+	step := *e.approveStep()
+	e.engine.completed = map[uuid.UUID]uuid.UUID{step.ID: uuid.New()}
+	e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineInvalidState, Code: "INVALID_TASK_STATE"}
+	_, _, err := e.approve(e.signer(), "stored-conflict")
+	require.Equal(t, "STEP_ALREADY_COMPLETED", codeName(t, err), "the first call stores a conflict")
+
+	denied.lost.Store(true)
+	_, _, err = e.approve(e.signer(), "stored-conflict")
+	assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err), "a caller who lost access learns no artifact id from the stored answer (§10.3 rule 8)")
+}
+
+// sealingOpenStepsFailing fails the read of the open tasks with the error a test sets.
+type sealingOpenStepsFailing struct {
+	portlc.WorkflowEngine
+	err error
+}
+
+func (e sealingOpenStepsFailing) OpenSteps(context.Context, identity.Identity, *uuid.UUID, *uuid.UUID) ([]portlc.Step, error) {
+	return nil, e.err
+}
+
+func TestApproval_EngineAnswer_MapsByTheTableOfTheEngineCalls(t *testing.T) {
+	forbidden := &portlc.EngineError{Kind: portlc.EngineForbidden, Code: "FORBIDDEN"}
+	unmapped := &portlc.EngineError{Kind: portlc.EngineUnmapped, Code: "SOMETHING_NEW"}
+	replay := &portlc.EngineError{Kind: portlc.EngineRefused, Code: "IDEMPOTENCY_KEY_REPLAY"}
+	moved := func(code string) *portlc.EngineError {
+		return &portlc.EngineError{Kind: portlc.EngineRefused, Code: code}
+	}
+	tests := []struct {
+		name string
+		call string
+		err  *portlc.EngineError
+		code string
+	}{
+		{"a completion refused as forbidden", "complete", forbidden, "INTERNAL_ERROR"},
+		{"a completion the table does not map", "complete", unmapped, "INTERNAL_ERROR"},
+		{"a completion answered as a key replay", "complete", replay, "IDEMPOTENCY_KEY_IN_FLIGHT"},
+		{"a completion on a task already claimed", "complete", moved("TASK_ALREADY_CLAIMED"), "STEP_ALREADY_COMPLETED"},
+		{"a completion on a node already resolved", "complete", moved("NODE_ALREADY_RESOLVED"), "STEP_ALREADY_COMPLETED"},
+		{"a completion on an instance already terminal", "complete", moved("INSTANCE_ALREADY_TERMINAL"), "STEP_ALREADY_COMPLETED"},
+		{"a read-back refused as forbidden", "task", forbidden, "INTERNAL_ERROR"},
+		{"a read-back the table does not map", "task", unmapped, "INTERNAL_ERROR"},
+		{"an open-step read refused as forbidden", "steps", forbidden, "INTERNAL_ERROR"},
+		{"an open-step read the table does not map", "steps", unmapped, "INTERNAL_ERROR"},
+		{"an open-step read answered as a key replay", "steps", replay, "IDEMPOTENCY_KEY_IN_FLIGHT"},
+		{"an open-step read of a missing instance", "steps", moved("INSTANCE_NOT_FOUND"), "STEP_NOT_FOUND"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newApprovalEnv(t)
+			step := *e.approveStep()
+			switch tt.call {
+			case "complete":
+				e.engine.completed = map[uuid.UUID]uuid.UUID{step.ID: uuid.New()}
+				e.engine.completeErr = tt.err
+			case "task":
+				e.engine.taskErr = tt.err
+			case "steps":
+				e.deps.Engine = sealingOpenStepsFailing{WorkflowEngine: e.deps.Engine, err: tt.err}
+				e.svc = svcseal.NewArtifactService(e.deps)
+			}
+
+			_, _, err := e.approve(e.signer(), "mapped")
+			assert.Equal(t, tt.code, codeName(t, err), "§16.2.1 mapping table")
+			assert.NotContains(t, outboxTypes(t, e.tender.String()), "TenderDeliverableApproved")
+		})
+	}
+}
+
 func TestApproval_EngineRefusalButCallerCompletedTask_Returns200(t *testing.T) {
 	cases := []struct {
 		name string

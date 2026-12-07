@@ -17430,6 +17430,7 @@ paths:
         - ROLE_INSUFFICIENT
         '404':
         - DELIVERABLE_NOT_FOUND
+        - STEP_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
         - ARTIFACT_NOT_CURRENT
