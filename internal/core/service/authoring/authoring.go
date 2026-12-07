@@ -116,6 +116,9 @@ func (a *Authoring) steps(ctx context.Context, id identity.Identity, d authoring
 	}
 	all, err := a.d.Engine.OpenSteps(ctx, id, instance, nil)
 	if err != nil {
+		if kind, ok := portlc.EngineErrorKindOf(err); ok && (kind == portlc.EngineUnmapped || kind == portlc.EngineForbidden) {
+			return nil, errcode.Wrap(errcode.InternalError, "", err)
+		}
 		return nil, errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)
 	}
 	return slices.DeleteFunc(all, func(s portlc.Step) bool {
