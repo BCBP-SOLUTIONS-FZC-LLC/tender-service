@@ -2856,6 +2856,40 @@ func TestDocumentPurge_AnotherPurgeCommitsBeforeTheLock_AnswersPurgedAndStoresNo
 	assert.Equal(t, []string{documents.EntryDeleted, documents.EntryPurged}, entryTypes(t, e.id.TenantID), "only the rival's purge wrote entries")
 }
 
+// documentsReplayCrypto encrypts like openCrypto until fail is set.
+type documentsReplayCrypto struct {
+	openCrypto
+	fail bool
+}
+
+func (c *documentsReplayCrypto) Encrypt(ctx context.Context, tenant uuid.UUID, purpose string, row uuid.UUID, plain []byte) (string, error) {
+	if c.fail {
+		return "", errcode.New(errcode.EncryptionUnavailable, "")
+	}
+	return c.openCrypto.Encrypt(ctx, tenant, purpose, row, plain)
+}
+
+func TestVersionDelete_ReplayOfACommittedDeletion_AnswersWithoutTheNoticeReadOrTheReasonEncryption(t *testing.T) {
+	e := newVersionsEnv(t)
+	tender := e.tender(t)
+	v := e.record(t, tender, "site.pdf", []byte("site drawing"))
+	crypto := &documentsReplayCrypto{}
+	hooks := &documentsNoticeHooks{}
+	vers := e.documentsVersions(t, documentsMoveParts{crypto: crypto, hooks: hooks})
+	key := e.key()
+	first, replayed, err := vers.Delete(e.ctx, e.id, key, tender, v.DocumentID, v.ID, "filed on the wrong Tender")
+	require.NoError(t, err)
+	require.False(t, replayed)
+	crypto.fail, hooks.fail = true, true
+
+	again, replayed, err := vers.Delete(e.ctx, e.id, key, tender, v.DocumentID, v.ID, "filed on the wrong Tender")
+
+	require.NoError(t, err, "the stored answer does not depend on the peers the first request read")
+	assert.True(t, replayed)
+	assert.Equal(t, first.ID, again.ID)
+	assert.Equal(t, 1, count(outboxTypes(t, tender.String()), "TenderDocumentDeleted"), "the replay writes no second event")
+}
+
 func documentsPurgeCite(t *testing.T, version uuid.UUID) {
 	t.Helper()
 	_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET cited = true WHERE id = $1`, version)

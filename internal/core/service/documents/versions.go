@@ -171,6 +171,13 @@ func (s *Versions) Delete(ctx context.Context, id identity.Identity, key *write.
 	if err != nil {
 		return documents.Version{}, false, err
 	}
+	if res, done, err := s.writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err != nil {
+			return documents.Version{}, false, err
+		}
+		out, err := s.read(ctx, id.TenantID, res.ID)
+		return out, true, err
+	}
 	entryID := s.newID()
 	text, err := s.reasonText(ctx, id, entryID, reason)
 	if err != nil {
