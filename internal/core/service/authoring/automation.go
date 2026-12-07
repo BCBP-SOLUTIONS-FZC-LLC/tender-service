@@ -333,7 +333,11 @@ func (a *Authoring) ReleaseOutline(ctx context.Context, id identity.Identity, ke
 		v, _, err := a.runAnswer(ctx, id, res)
 		return v, err
 	}
-	if _, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, true); err != nil {
+	t, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, true)
+	if err != nil {
+		return RunView{}, err
+	}
+	if err := open(t); err != nil {
 		return RunView{}, err
 	}
 	d, err := a.d.Reads.Deliverable(ctx, id.TenantID, tenderID, deliverableID)
@@ -380,8 +384,15 @@ func (a *Authoring) approveOutline(ctx context.Context, tenantID uuid.UUID, who 
 	if err == nil {
 		return nil
 	}
-	if s, rerr := a.d.Generation.Run(ctx, tenantID, generationID); rerr == nil && s.OutlineState == "approved" && s.OutlineVersion != nil && *s.OutlineVersion == version {
+	s, rerr := a.d.Generation.Run(ctx, tenantID, generationID)
+	if rerr != nil {
+		return err
+	}
+	if s.OutlineState == "approved" && s.OutlineVersion != nil && *s.OutlineVersion == version {
 		return nil
+	}
+	if e, ok := errcode.As(err); ok && e.Code == errcode.OutlineVersionStale && s.OutlineVersion != nil {
+		return e.With("current_outline_version", *s.OutlineVersion)
 	}
 	return err
 }

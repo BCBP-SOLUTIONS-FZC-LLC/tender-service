@@ -877,10 +877,17 @@ func TestReleaseOutline_PermittedCaller_ReleasesWithTheCallersIdentityAndKey(t *
 	cases := []struct {
 		name   string
 		caller func(e *authoringCancelEnv) identity.Identity
+		state  lifecycle.State
 	}{
 		{
 			name:   "a Tender Admin with no level in the owning department",
 			caller: func(e *authoringCancelEnv) identity.Identity { return e.admin },
+			state:  lifecycle.StateActive,
+		},
+		{
+			name:   "a Tender Admin on a Tender that is On hold, which the outline release does not refuse",
+			caller: func(e *authoringCancelEnv) identity.Identity { return e.admin },
+			state:  lifecycle.StateOnHold,
 		},
 	}
 	for _, tc := range cases {
@@ -891,7 +898,7 @@ func TestReleaseOutline_PermittedCaller_ReleasesWithTheCallersIdentityAndKey(t *
 			at, by, auto, v := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), id.UserID, false, version
 			released := e.run
 			released.OutlineVersion, released.OutlineReleasedBy, released.OutlineReleasedAt, released.OutlineAutomatic = &v, &by, &at, &auto
-			authoringReleaseChecks(e, lifecycle.Tender{ID: e.tender, State: lifecycle.StateActive})
+			authoringReleaseChecks(e, lifecycle.Tender{ID: e.tender, State: tc.state})
 			e.keys.EXPECT().Claim(gomock.Any(), e.tenant, authoringReleaseKey, "fp", gomock.Any()).Return(nil, nil).Times(2)
 			e.gen.EXPECT().ApproveOutline(gomock.Any(), e.tenant, portauth.CallerOf(id), e.generationID, version, authoringReleaseKey).Return(nil)
 			e.store.EXPECT().ReleaseOutline(gomock.Any(), e.run, version, id.UserID, false).Return(released, nil)
@@ -973,6 +980,69 @@ func TestReleaseOutline_RefusedOrFailed_AnswersTheCodeAndReleasesNothing(t *test
 			assert.Equal(t, tc.want, got.Code)
 			assert.Equal(t, tc.want.Status(), got.Code.Status())
 			assert.Empty(t, e.appended)
+		})
+	}
+}
+
+func TestReleaseOutline_ClosedTender_AnswersTenderClosedAndReadsNothingElse(t *testing.T) {
+	t.Parallel()
+	terminal := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	cases := []struct {
+		name   string
+		tender lifecycle.Tender
+	}{
+		{"a Tender with terminal_at set", lifecycle.Tender{State: lifecycle.StateActive, TerminalAt: &terminal}},
+		{"a Tender in a closed state", lifecycle.Tender{State: lifecycle.StateLost}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := authoringReleaseEnv(t)
+			tc.tender.ID = e.tender
+			e.keys.EXPECT().Lookup(gomock.Any(), e.tenant, authoringReleaseKey).Return(nil, nil)
+			e.tenders.EXPECT().Load(gomock.Any(), gomock.Any(), e.tender, access.LevelEdit, true).Return(tc.tender, nil)
+
+			_, err := authoringRelease(e, e.admin, 2)
+
+			got, ok := errcode.As(err)
+			require.True(t, ok)
+			assert.Equal(t, errcode.TenderClosed, got.Code, "no Deliverable, run or peer call follows: the mocks expect none")
+		})
+	}
+}
+
+func TestReleaseOutline_OutlineVersionStale_NamesTheCurrentOutlineVersionWhenTheRunIsReadable(t *testing.T) {
+	t.Parallel()
+	current := 3
+	cases := []struct {
+		name string
+		run  portauth.RunState
+		err  error
+		want any
+	}{
+		{"the run names its outline version", portauth.RunState{OutlineState: "ready", OutlineVersion: &current}, nil, 3},
+		{"the run holds no outline version", portauth.RunState{OutlineState: "pending"}, nil, nil},
+		{"the run cannot be read", portauth.RunState{}, errcode.New(errcode.LlmUnavailable, ""), nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := authoringReleaseEnv(t)
+			authoringReleaseChecks(e, lifecycle.Tender{ID: e.tender, State: lifecycle.StateActive})
+			e.keys.EXPECT().Claim(gomock.Any(), e.tenant, authoringReleaseKey, "fp", gomock.Any()).Return(nil, nil)
+			e.gen.EXPECT().ApproveOutline(gomock.Any(), e.tenant, gomock.Any(), e.generationID, 2, authoringReleaseKey).Return(errcode.New(errcode.OutlineVersionStale, ""))
+			e.gen.EXPECT().Run(gomock.Any(), e.tenant, e.generationID).Return(tc.run, tc.err)
+
+			_, err := authoringRelease(e, e.admin, 2)
+
+			got, ok := errcode.As(err)
+			require.True(t, ok)
+			assert.Equal(t, errcode.OutlineVersionStale, got.Code)
+			if tc.want == nil {
+				assert.NotContains(t, got.Extensions, "current_outline_version")
+				return
+			}
+			assert.Equal(t, tc.want, got.Extensions["current_outline_version"])
 		})
 	}
 }
