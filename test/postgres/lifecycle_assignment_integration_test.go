@@ -724,6 +724,7 @@ func TestAssignWorkflowRoute_BodyThatIsNotAValidRequest_Returns400NamingTheField
 		field string
 	}{
 		{name: "a workflow_id that is a JSON number", body: `{"workflow_id":5}`, field: "workflow_id"},
+		{name: "a workflow_id that is not a UUID", body: `{"workflow_id":"not-a-uuid"}`, field: "workflow_id"},
 		{name: "assignee_overrides given as an array", body: `{"workflow_id":"` + uuid.NewString() + `","assignee_overrides":[]}`, field: "assignee_overrides"},
 		{name: "invalid JSON", body: `{`},
 		{name: "an empty body", body: ``},
@@ -745,4 +746,17 @@ func TestAssignWorkflowRoute_BodyThatIsNotAValidRequest_Returns400NamingTheField
 			assert.Equal(t, -1, lifecycleAssignKey(t, e.admin.TenantID, key), "nothing was claimed")
 		})
 	}
+}
+
+func TestAssignWorkflowRoute_AssigneeOverrideThatIsNoUUID_Returns422NamingTheNode(t *testing.T) {
+	e := newLCHTTP(t)
+	id := e.accepted(t, "Culvert")
+	e.classified(t, id)
+
+	got := e.api.keyed(e.admin, http.MethodPost, lifecycleAssignPath(id),
+		map[string]any{"workflow_id": e.workflow, "assignee_overrides": map[string]any{"No/Such": "not-a-uuid"}})
+
+	got.refused(t, http.StatusUnprocessableEntity, "OVERRIDE_MAP_INVALID")
+	assert.Equal(t, "No/Such", got.JSON(t)["node_key"])
+	assert.Empty(t, lifecycleAssignStages(t, id), "nothing was started")
 }

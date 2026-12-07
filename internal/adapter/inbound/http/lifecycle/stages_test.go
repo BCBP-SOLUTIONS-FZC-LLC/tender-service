@@ -35,6 +35,8 @@ func TestStageRouteRefusals(t *testing.T) {
 	var rows []refusal
 	rows = append(rows, pathRefusals("a Stage assignment", http.MethodPost, "/api/v1/tenders/%s/workflows", true, `{}`)...)
 	rows = append(rows,
+		refusal{name: "a Stage assignment with a workflow_id that is not a UUID", method: http.MethodPost, path: base, body: `{"workflow_id":"not-a-uuid"}`,
+			status: 400, code: "VALIDATION_FAILED", field: `"field":"workflow_id"`, headers: key},
 		refusal{name: "a Stage list on a malformed Tender", method: http.MethodGet, path: "/api/v1/tenders/x/workflows", status: 404, code: "TENDER_NOT_FOUND"},
 		refusal{name: "a Stage read on a malformed Tender", method: http.MethodGet, path: "/api/v1/tenders/x/workflows/" + stage, status: 404, code: "TENDER_NOT_FOUND"},
 		refusal{name: "a Stage read on a malformed Stage", method: http.MethodGet, path: base + "/x", status: 404, code: "STAGE_NOT_FOUND"},
