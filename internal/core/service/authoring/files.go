@@ -209,6 +209,9 @@ type FileConfirm struct {
 // (§7.3.7 steps 5 to 10).
 func (a *Authoring) ConfirmFile(ctx context.Context, id identity.Identity, key *write.Key, tenderID, deliverableID uuid.UUID, in FileConfirm) (Submitted, bool, error) {
 	if res, done, err := a.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err == nil {
+			err = a.replayVisible(ctx, id, tenderID)
+		}
 		if err != nil {
 			return Submitted{}, false, err
 		}

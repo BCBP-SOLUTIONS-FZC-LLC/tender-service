@@ -3992,3 +3992,31 @@ func TestAcceptClarificationRoute_StaleRecordVersion_Returns409AndWritesNothing(
 	assert.Equal(t, versionBefore, version)
 	assert.Equal(t, wrote, writes(), "no entry and no event follow a stale acceptance")
 }
+
+func TestCreateClarificationRoute_ReplayAfterTheCallerLostAccessToTheTender_Returns404AndNamesNoItem(t *testing.T) {
+	e := newAuthHTTP(t)
+	body := map[string]any{"kind": "company_question", "question": "Which damages rate applies?", "raised_by_department_id": engDept}
+	key := uuid.NewString()
+	e.api.do(e.preparator, http.MethodPost, e.path("clarifications"), body, "Idempotency-Key", key).ok(t, http.StatusCreated)
+	api := authoringResolveRestrictedAPI(t, e, e.preparator, access.Grant{})
+
+	resp := api.do(e.preparator, http.MethodPost, e.path("clarifications"), body, "Idempotency-Key", key)
+
+	resp.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	assert.NotContains(t, string(resp.Body), "damages", "a refused replay names no item text")
+}
+
+func TestFollowUpClarificationRoute_ReplayAfterTheCallerLostAccessToTheTender_Returns404AndNamesNoItem(t *testing.T) {
+	e := newAuthHTTP(t)
+	root := authoringFollowUpResponded(t, e, nil)
+	path := e.path("clarifications", root["id"].(string), "follow-up")
+	body := authoringFollowUpBody(root, map[string]any{"question": "And the retention percentage?"})
+	key := uuid.NewString()
+	e.api.do(e.id, http.MethodPost, path, body, "Idempotency-Key", key).ok(t, http.StatusCreated)
+	api := authoringResolveRestrictedAPI(t, e, e.id, access.Grant{})
+
+	resp := api.do(e.id, http.MethodPost, path, body, "Idempotency-Key", key)
+
+	resp.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+	assert.NotContains(t, string(resp.Body), "retention", "a refused replay names no item text")
+}

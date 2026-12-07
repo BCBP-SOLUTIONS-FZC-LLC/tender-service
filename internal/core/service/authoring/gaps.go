@@ -219,10 +219,10 @@ type GapResolution struct {
 // ResolveGap applies a person's resolution of a gap (§7.3.20 steps 6 to 10).
 func (a *Authoring) ResolveGap(ctx context.Context, id identity.Identity, key *write.Key, tenderID, gapID uuid.UUID, in GapResolution) (GapView, error) {
 	if _, done, err := a.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
-		if err != nil {
-			return GapView{}, err
+		if err == nil {
+			err = a.replayVisible(ctx, id, tenderID)
 		}
-		if _, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelView, false); err != nil {
+		if err != nil {
 			return GapView{}, err
 		}
 		return a.gapView(ctx, id.TenantID, tenderID, gapID)

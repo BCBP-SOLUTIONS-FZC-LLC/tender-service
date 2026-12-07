@@ -84,6 +84,9 @@ type NewComment struct {
 // AddComment writes a person's comment against the named version or the current one (§7.3.15 steps 1 to 4).
 func (a *Authoring) AddComment(ctx context.Context, id identity.Identity, key *write.Key, tenderID, sectionID uuid.UUID, in NewComment) (CommentView, error) {
 	if res, done, err := a.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err == nil {
+			err = a.replayVisible(ctx, id, tenderID)
+		}
 		if err != nil {
 			return CommentView{}, err
 		}
