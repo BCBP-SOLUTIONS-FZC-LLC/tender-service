@@ -433,7 +433,9 @@ func citedBy(versions map[uuid.UUID]authoring.ContentVersion) []uuid.UUID {
 }
 
 // advance completes the approval step with the approver's own identity and reads the task back. It answers true when
-// the approver's completion is on the task, false when the step had moved (§7.4.13 steps 16 to 20).
+// the approver's completion is on the task, false when the step had moved. A task still open and assigned to the
+// approver is a completion the engine has accepted and not yet applied, and answers WORKFLOW_ENGINE_UNAVAILABLE so that
+// a retry or the approval reconciler attaches it (§7.4.13 steps 16 to 20).
 func (s *ArtifactService) advance(ctx context.Context, id identity.Identity, r ready, outcome string) (bool, error) {
 	if outcome == "" {
 		outcome = defaultOutcome
@@ -451,7 +453,13 @@ func (s *ArtifactService) advance(ctx context.Context, id identity.Identity, r r
 	if err != nil {
 		return false, approvalEngineError(err)
 	}
-	return back.CompletedBy(id.UserID), nil
+	if back.CompletedBy(id.UserID) {
+		return true, nil
+	}
+	if heldBy(back, id.UserID) {
+		return false, errcode.New(errcode.WorkflowEngineUnavailable, "")
+	}
+	return false, nil
 }
 
 // approvalConflicts are the engine answers to the completion that leave the artifact unattached when the read-back shows
