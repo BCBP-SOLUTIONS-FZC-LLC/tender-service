@@ -137,6 +137,11 @@ func TestUnmappedAnswersInternalErrorAndCountsTheCodeElseTheStatus(t *testing.T)
 	}
 }
 
+func TestPeerCodeIsTheAnsweredCodeElseTheStatus(t *testing.T) {
+	assert.Equal(t, "PACK_INVALID", (&StatusError{Status: http.StatusUnprocessableEntity, Code: "PACK_INVALID"}).PeerCode())
+	assert.Equal(t, "418", (&StatusError{Status: http.StatusTeapot}).PeerCode())
+}
+
 // A 401 means the service sent the wrong identity (§16.1.5 rule 5), so the client counts it whichever mapping follows,
 // and Unmapped does not count it a second time.
 func TestUnauthorizedAnswerIsCountedOnceByTheClient(t *testing.T) {

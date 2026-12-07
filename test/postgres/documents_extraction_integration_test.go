@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	documentshttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
@@ -215,6 +216,69 @@ func TestExtractionRequestAndJob(t *testing.T) {
 	assert.Nil(t, extractionOf(t, tid).Due)
 	_, err = route.Request(e.ctx, e.id, e.key(), tid)
 	assert.Equal(t, "TENDER_CLOSED", codeName(t, err))
+}
+
+// extractionOwnClaim hands the job one Tender instead of claiming the due Tenders of every tenant.
+type extractionOwnClaim struct {
+	portlc.Extractions
+	claim portlc.ExtractionClaim
+}
+
+func (o extractionOwnClaim) Claim(context.Context, int, time.Duration) ([]portlc.ExtractionClaim, error) {
+	return []portlc.ExtractionClaim{o.claim}, nil
+}
+
+func (o extractionOwnClaim) Unanswered(context.Context, int, time.Duration) ([]portlc.ExtractionClaim, error) {
+	return nil, nil
+}
+
+func TestExtractionJobRecordsARefusalOtherThanClosedOrInactive(t *testing.T) {
+	prof, err := profile.Parse([]byte(`{"version":"9","extraction_schemas":{"tender_kti":{"fields":[]}}}`))
+	require.NoError(t, err)
+	tests := []struct {
+		name     string
+		err      error
+		failures int
+		code     string
+	}{
+		{"pack invalid", errcode.Wrap(errcode.InternalError, "", &peer.StatusError{Peer: "generation", Status: http.StatusUnprocessableEntity, Code: "PACK_INVALID"}), 1, "PACK_INVALID"},
+		{"a refusal with no code of its own", errcode.New(errcode.InternalError, ""), 1, "INTERNAL_ERROR"},
+		{"tender closed", errcode.New(errcode.TenderClosed, ""), 0, ""},
+		{"tenant not active", errcode.New(errcode.TenantNotActive, ""), 0, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newVersionsEnv(t)
+			ctx := context.Background()
+			tid := e.tender(t)
+			pool := tenantPool(t, postgres.RoleLoop)
+			lc := pglc.NewStore(pool)
+			_, err := admin(t).Exec(ctx, `UPDATE tender SET kti_extraction_due_at = now() - interval '1 second' WHERE id = $1`, tid)
+			require.NoError(t, err)
+			ext := &fakeExtractor{err: tc.err}
+			job := svcdoc.NewExtractions(svcdoc.ExtractionConfig{Batch: 10, Lease: time.Minute, Window: 5 * time.Minute,
+				Policy: lifecycle.RetryPolicy{Base: time.Second, Cap: time.Minute, MaxTries: 24},
+			}, svcdoc.ExtractionDeps{
+				Tx: postgres.NewTransactor(pool), Tenders: svclc.NewLockGate(lc), Entitlements: &fixedEntitlements{state: "active"},
+				Requests: extractionOwnClaim{Extractions: lc, claim: portlc.ExtractionClaim{TenantID: e.id.TenantID, TenderID: tid, DueAt: time.Now(), ClaimedAt: time.Now()}},
+				Profiles: fixedProfile{prof}, Keys: pgdoc.NewStore(pool), Extractor: ext,
+				Failures: svclc.NewRecorder(lc, pgevidence.NewLog(), "kti_extraction"), Log: nopLog{},
+			})
+
+			_, err = job.RunOnce(ctx)
+			require.NoError(t, err)
+			require.Len(t, ext.calls, 1)
+			s := extractionOf(t, tid)
+			assert.Nil(t, s.Due, "a refused call is not repeated")
+			assert.Zero(t, s.Attempts)
+			var n int
+			var code string
+			require.NoError(t, admin(t).QueryRow(ctx, `SELECT count(*), coalesce(max(error_code), '') FROM terminal_failure
+				WHERE tender_id = $1 AND operation = 'kti_extraction'`, tid).Scan(&n, &code))
+			assert.Equal(t, tc.failures, n)
+			assert.Equal(t, tc.code, code, "the record names the refusal code")
+		})
+	}
 }
 
 func TestUnansweredExtraction(t *testing.T) {
