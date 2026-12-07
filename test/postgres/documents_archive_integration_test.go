@@ -130,8 +130,10 @@ func TestArchiveExpansionJob(t *testing.T) {
 	require.NoError(t, admin(t).QueryRow(ctx, `SELECT archive_expansion::text FROM document_version WHERE id = $1`, bundle.ID).Scan(&state))
 	assert.Equal(t, "done", state)
 	var ingest, reason string
-	require.NoError(t, admin(t).QueryRow(ctx, `SELECT ingest_state::text, quarantine_reason FROM document_version WHERE id = $1`, unsafe.ID).Scan(&ingest, &reason))
+	var failures int
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT ingest_state::text, quarantine_reason, ingest_failure_count FROM document_version WHERE id = $1`, unsafe.ID).Scan(&ingest, &reason, &failures))
 	assert.Equal(t, []string{"quarantined", documents.ArchiveUnsafePath}, []string{ingest, reason})
+	assert.Zero(t, failures, "ingestion never saw the archive, so it reported no failure")
 	assert.Empty(t, expanded(t, unsafe.ID), "nothing is extracted from a refused archive")
 
 	_, err = admin(t).Exec(ctx, `UPDATE document_version SET archive_expansion = 'pending', archive_claimed_until = NULL WHERE id = $1`, bundle.ID)

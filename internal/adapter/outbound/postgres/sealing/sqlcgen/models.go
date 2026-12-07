@@ -2380,6 +2380,7 @@ type DocumentVersion struct {
 	WrappedDataKey              pgtype.Text               `db:"wrapped_data_key"`
 	DataKeyVersion              pgtype.Int4               `db:"data_key_version"`
 	EncryptedAt                 pgtype.Timestamptz        `db:"encrypted_at"`
+	AnnouncedAt                 pgtype.Timestamptz        `db:"announced_at"`
 	EncryptionAttempts          int32                     `db:"encryption_attempts"`
 	EncryptionNextAttemptAt     pgtype.Timestamptz        `db:"encryption_next_attempt_at"`
 	EncryptionUploadID          pgtype.Text               `db:"encryption_upload_id"`

@@ -6,13 +6,14 @@
 INSERT INTO document_version (id, tenant_id, tender_id, handover_id, tenant_level, document_id, version_no, archive_version_id,
                               package_id, partner_id, vendor_id, object_key, object_version_id, content_hash, size_bytes, media_type,
                               received_at, ingest_stage, document_role, role_source, role_confidence, name, folder_path, duplicate_of_id,
-                              wrapped_data_key, data_key_version, encrypted_at, archive_expansion)
+                              wrapped_data_key, data_key_version, encrypted_at, archive_expansion, announced_at)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.narg(tender_id), sqlc.narg(handover_id), false, sqlc.arg(document_id),
         sqlc.arg(version_no), sqlc.narg(archive_version_id), sqlc.narg(package_id), sqlc.narg(partner_id), sqlc.narg(vendor_id),
         sqlc.arg(object_key), sqlc.arg(object_version_id), sqlc.arg(content_hash), sqlc.arg(size_bytes), sqlc.arg(media_type),
         sqlc.arg(received_at), sqlc.narg(ingest_stage), sqlc.arg(document_role), sqlc.arg(role_source), sqlc.arg(role_confidence),
         sqlc.arg(name), sqlc.narg(folder_path), sqlc.narg(duplicate_of_id), sqlc.narg(wrapped_data_key),
-        sqlc.narg(data_key_version), sqlc.narg(encrypted_at), sqlc.narg(archive_expansion)::archive_expansion_state)
+        sqlc.narg(data_key_version), sqlc.narg(encrypted_at), sqlc.narg(archive_expansion)::archive_expansion_state,
+        sqlc.narg(announced_at))
 ON CONFLICT (id) DO NOTHING
 RETURNING *;
 
@@ -29,10 +30,11 @@ FROM document_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND document_id = sqlc.arg(document_id) AND tender_id = sqlc.arg(tender_id);
 
 -- name: FindLiveOriginalByHash :one
--- Duplicate arrival test within one Tender.
+-- Duplicate arrival test within one Tender. A version quarantined for a staging hash mismatch holds no bytes of that
+-- hash and is no original.
 SELECT * FROM document_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND content_hash = sqlc.arg(content_hash)
-  AND deleted_at IS NULL AND duplicate_of_id IS NULL;
+  AND deleted_at IS NULL AND duplicate_of_id IS NULL AND quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch';
 
 -- name: ListDocuments :many
 -- Document list: the latest live version of each Document. Sorted by receipt time, newest first.
@@ -93,9 +95,11 @@ RETURNING *;
 
 -- name: RestoreVersion :one
 -- The document trigger refuses the restore after purge_due_at, for the reasons moved, foreign_purge and handover_rejected,
--- and sets duplicate_of_id when a live original of the same bytes exists.
+-- and sets duplicate_of_id when a live original of the same bytes exists. announce records that the restore announces
+-- a version the encryption job finished while it was deleted.
 UPDATE document_version SET deleted_at = NULL, deleted_reason = NULL, purge_due_at = NULL,
-                            duplicate_of_id = COALESCE(sqlc.narg(duplicate_of_id), duplicate_of_id)
+                            duplicate_of_id = COALESCE(sqlc.narg(duplicate_of_id), duplicate_of_id),
+                            announced_at = CASE WHEN sqlc.arg(announce)::boolean THEN now() ELSE announced_at END
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND deleted_at IS NOT NULL AND purged_at IS NULL
   AND purge_due_at > now() AND deleted_reason = 'person'
 RETURNING *;
@@ -112,7 +116,8 @@ RETURNING id;
 UPDATE document_version v SET tender_id = sqlc.arg(tender_id),
   duplicate_of_id = (SELECT o.id FROM document_version o
                      WHERE o.tenant_id = v.tenant_id AND o.tender_id = sqlc.arg(tender_id) AND o.content_hash = v.content_hash
-                       AND o.deleted_at IS NULL AND o.duplicate_of_id IS NULL AND o.id <> v.id
+                       AND o.deleted_at IS NULL AND o.duplicate_of_id IS NULL AND o.quarantine_reason IS DISTINCT FROM 'staging_hash_mismatch'
+                       AND o.id <> v.id
                      LIMIT 1)
 WHERE v.tenant_id = sqlc.arg(tenant_id) AND v.handover_id = sqlc.arg(handover_id) AND v.tender_id IS NULL
   AND v.deleted_at IS NULL
@@ -265,8 +270,8 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
 RETURNING archive_attempts;
 
 -- name: QuarantineArchive :exec
-UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = sqlc.arg(reason), archive_expansion = 'failed',
-                            ingest_failure_count = ingest_failure_count + 1
+-- ingest_failure_count stays as it is: it counts the failures ingestion reported, and an archive never reaches ingestion.
+UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = sqlc.arg(reason), archive_expansion = 'failed'
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND ingest_state = 'received';
 
 -- name: ClaimArchiveExpansions :many
@@ -325,16 +330,19 @@ UPDATE document_version SET encryption_next_part = sqlc.arg(next_part)
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND encryption_upload_id = sqlc.arg(upload_id);
 
 -- name: CompleteEncryption :one
+-- announced_at marks the versions the job announces: those of a Tender that are live and not archives (§7.2.19 step 6).
 UPDATE document_version SET object_version_id = sqlc.arg(object_version_id), wrapped_data_key = encryption_wrapped_key_pending,
   data_key_version = sqlc.arg(data_key_version), encrypted_at = now(), encryption_upload_id = NULL, encryption_next_part = NULL,
-  encryption_wrapped_key_pending = NULL, encryption_attempts = 0
+  encryption_wrapped_key_pending = NULL, encryption_attempts = 0,
+  announced_at = CASE WHEN tender_id IS NOT NULL AND archive_expansion IS NULL AND deleted_at IS NULL THEN now() END
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND encryption_upload_id = sqlc.arg(upload_id)
 RETURNING *;
 
 -- name: CopyEncryptionToDuplicates :many
 -- Each duplicate that names the version takes its object and key (§7.2.19 step 5).
 UPDATE document_version d SET object_version_id = o.object_version_id, wrapped_data_key = o.wrapped_data_key,
-  data_key_version = o.data_key_version, encrypted_at = o.encrypted_at
+  data_key_version = o.data_key_version, encrypted_at = o.encrypted_at,
+  announced_at = CASE WHEN d.tender_id IS NOT NULL AND d.archive_expansion IS NULL AND d.deleted_at IS NULL THEN now() END
 FROM document_version o
 WHERE o.tenant_id = sqlc.arg(tenant_id) AND o.id = sqlc.arg(id) AND d.tenant_id = o.tenant_id AND d.duplicate_of_id = o.id
   AND d.wrapped_data_key IS NULL

@@ -3460,6 +3460,9 @@ components:
         role_version:
           type: integer
           description: Grows on every change of role.
+        role_reindex_pending:
+          type: boolean
+          description: True while ingestion has not yet indexed the latest role number, which its re-index echo raises.
         duplicate_of_version_id:
           type: string
           format: uuid
@@ -3544,6 +3547,7 @@ components:
       - role_source
       - role_confidence
       - role_version
+      - role_reindex_pending
       - addendum_pending
       - purged
       - record_version

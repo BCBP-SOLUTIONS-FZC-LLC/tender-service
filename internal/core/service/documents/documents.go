@@ -297,6 +297,10 @@ func (s *Documents) insert(ctx context.Context, actor evidence.Actor, traceID st
 	case dup:
 		v.DuplicateOfID, v.ObjectKey, v.ObjectVersionID = &orig.ID, orig.ObjectKey, orig.ObjectVersionID
 		v.WrappedDataKey, v.DataKeyVersion, v.EncryptedAt = orig.WrappedDataKey, orig.DataKeyVersion, orig.EncryptedAt
+		if v.WrappedDataKey != nil && v.ArchiveExpansion == nil {
+			at := s.now()
+			v.AnnouncedAt = &at
+		}
 		if v.ArchiveExpansion != nil && orig.ArchiveExpansion != nil {
 			// An archive original's expansion records the files; the job claims only pending archives. A plain original
 			// has recorded none, so its duplicate stays pending and is expanded.
@@ -495,11 +499,7 @@ func (s *Documents) Content(ctx context.Context, id identity.Identity, tenderID,
 		body, err := s.objects.Get(ctx, documents.StagingKey(id.TenantID, staged), "")
 		return v, body, objectGone(s.log, v, err)
 	}
-	keyRow := v.ID
-	if v.DuplicateOfID != nil {
-		keyRow = *v.DuplicateOfID
-	}
-	key, err := s.keys.UnwrapDataKey(ctx, id.TenantID, versionTable, keyRow, *v.WrappedDataKey)
+	key, err := s.keys.UnwrapDataKey(ctx, id.TenantID, versionTable, v.KeyRowID(), *v.WrappedDataKey)
 	if err != nil {
 		return v, nil, err
 	}

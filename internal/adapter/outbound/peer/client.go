@@ -89,6 +89,9 @@ func (e *StatusError) label() string {
 	return strconv.Itoa(e.Status)
 }
 
+// PeerCode is the code the peer answered, else its HTTP status.
+func (e *StatusError) PeerCode() string { return e.label() }
+
 func (e *StatusError) Error() string {
 	return fmt.Sprintf("%s answered %d %s", e.Peer, e.Status, e.Code)
 }

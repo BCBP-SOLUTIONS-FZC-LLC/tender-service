@@ -111,8 +111,15 @@ func TestIngestionEvents(t *testing.T) {
 	assert.Equal(t, 3, r.Reindexed)
 	assert.NotNil(t, extractionOf(t, tid).Due, "an indexed version on a live Tender asks for an extraction")
 
+	send("DocumentIndexed", map[string]any{"document_version_id": v.ID, "role_version": 5})
+	r = ingestOf(t, v.ID)
+	assert.Equal(t, "indexed", r.State, "an echo on an Indexed version moves no state")
+	assert.Equal(t, 5, r.Reindexed, "an echo on an Indexed version raises the role number")
 	send("DocumentIndexed", map[string]any{"document_version_id": v.ID, "role_version": 2})
-	assert.Equal(t, 3, ingestOf(t, v.ID).Reindexed, "a move the table refuses changes nothing, and the role number never goes back")
+	assert.Equal(t, 5, ingestOf(t, v.ID).Reindexed, "the role number never goes back")
+	var moves int
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'DocumentIngestMoved'`, tid).Scan(&moves))
+	assert.Equal(t, 2, moves, "an echo writes no DocumentIngestMoved entry: only the move to classified and the move to indexed")
 
 	send("DocumentQuarantined", map[string]any{"document_version_id": v.ID, "reason": "parse_failed", "stage": "parsing", "failure_count": 2})
 	r = ingestOf(t, v.ID)
@@ -127,7 +134,7 @@ func TestIngestionEvents(t *testing.T) {
 	send("DocumentPurged", map[string]any{"document_version_id": uuid.New()})
 	send("DocumentSuperseded", map[string]any{"document_version_id": v.ID})
 
-	assert.Equal(t, []string{"TenderDocumentClassified", "TenderDocumentIndexed", "TenderDocumentQuarantined", "TenderDocumentIndexed"},
+	assert.Equal(t, []string{"TenderDocumentClassified", "TenderDocumentIndexed", "TenderDocumentIndexed", "TenderDocumentIndexed", "TenderDocumentQuarantined", "TenderDocumentIndexed"},
 		filter(outboxTypes(t, tid.String()), "TenderDocumentClassified", "TenderDocumentIndexed", "TenderDocumentQuarantined"))
 	var recipients string
 	require.NoError(t, admin(t).QueryRow(ctx, `SELECT payload->'data'->>'recipients' FROM outbox_events

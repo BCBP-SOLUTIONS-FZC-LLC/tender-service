@@ -123,7 +123,8 @@ func (e *Encryption) encrypt(ctx context.Context, v documents.Version) error {
 			return rerr
 		}
 		hash.Write(buf[:n])
-		if n > 0 && part >= next {
+		// An empty file seals as one empty part, as a multipart upload needs at least one.
+		if (n > 0 || part == 1) && part >= next {
 			sealed, err := envelope.SealPart(key, uint64(part), buf[:n]) //nolint:gosec // part numbers start at 1
 			if err != nil {
 				return err

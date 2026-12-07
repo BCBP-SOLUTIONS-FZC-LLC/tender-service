@@ -2,6 +2,7 @@ package documents
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -193,14 +194,41 @@ func (x *Extractions) process(ctx context.Context, c portlc.ExtractionClaim) err
 			return x.requests.Called(ctx, c.TenantID, c.TenderID, c.ClaimedAt, call.TriggerVersion, x.cfg.Window)
 		})
 	}
-	if _, refused := errcode.As(err); !refused {
+	refusal, refused := errcode.As(err)
+	if !refused {
 		return x.fail(ctx, c, err)
 	}
-	x.metrics.ExtractionCall("skipped")
-	x.log.Warn("extraction call refused", map[string]any{
-		"job": extractionJob, "tenant_id": c.TenantID.String(), "tender_id": c.TenderID.String(), "error": err.Error(),
+	if refusal.Code == errcode.TenderClosed || refusal.Code == errcode.TenantNotActive {
+		x.metrics.ExtractionCall("skipped")
+		x.log.Warn("extraction call refused", map[string]any{
+			"job": extractionJob, "tenant_id": c.TenantID.String(), "tender_id": c.TenderID.String(), "error": err.Error(),
+		})
+		return x.inTenant(ctx, c, func(ctx context.Context) error { return x.requests.Clear(ctx, c.TenantID, c.TenderID) })
+	}
+	x.metrics.ExtractionCall("terminal")
+	return x.inTenant(ctx, c, func(ctx context.Context) error {
+		if err := x.recordTerminal(ctx, c, 1, refusalCode(err)); err != nil {
+			return err
+		}
+		return x.requests.Clear(ctx, c.TenantID, c.TenderID)
 	})
-	return x.inTenant(ctx, c, func(ctx context.Context) error { return x.requests.Clear(ctx, c.TenantID, c.TenderID) })
+}
+
+// refusalCode names a refusal by the code the generation subsystem answered, else by the Tender code.
+func refusalCode(err error) string {
+	var peerCoded interface{ PeerCode() string }
+	if errors.As(err, &peerCoded) {
+		return peerCoded.PeerCode()
+	}
+	return codeOf(err)
+}
+
+func (x *Extractions) recordTerminal(ctx context.Context, c portlc.ExtractionClaim, attempts int, code string) error {
+	tender := c.TenderID
+	return x.failures.Record(ctx, portlc.TerminalFailure{
+		TenantID: c.TenantID, TenderID: &tender, Operation: extractionJob, SubjectID: &tender,
+		Inputs: map[string]any{"tender_id": c.TenderID}, Attempts: attempts, ErrorCode: code, At: x.now(),
+	})
 }
 
 // prepare reads what the call needs. skip is true for a closed Tender, an inactive tenant or a profile
@@ -254,11 +282,7 @@ func (x *Extractions) fail(ctx context.Context, c portlc.ExtractionClaim, cause 
 			return err
 		}
 		x.metrics.ExtractionCall("terminal")
-		tender := c.TenderID
-		if err := x.failures.Record(ctx, portlc.TerminalFailure{
-			TenantID: c.TenantID, TenderID: &tender, Operation: extractionJob, SubjectID: &tender,
-			Inputs: map[string]any{"tender_id": c.TenderID}, Attempts: attempts, ErrorCode: codeOf(cause), At: x.now(),
-		}); err != nil {
+		if err := x.recordTerminal(ctx, c, attempts, codeOf(cause)); err != nil {
 			return err
 		}
 		return x.requests.Clear(ctx, c.TenantID, c.TenderID)

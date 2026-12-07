@@ -278,7 +278,8 @@ func (s *Versions) Restore(ctx context.Context, id identity.Identity, key *write
 		case !errors.Is(err, documents.ErrNotFound):
 			return idempotency.Result{}, err
 		}
-		restored, err := s.writer.Restore(ctx, id.TenantID, versionID, duplicateOf)
+		announce := v.AnnouncedAt == nil && v.TenderID != nil && v.Encrypted() && v.ArchiveExpansion == nil && v.IngestState == documents.IngestReceived
+		restored, err := s.writer.Restore(ctx, id.TenantID, versionID, duplicateOf, announce)
 		if errors.Is(err, documents.ErrNotFound) {
 			return idempotency.Result{}, errcode.New(errcode.RestoreRefused, "")
 		}
@@ -288,8 +289,15 @@ func (s *Versions) Restore(ctx context.Context, id identity.Identity, key *write
 		if err := s.append(ctx, id, tenderID, documents.EntryRestored, documents.RestoredFacts(restored)); err != nil {
 			return idempotency.Result{}, err
 		}
-		ev := port.Event{Type: documents.EventDocumentRestored, TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(), Payload: documents.RestoredEvent(restored)}
-		if err := s.outbox.Enqueue(ctx, ev); err != nil {
+		events := []port.Event{{Type: documents.EventDocumentRestored, TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(), Payload: documents.RestoredEvent(restored)}}
+		if announce {
+			// The encryption job finished the version while it was deleted and skipped its announcement (§7.2.19 step 6).
+			events = append(events, port.Event{
+				Type: documents.EventDocumentVersionReceived, TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(),
+				Payload: documents.ReceivedEvent(restored, t.Restricted),
+			})
+		}
+		if err := s.outbox.Enqueue(ctx, events...); err != nil {
 			return idempotency.Result{}, err
 		}
 		if s.hooks != nil {
@@ -417,10 +425,18 @@ func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documen
 		ContentHash: v.ContentHash, SizeBytes: v.SizeBytes, MediaType: v.MediaType, Role: v.Role, RoleSource: v.RoleSource,
 		RoleConfidence: v.RoleConfidence, Name: v.Name, FolderPath: v.FolderPath,
 	}
+	if v.ArchiveExpansion != nil {
+		pending := "pending"
+		nv.ArchiveExpansion = &pending
+	}
 	switch orig, err := s.store.LiveOriginal(ctx, tenantID, targetID, v.ContentHash); {
 	case err == nil:
 		nv.DuplicateOfID, nv.ObjectKey, nv.ObjectVersionID = &orig.ID, orig.ObjectKey, orig.ObjectVersionID
 		nv.WrappedDataKey, nv.DataKeyVersion, nv.EncryptedAt = orig.WrappedDataKey, orig.DataKeyVersion, orig.EncryptedAt
+		if nv.ArchiveExpansion != nil && orig.ArchiveExpansion != nil {
+			done := "done"
+			nv.ArchiveExpansion = &done
+		}
 		return nv, nil
 	case !errors.Is(err, documents.ErrNotFound):
 		return nv, err
@@ -446,13 +462,9 @@ func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documen
 }
 
 // wrapForCopy unwraps the source's data key and wraps it for the copy's row id, because transit binds a wrapped key to
-// its row and the request role may not rewrap (§16.16 rules 2 and 3). A duplicate's key is wrapped for its original.
+// its row and the request role may not rewrap (§16.16 rules 2 and 3). A duplicate's key is wrapped for its original, unless it is a restored one with an object of its own.
 func (s *Versions) wrapForCopy(ctx context.Context, v documents.Version, newID uuid.UUID) (string, int, error) {
-	keyRow := v.ID
-	if v.DuplicateOfID != nil {
-		keyRow = *v.DuplicateOfID
-	}
-	plain, err := s.keys.UnwrapDataKey(ctx, v.TenantID, versionTable, keyRow, *v.WrappedDataKey)
+	plain, err := s.keys.UnwrapDataKey(ctx, v.TenantID, versionTable, v.KeyRowID(), *v.WrappedDataKey)
 	if err != nil {
 		return "", 0, err
 	}
@@ -487,6 +499,11 @@ func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID
 		return idempotency.Result{}, errcode.New(errcode.MoveTargetInvalid, "")
 	}
 	draft.ReceivedAt = s.now()
+	announced := draft.Encrypted() && draft.ArchiveExpansion == nil
+	if announced {
+		at := s.now()
+		draft.AnnouncedAt = &at
+	}
 	target, _, err := s.store.Insert(ctx, draft)
 	if err != nil {
 		return idempotency.Result{}, err
@@ -510,8 +527,8 @@ func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID
 		return idempotency.Result{}, err
 	}
 	events := []port.Event{deletedEvent(src, deleted)}
-	// An unencrypted target is announced by the encryption job (§7.2.19).
-	if target.Encrypted() {
+	// An unencrypted target is announced by the encryption job (§7.2.19), and an archive is never announced.
+	if announced {
 		events = append(events, port.Event{
 			Type: documents.EventDocumentVersionReceived, TenantID: tgt.TenantID, OrderingKey: tgt.ID, Subject: tgt.ID.String(),
 			Payload: documents.ReceivedEvent(target, tgt.Restricted),
@@ -535,7 +552,7 @@ func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID
 }
 
 // Purge deletes and purges at once a version that belongs to no Tender (§7.2.8).
-func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.Key, documentID, versionID uuid.UUID) (documents.Version, bool, error) {
+func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.Key, documentID, versionID uuid.UUID, reason string) (documents.Version, bool, error) {
 	if !id.IsTenantAdmin() {
 		return documents.Version{}, false, errcode.New(errcode.RoleInsufficient, "")
 	}
@@ -557,6 +574,11 @@ func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.K
 		return v, false, err
 	}
 	if err := purgeable(v); err != nil {
+		return v, false, err
+	}
+	entryID := s.newID()
+	text, err := s.reasonText(ctx, id, entryID, reason)
+	if err != nil {
 		return v, false, err
 	}
 	if err := removeObject(ctx, s.objects, s.writer.ObjectSharers, v); err != nil {
@@ -588,7 +610,7 @@ func (s *Versions) Purge(ctx context.Context, id identity.Identity, key *write.K
 				return idempotency.Result{}, err
 			}
 		}
-		if err := s.append(ctx, id, id.TenantID, documents.EntryPurged, documents.PurgedFacts(purged)); err != nil {
+		if err := s.appendText(ctx, id, entryID, id.TenantID, documents.EntryPurged, documents.PurgedFacts(purged), text); err != nil {
 			return idempotency.Result{}, err
 		}
 		return idempotency.Result{Status: 200, Type: resultPurged, ID: versionID}, nil

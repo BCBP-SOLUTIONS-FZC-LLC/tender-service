@@ -70,6 +70,8 @@ type Version struct {
 	WrappedDataKey   *string
 	DataKeyVersion   *int
 	EncryptedAt      *time.Time
+	// AnnouncedAt is when TenderDocumentVersionReceived was enqueued for the version; nil until it is.
+	AnnouncedAt      *time.Time
 	UploadID         *string
 	NextPart         *int
 	PendingKey       *string
@@ -87,27 +89,41 @@ type Version struct {
 	RoleSource       RoleSource
 	RoleConfidence   float64
 	RoleVersion      int
-	AddendumReasons  []string
-	AddendumMaterial *bool
-	DeletedAt        *time.Time
-	DeletedReason    *string
-	PurgeDueAt       *time.Time
-	PurgedAt         *time.Time
-	Name             *string
-	FolderPath       *string
-	ArchiveExpansion *string
-	DuplicateOfID    *uuid.UUID
-	RecordVersion    int64
-	Cited            bool
+	// RoleReindexedVersion is the role number ingestion last indexed.
+	RoleReindexedVersion int
+	AddendumReasons      []string
+	AddendumMaterial     *bool
+	DeletedAt            *time.Time
+	DeletedReason        *string
+	PurgeDueAt           *time.Time
+	PurgedAt             *time.Time
+	Name                 *string
+	FolderPath           *string
+	ArchiveExpansion     *string
+	DuplicateOfID        *uuid.UUID
+	RecordVersion        int64
+	Cited                bool
 }
 
 func (v Version) Searchable() bool { return v.IngestState == IngestIndexed && v.DeletedAt == nil }
+
+// RoleReindexPending is true while ingestion has not indexed the version's latest role.
+func (v Version) RoleReindexPending() bool { return v.RoleReindexedVersion < v.RoleVersion }
 
 func (v Version) AddendumPending() bool {
 	return len(v.AddendumReasons) > 0 && v.AddendumMaterial == nil
 }
 
 func (v Version) Encrypted() bool { return v.WrappedDataKey != nil }
+
+// KeyRowID is the row the version's data key is wrapped for. A duplicate shares its original's object and key, so its
+// key is the original's. A restored duplicate keeps the object built from its own row id and a key wrapped for itself.
+func (v Version) KeyRowID() uuid.UUID {
+	if v.DuplicateOfID == nil || (v.TenderID != nil && v.ObjectKey == ObjectKey(v.TenantID, *v.TenderID, v.ID)) {
+		return v.ID
+	}
+	return *v.DuplicateOfID
+}
 
 // Upload is one file of an upload-URL request, or of a recording.
 type Upload struct {

@@ -177,11 +177,12 @@ func (h *versionHandlers) purge(c *gin.Context) {
 		web.AbortWithError(c, err)
 		return
 	}
-	if _, err := req.text(); err != nil {
+	reason, err := req.text()
+	if err != nil {
 		web.AbortWithError(c, err)
 		return
 	}
-	v, _, err := h.versions.Purge(c.Request.Context(), web.Caller(c), key, did, vid)
+	v, _, err := h.versions.Purge(c.Request.Context(), web.Caller(c), key, did, vid, reason)
 	if err != nil {
 		web.AbortWithError(c, err)
 		return

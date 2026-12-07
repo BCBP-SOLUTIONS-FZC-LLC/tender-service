@@ -89,18 +89,18 @@ func (mr *MockVersionWriterMockRecorder) ObjectSharers(ctx, tenantID, versionID,
 }
 
 // Restore mocks base method.
-func (m *MockVersionWriter) Restore(ctx context.Context, tenantID, versionID uuid.UUID, duplicateOf *uuid.UUID) (documents.Version, error) {
+func (m *MockVersionWriter) Restore(ctx context.Context, tenantID, versionID uuid.UUID, duplicateOf *uuid.UUID, announce bool) (documents.Version, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Restore", ctx, tenantID, versionID, duplicateOf)
+	ret := m.ctrl.Call(m, "Restore", ctx, tenantID, versionID, duplicateOf, announce)
 	ret0, _ := ret[0].(documents.Version)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // Restore indicates an expected call of Restore.
-func (mr *MockVersionWriterMockRecorder) Restore(ctx, tenantID, versionID, duplicateOf any) *gomock.Call {
+func (mr *MockVersionWriterMockRecorder) Restore(ctx, tenantID, versionID, duplicateOf, announce any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Restore", reflect.TypeOf((*MockVersionWriter)(nil).Restore), ctx, tenantID, versionID, duplicateOf)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Restore", reflect.TypeOf((*MockVersionWriter)(nil).Restore), ctx, tenantID, versionID, duplicateOf, announce)
 }
 
 // RetentionDays mocks base method.
