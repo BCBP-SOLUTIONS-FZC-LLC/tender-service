@@ -93,12 +93,9 @@ func (a *Authoring) completeStep(ctx context.Context, id identity.Identity, step
 	return nil
 }
 
-// unapplied records that the engine moved a step whose transaction then failed, and answers INTERNAL_ERROR. The
-// retry with the same key repairs it (§7.3.1 rule 11).
+// unapplied records that the engine moved a step whose transaction then failed, whatever the failure, and answers
+// INTERNAL_ERROR. The retry with the same key repairs it (§7.3.1 rule 11).
 func (a *Authoring) unapplied(ctx context.Context, id identity.Identity, op string, d authoring.Deliverable, step portlc.Step, cause error) error {
-	if _, ok := errcode.As(cause); ok {
-		return cause
-	}
 	tenderID, deliverableID := d.TenderID, d.ID
 	_ = a.d.Tx.RunInTx(ctx, func(ctx context.Context) error {
 		return a.d.Failures.Record(ctx, portlc.TerminalFailure{
@@ -220,6 +217,9 @@ func (a *Authoring) SubmitForReview(ctx context.Context, id identity.Identity, k
 	}
 	if len(unsubmitted) > 0 {
 		return Moved{}, false, errcode.New(errcode.MandatorySectionsNotSubmitted, "").With("section_ids", unsubmitted)
+	}
+	if d.RecordVersion != recordVersion {
+		return Moved{}, false, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", d.RecordVersion)
 	}
 	target := ReviewTarget(d)
 	var rendered *portauth.Rendered

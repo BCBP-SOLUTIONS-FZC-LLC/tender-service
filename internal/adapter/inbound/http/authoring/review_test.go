@@ -35,6 +35,20 @@ func TestOutcomeRequestValidation(t *testing.T) {
 	}
 }
 
+func TestOutcomeRoute_VersionBelowOneOrReturnsOnAnApprove_AnswersValidationFailedNamingTheField(t *testing.T) {
+	reviews := "/tenders/{tender_id}/sections/{section_id}/reviews"
+	version, other := uuid.NewString(), uuid.NewString()
+	returns := `"additional_returns":[{"section_id":"` + other + `","content_version_id":"` + version + `","comments":[{"body":"x"}]}]`
+	serveRefusals(t, []refusal{
+		invalid("a Section record version of 0", http.MethodPost, reviews, "",
+			`{"tier":2,"outcome":"approve","content_version_id":"`+version+`","section_record_version":0}`, "section_record_version", jsonKey...),
+		invalid("a negative Section record version", http.MethodPost, reviews, "",
+			`{"tier":2,"outcome":"return","content_version_id":"`+version+`","section_record_version":-1,"comments":[{"body":"x"}]}`, "section_record_version", jsonKey...),
+		invalid("an approve that lists Sections to return", http.MethodPost, reviews, "",
+			`{"tier":2,"outcome":"approve","content_version_id":"`+version+`","section_record_version":1,`+returns+`}`, "additional_returns", jsonKey...),
+	})
+}
+
 func TestReviewRouteRefusals(t *testing.T) {
 	submit := "/tenders/{tender_id}/deliverables/{deliverable_id}/review-submission"
 	reviews := "/tenders/{tender_id}/sections/{section_id}/reviews"

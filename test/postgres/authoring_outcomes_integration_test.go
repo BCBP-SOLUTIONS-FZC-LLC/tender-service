@@ -25,6 +25,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
@@ -552,7 +553,7 @@ func TestRecordOutcome_RestrictedTenderWhoseBatchGrantCheckFails_NamesNoRecipien
 	}
 }
 
-func TestRecordOutcome_TwoCallersReturnTheSameSection_OneRecordsAndTheOtherConflicts(t *testing.T) {
+func TestRecordOutcome_TwoCallersReturnTheSameSection_OneRecordsAndTheOtherRecordsAnUnappliedDeferral(t *testing.T) {
 	e := newReviewEnv(t)
 	scope, version := e.prepared(t)
 	second := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Departments: e.reviewer.Departments}
@@ -609,8 +610,10 @@ func TestRecordOutcome_TwoCallersReturnTheSameSection_OneRecordsAndTheOtherConfl
 	require.Len(t, failed, 1, "exactly one of the two returns is recorded: %v / %v", errs[0], errs[1])
 	got, ok := errcode.As(failed[0])
 	require.True(t, ok, "%v", failed[0])
-	assert.Contains(t, []string{"SECTION_STATE_CONFLICT", "OPTIMISTIC_LOCK_CONFLICT"}, got.Code.Name())
-	assert.Equal(t, http.StatusConflict, got.Code.Status())
+	assert.Equal(t, "INTERNAL_ERROR", got.Code.Name(), "the engine deferred the loser's task and its transaction then refused (§7.3.1 rule 11)")
+	assert.Equal(t, http.StatusInternalServerError, got.Code.Status())
+	assert.Equal(t, 1, authoringForceCount(t, `SELECT count(*) FROM terminal_failure WHERE tenant_id = $1 AND operation = 'step_deferral_unapplied'
+		AND subject_id = $2`, e.id.TenantID, e.deliverable), "the loser's unapplied deferral is recorded")
 	assert.Equal(t, 1, authoringOutcomeCount(t, scope), "one outcome row for the section")
 	assert.Len(t, steps.deferrals(), 2, "both requests were past their checks before either took the lock")
 }
@@ -649,4 +652,164 @@ func TestRecordOutcome_ReturnRetriedAfterTheLeaseExpiredWithTheDeferralDone_Defe
 	assert.Equal(t, svcauth.StepDeferred, res.StepAction)
 	assert.Len(t, steps.deferrals(), 1, "the retry only checks the alignment and does not defer again (§7.3.9 step 16)")
 	assert.Equal(t, 1, authoringOutcomeCount(t, scope), "the outcome is recorded once")
+}
+
+func TestRecordOutcome_TransactionRefusesAfterTheEngineAccepted_RecordsTheFailureAndAnswers500(t *testing.T) {
+	cases := []struct {
+		name      string
+		operation string
+		arrange   func(t *testing.T, e *reviewEnv) (section uuid.UUID, call func(svc *svcauth.Authoring) error)
+	}{
+		{"a return whose Section changed after the deferral", svcauth.OpStepDeferralUnapplied,
+			func(t *testing.T, e *reviewEnv) (uuid.UUID, func(*svcauth.Authoring) error) {
+				scope, version := e.prepared(t)
+				e.engine.afterDefer = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+				return scope, func(svc *svcauth.Authoring) error {
+					_, _, err := e.record(t, svc, e.reviewer, "return", scope, version, authoring.TierReview, false)
+					return err
+				}
+			}},
+		{"the approve that completes the review whose Section changed after the completion", svcauth.OpStepCompletionUnapplied,
+			func(t *testing.T, e *reviewEnv) (uuid.UUID, func(*svcauth.Authoring) error) {
+				scope, method, scopeVersion, methodVersion := e.twoReviewed(t)
+				_, _, err := e.record(t, e.svc, e.reviewer, "method-approve", method, methodVersion, authoring.TierReview, true)
+				require.NoError(t, err)
+				return scope, func(svc *svcauth.Authoring) error {
+					_, _, err := e.record(t, svc, e.reviewer, "scope-approve", scope, scopeVersion, authoring.TierReview, true)
+					return err
+				}
+			}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newReviewEnv(t)
+			section, call := tc.arrange(t, e)
+			deps := e.deps
+			deps.Tenders = &lockHook{TenderAccess: e.deps.Tenders, before: func() {
+				authoringExec(t, `UPDATE section SET title = title || '.' WHERE id = $1`, section)
+			}}
+
+			err := call(svcauth.New(deps))
+
+			require.Error(t, err)
+			assert.Equal(t, "INTERNAL_ERROR", codeName(t, err), "the engine's step is done and the transaction refused, so the request fails and is not a conflict")
+			assert.Equal(t, 1, authoringForceCount(t, `SELECT count(*) FROM terminal_failure WHERE tenant_id = $1 AND operation = $2 AND subject_id = $3`,
+				e.id.TenantID, tc.operation, e.deliverable), "the unapplied step is recorded for the retry")
+			assert.Zero(t, authoringOutcomeCount(t, section), "no outcome is recorded")
+		})
+	}
+}
+
+func TestRecordOutcome_StaleSectionRecordVersion_AnswersConflictBeforeTheEngineMovesTheStep(t *testing.T) {
+	cases := []struct {
+		name    string
+		approve bool
+	}{
+		{"a return", false},
+		{"an approve", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newReviewEnv(t)
+			scope, version := e.prepared(t)
+			e.engine.afterDefer = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+			steps := &authoringOutcomeSteps{StepActions: e.engine}
+			deps := e.deps
+			deps.Steps = steps
+			rv := authoringOutcomeRecordVersion(t, scope)
+			in := svcauth.OutcomeInput{Tier: authoring.TierReview, Approve: tc.approve, ContentVersionID: version, SectionRecordVersion: rv + 1}
+			if !tc.approve {
+				in.Comments = []svcauth.CommentInput{{Body: "Add the programme."}}
+			}
+
+			_, _, err := svcauth.New(deps).RecordOutcome(e.ctx, e.reviewer, &write.Key{Value: "stale", Fingerprint: "stale"}, e.tender, scope, in)
+
+			got, ok := errcode.As(err)
+			require.True(t, ok, "%v", err)
+			assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", got.Code.Name())
+			assert.Equal(t, rv, got.Extensions["current_record_version"], "the problem names the current version")
+			assert.Empty(t, steps.deferrals(), "a refused request never moves the step")
+			assert.Zero(t, authoringOutcomeCount(t, scope))
+			assert.Zero(t, authoringForceCount(t, `SELECT count(*) FROM terminal_failure WHERE tenant_id = $1`, e.id.TenantID), "no unapplied step is recorded")
+		})
+	}
+}
+
+// authoringOutcomeReads fails or empties reads of the Reads port: the nth read of a Stage's instance answers
+// instanceAnswer, and a read of a Section named in sectionErr fails with its error.
+type authoringOutcomeReads struct {
+	portauth.ReadStore
+	mu             sync.Mutex
+	instanceReads  int
+	instanceNth    int
+	instanceAnswer func() (*uuid.UUID, error)
+	sectionErr     map[uuid.UUID]error
+}
+
+func (r *authoringOutcomeReads) StageInstance(ctx context.Context, tenantID, stageID uuid.UUID) (*uuid.UUID, error) {
+	r.mu.Lock()
+	r.instanceReads++
+	answer := r.instanceAnswer != nil && r.instanceReads == r.instanceNth
+	r.mu.Unlock()
+	if answer {
+		return r.instanceAnswer()
+	}
+	return r.ReadStore.StageInstance(ctx, tenantID, stageID)
+}
+
+func (r *authoringOutcomeReads) Section(ctx context.Context, tenantID, tenderID, sectionID uuid.UUID) (authoring.Section, error) {
+	if err := r.sectionErr[sectionID]; err != nil {
+		return authoring.Section{}, err
+	}
+	return r.ReadStore.Section(ctx, tenantID, tenderID, sectionID)
+}
+
+func TestRecordOutcome_StageInstanceReadAtTheReturn_AnswersTheErrorOfTheRead(t *testing.T) {
+	dbDown := errors.New("stage instance read failed")
+	cases := []struct {
+		name   string
+		answer func() (*uuid.UUID, error)
+		code   string
+		plain  error
+	}{
+		{"a read that fails in the database", func() (*uuid.UUID, error) { return nil, dbDown }, "", dbDown},
+		{"a Stage that has no instance any more", func() (*uuid.UUID, error) { return nil, nil }, "NOT_STEP_HOLDER", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newReviewEnv(t)
+			scope, version := e.prepared(t)
+			steps := &authoringOutcomeSteps{StepActions: e.engine}
+			deps := e.deps
+			deps.Steps = steps
+			// The first read is the step listing of the checks; the second is the return's own.
+			deps.Reads = &authoringOutcomeReads{ReadStore: e.deps.Reads, instanceNth: 2, instanceAnswer: tc.answer}
+
+			_, _, err := e.record(t, svcauth.New(deps), e.reviewer, "return", scope, version, authoring.TierReview, false)
+
+			if tc.plain != nil {
+				assert.Equal(t, tc.plain, err, "the read error passes through unwrapped, so it answers the shared 500")
+			} else {
+				assert.Equal(t, tc.code, codeName(t, err))
+			}
+			assert.Empty(t, steps.deferrals(), "no engine call was made")
+			assert.Zero(t, authoringOutcomeCount(t, scope))
+		})
+	}
+}
+
+func TestRecordOutcome_ReadOfAFurtherSectionFails_AnswersTheErrorOfTheRead(t *testing.T) {
+	dbDown := errors.New("section read failed")
+	e := newReviewEnv(t)
+	scope, method, scopeVersion, methodVersion := e.twoReviewed(t)
+	e.engine.afterDefer = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	deps := e.deps
+	deps.Reads = &authoringOutcomeReads{ReadStore: e.deps.Reads, sectionErr: map[uuid.UUID]error{method: dbDown}}
+	more := svcauth.ReturnedSection{SectionID: method, ContentVersionID: methodVersion, Comments: []svcauth.CommentInput{{Body: "And the method."}}}
+
+	_, _, err := e.record(t, svcauth.New(deps), e.reviewer, "return", scope, scopeVersion, authoring.TierReview, false, more)
+
+	assert.Equal(t, dbDown, err, "a failed read is no missing Section, so it answers the shared 500")
+	assert.Zero(t, authoringOutcomeCount(t, scope))
+	assert.Zero(t, authoringOutcomeCount(t, method))
 }

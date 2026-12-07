@@ -142,8 +142,12 @@ func (a *Authoring) reviewed(ctx context.Context, id identity.Identity, tg targe
 	for _, r := range all {
 		s := tg.section
 		if r.SectionID != s.ID {
-			if s, err = a.d.Reads.Section(ctx, id.TenantID, tg.tender.ID, r.SectionID); err != nil || s.DeliverableID != tg.deliverable.ID {
+			s, err = a.d.Reads.Section(ctx, id.TenantID, tg.tender.ID, r.SectionID)
+			if errors.Is(err, authoring.ErrNotFound) || (err == nil && s.DeliverableID != tg.deliverable.ID) {
 				return nil, errcode.New(errcode.SectionNotFound, "")
+			}
+			if err != nil {
+				return nil, err
 			}
 		}
 		if err := reviewable(s, in.Tier); err != nil {
@@ -169,6 +173,9 @@ func (a *Authoring) reviewed(ctx context.Context, id identity.Identity, tg targe
 			if slices.Contains(earlier, id.UserID) {
 				return nil, errcode.New(errcode.TwoPersonRuleViolation, "")
 			}
+		}
+		if r.SectionID == tg.section.ID && in.SectionRecordVersion != 0 && s.RecordVersion != in.SectionRecordVersion {
+			return nil, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", s.RecordVersion)
 		}
 		comments, err := a.sealComments(ctx, id.TenantID, r.Comments)
 		if err != nil {
@@ -338,8 +345,11 @@ func (a *Authoring) returnWork(ctx context.Context, id identity.Identity, key *w
 		node, back = *d.Nodes.Review, authoring.DeliverableInReview
 	}
 	instance, err := a.d.Reads.StageInstance(ctx, id.TenantID, d.StageID)
-	if err != nil || instance == nil {
-		return OutcomeResult{}, false, errcode.Wrap(errcode.WorkflowEngineUnavailable, "", err)
+	if err != nil {
+		return OutcomeResult{}, false, err
+	}
+	if instance == nil {
+		return OutcomeResult{}, false, errcode.New(errcode.NotStepHolder, "")
 	}
 	var out OutcomeResult
 	misaligned, called := false, false

@@ -876,7 +876,22 @@ func TestSubmitForReview_Success_RecordsTheMoveAndOneDeliverableChangedEvent(t *
 	assert.Equal(t, "in_review", state)
 }
 
-func TestSubmitForReview_TwoSubmissionsWithDifferentKeys_OneMovesAndTheLoserConflicts(t *testing.T) {
+func TestSubmitForReview_StaleRecordVersion_AnswersConflictBeforeTheEngineCompletesTheStep(t *testing.T) {
+	e := newReviewEnv(t)
+	_, rv := authoringReady(t, e)
+	steps := &authoringSteps{StepActions: e.engine}
+	api := authoringReviewAPI(t, e, func(d *svcauth.Deps) { d.Steps = steps })
+
+	resp := api.keyed(e.preparator, http.MethodPost, authoringSubmitPath(e, e.deliverable), map[string]any{"record_version": rv + 1})
+
+	resp.refused(t, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT")
+	assert.Contains(t, string(resp.Body), `"current_record_version":`+fmt.Sprint(rv), "the problem names the current version")
+	assert.Zero(t, steps.completeCalls(), "a refused request never completes the step")
+	assert.Equal(t, "in_preparation", authoringDeliverableState(t, e))
+	assert.Zero(t, authoringForceCount(t, `SELECT count(*) FROM terminal_failure WHERE tenant_id = $1`, e.id.TenantID), "no unapplied step is recorded")
+}
+
+func TestSubmitForReview_TwoSubmissionsWithDifferentKeys_OneMovesAndTheLoserRecordsAnUnappliedCompletion(t *testing.T) {
 	e := newReviewEnv(t)
 	_, rv := authoringReady(t, e)
 	movedBefore := authoringCount(entryTypes(t, e.tender), authoring.EntryDeliverableMoved)
@@ -915,12 +930,14 @@ func TestSubmitForReview_TwoSubmissionsWithDifferentKeys_OneMovesAndTheLoserConf
 
 	statuses := []int{results[0].Status, results[1].Status}
 	slices.Sort(statuses)
-	require.Equal(t, []int{http.StatusOK, http.StatusConflict}, statuses, "%s / %s", results[0].Body, results[1].Body)
+	require.Equal(t, []int{http.StatusOK, http.StatusInternalServerError}, statuses, "%s / %s", results[0].Body, results[1].Body)
 	for _, r := range results {
-		if r.Status == http.StatusConflict {
-			assert.Contains(t, []string{"WORKFLOW_STEP_CONFLICT", "OPTIMISTIC_LOCK_CONFLICT"}, r.Code())
+		if r.Status == http.StatusInternalServerError {
+			assert.Equal(t, "INTERNAL_ERROR", r.Code(), "the engine accepted the loser's completion and its transaction then refused (§7.3.1 rule 11)")
 		}
 	}
+	assert.Equal(t, 1, authoringForceCount(t, `SELECT count(*) FROM terminal_failure WHERE tenant_id = $1 AND operation = 'step_completion_unapplied'
+		AND subject_id = $2`, e.id.TenantID, e.deliverable), "the loser's unapplied completion is recorded")
 	assert.Equal(t, 2, steps.completeCalls(), "both requests were past their checks before either took the lock")
 	assert.Equal(t, 1, authoringCount(entryTypes(t, e.tender), authoring.EntryDeliverableMoved)-movedBefore, "the Deliverable moved once")
 	assert.Equal(t, "in_review", authoringDeliverableState(t, e))

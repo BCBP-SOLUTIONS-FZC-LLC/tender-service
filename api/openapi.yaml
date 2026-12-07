@@ -7374,6 +7374,7 @@ components:
         section_record_version:
           type: integer
           format: int64
+          minimum: 1
           description: Record version of the Section as read.
         comments:
           type: array
@@ -7384,7 +7385,7 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ReturnedSection'
-          description: Further Sections returned with the same step.
+          description: Further Sections returned with the same step. An approve carries none.
       description: An approve or return recorded at the review tier or the approval tier of a Section
         (§2.10).
     ReviewResult:
