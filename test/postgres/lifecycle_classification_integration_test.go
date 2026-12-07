@@ -5,6 +5,7 @@ package postgres_test
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
@@ -415,39 +417,57 @@ func (p *classifyProbe) note(ctx context.Context, name string) {
 type classifyProbeProfiles struct {
 	fixedProfile
 	probe *classifyProbe
+	err   error
 }
 
 func (p classifyProbeProfiles) Latest(ctx context.Context, tenantID uuid.UUID) (profile.Profile, error) {
 	p.probe.note(ctx, "Profiles.Latest")
+	if p.err != nil {
+		return profile.Profile{}, p.err
+	}
 	return p.fixedProfile.Latest(ctx, tenantID)
 }
 
 type classifyProbeCrypto struct {
 	openCrypto
 	probe *classifyProbe
+	err   error
 }
 
 func (c classifyProbeCrypto) Encrypt(ctx context.Context, tenantID uuid.UUID, table string, id uuid.UUID, plain []byte) (string, error) {
 	c.probe.note(ctx, "Crypto.Encrypt")
+	if c.err != nil {
+		return "", c.err
+	}
 	return c.openCrypto.Encrypt(ctx, tenantID, table, id, plain)
 }
 
-func TestClassification_RegimeChange_MakesNoProfileOrEncryptionCallInsideItsTransaction(t *testing.T) {
-	probe := &classifyProbe{}
+// classifyProbeEnv is the classification route over the real stores and the real authoring service. The Tender service
+// reads its own profile as it should, and the authoring service reads its profile and seals its gaps through the probe,
+// failing with profileErr and cryptoErr when they are set.
+func classifyProbeEnv(t *testing.T, probe *classifyProbe, profileErr, cryptoErr error) (*svclc.Tenders, *lifecycleGapEnv) {
+	t.Helper()
 	svc, id := tenderServiceWith(t, nil), tenderAdmin()
 	prof, err := profile.Parse([]byte(regimeProfile))
 	require.NoError(t, err)
 	pool := tenantPool(t, postgres.RoleApp)
 	store := pgauth.NewStore(pool)
-	profiles := classifyProbeProfiles{fixedProfile: fixedProfile{prof}, probe: probe}
 	auth := svcauth.New(svcauth.Deps{
-		Tx: postgres.NewTransactor(pool), Store: store, Reads: store, Tenders: svclc.NewGate(svc), Profiles: profiles,
-		Crypto: classifyProbeCrypto{probe: probe}, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(),
+		Tx: postgres.NewTransactor(pool), Store: store, Reads: store, Tenders: svclc.NewGate(svc),
+		Profiles: classifyProbeProfiles{fixedProfile: fixedProfile{prof}, probe: probe, err: profileErr},
+		Crypto:   classifyProbeCrypto{probe: probe, err: cryptoErr}, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(),
 	})
-	svc.WithClassification(profiles, nil, auth)
+	svc.WithClassification(fixedProfile{prof}, nil, auth)
 	tender := movedTender(t, svc, id)
+	return svc, &lifecycleGapEnv{api: newHTTPAPI(t, lifecyclehttp.Routes(lifecyclehttp.Services{Tenders: svc})), id: id, tender: tender.String()}
+}
 
-	_, err = svc.Classify(asTenant(id.TenantID), id, tender, svclc.Classification{Regime: new("public")})
+func TestClassification_RegimeChange_MakesNoProfileOrEncryptionCallInsideItsTransaction(t *testing.T) {
+	probe := &classifyProbe{}
+	svc, e := classifyProbeEnv(t, probe, nil, nil)
+	tender, _ := uuid.Parse(e.tender)
+
+	_, err := svc.Classify(asTenant(e.id.TenantID), e.id, tender, svclc.Classification{Regime: new("public")})
 	require.NoError(t, err)
 
 	var gaps int
@@ -463,6 +483,40 @@ func TestClassification_RegimeChange_MakesNoProfileOrEncryptionCallInsideItsTran
 		}
 	}
 	assert.Equal(t, 2, encrypts, "one gap description is sealed for each role before the transaction opens")
+}
+
+func TestClassificationRoute_ChangedRegimeProfileReadOrGapSealingFails_Answers503AndChangesNothing(t *testing.T) {
+	cases := []struct {
+		name                  string
+		profileErr, cryptoErr error
+		code                  string
+		sealed                bool
+	}{
+		{name: "the profile read", profileErr: errcode.New(errcode.ProfileUnresolvable, ""), code: "PROFILE_UNRESOLVABLE"},
+		{name: "the sealing of a gap description", cryptoErr: errcode.New(errcode.EncryptionUnavailable, ""), code: "ENCRYPTION_UNAVAILABLE", sealed: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := &classifyProbe{}
+			_, e := classifyProbeEnv(t, probe, tc.profileErr, tc.cryptoErr)
+			tender, _ := uuid.Parse(e.tender)
+			before := tenderWrites(t, tender)()
+
+			got := e.api.do(e.id, http.MethodPut, lifecycleClassifyPath(e.tender), map[string]any{"regime": "public"})
+
+			require.Equal(t, http.StatusServiceUnavailable, got.Status, "body: %s", got.Body)
+			assert.Equal(t, tc.code, got.Code())
+			assert.Nil(t, lifecycleTenderRegime(t, e.tender), "the Regime was not changed")
+			assert.Equal(t, before, tenderWrites(t, tender)(), "no entry and no event")
+			probe.mu.Lock()
+			defer probe.mu.Unlock()
+			for _, c := range probe.calls {
+				assert.False(t, c.inTx, "%s ran with a transaction open", c.id)
+			}
+			assert.Equal(t, tc.sealed, slices.ContainsFunc(probe.calls, func(c faultCall) bool { return c.id == "Crypto.Encrypt" }),
+				"a failed profile read stops before any description is sealed")
+		})
+	}
 }
 
 func TestClassificationRoute_SatisfiedGapChangedBeforeItCloses_Returns409AndRollsBack(t *testing.T) {
