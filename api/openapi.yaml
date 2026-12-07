@@ -15921,6 +15921,7 @@ paths:
         '409':
         - OUTLINE_NOT_READY
         - OUTLINE_VERSION_STALE
+        - TENDER_CLOSED
         '503':
         - LLM_UNAVAILABLE
       parameters:
