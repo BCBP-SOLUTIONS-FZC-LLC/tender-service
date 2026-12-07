@@ -9372,12 +9372,12 @@ components:
         sector:
           type: string
           minLength: 1
-          maxLength: 100
+          maxLength: 64
           description: Pipeline and analytics field. A Domain-defined value.
         region:
           type: string
           minLength: 1
-          maxLength: 100
+          maxLength: 64
           description: Pipeline and analytics field.
       required:
       - title
