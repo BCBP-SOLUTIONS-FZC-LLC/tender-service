@@ -336,6 +336,34 @@ func TestEdit(t *testing.T) {
 	}
 }
 
+func TestEditRepeatingTheCurrentClientReadsNoClient(t *testing.T) {
+	ctx := context.Background()
+	id := admin()
+	tid, client, name := uuid.New(), uuid.New(), "Ministry"
+	current := lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateAssessing, ClientID: &client, ClientName: &name}
+	f := newFixture(t)
+	f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(current, nil)
+	f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(current, nil)
+	f.store.EXPECT().UpdateMetadata(gomock.Any(), id.TenantID, tid, gomock.Any()).Return(current, nil)
+	f.appends(lifecycle.EntryTenderUpdated, 5)
+	f.enqueues(t, "TenderDetailsChanged")
+	repeated := client
+	_, err := f.svc.Edit(ctx, id, tid, lifecycle.Patch{RecordVersion: 1, ClientID: lifecycle.Field[uuid.UUID]{Set: true, Value: &repeated}})
+	require.NoError(t, err, "the client was archived after it was set; a repeated value is not checked again")
+}
+
+func TestEditToAnotherArchivedClientIsRefused(t *testing.T) {
+	ctx := context.Background()
+	id := admin()
+	tid, client, other := uuid.New(), uuid.New(), uuid.New()
+	current := lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateAssessing, ClientID: &client}
+	f := newFixture(t)
+	f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(current, nil)
+	f.store.EXPECT().Client(gomock.Any(), id.TenantID, other).Return(portlc.Client{Archived: true}, nil)
+	_, err := f.svc.Edit(ctx, id, tid, lifecycle.Patch{RecordVersion: 1, ClientID: lifecycle.Field[uuid.UUID]{Set: true, Value: &other}})
+	assert.Equal(t, errcode.ClientArchived, codeOf(t, err))
+}
+
 func TestEditConflictCarriesVersion(t *testing.T) {
 	id := admin()
 	tid := uuid.New()
