@@ -256,7 +256,7 @@ func (a *Authoring) moveProfile(ctx context.Context, id identity.Identity, d aut
 			}
 		}
 	}
-	voided, err := a.d.Artifacts.Void(ctx, id.TenantID, d.TenderID, d.ID, authoring.CauseProfileMoved, person(id), id.RequestID)
+	voidedID, err := a.d.Artifacts.Void(ctx, id.TenantID, d.TenderID, d.ID, authoring.CauseProfileMoved, person(id), id.RequestID)
 	if err != nil {
 		return Forced{}, err
 	}
@@ -269,7 +269,7 @@ func (a *Authoring) moveProfile(ctx context.Context, id identity.Identity, d aut
 	}); err != nil {
 		return Forced{}, err
 	}
-	out := Forced{Moved: Moved{Deliverable: locked, ArtifactVoided: voided}, Moves: moves}
+	out := Forced{Moved: Moved{Deliverable: locked, ArtifactVoided: voidedID != uuid.Nil}, Moves: moves}
 	if pt.returns {
 		out.Deliverable, err = a.moveDeliverable(ctx, id, locked, authoring.DeliverableInPreparation, authoring.CauseProfileMoved, sectionIDs(moves))
 	}

@@ -126,5 +126,5 @@ func TestRecordAndVoidReturnTheStoreFailure(t *testing.T) {
 	r.log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, down)
 	voided, err := r.svc.Void(context.Background(), r.tenant, tender, deliverable, "rendered_again", actor, "trace")
 	assert.ErrorIs(t, err, down)
-	assert.False(t, voided, "a void whose entry was not written reports nothing voided")
+	assert.Equal(t, uuid.Nil, voided, "a void whose entry was not written reports nothing voided")
 }

@@ -186,7 +186,7 @@ func (a *Authoring) forcedReplay(ctx context.Context, id identity.Identity, tend
 		return Forced{}, true, errcode.New(c, "")
 	}
 	d, err := a.deliverable(ctx, id.TenantID, tenderID, res.ID)
-	return Forced{Moved: Moved{Deliverable: d, ArtifactVoided: res.Type == resultDeliverableVoided}}, true, err
+	return Forced{Moved: Moved{Deliverable: d, ArtifactVoided: res.Type == resultDeliverableVoided || res.ArtifactID != uuid.Nil}}, true, err
 }
 
 // align moves the Deliverable to the state of the held step and each Section to the tier below it, voids a rendered
@@ -220,7 +220,7 @@ func (a *Authoring) align(ctx context.Context, id identity.Identity, d authoring
 	if err := a.applyMoves(ctx, sections, moves); err != nil {
 		return Forced{}, err
 	}
-	voided, err := a.d.Artifacts.Void(ctx, id.TenantID, d.TenderID, d.ID, kind, actor, id.RequestID)
+	voidedID, err := a.d.Artifacts.Void(ctx, id.TenantID, d.TenderID, d.ID, kind, actor, id.RequestID)
 	if err != nil {
 		return Forced{}, err
 	}
@@ -241,7 +241,7 @@ func (a *Authoring) align(ctx context.Context, id identity.Identity, d authoring
 		cause = authoring.CauseReopened
 	}
 	after, err := a.moveDeliverable(ctx, id, locked, to, cause, sectionIDs(moves))
-	return Forced{Moved: Moved{Deliverable: after, ArtifactVoided: voided}, Moves: moves}, err
+	return Forced{Moved: Moved{Deliverable: after, ArtifactVoided: voidedID != uuid.Nil}, Moves: moves}, err
 }
 
 func (a *Authoring) applyMoves(ctx context.Context, sections []authoring.Section, moves []authoring.SectionMove) error {

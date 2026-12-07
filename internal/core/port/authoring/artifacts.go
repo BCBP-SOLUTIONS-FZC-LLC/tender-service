@@ -41,7 +41,7 @@ type Artifacts interface {
 	// Record voids the Deliverable's rendered artifact and inserts the new one in state rendered, in the caller's
 	// transaction after its Deliverable lock.
 	Record(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID, r Rendered, actor evidence.Actor, trace string) (uuid.UUID, error)
-	// Void voids the Deliverable's rendered artifact with ArtifactVoided, in the caller's transaction. It reports false
-	// when there was none.
-	Void(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID, cause string, actor evidence.Actor, trace string) (bool, error)
+	// Void voids the Deliverable's rendered artifact with ArtifactVoided, in the caller's transaction. It returns the
+	// voided artifact's id, or uuid.Nil when there was none.
+	Void(ctx context.Context, tenantID, tenderID, deliverableID uuid.UUID, cause string, actor evidence.Actor, trace string) (uuid.UUID, error)
 }
