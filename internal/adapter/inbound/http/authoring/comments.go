@@ -120,8 +120,15 @@ func (h *commentHandlers) patch(c *gin.Context) {
 		web.AbortWithError(c, err)
 		return
 	}
-	if req.Resolved == nil || req.RecordVersion == nil {
-		web.AbortWithError(c, web.Validation("resolved", "resolved and record_version are required"))
+	var missing []*errcode.FieldError
+	if req.Resolved == nil {
+		missing = append(missing, &errcode.FieldError{Field: "resolved", Message: "is required"})
+	}
+	if req.RecordVersion == nil {
+		missing = append(missing, &errcode.FieldError{Field: "record_version", Message: "is required"})
+	}
+	if err := web.Fields(missing...); err != nil {
+		web.AbortWithError(c, err)
 		return
 	}
 	v, err := h.svc.SetResolved(c.Request.Context(), web.Caller(c), ids[0], ids[1], cid, *req.Resolved, *req.RecordVersion)
