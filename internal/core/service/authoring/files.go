@@ -124,10 +124,14 @@ func (a *Authoring) FileUploadURL(ctx context.Context, id identity.Identity, key
 		if err != nil {
 			return UploadURL{}, err
 		}
-		if _, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelView, false); err != nil {
+		t, err := a.d.Tenders.Load(ctx, id, tenderID, access.LevelView, false)
+		if err != nil {
 			return UploadURL{}, err
 		}
 		rec, err := a.upload(ctx, id.TenantID, res.ID)
+		if e, ok := errcode.As(err); ok && e.Code == errcode.UploadNotFound {
+			rec, err = a.rewriteUpload(ctx, id, key, t, deliverableID, res.ID, in)
+		}
 		if err != nil {
 			return UploadURL{}, err
 		}
@@ -153,24 +157,39 @@ func (a *Authoring) FileUploadURL(ctx context.Context, id identity.Identity, key
 	if err != nil {
 		return UploadURL{}, err
 	}
-	rec := uploadRecord{
-		DeliverableID: deliverableID, SectionID: tg.section.ID, FileName: in.FileName, MediaType: in.MediaType, SizeBytes: in.SizeBytes,
-		SHA256: in.SHA256, ObjectKey: authoring.FileObjectKey(id.TenantID, tg.section.ID, res.ID),
-	}
-	raw, err := json.Marshal(rec)
+	rec, err := a.storeUpload(ctx, id, key, deliverableID, tg.section.ID, res.ID, in)
 	if err != nil {
-		return UploadURL{}, err
-	}
-	protected, err := a.d.Crypto.Encrypt(ctx, id.TenantID, tableUpload, res.ID, raw)
-	if err != nil {
-		return UploadURL{}, err
-	}
-	// The key's completion clears its protected column, and the fingerprint makes a replay's request identical, so
-	// the record is written after the completion and again on a replay.
-	if err := a.d.Store.SetUploadRecord(ctx, id.TenantID, key.Value, protected); err != nil {
 		return UploadURL{}, err
 	}
 	return a.presignUpload(ctx, res.ID, rec)
+}
+
+// storeUpload writes the upload record on the key row. The key's completion clears the row's protected column, so
+// the record is written after the completion, and again on a replay that finds it missing.
+func (a *Authoring) storeUpload(ctx context.Context, id identity.Identity, key *write.Key, deliverableID, sectionID, uploadID uuid.UUID, in FileUpload) (uploadRecord, error) {
+	rec := uploadRecord{
+		DeliverableID: deliverableID, SectionID: sectionID, FileName: in.FileName, MediaType: in.MediaType, SizeBytes: in.SizeBytes,
+		SHA256: in.SHA256, ObjectKey: authoring.FileObjectKey(id.TenantID, sectionID, uploadID),
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return uploadRecord{}, err
+	}
+	protected, err := a.d.Crypto.Encrypt(ctx, id.TenantID, tableUpload, uploadID, raw)
+	if err != nil {
+		return uploadRecord{}, err
+	}
+	return rec, a.d.Store.SetUploadRecord(ctx, id.TenantID, key.Value, protected)
+}
+
+// rewriteUpload rebuilds the record of a completed key whose first request stopped before storing it. The
+// fingerprint covers the body, so the replayed request names the same Section and file.
+func (a *Authoring) rewriteUpload(ctx context.Context, id identity.Identity, key *write.Key, t lifecycle.Tender, deliverableID, uploadID uuid.UUID, in FileUpload) (uploadRecord, error) {
+	tg, err := a.fileSection(ctx, id, t, deliverableID, in.SectionID)
+	if err != nil {
+		return uploadRecord{}, err
+	}
+	return a.storeUpload(ctx, id, key, deliverableID, tg.section.ID, uploadID, in)
 }
 
 func (a *Authoring) presignUpload(ctx context.Context, uploadID uuid.UUID, rec uploadRecord) (UploadURL, error) {

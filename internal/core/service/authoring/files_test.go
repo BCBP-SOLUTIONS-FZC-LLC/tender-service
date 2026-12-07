@@ -327,3 +327,34 @@ func TestFileSection_SectionOnASecondPage_ResolvesIt(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, late.ID, got.section.ID)
 }
+
+func TestFileUploadURL_CompletedKeyWithNoUploadRecord_RewritesTheRecordAndPresignsAgain(t *testing.T) {
+	t.Parallel()
+	e := newAuthoringUploadEnv(t)
+	ctx := gomock.Any()
+	key := &write.Key{Value: authoringUploadKey, Fingerprint: "fp"}
+	e.keys.EXPECT().Lookup(ctx, e.tenant, key.Value).Return(&idempotency.Record{
+		Fingerprint: "fp", Result: &idempotency.Result{Status: 201, Type: resultFileUpload, ID: e.uploadID},
+	}, nil)
+	e.tenders.EXPECT().Load(ctx, e.caller, e.tender.ID, access.LevelView, false).Return(e.tender, nil)
+	e.store.EXPECT().UploadRecord(ctx, e.tenant, e.uploadID).Return("", authoring.ErrNotFound)
+	e.reads.EXPECT().Deliverable(ctx, e.tenant, e.tender.ID, e.deliverable.ID).Return(e.deliverable, nil)
+	e.reads.EXPECT().Sections(ctx, e.tenant, e.deliverable.ID, 0, sectionReadLimit).Return(e.sections, nil)
+	e.crypto.EXPECT().Encrypt(ctx, e.tenant, tableUpload, e.uploadID, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, _ string, _ uuid.UUID, plain []byte) (string, error) {
+			return "protected", json.Unmarshal(plain, &e.stored)
+		})
+	e.store.EXPECT().SetUploadRecord(ctx, e.tenant, key.Value, "protected").Return(nil)
+	e.objects.EXPECT().PresignPut(ctx, authoring.FileObjectKey(e.tenant, e.sections[0].ID, e.uploadID), "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=", e.request.SizeBytes, uploadTTL).
+		Return(port.PresignedPut{URL: "https://objects.test/put"}, nil)
+
+	got, err := e.svc.FileUploadURL(context.Background(), e.caller, key, e.tender.ID, e.deliverable.ID, e.request)
+
+	require.NoError(t, err)
+	assert.Equal(t, e.uploadID, got.ID)
+	assert.Equal(t, "https://objects.test/put", got.Put.URL)
+	assert.Equal(t, uploadRecord{
+		DeliverableID: e.deliverable.ID, SectionID: e.sections[0].ID, FileName: "bond.pdf", MediaType: "application/pdf", SizeBytes: 3,
+		SHA256: e.request.SHA256, ObjectKey: authoring.FileObjectKey(e.tenant, e.sections[0].ID, e.uploadID),
+	}, e.stored)
+}
