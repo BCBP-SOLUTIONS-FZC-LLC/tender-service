@@ -215,11 +215,11 @@ func (s *Settings) change(ctx context.Context, id identity.Identity, version int
 			return err
 		}
 		if cur.RecordVersion != version {
-			return errcode.New(errcode.OptimisticLockConflict, "")
+			return errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", cur.RecordVersion)
 		}
 		updated, changed, err := mutate(ctx, cur)
 		if errors.Is(err, commercial.ErrNotFound) {
-			return errcode.New(errcode.OptimisticLockConflict, "")
+			return errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", cur.RecordVersion)
 		}
 		if err != nil {
 			return err

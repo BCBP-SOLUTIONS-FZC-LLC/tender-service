@@ -366,3 +366,31 @@ func TestSettingsPutLimits_DepartmentChecks(t *testing.T) {
 		})
 	}
 }
+
+func TestSettingsConflictsCarryTheCurrentVersion(t *testing.T) {
+	hours := 30
+	patch := commercial.SettingsPatch{HandoverHoldDays: &hours}
+	t.Run("a stale version", func(t *testing.T) {
+		r := newSettingsRig(t)
+		r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
+		r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).Return(commercial.Settings{RecordVersion: 7}, nil)
+
+		_, err := r.svc.Update(context.Background(), r.admin, 3, patch)
+
+		assertCode(t, err, errcode.OptimisticLockConflict)
+		e, _ := errcode.As(err)
+		assert.Equal(t, int64(7), e.Extensions["current_record_version"])
+	})
+	t.Run("the write matches no row", func(t *testing.T) {
+		r := newSettingsRig(t)
+		r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
+		r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).Return(commercial.Settings{RecordVersion: 3}, nil)
+		r.store.EXPECT().UpdateScalars(gomock.Any(), r.admin.TenantID, int64(3), patch).Return(commercial.Settings{}, commercial.ErrNotFound)
+
+		_, err := r.svc.Update(context.Background(), r.admin, 3, patch)
+
+		assertCode(t, err, errcode.OptimisticLockConflict)
+		e, _ := errcode.As(err)
+		assert.Equal(t, int64(3), e.Extensions["current_record_version"])
+	})
+}
