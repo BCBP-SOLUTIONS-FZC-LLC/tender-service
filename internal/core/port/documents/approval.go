@@ -23,8 +23,8 @@ type AddendumAcknowledger interface {
 	AcknowledgeAddendum(ctx context.Context, tenantID, tenderID, versionID, by uuid.UUID, at time.Time) (bool, error)
 }
 
-// CitedMarker sets `cited` on document versions in the caller's transaction, so a retention purge never removes a
-// version a sealed record cites (§7.4.2 step 20, §7.4.13 step 24).
+// CitedMarker sets `cited` on document versions of the Tender, and on tenant-level versions, in the caller's
+// transaction, so a retention purge never removes a version a sealed record cites (§7.4.2 step 20, §7.4.13 step 24).
 type CitedMarker interface {
-	MarkCited(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error
+	MarkCited(ctx context.Context, tenantID, tenderID uuid.UUID, versionIDs []uuid.UUID) error
 }

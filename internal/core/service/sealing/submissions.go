@@ -595,7 +595,7 @@ func (s *Submissions) effect(ctx context.Context, id identity.Identity, p prepar
 	} else if err != nil {
 		return idempotency.Result{}, err
 	}
-	if err := s.d.Cited.MarkCited(ctx, rec.TenantID, citedVersions(b)); err != nil {
+	if err := s.d.Cited.MarkCited(ctx, rec.TenantID, rec.TenderID, citedVersions(b)); err != nil {
 		return idempotency.Result{}, err
 	}
 	if err := s.acknowledgeAddendum(ctx, id, p, rec); err != nil {

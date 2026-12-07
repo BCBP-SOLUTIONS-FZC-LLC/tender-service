@@ -795,9 +795,10 @@ func TestSubmitForReview_KeyWhoseLeaseExpired_TakesOverWithoutRepeatingTheComple
 	require.Equal(t, 1, steps.completeCalls())
 	require.Equal(t, e.preparator.UserID, e.engine.completed[prepare.ID])
 
-	// The step listing still shows the task as open when the lease has passed; a repeated completion would fail here.
+	// The engine completed the task, so its listing holds no open task when the lease has passed; a repeated completion
+	// would fail here.
 	e.engine.taskErr = nil
-	e.engine.steps = []portlc.Step{prepare}
+	e.engine.steps = nil
 	e.engine.completeErr = &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}
 	authoringExec(t, `UPDATE idempotency_key SET lease_until = to_timestamp(0) WHERE tenant_id = $1 AND idempotency_key = 'takeover-key'`, e.id.TenantID)
 

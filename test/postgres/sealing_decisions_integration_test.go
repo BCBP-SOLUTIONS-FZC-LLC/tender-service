@@ -166,8 +166,8 @@ func newDecisionEnvWith(t *testing.T, approvals string, f *faults) *decisionEnv 
 	}).AnyTimes()
 	e.hook = &lockHook{TenderAccess: svclc.NewGate(tenders)}
 	e.svc = svcseal.NewDecisions(svcseal.DecisionDeps{
-		Grants: wrapped[port.Grants](t, f, "grants", mocks.NewMockGrants, port.Grants(grants)),
-		Tx:     tx, Store: wrapped[portseal.DecisionStore](t, f, "seal", sealmocks.NewMockDecisionStore, pgseal.NewStore(pool)),
+		Grants: wrapped[port.Grants](t, f, "grants", mocks.NewMockGrants, port.Grants(grants)), Refs: pgseal.NewStore(pool),
+		Tx: tx, Store: wrapped[portseal.DecisionStore](t, f, "seal", sealmocks.NewMockDecisionStore, pgseal.NewStore(pool)),
 		Tenders: wrapped[portlc.TenderAccess](t, f, "tenders", lifecyclemocks.NewMockTenderAccess, portlc.TenderAccess(e.hook)),
 		Moves:   wrapped[portlc.DecisionMoves](t, f, "moves", lifecyclemocks.NewMockDecisionMoves, tenders),
 		Roles:   wrapped[portauth.RoledDeliverables](t, f, "roles", authoringmocks.NewMockRoledDeliverables, e.roles),
@@ -1327,6 +1327,36 @@ func TestSealedDecisionMarksTheDocumentVersionsItCites(t *testing.T) {
 	assert.False(t, documentCited(t, other), "an input of another kind names no document version")
 }
 
+// otherTender is a second Tender of the environment's tenant.
+func otherTender(t *testing.T, e *decisionEnv) uuid.UUID {
+	t.Helper()
+	other := uuid.New()
+	require.NoError(t, insertTender(e.ctx, tenantPool(t, postgres.RoleApp), other, e.id.TenantID))
+	return other
+}
+
+func TestDecision_InputRefNamingAVersionOfAnotherTender_AnswersReferenceInvalidAndCitesNothing(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	foreign := insertDocumentVersion(t, e.id.TenantID, otherTender(t, e))
+
+	_, _, err := e.take("withdraw", svcseal.TakeInput{Kind: sealing.KindWithdraw, Outcome: "withdraw", InputRefs: []svcseal.InputRef{
+		{Kind: "document_version", ID: foreign}}})
+
+	assert.Equal(t, "DECISION_REFERENCE_INVALID", codeName(t, err))
+	assert.False(t, documentCited(t, foreign), "a version of another Tender is never marked cited")
+}
+
+func TestMarkCited_VersionOfAnotherTender_IsLeftUncited(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	own, foreign := insertDocumentVersion(t, e.id.TenantID, e.tender), insertDocumentVersion(t, e.id.TenantID, otherTender(t, e))
+
+	err := pgdoc.NewStore(tenantPool(t, postgres.RoleApp)).MarkCited(e.ctx, e.id.TenantID, e.tender, []uuid.UUID{own, foreign})
+
+	require.NoError(t, err)
+	assert.True(t, documentCited(t, own))
+	assert.False(t, documentCited(t, foreign), "the update reaches only versions of the Tender")
+}
+
 func TestCountWaitingOnMe_SlotsOutOfTheWaitingSet_AreNotCounted(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -1843,7 +1873,7 @@ func TestTakingAStepDecisionReturnsEveryStoreAndPeerFailure(t *testing.T) {
 		"steps.Task": completeStepAbsorbs, "steps.CompleteTask": completeStepAbsorbs, "seal.SetStepTask": completeStepAbsorbs,
 		"seal.SetStepCompleted": completeStepAbsorbs, "tenders.Stage#3": completeStepAbsorbs, "engine.OpenSteps#2": completeStepAbsorbs,
 		"TenderStore.Stage#3": completeStepAbsorbs,
-	}, map[string]errcode.Code{"tenders.Stage#1": errcode.DecisionReferenceInvalid, "TenderStore.Stage#1": errcode.DecisionReferenceInvalid})
+	}, nil)
 }
 
 func TestTakingADecisionWithSlotsReturnsEveryStoreAndPeerFailure(t *testing.T) {

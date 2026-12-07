@@ -621,7 +621,6 @@ func TestRecordOutcome_TwoCallersReturnTheSameSection_OneRecordsAndTheOtherRecor
 func TestRecordOutcome_ReturnRetriedAfterTheLeaseExpiredWithTheDeferralDone_DefersOnceAndRecordsOnce(t *testing.T) {
 	e := newReviewEnv(t)
 	scope, version := e.prepared(t)
-	review := e.engine.steps[0]
 	prepare := e.step("Eng/Prep", e.preparator.UserID)
 	e.engine.afterDefer = []portlc.Step{prepare}
 	steps := &authoringOutcomeSteps{StepActions: e.engine}
@@ -641,9 +640,9 @@ func TestRecordOutcome_ReturnRetriedAfterTheLeaseExpiredWithTheDeferralDone_Defe
 	require.Len(t, steps.deferrals(), 1)
 	require.Zero(t, authoringOutcomeCount(t, scope))
 
-	// The step listing still shows the deferred task when the lease has passed.
+	// The engine no longer lists the deferred task when the lease has passed.
 	steps.setViewErr(nil)
-	e.engine.steps = []portlc.Step{review, prepare}
+	e.engine.steps = []portlc.Step{prepare}
 	authoringExec(t, `UPDATE idempotency_key SET lease_until = to_timestamp(0) WHERE tenant_id = $1 AND idempotency_key = 'retry-key'`, e.id.TenantID)
 
 	res, _, err := svc.RecordOutcome(e.ctx, e.reviewer, key, e.tender, scope, in)
@@ -651,6 +650,32 @@ func TestRecordOutcome_ReturnRetriedAfterTheLeaseExpiredWithTheDeferralDone_Defe
 	require.NoError(t, err)
 	assert.Equal(t, svcauth.StepDeferred, res.StepAction)
 	assert.Len(t, steps.deferrals(), 1, "the retry only checks the alignment and does not defer again (§7.3.9 step 16)")
+	assert.Equal(t, 1, authoringOutcomeCount(t, scope), "the outcome is recorded once")
+}
+
+func TestRecordOutcome_LastApproveRetriedAfterTheLeaseExpiredWithTheTaskCompleted_TakesOverAndRecordsTheMove(t *testing.T) {
+	e := newReviewEnv(t)
+	scope, method, scopeVersion, methodVersion := e.twoReviewed(t)
+	review := e.engine.steps[0]
+	_, _, err := e.record(t, e.svc, e.reviewer, "method-approve", method, methodVersion, authoring.TierReview, true)
+	require.NoError(t, err)
+
+	// The engine completes the review task, then the read-back fails and the request leaves its key claimed.
+	e.engine.taskErr = errors.New("engine read-back failed")
+	_, _, err = e.record(t, e.svc, e.reviewer, "last-key", scope, scopeVersion, authoring.TierReview, true)
+	assert.Equal(t, "WORKFLOW_ENGINE_UNAVAILABLE", codeName(t, err))
+	require.Equal(t, e.reviewer.UserID, e.engine.completed[review.ID])
+
+	// The engine lists no open task when the lease has passed.
+	e.engine.taskErr = nil
+	e.engine.steps = nil
+	authoringExec(t, `UPDATE idempotency_key SET lease_until = to_timestamp(0) WHERE tenant_id = $1 AND idempotency_key = 'last-key'`, e.id.TenantID)
+
+	res, _, err := e.record(t, e.svc, e.reviewer, "last-key", scope, scopeVersion, authoring.TierReview, true)
+
+	require.NoError(t, err)
+	assert.Equal(t, svcauth.StepCompleted, res.StepAction)
+	assert.Equal(t, authoring.DeliverableApproved, res.DeliverableState, "the takeover records the Deliverable's move")
 	assert.Equal(t, 1, authoringOutcomeCount(t, scope), "the outcome is recorded once")
 }
 

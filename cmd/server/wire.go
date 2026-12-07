@@ -123,7 +123,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 			Profiles: profiles, Objects: objects, Crypto: crypto, Cache: cache, Evidence: log, Outbox: postgres.NewOutbox(),
 			Writes: writes, Lease: cfg.Process.RequestDeadline, FileMaxBytes: cfg.Rules.DocumentMaxBytes,
 			Steps: client, Catalog: definition, Failures: svclc.NewRecorder(store, log, "authoring"), Artifacts: artifacts,
-			Keys: docs.Keys, Terms: docs.Keys,
+			Keys: docs.Keys, Terms: docs.Keys, Metrics: m, Log: logger,
 			Generation:   generation.New(peer.New("llm-generation", gen.BaseURL, nil, withM), gen.Timeout("START"), gen.Timeout("READ")),
 			Principals:   token.New(peer.New("token-service", tok.BaseURL, nil, withM), cache, tok.Timeout("")).WithMetrics(m),
 			Entitlements: extraction.Entitlements(cfg, cache, m), Limiter: ratelimit.New(counter).WithMetrics(m),
@@ -149,7 +149,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	}
 	decisions := svcseal.NewDecisions(svcseal.DecisionDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: authoring.Authoring, Engine: client,
-		Steps: client, Failures: svclc.NewRecorder(store, log, "sealing"), Cited: docStore,
+		Steps: client, Failures: svclc.NewRecorder(store, log, "sealing"), Cited: docStore, Refs: pgseal.NewStore(pool),
 		Entitlements: extraction.Entitlements(cfg, cache, m), Grants: grants, Profiles: profiles, Sealer: svcseal.NewSealer(crypto, stamps),
 		Crypto:   crypto,
 		Evidence: log, Outbox: postgres.NewOutbox(), Writes: writes, Lease: cfg.Process.SealingRequestDeadline,

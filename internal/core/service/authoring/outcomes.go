@@ -93,7 +93,10 @@ func (a *Authoring) RecordOutcome(ctx context.Context, id identity.Identity, key
 	if err != nil {
 		return OutcomeResult{}, false, err
 	}
-	step, held := stepOf(steps, d, in.Tier, id.UserID)
+	step, held, err := a.heldStep(ctx, id, key, d, in.Tier, steps)
+	if err != nil {
+		return OutcomeResult{}, false, err
+	}
 	if !held {
 		return OutcomeResult{}, false, errcode.New(errcode.NotStepHolder, "")
 	}
@@ -316,7 +319,8 @@ func (a *Authoring) completeReview(ctx context.Context, id identity.Identity, ke
 	var out OutcomeResult
 	called := false
 	res, replayed, err := a.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
-		Lease: a.d.Lease,
+		Lease:   a.d.Lease,
+		Pending: &write.Pending{Type: resultStepClaim, ID: step.ID},
 		Call: func(ctx context.Context, repeat bool) error {
 			err := a.completeStep(ctx, id, step, "reviewed", repeat)
 			called = err == nil
@@ -354,7 +358,8 @@ func (a *Authoring) returnWork(ctx context.Context, id identity.Identity, key *w
 	var out OutcomeResult
 	misaligned, called := false, false
 	res, replayed, err := a.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
-		Lease: a.d.Lease,
+		Lease:   a.d.Lease,
+		Pending: &write.Pending{Type: resultStepClaim, ID: step.ID},
 		Call: func(ctx context.Context, repeat bool) error {
 			if !repeat {
 				task := portlc.Task{ID: step.ID, RecordVersion: step.RecordVersion}

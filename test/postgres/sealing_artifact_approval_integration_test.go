@@ -385,6 +385,26 @@ func TestApprovalOfAStepThatMovedLeavesTheArtifactUnattached(t *testing.T) {
 	assert.Equal(t, "STEP_ALREADY_COMPLETED", codeName(t, err), "a replay of the key answers the same conflict")
 }
 
+// sealingSignalOnlySteps accepts a completion and applies it later, as the engine's signal-only answer does.
+type sealingSignalOnlySteps struct{ *fakeEngine }
+
+func (sealingSignalOnlySteps) CompleteTask(context.Context, identity.Identity, portlc.Task, map[string]any, string) error {
+	return nil
+}
+
+func TestApproval_CompletionNotYetAppliedByTheEngine_AnswersUnavailableAndKeepsTheArtifactRendered(t *testing.T) {
+	e := newApprovalEnv(t)
+	e.deps.Steps = sealingSignalOnlySteps{fakeEngine: e.engine}
+	e.svc = svcseal.NewArtifactService(e.deps)
+
+	_, _, err := e.approve(e.signer(), "signal-only")
+
+	assert.Equal(t, "WORKFLOW_ENGINE_UNAVAILABLE", codeName(t, err), "the read-back shows the approver's own task still open, which is no conflict")
+	assert.Equal(t, "rendered", artifactState(t, e.artifact))
+	assert.NotContains(t, entryTypes(t, e.tender), "ApprovalAttemptUnattached")
+	assert.NotContains(t, entryTypes(t, e.tender), "ArtifactSealed")
+}
+
 func TestPriceDecisionRuleBlocksTheApprovalOfACompiledOffer(t *testing.T) {
 	e := newApprovalEnv(t)
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`, e.id.TenantID,

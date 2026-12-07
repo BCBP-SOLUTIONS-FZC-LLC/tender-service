@@ -124,15 +124,15 @@ func (m *MockCitedMarker) EXPECT() *MockCitedMarkerMockRecorder {
 }
 
 // MarkCited mocks base method.
-func (m *MockCitedMarker) MarkCited(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error {
+func (m *MockCitedMarker) MarkCited(ctx context.Context, tenantID, tenderID uuid.UUID, versionIDs []uuid.UUID) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "MarkCited", ctx, tenantID, versionIDs)
+	ret := m.ctrl.Call(m, "MarkCited", ctx, tenantID, tenderID, versionIDs)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // MarkCited indicates an expected call of MarkCited.
-func (mr *MockCitedMarkerMockRecorder) MarkCited(ctx, tenantID, versionIDs any) *gomock.Call {
+func (mr *MockCitedMarkerMockRecorder) MarkCited(ctx, tenantID, tenderID, versionIDs any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkCited", reflect.TypeOf((*MockCitedMarker)(nil).MarkCited), ctx, tenantID, versionIDs)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkCited", reflect.TypeOf((*MockCitedMarker)(nil).MarkCited), ctx, tenantID, tenderID, versionIDs)
 }

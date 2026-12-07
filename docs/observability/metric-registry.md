@@ -143,6 +143,7 @@ Source: LLD §13.4.
 | `..._evidence_grade_total` | counter | `grade` | `grade`: the grades of §2.9 | A drift towards insufficient evidence is a retrieval regression no error rate shows | not built |
 | `..._automation_runs_ended_total` | counter | `reason` | `reason`: the end reasons of §2.15 | Generation failures by cause | not built |
 | `..._automation_runs_quiet` | gauge | none | - | Live runs with no event past the quiet bound; drives `TenderGenerationSilent` | yes |
+| `..._citation_store_failures_total` | counter | none | - | An Assistance draft whose citation row was not stored. The client saw the draft, and accepting or regenerating it later answers `GENERATION_NOT_FOUND`. The service also logs an error line with the trace id and the generation id. No alert rule | yes |
 | `..._authoring_reconcile_rows_total` | counter | `table`, `result` | `table`: `content_version`, `review_outcome`; `result`: `inserted`, `differs` | A row inserted from its entry breaches projection freshness. A differing row is a code defect | not built |
 | `..._unresolved_gaps` | gauge | none | - | Fleet-wide count. Per-Tender counts come from the gap projection | not built |
 | `..._gap_age_seconds` | histogram | none | - | Unresolved gaps at submission are a material fact about the offer (Tender HLD §6.5) | not built |

@@ -49,6 +49,9 @@ type Metrics interface {
 	// ResponseResultStoreFailure counts an outside answer result, or its terminal-failure record, that was not stored
 	// after the retry.
 	ResponseResultStoreFailure()
+	// CitationStoreFailure counts an Assistance draft whose citation row was not stored, so a later accept or
+	// regenerate of that draft finds no citation.
+	CitationStoreFailure()
 }
 
 type JobRun struct {
@@ -94,6 +97,7 @@ func (NopMetrics) DecryptFailure(string)                   {}
 func (NopMetrics) CacheRequest(string, string)             {}
 func (NopMetrics) EvidenceIntegrityFailure(string, string) {}
 func (NopMetrics) ResponseResultStoreFailure()             {}
+func (NopMetrics) CitationStoreFailure()                   {}
 
 func (NopMetrics) ChainAppendRefused()                          {}
 func (NopMetrics) SecurityEvent(string)                         {}

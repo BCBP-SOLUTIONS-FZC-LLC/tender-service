@@ -71,6 +71,9 @@ func record(row sqlcgen.GetIdempotencyKeyRow) *idempotency.Record {
 		lease := row.LeaseUntil.Time
 		rec.LeaseUntil = &lease
 	}
+	if !row.ResponseStatus.Valid && row.ResultType.Valid && row.ResultID.Valid {
+		rec.ActsOnType, rec.ActsOnID = row.ResultType.String, row.ResultID.Bytes
+	}
 	if row.ResponseStatus.Valid {
 		rec.Result = &idempotency.Result{Status: int(row.ResponseStatus.Int16), Type: row.ResultType.String}
 		if row.ResultID.Valid {

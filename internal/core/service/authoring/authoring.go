@@ -66,6 +66,10 @@ type Deps struct {
 	RenderLimit ratelimit.Limit
 	// FileMaxBytes is the native-file limit of an uploaded file version (§7.3.7 step 1).
 	FileMaxBytes int64
+	// Metrics counts the failures the module cannot answer; nil records nothing.
+	Metrics port.Metrics
+	// Log writes the error lines of those failures; nil writes none.
+	Log port.Logger
 }
 
 // Authoring holds the module's write use cases (§7.3).
@@ -76,6 +80,9 @@ type Authoring struct {
 }
 
 func New(d Deps) *Authoring {
+	if d.Metrics == nil {
+		d.Metrics = port.NopMetrics{}
+	}
 	return &Authoring{d: d, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
 }
 

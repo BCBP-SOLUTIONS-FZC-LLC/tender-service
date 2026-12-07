@@ -109,6 +109,9 @@ type Store interface {
 	ReleaseOutline(ctx context.Context, r authoring.Run, version int, by uuid.UUID, automatic bool) (authoring.Run, error)
 	EndRun(ctx context.Context, r authoring.Run, at time.Time, reason string) (authoring.Run, error)
 	RemoveRunRecipient(ctx context.Context, tenantID, userID uuid.UUID) error
+	// EndStartingRun ends a run only while it holds no generation identity, and answers authoring.ErrNotFound for a run
+	// that has one or has ended.
+	EndStartingRun(ctx context.Context, r authoring.Run, at time.Time, reason string) (authoring.Run, error)
 	EndStartingRuns(ctx context.Context, tenantID, tenderID uuid.UUID) ([]authoring.Run, error)
 	StartingRunOfTender(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error)
 	ClaimStartingRuns(ctx context.Context, older, lease time.Duration, batch int) ([]Ref, error)

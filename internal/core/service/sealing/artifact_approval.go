@@ -266,8 +266,11 @@ func (s *ArtifactService) sealWith(ctx context.Context, id identity.Identity, r 
 		ObjectKey: sealing.SealedKey(id.TenantID, r.artifact.ID), ApproverID: id.UserID, DepartmentID: r.d.OwningDepartmentID, AuthTime: r.authTime,
 	}
 	if r.reuse != nil {
-		seal = reused(seal, r.reuse.Metadata)
-	} else if seal, err = s.build(ctx, id, r, seal, versions); err != nil {
+		seal, err = reused(seal, r.reuse.Metadata)
+	} else {
+		seal, err = s.build(ctx, id, r, seal, versions)
+	}
+	if err != nil {
 		return seal, nil, err
 	}
 	cited := citedBy(versions)
@@ -279,18 +282,22 @@ func (s *ArtifactService) sealWith(ctx context.Context, id identity.Identity, r 
 	return seal, cited, err
 }
 
-// reused reads the facts of the earlier attempt's sealed object back from its metadata.
-func reused(seal sealing.ArtifactSeal, meta map[string]string) sealing.ArtifactSeal {
-	seal.Hash, seal.SignatureImageHash = meta[metaSealedHash], meta[metaSignature]
+// reused reads the facts of the earlier attempt's sealed object back from its metadata. An object without a readable
+// key version, seal time or hash answers INTERNAL_ERROR.
+func reused(seal sealing.ArtifactSeal, meta map[string]string) (sealing.ArtifactSeal, error) {
+	version, verr := strconv.Atoi(meta[metaKeyVersion])
+	sealedAt, terr := time.Parse(time.RFC3339Nano, meta[metaSealedAt])
+	if verr != nil || terr != nil || meta[metaSealedHash] == "" {
+		return seal, errcode.Wrap(errcode.InternalError, "", errors.New("the sealed object has no readable key version, seal time or hash"))
+	}
+	seal.Hash, seal.SignatureImageHash, seal.KeyVersion, seal.SealedAt = meta[metaSealedHash], meta[metaSignature], version, sealedAt
 	if h := meta[metaEmbeddedHash]; h != "" {
 		seal.EmbeddedFileHash = &h
 	}
-	seal.KeyVersion, _ = strconv.Atoi(meta[metaKeyVersion])
-	seal.SealedAt, _ = time.Parse(time.RFC3339Nano, meta[metaSealedAt])
 	if at, err := time.Parse(time.RFC3339Nano, meta[metaAuthTime]); err == nil {
 		seal.AuthTime = at
 	}
-	return seal
+	return seal, nil
 }
 
 // build seals the rendered bytes, or a wrapper that carries the native file, and stores the encrypted object.
@@ -433,7 +440,9 @@ func citedBy(versions map[uuid.UUID]authoring.ContentVersion) []uuid.UUID {
 }
 
 // advance completes the approval step with the approver's own identity and reads the task back. It answers true when
-// the approver's completion is on the task, false when the step had moved (§7.4.13 steps 16 to 20).
+// the approver's completion is on the task, false when the step had moved. A task still open and assigned to the
+// approver is a completion the engine has accepted and not yet applied, and answers WORKFLOW_ENGINE_UNAVAILABLE so that
+// a retry or the approval reconciler attaches it (§7.4.13 steps 16 to 20).
 func (s *ArtifactService) advance(ctx context.Context, id identity.Identity, r ready, outcome string) (bool, error) {
 	if outcome == "" {
 		outcome = defaultOutcome
@@ -451,7 +460,13 @@ func (s *ArtifactService) advance(ctx context.Context, id identity.Identity, r r
 	if err != nil {
 		return false, approvalEngineError(err)
 	}
-	return back.CompletedBy(id.UserID), nil
+	if back.CompletedBy(id.UserID) {
+		return true, nil
+	}
+	if heldBy(back, id.UserID) {
+		return false, errcode.New(errcode.WorkflowEngineUnavailable, "")
+	}
+	return false, nil
 }
 
 // approvalConflicts are the engine answers to the completion that leave the artifact unattached when the read-back shows
@@ -497,7 +512,7 @@ func (s *ArtifactService) record(ctx context.Context, id identity.Identity, r re
 	if err := s.sealRow(ctx, id, r, st); err != nil {
 		return idempotency.Result{}, err
 	}
-	if err := s.d.Cited.MarkCited(ctx, id.TenantID, st.cited); err != nil {
+	if err := s.d.Cited.MarkCited(ctx, id.TenantID, r.t.ID, st.cited); err != nil {
 		return idempotency.Result{}, err
 	}
 	e, err := s.d.Evidence.Append(ctx, evidence.Draft{

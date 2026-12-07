@@ -115,10 +115,16 @@ func (a *Authoring) retryStart(ctx context.Context, ref portauth.Ref, cfg RunsCo
 	if callErr != nil && !errors.Is(callErr, portauth.ErrRefused) {
 		return false, nil
 	}
-	return true, a.d.Tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
-		_, err := a.startAnswer(ctx, actor, runsJob, d.TenderID, r, started, callErr)
+	orphan := ""
+	err = a.d.Tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
+		var err error
+		_, orphan, err = a.startAnswer(ctx, actor, runsJob, d.TenderID, r, started, callErr)
 		return err
 	})
+	if err == nil {
+		a.cancelOrphan(ctx, ref.TenantID, starter(r), r.ID, orphan)
+	}
+	return true, err
 }
 
 // readQuiet reads a started run that has gone quiet, or that waits for an automatic outline release. A complete,

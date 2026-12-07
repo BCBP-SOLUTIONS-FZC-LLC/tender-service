@@ -1,0 +1,146 @@
+package sealing
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	sealingmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
+)
+
+// sealingDecisionEnv wires the reference checks of a decision over strict fakes.
+type sealingDecisionEnv struct {
+	svc     *Decisions
+	tenders *lifecyclemocks.MockTenderAccess
+	store   *sealingmocks.MockDecisionStore
+	refs    *sealingmocks.MockReferences
+	caller  identity.Identity
+	tender  lifecycle.Tender
+}
+
+func newSealingDecisionEnv(t *testing.T) *sealingDecisionEnv {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	e := &sealingDecisionEnv{
+		tenders: lifecyclemocks.NewMockTenderAccess(ctrl), store: sealingmocks.NewMockDecisionStore(ctrl), refs: sealingmocks.NewMockReferences(ctrl),
+		caller: identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}, tender: lifecycle.Tender{ID: uuid.New()},
+	}
+	e.svc = NewDecisions(DecisionDeps{Tenders: e.tenders, Store: e.store, Refs: e.refs})
+	return e
+}
+
+func (e *sealingDecisionEnv) references(in TakeInput) error {
+	dr := draft{t: e.tender}
+	_, err := e.svc.references(context.Background(), e.caller, &dr, in, map[string]any{})
+	return err
+}
+
+func TestDecisionsReferences_LookupOfTheStageOrTheRiskProfile_RefusesOnlyWhatIsNotFound(t *testing.T) {
+	t.Parallel()
+	down := errors.New("database timeout")
+	stage, profile := uuid.New(), uuid.New()
+	ended := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	cases := []struct {
+		name    string
+		in      func() TakeInput
+		arrange func(e *sealingDecisionEnv)
+		invalid bool
+	}{
+		{"a Stage the Tender does not hold", func() TakeInput { return TakeInput{Kind: sealing.KindReject, StageID: &stage} },
+			func(e *sealingDecisionEnv) {
+				e.tenders.EXPECT().Stage(gomock.Any(), e.caller.TenantID, e.tender.ID, stage).Return(lifecycle.Stage{}, errcode.New(errcode.StageNotFound, ""))
+			}, true},
+		{"a Stage that has ended", func() TakeInput { return TakeInput{Kind: sealing.KindReject, StageID: &stage} },
+			func(e *sealingDecisionEnv) {
+				e.tenders.EXPECT().Stage(gomock.Any(), e.caller.TenantID, e.tender.ID, stage).Return(lifecycle.Stage{ID: stage, EndedAt: &ended}, nil)
+			}, true},
+		{"a Stage read that fails in the database", func() TakeInput { return TakeInput{Kind: sealing.KindReject, StageID: &stage} },
+			func(e *sealingDecisionEnv) {
+				e.tenders.EXPECT().Stage(gomock.Any(), e.caller.TenantID, e.tender.ID, stage).Return(lifecycle.Stage{}, down)
+			}, false},
+		{"a Risk Profile that is not a version of the Tender", func() TakeInput { return TakeInput{Kind: sealing.KindBid, RiskProfileID: &profile} },
+			func(e *sealingDecisionEnv) {
+				e.store.EXPECT().RiskProfile(gomock.Any(), e.caller.TenantID, e.tender.ID, profile).Return(sealing.RiskRef{}, sealing.ErrNotFound)
+			}, true},
+		{"a Risk Profile read that fails in the database", func() TakeInput { return TakeInput{Kind: sealing.KindBid, RiskProfileID: &profile} },
+			func(e *sealingDecisionEnv) {
+				e.store.EXPECT().RiskProfile(gomock.Any(), e.caller.TenantID, e.tender.ID, profile).Return(sealing.RiskRef{}, down)
+			}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newSealingDecisionEnv(t)
+			tc.arrange(e)
+
+			err := e.references(tc.in())
+
+			require.Error(t, err)
+			if tc.invalid {
+				assert.ErrorIs(t, err, errcode.New(errcode.DecisionReferenceInvalid, ""))
+				return
+			}
+			assert.ErrorIs(t, err, down)
+			_, mapped := errcode.As(err)
+			assert.False(t, mapped, "a database failure is no catalogue code, so the route answers a 5xx")
+		})
+	}
+}
+
+func TestDecisionsInputRefs_DocumentVersionRef_MustBeALiveVersionOfTheTender(t *testing.T) {
+	t.Parallel()
+	down := errors.New("database timeout")
+	version, other := uuid.New(), uuid.New()
+	cases := []struct {
+		name    string
+		refs    []InputRef
+		arrange func(e *sealingDecisionEnv)
+		want    error
+	}{
+		{"a live version of the Tender", []InputRef{{Kind: "document_version", ID: version}},
+			func(e *sealingDecisionEnv) {
+				e.refs.EXPECT().LiveDocumentVersion(gomock.Any(), e.caller.TenantID, e.tender.ID, version).Return(true, nil)
+			}, nil},
+		{"a version of another Tender or a deleted one", []InputRef{{Kind: "document_version", ID: version}},
+			func(e *sealingDecisionEnv) {
+				e.refs.EXPECT().LiveDocumentVersion(gomock.Any(), e.caller.TenantID, e.tender.ID, version).Return(false, nil)
+			}, errcode.New(errcode.DecisionReferenceInvalid, "")},
+		{"a second ref that is not a version of the Tender", []InputRef{{Kind: "document_version", ID: version}, {Kind: "document_version", ID: other}},
+			func(e *sealingDecisionEnv) {
+				e.refs.EXPECT().LiveDocumentVersion(gomock.Any(), e.caller.TenantID, e.tender.ID, version).Return(true, nil)
+				e.refs.EXPECT().LiveDocumentVersion(gomock.Any(), e.caller.TenantID, e.tender.ID, other).Return(false, nil)
+			}, errcode.New(errcode.DecisionReferenceInvalid, "")},
+		{"a read that fails in the database", []InputRef{{Kind: "document_version", ID: version}},
+			func(e *sealingDecisionEnv) {
+				e.refs.EXPECT().LiveDocumentVersion(gomock.Any(), e.caller.TenantID, e.tender.ID, version).Return(false, down)
+			}, down},
+		{"a kind the module does not check", []InputRef{{Kind: "key_information_version", ID: version}}, func(*sealingDecisionEnv) {}, nil},
+		{"no refs", nil, func(*sealingDecisionEnv) {}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newSealingDecisionEnv(t)
+			tc.arrange(e)
+
+			err := e.svc.inputRefs(context.Background(), e.caller.TenantID, e.tender.ID, tc.refs)
+
+			if tc.want == nil {
+				require.NoError(t, err)
+				return
+			}
+			assert.ErrorIs(t, err, tc.want)
+		})
+	}
+}

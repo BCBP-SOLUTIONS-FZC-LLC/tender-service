@@ -3,6 +3,7 @@ package authoring
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -118,6 +119,9 @@ func (s *Stages) Ended(ctx context.Context, in portauth.StageEnd) error {
 		if err != nil {
 			return err
 		}
+		if err := s.cancelStartingRun(ctx, in, d); err != nil {
+			return err
+		}
 		voided := false
 		if s.artifacts != nil {
 			voidedID, err := s.artifacts.Void(ctx, d.TenantID, d.TenderID, d.ID, authoring.CauseStageEnd, in.Actor, in.TraceID)
@@ -142,6 +146,19 @@ func (s *Stages) Ended(ctx context.Context, in portauth.StageEnd) error {
 		}
 	}
 	return s.departmentsChanged(ctx, in.TenantID, in.TenderID, last)
+}
+
+// cancelStartingRun ends the Deliverable's live run in Starting as cancelled with no call; a started run is
+// cancelled by the reconciliation job (§2.15.6).
+func (s *Stages) cancelStartingRun(ctx context.Context, in portauth.StageEnd, d authoring.Deliverable) error {
+	r, err := s.store.LiveRun(ctx, d.TenantID, d.ID)
+	if errors.Is(err, authoring.ErrNotFound) || (err == nil && r.GenerationID != nil) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return endRunRow(ctx, s.store, s.evidence, s.newID, s.now, in.Actor, in.TraceID, d.TenderID, r, s.now(), authoring.EndCancelled, sourcePerson)
 }
 
 // abandonRows moves a locked Deliverable and its Sections that are not Abandoned to Abandoned and deletes the
