@@ -1353,6 +1353,19 @@ func sealingLetter() sealing.SubmissionBody {
 	return sealing.SubmissionBody{Kind: sealing.SubmissionClientLetter, Channel: "email", SentAt: time.Now().UTC()}
 }
 
+func TestRecord_RevisedSubmissionNamedOnAnotherKind_AnswersReferenceInvalidAndStoresNothing(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	for name, body := range map[string]sealing.SubmissionBody{"a main offer": e.offer(), "a client letter": sealingLetter()} {
+		revises := uuid.New()
+		body.RevisesID = &revises
+		_, _, err := e.record("revises-"+name, body)
+		assert.Equal(t, "SUBMISSION_REFERENCE_INVALID", codeName(t, err), name+" names no revised record (§7.4.15)")
+	}
+	assert.Empty(t, e.sealed.objects, "a refused record stores no object")
+	assert.Zero(t, sealingRecords(t, e.tender))
+}
+
 func TestRecordOnARestrictedTenderNamesTheIssuerAndTheBDOwnerOnly(t *testing.T) {
 	other := uuid.New()
 	user := func(id uuid.UUID) map[string]string { return map[string]string{"kind": "user", "id": id.String()} }

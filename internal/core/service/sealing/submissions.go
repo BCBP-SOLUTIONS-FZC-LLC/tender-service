@@ -218,6 +218,9 @@ func (s *Submissions) prepare(ctx context.Context, id identity.Identity, key *wr
 	if len(body.InvitationIDs) > 0 {
 		return p, errcode.New(errcode.SubmissionReferenceInvalid, "no invitation exists in release phase 1")
 	}
+	if body.RevisesID != nil && body.Kind != sealing.SubmissionRevisedOffer {
+		return p, errcode.New(errcode.SubmissionReferenceInvalid, "only a revised offer names a revised record")
+	}
 	if err := s.checkEnvelope(ctx, t, &p); err != nil {
 		return p, err
 	}
