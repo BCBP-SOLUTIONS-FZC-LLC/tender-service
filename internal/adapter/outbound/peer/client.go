@@ -230,7 +230,7 @@ func (c *Client) Stream(ctx context.Context, call Call) (io.ReadCloser, error) {
 		_ = resp.Body.Close()
 		cancel()
 		return nil, fmt.Errorf("%w: %s answered %d", ErrUnavailable, c.name, resp.StatusCode)
-	case resp.StatusCode >= 400:
+	case resp.StatusCode >= 300:
 		defer cancel()
 		defer func() { _ = resp.Body.Close() }()
 		return nil, c.statusError(resp, call.KeepErrorBody)
