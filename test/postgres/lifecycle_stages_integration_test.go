@@ -829,4 +829,25 @@ func TestStageReadRoute_DatabaseFailsReadingTheStage_Answers500WithoutDetail(t *
 	assert.Empty(t, got.JSON(t)["detail"], "the driver's message is not shown")
 }
 
+func TestStageListRoute_RestrictedTenderGrantBelowView_Answers404(t *testing.T) {
+	for _, tc := range sealingBelowViewCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newLifecycleCancelEnv(t, nil)
+			stage := insertStage(t, e.admin.TenantID, e.tender, "bid_preparation", true)
+			_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+			require.NoError(t, err)
+			standing := svclc.NewAccess(nil, &sealingRejectGrants{grant: tc.grant}, e.store)
+			api := newHTTPAPI(t, lifecyclehttp.Routes(lifecyclehttp.Services{Tenders: svclc.NewTenders(standing, e.store, nil, nil, nil, nil)}))
+			writes := tenderWrites(t, e.tender)
+			before := writes()
+
+			res := api.do(e.admin, http.MethodGet, lifecycleStageListPath(e.tender.String(), ""), nil)
+
+			res.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+			assert.NotContains(t, string(res.Body), stage.String(), "a refused list names no Stage")
+			assert.Equal(t, before, writes(), "the refusal wrote no evidence entry or event")
+		})
+	}
+}
+
 var _ port.Encrypter = (*lifecycleCrypto)(nil)

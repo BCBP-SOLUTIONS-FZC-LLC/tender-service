@@ -714,3 +714,20 @@ func TestArtifactContent_SealedArtifactReadFails_AnswersByFailure(t *testing.T) 
 		})
 	}
 }
+
+func TestArtifactGet_RestrictedTenderGrantBelowView_Answers404(t *testing.T) {
+	for _, tc := range sealingBelowViewCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			e := sealingChecksHTTP(t, sealingChecksAccess{grants: &sealingRejectGrants{grant: tc.grant}})
+			asReplica(t, "UPDATE tender SET restricted = true WHERE id = '"+e.tender.String()+"'")
+			writes := tenderWrites(t, e.tender)
+			before := writes()
+
+			res := e.api.do(e.approver, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/artifacts/"+e.artifact.String(), nil)
+
+			res.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+			assert.NotContains(t, res.JSON(t), "id", "a refused read carries no artifact")
+			assert.Equal(t, before, writes(), "the refusal wrote no evidence entry or event")
+		})
+	}
+}
