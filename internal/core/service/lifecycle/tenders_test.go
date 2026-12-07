@@ -547,6 +547,24 @@ func TestAccept(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("an entitlements outage still requests the extraction", func(t *testing.T) {
+		f := newFixture(t)
+		ctrl := gomock.NewController(t)
+		ent, requests := mocks.NewMockEntitlementSource(ctrl), lifecyclemocks.NewMockExtractions(ctrl)
+		ent.EXPECT().Get(gomock.Any(), id.TenantID).Return(port.Entitlements{}, errcode.New(errcode.EntitlementsUnavailable, ""))
+		f.svc.WithExtractions(NewExtractionTrigger(requests, ent, time.Minute))
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(received, nil).Times(2)
+		f.keys.EXPECT().Claim(gomock.Any(), id.TenantID, "k", "fp", nil).Return(nil, nil)
+		f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(received, nil)
+		f.store.EXPECT().Move(gomock.Any(), id.TenantID, tid, lifecycle.StateReceived, lifecycle.StateAssessing).Return(lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateAssessing}, nil)
+		f.appends(lifecycle.EntryTenderMoved, 2)
+		f.enqueues(t, "TenderAccepted")
+		requests.EXPECT().Request(gomock.Any(), id.TenantID, tid, time.Minute).Return(time.Time{}, nil)
+		f.keys.EXPECT().Complete(gomock.Any(), id.TenantID, "k", gomock.Any()).Return(nil)
+		_, _, err := f.svc.Accept(ctx, id, key, tid, nil)
+		require.NoError(t, err, "the extraction job rechecks the tenant before it calls the peer (§7.2.18 step 7)")
+	})
+
 	t.Run("a Tender past Received", func(t *testing.T) {
 		f := newFixture(t)
 		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(received, nil)
