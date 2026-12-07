@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -93,6 +94,22 @@ func TestRolesHaveTheirAttributes(t *testing.T) {
 		assert.Equal(t, bypass, got, "%s BYPASSRLS", role)
 		assert.False(t, super, "%s must not be a superuser", role)
 	}
+}
+
+func TestSchemaGateReadsTheAppliedVersionAsEachServiceRole(t *testing.T) {
+	supported := postgres.SchemaRange(migrations.Supported())
+	require.Equal(t, uint(migrationCount), supported.Min, "the image's own migrations are the applied ones")
+	tooNew := postgres.SchemaRange{Min: migrationCount + 1, Max: migrationCount + 2}
+	for _, role := range []string{postgres.RoleApp, postgres.RoleLoop} {
+		pool := tenantPool(t, role)
+		assert.NoError(t, postgres.NewSchemaGate(pool, supported, nopLog{}).Ping(context.Background()), role)
+		assert.ErrorIs(t, postgres.NewSchemaGate(pool, tooNew, nopLog{}).Ping(context.Background()), postgres.ErrSchemaOutsideRange, role)
+	}
+	err := tenantPool(t, postgres.RoleRelay).WithConn(context.Background(), func(ctx context.Context, conn *pgxpool.Conn) error {
+		_, err := conn.Exec(ctx, `SELECT * FROM schema_version()`)
+		return err
+	})
+	assert.Error(t, err, "a role the function is not granted to cannot read the version")
 }
 
 func tenantPool(t *testing.T, role string) *pgcommon.Pool {

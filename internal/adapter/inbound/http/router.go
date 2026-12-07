@@ -31,6 +31,8 @@ type Config struct {
 	DeployedPhase   int
 	RequestDeadline time.Duration
 	DB              Pinger
+	// Schema fails readiness while the applied schema version is not one the image supports (§17.2 rule 6). Nil skips it.
+	Schema          Pinger
 	Info            []Dependency
 	ShuttingDown    func() bool
 	Routes          Routes
@@ -56,7 +58,7 @@ func NewRouter(cfg Config) (*gin.Engine, error) {
 	cfg.Gin.RequestTimeout = cfg.RequestDeadline
 	r.Use(gincommon.ObservabilityMiddlewares(cfg.Gin)...)
 
-	ready := readyz(cfg.DB, cfg.Info, cfg.ShuttingDown)
+	ready := readyz(cfg.DB, cfg.Schema, cfg.Info, cfg.ShuttingDown)
 	live := gincommon.HealthHandler()
 	r.GET("/healthz", live)
 	r.HEAD("/healthz", live)
@@ -135,7 +137,7 @@ func NewWorkerRouter(cfg Config, beats []Heartbeat, maxAge time.Duration) *gin.E
 	r := gin.New()
 	r.Use(gincommon.ObservabilityMiddlewares(cfg.Gin)...)
 	live := healthz(beats, maxAge, time.Now)
-	ready := readyz(cfg.DB, cfg.Info, cfg.ShuttingDown)
+	ready := readyz(cfg.DB, cfg.Schema, cfg.Info, cfg.ShuttingDown)
 	r.GET("/healthz", live)
 	r.GET("/readyz", ready)
 	r.GET("/metrics", gin.WrapH(gincommon.MetricsHandler()))

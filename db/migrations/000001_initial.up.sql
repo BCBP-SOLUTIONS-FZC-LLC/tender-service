@@ -2968,3 +2968,10 @@ CREATE FUNCTION evidence_default_partition_rows() RETURNS bigint LANGUAGE sql ST
 SET search_path = public, pg_temp AS $$ SELECT count(*) FROM evidence_log_default $$;
 REVOKE EXECUTE ON FUNCTION evidence_default_partition_rows() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION evidence_default_partition_rows() TO tender_loop;
+
+-- The readiness check reads the applied schema version (LLD section 17.2 rule 6). The tracking table of the
+-- migration runner belongs to the schema owner, so the owner's definer function reads it for the service roles.
+CREATE FUNCTION schema_version() RETURNS TABLE (version bigint, dirty boolean) LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = public, pg_temp AS $$ SELECT version, dirty FROM pgcommon_migrations $$;
+REVOKE EXECUTE ON FUNCTION schema_version() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION schema_version() TO tender_app, tender_loop;

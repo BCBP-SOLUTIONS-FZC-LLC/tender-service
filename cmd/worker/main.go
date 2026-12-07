@@ -14,6 +14,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/boot"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/db/migrations"
 	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
@@ -122,6 +123,7 @@ func build(ctx context.Context, cfg *config.Config, log port.Logger) (*lifecycle
 		Gin:          boot.GinConfig(cfg, log),
 		AppEnv:       cfg.Process.AppEnv,
 		DB:           pools[0],
+		Schema:       postgres.NewSchemaGate(pools[0], postgres.SchemaRange(migrations.Supported()), log),
 		ShuttingDown: proc.Draining,
 	}, beats, maxAge)
 	proc.Servers = []lifecycle.Server{{Name: "metrics", HTTP: boot.NewServer(cfg.Process.MetricsPort, router)}}
