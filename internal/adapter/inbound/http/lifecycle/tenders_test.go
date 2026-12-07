@@ -169,6 +169,26 @@ func TestClassifyRoute_NoteOver2000Characters_Returns400NamingTheField(t *testin
 	}
 }
 
+func TestClassifyRoute_BodyNamingNeitherAxis_AuthorizesBeforeItJudgesTheBody(t *testing.T) {
+	t.Run("a caller who is neither Tender/BD nor Tender Admin answers 403", func(t *testing.T) {
+		w := newTenderAPI(t).do(http.MethodPut, "/api/v1/tenders/"+uuid.NewString()+"/classification", `{}`,
+			map[string]string{"x-tenant-roles": "tenant_member"})
+
+		require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+		assert.Equal(t, "ROLE_INSUFFICIENT", errorCode(w))
+	})
+	t.Run("a Tender Admin on a Tender in reach answers 422 after the Tender is read", func(t *testing.T) {
+		a := newTenderAPI(t)
+		tenant, tid := uuid.MustParse(adminHeaders["x-tenant-id"]), uuid.New()
+		a.store.EXPECT().Get(gomock.Any(), tenant, tid).Return(lifecycle.Tender{ID: tid, TenantID: tenant, State: lifecycle.StateAssessing}, nil)
+
+		w := a.do(http.MethodPut, "/api/v1/tenders/"+tid.String()+"/classification", `{}`, nil)
+
+		require.Equal(t, http.StatusUnprocessableEntity, w.Code, w.Body.String())
+		assert.Equal(t, "CLASSIFICATION_EMPTY", errorCode(w))
+	})
+}
+
 func TestListTenderRoute(t *testing.T) {
 	a := newTenderAPI(t)
 	first, second := uuid.New(), uuid.New()
