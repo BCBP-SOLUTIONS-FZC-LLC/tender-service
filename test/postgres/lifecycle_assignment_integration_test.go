@@ -364,6 +364,15 @@ func TestAssignWorkflowRefusals(t *testing.T) {
 			svclc.AssignInput{WorkflowID: e.workflow, AssigneeOverrides: map[string]uuid.UUID{"No/Such": uuid.New()}})
 		assert.Equal(t, "OVERRIDE_MAP_INVALID", codeName(t, err))
 	})
+	t.Run("an override value is no UUID", func(t *testing.T) {
+		e := newAssignEnv(t)
+		_, _, err := e.assign.Assign(e.ctx, e.id, &write.Key{Value: "a", Fingerprint: "a"}, e.tender,
+			svclc.AssignInput{WorkflowID: e.workflow, InvalidOverrides: []string{"No/Such"}})
+		assert.Equal(t, "OVERRIDE_MAP_INVALID", codeName(t, err))
+		ce, ok := errcode.As(err)
+		require.True(t, ok)
+		assert.Equal(t, "No/Such", ce.Extensions["node_key"])
+	})
 	t.Run("the Tender is on hold, closed or not yet accepted", func(t *testing.T) {
 		for state, code := range map[string]string{"on_hold": "TENDER_ON_HOLD", "received": "TENDER_STATE_CONFLICT"} {
 			e := newAssignEnv(t)

@@ -194,8 +194,8 @@ func TestCommentAdd_BadBodyOrId_AnswersValidationFailedNamingTheField(t *testing
 	}{
 		{name: "a body holding the bell character", body: `{"body":"a\u0007b"}`, wantField: "body", wantText: "holds a control character"},
 		{name: "a quoted passage holding a null character", body: `{"body":"b","quoted_passage":"a\u0000b"}`, wantField: "quoted_passage", wantText: "holds a control character"},
-		{name: "a content version that is no id", body: `{"body":"b","content_version_id":"abc"}`, wantText: "the body is not a valid request"},
-		{name: "a parent comment that is no id", body: `{"body":"b","parent_comment_id":"abc"}`, wantText: "the body is not a valid request"},
+		{name: "a content version that is no id", body: `{"body":"b","content_version_id":"abc"}`, wantField: "content_version_id", wantText: "the body is not a valid request"},
+		{name: "a parent comment that is no id", body: `{"body":"b","parent_comment_id":"abc"}`, wantField: "parent_comment_id", wantText: "the body is not a valid request"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -206,7 +206,7 @@ func TestCommentAdd_BadBodyOrId_AnswersValidationFailedNamingTheField(t *testing
 			p := authoringDecodeProblem(t, w)
 			assert.Equal(t, "VALIDATION_FAILED", p.ErrorCode)
 			require.Len(t, p.ValidationErrors, 1)
-			assert.Equal(t, tc.wantField, p.ValidationErrors[0].Field, "a malformed id has no field to name")
+			assert.Equal(t, tc.wantField, p.ValidationErrors[0].Field, "a malformed id names its field")
 			assert.Equal(t, tc.wantText, p.ValidationErrors[0].Message)
 		})
 	}

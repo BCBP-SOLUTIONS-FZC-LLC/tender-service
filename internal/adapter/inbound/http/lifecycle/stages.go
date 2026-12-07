@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -106,6 +107,22 @@ func (h *tenderHandlers) cancelStage(c *gin.Context) {
 	c.JSON(http.StatusOK, stageJSON(s))
 }
 
+// splitOverrides parses the values of assignee_overrides and returns the node keys whose value is no UUID, sorted.
+func splitOverrides(raw map[string]string) (map[string]uuid.UUID, []string) {
+	good := make(map[string]uuid.UUID, len(raw))
+	var bad []string
+	for k, v := range raw {
+		id, err := uuid.Parse(v)
+		if err != nil {
+			bad = append(bad, k)
+			continue
+		}
+		good[k] = id
+	}
+	slices.Sort(bad)
+	return good, bad
+}
+
 func (h *tenderHandlers) assignWorkflow(c *gin.Context) {
 	tid, ok := tenderID(c)
 	if !ok {
@@ -122,8 +139,8 @@ func (h *tenderHandlers) assignWorkflow(c *gin.Context) {
 		return
 	}
 	var req struct {
-		WorkflowID        *uuid.UUID           `json:"workflow_id"`
-		AssigneeOverrides map[string]uuid.UUID `json:"assignee_overrides"`
+		WorkflowID        *uuid.UUID        `json:"workflow_id"`
+		AssigneeOverrides map[string]string `json:"assignee_overrides"`
 	}
 	if err := web.DecodeJSON(body, &req); err != nil {
 		web.AbortWithError(c, err)
@@ -133,8 +150,9 @@ func (h *tenderHandlers) assignWorkflow(c *gin.Context) {
 		web.AbortWithError(c, web.Fields(&errcode.FieldError{Field: "workflow_id", Message: "is required"}))
 		return
 	}
+	overrides, invalid := splitOverrides(req.AssigneeOverrides)
 	got, _, err := h.Assignment.Assign(c.Request.Context(), web.Caller(c), key, tid,
-		svclc.AssignInput{WorkflowID: *req.WorkflowID, AssigneeOverrides: req.AssigneeOverrides})
+		svclc.AssignInput{WorkflowID: *req.WorkflowID, AssigneeOverrides: overrides, InvalidOverrides: invalid})
 	if err != nil {
 		web.AbortWithError(c, err)
 		return

@@ -63,6 +63,8 @@ func NewAssignment(t *Tenders, bindings portlc.BindingStore, catalog portlc.Work
 type AssignInput struct {
 	WorkflowID        uuid.UUID
 	AssigneeOverrides map[string]uuid.UUID
+	// InvalidOverrides are the node keys whose override value is no UUID.
+	InvalidOverrides []string
 }
 
 // Assigned is the Stage and whether the engine accepted its start inline.
@@ -113,6 +115,9 @@ func (a *Assignment) Assign(ctx context.Context, id identity.Identity, key *writ
 		if !nodes[k] {
 			return Assigned{}, false, errcode.New(errcode.OverrideMapInvalid, "").With("node_key", k)
 		}
+	}
+	if len(in.InvalidOverrides) > 0 {
+		return Assigned{}, false, errcode.New(errcode.OverrideMapInvalid, "").With("node_key", in.InvalidOverrides[0])
 	}
 	overrides, err := json.Marshal(in.AssigneeOverrides)
 	if err != nil {
