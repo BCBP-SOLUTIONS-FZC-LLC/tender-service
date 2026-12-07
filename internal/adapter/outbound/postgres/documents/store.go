@@ -216,7 +216,7 @@ func version(r sqlcgen.DocumentVersion) documents.Version {
 		EncryptedAt: pg.FromTimestamp(r.EncryptedAt), AnnouncedAt: pg.FromTimestamp(r.AnnouncedAt), ContentHash: r.ContentHash, SizeBytes: r.SizeBytes, MediaType: r.MediaType,
 		ReceivedAt: r.ReceivedAt, IngestState: documents.IngestState(r.IngestState), IngestStage: pg.FromText(r.IngestStage),
 		IngestFailures: int(r.IngestFailureCount), QuarantineReason: pg.FromText(r.QuarantineReason), Role: r.DocumentRole,
-		RoleSource: documents.RoleSource(r.RoleSource), RoleVersion: int(r.RoleVersion), DeletedAt: pg.FromTimestamp(r.DeletedAt),
+		RoleSource: documents.RoleSource(r.RoleSource), RoleVersion: int(r.RoleVersion), RoleReindexedVersion: int(r.RoleReindexedVersion), DeletedAt: pg.FromTimestamp(r.DeletedAt),
 		PurgeDueAt: pg.FromTimestamp(r.PurgeDueAt), PurgedAt: pg.FromTimestamp(r.PurgedAt), Name: pg.FromText(r.Name),
 		FolderPath: pg.FromText(r.FolderPath), DuplicateOfID: pg.FromUUID(r.DuplicateOfID), RecordVersion: r.RecordVersion,
 		Cited: r.Cited,

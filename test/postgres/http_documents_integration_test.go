@@ -826,12 +826,14 @@ func TestDocumentRoutesRoleCorrectionAndQuarantineRetry(t *testing.T) {
 	v := e.recordOver(t, "sheet.pdf", []byte("sheet"), nil)
 	version := e.path("documents", v["document_id"].(string), "versions", v["version_id"].(string))
 	roleVersion := v["role_version"]
+	assert.Equal(t, false, v["role_reindex_pending"], "a version no role change has touched awaits no re-index")
 
 	corrected := e.api.do(e.id, http.MethodPut, version+"/role", map[string]any{"document_role": "drawings", "expected_role_version": roleVersion}).
 		ok(t, http.StatusOK).JSON(t)
 	assert.Equal(t, "drawings", corrected["document_role"])
 	assert.Equal(t, "person", corrected["role_source"])
 	assert.EqualValues(t, roleVersion.(float64)+1, corrected["role_version"], "every change of role raises the role number")
+	assert.Equal(t, true, corrected["role_reindex_pending"], "the role number is ahead of the one ingestion indexed")
 	e.api.do(e.id, http.MethodPut, version+"/role", map[string]any{"document_role": "specification", "expected_role_version": roleVersion}).
 		refused(t, http.StatusConflict, "ROLE_VERSION_CONFLICT")
 	e.api.do(e.id, http.MethodPut, version+"/role", map[string]any{"document_role": "nonsense", "expected_role_version": corrected["role_version"]}).

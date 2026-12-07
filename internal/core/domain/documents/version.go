@@ -89,21 +89,26 @@ type Version struct {
 	RoleSource       RoleSource
 	RoleConfidence   float64
 	RoleVersion      int
-	AddendumReasons  []string
-	AddendumMaterial *bool
-	DeletedAt        *time.Time
-	DeletedReason    *string
-	PurgeDueAt       *time.Time
-	PurgedAt         *time.Time
-	Name             *string
-	FolderPath       *string
-	ArchiveExpansion *string
-	DuplicateOfID    *uuid.UUID
-	RecordVersion    int64
-	Cited            bool
+	// RoleReindexedVersion is the role number ingestion last indexed.
+	RoleReindexedVersion int
+	AddendumReasons      []string
+	AddendumMaterial     *bool
+	DeletedAt            *time.Time
+	DeletedReason        *string
+	PurgeDueAt           *time.Time
+	PurgedAt             *time.Time
+	Name                 *string
+	FolderPath           *string
+	ArchiveExpansion     *string
+	DuplicateOfID        *uuid.UUID
+	RecordVersion        int64
+	Cited                bool
 }
 
 func (v Version) Searchable() bool { return v.IngestState == IngestIndexed && v.DeletedAt == nil }
+
+// RoleReindexPending is true while ingestion has not indexed the version's latest role.
+func (v Version) RoleReindexPending() bool { return v.RoleReindexedVersion < v.RoleVersion }
 
 func (v Version) AddendumPending() bool {
 	return len(v.AddendumReasons) > 0 && v.AddendumMaterial == nil

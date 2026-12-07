@@ -427,6 +427,7 @@ func versionsJSON(vs []documents.Version) []gin.H {
 			"received_at": v.ReceivedAt.UTC().Format(time.RFC3339Nano), "ingest_state": v.IngestState, "ingest_stage": v.IngestStage,
 			"ingest_failure_count": v.IngestFailures, "quarantine_reason": v.QuarantineReason, "searchable": v.Searchable(),
 			"document_role": v.Role, "role_source": v.RoleSource, "role_confidence": v.RoleConfidence, "role_version": v.RoleVersion,
+			"role_reindex_pending":    v.RoleReindexPending(),
 			"duplicate_of_version_id": v.DuplicateOfID, "handover_id": v.HandoverID, "archive_version_id": v.ArchiveVersionID,
 			"package_id": v.PackageID, "vendor_id": v.VendorID, "addendum_pending": v.AddendumPending(),
 			"addendum_reasons": v.AddendumReasons, "addendum_material": v.AddendumMaterial, "deleted_at": web.Time(v.DeletedAt),

@@ -166,6 +166,7 @@ HTTP 200
 [Asserts]
 jsonpath "$.document_role" == "drawings"
 jsonpath "$.role_source" == "person"
+jsonpath "$.role_reindex_pending" == true
 [Captures]
 role_version_2: jsonpath "$.role_version"
 
