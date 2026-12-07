@@ -82,6 +82,9 @@ func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *wr
 	if !slices.Contains(allowed, d.State) {
 		return Forced{}, false, errcode.New(errcode.DeliverableStateConflict, "")
 	}
+	if d.RecordVersion != recordVersion {
+		return Forced{}, false, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", d.RecordVersion)
+	}
 	view, err := a.instance(ctx, id, d)
 	if err != nil {
 		return Forced{}, false, err
@@ -103,7 +106,7 @@ func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *wr
 			if !repeat {
 				if err := a.d.Steps.ForceBack(ctx, id, view, "force-back-"+view.ID.String()+"-"+key.Value); err != nil {
 					if reopen {
-						return errcode.Wrap(errcode.ReopenNotPossible, "", err)
+						return reopenError(err)
 					}
 					return stepError(err)
 				}
@@ -125,7 +128,11 @@ func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *wr
 			}
 			var err error
 			out, err = a.align(ctx, id, d, recordVersion, held, kind, entryID, text)
-			return idempotency.Result{Status: 200, Type: resultDeliverable, ID: d.ID}, err
+			var m *misalignedError
+			if errors.As(err, &m) {
+				return a.misaligned(ctx, id, m.locked, held)
+			}
+			return idempotency.Result{Status: 200, Type: movedResultType(out.ArtifactVoided), ID: d.ID}, err
 		},
 	})
 	if err != nil {
@@ -135,6 +142,29 @@ func (a *Authoring) ForceBack(ctx context.Context, id identity.Identity, key *wr
 		return a.forcedReplay(ctx, id, tenderID, res, nil)
 	}
 	return out, false, nil
+}
+
+// reopenError maps the engine's refusal of the force-back of a reopening: only the two answers that name no branch to go
+// back to are REOPEN_NOT_POSSIBLE; every other failure is mapped as a step action's (§16.2.1).
+func reopenError(err error) error {
+	var e *portlc.EngineError
+	if errors.As(err, &e) && (e.Code == "FORCE_BACK_NO_SAVED_BRANCH" || e.Code == "TARGET_NODE_NOT_FOUND") {
+		return errcode.Wrap(errcode.ReopenNotPossible, "", err)
+	}
+	return stepError(err)
+}
+
+// misalignedError carries the Deliverable as locked when its state allows no landing at the held step.
+type misalignedError struct{ locked authoring.Deliverable }
+
+func (*misalignedError) Error() string { return "the locked Deliverable cannot land at the held step" }
+
+// movedResultType is the stored type of a completed move; the replay reads from it whether the move voided an artifact.
+func movedResultType(artifactVoided bool) string {
+	if artifactVoided {
+		return resultDeliverableVoided
+	}
+	return resultDeliverable
 }
 
 // misaligned stores DELIVERABLE_STEP_MISALIGNED as the key's answer with a force_back_unaligned record (§7.3.12 step 4).
@@ -156,7 +186,7 @@ func (a *Authoring) forcedReplay(ctx context.Context, id identity.Identity, tend
 		return Forced{}, true, errcode.New(c, "")
 	}
 	d, err := a.deliverable(ctx, id.TenantID, tenderID, res.ID)
-	return Forced{Moved: Moved{Deliverable: d}}, true, err
+	return Forced{Moved: Moved{Deliverable: d, ArtifactVoided: res.Type == resultDeliverableVoided}}, true, err
 }
 
 // align moves the Deliverable to the state of the held step and each Section to the tier below it, voids a rendered
@@ -175,12 +205,12 @@ func (a *Authoring) align(ctx context.Context, id identity.Identity, d authoring
 	if err != nil {
 		return Forced{}, err
 	}
-	if recordVersion != 0 && locked.RecordVersion != recordVersion {
+	if kind != KindEngineInitiated && locked.RecordVersion != recordVersion {
 		return Forced{}, errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", locked.RecordVersion)
 	}
 	to := authoring.LandingState(held)
 	if !authoring.LegalLanding(locked.State, to) {
-		return Forced{}, errcode.New(errcode.DeliverableStepMisaligned, "")
+		return Forced{}, errcode.Wrap(errcode.DeliverableStepMisaligned, "", &misalignedError{locked: locked})
 	}
 	sections, err := a.d.Store.LockSections(ctx, id.TenantID, d.ID)
 	if err != nil {

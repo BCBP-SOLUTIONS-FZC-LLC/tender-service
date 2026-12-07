@@ -14698,6 +14698,7 @@ paths:
         - REOPEN_NOT_POSSIBLE
         - TENDER_CLOSED
         - TENDER_ON_HOLD
+        - WORKFLOW_STEP_CONFLICT
         '503':
         - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:

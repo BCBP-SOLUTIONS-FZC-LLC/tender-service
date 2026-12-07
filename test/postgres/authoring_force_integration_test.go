@@ -952,36 +952,161 @@ func TestReopenRoute_Refused_AnswersTheProblemAndChangesNothing(t *testing.T) {
 	}
 }
 
-func TestReopenRoute_RecordVersion_ChecksOnlyANonZeroVersion(t *testing.T) {
+func TestReopenRoute_RecordVersion_ComparesEveryVersionBeforeTheEngineMoves(t *testing.T) {
 	cases := []struct {
 		name    string
 		version func(current int64) int64
 		status  int
 		code    string
 	}{
-		{"zero skips the stale-version check", func(int64) int64 { return 0 }, http.StatusOK, ""},
+		{"zero is a stale version", func(int64) int64 { return 0 }, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT"},
 		{"the current version passes", func(current int64) int64 { return current }, http.StatusOK, ""},
 		{"a stale non-zero version conflicts", func(current int64) int64 { return current + 1 }, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := authoringReopenEnv(t, "approved")
+			steps := &authoringReopenSteps{StepActions: e.engine}
 			current := authoringForceRV(t, e)
 			require.NotZero(t, current)
 
-			resp := authoringForceAPI(t, e, nil).keyed(e.id, http.MethodPost, authoringReopenPath(e.tender, e.deliverable), authoringForceBody(tc.version(current)))
+			resp := authoringForceAPI(t, e, func(d *svcauth.Deps) { d.Steps = steps }).
+				keyed(e.id, http.MethodPost, authoringReopenPath(e.tender, e.deliverable), authoringForceBody(tc.version(current)))
 
+			forces, _ := steps.counts()
 			if tc.code == "" {
 				resp.ok(t, tc.status)
 				assert.Equal(t, "in_preparation", authoringForceState(t, e))
+				assert.Equal(t, 1, forces)
 				return
 			}
 			resp.refused(t, tc.status, tc.code)
 			assert.Contains(t, string(resp.Body), `"current_record_version":`+fmt.Sprint(current), "the problem names the current version")
+			assert.Zero(t, forces, "a refused request never moves the workflow")
 			assert.Equal(t, "approved", authoringForceState(t, e), "the Deliverable is left as it was")
 			assert.NotContains(t, entryTypes(t, e.tender), "ReviewForced")
 		})
 	}
+}
+
+func TestForceBackRoute_RecordVersion_ComparesEveryVersionBeforeTheEngineMoves(t *testing.T) {
+	cases := []struct {
+		name    string
+		version func(current int64) int64
+	}{
+		{"zero is a stale version", func(int64) int64 { return 0 }},
+		{"a stale non-zero version", func(current int64) int64 { return current + 1 }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := authoringReopenEnv(t, "in_review")
+			steps := &authoringReopenSteps{StepActions: e.engine}
+			current := authoringForceRV(t, e)
+			keysBefore, engineBefore := authoringForceKeys(t, e), e.engine.state()
+
+			resp := authoringForceAPI(t, e, func(d *svcauth.Deps) { d.Steps = steps }).
+				keyed(e.id, http.MethodPost, authoringForcePath(e, e.deliverable), authoringForceBody(tc.version(current)))
+
+			resp.refused(t, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT")
+			assert.Contains(t, string(resp.Body), `"current_record_version":`+fmt.Sprint(current), "the problem names the current version")
+			forces, _ := steps.counts()
+			assert.Zero(t, forces, "a refused request never moves the workflow")
+			assert.Equal(t, engineBefore, e.engine.state())
+			assert.Equal(t, keysBefore, authoringForceKeys(t, e), "no key is claimed")
+			assert.Equal(t, "in_review", authoringForceState(t, e))
+			assert.NotContains(t, entryTypes(t, e.tender), "ReviewForced")
+		})
+	}
+}
+
+func TestForceBackRoute_RecordVersionChangesBeforeTheLock_AnswersConflictFromTheLockedRow(t *testing.T) {
+	e := authoringReopenEnv(t, "in_review")
+	steps := &authoringReopenSteps{StepActions: e.engine}
+	bumped := 0
+	api := authoringForceAPI(t, e, func(d *svcauth.Deps) {
+		d.Steps = steps
+		d.Store = authoringReopenStore{Store: d.Store, beforeLock: func() {
+			bumped++
+			authoringForceExec(t, `UPDATE deliverable SET profile_version = profile_version || '.1' WHERE id = $1`, e.deliverable)
+		}}
+	})
+	rv := authoringForceRV(t, e)
+
+	resp := api.keyed(e.id, http.MethodPost, authoringForcePath(e, e.deliverable), authoringForceBody(rv))
+
+	resp.refused(t, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT")
+	assert.Equal(t, 1, bumped, "another writer changed the Deliverable between the first read and the lock")
+	assert.Contains(t, string(resp.Body), `"current_record_version":`+fmt.Sprint(authoringForceRV(t, e)))
+	assert.Equal(t, "in_review", authoringForceState(t, e))
+	assert.NotContains(t, entryTypes(t, e.tender), "ReviewForced")
+}
+
+func TestForceBackRoute_DeliverableLeavesTheStateBeforeTheLock_StoresTheMisalignedRefusalAndRecordsTheFailure(t *testing.T) {
+	e := authoringReopenEnv(t, "in_review")
+	steps := &authoringReopenSteps{StepActions: e.engine}
+	moved := 0
+	api := authoringForceAPI(t, e, func(d *svcauth.Deps) {
+		d.Steps = steps
+		d.Store = authoringReopenStore{Store: d.Store, beforeLock: func() {
+			moved++
+			asReplica(t, `UPDATE deliverable SET state = 'in_preparation' WHERE id = '`+e.deliverable.String()+`'`)
+		}}
+	})
+	key := uuid.NewString()
+	body := authoringForceBody(authoringForceRV(t, e))
+	failures := func() int {
+		return authoringForceCount(t, `SELECT count(*) FROM terminal_failure WHERE tenant_id = $1 AND operation = 'force_back_unaligned'
+			AND subject_id = $2 AND error_code = 'DELIVERABLE_STEP_MISALIGNED'`, e.id.TenantID, e.deliverable)
+	}
+
+	api.do(e.id, http.MethodPost, authoringForcePath(e, e.deliverable), body, "Idempotency-Key", key).
+		refused(t, http.StatusConflict, "DELIVERABLE_STEP_MISALIGNED")
+
+	assert.Equal(t, 1, moved, "the Deliverable changed between the first read and the lock")
+	assert.Equal(t, 1, failures(), "the refusal under the lock records the terminal failure (§7.3.12 step 4)")
+	assert.Equal(t, "in_preparation", authoringForceState(t, e), "the other writer's state stands")
+	assert.NotContains(t, entryTypes(t, e.tender), "ReviewForced")
+
+	api.do(e.id, http.MethodPost, authoringForcePath(e, e.deliverable), body, "Idempotency-Key", key).
+		refused(t, http.StatusConflict, "DELIVERABLE_STEP_MISALIGNED")
+
+	forces, _ := steps.counts()
+	assert.Equal(t, 1, forces, "the stored refusal answers the repeat (§10.3 rule 8)")
+	assert.Equal(t, 1, moved)
+	assert.Equal(t, 1, failures(), "the repeat records no second failure")
+}
+
+func TestForceBackRoute_ReplayOfAMoveThatVoidedAnArtifact_AnswersArtifactVoided(t *testing.T) {
+	e, d := awaitingApproval(t)
+	require.NoError(t, e.deps.Tx.RunInTx(e.ctx, func(ctx context.Context) error {
+		_, err := e.svc.Approved(ctx, e.approver, d)
+		return err
+	}))
+	require.Positive(t, authoringForceCount(t, `SELECT count(*) FROM artifact WHERE deliverable_id = $1 AND state = 'rendered'`, e.deliverable))
+	e.engine.afterForce = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	api := authoringForceAPI(t, e, nil)
+	key := uuid.NewString()
+	body := authoringForceBody(authoringForceRV(t, e))
+
+	first := api.do(e.id, http.MethodPost, authoringForcePath(e, e.deliverable), body, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+	again := api.do(e.id, http.MethodPost, authoringForcePath(e, e.deliverable), body, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, true, first["artifact_voided"])
+	assert.Equal(t, true, again["artifact_voided"], "a client that lost the first answer still learns the artifact was voided")
+	assert.Equal(t, "in_preparation", again["state"])
+}
+
+func TestForceBackRoute_ReplayOfAMoveThatVoidedNoArtifact_AnswersArtifactNotVoided(t *testing.T) {
+	e := authoringReopenEnv(t, "in_review")
+	api := authoringForceAPI(t, e, nil)
+	key := uuid.NewString()
+	body := authoringForceBody(authoringForceRV(t, e))
+
+	first := api.do(e.id, http.MethodPost, authoringForcePath(e, e.deliverable), body, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+	again := api.do(e.id, http.MethodPost, authoringForcePath(e, e.deliverable), body, "Idempotency-Key", key).ok(t, http.StatusOK).JSON(t)
+
+	assert.Equal(t, false, first["artifact_voided"])
+	assert.Equal(t, false, again["artifact_voided"])
 }
 
 func TestReopenRoute_AdminWithNoUserId_RecordsTheJobAsTheActor(t *testing.T) {
@@ -999,13 +1124,23 @@ func TestReopenRoute_AdminWithNoUserId_RecordsTheJobAsTheActor(t *testing.T) {
 	assert.True(t, strings.HasPrefix(sub, "tender-service/"), "the actor is the job built from the request id, got %q", sub)
 }
 
-func TestReopenRoute_EngineRefusesTheMove_AnswersReopenNotPossible(t *testing.T) {
+func TestReopenRoute_EngineRefusesTheMove_AnswersTheMappedRefusal(t *testing.T) {
+	refusal := func(kind portlc.EngineErrorKind, code string) error {
+		return &portlc.EngineError{Kind: kind, Code: code}
+	}
 	cases := []struct {
-		name string
-		err  error
+		name   string
+		err    error
+		status int
+		code   string
 	}{
-		{"an engine that cannot be reached", &portlc.EngineError{Kind: portlc.EngineUnavailable, Code: "UNAVAILABLE"}},
-		{"an engine that refuses the step", fmt.Errorf("the step cannot move back")},
+		{"an engine that has no saved branch to go back to", refusal(portlc.EngineRefused, "FORCE_BACK_NO_SAVED_BRANCH"), http.StatusConflict, "REOPEN_NOT_POSSIBLE"},
+		{"an engine that finds no target node", refusal(portlc.EngineRefused, "TARGET_NODE_NOT_FOUND"), http.StatusConflict, "REOPEN_NOT_POSSIBLE"},
+		{"an engine whose instance moved", refusal(portlc.EngineRefused, "RECORD_VERSION_CONFLICT"), http.StatusConflict, "WORKFLOW_STEP_CONFLICT"},
+		{"an engine that cannot be reached", refusal(portlc.EngineUnavailable, "UNAVAILABLE"), http.StatusServiceUnavailable, "WORKFLOW_ENGINE_UNAVAILABLE"},
+		{"an engine that answers a failure that is no engine answer", fmt.Errorf("connection reset"), http.StatusServiceUnavailable, "WORKFLOW_ENGINE_UNAVAILABLE"},
+		{"an engine that refuses the service's rights", refusal(portlc.EngineForbidden, "FORBIDDEN"), http.StatusInternalServerError, "INTERNAL_ERROR"},
+		{"an engine answer the service does not map", refusal(portlc.EngineUnmapped, "SOMETHING_NEW"), http.StatusInternalServerError, "INTERNAL_ERROR"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1014,7 +1149,7 @@ func TestReopenRoute_EngineRefusesTheMove_AnswersReopenNotPossible(t *testing.T)
 			api := authoringForceAPI(t, e, func(d *svcauth.Deps) { d.Steps = steps })
 
 			api.keyed(e.id, http.MethodPost, authoringReopenPath(e.tender, e.deliverable), authoringForceBody(authoringForceRV(t, e))).
-				refused(t, http.StatusConflict, "REOPEN_NOT_POSSIBLE")
+				refused(t, tc.status, tc.code)
 
 			forces, _ := steps.counts()
 			assert.Equal(t, 1, forces)
@@ -1059,11 +1194,11 @@ func TestReopenRoute_DeliverableLeftApprovedBeforeTheLock_AnswersMisaligned(t *t
 		d.Steps = steps
 		d.Store = authoringReopenStore{Store: d.Store, beforeLock: func() {
 			moved++
-			authoringForceExec(t, `UPDATE deliverable SET state = 'in_preparation' WHERE id = $1`, e.deliverable)
+			asReplica(t, `UPDATE deliverable SET state = 'in_preparation' WHERE id = '`+e.deliverable.String()+`'`)
 		}}
 	})
 
-	api.keyed(e.id, http.MethodPost, authoringReopenPath(e.tender, e.deliverable), authoringForceBody(0)).
+	api.keyed(e.id, http.MethodPost, authoringReopenPath(e.tender, e.deliverable), authoringForceBody(authoringForceRV(t, e))).
 		refused(t, http.StatusConflict, "DELIVERABLE_STEP_MISALIGNED")
 
 	assert.Equal(t, 1, moved, "the Deliverable changed between the first read and the lock")

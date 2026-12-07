@@ -23,9 +23,11 @@ import (
 
 const (
 	resultDeliverable = "deliverable"
-	resultOutcome     = "review_outcome"
-	resultRefusal     = "refused:"
-	tableComment      = "comment"
+	// resultDeliverableVoided is the type of a stored move that voided the Deliverable's rendered artifact.
+	resultDeliverableVoided = resultDeliverable + ":artifact_voided"
+	resultOutcome           = "review_outcome"
+	resultRefusal           = "refused:"
+	tableComment            = "comment"
 
 	OpStepCompletionUnapplied = "step_completion_unapplied"
 	OpStepDeferralUnapplied   = "step_deferral_unapplied"
