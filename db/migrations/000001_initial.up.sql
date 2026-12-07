@@ -384,6 +384,7 @@ CREATE TABLE document_version (
   wrapped_data_key text,
   data_key_version int,
   encrypted_at timestamptz,
+  announced_at timestamptz,
   encryption_attempts int NOT NULL DEFAULT 0,
   encryption_next_attempt_at timestamptz,
   encryption_upload_id text,

@@ -70,6 +70,8 @@ type Version struct {
 	WrappedDataKey   *string
 	DataKeyVersion   *int
 	EncryptedAt      *time.Time
+	// AnnouncedAt is when TenderDocumentVersionReceived was enqueued for the version; nil until it is.
+	AnnouncedAt      *time.Time
 	UploadID         *string
 	NextPart         *int
 	PendingKey       *string

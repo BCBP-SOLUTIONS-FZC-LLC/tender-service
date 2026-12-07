@@ -272,6 +272,65 @@ func TestVersionRestoreAsDuplicate(t *testing.T) {
 	assert.Equal(t, bytes, read(other, moved.Target), "a restored duplicate moves with its own key")
 }
 
+// versionsEncryptOnly runs the encryption job over the given versions only.
+func (e *versionsEnv) versionsEncryptOnly(t *testing.T, ids ...uuid.UUID) {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleLoop)
+	lcStore := pglc.NewStore(pool)
+	refs := make([]portdoc.VersionRef, len(ids))
+	for i, id := range ids {
+		refs[i] = portdoc.VersionRef{TenantID: e.id.TenantID, VersionID: id}
+	}
+	job := svcdoc.NewEncryption(svcdoc.EncryptionConfig{Batch: 500, Lease: time.Minute,
+		Policy: lifecycle.RetryPolicy{Base: time.Second, Cap: time.Minute, MaxTries: 24}},
+		postgres.NewTransactor(pool), ownedClaims{EncryptionStore: pgdoc.NewStore(pool), refs: refs},
+		svclc.NewLockGate(lcStore), e.objects, e.dataKey, postgres.NewOutbox(),
+		svclc.NewRecorder(lcStore, pgevidence.NewLog(), "document_encryption"), nopLog{})
+	_, err := job.RunOnce(context.Background())
+	require.NoError(t, err)
+}
+
+func TestVersionRestoreAnnouncesAVersionTheEncryptionJobFinishedWhileDeleted(t *testing.T) {
+	e := newVersionsEnv(t)
+	tid := e.tender(t)
+	received := func() int {
+		n := 0
+		for _, ev := range outboxTypes(t, tid.String()) {
+			if ev == "TenderDocumentVersionReceived" {
+				n++
+			}
+		}
+		return n
+	}
+
+	early := e.record(t, tid, "early.pdf", []byte("deleted before encryption"))
+	_, _, err := e.vers.Delete(e.ctx, e.id, e.key(), tid, early.DocumentID, early.ID, "")
+	require.NoError(t, err)
+	e.versionsEncryptOnly(t, early.ID)
+	assert.Zero(t, received(), "a deleted version is encrypted and not announced (§7.2.19 step 6)")
+	_, _, err = e.vers.Restore(e.ctx, e.id, e.key(), tid, early.DocumentID, early.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, received(), "the restore announces the version ingestion never received")
+
+	late := e.record(t, tid, "late.pdf", []byte("deleted after encryption"))
+	e.versionsEncryptOnly(t, late.ID)
+	assert.Equal(t, 2, received())
+	_, _, err = e.vers.Delete(e.ctx, e.id, e.key(), tid, late.DocumentID, late.ID, "")
+	require.NoError(t, err)
+	_, _, err = e.vers.Restore(e.ctx, e.id, e.key(), tid, late.DocumentID, late.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 2, received(), "a version announced before its deletion is not announced again")
+
+	waiting := e.record(t, tid, "waiting.pdf", []byte("deleted and restored before encryption"))
+	_, _, err = e.vers.Delete(e.ctx, e.id, e.key(), tid, waiting.DocumentID, waiting.ID, "")
+	require.NoError(t, err)
+	_, _, err = e.vers.Restore(e.ctx, e.id, e.key(), tid, waiting.DocumentID, waiting.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 2, received(), "an unencrypted version is announced by the job")
+	e.versionsEncryptOnly(t, waiting.ID)
+	assert.Equal(t, 3, received())
+}
+
 func documentsRestoreAPI(t *testing.T, vers *svcdoc.Versions) *httpAPI {
 	t.Helper()
 	return newHTTPAPI(t, documentshttp.Routes(documentshttp.Services{Versions: vers}))
@@ -1209,7 +1268,7 @@ func TestVersionPurgeFailsWholeOnAnyDependencyFailure(t *testing.T) {
 // restoreRefusedWriter answers the restore of a version that another request restored first.
 type restoreRefusedWriter struct{ portdoc.VersionWriter }
 
-func (restoreRefusedWriter) Restore(context.Context, uuid.UUID, uuid.UUID, *uuid.UUID) (documents.Version, error) {
+func (restoreRefusedWriter) Restore(context.Context, uuid.UUID, uuid.UUID, *uuid.UUID, bool) (documents.Version, error) {
 	return documents.Version{}, documents.ErrNotFound
 }
 

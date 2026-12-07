@@ -17,7 +17,7 @@ type VersionWriter interface {
 	SoftDelete(ctx context.Context, tenantID, versionID uuid.UUID, reason string, purgeDueAt time.Time) (documents.Version, error)
 	// SoftDeleteAtOnce sets the purge time to the deletion time.
 	SoftDeleteAtOnce(ctx context.Context, tenantID, versionID uuid.UUID, reason string) (documents.Version, error)
-	Restore(ctx context.Context, tenantID, versionID uuid.UUID, duplicateOf *uuid.UUID) (documents.Version, error)
+	Restore(ctx context.Context, tenantID, versionID uuid.UUID, duplicateOf *uuid.UUID, announce bool) (documents.Version, error)
 	MarkPurged(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error)
 	ObjectSharers(ctx context.Context, tenantID, versionID uuid.UUID, objectKey string) (int, error)
 }

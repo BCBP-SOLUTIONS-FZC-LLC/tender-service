@@ -55,7 +55,7 @@ func (s *Store) Insert(ctx context.Context, v documents.Version) (documents.Vers
 		ReceivedAt: v.ReceivedAt, IngestStage: pg.Text(v.IngestStage), DocumentRole: v.Role,
 		RoleSource: sqlcgen.ClassificationSource(v.RoleSource), RoleConfidence: conf, Name: pg.Text(v.Name),
 		FolderPath: pg.Text(v.FolderPath), DuplicateOfID: pg.UUID(v.DuplicateOfID), WrappedDataKey: pg.Text(v.WrappedDataKey),
-		EncryptedAt: pg.Timestamp(v.EncryptedAt),
+		EncryptedAt: pg.Timestamp(v.EncryptedAt), AnnouncedAt: pg.Timestamp(v.AnnouncedAt),
 	}
 	if v.DataKeyVersion != nil {
 		p.DataKeyVersion = pgtype.Int4{Int32: int32(*v.DataKeyVersion), Valid: true} //nolint:gosec // a key version
@@ -213,7 +213,7 @@ func version(r sqlcgen.DocumentVersion) documents.Version {
 		DocumentID: r.DocumentID, VersionNo: int(r.VersionNo), ArchiveVersionID: pg.FromUUID(r.ArchiveVersionID),
 		PackageID: pg.FromUUID(r.PackageID), VendorID: pg.FromUUID(r.VendorID), ObjectKey: r.ObjectKey,
 		ObjectVersionID: pg.FromText(r.ObjectVersionID), WrappedDataKey: pg.FromText(r.WrappedDataKey),
-		EncryptedAt: pg.FromTimestamp(r.EncryptedAt), ContentHash: r.ContentHash, SizeBytes: r.SizeBytes, MediaType: r.MediaType,
+		EncryptedAt: pg.FromTimestamp(r.EncryptedAt), AnnouncedAt: pg.FromTimestamp(r.AnnouncedAt), ContentHash: r.ContentHash, SizeBytes: r.SizeBytes, MediaType: r.MediaType,
 		ReceivedAt: r.ReceivedAt, IngestState: documents.IngestState(r.IngestState), IngestStage: pg.FromText(r.IngestStage),
 		IngestFailures: int(r.IngestFailureCount), QuarantineReason: pg.FromText(r.QuarantineReason), Role: r.DocumentRole,
 		RoleSource: documents.RoleSource(r.RoleSource), RoleVersion: int(r.RoleVersion), DeletedAt: pg.FromTimestamp(r.DeletedAt),

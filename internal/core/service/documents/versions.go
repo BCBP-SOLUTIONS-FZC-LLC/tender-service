@@ -278,7 +278,8 @@ func (s *Versions) Restore(ctx context.Context, id identity.Identity, key *write
 		case !errors.Is(err, documents.ErrNotFound):
 			return idempotency.Result{}, err
 		}
-		restored, err := s.writer.Restore(ctx, id.TenantID, versionID, duplicateOf)
+		announce := v.AnnouncedAt == nil && v.TenderID != nil && v.Encrypted() && v.ArchiveExpansion == nil && v.IngestState == documents.IngestReceived
+		restored, err := s.writer.Restore(ctx, id.TenantID, versionID, duplicateOf, announce)
 		if errors.Is(err, documents.ErrNotFound) {
 			return idempotency.Result{}, errcode.New(errcode.RestoreRefused, "")
 		}
@@ -288,8 +289,15 @@ func (s *Versions) Restore(ctx context.Context, id identity.Identity, key *write
 		if err := s.append(ctx, id, tenderID, documents.EntryRestored, documents.RestoredFacts(restored)); err != nil {
 			return idempotency.Result{}, err
 		}
-		ev := port.Event{Type: documents.EventDocumentRestored, TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(), Payload: documents.RestoredEvent(restored)}
-		if err := s.outbox.Enqueue(ctx, ev); err != nil {
+		events := []port.Event{{Type: documents.EventDocumentRestored, TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(), Payload: documents.RestoredEvent(restored)}}
+		if announce {
+			// The encryption job finished the version while it was deleted and skipped its announcement (§7.2.19 step 6).
+			events = append(events, port.Event{
+				Type: documents.EventDocumentVersionReceived, TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(),
+				Payload: documents.ReceivedEvent(restored, t.Restricted),
+			})
+		}
+		if err := s.outbox.Enqueue(ctx, events...); err != nil {
 			return idempotency.Result{}, err
 		}
 		if s.hooks != nil {
@@ -491,6 +499,11 @@ func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID
 		return idempotency.Result{}, errcode.New(errcode.MoveTargetInvalid, "")
 	}
 	draft.ReceivedAt = s.now()
+	announced := draft.Encrypted() && draft.ArchiveExpansion == nil
+	if announced {
+		at := s.now()
+		draft.AnnouncedAt = &at
+	}
 	target, _, err := s.store.Insert(ctx, draft)
 	if err != nil {
 		return idempotency.Result{}, err
@@ -515,7 +528,7 @@ func (s *Versions) applyMove(ctx context.Context, id identity.Identity, tenderID
 	}
 	events := []port.Event{deletedEvent(src, deleted)}
 	// An unencrypted target is announced by the encryption job (§7.2.19), and an archive is never announced.
-	if target.Encrypted() && target.ArchiveExpansion == nil {
+	if announced {
 		events = append(events, port.Event{
 			Type: documents.EventDocumentVersionReceived, TenantID: tgt.TenantID, OrderingKey: tgt.ID, Subject: tgt.ID.String(),
 			Payload: documents.ReceivedEvent(target, tgt.Restricted),

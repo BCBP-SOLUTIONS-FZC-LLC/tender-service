@@ -66,11 +66,11 @@ func (s *Store) SoftDeleteAtOnce(ctx context.Context, tenantID, versionID uuid.U
 	return one(row, err)
 }
 
-func (s *Store) Restore(ctx context.Context, tenantID, versionID uuid.UUID, duplicateOf *uuid.UUID) (documents.Version, error) {
+func (s *Store) Restore(ctx context.Context, tenantID, versionID uuid.UUID, duplicateOf *uuid.UUID, announce bool) (documents.Version, error) {
 	var row sqlcgen.DocumentVersion
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
 		var e error
-		row, e = q.RestoreVersion(ctx, sqlcgen.RestoreVersionParams{TenantID: tenantID, ID: versionID, DuplicateOfID: pg.UUID(duplicateOf)})
+		row, e = q.RestoreVersion(ctx, sqlcgen.RestoreVersionParams{TenantID: tenantID, ID: versionID, DuplicateOfID: pg.UUID(duplicateOf), Announce: announce})
 		return e
 	})
 	return one(row, err)
