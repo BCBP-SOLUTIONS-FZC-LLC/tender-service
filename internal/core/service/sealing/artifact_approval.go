@@ -266,8 +266,11 @@ func (s *ArtifactService) sealWith(ctx context.Context, id identity.Identity, r 
 		ObjectKey: sealing.SealedKey(id.TenantID, r.artifact.ID), ApproverID: id.UserID, DepartmentID: r.d.OwningDepartmentID, AuthTime: r.authTime,
 	}
 	if r.reuse != nil {
-		seal = reused(seal, r.reuse.Metadata)
-	} else if seal, err = s.build(ctx, id, r, seal, versions); err != nil {
+		seal, err = reused(seal, r.reuse.Metadata)
+	} else {
+		seal, err = s.build(ctx, id, r, seal, versions)
+	}
+	if err != nil {
 		return seal, nil, err
 	}
 	cited := citedBy(versions)
@@ -279,18 +282,22 @@ func (s *ArtifactService) sealWith(ctx context.Context, id identity.Identity, r 
 	return seal, cited, err
 }
 
-// reused reads the facts of the earlier attempt's sealed object back from its metadata.
-func reused(seal sealing.ArtifactSeal, meta map[string]string) sealing.ArtifactSeal {
-	seal.Hash, seal.SignatureImageHash = meta[metaSealedHash], meta[metaSignature]
+// reused reads the facts of the earlier attempt's sealed object back from its metadata. An object without a readable
+// key version, seal time or hash answers INTERNAL_ERROR.
+func reused(seal sealing.ArtifactSeal, meta map[string]string) (sealing.ArtifactSeal, error) {
+	version, verr := strconv.Atoi(meta[metaKeyVersion])
+	sealedAt, terr := time.Parse(time.RFC3339Nano, meta[metaSealedAt])
+	if verr != nil || terr != nil || meta[metaSealedHash] == "" {
+		return seal, errcode.Wrap(errcode.InternalError, "", errors.New("the sealed object has no readable key version, seal time or hash"))
+	}
+	seal.Hash, seal.SignatureImageHash, seal.KeyVersion, seal.SealedAt = meta[metaSealedHash], meta[metaSignature], version, sealedAt
 	if h := meta[metaEmbeddedHash]; h != "" {
 		seal.EmbeddedFileHash = &h
 	}
-	seal.KeyVersion, _ = strconv.Atoi(meta[metaKeyVersion])
-	seal.SealedAt, _ = time.Parse(time.RFC3339Nano, meta[metaSealedAt])
 	if at, err := time.Parse(time.RFC3339Nano, meta[metaAuthTime]); err == nil {
 		seal.AuthTime = at
 	}
-	return seal
+	return seal, nil
 }
 
 // build seals the rendered bytes, or a wrapper that carries the native file, and stores the encrypted object.
