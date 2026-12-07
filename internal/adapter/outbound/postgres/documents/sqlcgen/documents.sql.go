@@ -2224,8 +2224,7 @@ func (q *Queries) PurgeVersion(ctx context.Context, arg PurgeVersionParams) (Doc
 }
 
 const quarantineArchive = `-- name: QuarantineArchive :exec
-UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = $1, archive_expansion = 'failed',
-                            ingest_failure_count = ingest_failure_count + 1
+UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = $1, archive_expansion = 'failed'
 WHERE tenant_id = $2 AND id = $3 AND ingest_state = 'received'
 `
 
@@ -2235,6 +2234,7 @@ type QuarantineArchiveParams struct {
 	ID       uuid.UUID   `db:"id"`
 }
 
+// ingest_failure_count stays as it is: it counts the failures ingestion reported, and an archive never reaches ingestion.
 func (q *Queries) QuarantineArchive(ctx context.Context, arg QuarantineArchiveParams) error {
 	_, err := q.db.Exec(ctx, quarantineArchive, arg.Reason, arg.TenantID, arg.ID)
 	return err

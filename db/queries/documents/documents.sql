@@ -270,8 +270,8 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id)
 RETURNING archive_attempts;
 
 -- name: QuarantineArchive :exec
-UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = sqlc.arg(reason), archive_expansion = 'failed',
-                            ingest_failure_count = ingest_failure_count + 1
+-- ingest_failure_count stays as it is: it counts the failures ingestion reported, and an archive never reaches ingestion.
+UPDATE document_version SET ingest_state = 'quarantined', quarantine_reason = sqlc.arg(reason), archive_expansion = 'failed'
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND ingest_state = 'received';
 
 -- name: ClaimArchiveExpansions :many
