@@ -109,6 +109,15 @@ func (v Version) AddendumPending() bool {
 
 func (v Version) Encrypted() bool { return v.WrappedDataKey != nil }
 
+// KeyRowID is the row the version's data key is wrapped for. A duplicate shares its original's object and key, so its
+// key is the original's. A restored duplicate keeps the object built from its own row id and a key wrapped for itself.
+func (v Version) KeyRowID() uuid.UUID {
+	if v.DuplicateOfID == nil || (v.TenderID != nil && v.ObjectKey == ObjectKey(v.TenantID, *v.TenderID, v.ID)) {
+		return v.ID
+	}
+	return *v.DuplicateOfID
+}
+
 // Upload is one file of an upload-URL request, or of a recording.
 type Upload struct {
 	ClientFileID string

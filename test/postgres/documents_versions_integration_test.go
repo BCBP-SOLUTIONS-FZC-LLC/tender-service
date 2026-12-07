@@ -238,10 +238,12 @@ func TestVersionRestoreAsDuplicate(t *testing.T) {
 	tid := e.tender(t)
 	bytes := []byte("bill of quantities")
 	first := e.record(t, tid, "boq.pdf", bytes)
+	e.encrypt(t, tid, first, bytes)
 	_, _, err := e.vers.Delete(e.ctx, e.id, e.key(), tid, first.DocumentID, first.ID, "")
 	require.NoError(t, err)
 	second := e.record(t, tid, "boq-again.pdf", bytes)
 	assert.Nil(t, second.DuplicateOfID, "the deleted version is no original")
+	e.encrypt(t, tid, second, bytes)
 
 	restored, _, err := e.vers.Restore(e.ctx, e.id, e.key(), tid, first.DocumentID, first.ID)
 	require.NoError(t, err)
@@ -252,6 +254,22 @@ func TestVersionRestoreAsDuplicate(t *testing.T) {
 	require.NoError(t, admin(t).QueryRow(context.Background(),
 		`SELECT payload->>'duplicate_of_id' FROM evidence_log WHERE chain_key = $1 AND entry_type = 'DocumentVersionRestored'`, tid).Scan(&dup))
 	assert.Equal(t, second.ID.String(), dup)
+
+	read := func(tender uuid.UUID, v documents.Version) []byte {
+		t.Helper()
+		_, body, err := e.docs.Content(e.ctx, e.id, tender, v.DocumentID, v.ID)
+		require.NoError(t, err, "a restored duplicate keeps its own object and key, wrapped for its own row")
+		defer func() { _ = body.Close() }()
+		plain, err := io.ReadAll(body)
+		require.NoError(t, err)
+		return plain
+	}
+	assert.Equal(t, bytes, read(tid, restored))
+
+	other := e.tender(t)
+	moved, _, err := e.vers.Move(e.ctx, e.id, e.key(), tid, restored.DocumentID, restored.ID, other, "")
+	require.NoError(t, err)
+	assert.Equal(t, bytes, read(other, moved.Target), "a restored duplicate moves with its own key")
 }
 
 func documentsRestoreAPI(t *testing.T, vers *svcdoc.Versions) *httpAPI {

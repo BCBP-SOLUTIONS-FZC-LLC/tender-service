@@ -166,12 +166,7 @@ func (a *Archives) process(ctx context.Context, v documents.Version) error {
 
 // open reads the archive's central directory through ranged reads of the encrypted object.
 func (a *Archives) open(ctx context.Context, v documents.Version) (*zip.Reader, error) {
-	// A duplicate shares its original's object and data key, which is wrapped for the original's row.
-	keyRow := v.ID
-	if v.DuplicateOfID != nil {
-		keyRow = *v.DuplicateOfID
-	}
-	key, err := a.docs.keys.UnwrapDataKey(ctx, v.TenantID, versionTable, keyRow, *v.WrappedDataKey)
+	key, err := a.docs.keys.UnwrapDataKey(ctx, v.TenantID, versionTable, v.KeyRowID(), *v.WrappedDataKey)
 	if err != nil {
 		return nil, err
 	}

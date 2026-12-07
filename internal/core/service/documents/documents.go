@@ -495,11 +495,7 @@ func (s *Documents) Content(ctx context.Context, id identity.Identity, tenderID,
 		body, err := s.objects.Get(ctx, documents.StagingKey(id.TenantID, staged), "")
 		return v, body, objectGone(s.log, v, err)
 	}
-	keyRow := v.ID
-	if v.DuplicateOfID != nil {
-		keyRow = *v.DuplicateOfID
-	}
-	key, err := s.keys.UnwrapDataKey(ctx, id.TenantID, versionTable, keyRow, *v.WrappedDataKey)
+	key, err := s.keys.UnwrapDataKey(ctx, id.TenantID, versionTable, v.KeyRowID(), *v.WrappedDataKey)
 	if err != nil {
 		return v, nil, err
 	}

@@ -446,13 +446,9 @@ func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documen
 }
 
 // wrapForCopy unwraps the source's data key and wraps it for the copy's row id, because transit binds a wrapped key to
-// its row and the request role may not rewrap (§16.16 rules 2 and 3). A duplicate's key is wrapped for its original.
+// its row and the request role may not rewrap (§16.16 rules 2 and 3). A duplicate's key is wrapped for its original, unless it is a restored one with an object of its own.
 func (s *Versions) wrapForCopy(ctx context.Context, v documents.Version, newID uuid.UUID) (string, int, error) {
-	keyRow := v.ID
-	if v.DuplicateOfID != nil {
-		keyRow = *v.DuplicateOfID
-	}
-	plain, err := s.keys.UnwrapDataKey(ctx, v.TenantID, versionTable, keyRow, *v.WrappedDataKey)
+	plain, err := s.keys.UnwrapDataKey(ctx, v.TenantID, versionTable, v.KeyRowID(), *v.WrappedDataKey)
 	if err != nil {
 		return "", 0, err
 	}
