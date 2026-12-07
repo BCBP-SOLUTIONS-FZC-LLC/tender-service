@@ -773,8 +773,10 @@ func TestKeyInformationRoute_ReadsAndRefusesAVersion(t *testing.T) {
 		{name: "an unknown group lists no field", numbers: []int{1, 2}, query: "?group=nowhere", status: 200, version: 2, latest: true, fields: []string{}},
 		{name: "an unknown field_key lists no field", numbers: []int{1, 2}, query: "?field_key=nowhere", status: 200, version: 2, latest: true, fields: []string{}},
 		{name: "a version number that does not exist", numbers: []int{1, 2}, query: "?version_no=9", status: 404, code: "KEY_INFORMATION_NOT_FOUND", lookups: 1},
-		{name: "a version number one above the int32 maximum", numbers: []int{1, 2}, query: "?version_no=2147483648", status: 404,
+		{name: "the int32 maximum names no version", numbers: []int{1, 2}, query: "?version_no=2147483647", status: 404,
 			code: "KEY_INFORMATION_NOT_FOUND", lookups: 1},
+		{name: "a version number one above the int32 maximum", numbers: []int{1, 2}, query: "?version_no=2147483648", status: 400, code: "VALIDATION_FAILED"},
+		{name: "a version number that narrows to version one", numbers: []int{1, 2}, query: "?version_no=4294967297", status: 400, code: "VALIDATION_FAILED"},
 		{name: "a Tender with no key version", status: 404, code: "KEY_INFORMATION_NOT_FOUND"},
 		{name: "a comparison whose previous version row is missing", numbers: []int{2}, query: "?compare=true", status: 500, code: "INTERNAL_ERROR", lookups: 1},
 	}
