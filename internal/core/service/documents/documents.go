@@ -276,6 +276,10 @@ func (s *Documents) insert(ctx context.Context, actor evidence.Actor, traceID st
 		v.DocumentID, v.VersionNo = *replaces, next
 	}
 	orig, err := s.store.LiveOriginal(ctx, t.TenantID, t.ID, v.ContentHash)
+	if err == nil && orig.ID == v.ID {
+		// The upload id is already recorded: the insert below finds it and returns the version it made.
+		err = documents.ErrNotFound
+	}
 	dup := err == nil
 	switch {
 	case dup:

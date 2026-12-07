@@ -818,6 +818,33 @@ func TestDocumentRecordingReplayReadsTheStoredVersions(t *testing.T) {
 	assert.ErrorIs(t, err, f.err)
 }
 
+func TestDocumentRecordingARepeatedUploadIdReturnsTheExistingVersion(t *testing.T) {
+	svc, tenders, objects := documentsService(t)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	body := []byte("sheet")
+	slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload("a.pdf", body)}, false)
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+	items := []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("a.pdf", body)}}
+	first, _, err := svc.Record(ctx, id, &write.Key{Value: "r1", Fingerprint: "r1"}, d.ID, items)
+	require.NoError(t, err)
+	received := count(entryTypes(t, d.ID), documents.EntryReceived)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+
+	again, replayed, err := svc.Record(ctx, id, &write.Key{Value: "r2", Fingerprint: "r2"}, d.ID, items)
+
+	require.NoError(t, err)
+	assert.False(t, replayed, "a new key is no replay")
+	require.Len(t, again, 1)
+	assert.Equal(t, first[0].ID, again[0].ID)
+	assert.Nil(t, again[0].DuplicateOfID, "a version is never linked to itself")
+	assert.Equal(t, received, count(entryTypes(t, d.ID), documents.EntryReceived), "nothing is recorded twice")
+	assert.Zero(t, count(entryTypes(t, d.ID), documents.EntryDuplicate))
+}
+
 func TestDocumentRecordingRunsTheStageTriggerCheck(t *testing.T) {
 	svc, tenders, objects := documentsService(t)
 	svc.WithStageTriggers(stageTriggers(t))
