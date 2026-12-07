@@ -51,17 +51,20 @@ func TestUnappliedStepIsRecorded(t *testing.T) {
 	d := authoring.Deliverable{ID: uuid.New(), TenderID: uuid.New()}
 	step := portlc.Step{ID: uuid.New(), NodeKey: "Eng/Prep"}
 
-	refusal := errcode.New(errcode.OptimisticLockConflict, "")
-	assert.Same(t, refusal, a.unapplied(context.Background(), id, OpStepCompletionUnapplied, d, step, refusal),
-		"a refusal of the transaction's own checks is answered as it is")
-
 	failures.EXPECT().Record(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, f portlc.TerminalFailure) error {
 		assert.Equal(t, OpStepCompletionUnapplied, f.Operation)
 		assert.Equal(t, d.ID, *f.SubjectID)
 		return nil
-	})
-	err := a.unapplied(context.Background(), id, OpStepCompletionUnapplied, d, step, errors.New("connection reset"))
-	e, ok := errcode.As(err)
-	require.True(t, ok)
-	assert.Equal(t, errcode.InternalError, e.Code, "a failed transaction after the engine moved answers INTERNAL_ERROR (§7.3.1 rule 11)")
+	}).Times(2)
+	for name, cause := range map[string]error{
+		"a refusal of the transaction's own checks": errcode.New(errcode.OptimisticLockConflict, ""),
+		"a failure of the database":                 errors.New("connection reset"),
+	} {
+		err := a.unapplied(context.Background(), id, OpStepCompletionUnapplied, d, step, cause)
+
+		e, ok := errcode.As(err)
+		require.True(t, ok, name)
+		assert.Equal(t, errcode.InternalError, e.Code, "%s after the engine moved answers INTERNAL_ERROR and records the failure (§7.3.1 rule 11)", name)
+		assert.ErrorIs(t, err, cause, name)
+	}
 }
