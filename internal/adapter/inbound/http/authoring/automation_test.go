@@ -479,14 +479,16 @@ func TestRunJSON_ProgressNotRead_EmitsProgressAsNull(t *testing.T) {
 	generation := "gen-1"
 	run := authoring.Run{ID: uuid.New(), GenerationID: &generation, CreatedAt: time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)}
 
-	body := runJSON(svcauth.RunView{Run: run})
+	body := runDetailJSON(svcauth.RunView{Run: run})
 
 	got, present := body["progress"]
 	assert.True(t, present, "the key is present when the run ended or the progress could not be read")
 	assert.Nil(t, got)
 
-	live := runJSON(svcauth.RunView{Run: run, Progress: &portauth.RunState{GenerationID: generation, Status: "running"}})
+	live := runDetailJSON(svcauth.RunView{Run: run, Progress: &portauth.RunState{GenerationID: generation, Status: "running"}})
 	assert.NotNil(t, live["progress"])
+
+	assert.NotContains(t, runJSON(svcauth.RunView{Run: run}), "progress", "a start, list, cancel or release answer carries no progress")
 }
 
 func TestRunRoute_RefusedOrFailedRead_AnswersTheCodeOfTheRow(t *testing.T) {

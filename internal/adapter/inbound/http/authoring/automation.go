@@ -198,7 +198,7 @@ func (h *automationHandlers) run(c *gin.Context) {
 		web.AbortWithError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, runJSON(v))
+	c.JSON(http.StatusOK, runDetailJSON(v))
 }
 
 func runIDs(c *gin.Context) ([]uuid.UUID, bool) {
@@ -279,8 +279,16 @@ func runJSON(v svcauth.RunView) gin.H {
 		"outline_version": v.OutlineVersion, "outline_released_by_subject_id": v.OutlineReleasedBy,
 		"outline_released_at": web.Time(v.OutlineReleasedAt), "outline_released_automatically": v.OutlineAutomatic,
 		"ended_at": web.Time(v.EndedAt), "end_reason": v.EndReason, "record_version": v.RecordVersion,
-		"created_at": v.CreatedAt.UTC().Format(time.RFC3339Nano), "progress": nil,
+		"created_at": v.CreatedAt.UTC().Format(time.RFC3339Nano),
 	}
+	return out
+}
+
+// runDetailJSON is the single-run read, which alone carries the live progress: null when the run ended or its
+// progress could not be read.
+func runDetailJSON(v svcauth.RunView) gin.H {
+	out := runJSON(v)
+	out["progress"] = nil
 	if v.Progress != nil {
 		out["progress"] = progressJSON(*v.Progress)
 	}
