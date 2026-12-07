@@ -1039,24 +1039,29 @@ func (q *Queries) GetStageForUpdate(ctx context.Context, arg GetStageForUpdatePa
 	return i, err
 }
 
-const getStartRefusalCode = `-- name: GetStartRefusalCode :one
-SELECT error_code FROM terminal_failure
+const getStartRefusal = `-- name: GetStartRefusal :one
+SELECT error_code, COALESCE(inputs -> 'node_keys', '[]'::jsonb)::jsonb AS node_keys FROM terminal_failure
 WHERE tenant_id = $1 AND operation = 'stage_start' AND subject_id = $2
 ORDER BY created_at DESC
 LIMIT 1
 `
 
-type GetStartRefusalCodeParams struct {
+type GetStartRefusalParams struct {
 	TenantID uuid.UUID   `db:"tenant_id"`
 	StageID  pgtype.UUID `db:"stage_id"`
 }
 
-// The engine's code of a person's refused start, which the refusal recorded (§7.1.21 step 16).
-func (q *Queries) GetStartRefusalCode(ctx context.Context, arg GetStartRefusalCodeParams) (string, error) {
-	row := q.db.QueryRow(ctx, getStartRefusalCode, arg.TenantID, arg.StageID)
-	var error_code string
-	err := row.Scan(&error_code)
-	return error_code, err
+type GetStartRefusalRow struct {
+	ErrorCode string          `db:"error_code"`
+	NodeKeys  json.RawMessage `db:"node_keys"`
+}
+
+// The engine's code of a person's refused start and the nodes it named, which the refusal recorded (§7.1.21 step 16).
+func (q *Queries) GetStartRefusal(ctx context.Context, arg GetStartRefusalParams) (GetStartRefusalRow, error) {
+	row := q.db.QueryRow(ctx, getStartRefusal, arg.TenantID, arg.StageID)
+	var i GetStartRefusalRow
+	err := row.Scan(&i.ErrorCode, &i.NodeKeys)
+	return i, err
 }
 
 const getTenantDocumentVersion = `-- name: GetTenantDocumentVersion :one

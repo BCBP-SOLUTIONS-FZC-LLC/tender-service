@@ -117,7 +117,9 @@ func (r *Runner) Replay(ctx context.Context, tenantID uuid.UUID, key *Key) (idem
 	case err != nil || rec == nil:
 		return idempotency.Result{}, false, err
 	case idempotency.Decide(*rec, key.Fingerprint, r.now()) == idempotency.Reused:
-		return idempotency.Result{}, false, errcode.New(errcode.IdempotencyKeyReused, "")
+		reused := errcode.New(errcode.IdempotencyKeyReused, "")
+		r.observe(false, false, reused)
+		return idempotency.Result{}, false, reused
 	case rec.Result == nil:
 		return idempotency.Result{}, false, nil
 	}

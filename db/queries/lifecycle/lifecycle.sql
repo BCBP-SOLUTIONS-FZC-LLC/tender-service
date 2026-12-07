@@ -488,9 +488,9 @@ LIMIT sqlc.arg(page_limit);
 -- name: GetTerminalFailure :one
 SELECT * FROM terminal_failure WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 
--- name: GetStartRefusalCode :one
--- The engine's code of a person's refused start, which the refusal recorded (§7.1.21 step 16).
-SELECT error_code FROM terminal_failure
+-- name: GetStartRefusal :one
+-- The engine's code of a person's refused start and the nodes it named, which the refusal recorded (§7.1.21 step 16).
+SELECT error_code, COALESCE(inputs -> 'node_keys', '[]'::jsonb)::jsonb AS node_keys FROM terminal_failure
 WHERE tenant_id = sqlc.arg(tenant_id) AND operation = 'stage_start' AND subject_id = sqlc.arg(stage_id)
 ORDER BY created_at DESC
 LIMIT 1;

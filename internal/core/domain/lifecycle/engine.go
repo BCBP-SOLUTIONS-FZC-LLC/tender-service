@@ -111,10 +111,13 @@ func NextEngineAction(s EngineStage, status InstanceStatus) EngineAction {
 	case PostureCancelled:
 		return ActionCancel
 	case PosturePaused:
-		if status == InstancePaused {
-			return ActionApplyPaused
+		if status != InstancePaused {
+			return ActionPause
 		}
-		return ActionPause
+		if !sameTime(s.BaseDate, s.BaseDateApplied) {
+			return ActionMoveBaseDate
+		}
+		return ActionApplyPaused
 	case PostureRunning:
 		if status != InstanceRunning {
 			return ActionResume

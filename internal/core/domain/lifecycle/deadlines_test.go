@@ -26,6 +26,17 @@ func TestProposalEnvelopeIDIsPerRepeat(t *testing.T) {
 	assert.NotEqual(t, ProposalEnvelopeID(tender, DeadlineLapseProposal, 2), ProposalEnvelopeID(tender, DeadlineWonReview, 2))
 }
 
+func TestLapseEnvelopeIDNamesTheBaseInstant(t *testing.T) {
+	tender := uuid.New()
+	base := time.Date(2030, 1, 1, 9, 0, 0, 0, time.UTC)
+	id := LapseEnvelopeID(tender, 0, base)
+	assert.Equal(t, id, LapseEnvelopeID(tender, 0, base.In(time.FixedZone("x", 3600))), "the same instant in another zone")
+	assert.NotEqual(t, id, LapseEnvelopeID(tender, 0, base.Add(time.Hour)), "a restarted count gets a new id")
+	assert.NotEqual(t, id, LapseEnvelopeID(tender, 1, base))
+	assert.NotEqual(t, id, LapseEnvelopeID(uuid.New(), 0, base))
+	assert.NotEqual(t, id, ProposalEnvelopeID(tender, DeadlineLapseProposal, 0))
+}
+
 func TestRepeatInWindow(t *testing.T) {
 	base := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 	period := 7 * 24 * time.Hour

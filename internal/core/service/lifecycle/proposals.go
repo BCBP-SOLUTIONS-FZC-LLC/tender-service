@@ -105,11 +105,12 @@ func (p *Proposals) lapse(ctx context.Context, key portlc.TenderKey, since, unti
 		if !ok {
 			return nil
 		}
-		repeat, ok := lifecycle.RepeatInWindow(laterOf(due, t.StateChangedAt), since, until, lifecycle.LapsePeriod)
+		base := laterOf(due, t.StateChangedAt)
+		repeat, ok := lifecycle.RepeatInWindow(base, since, until, lifecycle.LapsePeriod)
 		if !ok {
 			return nil
 		}
-		published, err = p.outbox.EnqueueOnce(ctx, lifecycle.ProposalEnvelopeID(t.ID, lifecycle.DeadlineLapseProposal, repeat),
+		published, err = p.outbox.EnqueueOnce(ctx, lifecycle.LapseEnvelopeID(t.ID, repeat, base),
 			approachingEvent(t, deadlineDailyJob, lifecycle.ProposalEvent(t.ID, lifecycle.DeadlineLapseProposal, due, repeat, basis, p.now())))
 		if err != nil || !published {
 			return err

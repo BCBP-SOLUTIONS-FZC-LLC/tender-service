@@ -134,7 +134,7 @@ func (s *Compliance) Create(ctx context.Context, id identity.Identity, key *writ
 	if assessing && it.Deviation() {
 		s.recompute(ctx, id.TenantID, tenderID)
 	}
-	got, err := s.read(ctx, id.TenantID, tenderID, it.ID)
+	got, err := s.reread(ctx, id.TenantID, tenderID, it.ID, it.Text)
 	return got, false, err
 }
 
@@ -175,7 +175,7 @@ func (s *Compliance) Update(ctx context.Context, id identity.Identity, tenderID,
 		if err := guard(row, version, false); err != nil {
 			return err
 		}
-		return conflicting(s.d.Store.Update(ctx, id.TenantID, tenderID, itemID, version, p, protected))
+		return conflicting(s.d.Store.Update(ctx, id.TenantID, tenderID, itemID, version, p, protected), row.RecordVersion)
 	})
 	if err != nil {
 		return commercial.Item{}, err
@@ -224,7 +224,7 @@ func (s *Compliance) toggle(ctx context.Context, id identity.Identity, tenderID,
 		} else {
 			err = s.d.Store.Restore(ctx, id.TenantID, tenderID, itemID, version)
 		}
-		if err := conflicting(err); err != nil {
+		if err := conflicting(err, row.RecordVersion); err != nil {
 			return err
 		}
 		_, err = s.d.Evidence.Append(ctx, evidence.Draft{
@@ -315,15 +315,20 @@ func guard(it commercial.Item, version int64, wantWithdrawn bool) error {
 		return errcode.New(errcode.ComplianceItemStateInvalid, "")
 	}
 	if it.RecordVersion != version {
-		return errcode.New(errcode.OptimisticLockConflict, "")
+		return staleVersion(it.RecordVersion)
 	}
 	return nil
 }
 
-// conflicting maps a write that matched no row to the answer of a stale record version.
-func conflicting(err error) error {
+func staleVersion(current int64) error {
+	return errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", current)
+}
+
+// conflicting maps a write that matched no row to the answer of a stale record version. current is the version of the
+// row the caller holds locked.
+func conflicting(err error, current int64) error {
 	if errors.Is(err, commercial.ErrNotFound) {
-		return errcode.New(errcode.OptimisticLockConflict, "")
+		return staleVersion(current)
 	}
 	return err
 }

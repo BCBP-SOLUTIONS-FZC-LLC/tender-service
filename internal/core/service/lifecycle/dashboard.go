@@ -16,8 +16,8 @@ import (
 
 // Dashboard projection bounds (§11.2).
 const (
-	dashboardFresh   = 120 * time.Second
-	dashboardRefresh = 90 * time.Second
+	dashboardFresh   = 60 * time.Second
+	dashboardRefresh = 45 * time.Second
 	dashboardTTL     = 180 * time.Second
 	dashboardLockTTL = 5 * time.Second
 )
@@ -106,7 +106,7 @@ func (d *Dashboard) Read(ctx context.Context, id identity.Identity, ids []uuid.U
 	return page, nil
 }
 
-// refreshAhead rebuilds in the background the items older than 90 seconds, one rebuild per user under
+// refreshAhead rebuilds in the background the items older than 45 seconds, one rebuild per user under
 // tnd:dashlock, so the next read gets them fresh (§11.2).
 func (d *Dashboard) refreshAhead(ctx context.Context, id identity.Identity, ids []uuid.UUID) {
 	if len(ids) == 0 || !d.cache.Lock(ctx, "tnd:dashlock:"+id.TenantID.String()+":"+id.UserID.String(), dashboardLockTTL) {
@@ -120,7 +120,7 @@ func (d *Dashboard) refreshAhead(ctx context.Context, id identity.Identity, ids 
 	})
 }
 
-// cached reads the caller's fresh items. An item older than 120 seconds, or
+// cached reads the caller's fresh items. An item older than 60 seconds, or
 // built before its Tender's security epoch, is a miss. A failed read of the items or of the epochs leaves every item a miss.
 func (d *Dashboard) cached(ctx context.Context, id identity.Identity, ids []uuid.UUID, now time.Time) map[uuid.UUID]DashboardItem {
 	out := map[uuid.UUID]DashboardItem{}

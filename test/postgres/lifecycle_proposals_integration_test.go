@@ -95,6 +95,32 @@ func TestDeadlineDailyJob(t *testing.T) {
 	assert.True(t, first.Equal(*proposed(lapseActive)), "a repeat run leaves lapse_proposed_at as it was")
 }
 
+func TestDeadlineDailyJobProposesAgainAfterAStateMoveInsideTheOutboxRetention(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	tenant := uuid.New()
+	dropCandidatesAtEnd(t, tenant)
+	id := seedTender(t, db, tenant, "active", map[string]string{
+		"submission_deadline": "now() - interval '1 hour'", "state_changed_at": "now() - interval '30 days'",
+	})
+	pool := tenantPool(t, postgres.RoleLoop)
+	job := svclc.NewProposals(postgres.NewTransactor(pool), pglc.NewStore(pool), postgres.NewOutbox(), nopLog{}, 500).
+		WithClock(func() time.Time { return dbNow(t) })
+	_, err := job.RunOnce(ctx)
+	require.NoError(t, err)
+	require.Len(t, approachingEvents(t, db, id), 1, "the deadline itself is the first lapse proposal")
+
+	_, err = db.Exec(ctx, `UPDATE tender SET state_changed_at = clock_timestamp() WHERE id = $1`, id)
+	require.NoError(t, err)
+	_, err = job.RunOnce(ctx)
+	require.NoError(t, err)
+
+	assert.Len(t, approachingEvents(t, db, id), 2, "the state move starts a new count and its first boundary is proposed")
+	var confirmable bool
+	require.NoError(t, db.QueryRow(ctx, `SELECT lapse_proposed_at >= state_changed_at FROM tender WHERE id = $1`, id).Scan(&confirmable))
+	assert.True(t, confirmable, "the new proposal is recorded after the state move, so the lapse can be confirmed")
+}
+
 // dropCandidatesAtEnd takes the tenants' Tenders out of the daily claims when the test ends: no lapse date and a state
 // change of this moment put no repeat boundary in a later pass of another test.
 func dropCandidatesAtEnd(t *testing.T, tenants ...uuid.UUID) {

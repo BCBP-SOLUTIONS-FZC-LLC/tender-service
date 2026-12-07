@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,7 +37,7 @@ func TestStart(t *testing.T) {
 	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/api/v1/instances", r.URL.Path)
 		assert.Equal(t, starter.String(), r.Header.Get("x-user-id"), "the person who started the Stage")
-		assert.Equal(t, "stage-start-"+stage.String(), r.Header.Get("Idempotency-Key"))
+		assert.Equal(t, "stage-start-"+stage.String()+"-2026-12-20T09:00:00.123456Z", r.Header.Get("Idempotency-Key"))
 		var body map[string]any
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
 		assert.Equal(t, tender.String(), body["subject_id"])
@@ -57,6 +58,48 @@ func internalCaller(t *testing.T, r *http.Request) {
 	assert.Equal(t, "iam-system", r.Header.Get("x-user-id"))
 	assert.Equal(t, "iam-system", r.Header.Get("x-tenant-roles"))
 	assert.Empty(t, r.Header.Get("x-tenant-id"), "the tenant travels in tenant_id")
+}
+
+func TestStartKeyNamesTheStageAndTheBaseDateSent(t *testing.T) {
+	stage := uuid.New()
+	first := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	second := first.Add(24 * time.Hour)
+	var keys []string
+	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		keys = append(keys, r.Header.Get("Idempotency-Key"))
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"` + uuid.NewString() + `","status":"RUNNING"}`))
+	})
+	start := func(base *time.Time) {
+		_, err := e.Start(context.Background(), uuid.New(), portlc.StartRequest{TenderID: uuid.New(), StageID: stage, StartedBy: uuid.New(), BaseDate: base})
+		require.NoError(t, err)
+	}
+
+	start(&first)
+	start(&first)
+	start(&second)
+	start(nil)
+
+	require.Len(t, keys, 4)
+	assert.Equal(t, keys[0], keys[1], "a retry with the same date repeats the key")
+	assert.NotEqual(t, keys[0], keys[2], "a changed date is a new request")
+	assert.Contains(t, keys[3], stage.String())
+	assert.NotEqual(t, keys[0], keys[3])
+}
+
+func TestFindByBusinessKeyReadsTheBaseDate(t *testing.T) {
+	stage, inst := uuid.New(), uuid.New()
+	e := engine(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[{"id":"` + inst.String() + `","business_key":"` + stage.String() + `","status":"RUNNING","base_date":"2026-12-20T09:00:00.123456Z"}]}`))
+	})
+
+	got, ok, err := e.FindByBusinessKey(context.Background(), uuid.New(), uuid.New(), stage)
+
+	require.NoError(t, err)
+	require.True(t, ok)
+	want := time.Date(2026, 12, 20, 9, 0, 0, 123456000, time.UTC)
+	require.NotNil(t, got.BaseDate)
+	assert.True(t, want.Equal(*got.BaseDate))
 }
 
 func TestFindByBusinessKey(t *testing.T) {
@@ -425,6 +468,98 @@ func TestStepActions(t *testing.T) {
 	assert.Equal(t, "Eng/Next", seen["/api/v1/instances/"+inst.String()+"/force-forward"]["target_node_key"])
 }
 
+func TestCallsInsideAPersonsRequestCarryTheirDepartments(t *testing.T) {
+	dept := uuid.New()
+	caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{dept: identity.LevelReviewer}}
+	task, inst := portlc.Task{ID: uuid.New(), InstanceID: uuid.New(), NodeKey: "n"}, portlc.InstanceView{ID: uuid.New()}
+	calls := map[string]func(e *Execution) error{
+		"task": func(e *Execution) error { _, err := e.Task(context.Background(), caller, task.ID); return err },
+		"complete": func(e *Execution) error {
+			return e.CompleteTask(context.Background(), caller, task, nil, "k")
+		},
+		"defer":      func(e *Execution) error { return e.DeferTask(context.Background(), caller, task, "r", "k") },
+		"view":       func(e *Execution) error { _, err := e.InstanceView(context.Background(), caller, inst.ID); return err },
+		"force back": func(e *Execution) error { return e.ForceBack(context.Background(), caller, inst, "k") },
+		"force forward": func(e *Execution) error {
+			return e.ForceForward(context.Background(), caller, inst, "t", "k")
+		},
+		"override": func(e *Execution) error {
+			_, err := e.OverrideAssignee(context.Background(), caller, task, uuid.New(), "r", "k")
+			return err
+		},
+		"open steps of an instance": func(e *Execution) error {
+			_, err := e.OpenSteps(context.Background(), caller, &inst.ID, nil)
+			return err
+		},
+		"my open steps": func(e *Execution) error { _, _, err := e.MyOpenSteps(context.Background(), caller); return err },
+	}
+	for name, run := range calls {
+		t.Run(name, func(t *testing.T) {
+			var mu sync.Mutex
+			var got []string
+			e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				got = append(got, r.Header.Get("x-departments"))
+				mu.Unlock()
+				_, _ = w.Write([]byte(`{"items":[]}`))
+			})
+
+			require.NoError(t, run(e))
+
+			require.NotEmpty(t, got)
+			for _, h := range got {
+				assert.Equal(t, dept.String()+":reviewer", h)
+			}
+		})
+	}
+}
+
+func TestAssigneeIneligibleCarriesTheNodesTheEngineNames(t *testing.T) {
+	body := `{"errorCode":"ASSIGNEE_INELIGIBLE","validationErrors":[{"field":"review_finance","message":"x"},{"field":"Eng/Review","message":"y"}]}`
+	caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	task := portlc.Task{ID: uuid.New(), InstanceID: uuid.New(), NodeKey: "n"}
+	calls := map[string]func(e *Execution) error{
+		"start": func(e *Execution) error {
+			_, err := e.Start(context.Background(), caller.TenantID, portlc.StartRequest{TenderID: uuid.New(), StageID: uuid.New(), StartedBy: caller.UserID})
+			return err
+		},
+		"completion": func(e *Execution) error { return e.CompleteTask(context.Background(), caller, task, nil, "k") },
+		"deferral":   func(e *Execution) error { return e.DeferTask(context.Background(), caller, task, "r", "k") },
+		"override": func(e *Execution) error {
+			_, err := e.OverrideAssignee(context.Background(), caller, task, uuid.New(), "", "k")
+			return err
+		},
+	}
+	for name, run := range calls {
+		t.Run(name, func(t *testing.T) {
+			e := engine(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(body))
+			})
+
+			err := run(e)
+
+			var ee *portlc.EngineError
+			require.ErrorAs(t, err, &ee)
+			assert.Equal(t, "ASSIGNEE_INELIGIBLE", ee.Code)
+			assert.Equal(t, []string{"review_finance", "Eng/Review"}, ee.NodeKeys)
+		})
+	}
+}
+
+func TestOtherRefusalsCarryNoNodes(t *testing.T) {
+	e := engine(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"errorCode":"OVERRIDE_MAP_INVALID","validationErrors":[{"field":"x","message":"y"}]}`))
+	})
+
+	_, err := e.Start(context.Background(), uuid.New(), portlc.StartRequest{TenderID: uuid.New(), StageID: uuid.New(), StartedBy: uuid.New()})
+
+	var ee *portlc.EngineError
+	require.ErrorAs(t, err, &ee)
+	assert.Empty(t, ee.NodeKeys)
+}
+
 func TestStartSendsAnOverrideMap(t *testing.T) {
 	var body map[string]any
 	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
@@ -567,6 +702,19 @@ func TestOverrideAssignee(t *testing.T) {
 	assert.Equal(t, &prev, got)
 	assert.Equal(t, "/api/v1/instances/"+inst.String()+"/nodes/Ops%2FCheck%20one/override", path, "the node key is one escaped segment")
 	assert.Equal(t, map[string]any{"new_user_id": next.String(), "reason": "on leave", "record_version": float64(3)}, body)
+}
+
+func TestOverrideAssigneeLeavesOutAnEmptyReason(t *testing.T) {
+	caller := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{"tender_admin"}}
+	next := uuid.New()
+	var body map[string]any
+	e := engine(t, func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		_, _ = w.Write([]byte(`{}`))
+	})
+	_, err := e.OverrideAssignee(context.Background(), caller, portlc.Task{InstanceID: uuid.New(), NodeKey: "n", RecordVersion: 3}, next, "", "k")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"new_user_id": next.String(), "record_version": float64(3)}, body)
 }
 
 // A step action the engine refuses with a code §16.2.1 does not map to it is unmapped and counted; the two refusals it

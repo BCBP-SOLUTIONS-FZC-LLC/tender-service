@@ -366,3 +366,64 @@ func TestSettingsPutLimits_DepartmentChecks(t *testing.T) {
 		})
 	}
 }
+
+func TestSettingsConflictsCarryTheCurrentVersion(t *testing.T) {
+	hours := 30
+	patch := commercial.SettingsPatch{HandoverHoldDays: &hours}
+	t.Run("a stale version", func(t *testing.T) {
+		r := newSettingsRig(t)
+		r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
+		r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).Return(commercial.Settings{RecordVersion: 7}, nil)
+
+		_, err := r.svc.Update(context.Background(), r.admin, 3, patch)
+
+		assertCode(t, err, errcode.OptimisticLockConflict)
+		e, _ := errcode.As(err)
+		assert.Equal(t, int64(7), e.Extensions["current_record_version"])
+	})
+	t.Run("the write matches no row", func(t *testing.T) {
+		r := newSettingsRig(t)
+		r.store.EXPECT().Ensure(gomock.Any(), r.admin.TenantID).Return(nil)
+		r.store.EXPECT().SettingsForUpdate(gomock.Any(), r.admin.TenantID).Return(commercial.Settings{RecordVersion: 3}, nil)
+		r.store.EXPECT().UpdateScalars(gomock.Any(), r.admin.TenantID, int64(3), patch).Return(commercial.Settings{}, commercial.ErrNotFound)
+
+		_, err := r.svc.Update(context.Background(), r.admin, 3, patch)
+
+		assertCode(t, err, errcode.OptimisticLockConflict)
+		e, _ := errcode.As(err)
+		assert.Equal(t, int64(3), e.Extensions["current_record_version"])
+	})
+}
+
+func TestSettingsGetHidesTheApprovalLimitsFromAContractsMember(t *testing.T) {
+	limits := []commercial.ApprovalLimit{{DecisionKind: "bid"}}
+	stored := commercial.Settings{RecordVersion: 2, ApprovalLimits: limits, ContractPositions: []commercial.ContractPosition{{FieldKey: "payment_terms_days"}}}
+	cases := []struct {
+		name  string
+		roles []string
+		level identity.Level
+		want  []commercial.ApprovalLimit
+	}{
+		{"a Contracts member", nil, identity.LevelReviewer, nil},
+		{"a Tender Admin", []string{identity.RoleTenderAdmin}, identity.LevelNone, limits},
+		{"a Tenant Admin", []string{identity.RoleTenantAdmin}, identity.LevelNone, limits},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSettingsRig(t)
+			reader := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: tc.roles}
+			if tc.roles == nil {
+				r.tenders.EXPECT().ContractsLevel(gomock.Any(), reader).Return(tc.level, nil)
+			}
+			r.store.EXPECT().Ensure(gomock.Any(), reader.TenantID).Return(nil)
+			r.store.EXPECT().Settings(gomock.Any(), reader.TenantID).Return(stored, nil)
+
+			got, err := r.svc.Get(context.Background(), reader)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got.ApprovalLimits)
+			assert.Equal(t, stored.ContractPositions, got.ContractPositions, "the rest of the row is the same")
+			assert.Equal(t, int64(2), got.RecordVersion)
+		})
+	}
+}

@@ -21,6 +21,8 @@ type Instance struct {
 	RecordVersion int64
 	// LiveNodes are the nodes of the instance's open tasks, when the read returns its tasks.
 	LiveNodes []string
+	// BaseDate is the date the instance's relative due dates count from, when the read returns one.
+	BaseDate *time.Time
 }
 
 type StartRequest struct {
@@ -48,7 +50,9 @@ const (
 type EngineError struct {
 	Kind EngineErrorKind
 	Code string
-	Err  error
+	// NodeKeys are the workflow nodes an ASSIGNEE_INELIGIBLE refusal names.
+	NodeKeys []string
+	Err      error
 }
 
 func (e *EngineError) Error() string { return "workflow engine: " + e.Code }

@@ -536,19 +536,19 @@ func (mr *MockStoreMockRecorder) StagesOfInstances(ctx, tenantID, instanceIDs an
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StagesOfInstances", reflect.TypeOf((*MockStore)(nil).StagesOfInstances), ctx, tenantID, instanceIDs)
 }
 
-// StartRefusalCode mocks base method.
-func (m *MockStore) StartRefusalCode(ctx context.Context, tenantID, stageID uuid.UUID) (string, error) {
+// StartRefusal mocks base method.
+func (m *MockStore) StartRefusal(ctx context.Context, tenantID, stageID uuid.UUID) (lifecycle0.StartRefusal, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "StartRefusalCode", ctx, tenantID, stageID)
-	ret0, _ := ret[0].(string)
+	ret := m.ctrl.Call(m, "StartRefusal", ctx, tenantID, stageID)
+	ret0, _ := ret[0].(lifecycle0.StartRefusal)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
-// StartRefusalCode indicates an expected call of StartRefusalCode.
-func (mr *MockStoreMockRecorder) StartRefusalCode(ctx, tenantID, stageID any) *gomock.Call {
+// StartRefusal indicates an expected call of StartRefusal.
+func (mr *MockStoreMockRecorder) StartRefusal(ctx, tenantID, stageID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartRefusalCode", reflect.TypeOf((*MockStore)(nil).StartRefusalCode), ctx, tenantID, stageID)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartRefusal", reflect.TypeOf((*MockStore)(nil).StartRefusal), ctx, tenantID, stageID)
 }
 
 // TendersByIDs mocks base method.

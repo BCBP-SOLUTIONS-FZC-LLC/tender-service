@@ -119,6 +119,19 @@ func TestStageRetryDuplicateStartReadsTheInstance(t *testing.T) {
 	f.run(t)
 }
 
+func TestStageRetryDuplicateStartRecordsTheBaseDateTheInstanceHolds(t *testing.T) {
+	f := newRetryFixture(t)
+	wanted := f.now.Add(72 * time.Hour)
+	held := f.now.Add(24 * time.Hour)
+	f.stage.BaseDate = &wanted
+	inst := uuid.New()
+	f.claims()
+	f.engine.EXPECT().Start(gomock.Any(), gomock.Any(), gomock.Any()).Return(portlc.Instance{}, engineErr(portlc.EngineDuplicate, "DUPLICATE_BUSINESS_KEY"))
+	f.engine.EXPECT().FindByBusinessKey(gomock.Any(), f.stage.TenantID, f.stage.TenderID, f.stage.ID).Return(portlc.Instance{ID: inst, BaseDate: &held}, true, nil)
+	f.store.EXPECT().RecordStartAccepted(gomock.Any(), f.stage.TenantID, f.stage.ID, inst, &held).Return(nil)
+	f.run(t)
+}
+
 func TestStageRetryTransientStartBacksOff(t *testing.T) {
 	f := newRetryFixture(t)
 	f.stage.Attempts = 2
@@ -161,6 +174,22 @@ func TestStageRetryRefusedPersonStartEndsAtOnce(t *testing.T) {
 	f.store.EXPECT().CancelStage(gomock.Any(), f.stage.TenantID, f.stage.ID, "in_progress").Return(nil)
 	f.entries(t, lifecycle.EntryStageCancelled, lifecycle.EntryStartRefused, lifecycle.EntryFailureRecord)
 	f.store.EXPECT().InsertTerminalFailure(gomock.Any(), gomock.Any()).Return(nil)
+	f.out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(nil)
+	f.store.EXPECT().RecordApplied(gomock.Any(), f.stage.TenantID, f.stage.ID, lifecycle.PostureCancelled).Return(nil)
+	f.run(t)
+}
+
+func TestStageRetryRefusedStartKeepsTheOffendingNodes(t *testing.T) {
+	f := newRetryFixture(t)
+	f.claims()
+	refusal := &portlc.EngineError{Kind: portlc.EngineRefused, Code: "ASSIGNEE_INELIGIBLE", NodeKeys: []string{"review", "approve"}}
+	f.engine.EXPECT().Start(gomock.Any(), gomock.Any(), gomock.Any()).Return(portlc.Instance{}, refusal)
+	f.store.EXPECT().CancelStage(gomock.Any(), f.stage.TenantID, f.stage.ID, "in_progress").Return(nil)
+	f.entries(t, lifecycle.EntryStageCancelled, lifecycle.EntryStartRefused, lifecycle.EntryFailureRecord)
+	f.store.EXPECT().InsertTerminalFailure(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, tf portlc.TerminalFailure) error {
+		assert.Equal(t, []string{"review", "approve"}, tf.Inputs["node_keys"])
+		return nil
+	})
 	f.out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(nil)
 	f.store.EXPECT().RecordApplied(gomock.Any(), f.stage.TenantID, f.stage.ID, lifecycle.PostureCancelled).Return(nil)
 	f.run(t)

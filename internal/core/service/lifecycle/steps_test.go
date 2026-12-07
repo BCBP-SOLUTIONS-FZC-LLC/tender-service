@@ -38,3 +38,14 @@ func TestStepFailureAnswersTheEngineAnswers(t *testing.T) {
 		})
 	}
 }
+
+func TestStepFailureOfAnIneligibleAssigneeCarriesTheNodes(t *testing.T) {
+	e, ok := errcode.As(stepFailure(&portlc.EngineError{Kind: portlc.EngineRefused, Code: "ASSIGNEE_INELIGIBLE", NodeKeys: []string{"review", "approve"}}))
+	require.True(t, ok)
+	assert.Equal(t, errcode.AssigneeIneligible, e.Code)
+	assert.Equal(t, []string{"review", "approve"}, e.Extensions["node_keys"])
+
+	e, ok = errcode.As(stepFailure(&portlc.EngineError{Kind: portlc.EngineRefused, Code: "ASSIGNEE_INELIGIBLE"}))
+	require.True(t, ok)
+	assert.NotContains(t, e.Extensions, "node_keys")
+}

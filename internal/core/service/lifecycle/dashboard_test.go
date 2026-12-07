@@ -125,9 +125,9 @@ func TestDashboardServesFreshItemsAndRebuildsStaleOnes(t *testing.T) {
 		b, _ := json.Marshal(DashboardItem{TenderID: tid, BuiltAt: f.now.Add(-age)})
 		f.hash[tid.String()] = b
 	}
-	put(fresh, 60*time.Second)
-	put(old, 121*time.Second)
-	put(secured, 30*time.Second)
+	put(fresh, 40*time.Second)
+	put(old, 61*time.Second)
+	put(secured, 20*time.Second)
 	f.epochs[epochKey(f.id.TenantID, secured)] = []byte(strconv.FormatInt(f.now.Add(-10*time.Second).UnixMilli(), 10))
 
 	f.store.EXPECT().TendersByIDs(gomock.Any(), f.id.TenantID, []uuid.UUID{old, secured}).Return([]lifecycle.Tender{
@@ -139,11 +139,11 @@ func TestDashboardServesFreshItemsAndRebuildsStaleOnes(t *testing.T) {
 	page, err := f.svc.Read(context.Background(), f.id, []uuid.UUID{fresh, old, secured})
 	require.NoError(t, err)
 	require.Len(t, page.Items, 3)
-	assert.Equal(t, f.now.Add(-60*time.Second), page.AsOf, "as_of is the oldest build time served")
+	assert.Equal(t, f.now.Add(-40*time.Second), page.AsOf, "as_of is the oldest build time served")
 	assert.Empty(t, f.locks, "no item is near its expiry")
 }
 
-// Each requested item is counted once: a hit under 90 seconds, a stale when it is served older than that and rebuilt
+// Each requested item is counted once: a hit under 45 seconds, a stale when it is served older than that and rebuilt
 // ahead of expiry, a miss when it is absent, expired or built before its Tender's security epoch.
 func TestDashboardCountsEachItemByResult(t *testing.T) {
 	f := newDashFixture(t, true)
@@ -154,10 +154,10 @@ func TestDashboardCountsEachItemByResult(t *testing.T) {
 		b, _ := json.Marshal(DashboardItem{TenderID: tid, BuiltAt: f.now.Add(-age)})
 		f.hash[tid.String()] = b
 	}
-	put(fresh, 60*time.Second)
-	put(ageing, 100*time.Second)
-	put(old, 121*time.Second)
-	put(secured, 30*time.Second)
+	put(fresh, 40*time.Second)
+	put(ageing, 50*time.Second)
+	put(old, 61*time.Second)
+	put(secured, 20*time.Second)
 	f.epochs[epochKey(f.id.TenantID, secured)] = []byte(strconv.FormatInt(f.now.Add(-10*time.Second).UnixMilli(), 10))
 	f.store.EXPECT().TendersByIDs(gomock.Any(), f.id.TenantID, gomock.Any()).Return([]lifecycle.Tender{}, nil).AnyTimes()
 	f.engine.EXPECT().MyOpenSteps(gomock.Any(), f.id).Return([]portlc.Step{}, true, nil).AnyTimes()
@@ -231,7 +231,7 @@ func TestDashboardRebuildsEveryItemWhenTheEpochReadFails(t *testing.T) {
 func TestDashboardRefreshesAheadOfExpiry(t *testing.T) {
 	f := newDashFixture(t, true)
 	ageing := uuid.New()
-	b, _ := json.Marshal(DashboardItem{TenderID: ageing, Title: "old", BuiltAt: f.now.Add(-100 * time.Second)})
+	b, _ := json.Marshal(DashboardItem{TenderID: ageing, Title: "old", BuiltAt: f.now.Add(-50 * time.Second)})
 	f.hash[ageing.String()] = b
 	f.store.EXPECT().TendersByIDs(gomock.Any(), f.id.TenantID, []uuid.UUID{ageing}).
 		Return([]lifecycle.Tender{{ID: ageing, Title: "new", State: lifecycle.StateActive}}, nil).Times(1)
@@ -239,7 +239,7 @@ func TestDashboardRefreshesAheadOfExpiry(t *testing.T) {
 
 	page, err := f.svc.Read(context.Background(), f.id, []uuid.UUID{ageing})
 	require.NoError(t, err)
-	assert.Equal(t, "old", page.Items[0].Title, "an item older than 90 seconds is served")
+	assert.Equal(t, "old", page.Items[0].Title, "an item older than 45 seconds is served")
 	var rebuilt DashboardItem
 	require.NoError(t, json.Unmarshal(f.hash[ageing.String()], &rebuilt))
 	assert.Equal(t, "new", rebuilt.Title, "and rebuilt for the next read")
@@ -247,7 +247,7 @@ func TestDashboardRefreshesAheadOfExpiry(t *testing.T) {
 
 	_, err = f.svc.Read(context.Background(), f.id, []uuid.UUID{ageing})
 	require.NoError(t, err)
-	b, _ = json.Marshal(DashboardItem{TenderID: ageing, BuiltAt: f.now.Add(-100 * time.Second)})
+	b, _ = json.Marshal(DashboardItem{TenderID: ageing, BuiltAt: f.now.Add(-50 * time.Second)})
 	f.hash[ageing.String()] = b
 	_, err = f.svc.Read(context.Background(), f.id, []uuid.UUID{ageing})
 	require.NoError(t, err)

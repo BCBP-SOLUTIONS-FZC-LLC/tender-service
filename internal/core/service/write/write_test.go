@@ -265,6 +265,23 @@ func TestIdempotencyOutcomes(t *testing.T) {
 	assert.Equal(t, []string{"new", "replay", "reused", "in_flight"}, m.seen, "no key and a failed write count nothing")
 }
 
+func TestReplayCountsOnlyTheAnswersItGives(t *testing.T) {
+	tenant, ctx := uuid.New(), context.Background()
+	key := &Key{Value: "k", Fingerprint: "fp"}
+	done := idempotency.Result{Status: 200, ID: uuid.New()}
+	r, keys := runner(t)
+	m := &outcomes{}
+	r.WithMetrics(m)
+	keys.EXPECT().Lookup(gomock.Any(), tenant, "k").Return(&idempotency.Record{Fingerprint: "other", Result: &done}, nil)
+	_, _, _ = r.Replay(ctx, tenant, key)
+	keys.EXPECT().Lookup(gomock.Any(), tenant, "k").Return(&idempotency.Record{Fingerprint: "fp"}, nil)
+	_, _, _ = r.Replay(ctx, tenant, key)
+	keys.EXPECT().Lookup(gomock.Any(), tenant, "k").Return(nil, nil)
+	_, _, _ = r.Replay(ctx, tenant, key)
+	_, _, _ = r.Replay(ctx, tenant, nil)
+	assert.Equal(t, []string{"reused"}, m.seen, "a refused reuse is counted; an unfinished, a missing and no key are not")
+}
+
 func TestRemoteNamesThePendingRowOfANewKey(t *testing.T) {
 	tenant, row := uuid.New(), uuid.New()
 	key := &Key{Value: "k", Fingerprint: "fp"}

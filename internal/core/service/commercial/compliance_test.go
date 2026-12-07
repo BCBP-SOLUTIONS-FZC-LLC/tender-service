@@ -766,3 +766,74 @@ func TestComplianceRestoreTwiceAtOnce_OneWinsAndOneConflicts(t *testing.T) {
 	require.Len(t, failures, 1, "one restore wins, the other is refused")
 	assertCode(t, failures[0], errcode.ComplianceItemStateInvalid)
 }
+
+func TestComplianceConflictsCarryTheCurrentVersion(t *testing.T) {
+	locks := func(r *complianceRig, version int64) {
+		r.tenders.EXPECT().Lock(gomock.Any(), r.id.TenantID, r.tender).Return(lifecycle.Tender{ID: r.tender, State: lifecycle.StateActive}, nil)
+		r.store.EXPECT().GetForUpdate(gomock.Any(), r.id.TenantID, r.tender, r.item).Return(commercial.Item{ID: r.item, RecordVersion: version}, nil)
+	}
+	cases := []struct {
+		name  string
+		setup func(r *complianceRig)
+		want  int64
+	}{
+		{"a stale version at the pre-read", func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(commercial.Item{RecordVersion: 4})
+		}, 4},
+		{"the version moved after the pre-read", func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(commercial.Item{RecordVersion: 1})
+			locks(r, 6)
+		}, 6},
+		{"the update matches no row after the lock", func(r *complianceRig) {
+			r.loads(lifecycle.StateActive)
+			r.holds(commercial.Item{RecordVersion: 1})
+			locks(r, 1)
+			r.store.EXPECT().Withdraw(gomock.Any(), r.id.TenantID, r.tender, r.item, int64(1), r.id.UserID, gomock.Any()).Return(commercial.ErrNotFound)
+		}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newComplianceRig(t)
+			tc.setup(r)
+
+			_, err := r.svc.Withdraw(context.Background(), r.id, r.tender, r.item, 1)
+
+			assertCode(t, err, errcode.OptimisticLockConflict)
+			e, _ := errcode.As(err)
+			assert.Equal(t, tc.want, e.Extensions["current_record_version"])
+		})
+	}
+
+	t.Run("an update with a stale version", func(t *testing.T) {
+		r := newComplianceRig(t)
+		r.loads(lifecycle.StateActive)
+		r.holds(commercial.Item{RecordVersion: 9})
+		text := "new"
+
+		_, err := r.svc.Update(context.Background(), r.id, r.tender, r.item, 1, commercial.ItemPatch{Requirement: &text})
+
+		assertCode(t, err, errcode.OptimisticLockConflict)
+		e, _ := errcode.As(err)
+		assert.Equal(t, int64(9), e.Extensions["current_record_version"])
+	})
+}
+
+func TestComplianceCreateAnswersWithTheTextItStoredAndDecryptsNothing(t *testing.T) {
+	r := newComplianceRig(t)
+	r.loads(lifecycle.StateActive)
+	r.store.EXPECT().References(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(portcomm.References{Package: true, Section: true, Clarification: true}, nil)
+	r.crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("ct", nil)
+	r.tenders.EXPECT().Lock(gomock.Any(), r.id.TenantID, r.tender).Return(lifecycle.Tender{ID: r.tender, State: lifecycle.StateActive}, nil)
+	r.store.EXPECT().Insert(gomock.Any(), gomock.Any()).Return(nil)
+	r.store.EXPECT().Get(gomock.Any(), r.id.TenantID, r.tender, r.item).Return(commercial.Item{ID: r.item, Protected: "ct", RecordVersion: 1}, nil)
+
+	got, replayed, err := r.svc.Create(context.Background(), r.id, nil, r.tender,
+		NewItem{Statement: commercial.StatementComplies, Text: commercial.Text{Requirement: "ISO 9001"}})
+
+	require.NoError(t, err)
+	assert.False(t, replayed)
+	assert.Equal(t, "ISO 9001", got.Text.Requirement, "the answer carries the text the request sent")
+}

@@ -546,9 +546,11 @@ func TestAssignWorkflowRoute_EngineRefusesTheStart_AnswersTheMappedRefusalAndEnd
 	cases := []struct {
 		name       string
 		engineCode string
+		nodeKeys   []string
 		status     int
 		code       string
 	}{
+		{name: "assignees the engine finds ineligible", engineCode: "ASSIGNEE_INELIGIBLE", nodeKeys: []string{"review", "approve"}, status: http.StatusUnprocessableEntity, code: "ASSIGNEE_INELIGIBLE"},
 		{name: "an override map the engine rejects", engineCode: "OVERRIDE_MAP_INVALID", status: http.StatusUnprocessableEntity, code: "OVERRIDE_MAP_INVALID"},
 		{name: "a version the engine cannot find", engineCode: "VERSION_NOT_FOUND", status: http.StatusNotFound, code: "WORKFLOW_NOT_FOUND"},
 		{name: "a version the engine finds invalid", engineCode: "VERSION_INVALID", status: http.StatusUnprocessableEntity, code: "WORKFLOW_BINDING_INVALID"},
@@ -559,22 +561,31 @@ func TestAssignWorkflowRoute_EngineRefusesTheStart_AnswersTheMappedRefusalAndEnd
 			e := newLCHTTP(t)
 			id := e.accepted(t, "Culvert")
 			e.classified(t, id)
-			refused := error(&portlc.EngineError{Kind: portlc.EngineRefused, Code: tc.engineCode})
+			refused := error(&portlc.EngineError{Kind: portlc.EngineRefused, Code: tc.engineCode, NodeKeys: tc.nodeKeys})
 			e.engine.every = &refused
 			key := uuid.NewString()
 			send := func() *apiResponse {
 				return e.api.do(e.admin, http.MethodPost, lifecycleAssignPath(id), map[string]any{"workflow_id": e.workflow}, "Idempotency-Key", key)
 			}
+			wantNodes := func(r *apiResponse) {
+				if tc.nodeKeys == nil {
+					assert.NotContains(t, r.JSON(t), "node_keys")
+					return
+				}
+				assert.Equal(t, []any{"review", "approve"}, r.JSON(t)["node_keys"])
+			}
 
 			first := send()
 			first.refused(t, tc.status, tc.code)
 			assert.Equal(t, tc.engineCode, first.JSON(t)["engine_code"])
+			wantNodes(first)
 			assert.Equal(t, []string{"cancelled"}, lifecycleAssignStages(t, id))
 			assert.Equal(t, http.StatusUnprocessableEntity, lifecycleAssignKey(t, e.admin.TenantID, key), "the key stores the refusal as 422, whatever the mapped status")
 
 			replay := send()
 			replay.refused(t, tc.status, tc.code)
 			assert.Equal(t, tc.engineCode, replay.JSON(t)["engine_code"])
+			wantNodes(replay)
 			assert.Len(t, lifecycleAssignStages(t, id), 1, "a replay starts nothing")
 		})
 	}

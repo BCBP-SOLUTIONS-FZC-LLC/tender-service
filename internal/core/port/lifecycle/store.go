@@ -16,6 +16,12 @@ type Client struct {
 	Archived bool
 }
 
+// StartRefusal is the engine's refusal of a person's start: its code and, for ASSIGNEE_INELIGIBLE, the nodes it named.
+type StartRefusal struct {
+	Code     string
+	NodeKeys []string
+}
+
 type ListFilter struct {
 	TenantID         uuid.UUID
 	States           []lifecycle.State
@@ -58,7 +64,7 @@ type Store interface {
 	LockStage(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (lifecycle.Stage, error)
 	InsertStage(ctx context.Context, n lifecycle.NewStage) (lifecycle.Stage, error)
 	LiveStageLevelRows(ctx context.Context, tenantID, tenderID uuid.UUID, stageType string) (int, error)
-	StartRefusalCode(ctx context.Context, tenantID, stageID uuid.UUID) (string, error)
+	StartRefusal(ctx context.Context, tenantID, stageID uuid.UUID) (StartRefusal, error)
 	StageMoveAllowed(ctx context.Context, stageType, from, to string) (bool, error)
 	ShareDepartment(ctx context.Context, tenantID, tenderID, departmentID uuid.UUID) (lifecycle.Tender, bool, error)
 	UnshareDepartment(ctx context.Context, tenantID, tenderID, departmentID uuid.UUID) (lifecycle.Tender, bool, error)

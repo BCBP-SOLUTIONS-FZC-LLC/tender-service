@@ -9277,7 +9277,8 @@ components:
           items:
             $ref: '#/components/schemas/ApprovalLimit'
           description: A list of limits. Each names a Decision kind, a minimum contract value or risk
-            score and one approver, by tenant role or by department and role level.
+            score and one approver, by tenant role or by department and role level. Empty for a caller who
+            is neither a Tenant Admin nor a Tender Admin.
         contract_positions:
           type: array
           items:

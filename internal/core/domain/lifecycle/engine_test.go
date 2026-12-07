@@ -32,6 +32,8 @@ func TestNextEngineAction(t *testing.T) {
 		{name: "wanted cancelled (step 12)", stage: EngineStage{InstanceID: &inst, Wanted: PostureCancelled}, status: InstanceRunning, want: ActionCancel},
 		{name: "postures agree, base date moved (step 19)", stage: EngineStage{InstanceID: &inst, Wanted: PostureRunning, Applied: &running, BaseDate: &other, BaseDateApplied: &day}, status: InstanceRunning, want: ActionMoveBaseDate},
 		{name: "first base date (step 19)", stage: EngineStage{InstanceID: &inst, Wanted: PostureRunning, Applied: &running, BaseDate: &day}, status: InstanceRunning, want: ActionMoveBaseDate},
+		{name: "wanted paused, already paused, base date moved (step 19)", stage: EngineStage{InstanceID: &inst, Wanted: PosturePaused, Applied: &paused, BaseDate: &other, BaseDateApplied: &day}, status: InstancePaused, want: ActionMoveBaseDate},
+		{name: "wanted paused, already paused, base date unchanged (step 10)", stage: EngineStage{InstanceID: &inst, Wanted: PosturePaused, Applied: &paused, BaseDate: &day, BaseDateApplied: &day}, status: InstancePaused, want: ActionApplyPaused},
 		{name: "nothing to do", stage: EngineStage{InstanceID: &inst, Wanted: PostureRunning, Applied: &running, BaseDate: &day, BaseDateApplied: &day}, status: InstanceRunning, want: ActionNone},
 	}
 	for _, tt := range tests {

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/problem"
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
@@ -36,11 +38,12 @@ type instanceJSON struct {
 	Status          string     `json:"status"`
 	RecordVersion   int64      `json:"record_version"`
 	CurrentNodeKeys []string   `json:"current_node_keys"`
+	BaseDate        *time.Time `json:"base_date"`
 	Tasks           []taskJSON `json:"tasks"`
 }
 
 func (j instanceJSON) instance() portlc.Instance {
-	inst := portlc.Instance{ID: j.ID, SubjectID: j.SubjectID, BusinessKey: j.BusinessKey, Status: lifecycle.InstanceStatus(j.Status), RecordVersion: j.RecordVersion}
+	inst := portlc.Instance{ID: j.ID, SubjectID: j.SubjectID, BusinessKey: j.BusinessKey, Status: lifecycle.InstanceStatus(j.Status), RecordVersion: j.RecordVersion, BaseDate: j.BaseDate}
 	for _, t := range j.Tasks {
 		if t.open() {
 			inst.LiveNodes = append(inst.LiveNodes, t.NodeKey)
@@ -57,6 +60,7 @@ func (j instanceJSON) listed() portlc.Instance {
 }
 
 // Start sends the start as the person who started the Stage, the same caller on every retry (§7.1.0 Peer identity item 2).
+// Its idempotency key names the Stage and the base date sent, so a changed date is a new request to the engine.
 func (e *Execution) Start(ctx context.Context, tenantID uuid.UUID, req portlc.StartRequest) (portlc.Instance, error) {
 	ctx = identity.With(ctx, identity.Identity{TenantID: tenantID, UserID: req.StartedBy})
 	body := map[string]any{
@@ -66,13 +70,15 @@ func (e *Execution) Start(ctx context.Context, tenantID uuid.UUID, req portlc.St
 	if len(req.OverrideMap) > 0 && string(req.OverrideMap) != "{}" {
 		body["override_map"] = req.OverrideMap
 	}
+	startKey := "stage-start-" + req.StageID.String()
 	if req.BaseDate != nil {
 		body["base_date"] = engineTime(*req.BaseDate)
+		startKey += "-" + engineTime(*req.BaseDate)
 	}
 	var out instanceJSON
 	err := e.peer.Do(ctx, peer.Call{
 		Method: http.MethodPost, Path: "/api/v1/instances", Tenant: tenantID, Caller: peer.Person, Body: body,
-		Header: key("stage-start-" + req.StageID.String()), Timeout: e.writes, Response: &out,
+		Header: key(startKey), Timeout: e.writes, Response: &out, KeepErrorBody: true,
 	})
 	if err != nil {
 		return portlc.Instance{}, e.classify(err)
@@ -234,10 +240,14 @@ func (e *Execution) OverrideAssignee(ctx context.Context, caller identity.Identi
 	var out struct {
 		PreviousUserID *uuid.UUID `json:"previous_user_id"`
 	}
+	body := map[string]any{"new_user_id": newUser, "record_version": task.RecordVersion}
+	if reason != "" {
+		body["reason"] = reason
+	}
 	err := e.peer.Do(identity.With(ctx, caller), peer.Call{
 		Method: http.MethodPost, Path: "/api/v1/instances/" + task.InstanceID.String() + "/nodes/" + url.PathEscape(task.NodeKey) + "/override",
-		Tenant: caller.TenantID, Caller: peer.Person, Header: key(k), Timeout: e.writes, Retries: 1, Response: &out,
-		Body: map[string]any{"new_user_id": newUser, "reason": reason, "record_version": task.RecordVersion},
+		Tenant: caller.TenantID, Caller: peer.PersonWithDepartments, Header: key(k), Timeout: e.writes, Retries: 1, Response: &out, KeepErrorBody: true,
+		Body: body,
 	})
 	return out.PreviousUserID, e.classifyStep(err)
 }
@@ -248,7 +258,8 @@ func (e *Execution) act(ctx context.Context, caller identity.Identity, path stri
 
 func (e *Execution) send(ctx context.Context, caller identity.Identity, path string, body map[string]any, k string, classify func(error) error) error {
 	err := e.peer.Do(identity.With(ctx, caller), peer.Call{
-		Method: http.MethodPost, Path: path, Tenant: caller.TenantID, Caller: peer.Person, Body: body, Header: key(k), Timeout: e.writes,
+		Method: http.MethodPost, Path: path, Tenant: caller.TenantID, Caller: peer.PersonWithDepartments, Body: body, Header: key(k), Timeout: e.writes,
+		KeepErrorBody: true,
 	})
 	return classify(err)
 }
@@ -272,7 +283,7 @@ func (e *Execution) MyOpenSteps(ctx context.Context, caller identity.Identity) (
 				Items []taskJSON `json:"items"`
 			}
 			errs[i] = e.classify(e.peer.Do(ctx, peer.Call{
-				Method: http.MethodGet, Path: "/api/v1/tasks?" + q.Encode(), Tenant: caller.TenantID, Caller: peer.Person,
+				Method: http.MethodGet, Path: "/api/v1/tasks?" + q.Encode(), Tenant: caller.TenantID, Caller: peer.PersonWithDepartments,
 				Timeout: e.dashboard, Response: &page,
 			}))
 			pages[i] = page.Items
@@ -392,7 +403,7 @@ func (e *Execution) holders(ctx context.Context, tenantID, taskID uuid.UUID) ([]
 
 func (e *Execution) get(ctx context.Context, tenantID uuid.UUID, path string, out any) error {
 	err := e.peer.Do(ctx, peer.Call{
-		Method: http.MethodGet, Path: path, Tenant: tenantID, Caller: peer.Person, Timeout: e.read, Retries: 1, Response: out,
+		Method: http.MethodGet, Path: path, Tenant: tenantID, Caller: peer.PersonWithDepartments, Timeout: e.read, Retries: 1, Response: out,
 	})
 	return e.classify(err)
 }
@@ -492,5 +503,26 @@ func (e *Execution) classify(err error) error {
 	case !engineCodes[se.Code]:
 		return &portlc.EngineError{Kind: portlc.EngineUnmapped, Code: se.Code, Err: e.peer.Unmapped(se)}
 	}
-	return &portlc.EngineError{Kind: kind, Code: se.Code, Err: err}
+	return &portlc.EngineError{Kind: kind, Code: se.Code, NodeKeys: nodeKeys(se), Err: err}
+}
+
+// maxNodeKeys is the longest node_keys list the Tender Service's problem carries.
+const maxNodeKeys = 200
+
+// nodeKeys reads the nodes an ASSIGNEE_INELIGIBLE refusal names from the validationErrors of the engine's problem.
+func nodeKeys(se *peer.StatusError) []string {
+	if se.Code != "ASSIGNEE_INELIGIBLE" || len(se.Body) == 0 {
+		return nil
+	}
+	p, err := problem.Decode(bytes.NewReader(se.Body))
+	if err != nil {
+		return nil
+	}
+	var keys []string
+	for _, f := range p.ValidationErrors {
+		if f.Field != "" && len(keys) < maxNodeKeys {
+			keys = append(keys, f.Field)
+		}
+	}
+	return keys
 }

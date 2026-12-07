@@ -113,9 +113,9 @@ func TestStageStoreScopesLocksToTheirTender(t *testing.T) {
 	_, err = store.Stage(ctx, tenant, tender, uuid.New())
 	assert.ErrorIs(t, err, lifecycle.ErrNotFound)
 
-	code, err := store.StartRefusalCode(ctx, tenant, stage)
+	refusal, err := store.StartRefusal(ctx, tenant, stage)
 	require.NoError(t, err)
-	assert.Empty(t, code, "a Stage whose start was never refused has no refusal code")
+	assert.Empty(t, refusal.Code, "a Stage whose start was never refused has no refusal code")
 	empty, err := store.StagesOfInstances(ctx, tenant, nil)
 	require.NoError(t, err)
 	assert.Empty(t, empty)
