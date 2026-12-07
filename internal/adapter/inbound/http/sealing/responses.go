@@ -3,6 +3,7 @@ package sealing
 import (
 	"net/http"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -131,6 +132,9 @@ func (b responseBody) validate(withKind bool) error {
 		patternField("contract_value", b.ContractValue, moneyPattern), patternField("currency", b.Currency, currencyPattern)}
 	if withKind && (b.Kind == nil || !responseKind(*b.Kind)) {
 		bad = append(bad, &errcode.FieldError{Field: "kind", Message: "is not a response kind"})
+	}
+	if b.AwardKind != nil && !slices.Contains(sealing.AwardKinds, *b.AwardKind) {
+		bad = append(bad, &errcode.FieldError{Field: "award_kind", Message: "is not an award kind"})
 	}
 	if b.ReceivedAt == nil {
 		bad = append(bad, &errcode.FieldError{Field: "received_at", Message: "is required"})
