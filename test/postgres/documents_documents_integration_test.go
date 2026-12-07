@@ -1419,7 +1419,7 @@ func TestDocumentRoutesContentOfAnEncryptedVersion(t *testing.T) {
 		setup func(t *testing.T, e *docsHTTP, content []byte) documents.Version
 		check func(t *testing.T, objects *documentsReadObjects, v documents.Version)
 	}{
-		{name: "duplicate of another version", setup: func(t *testing.T, e *docsHTTP, content []byte) documents.Version {
+		{name: "duplicate with an object of its own", setup: func(t *testing.T, e *docsHTTP, content []byte) documents.Version {
 			original := e.record(t, e.tender, "plan.pdf", content)
 			dup := e.record(t, e.tender, "copy.pdf", content)
 			require.NotNil(t, dup.DuplicateOfID)
@@ -1429,7 +1429,7 @@ func TestDocumentRoutesContentOfAnEncryptedVersion(t *testing.T) {
 			require.NoError(t, err)
 			e.objects.put(key, sealed)
 			_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET object_key = $2, object_version_id = 'ov1',
-				wrapped_data_key = $3, data_key_version = 1, encrypted_at = now() WHERE id = $1`, dup.ID, key, e.dataKey.wrap(original.ID, e.dataKey.key))
+				wrapped_data_key = $3, data_key_version = 1, encrypted_at = now() WHERE id = $1`, dup.ID, key, e.dataKey.wrap(dup.ID, e.dataKey.key))
 			require.NoError(t, err)
 			return dup
 		}, check: func(t *testing.T, objects *documentsReadObjects, v documents.Version) {
