@@ -1,6 +1,7 @@
 package authoring
 
 import (
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -190,10 +191,11 @@ func (h *registerHandlers) items(c *gin.Context) {
 		f.State = &st
 	}
 	if raw, given := c.GetQuery("round"); given {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 {
-			bad = append(bad, &errcode.FieldError{Field: "round", Message: "is not a positive integer"})
+		n64, err := strconv.ParseInt(raw, 10, 32)
+		if err != nil || n64 < 1 {
+			bad = append(bad, &errcode.FieldError{Field: "round", Message: "is not a positive integer up to 2147483647"})
 		}
+		n := int(n64)
 		f.Round = &n
 	}
 	if b := queryBool(c, "open_only", &bad); b != nil {
@@ -261,8 +263,8 @@ func (h *registerHandlers) create(c *gin.Context) {
 		}
 	}
 	var roundBad *errcode.FieldError
-	if req.Round != nil && *req.Round < 1 {
-		roundBad = &errcode.FieldError{Field: "round", Message: "is not a positive integer"}
+	if req.Round != nil && (*req.Round < 1 || *req.Round > math.MaxInt32) {
+		roundBad = &errcode.FieldError{Field: "round", Message: "is not a positive integer up to 2147483647"}
 	}
 	if err := web.Fields(required("kind", req.Kind != nil), kindBad, web.Required("question", req.Question, maxQuestion),
 		web.Optional("reference", req.Reference, maxRef), roundBad); err != nil {

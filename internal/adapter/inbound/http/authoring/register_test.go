@@ -72,6 +72,7 @@ func TestRegisterRequestValidation(t *testing.T) {
 		{"an item names its kind", h.create, http.MethodPost, "/", `{"question":"Q?"}`},
 		{"an item kind is company or counterparty", h.create, http.MethodPost, "/", `{"kind":"vendor","question":"Q?"}`},
 		{"an item names its question", h.create, http.MethodPost, "/", `{"kind":"company_question"}`},
+		{"a round is at most 2147483647", h.create, http.MethodPost, "/", `{"kind":"company_question","question":"Q?","round":4294967298}`},
 		{"a round is positive", h.create, http.MethodPost, "/", `{"kind":"company_question","question":"Q?","round":0}`},
 		{"a patch names the record version", h.patch, http.MethodPatch, "/", `{"question":"Q?"}`},
 		{"an impact is one of four", h.patch, http.MethodPatch, "/", `{"record_version":1,"impact":"cost"}`},
@@ -81,6 +82,8 @@ func TestRegisterRequestValidation(t *testing.T) {
 		{"a follow-up names its department", h.followUp, http.MethodPost, "/", `{"question":"Q?","record_version":1}`},
 		{"an acceptance names the record version", h.accept, http.MethodPost, "/", `{"note":"ok"}`},
 		{"an item list round is positive", h.items, http.MethodGet, "/?round=0", ""},
+		{"an item list round is at most 2147483647", h.items, http.MethodGet, "/?round=2147483648", ""},
+		{"an item list round does not wrap to a smaller one", h.items, http.MethodGet, "/?round=4294967298", ""},
 		{"an item list flag is a boolean", h.items, http.MethodGet, "/?from_counterparty=maybe", ""},
 	}
 	for _, c := range cases {
