@@ -390,7 +390,7 @@ func newLifecycleCancelEnv(t *testing.T, pool *pgcommon.Pool) *lifecycleCancelEn
 	ctrl := gomock.NewController(t)
 	store := &lifecycleStageStore{Store: pglc.NewStore(pool)}
 	crypto := &lifecycleCrypto{}
-	standing := svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), mocks.NewMockGrants(ctrl), store)
+	standing := svclc.NewAccess(systemDepartments(ctrl), mocks.NewMockGrants(ctrl), store)
 	writes := write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore())
 	svc := svclc.NewTenders(standing, store, pgevidence.NewLog(), postgres.NewOutbox(), writes, crypto)
 	e := &lifecycleCancelEnv{svc: svc, store: store, crypto: crypto, admin: tenderAdmin(),
