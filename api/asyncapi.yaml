@@ -1695,7 +1695,6 @@ components:
       x-queues:
       - tender-reporting-q
       - tender-audit-q
-      - tender-notification-q
     TenderSubmissionIssued:
       name: TenderSubmissionIssued
       title: Tender submission issued

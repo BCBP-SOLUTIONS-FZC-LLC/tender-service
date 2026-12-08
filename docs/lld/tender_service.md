@@ -7,7 +7,7 @@
 | Document Type | Low-Level Design (LLD) |
 | Service | Tender Service (`tender-service`) |
 | Subsystem | Tender |
-| Version | 0.17 |
+| Version | 0.18 |
 | Date | 2026-12-07 |
 | Status | First draft for review |
 | Owner | Tender team |
@@ -401,9 +401,9 @@ The service is built in the phases of Tender HLD §19.9. Business's acceptance o
 
 | Phase | What this service delivers | Sections |
 | :--- | :--- | :--- |
-| 1, pilot core | Tenders created by hand and their lifecycle, Stages and workflows, restriction, grants and department sharing, documents and Key Tender Information, authoring with Assistance and Automation runs, reviews, gaps and the Clarification Register, decisions with approval limits, artifacts, sealing, Submission records and counterparty responses except the revised offer, the compliance matrix, the Risk Profile, tenant settings and contract positions, the evidence log and its integrity jobs, the dashboard batch read, the Tender-exists read and the republish route | §5.2.1 except §5.2.1.5, §5.2.1.12.2 to §5.2.1.12.4, §5.2.1.12.6, §5.2.1.13 and §5.2.1.14; §5.2.2.1, §5.2.2.2; §5.2.3 except §5.2.3.2.10; §5.2.4.1 to §5.2.4.5; §5.2.6.4, §5.2.6.7 |
+| 1, pilot core | Tenders created by hand and their lifecycle, Stages and workflows, restriction, grants and department sharing, documents and Key Tender Information, authoring with Assistance and Automation runs, reviews, gaps and the Clarification Register, decisions with approval limits, artifacts, sealing, Submission records and counterparty responses except the revised offer, the compliance matrix, the Risk Profile, tenant settings and contract positions, the evidence log and its integrity jobs, the dashboard batch read, the Tender-exists read, the notification-context read and the republish route | §5.2.1 except §5.2.1.5, §5.2.1.12.3, §5.2.1.12.4, §5.2.1.12.6, §5.2.1.13 and §5.2.1.14; §5.2.2.1, §5.2.2.2; §5.2.3 except §5.2.3.2.10; §5.2.4.1 to §5.2.4.5; §5.2.6.4, §5.2.6.7 |
 | 2, general availability | Revised offers (the `revised_offer` decision and the revised Submission record), packages and the post-bid register, invitations, securities, pricing hand-offs, joint-venture partners, outcome records, Client Packaging, the copies of company records with their consumer, library promotion, tenant-level documents, the reporting export, privacy requests and tenant departure with its export | §5.2.1.12.4, §5.2.1.12.6, §5.2.1.13, §5.2.1.14; §5.2.2.3; §5.2.3.2.10; §5.2.4.6; §5.2.5; §5.2.6.1 to §5.2.6.3, §5.2.6.5, §5.2.6.6; §6.3.3; §16.19, §16.20 |
-| 3, waiting on another team | Mail handovers with client matching (TND-Q54) and the notification-context read (TND-Q58) | §5.2.1.5, §5.2.1.12.2, §5.2.1.12.3, §16.13, §16.14 |
+| 3, waiting on another team | Mail handovers with client matching (TND-Q54) | §5.2.1.5, §5.2.1.12.3, §16.14 |
 
 Phase 2 adds 14 of the 47 tables: `package`, `post_bid_item`, `invitation`, `security_record`, `pricing_handoff`, `tender_outcome`, `submission_package`, `client_copy`, `vendor_copy`, `library_item_copy`, `company_copy_state`, `privacy_request`, `tenant_departure` and `key_destruction`. Phase 3 adds `handover`. Phase 1 holds the other 32, `generation_citation` among them. The separate Deployments for packaging, integrity verification and departure (Tender HLD §19.5) arrive in phase 2. A route of a later phase is absent from the build of an earlier phase, and the gateway route table of §5.1.2 lists only the routes of the phases deployed.
 
@@ -5311,10 +5311,10 @@ Open item B4: IAM confirms the chart admissions of the internal callers. Open it
 | :--- | :--- |
 | Route | `GET /api/v1/internal/tenants/:tenant_id/tenders/:tender_id/notification-context` |
 | Purpose | Gives the Notification Service what it needs to enrich a message about a Tender, applying the restricted-Tender check. |
-| Who may call it | Mesh only. The caller is on the route's allow-list and sends `x-user-id: iam-system`, `x-tenant-roles: iam-system` and `x-tenant-id` equal to the path tenant. A caller outside the allow-list answers `403 CALLER_NOT_ADMITTED`, a request without `iam-system` in `x-tenant-roles` answers `403 ROLE_INSUFFICIENT`, and a path tenant that differs from `x-tenant-id` answers `403 TENANT_PATH_MISMATCH` (§12.9). The Notification Service is on the allow-list. |
-| Request | Query: `user_id` (the person to be notified). |
-| Response | 200 `NotificationContext`. On a restricted Tender the title and client name are withheld unless the person holds a grant at view level. `details_withheld` says so. |
-| Errors | `CALLER_NOT_ADMITTED` 403, `ROLE_INSUFFICIENT` 403, `TENANT_PATH_MISMATCH` 403, `TENDER_NOT_FOUND` 404, `TENDER_ACL_UNAVAILABLE` 503 |
+| Who may call it | Mesh only. The caller is on the route's allow-list and sends `x-user-id: notification-system`, `x-tenant-roles: notification-system` and `x-tenant-id` equal to the path tenant. A request whose `x-user-id` is not `notification-system`, `iam-system` included, answers `401 IDENTITY_MISSING`, a caller outside the allow-list answers `403 CALLER_NOT_ADMITTED`, a request without `notification-system` in `x-tenant-roles` answers `403 ROLE_INSUFFICIENT`, and a path tenant that differs from `x-tenant-id` answers `403 TENANT_PATH_MISMATCH` (§12.9). The Notification router and dispatcher are on the allow-list. |
+| Request | Query: `user_id` (the person to be notified), optional. A `user_id` that is not a UUID answers `400 VALIDATION_FAILED`. |
+| Response | 200 `NotificationContext`. On a restricted Tender the title and client name are withheld unless a `user_id` is given and that person holds a grant at view level; without `user_id` they are always withheld. `details_withheld` says so, and the withheld fields are null. `deep_link_path` is the front-end path `/tenders/{id}`, without the tenant segment. |
+| Errors | `VALIDATION_FAILED` 400, `IDENTITY_MISSING` 401, `CALLER_NOT_ADMITTED` 403, `ROLE_INSUFFICIENT` 403, `TENANT_PATH_MISMATCH` 403, `TENDER_NOT_FOUND` 404 (an unknown or purged Tender, or a Tender id that is not a UUID), `TENDER_ACL_UNAVAILABLE` 503 |
 | Idempotency and concurrency | Read. No key. |
 | Fresh authentication | No. |
 | Evidence and events | None. |
@@ -5343,7 +5343,7 @@ Open item B4: IAM confirms the chart admissions of the internal callers. Open it
 | :--- | :--- |
 | Route | `POST /api/v1/internal/tenants/:tenant_id/tenant-exports/:export_id/link` |
 | Purpose | Gives the Notification Service the download link of a ready tenant export, to send to the Tenant Owner. Each call mints a new 256-bit token, stores only its SHA-256 on the departure record and invalidates the previous token. |
-| Who may call it | Mesh only. The caller is on the route's allow-list and sends `x-user-id: iam-system`, `x-tenant-roles: iam-system` and `x-tenant-id` equal to the path tenant. A caller outside the allow-list answers `403 CALLER_NOT_ADMITTED`, a request without `iam-system` in `x-tenant-roles` answers `403 ROLE_INSUFFICIENT`, and a path tenant that differs from `x-tenant-id` answers `403 TENANT_PATH_MISMATCH` (§12.9). Only the Notification Service is on the allow-list. |
+| Who may call it | Mesh only. The caller is on the route's allow-list and sends `x-user-id: notification-system`, `x-tenant-roles: notification-system` and `x-tenant-id` equal to the path tenant. A request whose `x-user-id` is not `notification-system` answers `401 IDENTITY_MISSING`, a caller outside the allow-list answers `403 CALLER_NOT_ADMITTED`, a request without `notification-system` in `x-tenant-roles` answers `403 ROLE_INSUFFICIENT`, and a path tenant that differs from `x-tenant-id` answers `403 TENANT_PATH_MISMATCH` (§12.9). Only the Notification dispatcher is on the allow-list. |
 | Request | None. |
 | Response | 200 `TenantExportLink`: `export_id`, `link` (the front-end URL with the token in its fragment), `expires_at`, `recipient` (the Tenant Owner's contact address recorded at the opening of the window). |
 | Errors | `CALLER_NOT_ADMITTED` 403, `ROLE_INSUFFICIENT` 403, `TENANT_PATH_MISMATCH` 403, `TENANT_EXPORT_NOT_FOUND` 404, `ENCRYPTION_UNAVAILABLE` 503 |
@@ -8036,11 +8036,11 @@ Every event uses the `platform-events` envelope with `source` `tender-service` a
 | :--- | :--- |
 | When it is written | When a Tender is recorded: by hand, by a handover from a known client contact, or by a person recording a held handover as a new Tender. |
 | Transaction and entry | The transaction that inserts the Tender row, appends `TenderRecorded` to the Tender chain and enqueues the event. |
-| Payload | `tender_id` (uuid), `origin` (one of manual, handover), `handover_id` (uuid, optional), `client_id` (uuid, optional), `received_at` (date-time), `state` (one of received, assessing, rejected, declined, active, submitted, won, contracted, lost, lapsed, withdrawn, on_hold), `sector` (string, optional), `region` (string, optional), `estimated_value` (decimal string, optional), `estimated_value_currency` (string, optional), `bd_owner_user_id` (uuid, optional), `submission_deadline` (date-time, optional), `state_changed_at` (date-time), `terminal_at` (date-time, optional), `restricted` (boolean), `chain_seq` (integer) |
+| Payload | `tender_id` (uuid), `origin` (one of manual, handover), `handover_id` (uuid, optional), `client_id` (uuid, optional), `received_at` (date-time), `state` (one of received, assessing, rejected, declined, active, submitted, won, contracted, lost, lapsed, withdrawn, on_hold), `sector` (string, optional), `region` (string, optional), `estimated_value` (decimal string, optional), `estimated_value_currency` (string, optional), `bd_owner_user_id` (uuid, optional), `submission_deadline` (date-time, optional), `state_changed_at` (date-time), `terminal_at` (date-time, optional), `restricted` (boolean), `chain_seq` (integer), `recipients` (list of recipient) |
 | Ordering key | The Tender id. |
 | Audit entry and tier | `tender.received`, `security_3y` |
 | Queues | `tender-audit-q`, `tender-notification-q`, `tender-reporting-q` |
-| Recipient list | No. |
+| Recipient list | Yes, as §6.2.3.1 states: the `TENDER_BD` system department. |
 | Consumers act | Audit Log stores the compliance copy. Notification tells the Tender/BD department that an enquiry arrived. Tender Reporting updates its read model in `chain_seq` order. |
 
 ##### 6.2.1.2 TenderAccepted
@@ -8231,11 +8231,11 @@ Every event uses the `platform-events` envelope with `source` `tender-service` a
 | :--- | :--- |
 | When it is written | When the daily deadline job proposes a lapse or a close of a Won Tender (§7.1.32), when the 5-minute deadline job warns before the submission deadline, the clarification deadline or the offer validity end (§7.1.33), when the procurement module's day-before reminder finds a Package whose offers are due (§6.2.5.1), and when the commercial module's security job finds a validity ending or a coverage gap (§6.2.6.2). This table is the one definition of the event. |
 | Transaction and entry | The transaction of the deadline job for one Tender. The envelope id of a proposal is a UUID derived from the Tender id, `deadline_kind` and `repeat_number`. The envelope id of a warning is derived from the Tender id, `deadline_kind`, `warn_days` and `due_at`. In both cases a second run of the same window inserts nothing. |
-| Payload | `tender_id` (uuid, required), `deadline_kind` (required, one of submission_deadline, offer_validity, clarification_deadline, security_validity, security_coverage_gap, package_offer_due, lapse_proposal, won_review), `due_at` (date-time, required), `subject_id` (uuid, optional: the Package for package_offer_due, the security record for security_validity and security_coverage_gap), `outstanding_count` (integer, optional: invitations without an offer for package_offer_due), `repeat_number` (integer, proposals only), `warn_days` (integer, warnings only), `proposal_basis` (one of submission_deadline, offer_validity, optional), `occurred_at` (date-time, required) |
+| Payload | `tender_id` (uuid, required), `deadline_kind` (required, one of submission_deadline, offer_validity, clarification_deadline, security_validity, security_coverage_gap, package_offer_due, lapse_proposal, won_review), `due_at` (date-time, required), `subject_id` (uuid, optional: the Package for package_offer_due, the security record for security_validity and security_coverage_gap), `outstanding_count` (integer, optional: invitations without an offer for package_offer_due), `repeat_number` (integer, proposals only), `warn_days` (integer, warnings only), `proposal_basis` (one of submission_deadline, offer_validity, optional), `occurred_at` (date-time, required), `recipients` (list of recipient, required) |
 | Ordering key | The Tender id. |
 | Audit entry and tier | `tender.deadline.approaching`, `access_90d` |
 | Queues | `tender-notification-q`, `tender-audit-q` |
-| Recipient list | No. |
+| Recipient list | Yes, as §6.2.3.1 states: an empty list for `submission_deadline`, `offer_validity`, `clarification_deadline`, `lapse_proposal` and `won_review`, which Notification addresses to Tender Admins. Phase 2 defines the list for `package_offer_due`, `security_validity` and `security_coverage_gap`. |
 | Consumers act | Notification tells the Tender Admin. A proposal moves nothing. |
 
 ##### 6.2.1.17 TenderPurged
@@ -8335,11 +8335,11 @@ Every event uses the `platform-events` envelope with `source` `tender-service` a
 | :--- | :--- |
 | When it is written | When a favourable `award` response moves a Submitted Tender to Won (§6.2.4.6). |
 | Transaction and entry | The transaction that inserts the counterparty response (Sealing and Decisions module), moves the Tender to Won and appends `TenderMoved`. |
-| Payload | `tender_id` (uuid), `response_id` (uuid), `state` (one of received, assessing, rejected, declined, active, submitted, won, contracted, lost, lapsed, withdrawn, on_hold), `client_id` (uuid, optional), `sector` (string, optional), `region` (string, optional), `estimated_value` (decimal string, optional), `estimated_value_currency` (string, optional), `bd_owner_user_id` (uuid, optional), `submission_deadline` (date-time, optional), `state_changed_at` (date-time), `terminal_at` (date-time, optional), `restricted` (boolean), `chain_seq` (integer) |
+| Payload | `tender_id` (uuid), `response_id` (uuid), `state` (one of received, assessing, rejected, declined, active, submitted, won, contracted, lost, lapsed, withdrawn, on_hold), `client_id` (uuid, optional), `sector` (string, optional), `region` (string, optional), `estimated_value` (decimal string, optional), `estimated_value_currency` (string, optional), `bd_owner_user_id` (uuid, optional), `submission_deadline` (date-time, optional), `state_changed_at` (date-time), `terminal_at` (date-time, optional), `restricted` (boolean), `chain_seq` (integer), `recipients` (list of recipient) |
 | Ordering key | The Tender id. |
 | Audit entry and tier | `tender.won`, `security_3y` |
 | Queues | `tender-audit-q`, `tender-notification-q`, `tender-reporting-q` |
-| Recipient list | No. |
+| Recipient list | Yes, as §6.2.3.1 states: the Tender's working departments, read before the move. |
 | Consumers act | Audit Log. Notification announces the award to the Tender's team. Tender Reporting updates its read model in `chain_seq` order. |
 
 ##### 6.2.1.25 TenderLost
@@ -8348,11 +8348,11 @@ Every event uses the `platform-events` envelope with `source` `tender-service` a
 | :--- | :--- |
 | When it is written | When an unfavourable `award` response or an unfavourable `qualification_result` moves a Tender to Lost (§6.2.4.6). |
 | Transaction and entry | The transaction that inserts the counterparty response (Sealing and Decisions module), moves the Tender to Lost, cancels its live Stages and appends `TenderMoved`. |
-| Payload | `tender_id` (uuid), `response_id` (uuid), `response_kind` (one of award, qualification_result), `state` (one of received, assessing, rejected, declined, active, submitted, won, contracted, lost, lapsed, withdrawn, on_hold), `client_id` (uuid, optional), `sector` (string, optional), `region` (string, optional), `estimated_value` (decimal string, optional), `estimated_value_currency` (string, optional), `bd_owner_user_id` (uuid, optional), `submission_deadline` (date-time, optional), `state_changed_at` (date-time), `terminal_at` (date-time, optional), `restricted` (boolean), `chain_seq` (integer) |
+| Payload | `tender_id` (uuid), `response_id` (uuid), `response_kind` (one of award, qualification_result), `state` (one of received, assessing, rejected, declined, active, submitted, won, contracted, lost, lapsed, withdrawn, on_hold), `client_id` (uuid, optional), `sector` (string, optional), `region` (string, optional), `estimated_value` (decimal string, optional), `estimated_value_currency` (string, optional), `bd_owner_user_id` (uuid, optional), `submission_deadline` (date-time, optional), `state_changed_at` (date-time), `terminal_at` (date-time, optional), `restricted` (boolean), `chain_seq` (integer), `recipients` (list of recipient) |
 | Ordering key | The Tender id. |
 | Audit entry and tier | `tender.lost`, `security_3y` |
 | Queues | `tender-audit-q`, `tender-notification-q`, `tender-llm-retrieval-q`, `tender-reporting-q` |
-| Recipient list | No. |
+| Recipient list | Yes, as §6.2.3.1 states: the Tender's working departments, read before the move. |
 | Consumers act | Audit Log. Notification announces the outcome to the Tender's team. Retrieval and Generation archives the record read-only. Tender Reporting updates its read model in `chain_seq` order. |
 
 ##### 6.2.1.26 TenderRevisionStarted
@@ -8576,11 +8576,11 @@ The mail handover arrives as an HTTP call and not as an event (section 5.2.1.12.
 | :--- | :--- |
 | When it is written | When a replacement version, or a version whose role is addendum, arrives on a Tender that has left Received. |
 | Transaction and entry | The transaction that records the version. |
-| Payload | `tender_id` (uuid), `document_id` (uuid), `document_version_id` (uuid), `version_number` (integer), `trigger` (one of replacement, addendum_role), `affected_department_ids` (list of uuid) |
+| Payload | `tender_id` (uuid), `document_id` (uuid), `document_version_id` (uuid), `version_number` (integer), `trigger` (one of replacement, addendum_role), `affected_department_ids` (list of uuid), `recipients` (list of recipient) |
 | Ordering key | The Tender id. |
 | Audit entry and tier | `tender.addendum.received`, `security_3y` |
 | Queues | `tender-notification-q`, `tender-audit-q` |
-| Recipient list | No. |
+| Recipient list | Yes, as §6.2.3.1 states: the departments of `affected_department_ids`. |
 | Consumers act | Notification tells the people whose work is affected. |
 
 ##### 6.2.2.10 TenderKeyInformationExtracted
@@ -8615,11 +8615,11 @@ The mail handover arrives as an HTTP call and not as an event (section 5.2.1.12.
 | :--- | :--- |
 | When it is written | When a moved date is confirmed: a Tender Admin confirms an addendum flagged for a moved deadline (§7.2.13), a person corrects the submission deadline, the offer validity or the clarification deadline (§7.2.16), a validity extension moves the offer validity (§6.2.4), a revised-offer decision with outcome `make` sets the new submission deadline (§7.4.5), or a security amendment moves a security's validity (§6.2.6.1). An extracted date that nobody confirmed publishes nothing. This table is the one definition of the event. |
 | Transaction and entry | The transaction that confirms or records the moved date. |
-| Payload | `tender_id` (uuid, required), `deadline_kind` (required, one of submission_deadline, offer_validity, clarification_deadline, security_validity), `source` (required, one of addendum_confirmation, person_correction, validity_extension, revised_offer, security_amendment), `subject_id` (uuid, optional: the security record for security_validity), `caused_by_id` (uuid, optional: the document version, decision or security record that moved the date), `previous_at` (date-time, optional), `new_at` (date-time, required), `occurred_at` (date-time, required) |
+| Payload | `tender_id` (uuid, required), `deadline_kind` (required, one of submission_deadline, offer_validity, clarification_deadline, security_validity), `source` (required, one of addendum_confirmation, person_correction, validity_extension, revised_offer, security_amendment), `subject_id` (uuid, optional: the security record for security_validity), `caused_by_id` (uuid, optional: the document version, decision or security record that moved the date), `previous_at` (date-time, optional), `new_at` (date-time, required), `occurred_at` (date-time, required), `recipients` (list of recipient, required) |
 | Ordering key | The Tender id. |
 | Audit entry and tier | `tender.deadline.moved`, `security_3y` |
 | Queues | `tender-notification-q`, `tender-audit-q` |
-| Recipient list | No. |
+| Recipient list | Yes, as §6.2.3.1 states: the Tender's working departments. |
 | Consumers act | Notification tells the affected people. |
 
 ##### 6.2.2.13 Ingestion events consumed
@@ -8656,7 +8656,7 @@ The mail handover arrives as an HTTP call and not as an event (section 5.2.1.12.
 
 The module publishes eleven event types on `tender.events` and consumes the generation, workflow, profile and membership events listed in 6.2.3.10 to 6.2.3.13. Section 6.1 fixes the envelope, the ordering key and the deduplication rule. Every type below uses `source = "tender-service"`, sets `subject` to the Tender id, and carries `tender_id` in `data`. The ordering key of every type is the Tender id. A payload holds identifiers, enumerated values and hashes, and no free text.
 
-##### 6.2.3.1 Recipients of relayed events
+##### 6.2.3.1 Recipients of relayed and notifying events
 
 The three Section events reach the browser through the stream gateway, which routes by a `recipients` list of `{kind, id}` entries read from the payload. The Tender Service builds the list when it enqueues the event.
 
@@ -8667,6 +8667,14 @@ The three Section events reach the browser through the stream gateway, which rou
 5. Tenant administrators are not named, because the Tender section of the gateway sets `tenant_admins` to false.
 
 The step holders are the users read from the Workflow Engine before the transaction. The users who hold the next step are not known at commit time, and the owning department entry reaches them on an ordinary Tender.
+
+**Notifying events.** Notification addresses only the users and departments an event names, Tender Admins by role, and the export recipient. It never derives an audience from Tender or department membership, so the events of §6.2.1, §6.2.2, §6.2.3 and §6.2.4 that it addresses to departments or to a Tender's people carry a `recipients` list of the same shape. Each event's facets name the departments.
+
+1. On an ordinary Tender the list holds the departments the event names, as `department` entries.
+2. On a restricted Tender the list holds `user` entries only: the users with an unexpired grant of view level or above, read through the Tender ACL Service's system grant list (§16.3) before the transaction, every page. A failed read leaves the list empty.
+3. The actor is never a recipient.
+4. The list is never null. An empty list is sent when no one qualifies.
+5. The API, the worker and the archive expansion job read the grant list. A read inside a transaction is not made (§10.1).
 
 ##### 6.2.3.2 TenderSectionSubmitted
 
@@ -8756,13 +8764,13 @@ The same transaction enqueues `TenderDepartmentsChanged` with the full departmen
 | Facet | `TenderClarificationIssued` | `TenderClarificationAnswered` |
 | :--- | :--- | :--- |
 | Moment | The transaction that moves an item to Issued, by attachment to a Submission record or by recording a counterparty item (§7.3.21), beside entry `ClarificationMoved`. | The transaction that moves an item to Responded (§7.3.21), beside entry `ClarificationMoved`. |
-| Payload | `tender_id`, `clarification_id`, `round`, `direction` (`company` or `counterparty`), `package_id`, `vendor_id`, `submission_id` (null for a counterparty item), `late` (boolean), `confidential` (boolean), `occurred_at`. | `tender_id`, `clarification_id`, `round`, `package_id`, `vendor_id`, `impact` (null when not assessed), `confidential` (boolean), `occurred_at`. |
+| Payload | `tender_id`, `clarification_id`, `round`, `direction` (`company` or `counterparty`), `package_id`, `vendor_id`, `submission_id` (null for a counterparty item), `late` (boolean), `confidential` (boolean), `recipients`, `occurred_at`. | `tender_id`, `clarification_id`, `round`, `package_id`, `vendor_id`, `impact` (null when not assessed), `confidential` (boolean), `recipients`, `occurred_at`. |
 | Ordering key | The Tender id. | The Tender id. |
 | Audit entry and tier | `tender.clarification.issued`, `security_3y`. | `tender.clarification.answered`, `security_3y`. |
 | Consumers | Audit Log; Notification through `tender-notification-q`. | Audit Log; Notification. |
-| Recipient list | Not needed. | Not needed. |
+| Recipient list | Yes, as §6.2.3.1 states: the Tender's working departments. | Yes, as §6.2.3.1 states: the Tender's working departments. |
 
-Notification reads the Tender context through the notification-context route and applies the restricted-Tender check, so the payload carries no recipients. A `confidential` item is never notified to anyone outside the working departments.
+A `confidential` item is never notified to anyone outside the working departments, which the list holds.
 
 ##### 6.2.3.10 Generation events consumed
 
@@ -8841,12 +8849,13 @@ Every event uses the platform-events envelope of §6.1 with `source` `tender-ser
 | :--- | :--- |
 | Type and family | `TenderDecisionRecorded`, family TenderDecision |
 | When written | Written to the outbox in the transaction that inserts a decision (state `awaiting_approval` or `sealed`) and again in the transaction of the approval that fills the last slot (state `sealed`). One envelope per moment, each with its own envelope id. |
-| Payload (* required) | `tender_id`*, `decision_id`*, `kind`*, `outcome`*, `state`*, `accountable_user_id`*, `taken_at`*, `sealed_at`, `canonical_hash`, `risk_profile_id`, `stage_id`, `package_id`, `invitation_id`, `deliverable_id`, `offer_round`, `approver_user_ids`, `approval_slots`, `occurred_at`*, `chain_seq`* |
+| Payload (* required) | `tender_id`*, `decision_id`*, `kind`*, `outcome`*, `state`*, `accountable_user_id`*, `taken_at`*, `sealed_at`, `canonical_hash`, `risk_profile_id`, `stage_id`, `package_id`, `invitation_id`, `deliverable_id`, `offer_round`, `approver_user_ids`, `approval_slots`, `recipients`*, `occurred_at`*, `chain_seq`* |
 | Ordering key | Tender id |
 | Audit tier | `tender.decision.recorded`, `compliance_7y`. Audit Log stores one entry per envelope. |
 | Consumers | Audit (`tender-audit-q`); Notification (`tender-notification-q`), which delivers a waiting decision to its approvers from `approval_slots` and a sealed decision to the accountable user; Tender Reporting (`tender-reporting-q`). |
 | Stream gateway recipients | Not needed. |
-| What consumers do | Audit Log keeps the entry. Notification resolves each slot to people through IAM. Tender Reporting updates its read model in `chain_seq` order. |
+| Recipient list | Yes, as §6.2.3.1 states: while the decision waits for approval, the department of each open slot that names a department and a role level, each once. A slot that names a tenant role adds no one; Notification addresses that role from `approval_slots`. A decision in any other state names no one, and Notification tells its accountable user. |
+| What consumers do | Audit Log keeps the entry. Notification tells the departments in `recipients` and the holders of each tenant role slot; the approve route checks the role level, so a department member below it can read the decision but not approve it. Tender Reporting updates its read model in `chain_seq` order. |
 
 ##### 6.2.4.2 TenderDeliverableApproved
 
@@ -8857,9 +8866,9 @@ Every event uses the platform-events envelope of §6.1 with `source` `tender-ser
 | Payload (* required) | `tender_id`*, `deliverable_id`*, `artifact_id`*, `approver_id`*, `signature_hash`*, `artifact_hash`*, `section_ids`*, `mfa_verified_at`*, `package_id`, `occurred_at`*, `chain_seq`* |
 | Ordering key | Tender id |
 | Audit tier | `tender.deliverable.approved`, `compliance_7y`. |
-| Consumers | Audit (`tender-audit-q`); Notification (`tender-notification-q`); Tender Reporting (`tender-reporting-q`). |
+| Consumers | Audit (`tender-audit-q`); Tender Reporting (`tender-reporting-q`). |
 | Stream gateway recipients | Not needed. |
-| What consumers do | Notification tells the next step holder. Audit Log keeps the compliance copy. Tender Reporting updates its read model in `chain_seq` order. |
+| What consumers do | Audit Log keeps the compliance copy. Tender Reporting updates its read model in `chain_seq` order. The next step holder hears of the step from the Workflow Engine's `WorkflowTaskCreated` (TND-D77), so Notification does not consume this event. |
 
 ##### 6.2.4.3 TenderSubmissionIssued
 
@@ -9516,9 +9525,9 @@ Open item B15: Workflow Engine provides the engine behaviour this section relies
 1. The Tender-exists read checks the mesh allow-list, that `x-tenant-roles` holds `iam-system`, and that `x-tenant-id` equals the path tenant (§12.9). It sets the tenant and reads the Tender by its id.
 2. It answers `200` with `exists` and `live`. Live is true for received, assessing, active, submitted, won and on_hold. An absent row, a row of another tenant and a malformed id answer `exists` false and `live` false.
 3. The read has no cache and no peer call.
-4. The notification context reads the Tender with its client name. An unknown Tender answers `404 TENDER_NOT_FOUND`.
-5. On a restricted Tender with a `user_id` the grant check runs for that user with the system-caller headers. A grant at view level or above returns the title and client name. Anything else returns `details_withheld` true and null title and client name.
-6. The deep link is the path `/tenders/{id}` of the front end.
+4. The notification context checks the mesh allow-list, that `x-user-id` is `notification-system` and that `x-tenant-roles` holds it, and that `x-tenant-id` equals the path tenant (§12.9). It reads the Tender with its client name. An unknown Tender, a purged one and a malformed Tender id answer `404 TENDER_NOT_FOUND`. A `user_id` that is not a UUID answers `400 VALIDATION_FAILED`.
+5. On a restricted Tender with a `user_id` the grant check runs for that user with the system-caller headers. A grant at view level or above, unexpired, returns the title and client name. Anything else, a restricted Tender without `user_id` included, returns `details_withheld` true and null title and client name, with no grant check.
+6. The deep link is the path `/tenders/{id}` of the front end, without the tenant segment.
 
 #### 7.1.32 Proposals of the deadline job
 
@@ -11859,16 +11868,16 @@ The Tender Service has seven internal routes (§5.2.1.12, §5.2.2.3.3). Each fol
 | Internal route | Admitted caller |
 | :--- | :--- |
 | Tender-exists read, `GET .../tenders/:tender_id/exists` | The Delegation Service |
-| Notification context, `GET .../tenders/:tender_id/notification-context` | The Notification Service |
+| Notification context, `GET .../tenders/:tender_id/notification-context` | The Notification router and dispatcher |
 | Mail handover, `POST .../document-handovers` | The mail intake |
-| Tenant export link, `POST .../tenant-exports/:export_id/link` | The Notification Service, which sends the link to the Tenant Owner (§19.6) |
+| Tenant export link, `POST .../tenant-exports/:export_id/link` | The Notification dispatcher, which sends the link to the Tenant Owner (§19.6) |
 | Restriction republish, `POST .../restrictions:republish` | The platform's operator tooling |
 | Reporting export, `GET .../reporting-export` | The Tender Reporting Service |
 | Tenant document version read, `GET .../document-versions/:version_id` | The Company Records Service |
 
 1. The mesh admits the route only from its named caller (§12.2).
 2. The handler also compares the caller principal in the forwarded client certificate with the route's allow list, and refuses a mismatch with `403 CALLER_NOT_ADMITTED`.
-3. The request carries `x-user-id: iam-system`, `x-tenant-roles: iam-system` and `x-tenant-id`. A request without `iam-system` in `x-tenant-roles` is refused with `403 ROLE_INSUFFICIENT`.
+3. The request carries the route's system user as `x-user-id` and in `x-tenant-roles`, and `x-tenant-id`. The system user is `notification-system` on the two Notification routes and `iam-system` on the others. Another `x-user-id` is refused with `401 IDENTITY_MISSING`, and a request without the system user in `x-tenant-roles` with `403 ROLE_INSUFFICIENT`.
 4. `x-tenant-id` must equal the tenant in the path. A mismatch is refused with `403 TENANT_PATH_MISMATCH` and logged as `tenancy_violation`.
 5. The handler sets the session tenant from that value, so row-level security confines the caller to that tenant's rows.
 6. No header on an internal route is trusted as a person's identity. A write records the system actor and the caller's service identity.
@@ -12834,9 +12843,9 @@ The Stage retry job (`stage_retry`) finds, reads, pauses, resumes and cancels a 
 | Route | Caller admitted | Identity required | Subsection |
 | :--- | :--- | :--- | :--- |
 | `GET /api/v1/internal/tenants/:tenant_id/tenders/:tender_id/exists` | Delegation Service | System-caller headers | §16.18 |
-| `GET /api/v1/internal/tenants/:tenant_id/tenders/:tender_id/notification-context` | Notification Service | System-caller headers | §16.13 |
+| `GET /api/v1/internal/tenants/:tenant_id/tenders/:tender_id/notification-context` | Notification router and dispatcher | `notification-system` headers | §16.13 |
 | `POST /api/v1/internal/tenants/:tenant_id/document-handovers` | Mail intake | System-caller headers | §16.14 |
-| `POST /api/v1/internal/tenants/:tenant_id/tenant-exports/:export_id/link` | Notification Service | System-caller headers | §16.13 |
+| `POST /api/v1/internal/tenants/:tenant_id/tenant-exports/:export_id/link` | Notification dispatcher | `notification-system` headers | §16.13 |
 | `POST /api/v1/internal/tenants/:tenant_id/restrictions:republish` | The platform's operator tooling | System-caller headers | §5.2.1.12.5 |
 | `POST /api/v1/public/tenant-exports/:export_id/parts/:part_name/content` | Any holder of an export link, through the gateway without a session | The link token in the body | §19.6 |
 | `GET /api/v1/internal/tenants/:tenant_id/reporting-export` | Tender Reporting Service | System-caller headers | §16.20 |
@@ -13179,13 +13188,13 @@ Every route sits under `/api/v1` on the Retrieval and Generation service. Every 
 ### 16.13 Notification
 
 1. The Tender Service calls no Notification route.
-2. Notification calls `GET /api/v1/internal/tenants/:tenant_id/tenders/:tender_id/notification-context?user_id=` (§5.2.1, §7.1.31) with the system-caller headers.
+2. Notification calls `GET /api/v1/internal/tenants/:tenant_id/tenders/:tender_id/notification-context?user_id=` (§5.2.1, §7.1.31) with `x-user-id: notification-system` and `x-tenant-roles: notification-system`. Its router calls once per Tender without `user_id`, and once per recipient on a restricted Tender; its dispatcher calls once before each delivery outside the platform on a restricted Tender.
 3. The route answers `200` with `tender_id`, `state`, `restricted`, `submission_deadline`, `deep_link_path`, `details_withheld` and, unless withheld, `title` and `client_name`.
-4. On a restricted Tender the route runs the grant check for `user_id` and withholds the title and client name without a grant at view level.
-5. The notifying events leave on `tender-notification-q` on `tender.events` (§6.2).
-6. Notification is owned by the IAM team. It accepts `tender-notification-q`, the notifying types of §6.2, the context read and the export link read.
-7. Notification calls `POST /api/v1/internal/tenants/:tenant_id/tenant-exports/:export_id/link` (§5.2.1.12.4) on `TenderTenantExportReady` and sends the link to the recipient it returns. The link carries a credential, so it travels on no event.
-8. Open item B6: IAM / Notification, the Notification owner, queue and types.
+4. On a restricted Tender the route runs the grant check for `user_id` and withholds the title and client name without a grant at view level, or when no `user_id` is given.
+5. The notifying events leave on `tender-notification-q` on `tender.events` (§6.2). Notification creates the queue, its dead-letter queue and the subscription; the `tender.events` topic policy allows the subscription.
+6. Notification is its own domain, in namespace `notification`, with the router and the dispatcher as the two callers (ServiceAccounts `notification-router` and `notification-dispatcher`). It consumes the notifying types of §6.2 and addresses the users and departments in each event's `recipients`, Tender Admins by role, and the export recipient.
+7. Notification's dispatcher calls `POST /api/v1/internal/tenants/:tenant_id/tenant-exports/:export_id/link` (§5.2.1.12.4) on `TenderTenantExportReady`, at send time, and sends the link to the recipient it returns. The link carries a credential, so it travels on no event. A retried send mints a new link and the earlier one stops working.
+8. ~~Open item B6~~ RESOLVED (rev 0.18, Notification's hand-off of 8 December).
 
 ### 16.14 Mail intake
 
@@ -13571,7 +13580,7 @@ Every variable has the default shown unless marked required. A required variable
 
 **Rate limits.** `RATE_LIMIT_<LIMITER>_PER_USER` and `RATE_LIMIT_<LIMITER>_PER_TENANT`, with `<LIMITER>` one of `GENERATION`, `EXTRACTION`, `UPLOAD_URL` and `RENDER`, and `RATE_LIMIT_EXPORT_DOWNLOAD_PER_EXPORT`. The defaults are §14.5.
 
-**Mesh callers.** `CALLER_GATEWAY`, `CALLER_DELEGATION`, `CALLER_NOTIFICATION`, `CALLER_MAIL_INTAKE`, `CALLER_OPERATOR`, `CALLER_COMPANY_RECORDS` and `CALLER_TENDER_REPORTING` hold the mesh principal (`<namespace>/<service account>`) the handler compares on each internal route (§12.9 rule 2). Each is required, and each equals the principal the chart's AuthorizationPolicy admits.
+**Mesh callers.** `CALLER_GATEWAY`, `CALLER_DELEGATION`, `CALLER_NOTIFICATION_ROUTER`, `CALLER_NOTIFICATION_DISPATCHER`, `CALLER_MAIL_INTAKE`, `CALLER_OPERATOR`, `CALLER_COMPANY_RECORDS` and `CALLER_TENDER_REPORTING` hold the mesh principal (`<namespace>/<service account>`) the handler compares on each internal route (§12.9 rule 2). Each is required, and each equals the principal the chart's AuthorizationPolicy admits.
 
 ### 17.8 Secrets and identities
 
@@ -13613,9 +13622,9 @@ The chart ships one AuthorizationPolicy for each of the API and worker Deploymen
 | :--- | :--- | :--- | :--- |
 | API | Every path under `/api/v1/` except `/api/v1/internal/` | Every method | `mesh.callers.gateway` |
 | API | `/api/v1/internal/tenants/*/tenders/*/exists` | GET | `mesh.callers.delegation` |
-| API | `/api/v1/internal/tenants/*/tenders/*/notification-context` | GET | `mesh.callers.notification` |
+| API | `/api/v1/internal/tenants/*/tenders/*/notification-context` | GET | `mesh.callers.notificationRouter`, `mesh.callers.notificationDispatcher` |
 | API | `/api/v1/internal/tenants/*/document-handovers` | POST | `mesh.callers.mailIntake` |
-| API | `/api/v1/internal/tenants/*/tenant-exports/*/link` | POST | `mesh.callers.notification` |
+| API | `/api/v1/internal/tenants/*/tenant-exports/*/link` | POST | `mesh.callers.notificationDispatcher` |
 | API | `/api/v1/internal/tenants/*/restrictions:republish` | POST | `mesh.callers.operator` |
 | API | `/api/v1/internal/tenants/*/reporting-export` | GET | `mesh.callers.tenderReporting` |
 | API | `/api/v1/internal/tenants/*/document-versions/*` | GET | `mesh.callers.companyRecords` |
@@ -15233,7 +15242,7 @@ Each item is an answer the design needs from another team, or Workflow Engine wo
 | B3 | IAM | The Audit Log's tenant entry read (AL-7, `GET /api/v1/internal/audit/events`) for post-restore reconciliation: admission of the restore job's identity `cluster.local/ns/tender-app/sa/tender-worker`, the role it calls with (the service asks for `iam-system`, as on its other IAM internal reads), and the entry types named one by one with no topic filter. ~~Audit Log taxonomy entries for `TenderErasureRequested`, `TenderDeliverableChanged`, `TenderOutcomeRecorded`, `TenderDetailsChanged` and `TenderSectionSourceRemoved` (Tender HLD TND-Q62)~~ RESOLVED (rev 0.17 — Audit Log reply of 7 December 2026: `tender.erasure.requested` at `compliance_7y`, `tender.outcome.recorded` and `tender.details_changed` at `security_3y`, `tender.deliverable.changed` and `tender.section.source_removed` at `access_90d`; `tender.section.approved` stays registered for stored rows). The key-destroyed, export-downloaded and erasure-applied types are registered at `compliance_7y` (IAM reply of 1 December 2026). ~~`TenderStageTriggerMet` and `TenderTenantExportReady`~~ RESOLVED (rev 0.17 — registered as `tender.stage.trigger_met` and `tender.tenant_export.ready`, IAM reply of 7 December 2026) | The Audit Log stores every type of §6.2; the restore reads the entries after the restore point | §16.8, §20.6 |
 | B4 | IAM, Platform | The creation of `membership-tender-q` and its subscription, whose filter must carry `MembershipRevoked`, `TenantStateChanged` and `TenantMembershipsPurged`; the service-account queue; the shape of the separate worker workload; the `tender-app` namespace in Org and Membership's admission of the Tender Service; and the departure workload's admission to User Profile's notification context read. ~~The Tender ACL admission of `tender-worker` and `tender-departure`, the Tenant Owner contact read, the Catalog department read admission, the Tender ACL system grant list under `/internal` (§16.3 rule 1), and the seed of `TENDER_BD` and `CONTRACTS`~~ RESOLVED (rev 0.17 — IAM reply of 7 December 2026: TAC-6, I-22, CAT-I1 admission and the seven-department seed with its backfill job) | The queues and routes of §6.3.1 and §16.3 to §16.7 exist and admit the Tender Service and its worker | §6.3.1, §16.3 to §16.7, §17.6, §19.6 |
 | B5 | IAM | External principals for joint-venture partner users | Partners act through the Tender team; no partner user signs in | §2.18.11 |
-| B6 | IAM, Notification | The Notification Service's owner, its queue and the Tender types it accepts | Notification consumes `tender-notification-q` and reads the notification-context route | §6.2, §16.13 |
+| B6 | Notification | ~~The Notification Service's owner, its queue and the Tender types it accepts~~ RESOLVED (rev 0.18, Notification's hand-off of 8 December): Notification is its own domain, owns `tender-notification-q`, consumes the notifying types of §6.2 and calls the context and export link reads as `notification-system` | — | §6.2, §16.13 |
 | B7 | Platform | Transit engine mounts, per-tenant keys and policies; the buckets; database backup retention and replica region; the Pushgateway address and persistence; the `btree_gin` extension; the shape and mesh identity of the worker Deployment `tender-worker`; the KV path and format of the sealing certificate chains and their document-signing key usage | As stated in §16.15, §16.16, §15.5, §17.6 and §20 | §3.3, §15.5, §16.15, §16.16, §17.6, §20.4 |
 | B8 | Platform (passed on by IAM) | The RFC 3161 timestamp service and its trust bundle | A platform timestamp authority reachable as in §16.17 | §16.17 |
 | B9 | LLM | ~~Authorising Automation calls by the run's starter~~ RESOLVED (0.1, LLM reply of 1 December 2026): a run is scoped to whoever calls the start route, and the Tender Service calls it with the starter's identity | — | §7.3.17, §16.10 |
@@ -15266,3 +15275,4 @@ Each item is an answer the design needs from another team, or Workflow Engine wo
 | 0.15 | 5 December 2026 | The PATCH Tender route names `TenderDetailsChanged`, as §7.1.2 states (§5.2.1.1.3). The open steps of a revoked person are read before the revoke call (§7.1.29 step 9). The compliance withdrawal and return routes take the callers of creation (§5.2.6.4.5, §5.2.6.4.6). The Tender list and the terminal-failure list share the three-round bound, and a full page continues after its last shown row (§7.1.3, §7.1.30). Restriction republish works in batches of 200 Tenders (§5.2.1.12.5). `TenderUpdated` names its hash form (§7.1.2 step 5). The application and loop roles hold UPDATE on `chain_head.record_version` only (§3.9, §12). The purge deletes the Tender's verification rows (§19.2 step 5). Archive expansion counts failed passes in the new `archive_attempts` column, backs off and quarantines at the bound, and runs the required-document check (§3.4, §7.2.3, §7.2.20). A role proposal moves the version through the `document_ingest` table (§7.2.10). A profile approval entry with a malformed department answers `503 PROFILE_UNRESOLVABLE` (§7.4.2), and a failed confirming task read leaves a decision step for the next attempt (§7.4.9). The query tables name the queries the service runs, and the indexes `integrity_check_prune_idx` and `evidence_log_entry_type_idx` are listed (§3.9, §4). Four sentences that announced their section are rewritten. |
 | 0.16 | 5 December 2026 | A `key_field` trigger is met when its field is found, and its optional condition `{"equals": <value>}` also compares the interpreted value; a `decision` trigger is met when a decision of its kind is sealed (§7.1.34, §16.12). The stage table gains `started_by_service`, so a refused start of a Stage the service started is retried to the bound (§3.3). An archive with the bytes of a live original is a duplicate: done when the original is an archive, otherwise expanded through the original's data key (§7.2.2 steps 9 and 12). The restore reconciliation visits every tenant that has a chain (§4.1.7, §8.7), and its tenant-wide instance read is listed (§16.2.1). `artifact_deliverable_sealed_idx` is removed and `artifact_deliverable_id_state_idx` names its tenant column (§3.6). `TenderDeadLetterAging` and its gauge are removed: `TenderDeadLetters` on the dead-letter depth is the dead-letter alert (§13.3, §13.4). The engine's force refusals `FORCE_BACK_NO_SAVED_BRANCH` and `TARGET_NODE_NOT_FOUND` are mapped (§16.2.1). Retrieval and Generation keeps `503 LLM_UNAVAILABLE` for an unmapped refusal, and a transit decrypt refusal is classified by its text for the metric only (§16.1.5). The cache families drop `idempotency` and list `system_departments`, and `catalog` is a `dependency` value (§11.1, §13.1, §13.4). Transit decrypt reasons are named (§16.16). A revoked member's open tasks come from the engine's internal task list with `include_vacated`, so the tasks the engine vacated on the same event are still found (§6.2.1.32, §16.2.1). The Tender ACL grant list is read with the acting person's headers, and the recipients of a document event on a restricted Tender come from a system grant list under `/internal`, open with IAM (§16.3, B4). The platform events library grants the relay role its outbox access (§8.4). Tenant setup activates `TENDER_BD` and `CONTRACTS` (§7.1.0). The profile-version move requires `Idempotency-Key` (§5.2.3.1.6), and a key is 1 to 255 characters (§10.3). The shared-department withdrawal names `DEPARTMENT_NOT_ACTIVE` for a malformed id (§5.2.1.8.3). `AUDIT_LOG_BASE_URL` is optional (§17.7). The local stack is the `tender-local-stack` repository (§18.14). The datastore is PostgreSQL 19 (§17.1). |
 | 0.17 | 7 December 2026 | The route facets, steps and Appendix A are brought in line with the service as tested, route by route, about 165 statements across every module. Every route names the errors it can answer, and Appendix A lists each code with its sections. A body field that is not a valid UUID or timestamp answers `400 VALIDATION_FAILED` naming the field (§5.2). Version query parameters run from 1 to 2147483647, and bid cost hours has at most 7 integer digits (§5.2.1.1.5, §5.2.2.2, §5.2.4.5). Sealed-write and call-then-commit routes claim their idempotency row after the checks that read and change nothing and before the signing or peer call, so a refused request leaves no row (§8.2, §10.3 rule 5); local writes claim it in the effect transaction (§10.3 rule 4). A failed engine read in the standing check answers `404 TENDER_NOT_FOUND` (§12.5). Outline approval maps a peer `TENDER_CLOSED` to `409 TENDER_CLOSED` and an unmapped peer conflict to `500` (§16.10). The automatic outline release and the closure cancel carry the automation principal; the start call carries the starter (§2.15.4, §3.5, §16.1.1). A Deliverable missing at the render's lock answers `404 DELIVERABLE_NOT_FOUND` (§7.4.10). The risk input signature covers the values of the Key Tender Information fields found (§7.4.20 step 5). The waiting-decision count reads ordinary Tenders only and calls no peer (§5.2.4.1.7, §7.4.8). The evidence grade reads `NOT_COMPUTED` and the newer generated version is omitted until the generation reads are built (§5.2.3.1, §5.2.3.2). Cursors are the encoded id of the last item shown (§5.2.3.4.4, §5.2.3.5.1, §5.2.3.6.1). A route checks the request shape (path id, media type, body size, Idempotency-Key, body binding) before it loads the Tender (§12.4). A sealed copy that is missing or fails its integrity check answers `502 EVIDENCE_INTEGRITY_FAILED`, is counted and alerts an operator (§7.4.11, §7.4.23, §13). A render that meets a character the plain template's font cannot show answers `422 ARTIFACT_CHARACTER_UNSUPPORTED` and stores nothing (§7.4.10). The result of an outside answer is stored with one retry, then logged, counted and alerted (§7.4.18, §8.5). The required-documents check reads the profile and seals its gap descriptions before the transaction (§7.2.20). A quarantined document version is readable by a Tender Admin only (§7.2.4). The addendum queue refills a page that the grant filter shortened (§5.2.3.7.1). The replay of a step completion, an assignee override, an upload URL request, a file confirmation and an artifact render checks the caller's access to the Tender first, and the replay of a restriction or a revoke checks the administrator role first. The replay of a completed step completion, override, Deliverable abandonment and extraction request answers the first result before the hold, closed-state, tenant-state and limiter checks. A null `title` in a Tender edit answers `400 VALIDATION_FAILED`. Estimated value, bid cost hours and bid cost amount have decimal bounds, and a negative value is stored. A Tender read carries `live_stages` with `package_count`. The extraction request is rate limited per tenant and per user. The restriction route refuses a repeated user and reports `open_step_holders_complete`. The two-person rule and every Deliverable-wide check read every Section. Every Deliverable move enqueues `TenderDeliverableChanged`. Only the single Automation run read carries `progress`. The Catalog department read is CAT-I1, `GET /api/v1/internal/departments`, answering `departments` (§7.1.0, §11.11, §16.7). Org and Membership's seed turns on `TENDER_BD` and `CONTRACTS` (§7.1.0). The Tenant Owner contact is I-22 followed by User Profile's notification context read (§16.4). The Tender ACL system grant list is TAC-6 (§16.3). The Audit Log entry types of the tenant key and export events use the taxonomy's spelling, and the IAM open items B3 and B4 hold what remains (§16.8). The five Tender entry types of B3 are registered, and the restore read is AL-7 (§16.8). An Entitlements `404` means the tenant is unknown and answers `404 TENANT_NOT_FOUND`, not retried and not cached, and the entitlements admission is resolved in B13 (§11.5, §16.9). The restore reconciliation lists each artifact object it finds and recreates each Submission record, under the job's system actor (§20.6). The immediate purge stores its reason as protected text and refuses a cited version (§2.7, §7.2.8). A restored duplicate keeps its own object and key, `document_version.announced_at` records the announcement, a restore announces a version the encryption job finished while it was deleted, and the hash indexes leave out a staging-hash quarantine (§3.4, §7.2.6, §7.2.19). An empty file is sealed as one empty part, a moved archive is expanded in its target, and a refused extraction call records a terminal failure (§7.2.3, §7.2.7, §7.2.18). A consumer handler's after-commit step that fails is logged, counted and acknowledged (§6.3.2). The dashboard freshness, the visibility rules and the read-only refusal are restated (§4.2, §8, §11.2, §12.4). The Domain Profile cache deletes the tenant's latest key whatever Domain the event names (§6.2.2.15, §11.3). Migration order, the supported schema range, the job variables, the image commands, the network rows and the loop gauges at start are restated (§13.6, §15.4, §17). `TenderJobStale` holds a loop for 2 minutes (§13.3). Every engine refusal the service handles is mapped against the Workflow Engine's codes (§16.2.1, B15). The Stage start key, the step override and the lapse review identifiers are restated (§7.1.20, §7.1.21, §7.1.32). |
+| 0.18 | 8 December 2026 | Notification's hand-off of 8 December is taken in. Notification is its own domain and creates `tender-notification-q`, its dead-letter queue and the subscription; the Tender deployment only allows the subscription in the topic policy (§16.13, B6). The notification-context read moves to release phase 1. With no `user_id` a restricted Tender answers withheld, a `user_id` that is not a UUID answers `400 VALIDATION_FAILED`, `deep_link_path` is relative to the tenant root, and a purged Tender answers `404 TENDER_NOT_FOUND` (§5.2.1.12.2). The two Notification routes admit the system identity `notification-system` in place of `iam-system`, from the router and dispatcher principals; the export link route admits the dispatcher only (§5.2.1.12.4, §12.9, §17.7). Nine notifying events carry a `recipients` list: department entries on an ordinary Tender, the grant holders read before the transaction on a restricted Tender, never the actor, never null (§6.2.3.1). A decision names the departments of its open department-and-level slots only while it waits for approval. Notification no longer consumes `TenderDeliverableApproved`; the Workflow Engine tells step holders (§6.2.4.2). |
