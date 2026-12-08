@@ -2983,6 +2983,11 @@ components:
             type: string
             format: uuid
           description: Ids of the affected department records.
+        recipients:
+          type: array
+          items:
+            $ref: '#/components/schemas/Recipient'
+          description: Never null.
       required:
       - tender_id
       - document_id
@@ -2990,6 +2995,7 @@ components:
       - version_number
       - trigger
       - affected_department_ids
+      - recipients
       additionalProperties: true
       description: Payload of `TenderAddendumReceived`.
     TenderClarificationAnsweredPayload:
@@ -3000,6 +3006,7 @@ components:
       - round
       - confidential
       - occurred_at
+      - recipients
       additionalProperties: true
       properties:
         tender_id: *id002
@@ -3023,6 +3030,11 @@ components:
           type: boolean
           description: Confidential to the company.
         occurred_at: *id003
+        recipients:
+          type: array
+          items:
+            $ref: '#/components/schemas/Recipient'
+          description: Never null.
       description: Payload of `TenderClarificationAnswered`.
     TenderClarificationIssuedPayload:
       type: object
@@ -3034,6 +3046,7 @@ components:
       - late
       - confidential
       - occurred_at
+      - recipients
       additionalProperties: true
       properties:
         tender_id: *id002
@@ -3058,6 +3071,11 @@ components:
           type: boolean
           description: Confidential to the company.
         occurred_at: *id003
+        recipients:
+          type: array
+          items:
+            $ref: '#/components/schemas/Recipient'
+          description: Never null.
       description: Payload of `TenderClarificationIssued`.
     TenderClassifiedPayload:
       type: object
@@ -3210,11 +3228,17 @@ components:
           type: string
           format: date-time
           description: When the fact the event reports happened.
+        recipients:
+          type: array
+          items:
+            $ref: '#/components/schemas/Recipient'
+          description: Never null.
       required:
       - tender_id
       - deadline_kind
       - due_at
       - occurred_at
+      - recipients
       additionalProperties: true
       description: Payload of `TenderDeadlineApproaching`.
     TenderDeadlineMovedPayload:
@@ -3262,12 +3286,18 @@ components:
           type: string
           format: date-time
           description: When the fact the event reports happened.
+        recipients:
+          type: array
+          items:
+            $ref: '#/components/schemas/Recipient'
+          description: Never null.
       required:
       - tender_id
       - deadline_kind
       - source
       - new_at
       - occurred_at
+      - recipients
       additionalProperties: true
       description: Payload of `TenderDeadlineMoved`.
     TenderDecisionRecordedPayload:
@@ -3385,6 +3415,11 @@ components:
           type: string
           format: date-time
           description: When the fact the event reports happened.
+        recipients:
+          type: array
+          items:
+            $ref: '#/components/schemas/Recipient'
+          description: Never null.
       required:
       - chain_seq
       - tender_id
@@ -3395,6 +3430,7 @@ components:
       - accountable_user_id
       - taken_at
       - occurred_at
+      - recipients
       description: Payload of `TenderDecisionRecorded`.
     TenderDeclinedPayload:
       type: object
@@ -4632,6 +4668,11 @@ components:
           - award
           - qualification_result
           description: Kind of the unfavourable counterparty response that lost the Tender.
+        recipients:
+          type: array
+          items:
+            $ref: '#/components/schemas/Recipient'
+          description: Never null.
       required:
       - state_changed_at
       - state
@@ -4640,6 +4681,7 @@ components:
       - tender_id
       - response_id
       - response_kind
+      - recipients
       additionalProperties: true
       description: Payload of `TenderLost`.
     TenderOutcomeRecordedPayload:
@@ -4852,6 +4894,11 @@ components:
           type: string
           format: date-time
           description: When the record was received.
+        recipients:
+          type: array
+          items:
+            $ref: '#/components/schemas/Recipient'
+          description: Never null.
       required:
       - state_changed_at
       - state
@@ -4860,6 +4907,7 @@ components:
       - tender_id
       - origin
       - received_at
+      - recipients
       additionalProperties: true
       description: Payload of `TenderReceived`.
     TenderRecommendationReadyPayload:
@@ -5991,6 +6039,11 @@ components:
           type: string
           format: uuid
           description: Id of the response.
+        recipients:
+          type: array
+          items:
+            $ref: '#/components/schemas/Recipient'
+          description: Never null.
       required:
       - state_changed_at
       - state
@@ -5998,6 +6051,7 @@ components:
       - chain_seq
       - tender_id
       - response_id
+      - recipients
       additionalProperties: true
       description: Payload of `TenderWon`.
     WorkflowInstanceCancelledPayload:
