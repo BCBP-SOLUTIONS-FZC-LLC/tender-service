@@ -110,7 +110,7 @@ func TestApprovalEventsNameTheirRecipients(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, [][]string{{"department:" + engDept.String()}, {}}, decisionRecipients(t, e.tender))
 	})
-	t.Run("on a restricted Tender each event names the grant holders but not its own actor", func(t *testing.T) {
+	t.Run("on a restricted Tender taking names the grant holders but not the taker and the seal names no one", func(t *testing.T) {
 		e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`)
 		approver, holder := e.approver(nil, identity.LevelApprover), uuid.New()
 		e.acl.grants = map[uuid.UUID]lifecycle.AccessGrant{
@@ -129,7 +129,7 @@ func TestApprovalEventsNameTheirRecipients(t *testing.T) {
 		got := decisionRecipients(t, e.tender)
 		require.Len(t, got, 2)
 		assert.ElementsMatch(t, []string{"user:" + holder.String(), "user:" + approver.UserID.String()}, got[0], "taking: all but the taker")
-		assert.ElementsMatch(t, []string{"user:" + holder.String(), "user:" + e.id.UserID.String()}, got[1], "sealing: all but the approver")
+		assert.Empty(t, got[1], "sealing: no one")
 	})
 }
 

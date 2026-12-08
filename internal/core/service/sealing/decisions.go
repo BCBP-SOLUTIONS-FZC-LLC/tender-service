@@ -672,15 +672,17 @@ func citedDocuments(inputs map[string]any) []uuid.UUID {
 }
 
 // recordedRecipients lists who TenderDecisionRecorded tells (§6.2.3.1). A decision waiting for approval tells the
-// department of each open slot that names one, once; a slot of a tenant role adds no one, and a decision in any other
-// state tells no department. A restricted Tender tells the grant holders read before the transaction.
+// department of each open slot that names one, once, or on a restricted Tender the grant holders read before the
+// transaction; a slot of a tenant role adds no one. A decision in any other state names no one, since Notification
+// tells its accountable user.
 func recordedRecipients(d sealing.Decision, restricted bool, holders []uuid.UUID) []map[string]any {
+	if d.State != sealing.DecisionAwaiting {
+		return []map[string]any{}
+	}
 	var departments []uuid.UUID
-	if d.State == sealing.DecisionAwaiting {
-		for _, sl := range d.Slots {
-			if sl.Open() && sl.DepartmentID != nil && sl.RoleLevel != nil && !slices.Contains(departments, *sl.DepartmentID) {
-				departments = append(departments, *sl.DepartmentID)
-			}
+	for _, sl := range d.Slots {
+		if sl.Open() && sl.DepartmentID != nil && sl.RoleLevel != nil && !slices.Contains(departments, *sl.DepartmentID) {
+			departments = append(departments, *sl.DepartmentID)
 		}
 	}
 	return lifecycle.Recipients(restricted, departments, holders)

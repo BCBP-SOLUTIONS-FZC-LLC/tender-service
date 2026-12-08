@@ -2073,18 +2073,23 @@ func TestDecisionRecordedNamesItsRecipients(t *testing.T) {
 	bid := svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"}
 	engineering := `{"bid":[{"department_id":"` + engDept.String() + `","role_level":"approver"}]}`
 
-	for _, c := range []struct{ name, approvals string }{{"waiting", engineering}, {"sealed", ""}} {
-		t.Run("a restricted Tender names its grant holders but not the person taking the decision, "+c.name, func(t *testing.T) {
-			e, holder, viewer := restricted(t, c.approvals)
-			_, _, err := e.take("bid", bid)
-			require.NoError(t, err)
-			got := decisionRecipients(t, e.tender)
-			require.Len(t, got, 1)
-			assert.ElementsMatch(t, []string{"user:" + holder.String(), "user:" + viewer.String()}, got[0])
-			_, systemLists := e.acl.personListers()
-			assert.Equal(t, 1, systemLists, "one system list, read before the transaction")
-		})
-	}
+	t.Run("a restricted Tender names its grant holders but not the person taking the decision", func(t *testing.T) {
+		e, holder, viewer := restricted(t, engineering)
+		_, _, err := e.take("bid", bid)
+		require.NoError(t, err)
+		got := decisionRecipients(t, e.tender)
+		require.Len(t, got, 1)
+		assert.ElementsMatch(t, []string{"user:" + holder.String(), "user:" + viewer.String()}, got[0])
+		_, systemLists := e.acl.personListers()
+		assert.Equal(t, 1, systemLists, "one system list, read before the transaction")
+	})
+	t.Run("a decision sealed at creation names no one on a restricted Tender", func(t *testing.T) {
+		e, _, _ := restricted(t, "")
+		_, _, err := e.take("bid", bid)
+		require.NoError(t, err)
+		assert.Equal(t, [][]string{{}}, decisionRecipients(t, e.tender),
+			"Notification tells the accountable user of a sealed decision, so the list is empty")
+	})
 	t.Run("a grant list that cannot be read leaves no one named, and the decision is taken", func(t *testing.T) {
 		e, _, _ := restricted(t, engineering)
 		e.acl.listErr = errors.New("tender ACL service down")
