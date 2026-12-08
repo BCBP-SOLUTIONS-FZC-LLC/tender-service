@@ -599,11 +599,15 @@ func TestProfileMoveRoute_SameKeyWhileTheFirstHoldsTheLease_AnswersKeyInFlight(t
 	path := authoringProfilePath(e.tender, e.deliverable)
 	body := authoringProfileBody("v8", e.recordVersion(t))
 	first := make(chan *apiResponse, 1)
-	go func() { first <- api.do(e.id, http.MethodPut, path, body, "Idempotency-Key", key) }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		first <- api.do(e.id, http.MethodPut, path, body, "Idempotency-Key", key)
+	}()
 	t.Cleanup(func() {
 		free()
 		select {
-		case <-first:
+		case <-done:
 		case <-time.After(time.Minute):
 		}
 	})
