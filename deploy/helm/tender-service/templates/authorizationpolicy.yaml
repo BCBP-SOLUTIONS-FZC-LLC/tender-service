@@ -44,15 +44,29 @@ spec:
             methods: ["GET"]
             paths: ["/api/v1/internal/tenants/{*}/tenders/{*}/exists"]
     {{- end }}
-    {{- if $c.notification }}
+    {{- if or $c.notificationRouter $c.notificationDispatcher }}
+    # Notification: the router and the dispatcher read the Tender context.
     - from:
         - source:
-            principals: [{{ include "tender.principal" (dict "trustDomain" $td "principal" $c.notification) | quote }}]
+            principals:
+              {{- if $c.notificationRouter }}
+              - {{ include "tender.principal" (dict "trustDomain" $td "principal" $c.notificationRouter) | quote }}
+              {{- end }}
+              {{- if $c.notificationDispatcher }}
+              - {{ include "tender.principal" (dict "trustDomain" $td "principal" $c.notificationDispatcher) | quote }}
+              {{- end }}
       to:
         - operation:
             ports: ["8080"]
             methods: ["GET"]
             paths: ["/api/v1/internal/tenants/{*}/tenders/{*}/notification-context"]
+    {{- end }}
+    {{- if $c.notificationDispatcher }}
+    # Only the dispatcher fetches an export link.
+    - from:
+        - source:
+            principals: [{{ include "tender.principal" (dict "trustDomain" $td "principal" $c.notificationDispatcher) | quote }}]
+      to:
         - operation:
             ports: ["8080"]
             methods: ["POST"]

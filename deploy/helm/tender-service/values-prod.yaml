@@ -79,7 +79,8 @@ mesh:
   callers:
     gateway: gateway/envoy-gateway                 # confirm
     delegation: iam/iam-delegation                 # confirm
-    notification: notification/notification        # confirm
+    notificationRouter: notification/notification-router
+    notificationDispatcher: notification/notification-dispatcher
     operator: tender-ops/tender-operator           # confirm
     metricsScraper: monitoring/prometheus          # confirm
 
@@ -91,6 +92,7 @@ network:
   callerPodLabels:
     gateway: { app.kubernetes.io/name: envoy }
     delegation: { app.kubernetes.io/name: iam-delegation }
-    notification: { app.kubernetes.io/name: notification }
+    notificationRouter: { app.kubernetes.io/name: notification-router }
+    notificationDispatcher: { app.kubernetes.io/name: notification-dispatcher }
     operator: { app.kubernetes.io/name: tender-operator }
     metricsScraper: { app.kubernetes.io/name: prometheus }

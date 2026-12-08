@@ -87,7 +87,7 @@ func e2eEnvironment(dir string, infra *e2eInfra, fakes *e2eFakes) (map[string]st
 		// The signature image host is a TLS fake; the server trusts its certificate through the default transport.
 		"SSL_CERT_FILE":  path("signature-ca.pem"),
 		"CALLER_GATEWAY": "gateway/envoy-gateway", "CALLER_DELEGATION": "iam/iam-delegation",
-		"CALLER_NOTIFICATION": "notification/notification", "CALLER_OPERATOR": "tender-ops/tender-operator",
+		"CALLER_NOTIFICATION_ROUTER": "notification/notification-router", "CALLER_NOTIFICATION_DISPATCHER": "notification/notification-dispatcher", "CALLER_OPERATOR": "tender-ops/tender-operator",
 		"LOOP_INTERVAL": "200ms", "LOOP_PASS_BUDGET": "20s", "OUTBOX_POLL_INTERVAL": "200ms",
 		"ENGINE_RETRY_BASE": "1s", "EXTRACTION_RETRY_BASE": "1s", "EXTRACTION_COALESCE_WINDOW": "0s",
 		"INBOX_VISIBILITY_TIMEOUT": "5s",

@@ -124,7 +124,7 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress:
     {{- $apiCallers := list }}
-    {{- range $key := list "gateway" "delegation" "notification" "mailIntake" "operator" "companyRecords" "tenderReporting" }}
+    {{- range $key := list "gateway" "delegation" "notificationRouter" "notificationDispatcher" "mailIntake" "operator" "companyRecords" "tenderReporting" }}
     {{- if index $callers $key }}
     {{- $apiCallers = append $apiCallers $key }}
     {{- end }}

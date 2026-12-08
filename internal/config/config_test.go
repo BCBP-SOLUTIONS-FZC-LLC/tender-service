@@ -13,27 +13,28 @@ import (
 
 func apiEnv() map[string]string {
 	env := map[string]string{
-		"APP_ENV":                      "dev",
-		"OTEL_EXPORTER_OTLP_ENDPOINT":  "otel:4317",
-		"DATABASE_URL_FILE":            "/secrets/db",
-		"VALKEY_ADDR":                  "valkey:6379",
-		"VALKEY_PASSWORD_FILE":         "/secrets/valkey",
-		"AWS_REGION":                   "eu-west-1",
-		"DOCUMENT_BUCKET":              "docs",
-		"ARTIFACT_BUCKET":              "artifacts",
-		"INTAKE_STAGING_BUCKET":        "intake",
-		"OBJECT_STORE_SIGNATURE_HOST":  "sig.example",
-		"OPENBAO_ADDR":                 "http://openbao:8200",
-		"TRANSIT_MOUNT":                "transit",
-		"TRANSIT_ERASURE_KEY_TEMPLATE": "tender-erasure-{tenant}",
-		"TRANSIT_SEALING_KEY_TEMPLATE": "tender-sealing-{tenant}",
-		"TSA_URL":                      "http://tsa",
-		"SEALING_CHAIN_PATH_TEMPLATE":  "secret/data/tender-sealing/{tenant_id}",
-		"TSA_TRUST_BUNDLE_FILE":        "/secrets/tsa",
-		"CALLER_GATEWAY":               "gateway/gw",
-		"CALLER_DELEGATION":            "iam/delegation",
-		"CALLER_NOTIFICATION":          "notify/notification",
-		"CALLER_OPERATOR":              "ops/operator",
+		"APP_ENV":                        "dev",
+		"OTEL_EXPORTER_OTLP_ENDPOINT":    "otel:4317",
+		"DATABASE_URL_FILE":              "/secrets/db",
+		"VALKEY_ADDR":                    "valkey:6379",
+		"VALKEY_PASSWORD_FILE":           "/secrets/valkey",
+		"AWS_REGION":                     "eu-west-1",
+		"DOCUMENT_BUCKET":                "docs",
+		"ARTIFACT_BUCKET":                "artifacts",
+		"INTAKE_STAGING_BUCKET":          "intake",
+		"OBJECT_STORE_SIGNATURE_HOST":    "sig.example",
+		"OPENBAO_ADDR":                   "http://openbao:8200",
+		"TRANSIT_MOUNT":                  "transit",
+		"TRANSIT_ERASURE_KEY_TEMPLATE":   "tender-erasure-{tenant}",
+		"TRANSIT_SEALING_KEY_TEMPLATE":   "tender-sealing-{tenant}",
+		"TSA_URL":                        "http://tsa",
+		"SEALING_CHAIN_PATH_TEMPLATE":    "secret/data/tender-sealing/{tenant_id}",
+		"TSA_TRUST_BUNDLE_FILE":          "/secrets/tsa",
+		"CALLER_GATEWAY":                 "gateway/gw",
+		"CALLER_DELEGATION":              "iam/delegation",
+		"CALLER_NOTIFICATION_ROUTER":     "notify/router",
+		"CALLER_NOTIFICATION_DISPATCHER": "notify/dispatcher",
+		"CALLER_OPERATOR":                "ops/operator",
 	}
 	for name, classes := range peerTimeouts {
 		_ = classes
@@ -92,6 +93,27 @@ func TestLoadNamesEveryMissingVariable(t *testing.T) {
 	for _, name := range []string{"APP_ENV", "DATABASE_URL_FILE", "VALKEY_ADDR", "TSA_URL", "SEALING_CHAIN_PATH_TEMPLATE", "CALLER_GATEWAY", "WORKFLOW_EXECUTION_BASE_URL"} {
 		assert.Contains(t, err.Error(), name)
 	}
+}
+
+func TestLoadAPIRequiresBothNotificationCallers(t *testing.T) {
+	cfg, err := Load(API, MapSource(apiEnv()))
+	require.NoError(t, err)
+	assert.Equal(t, "notify/router", cfg.Callers.NotificationRouter)
+	assert.Equal(t, "notify/dispatcher", cfg.Callers.NotificationDispatcher)
+
+	for _, name := range []string{"CALLER_NOTIFICATION_ROUTER", "CALLER_NOTIFICATION_DISPATCHER"} {
+		env := apiEnv()
+		delete(env, name)
+		_, err := Load(API, MapSource(env))
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), name)
+	}
+
+	env := workerEnv()
+	delete(env, "CALLER_NOTIFICATION_ROUTER")
+	delete(env, "CALLER_NOTIFICATION_DISPATCHER")
+	_, err = Load(Worker, MapSource(env))
+	assert.NoError(t, err, "only the API workload takes callers")
 }
 
 func TestLoadRequiresPerWorkload(t *testing.T) {

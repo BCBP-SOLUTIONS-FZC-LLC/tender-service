@@ -514,7 +514,8 @@ mesh:
   callers:
     gateway: ""
     delegation: ""
-    notification: ""
+    notificationRouter: ""
+    notificationDispatcher: ""
     mailIntake: ""            # phase 3
     operator: ""
     metricsScraper: ""
@@ -628,7 +629,8 @@ network:
   callerPodLabels:
     gateway: {}
     delegation: {}
-    notification: {}
+    notificationRouter: {}
+    notificationDispatcher: {}
     mailIntake: {}
     operator: {}
     metricsScraper: {}
