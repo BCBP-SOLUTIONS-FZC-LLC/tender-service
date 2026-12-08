@@ -56,11 +56,12 @@ func UserIdentity() gin.HandlerFunc {
 	}
 }
 
-func SystemIdentity(admitted ...string) gin.HandlerFunc {
+// SystemIdentity admits a mesh caller that sends the given system user as x-user-id and in x-tenant-roles.
+func SystemIdentity(system string, admitted ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		tenant, err := single(c, headerTenantID)
 		users := c.Request.Header.Values(headerUserID)
-		if err != nil || len(users) != 1 || users[0] != identity.SystemUser || !withinBounds(c) {
+		if err != nil || len(users) != 1 || users[0] != system || !withinBounds(c) {
 			AbortWithError(c, errcode.New(errcode.IdentityMissing, ""))
 			return
 		}
@@ -69,7 +70,7 @@ func SystemIdentity(admitted ...string) gin.HandlerFunc {
 			return
 		}
 		id := readIdentity(c, tenant)
-		if !id.HasRole(identity.SystemUser) {
+		if !id.HasRole(system) {
 			AbortWithError(c, errcode.New(errcode.RoleInsufficient, ""))
 			return
 		}

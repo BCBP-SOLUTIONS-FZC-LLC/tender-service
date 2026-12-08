@@ -11,7 +11,11 @@ import (
 	"github.com/google/uuid"
 )
 
-const SystemUser = "iam-system"
+const (
+	SystemUser = "iam-system"
+	// NotificationSystem is the system user of the Notification Service's routes (§12.9).
+	NotificationSystem = "notification-system"
+)
 
 const (
 	RoleTenderAdmin = "tender_admin"

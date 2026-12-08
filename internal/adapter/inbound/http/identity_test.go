@@ -83,7 +83,7 @@ func TestSystemIdentity(t *testing.T) {
 	tenant := uuid.New().String()
 	const principal = "cluster.local/ns/delegation/sa/delegation"
 	cert := `By=spiffe://cluster.local/ns/tender-app/sa/tender-service;Hash=ab;URI=spiffe://` + principal
-	r := identityEngine(SystemIdentity(principal), PathTenant("tenant_id", nil))
+	r := identityEngine(SystemIdentity(identity.SystemUser, principal), PathTenant("tenant_id", nil))
 	system := func(extra map[string]string) map[string]string {
 		h := map[string]string{headerTenantID: tenant, headerUserID: "iam-system", headerTenantRoles: "iam-system", headerClientCert: cert}
 		for k, v := range extra {
@@ -109,6 +109,44 @@ func TestSystemIdentity(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			status, body := call(r, http.MethodGet, tt.path, tt.headers)
+			assert.Equal(t, tt.status, status)
+			if tt.code != "" {
+				assert.Equal(t, tt.code, body["errorCode"])
+				return
+			}
+			assert.Equal(t, true, body["system"])
+		})
+	}
+}
+
+func TestSystemIdentityAdmitsOnlyTheSystemUserOfItsRoute(t *testing.T) {
+	tenant := uuid.New().String()
+	const principal = "cluster.local/ns/notification/sa/notification-router"
+	cert := `By=spiffe://cluster.local/ns/tender-app/sa/tender-service;URI=spiffe://` + principal
+	as := func(user, roles string) map[string]string {
+		return map[string]string{headerTenantID: tenant, headerUserID: user, headerTenantRoles: roles, headerClientCert: cert}
+	}
+	notification := identityEngine(SystemIdentity(identity.NotificationSystem, principal), PathTenant("tenant_id", nil))
+	iam := identityEngine(SystemIdentity(identity.SystemUser, principal), PathTenant("tenant_id", nil))
+	tests := []struct {
+		name    string
+		engine  *gin.Engine
+		headers map[string]string
+		status  int
+		code    string
+	}{
+		{name: "notification-system on the Notification route", engine: notification, headers: as("notification-system", "notification-system"), status: 200},
+		{name: "iam-system on the Notification route", engine: notification, headers: as("iam-system", "iam-system"), status: 401, code: "IDENTITY_MISSING"},
+		{name: "notification-system user without its role", engine: notification, headers: as("notification-system", "iam-system"), status: 403, code: "ROLE_INSUFFICIENT"},
+		{name: "notification-system on an iam-system route", engine: iam, headers: as("notification-system", "notification-system"), status: 401, code: "IDENTITY_MISSING"},
+		{name: "iam-system user with only the notification role", engine: iam, headers: as("iam-system", "notification-system"), status: 403, code: "ROLE_INSUFFICIENT"},
+		{name: "the Notification principal is checked too", engine: notification, headers: map[string]string{
+			headerTenantID: tenant, headerUserID: "notification-system", headerTenantRoles: "notification-system",
+			headerClientCert: "URI=spiffe://cluster.local/ns/x/sa/y"}, status: 403, code: "CALLER_NOT_ADMITTED"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			status, body := call(tt.engine, http.MethodGet, "/t/"+tenant, tt.headers)
 			assert.Equal(t, tt.status, status)
 			if tt.code != "" {
 				assert.Equal(t, tt.code, body["errorCode"])

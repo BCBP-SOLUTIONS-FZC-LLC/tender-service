@@ -34,6 +34,11 @@ func TestSpecOperationNamesTheOpenAPIOperation(t *testing.T) {
 	assert.Equal(t, "POST /api/v1/internal/tenants/{tenant_id}/tenders/{tender_id}/exists", SpecOperation(InternalPrefix, internal))
 }
 
+func TestRouteSystemUserDefaultsToIAMSystem(t *testing.T) {
+	assert.Equal(t, "iam-system", Route{}.SystemUser())
+	assert.Equal(t, "notification-system", Route{System: "notification-system"}.SystemUser())
+}
+
 func paths(rs []Route) []string {
 	out := make([]string, len(rs))
 	for i, r := range rs {
