@@ -21868,6 +21868,8 @@ paths:
         the restricted-Tender check.
       operationId: getNotificationContext
       x-error-codes:
+        '400':
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
@@ -21901,6 +21903,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/NotificationContext'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':

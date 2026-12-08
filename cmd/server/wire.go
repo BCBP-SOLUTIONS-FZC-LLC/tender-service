@@ -84,9 +84,12 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Sharing:     sharing,
 		Grants:      grantSvc,
 		Restriction: svclc.NewRestriction(tenders, grantSvc, sharing, access, keys),
-		Internal:    svclc.NewInternal(tx, store, postgres.NewOutbox()),
+		Internal:    svclc.NewInternal(tx, store, postgres.NewOutbox(), grants),
 		Dashboard:   svclc.NewDashboard(access, store, client, cache).WithMetrics(m),
-		Callers:     lifecyclehttp.Callers{Delegation: cfg.Callers.Delegation, Operator: cfg.Callers.Operator},
+		Callers: lifecyclehttp.Callers{
+			Delegation: cfg.Callers.Delegation, Operator: cfg.Callers.Operator,
+			NotificationRouter: cfg.Callers.NotificationRouter, NotificationDispatcher: cfg.Callers.NotificationDispatcher,
+		},
 	}
 	objects, err := storage.Objects(ctx, cfg)
 	if err != nil {

@@ -102,7 +102,8 @@ DOMAIN_PROFILE_BASE_URL=$wm/domain-profile
 AUDIT_LOG_BASE_URL=$wm/audit-log
 CALLER_GATEWAY=gateway/envoy-gateway
 CALLER_DELEGATION=iam/iam-delegation
-CALLER_NOTIFICATION=notification/notification
+CALLER_NOTIFICATION_ROUTER=notification/notification-router
+CALLER_NOTIFICATION_DISPATCHER=notification/notification-dispatcher
 CALLER_OPERATOR=tender-ops/tender-operator
 EOF
 }

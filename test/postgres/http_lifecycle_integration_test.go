@@ -40,6 +40,8 @@ import (
 const (
 	httpDelegation = "cluster.local/ns/delegation/sa/delegation"
 	httpOperator   = "cluster.local/ns/ops/sa/tooling"
+	httpRouter     = "cluster.local/ns/notification/sa/notification-router"
+	httpDispatcher = "cluster.local/ns/notification/sa/notification-dispatcher"
 )
 
 // lifecycleHTTPProfile is the assignment profile with the Regimes and Structures a person may classify a Tender as and
@@ -85,11 +87,13 @@ func (noteAddenda) CheckRequiredDocuments(context.Context, identity.Identity, uu
 	return nil
 }
 
-// httpACL is the Tender ACL fake with two switches: a grant list that has a next page, and users whose grant it refuses.
+// httpACL is the Tender ACL fake with three switches: a grant list that has a next page, users whose grant it refuses,
+// and users whose grant check finds the service unavailable.
 type httpACL struct {
 	*fakeACL
-	more   bool
-	refuse map[uuid.UUID]error
+	more        bool
+	refuse      map[uuid.UUID]error
+	unavailable map[uuid.UUID]bool
 }
 
 func (a *httpACL) Grants(ctx context.Context, caller identity.Identity, tenderID uuid.UUID, limit, offset int) ([]lifecycle.AccessGrant, bool, error) {
@@ -144,7 +148,7 @@ func newLCHTTP(t *testing.T) *lcHTTP {
 	ctrl := gomock.NewController(t)
 	tx, store := postgres.NewTransactor(pool), pglc.NewStore(pool)
 	log, outbox := pgevidence.NewLog(), postgres.NewOutbox()
-	acl := &httpACL{fakeACL: &fakeACL{grants: map[uuid.UUID]lifecycle.AccessGrant{}}, refuse: map[uuid.UUID]error{}}
+	acl := &httpACL{fakeACL: &fakeACL{grants: map[uuid.UUID]lifecycle.AccessGrant{}}, refuse: map[uuid.UUID]error{}, unavailable: map[uuid.UUID]bool{}}
 	engine := &fakeEngine{starts: map[uuid.UUID]error{}, started: map[uuid.UUID]uuid.UUID{}}
 	ok := error(nil)
 	engine.every = &ok
@@ -159,7 +163,12 @@ func newLCHTTP(t *testing.T) *lcHTTP {
 		return access.Grant{}
 	}
 	grants.EXPECT().Check(gomock.Any(), tenant, gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, _, _, user uuid.UUID, _ bool) (access.Grant, error) { return level(user), nil }).AnyTimes()
+		func(_ context.Context, _, _, user uuid.UUID, _ bool) (access.Grant, error) {
+			if acl.unavailable[user] {
+				return access.Grant{}, errcode.New(errcode.TenderAclUnavailable, "")
+			}
+			return level(user), nil
+		}).AnyTimes()
 	grants.EXPECT().BatchCheck(gomock.Any(), tenant, gomock.Any()).DoAndReturn(
 		func(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
 			out := make([]access.Grant, len(pairs))
@@ -210,7 +219,7 @@ func newLCHTTP(t *testing.T) *lcHTTP {
 		Sharing:     sharing,
 		Grants:      grantSvc,
 		Restriction: svclc.NewRestriction(tenders, grantSvc, sharing, standing, keys),
-		Internal:    svclc.NewInternal(tx, store, outbox),
+		Internal:    svclc.NewInternal(tx, store, outbox, grants),
 		Dashboard:   svclc.NewDashboard(standing, store, engine, cache),
 		Steps:       svclc.NewSteps(tenders, engine, actions, nil, profiles, cache, 0),
 		Reject: func(ctx context.Context, id identity.Identity, _ *write.Key, tenderID uuid.UUID, rationale string, category *string) error {
@@ -226,7 +235,9 @@ func newLCHTTP(t *testing.T) *lcHTTP {
 			_, err := admin(t).Exec(ctx, `UPDATE tender SET state = 'rejected' WHERE id = $1`, tenderID)
 			return err
 		},
-		Callers: lifecyclehttp.Callers{Delegation: httpDelegation, Operator: httpOperator},
+		Callers: lifecyclehttp.Callers{
+			Delegation: httpDelegation, Operator: httpOperator, NotificationRouter: httpRouter, NotificationDispatcher: httpDispatcher,
+		},
 	})
 	env.api = newHTTPAPI(t, routes)
 	return env

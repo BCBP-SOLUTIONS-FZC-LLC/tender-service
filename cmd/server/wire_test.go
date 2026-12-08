@@ -155,7 +155,7 @@ func wireConfig(t *testing.T, appDSN, engineURL string) *config.Config {
 		"OPENBAO_ADDR": refused, "TRANSIT_MOUNT": "transit", "TRANSIT_ERASURE_KEY_TEMPLATE": "erasure-%s",
 		"TRANSIT_SEALING_KEY_TEMPLATE": "sealing-%s", "TSA_URL": refused,
 		"SEALING_CHAIN_PATH_TEMPLATE": "chain/%s", "TSA_TRUST_BUNDLE_FILE": write("tsa.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))),
-		"CALLER_GATEWAY": "gateway", "CALLER_DELEGATION": "delegation", "CALLER_NOTIFICATION": "notification", "CALLER_OPERATOR": "operator",
+		"CALLER_GATEWAY": "gateway", "CALLER_DELEGATION": "delegation", "CALLER_NOTIFICATION_ROUTER": "notification-router", "CALLER_NOTIFICATION_DISPATCHER": "notification-dispatcher", "CALLER_OPERATOR": "operator",
 		"WORKFLOW_EXECUTION_BASE_URL": engineURL, "WORKFLOW_EXECUTION_READ_TIMEOUT": "30s", "WORKFLOW_EXECUTION_WRITE_TIMEOUT": "30s",
 	}
 	for _, peer := range []string{"WORKFLOW_DEFINITION", "TENDER_ACL", "CATALOG", "ORG_MEMBERSHIP", "USER_PROFILE", "TOKEN_SERVICE", "ENTITLEMENTS",

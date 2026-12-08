@@ -83,7 +83,7 @@ func NewRouter(cfg Config) (*gin.Engine, error) {
 	// codes of §12.4; the platform's protected chain then builds its request
 	// context for logging and propagation.
 	internalChain := func(rt Route) []gin.HandlerFunc {
-		chain := []gin.HandlerFunc{securityEvents(metrics), restoreHold(cfg.RestoreHold), SystemIdentity(rt.Callers...), PathTenant("tenant_id", cfg.Log)}
+		chain := []gin.HandlerFunc{securityEvents(metrics), restoreHold(cfg.RestoreHold), SystemIdentity(rt.SystemUser(), rt.Callers...), PathTenant("tenant_id", cfg.Log)}
 		chain = append(chain, protected...)
 		return append(chain, rt.Handlers...)
 	}

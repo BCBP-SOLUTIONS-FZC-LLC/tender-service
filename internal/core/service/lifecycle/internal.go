@@ -2,11 +2,14 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -18,10 +21,72 @@ type Internal struct {
 	tx     port.Transactor
 	store  portlc.Store
 	outbox port.Outbox
+	grants port.Grants
+	now    func() time.Time
 }
 
-func NewInternal(tx port.Transactor, store portlc.Store, out port.Outbox) *Internal {
-	return &Internal{tx: tx, store: store, outbox: out}
+func NewInternal(tx port.Transactor, store portlc.Store, out port.Outbox, grants port.Grants) *Internal {
+	return &Internal{tx: tx, store: store, outbox: out, grants: grants, now: time.Now}
+}
+
+// NotificationContext is what the Notification Service needs to enrich a message about a Tender (§5.2.1.12.2).
+type NotificationContext struct {
+	TenderID           uuid.UUID
+	State              lifecycle.State
+	Restricted         bool
+	SubmissionDeadline *time.Time
+	DeepLinkPath       string
+	DetailsWithheld    bool
+	Title              *string
+	ClientName         *string
+}
+
+// NotificationContext reads the Tender for a message to userID. A nil userID is a request that names no person.
+func (s *Internal) NotificationContext(ctx context.Context, id identity.Identity, tenderID uuid.UUID, userID *uuid.UUID) (NotificationContext, error) {
+	t, err := s.store.Get(ctx, id.TenantID, tenderID)
+	if errors.Is(err, lifecycle.ErrNotFound) {
+		return NotificationContext{}, notFound()
+	}
+	if err != nil {
+		return NotificationContext{}, err
+	}
+	out := NotificationContext{
+		TenderID: t.ID, State: t.State, Restricted: t.Restricted, SubmissionDeadline: t.SubmissionDeadline,
+		DeepLinkPath: "/tenders/" + t.ID.String(),
+	}
+	if t.Restricted {
+		granted, err := s.viewGranted(ctx, id.TenantID, t.ID, userID)
+		if err != nil {
+			return NotificationContext{}, err
+		}
+		out.DetailsWithheld = !granted
+	}
+	if out.DetailsWithheld {
+		return out, nil
+	}
+	out.Title = &t.Title
+	out.ClientName = t.ClientName
+	if t.ClientID != nil && t.ClientName == nil {
+		c, err := s.store.Client(ctx, id.TenantID, *t.ClientID)
+		switch {
+		case err == nil:
+			out.ClientName = &c.Name
+		case !errors.Is(err, lifecycle.ErrNotFound):
+			return NotificationContext{}, err
+		}
+	}
+	return out, nil
+}
+
+func (s *Internal) viewGranted(ctx context.Context, tenantID, tenderID uuid.UUID, userID *uuid.UUID) (bool, error) {
+	if userID == nil {
+		return false, nil
+	}
+	g, err := s.grants.Check(ctx, tenantID, tenderID, *userID, false)
+	if err != nil {
+		return false, err
+	}
+	return g.Allows(access.LevelView, s.now()), nil
 }
 
 func (s *Internal) Exists(ctx context.Context, id identity.Identity, tenderID uuid.UUID) (exists, live bool, err error) {

@@ -68,6 +68,8 @@ step_holder=00000000-0000-4000-8000-00000000c001
 xfcc_delegation=By=spiffe://tender/tender-service;URI=spiffe://iam/iam-delegation
 xfcc_operator=By=spiffe://tender/tender-service;URI=spiffe://tender-ops/tender-operator
 xfcc_gateway=By=spiffe://tender/tender-service;URI=spiffe://gateway/envoy-gateway
+xfcc_notification_router=By=spiffe://tender/tender-service;URI=spiffe://notification/notification-router
+xfcc_notification_dispatcher=By=spiffe://tender/tender-service;URI=spiffe://notification/notification-dispatcher
 EOF
 
 status=0

@@ -188,13 +188,14 @@ type RateLimits struct {
 }
 
 type Callers struct {
-	Gateway         string
-	Delegation      string
-	Notification    string
-	MailIntake      string
-	Operator        string
-	CompanyRecords  string
-	TenderReporting string
+	Gateway                string
+	Delegation             string
+	NotificationRouter     string
+	NotificationDispatcher string
+	MailIntake             string
+	Operator               string
+	CompanyRecords         string
+	TenderReporting        string
 }
 
 func Load(workload Workload, src Source) (*Config, error) {
@@ -482,12 +483,13 @@ func loadCallers(r *reader, w Workload) Callers {
 	phase2 := need && DeployedPhase >= 2
 	phase3 := need && DeployedPhase >= 3
 	return Callers{
-		Gateway:         r.required("CALLER_GATEWAY", need),
-		Delegation:      r.required("CALLER_DELEGATION", need),
-		Notification:    r.required("CALLER_NOTIFICATION", need),
-		MailIntake:      r.required("CALLER_MAIL_INTAKE", phase3),
-		Operator:        r.required("CALLER_OPERATOR", need),
-		CompanyRecords:  r.required("CALLER_COMPANY_RECORDS", phase2),
-		TenderReporting: r.required("CALLER_TENDER_REPORTING", phase2),
+		Gateway:                r.required("CALLER_GATEWAY", need),
+		Delegation:             r.required("CALLER_DELEGATION", need),
+		NotificationRouter:     r.required("CALLER_NOTIFICATION_ROUTER", need),
+		NotificationDispatcher: r.required("CALLER_NOTIFICATION_DISPATCHER", need),
+		MailIntake:             r.required("CALLER_MAIL_INTAKE", phase3),
+		Operator:               r.required("CALLER_OPERATOR", need),
+		CompanyRecords:         r.required("CALLER_COMPANY_RECORDS", phase2),
+		TenderReporting:        r.required("CALLER_TENDER_REPORTING", phase2),
 	}
 }

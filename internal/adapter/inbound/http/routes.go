@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 )
 
 type Route struct {
@@ -15,6 +17,16 @@ type Route struct {
 	Phase     int
 	FreshAuth bool
 	Callers   []string
+	// System is the system user an internal route admits; empty admits iam-system.
+	System string
+}
+
+// SystemUser is the system user an internal route admits (§12.9).
+func (r Route) SystemUser() string {
+	if r.System == "" {
+		return identity.SystemUser
+	}
+	return r.System
 }
 
 type chainFunc func(Route) []gin.HandlerFunc

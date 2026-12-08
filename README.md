@@ -271,7 +271,7 @@ Other workflows: `changelog-check.yml` (a code change needs a `CHANGELOG.md` ent
 - The Tender HLD and the other Tender services: Company Records, Tender Reporting, Domain Profile.
 - Identity and access, which belong to IAM and the gateway.
 - Workflow execution, which belongs to the Workflow Engine.
-- Mail intake and notifications, which belong to their own services (phase 3).
+- Mail intake, which belongs to its own service (phase 3), and the Notification Service, which reads the Tender through the notification-context route.
 
 ## Contributing
 
