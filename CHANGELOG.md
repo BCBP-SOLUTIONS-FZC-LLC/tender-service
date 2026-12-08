@@ -6,6 +6,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- `make test-ci` runs the database tier as four processes at once (`POSTGRES_SHARDS`), each with its own PostgreSQL container and a fixed share of the tests, sorted by name and dealt in turn (`.github/scripts/test-postgres-shard.sh`). Run as one process, its 1,467 tests ran one after another and passed the 25 minute limit on the hosted runner. Test runs no longer start a trace exporter that dialled `localhost:4317` for the whole run.
+
 - An Entitlements `404 tenant_not_found` means the tenant is unknown to the platform, so a route that reads entitlements now answers `404 TENANT_NOT_FOUND`, not retryable and not cached, in place of a retryable `503 ENTITLEMENTS_UNAVAILABLE`. The seven routes that read entitlements list the code in `api/openapi.yaml` (LLD §16.9, Appendix A).
 - The system departments are read from the Catalog's internal department list `GET /api/v1/internal/departments` (CAT-I1), which admits the Tender Service and answers `departments`. The public list the service called before does not admit it, so every route that resolves Tender/BD, Procurement or Contracts would have answered `500 INTERNAL_ERROR` on the refusal (LLD §7.1.0, §16.7). `api/asyncapi.yaml` names the tenant key and export entry types as the Audit Log taxonomy spells them: `tender.tenant_key.destroyed`, `tender.tenant_export.downloaded` and `tender.tenant_export.ready`.
 

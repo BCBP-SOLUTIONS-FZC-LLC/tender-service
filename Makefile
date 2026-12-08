@@ -22,6 +22,8 @@ TEST_POSTGRES_PKGS := ./test/postgres/... ./cmd/server/...
 TEST_INT_PKGS      := ./test/integration/...
 TEST_E2E_PKGS      := ./test/e2e/...
 TEST_POSTGRES_PARALLEL ?= 4
+# make test-ci splits test/postgres into this many processes, each with its own container.
+POSTGRES_SHARDS ?= 4
 ALL_TEST_TAGS := integration,e2e
 
 COVER_PKG_LIST := $(shell $(GO) list ./internal/... 2>/dev/null | grep -v -e /sqlcgen -e /port/mocks | tr '\n' ',' | sed 's/,$$//')
@@ -221,19 +223,28 @@ test:
 	$(MAKE) --no-print-directory test-postgres
 	$(MAKE) --no-print-directory test-integration
 
-.PHONY: _test-unit-ci _test-postgres-ci _test-integration-ci
+POSTGRES_SHARD_TARGETS := $(addprefix _test-postgres-shard-,$(shell seq 1 $(POSTGRES_SHARDS)))
+
+# Routers built in tests start the platform tracer, whose default exporter would dial localhost:4317 for the whole run.
+test-ci test-postgres test-integration test-stable test-stable-full: export OTEL_TRACES_EXPORTER ?= none
+
+.PHONY: _test-unit-ci _test-postgres-ci _test-server-ci _test-integration-ci $(POSTGRES_SHARD_TARGETS)
 _test-unit-ci: | .coverage
 	$(GO) test ./... -race -count=1 -timeout 300s -coverpkg=$(COVER_PKG_LIST) -coverprofile=.coverage/unit.out
-_test-postgres-ci: | .coverage
-	$(GO) test $(TEST_POSTGRES_PKGS) -tags=integration -race -count=1 -timeout 1500s -parallel $(TEST_POSTGRES_PARALLEL) \
-	  -coverpkg=$(COVER_PKG_LIST) -coverprofile=.coverage/postgres.out
+_test-postgres-ci: $(POSTGRES_SHARD_TARGETS) _test-server-ci
+$(POSTGRES_SHARD_TARGETS): _test-postgres-shard-%: | .coverage
+	@GO=$(GO) COVERPKG=$(COVER_PKG_LIST) bash .github/scripts/test-postgres-shard.sh $* $(POSTGRES_SHARDS) .coverage/postgres-$*.out
+_test-server-ci: | .coverage
+	$(GO) test ./cmd/server/... -tags=integration -race -count=1 -timeout 900s \
+	  -coverpkg=$(COVER_PKG_LIST) -coverprofile=.coverage/server.out
 _test-integration-ci: | .coverage
 	$(GO) test $(TEST_INT_PKGS) -tags=integration -race -count=1 -timeout 900s \
 	  -coverpkg=$(COVER_PKG_LIST) -coverprofile=.coverage/integration.out
 
 .PHONY: test-ci
 test-ci: | .coverage
-	$(MAKE) --no-print-directory -j3 _test-unit-ci _test-postgres-ci _test-integration-ci
+	@rm -f .coverage/*.out
+	$(MAKE) --no-print-directory -j$(shell echo $$(($(POSTGRES_SHARDS) + 3))) _test-unit-ci _test-postgres-ci _test-integration-ci
 	python3 .github/scripts/merge_coverage.py .coverage/*.out > coverage.out
 
 .PHONY: cover-check-pkg

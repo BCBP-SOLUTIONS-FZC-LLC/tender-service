@@ -63,13 +63,14 @@ jobs:
 
       # Mandatory blocking gate: every tier with -race and coverage, merged
       # into coverage.out. A data race here blocks every downstream job.
-      # TEST_POSTGRES_PARALLEL is lowered from the Makefile's dev-machine
-      # default: hosted runners have far less headroom for concurrent
-      # PostgreSQL containers.
+      # The database tier runs as POSTGRES_SHARDS processes at once, one per
+      # runner CPU, each with its own PostgreSQL container; its tests run one
+      # after another inside a process. A failing line is prefixed with its
+      # shard, which the shard script re-runs locally.
       - name: Tests — unit · postgres · integration (race + coverage)
         env:
           TESTCONTAINERS_RYUK_DISABLED: 'true'
-        run: make test-ci TEST_POSTGRES_PARALLEL=2
+        run: make test-ci POSTGRES_SHARDS=4
 
       # Every package under internal/ except generated query code must reach
       # the threshold (LLD §18.13). Do not lower it.
