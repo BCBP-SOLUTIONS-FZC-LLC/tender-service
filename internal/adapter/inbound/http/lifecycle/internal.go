@@ -35,16 +35,17 @@ func (h *internalHandlers) routes(callers Callers) []web.Route {
 	}
 }
 
-// notificationContext reads a user_id that is not a UUID as no person, so a restricted Tender withholds its details (§7.1.31 step 5).
 func (h *internalHandlers) notificationContext(c *gin.Context) {
 	tid, err := uuid.Parse(c.Param("tender_id"))
 	if err != nil {
 		web.AbortWithError(c, errcode.New(errcode.TenderNotFound, ""))
 		return
 	}
-	var user *uuid.UUID
-	if u, err := uuid.Parse(c.Query("user_id")); err == nil {
-		user = &u
+	var bad []*errcode.FieldError
+	user := web.QueryUUID(c, "user_id", &bad)
+	if err := web.Fields(bad...); err != nil {
+		web.AbortWithError(c, err)
+		return
 	}
 	got, err := h.Internal.NotificationContext(c.Request.Context(), web.Caller(c), tid, user)
 	if err != nil {

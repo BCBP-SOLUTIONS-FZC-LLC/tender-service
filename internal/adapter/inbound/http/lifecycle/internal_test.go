@@ -131,7 +131,6 @@ func TestNotificationContextOfARestrictedTender(t *testing.T) {
 		{name: "a person with a view grant", query: "?user_id=" + user.String(), grant: &access.Grant{Level: access.LevelView}},
 		{name: "a person with no grant", query: "?user_id=" + user.String(), grant: &access.Grant{}, withheld: true},
 		{name: "no person", query: "", withheld: true},
-		{name: "a user_id that is not a UUID names no person", query: "?user_id=not-a-uuid", withheld: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -180,6 +179,13 @@ func TestNotificationContextRefusals(t *testing.T) {
 		w := callInternalAs(h, http.MethodGet, path, tenant.String(), router, "notification-system")
 		assert.Equal(t, http.StatusNotFound, w.Code)
 		assert.Contains(t, w.Body.String(), "TENDER_NOT_FOUND")
+	})
+	t.Run("a user_id that is not a UUID", func(t *testing.T) {
+		_, _, _, h := internalAPIWithGrants(t)
+		w := callContext(h, tenant, tender, "?user_id=not-a-uuid", router, "notification-system")
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Contains(t, w.Body.String(), "VALIDATION_FAILED")
+		assert.Contains(t, w.Body.String(), "user_id")
 	})
 	t.Run("the grant service is unavailable", func(t *testing.T) {
 		store, _, grants, h := internalAPIWithGrants(t)
