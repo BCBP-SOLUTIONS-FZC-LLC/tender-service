@@ -30,7 +30,7 @@ x-forwarded-client-cert: {{xfcc_notification_router}}
 HTTP 200
 [Asserts]
 jsonpath "$.tender_id" == "{{tender_id}}"
-jsonpath "$.state" == "active"
+jsonpath "$.state" == "assessing"
 jsonpath "$.restricted" == false
 jsonpath "$.deep_link_path" == "/tenders/{{tender_id}}"
 jsonpath "$.details_withheld" == false
@@ -98,8 +98,8 @@ HTTP 200
 jsonpath "$.restricted" == true
 jsonpath "$.details_withheld" == true
 jsonpath "$.deep_link_path" == "/tenders/{{tender_id}}"
-jsonpath "$.title" isNull
-jsonpath "$.client_name" isNull
+jsonpath "$.title" == null
+jsonpath "$.client_name" == null
 
 GET {{base_url}}/api/v1/internal/tenants/{{tenant}}/tenders/{{tender_id}}/notification-context
 x-tenant-id: {{tenant}}
@@ -109,8 +109,8 @@ x-forwarded-client-cert: {{xfcc_notification_router}}
 HTTP 200
 [Asserts]
 jsonpath "$.details_withheld" == true
-jsonpath "$.title" isNull
-jsonpath "$.client_name" isNull
+jsonpath "$.title" == null
+jsonpath "$.client_name" == null
 
 # The grant check of an unavailable Tender ACL Service is a 503. The mapping is keyed by this file's Tender and is removed after.
 POST {{wiremock_url}}/__admin/mappings
