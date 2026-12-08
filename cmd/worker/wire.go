@@ -66,10 +66,11 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 	gen, acl := cfg.Peers["LLM_GENERATION"], cfg.Peers["TENDER_ACL"]
 	withM := peer.WithMetrics(m)
 	grants := tenderacl.New(peer.New("tender-acl", acl.BaseURL, nil, withM), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE"))
-	ingest := svcdoc.NewIngestEvents(postgres.NewTransactor(pool), svclc.NewLockGate(lcStore), pgdoc.NewStore(pool), grants,
+	gate := svclc.NewLockGate(lcStore).WithGrantList(grants)
+	ingest := svcdoc.NewIngestEvents(postgres.NewTransactor(pool), gate, pgdoc.NewStore(pool), grants,
 		pgevidence.NewLog().WithMetrics(m), postgres.NewOutbox(), trigger, m, log)
 	completions := svcdoc.NewCompletions(svcdoc.CompletionDeps{
-		Tx: postgres.NewTransactor(pool), Tenders: svclc.NewLockGate(lcStore), Dates: svclc.NewDates(lcStore, postgres.NewOutbox()),
+		Tx: postgres.NewTransactor(pool), Tenders: gate, Dates: svclc.NewDates(lcStore, postgres.NewOutbox()),
 		Keys:     pgdoc.NewStore(pool),
 		Reader:   generation.New(peer.New("llm-generation", gen.BaseURL, nil, withM), gen.Timeout("START"), gen.Timeout("READ")),
 		Profiles: extraction.Profiles(cfg, cache, m), Crypto: storage.Transit(cfg, m), Evidence: pgevidence.NewLog().WithMetrics(m),
@@ -81,7 +82,7 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 		engine.Client(cfg, m), postgres.NewOutbox()))
 	authStore := pgauth.NewStore(pool)
 	authoring := svcauth.New(svcauth.Deps{
-		Tx: postgres.NewTransactor(pool), Store: authStore, Reads: authStore, Tenders: svclc.NewLockGate(lcStore),
+		Tx: postgres.NewTransactor(pool), Store: authStore, Reads: authStore, Tenders: gate,
 		Engine: engine.Client(cfg, m), Evidence: pgevidence.NewLog().WithMetrics(m), Outbox: postgres.NewOutbox(),
 		Cache: cache, Crypto: storage.Transit(cfg, m), Profiles: extraction.Profiles(cfg, cache, m),
 		Generation: generation.New(peer.New("llm-generation", gen.BaseURL, nil, withM), gen.Timeout("START"), gen.Timeout("READ")),
@@ -95,16 +96,15 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 		"membership":   consumer.Merge(consumer.MembershipHandlers(), consumer.AuthoringMembershipHandlers(authoring), memberChecks),
 		"llm_document": consumer.IngestHandlers(ingest),
 		"llm_generation": consumer.Merge(consumer.CompletionHandlers(completions.WithDependents(authoring)),
-			consumer.AuthoringGenerationHandlers(authoring), consumer.RiskCompletionHandlers(riskProfile(cfg, pool, cache, m))),
+			consumer.AuthoringGenerationHandlers(authoring), consumer.RiskCompletionHandlers(riskProfile(cfg, pool, cache, m, gate))),
 	}
 }
 
 // riskProfile is the Risk Profile computation that an extraction's committed Key Tender Information version triggers.
-func riskProfile(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, m port.Metrics) *svcseal.Risk {
+func riskProfile(cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, m port.Metrics, gate svclc.Gate) *svcseal.Risk {
 	lcStore := pglc.NewStore(pool)
 	tx := postgres.NewTransactor(pool)
 	evlog := pgevidence.NewLog().WithMetrics(m)
-	gate := svclc.NewLockGate(lcStore)
 	profiles := extraction.Profiles(cfg, cache, m)
 	keys := svcdoc.NewKeys(tx, gate, svclc.NewDates(lcStore, postgres.NewOutbox()), pgdoc.NewStore(pool), profiles, storage.Transit(cfg, m), evlog)
 	return svcseal.NewRisk(svcseal.RiskDeps{
