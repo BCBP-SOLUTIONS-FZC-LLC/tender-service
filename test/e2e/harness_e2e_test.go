@@ -327,9 +327,10 @@ func e2eStart(name, path, logPath string, env map[string]string, args ...string)
 // e2eWatch starts the watchdog of a child started in its own process group: a shell that reads a pipe whose write end
 // only this test binary holds, and kills the group when the pipe closes. The pipe closes when the test binary exits
 // however it exits (a panic, a go test timeout, a kill), which no deferred stop survives; Setpgid alone would leave
-// the group running. The returned function retires the watchdog without killing the group.
+// the group running. The returned function retires the watchdog without killing the group. The kill uses -s, as dash
+// (Debian's /bin/sh) reads `kill -KILL -- -pgid` as the pid "-".
 func e2eWatch(pgid int) (func(), error) {
-	w := exec.Command("/bin/sh", "-c", `cat >/dev/null; kill -KILL -- "-$1" 2>/dev/null`, "e2e-watchdog", strconv.Itoa(pgid))
+	w := exec.Command("/bin/sh", "-c", `cat >/dev/null; kill -s KILL -- "-$1" 2>/dev/null`, "e2e-watchdog", strconv.Itoa(pgid))
 	w.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	in, err := w.StdinPipe()
 	if err != nil {
