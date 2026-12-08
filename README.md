@@ -232,7 +232,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 | Database | `make test-postgres` | Docker; PostgreSQL 19 through testcontainers |
 | Integration | `make test-integration` | Docker |
 | End to end | `make test-e2e` | Docker |
-| All tiers with race and coverage | `make test-ci` | Docker |
+| All tiers with coverage, race on unit packages | `make test-ci` | Docker |
 | Changed tests, five repeats (race on unit packages) | `make test-stable` | Docker; compares with `origin/main` |
 | Changed test packages whole, five repeats with race on every tier | `make test-stable-full` | Docker; before a release |
 | Blackbox HTTP suite | `make hurl` | Docker and [Hurl](https://hurl.dev) 8: `brew install hurl`, or a release binary from the Hurl GitHub releases |
@@ -250,7 +250,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 
 | Job | Runs |
 | :--- | :--- |
-| Validate / Test | Every test tier with the race detector, merged coverage, the per-package and total coverage gates, the end-to-end tier, the architecture lint. The five-repeat run of the changed tests, Hurl and Schemathesis run locally in `make ci-local` |
+| Validate / Test | Every test tier with merged coverage (the unit tier with the race detector), the per-package and total coverage gates, the end-to-end tier, the architecture lint. The five-repeat run of the changed tests, Hurl and Schemathesis run locally in `make ci-local` |
 | Validate / Quality | Format, tidy, vet, lint, the platform guards, the test-rule, `go.mod` and doc-heading guards, actionlint, sqlc drift, `govulncheck`, Dockerfile pins, alert rules, metrics lint, Helm, design sync, event schema validation |
 | Build image | Hadolint, then the image build into the cache |
 | Trivy | The image scan, with SARIF upload |

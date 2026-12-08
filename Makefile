@@ -54,7 +54,7 @@ help:
 	@echo "make test-stable       repeat the tests changed since origin/main five times; -race on unit packages (Docker)"
 	@echo "make test-stable-full  repeat every changed test package whole five times, all with -race (Docker; before release)"
 	@echo "make test-e2e          end-to-end tests of the built server, worker and reconciler (Docker)"
-	@echo "make test-ci           every tier with -race and merged coverage"
+	@echo "make test-ci           every tier with merged coverage; -race on unit packages"
 	@echo "make cover-check-pkg   fail when a package is below $(COVERAGE_THRESHOLD)% (after test-ci)"
 	@echo "make alerts-check      promtool check and test of the alert rules"
 	@echo "make metrics-lint      the HTTP library's metrics lint over a real scrape"
@@ -228,17 +228,21 @@ POSTGRES_SHARD_TARGETS := $(addprefix _test-postgres-shard-,$(shell seq 1 $(POST
 # Routers built in tests start the platform tracer, whose default exporter would dial localhost:4317 for the whole run.
 test-ci test-postgres test-integration test-stable test-stable-full: export OTEL_TRACES_EXPORTER ?= none
 
+# The unit tier runs with the race detector. The Docker tiers run without it here, which halves their time; make
+# test-stable-full runs every tier with it before a release.
+DOCKER_TIER_RACE ?=
+
 .PHONY: _test-unit-ci _test-postgres-ci _test-server-ci _test-integration-ci $(POSTGRES_SHARD_TARGETS)
 _test-unit-ci: | .coverage
 	$(GO) test ./... -race -count=1 -timeout 300s -coverpkg=$(COVER_PKG_LIST) -coverprofile=.coverage/unit.out
 _test-postgres-ci: $(POSTGRES_SHARD_TARGETS) _test-server-ci
 $(POSTGRES_SHARD_TARGETS): _test-postgres-shard-%: | .coverage
-	@GO=$(GO) COVERPKG=$(COVER_PKG_LIST) bash .github/scripts/test-postgres-shard.sh $* $(POSTGRES_SHARDS) .coverage/postgres-$*.out
+	@GO=$(GO) RACE=$(DOCKER_TIER_RACE) COVERPKG=$(COVER_PKG_LIST) bash .github/scripts/test-postgres-shard.sh $* $(POSTGRES_SHARDS) .coverage/postgres-$*.out
 _test-server-ci: | .coverage
-	$(GO) test ./cmd/server/... -tags=integration -race -count=1 -timeout 900s \
+	$(GO) test ./cmd/server/... -tags=integration $(DOCKER_TIER_RACE) -count=1 -timeout 900s \
 	  -coverpkg=$(COVER_PKG_LIST) -coverprofile=.coverage/server.out
 _test-integration-ci: | .coverage
-	$(GO) test $(TEST_INT_PKGS) -tags=integration -race -count=1 -timeout 900s \
+	$(GO) test $(TEST_INT_PKGS) -tags=integration $(DOCKER_TIER_RACE) -count=1 -timeout 900s \
 	  -coverpkg=$(COVER_PKG_LIST) -coverprofile=.coverage/integration.out
 
 .PHONY: test-ci

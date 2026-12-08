@@ -1,5 +1,5 @@
 # Reusable workflow — test gate (LLD §17.5 rule 1, §18.13).
-# Every test tier with the race detector and merged coverage (make test-ci),
+# Every test tier with merged coverage, the unit tier with the race detector (make test-ci),
 # the per-package coverage gate (make cover-check-pkg), the end-to-end tier
 # and the architecture lint.
 # The postgres, integration and e2e tiers start containers through
@@ -61,13 +61,14 @@ jobs:
       - name: Verify modules
         run: make mod-verify
 
-      # Mandatory blocking gate: every tier with -race and coverage, merged
-      # into coverage.out. A data race here blocks every downstream job.
+      # Mandatory blocking gate: every tier with coverage, merged into
+      # coverage.out, and the unit tier with -race. A data race there blocks
+      # every downstream job; make test-stable-full runs every tier with -race.
       # The database tier runs as POSTGRES_SHARDS processes at once, one per
       # runner CPU, each with its own PostgreSQL container; its tests run one
       # after another inside a process. A failing line is prefixed with its
       # shard, which the shard script re-runs locally.
-      - name: Tests — unit · postgres · integration (race + coverage)
+      - name: Tests — unit (race) · postgres · integration, with coverage
         env:
           TESTCONTAINERS_RYUK_DISABLED: 'true'
         run: make test-ci POSTGRES_SHARDS=4

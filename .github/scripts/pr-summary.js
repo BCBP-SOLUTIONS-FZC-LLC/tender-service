@@ -7,7 +7,7 @@ const MARKER = "<!-- ci-pr-summary -->";
 
 // Job ids of ci.yml and their labels, in pipeline order.
 const JOB_LABELS = [
-  ["validate-test", "Tests, race detector and per-package coverage"],
+  ["validate-test", "Tests, race detector on unit packages, per-package coverage"],
   ["validate-quality", "Quality gate (lint, guards, sqlc, alerts, Helm, design sync)"],
   ["build-image", "Dockerfile lint and image build (cache)"],
   ["trivy", "Trivy CVE scan"],

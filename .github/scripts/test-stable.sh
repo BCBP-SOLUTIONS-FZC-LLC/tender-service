@@ -6,7 +6,7 @@
 # Within a changed *_test.go file only the Test functions whose lines changed are repeated. A new file repeats
 # every Test function in it. A change outside any Test function of an existing file (a helper, an import, a
 # TestMain) repeats the whole package. Unit packages run with the race detector; the Docker tiers under test/
-# do not, because make test-ci already runs them once with it.
+# do not, and make test-stable-full runs them with it before a release.
 #
 # STABLE_FULL=1 repeats every changed package whole, all of them with the race detector (make test-stable-full).
 #

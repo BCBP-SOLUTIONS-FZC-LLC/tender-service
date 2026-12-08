@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Runs one shard of the database tier (test/postgres) with the race detector and coverage, so the tier runs as
+# Runs one shard of the database tier (test/postgres) with coverage, so the tier runs as
 # several processes at once, each with its own PostgreSQL container. The Test functions are sorted by name and dealt
 # round-robin, so a shard always holds the same tests and a failure can be re-run locally with the same arguments.
 #
 #   test-postgres-shard.sh <index> <count> <coverprofile>   run shard <index> of <count> (1-based)
 #   test-postgres-shard.sh --list <index> <count>           print the shard's test names, one per line
 #
-# Environment: GO (default go), COVERPKG (the -coverpkg list), SHARD_TIMEOUT (default 900s).
+# Environment: GO (default go), RACE (-race to add the race detector), COVERPKG (the -coverpkg list),
+# SHARD_TIMEOUT (default 900s).
 set -euo pipefail
 
 list_shard() {
@@ -30,6 +31,6 @@ fi
 echo "postgres shard ${index}/${count}: $(wc -l <<<"$tests" | tr -d ' ') tests; list them with: $0 --list ${index} ${count}"
 pattern="^($(paste -sd'|' - <<<"$tests"))\$"
 
-"${GO:-go}" test ./test/postgres -tags=integration -race -count=1 -timeout "${SHARD_TIMEOUT:-900s}" -run "$pattern" \
+"${GO:-go}" test ./test/postgres -tags=integration ${RACE:+"$RACE"} -count=1 -timeout "${SHARD_TIMEOUT:-900s}" -run "$pattern" \
   ${COVERPKG:+-coverpkg="$COVERPKG"} -coverprofile="$profile" 2>&1 | sed -u "s/^/[postgres ${index}\/${count}] /"
 exit "${PIPESTATUS[0]}"

@@ -21,7 +21,7 @@ The change, and the LLD section it implements (`docs/lld/tender_service.md` §..
 
 - [ ] Unit tests added or updated beside the code (`make test-unit`)
 - [ ] Database tests added or updated for a query, a trigger or a row-level security policy (`make test-postgres`)
-- [ ] `make test-ci` passes with the race detector, and `make cover-check-pkg` holds every package at 95%
+- [ ] `make test-ci` passes (the race detector on unit packages), and `make cover-check-pkg` holds every package at 95%
 
 ---
 
