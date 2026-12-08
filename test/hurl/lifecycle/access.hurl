@@ -564,7 +564,8 @@ POST {{wiremock_url}}/__admin/requests/count
 {"method": "GET", "urlPath": "/tender-acl/internal/tenants/{{tenant}}/tenders/{{tender_id}}/acl", "headers": {"x-user-id": {"equalTo": "iam-system"}}}
 HTTP 200
 [Asserts]
-jsonpath "$.count" == 1
+# One read for the upload's addendum recipients, one for the quarantine event's audience.
+jsonpath "$.count" == 2
 
 POST {{wiremock_url}}/__admin/requests/count
 {"method": "GET", "urlPath": "/tender-acl/api/v1/tenants/{{tenant}}/tenders/{{tender_id}}/acl", "headers": {"x-user-id": {"equalTo": "iam-system"}}}
