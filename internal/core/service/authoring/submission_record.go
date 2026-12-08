@@ -68,16 +68,16 @@ func (a *Authoring) RegisterItems(ctx context.Context, tenantID, tenderID uuid.U
 
 // IssueItems issues the named Drafted company questions in the caller's transaction, naming the Submission record that
 // issues them (§7.4.15 step 18).
-func (a *Authoring) IssueItems(ctx context.Context, id identity.Identity, tenderID uuid.UUID, clarificationDeadline *time.Time, ids []uuid.UUID,
-	r authoring.SubmissionRecord,
+func (a *Authoring) IssueItems(ctx context.Context, id identity.Identity, tenderID uuid.UUID, clarificationDeadline *time.Time, restricted bool,
+	holders []uuid.UUID, ids []uuid.UUID, r authoring.SubmissionRecord,
 ) error {
-	t := lifecycle.Tender{ID: tenderID, TenantID: id.TenantID, ClarificationDeadline: clarificationDeadline}
+	t := lifecycle.Tender{ID: tenderID, TenantID: id.TenantID, ClarificationDeadline: clarificationDeadline, Restricted: restricted}
 	for _, itemID := range ids {
-		c, err := a.d.Store.Clarification(ctx, id.TenantID, tenderID, itemID)
+		c, err := a.d.Store.Clarification(ctx, id.TenantID, t.ID, itemID)
 		if err != nil {
 			return err
 		}
-		if _, err := a.IssueItem(ctx, id, t, c, r); err != nil {
+		if _, err := a.IssueItem(ctx, id, t, holders, c, r); err != nil {
 			return err
 		}
 	}

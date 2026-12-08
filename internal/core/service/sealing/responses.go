@@ -108,6 +108,7 @@ func (s *Responses) Record(ctx context.Context, id identity.Identity, key *write
 		return Response{}, false, err
 	}
 	rec := s.newResponse(id, tenderID, in)
+	holders := s.d.Tenders.Holders(ctx, t, id.UserID)
 	if err := s.checkRecording(ctx, t, rec, in); err != nil {
 		return Response{}, false, err
 	}
@@ -125,7 +126,7 @@ func (s *Responses) Record(ctx context.Context, id identity.Identity, key *write
 		if err := s.d.Store.InsertResponse(ctx, rec); err != nil {
 			return idempotency.Result{}, err
 		}
-		if err := s.d.Moves.ApplyResponse(ctx, id, cur, portlc.ResponseMove{ResponseID: rec.ID, Kind: string(rec.Kind), Favourable: rec.Favourable}); err != nil {
+		if err := s.d.Moves.ApplyResponse(ctx, id, cur, portlc.ResponseMove{ResponseID: rec.ID, Kind: string(rec.Kind), Favourable: rec.Favourable, Holders: holders}); err != nil {
 			return idempotency.Result{}, err
 		}
 		return s.commit(ctx, id, cur, rec, in.Text)

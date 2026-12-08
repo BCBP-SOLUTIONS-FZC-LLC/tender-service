@@ -24,7 +24,7 @@ func NewDates(store portlc.Store, out port.Outbox) *Dates {
 
 // Correct applies a person's correction of a date: the Tender's copy, TenderDeadlineMoved, and for the
 // submission deadline the base date of every live Stage and TenderDetailsChanged (§7.2.16 step 8).
-func (d *Dates) Correct(ctx context.Context, t lifecycle.Tender, kind string, at time.Time, chainSeq int64) error {
+func (d *Dates) Correct(ctx context.Context, t lifecycle.Tender, kind string, at time.Time, chainSeq int64, holders []uuid.UUID) error {
 	prev, changed := t.SetKeyDate(kind, at)
 	if !changed {
 		return nil
@@ -33,12 +33,19 @@ func (d *Dates) Correct(ctx context.Context, t lifecycle.Tender, kind string, at
 	if err != nil {
 		return err
 	}
-	events := []port.Event{event(out, lifecycle.EventDeadlineMoved,
-		lifecycle.DeadlineMovedEvent(out.ID, kind, lifecycle.SourcePersonCorrection, prev, at, d.now()))}
 	if kind == lifecycle.DeadlineSubmission {
 		if err := d.store.SetLiveStageBaseDates(ctx, out.TenantID, out.ID, at); err != nil {
 			return err
 		}
+	}
+	to, err := workingRecipients(ctx, d.store, out, holders)
+	if err != nil {
+		return err
+	}
+	moved := lifecycle.DeadlineMovedEvent(out.ID, kind, lifecycle.SourcePersonCorrection, prev, at, d.now())
+	moved["recipients"] = to
+	events := []port.Event{event(out, lifecycle.EventDeadlineMoved, moved)}
+	if kind == lifecycle.DeadlineSubmission {
 		events = append(events, event(out, lifecycle.EventDetailsChanged, lifecycle.DetailsEvent(out, chainSeq)))
 	}
 	return d.outbox.Enqueue(ctx, events...)
@@ -47,7 +54,7 @@ func (d *Dates) Correct(ctx context.Context, t lifecycle.Tender, kind string, at
 // Confirmed announces the submission deadline with source addendum_confirmation and moves the base date of every live
 // Stage to it (§7.2.13 steps 9 and 11). The extraction copied the date without announcing it, so the date it moved
 // from is not known and is sent as null.
-func (d *Dates) Confirmed(ctx context.Context, t lifecycle.Tender, chainSeq int64) error {
+func (d *Dates) Confirmed(ctx context.Context, t lifecycle.Tender, chainSeq int64, holders []uuid.UUID) error {
 	if t.SubmissionDeadline == nil {
 		return nil
 	}
@@ -55,9 +62,14 @@ func (d *Dates) Confirmed(ctx context.Context, t lifecycle.Tender, chainSeq int6
 	if err := d.store.SetLiveStageBaseDates(ctx, t.TenantID, t.ID, at); err != nil {
 		return err
 	}
+	to, err := workingRecipients(ctx, d.store, t, holders)
+	if err != nil {
+		return err
+	}
+	moved := lifecycle.DeadlineMovedEvent(t.ID, lifecycle.DeadlineSubmission, lifecycle.SourceAddendumConfirmation, nil, at, d.now())
+	moved["recipients"] = to
 	return d.outbox.Enqueue(ctx,
-		event(t, lifecycle.EventDeadlineMoved, lifecycle.DeadlineMovedEvent(t.ID, lifecycle.DeadlineSubmission,
-			lifecycle.SourceAddendumConfirmation, nil, at, d.now())),
+		event(t, lifecycle.EventDeadlineMoved, moved),
 		event(t, lifecycle.EventDetailsChanged, lifecycle.DetailsEvent(t, chainSeq)))
 }
 

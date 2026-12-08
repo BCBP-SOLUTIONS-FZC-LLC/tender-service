@@ -9,7 +9,8 @@
     "chain_seq",
     "tender_id",
     "response_id",
-    "response_kind"
+    "response_kind",
+    "recipients"
   ],
   "additionalProperties": true,
   "properties": {
@@ -86,6 +87,12 @@
         "award",
         "qualification_result"
       ]
+    },
+    "recipients": {
+      "type": "array",
+      "items": {
+        "$ref": "#/components/schemas/Recipient"
+      }
     }
   }
 }

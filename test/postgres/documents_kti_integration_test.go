@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -1067,6 +1068,45 @@ func documentsKeysRoute(t *testing.T, e *versionsEnv, profileJSON string, crypto
 	keys := svcdoc.NewKeys(postgres.NewTransactor(pool), svclc.NewGate(e.tenders), svclc.NewDates(pglc.NewStore(pool), postgres.NewOutbox()),
 		pgdoc.NewStore(pool), fixedProfile{prof}, crypto, pgevidence.NewLog())
 	return newHTTPAPI(t, documentshttp.Routes(documentshttp.Services{Keys: keys}))
+}
+
+func TestKeyChangeRoute_DeadlineMovedNamesItsRecipients(t *testing.T) {
+	correct := func(t *testing.T, acl func(actor uuid.UUID) *fakeACL, restrict bool) (uuid.UUID, uuid.UUID) {
+		t.Helper()
+		e := newVersionsEnv(t)
+		e.tenders.WithGrantList(acl(e.id.UserID))
+		api := documentsKeysRoute(t, e, `{"version":"7","fact_keys":{"submission_deadline":"closing_date","clarification_deadline":"clarification"}}`, openCrypto{})
+		tid := e.tender(t)
+		department := workingDepartment(t, e.id.TenantID, tid)
+		info := keyInfo("15 January")
+		info.Fields = append(info.Fields, documents.KeyField{Key: "clarification", Group: "dates", Outcome: documents.OutcomeFound,
+			Provenance: documents.ProvenanceDocument, Verification: documents.Unverified, Extracts: []documents.Extract{{ID: "d1", Text: "next March"}},
+			Interpretation: map[string]any{"value": "2027-02-01T09:00:00Z"}})
+		insertKey(t, e.id.TenantID, tid, 1, info)
+		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = $2 WHERE id = $1`, tid, restrict)
+		require.NoError(t, err)
+		api.do(e.id, http.MethodPatch, documentsFieldPath(tid, "clarification"), documentsChange(1, 0, documents.ChangeCorrect,
+			map[string]any{"interpretation": map[string]any{"value": "2027-03-01T09:00:00Z"}})).ok(t, http.StatusOK)
+		return tid, department
+	}
+	t.Run("an ordinary Tender names its working departments", func(t *testing.T) {
+		tid, department := correct(t, func(uuid.UUID) *fakeACL { return &fakeACL{} }, false)
+		assert.Equal(t, []string{"department:" + department.String()}, recipientsOf(t, tid, "TenderDeadlineMoved"))
+	})
+	t.Run("a restricted Tender names its grant holders but not the person who corrected", func(t *testing.T) {
+		holder := uuid.New()
+		tid, _ := correct(t, func(actor uuid.UUID) *fakeACL {
+			return &fakeACL{grants: map[uuid.UUID]lifecycle.AccessGrant{
+				holder: {UserID: holder, Level: access.LevelView},
+				actor:  {UserID: actor, Level: access.LevelEdit},
+			}}
+		}, true)
+		assert.Equal(t, []string{"user:" + holder.String()}, recipientsOf(t, tid, "TenderDeadlineMoved"))
+	})
+	t.Run("a grant list that cannot be read names no one, and the correction commits", func(t *testing.T) {
+		tid, _ := correct(t, func(uuid.UUID) *fakeACL { return &fakeACL{listErr: errors.New("tender ACL service down")} }, true)
+		assert.Equal(t, []string{}, recipientsOf(t, tid, "TenderDeadlineMoved"))
+	})
 }
 
 func TestKeyChangeRoute_CorrectingASecondaryDeadlineEnqueuesOnlyDeadlineMoved(t *testing.T) {

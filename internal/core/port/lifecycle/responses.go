@@ -15,6 +15,8 @@ type ResponseMove struct {
 	ResponseID uuid.UUID
 	Kind       string
 	Favourable *bool
+	// Holders are the users TenderWon and TenderLost name on a restricted Tender, read before the transaction (§6.2.3.1).
+	Holders []uuid.UUID
 }
 
 // ResponseMoves applies a response's moves in the recording transaction, which already holds the Tender row lock, and

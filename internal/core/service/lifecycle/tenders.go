@@ -50,6 +50,7 @@ type Tenders struct {
 	engine      EngineSettler
 	stages      portauth.StageDeliverables
 	extraction  portlc.ExtractionTrigger
+	grantList   portlc.SystemGrantList
 	metrics     port.Metrics
 	now         func() time.Time
 	newID       func() uuid.UUID
@@ -119,6 +120,11 @@ func (s *Tenders) Create(ctx context.Context, id identity.Identity, key *write.K
 	if err := s.checkReissued(ctx, id, in.ReissuesTenderID); err != nil {
 		return Detail{}, false, err
 	}
+	// A catalogue that cannot be read leaves the list empty, because a notice is not held back for it (§6.2.1.1).
+	var departments []uuid.UUID
+	if bd, err := s.access.TenderBDDepartment(ctx, id.TenantID); err == nil {
+		departments = []uuid.UUID{bd}
+	}
 	res, replayed, err := s.writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		now := s.now()
 		t, err := s.store.Insert(ctx, s.newID(), id.TenantID, in, now)
@@ -134,6 +140,7 @@ func (s *Tenders) Create(ctx context.Context, id identity.Identity, key *write.K
 		}
 		ev := lifecycle.LifecycleEvent(t, seq, map[string]any{
 			"origin": "manual", "received_at": t.ReceivedAt.UTC().Format(time.RFC3339Nano),
+			"recipients": lifecycle.Recipients(t.Restricted, departments, nil),
 		})
 		if err := s.enqueue(ctx, t, lifecycle.EventReceived, ev); err != nil {
 			return idempotency.Result{}, err

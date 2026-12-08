@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -99,6 +100,8 @@ type decisionEnv struct {
 	roles    *decisionRoles
 	// hook runs a function just before the Tender row lock of a write, where a concurrent writer can slip in.
 	hook *lockHook
+	// acl is the grant list a restricted Tender's recipients are read from.
+	acl *fakeACL
 }
 
 // decisionProfile adds approval entries to the assignment profile: bid decisions wait for the engineering approver.
@@ -155,6 +158,8 @@ func newDecisionEnvWith(t *testing.T, approvals string, f *faults) *decisionEnv 
 		wrapped[portlc.Store](t, f, "TenderStore", lifecyclemocks.NewMockStore, portlc.Store(store)),
 		wrapped[port.EvidenceLog](t, f, "TenderEvidence", mocks.NewMockEvidenceLog, pgevidence.NewLog()),
 		wrapped[port.Outbox](t, f, "TenderOutbox", mocks.NewMockOutbox, postgres.NewOutbox()), writes, openCrypto{})
+	e.acl = &fakeACL{grants: map[uuid.UUID]lifecycle.AccessGrant{}}
+	tenders.WithGrantList(e.acl)
 	profiles := mocks.NewMockProfileSource(ctrl)
 	profiles.EXPECT().Latest(gomock.Any(), tenant).Return(decisionProfile(t, approvals), nil).AnyTimes()
 	ents := mocks.NewMockEntitlementSource(ctrl)
@@ -1703,6 +1708,42 @@ func TestValidityExtensionDecisionFollowsTheCurrentRequest(t *testing.T) {
 	assert.Equal(t, time.Date(2027, 3, 15, 23, 59, 59, 0, time.UTC), until.UTC(), "the validity ends at the end of the requested day")
 }
 
+func TestValidityExtensionMoveNamesItsRecipients(t *testing.T) {
+	accept := func(t *testing.T, e *decisionEnv) {
+		t.Helper()
+		setTenderState(t, e.tender, "submitted")
+		request := uuid.New()
+		_, err := admin(t).Exec(context.Background(), `
+			INSERT INTO counterparty_response (id, tenant_id, tender_id, kind, received_at, recorded_by_subject_id, requested_valid_until)
+			VALUES ($1, $2, $3, 'validity_extension_request', now(), $4, '2027-03-15')`, request, e.id.TenantID, e.tender, uuid.New())
+		require.NoError(t, err)
+		_, err = admin(t).Exec(context.Background(), `UPDATE tender SET offer_valid_until = '2027-03-01T00:00:00Z' WHERE id = $1`, e.tender)
+		require.NoError(t, err)
+		_, _, err = e.take("v", svcseal.TakeInput{Kind: sealing.KindValidityExtension, Outcome: "accept", ResponseID: &request})
+		require.NoError(t, err)
+	}
+
+	t.Run("an ordinary Tender names its working departments", func(t *testing.T) {
+		e := newDecisionEnv(t, "")
+		department := workingDepartment(t, e.id.TenantID, e.tender)
+		accept(t, e)
+		assert.Equal(t, []string{"department:" + department.String()}, recipientsOf(t, e.tender, "TenderDeadlineMoved"))
+	})
+	t.Run("a restricted Tender names its grant holders but not the person who decided", func(t *testing.T) {
+		e := newDecisionEnv(t, "")
+		holder := uuid.New()
+		e.acl.grants = map[uuid.UUID]lifecycle.AccessGrant{
+			holder:      {UserID: holder, Level: access.LevelView},
+			e.id.UserID: {UserID: e.id.UserID, Level: access.LevelApprove},
+		}
+		e.granted[e.tender] = true
+		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+		require.NoError(t, err)
+		accept(t, e)
+		assert.Equal(t, []string{"user:" + holder.String()}, recipientsOf(t, e.tender, "TenderDeadlineMoved"))
+	})
+}
+
 // sealingForceState moves the Tender to any state the way a replica would, with the columns the state's checks tie to it.
 func sealingForceState(t *testing.T, tender uuid.UUID, state string) {
 	t.Helper()
@@ -1977,4 +2018,78 @@ func TestSealingOtherDecisionKindsReturnsEveryStoreFailure(t *testing.T) {
 			}, nil)
 		})
 	}
+}
+
+// decisionRecipients reads the recipients of every TenderDecisionRecorded of the Tender, oldest first, as "kind:id".
+func decisionRecipients(t *testing.T, tender uuid.UUID) [][]string {
+	t.Helper()
+	rows, err := admin(t).Query(context.Background(), `SELECT payload->'data'->'recipients' FROM outbox_events
+		WHERE ordering_key = $1 AND event_type = 'TenderDecisionRecorded' ORDER BY ordering_seq`, tender.String())
+	require.NoError(t, err)
+	defer rows.Close()
+	out := [][]string{}
+	for rows.Next() {
+		var raw []byte
+		require.NoError(t, rows.Scan(&raw))
+		var entries []struct{ Kind, ID string }
+		require.NoError(t, json.Unmarshal(raw, &entries), "the recipients are a list, never null")
+		names := []string{}
+		for _, r := range entries {
+			names = append(names, r.Kind+":"+r.ID)
+		}
+		out = append(out, names)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+func TestDecisionRecordedNamesItsRecipients(t *testing.T) {
+	t.Run("a decision waiting for approval names the department of each open slot and no tenant role", func(t *testing.T) {
+		e, _ := twoSlotBid(t)
+		assert.Equal(t, [][]string{{"department:" + engDept.String()}}, decisionRecipients(t, e.tender),
+			"the engineering slot names its department; the board slot is a tenant role and adds no one")
+	})
+	t.Run("a decision sealed at creation names no one on an ordinary Tender", func(t *testing.T) {
+		e := newDecisionEnv(t, "")
+		_, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+		require.NoError(t, err)
+		assert.Equal(t, [][]string{{}}, decisionRecipients(t, e.tender))
+	})
+
+	restricted := func(t *testing.T, approvals string) (*decisionEnv, uuid.UUID, uuid.UUID) {
+		t.Helper()
+		e := newDecisionEnv(t, approvals)
+		holder, viewer := uuid.New(), uuid.New()
+		e.acl.grants = map[uuid.UUID]lifecycle.AccessGrant{
+			holder:      {UserID: holder, Level: access.LevelEdit},
+			viewer:      {UserID: viewer, Level: access.LevelView},
+			e.id.UserID: {UserID: e.id.UserID, Level: access.LevelApprove},
+		}
+		e.granted[e.tender] = true
+		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+		require.NoError(t, err)
+		return e, holder, viewer
+	}
+	bid := svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"}
+	engineering := `{"bid":[{"department_id":"` + engDept.String() + `","role_level":"approver"}]}`
+
+	for _, c := range []struct{ name, approvals string }{{"waiting", engineering}, {"sealed", ""}} {
+		t.Run("a restricted Tender names its grant holders but not the person taking the decision, "+c.name, func(t *testing.T) {
+			e, holder, viewer := restricted(t, c.approvals)
+			_, _, err := e.take("bid", bid)
+			require.NoError(t, err)
+			got := decisionRecipients(t, e.tender)
+			require.Len(t, got, 1)
+			assert.ElementsMatch(t, []string{"user:" + holder.String(), "user:" + viewer.String()}, got[0])
+			_, systemLists := e.acl.personListers()
+			assert.Equal(t, 1, systemLists, "one system list, read before the transaction")
+		})
+	}
+	t.Run("a grant list that cannot be read leaves no one named, and the decision is taken", func(t *testing.T) {
+		e, _, _ := restricted(t, engineering)
+		e.acl.listErr = errors.New("tender ACL service down")
+		_, _, err := e.take("bid", bid)
+		require.NoError(t, err)
+		assert.Equal(t, [][]string{{}}, decisionRecipients(t, e.tender))
+	})
 }

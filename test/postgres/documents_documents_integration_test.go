@@ -154,6 +154,65 @@ func upload(name string, b []byte) documents.Upload {
 	return documents.Upload{ClientFileID: name, Name: name, SizeBytes: int64(len(b)), MediaType: "application/pdf", SHA256: hex.EncodeToString(sum[:])}
 }
 
+// replacedAfterReceived records a document of a new Tender, accepts it, makes a department work on it and records a
+// replacement, which announces a possible addendum. The Tender is restricted first when restrict is set.
+func replacedAfterReceived(t *testing.T, id identity.Identity, acl portlc.SystemGrantList, restrict bool) (uuid.UUID, uuid.UUID) {
+	t.Helper()
+	svc, tenders, objects := documentsService(t)
+	tenders.WithGrantList(acl)
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	record := func(key, name string, body []byte, replaces *uuid.UUID) []documents.Version {
+		slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload(name, body)}, false)
+		require.NoError(t, err)
+		objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+		got, _, err := svc.Record(ctx, id, &write.Key{Value: key, Fingerprint: key}, d.ID,
+			[]documents.Recording{{UploadID: slots[0].UploadID, Upload: upload(name, body), ReplacesDocumentID: replaces}})
+		require.NoError(t, err)
+		return got
+	}
+	first := record("r1", "boq.pdf", []byte("bill of quantities"), nil)
+	_, _, err = tenders.Accept(ctx, id, &write.Key{Value: "a", Fingerprint: "a"}, d.ID, nil)
+	require.NoError(t, err)
+	department := workingDepartment(t, id.TenantID, d.ID)
+	if restrict {
+		_, err = admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, d.ID)
+		require.NoError(t, err)
+	}
+	record("r2", "boq-v2.pdf", []byte("bill of quantities, revised"), &first[0].DocumentID)
+	return d.ID, department
+}
+
+func newRecorder() identity.Identity {
+	return identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+}
+
+func TestAddendumEventNamesItsRecipients(t *testing.T) {
+	t.Run("an ordinary Tender names its working departments and keeps the affected departments", func(t *testing.T) {
+		tender, department := replacedAfterReceived(t, newRecorder(), &fakeACL{}, false)
+		assert.Equal(t, []string{"department:" + department.String()}, recipientsOf(t, tender, "TenderAddendumReceived"))
+		var affected string
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload->'data'->>'affected_department_ids' FROM outbox_events
+			WHERE ordering_key = $1 AND event_type = 'TenderAddendumReceived'`, tender.String()).Scan(&affected))
+		assert.JSONEq(t, `["`+department.String()+`"]`, affected)
+	})
+	t.Run("a restricted Tender names its grant holders but not the person who recorded", func(t *testing.T) {
+		recorder, holder := newRecorder(), uuid.New()
+		acl := &fakeACL{grants: map[uuid.UUID]lifecycle.AccessGrant{
+			holder:          {UserID: holder, Level: access.LevelView},
+			recorder.UserID: {UserID: recorder.UserID, Level: access.LevelEdit},
+		}}
+		tender, _ := replacedAfterReceived(t, recorder, acl, true)
+		assert.Equal(t, []string{"user:" + holder.String()}, recipientsOf(t, tender, "TenderAddendumReceived"))
+	})
+	t.Run("a grant list that cannot be read leaves no one named, and the version is recorded", func(t *testing.T) {
+		acl := &fakeACL{listErr: errors.New("tender ACL service down")}
+		tender, _ := replacedAfterReceived(t, newRecorder(), acl, true)
+		assert.Equal(t, []string{}, recipientsOf(t, tender, "TenderAddendumReceived"))
+	})
+}
+
 func TestDocumentStoreListsEachViewOfATenderWithNoDocuments(t *testing.T) {
 	store := pgdoc.NewStore(tenantPool(t, postgres.RoleApp))
 	tenant, tender := uuid.New(), uuid.New()

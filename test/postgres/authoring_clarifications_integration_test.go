@@ -29,6 +29,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
@@ -119,6 +120,66 @@ func TestClarificationQuestionIssueResponseAndFollowUp(t *testing.T) {
 	assert.Contains(t, types, "TenderClarificationIssued")
 	assert.Contains(t, types, "TenderClarificationAnswered")
 	assert.Equal(t, 6, count(entryTypes(t, e.tender), "ClarificationMoved"), "two inserts, issue, response, and two for the follow-up")
+}
+
+func TestClarificationEventsNameTheirRecipients(t *testing.T) {
+	sites := []struct {
+		name  string
+		event string
+		// act makes the event; the Tender is restricted just before it when restrict is set.
+		act func(t *testing.T, e *authHTTP, restrict func())
+	}{
+		{"a counterparty item", "TenderClarificationIssued", func(t *testing.T, e *authHTTP, restrict func()) {
+			restrict()
+			authoringRespondRaise(t, e, true, nil)
+		}},
+		{"an issued company question", "TenderClarificationIssued", func(t *testing.T, e *authHTTP, restrict func()) {
+			item := authoringIssueDraft(t, e, nil)
+			record := insertSubmission(t, e.id.TenantID, e.tender, "clarification", harnessClock)
+			restrict()
+			e.api.keyed(e.id, http.MethodPost, e.path("clarifications", item["id"].(string), "issue"),
+				map[string]any{"submission_id": record, "record_version": item["record_version"]}).ok(t, http.StatusOK)
+		}},
+		{"an answered company question", "TenderClarificationAnswered", func(t *testing.T, e *authHTTP, restrict func()) {
+			item := authoringRespondIssued(t, e, nil)
+			restrict()
+			e.api.keyed(e.id, http.MethodPost, e.path("clarifications", item["id"].(string), "response"), authoringRespondBody(item, nil)).ok(t, http.StatusOK)
+		}},
+	}
+	for _, site := range sites {
+		run := func(t *testing.T, acl func(actor uuid.UUID) *fakeACL, restricted bool) *authHTTP {
+			t.Helper()
+			e := newAuthHTTP(t)
+			e.tenders.WithGrantList(acl(e.id.UserID))
+			site.act(t, e, func() {
+				_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = $2 WHERE id = $1`, e.tender, restricted)
+				require.NoError(t, err)
+			})
+			return e
+		}
+		t.Run(site.name+" on an ordinary Tender names departments only", func(t *testing.T) {
+			e := run(t, func(uuid.UUID) *fakeACL { return &fakeACL{} }, false)
+			got := recipientsOf(t, e.tender, site.event)
+			require.NotEmpty(t, got, "a department works on the Tender")
+			for _, r := range got {
+				assert.True(t, strings.HasPrefix(r, "department:"), r)
+			}
+		})
+		t.Run(site.name+" on a restricted Tender names the grant holders but not the actor", func(t *testing.T) {
+			holder := uuid.New()
+			e := run(t, func(actor uuid.UUID) *fakeACL {
+				return &fakeACL{grants: map[uuid.UUID]lifecycle.AccessGrant{
+					holder: {UserID: holder, Level: access.LevelView},
+					actor:  {UserID: actor, Level: access.LevelApprove},
+				}}
+			}, true)
+			assert.Equal(t, []string{"user:" + holder.String()}, recipientsOf(t, e.tender, site.event))
+		})
+		t.Run(site.name+" on a restricted Tender whose grant list cannot be read names no one", func(t *testing.T) {
+			e := run(t, func(uuid.UUID) *fakeACL { return &fakeACL{listErr: errors.New("tender ACL service down")} }, true)
+			assert.Equal(t, []string{}, recipientsOf(t, e.tender, site.event))
+		})
+	}
 }
 
 func TestClarificationStoreFiltersItemsByStateRoundAndDirection(t *testing.T) {

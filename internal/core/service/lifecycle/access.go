@@ -65,6 +65,13 @@ func (a *Access) RequireTenderBDOrAdmin(ctx context.Context, id identity.Identit
 	return nil
 }
 
+// TenderBDDepartment is the tenant's Tender/BD system department, resolved from its code (§7.1.0); uuid.Nil when
+// the tenant has none.
+func (a *Access) TenderBDDepartment(ctx context.Context, tenantID uuid.UUID) (uuid.UUID, error) {
+	sys, err := a.depts.Resolve(ctx, tenantID)
+	return sys.TenderBD, err
+}
+
 // ContractsLevel is the caller's level in the Contracts department, resolved from the system department code
 // (§7.1.0); LevelNone when the caller holds none or the tenant has no such department.
 func (a *Access) ContractsLevel(ctx context.Context, id identity.Identity) (identity.Level, error) {

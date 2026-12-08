@@ -101,6 +101,38 @@ func TestTheLastApprovalSealsTheDecision(t *testing.T) {
 	assert.Equal(t, "DECISION_NOT_AWAITING_APPROVAL", codeName(t, err))
 }
 
+func TestApprovalEventsNameTheirRecipients(t *testing.T) {
+	t.Run("on an ordinary Tender taking names the open slots' departments and the seal names no department", func(t *testing.T) {
+		e, d := twoSlotBid(t)
+		_, err := e.approve(e.approver(nil, identity.LevelApprover), "a1", d, nil)
+		require.NoError(t, err)
+		_, err = e.approve(e.approver([]string{"board"}, identity.LevelNone), "a2", d, nil)
+		require.NoError(t, err)
+		assert.Equal(t, [][]string{{"department:" + engDept.String()}, {}}, decisionRecipients(t, e.tender))
+	})
+	t.Run("on a restricted Tender each event names the grant holders but not its own actor", func(t *testing.T) {
+		e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"approver"}]}`)
+		approver, holder := e.approver(nil, identity.LevelApprover), uuid.New()
+		e.acl.grants = map[uuid.UUID]lifecycle.AccessGrant{
+			holder:          {UserID: holder, Level: access.LevelView},
+			e.id.UserID:     {UserID: e.id.UserID, Level: access.LevelApprove},
+			approver.UserID: {UserID: approver.UserID, Level: access.LevelApprove},
+		}
+		e.granted[e.tender] = true
+		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+		require.NoError(t, err)
+		d, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+		require.NoError(t, err)
+		_, err = e.approve(approver, "a1", d, nil)
+		require.NoError(t, err)
+
+		got := decisionRecipients(t, e.tender)
+		require.Len(t, got, 2)
+		assert.ElementsMatch(t, []string{"user:" + holder.String(), "user:" + approver.UserID.String()}, got[0], "taking: all but the taker")
+		assert.ElementsMatch(t, []string{"user:" + holder.String(), "user:" + e.id.UserID.String()}, got[1], "sealing: all but the approver")
+	})
+}
+
 func TestTheLastApprovalRunsTheStageTriggerCheck(t *testing.T) {
 	e, d := twoSlotBid(t)
 	e.svc.WithStageTriggers(stageTriggersOf(t, decisionTriggerProfile))

@@ -17,6 +17,8 @@ type DecisionMove struct {
 	Outcome    string
 	// OfferValidUntil is the new offer validity end of an accepted validity extension.
 	OfferValidUntil *time.Time
+	// Holders are the users TenderDeadlineMoved names on a restricted Tender, read before the transaction (§6.2.3.1).
+	Holders []uuid.UUID
 }
 
 // DecisionMoves applies a sealed decision's moves in the sealing transaction, which already holds the Tender row

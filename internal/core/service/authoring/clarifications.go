@@ -244,6 +244,10 @@ func (a *Authoring) CreateClarification(ctx context.Context, id identity.Identit
 	if c.Protected, err = a.sealClarification(ctx, id.TenantID, c.ID, authoring.ClarificationText{Question: in.Question}); err != nil {
 		return ClarificationView{}, err
 	}
+	var holders []uuid.UUID
+	if in.Counterparty {
+		holders = a.d.Tenders.Holders(ctx, t, id.UserID)
+	}
 	var out authoring.Clarification
 	done, replayed, err := a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		var err error
@@ -254,7 +258,10 @@ func (a *Authoring) CreateClarification(ctx context.Context, id identity.Identit
 			return idempotency.Result{}, err
 		}
 		if in.Counterparty {
-			err = a.enqueue(ctx, id.TenantID, tenderID, authoring.EventClarificationIssued, a.issuedEvent(out))
+			var to []map[string]any
+			if to, err = a.audience(ctx, t, holders); err == nil {
+				err = a.enqueue(ctx, id.TenantID, tenderID, authoring.EventClarificationIssued, a.issuedEvent(out, to))
+			}
 		}
 		return idempotency.Result{Status: 201, Type: resultClarification, ID: c.ID}, err
 	})
@@ -546,10 +553,11 @@ func (a *Authoring) IssueClarification(ctx context.Context, id identity.Identity
 		return ClarificationView{}, errcode.New(errcode.ClarificationStateConflict, "")
 	}
 	c.RecordVersion = recordVersion
+	holders := a.d.Tenders.Holders(ctx, t, id.UserID)
 	var out authoring.Clarification
 	done, replayed, err := a.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		var err error
-		out, err = a.IssueItem(ctx, id, t, c, r)
+		out, err = a.IssueItem(ctx, id, t, holders, c, r)
 		return idempotency.Result{Status: 200, Type: resultClarification, ID: itemID}, err
 	})
 	if err != nil {
@@ -564,7 +572,7 @@ func (a *Authoring) IssueClarification(ctx context.Context, id identity.Identity
 // IssueItem moves a Drafted item to Issued in the caller's transaction, naming the record that issued it and marking
 // it late after the Tender's clarification deadline. The sealing module's submission route issues a round through it
 // (§7.3.21 steps 8 and 9).
-func (a *Authoring) IssueItem(ctx context.Context, id identity.Identity, t lifecycle.Tender, c authoring.Clarification, r authoring.SubmissionRecord) (authoring.Clarification, error) {
+func (a *Authoring) IssueItem(ctx context.Context, id identity.Identity, t lifecycle.Tender, holders []uuid.UUID, c authoring.Clarification, r authoring.SubmissionRecord) (authoring.Clarification, error) {
 	late := t.ClarificationDeadline != nil && r.SentAt.After(*t.ClarificationDeadline)
 	out, err := a.d.Store.IssueClarification(ctx, c, r.ID, r.SentAt, late)
 	if errors.Is(err, authoring.ErrNotFound) {
@@ -577,10 +585,27 @@ func (a *Authoring) IssueItem(ctx context.Context, id identity.Identity, t lifec
 	if _, err := a.append(ctx, id, t.ID, authoring.EntryClarification, authoring.ClarificationFacts(out, &from, id.UserID)); err != nil {
 		return out, err
 	}
-	return out, a.enqueue(ctx, id.TenantID, t.ID, authoring.EventClarificationIssued, a.issuedEvent(out))
+	to, err := a.audience(ctx, t, holders)
+	if err != nil {
+		return out, err
+	}
+	return out, a.enqueue(ctx, id.TenantID, t.ID, authoring.EventClarificationIssued, a.issuedEvent(out, to))
 }
 
-func (a *Authoring) issuedEvent(c authoring.Clarification) map[string]any {
+// audience lists who a clarification event tells: the Tender's working departments on an ordinary Tender, the grant
+// holders read before the transaction on a restricted one (§6.2.3.1).
+func (a *Authoring) audience(ctx context.Context, t lifecycle.Tender, holders []uuid.UUID) ([]map[string]any, error) {
+	var working []uuid.UUID
+	if !t.Restricted {
+		var err error
+		if working, err = a.d.Tenders.WorkingDepartments(ctx, t.TenantID, t.ID); err != nil {
+			return nil, err
+		}
+	}
+	return lifecycle.Recipients(t.Restricted, working, holders), nil
+}
+
+func (a *Authoring) issuedEvent(c authoring.Clarification, recipients []map[string]any) map[string]any {
 	direction := "company"
 	if c.FromCounterparty {
 		direction = "counterparty"
@@ -588,7 +613,7 @@ func (a *Authoring) issuedEvent(c authoring.Clarification) map[string]any {
 	return map[string]any{
 		"tender_id": c.TenderID, "clarification_id": c.ID, "round": c.Round, "direction": direction, "package_id": optID(c.PackageID),
 		"vendor_id": optID(c.VendorID), "submission_id": optID(c.IssuedInSubmissionID), "late": c.Late, "confidential": c.Confidential,
-		"occurred_at": a.at(),
+		"occurred_at": a.at(), "recipients": recipients,
 	}
 }
 
@@ -606,13 +631,14 @@ func (a *Authoring) RespondClarification(ctx context.Context, id identity.Identi
 	if v, done, err := a.replayItem(ctx, id, key, tenderID); done || err != nil {
 		return v, err
 	}
-	cur, text, err := a.registerTarget(ctx, id, tenderID, itemID)
+	t, cur, text, err := a.registerTargetOf(ctx, id, tenderID, itemID)
 	if err != nil {
 		return ClarificationView{}, err
 	}
 	if cur.State != authoring.ClarificationIssued || cur.FromCounterparty {
 		return ClarificationView{}, errcode.New(errcode.ClarificationStateConflict, "")
 	}
+	holders := a.d.Tenders.Holders(ctx, t, id.UserID)
 	text.Response = &in.Response
 	next := cur
 	next.RecordVersion, next.Impact = in.RecordVersion, or(in.Impact, cur.Impact)
@@ -636,9 +662,14 @@ func (a *Authoring) RespondClarification(ctx context.Context, id identity.Identi
 		if _, err := a.append(ctx, id, tenderID, authoring.EntryClarification, authoring.ClarificationFacts(out, &from, id.UserID)); err != nil {
 			return res, err
 		}
+		to, err := a.audience(ctx, t, holders)
+		if err != nil {
+			return res, err
+		}
 		if err := a.enqueue(ctx, id.TenantID, tenderID, authoring.EventClarificationAnswered, map[string]any{
 			"tender_id": tenderID, "clarification_id": out.ID, "round": out.Round, "package_id": optID(out.PackageID),
 			"vendor_id": optID(out.VendorID), "impact": authoring.OptString(out.Impact), "confidential": out.Confidential, "occurred_at": a.at(),
+			"recipients": to,
 		}); err != nil {
 			return res, err
 		}
@@ -659,25 +690,31 @@ func (a *Authoring) RespondClarification(ctx context.Context, id identity.Identi
 
 // registerTarget loads an item for a Tender/BD write with its decrypted text.
 func (a *Authoring) registerTarget(ctx context.Context, id identity.Identity, tenderID, itemID uuid.UUID) (authoring.Clarification, authoring.ClarificationText, error) {
+	_, c, text, err := a.registerTargetOf(ctx, id, tenderID, itemID)
+	return c, text, err
+}
+
+// registerTargetOf is registerTarget that also returns the Tender it loaded.
+func (a *Authoring) registerTargetOf(ctx context.Context, id identity.Identity, tenderID, itemID uuid.UUID) (lifecycle.Tender, authoring.Clarification, authoring.ClarificationText, error) {
 	t, err := a.writableTender(ctx, id, tenderID)
 	if err != nil {
-		return authoring.Clarification{}, authoring.ClarificationText{}, err
+		return t, authoring.Clarification{}, authoring.ClarificationText{}, err
 	}
 	if err := a.d.Tenders.RequireTenderBDOrAdmin(ctx, id); err != nil {
-		return authoring.Clarification{}, authoring.ClarificationText{}, err
+		return t, authoring.Clarification{}, authoring.ClarificationText{}, err
 	}
 	if err := open(t); err != nil {
-		return authoring.Clarification{}, authoring.ClarificationText{}, err
+		return t, authoring.Clarification{}, authoring.ClarificationText{}, err
 	}
 	c, err := a.item(ctx, id, tenderID, itemID)
 	if err != nil {
-		return c, authoring.ClarificationText{}, err
+		return t, c, authoring.ClarificationText{}, err
 	}
 	views, err := a.clarificationViews(ctx, id.TenantID, []authoring.Clarification{c})
 	if err != nil {
-		return c, authoring.ClarificationText{}, err
+		return t, c, authoring.ClarificationText{}, err
 	}
-	return c, views[0].ClarificationText, nil
+	return t, c, views[0].ClarificationText, nil
 }
 
 // AcceptClarification accepts a Responded company item or an Issued counterparty item (§7.3.21 step 11).

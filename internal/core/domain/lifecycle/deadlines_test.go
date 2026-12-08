@@ -106,3 +106,15 @@ func TestEventPayloads(t *testing.T) {
 	assert.Equal(t, DeadlineSubmission, p["proposal_basis"])
 	assert.NotContains(t, ProposalEvent(tender, DeadlineWonReview, due, 1, "", due), "proposal_basis")
 }
+
+func TestApproachingEventsNameNoRecipients(t *testing.T) {
+	tender := uuid.New()
+	due := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	for name, p := range map[string]map[string]any{
+		"a date warning":   WarningEvent(tender, DeadlineSubmission, due, 3, due),
+		"a lapse proposal": ProposalEvent(tender, DeadlineLapseProposal, due, 1, DeadlineSubmission, due),
+		"a Won review":     ProposalEvent(tender, DeadlineWonReview, due, 1, "", due),
+	} {
+		assert.Equal(t, []map[string]any{}, p["recipients"], name+": an empty list, never null")
+	}
+}

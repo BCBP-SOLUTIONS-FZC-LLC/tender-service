@@ -38,7 +38,8 @@ type SubmissionHooks interface {
 	// RegisterItems reads the named Register items of the Tender; one that is not the Tender's is left out.
 	RegisterItems(ctx context.Context, tenantID, tenderID uuid.UUID, ids []uuid.UUID) ([]RegisterItem, error)
 	// IssueItems issues the named Drafted company questions in the caller's transaction, naming the record. An item sent
-	// after the Tender's clarification deadline, when it has one, is marked late.
-	IssueItems(ctx context.Context, id identity.Identity, tenderID uuid.UUID, clarificationDeadline *time.Time, ids []uuid.UUID,
-		r authoring.SubmissionRecord) error
+	// after the Tender's clarification deadline, when it has one, is marked late. The holders are the grant holders of a
+	// restricted Tender, read before the transaction, that the issue events name (§6.2.3.1).
+	IssueItems(ctx context.Context, id identity.Identity, tenderID uuid.UUID, clarificationDeadline *time.Time, restricted bool,
+		holders []uuid.UUID, ids []uuid.UUID, r authoring.SubmissionRecord) error
 }

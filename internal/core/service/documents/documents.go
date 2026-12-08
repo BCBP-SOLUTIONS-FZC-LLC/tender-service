@@ -172,6 +172,7 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 	if err != nil {
 		return nil, false, err
 	}
+	holders := s.tenders.Holders(ctx, tender, id.UserID)
 	var recorded []documents.Version
 	var dupObjects []string
 	_, replayed, err := s.local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
@@ -184,7 +185,7 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 			return idempotency.Result{}, errcode.New(errcode.TenderClosed, "")
 		}
 		for i, v := range drafts {
-			out, dup, err := s.insert(ctx, person(id), id.RequestID, t, v, items[i].ReplacesDocumentID)
+			out, dup, err := s.insert(ctx, person(id), id.RequestID, t, v, items[i].ReplacesDocumentID, holders)
 			if err != nil {
 				return idempotency.Result{}, err
 			}
@@ -274,7 +275,7 @@ func person(id identity.Identity) evidence.Actor {
 
 // insert writes one version in the recording transaction (§7.2.2 steps 5 to 11).
 func (s *Documents) insert(ctx context.Context, actor evidence.Actor, traceID string, t lifecycle.Tender, v documents.Version,
-	replaces *uuid.UUID,
+	replaces *uuid.UUID, holders []uuid.UUID,
 ) (documents.Version, bool, error) {
 	v.ReceivedAt = s.now()
 	if replaces != nil {
@@ -339,7 +340,7 @@ func (s *Documents) insert(ctx context.Context, actor evidence.Actor, traceID st
 		events = append(events, s.receivedEvent(t, out))
 	}
 	if t.State != lifecycle.StateReceived && (replaces != nil || out.Role == documents.RoleAddendum) {
-		ev, err := s.addendumEvent(ctx, t, out, replaces != nil)
+		ev, err := s.addendumEvent(ctx, t, out, replaces != nil, holders)
 		if err != nil {
 			return out, false, err
 		}
@@ -360,7 +361,7 @@ func (s *Documents) receivedEvent(t lifecycle.Tender, v documents.Version) port.
 	}
 }
 
-func (s *Documents) addendumEvent(ctx context.Context, t lifecycle.Tender, v documents.Version, replacement bool) (port.Event, error) {
+func (s *Documents) addendumEvent(ctx context.Context, t lifecycle.Tender, v documents.Version, replacement bool, holders []uuid.UUID) (port.Event, error) {
 	working, err := s.tenders.WorkingDepartments(ctx, t.TenantID, t.ID)
 	if err != nil {
 		return port.Event{}, err
@@ -376,7 +377,7 @@ func (s *Documents) addendumEvent(ctx context.Context, t lifecycle.Tender, v doc
 		Type: documents.EventAddendumReceived, TenantID: t.TenantID, OrderingKey: t.ID, Subject: t.ID.String(),
 		Payload: map[string]any{
 			"tender_id": t.ID, "document_id": v.DocumentID, "document_version_id": v.ID, "version_number": v.VersionNo,
-			"trigger": trigger, "affected_department_ids": working,
+			"trigger": trigger, "affected_department_ids": working, "recipients": lifecycle.Recipients(t.Restricted, working, holders),
 		},
 	}, nil
 }

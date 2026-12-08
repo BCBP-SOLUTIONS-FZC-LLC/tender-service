@@ -17,6 +17,10 @@ type TenderAccess interface {
 	Load(ctx context.Context, id identity.Identity, tenderID uuid.UUID, need access.Level, strong bool) (lifecycle.Tender, error)
 	Lock(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle.Tender, error)
 	WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error)
+	// Holders lists the users who hold a grant on a restricted Tender other than the actor, read from the Tender ACL
+	// Service's system grant list, for the recipients of an event (§6.2.3.1). It is a peer call and runs before the
+	// transaction. An ordinary Tender, a failed read and a Tender with no grant holder give nil.
+	Holders(ctx context.Context, t lifecycle.Tender, actor uuid.UUID) []uuid.UUID
 	// DepartmentsChanged raises departments_version of a Tender the caller has locked and returns the
 	// TenderDepartmentsChanged payload with the full list (§6.2.1.11).
 	DepartmentsChanged(ctx context.Context, tenantID, tenderID uuid.UUID, chainSeq int64) (map[string]any, error)
@@ -33,13 +37,14 @@ type TenderAccess interface {
 
 // KeyDates copies a corrected Key Tender Information date onto a Tender the caller has locked (§7.2.16 step 8).
 type KeyDates interface {
-	Correct(ctx context.Context, t lifecycle.Tender, kind string, at time.Time, chainSeq int64) error
+	// holders are the users TenderDeadlineMoved names on a restricted Tender, read before the transaction (§6.2.3.1).
+	Correct(ctx context.Context, t lifecycle.Tender, kind string, at time.Time, chainSeq int64, holders []uuid.UUID) error
 	// Extracted copies an extraction's dates without announcing a deadline move. It returns the version to flag
 	// for a moved submission deadline, or nil (§7.2.14 step 8).
 	Extracted(ctx context.Context, t lifecycle.Tender, dates map[string]time.Time, chainSeq int64) (*uuid.UUID, error)
 	// Confirmed announces the submission deadline an extraction copied, once a confirmed addendum makes it the
 	// Tender's, and moves the base date of every live Stage to it (§7.2.13 steps 9 and 11).
-	Confirmed(ctx context.Context, t lifecycle.Tender, chainSeq int64) error
+	Confirmed(ctx context.Context, t lifecycle.Tender, chainSeq int64, holders []uuid.UUID) error
 }
 
 // GenericPlan is a generic Stage start resolved before its transaction; Plan is the lifecycle module's own.

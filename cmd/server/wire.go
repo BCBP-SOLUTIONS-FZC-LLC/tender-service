@@ -66,7 +66,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	tenders := svclc.NewTenders(access, store, log, postgres.NewOutbox(), writes, crypto)
 	stages := svcauth.NewStages(pgauth.NewStore(pool), svclc.NewGate(tenders), log, postgres.NewOutbox())
 	retry := engine.StageRetry(cfg, pool, m, logger).WithDeliverables(stages)
-	tenders.WithEngine(retry).WithExtractions(trigger).WithMetrics(m).WithDeliverables(stages)
+	tenders.WithEngine(retry).WithExtractions(trigger).WithMetrics(m).WithDeliverables(stages).WithGrantList(grants)
 	grantSvc := svclc.NewGrants(svclc.GrantDeps{
 		Store: store, ACL: grants, Engine: client, Writes: writes, Tx: tx, Evidence: log,
 		Outbox: postgres.NewOutbox(), Cache: cache, Crypto: crypto, Log: logger,

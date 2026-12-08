@@ -76,6 +76,20 @@ func (mr *MockTenderAccessMockRecorder) DepartmentsChanged(ctx, tenantID, tender
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DepartmentsChanged", reflect.TypeOf((*MockTenderAccess)(nil).DepartmentsChanged), ctx, tenantID, tenderID, chainSeq)
 }
 
+// Holders mocks base method.
+func (m *MockTenderAccess) Holders(ctx context.Context, t lifecycle.Tender, actor uuid.UUID) []uuid.UUID {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Holders", ctx, t, actor)
+	ret0, _ := ret[0].([]uuid.UUID)
+	return ret0
+}
+
+// Holders indicates an expected call of Holders.
+func (mr *MockTenderAccessMockRecorder) Holders(ctx, t, actor any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Holders", reflect.TypeOf((*MockTenderAccess)(nil).Holders), ctx, t, actor)
+}
+
 // Load mocks base method.
 func (m *MockTenderAccess) Load(ctx context.Context, id identity.Identity, tenderID uuid.UUID, need access.Level, strong bool) (lifecycle.Tender, error) {
 	m.ctrl.T.Helper()
@@ -203,31 +217,31 @@ func (m *MockKeyDates) EXPECT() *MockKeyDatesMockRecorder {
 }
 
 // Confirmed mocks base method.
-func (m *MockKeyDates) Confirmed(ctx context.Context, t lifecycle.Tender, chainSeq int64) error {
+func (m *MockKeyDates) Confirmed(ctx context.Context, t lifecycle.Tender, chainSeq int64, holders []uuid.UUID) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Confirmed", ctx, t, chainSeq)
+	ret := m.ctrl.Call(m, "Confirmed", ctx, t, chainSeq, holders)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // Confirmed indicates an expected call of Confirmed.
-func (mr *MockKeyDatesMockRecorder) Confirmed(ctx, t, chainSeq any) *gomock.Call {
+func (mr *MockKeyDatesMockRecorder) Confirmed(ctx, t, chainSeq, holders any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Confirmed", reflect.TypeOf((*MockKeyDates)(nil).Confirmed), ctx, t, chainSeq)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Confirmed", reflect.TypeOf((*MockKeyDates)(nil).Confirmed), ctx, t, chainSeq, holders)
 }
 
 // Correct mocks base method.
-func (m *MockKeyDates) Correct(ctx context.Context, t lifecycle.Tender, kind string, at time.Time, chainSeq int64) error {
+func (m *MockKeyDates) Correct(ctx context.Context, t lifecycle.Tender, kind string, at time.Time, chainSeq int64, holders []uuid.UUID) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Correct", ctx, t, kind, at, chainSeq)
+	ret := m.ctrl.Call(m, "Correct", ctx, t, kind, at, chainSeq, holders)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // Correct indicates an expected call of Correct.
-func (mr *MockKeyDatesMockRecorder) Correct(ctx, t, kind, at, chainSeq any) *gomock.Call {
+func (mr *MockKeyDatesMockRecorder) Correct(ctx, t, kind, at, chainSeq, holders any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Correct", reflect.TypeOf((*MockKeyDates)(nil).Correct), ctx, t, kind, at, chainSeq)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Correct", reflect.TypeOf((*MockKeyDates)(nil).Correct), ctx, t, kind, at, chainSeq, holders)
 }
 
 // Extracted mocks base method.
