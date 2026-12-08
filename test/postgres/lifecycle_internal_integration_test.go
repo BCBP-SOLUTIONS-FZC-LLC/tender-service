@@ -83,7 +83,6 @@ func TestNotificationContextRoute_RestrictedTender_ShowsDetailsOnlyToAViewGrantH
 	for _, c := range []struct{ name, query string }{
 		{"a person without a grant", "?user_id=" + stranger.String()},
 		{"no person", ""},
-		{"a user_id that is no UUID", "?user_id=not-a-uuid"},
 	} {
 		got := send(c.query)
 		assert.Equal(t, true, got["details_withheld"], c.name)
@@ -92,6 +91,9 @@ func TestNotificationContextRoute_RestrictedTender_ShowsDetailsOnlyToAViewGrantH
 		assert.Nil(t, got["client_name"], c.name)
 		assert.Equal(t, "/tenders/"+id, got["deep_link_path"], c.name)
 	}
+
+	refused := e.api.send(notificationHeaders(e, httpRouter), http.MethodGet, path+"?user_id=not-a-uuid", nil).ok(t, http.StatusBadRequest).JSON(t)
+	assert.Equal(t, "VALIDATION_FAILED", refused["errorCode"])
 }
 
 func TestNotificationContextRoute_UnknownOrPurgedTender_IsNotFound(t *testing.T) {
