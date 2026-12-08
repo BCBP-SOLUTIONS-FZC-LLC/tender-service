@@ -217,6 +217,42 @@ func TestAddendumDecision(t *testing.T) {
 	assert.Equal(t, *c.StageID, stageOf)
 }
 
+func TestAddendumConfirmationNamesTheMovedDeadlineRecipients(t *testing.T) {
+	confirm := func(t *testing.T, acl func(actor uuid.UUID) *fakeACL, restrict bool) (*addendaEnv, uuid.UUID) {
+		t.Helper()
+		e := newAddendaEnv(t)
+		e.tenders.WithGrantList(acl(e.id.UserID))
+		department := workingDepartment(t, e.id.TenantID, e.tender)
+		v := e.record(t, e.tender, "addendum.pdf", []byte("%PDF-1.7 a"))
+		_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET addendum_reasons = ARRAY['deadline_moved'] WHERE id = $1`, v.ID)
+		require.NoError(t, err)
+		_, err = admin(t).Exec(context.Background(), `UPDATE tender SET submission_deadline = $2, restricted = $3 WHERE id = $1`,
+			e.tender, time.Now().Add(30*24*time.Hour).UTC().Truncate(time.Second), restrict)
+		require.NoError(t, err)
+		_, _, err = e.addenda.Decide(e.ctx, e.id, e.key(), e.tender, v.DocumentID, v.ID, true, nil)
+		require.NoError(t, err)
+		return e, department
+	}
+	t.Run("an ordinary Tender names its working departments", func(t *testing.T) {
+		e, department := confirm(t, func(uuid.UUID) *fakeACL { return &fakeACL{} }, false)
+		assert.Equal(t, []string{"department:" + department.String()}, recipientsOf(t, e.tender, "TenderDeadlineMoved"))
+	})
+	t.Run("a restricted Tender names its grant holders but not the Tender Admin who confirmed", func(t *testing.T) {
+		holder := uuid.New()
+		e, _ := confirm(t, func(actor uuid.UUID) *fakeACL {
+			return &fakeACL{grants: map[uuid.UUID]lifecycle.AccessGrant{
+				holder: {UserID: holder, Level: access.LevelView},
+				actor:  {UserID: actor, Level: access.LevelApprove},
+			}}
+		}, true)
+		assert.Equal(t, []string{"user:" + holder.String()}, recipientsOf(t, e.tender, "TenderDeadlineMoved"))
+	})
+	t.Run("a grant list that cannot be read names no one, and the confirmation commits", func(t *testing.T) {
+		e, _ := confirm(t, func(uuid.UUID) *fakeACL { return &fakeACL{listErr: errors.New("tender ACL service down")} }, true)
+		assert.Equal(t, []string{}, recipientsOf(t, e.tender, "TenderDeadlineMoved"))
+	})
+}
+
 func TestSourceRemovedNotifiesTheCitingSections(t *testing.T) {
 	e := newReviewEnv(t)
 	scope := e.section(t, "scope")

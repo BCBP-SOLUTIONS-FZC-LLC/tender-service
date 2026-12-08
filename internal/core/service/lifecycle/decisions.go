@@ -158,8 +158,12 @@ func (s *Tenders) extendValidity(ctx context.Context, cur lifecycle.Tender, m po
 	if err != nil {
 		return err
 	}
+	to, err := workingRecipients(ctx, s.store, out, m.Holders)
+	if err != nil {
+		return err
+	}
 	p := lifecycle.DeadlineMovedEvent(out.ID, lifecycle.DeadlineOfferValidity, sourceValidityExtension, prev, *m.OfferValidUntil, s.now())
-	p["caused_by_id"] = m.DecisionID
+	p["caused_by_id"], p["recipients"] = m.DecisionID, to
 	return s.outbox.Enqueue(ctx, port.Event{Type: lifecycle.EventDeadlineMoved, TenantID: out.TenantID, OrderingKey: out.ID,
 		Subject: out.ID.String(), Payload: p})
 }

@@ -47,6 +47,9 @@ type fakeACL struct {
 	grants map[uuid.UUID]lifecycle.AccessGrant
 	calls  int
 
+	// listErr fails every list.
+	listErr error
+
 	mu          sync.Mutex
 	listedBy    []uuid.UUID
 	systemLists int
@@ -63,6 +66,9 @@ func (a *fakeACL) SystemGrants(context.Context, uuid.UUID, uuid.UUID, int, int) 
 	a.mu.Lock()
 	a.systemLists++
 	a.mu.Unlock()
+	if a.listErr != nil {
+		return nil, false, a.listErr
+	}
 	return a.list()
 }
 

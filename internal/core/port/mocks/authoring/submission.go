@@ -46,17 +46,17 @@ func (m *MockSubmissionHooks) EXPECT() *MockSubmissionHooksMockRecorder {
 }
 
 // IssueItems mocks base method.
-func (m *MockSubmissionHooks) IssueItems(ctx context.Context, id identity.Identity, tenderID uuid.UUID, clarificationDeadline *time.Time, ids []uuid.UUID, r authoring.SubmissionRecord) error {
+func (m *MockSubmissionHooks) IssueItems(ctx context.Context, id identity.Identity, tenderID uuid.UUID, clarificationDeadline *time.Time, restricted bool, holders, ids []uuid.UUID, r authoring.SubmissionRecord) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "IssueItems", ctx, id, tenderID, clarificationDeadline, ids, r)
+	ret := m.ctrl.Call(m, "IssueItems", ctx, id, tenderID, clarificationDeadline, restricted, holders, ids, r)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // IssueItems indicates an expected call of IssueItems.
-func (mr *MockSubmissionHooksMockRecorder) IssueItems(ctx, id, tenderID, clarificationDeadline, ids, r any) *gomock.Call {
+func (mr *MockSubmissionHooksMockRecorder) IssueItems(ctx, id, tenderID, clarificationDeadline, restricted, holders, ids, r any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IssueItems", reflect.TypeOf((*MockSubmissionHooks)(nil).IssueItems), ctx, id, tenderID, clarificationDeadline, ids, r)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IssueItems", reflect.TypeOf((*MockSubmissionHooks)(nil).IssueItems), ctx, id, tenderID, clarificationDeadline, restricted, holders, ids, r)
 }
 
 // RegisterItems mocks base method.

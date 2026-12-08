@@ -20,6 +20,7 @@ import (
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	domainaccess "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
@@ -38,6 +39,13 @@ func tenderService(t *testing.T) *svclc.Tenders {
 	return tenderServiceWith(t, nil)
 }
 
+// systemDepartments answers the department read that a Create makes for TenderReceived's recipients.
+func systemDepartments(ctrl *gomock.Controller) *mocks.MockSystemDepartments {
+	depts := mocks.NewMockSystemDepartments(ctrl)
+	depts.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(domainaccess.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
+	return depts
+}
+
 // tenderServiceWith builds the Tender service with every port it depends on wrapped by f, when f is set.
 func tenderServiceWith(t *testing.T, f *faults) *svclc.Tenders {
 	t.Helper()
@@ -46,7 +54,10 @@ func tenderServiceWith(t *testing.T, f *faults) *svclc.Tenders {
 	crypto := mocks.NewMockEncrypter(ctrl)
 	crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("vault:v1:test", nil).AnyTimes()
 	store := wrapped[portlc.Store](t, f, "Store", lifecyclemocks.NewMockStore, portlc.Store(pglc.NewStore(pool)))
-	access := svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), mocks.NewMockGrants(ctrl), store)
+	// An explicit grant admits the caller to a restricted Tender, which a Tender Admin's role does not.
+	grants := mocks.NewMockGrants(ctrl)
+	grants.EXPECT().Check(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(domainaccess.Grant{Level: domainaccess.LevelApprove}, nil).AnyTimes()
+	access := svclc.NewAccess(systemDepartments(ctrl), grants, store)
 	writes := write.NewRunner(postgres.NewTransactor(pool), wrapped[port.IdempotencyStore](t, f, "Idem", mocks.NewMockIdempotencyStore, pgidem.NewStore()))
 	return svclc.NewTenders(access, store, wrapped[port.EvidenceLog](t, f, "Evidence", mocks.NewMockEvidenceLog, pgevidence.NewLog()),
 		wrapped[port.Outbox](t, f, "Outbox", mocks.NewMockOutbox, postgres.NewOutbox()), writes,
@@ -313,7 +324,7 @@ func TestResume_GuardedUpdateFindsTheTenderNoLongerHeld_ReturnsStateChanged(t *t
 	crypto := mocks.NewMockEncrypter(ctrl)
 	crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("vault:v1:test", nil).AnyTimes()
 	store := lifecycleStaleLock{pglc.NewStore(pool)}
-	access := svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), mocks.NewMockGrants(ctrl), store)
+	access := svclc.NewAccess(systemDepartments(ctrl), mocks.NewMockGrants(ctrl), store)
 	writes := write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore())
 	svc := svclc.NewTenders(access, store, pgevidence.NewLog(), postgres.NewOutbox(), writes, crypto)
 	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
@@ -393,7 +404,7 @@ func lifecycleMoveService(t *testing.T, wrapStore func(portlc.Store) portlc.Stor
 	if wrapKeys != nil {
 		keys = wrapKeys(keys)
 	}
-	access := svclc.NewAccess(mocks.NewMockSystemDepartments(ctrl), mocks.NewMockGrants(ctrl), store)
+	access := svclc.NewAccess(systemDepartments(ctrl), mocks.NewMockGrants(ctrl), store)
 	writes := write.NewRunner(postgres.NewTransactor(pool), keys)
 	return svclc.NewTenders(access, store, pgevidence.NewLog(), postgres.NewOutbox(), writes, crypto, hooks...)
 }

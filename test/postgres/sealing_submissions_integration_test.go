@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -34,6 +35,7 @@ import (
 	domenvelope "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
@@ -352,6 +354,46 @@ func countOf(list []string, s string) int {
 		}
 	}
 	return n
+}
+
+func TestClarificationSubmissionNamesTheIssuedItemRecipients(t *testing.T) {
+	issue := func(t *testing.T, acl func(actor uuid.UUID) *fakeACL, restrict bool) (*subEnv, uuid.UUID) {
+		t.Helper()
+		e := newSubEnv(t)
+		e.tenders.WithGrantList(acl(e.id.UserID))
+		department := workingDepartment(t, e.id.TenantID, e.tender)
+		item := e.question(t, "q-issued", "Which rate applies?")
+		if restrict {
+			_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true, shared_department_ids = '{}' WHERE id = $1`, e.tender)
+			require.NoError(t, err)
+		}
+		_, _, err := e.record("clarification", sealing.SubmissionBody{Kind: sealing.SubmissionClarification, Channel: "email", SentAt: time.Now().UTC(),
+			RegisterItemIDs: []uuid.UUID{item.ID}})
+		require.NoError(t, err)
+		return e, department
+	}
+	t.Run("an ordinary Tender names its working departments", func(t *testing.T) {
+		e, department := issue(t, func(uuid.UUID) *fakeACL { return &fakeACL{} }, false)
+		got := recipientsOf(t, e.tender, "TenderClarificationIssued")
+		assert.Contains(t, got, "department:"+department.String())
+		for _, r := range got {
+			assert.True(t, strings.HasPrefix(r, "department:"), r)
+		}
+	})
+	t.Run("a restricted Tender names its grant holders but not the person who sent the record", func(t *testing.T) {
+		holder := uuid.New()
+		e, _ := issue(t, func(actor uuid.UUID) *fakeACL {
+			return &fakeACL{grants: map[uuid.UUID]lifecycle.AccessGrant{
+				holder: {UserID: holder, Level: access.LevelView},
+				actor:  {UserID: actor, Level: access.LevelApprove},
+			}}
+		}, true)
+		assert.Equal(t, []string{"user:" + holder.String()}, recipientsOf(t, e.tender, "TenderClarificationIssued"))
+	})
+	t.Run("a grant list that cannot be read names no one, and the record commits", func(t *testing.T) {
+		e, _ := issue(t, func(uuid.UUID) *fakeACL { return &fakeACL{listErr: errors.New("tender ACL service down")} }, true)
+		assert.Equal(t, []string{}, recipientsOf(t, e.tender, "TenderClarificationIssued"))
+	})
 }
 
 func TestRecordOtherKinds(t *testing.T) {

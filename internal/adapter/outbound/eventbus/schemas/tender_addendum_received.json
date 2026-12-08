@@ -8,7 +8,8 @@
     "document_version_id",
     "version_number",
     "trigger",
-    "affected_department_ids"
+    "affected_department_ids",
+    "recipients"
   ],
   "additionalProperties": true,
   "properties": {
@@ -39,6 +40,12 @@
       "items": {
         "type": "string",
         "format": "uuid"
+      }
+    },
+    "recipients": {
+      "type": "array",
+      "items": {
+        "$ref": "#/components/schemas/Recipient"
       }
     }
   }

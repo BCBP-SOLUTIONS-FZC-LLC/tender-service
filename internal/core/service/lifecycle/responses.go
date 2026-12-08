@@ -37,8 +37,14 @@ func (s *Tenders) ApplyResponse(ctx context.Context, id identity.Identity, cur l
 		return s.moveStageWithCause(ctx, id, cur, "prequalification", []string{"in_progress", "submitted"}, "qualified", causeResponse, facts)
 	case m.Kind == responseQualification:
 		extra["response_kind"] = m.Kind
+		if err := s.tell(ctx, cur, m.Holders, extra); err != nil {
+			return err
+		}
 		return s.responseLost(ctx, id, cur, "prequalification", []string{"in_progress", "submitted"}, "not_qualified", facts, extra)
 	case m.Kind == responseAward && favourable && cur.State == lifecycle.StateSubmitted:
+		if err := s.tell(ctx, cur, m.Holders, extra); err != nil {
+			return err
+		}
 		after, err := s.store.Move(ctx, id.TenantID, cur.ID, cur.State, lifecycle.StateWon)
 		if err != nil {
 			return err
@@ -49,9 +55,20 @@ func (s *Tenders) ApplyResponse(ctx context.Context, id identity.Identity, cur l
 		return s.moveStageWithCause(ctx, id, cur, "post_bid_award", []string{"in_progress"}, "awarded", causeResponse, facts)
 	case m.Kind == responseAward && !favourable:
 		extra["response_kind"] = m.Kind
+		if err := s.tell(ctx, cur, m.Holders, extra); err != nil {
+			return err
+		}
 		return s.responseLost(ctx, id, cur, "post_bid_award", []string{"in_progress"}, "not_awarded", facts, extra)
 	}
 	return nil
+}
+
+// tell puts the recipients of TenderWon or TenderLost into the event's extra fields. The working departments are read
+// before the move, because closing the Tender abandons the Deliverables that name them (§6.2.3.1).
+func (s *Tenders) tell(ctx context.Context, cur lifecycle.Tender, holders []uuid.UUID, extra map[string]any) error {
+	to, err := workingRecipients(ctx, s.store, cur, holders)
+	extra["recipients"] = to
+	return err
 }
 
 // responseLost moves the Tender to Lost with the closed-state effects of §7.1.13, moving the response's own Stage as

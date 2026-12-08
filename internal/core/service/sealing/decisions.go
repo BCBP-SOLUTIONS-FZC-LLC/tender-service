@@ -141,6 +141,8 @@ type draft struct {
 	risk       *sealing.RiskRef
 	validUntil *time.Time
 	limit      *int
+	// holders are the users a restricted Tender's events name, read before the transaction (§6.2.3.1).
+	holders []uuid.UUID
 }
 
 // Take checks and takes a decision: sealed at once when no approval slot applies, otherwise awaiting approval. A
@@ -248,7 +250,7 @@ func (s *Decisions) check(ctx context.Context, id identity.Identity, tenderID uu
 	if err := s.bidTaken(ctx, t, in.Kind); err != nil {
 		return draft{}, err
 	}
-	dr := draft{t: t, rec: sealing.Decision{
+	dr := draft{t: t, holders: s.d.Tenders.Holders(ctx, t, id.UserID), rec: sealing.Decision{
 		ID: s.newID(), TenantID: id.TenantID, TenderID: tenderID, Kind: in.Kind, Outcome: in.Outcome, State: sealing.DecisionAwaiting,
 		StageID: in.StageID, StepKey: in.StepKey, AccountableID: id.UserID, TakenAt: micro(s.now()), AuthTime: authTime,
 	}}
@@ -636,14 +638,14 @@ func (s *Decisions) commit(ctx context.Context, id identity.Identity, rec sealin
 	}
 	if sealed {
 		if err := s.d.Moves.ApplyDecision(ctx, id, cur, portlc.DecisionMove{DecisionID: rec.ID, Kind: string(rec.Kind), Outcome: rec.Outcome,
-			OfferValidUntil: dr.validUntil}); err != nil {
+			OfferValidUntil: dr.validUntil, Holders: dr.holders}); err != nil {
 			return idempotency.Result{}, err
 		}
 		if err := s.d.Cited.MarkCited(ctx, id.TenantID, rec.TenderID, citedDocuments(rec.Inputs)); err != nil {
 			return idempotency.Result{}, err
 		}
 	}
-	if err := s.d.Outbox.Enqueue(ctx, recordedEvent(rec, e.Seq, s.now())); err != nil {
+	if err := s.d.Outbox.Enqueue(ctx, recordedEvent(rec, e.Seq, s.now(), recordedRecipients(rec, cur.Restricted, dr.holders))); err != nil {
 		return idempotency.Result{}, err
 	}
 	return idempotency.Result{Status: 201, Type: resultDecision, ID: rec.ID}, nil
@@ -669,11 +671,26 @@ func citedDocuments(inputs map[string]any) []uuid.UUID {
 	return out
 }
 
+// recordedRecipients lists who TenderDecisionRecorded tells (§6.2.3.1). A decision waiting for approval tells the
+// department of each open slot that names one, once; a slot of a tenant role adds no one, and a decision in any other
+// state tells no department. A restricted Tender tells the grant holders read before the transaction.
+func recordedRecipients(d sealing.Decision, restricted bool, holders []uuid.UUID) []map[string]any {
+	var departments []uuid.UUID
+	if d.State == sealing.DecisionAwaiting {
+		for _, sl := range d.Slots {
+			if sl.Open() && sl.DepartmentID != nil && sl.RoleLevel != nil && !slices.Contains(departments, *sl.DepartmentID) {
+				departments = append(departments, *sl.DepartmentID)
+			}
+		}
+	}
+	return lifecycle.Recipients(restricted, departments, holders)
+}
+
 // recordedEvent is TenderDecisionRecorded (§6.2.4.1).
-func recordedEvent(d sealing.Decision, chainSeq int64, at time.Time) port.Event {
+func recordedEvent(d sealing.Decision, chainSeq int64, at time.Time, to []map[string]any) port.Event {
 	p := map[string]any{
 		"tender_id": d.TenderID, "decision_id": d.ID, "kind": string(d.Kind), "outcome": d.Outcome, "state": string(d.State),
-		"accountable_user_id": d.AccountableID, "taken_at": d.TakenAt.UTC(), "occurred_at": at.UTC(), "chain_seq": chainSeq,
+		"accountable_user_id": d.AccountableID, "taken_at": d.TakenAt.UTC(), "recipients": to, "occurred_at": at.UTC(), "chain_seq": chainSeq,
 	}
 	if d.SealedAt != nil {
 		p["sealed_at"], p["canonical_hash"] = d.SealedAt.UTC(), *d.CanonicalHash

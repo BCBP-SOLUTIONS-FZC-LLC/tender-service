@@ -12,6 +12,8 @@ import (
 	"path"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
@@ -278,7 +280,7 @@ func (a *Archives) flush(ctx context.Context, archive documents.Version, batch [
 	if len(batch) == 0 {
 		return nil
 	}
-	required, err := a.prepareRequired(ctx, archive)
+	required, holders, err := a.prepare(ctx, archive)
 	if err != nil {
 		return err
 	}
@@ -291,7 +293,7 @@ func (a *Archives) flush(ctx context.Context, archive documents.Version, batch [
 				return err
 			}
 			for _, v := range batch {
-				_, dup, err := a.docs.insert(ctx, evidence.JobActor(archiveJob), "", t, v, nil)
+				_, dup, err := a.docs.insert(ctx, evidence.JobActor(archiveJob), "", t, v, nil, holders)
 				if err != nil {
 					return err
 				}
@@ -312,21 +314,24 @@ func (a *Archives) flush(ctx context.Context, archive documents.Version, batch [
 	return err
 }
 
-// prepareRequired reads the Tender's Regime in its own short transaction, then the Domain Profile and the sealed gap
-// descriptions of the required-document check, before the flush transaction opens (§7.2.20 step 2).
-func (a *Archives) prepareRequired(ctx context.Context, archive documents.Version) (profile.RequiredDocumentsInput, error) {
-	if a.docs.hooks == nil {
-		return profile.RequiredDocumentsInput{}, nil
-	}
-	var regime *string
+// prepare reads the Tender in its own short transaction, then the Domain Profile and the sealed gap descriptions of
+// the required-document check (§7.2.20 step 2), and the grant holders a restricted Tender's addendum notice names
+// (§6.2.3.1), before the flush transaction opens.
+func (a *Archives) prepare(ctx context.Context, archive documents.Version) (profile.RequiredDocumentsInput, []uuid.UUID, error) {
+	var t lifecycle.Tender
 	if err := a.tx.RunInTenantTx(ctx, archive.TenantID, func(ctx context.Context) error {
-		t, err := a.docs.tenders.Lock(ctx, archive.TenantID, *archive.TenderID)
-		regime = t.Regime
+		var err error
+		t, err = a.docs.tenders.Lock(ctx, archive.TenantID, *archive.TenderID)
 		return err
-	}); err != nil || regime == nil {
-		return profile.RequiredDocumentsInput{}, err
+	}); err != nil {
+		return profile.RequiredDocumentsInput{}, nil, err
 	}
-	return a.docs.hooks.PrepareRequiredDocuments(ctx, archive.TenantID, regime)
+	holders := a.docs.tenders.Holders(ctx, t, uuid.Nil)
+	if a.docs.hooks == nil || t.Regime == nil {
+		return profile.RequiredDocumentsInput{}, holders, nil
+	}
+	required, err := a.docs.hooks.PrepareRequiredDocuments(ctx, archive.TenantID, t.Regime)
+	return required, holders, err
 }
 
 func (a *Archives) quarantine(ctx context.Context, v documents.Version, reason string) error {

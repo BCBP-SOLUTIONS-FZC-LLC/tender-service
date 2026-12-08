@@ -110,6 +110,43 @@ func TestCreate(t *testing.T) {
 		assert.Equal(t, "Received", d.Headline())
 	})
 
+	receivedRecipients := func(t *testing.T, f *fixture, id identity.Identity) any {
+		t.Helper()
+		var payload map[string]any
+		f.keys.EXPECT().Lookup(gomock.Any(), id.TenantID, "k").Return(nil, nil)
+		f.keys.EXPECT().Claim(gomock.Any(), id.TenantID, "k", "fp", nil).Return(nil, nil)
+		f.store.EXPECT().Insert(gomock.Any(), gomock.Any(), id.TenantID, gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, tid, tenant uuid.UUID, in lifecycle.NewTender, at time.Time) (lifecycle.Tender, error) {
+				return lifecycle.Tender{ID: tid, TenantID: tenant, State: lifecycle.StateReceived, ReceivedAt: at, StateChangedAt: at}, nil
+			})
+		f.log.EXPECT().CreateTenderChain(gomock.Any(), id.TenantID, gomock.Any()).Return(nil)
+		f.appends(lifecycle.EntryTenderRecorded, 1)
+		f.out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, evs ...port.Event) error {
+			payload = evs[0].Payload.(map[string]any)
+			return nil
+		})
+		f.keys.EXPECT().Complete(gomock.Any(), id.TenantID, "k", gomock.Any()).Return(nil)
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, gomock.Any()).Return(lifecycle.Tender{State: lifecycle.StateReceived}, nil)
+		_, _, err := f.svc.Create(ctx, id, key, lifecycle.NewTender{Title: "Bridge"})
+		require.NoError(t, err)
+		return payload["recipients"]
+	}
+
+	t.Run("TenderReceived names the Tender/BD department", func(t *testing.T) {
+		f := newFixture(t)
+		got := receivedRecipients(t, f, admin())
+		assert.Equal(t, []map[string]any{{"kind": "department", "id": f.bd.String()}}, got)
+	})
+
+	t.Run("TenderReceived names no one when the department catalogue cannot be read, and the Tender is still recorded", func(t *testing.T) {
+		f := newFixture(t)
+		depts := mocks.NewMockSystemDepartments(gomock.NewController(t))
+		depts.EXPECT().Resolve(gomock.Any(), gomock.Any()).Return(access.SystemDepartments{}, assert.AnError)
+		f.svc.access = NewAccess(depts, f.grants, f.store)
+		got := receivedRecipients(t, f, admin())
+		assert.Equal(t, []map[string]any{}, got, "an empty list, never null")
+	})
+
 	t.Run("a replay re-reads the Tender", func(t *testing.T) {
 		f := newFixture(t)
 		id := admin()

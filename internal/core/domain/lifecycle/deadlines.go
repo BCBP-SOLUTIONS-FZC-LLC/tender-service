@@ -83,10 +83,11 @@ func (t Tender) WarnsFor(kind string, due time.Time) bool {
 	return date != nil && date.Equal(due)
 }
 
-// WarningEvent is the TenderDeadlineApproaching payload of a date warning (§7.1.33 rule 8).
+// WarningEvent is the TenderDeadlineApproaching payload of a date warning (§7.1.33 rule 8). The warnings of phase 1 name
+// no recipients, so the list is empty.
 func WarningEvent(tenderID uuid.UUID, kind string, due time.Time, warnDays int, occurred time.Time) map[string]any {
 	return map[string]any{
-		"tender_id": tenderID, "deadline_kind": kind, "due_at": due.UTC(), "warn_days": warnDays, "occurred_at": occurred.UTC(),
+		"tender_id": tenderID, "deadline_kind": kind, "due_at": due.UTC(), "warn_days": warnDays, "recipients": []map[string]any{}, "occurred_at": occurred.UTC(),
 	}
 }
 
@@ -94,7 +95,7 @@ func WarningEvent(tenderID uuid.UUID, kind string, due time.Time, warnDays int, 
 // Won review names no proposal basis.
 func ProposalEvent(tenderID uuid.UUID, kind string, due time.Time, repeat int, basis string, occurred time.Time) map[string]any {
 	p := map[string]any{
-		"tender_id": tenderID, "deadline_kind": kind, "due_at": due.UTC(), "repeat_number": repeat, "occurred_at": occurred.UTC(),
+		"tender_id": tenderID, "deadline_kind": kind, "due_at": due.UTC(), "repeat_number": repeat, "recipients": []map[string]any{}, "occurred_at": occurred.UTC(),
 	}
 	if basis != "" {
 		p["proposal_basis"] = basis

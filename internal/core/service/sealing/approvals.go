@@ -34,6 +34,8 @@ type approval struct {
 	risk       *sealing.RiskRef
 	limit      *int
 	validUntil *time.Time
+	// holders are the users a restricted Tender's events name, read before the transaction (§6.2.3.1).
+	holders []uuid.UUID
 }
 
 // Approve fills one open slot the caller matches. The approval that fills the last open slot signs the decision with
@@ -53,14 +55,17 @@ func (s *Decisions) Approve(ctx context.Context, id identity.Identity, key *writ
 		return Decision{}, false, errcode.New(errcode.FreshAuthenticationRequired, "")
 	}
 	authTime = micro(authTime)
-	if _, err := s.d.Tenders.Load(ctx, id, tenderID, access.LevelApprove, true); err != nil {
+	t, err := s.d.Tenders.Load(ctx, id, tenderID, access.LevelApprove, true)
+	if err != nil {
 		return Decision{}, false, err
 	}
+	holders := s.d.Tenders.Holders(ctx, t, id.UserID)
 	for range approvalAttempts {
 		a, err := s.prepareApproval(ctx, id, tenderID, decisionID, slotID, recordVersion, authTime)
 		if err != nil {
 			return Decision{}, false, err
 		}
+		a.holders = holders
 		var seal sealing.Seal
 		res, replayed, err := s.d.Writes.Remote(ctx, id.TenantID, key, write.Remote{
 			Lease:        s.d.Lease,
@@ -281,7 +286,7 @@ func (s *Decisions) commitApproval(ctx context.Context, id identity.Identity, a 
 		return idempotency.Result{}, err
 	}
 	if err := s.d.Moves.ApplyDecision(ctx, id, cur, portlc.DecisionMove{DecisionID: d.ID, Kind: string(d.Kind), Outcome: d.Outcome,
-		OfferValidUntil: a.validUntil}); err != nil {
+		OfferValidUntil: a.validUntil, Holders: a.holders}); err != nil {
 		return idempotency.Result{}, err
 	}
 	sealed, err := s.d.Store.Decision(ctx, id.TenantID, d.ID)
@@ -291,7 +296,7 @@ func (s *Decisions) commitApproval(ctx context.Context, id identity.Identity, a 
 	if err := s.d.Cited.MarkCited(ctx, id.TenantID, sealed.TenderID, citedDocuments(sealed.Inputs)); err != nil {
 		return idempotency.Result{}, err
 	}
-	return result, s.d.Outbox.Enqueue(ctx, recordedEvent(sealed, e.Seq, s.now()))
+	return result, s.d.Outbox.Enqueue(ctx, recordedEvent(sealed, e.Seq, s.now(), recordedRecipients(sealed, cur.Restricted, a.holders)))
 }
 
 // WaitingOnMe reads a page of the open slots the caller matches, keeping a restricted Tender's item only when the

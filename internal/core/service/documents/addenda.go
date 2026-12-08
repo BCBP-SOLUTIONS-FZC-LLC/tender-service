@@ -116,7 +116,9 @@ func (a *Addenda) Decide(ctx context.Context, id identity.Identity, key *write.K
 	}
 	var plan portlc.GenericPlan
 	var stageID *uuid.UUID
+	var holders []uuid.UUID
 	if material {
+		holders = a.tenders.Holders(ctx, t, id.UserID)
 		if plan, err = a.stages.PlanGeneric(ctx, id, t, workflowID); err != nil {
 			return Decided{}, false, err
 		}
@@ -157,7 +159,7 @@ func (a *Addenda) Decide(ctx context.Context, id identity.Identity, key *write.K
 			return result, err
 		}
 		if material && slices.Contains(out.AddendumReasons, documents.ReasonDeadlineMoved) {
-			return result, a.dates.Confirmed(ctx, locked, e.Seq)
+			return result, a.dates.Confirmed(ctx, locked, e.Seq, holders)
 		}
 		return result, nil
 	})

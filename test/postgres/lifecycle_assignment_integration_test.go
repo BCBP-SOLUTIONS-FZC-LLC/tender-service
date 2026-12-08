@@ -92,7 +92,10 @@ func newAssignEnvWith(t *testing.T, stageType string, f *faults) *assignEnv {
 	store := pglc.NewStore(pool)
 	sysDepts := mocks.NewMockSystemDepartments(ctrl)
 	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
-	acc := svclc.NewAccess(sysDepts, mocks.NewMockGrants(ctrl), wrapped[portlc.Store](t, f, "Store", lifecyclemocks.NewMockStore, portlc.Store(store)))
+	// An explicit grant admits the caller to a Tender a test restricts.
+	grants := mocks.NewMockGrants(ctrl)
+	grants.EXPECT().Check(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(access.Grant{Level: access.LevelApprove}, nil).AnyTimes()
+	acc := svclc.NewAccess(sysDepts, grants, wrapped[portlc.Store](t, f, "Store", lifecyclemocks.NewMockStore, portlc.Store(store)))
 	tx := postgres.NewTransactor(pool)
 	writes := write.NewRunner(tx, wrapped[port.IdempotencyStore](t, f, "Idem", mocks.NewMockIdempotencyStore, pgidem.NewStore()))
 	tenders := svclc.NewTenders(acc, wrapped[portlc.Store](t, f, "Store", lifecyclemocks.NewMockStore, portlc.Store(store)),

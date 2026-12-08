@@ -98,6 +98,9 @@ type preparedRecord struct {
 	objectKey  string
 	record     map[string]any
 	recordedBy identity.Identity
+	// holders are the grant holders of a restricted Tender that the clarification issue events name, read before the
+	// transaction (§6.2.3.1).
+	holders []uuid.UUID
 }
 
 // stored is what the sealed object put leaves for the transaction.
@@ -233,6 +236,9 @@ func (s *Submissions) prepare(ctx context.Context, id identity.Identity, key *wr
 	}
 	if err := s.checkItems(ctx, t, &p); err != nil {
 		return p, err
+	}
+	if body.Kind == sealing.SubmissionClarification && corrects == nil {
+		p.holders = s.d.Tenders.Holders(ctx, t, id.UserID)
 	}
 	p.id, p.tenderID = SubmissionRecordID(id.TenantID, key), t.ID
 	p.objectKey = "tenants/" + id.TenantID.String() + "/submissions/" + p.id.String() + "/record.json"
@@ -604,7 +610,7 @@ func (s *Submissions) effect(ctx context.Context, id identity.Identity, p prepar
 	if p.corrects != nil {
 		return s.corrected(ctx, id, rec)
 	}
-	return s.recorded(ctx, id, cur, rec, current, b.RegisterItemIDs)
+	return s.recorded(ctx, id, cur, rec, current, b.RegisterItemIDs, p.holders)
 }
 
 // acknowledgeAddendum marks the `addendum_acknowledged` returnable of the addendum a client letter names supplied, and
@@ -651,7 +657,7 @@ func (s *Submissions) corrected(ctx context.Context, id identity.Identity, rec s
 }
 
 func (s *Submissions) recorded(ctx context.Context, id identity.Identity, cur lifecycle.Tender, rec sealing.Submission, current []sealing.EnvelopeRecord,
-	items []uuid.UUID,
+	items, holders []uuid.UUID,
 ) (idempotency.Result, error) {
 	facts := map[string]any{"submission_id": rec.ID, "kind": string(rec.Kind), "channel": rec.Channel, "sent_at": rec.SentAt.UTC().Format(time.RFC3339Nano),
 		"sealed_hash": rec.SealedHash, "seal_key_version": rec.SealKeyVersion}
@@ -673,7 +679,7 @@ func (s *Submissions) recorded(ctx context.Context, id identity.Identity, cur li
 		return idempotency.Result{}, err
 	}
 	if rec.Kind == sealing.SubmissionClarification {
-		if err := s.d.Authoring.IssueItems(ctx, id, cur.ID, cur.ClarificationDeadline, items, authoring.SubmissionRecord{ID: rec.ID, TenderID: rec.TenderID,
+		if err := s.d.Authoring.IssueItems(ctx, id, cur.ID, cur.ClarificationDeadline, cur.Restricted, holders, items, authoring.SubmissionRecord{ID: rec.ID, TenderID: rec.TenderID,
 			Kind: authoring.SubmissionClarification, SentAt: rec.SentAt}); err != nil {
 			return idempotency.Result{}, err
 		}

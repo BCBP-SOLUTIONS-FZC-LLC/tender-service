@@ -41,30 +41,31 @@ func TestDatesCorrectionStopsAtTheFirstFailure(t *testing.T) {
 	t.Run("an unchanged date writes nothing", func(t *testing.T) {
 		r := newDatesRig(t)
 		r.tender.SubmissionDeadline = &deadline
-		require.NoError(t, r.svc.Correct(context.Background(), r.tender, lifecycle.DeadlineSubmission, deadline, 3))
+		require.NoError(t, r.svc.Correct(context.Background(), r.tender, lifecycle.DeadlineSubmission, deadline, 3, nil))
 	})
 	t.Run("the copy cannot be stored", func(t *testing.T) {
 		r := newDatesRig(t)
 		r.store.EXPECT().SetKeyDates(gomock.Any(), gomock.Any()).Return(lifecycle.Tender{}, down)
-		assert.ErrorIs(t, r.svc.Correct(context.Background(), r.tender, lifecycle.DeadlineSubmission, deadline, 3), down, "no event is enqueued")
+		assert.ErrorIs(t, r.svc.Correct(context.Background(), r.tender, lifecycle.DeadlineSubmission, deadline, 3, nil), down, "no event is enqueued")
 	})
 	t.Run("the base date of the live Stages cannot be moved", func(t *testing.T) {
 		r := newDatesRig(t)
 		r.store.EXPECT().SetKeyDates(gomock.Any(), gomock.Any()).Return(r.tender, nil)
 		r.store.EXPECT().SetLiveStageBaseDates(gomock.Any(), r.tender.TenantID, r.tender.ID, deadline).Return(down)
-		assert.ErrorIs(t, r.svc.Correct(context.Background(), r.tender, lifecycle.DeadlineSubmission, deadline, 3), down, "no event is enqueued")
+		assert.ErrorIs(t, r.svc.Correct(context.Background(), r.tender, lifecycle.DeadlineSubmission, deadline, 3, nil), down, "no event is enqueued")
 	})
 	t.Run("a submission deadline announces its move and the changed details", func(t *testing.T) {
 		r := newDatesRig(t)
 		r.store.EXPECT().SetKeyDates(gomock.Any(), gomock.Any()).Return(r.tender, nil)
 		r.store.EXPECT().SetLiveStageBaseDates(gomock.Any(), r.tender.TenantID, r.tender.ID, deadline).Return(nil)
+		r.store.EXPECT().WorkingDepartments(gomock.Any(), r.tender.TenantID, r.tender.ID).Return(nil, nil)
 		r.outbox.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, events ...port.Event) error {
 			require.Len(t, events, 2)
 			assert.Equal(t, lifecycle.EventDeadlineMoved, events[0].Type)
 			assert.Equal(t, lifecycle.EventDetailsChanged, events[1].Type)
 			return nil
 		})
-		require.NoError(t, r.svc.Correct(context.Background(), r.tender, lifecycle.DeadlineSubmission, deadline, 3))
+		require.NoError(t, r.svc.Correct(context.Background(), r.tender, lifecycle.DeadlineSubmission, deadline, 3, nil))
 	})
 }
 
@@ -73,25 +74,26 @@ func TestDatesConfirmationStopsAtTheFirstFailure(t *testing.T) {
 
 	t.Run("a Tender with no submission deadline announces nothing", func(t *testing.T) {
 		r := newDatesRig(t)
-		require.NoError(t, r.svc.Confirmed(context.Background(), r.tender, 3))
+		require.NoError(t, r.svc.Confirmed(context.Background(), r.tender, 3, nil))
 	})
 	t.Run("the base date of the live Stages cannot be moved", func(t *testing.T) {
 		r := newDatesRig(t)
 		r.tender.SubmissionDeadline = &deadline
 		r.store.EXPECT().SetLiveStageBaseDates(gomock.Any(), r.tender.TenantID, r.tender.ID, deadline).Return(down)
-		assert.ErrorIs(t, r.svc.Confirmed(context.Background(), r.tender, 3), down, "no event is enqueued")
+		assert.ErrorIs(t, r.svc.Confirmed(context.Background(), r.tender, 3, nil), down, "no event is enqueued")
 	})
 	t.Run("the move is announced with the confirmation as its source", func(t *testing.T) {
 		r := newDatesRig(t)
 		r.tender.SubmissionDeadline = &deadline
 		r.store.EXPECT().SetLiveStageBaseDates(gomock.Any(), r.tender.TenantID, r.tender.ID, deadline).Return(nil)
+		r.store.EXPECT().WorkingDepartments(gomock.Any(), r.tender.TenantID, r.tender.ID).Return(nil, nil)
 		r.outbox.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, events ...port.Event) error {
 			require.Len(t, events, 2)
 			assert.Equal(t, lifecycle.EventDeadlineMoved, events[0].Type)
 			assert.Equal(t, lifecycle.SourceAddendumConfirmation, events[0].Payload.(map[string]any)["source"])
 			return nil
 		})
-		require.NoError(t, r.svc.Confirmed(context.Background(), r.tender, 3))
+		require.NoError(t, r.svc.Confirmed(context.Background(), r.tender, 3, nil))
 	})
 }
 
@@ -145,4 +147,73 @@ func TestDatesExtractionStopsAtTheFirstFailure(t *testing.T) {
 		require.NotNil(t, source)
 		assert.Equal(t, version, *source)
 	})
+}
+
+// movedRecipients runs the date write named by move and returns the recipients of the TenderDeadlineMoved it enqueues.
+func movedRecipients(t *testing.T, r *datesRig, move func(*Dates) error) any {
+	t.Helper()
+	var got any
+	r.outbox.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, events ...port.Event) error {
+		require.Equal(t, lifecycle.EventDeadlineMoved, events[0].Type)
+		got = events[0].Payload.(map[string]any)["recipients"]
+		return nil
+	})
+	require.NoError(t, move(r.svc))
+	return got
+}
+
+func TestDatesDeadlineMovedNamesItsRecipients(t *testing.T) {
+	d1, d2, u1, u2 := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	corrected := func(r *datesRig, holders []uuid.UUID) func(*Dates) error {
+		r.store.EXPECT().SetKeyDates(gomock.Any(), gomock.Any()).Return(r.tender, nil)
+		r.store.EXPECT().SetLiveStageBaseDates(gomock.Any(), r.tender.TenantID, r.tender.ID, deadline).Return(nil)
+		return func(d *Dates) error {
+			return d.Correct(context.Background(), r.tender, lifecycle.DeadlineSubmission, deadline, 3, holders)
+		}
+	}
+	confirmed := func(r *datesRig, holders []uuid.UUID) func(*Dates) error {
+		r.tender.SubmissionDeadline = &deadline
+		r.store.EXPECT().SetLiveStageBaseDates(gomock.Any(), r.tender.TenantID, r.tender.ID, deadline).Return(nil)
+		return func(d *Dates) error { return d.Confirmed(context.Background(), r.tender, 3, holders) }
+	}
+	writes := []struct {
+		name  string
+		write func(*datesRig, []uuid.UUID) func(*Dates) error
+	}{{"a correction", corrected}, {"a confirmation", confirmed}}
+
+	for _, w := range writes {
+		name, write := w.name, w.write
+		t.Run(name+" on an ordinary Tender names the working departments", func(t *testing.T) {
+			r := newDatesRig(t)
+			move := write(r, []uuid.UUID{u1})
+			r.store.EXPECT().WorkingDepartments(gomock.Any(), r.tender.TenantID, r.tender.ID).Return([]uuid.UUID{d1, d2}, nil)
+			assert.Equal(t, []map[string]any{{"kind": "department", "id": d1.String()}, {"kind": "department", "id": d2.String()}},
+				movedRecipients(t, r, move))
+		})
+		t.Run(name+" on an ordinary Tender with no working department names no one", func(t *testing.T) {
+			r := newDatesRig(t)
+			move := write(r, nil)
+			r.store.EXPECT().WorkingDepartments(gomock.Any(), r.tender.TenantID, r.tender.ID).Return(nil, nil)
+			assert.Equal(t, []map[string]any{}, movedRecipients(t, r, move), "an empty list, never null")
+		})
+		t.Run(name+" on a restricted Tender names the grant holders and reads no department", func(t *testing.T) {
+			r := newDatesRig(t)
+			r.tender.Restricted = true
+			move := write(r, []uuid.UUID{u1, u2})
+			assert.Equal(t, []map[string]any{{"kind": "user", "id": u1.String()}, {"kind": "user", "id": u2.String()}}, movedRecipients(t, r, move))
+		})
+		t.Run(name+" on a restricted Tender with no confirmed holder names no one", func(t *testing.T) {
+			r := newDatesRig(t)
+			r.tender.Restricted = true
+			move := write(r, nil)
+			assert.Equal(t, []map[string]any{}, movedRecipients(t, r, move))
+		})
+		t.Run(name+" stops when the working departments cannot be read", func(t *testing.T) {
+			r := newDatesRig(t)
+			move := write(r, nil)
+			down := errors.New("database down")
+			r.store.EXPECT().WorkingDepartments(gomock.Any(), r.tender.TenantID, r.tender.ID).Return(nil, down)
+			assert.ErrorIs(t, move(r.svc), down, "no event is enqueued")
+		})
+	}
 }

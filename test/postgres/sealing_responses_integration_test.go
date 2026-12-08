@@ -31,6 +31,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -74,6 +75,7 @@ type respEnv struct {
 	svc    *svcseal.Responses
 	lock   *lockHook
 	engine *respEngine
+	acl    *fakeACL
 	id     identity.Identity
 	tender uuid.UUID
 	ctx    context.Context
@@ -108,11 +110,13 @@ func newRespEnvWith(t *testing.T, f *faults, state ...string) *respEnv {
 		wrapped[portlc.Store](t, f, "TenderStore", lifecyclemocks.NewMockStore, portlc.Store(store)),
 		wrapped[port.EvidenceLog](t, f, "TenderEvidence", mocks.NewMockEvidenceLog, pgevidence.NewLog()),
 		wrapped[port.Outbox](t, f, "TenderOutbox", mocks.NewMockOutbox, postgres.NewOutbox()), writes, openCrypto{})
+	acl := &fakeACL{grants: map[uuid.UUID]lifecycle.AccessGrant{}}
+	tenders = tenders.WithGrantList(acl)
 	prof, err := profile.Parse([]byte(respProfile))
 	require.NoError(t, err)
 	profiles := mocks.NewMockProfileSource(ctrl)
 	profiles.EXPECT().Latest(gomock.Any(), tenant).Return(prof, nil).AnyTimes()
-	e := &respEnv{engine: &respEngine{live: map[uuid.UUID][]string{}}, lock: &lockHook{TenderAccess: svclc.NewGate(tenders)}, tender: tender, ctx: asTenant(tenant),
+	e := &respEnv{acl: acl, engine: &respEngine{live: map[uuid.UUID][]string{}}, lock: &lockHook{TenderAccess: svclc.NewGate(tenders)}, tender: tender, ctx: asTenant(tenant),
 		id: identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}}
 	deps := svcseal.ResponseDeps{
 		Tx: tx, Store: pgseal.NewStore(pool), Refs: pgseal.NewStore(pool), Tenders: e.lock, Moves: tenders, Reader: e.engine,
@@ -1905,4 +1909,51 @@ func TestRecordStoringTheOutsideAnswerFailsTwice_AnswersCreatedLogsAndCounts(t *
 			assert.Equal(t, "response_receive_completion", logged["operation"])
 		})
 	}
+}
+
+func TestResponseOutcomeEventsNameTheirRecipients(t *testing.T) {
+	outcomes := []struct {
+		name, event string
+		favourable  bool
+	}{{"a favourable award", "TenderWon", true}, {"an unfavourable award", "TenderLost", false}}
+
+	for _, o := range outcomes {
+		t.Run(o.name+" tells the working departments of an ordinary Tender", func(t *testing.T) {
+			e := newRespEnv(t, "active", "submitted")
+			department := workingDepartment(t, e.id.TenantID, e.tender)
+			_, _, err := e.record("award", respAward(o.favourable))
+			require.NoError(t, err)
+			assert.Equal(t, []string{"department:" + department.String()}, recipientsOf(t, e.tender, o.event))
+		})
+		t.Run(o.name+" tells the grant holders of a restricted Tender but not the recorder", func(t *testing.T) {
+			e := newRespEnv(t, "active", "submitted")
+			workingDepartment(t, e.id.TenantID, e.tender)
+			holder, viewer, expired := uuid.New(), uuid.New(), uuid.New()
+			past := time.Now().Add(-time.Hour)
+			e.acl.grants = map[uuid.UUID]lifecycle.AccessGrant{
+				holder:      {UserID: holder, Level: access.LevelEdit},
+				viewer:      {UserID: viewer, Level: access.LevelView},
+				expired:     {UserID: expired, Level: access.LevelEdit, ExpiresAt: &past},
+				e.id.UserID: {UserID: e.id.UserID, Level: access.LevelEdit},
+			}
+			_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+			require.NoError(t, err)
+			_, _, err = e.record("award", respAward(o.favourable))
+			require.NoError(t, err)
+			assert.ElementsMatch(t, []string{"user:" + holder.String(), "user:" + viewer.String()}, recipientsOf(t, e.tender, o.event))
+			_, systemLists := e.acl.personListers()
+			assert.Equal(t, 1, systemLists, "the list is read once, as the system caller, before the transaction")
+		})
+	}
+
+	t.Run("a grant list that cannot be read leaves a restricted Tender's event with no one named, and the response is recorded", func(t *testing.T) {
+		e := newRespEnv(t, "active", "submitted")
+		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
+		require.NoError(t, err)
+		e.acl.listErr = errors.New("tender ACL service down")
+		_, _, err = e.record("award", respAward(true))
+		require.NoError(t, err)
+		assert.Equal(t, "won", tenderState(t, e.tender))
+		assert.Equal(t, []string{}, recipientsOf(t, e.tender, "TenderWon"))
+	})
 }

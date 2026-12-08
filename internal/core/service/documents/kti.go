@@ -212,6 +212,10 @@ func (k *Keys) change(ctx context.Context, id identity.Identity, t lifecycle.Ten
 ) {
 	var dateKind string
 	var dateAt time.Time
+	var holders []uuid.UUID
+	if c.Change.Kind != documents.ChangeConfirm && c.Change.Kind != documents.ChangeDispute && c.Change.Interpretation != nil {
+		holders = k.tenders.Holders(ctx, t, id.UserID)
+	}
 	mutate := func(v documents.KeyVersion, f *documents.KeyField) error {
 		if err := f.Apply(c.Change, id.UserID, k.now()); err != nil {
 			return err
@@ -250,7 +254,7 @@ func (k *Keys) change(ctx context.Context, id identity.Identity, t lifecycle.Ten
 		if err != nil || dateKind == "" {
 			return err
 		}
-		return k.dates.Correct(ctx, t, dateKind, dateAt, entry.Seq)
+		return k.dates.Correct(ctx, t, dateKind, dateAt, entry.Seq, holders)
 	}
 	return mutate, after
 }

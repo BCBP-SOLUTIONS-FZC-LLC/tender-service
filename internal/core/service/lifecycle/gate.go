@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -21,6 +22,11 @@ func NewGate(t *Tenders) Gate { return Gate{t: t} }
 // NewLockGate serves the jobs, which lock Tenders and read departments but load none with a caller.
 func NewLockGate(store portlc.Store) Gate { return Gate{t: &Tenders{store: store}} }
 
+// WithGrantList lets a job's gate read a restricted Tender's grant holders for its events (§6.2.3.1).
+func (g Gate) WithGrantList(l portlc.SystemGrantList) Gate {
+	return Gate{t: &Tenders{store: g.t.store, grantList: l, now: time.Now}}
+}
+
 func (g Gate) Load(ctx context.Context, id identity.Identity, tenderID uuid.UUID, need access.Level, strong bool) (lifecycle.Tender, error) {
 	return g.t.load(ctx, id, tenderID, need, strong)
 }
@@ -35,6 +41,10 @@ func (g Gate) Lock(ctx context.Context, tenantID, tenderID uuid.UUID) (lifecycle
 
 func (g Gate) WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error) {
 	return g.t.store.WorkingDepartments(ctx, tenantID, tenderID)
+}
+
+func (g Gate) Holders(ctx context.Context, t lifecycle.Tender, actor uuid.UUID) []uuid.UUID {
+	return g.t.Holders(ctx, t, actor)
 }
 
 func (g Gate) DepartmentsChanged(ctx context.Context, tenantID, tenderID uuid.UUID, chainSeq int64) (map[string]any, error) {

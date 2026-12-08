@@ -9,7 +9,8 @@
     "direction",
     "late",
     "confidential",
-    "occurred_at"
+    "occurred_at",
+    "recipients"
   ],
   "additionalProperties": true,
   "properties": {
@@ -61,6 +62,12 @@
     "occurred_at": {
       "type": "string",
       "format": "date-time"
+    },
+    "recipients": {
+      "type": "array",
+      "items": {
+        "$ref": "#/components/schemas/Recipient"
+      }
     }
   }
 }

@@ -9,7 +9,8 @@
     "chain_seq",
     "tender_id",
     "origin",
-    "received_at"
+    "received_at",
+    "recipients"
   ],
   "additionalProperties": true,
   "properties": {
@@ -90,6 +91,12 @@
     "received_at": {
       "type": "string",
       "format": "date-time"
+    },
+    "recipients": {
+      "type": "array",
+      "items": {
+        "$ref": "#/components/schemas/Recipient"
+      }
     }
   }
 }

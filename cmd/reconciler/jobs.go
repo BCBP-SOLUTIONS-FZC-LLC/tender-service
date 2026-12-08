@@ -12,12 +12,14 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/extraction"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/consumer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/tenderacl"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/valkey"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -69,7 +71,11 @@ func archiveExpansion(ctx context.Context, cfg *config.Config, m port.Metrics, l
 	cache := valkey.New(valkey.Dial(cfg.Cache.Addr, password), cfg.Cache.Timeout)
 	profiles := extraction.Profiles(cfg, cache, m)
 	lcStore := pglc.NewStore(pool)
-	tx, store, authStore, gate := postgres.NewTransactor(pool), pgdoc.NewStore(pool), pgauth.NewStore(pool), svclc.NewLockGate(lcStore)
+	acl := cfg.Peers["TENDER_ACL"]
+	grants := tenderacl.New(peer.New("tender-acl", acl.BaseURL, nil, peer.WithMetrics(m)), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE"))
+	tx, store, authStore := postgres.NewTransactor(pool), pgdoc.NewStore(pool), pgauth.NewStore(pool)
+	// The addenda a replacement archive entry flags name a restricted Tender's grant holders (§6.2.3.1).
+	gate := svclc.NewLockGate(lcStore).WithGrantList(grants)
 	authoring := svcauth.New(svcauth.Deps{
 		Tx: tx, Store: authStore, Reads: authStore, Tenders: gate, Profiles: profiles, Crypto: storage.Transit(cfg, m),
 		Evidence: pgevidence.NewLog().WithMetrics(m), Outbox: postgres.NewOutbox(),
