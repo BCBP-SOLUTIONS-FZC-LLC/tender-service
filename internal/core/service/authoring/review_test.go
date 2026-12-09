@@ -2,6 +2,7 @@ package authoring
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 func TestStepErrorAnswersTheEngineAnswers(t *testing.T) {
@@ -51,25 +53,48 @@ func TestUnappliedStepIsRecorded(t *testing.T) {
 		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
 	failures := lifecyclemocks.NewMockFailureRecorder(ctrl)
 	a := New(Deps{Tx: tx, Failures: failures})
-	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+	dept := uuid.New()
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{"reviewer_role"}, Departments: map[uuid.UUID]identity.Level{dept: identity.LevelReviewer}}
 	d := authoring.Deliverable{ID: uuid.New(), TenderID: uuid.New()}
 	step := portlc.Step{ID: uuid.New(), NodeKey: "Eng/Prep"}
+	key := &write.Key{Value: "step-key", Fingerprint: "step-fingerprint"}
+	section, version, comment := uuid.New(), uuid.New(), uuid.New()
+	plan := planOf("Eng/Review", []map[string]any{{"kind": "user", "id": "u1"}},
+		reviewed{section: authoring.Section{ID: section}, version: version, comments: []sealedComment{{id: comment, protected: "vault:v1:sealed"}}})
 
+	var recorded []portlc.TerminalFailure
 	failures.EXPECT().Record(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, f portlc.TerminalFailure) error {
-		assert.Equal(t, OpStepCompletionUnapplied, f.Operation)
-		assert.Equal(t, d.ID, *f.SubjectID)
+		recorded = append(recorded, f)
 		return nil
 	}).Times(2)
 	for name, cause := range map[string]error{
 		"a refusal of the transaction's own checks": errcode.New(errcode.OptimisticLockConflict, ""),
 		"a failure of the database":                 errors.New("connection reset"),
 	} {
-		err := a.unapplied(context.Background(), id, OpStepCompletionUnapplied, d, step, cause)
+		err := a.unapplied(context.Background(), id, OpStepCompletionUnapplied, key, d, step, plan, cause)
 
 		e, ok := errcode.As(err)
 		require.True(t, ok, name)
 		assert.Equal(t, errcode.InternalError, e.Code, "%s after the engine moved answers INTERNAL_ERROR and records the failure (§7.3.1 rule 11)", name)
 		assert.ErrorIs(t, err, cause, name)
+	}
+
+	require.Len(t, recorded, 2)
+	for _, f := range recorded {
+		assert.Equal(t, OpStepCompletionUnapplied, f.Operation)
+		assert.Equal(t, d.ID, *f.SubjectID)
+		raw, err := json.Marshal(f.Inputs)
+		require.NoError(t, err)
+		var rec stepRecord
+		require.NoError(t, json.Unmarshal(raw, &rec))
+		assert.Equal(t, stepRecord{
+			DeliverableID: d.ID, TaskID: step.ID, NodeKey: "Eng/Prep", TargetNodeKey: "Eng/Review", ActorID: id.UserID, ActorRoles: []string{"reviewer_role"},
+			ActorDepartments: dept.String() + ":reviewer", Key: "step-key", Fingerprint: "step-fingerprint",
+			Sections:       []stepSection{{SectionID: section, ContentVersionID: version}},
+			SealedComments: []stepComment{{SectionID: section, ID: comment, Protected: "vault:v1:sealed"}},
+			Recipients:     []map[string]any{{"kind": "user", "id": "u1"}},
+		}, rec, "the record holds what the job needs to run the transaction again (§7.3.26 item 8)")
+		assert.Contains(t, f.Inputs, lifecycle.InputSealedComments, "the sealed comments sit under the key the failure answer leaves out")
 	}
 }
 

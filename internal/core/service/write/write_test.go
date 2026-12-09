@@ -480,3 +480,65 @@ func TestRemoteSerializableAndRelease(t *testing.T) {
 	_, _, err = r.Remote(ctx, tenant, key, op)
 	assert.Error(t, err, "another failure keeps the lease")
 }
+
+func TestFinish(t *testing.T) {
+	tenant := uuid.New()
+	key := Key{Value: "k", Fingerprint: "fp"}
+	stored := idempotency.Result{Status: 200, Type: "deliverable", ID: uuid.New()}
+	earlier := idempotency.Result{Status: 200, Type: "review_outcome:completed", ID: uuid.New()}
+	cases := []struct {
+		name     string
+		rec      *idempotency.Record
+		wantDone *idempotency.Result
+		complete bool
+	}{
+		{"a lapsed row takes the result", &idempotency.Record{Fingerprint: "fp"}, nil, true},
+		{"a missing row is created with the result", nil, nil, true},
+		{"a row another writer completed is handed to the effect and keeps its result", &idempotency.Record{Fingerprint: "fp", Result: &earlier}, &earlier, false},
+		{"a key of another body is left alone", &idempotency.Record{Fingerprint: "other", Result: &earlier}, nil, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r, keys := repairRunner(t)
+			keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", nil).Return(c.rec, nil)
+			if c.complete {
+				keys.EXPECT().Complete(gomock.Any(), tenant, "k", stored).Return(nil)
+			}
+			ran := false
+
+			err := r.Finish(context.Background(), tenant, key, func(_ context.Context, done *idempotency.Result) (idempotency.Result, error) {
+				ran = true
+				assert.Equal(t, c.wantDone, done)
+				return stored, nil
+			})
+
+			require.NoError(t, err)
+			assert.True(t, ran)
+		})
+	}
+
+	t.Run("a failed effect completes nothing", func(t *testing.T) {
+		r, keys := repairRunner(t)
+		keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", nil).Return(&idempotency.Record{Fingerprint: "fp"}, nil)
+		boom := errors.New("boom")
+
+		err := r.Finish(context.Background(), tenant, key, func(context.Context, *idempotency.Result) (idempotency.Result, error) {
+			return idempotency.Result{}, boom
+		})
+
+		assert.ErrorIs(t, err, boom)
+	})
+
+	t.Run("a failed claim runs no effect", func(t *testing.T) {
+		r, keys := repairRunner(t)
+		boom := errors.New("boom")
+		keys.EXPECT().Claim(gomock.Any(), tenant, "k", "fp", nil).Return(nil, boom)
+
+		err := r.Finish(context.Background(), tenant, key, func(context.Context, *idempotency.Result) (idempotency.Result, error) {
+			t.Fatal("the effect ran")
+			return idempotency.Result{}, nil
+		})
+
+		assert.ErrorIs(t, err, boom)
+	})
+}

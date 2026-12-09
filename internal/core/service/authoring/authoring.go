@@ -41,6 +41,8 @@ type Deps struct {
 	Steps    portlc.StepActions
 	Catalog  portlc.WorkflowCatalog
 	Failures portlc.FailureRecorder
+	// FailureStore reads and resolves the terminal-failure records the authoring runs job replays (§7.3.26 item 8).
+	FailureStore portlc.FailureStore
 	// Log receives the failed attempts of the decision step job and the error lines of store failures; nil logs
 	// nothing.
 	Log    port.Logger

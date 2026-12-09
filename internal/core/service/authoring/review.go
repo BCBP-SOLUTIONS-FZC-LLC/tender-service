@@ -116,14 +116,113 @@ func (a *Authoring) completeStep(ctx context.Context, id identity.Identity, step
 	return nil
 }
 
+// stepRecord is the input of an unapplied step's terminal-failure record: what the authoring runs job needs to run the
+// step's transaction again without the request (LLD §7.3.26 item 8). The comments hold the sealed text the original
+// transaction was to write, never the plain text.
+type stepRecord struct {
+	DeliverableID    uuid.UUID        `json:"deliverable_id"`
+	TaskID           uuid.UUID        `json:"task_id"`
+	NodeKey          string           `json:"node_key"`
+	TargetNodeKey    string           `json:"target_node_key,omitempty"`
+	ActorID          uuid.UUID        `json:"actor_id"`
+	ActorRoles       []string         `json:"actor_roles,omitempty"`
+	ActorDepartments string           `json:"actor_departments,omitempty"`
+	Key              string           `json:"idempotency_key"`
+	Fingerprint      string           `json:"idempotency_fingerprint"`
+	Sections         []stepSection    `json:"sections,omitempty"`
+	SealedComments   []stepComment    `json:"sealed_comments,omitempty"`
+	Recipients       []map[string]any `json:"recipients,omitempty"`
+}
+
+// stepSection is a Section an outcome names, the named one first.
+type stepSection struct {
+	SectionID        uuid.UUID `json:"section_id"`
+	ContentVersionID uuid.UUID `json:"content_version_id"`
+}
+
+type stepComment struct {
+	SectionID uuid.UUID `json:"section_id"`
+	ID        uuid.UUID `json:"id"`
+	Protected string    `json:"protected"`
+}
+
+// stepPlan is what a transaction adds to its step's record: the node that is live once the engine moved the step, the
+// Sections and sealed comments it was to write, and the recipients of its events.
+type stepPlan struct {
+	target     string
+	sections   []stepSection
+	comments   []stepComment
+	recipients []map[string]any
+}
+
+func planOf(target string, recipients []map[string]any, targets ...reviewed) stepPlan {
+	p := stepPlan{target: target, recipients: recipients}
+	for _, r := range targets {
+		p.sections = append(p.sections, stepSection{SectionID: r.section.ID, ContentVersionID: r.version})
+		for _, c := range r.comments {
+			p.comments = append(p.comments, stepComment{SectionID: r.section.ID, ID: c.id, Protected: c.protected})
+		}
+	}
+	return p
+}
+
+// sealed are the comments the record holds for one Section, as the transaction writes them.
+func (r stepRecord) sealed(sectionID uuid.UUID) []sealedComment {
+	var out []sealedComment
+	for _, c := range r.SealedComments {
+		if c.SectionID == sectionID {
+			out = append(out, sealedComment{id: c.ID, protected: c.Protected})
+		}
+	}
+	return out
+}
+
+// replayable is true when the record holds what the transaction of its operation needs: for a deferral, each returned
+// Section with a comment (§7.3.9 step 2); for the completion of the review step, the Section approved.
+func (r stepRecord) replayable(op string, d authoring.Deliverable, tier authoring.Tier) bool {
+	switch {
+	case r.Key == "" || r.ActorID == uuid.Nil:
+		return false
+	case op == OpStepDeferralUnapplied:
+		return (tier == authoring.TierReview || tier == authoring.TierApprove) && d.Nodes.Prepare != nil && len(r.Sections) > 0 &&
+			!slices.ContainsFunc(r.Sections, func(s stepSection) bool { return len(r.sealed(s.SectionID)) == 0 })
+	case tier == authoring.TierReview:
+		return len(r.Sections) == 1
+	}
+	return tier == authoring.TierPrepare
+}
+
+// inputsOf is the record as the map the terminal-failure store takes.
+func inputsOf(rec stepRecord) map[string]any {
+	raw, err := json.Marshal(rec)
+	var out map[string]any
+	if err == nil {
+		err = json.Unmarshal(raw, &out)
+	}
+	if err != nil {
+		return map[string]any{"deliverable_id": rec.DeliverableID, "task_id": rec.TaskID}
+	}
+	return out
+}
+
 // unapplied records that the engine moved a step whose transaction then failed, whatever the failure, and answers
-// INTERNAL_ERROR. The retry with the same key repairs it (§7.3.1 rule 11).
-func (a *Authoring) unapplied(ctx context.Context, id identity.Identity, op string, d authoring.Deliverable, step portlc.Step, cause error) error {
+// INTERNAL_ERROR. The retry with the same key repairs it (§7.3.1 rule 11), and so does the authoring runs job
+// (§7.3.26 item 8).
+func (a *Authoring) unapplied(ctx context.Context, id identity.Identity, op string, key *write.Key, d authoring.Deliverable, step portlc.Step,
+	plan stepPlan, cause error,
+) error {
 	tenderID, deliverableID := d.TenderID, d.ID
+	rec := stepRecord{
+		DeliverableID: d.ID, TaskID: step.ID, NodeKey: step.NodeKey, TargetNodeKey: plan.target, ActorID: id.UserID, ActorRoles: id.Roles,
+		ActorDepartments: identity.FormatDepartments(id.Departments), Sections: plan.sections, SealedComments: plan.comments, Recipients: plan.recipients,
+	}
+	if key != nil {
+		rec.Key, rec.Fingerprint = key.Value, key.Fingerprint
+	}
 	_ = a.d.Tx.RunInTx(ctx, func(ctx context.Context) error {
 		return a.d.Failures.Record(ctx, portlc.TerminalFailure{
 			ID: a.newID(), TenantID: id.TenantID, TenderID: &tenderID, Operation: op, SubjectID: &deliverableID,
-			Inputs:   map[string]any{"deliverable_id": d.ID, "task_id": step.ID, "node_key": step.NodeKey, "actor_id": id.UserID},
+			Inputs:   inputsOf(rec),
 			Attempts: 1, ErrorCode: "TRANSACTION_FAILED", At: a.now(),
 		})
 	})
@@ -148,10 +247,24 @@ func allSections(ctx context.Context, reads portauth.ReadStore, tenantID, delive
 
 // renderSource reads the Sections' current versions in position order for the artifact (§7.4.10 step 4).
 func (a *Authoring) renderSource(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable) (portauth.RenderSource, error) {
-	src := portauth.RenderSource{Title: d.Title}
+	rows, err := a.renderRows(ctx, tenantID, d)
+	if err != nil {
+		return portauth.RenderSource{Title: d.Title}, err
+	}
+	return a.renderSourceOf(ctx, tenantID, d, rows)
+}
+
+// renderRows are the Sections and content versions the artifact renders, which the authoring runs job reads inside a
+// transaction and renders from outside it.
+type renderRows struct {
+	sections []authoring.Section
+	versions map[uuid.UUID]authoring.ContentVersion
+}
+
+func (a *Authoring) renderRows(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable) (renderRows, error) {
 	sections, err := allSections(ctx, a.d.Reads, tenantID, d.ID)
 	if err != nil {
-		return src, err
+		return renderRows{}, err
 	}
 	var ids []uuid.UUID
 	for _, s := range sections {
@@ -160,14 +273,16 @@ func (a *Authoring) renderSource(ctx context.Context, tenantID uuid.UUID, d auth
 		}
 	}
 	versions, err := a.d.Reads.ContentVersionsByID(ctx, tenantID, ids)
-	if err != nil {
-		return src, err
-	}
-	for _, s := range sections {
+	return renderRows{sections: sections, versions: versions}, err
+}
+
+func (a *Authoring) renderSourceOf(ctx context.Context, tenantID uuid.UUID, d authoring.Deliverable, rows renderRows) (portauth.RenderSource, error) {
+	src := portauth.RenderSource{Title: d.Title}
+	for _, s := range rows.sections {
 		if s.CurrentContentVersionID == nil || s.State == authoring.SectionAbandoned {
 			continue
 		}
-		v := versions[*s.CurrentContentVersionID]
+		v := rows.versions[*s.CurrentContentVersionID]
 		src.Versions = append(src.Versions, v.ID)
 		if d.NativeFile && v.IsFile() {
 			src.File = &v
@@ -286,21 +401,53 @@ func (a *Authoring) SubmitForReview(ctx context.Context, id identity.Identity, k
 		Effect: func(ctx context.Context) (idempotency.Result, error) {
 			var err error
 			out, err = a.prepared(ctx, id, d, recordVersion, target, rendered)
-			stored := idempotency.Result{Status: 200, Type: resultDeliverable, ID: d.ID}
-			if out.ArtifactID != nil {
-				stored.ArtifactID = *out.ArtifactID
-			}
-			return stored, err
+			return storedMove(d, out), err
 		},
 	})
 	if err != nil && called {
-		return Moved{}, false, a.unapplied(ctx, id, OpStepCompletionUnapplied, d, step, err)
+		return Moved{}, false, a.unapplied(ctx, id, OpStepCompletionUnapplied, key, d, step, stepPlan{target: nodeOfLanding(d, target)}, err)
 	}
 	if err != nil || !replayed {
 		return out, replayed, err
 	}
 	d, err = a.deliverable(ctx, id.TenantID, tenderID, res.ID)
 	return replayedMove(d, res), true, err
+}
+
+// storedMove is the answer kept under the key of a submission: the Deliverable and the artifact it rendered.
+func storedMove(d authoring.Deliverable, out Moved) idempotency.Result {
+	stored := idempotency.Result{Status: 200, Type: resultDeliverable, ID: d.ID}
+	if out.ArtifactID != nil {
+		stored.ArtifactID = *out.ArtifactID
+	}
+	return stored
+}
+
+// nodeOfLanding is the node the engine holds live once a Deliverable has landed in the state, or empty when no node
+// of the Deliverable follows it.
+func nodeOfLanding(d authoring.Deliverable, state authoring.DeliverableState) string {
+	if state == authoring.DeliverableInReview {
+		return deref(d.Nodes.Review)
+	}
+	if state == authoring.DeliverableAwaitingApproval {
+		return deref(d.Nodes.Approve)
+	}
+	return ""
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// reviewedTarget is the state a Deliverable reaches when its review step completes (§7.3.9 step 13).
+func reviewedTarget(d authoring.Deliverable) authoring.DeliverableState {
+	if d.Nodes.Approve != nil {
+		return authoring.DeliverableAwaitingApproval
+	}
+	return authoring.DeliverableApproved
 }
 
 // replayedMove answers a replayed submission with the Deliverable as it is now and the artifact the first request rendered.

@@ -130,6 +130,21 @@ func failureID(c *gin.Context) (uuid.UUID, bool) {
 	return id, true
 }
 
+// withoutSealedComments leaves the review comments of an unapplied step out of its record's inputs, which an operator
+// reads. They are the replay payload of the authoring runs job (LLD §7.3.26 item 8).
+func withoutSealedComments(inputs []byte) json.RawMessage {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(inputs, &fields) != nil {
+		return inputs
+	}
+	delete(fields, lifecycle.InputSealedComments)
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return inputs
+	}
+	return out
+}
+
 func failureJSON(d svclc.FailureDetail) gin.H {
 	out := gin.H{
 		"id": d.ID, "tender_id": d.TenderID, "operation": d.Operation, "subject_id": d.SubjectID, "attempts": d.Attempts,
@@ -138,7 +153,7 @@ func failureJSON(d svclc.FailureDetail) gin.H {
 		"created_at": d.CreatedAt.UTC().Format(time.RFC3339Nano), "record_version": d.RecordVersion,
 	}
 	if len(d.Inputs) > 0 {
-		out["inputs"] = json.RawMessage(d.Inputs)
+		out["inputs"] = withoutSealedComments(d.Inputs)
 	}
 	if d.PeerMessage != nil {
 		out["peer_message"] = *d.PeerMessage

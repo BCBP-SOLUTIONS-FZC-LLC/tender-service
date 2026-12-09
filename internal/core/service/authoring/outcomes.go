@@ -307,10 +307,9 @@ func (a *Authoring) insertOutcome(ctx context.Context, id identity.Identity, sec
 func (a *Authoring) completeReview(ctx context.Context, id identity.Identity, key *write.Key, d authoring.Deliverable, step portlc.Step,
 	in OutcomeInput, r reviewed, recipients []map[string]any,
 ) (OutcomeResult, bool, error) {
-	target := authoring.DeliverableApproved
+	target := reviewedTarget(d)
 	var rendered *portauth.Rendered
-	if d.Nodes.Approve != nil {
-		target = authoring.DeliverableAwaitingApproval
+	if target == authoring.DeliverableAwaitingApproval {
 		var err error
 		if rendered, err = a.render(ctx, id, d); err != nil {
 			return OutcomeResult{}, false, err
@@ -333,9 +332,17 @@ func (a *Authoring) completeReview(ctx context.Context, id identity.Identity, ke
 		},
 	})
 	if err != nil && called {
-		return OutcomeResult{}, false, a.unapplied(ctx, id, OpStepCompletionUnapplied, d, step, err)
+		return OutcomeResult{}, false, a.unapplied(ctx, id, OpStepCompletionUnapplied, key, d, step, planOf(nodeOfLanding(d, target), recipients, r), err)
 	}
 	return a.outcomeAnswer(ctx, id, d, []uuid.UUID{r.section.ID}, out, res, replayed, err)
+}
+
+// returnTarget is the node a return at the tier goes back to and the state the Deliverable takes there (§7.3.9 step 15).
+func returnTarget(d authoring.Deliverable, tier authoring.Tier) (string, authoring.DeliverableState) {
+	if tier == authoring.TierApprove && d.Nodes.Review != nil {
+		return *d.Nodes.Review, authoring.DeliverableInReview
+	}
+	return *d.Nodes.Prepare, authoring.DeliverableInPreparation
 }
 
 // returnWork defers the current task, requires the target node live, and records one return per Section with the
@@ -343,11 +350,7 @@ func (a *Authoring) completeReview(ctx context.Context, id identity.Identity, ke
 func (a *Authoring) returnWork(ctx context.Context, id identity.Identity, key *write.Key, d authoring.Deliverable, step portlc.Step,
 	in OutcomeInput, targets []reviewed, recipients []map[string]any,
 ) (OutcomeResult, bool, error) {
-	node := *d.Nodes.Prepare
-	back := authoring.DeliverableInPreparation
-	if in.Tier == authoring.TierApprove && d.Nodes.Review != nil {
-		node, back = *d.Nodes.Review, authoring.DeliverableInReview
-	}
+	node, back := returnTarget(d, in.Tier)
 	instance, err := a.d.Reads.StageInstance(ctx, id.TenantID, d.StageID)
 	if err != nil {
 		return OutcomeResult{}, false, err
@@ -390,7 +393,7 @@ func (a *Authoring) returnWork(ctx context.Context, id identity.Identity, key *w
 		},
 	})
 	if err != nil && called {
-		return OutcomeResult{}, false, a.unapplied(ctx, id, OpStepDeferralUnapplied, d, step, err)
+		return OutcomeResult{}, false, a.unapplied(ctx, id, OpStepDeferralUnapplied, key, d, step, planOf(node, recipients, targets...), err)
 	}
 	named := make([]uuid.UUID, len(targets))
 	for i, t := range targets {

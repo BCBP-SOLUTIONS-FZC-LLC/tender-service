@@ -415,12 +415,7 @@ func NativeWrapper(name, hash string, file []byte) ([]byte, error) {
 }
 
 func departmentList(id identity.Identity) string {
-	parts := make([]string, 0, len(id.Departments))
-	for dept, level := range id.Departments {
-		parts = append(parts, dept.String()+":"+level.String())
-	}
-	slices.Sort(parts)
-	return strings.Join(parts, ",")
+	return identity.FormatDepartments(id.Departments)
 }
 
 // citedBy lists the document versions the content versions cite, once each.

@@ -95,9 +95,16 @@ type Assignment struct {
 
 // CompletedBy is true when the task is completed and the assignment of user records the completion (§7.3.1 rule 10).
 func (t Task) CompletedBy(user uuid.UUID) bool {
-	if t.Status != "COMPLETED" {
-		return false
-	}
+	return t.Status == "COMPLETED" && t.closedFor(user)
+}
+
+// DeferredBy is true when the task is deferred and the assignment of user records the deferral, which the engine
+// completes when it defers (§7.3.26 item 8).
+func (t Task) DeferredBy(user uuid.UUID) bool {
+	return t.Status == "DEFERRED" && t.closedFor(user)
+}
+
+func (t Task) closedFor(user uuid.UUID) bool {
 	for _, a := range t.Assignments {
 		if a.UserID == user && a.CompletedAt != nil {
 			return true

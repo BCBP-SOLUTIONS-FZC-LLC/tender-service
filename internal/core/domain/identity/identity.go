@@ -101,6 +101,16 @@ func ParseDepartments(header string) map[uuid.UUID]Level {
 	return out
 }
 
+// FormatDepartments writes departments as x-departments does, in id order, so ParseDepartments reads them back.
+func FormatDepartments(departments map[uuid.UUID]Level) string {
+	parts := make([]string, 0, len(departments))
+	for dept, level := range departments {
+		parts = append(parts, dept.String()+":"+level.String())
+	}
+	slices.Sort(parts)
+	return strings.Join(parts, ",")
+}
+
 func ParseList(header string) []string {
 	return splitList(header)
 }

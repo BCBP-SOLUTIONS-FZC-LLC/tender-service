@@ -41,6 +41,13 @@ func TestParseDepartments(t *testing.T) {
 	}
 }
 
+func TestFormatDepartments_ParsedBack_GivesTheSameDepartments(t *testing.T) {
+	departments := map[uuid.UUID]Level{uuid.New(): LevelReviewer, uuid.New(): LevelApprover, uuid.New(): LevelPreparator}
+
+	assert.Equal(t, departments, ParseDepartments(FormatDepartments(departments)))
+	assert.Empty(t, FormatDepartments(nil))
+}
+
 func TestRoles(t *testing.T) {
 	tests := []struct {
 		name        string

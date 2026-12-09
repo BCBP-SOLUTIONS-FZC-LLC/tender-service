@@ -49,6 +49,9 @@ func (e *fakeEngine) Task(_ context.Context, _ identity.Identity, taskID uuid.UU
 	if by, ok := e.completed[taskID]; ok {
 		return portlc.Task{ID: taskID, Status: "COMPLETED", Assignments: []portlc.Assignment{{UserID: by, CompletedAt: new(time.Now())}}}, nil
 	}
+	if by, ok := e.deferred[taskID]; ok {
+		return portlc.Task{ID: taskID, Status: "DEFERRED", Assignments: []portlc.Assignment{{UserID: by, CompletedAt: new(time.Now())}}}, nil
+	}
 	for _, s := range e.steps {
 		if s.ID == taskID {
 			t := portlc.Task{ID: taskID, InstanceID: s.InstanceID, NodeKey: s.NodeKey, Status: "READY", RecordVersion: s.RecordVersion}
@@ -80,9 +83,13 @@ func (e *fakeEngine) CompleteTask(_ context.Context, caller identity.Identity, t
 	return nil
 }
 
-func (e *fakeEngine) DeferTask(_ context.Context, _ identity.Identity, _ portlc.Task, _, _ string) error {
+func (e *fakeEngine) DeferTask(_ context.Context, caller identity.Identity, task portlc.Task, _, _ string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.deferred == nil {
+		e.deferred = map[uuid.UUID]uuid.UUID{}
+	}
+	e.deferred[task.ID] = caller.UserID
 	e.steps = e.afterDefer
 	return nil
 }

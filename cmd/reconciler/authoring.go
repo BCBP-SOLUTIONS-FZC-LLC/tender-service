@@ -12,6 +12,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/valkey"
@@ -20,6 +21,7 @@ import (
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 const (
@@ -54,7 +56,7 @@ func authoringAlignment(ctx context.Context, cfg *config.Config, m port.Metrics,
 }
 
 // authoringRuns repeats unanswered run starts, reads quiet runs, releases ready outlines automatically and cancels
-// the runs of closed Tenders and abandoned Deliverables (§7.3.26 items 3 to 6).
+// the runs of closed Tenders and abandoned Deliverables, and replays the unapplied steps (§7.3.26 items 3 to 6 and 8).
 func authoringRuns(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
 	pool, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 	if err != nil {
@@ -66,22 +68,30 @@ func authoringRuns(ctx context.Context, cfg *config.Config, m port.Metrics, log 
 		return 0, err
 	}
 	cache := valkey.New(valkey.Dial(cfg.Cache.Addr, password), cfg.Cache.Timeout)
+	objects, err := storage.Objects(ctx, cfg)
+	if err != nil {
+		return 0, err
+	}
 	store, lcStore, evidence := pgauth.NewStore(pool), pglc.NewStore(pool), pgevidence.NewLog().WithMetrics(m)
-	gen := cfg.Peers["LLM_GENERATION"]
+	gen, tx, crypto, steps := cfg.Peers["LLM_GENERATION"], postgres.NewTransactor(pool), storage.Transit(cfg, m), engine.Client(cfg, m)
 	svc := svcauth.New(svcauth.Deps{
-		Tx: postgres.NewTransactor(pool), Store: store, Reads: store, Tenders: svclc.NewLockGate(lcStore), Evidence: evidence,
-		Outbox: postgres.NewOutbox(), Cache: cache,
+		Tx: tx, Store: store, Reads: store, Tenders: svclc.NewLockGate(lcStore), Evidence: evidence,
+		Outbox: postgres.NewOutbox(), Cache: cache, Log: log,
 		Generation: generation.New(peer.New("llm-generation", gen.BaseURL, nil, peer.WithMetrics(m)), gen.Timeout("START"), gen.Timeout("READ")),
+		// The replay of an unapplied step (§7.3.26 item 8) reads the task as its actor and runs the step's transaction again.
+		Steps: steps, FailureStore: lcStore, Writes: write.NewRunner(tx, pgidem.NewStore()), Objects: objects, Crypto: crypto,
+		Artifacts: svcseal.NewArtifacts(pgseal.NewStore(pool), objects, crypto, evidence),
 	})
 	batch := int(cfg.Database.ReconcilerBatch)
 	if batch <= 0 {
 		batch = alignmentBatch
 	}
+	failed := 0
 	n, err := svc.RunsPass(ctx, svcauth.RunsConfig{
 		Batch: batch, Lease: runsLease, Interval: runsInterval, StartWindow: cfg.Rules.AutomationStartWindow,
-		QuietBound: cfg.Rules.AutomationQuietBound, OnQuiet: m.AutomationRunsQuiet,
+		QuietBound: cfg.Rules.AutomationQuietBound, OnQuiet: m.AutomationRunsQuiet, OnReplayFailed: func(records int) { failed = records },
 	})
-	log.Info("authoring runs finished", map[string]any{"cronjob": "authoring_runs", "changed": n})
+	log.Info("authoring runs finished", map[string]any{"cronjob": "authoring_runs", "changed": n, "replay_failed": failed})
 	return n, err
 }
 

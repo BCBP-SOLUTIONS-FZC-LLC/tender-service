@@ -436,6 +436,29 @@ func (a *failureAPI) list(query string, extra map[string]string) *httptest.Respo
 	return w
 }
 
+func TestFailureGetRoute_UnappliedStepRecord_LeavesTheSealedCommentsOutOfTheAnswer(t *testing.T) {
+	a := newFailureAPI(t)
+	a.failure.Operation = "step_deferral_unapplied"
+	a.failure.Inputs = []byte(`{"deliverable_id":"d1","node_key":"Eng/Review","` + lifecycle.InputSealedComments + `":[{"section_id":"s1","id":"c1","protected":"vault:v1:secret"}]}`)
+	a.visible()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/terminal-failures/"+a.failure.ID.String(), nil)
+	for k, v := range adminHeaders {
+		req.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+
+	a.router.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var got struct {
+		Inputs map[string]any `json:"inputs"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+	assert.Equal(t, "d1", got.Inputs["deliverable_id"], "the identifiers stay in the answer")
+	assert.NotContains(t, got.Inputs, lifecycle.InputSealedComments, "the sealed comments are a replay payload (§7.3.26 item 8)")
+	assert.NotContains(t, w.Body.String(), "vault:v1:secret")
+}
+
 func TestFailureListRoute_CallerWithoutTenderAdminRole_Returns403(t *testing.T) {
 	cases := []struct {
 		name  string

@@ -224,6 +224,30 @@ func (r *Runner) Repair(ctx context.Context, tenantID uuid.UUID, key, fingerprin
 	return done && err == nil, err
 }
 
+// Finish runs the effect of a call-then-commit request whose call succeeded and whose transaction failed, and completes
+// the key's row with its result, in one transaction after locking the row (§7.3.26 item 8). The effect gets the result
+// of a row another writer already completed, which it must not apply again, and the row then keeps that result. A key
+// that names another request's body, or that no longer exists, is not completed.
+func (r *Runner) Finish(ctx context.Context, tenantID uuid.UUID, key Key,
+	effect func(ctx context.Context, done *idempotency.Result) (idempotency.Result, error),
+) error {
+	return r.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		rec, err := r.keys.Claim(ctx, tenantID, key.Value, key.Fingerprint, nil)
+		if err != nil {
+			return err
+		}
+		var done *idempotency.Result
+		if rec != nil && rec.Fingerprint == key.Fingerprint {
+			done = rec.Result
+		}
+		res, err := effect(ctx, done)
+		if err != nil || done != nil || (rec != nil && rec.Fingerprint != key.Fingerprint) {
+			return err
+		}
+		return r.keys.Complete(ctx, tenantID, key.Value, res)
+	})
+}
+
 // errRowGone rolls back the insert a claim of a deleted row made.
 var errRowGone = errors.New("the idempotency row is gone")
 

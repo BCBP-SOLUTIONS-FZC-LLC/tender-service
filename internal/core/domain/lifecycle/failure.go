@@ -11,6 +11,10 @@ const (
 	ResolutionDismissed = "dismissed"
 )
 
+// InputSealedComments names the input of an unapplied step's record that holds the review comments in the sealed form
+// the transaction writes. It is a replay payload and never part of an answer (LLD §7.3.26 item 8).
+const InputSealedComments = "sealed_comments"
+
 type Failure struct {
 	ID                  uuid.UUID
 	TenantID            uuid.UUID

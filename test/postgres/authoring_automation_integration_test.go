@@ -186,7 +186,7 @@ func TestAutomationRunStartCancelAndRefusals(t *testing.T) {
 	loop := tenantPool(t, postgres.RoleLoop)
 	loopStore := pgauth.NewStore(loop)
 	job := svcauth.New(svcauth.Deps{
-		Tx: postgres.NewTransactor(loop), Store: loopStore, Reads: loopStore, Tenders: svclc.NewLockGate(pglc.NewStore(loop)),
+		Tx: postgres.NewTransactor(loop), Store: ownRuns{Store: loopStore, tenant: e.id.TenantID}, Reads: loopStore, Tenders: svclc.NewLockGate(pglc.NewStore(loop)),
 		Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Cache: e.cache, Generation: e.gen,
 	})
 	n, err := job.RunsPass(context.Background(), svcauth.RunsConfig{

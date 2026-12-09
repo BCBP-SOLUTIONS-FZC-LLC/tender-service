@@ -17,12 +17,16 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -53,6 +57,11 @@ func (o ownRuns) ClaimStartedRuns(ctx context.Context, older, lease time.Duratio
 
 func (o ownRuns) ClaimRunsToCancel(ctx context.Context, lease time.Duration, batch int) ([]portauth.Ref, error) {
 	return o.own(o.Store.ClaimRunsToCancel(ctx, lease, batch))
+}
+
+// ClaimUnappliedSteps claims with no lease, so the records of the tenants it skips stay claimable by their own tests.
+func (o ownRuns) ClaimUnappliedSteps(ctx context.Context, _ time.Duration, batch int) ([]portauth.Ref, error) {
+	return o.own(o.Store.ClaimUnappliedSteps(ctx, 0, batch))
 }
 
 // jobEnv is the run job of an automation environment. A zero lease lets the next pass claim a row again at once.
@@ -299,9 +308,10 @@ func (j *jobEnv) sweepPass(t *testing.T, name string, f *armedFaults, wantChange
 func TestRunsPassFailsOnAnyDependencyFailure(t *testing.T) {
 	j := newJobEnv(t)
 	// The reads and calls the job makes about a run, and the cancel and approval it sends, are answered by leaving the
-	// run for the next pass; each is checked on its own above.
+	// run for the next pass; each is checked on its own above. The claim of unapplied steps runs after every other duty,
+	// so failing it ends the pass after the run's work, and the replay of those steps has its own tests below.
 	f := newArmedFaults(t)
-	f.spare("Generation.Run", "Generation.ApproveOutline", "Generation.CancelRun", "Generation.StartRun")
+	f.spare("Generation.Run", "Generation.ApproveOutline", "Generation.CancelRun", "Generation.StartRun", "Store.ClaimUnappliedSteps")
 
 	var run svcauth.RunView
 	failed := j.sweepPass(t, "completed", f, 1, true, func(attempt int) {
@@ -352,4 +362,207 @@ func TestRunsPassFailsOnAnyDependencyFailureOfARepeatedStart(t *testing.T) {
 		j.gen.startErr = nil
 	}, func() { assert.Equal(t, authoring.EndStartFailed, *j.reload(t, run.ID).EndReason) })
 	assert.Contains(t, failed, "Store.EndRun")
+}
+
+// runsPass is one pass of the authoring runs job over a review environment, claiming only the environment's own
+// records. It answers the records the pass applied and the ones it could not replay (§7.3.26 item 8).
+func (e *reviewEnv) runsPass(t *testing.T) (applied, failed int) {
+	t.Helper()
+	loop := tenantPool(t, postgres.RoleLoop)
+	store := pgauth.NewStore(loop)
+	tx := postgres.NewTransactor(loop)
+	job := svcauth.New(svcauth.Deps{
+		Tx: tx, Store: ownRuns{Store: store, tenant: e.id.TenantID}, Reads: store, Tenders: svclc.NewLockGate(pglc.NewStore(loop)),
+		Steps: e.engine, FailureStore: pglc.NewStore(loop), Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(),
+		Writes: write.NewRunner(tx, pgidem.NewStore()), Objects: e.objects, Crypto: openCrypto{}, Cache: e.cache,
+		Artifacts: svcseal.NewArtifacts(pgseal.NewStore(loop), e.objects, openCrypto{}, pgevidence.NewLog()),
+	})
+	applied, err := job.RunsPass(context.Background(), svcauth.RunsConfig{
+		Batch: 100, Lease: time.Minute, Interval: 5 * time.Minute, StartWindow: 10 * time.Minute, QuietBound: 30 * time.Minute,
+		OnReplayFailed: func(n int) { failed = n },
+	})
+	require.NoError(t, err)
+	return applied, failed
+}
+
+// afterTheEngineMoved makes the request's transaction fail once the engine has moved the step: a write to the row
+// named slips in just before the Tender lock and raises its record version, which the request had read.
+func (e *reviewEnv) afterTheEngineMoved(t *testing.T, table string, row uuid.UUID) *svcauth.Authoring {
+	t.Helper()
+	deps := e.deps
+	deps.Tenders = &lockHook{TenderAccess: e.deps.Tenders, before: func() {
+		authoringExec(t, `UPDATE `+table+` SET title = title || '.' WHERE id = $1`, row)
+	}}
+	return svcauth.New(deps)
+}
+
+// unappliedSubmission submits the Deliverable for review and fails the transaction after the engine completed the
+// prepare task, which leaves an unapplied completion under key.
+func (e *reviewEnv) unappliedSubmission(t *testing.T, key *write.Key) {
+	t.Helper()
+	_, _, err := e.submitDraft(t, e.section(t, "scope"), "Scope, with liquidated damages.", "s1")
+	require.NoError(t, err)
+	_, _, err = e.submitDraft(t, e.section(t, "method"), "Method.", "s2")
+	require.NoError(t, err)
+	e.engine.afterComplete = []portlc.Step{e.step("Eng/Review", e.reviewer.UserID)}
+
+	_, _, err = e.afterTheEngineMoved(t, "deliverable", e.deliverable).SubmitForReview(e.ctx, e.preparator, key, e.tender, e.deliverable, e.recordVersion(t))
+
+	require.Equal(t, "INTERNAL_ERROR", codeName(t, err), "the engine completed the step and the transaction refused")
+	require.Equal(t, "in_preparation", authoringForceState(t, e), "the Tender side did not move")
+}
+
+func authoringRunsFailure(t *testing.T, e *reviewEnv, operation string) (resolution *string) {
+	t.Helper()
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT resolution::text FROM terminal_failure WHERE tenant_id = $1 AND operation = $2`,
+		e.id.TenantID, operation).Scan(&resolution))
+	return resolution
+}
+
+func authoringRunsKeyStatus(t *testing.T, e *reviewEnv, key string) (status *int) {
+	t.Helper()
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT response_status FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = $2`,
+		e.id.TenantID, key).Scan(&status))
+	return status
+}
+
+func TestRunsPass_UnappliedSubmissionShownDoneByTheEngine_MovesTheDeliverableOnceAndTheClientsRetryAnswersIt(t *testing.T) {
+	e := newReviewEnv(t)
+	key := &write.Key{Value: "review", Fingerprint: "r"}
+	e.unappliedSubmission(t, key)
+	require.Nil(t, authoringRunsFailure(t, e, svcauth.OpStepCompletionUnapplied), "the record is open")
+
+	applied, failed := e.runsPass(t)
+
+	assert.Equal(t, 1, applied)
+	assert.Zero(t, failed)
+	assert.Equal(t, "in_review", authoringForceState(t, e), "the Tender side of the submission is applied (§7.3.26 item 8)")
+	got := authoringRunsFailure(t, e, svcauth.OpStepCompletionUnapplied)
+	require.NotNil(t, got)
+	assert.Equal(t, "replayed", *got, "the record is resolved in the transaction that applied the move")
+	status := authoringRunsKeyStatus(t, e, "review")
+	require.NotNil(t, status)
+	assert.Equal(t, 200, *status, "the key's row holds the result of the move")
+	moves := count(entryTypes(t, e.tender), "DeliverableMoved")
+
+	applied, failed = e.runsPass(t)
+
+	assert.Zero(t, applied, "a resolved record is claimed no more")
+	assert.Zero(t, failed)
+	assert.Equal(t, moves, count(entryTypes(t, e.tender), "DeliverableMoved"), "a replay run twice applies once")
+
+	moved, replayed, err := e.svc.SubmitForReview(e.ctx, e.preparator, key, e.tender, e.deliverable, e.recordVersion(t))
+
+	require.NoError(t, err)
+	assert.True(t, replayed, "the client's retry with the same key answers the stored result")
+	assert.Equal(t, authoring.DeliverableInReview, moved.State)
+	assert.Equal(t, 1, authoringForceCount(t, `SELECT count(*) FROM terminal_failure WHERE tenant_id = $1`, e.id.TenantID), "the retry records no second failure")
+}
+
+func TestRunsPass_UnappliedCompletingApprove_AppliesTheOutcomeWithItsSealedComment(t *testing.T) {
+	e := newReviewEnv(t)
+	scope, method, scopeVersion, methodVersion := e.twoReviewed(t)
+	_, _, err := e.record(t, e.svc, e.reviewer, "method-approve", method, methodVersion, authoring.TierReview, true)
+	require.NoError(t, err)
+	key := &write.Key{Value: "last-approve", Fingerprint: "la"}
+	in := svcauth.OutcomeInput{
+		Tier: authoring.TierReview, Approve: true, ContentVersionID: scopeVersion, SectionRecordVersion: authoringOutcomeRecordVersion(t, scope),
+		Comments: []svcauth.CommentInput{{Body: "Reads well."}},
+	}
+	_, _, err = e.afterTheEngineMoved(t, "section", scope).RecordOutcome(e.ctx, e.reviewer, key, e.tender, scope, in)
+	require.Equal(t, "INTERNAL_ERROR", codeName(t, err))
+	require.Zero(t, authoringOutcomeCount(t, scope))
+
+	applied, failed := e.runsPass(t)
+
+	assert.Equal(t, 1, applied)
+	assert.Zero(t, failed)
+	assert.Equal(t, "approved", authoringForceState(t, e), "the review step's move is applied")
+	assert.Equal(t, 1, authoringOutcomeCount(t, scope))
+	assert.Equal(t, 1, authoringForceCount(t, `SELECT count(*) FROM comment WHERE section_id = $1`, scope), "the comment is written from its sealed form")
+	got := authoringRunsFailure(t, e, svcauth.OpStepCompletionUnapplied)
+	require.NotNil(t, got)
+	assert.Equal(t, "replayed", *got)
+
+	res, replayed, err := e.svc.RecordOutcome(e.ctx, e.reviewer, key, e.tender, scope, in)
+
+	require.NoError(t, err)
+	assert.True(t, replayed, "the client's retry answers the stored result")
+	assert.Equal(t, svcauth.StepCompleted, res.StepAction)
+	assert.Equal(t, authoring.DeliverableApproved, res.DeliverableState)
+	assert.Equal(t, 1, authoringOutcomeCount(t, scope), "the retry records no second outcome")
+}
+
+func TestRunsPass_UnappliedReturn_AppliesEveryReturnedSectionWithItsSealedComment(t *testing.T) {
+	e := newReviewEnv(t)
+	scope, method, scopeVersion, methodVersion := e.twoReviewed(t)
+	e.engine.afterDefer = []portlc.Step{e.step("Eng/Prep", e.preparator.UserID)}
+	key := &write.Key{Value: "return", Fingerprint: "rt"}
+	in := svcauth.OutcomeInput{
+		Tier: authoring.TierReview, ContentVersionID: scopeVersion, SectionRecordVersion: authoringOutcomeRecordVersion(t, scope),
+		Comments:          []svcauth.CommentInput{{Body: "Add the programme."}},
+		AdditionalReturns: []svcauth.ReturnedSection{{SectionID: method, ContentVersionID: methodVersion, Comments: []svcauth.CommentInput{{Body: "And the method."}}}},
+	}
+	_, _, err := e.afterTheEngineMoved(t, "section", scope).RecordOutcome(e.ctx, e.reviewer, key, e.tender, scope, in)
+	require.Equal(t, "INTERNAL_ERROR", codeName(t, err))
+
+	applied, failed := e.runsPass(t)
+
+	assert.Equal(t, 1, applied)
+	assert.Zero(t, failed)
+	assert.Equal(t, "in_preparation", authoringForceState(t, e), "the return's move is applied")
+	assert.Equal(t, 2, authoringForceCount(t, `SELECT count(*) FROM review_outcome WHERE section_id IN ($1, $2) AND NOT approved`, scope, method), "each Section has its return")
+	assert.Equal(t, 2, authoringForceCount(t, `SELECT count(*) FROM comment WHERE section_id IN ($1, $2)`, scope, method), "each comment is written from its sealed form")
+	assert.Equal(t, 2, authoringForceCount(t, `SELECT count(*) FROM section WHERE id IN ($1, $2) AND state = 'drafting'`, scope, method))
+	got := authoringRunsFailure(t, e, svcauth.OpStepDeferralUnapplied)
+	require.NotNil(t, got)
+	assert.Equal(t, "replayed", *got)
+
+	res, replayed, err := e.svc.RecordOutcome(e.ctx, e.reviewer, key, e.tender, scope, in)
+
+	require.NoError(t, err)
+	assert.True(t, replayed, "the client's retry answers the stored result")
+	assert.Equal(t, svcauth.StepDeferred, res.StepAction)
+	assert.Len(t, res.Outcomes, 2)
+}
+
+func TestRunsPass_UnappliedStepNotShownDoneByTheEngine_LeavesTheRecordOpen(t *testing.T) {
+	e := newReviewEnv(t)
+	key := &write.Key{Value: "review", Fingerprint: "r"}
+	e.unappliedSubmission(t, key)
+	e.engine.completed = nil
+
+	applied, failed := e.runsPass(t)
+
+	assert.Zero(t, applied)
+	assert.Zero(t, failed, "a step the engine does not show done is left for an operator, not counted as failed")
+	assert.Nil(t, authoringRunsFailure(t, e, svcauth.OpStepCompletionUnapplied), "the record stays open")
+	assert.Equal(t, "in_preparation", authoringForceState(t, e))
+	assert.Nil(t, authoringRunsKeyStatus(t, e, "review"), "the key's row is not completed")
+}
+
+func TestRunsPass_ReplayTransactionFailsForOneRecord_LeavesItOpenAndReplaysTheNext(t *testing.T) {
+	e := newReviewEnv(t)
+	e.unappliedSubmission(t, &write.Key{Value: "review", Fingerprint: "r"})
+	// An older record whose Section does not exist: the engine shows its task done, and its transaction fails.
+	task := uuid.New()
+	e.engine.completed[task] = e.reviewer.UserID
+	bad, err := json.Marshal(map[string]any{
+		"deliverable_id": e.deliverable, "task_id": task, "node_key": "Eng/Review", "actor_id": e.reviewer.UserID,
+		"actor_departments": engDept.String() + ":reviewer", "idempotency_key": "bad", "idempotency_fingerprint": "b",
+		"sections": []map[string]any{{"section_id": uuid.New(), "content_version_id": uuid.New()}},
+	})
+	require.NoError(t, err)
+	authoringExec(t, `INSERT INTO terminal_failure (id, tenant_id, tender_id, operation, subject_id, inputs, attempts, error_code, last_attempt_at)
+		VALUES ($1, $2, $3, 'step_completion_unapplied', $4, $5, 1, 'TRANSACTION_FAILED', now() - interval '1 hour')`,
+		uuid.New(), e.id.TenantID, e.tender, e.deliverable, bad)
+
+	applied, failed := e.runsPass(t)
+
+	assert.Equal(t, 1, applied, "the pass goes on to the record after the one that failed")
+	assert.Equal(t, 1, failed, "the failed replay is counted")
+	assert.Equal(t, "in_review", authoringForceState(t, e))
+	assert.Equal(t, 1, authoringForceCount(t, `SELECT count(*) FROM terminal_failure WHERE tenant_id = $1 AND resolved_at IS NULL`, e.id.TenantID), "the failed record stays open")
+	assert.Zero(t, authoringForceCount(t, `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = 'bad'`, e.id.TenantID),
+		"the failed replay leaves no key row behind")
 }

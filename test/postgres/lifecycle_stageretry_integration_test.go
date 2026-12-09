@@ -41,7 +41,9 @@ type fakeEngine struct {
 	down bool
 	// completed records who completed each task; afterComplete, afterDefer and afterForce are the open tasks after
 	// each step action.
-	completed     map[uuid.UUID]uuid.UUID
+	completed map[uuid.UUID]uuid.UUID
+	// deferred records who deferred each task.
+	deferred      map[uuid.UUID]uuid.UUID
 	afterComplete []portlc.Step
 	afterDefer    []portlc.Step
 	afterForce    []portlc.Step
