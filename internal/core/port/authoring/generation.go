@@ -91,10 +91,12 @@ type OutlineEntry struct {
 	Type string `json:"type"`
 }
 
-// SectionVersion is a generated Section version's text and its count of unsupported claims (§7.3.6 step 6).
+// SectionVersion is a generated Section version's text, its count of unsupported claims and the document versions
+// it cites (§7.3.6 steps 6 and 7).
 type SectionVersion struct {
 	Text        string
 	Unsupported int
+	Cited       []uuid.UUID
 }
 
 // Generation is the LLM Retrieval and Generation service as Authoring calls it (§16.10).

@@ -201,8 +201,8 @@ func (a *Authoring) SubmitGeneration(ctx context.Context, id identity.Identity, 
 }
 
 // prepareGeneration reads a generated version's text and groundedness before any write. An Automation run's version
-// is named by its generation Section version; an Assistance draft's by the citation row its verdict left, which
-// also gives its cited document versions (§7.3.6 steps 6 and 7).
+// is named by its generation Section version and cites what its grounding report names; an Assistance draft's is
+// named by the citation row its verdict left, which also gives its cited document versions (§7.3.6 steps 6 and 7).
 func (a *Authoring) prepareGeneration(ctx context.Context, id identity.Identity, tg target, steps []portlc.Step, in Submission) (prepared, error) {
 	notFound := errcode.New(errcode.GenerationVersionNotFound, "")
 	if tg.section.EntryKey == nil {
@@ -239,6 +239,9 @@ func (a *Authoring) prepareGeneration(ctx context.Context, id identity.Identity,
 	sv, err := a.d.Generation.SectionVersion(ctx, id.TenantID, artefact, *tg.section.EntryKey, version)
 	if err != nil {
 		return prepared{}, err
+	}
+	if in.GenerationSectionVersion != nil {
+		cited = sv.Cited
 	}
 	kti, err := a.ktiVersion(ctx, id.TenantID, tg.tender.ID, in.KTIVersionID)
 	if err != nil {

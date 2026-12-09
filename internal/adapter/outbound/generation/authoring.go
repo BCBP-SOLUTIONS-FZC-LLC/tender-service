@@ -170,8 +170,8 @@ func (c *Client) CancelRun(ctx context.Context, tenantID uuid.UUID, who portauth
 	return c.generationError(err, errcode.LlmUnavailable)
 }
 
-// SectionVersion reads a generated Section version's text and its version's groundedness for the Section
-// (§7.3.6 step 6).
+// SectionVersion reads a generated Section version's text and its version's groundedness for the Section: the
+// unsupported claims and the cited document versions (§7.3.6 steps 6 and 7).
 func (c *Client) SectionVersion(ctx context.Context, tenantID uuid.UUID, artefactID, sectionRef, versionNo string) (portauth.SectionVersion, error) {
 	var content struct {
 		Content string `json:"content"`
@@ -189,6 +189,9 @@ func (c *Client) SectionVersion(ctx context.Context, tenantID uuid.UUID, artefac
 			SectionRef   *string `json:"section_ref"`
 			Groundedness *struct {
 				Unsupported int `json:"unsupported"`
+				Cited       []struct {
+					DocumentVersion string `json:"document_version"`
+				} `json:"cited_document_versions"`
 			} `json:"groundedness"`
 		} `json:"sections"`
 	}
@@ -201,8 +204,14 @@ func (c *Client) SectionVersion(ctx context.Context, tenantID uuid.UUID, artefac
 	}
 	out := portauth.SectionVersion{Text: content.Content}
 	for _, s := range version.Sections {
-		if s.SectionRef != nil && *s.SectionRef == sectionRef && s.Groundedness != nil {
-			out.Unsupported = s.Groundedness.Unsupported
+		if s.SectionRef == nil || *s.SectionRef != sectionRef || s.Groundedness == nil {
+			continue
+		}
+		out.Unsupported = s.Groundedness.Unsupported
+		for _, c := range s.Groundedness.Cited {
+			if id, err := uuid.Parse(c.DocumentVersion); err == nil {
+				out.Cited = append(out.Cited, id)
+			}
 		}
 	}
 	return out, nil

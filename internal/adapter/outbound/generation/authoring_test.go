@@ -181,6 +181,33 @@ func TestSectionVersionReadsTextAndGroundedness(t *testing.T) {
 	assert.Equal(t, errcode.GenerationVersionNotFound, e.Code)
 }
 
+func TestSectionVersionReadsTheSectionsCitedDocumentVersions(t *testing.T) {
+	own, other := uuid.New(), uuid.New()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cited := func(versions ...string) map[string]any {
+			list := make([]map[string]any, 0, len(versions))
+			for _, v := range versions {
+				list = append(list, map[string]any{"document_id": uuid.NewString(), "document_version": v})
+			}
+			return map[string]any{"unsupported": 0, "cited_document_versions": list}
+		}
+		switch r.URL.Path {
+		case "/api/v1/artefacts/a1/sections/scope/versions/3/content":
+			_ = json.NewEncoder(w).Encode(map[string]any{"content": "Scope text."})
+		case "/api/v1/artefacts/a1/versions/3":
+			_ = json.NewEncoder(w).Encode(map[string]any{"sections": []map[string]any{
+				{"section_ref": "method", "groundedness": cited(other.String())},
+				{"section_ref": "scope", "groundedness": cited(own.String(), "not-a-version")},
+			}})
+		}
+	}))
+	defer srv.Close()
+	c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
+	v, err := c.SectionVersion(context.Background(), uuid.New(), "a1", "scope", "3")
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{own}, v.Cited, "the Section's own cited versions; one that is not a UUID is left out (§7.3.6 step 7)")
+}
+
 func TestDraftStreamsTheFrames(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "text/event-stream", r.Header.Get("Accept"))

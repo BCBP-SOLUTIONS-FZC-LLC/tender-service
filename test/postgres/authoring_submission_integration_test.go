@@ -310,6 +310,26 @@ func TestGenerationSubmissionFailsWholeOnAnyDependencyFailure(t *testing.T) {
 	e.endRuns(t)
 }
 
+func TestSubmitGeneration_AutomationRunVersion_RecordsTheCitedVersionsOfItsGroundingReport(t *testing.T) {
+	e := newAutomationEnv(t, nil)
+	started, _, err := e.start(e.preparator, "run")
+	require.NoError(t, err)
+	cited := []uuid.UUID{uuid.New(), uuid.New()}
+	e.gen.version = portauth.SectionVersion{Text: "Method statement.", Cited: cited}
+	method := e.section(t, "method")
+	s, err := e.reads.Section(e.ctx, e.id, e.tender, method)
+	require.NoError(t, err)
+	version := "4"
+	_, _, err = e.svc.SubmitGeneration(e.ctx, e.preparator, &write.Key{Value: "cited", Fingerprint: "cited"}, e.tender, method,
+		svcauth.Submission{SectionRecordVersion: s.RecordVersion, GenerationID: started.GenerationID, GenerationSectionVersion: &version})
+	require.NoError(t, err)
+	var got []uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT cited_document_version_ids FROM content_version WHERE section_id = $1 AND generation_section_version = $2`, method, version).Scan(&got))
+	assert.ElementsMatch(t, cited, got, "an Automation run's version cites what its grounding report names (§7.3.6 step 7)")
+	e.endRuns(t)
+}
+
 func TestGenerationSubmissionRefusals(t *testing.T) {
 	e := newAutomationEnv(t, nil)
 	scope := e.section(t, "scope")
