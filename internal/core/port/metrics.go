@@ -57,6 +57,9 @@ type Metrics interface {
 	// CitationStoreFailure counts an Assistance draft whose citation row was not stored, so a later accept or
 	// regenerate of that draft finds no citation.
 	CitationStoreFailure()
+	// MoveCopyDeleteFailure counts an object that a version move copied into the target Tender and could not delete
+	// after the move did not commit, so the object stays orphaned (§7.2.7 step 3).
+	MoveCopyDeleteFailure()
 }
 
 type JobRun struct {
@@ -105,6 +108,7 @@ func (NopMetrics) CacheRequest(string, string)             {}
 func (NopMetrics) EvidenceIntegrityFailure(string, string) {}
 func (NopMetrics) ResponseResultStoreFailure()             {}
 func (NopMetrics) CitationStoreFailure()                   {}
+func (NopMetrics) MoveCopyDeleteFailure()                  {}
 
 func (NopMetrics) ChainAppendRefused()                          {}
 func (NopMetrics) SecurityEvent(string)                         {}

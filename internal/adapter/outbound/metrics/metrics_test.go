@@ -177,6 +177,16 @@ func TestCitationStoreFailuresCount(t *testing.T) {
 	assert.InDelta(t, 2, series(t, reg)[`tender_management_tender_service_citation_store_failures_total{}`], 0)
 }
 
+func TestMoveCopyDeleteFailuresCount(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m, err := New(reg, LabelWorkload)
+	require.NoError(t, err)
+	m.MoveCopyDeleteFailure()
+	m.MoveCopyDeleteFailure()
+
+	assert.InDelta(t, 2, series(t, reg)[`tender_management_tender_service_move_copy_delete_failures_total{}`], 0)
+}
+
 func TestCacheRequestsCountByFamilyAndResult(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m, err := New(reg, LabelWorkload)

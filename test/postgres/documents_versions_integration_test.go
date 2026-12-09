@@ -1388,12 +1388,41 @@ func TestVersionWritesRefusedAfterAnotherRequestChangedTheRows(t *testing.T) {
 // documentsMoveCopy is one object copy that a move asked of the bucket.
 type documentsMoveCopy struct{ src, srcVersion, dst string }
 
-// documentsMoveObjects records the copies a move asks of the bucket and fails them while a failure is set.
+// documentsMoveDelete is one object delete that a move asked of the bucket.
+type documentsMoveDelete struct{ key, version string }
+
+// documentsMoveObjects records the copies and deletes a move asks of the bucket and fails the copies, or the deletes,
+// while a failure is set.
 type documentsMoveObjects struct {
 	port.ObjectStore
-	mu       sync.Mutex
-	copies   []documentsMoveCopy
-	failWith error
+	mu         sync.Mutex
+	copies     []documentsMoveCopy
+	deletes    []documentsMoveDelete
+	failWith   error
+	deleteFail error
+}
+
+func (o *documentsMoveObjects) Delete(ctx context.Context, key, version string) error {
+	o.mu.Lock()
+	o.deletes = append(o.deletes, documentsMoveDelete{key: key, version: version})
+	failure := o.deleteFail
+	o.mu.Unlock()
+	if failure != nil {
+		return failure
+	}
+	return o.ObjectStore.Delete(ctx, key, version)
+}
+
+func (o *documentsMoveObjects) deleted() []documentsMoveDelete {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]documentsMoveDelete(nil), o.deletes...)
+}
+
+func (o *documentsMoveObjects) failDeletes(err error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.deleteFail = err
 }
 
 func (o *documentsMoveObjects) Copy(ctx context.Context, src, srcVersion, dst string) (port.ObjectInfo, error) {
@@ -1428,6 +1457,8 @@ type documentsMoveParts struct {
 	keys       port.KeyService
 	hooks      portdoc.AuthoringHooks
 	extraction portlc.ExtractionTrigger
+	metrics    port.Metrics
+	log        port.Logger
 }
 
 func (e *versionsEnv) documentsVersions(t *testing.T, p documentsMoveParts) *svcdoc.Versions {
@@ -1458,8 +1489,22 @@ func (e *versionsEnv) documentsVersions(t *testing.T, p documentsMoveParts) *svc
 	if p.extraction != nil {
 		vers.WithExtractions(p.extraction)
 	}
+	if p.metrics != nil {
+		vers.WithMetrics(p.metrics)
+	}
+	if p.log != nil {
+		vers.WithLogger(p.log)
+	}
 	return vers
 }
+
+// documentsCleanupMetrics counts the move copies that could not be deleted.
+type documentsCleanupMetrics struct {
+	port.NopMetrics
+	failures atomic.Int32
+}
+
+func (m *documentsCleanupMetrics) MoveCopyDeleteFailure() { m.failures.Add(1) }
 
 // documentsGrants answers the grant level a test gives each Tender.
 type documentsGrants struct{ levels map[uuid.UUID]access.Level }
@@ -1759,6 +1804,7 @@ func TestDocumentMoveAfterALeaseTakeoverCopiesToTheSameObjectKey(t *testing.T) {
 	require.Len(t, copies, 2)
 	assert.NotEqual(t, copies[0].dst, copies[1].dst, "another key copies to another object key")
 	assert.Zero(t, documentsCount(t, `SELECT count(*) FROM document_version WHERE tender_id = $1`, dst))
+	assert.Equal(t, []documentsMoveDelete{{key: copies[0].dst}, {key: copies[1].dst}}, objects.deleted(), "a failure after the copy deletes the copy too (LLD §7.2.7 step 3)")
 
 	documentsExpireLease(t, e.id.TenantID, retried)
 	hooks.fail = false
@@ -1772,6 +1818,7 @@ func TestDocumentMoveAfterALeaseTakeoverCopiesToTheSameObjectKey(t *testing.T) {
 	assert.Equal(t, 1, rows)
 	assert.Equal(t, 1, results, "the takeover completed the key")
 	assert.Equal(t, 1, documentsCount(t, `SELECT count(*) FROM document_version WHERE tender_id = $1`, dst))
+	assert.Len(t, objects.deleted(), 2, "the takeover that committed deletes nothing")
 }
 
 func TestDocumentMoveWhenTheObjectStoreCopyFailsKeepsTheKeyLeased(t *testing.T) {
@@ -1831,6 +1878,98 @@ func TestDocumentMoveRefusedUnderTheLocksKeepsItsKeyInFlight(t *testing.T) {
 	assert.Equal(t, []int{1, 0, 1}, []int{rows, results, leases}, "the refusal under the locks keeps the leased key")
 	documentsMoveCall(api, e.id, key, request).refused(t, http.StatusConflict, "IDEMPOTENCY_KEY_IN_FLIGHT")
 	assert.Len(t, objects.copied(), 1, "the retry copies nothing")
+}
+
+func TestDocumentMoveWhenTheTransactionFailsAfterTheCopyDeletesTheCopyAndAnswersTheOriginalError(t *testing.T) {
+	cases := []struct {
+		name      string
+		encrypted bool
+	}{
+		{name: "an unencrypted version's staging copy", encrypted: false},
+		{name: "an encrypted version's object copy", encrypted: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newVersionsEnv(t)
+			src, dst := e.tender(t), e.tender(t)
+			content := []byte("site drawing for " + tc.name)
+			v := e.record(t, src, "site.pdf", content)
+			sourceKey := documents.StagingKey(e.id.TenantID, v.ID)
+			if tc.encrypted {
+				e.encrypt(t, src, v, content)
+				sourceKey = documents.ObjectKey(e.id.TenantID, src, v.ID)
+			}
+			objects := &documentsMoveObjects{ObjectStore: e.objects}
+			lockFails := errors.New("the Tender lock failed")
+			failing := e.documentsVersions(t, documentsMoveParts{objects: objects, gate: documentsRestoreGate{TenderAccess: svclc.NewGate(e.tenders), fail: lockFails}})
+			key := e.key()
+
+			_, _, err := failing.Move(e.ctx, e.id, key, src, v.DocumentID, v.ID, dst, "")
+
+			require.ErrorIs(t, err, lockFails, "the move answers the error of the transaction")
+			copies := objects.copied()
+			require.Len(t, copies, 1)
+			wantVersion := ""
+			if tc.encrypted {
+				wantVersion = "v-" + copies[0].dst
+			}
+			assert.Equal(t, []documentsMoveDelete{{key: copies[0].dst, version: wantVersion}}, objects.deleted(), "only the object this attempt created is deleted (LLD §7.2.7 step 3)")
+			_, err = e.objects.Head(e.ctx, copies[0].dst)
+			assert.ErrorIs(t, err, port.ErrObjectMissing, "no orphan object is left under the target key")
+			_, err = e.objects.Head(e.ctx, sourceKey)
+			assert.NoError(t, err, "the source object stays")
+			assert.Zero(t, documentsCount(t, `SELECT count(*) FROM document_version WHERE tender_id = $1`, dst))
+
+			documentsExpireLease(t, e.id.TenantID, key.Value)
+			moved, _, err := e.documentsVersions(t, documentsMoveParts{objects: objects}).Move(e.ctx, e.id, key, src, v.DocumentID, v.ID, dst, "")
+			require.NoError(t, err, "a retry with the same key after the lease passed makes the copy again")
+			require.Len(t, objects.copied(), 2)
+			assert.Equal(t, copies[0].dst, objects.copied()[1].dst)
+			_, err = e.objects.Head(e.ctx, copies[0].dst)
+			assert.NoError(t, err, "a committed move keeps its copy")
+			assert.Equal(t, dst, *moved.Target.TenderID)
+			assert.Len(t, objects.deleted(), 1, "the retry deletes nothing")
+		})
+	}
+}
+
+func TestDocumentMoveWhenTheCopyCannotBeDeletedLogsAndCountsItAndAnswersTheOriginalError(t *testing.T) {
+	e := newVersionsEnv(t)
+	src, dst := e.tender(t), e.tender(t)
+	v := e.record(t, src, "site.pdf", []byte("site drawing"))
+	objects := &documentsMoveObjects{ObjectStore: e.objects}
+	objects.failDeletes(errors.New("the bucket refused the delete"))
+	metrics, log := &documentsCleanupMetrics{}, &recordLog{}
+	lockFails := errors.New("the Tender lock failed")
+	failing := e.documentsVersions(t, documentsMoveParts{objects: objects, metrics: metrics, log: log,
+		gate: documentsRestoreGate{TenderAccess: svclc.NewGate(e.tenders), fail: lockFails}})
+
+	_, _, err := failing.Move(e.ctx, e.id, e.key(), src, v.DocumentID, v.ID, dst, "")
+
+	require.ErrorIs(t, err, lockFails)
+	assert.NotErrorIs(t, err, objects.deleteFail, "the failed delete does not replace the move's error")
+	assert.Len(t, objects.deleted(), 1)
+	assert.EqualValues(t, 1, metrics.failures.Load(), "the orphan is counted")
+	assert.Equal(t, 1, log.count(), "the orphan is logged")
+}
+
+func TestDocumentMoveOfADuplicateWhoseTransactionFailsDeletesNothing(t *testing.T) {
+	e := newVersionsEnv(t)
+	src, dst := e.tender(t), e.tender(t)
+	content := []byte("same bytes")
+	original := e.record(t, dst, "same.pdf", content)
+	v := e.record(t, src, "twin.pdf", content)
+	objects := &documentsMoveObjects{ObjectStore: e.objects}
+	failing := e.documentsVersions(t, documentsMoveParts{objects: objects,
+		gate: documentsRestoreGate{TenderAccess: svclc.NewGate(e.tenders), fail: errors.New("the Tender lock failed")}})
+
+	_, _, err := failing.Move(e.ctx, e.id, e.key(), src, v.DocumentID, v.ID, dst, "")
+
+	require.Error(t, err)
+	assert.Empty(t, objects.copied(), "the target's live original is reused, so nothing is copied")
+	assert.Empty(t, objects.deleted(), "the original's object is shared and is never deleted")
+	_, err = e.objects.Head(e.ctx, documents.StagingKey(e.id.TenantID, original.ID))
+	assert.NoError(t, err)
 }
 
 func TestDocumentMoveReplayAnswersBeforeTheRoleAndTenderAccessChecks(t *testing.T) {
@@ -2099,6 +2238,7 @@ func TestDocumentMoveWhenTheTargetGainsALiveOriginalAfterTheCopyMovesAsADuplicat
 	assert.Equal(t, 4, hook.locks, "the effect ran twice, locking both Tenders each time")
 	assert.Equal(t, late.ID.String(), got["target"].(map[string]any)["duplicate_of_version_id"], "the moved version is a duplicate of the live original")
 	assert.Len(t, objects.copied(), 1, "the second run copies no object")
+	assert.Equal(t, []documentsMoveDelete{{key: objects.copied()[0].dst}}, objects.deleted(), "the first run's copy is deleted, because the duplicate shares its original's object")
 	assert.Equal(t, 1, documentsCount(t, `SELECT count(*) FROM document_version WHERE id = $1 AND deleted_reason = 'moved'`, v.ID))
 	rows, results, _ := documentsKeyState(t, e.id.TenantID, key)
 	assert.Equal(t, []int{1, 1}, []int{rows, results}, "the key is completed once")

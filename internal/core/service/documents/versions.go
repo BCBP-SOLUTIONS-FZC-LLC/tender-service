@@ -45,13 +45,20 @@ type Versions struct {
 	keys       port.KeyService
 	extraction portlc.ExtractionTrigger
 	log        port.Logger
+	metrics    port.Metrics
 }
 
 func NewVersions(tenders portlc.TenderAccess, store portdoc.Store, writer portdoc.VersionWriter, objects port.ObjectStore,
 	log port.EvidenceLog, out port.Outbox, writes *write.Runner, crypto port.Encrypter, lease time.Duration,
 ) *Versions {
 	return &Versions{tenders: tenders, store: store, writer: writer, objects: objects, evidence: log, outbox: out, writes: writes,
-		crypto: crypto, lease: lease, now: time.Now}
+		crypto: crypto, lease: lease, now: time.Now, metrics: port.NopMetrics{}}
+}
+
+// WithMetrics names the metrics that count a move's copy that could not be deleted.
+func (s *Versions) WithMetrics(m port.Metrics) *Versions {
+	s.metrics = m
+	return s
 }
 
 // WithLogger names the log that records a version whose object is gone.
@@ -362,15 +369,16 @@ func (s *Versions) Move(ctx context.Context, id identity.Identity, key *write.Ke
 	var notice portdoc.SourceRecipients
 	var srcRequired, tgtRequired profile.RequiredDocumentsInput
 	var res idempotency.Result
-	var replayed bool
+	var replayed, copied bool
 	// A recording of the same bytes in the target that commits after the copy makes the effect lose the live original.
 	// The key is released then, and the second run builds the move as a duplicate of that original with no copy.
 	err = rerunOnOriginal(func() (err error) {
+		copied = false
 		res, replayed, err = s.writes.Remote(ctx, id.TenantID, key, write.Remote{
 			Lease: s.lease,
 			Call: func(ctx context.Context, _ bool) error {
 				var err error
-				if draft, err = s.copyToTarget(ctx, id.TenantID, tenderID, documentID, versionID, targetID, newID, newDocID); err != nil {
+				if draft, copied, err = s.copyToTarget(ctx, id.TenantID, tenderID, documentID, versionID, targetID, newID, newDocID); err != nil {
 					return err
 				}
 				if notice, err = s.removalNotice(ctx, id, src, versionID); err != nil {
@@ -387,6 +395,9 @@ func (s *Versions) Move(ctx context.Context, id identity.Identity, key *write.Ke
 			},
 			Release: func(err error) bool { return errors.Is(err, documents.ErrOriginalExists) },
 		})
+		if err != nil && copied {
+			s.dropCopy(ctx, id.TenantID, draft)
+		}
 		return err
 	})
 	if err != nil {
@@ -408,17 +419,17 @@ func (s *Versions) moved(ctx context.Context, tenantID, sourceID, targetID uuid.
 
 // copyToTarget reads the live source and, unless the target holds a live original of the same bytes, copies its
 // object into the target Tender with its data key wrapped for the new row (§7.2.7 step 3). It returns the new version,
-// not yet inserted.
-func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documentID, versionID, targetID, newID, newDocID uuid.UUID) (documents.Version, error) {
+// not yet inserted, and whether this call put a new object in the bucket.
+func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documentID, versionID, targetID, newID, newDocID uuid.UUID) (documents.Version, bool, error) {
 	v, err := s.store.Get(ctx, tenantID, versionID)
 	if err = belongs(v, err, tenderID, documentID); err != nil {
-		return v, err
+		return v, false, err
 	}
 	switch {
 	case v.PurgedAt != nil:
-		return v, errcode.New(errcode.DocumentPurged, "")
+		return v, false, errcode.New(errcode.DocumentPurged, "")
 	case v.DeletedAt != nil:
-		return v, errcode.New(errcode.DocumentAlreadyDeleted, "")
+		return v, false, errcode.New(errcode.DocumentAlreadyDeleted, "")
 	}
 	nv := documents.Version{
 		ID: newID, TenantID: tenantID, TenderID: &targetID, DocumentID: newDocID, VersionNo: 1, ObjectKey: documents.ObjectKey(tenantID, targetID, newID),
@@ -437,28 +448,58 @@ func (s *Versions) copyToTarget(ctx context.Context, tenantID, tenderID, documen
 			done := "done"
 			nv.ArchiveExpansion = &done
 		}
-		return nv, nil
+		return nv, false, nil
 	case !errors.Is(err, documents.ErrNotFound):
-		return nv, err
+		return nv, false, err
 	}
 	if v.Encrypted() {
 		wrapped, keyVersion, err := s.wrapForCopy(ctx, v, newID)
 		if err != nil {
-			return nv, err
+			return nv, false, err
 		}
 		info, err := s.objects.Copy(ctx, v.ObjectKey, *v.ObjectVersionID, nv.ObjectKey)
 		if err != nil {
-			return nv, objectGone(s.log, v, err)
+			return nv, false, objectGone(s.log, v, err)
 		}
 		nv.ObjectVersionID, nv.WrappedDataKey, nv.DataKeyVersion, nv.EncryptedAt = &info.VersionID, &wrapped, &keyVersion, v.EncryptedAt
-		return nv, nil
+		return nv, true, nil
 	}
 	staged := v.ID
 	if v.DuplicateOfID != nil {
 		staged = *v.DuplicateOfID
 	}
 	_, err = s.objects.Copy(ctx, documents.StagingKey(tenantID, staged), "", documents.StagingKey(tenantID, newID))
-	return nv, objectGone(s.log, v, err)
+	return nv, err == nil, objectGone(s.log, v, err)
+}
+
+// dropCopy deletes the object a move copied into the target Tender when the move did not commit, after its transaction
+// and never inside it (LLD §7.2.7 step 3). A version row under the new id means the move committed whatever the error
+// said, so the object stays. A failed delete leaves an orphan that is logged and counted, and the move answers its own
+// error.
+func (s *Versions) dropCopy(ctx context.Context, tenantID uuid.UUID, draft documents.Version) {
+	ctx = context.WithoutCancel(ctx)
+	key, versionID := documents.StagingKey(tenantID, draft.ID), ""
+	if draft.Encrypted() {
+		key, versionID = draft.ObjectKey, *draft.ObjectVersionID
+	}
+	_, err := s.store.Get(ctx, tenantID, draft.ID)
+	switch {
+	case err == nil:
+		return
+	case errors.Is(err, documents.ErrNotFound):
+		if err = s.objects.Delete(ctx, key, versionID); errors.Is(err, port.ErrObjectMissing) {
+			return
+		}
+	}
+	if err == nil {
+		return
+	}
+	s.metrics.MoveCopyDeleteFailure()
+	if s.log != nil {
+		s.log.Error("the object copied for a version move that did not commit was not deleted", map[string]any{
+			"version_id": draft.ID.String(), "object_key": key, "error": err.Error(),
+		})
+	}
 }
 
 // wrapForCopy unwraps the source's data key and wraps it for the copy's row id, because transit binds a wrapped key to

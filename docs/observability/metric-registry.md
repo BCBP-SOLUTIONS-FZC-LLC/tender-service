@@ -135,6 +135,7 @@ Source: LLD §13.4.
 | `..._extraction_calls_total` | counter | `result` | `result`: `accepted`, `retry`, `terminal`, `skipped` | The coalesced extraction calls (§7.2.18) | yes |
 | `..._extraction_outcomes_total` | counter | `result` | `result`: `found`, `not_applicable`, `no_supporting_evidence` | A shift in `no_supporting_evidence` is the earliest sign of a parsing regression. The platform registry fixes `outcome` to `success`, `failure` and `error`, so this metric uses `result` where LLD §13.4 says `outcome` (TS-Q33) | yes |
 | `..._staging_hash_mismatches_total` | counter | none | - | A staging object that differs from its declaration (§7.2.19 step 8) | yes |
+| `..._move_copy_delete_failures_total` | counter | none | - | An object copied into the target Tender by a version move that did not commit, and not deleted afterwards, so it stays orphaned under the target key (§7.2.7 step 3). The service also logs an error line with the version id. No alert rule | yes |
 
 ### Authoring
 

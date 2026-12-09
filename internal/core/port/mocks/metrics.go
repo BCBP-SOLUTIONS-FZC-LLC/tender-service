@@ -317,6 +317,18 @@ func (mr *MockMetricsMockRecorder) LoopStarted(name, staleAfter any) *gomock.Cal
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LoopStarted", reflect.TypeOf((*MockMetrics)(nil).LoopStarted), name, staleAfter)
 }
 
+// MoveCopyDeleteFailure mocks base method.
+func (m *MockMetrics) MoveCopyDeleteFailure() {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "MoveCopyDeleteFailure")
+}
+
+// MoveCopyDeleteFailure indicates an expected call of MoveCopyDeleteFailure.
+func (mr *MockMetricsMockRecorder) MoveCopyDeleteFailure() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MoveCopyDeleteFailure", reflect.TypeOf((*MockMetrics)(nil).MoveCopyDeleteFailure))
+}
+
 // PeerUnmapped mocks base method.
 func (m *MockMetrics) PeerUnmapped(dependency, code string) {
 	m.ctrl.T.Helper()
