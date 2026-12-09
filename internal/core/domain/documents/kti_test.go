@@ -128,6 +128,19 @@ func TestKeyDate(t *testing.T) {
 	}
 }
 
+func TestKeyDate_OfferValidityAsAWholeNumberValue_CountsDaysFromTheSubmissionDeadline(t *testing.T) {
+	sub := time.Date(2027, 1, 15, 12, 0, 0, 0, time.UTC)
+	got, err := KeyDate(DateOfferValidity, map[string]any{"value": float64(90)}, &sub)
+	require.NoError(t, err)
+	assert.Equal(t, sub.AddDate(0, 0, 90), got)
+	for _, bad := range []map[string]any{{"value": 1.5}, {"value": float64(0)}} {
+		_, err = KeyDate(DateOfferValidity, bad, &sub)
+		assert.Equal(t, "KEY_VALUE_INVALID", codeOf(err), bad)
+	}
+	_, err = KeyDate(DateSubmission, map[string]any{"value": float64(90)}, &sub)
+	assert.Equal(t, "KEY_VALUE_INVALID", codeOf(err), "a number of days names no other deadline")
+}
+
 func TestKeyDate_DurationOnADateOtherThanTheOfferValidity_IsInvalid(t *testing.T) {
 	sub := time.Date(2027, 1, 15, 12, 0, 0, 0, time.UTC)
 	for _, kind := range []string{DateSubmission, DateClarification} {

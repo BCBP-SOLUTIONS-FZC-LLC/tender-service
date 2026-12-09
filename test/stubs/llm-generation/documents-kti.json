@@ -14,20 +14,17 @@
           "evidence_tier": "B",
           "fields": {
             "closing_date": {
-              "outcome": "found",
-              "extracts": [ { "extract_id": "c1", "text": "15 Jan 2031, noon" }, { "extract_id": "c2", "text": "mid January 2031" } ],
-              "interpretation": { "value": "2031-01-15T12:00:00Z" }
+              "value": "2031-01-15T12:00:00Z",
+              "provenance": [ { "chunk_id": "c1", "excerpt": "15 Jan 2031, noon" }, { "chunk_id": "c2", "excerpt": "mid January 2031" } ]
             },
             "liquidated_damages": {
-              "outcome": "found",
-              "extracts": [ { "extract_id": "l1", "text": "0.1% per day" } ],
-              "interpretation": { "value": "0.1%" }
+              "value": "0.1%",
+              "provenance": [ { "chunk_id": "l1", "excerpt": "0.1% per day" } ]
             },
-            "payment_days": { "gap_reason": "no_support" },
+            "payment_days": { "value": null, "gap": true, "gap_reason": "no_support" },
             "bid_bond": {
-              "outcome": "found",
-              "extracts": [ { "extract_id": "b1", "text": "a bid bond of 2% of the price" } ],
-              "interpretation": { "value": "2%" }
+              "value": "2%",
+              "provenance": [ { "chunk_id": "b1", "excerpt": "a bid bond of 2% of the price" } ]
             }
           }
         }
@@ -47,9 +44,8 @@
           "evidence_tier": "B",
           "fields": {
             "closing_date": {
-              "outcome": "found",
-              "extracts": [ { "extract_id": "c3", "text": "1 Feb 2031, noon" } ],
-              "interpretation": { "value": "2031-02-01T12:00:00Z" }
+              "value": "2031-02-01T12:00:00Z",
+              "provenance": [ { "chunk_id": "c3", "excerpt": "1 Feb 2031, noon" } ]
             }
           }
         }

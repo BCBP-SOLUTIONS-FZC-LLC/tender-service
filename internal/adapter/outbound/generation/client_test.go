@@ -58,24 +58,39 @@ func TestStartExtraction(t *testing.T) {
 }
 
 func TestReadExtraction(t *testing.T) {
+	version := uuid.New()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "/api/v1/artefacts/a1/versions/v2", r.URL.Path)
 		_, _ = w.Write([]byte(`{"evidence_tier":"SUPPORTED","fields":{
-			"bid_bond":{"extracts":[{"extract_id":"e1","text":"2%"}],"interpretation":{"value":"2%"}},
-			"site_visit":{"gap_reason":"not_applicable"},
-			"insurance":{"gap_reason":"no_supporting_evidence"}}}`))
+			"submission_deadline":{"value":"2027-01-15","provenance":[{"document_id":"d1","document_version":"` + version.String() + `",
+				"chunk_id":"c7","clause_ref":"2.1","page":3,"path":"/tender.pdf","excerpt":"Bids are due on 15 January 2027"}]},
+			"offer_validity":{"value":90,"provenance":[{"document_version":"not-a-uuid","chunk_id":"c9","excerpt":"valid for 90 days"}]},
+			"site_visit":{"value":null,"gap":true,"gap_reason":"not_applicable"},
+			"insurance":{"value":null,"gap":true,"gap_reason":"no_supporting_evidence"}}}`))
 	}))
 	defer srv.Close()
 	c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
 	info, err := c.ReadExtraction(context.Background(), uuid.New(), "a1", "v2")
 	require.NoError(t, err)
 	assert.Equal(t, "SUPPORTED", info.EvidenceGrade)
-	require.Len(t, info.Fields, 3)
-	bond, _ := info.Field("bid_bond")
-	assert.Equal(t, documents.OutcomeFound, bond.Outcome)
-	assert.Equal(t, documents.Unverified, bond.Verification)
+	require.Len(t, info.Fields, 4)
+
+	due, _ := info.Field("submission_deadline")
+	assert.Equal(t, documents.OutcomeFound, due.Outcome)
+	assert.Equal(t, documents.Unverified, due.Verification)
+	assert.Equal(t, map[string]any{"value": "2027-01-15"}, due.Interpretation, "the value is the interpretation")
+	page, path := 3, "/tender.pdf"
+	assert.Equal(t, []documents.Extract{{ID: "c7", Text: "Bids are due on 15 January 2027", DocumentVersionID: &version, Page: &page, Path: &path}},
+		due.Extracts, "each provenance excerpt is an extract with its source")
+
+	validity, _ := info.Field("offer_validity")
+	assert.Equal(t, map[string]any{"value": float64(90)}, validity.Interpretation)
+	require.Len(t, validity.Extracts, 1)
+	assert.Nil(t, validity.Extracts[0].DocumentVersionID, "a version that is not an id is left out")
+
 	visit, _ := info.Field("site_visit")
 	assert.Equal(t, documents.OutcomeNotApplicable, visit.Outcome)
+	assert.Nil(t, visit.Interpretation)
 	assert.NotNil(t, visit.Extracts)
 	ins, _ := info.Field("insurance")
 	assert.Equal(t, documents.OutcomeNoSupport, ins.Outcome)
@@ -141,13 +156,13 @@ func TestStartExtractionCountsOnlyACodeNoMappingCovers(t *testing.T) {
 	}
 }
 
-func TestReadExtractionKeepsAnExplicitOutcomeAndMapsRefusals(t *testing.T) {
+func TestReadExtractionTakesAStructuredValueWholeAndMapsRefusals(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v1/artefacts/a1/versions/v2" {
 			problem(w, http.StatusConflict, "TENDER_CLOSED")
 			return
 		}
-		_, _ = w.Write([]byte(`{"fields":{"bid_bond":{"outcome":"conflicting","gap_reason":"no_supporting_evidence"}}}`))
+		_, _ = w.Write([]byte(`{"fields":{"bid_bond":{"value":{"percent":2,"currency":"AED"}},"retention":{"value":null}}}`))
 	}))
 	defer srv.Close()
 	c := New(peer.New("llm_generation", srv.URL, nil), time.Second, time.Second)
@@ -156,7 +171,9 @@ func TestReadExtractionKeepsAnExplicitOutcomeAndMapsRefusals(t *testing.T) {
 	require.NoError(t, err)
 	bond, ok := info.Field("bid_bond")
 	require.True(t, ok)
-	assert.Equal(t, "conflicting", bond.Outcome, "an outcome the subsystem states wins over its gap reason")
+	assert.Equal(t, map[string]any{"percent": float64(2), "currency": "AED"}, bond.Interpretation, "an object value is the interpretation as it is")
+	retention, _ := info.Field("retention")
+	assert.Equal(t, documents.OutcomeNoSupport, retention.Outcome, "a null value with no gap flag has no support")
 
 	_, err = c.ReadExtraction(context.Background(), uuid.New(), "a2", "v2")
 	e, ok := errcode.As(err)

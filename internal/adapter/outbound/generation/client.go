@@ -89,17 +89,51 @@ func (c *Client) refusal(err error) error {
 	return c.peer.Unmapped(se)
 }
 
-// extractionField is one field of an extraction result as the generation subsystem returns it.
+// extractionField is one field of an extraction result as the generation subsystem returns it: a value with
+// its provenance, or a gap with its reason.
 type extractionField struct {
-	Outcome         string              `json:"outcome"`
-	GapReason       string              `json:"gap_reason"`
-	Extracts        []documents.Extract `json:"extracts"`
-	Interpretation  map[string]any      `json:"interpretation"`
-	ChosenExtractID *string             `json:"chosen_extract_id"`
+	Value      any          `json:"value"`
+	Provenance []provenance `json:"provenance"`
+	Gap        bool         `json:"gap"`
+	GapReason  string       `json:"gap_reason"`
 }
 
-// ReadExtraction reads a finished extraction in one call. The route and body are the working assumption
-// of TS-Q34: the artefact version's fields, keyed by field key, as R-4 answers them.
+type provenance struct {
+	DocumentVersion string  `json:"document_version"`
+	ChunkID         string  `json:"chunk_id"`
+	Page            *int    `json:"page"`
+	Path            *string `json:"path"`
+	Excerpt         string  `json:"excerpt"`
+}
+
+// keyField maps a field to the Key Tender Information entry of §2.8: the value is the interpretation and
+// each provenance excerpt an extract.
+func keyField(key string, f extractionField) documents.KeyField {
+	out := documents.KeyField{Key: key, Outcome: documents.OutcomeFound, Extracts: make([]documents.Extract, 0, len(f.Provenance)),
+		Provenance: documents.ProvenanceDocument, Verification: documents.Unverified}
+	switch {
+	case f.Gap && f.GapReason == documents.OutcomeNotApplicable:
+		out.Outcome = documents.OutcomeNotApplicable
+	case f.Gap || f.Value == nil:
+		out.Outcome = documents.OutcomeNoSupport
+	default:
+		if m, ok := f.Value.(map[string]any); ok {
+			out.Interpretation = m
+		} else {
+			out.Interpretation = map[string]any{"value": f.Value}
+		}
+	}
+	for _, p := range f.Provenance {
+		x := documents.Extract{ID: p.ChunkID, Text: p.Excerpt, Page: p.Page, Path: p.Path}
+		if id, err := uuid.Parse(p.DocumentVersion); err == nil {
+			x.DocumentVersionID = &id
+		}
+		out.Extracts = append(out.Extracts, x)
+	}
+	return out
+}
+
+// ReadExtraction reads a finished extraction in one call: the artefact version's fields, keyed by field key.
 func (c *Client) ReadExtraction(ctx context.Context, tenantID uuid.UUID, artefactID, artefactVersionID string) (documents.KeyInformation, error) {
 	var body struct {
 		EvidenceTier string                     `json:"evidence_tier"`
@@ -119,24 +153,7 @@ func (c *Client) ReadExtraction(ctx context.Context, tenantID uuid.UUID, artefac
 	sort.Strings(keys)
 	out := documents.KeyInformation{EvidenceGrade: body.EvidenceTier, Fields: make([]documents.KeyField, 0, len(keys))}
 	for _, k := range keys {
-		f := body.Fields[k]
-		outcome := documents.OutcomeFound
-		switch {
-		case f.Outcome != "":
-			outcome = f.Outcome
-		case f.GapReason == documents.OutcomeNotApplicable:
-			outcome = documents.OutcomeNotApplicable
-		case f.GapReason != "":
-			outcome = documents.OutcomeNoSupport
-		}
-		extracts := f.Extracts
-		if extracts == nil {
-			extracts = []documents.Extract{}
-		}
-		out.Fields = append(out.Fields, documents.KeyField{
-			Key: k, Outcome: outcome, Extracts: extracts, Interpretation: f.Interpretation, ChosenExtractID: f.ChosenExtractID,
-			Provenance: documents.ProvenanceDocument, Verification: documents.Unverified,
-		})
+		out.Fields = append(out.Fields, keyField(k, body.Fields[k]))
 	}
 	return out, nil
 }

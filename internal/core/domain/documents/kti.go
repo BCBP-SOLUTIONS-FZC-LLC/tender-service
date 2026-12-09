@@ -254,7 +254,7 @@ const (
 )
 
 // KeyDate reads a date field's interpretation: "value" as an RFC 3339 time or a date, or for the
-// offer validity "duration_days" counted from the submission deadline.
+// offer validity a whole number of days, in "value" or "duration_days", counted from the submission deadline.
 func KeyDate(kind string, interp map[string]any, submission *time.Time) (time.Time, error) {
 	invalid := errcode.New(errcode.KeyValueInvalid, "")
 	if s, ok := interp["value"].(string); ok {
@@ -266,7 +266,11 @@ func KeyDate(kind string, interp map[string]any, submission *time.Time) (time.Ti
 		}
 		return time.Time{}, invalid
 	}
-	if d, ok := interp["duration_days"].(float64); ok && kind == DateOfferValidity && submission != nil && d > 0 && d == float64(int(d)) {
+	d, ok := interp["value"].(float64)
+	if !ok {
+		d, ok = interp["duration_days"].(float64)
+	}
+	if ok && kind == DateOfferValidity && submission != nil && d > 0 && d == float64(int(d)) {
 		return submission.AddDate(0, 0, int(d)), nil
 	}
 	return time.Time{}, invalid

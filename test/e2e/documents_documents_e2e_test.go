@@ -57,10 +57,8 @@ func TestDocumentsUploadIngestAndExtractThroughTheRunningServer(t *testing.T) {
 	assert.Equal(t, tender, request["tender_id"])
 	assert.Equal(t, "tender_kti", request["schema_ref"])
 	tn.fake.extraction("artefact-1", "v1", map[string]any{"evidence_tier": "SUPPORTED", "fields": map[string]any{
-		"closing_date": map[string]any{"outcome": "found", "extracts": []any{map[string]any{"extract_id": "c1", "text": "15 January 2027"}},
-			"interpretation": map[string]any{"value": "2027-01-15T12:00:00Z"}},
-		"bid_bond": map[string]any{"outcome": "found", "extracts": []any{map[string]any{"extract_id": "b1", "text": "2%"}},
-			"interpretation": map[string]any{"value": "2%"}},
+		"closing_date": map[string]any{"value": "2027-01-15T12:00:00Z", "provenance": []any{map[string]any{"chunk_id": "c1", "excerpt": "15 January 2027"}}},
+		"bid_bond":     map[string]any{"value": "2%", "provenance": []any{map[string]any{"chunk_id": "b1", "excerpt": "2%"}}},
 	}})
 	tn.event("QUEUE_URL_LLM_GENERATION", "ExtractionCompleted", uuid.MustParse(tender), map[string]any{
 		"tender_id": tender, "artefact_id": "artefact-1", "artefact_version_id": "v1", "schema_version": "e2e-1",

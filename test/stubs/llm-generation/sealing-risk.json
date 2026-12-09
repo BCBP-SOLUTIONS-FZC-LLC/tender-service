@@ -14,14 +14,12 @@
           "evidence_tier": "B",
           "fields": {
             "payment_days": {
-              "outcome": "found",
-              "extracts": [ { "extract_id": "p1", "text": "payment within 75 days" } ],
-              "interpretation": { "value": 75 }
+              "value": 75,
+              "provenance": [ { "chunk_id": "p1", "excerpt": "payment within 75 days" } ]
             },
             "warranty_months": {
-              "outcome": "found",
-              "extracts": [ { "extract_id": "w1", "text": "a warranty of 12 months" } ],
-              "interpretation": { "value": 12 }
+              "value": 12,
+              "provenance": [ { "chunk_id": "w1", "excerpt": "a warranty of 12 months" } ]
             }
           }
         }
@@ -41,14 +39,12 @@
           "evidence_tier": "B",
           "fields": {
             "payment_days": {
-              "outcome": "found",
-              "extracts": [ { "extract_id": "p2", "text": "payment within 30 days" } ],
-              "interpretation": { "value": 30 }
+              "value": 30,
+              "provenance": [ { "chunk_id": "p2", "excerpt": "payment within 30 days" } ]
             },
             "warranty_months": {
-              "outcome": "found",
-              "extracts": [ { "extract_id": "w2", "text": "a warranty of 12 months" } ],
-              "interpretation": { "value": 12 }
+              "value": 12,
+              "provenance": [ { "chunk_id": "w2", "excerpt": "a warranty of 12 months" } ]
             }
           }
         }
