@@ -59,6 +59,53 @@ func TestDeliverable_LatestProfileVersion_IsReportedOnlyWhenNewer(t *testing.T) 
 	}
 }
 
+func TestSection_RemovedSources_AreReadForTheCitedVersionsOfTheCurrentVersionOnly(t *testing.T) {
+	t.Parallel()
+	cited := []uuid.UUID{uuid.New(), uuid.New()}
+	removed := []authoring.RemovedSource{{DocumentVersionID: cited[1], Cause: authoring.SourceMoved}}
+	cases := []struct {
+		name  string
+		cited []uuid.UUID
+		asked bool
+	}{
+		{"cited versions are asked for", cited, true},
+		{"no citation asks for nothing", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctrl := gomock.NewController(t)
+			tenders, store := lifecyclemocks.NewMockTenderAccess(ctrl), authoringmocks.NewMockReadStore(ctrl)
+			id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New()}
+			current := uuid.New()
+			s := authoring.Section{ID: uuid.New(), TenantID: id.TenantID, DeliverableID: uuid.New(), TenderID: uuid.New(), CurrentContentVersionID: &current}
+			tenders.EXPECT().Load(gomock.Any(), id, s.TenderID, access.LevelView, false).Return(lifecycle.Tender{ID: s.TenderID}, nil)
+			store.EXPECT().Section(gomock.Any(), id.TenantID, s.TenderID, s.ID).Return(s, nil)
+			store.EXPECT().LatestKTI(gomock.Any(), id.TenantID, s.TenderID).Return(nil, nil).AnyTimes()
+			store.EXPECT().OpenCommentCounts(gomock.Any(), id.TenantID, gomock.Any()).Return(nil, nil)
+			store.EXPECT().OpenGapCounts(gomock.Any(), id.TenantID, s.TenderID).Return(nil, nil)
+			store.EXPECT().SectionsWithDraft(gomock.Any(), id.TenantID, gomock.Any()).Return(nil, nil)
+			store.EXPECT().ContentVersionsByID(gomock.Any(), id.TenantID, gomock.Any()).
+				Return(map[uuid.UUID]authoring.ContentVersion{current: {ID: current, CitedDocumentVersions: tc.cited}}, nil)
+			store.EXPECT().Outcomes(gomock.Any(), id.TenantID, s.ID, 50).Return(nil, nil)
+			store.EXPECT().TwoPersonRule(gomock.Any(), id.TenantID).Return(false, nil)
+			if tc.asked {
+				store.EXPECT().RemovedSources(gomock.Any(), id.TenantID, tc.cited).Return(removed, nil)
+			}
+			r := NewReads(ReadsDeps{Store: store, Tenders: tenders})
+
+			got, err := r.Section(context.Background(), id, s.TenderID, s.ID)
+
+			require.NoError(t, err)
+			if tc.asked {
+				assert.Equal(t, removed, got.RemovedSources)
+			} else {
+				assert.Empty(t, got.RemovedSources)
+			}
+		})
+	}
+}
+
 func TestSection_OutcomesRead_AsksForTheMostRecentFifty(t *testing.T) {
 	t.Parallel()
 	ctrl := gomock.NewController(t)

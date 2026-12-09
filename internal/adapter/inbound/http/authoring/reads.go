@@ -142,6 +142,11 @@ func (h *readHandlers) section(c *gin.Context) {
 	out["two_person_rule"] = s.TwoPersonRule
 	out["caller_excluded_by_two_person_rule"] = s.CallerExcluded
 	out["latest_kti_version_id"] = s.LatestKTI
+	removed := make([]gin.H, len(s.RemovedSources))
+	for i, r := range s.RemovedSources {
+		removed[i] = gin.H{"document_version_id": r.DocumentVersionID, "cause": r.Cause, "removed_at": web.Time(&r.RemovedAt)}
+	}
+	out["removed_sources"] = removed
 	c.JSON(http.StatusOK, out)
 }
 

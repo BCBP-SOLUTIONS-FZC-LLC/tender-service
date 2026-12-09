@@ -7758,7 +7758,37 @@ components:
             nullable: true
             example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
             description: Id of the latest kti version.
+          removed_sources:
+            type: array
+            items:
+              $ref: '#/components/schemas/RemovedSource'
+            description: The document versions the current content version cites that are no longer live,
+              oldest removal first and then by document version id. Empty when none was removed and
+              when the Section has no current version.
+        required:
+        - removed_sources
       description: The unit that is drafted, reviewed and approved (§2.9).
+    RemovedSource:
+      type: object
+      required:
+      - document_version_id
+      - cause
+      - removed_at
+      properties:
+        document_version_id:
+          $ref: '#/components/schemas/Uuid'
+        cause:
+          type: string
+          enum:
+          - deleted
+          - moved
+          description: Why the version is no longer live, the values of `TenderSectionSourceRemoved`.
+            A purged version is `deleted`.
+        removed_at:
+          type: string
+          format: date-time
+          description: When the version was deleted or moved.
+      description: A document version a content version cites that is no longer live.
     SectionList:
       type: object
       required:

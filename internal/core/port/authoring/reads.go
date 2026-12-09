@@ -44,6 +44,9 @@ type ReadStore interface {
 	OpenCommentCounts(ctx context.Context, tenantID uuid.UUID, sections []uuid.UUID) (map[uuid.UUID]int, error)
 	OpenGapCounts(ctx context.Context, tenantID, tenderID uuid.UUID) (map[uuid.UUID]int, error)
 	SectionsWithDraft(ctx context.Context, tenantID uuid.UUID, sections []uuid.UUID) (map[uuid.UUID]bool, error)
+	// RemovedSources are the deleted, moved or purged versions among ids, oldest removal first then by id. A live version
+	// and an id with no row are left out.
+	RemovedSources(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]authoring.RemovedSource, error)
 	Outcomes(ctx context.Context, tenantID, sectionID uuid.UUID, limit int) ([]authoring.ReviewOutcome, error)
 	TwoPersonRule(ctx context.Context, tenantID uuid.UUID) (bool, error)
 	// EarlierActors are the authors of the Section's content versions and the actors of its outcomes below tier.

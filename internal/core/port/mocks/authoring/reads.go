@@ -268,6 +268,21 @@ func (mr *MockReadStoreMockRecorder) Outcomes(ctx, tenantID, sectionID, limit an
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Outcomes", reflect.TypeOf((*MockReadStore)(nil).Outcomes), ctx, tenantID, sectionID, limit)
 }
 
+// RemovedSources mocks base method.
+func (m *MockReadStore) RemovedSources(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]authoring.RemovedSource, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RemovedSources", ctx, tenantID, ids)
+	ret0, _ := ret[0].([]authoring.RemovedSource)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RemovedSources indicates an expected call of RemovedSources.
+func (mr *MockReadStoreMockRecorder) RemovedSources(ctx, tenantID, ids any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RemovedSources", reflect.TypeOf((*MockReadStore)(nil).RemovedSources), ctx, tenantID, ids)
+}
+
 // Section mocks base method.
 func (m *MockReadStore) Section(ctx context.Context, tenantID, tenderID, sectionID uuid.UUID) (authoring.Section, error) {
 	m.ctrl.T.Helper()

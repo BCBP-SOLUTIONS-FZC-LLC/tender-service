@@ -10,6 +10,8 @@ import (
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	"io"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -797,6 +799,88 @@ func TestSectionDetailRouteAnswersTheViewOfOneSection(t *testing.T) {
 	}
 }
 
+// authoringCitedSource adds a document version of the Tender, live, then removes it as the reason says at removedAt. A
+// purged version is deleted first, since the lifecycle machine allows no other path.
+func authoringCitedSource(t *testing.T, e *authHTTP, reason string, removedAt time.Time, purged bool) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	ctx := context.Background()
+	_, err := admin(t).Exec(ctx, `INSERT INTO document_version (id, tenant_id, tender_id, document_id, version_no, object_key, content_hash,
+		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
+		VALUES ($1, $2, $3, $4, 1, $5, $6, 4, 'application/pdf', '2026-05-01T09:00:00Z', 'unknown', 'claim', 0, 'source.pdf')`,
+		id, e.id.TenantID, e.tender, uuid.New(), "k-"+id.String(), "h-"+id.String())
+	require.NoError(t, err)
+	if reason == "" {
+		return id
+	}
+	_, err = admin(t).Exec(ctx, `UPDATE document_version SET deleted_at = $2::timestamptz, deleted_reason = $3::document_deleted_reason,
+		purge_due_at = $2::timestamptz + interval '30 days' WHERE id = $1`, id, removedAt, reason)
+	require.NoError(t, err)
+	if purged {
+		_, err = admin(t).Exec(ctx, `UPDATE document_version SET purged_at = $2::timestamptz + interval '1 day', name = NULL WHERE id = $1`, id, removedAt)
+		require.NoError(t, err)
+	}
+	return id
+}
+
+func TestSectionDetailRouteListsTheRemovedSourcesOfTheCurrentVersion(t *testing.T) {
+	e := newAuthHTTP(t)
+	caller := authoringCaller(e)
+	read := func(t *testing.T, section uuid.UUID) []any {
+		t.Helper()
+		body := e.api.do(caller, http.MethodGet, authoringSectionURL(e.tender, section), nil).ok(t, http.StatusOK).JSON(t)
+		return body["removed_sources"].([]any)
+	}
+	cite := func(t *testing.T, section uuid.UUID, ids ...uuid.UUID) {
+		t.Helper()
+		version := authoringVersion(t, e, section, caller.UserID, nil, "drafting", 1)
+		cited := make([]string, len(ids))
+		for i, id := range ids {
+			cited[i] = "'" + id.String() + "'"
+		}
+		asReplica(t, `UPDATE content_version SET cited_document_version_ids = ARRAY[`+strings.Join(cited, ",")+`]::uuid[] WHERE id = '`+version.String()+`'`)
+	}
+	base := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	item := func(id uuid.UUID, cause string, at time.Time) map[string]any {
+		return map[string]any{"document_version_id": id.String(), "cause": cause, "removed_at": at.Format(time.RFC3339)}
+	}
+
+	t.Run("a deleted, a moved and a purged version are listed and a live one is not", func(t *testing.T) {
+		section := authoringNewSection(t, e, 1, 2)
+		deleted := authoringCitedSource(t, e, "person", base, false)
+		moved := authoringCitedSource(t, e, "moved", base.Add(time.Hour), false)
+		purged := authoringCitedSource(t, e, "person", base.Add(2*time.Hour), true)
+		live := authoringCitedSource(t, e, "", time.Time{}, false)
+		cite(t, section, live, purged, moved, deleted)
+
+		got := read(t, section)
+		require.Len(t, got, 3)
+		assert.Equal(t, item(deleted, "deleted", base), got[0])
+		assert.Equal(t, item(moved, "moved", base.Add(time.Hour)), got[1])
+		assert.Equal(t, item(purged, "deleted", base.Add(2*time.Hour)), got[2], "a purged version counts as deleted and keeps its deletion time")
+	})
+	t.Run("versions removed at one time are ordered by id", func(t *testing.T) {
+		section := authoringNewSection(t, e, 1, 2)
+		first, second := authoringCitedSource(t, e, "person", base, false), authoringCitedSource(t, e, "moved", base, false)
+		ids := []uuid.UUID{first, second}
+		slices.SortFunc(ids, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+		cite(t, section, second, first)
+
+		got := read(t, section)
+		require.Len(t, got, 2)
+		assert.Equal(t, ids[0].String(), got[0].(map[string]any)["document_version_id"])
+		assert.Equal(t, ids[1].String(), got[1].(map[string]any)["document_version_id"])
+	})
+	t.Run("an id with no row is left out", func(t *testing.T) {
+		section := authoringNewSection(t, e, 1, 2)
+		cite(t, section, uuid.New(), authoringCitedSource(t, e, "", time.Time{}, false))
+		assert.Equal(t, []any{}, read(t, section))
+	})
+	t.Run("a Section with no current version answers an empty list", func(t *testing.T) {
+		assert.Equal(t, []any{}, read(t, authoringNewSection(t, e, 1, 2)))
+	})
+}
+
 func TestSectionDetailRouteRefusesATenderOrSectionTheCallerCannotSee(t *testing.T) {
 	e := newAuthHTTP(t)
 	foreign := newReadsEnv(t)
@@ -886,11 +970,14 @@ func authoringFailAt(t *testing.T, f *armedFaults, target string, nth int, op fu
 func TestSectionDetailRouteAnswersAServerErrorWhenAReadFails(t *testing.T) {
 	e := newAuthHTTP(t)
 	section := authoringNewSection(t, e, 1, 2)
+	version := authoringVersion(t, e, section, e.id.UserID, nil, "drafting", 1)
+	asReplica(t, `UPDATE content_version SET cited_document_version_ids = ARRAY['`+uuid.NewString()+`']::uuid[] WHERE id = '`+version.String()+`'`)
 	cases := []struct {
 		name, target string
 		nth          int
 	}{
 		{"the Tender load", "Tenders.Load", 1},
+		{"the removed sources", "Store.RemovedSources", 1},
 		{"the Section read", "Store.Section", 1},
 		{"the content versions", "Store.ContentVersionsByID", 1},
 		{"the comment counts", "Store.OpenCommentCounts", 1},

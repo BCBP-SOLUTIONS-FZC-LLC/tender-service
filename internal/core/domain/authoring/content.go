@@ -26,6 +26,19 @@ type ContentVersion struct {
 	CreatedAt                time.Time
 }
 
+// Causes of a removed source, the values of the TenderSectionSourceRemoved event (§6.2.3.17).
+const (
+	SourceDeleted = "deleted"
+	SourceMoved   = "moved"
+)
+
+// RemovedSource is a document version a content version cites that is no longer live (§5.2.3.2.2).
+type RemovedSource struct {
+	DocumentVersionID uuid.UUID
+	Cause             string
+	RemovedAt         time.Time
+}
+
 func (v ContentVersion) IsFile() bool { return v.FileName != nil }
 
 // SupersededTerms is true when the version was drafted against an extraction older than the latest (§7.3.5 step 4).

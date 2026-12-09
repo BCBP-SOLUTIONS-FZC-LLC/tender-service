@@ -259,6 +259,7 @@ type SectionDetail struct {
 	TwoPersonRule  bool
 	CallerExcluded bool
 	LatestKTI      *uuid.UUID
+	RemovedSources []authoring.RemovedSource
 }
 
 func (r *Reads) Section(ctx context.Context, id identity.Identity, tenderID, sectionID uuid.UUID) (SectionDetail, error) {
@@ -286,6 +287,11 @@ func (r *Reads) Section(ctx context.Context, id identity.Identity, tenderID, sec
 			return out, err
 		}
 		out.CallerExcluded = slices.Contains(earlier, id.UserID)
+	}
+	if out.Current != nil && len(out.Current.CitedDocumentVersions) > 0 {
+		if out.RemovedSources, err = r.d.Store.RemovedSources(ctx, id.TenantID, out.Current.CitedDocumentVersions); err != nil {
+			return out, err
+		}
 	}
 	out.LatestKTI, err = r.d.Store.LatestKTI(ctx, id.TenantID, tenderID)
 	return out, err

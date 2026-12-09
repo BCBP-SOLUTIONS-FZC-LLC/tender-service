@@ -217,6 +217,24 @@ func (s *Store) SectionsWithDraft(ctx context.Context, tenantID uuid.UUID, secti
 	return out, err
 }
 
+func (s *Store) RemovedSources(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]authoring.RemovedSource, error) {
+	var rows []sqlcgen.ListRemovedDocumentVersionsRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ListRemovedDocumentVersions(ctx, sqlcgen.ListRemovedDocumentVersionsParams{TenantID: tenantID, Ids: pg.UUIDs(ids)})
+		return e
+	})
+	out := make([]authoring.RemovedSource, len(rows))
+	for i, r := range rows {
+		cause := authoring.SourceDeleted
+		if r.DeletedReason.DocumentDeletedReason == sqlcgen.DocumentDeletedReasonMoved {
+			cause = authoring.SourceMoved
+		}
+		out[i] = authoring.RemovedSource{DocumentVersionID: r.ID, Cause: cause, RemovedAt: r.DeletedAt.Time}
+	}
+	return out, err
+}
+
 func (s *Store) Outcomes(ctx context.Context, tenantID, sectionID uuid.UUID, limit int) ([]authoring.ReviewOutcome, error) {
 	var rows []sqlcgen.ReviewOutcome
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

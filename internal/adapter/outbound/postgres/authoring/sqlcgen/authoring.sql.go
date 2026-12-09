@@ -4306,6 +4306,44 @@ func (q *Queries) ListParticipationQuestions(ctx context.Context, arg ListPartic
 	return items, nil
 }
 
+const listRemovedDocumentVersions = `-- name: ListRemovedDocumentVersions :many
+SELECT id, deleted_reason, deleted_at FROM document_version
+WHERE tenant_id = $1 AND id = ANY ($2::text[]::uuid[]) AND deleted_at IS NOT NULL
+ORDER BY deleted_at, id
+`
+
+type ListRemovedDocumentVersionsParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	Ids      []string  `db:"ids"`
+}
+
+type ListRemovedDocumentVersionsRow struct {
+	ID            uuid.UUID                 `db:"id"`
+	DeletedReason NullDocumentDeletedReason `db:"deleted_reason"`
+	DeletedAt     pgtype.Timestamptz        `db:"deleted_at"`
+}
+
+// Cited document versions that are deleted, moved or purged. A purge keeps deleted_at and deleted_reason.
+func (q *Queries) ListRemovedDocumentVersions(ctx context.Context, arg ListRemovedDocumentVersionsParams) ([]ListRemovedDocumentVersionsRow, error) {
+	rows, err := q.db.Query(ctx, listRemovedDocumentVersions, arg.TenantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRemovedDocumentVersionsRow{}
+	for rows.Next() {
+		var i ListRemovedDocumentVersionsRow
+		if err := rows.Scan(&i.ID, &i.DeletedReason, &i.DeletedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listReviewOutcomesBySection = `-- name: ListReviewOutcomesBySection :many
 SELECT id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key, created_at FROM review_outcome
 WHERE tenant_id = $1 AND section_id = $2

@@ -289,6 +289,12 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = sqlc.arg(section_id) AND 
 SELECT * FROM content_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY (sqlc.arg(ids)::text[]::uuid[]);
 
+-- name: ListRemovedDocumentVersions :many
+-- Cited document versions that are deleted, moved or purged. A purge keeps deleted_at and deleted_reason.
+SELECT id, deleted_reason, deleted_at FROM document_version
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY (sqlc.arg(ids)::text[]::uuid[]) AND deleted_at IS NOT NULL
+ORDER BY deleted_at, id;
+
 -- name: ListSectionsWithDraft :many
 SELECT section_id FROM section_draft
 WHERE tenant_id = sqlc.arg(tenant_id) AND section_id = ANY (sqlc.arg(section_ids)::text[]::uuid[]);
