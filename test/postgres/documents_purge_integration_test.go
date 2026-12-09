@@ -57,7 +57,10 @@ func TestDocumentPurgeJob(t *testing.T) {
 
 	n, err := job.RunOnce(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, 2, n, "the due version and the unnamed tenant-level version")
+	var own int
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT count(*) FROM document_version WHERE tenant_id = $1 AND purged_at IS NOT NULL`, e.id.TenantID).Scan(&own))
+	assert.Equal(t, 2, own, "the due version and the unnamed tenant-level version")
+	assert.GreaterOrEqual(t, n, own, "the run counts every version it purged, other tenants' included")
 
 	purged, name := purgedAt(due.ID)
 	assert.True(t, purged)
