@@ -1521,6 +1521,7 @@ CREATE TRIGGER participation_question_state_move BEFORE INSERT OR UPDATE ON part
 CREATE TRIGGER submission_package_state_move BEFORE INSERT OR UPDATE ON submission_package FOR EACH ROW EXECUTE FUNCTION enforce_move('state', 'submission_package');
 CREATE TRIGGER stage_engine_wanted_move BEFORE INSERT OR UPDATE ON stage FOR EACH ROW EXECUTE FUNCTION enforce_move('engine_wanted', 'engine_wanted');
 CREATE TRIGGER stage_engine_applied_move BEFORE INSERT OR UPDATE ON stage FOR EACH ROW EXECUTE FUNCTION enforce_move('engine_applied', 'engine_applied');
+CREATE TRIGGER tender_outcome_state_move BEFORE INSERT OR UPDATE ON tender_outcome FOR EACH ROW EXECUTE FUNCTION enforce_move('final_state', 'tender_outcome');
 CREATE TRIGGER evidence_log_immutable BEFORE UPDATE OR DELETE ON evidence_log FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER evidence_entry_text_touch BEFORE UPDATE ON evidence_entry_text FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch();
 CREATE TRIGGER chain_head_touch BEFORE UPDATE ON chain_head FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch();
@@ -1804,6 +1805,14 @@ BEGIN
         WHEN NOT (r ->> 'addendum_material')::boolean THEN 'dismissed'
         WHEN jsonb_typeof(r -> 'addendum_reasons') = 'array' AND jsonb_array_length(r -> 'addendum_reasons') > 0 THEN 'pending'
         ELSE 'not_flagged' END
+      WHEN mach = 'document_lifecycle' THEN CASE WHEN r ->> 'purged_at' IS NOT NULL THEN 'purged'
+        WHEN r ->> 'deleted_at' IS NOT NULL THEN 'deleted' ELSE 'live' END
+      WHEN mach = 'tender_restriction' THEN CASE WHEN (r ->> 'restricted')::boolean THEN 'restricted' ELSE 'unrestricted' END
+      WHEN mach = 'terminal_failure' THEN CASE WHEN r ->> 'resolved_at' IS NULL THEN 'open' ELSE r ->> 'resolution' END
+      WHEN mach = 'compliance_item' THEN CASE WHEN r ->> 'withdrawn_at' IS NULL THEN 'active' ELSE 'withdrawn' END
+      WHEN mach = 'decision_approval' THEN CASE WHEN r ->> 'approved_at' IS NULL THEN 'open' ELSE 'filled' END
+      WHEN mach = 'idempotency_key' THEN CASE WHEN r ->> 'response_status' IS NULL THEN 'in_flight' ELSE 'completed' END
+      WHEN mach = 'pricing_handoff' THEN CASE WHEN r ->> 'returned_at' IS NULL THEN 'sent' ELSE 'returned' END
     END;
     states := states || s;
   END LOOP;
@@ -1816,6 +1825,15 @@ END $$;
 CREATE TRIGGER comment_move BEFORE INSERT OR UPDATE ON comment FOR EACH ROW EXECUTE FUNCTION enforce_computed_move('comment');
 CREATE TRIGGER automation_run_move BEFORE INSERT OR UPDATE ON automation_run FOR EACH ROW EXECUTE FUNCTION enforce_computed_move('automation_run');
 CREATE TRIGGER document_version_addendum_move BEFORE INSERT OR UPDATE ON document_version FOR EACH ROW EXECUTE FUNCTION enforce_computed_move('addendum_assessment');
+-- LLD §2.1.6, §2.1.7 and §2.7 name the first three machines; the other four are named in their module rules (§3).
+-- The column list keeps the trigger off updates that touch none of the columns the state is read from.
+CREATE TRIGGER document_version_lifecycle_move BEFORE INSERT OR UPDATE OF deleted_at, purged_at ON document_version FOR EACH ROW EXECUTE FUNCTION enforce_computed_move('document_lifecycle');
+CREATE TRIGGER tender_restriction_move BEFORE INSERT OR UPDATE OF restricted ON tender FOR EACH ROW EXECUTE FUNCTION enforce_computed_move('tender_restriction');
+CREATE TRIGGER terminal_failure_move BEFORE INSERT OR UPDATE OF resolved_at, resolution ON terminal_failure FOR EACH ROW EXECUTE FUNCTION enforce_computed_move('terminal_failure');
+CREATE TRIGGER compliance_item_move BEFORE INSERT OR UPDATE OF withdrawn_at ON compliance_item FOR EACH ROW EXECUTE FUNCTION enforce_computed_move('compliance_item');
+CREATE TRIGGER decision_approval_move BEFORE INSERT OR UPDATE OF approved_at ON decision_approval FOR EACH ROW EXECUTE FUNCTION enforce_computed_move('decision_approval');
+CREATE TRIGGER idempotency_key_move BEFORE INSERT OR UPDATE OF response_status ON idempotency_key FOR EACH ROW EXECUTE FUNCTION enforce_computed_move('idempotency_key');
+CREATE TRIGGER pricing_handoff_move BEFORE INSERT OR UPDATE OF returned_at ON pricing_handoff FOR EACH ROW EXECUTE FUNCTION enforce_computed_move('pricing_handoff');
 
 -- §7.3.24 rule 4: with the tenant's rule on, the actor differs from every author of a content
 -- version of the Section and from every actor of an outcome at a lower tier on it.

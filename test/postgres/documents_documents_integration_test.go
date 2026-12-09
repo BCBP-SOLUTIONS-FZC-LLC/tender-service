@@ -1272,7 +1272,7 @@ func TestDocumentRoutesContentByVersionState(t *testing.T) {
 	e := newDocsHTTP(t)
 	reader := identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Roles: []string{identity.RoleTenantAdmin}}
 	deleted := `deleted_at = now(), deleted_reason = 'person', purge_due_at = now() + interval '1 day'`
-	purged := deleted + `, purged_at = now(), name = NULL, folder_path = NULL`
+	purged := `purged_at = now(), name = NULL, folder_path = NULL`
 	quarantined := `ingest_state = 'quarantined', quarantine_reason = 'scan_failed'`
 	mismatched := `ingest_state = 'quarantined', quarantine_reason = 'staging_hash_mismatch'`
 	cases := []struct {
@@ -1295,6 +1295,10 @@ func TestDocumentRoutesContentByVersionState(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			content := []byte("content of " + tc.name)
 			v := e.record(t, e.tender, uuid.NewString()+".pdf", content)
+			if tc.update == purged {
+				_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET `+deleted+` WHERE id = $1`, v.ID)
+				require.NoError(t, err)
+			}
 			_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET `+tc.update+` WHERE id = $1`, v.ID)
 			require.NoError(t, err)
 

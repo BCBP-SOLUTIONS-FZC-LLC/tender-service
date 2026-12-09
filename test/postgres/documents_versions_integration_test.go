@@ -1030,9 +1030,11 @@ func TestVersionImmediatePurgeOfAnAlreadyDeletedVersion(t *testing.T) {
 		VALUES ($1, $2, 'm1', now(), now() + interval '14 days', 'vault:v1:x')`, handover, e.id.TenantID)
 	require.NoError(t, err)
 	_, err = admin(t).Exec(ctx, `INSERT INTO document_version (id, tenant_id, handover_id, document_id, version_no, object_key, content_hash,
-		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name, deleted_at, deleted_reason, purge_due_at)
-		VALUES ($1, $2, $3, $4, 1, 'k', 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'a.pdf', now(), 'unnamed', now() + interval '30 days')`,
+		size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
+		VALUES ($1, $2, $3, $4, 1, 'k', 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'a.pdf')`,
 		id, e.id.TenantID, handover, document)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(ctx, `UPDATE document_version SET deleted_at = now(), deleted_reason = 'unnamed', purge_due_at = now() + interval '30 days' WHERE id = $1`, id)
 	require.NoError(t, err)
 	e.objects.put(documents.StagingKey(e.id.TenantID, id), []byte("foreign"))
 
@@ -1341,8 +1343,8 @@ func TestVersionWritesRefusedAfterAnotherRequestChangedTheRows(t *testing.T) {
 
 	// A purged source refuses a move before anything is copied.
 	purged := e.record(t, src, "purged.pdf", []byte("purged drawing"))
-	exec(`UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now(), purged_at = now(), name = NULL,
-		folder_path = NULL WHERE id = $1`, purged.ID)
+	exec(`UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now() WHERE id = $1`, purged.ID)
+	exec(`UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL WHERE id = $1`, purged.ID)
 	_, _, err = e.vers.Move(e.ctx, e.id, e.key(), src, purged.DocumentID, purged.ID, dst, "")
 	assert.Equal(t, "DOCUMENT_PURGED", codeName(t, err))
 
@@ -1980,8 +1982,9 @@ func TestDocumentMoveRefusals(t *testing.T) {
 			}},
 		{name: "a version that is already purged", status: http.StatusGone, code: "DOCUMENT_PURGED",
 			arrange: func(t *testing.T, _ *versionsEnv, src, dst uuid.UUID, v documents.Version) documentsMoveRequest {
-				_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now(),
-					purged_at = now(), name = NULL, folder_path = NULL WHERE id = $1`, v.ID)
+				_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now() WHERE id = $1`, v.ID)
+				require.NoError(t, err)
+				_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL WHERE id = $1`, v.ID)
 				require.NoError(t, err)
 				return documentsMoveOf(src, v, dst, "")
 			}},
@@ -2273,8 +2276,9 @@ func TestDocumentDelete_PurgedVersionOrClosedTender_RefusesAndWritesNothing(t *t
 	}{
 		{name: "a version that is already purged", status: http.StatusGone, code: "DOCUMENT_PURGED",
 			arrange: func(t *testing.T, _ uuid.UUID, v documents.Version) {
-				_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now(),
-					purged_at = now(), name = NULL, folder_path = NULL WHERE id = $1`, v.ID)
+				_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now() WHERE id = $1`, v.ID)
+				require.NoError(t, err)
+				_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL WHERE id = $1`, v.ID)
 				require.NoError(t, err)
 			}},
 		{name: "a live version of a closed Tender", status: http.StatusConflict, code: "TENDER_CLOSED",
@@ -2765,8 +2769,8 @@ func (e *documentsPurgeEnv) insert(t *testing.T, r documentsPurgeRow) (version, 
 			WHERE id = $1`, version)
 	}
 	if r.purged {
-		exec(`UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now(), purged_at = now(),
-			name = NULL WHERE id = $1`, version)
+		exec(`UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now() WHERE id = $1`, version)
+		exec(`UPDATE document_version SET purged_at = now(), name = NULL WHERE id = $1`, version)
 	}
 	return version, document
 }

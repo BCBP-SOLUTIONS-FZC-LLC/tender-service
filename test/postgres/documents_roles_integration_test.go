@@ -387,8 +387,9 @@ func TestRoleRefusalsAndStaleRepair(t *testing.T) {
 	assert.Equal(t, "ROLE_INSUFFICIENT", codeName(t, err), "only a Tender Admin corrects a role")
 	_, err = x.roles.Correct(x.ctx, x.id, x.tender, uuid.New(), v.ID, "drawings", v.RoleVersion)
 	assert.Equal(t, "DOCUMENT_VERSION_NOT_FOUND", codeName(t, err))
-	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now() + interval '1 day',
-		purged_at = now(), name = NULL, folder_path = NULL WHERE id = $1`, v.ID)
+	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET deleted_at = now(), deleted_reason = 'person', purge_due_at = now() + interval '1 day' WHERE id = $1`, v.ID)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL WHERE id = $1`, v.ID)
 	require.NoError(t, err)
 	_, err = x.roles.Correct(x.ctx, x.id, x.tender, v.DocumentID, v.ID, "drawings", v.RoleVersion)
 	assert.Equal(t, "DOCUMENT_PURGED", codeName(t, err))
@@ -451,7 +452,9 @@ func TestDocumentRetryRefusals(t *testing.T) {
 		{name: "a purged version", status: http.StatusGone, code: "DOCUMENT_PURGED",
 			prepare: func(t *testing.T, s scene) {
 				_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET deleted_at = now(), deleted_reason = 'person',
-					purge_due_at = now() + interval '1 day', purged_at = now(), name = NULL, folder_path = NULL WHERE id = $1`, s.v["version_id"])
+					purge_due_at = now() + interval '1 day' WHERE id = $1`, s.v["version_id"])
+				require.NoError(t, err)
+				_, err = admin(t).Exec(context.Background(), `UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL WHERE id = $1`, s.v["version_id"])
 				require.NoError(t, err)
 			},
 			path: func(s scene) string { return documentsRetryPath(s.e.tender, s.v["document_id"], s.v["version_id"]) }},

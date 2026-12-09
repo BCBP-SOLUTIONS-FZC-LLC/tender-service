@@ -280,8 +280,10 @@ func TestStartRunRetryOfAClaimedKeyIgnoresItsOwnRun(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, e.gen.starts)
 	// The request died after it committed the run and the claim, so the key has no answer.
-	authoringExec(t, `UPDATE idempotency_key SET response_status = NULL, result_type = NULL, result_id = NULL, lease_until = now() + interval '1 hour'
-		WHERE tenant_id = $1 AND idempotency_key = 'claimed-key'`, e.id.TenantID)
+	// A completed key never moves back to in flight (LLD §10.3), so the claim is rewritten as a new row.
+	authoringExec(t, `WITH old AS (DELETE FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = 'claimed-key' RETURNING *)
+		INSERT INTO idempotency_key (tenant_id, idempotency_key, fingerprint, lease_until, expires_at)
+		SELECT tenant_id, idempotency_key, fingerprint, now() + interval '1 hour', expires_at FROM old`, e.id.TenantID)
 
 	_, _, err = e.start(e.preparator, "claimed-key")
 	assert.Equal(t, "IDEMPOTENCY_KEY_IN_FLIGHT", codeName(t, err), "a retry during the lease waits")

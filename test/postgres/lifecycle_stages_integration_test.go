@@ -254,8 +254,9 @@ func TestStageCancellationWithAKeyStillInFlightIsRefused(t *testing.T) {
 
 	e.api.do(e.admin, http.MethodPost, path, body, "Idempotency-Key", key).ok(t, http.StatusOK)
 	// The key row is made to look like a request that claimed it and has not finished, with a lease that has a day to run.
-	_, err := admin(t).Exec(context.Background(), `UPDATE idempotency_key SET response_status = NULL, result_type = NULL, result_id = NULL,
-		result_artifact_id = NULL, lease_until = now() + interval '1 day' WHERE tenant_id = $1 AND idempotency_key = $2`, e.admin.TenantID, key)
+	_, err := admin(t).Exec(context.Background(), `WITH old AS (DELETE FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = $2 RETURNING *)
+		INSERT INTO idempotency_key (tenant_id, idempotency_key, fingerprint, lease_until, expires_at)
+		SELECT tenant_id, idempotency_key, fingerprint, now() + interval '1 day', expires_at FROM old`, e.admin.TenantID, key)
 	require.NoError(t, err)
 
 	e.api.do(e.admin, http.MethodPost, path, body, "Idempotency-Key", key).refused(t, http.StatusConflict, "IDEMPOTENCY_KEY_IN_FLIGHT")

@@ -485,6 +485,153 @@ func TestComputedMachinesRefuseIllegalMoves(t *testing.T) {
 	})
 }
 
+// moveStep is one statement of a machine's walk. refusedBy names the machine whose move table must refuse it; an empty
+// refusedBy means the move is legal.
+type moveStep struct {
+	name      string
+	sql       string
+	args      []any
+	refusedBy string
+}
+
+// walkMachine runs the steps in order on one connection. A refusal is a check violation that names the machine, which
+// tells the move trigger apart from a CHECK constraint.
+func walkMachine(t *testing.T, steps []moveStep) {
+	t.Helper()
+	conn := admin(t)
+	for _, s := range steps {
+		t.Run(s.name, func(t *testing.T) {
+			_, err := conn.Exec(context.Background(), s.sql, s.args...)
+			if s.refusedBy == "" {
+				require.NoError(t, err)
+				return
+			}
+			var pgErr *pgconn.PgError
+			require.True(t, errors.As(err, &pgErr), "the move is refused: %v", err)
+			assert.Equal(t, "23514", pgErr.Code)
+			assert.Contains(t, pgErr.Message, "machine "+s.refusedBy)
+		})
+	}
+}
+
+func TestDocumentLifecycleMoveTable(t *testing.T) {
+	tenant, tender, id := uuid.New(), uuid.New(), uuid.New()
+	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))
+	walkMachine(t, []moveStep{
+		{name: "insert as live", sql: `INSERT INTO document_version (id, tenant_id, tender_id, document_id, version_no, object_key, content_hash,
+			size_bytes, media_type, received_at, document_role, role_source, role_confidence)
+			VALUES ($1, $2, $3, $4, 1, 'k', 'h', 4, 'application/pdf', now(), 'unknown', 'claim', 0)`, args: []any{id, tenant, tender, uuid.New()}},
+		{name: "live to deleted", sql: `UPDATE document_version SET deleted_at = now(), deleted_reason = 'person',
+			purge_due_at = now() + interval '1 day' WHERE id = $1`, args: []any{id}},
+		{name: "deleted to live", sql: `UPDATE document_version SET deleted_at = NULL, deleted_reason = NULL, purge_due_at = NULL WHERE id = $1`, args: []any{id}},
+		{name: "live to deleted again", sql: `UPDATE document_version SET deleted_at = now(), deleted_reason = 'person',
+			purge_due_at = now() + interval '1 day' WHERE id = $1`, args: []any{id}},
+		{name: "deleted to purged", sql: `UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL WHERE id = $1`, args: []any{id}},
+		{name: "purged to deleted", sql: `UPDATE document_version SET purged_at = NULL WHERE id = $1`, args: []any{id}, refusedBy: "document_lifecycle"},
+	})
+}
+
+func TestTenderRestrictionMoveTable(t *testing.T) {
+	tenant, id := uuid.New(), uuid.New()
+	walkMachine(t, []moveStep{
+		{name: "insert as restricted", sql: `INSERT INTO tender (id, tenant_id, title, received_at, restricted) VALUES ($1, $2, 'Bridge works', now(), true)`,
+			args: []any{uuid.New(), tenant}, refusedBy: "tender_restriction"},
+		{name: "insert as unrestricted", sql: `INSERT INTO tender (id, tenant_id, title, received_at) VALUES ($1, $2, 'Bridge works', now())`, args: []any{id, tenant}},
+		{name: "unrestricted to restricted", sql: `UPDATE tender SET restricted = true WHERE id = $1`, args: []any{id}},
+	})
+}
+
+func TestTerminalFailureMoveTable(t *testing.T) {
+	tenant, id := uuid.New(), uuid.New()
+	walkMachine(t, []moveStep{
+		{name: "insert as open", sql: `INSERT INTO terminal_failure (id, tenant_id, operation, inputs, attempts, error_code, last_attempt_at)
+			VALUES ($1, $2, 'stage_start', '{}', 1, 'X', now())`, args: []any{id, tenant}},
+		{name: "open to replayed", sql: `UPDATE terminal_failure SET resolved_at = now(), resolution = 'replayed', resolved_by_subject_id = $2 WHERE id = $1`,
+			args: []any{id, uuid.New()}},
+		{name: "replayed to dismissed", sql: `UPDATE terminal_failure SET resolution = 'dismissed' WHERE id = $1`, args: []any{id}, refusedBy: "terminal_failure"},
+		{name: "replayed to open", sql: `UPDATE terminal_failure SET resolved_at = NULL, resolution = NULL, resolved_by_subject_id = NULL WHERE id = $1`,
+			args: []any{id}, refusedBy: "terminal_failure"},
+	})
+}
+
+func TestComplianceItemMoveTable(t *testing.T) {
+	tenant, tender, id := uuid.New(), uuid.New(), uuid.New()
+	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))
+	walkMachine(t, []moveStep{
+		{name: "insert as withdrawn", sql: `INSERT INTO compliance_item (id, tenant_id, tender_id, statement, recorded_by_subject_id, protected,
+			withdrawn_at, withdrawn_by_subject_id) VALUES ($1, $2, $3, 'complies', $4, 'p', now(), $4)`,
+			args: []any{uuid.New(), tenant, tender, uuid.New()}, refusedBy: "compliance_item"},
+		{name: "insert as active", sql: `INSERT INTO compliance_item (id, tenant_id, tender_id, statement, recorded_by_subject_id, protected)
+			VALUES ($1, $2, $3, 'complies', $4, 'p')`, args: []any{id, tenant, tender, uuid.New()}},
+		{name: "active to withdrawn", sql: `UPDATE compliance_item SET withdrawn_at = now(), withdrawn_by_subject_id = $2 WHERE id = $1`, args: []any{id, uuid.New()}},
+		{name: "withdrawn to active", sql: `UPDATE compliance_item SET withdrawn_at = NULL, withdrawn_by_subject_id = NULL WHERE id = $1`, args: []any{id}},
+	})
+}
+
+func TestDecisionApprovalMoveTable(t *testing.T) {
+	tenant, tender, decision, slot := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))
+	approver := uuid.New()
+	walkMachine(t, []moveStep{
+		{name: "insert the decision", sql: `INSERT INTO decision_record (id, tenant_id, tender_id, kind, outcome, state, accountable_subject_id, taken_at,
+			auth_time, inputs, rationale_hash, canonical_hash, seal, seal_key_version, sealed_at, protected)
+			VALUES ($1, $2, $3, 'reject', 'reject', 'sealed', $4, now(), now(), '{}', 'h', 'c', '\x01', 1, now(), 'p')`, args: []any{decision, tenant, tender, approver}},
+		{name: "insert a filled slot", sql: `INSERT INTO decision_approval (id, tenant_id, decision_id, approver_role, approved_by_subject_id, approved_at, auth_time)
+			VALUES ($1, $2, $3, 'tender_admin', $4, now(), now())`, args: []any{uuid.New(), tenant, decision, approver}, refusedBy: "decision_approval"},
+		{name: "insert an open slot", sql: `INSERT INTO decision_approval (id, tenant_id, decision_id, approver_role) VALUES ($1, $2, $3, 'tender_admin')`,
+			args: []any{slot, tenant, decision}},
+		{name: "open to filled", sql: `UPDATE decision_approval SET approved_by_subject_id = $2, approved_at = now(), auth_time = now() WHERE id = $1`, args: []any{slot, approver}},
+		{name: "filled to open", sql: `UPDATE decision_approval SET approved_by_subject_id = NULL, approved_at = NULL, auth_time = NULL WHERE id = $1`,
+			args: []any{slot}, refusedBy: "decision_approval"},
+	})
+}
+
+func TestIdempotencyKeyMoveTable(t *testing.T) {
+	tenant := uuid.New()
+	walkMachine(t, []moveStep{
+		{name: "insert as completed", sql: `INSERT INTO idempotency_key (tenant_id, idempotency_key, fingerprint, response_status, expires_at)
+			VALUES ($1, 'done', 'f', 200, now() + interval '1 hour')`, args: []any{tenant}, refusedBy: "idempotency_key"},
+		{name: "insert as in flight", sql: `INSERT INTO idempotency_key (tenant_id, idempotency_key, fingerprint, expires_at)
+			VALUES ($1, 'k', 'f', now() + interval '1 hour')`, args: []any{tenant}},
+		{name: "in flight to completed", sql: `UPDATE idempotency_key SET response_status = 200 WHERE tenant_id = $1 AND idempotency_key = 'k'`, args: []any{tenant}},
+		{name: "completed to in flight", sql: `UPDATE idempotency_key SET response_status = NULL WHERE tenant_id = $1 AND idempotency_key = 'k'`,
+			args: []any{tenant}, refusedBy: "idempotency_key"},
+	})
+}
+
+func TestPricingHandoffMoveTable(t *testing.T) {
+	tenant, author := uuid.New(), uuid.New()
+	section, _ := reviewFixture(t, tenant, author)
+	var tender, deliverable uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT tender_id, deliverable_id FROM section WHERE id = $1`, section).Scan(&tender, &deliverable))
+	kti, id := uuid.New(), uuid.New()
+	walkMachine(t, []moveStep{
+		{name: "insert the KTI version", sql: `INSERT INTO kti_version (id, tenant_id, tender_id, version_no, profile_version, protected)
+			VALUES ($1, $2, $3, 1, 'v1', 'p')`, args: []any{kti, tenant, tender}},
+		{name: "insert as returned", sql: `INSERT INTO pricing_handoff (id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, bundle_object_key,
+			bundle_hash, returned_at, priced_deliverable_id, direct_cost, indirect_cost, risk_cost, currency)
+			VALUES ($1, $2, $3, now(), $4, $5, 'k', 'h', now(), $6, 1, 1, 1, 'USD')`, args: []any{uuid.New(), tenant, tender, author, kti, deliverable}, refusedBy: "pricing_handoff"},
+		{name: "insert as sent", sql: `INSERT INTO pricing_handoff (id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, bundle_object_key, bundle_hash)
+			VALUES ($1, $2, $3, now(), $4, $5, 'k', 'h')`, args: []any{id, tenant, tender, author, kti}},
+		{name: "sent to returned", sql: `UPDATE pricing_handoff SET returned_at = now(), priced_deliverable_id = $2, direct_cost = 1, indirect_cost = 1,
+			risk_cost = 1, currency = 'USD' WHERE id = $1`, args: []any{id, deliverable}},
+		{name: "returned to sent", sql: `UPDATE pricing_handoff SET returned_at = NULL, priced_deliverable_id = NULL, direct_cost = NULL, indirect_cost = NULL,
+			risk_cost = NULL, currency = NULL WHERE id = $1`, args: []any{id}, refusedBy: "pricing_handoff"},
+	})
+}
+
+func TestTenderOutcomeMoveTable(t *testing.T) {
+	tenant, tender := uuid.New(), uuid.New()
+	walkMachine(t, []moveStep{
+		{name: "insert as contracted", sql: `INSERT INTO tender_outcome (id, tenant_id, tender_id, chain_seq, final_state, closed_on)
+			VALUES ($1, $2, $3, 1, 'contracted', '2026-01-01')`, args: []any{uuid.New(), tenant, uuid.New()}, refusedBy: "tender_outcome"},
+		{name: "insert as won", sql: `INSERT INTO tender_outcome (id, tenant_id, tender_id, chain_seq, final_state, closed_on)
+			VALUES ($1, $2, $3, 1, 'won', '2026-01-01')`, args: []any{uuid.New(), tenant, tender}},
+		{name: "won to contracted", sql: `UPDATE tender_outcome SET final_state = 'contracted' WHERE tender_id = $1`, args: []any{tender}},
+		{name: "contracted to won", sql: `UPDATE tender_outcome SET final_state = 'won' WHERE tender_id = $1`, args: []any{tender}, refusedBy: "tender_outcome"},
+	})
+}
+
 // The chain trigger advances the head as its definer, so the application and loop roles never change last_seq or
 // last_hash themselves; they still lock the head row to read it (LLD §3.9, §10.5).
 func TestChainHeadIsAdvancedOnlyByTheTrigger(t *testing.T) {
