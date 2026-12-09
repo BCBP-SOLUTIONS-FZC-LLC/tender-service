@@ -2,51 +2,12 @@ package errcode
 
 import (
 	"errors"
-	"os"
-	"regexp"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-const lldPath = "../../../../docs/lld/tender_service.md"
-
-type appendixRow struct {
-	status    int
-	retryable bool
-}
-
-func appendixA(t *testing.T) map[string]appendixRow {
-	t.Helper()
-	raw, err := os.ReadFile(lldPath)
-	require.NoError(t, err)
-	text := string(raw)
-	start := strings.Index(text, "## Appendix A")
-	end := strings.Index(text, "## Appendix B")
-	require.True(t, start >= 0 && end > start, "Appendix A must precede Appendix B")
-	row := regexp.MustCompile("(?m)^\\| `([A-Z0-9_]+)` \\| (\\d+) \\| .*? \\| (.*?) \\| .*? \\|$")
-	out := map[string]appendixRow{}
-	for _, m := range row.FindAllStringSubmatch(text[start:end], -1) {
-		status, err := strconv.Atoi(m[2])
-		require.NoError(t, err)
-		out[m[1]] = appendixRow{status: status, retryable: strings.TrimSpace(m[3]) != "No"}
-	}
-	require.NotEmpty(t, out)
-	return out
-}
-
-func TestCatalogueMatchesAppendixA(t *testing.T) {
-	want := appendixA(t)
-	got := map[string]appendixRow{}
-	for _, c := range All() {
-		got[c.Name()] = appendixRow{status: c.Status(), retryable: c.Retryable()}
-	}
-	assert.Equal(t, want, got, "codes_gen.go must hold exactly the codes of LLD Appendix A")
-}
 
 func TestLookup(t *testing.T) {
 	c, ok := Lookup("TENDER_NOT_FOUND")

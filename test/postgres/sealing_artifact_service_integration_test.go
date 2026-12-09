@@ -689,7 +689,7 @@ func TestArtifactGet_AccessDependencyDown_Answers503(t *testing.T) {
 		access     sealingGetArtAccess
 		code       string
 	}{
-		{"the grant check is down", true, sealingGetArtAccess{grantErr: errcode.New(errcode.TenderAclUnavailable, "")}, "TENDER_ACL_UNAVAILABLE"},
+		{"the grant check is down", true, sealingGetArtAccess{grantErr: errcode.New(errcode.TenderACLUnavailable, "")}, "TENDER_ACL_UNAVAILABLE"},
 		{"the department catalogue is down", false, sealingGetArtAccess{deptsErr: errcode.New(errcode.DepartmentsUnavailable, "")}, "DEPARTMENTS_UNAVAILABLE"},
 	}
 	for _, tc := range cases {

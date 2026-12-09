@@ -807,7 +807,7 @@ func TestCorrectionRouteRefusesTheCaller(t *testing.T) {
 			status: http.StatusServiceUnavailable, code: "DEPARTMENTS_UNAVAILABLE"},
 		{name: "a restricted Tender with a view grant", restricted: true, level: access.LevelView, status: http.StatusForbidden, code: "GRANT_LEVEL_INSUFFICIENT"},
 		{name: "a restricted Tender with no grant", restricted: true, level: access.LevelNone, status: http.StatusNotFound, code: "TENDER_NOT_FOUND"},
-		{name: "a restricted Tender while the Tender ACL peer is down", restricted: true, grantErr: errcode.New(errcode.TenderAclUnavailable, ""),
+		{name: "a restricted Tender while the Tender ACL peer is down", restricted: true, grantErr: errcode.New(errcode.TenderACLUnavailable, ""),
 			status: http.StatusServiceUnavailable, code: "TENDER_ACL_UNAVAILABLE"},
 		{name: "a Tender that does not exist", noTender: true, status: http.StatusNotFound, code: "TENDER_NOT_FOUND"},
 	}

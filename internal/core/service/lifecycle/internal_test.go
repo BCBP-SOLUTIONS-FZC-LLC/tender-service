@@ -303,11 +303,11 @@ func TestNotificationContextFailsWhenTheGrantCheckOrTheStoreFails(t *testing.T) 
 		r := newContextRig(t)
 		tender := r.tender(true)
 		r.store.EXPECT().Get(gomock.Any(), r.id.TenantID, tender.ID).Return(tender, nil)
-		r.grants.EXPECT().Check(gomock.Any(), r.id.TenantID, tender.ID, user, false).Return(access.Grant{}, errcode.New(errcode.TenderAclUnavailable, ""))
+		r.grants.EXPECT().Check(gomock.Any(), r.id.TenantID, tender.ID, user, false).Return(access.Grant{}, errcode.New(errcode.TenderACLUnavailable, ""))
 
 		_, err := r.svc.NotificationContext(context.Background(), r.id, tender.ID, &user)
 
-		assert.Equal(t, errcode.TenderAclUnavailable, codeOf(t, err))
+		assert.Equal(t, errcode.TenderACLUnavailable, codeOf(t, err))
 	})
 	t.Run("the Tender cannot be read", func(t *testing.T) {
 		r := newContextRig(t)

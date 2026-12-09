@@ -498,7 +498,7 @@ func TestListTenderRoute_ARoundAfterTheFirstFails_AbortsThePage(t *testing.T) {
 				func(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
 					checks++
 					if checks == tc.failRound {
-						return nil, errcode.New(errcode.TenderAclUnavailable, "")
+						return nil, errcode.New(errcode.TenderACLUnavailable, "")
 					}
 					return make([]access.Grant, len(pairs)), nil
 				}).Times(wantChecks)

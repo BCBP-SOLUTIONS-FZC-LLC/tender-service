@@ -1128,7 +1128,7 @@ func TestDiscardClarificationRoute_RestrictedTender_RefusesAndKeepsTheItem(t *te
 	}{
 		{name: "a grant below edit", grant: access.Grant{Level: access.LevelView}, status: http.StatusForbidden, code: "GRANT_LEVEL_INSUFFICIENT"},
 		{name: "no grant", status: http.StatusNotFound, code: "TENDER_NOT_FOUND"},
-		{name: "the access lookup is unavailable", grantErr: errcode.Wrap(errcode.TenderAclUnavailable, "", errors.New("peer down")),
+		{name: "the access lookup is unavailable", grantErr: errcode.Wrap(errcode.TenderACLUnavailable, "", errors.New("peer down")),
 			status: http.StatusServiceUnavailable, code: "TENDER_ACL_UNAVAILABLE"},
 	}
 	for _, tc := range cases {
@@ -1596,7 +1596,7 @@ func TestIssueClarificationRoute_RestrictedTender_RefusesBeforeAnyWrite(t *testi
 	}{
 		{name: "a grant below edit", grant: access.Grant{Level: access.LevelView}, status: http.StatusForbidden, code: "GRANT_LEVEL_INSUFFICIENT"},
 		{name: "no grant", status: http.StatusNotFound, code: "TENDER_NOT_FOUND"},
-		{name: "the grant check is unavailable", grantErr: errcode.Wrap(errcode.TenderAclUnavailable, "", errors.New("peer down")),
+		{name: "the grant check is unavailable", grantErr: errcode.Wrap(errcode.TenderACLUnavailable, "", errors.New("peer down")),
 			status: http.StatusServiceUnavailable, code: "TENDER_ACL_UNAVAILABLE"},
 		{name: "an edit grant while the department catalogue fails at the role check", nonAdmin: true, grant: access.Grant{Level: access.LevelEdit},
 			deptsErr: errcode.New(errcode.DepartmentsUnavailable, ""), status: http.StatusServiceUnavailable, code: "DEPARTMENTS_UNAVAILABLE"},
@@ -2631,7 +2631,7 @@ func TestGetClarificationRoute_ItemOfAnotherTenant_Returns404(t *testing.T) {
 }
 
 func TestGetClarificationRoute_RestrictedTender_AnswersByTheGrant(t *testing.T) {
-	down := errcode.Wrap(errcode.TenderAclUnavailable, "", errors.New("peer down"))
+	down := errcode.Wrap(errcode.TenderACLUnavailable, "", errors.New("peer down"))
 	cases := []struct {
 		name     string
 		grant    access.Grant
@@ -3400,7 +3400,7 @@ func TestFollowUpClarificationRoute_AccessLookupUnavailable_Returns503(t *testin
 		deptsErr error
 		code     string
 	}{
-		{name: "the grant check is unavailable", grantErr: errcode.Wrap(errcode.TenderAclUnavailable, "", down), code: "TENDER_ACL_UNAVAILABLE"},
+		{name: "the grant check is unavailable", grantErr: errcode.Wrap(errcode.TenderACLUnavailable, "", down), code: "TENDER_ACL_UNAVAILABLE"},
 		{name: "an edit grant while the department catalogue fails at the role check", nonAdmin: true, grant: access.Grant{Level: access.LevelEdit},
 			deptsErr: errcode.Wrap(errcode.DepartmentsUnavailable, "", down), code: "DEPARTMENTS_UNAVAILABLE"},
 	}

@@ -921,7 +921,7 @@ func TestSectionDetailRouteOnARestrictedTender(t *testing.T) {
 	}{
 		{"a caller with no grant", access.Grant{}, nil, http.StatusNotFound, "TENDER_NOT_FOUND"},
 		{"a caller with a view grant", access.Grant{Level: access.LevelView}, nil, http.StatusOK, ""},
-		{"the access peer unavailable", access.Grant{}, errcode.New(errcode.TenderAclUnavailable, ""), http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE"},
+		{"the access peer unavailable", access.Grant{}, errcode.New(errcode.TenderACLUnavailable, ""), http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1148,7 +1148,7 @@ func TestVersionRoute_RestrictedTender_AnswersByTheCallersGrant(t *testing.T) {
 	}{
 		{"a caller with no grant", access.Grant{}, nil, http.StatusNotFound, "TENDER_NOT_FOUND"},
 		{"a caller with a view grant", access.Grant{Level: access.LevelView}, nil, http.StatusOK, ""},
-		{"the access peer unavailable", access.Grant{}, errcode.New(errcode.TenderAclUnavailable, ""), http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE"},
+		{"the access peer unavailable", access.Grant{}, errcode.New(errcode.TenderACLUnavailable, ""), http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

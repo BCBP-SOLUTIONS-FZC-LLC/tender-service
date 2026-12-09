@@ -994,7 +994,7 @@ func TestVersionListRoute_Refusals_AnswerTheStatusAndCode(t *testing.T) {
 		}},
 		{"a restricted Tender while the ACL peer is unavailable", http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE", func(t *testing.T, e *authHTTP, scope uuid.UUID) *apiResponse {
 			api := e.authoringRestrictedAPI(t, func() (access.Grant, error) {
-				return access.Grant{}, errcode.New(errcode.TenderAclUnavailable, "")
+				return access.Grant{}, errcode.New(errcode.TenderACLUnavailable, "")
 			})
 			return api.do(e.id, http.MethodGet, e.authoringVersionsPath(scope), nil)
 		}},
@@ -1811,7 +1811,7 @@ func TestAcceptClarificationRoute_RestrictedTender_RefusesBeforeAnyWrite(t *test
 	}{
 		{name: "a grant below edit", grant: access.Grant{Level: access.LevelView}, status: http.StatusForbidden, code: "GRANT_LEVEL_INSUFFICIENT"},
 		{name: "no grant", status: http.StatusNotFound, code: "TENDER_NOT_FOUND"},
-		{name: "the grant check is unavailable", grantErr: errcode.Wrap(errcode.TenderAclUnavailable, "", errors.New("peer down")),
+		{name: "the grant check is unavailable", grantErr: errcode.Wrap(errcode.TenderACLUnavailable, "", errors.New("peer down")),
 			status: http.StatusServiceUnavailable, code: "TENDER_ACL_UNAVAILABLE"},
 		{name: "an edit grant while the department catalogue fails at the role check", nonAdmin: true, grant: access.Grant{Level: access.LevelEdit},
 			deptsErr: errcode.New(errcode.DepartmentsUnavailable, ""), status: http.StatusServiceUnavailable, code: "DEPARTMENTS_UNAVAILABLE"},
@@ -2266,7 +2266,7 @@ func TestSectionListRoute_Refusals_AnswerTheStatusAndCode(t *testing.T) {
 		}},
 		{"a restricted Tender while the ACL peer is unavailable", http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE", func(t *testing.T, e *authHTTP) *apiResponse {
 			api := e.authoringRestrictedAPI(t, func() (access.Grant, error) {
-				return access.Grant{}, errcode.New(errcode.TenderAclUnavailable, "")
+				return access.Grant{}, errcode.New(errcode.TenderACLUnavailable, "")
 			})
 			return api.do(e.id, http.MethodGet, e.authoringSectionsPath(e.deliverable), nil)
 		}},
@@ -2310,7 +2310,7 @@ func TestDeliverableListRoute_Refusals_AnswerTheStatusAndCode(t *testing.T) {
 		}},
 		{"a restricted Tender while the ACL peer is unavailable", http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE", func(t *testing.T, e *authHTTP) *apiResponse {
 			api := e.authoringRestrictedAPI(t, func() (access.Grant, error) {
-				return access.Grant{}, errcode.New(errcode.TenderAclUnavailable, "")
+				return access.Grant{}, errcode.New(errcode.TenderACLUnavailable, "")
 			})
 			return api.do(e.id, http.MethodGet, e.path("deliverables"), nil)
 		}},

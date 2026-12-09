@@ -578,7 +578,7 @@ func TestRevokeRoute_KeyUsedEarlierForAnotherUserOrTender_Returns422(t *testing.
 func TestRevokeRoute_RetryAfterTheAnswerWasLostAndTheLeaseLapsed_Returns204(t *testing.T) {
 	e := newLifecycleRevokeEnv(t, lifecycleRevokeSetup{})
 	key := uuid.NewString()
-	e.acl.lostAnswer = errcode.New(errcode.TenderAclUnavailable, "")
+	e.acl.lostAnswer = errcode.New(errcode.TenderACLUnavailable, "")
 	e.revoke(e.admin, e.tender, e.user, key).refused(t, http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE")
 	require.Zero(t, e.acl.held(), "the peer took the revoke before its answer was lost")
 	makeStale(t, e.tenant, key)

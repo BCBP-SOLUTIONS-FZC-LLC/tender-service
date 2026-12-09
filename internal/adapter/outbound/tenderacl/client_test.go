@@ -126,7 +126,7 @@ func TestAnswerMapping(t *testing.T) {
 		status int
 		want   errcode.Code
 	}{
-		{name: "unavailable (§16.3)", status: http.StatusServiceUnavailable, want: errcode.TenderAclUnavailable},
+		{name: "unavailable (§16.3)", status: http.StatusServiceUnavailable, want: errcode.TenderACLUnavailable},
 		{name: "400 on the batch check", status: http.StatusBadRequest, want: errcode.InternalError},
 	}
 	for _, tt := range tests {

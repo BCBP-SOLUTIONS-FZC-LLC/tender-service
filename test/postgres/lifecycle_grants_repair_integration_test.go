@@ -123,7 +123,7 @@ func newGrantRepairEnvFaulty(t *testing.T, restricted bool, crypto port.Encrypte
 	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = $2 WHERE id = $1`, tender, restricted)
 	require.NoError(t, err)
 	user := uuid.New()
-	unavailable := errcode.New(errcode.TenderAclUnavailable, "")
+	unavailable := errcode.New(errcode.TenderACLUnavailable, "")
 	e := &grantRepairEnv{tenant: tenant, tender: tender, user: user, ctx: asTenant(tenant), crypto: crypto,
 		acl: &crashingACL{fakeACL: &fakeACL{grants: map[uuid.UUID]lifecycle.AccessGrant{}}, grantErr: unavailable, revokeErr: unavailable},
 		id:  identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}}
@@ -196,7 +196,7 @@ func TestStaleGrantIsReleasedWhenTheGrantWasNeverTaken(t *testing.T) {
 	e := newGrantRepairEnv(t, true)
 	key := &write.Key{Value: "never-taken", Fingerprint: "n"}
 	// The first call failed before the peer took the grant: the row is pending and the list holds nothing.
-	e.acl.beforeErr = errcode.New(errcode.TenderAclUnavailable, "")
+	e.acl.beforeErr = errcode.New(errcode.TenderACLUnavailable, "")
 	_, _, err := e.request.Grant(e.ctx, e.id, key, e.tender, lifecycle.AccessGrant{UserID: e.user, Level: access.LevelEdit})
 	require.Error(t, err)
 	require.Empty(t, e.acl.grants)
@@ -247,7 +247,7 @@ func TestStaleRevokeIsFinishedWhenTheGrantIsGone(t *testing.T) {
 func TestStaleRevokeIsReleasedWhenTheGrantIsStillHeld(t *testing.T) {
 	e := newGrantRepairEnv(t, true)
 	e.held(access.LevelEdit)
-	e.acl.beforeErr = errcode.New(errcode.TenderAclUnavailable, "")
+	e.acl.beforeErr = errcode.New(errcode.TenderACLUnavailable, "")
 	key := &write.Key{Value: "never-revoked", Fingerprint: "n"}
 	_, err := e.request.Revoke(e.ctx, e.id, key, e.tender, e.user)
 	require.Error(t, err)
@@ -317,7 +317,7 @@ func TestStaleRetainedGrantIsFinishedWhenTheGrantIsHeld(t *testing.T) {
 
 func TestStaleRetainedGrantThatIsAbsentIsReleasedAndItsHolderToldToAsk(t *testing.T) {
 	e := newGrantRepairEnv(t, false)
-	e.acl.beforeErr = errcode.New(errcode.TenderAclUnavailable, "")
+	e.acl.beforeErr = errcode.New(errcode.TenderACLUnavailable, "")
 	key := e.restrictWithCrash(t)
 	require.Empty(t, e.acl.grants)
 	require.Zero(t, e.outbox(t, "TenderGrantRequired"))

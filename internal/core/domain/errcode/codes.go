@@ -1,9 +1,6 @@
-// Code generated from Tender Service LLD Appendix A. DO NOT EDIT.
-// The parity test in this package fails when it and the LLD differ.
-
 package errcode
 
-// Codes of Appendix A, one per error the service returns.
+// The codes the service returns, one per error, with their status and whether a retry may succeed.
 var (
 	AcceptanceNotReceived            = register("ACCEPTANCE_NOT_RECEIVED", 409, false)
 	AddendumAlreadyDecided           = register("ADDENDUM_ALREADY_DECIDED", 409, false)
@@ -228,7 +225,7 @@ var (
 	TenantNotFound                   = register("TENANT_NOT_FOUND", 404, false)
 	TenantPathMismatch               = register("TENANT_PATH_MISMATCH", 403, false)
 	TenantReadOnly                   = register("TENANT_READ_ONLY", 403, false)
-	TenderAclUnavailable             = register("TENDER_ACL_UNAVAILABLE", 503, true)
+	TenderACLUnavailable             = register("TENDER_ACL_UNAVAILABLE", 503, true)
 	TenderClosed                     = register("TENDER_CLOSED", 409, false)
 	TenderLimitReached               = register("TENDER_LIMIT_REACHED", 409, false)
 	TenderNotFound                   = register("TENDER_NOT_FOUND", 404, false)

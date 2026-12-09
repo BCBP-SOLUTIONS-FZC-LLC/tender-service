@@ -129,7 +129,7 @@ func TestDeliverableRoute_ServedByTheReads_AnswersTheOutcomeOfTheRow(t *testing.
 		{
 			name: "an unavailable Tender ACL peer answers TENDER_ACL_UNAVAILABLE",
 			wire: func(tenders *lifecyclemocks.MockTenderAccess, _ *authoringmocks.MockReadStore, _, tender, _ uuid.UUID) {
-				tenders.EXPECT().Load(gomock.Any(), gomock.Any(), tender, access.LevelView, false).Return(lifecycle.Tender{}, errcode.New(errcode.TenderAclUnavailable, ""))
+				tenders.EXPECT().Load(gomock.Any(), gomock.Any(), tender, access.LevelView, false).Return(lifecycle.Tender{}, errcode.New(errcode.TenderACLUnavailable, ""))
 			},
 			wantStatus: http.StatusServiceUnavailable, wantCode: "TENDER_ACL_UNAVAILABLE",
 		},

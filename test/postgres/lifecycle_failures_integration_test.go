@@ -775,7 +775,7 @@ func TestTerminalFailureDismissRoute_RestrictedTender_AnswersByTheCallersViewGra
 	}{
 		{name: "no grant", grant: access.Grant{Level: access.LevelNone}, status: http.StatusNotFound, code: "TERMINAL_FAILURE_NOT_FOUND"},
 		{name: "a view grant that has expired", grant: access.Grant{Level: access.LevelView, ExpiresAt: &past}, status: http.StatusNotFound, code: "TERMINAL_FAILURE_NOT_FOUND"},
-		{name: "a grant check that fails", aclErr: errcode.New(errcode.TenderAclUnavailable, ""), status: http.StatusServiceUnavailable, code: "TENDER_ACL_UNAVAILABLE"},
+		{name: "a grant check that fails", aclErr: errcode.New(errcode.TenderACLUnavailable, ""), status: http.StatusServiceUnavailable, code: "TENDER_ACL_UNAVAILABLE"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1039,7 +1039,7 @@ func TestRejectionRoute_RestrictedTenderGrantBelowApprove_Answers403(t *testing.
 func TestRejectionRoute_RestrictedTenderACLServiceDown_Answers503(t *testing.T) {
 	e := newSealingRejectEnv(t, sealingRejectOpts{})
 	e.restrict(t)
-	e.grants.err = errcode.New(errcode.TenderAclUnavailable, "")
+	e.grants.err = errcode.New(errcode.TenderACLUnavailable, "")
 	key := uuid.NewString()
 	e.reject(key).refused(t, http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE")
 	requireSealingRejectUntouched(t, e, "received", key)

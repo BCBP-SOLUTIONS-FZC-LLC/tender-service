@@ -191,7 +191,7 @@ func TestNotificationContextRefusals(t *testing.T) {
 		store, _, grants, h := internalAPIWithGrants(t)
 		restricted := contextTender(tenant, true)
 		store.EXPECT().Get(gomock.Any(), tenant, restricted.ID).Return(restricted, nil)
-		grants.EXPECT().Check(gomock.Any(), tenant, restricted.ID, user, false).Return(access.Grant{}, errcode.New(errcode.TenderAclUnavailable, ""))
+		grants.EXPECT().Check(gomock.Any(), tenant, restricted.ID, user, false).Return(access.Grant{}, errcode.New(errcode.TenderACLUnavailable, ""))
 		w := callContext(h, tenant, restricted.ID, "?user_id="+user.String(), router, "notification-system")
 		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 		assert.Contains(t, w.Body.String(), "TENDER_ACL_UNAVAILABLE")

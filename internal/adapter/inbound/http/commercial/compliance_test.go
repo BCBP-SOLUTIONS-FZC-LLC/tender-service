@@ -394,7 +394,7 @@ func TestComplianceUpdateDependencyFailures(t *testing.T) {
 			r.loads(lifecycle.StateActive, errcode.New(errcode.TenderNotFound, ""))
 		}, 404, "TENDER_NOT_FOUND"},
 		{"the Tender access load is down", func(r *updateRig) {
-			r.loads(lifecycle.StateActive, errcode.New(errcode.TenderAclUnavailable, ""))
+			r.loads(lifecycle.StateActive, errcode.New(errcode.TenderACLUnavailable, ""))
 		}, 503, "TENDER_ACL_UNAVAILABLE"},
 		{"the key service cannot decrypt the stored text", func(r *updateRig) {
 			r.loads(lifecycle.StateActive, nil)

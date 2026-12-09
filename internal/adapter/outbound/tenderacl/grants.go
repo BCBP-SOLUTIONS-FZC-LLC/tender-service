@@ -100,7 +100,7 @@ func (c *Client) mapGrantError(err error) error {
 	}
 	var se *peer.StatusError
 	if !errors.As(err, &se) {
-		return errcode.Wrap(errcode.TenderAclUnavailable, "", err)
+		return errcode.Wrap(errcode.TenderACLUnavailable, "", err)
 	}
 	switch se.Code {
 	case "DUPLICATE_GRANT":
@@ -115,7 +115,7 @@ func (c *Client) mapGrantError(err error) error {
 		return errcode.Wrap(errcode.RoleInsufficient, "", err)
 	}
 	if se.Status >= http.StatusInternalServerError {
-		return errcode.Wrap(errcode.TenderAclUnavailable, "", err)
+		return errcode.Wrap(errcode.TenderACLUnavailable, "", err)
 	}
 	return c.peer.Unmapped(se)
 }

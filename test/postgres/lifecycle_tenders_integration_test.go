@@ -297,7 +297,7 @@ func TestTenderCreateRoute_TenderAccessServiceDown_Returns503AndWritesNothing(t 
 	first := e.api.keyed(e.admin, http.MethodPost, "/api/v1/tenders", map[string]any{"title": "Bridge works"}).ok(t, http.StatusCreated).JSON(t)["id"].(string)
 	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, first)
 	require.NoError(t, err)
-	e.grantErr = errcode.New(errcode.TenderAclUnavailable, "")
+	e.grantErr = errcode.New(errcode.TenderACLUnavailable, "")
 	before := lifecycleCreateCount(t, e.admin.TenantID)
 
 	r := e.api.keyed(e.admin, http.MethodPost, "/api/v1/tenders", map[string]any{"title": "Reissue", "reissues_tender_id": first})
@@ -362,7 +362,7 @@ func TestTenderCreateRoute_ReplayAfterTheTenderIsRestricted_AnswersAsARead(t *te
 		errCode string
 	}{
 		{name: "the caller holds no grant", status: http.StatusNotFound, errCode: "TENDER_NOT_FOUND"},
-		{name: "the Tender access service is down", grant: errcode.New(errcode.TenderAclUnavailable, ""), status: http.StatusServiceUnavailable, errCode: "TENDER_ACL_UNAVAILABLE"},
+		{name: "the Tender access service is down", grant: errcode.New(errcode.TenderACLUnavailable, ""), status: http.StatusServiceUnavailable, errCode: "TENDER_ACL_UNAVAILABLE"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

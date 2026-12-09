@@ -568,7 +568,7 @@ func TestWaitingOnMeReturnsEveryStoreAndPeerFailure(t *testing.T) {
 			_, err := e.svc.CountWaitingOnMe(e.ctx, board)
 			return err
 		}}
-	}, nil, map[string]errcode.Code{"grants.BatchCheck": errcode.TenderAclUnavailable})
+	}, nil, map[string]errcode.Code{"grants.BatchCheck": errcode.TenderACLUnavailable})
 }
 
 // sealingFilledSlots counts the slots of the decision that someone has filled.

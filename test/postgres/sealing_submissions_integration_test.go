@@ -1190,7 +1190,7 @@ func TestCorrectionOnATenderTheGrantRefuses(t *testing.T) {
 	}{
 		{"a grant below edit level", access.Grant{Level: access.LevelView}, nil, "GRANT_LEVEL_INSUFFICIENT", 403},
 		{"no grant", access.Grant{}, nil, "TENDER_NOT_FOUND", 404},
-		{"a grant list that is unavailable", access.Grant{}, errcode.New(errcode.TenderAclUnavailable, ""), "TENDER_ACL_UNAVAILABLE", 503},
+		{"a grant list that is unavailable", access.Grant{}, errcode.New(errcode.TenderACLUnavailable, ""), "TENDER_ACL_UNAVAILABLE", 503},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1692,7 +1692,7 @@ func TestSubmissionReadRefusedByTheTenderAccessCheck(t *testing.T) {
 			return identity.Identity{TenantID: e.id.TenantID, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{uuid.New(): identity.LevelApprover}}
 		}, "TENDER_NOT_FOUND", 404},
 		{"a grant list that is unavailable", func(t *testing.T, e *subEnv) identity.Identity {
-			sealingRestricted(t, e, func() (access.Grant, error) { return access.Grant{}, errcode.New(errcode.TenderAclUnavailable, "") })
+			sealingRestricted(t, e, func() (access.Grant, error) { return access.Grant{}, errcode.New(errcode.TenderACLUnavailable, "") })
 			return e.id
 		}, "TENDER_ACL_UNAVAILABLE", 503},
 	}

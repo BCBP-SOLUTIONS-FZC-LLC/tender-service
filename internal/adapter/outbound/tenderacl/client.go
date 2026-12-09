@@ -98,7 +98,7 @@ func (c *Client) mapError(err error) error {
 	var se *peer.StatusError
 	switch {
 	case !errors.As(err, &se):
-		return errcode.Wrap(errcode.TenderAclUnavailable, "", err)
+		return errcode.Wrap(errcode.TenderACLUnavailable, "", err)
 	case se.Status == http.StatusBadRequest:
 		return errcode.Wrap(errcode.InternalError, "", err)
 	}

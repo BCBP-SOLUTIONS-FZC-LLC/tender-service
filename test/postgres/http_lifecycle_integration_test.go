@@ -165,7 +165,7 @@ func newLCHTTP(t *testing.T) *lcHTTP {
 	grants.EXPECT().Check(gomock.Any(), tenant, gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, _, _, user uuid.UUID, _ bool) (access.Grant, error) {
 			if acl.unavailable[user] {
-				return access.Grant{}, errcode.New(errcode.TenderAclUnavailable, "")
+				return access.Grant{}, errcode.New(errcode.TenderACLUnavailable, "")
 			}
 			return level(user), nil
 		}).AnyTimes()

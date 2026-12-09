@@ -230,7 +230,7 @@ func (s *Grants) revoke(ctx context.Context, id identity.Identity, tenderID, use
 			return err
 		}
 	}
-	return errcode.New(errcode.TenderAclUnavailable, "the grant kept changing")
+	return errcode.New(errcode.TenderACLUnavailable, "the grant kept changing")
 }
 
 func notFoundGrant(err error) bool {

@@ -324,7 +324,7 @@ func TestAbandonRoute_TenderAccessReadFails_AnswersTheErrorBeforeAnyWrite(t *tes
 		status int
 		code   string
 	}{
-		{"the access lookup is down", errcode.New(errcode.TenderAclUnavailable, ""), http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE"},
+		{"the access lookup is down", errcode.New(errcode.TenderACLUnavailable, ""), http.StatusServiceUnavailable, "TENDER_ACL_UNAVAILABLE"},
 		{"the access read fails for another reason", errors.New("grants store failed"), http.StatusInternalServerError, "INTERNAL_ERROR"},
 	}
 	for _, tc := range cases {

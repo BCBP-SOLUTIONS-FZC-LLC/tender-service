@@ -1137,7 +1137,7 @@ func TestDocumentRoutesUploadURLsRefusals(t *testing.T) {
 		{name: "access check peer is down on a restricted Tender", wire: func(t *testing.T, e *docsHTTP) (portlc.TenderAccess, portdoc.Store, port.ObjectStore) {
 			return restricted(t, e, func(g *mocks.MockGrants) {
 				g.EXPECT().Check(gomock.Any(), e.id.TenantID, e.tender, e.id.UserID, false).
-					Return(access.Grant{}, errcode.New(errcode.TenderAclUnavailable, "")).Times(1)
+					Return(access.Grant{}, errcode.New(errcode.TenderACLUnavailable, "")).Times(1)
 			}), nil, e.objects
 		}, status: http.StatusServiceUnavailable, code: "TENDER_ACL_UNAVAILABLE"},
 		{name: "object store cannot presign", wire: func(_ *testing.T, e *docsHTTP) (portlc.TenderAccess, portdoc.Store, port.ObjectStore) {

@@ -80,7 +80,7 @@ func TestSystemGrants(t *testing.T) {
 	_, _, err = down.SystemGrants(context.Background(), tenant, tender, 500, 0)
 	e, ok := errcode.As(err)
 	require.True(t, ok)
-	assert.Equal(t, errcode.TenderAclUnavailable, e.Code)
+	assert.Equal(t, errcode.TenderACLUnavailable, e.Code)
 }
 
 // Only a code that §16.3 does not map is counted; the mapped answers, whichever way they map, are not.
@@ -130,7 +130,7 @@ func TestGrantAnswers(t *testing.T) {
 		{status: 422, code: "GRANTEE_NOT_ACTIVE_MEMBER", wantEC: errcode.GranteeNotActiveMember},
 		{status: 422, code: "INVALID_EXPIRY", wantEC: errcode.GrantInvalid},
 		{status: 403, code: "INSUFFICIENT_ROLE", wantEC: errcode.RoleInsufficient},
-		{status: 503, code: "CORE_UNAVAILABLE", wantEC: errcode.TenderAclUnavailable},
+		{status: 503, code: "CORE_UNAVAILABLE", wantEC: errcode.TenderACLUnavailable},
 		{status: 400, code: "BAD", wantEC: errcode.InternalError},
 	}
 	for _, tt := range tests {

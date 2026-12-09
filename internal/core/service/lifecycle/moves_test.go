@@ -617,7 +617,7 @@ func TestResume_GrantCheckFails_ReturnsTheErrorBeforeAnythingIsWritten(t *testin
 		err  error
 		code errcode.Code
 	}{
-		{name: "the grant service is down", err: errcode.New(errcode.TenderAclUnavailable, ""), code: errcode.TenderAclUnavailable},
+		{name: "the grant service is down", err: errcode.New(errcode.TenderACLUnavailable, ""), code: errcode.TenderACLUnavailable},
 		{name: "the grant check fails unexpectedly", err: assert.AnError},
 	}
 	for _, tc := range cases {

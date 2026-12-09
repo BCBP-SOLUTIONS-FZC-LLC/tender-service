@@ -259,9 +259,9 @@ func TestDashboardGrantCheckFailureFailsTheRead(t *testing.T) {
 	tid := uuid.New()
 	f.store.EXPECT().TendersByIDs(gomock.Any(), gomock.Any(), gomock.Any()).Return([]lifecycle.Tender{{ID: tid, Restricted: true}}, nil)
 	f.engine.EXPECT().MyOpenSteps(gomock.Any(), gomock.Any()).Return(nil, true, nil)
-	f.grants.EXPECT().BatchCheck(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, errcode.New(errcode.TenderAclUnavailable, ""))
+	f.grants.EXPECT().BatchCheck(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, errcode.New(errcode.TenderACLUnavailable, ""))
 	_, err := f.svc.Read(context.Background(), f.id, []uuid.UUID{tid})
-	assert.Equal(t, errcode.TenderAclUnavailable, codeOf(t, err))
+	assert.Equal(t, errcode.TenderACLUnavailable, codeOf(t, err))
 }
 
 // dashRig is a Tender Admin's dashboard over an empty cache and a store the test scripts.

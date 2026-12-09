@@ -325,7 +325,7 @@ func (s *Decisions) WaitingOnMe(ctx context.Context, id identity.Identity, after
 		batch := pairs[start:min(start+grantBatch, len(pairs))]
 		grants, err := s.d.Grants.BatchCheck(ctx, id.TenantID, batch)
 		if err != nil {
-			return nil, nil, errcode.Wrap(errcode.TenderAclUnavailable, "", err)
+			return nil, nil, errcode.Wrap(errcode.TenderACLUnavailable, "", err)
 		}
 		for i, g := range grants {
 			if g.Allows(access.LevelApprove, s.now()) {

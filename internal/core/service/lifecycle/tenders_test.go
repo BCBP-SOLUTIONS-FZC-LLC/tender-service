@@ -245,8 +245,8 @@ func TestStanding(t *testing.T) {
 			f.grants.EXPECT().Check(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return(access.Grant{Level: access.LevelEdit, ExpiresAt: &future}, nil)
 		}, need: access.LevelEdit},
 		{name: "a failed grant read fails closed", id: member, tender: lifecycle.Tender{Restricted: true}, setup: func(f *fixture) {
-			f.grants.EXPECT().Check(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return(access.Grant{}, errcode.New(errcode.TenderAclUnavailable, ""))
-		}, need: access.LevelEdit, want: &errcode.TenderAclUnavailable},
+			f.grants.EXPECT().Check(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true).Return(access.Grant{}, errcode.New(errcode.TenderACLUnavailable, ""))
+		}, need: access.LevelEdit, want: &errcode.TenderACLUnavailable},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
