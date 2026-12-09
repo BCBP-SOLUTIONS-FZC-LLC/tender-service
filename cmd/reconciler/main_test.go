@@ -82,6 +82,16 @@ func TestJobRunResult(t *testing.T) {
 	assert.Equal(t, exitFailed, run([]string{"--job", "deadline"}, env(), &bytes.Buffer{}))
 }
 
+// A job returns the items it finished, so the items it reported under another result are added beside them.
+func TestRunItemsAddsTheReportedResultsToDone(t *testing.T) {
+	ctx, results := port.WithItemResults(context.Background())
+	port.ItemResult(ctx, port.ItemSkipped)
+	port.ItemResult(ctx, port.ItemRetry)
+	port.ItemResult(ctx, port.ItemRetry)
+
+	assert.Equal(t, map[string]int{"done": 4, "skipped": 1, "retry": 2, "terminal": 0}, runItems(4, results))
+}
+
 // pushes counts the requests a Pushgateway stand-in receives.
 type pushes struct {
 	mu sync.Mutex

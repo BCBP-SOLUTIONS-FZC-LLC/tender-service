@@ -116,6 +116,7 @@ func (l *Loop) once(ctx context.Context) {
 	pctx = port.WithTick(pctx, l.tick)
 	var more atomic.Bool
 	pctx = port.WithBacklog(pctx, func() { more.Store(true) })
+	pctx, results := port.WithItemResults(pctx)
 	start := time.Now()
 	n, err := l.pass(pctx)
 	now := time.Now()
@@ -125,8 +126,11 @@ func (l *Loop) once(ctx context.Context) {
 	if err != nil {
 		outcome = port.JobError
 	}
+	// A pass returns the items it claimed, so those it reported under another result are not done.
+	items := results.Counts()
+	items["done"] = max(n-results.Total(), 0)
 	l.metrics.JobRun(l.name, port.JobRun{
-		Outcome: outcome, Items: map[string]int{"done": n}, Duration: now.Sub(start),
+		Outcome: outcome, Items: items, Duration: now.Sub(start),
 		Succeeded: err == nil && !budgetEnded, At: now, Backlog: backlog,
 	})
 	if err != nil && ctx.Err() == nil {

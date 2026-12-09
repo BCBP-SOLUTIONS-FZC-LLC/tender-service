@@ -76,6 +76,36 @@ func TestSecurityApprovalAndQuietRunSeries(t *testing.T) {
 	assert.Equal(t, 1, testutil.CollectAndCount(m.approvalStages))
 }
 
+func TestRateLimitedAndProfileResolutionSeries(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m, err := New(reg, LabelWorkload)
+	require.NoError(t, err)
+	m.RateLimited("generation", "user")
+	m.RateLimited("generation", "user")
+	m.RateLimited("render", "tenant")
+	m.ProfileResolution("cache", time.Millisecond)
+	m.ProfileResolution("origin", 2*time.Second)
+
+	assert.InDelta(t, 2, testutil.ToFloat64(m.rateLimited.WithLabelValues("generation", "user")), 0)
+	assert.InDelta(t, 1, testutil.ToFloat64(m.rateLimited.WithLabelValues("render", "tenant")), 0)
+	families, err := reg.Gather()
+	require.NoError(t, err)
+	samples := map[string]uint64{}
+	for _, f := range families {
+		if f.GetName() != "tender_management_tender_service_profile_resolution_seconds" {
+			continue
+		}
+		for _, metric := range f.GetMetric() {
+			for _, l := range metric.GetLabel() {
+				if l.GetName() == "source" {
+					samples[l.GetValue()] = metric.GetHistogram().GetSampleCount()
+				}
+			}
+		}
+	}
+	assert.Equal(t, map[string]uint64{"cache": 1, "origin": 1}, samples, "one sample per source")
+}
+
 func TestCronJobMetricsHaveNoLoopSeries(t *testing.T) {
 	m, err := New(prometheus.NewRegistry(), LabelCronJob)
 	require.NoError(t, err)

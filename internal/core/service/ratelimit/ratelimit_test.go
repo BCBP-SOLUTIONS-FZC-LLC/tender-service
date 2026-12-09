@@ -81,6 +81,25 @@ func TestAllowCountsAFailedCountAsAnError(t *testing.T) {
 	assert.NoError(t, l.Allow(context.Background(), uuid.New(), uuid.New(), "generation", Limit{PerUser: 1, PerTenant: 1}))
 }
 
+// A refusal counts once, under the scope whose window was full: the user's is read first.
+func TestAllowCountsARefusalByScope(t *testing.T) {
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().CacheRequest(port.CacheRateLimit, gomock.Any()).AnyTimes()
+	gomock.InOrder(
+		m.EXPECT().RateLimited("generation", "user").Times(1),
+		m.EXPECT().RateLimited("generation", "tenant").Times(1),
+	)
+	l := New(&counter{n: map[string]int64{}}).WithMetrics(m)
+	l.now = func() time.Time { return time.Date(2026, 12, 4, 10, 30, 45, 0, time.UTC) }
+	tenant, user := uuid.New(), uuid.New()
+	ctx := context.Background()
+
+	require.NoError(t, l.Allow(ctx, tenant, user, "generation", Limit{PerUser: 1, PerTenant: 2}))
+	require.Error(t, l.Allow(ctx, tenant, user, "generation", Limit{PerUser: 1, PerTenant: 2}), "the user's window is full")
+	require.NoError(t, l.Allow(ctx, tenant, uuid.New(), "generation", Limit{PerUser: 1, PerTenant: 2}))
+	require.Error(t, l.Allow(ctx, tenant, uuid.New(), "generation", Limit{PerUser: 1, PerTenant: 2}), "the tenant's window is full")
+}
+
 func TestAllowAdmitsOnCacheFailure(t *testing.T) {
 	l := New(&counter{n: map[string]int64{}, err: errors.New("down")})
 	assert.NoError(t, l.Allow(context.Background(), uuid.New(), uuid.New(), "generation", Limit{PerUser: 1, PerTenant: 1}), "§14.5 rule 4")

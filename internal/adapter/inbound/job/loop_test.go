@@ -65,11 +65,38 @@ func TestLoopRecordsEachPass(t *testing.T) {
 	require.Len(t, m.seen, 3)
 	assert.Equal(t, port.JobSuccess, m.seen[0].Outcome)
 	assert.True(t, m.seen[0].Succeeded)
-	assert.Equal(t, map[string]int{"done": 2}, m.seen[0].Items)
+	assert.Equal(t, map[string]int{"done": 2, "skipped": 0, "retry": 0, "terminal": 0}, m.seen[0].Items)
 	assert.Equal(t, port.JobError, m.seen[1].Outcome)
 	assert.False(t, m.seen[1].Succeeded)
 	assert.True(t, m.seen[2].Backlog, "a pass that ran out of budget leaves a backlog")
 	assert.False(t, m.seen[2].Succeeded)
+}
+
+// A pass returns the items it claimed, so the items it reported as skipped, retry or terminal leave the done count.
+func TestLoopSplitsItsClaimedItemsByResult(t *testing.T) {
+	log := mocks.NewMockLogger(gomock.NewController(t))
+	log.EXPECT().Debug(gomock.Any(), gomock.Any()).AnyTimes()
+	m := &runs{}
+	l := NewLoop("stage_retry", func(ctx context.Context) (int, error) {
+		port.ItemResult(ctx, port.ItemSkipped)
+		port.ItemResult(ctx, port.ItemRetry)
+		port.ItemResult(ctx, port.ItemTerminal)
+		port.ItemResult(ctx, port.ItemTerminal)
+		return 6, nil
+	}, time.Hour, time.Hour, log).WithMetrics(m)
+	l.once(context.Background())
+	l.pass = func(ctx context.Context) (int, error) {
+		port.ItemResult(ctx, port.ItemRetry)
+		return 1, nil
+	}
+	l.once(context.Background())
+	l.pass = func(context.Context) (int, error) { return 3, nil }
+	l.once(context.Background())
+
+	require.Len(t, m.seen, 3)
+	assert.Equal(t, map[string]int{"done": 2, "skipped": 1, "retry": 1, "terminal": 2}, m.seen[0].Items)
+	assert.Equal(t, map[string]int{"done": 0, "skipped": 0, "retry": 1, "terminal": 0}, m.seen[1].Items, "the counts belong to one pass")
+	assert.Equal(t, map[string]int{"done": 3, "skipped": 0, "retry": 0, "terminal": 0}, m.seen[2].Items)
 }
 
 func TestLoopReportsABacklogWhenAPassStopsAtItsBatch(t *testing.T) {

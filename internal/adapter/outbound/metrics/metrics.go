@@ -30,8 +30,8 @@ const (
 type Metrics struct {
 	engineCalls, moves, archives, ingestionRetries, extractionCalls, extractionOutcomes            *gincommon.CounterVec
 	evidence, idempotency, unmatched, unknownType, securityEvents, peerUnmapped, afterStepFailures *gincommon.CounterVec
-	decryptFailures, cacheRequests, evidenceFailures                                               *gincommon.CounterVec
-	approvalStages                                                                                 *gincommon.HistogramVec
+	decryptFailures, cacheRequests, evidenceFailures, rateLimited                                  *gincommon.CounterVec
+	approvalStages, profileResolution                                                              *gincommon.HistogramVec
 	quietRuns                                                                                      *gincommon.GaugeVec
 	stagingMismatches, resultStoreFailures, citationStoreFailures, moveCopyDeleteFailures          gincommon.Counter
 	recorded                                                                                       *gincommon.HistogramVec
@@ -106,6 +106,12 @@ func New(reg gincommon.Registerer, jobLabel string) (*Metrics, error) {
 	m.approvalStages, err = reuse(gincommon.NewHistogramVec(reg, "tender_management_tender_service_approval_stage_duration_seconds",
 		"Time of each step of a Deliverable approval, and of the whole call.", buckets, "stage"))
 	add(err)
+	m.rateLimited, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_rate_limited_total",
+		"Calls a limiter refused with 429 RATE_LIMITED.", "limiter", "scope"))
+	add(err)
+	m.profileResolution, err = reuse(gincommon.NewHistogramVec(reg, "tender_management_tender_service_profile_resolution_seconds",
+		"Time of one Domain Profile resolution.", buckets, "source"))
+	add(err)
 	m.quietRuns, err = reuse(gincommon.NewGaugeVec(reg, "tender_management_tender_service_automation_runs_quiet",
 		"Live Automation runs with no generation event past the quiet bound."))
 	add(err)
@@ -171,6 +177,14 @@ func (m *Metrics) EvidenceIntegrityFailure(kind, reason string) {
 func (m *Metrics) ResponseResultStoreFailure() { m.resultStoreFailures.Inc() }
 func (m *Metrics) CitationStoreFailure()       { m.citationStoreFailures.Inc() }
 func (m *Metrics) MoveCopyDeleteFailure()      { m.moveCopyDeleteFailures.Inc() }
+
+func (m *Metrics) RateLimited(limiter, scope string) {
+	m.rateLimited.WithLabelValues(limiter, scope).Inc()
+}
+
+func (m *Metrics) ProfileResolution(source string, d time.Duration) {
+	m.profileResolution.WithLabelValues(source).Observe(d.Seconds())
+}
 
 func (m *Metrics) CacheRequest(family, result string) {
 	m.cacheRequests.WithLabelValues(family, result).Inc()

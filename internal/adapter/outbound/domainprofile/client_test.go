@@ -137,6 +137,7 @@ func (errorCache) HashGetChecked(context.Context, string, []string) (map[string]
 // body is served past the soft time to live because the source is down, an error when the cache read fails.
 func TestCacheRequestsAreCounted(t *testing.T) {
 	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().ProfileResolution(gomock.Any(), gomock.Any()).AnyTimes()
 	c, stub, _, now, tenant := setup(t)
 	c.WithMetrics(m)
 	ctx := context.Background()
@@ -173,8 +174,50 @@ func TestCacheRequestsAreCounted(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// A resolution is timed once whatever its answer, under cache when no call went to the Domain Profile Service and
+// origin when one did, a refused or failed call and a 304 included.
+func TestResolutionIsTimedBySource(t *testing.T) {
+	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().CacheRequest(port.CacheProfile, gomock.Any()).AnyTimes()
+	c, stub, _, now, tenant := setup(t)
+	c.WithMetrics(m)
+	ctx := context.Background()
+	gomock.InOrder(
+		m.EXPECT().ProfileResolution("origin", gomock.Any()), // nothing held
+		m.EXPECT().ProfileResolution("cache", gomock.Any()),  // within the soft time to live
+		m.EXPECT().ProfileResolution("origin", gomock.Any()), // past it, the source answers 304
+		m.EXPECT().ProfileResolution("origin", gomock.Any()), // past it, the source is down and the cache serves
+		m.EXPECT().ProfileResolution("origin", gomock.Any()), // a pinned version not held
+		m.EXPECT().ProfileResolution("cache", gomock.Any()),  // the pinned version held
+		m.EXPECT().ProfileResolution("origin", gomock.Any()), // a pinned version the source refuses
+	)
+
+	_, err := c.Latest(ctx, tenant)
+	require.NoError(t, err)
+	_, err = c.Latest(ctx, tenant)
+	require.NoError(t, err)
+	*now = now.Add(softTTL + time.Second)
+	stub.set(http.StatusNotModified, "")
+	_, err = c.Latest(ctx, tenant)
+	require.NoError(t, err)
+	*now = now.Add(softTTL + time.Second)
+	stub.set(http.StatusServiceUnavailable, "")
+	_, err = c.Latest(ctx, tenant)
+	require.NoError(t, err)
+
+	stub.set(http.StatusOK, "v2")
+	_, err = c.Pinned(ctx, tenant, "v2")
+	require.NoError(t, err)
+	_, err = c.Pinned(ctx, tenant, "v2")
+	require.NoError(t, err)
+	stub.set(http.StatusServiceUnavailable, "")
+	_, err = c.Pinned(ctx, tenant, "v3")
+	require.Error(t, err)
+}
+
 func TestFailedCacheReadIsCountedAsAnError(t *testing.T) {
 	m := mocks.NewMockMetrics(gomock.NewController(t))
+	m.EXPECT().ProfileResolution(gomock.Any(), gomock.Any()).AnyTimes()
 	m.EXPECT().CacheRequest(port.CacheProfile, port.CacheError).Times(2)
 	c, _, _, _, tenant := setup(t)
 	cache, _ := mapCache(t)
@@ -269,6 +312,7 @@ func TestLatest_CorruptCacheEntry_IsAMissAndTheSourceIsAsked(t *testing.T) {
 	c.WithMetrics(m)
 	fake.store[LatestKey(tenant)] = []byte("not json")
 	m.EXPECT().CacheRequest(port.CacheProfile, port.CacheMiss)
+	m.EXPECT().ProfileResolution(gomock.Any(), gomock.Any()).AnyTimes()
 
 	p, err := c.Latest(context.Background(), tenant)
 

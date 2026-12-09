@@ -61,6 +61,8 @@ func LatestKey(tenant uuid.UUID) string { return "tnd:profile:" + tenant.String(
 // Latest serves the cached latest profile within its soft time to live, asks with
 // held_version after it, and serves the cache through a peer outage until the hard time to live.
 func (c *Client) Latest(ctx context.Context, tenantID uuid.UUID) (profile.Profile, error) {
+	var asked bool
+	defer c.timed(time.Now(), &asked)
 	key := LatestKey(tenantID)
 	var held *latest
 	raw, result := port.Lookup(ctx, c.cache, key)
@@ -82,6 +84,7 @@ func (c *Client) Latest(ctx context.Context, tenantID uuid.UUID) (profile.Profil
 		query = "?held_version=" + url.QueryEscape(held.Version)
 		result = port.CacheMiss
 	}
+	asked = true
 	body, err := c.fetch(ctx, tenantID, query)
 	if errors.Is(err, peer.ErrUnavailable) && held != nil && now.Sub(held.FetchedAt) < hardTTL {
 		result = port.CacheStale
@@ -107,6 +110,8 @@ func (c *Client) Latest(ctx context.Context, tenantID uuid.UUID) (profile.Profil
 
 // Pinned serves a published version from the cache, which never changes, and renews its time to live.
 func (c *Client) Pinned(ctx context.Context, tenantID uuid.UUID, version string) (profile.Profile, error) {
+	var asked bool
+	defer c.timed(time.Now(), &asked)
 	key := pinnedKey(tenantID, version)
 	raw, result := port.Lookup(ctx, c.cache, key)
 	if result == port.CacheHit {
@@ -118,6 +123,7 @@ func (c *Client) Pinned(ctx context.Context, tenantID uuid.UUID, version string)
 		result = port.CacheMiss
 	}
 	c.metrics.CacheRequest(port.CacheProfile, result)
+	asked = true
 	body, err := c.fetch(ctx, tenantID, "?version="+url.QueryEscape(version))
 	if err != nil {
 		return profile.Profile{}, c.answer(err, true)
@@ -128,6 +134,16 @@ func (c *Client) Pinned(ctx context.Context, tenantID uuid.UUID, version string)
 	}
 	c.cache.Set(ctx, key, body, pinnedTTL)
 	return p, nil
+}
+
+// timed records a resolution that began at start, whatever its answer: origin when the Domain Profile Service was
+// asked, else cache.
+func (c *Client) timed(start time.Time, asked *bool) {
+	source := "cache"
+	if *asked {
+		source = "origin"
+	}
+	c.metrics.ProfileResolution(source, time.Since(start))
 }
 
 // Invalidate deletes the latest key of a tenant. An event with no tenant would delete every

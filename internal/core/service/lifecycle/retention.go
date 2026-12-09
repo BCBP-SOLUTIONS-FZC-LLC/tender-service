@@ -61,12 +61,15 @@ func (r *Retention) RunOnce(ctx context.Context) (int, error) {
 		ok, err := r.purge(ctx, d)
 		if err != nil {
 			failed++
+			port.ItemResult(ctx, port.ItemRetry)
 			r.log.Error("retention purge failed", map[string]any{
 				"cronjob": retentionJob, "tenant_id": d.TenantID.String(), "tender_id": d.TenderID.String(), "error": err.Error(),
 			})
 		}
 		if ok {
 			purged++
+		} else if err == nil {
+			port.ItemResult(ctx, port.ItemSkipped)
 		}
 	}
 	if failed > 0 {

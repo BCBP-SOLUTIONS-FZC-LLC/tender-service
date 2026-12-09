@@ -76,6 +76,21 @@ func TestCheckpointAnchorsTheHeadsHashThenRecordsTheRow(t *testing.T) {
 	assert.Equal(t, []string{"success"}, f.metrics.anchors)
 }
 
+// A tenant with no chain left is skipped, and one whose anchor failed is left for the next run.
+func TestCheckpointReportsItsItemResults(t *testing.T) {
+	f := newCheckpointFixture(t, 10)
+	f.claims.EXPECT().ClaimCheckpointTenants(gomock.Any(), nil, 10).Return([]uuid.UUID{tenantA, tenantB}, nil)
+	f.store.EXPECT().ChainHeads(gomock.Any(), tenantA).Return(nil, nil)
+	f.store.EXPECT().ChainHeads(gomock.Any(), tenantB).Return([]port.ChainHead{headA}, nil)
+	f.anchors.EXPECT().Anchor(gomock.Any(), gomock.Any()).Return(port.Anchor{}, errors.New("tsa down"))
+	ctx, items := port.WithItemResults(context.Background())
+
+	n, err := f.svc.Run(ctx)
+	require.Error(t, err)
+	assert.Zero(t, n)
+	assert.Equal(t, map[string]int{port.ItemSkipped: 1, port.ItemRetry: 1, port.ItemTerminal: 0}, items.Counts())
+}
+
 func TestCheckpointPagesTenantsByKeyset(t *testing.T) {
 	f := newCheckpointFixture(t, 1)
 	f.claims.EXPECT().ClaimCheckpointTenants(gomock.Any(), nil, 1).Return([]uuid.UUID{tenantA}, nil)

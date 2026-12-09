@@ -185,7 +185,7 @@ func (x *Extractions) process(ctx context.Context, c portlc.ExtractionClaim) err
 		return x.fail(ctx, c, err)
 	}
 	if skip {
-		x.metrics.ExtractionCall("skipped")
+		x.counted(ctx, port.ItemSkipped)
 		return x.inTenant(ctx, c, func(ctx context.Context) error { return x.requests.Clear(ctx, c.TenantID, c.TenderID) })
 	}
 	err = x.extractor.StartExtraction(ctx, call)
@@ -200,13 +200,13 @@ func (x *Extractions) process(ctx context.Context, c portlc.ExtractionClaim) err
 		return x.fail(ctx, c, err)
 	}
 	if refusal.Code == errcode.TenderClosed || refusal.Code == errcode.TenantNotActive {
-		x.metrics.ExtractionCall("skipped")
+		x.counted(ctx, port.ItemSkipped)
 		x.log.Warn("extraction call refused", map[string]any{
 			"workload": extractionJob, "tenant_id": c.TenantID.String(), "tender_id": c.TenderID.String(), "error": err.Error(),
 		})
 		return x.inTenant(ctx, c, func(ctx context.Context) error { return x.requests.Clear(ctx, c.TenantID, c.TenderID) })
 	}
-	x.metrics.ExtractionCall("terminal")
+	x.counted(ctx, port.ItemTerminal)
 	return x.inTenant(ctx, c, func(ctx context.Context) error {
 		if err := x.recordTerminal(ctx, c, 1, refusalCode(err)); err != nil {
 			return err
@@ -274,15 +274,22 @@ func (x *Extractions) prepare(ctx context.Context, c portlc.ExtractionClaim) (po
 	return call, false, nil
 }
 
+// counted counts a call that was skipped, retried or ended as terminal on §13.4's extraction calls, and the item
+// under the same result in the run.
+func (x *Extractions) counted(ctx context.Context, result string) {
+	x.metrics.ExtractionCall(result)
+	port.ItemResult(ctx, result)
+}
+
 // fail backs the request off and, at the bound, records a terminal failure and clears it (§7.2.18 step 11).
 func (x *Extractions) fail(ctx context.Context, c portlc.ExtractionClaim, cause error) error {
 	err := x.inTenant(ctx, c, func(ctx context.Context) error {
 		attempts, err := x.requests.Failed(ctx, c.TenantID, c.TenderID, x.cfg.Policy.Base, x.cfg.Policy.Cap)
 		if err != nil || attempts < x.cfg.Policy.MaxTries {
-			x.metrics.ExtractionCall("retry")
+			x.counted(ctx, port.ItemRetry)
 			return err
 		}
-		x.metrics.ExtractionCall("terminal")
+		x.counted(ctx, port.ItemTerminal)
 		if err := x.recordTerminal(ctx, c, attempts, codeOf(cause)); err != nil {
 			return err
 		}

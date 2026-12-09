@@ -44,11 +44,14 @@ func (c *Checkpoints) Run(ctx context.Context) (int, error) {
 		}
 		for _, tenantID := range tenants {
 			ok, err := c.checkpoint(ctx, tenantID)
-			if err != nil {
+			switch {
+			case err != nil:
 				failures = append(failures, fmt.Errorf("checkpoint tenant %s: %w", tenantID, err))
-			}
-			if ok {
+				port.ItemResult(ctx, port.ItemRetry)
+			case ok:
 				done++
+			default:
+				port.ItemResult(ctx, port.ItemSkipped)
 			}
 		}
 		if len(tenants) < c.batch {

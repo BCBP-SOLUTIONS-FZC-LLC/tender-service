@@ -47,6 +47,7 @@ func TestProfilesClientCountsItsPeerAndItsCache(t *testing.T) {
 	m := mocks.NewMockMetrics(gomock.NewController(t))
 	m.EXPECT().PeerUnmapped("domain-profile", "BAD_QUERY")
 	m.EXPECT().CacheRequest(port.CacheProfile, port.CacheMiss)
+	m.EXPECT().ProfileResolution("origin", gomock.Any())
 
 	_, err := Profiles(cfg, cache, m).Latest(context.Background(), uuid.New())
 	assert.Error(t, err)

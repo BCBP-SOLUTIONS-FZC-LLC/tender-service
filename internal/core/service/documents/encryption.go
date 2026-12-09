@@ -67,7 +67,9 @@ func (e *Encryption) RunOnce(ctx context.Context) (int, error) {
 	}
 	port.FullBatch(ctx, len(refs), e.cfg.Batch)
 	for _, ref := range refs {
-		if err := e.process(ctx, ref); err != nil {
+		result, err := e.process(ctx, ref)
+		port.ItemResult(ctx, result)
+		if err != nil {
 			e.log.Error("document encryption failed", map[string]any{
 				"workload": encryptionJob, "tenant_id": ref.TenantID.String(), "document_version_id": ref.VersionID.String(), "error": err.Error(),
 			})
@@ -77,7 +79,8 @@ func (e *Encryption) RunOnce(ctx context.Context) (int, error) {
 	return len(refs), nil
 }
 
-func (e *Encryption) process(ctx context.Context, ref portdoc.VersionRef) error {
+// process encrypts one version and gives the item's result when it is not done: skipped, retry or terminal.
+func (e *Encryption) process(ctx context.Context, ref portdoc.VersionRef) (string, error) {
 	var v documents.Version
 	err := e.tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
 		var err error
@@ -85,23 +88,26 @@ func (e *Encryption) process(ctx context.Context, ref portdoc.VersionRef) error 
 		return err
 	})
 	if errors.Is(err, documents.ErrNotFound) {
-		return nil
+		return port.ItemSkipped, nil
 	}
 	if err != nil {
-		return err
+		return port.ItemRetry, err
 	}
 	if v.Encrypted() || v.PurgedAt != nil || v.DuplicateOfID != nil {
-		return nil
+		return port.ItemSkipped, nil
 	}
 	err = e.encrypt(ctx, v)
 	switch {
 	case err == nil:
-		return nil
+		return "", nil
 	case errors.Is(err, errHashMismatch):
 		e.metrics.StagingHashMismatch()
-		return e.quarantine(ctx, v)
+		if err := e.quarantine(ctx, v); err != nil {
+			return port.ItemRetry, err
+		}
+		return port.ItemTerminal, nil
 	case ctx.Err() != nil:
-		return nil //nolint:nilerr // the pass budget ran out mid-object; the next pass resumes from the recorded part
+		return port.ItemRetry, nil //nolint:nilerr // the pass budget ran out mid-object; the next pass resumes from the recorded part
 	}
 	return e.fail(ctx, v, err)
 }
@@ -240,23 +246,30 @@ func (e *Encryption) quarantine(ctx context.Context, v documents.Version) error 
 	})
 }
 
-// fail backs the version off and records a terminal failure at its bound (§7.2.19 step 9).
-func (e *Encryption) fail(ctx context.Context, v documents.Version, cause error) error {
+// fail backs the version off and records a terminal failure at its bound (§7.2.19 step 9). It returns the item's
+// result, terminal at the bound and retry before it, and the cause.
+func (e *Encryption) fail(ctx context.Context, v documents.Version, cause error) (string, error) {
+	result := port.ItemRetry
 	err := e.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
+		result = port.ItemRetry
 		n, err := e.store.FailEncryption(ctx, v.TenantID, v.ID, e.cfg.Policy.NextAttempt(e.now(), v.Attempts))
 		if err != nil || n != e.cfg.Policy.MaxTries {
 			return err
 		}
 		id := v.ID
-		return e.failures.Record(ctx, portlc.TerminalFailure{
+		if err := e.failures.Record(ctx, portlc.TerminalFailure{
 			TenantID: v.TenantID, TenderID: v.TenderID, Operation: encryptionJob, SubjectID: &id,
 			Inputs: map[string]any{"document_version_id": v.ID}, Attempts: n, ErrorCode: codeOf(cause), At: e.now(),
-		})
+		}); err != nil {
+			return err
+		}
+		result = port.ItemTerminal
+		return nil
 	})
 	if err != nil {
-		return err
+		return port.ItemRetry, err
 	}
-	return cause
+	return result, cause
 }
 
 // keyVersionOf reads the key version of a transit token, "vault:v<N>:...".

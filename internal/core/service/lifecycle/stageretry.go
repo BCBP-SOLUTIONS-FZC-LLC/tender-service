@@ -83,6 +83,7 @@ func (r *StageRetry) RunOnce(ctx context.Context) (int, error) {
 	port.FullBatch(ctx, len(refs), r.cfg.Batch)
 	for _, ref := range refs {
 		if _, err := r.process(ctx, ref); err != nil {
+			port.ItemResult(ctx, port.ItemRetry)
 			r.log.Error("stage engine call failed", map[string]any{
 				"workload": stageRetryJob, "tenant_id": ref.TenantID.String(), "stage_id": ref.StageID.String(), "error": err.Error(),
 			})
@@ -138,6 +139,7 @@ func (r *StageRetry) Settle(ctx context.Context, tenantID, tenderID uuid.UUID, e
 func (r *StageRetry) process(ctx context.Context, ref portlc.StageRef) (string, error) {
 	st, err := r.store.EngineStage(ctx, ref.TenantID, ref.StageID)
 	if errors.Is(err, lifecycle.ErrNotFound) {
+		port.ItemResult(ctx, port.ItemSkipped)
 		return "", nil
 	}
 	if err != nil {
@@ -245,7 +247,9 @@ func (r *StageRetry) applied(ctx context.Context, st lifecycle.EngineStage, p li
 func (r *StageRetry) failed(ctx context.Context, st lifecycle.EngineStage, op string, cause error) error {
 	code := errorCode(cause)
 	kind, _ := portlc.EngineErrorKindOf(cause)
-	return r.result(ctx, st, func(ctx context.Context) error {
+	recorded := false
+	err := r.result(ctx, st, func(ctx context.Context) error {
+		recorded = false
 		n, err := r.store.RecordAttemptFailed(ctx, st.TenantID, st.ID, r.cfg.Policy.NextAttempt(r.now(), st.Attempts))
 		if err != nil {
 			return err
@@ -257,11 +261,20 @@ func (r *StageRetry) failed(ctx context.Context, st lifecycle.EngineStage, op st
 		if err := r.recordFailure(ctx, st, op, code, n, nil); err != nil {
 			return err
 		}
+		recorded = true
 		if forbidden || op == OpStageStart {
 			return r.store.Park(ctx, st.TenantID, st.ID)
 		}
 		return nil
 	})
+	if err == nil {
+		result := port.ItemRetry
+		if recorded {
+			result = port.ItemTerminal
+		}
+		port.ItemResult(ctx, result)
+	}
+	return err
 }
 
 // endStart ends a refused start (§7.1.20 step 15): the Stage is cancelled with
@@ -269,7 +282,7 @@ func (r *StageRetry) failed(ctx context.Context, st lifecycle.EngineStage, op st
 // cancelled with no call.
 func (r *StageRetry) endStart(ctx context.Context, st lifecycle.EngineStage, code string, nodeKeys []string) error {
 	attempts := st.Attempts + 1
-	return r.lockedResult(ctx, st, func(ctx context.Context, locked lifecycle.EngineStage) error {
+	err := r.lockedResult(ctx, st, func(ctx context.Context, locked lifecycle.EngineStage) error {
 		facts := map[string]any{"stage_id": st.ID, "tender_id": st.TenderID, "stage_type": st.Type}
 		if !locked.Ended {
 			if err := r.cancelRefused(ctx, locked, facts); err != nil {
@@ -285,6 +298,10 @@ func (r *StageRetry) endStart(ctx context.Context, st lifecycle.EngineStage, cod
 		}
 		return r.store.RecordApplied(ctx, st.TenantID, st.ID, lifecycle.PostureCancelled)
 	})
+	if err == nil {
+		port.ItemResult(ctx, port.ItemTerminal)
+	}
+	return err
 }
 
 // cancelRefused cancels a Stage whose start was refused by §7.1.23 steps 4 to

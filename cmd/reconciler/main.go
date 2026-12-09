@@ -119,8 +119,9 @@ func run(args []string, src config.Source, stderr io.Writer) int {
 	ctx, endSpan := gincommon.NewSpanTracer("tender-service/job").StartSpan(identity.WithRun(context.Background(), runID), "job "+*name)
 	defer endSpan()
 	start := time.Now()
+	ctx, items := port.WithItemResults(ctx)
 	n, err := job.Run(ctx, cfg, m, log)
-	report(cfg, m, log, *name, start, n, err)
+	report(cfg, m, log, *name, start, n, items, err)
 	if err != nil {
 		log.Error("job failed", map[string]any{"cronjob": *name, "error": err.Error()})
 		return exitFailed
@@ -146,14 +147,22 @@ func (l runLogger) Info(msg string, f map[string]any)  { l.Logger.Info(msg, l.wi
 func (l runLogger) Warn(msg string, f map[string]any)  { l.Logger.Warn(msg, l.with(f)) }
 func (l runLogger) Error(msg string, f map[string]any) { l.Logger.Error(msg, l.with(f)) }
 
+// runItems is a job's items by result. A job returns the items it finished, unlike a loop pass, which returns the
+// items it claimed.
+func runItems(done int, r *port.ItemResults) map[string]int {
+	items := r.Counts()
+	items["done"] = done
+	return items
+}
+
 // report records the run and pushes it to the Pushgateway; with no Pushgateway the push is skipped (§15.5).
-func report(cfg *config.Config, m *metrics.Metrics, log port.Logger, name string, start time.Time, n int, err error) {
+func report(cfg *config.Config, m *metrics.Metrics, log port.Logger, name string, start time.Time, n int, items *port.ItemResults, err error) {
 	outcome := port.JobSuccess
 	if err != nil {
 		outcome = port.JobError
 	}
 	m.JobRun(name, port.JobRun{
-		Outcome: outcome, Items: map[string]int{"done": n}, Duration: time.Since(start), Succeeded: err == nil, At: time.Now(),
+		Outcome: outcome, Items: runItems(n, items), Duration: time.Since(start), Succeeded: err == nil, At: time.Now(),
 		Interval: cfg.Process.JobInterval, StaleAfter: cfg.Process.JobStaleAfter,
 	})
 	if cfg.Process.PushgatewayURL == "" {

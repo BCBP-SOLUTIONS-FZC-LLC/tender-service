@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
@@ -69,6 +70,26 @@ func TestRetentionLeavesTheTenderWhenTheReplicaDeleteFails(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "left for the next run")
 	assert.Zero(t, n)
+}
+
+func TestRetentionReportsATenderItLeftAsRetryAndOneAlreadyGoneAsSkipped(t *testing.T) {
+	r, primary, _ := purgeRig(t, 1)
+	replica := mocks.NewMockRetentionObjects(gomock.NewController(t))
+	primary.EXPECT().DeleteDocumentObject(gomock.Any(), "doc").Return(nil)
+	primary.EXPECT().DeleteSealedObject(gomock.Any(), "sealed").Return(false, nil)
+	replica.EXPECT().DeleteDocumentObject(gomock.Any(), "doc").Return(errors.New("replica region unavailable"))
+	ctx, items := port.WithItemResults(context.Background())
+	_, err := r.WithReplica(replica).RunOnce(ctx)
+	require.Error(t, err)
+	assert.Equal(t, map[string]int{port.ItemSkipped: 0, port.ItemRetry: 1, port.ItemTerminal: 0}, items.Counts(), "a Tender left for the next run")
+
+	r, primary, _ = purgeRig(t, 2)
+	primary.EXPECT().DeleteDocumentObject(gomock.Any(), "doc").Return(nil).Times(2)
+	primary.EXPECT().DeleteSealedObject(gomock.Any(), "sealed").Return(false, nil).Times(2)
+	ctx, items = port.WithItemResults(context.Background())
+	_, err = r.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int{port.ItemSkipped: 2, port.ItemRetry: 0, port.ItemTerminal: 0}, items.Counts(), "the rows were gone, so nothing was purged")
 }
 
 func TestRetentionLogsOncePerRunThatNoReplicaIsConfigured(t *testing.T) {

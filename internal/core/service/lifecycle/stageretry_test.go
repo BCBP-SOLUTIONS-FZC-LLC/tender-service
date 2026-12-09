@@ -66,6 +66,16 @@ func (f *retryFixture) run(t *testing.T) {
 	assert.Equal(t, 1, n)
 }
 
+// results runs the job over its one claimed Stage and gives the items it reported as skipped, retry or terminal.
+func (f *retryFixture) results(t *testing.T) map[string]int {
+	t.Helper()
+	ctx, items := port.WithItemResults(context.Background())
+	n, err := f.job.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	return items.Counts()
+}
+
 func (f *retryFixture) withInstance(status lifecycle.InstanceStatus) portlc.Instance {
 	id := uuid.New()
 	f.stage.InstanceID = &id
@@ -318,6 +328,66 @@ func TestStageRetryMissingStage(t *testing.T) {
 	f.store.EXPECT().ClaimEngineCalls(gomock.Any(), gomock.Any(), gomock.Any()).Return([]portlc.StageRef{{StageID: uuid.New()}}, nil)
 	f.store.EXPECT().EngineStage(gomock.Any(), gomock.Any(), gomock.Any()).Return(lifecycle.EngineStage{}, lifecycle.ErrNotFound)
 	f.run(t)
+}
+
+func TestStageRetryReportsItsItemResults(t *testing.T) {
+	zero := map[string]int{port.ItemSkipped: 0, port.ItemRetry: 0, port.ItemTerminal: 0}
+	with := func(result string) map[string]int {
+		return map[string]int{port.ItemSkipped: 0, port.ItemRetry: 0, port.ItemTerminal: 0, result: 1}
+	}
+
+	t.Run("an applied start is done", func(t *testing.T) {
+		f := newRetryFixture(t)
+		f.claims()
+		f.engine.EXPECT().Start(gomock.Any(), gomock.Any(), gomock.Any()).Return(portlc.Instance{ID: uuid.New()}, nil)
+		f.store.EXPECT().RecordStartAccepted(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+		assert.Equal(t, zero, f.results(t))
+	})
+	t.Run("a Stage that is gone is skipped", func(t *testing.T) {
+		f := newRetryFixture(t)
+		f.store.EXPECT().ClaimEngineCalls(gomock.Any(), gomock.Any(), gomock.Any()).Return([]portlc.StageRef{{StageID: uuid.New()}}, nil)
+		f.store.EXPECT().EngineStage(gomock.Any(), gomock.Any(), gomock.Any()).Return(lifecycle.EngineStage{}, lifecycle.ErrNotFound)
+		assert.Equal(t, with(port.ItemSkipped), f.results(t))
+	})
+	t.Run("a failed attempt under its bound is retry", func(t *testing.T) {
+		f := newRetryFixture(t)
+		f.stage.Attempts = 2
+		f.claims()
+		f.engine.EXPECT().Start(gomock.Any(), gomock.Any(), gomock.Any()).Return(portlc.Instance{}, engineErr(portlc.EngineUnavailable, "UNAVAILABLE"))
+		f.store.EXPECT().RecordAttemptFailed(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(3, nil)
+		assert.Equal(t, with(port.ItemRetry), f.results(t))
+	})
+	t.Run("a result that could not be written is retry", func(t *testing.T) {
+		f := newRetryFixture(t)
+		f.claims()
+		f.engine.EXPECT().Start(gomock.Any(), gomock.Any(), gomock.Any()).Return(portlc.Instance{ID: uuid.New()}, nil)
+		f.store.EXPECT().RecordStartAccepted(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(assert.AnError)
+		f.logger.EXPECT().Error("stage engine call failed", gomock.Any())
+		assert.Equal(t, with(port.ItemRetry), f.results(t))
+	})
+	t.Run("a failure that used its bound is terminal", func(t *testing.T) {
+		f := newRetryFixture(t)
+		f.stage.Attempts = 23
+		f.claims()
+		f.engine.EXPECT().Start(gomock.Any(), gomock.Any(), gomock.Any()).Return(portlc.Instance{}, engineErr(portlc.EngineUnavailable, "UNAVAILABLE"))
+		f.store.EXPECT().RecordAttemptFailed(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(24, nil)
+		f.store.EXPECT().InsertTerminalFailure(gomock.Any(), gomock.Any()).Return(nil)
+		f.entries(t, lifecycle.EntryFailureRecord)
+		f.out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(nil)
+		f.store.EXPECT().Park(gomock.Any(), f.stage.TenantID, f.stage.ID).Return(nil)
+		assert.Equal(t, with(port.ItemTerminal), f.results(t))
+	})
+	t.Run("a refused start is terminal", func(t *testing.T) {
+		f := newRetryFixture(t)
+		f.claims()
+		f.engine.EXPECT().Start(gomock.Any(), gomock.Any(), gomock.Any()).Return(portlc.Instance{}, engineErr(portlc.EngineRefused, "ASSIGNEE_INELIGIBLE"))
+		f.store.EXPECT().CancelStage(gomock.Any(), f.stage.TenantID, f.stage.ID, "in_progress").Return(nil)
+		f.entries(t, lifecycle.EntryStageCancelled, lifecycle.EntryStartRefused, lifecycle.EntryFailureRecord)
+		f.store.EXPECT().InsertTerminalFailure(gomock.Any(), gomock.Any()).Return(nil)
+		f.out.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(nil)
+		f.store.EXPECT().RecordApplied(gomock.Any(), f.stage.TenantID, f.stage.ID, lifecycle.PostureCancelled).Return(nil)
+		assert.Equal(t, with(port.ItemTerminal), f.results(t))
+	})
 }
 
 func TestStageRetrySettlesATendersStagesInline(t *testing.T) {

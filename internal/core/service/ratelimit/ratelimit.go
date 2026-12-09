@@ -58,12 +58,13 @@ func (l *Limiter) Allow(ctx context.Context, tenantID, userID uuid.UUID, name st
 	prefix := "tnd:rl:" + tenantID.String() + ":" + name + ":"
 	suffix := ":" + strconv.FormatInt(window.Unix(), 10)
 	for _, c := range []struct {
-		scope string
-		max   int64
-	}{{userID.String(), lim.PerUser}, {"tenant", lim.PerTenant}} {
-		n, err := l.counter.Incr(ctx, prefix+c.scope+suffix, ttl)
+		key, scope string
+		max        int64
+	}{{userID.String(), "user", lim.PerUser}, {"tenant", "tenant", lim.PerTenant}} {
+		n, err := l.counter.Incr(ctx, prefix+c.key+suffix, ttl)
 		l.metrics.CacheRequest(port.CacheRateLimit, countResult(n, err))
 		if err == nil && c.max > 0 && n > c.max {
+			l.metrics.RateLimited(name, c.scope)
 			return errcode.New(errcode.RateLimited, "").WithRetryAfter(window.Add(time.Minute).Sub(now))
 		}
 	}

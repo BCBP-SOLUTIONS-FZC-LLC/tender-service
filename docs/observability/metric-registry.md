@@ -188,7 +188,7 @@ Source: LLD §13.4.
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `..._security_events_total` | counter | `event` | `event`: the names of §12.16 rule 9 | The cross-tenant and identity alerts | yes |
 | `..._decrypt_failures_total` | counter | `reason` | `reason`: `engine_unavailable`, `key_missing`, `context_mismatch` | A missing key is a page. A context mismatch is a defect. Counted by `Decrypt` and `UnwrapDataKey` of the transit client, once per failed call, classified from the engine's error text | yes |
-| `..._rate_limited_total` | counter | `limiter`, `scope` | `limiter`: `generation`, `extraction`, `upload_url`, `render`, `export_download`; `scope`: `tenant`, `user`, `export` | Limiter pressure per class (§14.5) | not built |
+| `..._rate_limited_total` | counter | `limiter`, `scope` | `limiter`: `generation`, `extraction`, `upload_url`, `render`, `export_download`; `scope`: `tenant`, `user`, `export` | Limiter pressure per class (§14.5). Counted once per refused call, under the scope whose window was full: the user's window is read first. The `export_download` limiter and the `export` scope are not applied yet | yes |
 
 ### Peers
 
@@ -206,7 +206,7 @@ Source: LLD §13.4.
 
 | Metric | Type | Labels | Values | Why it matters | Built |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `..._profile_resolution_seconds` | histogram | `source` | `source`: `cache`, `origin` | Resolution sits on the generation path (Tender HLD §3.4) | not built |
+| `..._profile_resolution_seconds` | histogram | `source` | `source`: `cache`, `origin` | Resolution sits on the generation path (Tender HLD §3.4). Timed at the Domain Profile client for each `Latest` and `Pinned` read, whatever its answer: `origin` when the Domain Profile Service was asked, a 304 and a refused or failed call included, else `cache` | yes |
 
 ### Consumers
 

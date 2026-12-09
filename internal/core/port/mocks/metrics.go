@@ -341,6 +341,30 @@ func (mr *MockMetricsMockRecorder) PeerUnmapped(dependency, code any) *gomock.Ca
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PeerUnmapped", reflect.TypeOf((*MockMetrics)(nil).PeerUnmapped), dependency, code)
 }
 
+// ProfileResolution mocks base method.
+func (m *MockMetrics) ProfileResolution(source string, d time.Duration) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ProfileResolution", source, d)
+}
+
+// ProfileResolution indicates an expected call of ProfileResolution.
+func (mr *MockMetricsMockRecorder) ProfileResolution(source, d any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ProfileResolution", reflect.TypeOf((*MockMetrics)(nil).ProfileResolution), source, d)
+}
+
+// RateLimited mocks base method.
+func (m *MockMetrics) RateLimited(limiter, scope string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "RateLimited", limiter, scope)
+}
+
+// RateLimited indicates an expected call of RateLimited.
+func (mr *MockMetricsMockRecorder) RateLimited(limiter, scope any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RateLimited", reflect.TypeOf((*MockMetrics)(nil).RateLimited), limiter, scope)
+}
+
 // ResponseResultStoreFailure mocks base method.
 func (m *MockMetrics) ResponseResultStoreFailure() {
 	m.ctrl.T.Helper()
