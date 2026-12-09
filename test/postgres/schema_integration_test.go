@@ -531,6 +531,24 @@ func TestDocumentLifecycleMoveTable(t *testing.T) {
 	})
 }
 
+func TestClassificationSourceMoveTable(t *testing.T) {
+	tenant, tender, moved, claimed := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	require.NoError(t, insertTender(asTenant(tenant), tenantPool(t, postgres.RoleApp), tender, tenant))
+	insert := func(source string) string {
+		return `INSERT INTO document_version (id, tenant_id, tender_id, document_id, version_no, object_key, content_hash,
+			size_bytes, media_type, received_at, document_role, role_source, role_confidence)
+			VALUES ($1, $2, $3, $4, 1, 'k', '` + source + `', 4, 'application/pdf', now(), 'unknown', '` + source + `', 0)`
+	}
+	walkMachine(t, []moveStep{
+		{name: "moved version keeps a proposal", sql: insert("proposal"), args: []any{moved, tenant, tender, uuid.New()}},
+		{name: "proposal to person", sql: `UPDATE document_version SET role_source = 'person' WHERE id = $1`, args: []any{moved}},
+		{name: "person to proposal", sql: `UPDATE document_version SET role_source = 'proposal' WHERE id = $1`, args: []any{moved},
+			refusedBy: "classification_source"},
+		{name: "insert as claim", sql: insert("claim"), args: []any{claimed, tenant, tender, uuid.New()}},
+		{name: "claim to proposal", sql: `UPDATE document_version SET role_source = 'proposal' WHERE id = $1`, args: []any{claimed}},
+	})
+}
+
 func TestTenderRestrictionMoveTable(t *testing.T) {
 	tenant, id := uuid.New(), uuid.New()
 	walkMachine(t, []moveStep{

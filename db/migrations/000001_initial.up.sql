@@ -1522,6 +1522,8 @@ CREATE TRIGGER submission_package_state_move BEFORE INSERT OR UPDATE ON submissi
 CREATE TRIGGER stage_engine_wanted_move BEFORE INSERT OR UPDATE ON stage FOR EACH ROW EXECUTE FUNCTION enforce_move('engine_wanted', 'engine_wanted');
 CREATE TRIGGER stage_engine_applied_move BEFORE INSERT OR UPDATE ON stage FOR EACH ROW EXECUTE FUNCTION enforce_move('engine_applied', 'engine_applied');
 CREATE TRIGGER tender_outcome_state_move BEFORE INSERT OR UPDATE ON tender_outcome FOR EACH ROW EXECUTE FUNCTION enforce_move('final_state', 'tender_outcome');
+-- A moved version keeps how its role was set, a proposal included (LLD §7.2.7).
+CREATE TRIGGER document_version_role_source_move BEFORE INSERT OR UPDATE ON document_version FOR EACH ROW EXECUTE FUNCTION enforce_move('role_source', 'classification_source');
 CREATE TRIGGER evidence_log_immutable BEFORE UPDATE OR DELETE ON evidence_log FOR EACH ROW EXECUTE FUNCTION refuse_change();
 CREATE TRIGGER evidence_entry_text_touch BEFORE UPDATE ON evidence_entry_text FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch();
 CREATE TRIGGER chain_head_touch BEFORE UPDATE ON chain_head FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch();
@@ -1892,6 +1894,7 @@ INSERT INTO state_transition (machine, from_state, to_state) VALUES
 INSERT INTO state_transition (machine, from_state, to_state) VALUES
   ('classification_source', '(none)', 'claim'),
   ('classification_source', '(none)', 'person'),
+  ('classification_source', '(none)', 'proposal'),
   ('classification_source', 'claim', 'person'),
   ('classification_source', 'claim', 'proposal'),
   ('classification_source', 'proposal', 'person');
