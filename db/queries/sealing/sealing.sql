@@ -277,8 +277,38 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND state IN ('sealed', 'unattached')
 ORDER BY id
 LIMIT sqlc.arg(page_size);
 
+-- name: ListSubmissionRecordsForDurabilityCheck :many
+-- The Submission records of one tenant sealed before the cutoff, by keyset on id within the run. The records of a Tender
+-- with a TenderPurged entry in the tenant chain are left out, as the orphan count leaves out their objects.
+SELECT r.id, r.sealed_object_key
+FROM submission_record r
+WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.sealed_at < sqlc.arg(sealed_before)::timestamptz
+  AND (sqlc.narg(cursor_id)::uuid IS NULL OR r.id > sqlc.narg(cursor_id)::uuid)
+  AND NOT EXISTS (
+    SELECT 1 FROM evidence_log p
+    WHERE p.tenant_id = r.tenant_id AND p.chain_key = r.tenant_id AND p.entry_type = 'TenderPurged'
+      AND p.payload ->> 'tender_id' = r.tender_id::text)
+ORDER BY r.id
+LIMIT sqlc.arg(page_size);
+
+-- name: ListSubmissionRecordsDueForRehash :many
+-- The re-hash sample of Submission records, by the bucket rule of ListArtifactsDueForRehash, without the records of a
+-- purged Tender.
+SELECT r.id, r.sealed_object_key
+FROM submission_record r
+WHERE r.tenant_id = sqlc.arg(tenant_id)
+  AND (('x' || substr(encode(sha256(r.id::text::bytea), 'hex'), 1, 8))::bit(32)::bigint % 364)
+      = sqlc.arg(day)::int
+  AND (sqlc.narg(after_id)::uuid IS NULL OR r.id > sqlc.narg(after_id)::uuid)
+  AND NOT EXISTS (
+    SELECT 1 FROM evidence_log p
+    WHERE p.tenant_id = r.tenant_id AND p.chain_key = r.tenant_id AND p.entry_type = 'TenderPurged'
+      AND p.payload ->> 'tender_id' = r.tender_id::text)
+ORDER BY r.id
+LIMIT sqlc.arg(page_size);
+
 -- name: ClaimDurabilityShardTenants :many
--- The tenants of the run's shard that hold a sealed or unattached artifact (§7.4.14 step 9).
+-- The tenants of the run's shard that hold a sealed or unattached artifact or a Submission record (§7.4.14 step 9).
 SELECT tenant_id::uuid AS tenant_id FROM claim_durability_shard_tenants(sqlc.arg(shard)::int);
 
 -- name: ListArtifactsWithoutEntry :many

@@ -201,11 +201,18 @@ func (e *durabilityEnv) entry(t *testing.T, chain uuid.UUID, entryType string, p
 	e.heads[chain] = next
 }
 
+// submission inserts a Submission record of the env's Tender whose object lies under its sealed key.
 func (e *durabilityEnv) submission(t *testing.T, id uuid.UUID) {
+	t.Helper()
+	e.submissionOf(t, id, e.tender)
+}
+
+func (e *durabilityEnv) submissionOf(t *testing.T, id, tender uuid.UUID) {
 	t.Helper()
 	_, err := admin(t).Exec(context.Background(), `INSERT INTO submission_record (id, tenant_id, tender_id, kind, channel, sent_at,
 		issued_by_subject_id, sealed_object_key, sealed_hash, seal_key_version, sealed_at)
-		VALUES ($1, $2, $3, 'client_letter', 'email', now(), $4, 'k', 'h', 1, now())`, id, e.tenant, e.tender, uuid.New())
+		VALUES ($1, $2, $3, 'client_letter', 'email', now(), $4, $5, 'h', 1, now() - interval '1 hour')`,
+		id, e.tenant, tender, uuid.New(), submissionKey(e.tenant, id))
 	require.NoError(t, err)
 }
 
@@ -383,6 +390,102 @@ func TestDurabilityReconcilerCountsTheOrphanSealedObjects(t *testing.T) {
 
 func submissionKey(tenant, id uuid.UUID) string {
 	return "tenants/" + tenant.String() + "/submissions/" + id.String() + "/record.json"
+}
+
+// recordWithEntry inserts a Submission record with its SubmissionRecorded entry and puts its well-formed object.
+func (e *durabilityEnv) recordWithEntry(t *testing.T, id uuid.UUID) *durableObject {
+	t.Helper()
+	e.submission(t, id)
+	e.entry(t, e.tender, "SubmissionRecorded", map[string]any{"submission_id": id})
+	return e.bucket.put(submissionKey(e.tenant, id), e.tender)
+}
+
+func TestDurabilityReconcilerReportsEachMismatchOfASubmissionRecord(t *testing.T) {
+	e := newDurabilityEnv(t, 500)
+	e.recordWithEntry(t, uuid.New())
+	corrected := uuid.New()
+	e.submission(t, corrected)
+	e.entry(t, e.tender, "SubmissionCorrected", map[string]any{"submission_id": corrected})
+	e.bucket.put(submissionKey(e.tenant, corrected), e.tender)
+
+	missing := uuid.New()
+	e.submission(t, missing)
+	e.entry(t, e.tender, "SubmissionRecorded", map[string]any{"submission_id": missing})
+
+	e.recordWithEntry(t, uuid.New()).retain = time.Now().Add(-time.Hour)
+	e.recordWithEntry(t, uuid.New()).compliance = false
+	e.recordWithEntry(t, uuid.New()).checksum = base64.StdEncoding.EncodeToString([]byte("another checksum of 32 bytes...."))
+	delete(e.recordWithEntry(t, uuid.New()).meta, "stored-hash")
+
+	noEntry := uuid.New()
+	e.submission(t, noEntry)
+	e.bucket.put(submissionKey(e.tenant, noEntry), e.tender)
+
+	got, err := e.svc.Tenant(context.Background(), e.tenant)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int{"missing_object": 1, "lock_expired": 2, "checksum": 2, "no_entry": 1}, got.Mismatches,
+		"a record is checked as an artifact is, with the same check labels (§7.4.14 steps 10 and 11)")
+	assert.Equal(t, 8, got.Records)
+	assert.Equal(t, 0, got.Artifacts)
+	assert.Equal(t, 1, got.Orphans, "the record with no entry is still an orphan")
+}
+
+func TestDurabilityReconcilerPagesTheSubmissionRecordsByKeyset(t *testing.T) {
+	e := newDurabilityEnv(t, 2)
+	for range 5 {
+		e.submission(t, uuid.New())
+	}
+	got, err := e.svc.Tenant(context.Background(), e.tenant)
+	require.NoError(t, err)
+	assert.Equal(t, 5, got.Records, "every record is read once, two at a time")
+	assert.Equal(t, 5, got.Mismatches["missing_object"])
+}
+
+func TestDurabilityReconcilerRehashesTodaysBucketOfSubmissionRecords(t *testing.T) {
+	e := newDurabilityEnv(t, 500)
+	bucket := bucketOfDay(e.today)
+	due, other, intact := idInBucket(bucket, true), idInBucket(bucket, false), idInBucket(bucket, true)
+	for _, id := range []uuid.UUID{due, other} {
+		e.recordWithEntry(t, id).body = []byte("bytes altered after they were stored")
+	}
+	e.recordWithEntry(t, intact)
+
+	got, err := e.svc.Tenant(context.Background(), e.tenant)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]int{"checksum": 1}, got.Mismatches, "only the record of today's bucket is read again")
+	assert.Equal(t, 2, got.Rehashed)
+	assert.ElementsMatch(t, []string{submissionKey(e.tenant, due), submissionKey(e.tenant, intact)}, e.bucket.gets)
+}
+
+func TestDurabilityReconcilerLeavesOutTheSubmissionRecordsOfAPurgedTender(t *testing.T) {
+	e := newDurabilityEnv(t, 500)
+	purged := uuid.New()
+	require.NoError(t, insertTender(asTenant(e.tenant), tenantPool(t, postgres.RoleApp), purged, e.tenant))
+	e.submissionOf(t, idInBucket(bucketOfDay(e.today), true), purged)
+	e.submissionOf(t, idInBucket(bucketOfDay(e.today), false), purged)
+	e.entry(t, e.tenant, "TenderPurged", map[string]any{"tender_id": purged})
+
+	got, err := e.svc.Tenant(context.Background(), e.tenant)
+	require.NoError(t, err)
+	assert.Empty(t, got.Mismatches, "a purged Tender's records have no object and no entry, and are not checked")
+	assert.Equal(t, 0, got.Records)
+	assert.Equal(t, 0, got.Rehashed)
+	assert.Empty(t, e.bucket.gets)
+}
+
+func TestDurabilityReconcilerVisitsATenantWhoseOnlySealedObjectIsASubmissionRecord(t *testing.T) {
+	e := newDurabilityEnv(t, 500)
+	e.submission(t, uuid.New())
+	shard := shardOf(e.tenant)
+
+	tenants, err := pgseal.NewStore(tenantPool(t, postgres.RoleLoop)).ShardTenants(context.Background(), shard)
+	require.NoError(t, err)
+	assert.Contains(t, tenants, e.tenant, "the shard holds a tenant with a Submission record and no artifact")
+
+	got, err := e.svc.Run(context.Background(), shard)
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, got.Mismatches["missing_object"], 1, "its record with no object is reported")
+	assert.GreaterOrEqual(t, got.Records, 1)
 }
 
 func TestDurabilityReconcilerPushesTheShardsGauges(t *testing.T) {

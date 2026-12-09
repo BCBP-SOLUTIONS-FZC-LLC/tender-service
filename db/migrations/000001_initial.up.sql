@@ -2835,16 +2835,20 @@ LANGUAGE sql SECURITY DEFINER SET search_path = public, pg_temp AS $$
 $$;
 
 -- Durability reconciler (hourly): the tenants of one shard. Read only and lease-free: the job changes no row of
--- the immutable artifact table, and the hourly CronJob (concurrencyPolicy Forbid) takes a different shard each
--- hour. The job then pages each tenant's sealed and unattached artifacts by keyset under the loop role `tender_loop`.
+-- the immutable artifact and Submission record tables, and the hourly CronJob (concurrencyPolicy Forbid) takes a
+-- different shard each hour. The job then pages each tenant's sealed and unattached artifacts and its Submission
+-- records by keyset under the loop role `tender_loop`.
 -- shard = first four bytes of SHA-256(tenant id) as an unsigned integer, modulo 24.
 CREATE FUNCTION claim_durability_shard_tenants(p_shard int)
 RETURNS TABLE (tenant_id uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
-  SELECT DISTINCT a.tenant_id FROM artifact a
-  WHERE a.state IN ('sealed', 'unattached')
-    AND (('x' || substr(encode(sha256(a.tenant_id::text::bytea), 'hex'), 1, 8))::bit(32)::bigint % 24) = p_shard
-  ORDER BY a.tenant_id;
+  SELECT DISTINCT u.tenant_id FROM (
+    SELECT a.tenant_id FROM artifact a WHERE a.state IN ('sealed', 'unattached')
+    UNION
+    SELECT r.tenant_id FROM submission_record r
+  ) u
+  WHERE (('x' || substr(encode(sha256(u.tenant_id::text::bytea), 'hex'), 1, 8))::bit(32)::bigint % 24) = p_shard
+  ORDER BY u.tenant_id;
 $$;
 
 -- Company copy resynchronisation job (company_copy_resync, every minute): tenants whose copy waits for a records read,

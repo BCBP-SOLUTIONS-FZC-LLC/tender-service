@@ -126,7 +126,7 @@ const claimDurabilityShardTenants = `-- name: ClaimDurabilityShardTenants :many
 SELECT tenant_id::uuid AS tenant_id FROM claim_durability_shard_tenants($1::int)
 `
 
-// The tenants of the run's shard that hold a sealed or unattached artifact (§7.4.14 step 9).
+// The tenants of the run's shard that hold a sealed or unattached artifact or a Submission record (§7.4.14 step 9).
 func (q *Queries) ClaimDurabilityShardTenants(ctx context.Context, shard int32) ([]uuid.UUID, error) {
 	rows, err := q.db.Query(ctx, claimDurabilityShardTenants, shard)
 	if err != nil {
@@ -2049,6 +2049,112 @@ func (q *Queries) ListSealedArtifactsForDurabilityCheck(ctx context.Context, arg
 			&i.State,
 			&i.SealedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSubmissionRecordsDueForRehash = `-- name: ListSubmissionRecordsDueForRehash :many
+SELECT r.id, r.sealed_object_key
+FROM submission_record r
+WHERE r.tenant_id = $1
+  AND (('x' || substr(encode(sha256(r.id::text::bytea), 'hex'), 1, 8))::bit(32)::bigint % 364)
+      = $2::int
+  AND ($3::uuid IS NULL OR r.id > $3::uuid)
+  AND NOT EXISTS (
+    SELECT 1 FROM evidence_log p
+    WHERE p.tenant_id = r.tenant_id AND p.chain_key = r.tenant_id AND p.entry_type = 'TenderPurged'
+      AND p.payload ->> 'tender_id' = r.tender_id::text)
+ORDER BY r.id
+LIMIT $4
+`
+
+type ListSubmissionRecordsDueForRehashParams struct {
+	TenantID uuid.UUID   `db:"tenant_id"`
+	Day      int32       `db:"day"`
+	AfterID  pgtype.UUID `db:"after_id"`
+	PageSize int32       `db:"page_size"`
+}
+
+type ListSubmissionRecordsDueForRehashRow struct {
+	ID              uuid.UUID `db:"id"`
+	SealedObjectKey string    `db:"sealed_object_key"`
+}
+
+// The re-hash sample of Submission records, by the bucket rule of ListArtifactsDueForRehash, without the records of a
+// purged Tender.
+func (q *Queries) ListSubmissionRecordsDueForRehash(ctx context.Context, arg ListSubmissionRecordsDueForRehashParams) ([]ListSubmissionRecordsDueForRehashRow, error) {
+	rows, err := q.db.Query(ctx, listSubmissionRecordsDueForRehash,
+		arg.TenantID,
+		arg.Day,
+		arg.AfterID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSubmissionRecordsDueForRehashRow{}
+	for rows.Next() {
+		var i ListSubmissionRecordsDueForRehashRow
+		if err := rows.Scan(&i.ID, &i.SealedObjectKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSubmissionRecordsForDurabilityCheck = `-- name: ListSubmissionRecordsForDurabilityCheck :many
+SELECT r.id, r.sealed_object_key
+FROM submission_record r
+WHERE r.tenant_id = $1 AND r.sealed_at < $2::timestamptz
+  AND ($3::uuid IS NULL OR r.id > $3::uuid)
+  AND NOT EXISTS (
+    SELECT 1 FROM evidence_log p
+    WHERE p.tenant_id = r.tenant_id AND p.chain_key = r.tenant_id AND p.entry_type = 'TenderPurged'
+      AND p.payload ->> 'tender_id' = r.tender_id::text)
+ORDER BY r.id
+LIMIT $4
+`
+
+type ListSubmissionRecordsForDurabilityCheckParams struct {
+	TenantID     uuid.UUID   `db:"tenant_id"`
+	SealedBefore time.Time   `db:"sealed_before"`
+	CursorID     pgtype.UUID `db:"cursor_id"`
+	PageSize     int32       `db:"page_size"`
+}
+
+type ListSubmissionRecordsForDurabilityCheckRow struct {
+	ID              uuid.UUID `db:"id"`
+	SealedObjectKey string    `db:"sealed_object_key"`
+}
+
+// The Submission records of one tenant sealed before the cutoff, by keyset on id within the run. The records of a Tender
+// with a TenderPurged entry in the tenant chain are left out, as the orphan count leaves out their objects.
+func (q *Queries) ListSubmissionRecordsForDurabilityCheck(ctx context.Context, arg ListSubmissionRecordsForDurabilityCheckParams) ([]ListSubmissionRecordsForDurabilityCheckRow, error) {
+	rows, err := q.db.Query(ctx, listSubmissionRecordsForDurabilityCheck,
+		arg.TenantID,
+		arg.SealedBefore,
+		arg.CursorID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSubmissionRecordsForDurabilityCheckRow{}
+	for rows.Next() {
+		var i ListSubmissionRecordsForDurabilityCheckRow
+		if err := rows.Scan(&i.ID, &i.SealedObjectKey); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

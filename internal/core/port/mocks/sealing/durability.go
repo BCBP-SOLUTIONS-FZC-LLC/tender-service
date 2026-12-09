@@ -88,6 +88,21 @@ func (mr *MockDurabilityStoreMockRecorder) DurableArtifacts(ctx, tenantID, seale
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DurableArtifacts", reflect.TypeOf((*MockDurabilityStore)(nil).DurableArtifacts), ctx, tenantID, sealedBefore, after, limit)
 }
 
+// DurableRecords mocks base method.
+func (m *MockDurabilityStore) DurableRecords(ctx context.Context, tenantID uuid.UUID, sealedBefore time.Time, after *uuid.UUID, limit int) ([]sealing.DurableRecord, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DurableRecords", ctx, tenantID, sealedBefore, after, limit)
+	ret0, _ := ret[0].([]sealing.DurableRecord)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// DurableRecords indicates an expected call of DurableRecords.
+func (mr *MockDurabilityStoreMockRecorder) DurableRecords(ctx, tenantID, sealedBefore, after, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DurableRecords", reflect.TypeOf((*MockDurabilityStore)(nil).DurableRecords), ctx, tenantID, sealedBefore, after, limit)
+}
+
 // ObjectsWithoutEntry mocks base method.
 func (m *MockDurabilityStore) ObjectsWithoutEntry(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
 	m.ctrl.T.Helper()
@@ -116,6 +131,21 @@ func (m *MockDurabilityStore) PurgedTenders(ctx context.Context, tenantID uuid.U
 func (mr *MockDurabilityStoreMockRecorder) PurgedTenders(ctx, tenantID, tenders any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PurgedTenders", reflect.TypeOf((*MockDurabilityStore)(nil).PurgedTenders), ctx, tenantID, tenders)
+}
+
+// RecordsDueForRehash mocks base method.
+func (m *MockDurabilityStore) RecordsDueForRehash(ctx context.Context, tenantID uuid.UUID, day int, after *uuid.UUID, limit int) ([]sealing.DurableRecord, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RecordsDueForRehash", ctx, tenantID, day, after, limit)
+	ret0, _ := ret[0].([]sealing.DurableRecord)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RecordsDueForRehash indicates an expected call of RecordsDueForRehash.
+func (mr *MockDurabilityStoreMockRecorder) RecordsDueForRehash(ctx, tenantID, day, after, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordsDueForRehash", reflect.TypeOf((*MockDurabilityStore)(nil).RecordsDueForRehash), ctx, tenantID, day, after, limit)
 }
 
 // ShardTenants mocks base method.

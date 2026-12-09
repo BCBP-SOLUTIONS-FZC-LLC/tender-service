@@ -51,6 +51,34 @@ func (s *Store) ArtifactsDueForRehash(ctx context.Context, tenantID uuid.UUID, d
 	return out, err
 }
 
+func (s *Store) DurableRecords(ctx context.Context, tenantID uuid.UUID, sealedBefore time.Time, after *uuid.UUID, limit int) ([]portseal.DurableRecord, error) {
+	var out []portseal.DurableRecord
+	err := s.qt(ctx, tenantID, func(q *sqlcgen.Queries) error {
+		rows, e := q.ListSubmissionRecordsForDurabilityCheck(ctx, sqlcgen.ListSubmissionRecordsForDurabilityCheckParams{
+			TenantID: tenantID, SealedBefore: sealedBefore, CursorID: pg.UUID(after), PageSize: int32(limit), //nolint:gosec // a page size
+		})
+		for _, r := range rows {
+			out = append(out, portseal.DurableRecord{ID: r.ID, ObjectKey: r.SealedObjectKey})
+		}
+		return e
+	})
+	return out, err
+}
+
+func (s *Store) RecordsDueForRehash(ctx context.Context, tenantID uuid.UUID, day int, after *uuid.UUID, limit int) ([]portseal.DurableRecord, error) {
+	var out []portseal.DurableRecord
+	err := s.qt(ctx, tenantID, func(q *sqlcgen.Queries) error {
+		rows, e := q.ListSubmissionRecordsDueForRehash(ctx, sqlcgen.ListSubmissionRecordsDueForRehashParams{
+			TenantID: tenantID, Day: int32(day), AfterID: pg.UUID(after), PageSize: int32(limit), //nolint:gosec // a day below 364 and a page size
+		})
+		for _, r := range rows {
+			out = append(out, portseal.DurableRecord{ID: r.ID, ObjectKey: r.SealedObjectKey})
+		}
+		return e
+	})
+	return out, err
+}
+
 func (s *Store) ArtifactsWithoutEntry(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]uuid.UUID, error) {
 	var out []uuid.UUID
 	err := s.qt(ctx, tenantID, func(q *sqlcgen.Queries) error {
