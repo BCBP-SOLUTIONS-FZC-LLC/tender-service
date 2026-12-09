@@ -2,19 +2,23 @@
 # Proves that every test a branch adds or changes is stable: each one runs five times, so a test that flakes,
 # depends on the order of another or leaks state into the next run fails here before it reaches main.
 #
-# The changes are those between the merge base with <base> and the working tree, plus untracked test files.
+# The changes are those between the merge base with <base> and the working tree, plus untracked test files. The
+# base is the branch's upstream, so a push repeats only what changed since the last push, which was repeated
+# before it; a branch with no upstream compares with origin/main.
 # Within a changed *_test.go file only the Test functions whose lines changed are repeated. A new file repeats
-# every Test function in it. A change outside any Test function of an existing file (a helper, an import, a
-# TestMain) repeats the whole package. Unit packages run with the race detector; the Docker tiers under test/
+# every Test function in it. A change outside any Test function (a helper, an import) repeats every Test function
+# of its file, since a helper serves the tests of its own file. A change to a file with no Test function (shared
+# helpers) or to a TestMain repeats the whole package. Unit packages run with the race detector; the Docker tiers under test/
 # do not, and make test-stable-full runs them with it before a release.
 #
 # STABLE_FULL=1 repeats every changed package whole, all of them with the race detector (make test-stable-full).
 #
-# Environment: STABLE_BASE (default origin/main), STABLE_COUNT (default 5), TEST_POSTGRES_PARALLEL (default 4),
+# Environment: STABLE_BASE (default the upstream, else origin/main), STABLE_PLAN (1 prints the plan and runs nothing), STABLE_COUNT (default 5), TEST_POSTGRES_PARALLEL (default 4),
 # STABLE_TAGS (default integration,e2e), STABLE_TIMEOUT (default 5400s, per package), STABLE_FULL (default 0).
 set -euo pipefail
 
-base="${STABLE_BASE:-origin/main}"
+upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || true)
+base="${STABLE_BASE:-${upstream:-origin/main}}"
 count="${STABLE_COUNT:-5}"
 parallel="${TEST_POSTGRES_PARALLEL:-4}"
 tags="${STABLE_TAGS:-integration,e2e}"
@@ -60,7 +64,11 @@ plan=$(printf '%s\n' "$changed" | while IFS= read -r file; do
   if [ "$full" = 1 ]; then
     echo "$pkg *"
   elif git cat-file -e "$mb:$file" 2>/dev/null; then
-    changed_tests "$file" | sed "s|^|$pkg |"
+    names=$(changed_tests "$file")
+    if grep -qx '\*' <<<"$names" && [ -n "$(tests_in "$file")" ]; then
+      names=$(tests_in "$file")
+    fi
+    printf '%s\n' "$names" | sed "s|^|$pkg |"
   else
     tests_in "$file" | sed "s|^|$pkg |"
   fi
@@ -69,6 +77,11 @@ done | sed 's/ TestMain$/ */' | sort -u)
 pkgs=$(printf '%s\n' "$plan" | awk 'NF { print $1 }' | sort -u)
 if [ -z "$pkgs" ]; then
   echo "test-stable: no test changed since $base; nothing to repeat"
+  exit 0
+fi
+
+if [ "${STABLE_PLAN:-0}" = 1 ]; then
+  printf '%s\n' "$plan"
   exit 0
 fi
 
