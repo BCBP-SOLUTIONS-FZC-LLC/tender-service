@@ -6,7 +6,7 @@
 # builds (LLD §17.1 rule 2). The digests are tracked in .docker-digests; CI
 # (validate-quality.yml, "Dockerfile base image digest check") fails on an
 # unpinned FROM line.
-FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
+FROM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS builder
 
 WORKDIR /build
 
