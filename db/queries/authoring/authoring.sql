@@ -338,11 +338,19 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND generation_id = sqlc.arg(generation_id
 ------------------------------------------------------------------------------------------------
 
 -- name: InsertReviewOutcome :one
+-- The waiver is the tenant's open one, read in the outcome's transaction after the Section row is locked (§7.3.24 step 2).
 INSERT INTO review_outcome (id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key,
-                            created_at)
+                            two_person_rule_waiver_id, created_at)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(section_id), sqlc.arg(content_version_id), sqlc.arg(tier), sqlc.arg(approved),
-        sqlc.arg(actor_subject_id), sqlc.narg(return_target_node_key), COALESCE(sqlc.narg(created_at)::timestamptz, now()))
+        sqlc.arg(actor_subject_id), sqlc.narg(return_target_node_key),
+        (SELECT ts.two_person_rule_waiver_id FROM tenant_settings ts WHERE ts.tenant_id = sqlc.arg(tenant_id)),
+        COALESCE(sqlc.narg(created_at)::timestamptz, now()))
 RETURNING *;
+
+-- name: ListTwoPersonRuleWaiversByIDs :many
+-- The waivers a page of outcomes names, for one batch decryption of their reasons.
+SELECT id, protected FROM two_person_rule_waiver
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY (sqlc.arg(ids)::text[]::uuid[]);
 
 -- name: ListReviewOutcomesBySection :many
 SELECT * FROM review_outcome

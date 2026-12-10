@@ -197,7 +197,8 @@ func TestTenantSettingsRoutes(t *testing.T) {
 	e.api.do(e.nobody, http.MethodGet, path, nil).refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
 
 	updated := e.api.do(e.tenantAdmin, http.MethodPatch, path,
-		map[string]any{"record_version": 1, "two_person_rule": false, "handover_hold_days": 30, "deadline_warning_days": []int{30, 14}}).
+		map[string]any{"record_version": 1, "two_person_rule": false, "two_person_rule_off_reason": "the second reviewer is on leave",
+			"handover_hold_days": 30, "deadline_warning_days": []int{30, 14}}).
 		ok(t, http.StatusOK).JSON(t)
 	assert.Equal(t, false, updated["two_person_rule"])
 	assert.EqualValues(t, 30, updated["handover_hold_days"])
@@ -256,7 +257,7 @@ func TestTenantSettingsRoutes_UpdateChangesOnlyTheCallersTenantRow(t *testing.T)
 	b.api.do(b.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK)
 	aBefore, bBefore := rowOf(a.tenant), rowOf(b.tenant)
 
-	a.api.do(a.tenantAdmin, http.MethodPatch, path, map[string]any{"record_version": 1, "won_review_days": 60, "two_person_rule": false}).
+	a.api.do(a.tenantAdmin, http.MethodPatch, path, map[string]any{"record_version": 1, "won_review_days": 60, "two_person_rule": false, "two_person_rule_off_reason": "audit window"}).
 		ok(t, http.StatusOK)
 	assert.NotEqual(t, aBefore, rowOf(a.tenant), "the caller's row changed")
 	assert.Equal(t, bBefore, rowOf(b.tenant), "the other tenant's row is untouched")

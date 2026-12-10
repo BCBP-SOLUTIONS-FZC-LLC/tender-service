@@ -2728,15 +2728,16 @@ type PrivacyRequest struct {
 }
 
 type ReviewOutcome struct {
-	ID                  uuid.UUID   `db:"id"`
-	TenantID            uuid.UUID   `db:"tenant_id"`
-	SectionID           uuid.UUID   `db:"section_id"`
-	ContentVersionID    uuid.UUID   `db:"content_version_id"`
-	Tier                int16       `db:"tier"`
-	Approved            bool        `db:"approved"`
-	ActorSubjectID      uuid.UUID   `db:"actor_subject_id"`
-	ReturnTargetNodeKey pgtype.Text `db:"return_target_node_key"`
-	CreatedAt           time.Time   `db:"created_at"`
+	ID                    uuid.UUID   `db:"id"`
+	TenantID              uuid.UUID   `db:"tenant_id"`
+	SectionID             uuid.UUID   `db:"section_id"`
+	ContentVersionID      uuid.UUID   `db:"content_version_id"`
+	Tier                  int16       `db:"tier"`
+	Approved              bool        `db:"approved"`
+	ActorSubjectID        uuid.UUID   `db:"actor_subject_id"`
+	ReturnTargetNodeKey   pgtype.Text `db:"return_target_node_key"`
+	TwoPersonRuleWaiverID pgtype.UUID `db:"two_person_rule_waiver_id"`
+	CreatedAt             time.Time   `db:"created_at"`
 }
 
 type RiskProfile struct {
@@ -2928,6 +2929,7 @@ type TenantDeparture struct {
 type TenantSetting struct {
 	TenantID                     uuid.UUID       `db:"tenant_id"`
 	TwoPersonRule                bool            `db:"two_person_rule"`
+	TwoPersonRuleWaiverID        pgtype.UUID     `db:"two_person_rule_waiver_id"`
 	ApprovalLimits               json.RawMessage `db:"approval_limits"`
 	ContractPositions            json.RawMessage `db:"contract_positions"`
 	HandoverHoldDays             int32           `db:"handover_hold_days"`
@@ -3030,6 +3032,18 @@ type TerminalFailure struct {
 	RecordVersion       int64                 `db:"record_version"`
 	CreatedAt           time.Time             `db:"created_at"`
 	UpdatedAt           time.Time             `db:"updated_at"`
+}
+
+type TwoPersonRuleWaiver struct {
+	ID            uuid.UUID          `db:"id"`
+	TenantID      uuid.UUID          `db:"tenant_id"`
+	SwitchedOffAt time.Time          `db:"switched_off_at"`
+	SwitchedOffBy uuid.UUID          `db:"switched_off_by"`
+	SwitchedOnAt  pgtype.Timestamptz `db:"switched_on_at"`
+	Protected     string             `db:"protected"`
+	RecordVersion int64              `db:"record_version"`
+	CreatedAt     time.Time          `db:"created_at"`
+	UpdatedAt     time.Time          `db:"updated_at"`
 }
 
 type VendorCopy struct {

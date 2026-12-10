@@ -2027,7 +2027,7 @@ func (q *Queries) GetParticipationQuestion(ctx context.Context, arg GetParticipa
 }
 
 const getReviewOutcomeRowForReconcile = `-- name: GetReviewOutcomeRowForReconcile :one
-SELECT id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key, created_at FROM review_outcome
+SELECT id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key, two_person_rule_waiver_id, created_at FROM review_outcome
 WHERE tenant_id = $1 AND id = $2
 `
 
@@ -2048,6 +2048,7 @@ func (q *Queries) GetReviewOutcomeRowForReconcile(ctx context.Context, arg GetRe
 		&i.Approved,
 		&i.ActorSubjectID,
 		&i.ReturnTargetNodeKey,
+		&i.TwoPersonRuleWaiverID,
 		&i.CreatedAt,
 	)
 	return i, err
@@ -2779,10 +2780,12 @@ func (q *Queries) InsertParticipationQuestion(ctx context.Context, arg InsertPar
 const insertReviewOutcome = `-- name: InsertReviewOutcome :one
 
 INSERT INTO review_outcome (id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key,
-                            created_at)
+                            two_person_rule_waiver_id, created_at)
 VALUES ($1, $2, $3, $4, $5, $6,
-        $7, $8, COALESCE($9::timestamptz, now()))
-RETURNING id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key, created_at
+        $7, $8,
+        (SELECT ts.two_person_rule_waiver_id FROM tenant_settings ts WHERE ts.tenant_id = $2),
+        COALESCE($9::timestamptz, now()))
+RETURNING id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key, two_person_rule_waiver_id, created_at
 `
 
 type InsertReviewOutcomeParams struct {
@@ -2800,6 +2803,7 @@ type InsertReviewOutcomeParams struct {
 // ----------------------------------------------------------------------------------------------
 // Review outcomes
 // ----------------------------------------------------------------------------------------------
+// The waiver is the tenant's open one, read in the outcome's transaction after the Section row is locked (§7.3.24 step 2).
 func (q *Queries) InsertReviewOutcome(ctx context.Context, arg InsertReviewOutcomeParams) (ReviewOutcome, error) {
 	row := q.db.QueryRow(ctx, insertReviewOutcome,
 		arg.ID,
@@ -2822,6 +2826,7 @@ func (q *Queries) InsertReviewOutcome(ctx context.Context, arg InsertReviewOutco
 		&i.Approved,
 		&i.ActorSubjectID,
 		&i.ReturnTargetNodeKey,
+		&i.TwoPersonRuleWaiverID,
 		&i.CreatedAt,
 	)
 	return i, err
@@ -4345,7 +4350,7 @@ func (q *Queries) ListRemovedDocumentVersions(ctx context.Context, arg ListRemov
 }
 
 const listReviewOutcomesBySection = `-- name: ListReviewOutcomesBySection :many
-SELECT id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key, created_at FROM review_outcome
+SELECT id, tenant_id, section_id, content_version_id, tier, approved, actor_subject_id, return_target_node_key, two_person_rule_waiver_id, created_at FROM review_outcome
 WHERE tenant_id = $1 AND section_id = $2
 ORDER BY created_at DESC, id DESC
 LIMIT $3
@@ -4375,6 +4380,7 @@ func (q *Queries) ListReviewOutcomesBySection(ctx context.Context, arg ListRevie
 			&i.Approved,
 			&i.ActorSubjectID,
 			&i.ReturnTargetNodeKey,
+			&i.TwoPersonRuleWaiverID,
 			&i.CreatedAt,
 		); err != nil {
 			return nil, err
@@ -4557,6 +4563,42 @@ func (q *Queries) ListStaleSections(ctx context.Context, arg ListStaleSectionsPa
 			&i.VersionNo,
 			&i.KtiVersionID,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTwoPersonRuleWaiversByIDs = `-- name: ListTwoPersonRuleWaiversByIDs :many
+SELECT id, protected FROM two_person_rule_waiver
+WHERE tenant_id = $1 AND id = ANY ($2::text[]::uuid[])
+`
+
+type ListTwoPersonRuleWaiversByIDsParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	Ids      []string  `db:"ids"`
+}
+
+type ListTwoPersonRuleWaiversByIDsRow struct {
+	ID        uuid.UUID `db:"id"`
+	Protected string    `db:"protected"`
+}
+
+// The waivers a page of outcomes names, for one batch decryption of their reasons.
+func (q *Queries) ListTwoPersonRuleWaiversByIDs(ctx context.Context, arg ListTwoPersonRuleWaiversByIDsParams) ([]ListTwoPersonRuleWaiversByIDsRow, error) {
+	rows, err := q.db.Query(ctx, listTwoPersonRuleWaiversByIDs, arg.TenantID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTwoPersonRuleWaiversByIDsRow{}
+	for rows.Next() {
+		var i ListTwoPersonRuleWaiversByIDsRow
+		if err := rows.Scan(&i.ID, &i.Protected); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

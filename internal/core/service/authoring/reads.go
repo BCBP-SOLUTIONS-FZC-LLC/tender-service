@@ -278,6 +278,9 @@ func (r *Reads) Section(ctx context.Context, id identity.Identity, tenderID, sec
 	if out.Outcomes, err = r.d.Store.Outcomes(ctx, id.TenantID, s.ID, outcomeReadLimit); err != nil {
 		return out, err
 	}
+	if out.Outcomes, err = withWaiverReasons(ctx, r.d.Store, r.d.Crypto, id.TenantID, out.Outcomes); err != nil {
+		return out, err
+	}
 	if out.TwoPersonRule, err = r.d.Store.TwoPersonRule(ctx, id.TenantID); err != nil {
 		return out, err
 	}

@@ -25,6 +25,12 @@ type WorkCandidate struct {
 	Restricted  bool
 }
 
+// Waiver is a two-person rule waiver's id with its encrypted reason.
+type Waiver struct {
+	ID        uuid.UUID
+	Protected string
+}
+
 // ReadStore holds the reads of §4.3 the module's projections use (§7.3.5, §7.3.11).
 type ReadStore interface {
 	Deliverables(ctx context.Context, tenantID, tenderID uuid.UUID, f DeliverableFilter) ([]authoring.Deliverable, error)
@@ -48,6 +54,8 @@ type ReadStore interface {
 	// and an id with no row are left out.
 	RemovedSources(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]authoring.RemovedSource, error)
 	Outcomes(ctx context.Context, tenantID, sectionID uuid.UUID, limit int) ([]authoring.ReviewOutcome, error)
+	// Waivers are the waivers among ids that the tenant holds.
+	Waivers(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]Waiver, error)
 	TwoPersonRule(ctx context.Context, tenantID uuid.UUID) (bool, error)
 	// EarlierActors are the authors of the Section's content versions and the actors of its outcomes below tier.
 	EarlierActors(ctx context.Context, tenantID, sectionID uuid.UUID, tier authoring.Tier) ([]uuid.UUID, error)

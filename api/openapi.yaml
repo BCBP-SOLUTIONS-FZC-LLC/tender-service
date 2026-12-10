@@ -7360,6 +7360,11 @@ components:
           type: string
           nullable: true
           description: The Workflow Node the work went back to. Set only for a return.
+        two_person_rule_off_reason:
+          type: string
+          description: The reason given when the two-person rule was switched off. Present only on an
+            outcome recorded while the rule was off and only while the reason is kept; an erasure
+            removes it.
         created_at:
           type: string
           format: date-time
@@ -9320,6 +9325,10 @@ components:
           type: boolean
           description: When true, the person acting at a review tier differs from everyone who acted at
             an earlier tier on the Section.
+        two_person_rule_off_reason:
+          type: string
+          description: The reason of the open waiver while the rule is off. Present only for a Tenant
+            Admin, and only while the reason is kept.
         handover_hold_days:
           type: integer
           description: Days a mail handover waits in held before the deadline job closes it as expired.
@@ -9395,6 +9404,13 @@ components:
           type: boolean
           description: When true, the person acting at a review tier differs from everyone who acted at
             an earlier tier on the Section.
+        two_person_rule_off_reason:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: The reason for switching the rule off. Required in a patch that sets
+            `two_person_rule` to false on a rule that is on, and refused in any other patch with
+            `422 SETTING_OUT_OF_RANGE`.
         handover_hold_days:
           type: integer
           minimum: 1

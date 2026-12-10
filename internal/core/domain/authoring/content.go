@@ -56,7 +56,11 @@ type ReviewOutcome struct {
 	Approved            bool
 	ActorID             uuid.UUID
 	ReturnTargetNodeKey *string
-	CreatedAt           time.Time
+	// TwoPersonRuleWaiverID is the waiver open when the outcome was made, nil when the rule was on (§7.3.24 step 2).
+	TwoPersonRuleWaiverID *uuid.UUID
+	// TwoPersonRuleOffReason is that waiver's reason, set by the reads; nil after an erasure (§7.3.24 step 9).
+	TwoPersonRuleOffReason *string
+	CreatedAt              time.Time
 }
 
 // Comment attaches to a passage of one content version; its body, quoted passage and position are one protected

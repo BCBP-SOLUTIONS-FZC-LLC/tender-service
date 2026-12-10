@@ -564,6 +564,7 @@ CREATE TABLE review_outcome (
   approved boolean NOT NULL,
   actor_subject_id uuid NOT NULL,
   return_target_node_key text,
+  two_person_rule_waiver_id uuid,
   created_at timestamptz NOT NULL DEFAULT now(),
   CHECK (tier IN (2, 3)),
   CHECK (approved = (return_target_node_key IS NULL))
@@ -1150,9 +1151,23 @@ CREATE TABLE company_copy_state (
   CHECK (wanted_epoch >= restore_epoch),
   CHECK (resync_attempts >= 0)
 );
+CREATE TABLE two_person_rule_waiver (
+  id uuid PRIMARY KEY,
+  tenant_id uuid NOT NULL,
+  switched_off_at timestamptz NOT NULL,
+  switched_off_by uuid NOT NULL,
+  switched_on_at timestamptz,
+  protected text NOT NULL,
+  record_version bigint NOT NULL DEFAULT 1,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (switched_on_at IS NULL OR switched_on_at >= switched_off_at)
+);
+CREATE UNIQUE INDEX two_person_rule_waiver_open_idx ON two_person_rule_waiver (tenant_id) WHERE switched_on_at IS NULL;
 CREATE TABLE tenant_settings (
   tenant_id uuid NOT NULL,
   two_person_rule boolean NOT NULL DEFAULT true,
+  two_person_rule_waiver_id uuid,
   approval_limits jsonb NOT NULL DEFAULT '[]',
   contract_positions jsonb NOT NULL DEFAULT '[]',
   handover_hold_days int NOT NULL DEFAULT 14,
@@ -1170,6 +1185,7 @@ CREATE TABLE tenant_settings (
   CHECK (won_review_days BETWEEN 1 AND 3650),
   CHECK (record_retention_years BETWEEN 1 AND 50),
   CHECK (base_currency ~ '^[A-Z]{3}$'),
+  CHECK (two_person_rule = (two_person_rule_waiver_id IS NULL)),
   CHECK (cardinality(deadline_warning_days) BETWEEN 1 AND 5 AND 1 <= ALL (deadline_warning_days) AND 90 >= ALL (deadline_warning_days))
 );
 CREATE UNIQUE INDEX ON artifact (deliverable_id) WHERE state = 'rendered';
@@ -1360,6 +1376,8 @@ ALTER TABLE content_version ADD FOREIGN KEY (kti_version_id) REFERENCES kti_vers
 ALTER TABLE generation_citation ADD FOREIGN KEY (section_id) REFERENCES section(id) ON DELETE RESTRICT;
 ALTER TABLE review_outcome ADD FOREIGN KEY (section_id) REFERENCES section(id) ON DELETE RESTRICT;
 ALTER TABLE review_outcome ADD FOREIGN KEY (content_version_id) REFERENCES content_version(id) ON DELETE RESTRICT;
+ALTER TABLE review_outcome ADD FOREIGN KEY (two_person_rule_waiver_id) REFERENCES two_person_rule_waiver(id) ON DELETE RESTRICT;
+ALTER TABLE tenant_settings ADD FOREIGN KEY (two_person_rule_waiver_id) REFERENCES two_person_rule_waiver(id) ON DELETE RESTRICT;
 ALTER TABLE comment ADD FOREIGN KEY (section_id) REFERENCES section(id) ON DELETE RESTRICT;
 ALTER TABLE comment ADD FOREIGN KEY (content_version_id) REFERENCES content_version(id) ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED;
 ALTER TABLE comment ADD FOREIGN KEY (parent_comment_id) REFERENCES comment(id) ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED;
@@ -1506,6 +1524,8 @@ ALTER TABLE company_copy_state ENABLE ROW LEVEL SECURITY; ALTER TABLE company_co
 CREATE POLICY tenant_isolation ON company_copy_state USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 ALTER TABLE tenant_settings ENABLE ROW LEVEL SECURITY; ALTER TABLE tenant_settings FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON tenant_settings USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
+ALTER TABLE two_person_rule_waiver ENABLE ROW LEVEL SECURITY; ALTER TABLE two_person_rule_waiver FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation ON two_person_rule_waiver USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 CREATE FUNCTION touch() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.updated_at := now(); NEW.record_version := OLD.record_version + 1; RETURN NEW; END $$;
 CREATE FUNCTION touch_generated() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF (to_jsonb(NEW) - TG_ARGV) IS NOT DISTINCT FROM (to_jsonb(OLD) - TG_ARGV) THEN RETURN NEW; END IF; NEW.updated_at := now(); NEW.record_version := OLD.record_version + 1; RETURN NEW; END $$;
 CREATE FUNCTION touch_except() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF (to_jsonb(NEW) - TG_ARGV) IS NOT DISTINCT FROM (to_jsonb(OLD) - TG_ARGV) THEN RETURN NEW; END IF; NEW.updated_at := now(); NEW.record_version := OLD.record_version + 1; RETURN NEW; END $$;
@@ -1577,6 +1597,7 @@ CREATE TRIGGER compliance_item_touch BEFORE UPDATE ON compliance_item FOR EACH R
 CREATE TRIGGER tender_outcome_touch BEFORE UPDATE ON tender_outcome FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch();
 CREATE TRIGGER company_copy_state_touch BEFORE UPDATE ON company_copy_state FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch_except('job_lease_until', 'resync_attempts', 'resync_next_attempt_at');
 CREATE TRIGGER tenant_settings_touch BEFORE UPDATE ON tenant_settings FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch();
+CREATE TRIGGER two_person_rule_waiver_touch BEFORE UPDATE ON two_person_rule_waiver FOR EACH ROW WHEN (OLD.* IS DISTINCT FROM NEW.*) EXECUTE FUNCTION touch();
 
 -- 000002_triggers: generated from the verified SQL of Tender Service LLD 0.3 (triggers.sql).
 -- The schema is changed in the LLD generator and regenerated, never edited here.
@@ -2195,7 +2216,7 @@ END $$;
 -- Grants per table class (LLD §3.2). Every table is named: a grant on ALL TABLES would also reach the
 -- evidence partitions, and a partition read directly skips the parent's row-level security. Partitions
 -- and the migration tracking tables carry no grant to a service role, and no default privileges are set.
--- Source tables (37): DML for the application, loop and purge roles; read for the system role, which
+-- Source tables (38): DML for the application, loop and purge roles; read for the system role, which
 -- updates only the lease and bookkeeping columns granted below.
 GRANT SELECT, INSERT, UPDATE, DELETE ON
   artifact, automation_run, chain_head, clarification_item, client_copy, comment, company_copy_state,
@@ -2203,7 +2224,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   evidence_entry_text, gap, generation_citation, handover, idempotency_key, invitation, kti_version,
   library_item_copy, package, participation_question, post_bid_item, pricing_handoff, privacy_request,
   section, section_draft, security_record, stage, stage_workflow_binding, submission_package, tenant_settings,
-  tender, tender_outcome, terminal_failure, vendor_copy
+  tender, tender_outcome, terminal_failure, two_person_rule_waiver, vendor_copy
 TO tender_purge;
 GRANT SELECT, INSERT, UPDATE, DELETE ON
   artifact, automation_run, clarification_item, client_copy, comment, company_copy_state,
@@ -2211,7 +2232,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   evidence_entry_text, gap, generation_citation, handover, idempotency_key, invitation, kti_version,
   library_item_copy, package, participation_question, post_bid_item, pricing_handoff, privacy_request,
   section, section_draft, security_record, stage, stage_workflow_binding, submission_package, tenant_settings,
-  tender, tender_outcome, terminal_failure, vendor_copy
+  tender, tender_outcome, terminal_failure, two_person_rule_waiver, vendor_copy
 TO tender_app, tender_loop;
 -- The chain trigger advances chain_head as its definer, so the application and loop roles never update last_seq or
 -- last_hash. SELECT ... FOR UPDATE needs UPDATE on at least one column, which the append's head lock uses;
@@ -2224,7 +2245,7 @@ GRANT SELECT ON
   evidence_entry_text, gap, generation_citation, handover, idempotency_key, invitation, kti_version,
   library_item_copy, package, participation_question, post_bid_item, pricing_handoff, privacy_request,
   section, section_draft, security_record, stage, stage_workflow_binding, submission_package, tenant_settings,
-  tender, tender_outcome, terminal_failure, vendor_copy
+  tender, tender_outcome, terminal_failure, two_person_rule_waiver, vendor_copy
 TO tender_system;
 -- Log and immutable tables (7): INSERT and SELECT; only the purge role changes or deletes a row.
 GRANT SELECT, INSERT ON

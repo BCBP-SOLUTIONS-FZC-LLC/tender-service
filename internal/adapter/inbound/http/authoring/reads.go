@@ -298,11 +298,15 @@ func versionJSON(v svcauth.VersionView) gin.H {
 
 // OutcomeJSON is the ReviewOutcome schema.
 func OutcomeJSON(o authoring.ReviewOutcome) gin.H {
-	return gin.H{
+	out := gin.H{
 		"id": o.ID, "section_id": o.SectionID, "content_version_id": o.ContentVersionID, "tier": o.Tier, "approved": o.Approved,
 		"actor_subject_id": o.ActorID, "return_target_node_key": o.ReturnTargetNodeKey,
 		"created_at": o.CreatedAt.UTC().Format(time.RFC3339Nano),
 	}
+	if o.TwoPersonRuleOffReason != nil {
+		out["two_person_rule_off_reason"] = *o.TwoPersonRuleOffReason
+	}
+	return out
 }
 
 func nonNil(ids []uuid.UUID) []uuid.UUID {

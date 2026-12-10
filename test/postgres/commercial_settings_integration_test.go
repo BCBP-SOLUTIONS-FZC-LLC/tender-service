@@ -67,7 +67,7 @@ func newSettingsEnv(t *testing.T) *settingsEnv {
 		return e.active, nil
 	}).AnyTimes()
 	e.svc = svccomm.NewSettings(svccomm.SettingsDeps{Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Departments: dirs,
-		Profiles: fixedProfile{prof}, Evidence: log})
+		Profiles: fixedProfile{prof}, Evidence: log, Crypto: openCrypto{}})
 	person := func(roles []string, level identity.Level) identity.Identity {
 		id := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: roles}
 		if level != identity.LevelNone {
@@ -148,7 +148,7 @@ func TestTenantSettingsUpdate(t *testing.T) {
 		return p
 	}
 
-	got, err := e.svc.Update(e.ctx, e.tenantAdmin, 1, patch(`{"two_person_rule":false,"handover_hold_days":30,"deadline_warning_days":[30,14]}`))
+	got, err := e.svc.Update(e.ctx, e.tenantAdmin, 1, patch(`{"two_person_rule":false,"two_person_rule_off_reason":"the second reviewer is on leave","handover_hold_days":30,"deadline_warning_days":[30,14]}`))
 	require.NoError(t, err, "the first write of a tenant creates its row (§7.6.14 step 1)")
 	assert.False(t, got.TwoPersonRule)
 	assert.Equal(t, 30, got.HandoverHoldDays)

@@ -4,6 +4,10 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ## Unreleased
 
+### Added
+
+- Switching the two-person rule off needs a reason of 1 to 2000 characters in `two_person_rule_off_reason`, and a reason in any other patch answers `422 SETTING_OUT_OF_RANGE`. The switch-off opens a `two_person_rule_waiver` row (encrypted reason, caller, time) in the update's transaction, and the switch-on closes it. The database holds the rule, the waiver id and at most one open waiver per tenant together. A review outcome stores the open waiver id. The settings read shows the reason to a Tenant Admin only; the Section read and the review route's answer carry it on each outcome made while the rule was off, with one batch decrypt per page (LLD §3.8, §3.10, §7.3.24, §7.6.14).
+
 ### Fixed
 
 - The retention purge keeps a Tender Rejected at intake 3 years from its `terminal_at`, and every other closed Tender for the tenant's `record_retention_years` (7 with no settings row), where it applied the tenant's years to all. The oldest-due age gauge and the purge's lock use the same period (LLD §19.2).

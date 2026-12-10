@@ -553,6 +553,8 @@ INSERT INTO tenant_settings (tenant_id) VALUES (sqlc.arg(tenant_id)) ON CONFLICT
 -- name: UpdateTenantScalarSettings :one
 UPDATE tenant_settings
 SET two_person_rule = COALESCE(sqlc.narg(two_person_rule), two_person_rule),
+    two_person_rule_waiver_id = CASE WHEN sqlc.arg(clear_waiver)::boolean THEN NULL
+                                     ELSE COALESCE(sqlc.narg(waiver_id)::uuid, two_person_rule_waiver_id) END,
     handover_hold_days = COALESCE(sqlc.narg(handover_hold_days), handover_hold_days),
     deleted_document_retention_days = COALESCE(sqlc.narg(deleted_document_retention_days), deleted_document_retention_days),
     record_retention_years = COALESCE(sqlc.narg(record_retention_years), record_retention_years),
