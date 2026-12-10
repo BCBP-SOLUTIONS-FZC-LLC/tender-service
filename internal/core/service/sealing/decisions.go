@@ -510,6 +510,9 @@ func (s *Decisions) slots(ctx context.Context, tenantID uuid.UUID, kind sealing.
 	if err := uncomparable(settings, kind, value); err != nil {
 		return nil, nil, err
 	}
+	if err := riskProfileRequired(settings, kind, risk); err != nil {
+		return nil, nil, err
+	}
 	var amount *string
 	if value != nil {
 		amount = &value.Amount

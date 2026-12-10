@@ -14,7 +14,9 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	portmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	sealingmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
 )
@@ -96,6 +98,28 @@ func TestDecisionsReferences_LookupOfTheStageOrTheRiskProfile_RefusesOnlyWhatIsN
 			assert.False(t, mapped, "a database failure is no catalogue code, so the route answers a 5xx")
 		})
 	}
+}
+
+func TestDecisionsSlots_RiskScoreLimitWithNoRiskProfile_RefusesWhenTheDecisionIsTaken(t *testing.T) {
+	t.Parallel()
+	score, base := 50.0, "AED"
+	e := newSealingDecisionEnv(t)
+	profiles := portmocks.NewMockProfileSource(gomock.NewController(t))
+	svc := NewDecisions(DecisionDeps{Tenders: e.tenders, Store: e.store, Refs: e.refs, Profiles: profiles})
+	profiles.EXPECT().Latest(gomock.Any(), e.caller.TenantID).Return(profile.Profile{}, nil).Times(2)
+	e.store.EXPECT().LimitSettings(gomock.Any(), e.caller.TenantID).Return(sealing.LimitSettings{
+		BaseCurrency: &base, Limits: []sealing.ApprovalLimit{{DecisionKind: sealing.KindBid, MinRiskScore: &score}},
+	}, nil).Times(2)
+
+	slots, _, err := svc.slots(context.Background(), e.caller.TenantID, sealing.KindBid, "", nil, nil)
+
+	assert.Empty(t, slots, "no slot is made for a decision that is refused")
+	assert.ErrorIs(t, err, errcode.New(errcode.RiskProfileRequired, ""), "§2.12.2: refused at the take, not at an approval")
+
+	slots, _, err = svc.slots(context.Background(), e.caller.TenantID, sealing.KindBid, "", nil, &sealing.RiskRef{Score: "80"})
+
+	require.NoError(t, err)
+	assert.Len(t, slots, 1, "with a Risk Profile version the limit makes its slot")
 }
 
 func TestDecisionsInputRefs_DocumentVersionRef_MustBeALiveVersionOfTheTender(t *testing.T) {

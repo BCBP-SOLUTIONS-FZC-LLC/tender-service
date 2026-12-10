@@ -9,6 +9,17 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 )
 
+func TestHasRiskLimit_OnlyALimitOfTheKindWithAMinimumScoreCounts(t *testing.T) {
+	score, min := 50.0, "1000"
+	s := LimitSettings{Limits: []ApprovalLimit{
+		{DecisionKind: KindBid, MinValue: &min},
+		{DecisionKind: KindPrice, MinRiskScore: &score},
+	}}
+	assert.True(t, s.HasRiskLimit(KindPrice), "a score limit of the kind")
+	assert.False(t, s.HasRiskLimit(KindBid), "a value-only limit")
+	assert.False(t, s.HasRiskLimit(KindContractAcceptance), "no limit of the kind")
+}
+
 func TestLegalOutcomesAreTheSixteenPairs(t *testing.T) {
 	legal := map[DecisionKind][]string{
 		KindReject: {"reject"}, KindBid: {"bid"}, KindNoBid: {"no_bid"}, KindWithdraw: {"withdraw"},

@@ -185,6 +185,7 @@ var (
 	ReturnCommentRequired            = register("RETURN_COMMENT_REQUIRED", 422, false)
 	ReviewOutcomeNotFound            = register("REVIEW_OUTCOME_NOT_FOUND", 404, false)
 	RiskProfileNotFound              = register("RISK_PROFILE_NOT_FOUND", 404, false)
+	RiskProfileRequired              = register("RISK_PROFILE_REQUIRED", 409, false)
 	RoleInsufficient                 = register("ROLE_INSUFFICIENT", 403, false)
 	RoleNotInTaxonomy                = register("ROLE_NOT_IN_TAXONOMY", 422, false)
 	RoleVersionConflict              = register("ROLE_VERSION_CONFLICT", 409, true)

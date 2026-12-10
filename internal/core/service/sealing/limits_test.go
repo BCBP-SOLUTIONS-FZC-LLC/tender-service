@@ -56,7 +56,7 @@ func TestDecisionValue_AKindWithoutLimitsComparesNothing(t *testing.T) {
 	aed := estimated("100000", "AED")
 	for _, kind := range []sealing.DecisionKind{sealing.KindNoBid, sealing.KindReject, sealing.KindWithdraw} {
 		t.Run(string(kind), func(t *testing.T) {
-			assert.Nil(t, decisionValue(aed, kind, nil, nil), "§7.4.2 step 14: only bid, price and contract_acceptance consult limits")
+			assert.Equal(t, (*sealing.Money)(nil), decisionValue(aed, kind, nil, nil), "§7.4.2 step 14: only bid, price and contract_acceptance consult limits")
 		})
 	}
 }
@@ -96,6 +96,50 @@ func TestUncomparable_AValueLimitIsNeverSkipped(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRiskProfileRequired_ARiskScoreLimitIsNeverSkipped(t *testing.T) {
+	score, min := 50.0, "1000"
+	riskLimit := func(kind sealing.DecisionKind) sealing.LimitSettings {
+		return sealing.LimitSettings{Limits: []sealing.ApprovalLimit{{DecisionKind: kind, MinRiskScore: &score}}}
+	}
+	valueOnly := sealing.LimitSettings{Limits: []sealing.ApprovalLimit{{DecisionKind: sealing.KindBid, MinValue: &min}}}
+	tests := []struct {
+		name string
+		s    sealing.LimitSettings
+		kind sealing.DecisionKind
+		risk *sealing.RiskRef
+		want bool
+	}{
+		{"a bid with a score limit and no Risk Profile", riskLimit(sealing.KindBid), sealing.KindBid, nil, true},
+		{"a price with a score limit and no Risk Profile", riskLimit(sealing.KindPrice), sealing.KindPrice, nil, true},
+		{"a contract acceptance with a score limit and no Risk Profile", riskLimit(sealing.KindContractAcceptance),
+			sealing.KindContractAcceptance, nil, true},
+		{"a score limit with a Risk Profile version", riskLimit(sealing.KindBid), sealing.KindBid, &sealing.RiskRef{Score: "10"}, false},
+		{"a value-only limit with no Risk Profile", valueOnly, sealing.KindBid, nil, false},
+		{"a score limit of another kind", riskLimit(sealing.KindPrice), sealing.KindBid, nil, false},
+		{"no limits", sealing.LimitSettings{}, sealing.KindBid, nil, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := riskProfileRequired(tc.s, tc.kind, tc.risk)
+			if !tc.want {
+				assert.NoError(t, err)
+				return
+			}
+			e, ok := errcode.As(err)
+			if assert.True(t, ok, "a coded refusal") {
+				assert.Equal(t, errcode.RiskProfileRequired, e.Code, "§2.12.2")
+			}
+		})
+	}
+}
+
+func TestPriceLimitApplies_ARiskScoreLimitWithNoRiskProfileApplies(t *testing.T) {
+	score := 60.0
+	limits := sealing.LimitSettings{Limits: []sealing.ApprovalLimit{{DecisionKind: sealing.KindPrice, MinRiskScore: &score}}}
+	assert.True(t, priceLimitApplies(limits, estimated("500", "AED"), nil), "no Risk Profile version (§2.18.9)")
+	assert.False(t, priceLimitApplies(limits, estimated("500", "AED"), &sealing.RiskRef{Score: "10"}), "a score below the minimum")
 }
 
 func TestPriceLimitApplies_AValueThatCannotBeComparedApplies(t *testing.T) {

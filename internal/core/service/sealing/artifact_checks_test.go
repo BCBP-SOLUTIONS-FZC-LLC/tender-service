@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
@@ -52,7 +53,7 @@ func newChecksRig(t *testing.T, value *string) *checksRig {
 	}
 	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
 	handoff := authoringmocks.NewMockApprovalHandoff(ctrl)
-	tenders.EXPECT().Load(gomock.Any(), r.id, tender, gomock.Any(), false).Return(r.tender, nil)
+	tenders.EXPECT().Load(gomock.Any(), r.id, tender, access.LevelView, false).Return(r.tender, nil)
 	handoff.EXPECT().Deliverable(gomock.Any(), tenant, tender, r.deliverable.ID).Return(r.deliverable, nil)
 	r.svc = svcseal.NewArtifactService(svcseal.ArtifactDeps{Tenders: tenders, Handoff: handoff, Store: r.store, Decisions: r.decisions,
 		Roles: r.roles, Returnables: r.returnables})
@@ -124,9 +125,9 @@ func TestArtifactServiceChecks_CompiledOffer_PriceDecisionRequiredByTheLimits(t 
 		{"a value that reaches the minimum", str("1000"), []sealing.ApprovalLimit{{DecisionKind: price, MinValue: str("1000")}}, nil, true},
 		{"a value below the minimum", str("999.99"), []sealing.ApprovalLimit{{DecisionKind: price, MinValue: str("1000")}}, nil, false},
 		{"a risk score that reaches the minimum", nil, []sealing.ApprovalLimit{{DecisionKind: price, MinRiskScore: flt(60)}}, &sealing.RiskRef{Score: "72.5"}, true},
+		{"no risk profile and a score limit still requires the decision", nil, []sealing.ApprovalLimit{{DecisionKind: price, MinRiskScore: flt(60)}}, nil, true},
 		{"no estimated value against a value limit applies (§2.12.4 step 4)", nil, []sealing.ApprovalLimit{{DecisionKind: price, MinValue: str("1000")}}, nil, true},
 		{"an unparseable estimated value", str("a lot"), []sealing.ApprovalLimit{{DecisionKind: price, MinValue: str("1000")}}, nil, false},
-		{"no risk profile", nil, []sealing.ApprovalLimit{{DecisionKind: price, MinRiskScore: flt(60)}}, nil, false},
 		{"a non-numeric risk score", nil, []sealing.ApprovalLimit{{DecisionKind: price, MinRiskScore: flt(60)}}, &sealing.RiskRef{Score: "high"}, false},
 		{"a limit with neither bound", str("5000"), []sealing.ApprovalLimit{{DecisionKind: price}}, &sealing.RiskRef{Score: "99"}, false},
 		{"only limits of another decision kind", str("5000"), []sealing.ApprovalLimit{{DecisionKind: sealing.KindBid, MinValue: str("1")}}, nil, false},

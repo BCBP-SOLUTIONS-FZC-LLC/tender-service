@@ -212,6 +212,16 @@ func (s LimitSettings) HasValueLimit(kind DecisionKind) bool {
 	return false
 }
 
+// HasRiskLimit reports whether a limit of the kind names a minimum risk score.
+func (s LimitSettings) HasRiskLimit(kind DecisionKind) bool {
+	for _, l := range s.Limits {
+		if l.DecisionKind == kind && l.MinRiskScore != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // Money is an amount with its currency, as a decision's value is compared with the limits (§2.12.2).
 type Money struct {
 	Amount   string
