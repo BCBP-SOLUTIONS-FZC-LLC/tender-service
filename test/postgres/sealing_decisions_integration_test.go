@@ -289,6 +289,32 @@ func TestSealedDecisionRebuildsFromItsRow(t *testing.T) {
 	requireSealRebuilds(t, e, read, nil)
 }
 
+func TestBidLimitCountsActiveAndHeldFromActiveOnly(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	one := 1
+	e.limit = &one
+	db := admin(t)
+	seedTender(t, db, e.id.TenantID, "submitted", nil)
+	heldFromSubmitted := seedTender(t, db, e.id.TenantID, "submitted", nil)
+	_, err := db.Exec(context.Background(), `UPDATE tender SET state = 'on_hold' WHERE id = $1`, heldFromSubmitted)
+	require.NoError(t, err)
+
+	_, _, err = e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NoError(t, err, "Submitted Tenders, held or not, do not count toward the limit (§2.1.5)")
+	assert.Equal(t, "active", tenderState(t, e.tender))
+}
+
+func TestBidLimitCountsATenderHeldFromActive(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	one := 1
+	e.limit = &one
+	seedTender(t, admin(t), e.id.TenantID, "on_hold", nil)
+
+	_, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	assert.Equal(t, "TENDER_LIMIT_REACHED", codeName(t, err), "a Tender held from Active keeps its place in the count (§2.1.5)")
+	assert.Equal(t, "assessing", tenderState(t, e.tender))
+}
+
 func TestBidDecisionAtTheLimitReleasesItsKey(t *testing.T) {
 	e := newDecisionEnv(t, "")
 	zero := 0

@@ -247,7 +247,7 @@ CREATE TABLE tender (
   state_changed_at timestamptz NOT NULL DEFAULT now(),
   lapse_proposed_at timestamptz,
   terminal_at timestamptz,
-  counts_toward_limit boolean GENERATED ALWAYS AS (state IN ('active','submitted') OR (state = 'on_hold' AND held_from_state IN ('active','submitted'))) STORED,
+  counts_toward_limit boolean GENERATED ALWAYS AS (state = 'active' OR (state = 'on_hold' AND held_from_state = 'active')) STORED,
   protected text,
   record_version bigint NOT NULL DEFAULT 1,
   created_at timestamptz NOT NULL DEFAULT now(),
