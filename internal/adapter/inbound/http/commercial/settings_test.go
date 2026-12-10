@@ -78,6 +78,11 @@ func TestSettingsJSON_SingleSeniorApprover_IsAlwaysRenderedAsABoolean(t *testing
 	assert.Equal(t, true, settingsJSON(domaincomm.Settings{SingleSeniorApprover: true})["single_senior_approver"])
 }
 
+func TestSettingsJSON_ReturnablesHardStop_IsAlwaysRenderedAsABoolean(t *testing.T) {
+	assert.Equal(t, false, settingsJSON(domaincomm.Settings{})["returnables_hard_stop"], "false renders, it is never left out")
+	assert.Equal(t, true, settingsJSON(domaincomm.Settings{ReturnablesHardStop: true})["returnables_hard_stop"])
+}
+
 func TestSettingsPutPositions_ServiceError_AnswersItsProblemAndNoBody(t *testing.T) {
 	cases := []struct {
 		name       string

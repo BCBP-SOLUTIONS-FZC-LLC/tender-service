@@ -191,6 +191,7 @@ func TestTenantSettingsRoutes(t *testing.T) {
 	assert.EqualValues(t, 7, got["record_retention_years"])
 	assert.EqualValues(t, 30, got["won_review_days"])
 	assert.Equal(t, false, got["single_senior_approver"], "one person fills one slot by default")
+	assert.Equal(t, false, got["returnables_hard_stop"], "an outstanding returnable refuses nothing by default")
 	assert.Equal(t, []any{float64(7), float64(3), float64(1)}, got["deadline_warning_days"])
 	assert.Equal(t, []any{}, got["approval_limits"], "no limits answer an empty list, not null")
 	assert.Equal(t, []any{}, got["contract_positions"])
@@ -199,15 +200,17 @@ func TestTenantSettingsRoutes(t *testing.T) {
 
 	updated := e.api.do(e.tenantAdmin, http.MethodPatch, path,
 		map[string]any{"record_version": 1, "two_person_rule": false, "two_person_rule_off_reason": "the second reviewer is on leave",
-			"handover_hold_days": 30, "deadline_warning_days": []int{30, 14}, "single_senior_approver": true}).
+			"handover_hold_days": 30, "deadline_warning_days": []int{30, 14}, "single_senior_approver": true,
+			"returnables_hard_stop": true}).
 		ok(t, http.StatusOK).JSON(t)
 	assert.Equal(t, true, updated["single_senior_approver"])
+	assert.Equal(t, true, updated["returnables_hard_stop"])
 	assert.Equal(t, false, updated["two_person_rule"])
 	assert.EqualValues(t, 30, updated["handover_hold_days"])
 	assert.Equal(t, []any{float64(30), float64(14)}, updated["deadline_warning_days"])
 	assert.EqualValues(t, 30, updated["deleted_document_retention_days"], "a setting the patch leaves out stays")
 	assert.EqualValues(t, 2, updated["record_version"])
-	assert.Len(t, e.changes(t), 4, "one entry for each changed setting")
+	assert.Len(t, e.changes(t), 5, "one entry for each changed setting")
 
 	e.api.do(e.tenantAdmin, http.MethodPatch, path, map[string]any{"record_version": 1, "won_review_days": 60}).
 		refused(t, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT")
@@ -216,7 +219,7 @@ func TestTenantSettingsRoutes(t *testing.T) {
 	e.api.do(e.tenderAdmin, http.MethodPatch, path, map[string]any{"record_version": 2, "won_review_days": 60}).
 		refused(t, http.StatusForbidden, "ROLE_INSUFFICIENT")
 	e.api.do(e.tenantAdmin, http.MethodPatch, path, map[string]any{"won_review_days": 60}).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
-	assert.Len(t, e.changes(t), 4, "a refusal appends nothing")
+	assert.Len(t, e.changes(t), 5, "a refusal appends nothing")
 }
 
 // settingsRows counts the tenant's rows of tenant_settings, read with the admin role so row-level security does not hide them.

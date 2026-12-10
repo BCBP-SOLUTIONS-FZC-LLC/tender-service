@@ -2,6 +2,7 @@ package sealing
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -113,6 +114,19 @@ func (s *Store) DocumentVersions(ctx context.Context, tenantID, tenderID uuid.UU
 		return err
 	})
 	return out, err
+}
+
+func (s *Store) ReturnablesHardStop(ctx context.Context, tenantID uuid.UUID) (bool, error) {
+	var on bool
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		on, e = q.GetReturnablesHardStop(ctx, tenantID)
+		return e
+	})
+	if errors.Is(err, sealing.ErrNotFound) {
+		return false, nil
+	}
+	return on, err
 }
 
 func submission(r sqlcgen.ListSubmissionsWithSealRow) sealing.Submission {

@@ -202,6 +202,27 @@ func TestSettingsPatchChanges_SingleSeniorApprover_IsChangedOnlyByAnotherValueAn
 	assert.True(t, *p.SingleSeniorApprover)
 }
 
+func TestSettingsPatchChanges_ReturnablesHardStop_IsChangedOnlyByAnotherValueAndHashesItsValue(t *testing.T) {
+	off, on := Settings{}, Settings{ReturnablesHardStop: true}
+
+	assert.Equal(t, []string{SettingReturnablesHardStop}, SettingsPatch{ReturnablesHardStop: new(true)}.Changed(off), "off to on")
+	assert.Equal(t, []string{SettingReturnablesHardStop}, SettingsPatch{ReturnablesHardStop: new(false)}.Changed(on), "on to off")
+	assert.Empty(t, SettingsPatch{ReturnablesHardStop: new(false)}.Changed(off), "the stored value again is no change")
+	assert.Empty(t, SettingsPatch{ReturnablesHardStop: new(true)}.Changed(on))
+
+	h, err := on.ValueHash(SettingReturnablesHardStop)
+	require.NoError(t, err)
+	assert.Equal(t, evidence.HashText("true"), h)
+	h, err = off.ValueHash(SettingReturnablesHardStop)
+	require.NoError(t, err)
+	assert.Equal(t, evidence.HashText("false"), h)
+
+	var p SettingsPatch
+	require.NoError(t, json.Unmarshal([]byte(`{"returnables_hard_stop":true}`), &p))
+	require.NotNil(t, p.ReturnablesHardStop, "the request body names the setting returnables_hard_stop")
+	assert.True(t, *p.ReturnablesHardStop)
+}
+
 func TestEmptyListsAnswerAsLists(t *testing.T) {
 	assert.Equal(t, []int{}, OrEmpty[int](nil), "no list is an empty list, never null")
 	assert.Equal(t, []int{1}, OrEmpty([]int{1}))

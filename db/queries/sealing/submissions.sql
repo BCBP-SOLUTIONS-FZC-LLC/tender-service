@@ -42,3 +42,7 @@ WHERE a.tenant_id = sqlc.arg(tenant_id) AND d.tender_id = sqlc.arg(tender_id) AN
 SELECT id, document_role, content_hash FROM document_version
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND deleted_at IS NULL
   AND id = ANY(sqlc.arg(ids)::text[]::uuid[]);
+
+-- name: GetReturnablesHardStop :one
+-- The tenant setting that refuses a main or revised offer while a required returnable is outstanding.
+SELECT returnables_hard_stop FROM tenant_settings WHERE tenant_id = sqlc.arg(tenant_id);

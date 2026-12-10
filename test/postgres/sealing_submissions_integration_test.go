@@ -130,7 +130,7 @@ func newSubEnvWith(t *testing.T, f *faults) *subEnv {
 		roles: subRoles{r.deliverable: sealing.RoleCompiledOffer}, stamps: &decisionKeys{}, lock: &lockHook{TenderAccess: svclc.NewGate(r.tenders)}}
 	deps := svcseal.SubmissionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: r.tenders, Roles: e.roles,
-		Authoring: r.svc, Keys: r.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: svcseal.NewSealer(e.stamps, decisionStamps{}), KeyService: subDataKeys{},
+		Authoring: r.svc, Keys: r.keys, Returnables: r.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: svcseal.NewSealer(e.stamps, decisionStamps{}), KeyService: subDataKeys{},
 		Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: r.writes, LockYears: 10, Lease: 10 * time.Second,
 	}
 	if f != nil {
@@ -1157,7 +1157,7 @@ func sealingSubmissions(t *testing.T, e *subEnv, mutate func(d *svcseal.Submissi
 	pool := tenantPool(t, postgres.RoleApp)
 	deps := svcseal.SubmissionDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: e.tenders, Roles: e.roles,
-		Authoring: e.svc, Keys: e.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: svcseal.NewSealer(e.stamps, decisionStamps{}),
+		Authoring: e.svc, Keys: e.keys, Returnables: e.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: svcseal.NewSealer(e.stamps, decisionStamps{}),
 		KeyService: subDataKeys{}, Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: e.writes, LockYears: 10,
 		Lease: 10 * time.Second,
 	}
@@ -2279,4 +2279,131 @@ func TestCorrection_MainOfferWithoutAnArtifactOfTheCompiledOffer_AnswersOfferNot
 			assert.Len(t, e.sealed.objects, stored, "a refused correction seals nothing")
 		})
 	}
+}
+
+// sealingHardStop sets the tenant's returnables hard stop, creating the settings row when the tenant has none.
+func sealingHardStop(t *testing.T, e *subEnv, on bool) {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, returnables_hard_stop) VALUES ($1, $2)
+		ON CONFLICT (tenant_id) DO UPDATE SET returnables_hard_stop = EXCLUDED.returnables_hard_stop`, e.id.TenantID, on)
+	require.NoError(t, err)
+}
+
+// sealingReturnables is a service of e whose Key Tender Information holds one required returnable, marked when supplied.
+func sealingReturnables(t *testing.T, e *subEnv, supplied bool) *svcseal.Submissions {
+	t.Helper()
+	field := documents.KeyField{Key: "bid_bond", Group: documents.ReturnablesGroup, Outcome: documents.OutcomeFound}
+	if supplied {
+		mark := documents.ReturnableSupplied
+		field.ReturnableMark = &mark
+	}
+	return sealingSubmissions(t, e, func(d *svcseal.SubmissionDeps) { d.Returnables = returnables{fields: []documents.KeyField{field}} })
+}
+
+func sealingSubmissionKeyRows(t *testing.T, e *subEnv, key string) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM idempotency_key WHERE tenant_id = $1 AND idempotency_key = $2`,
+		e.id.TenantID, key).Scan(&n))
+	return n
+}
+
+func sealingRecordWith(e *subEnv, svc *svcseal.Submissions, key string, b sealing.SubmissionBody) (sealing.Submission, bool, error) {
+	return svc.Record(e.ctx, e.id, &write.Key{Value: key, Fingerprint: key}, e.tender, b)
+}
+
+func TestRecordMainOffer_HardStopOnWithOutstandingReturnable_AnswersConflictAndLeavesNoRowAndNoObject(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	sealingHardStop(t, e, true)
+
+	_, _, err := sealingRecordWith(e, sealingReturnables(t, e, false), "stop", e.offer())
+
+	sealingRefused(t, err, "RETURNABLES_OUTSTANDING", 409)
+	assert.Empty(t, e.sealed.objects, "a refused record stores nothing")
+	assert.Equal(t, "active", tenderState(t, e.tender), "the Tender stays Active")
+	assert.Zero(t, sealingSubmissionKeyRows(t, e, "stop"), "a refusal before the record is sealed leaves no idempotency row (§7.4.15 step 2)")
+
+	got, _, err := sealingRecordWith(e, sealingReturnables(t, e, true), "stop", e.offer())
+	require.NoError(t, err, "the same key runs from the start once the returnable is marked")
+	assert.Equal(t, sealing.SubmissionMainOffer, got.Kind)
+	assert.Equal(t, "submitted", tenderState(t, e.tender))
+}
+
+func TestRecordMainOffer_HardStopOn_ReturnablesCheckFollowsProofChecksAndPrecedesOfferApproval(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	sealingHardStop(t, e, true)
+	svc := sealingReturnables(t, e, false)
+
+	noProof := e.offer()
+	noProof.ProofDocumentVersion = nil
+	_, _, err := sealingRecordWith(e, svc, "no-proof", noProof)
+	sealingRefused(t, err, "PROOF_OF_DELIVERY_REQUIRED", 422)
+
+	wrongRole := e.offer()
+	other := e.document(t, "unknown")
+	wrongRole.ProofDocumentVersion = &other
+	_, _, err = sealingRecordWith(e, svc, "wrong-role", wrongRole)
+	sealingRefused(t, err, "SUBMISSION_REFERENCE_INVALID", 422)
+
+	noArtifact := e.offer()
+	noArtifact.ArtifactIDs = nil
+	_, _, err = sealingRecordWith(e, svc, "no-artifact", noArtifact)
+	sealingRefused(t, err, "RETURNABLES_OUTSTANDING", 409)
+}
+
+func TestRecordMainOffer_HardStopOff_OutstandingReturnableRefusesNothingAndGapIsSealed(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	gap := e.insertGap(t, authoring.GapKeyInformationField, "bid_bond")
+	sealingHardStop(t, e, false)
+
+	got, _, err := sealingRecordWith(e, sealingReturnables(t, e, false), "off", e.offer())
+
+	require.NoError(t, err)
+	assert.Equal(t, "submitted", tenderState(t, e.tender))
+	gaps := e.open(t, got)["open_gaps"].([]any)
+	require.Len(t, gaps, 1, "the outstanding returnable is listed in the sealed record as before")
+	assert.Equal(t, gap.ID.String(), gaps[0].(map[string]any)["gap_id"])
+}
+
+func TestRecordMainOffer_NoSettingsRow_HardStopIsOff(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+
+	_, _, err := sealingRecordWith(e, sealingReturnables(t, e, false), "no-row", e.offer())
+
+	require.NoError(t, err, "a tenant with no settings row has the hard stop off")
+	assert.Equal(t, "submitted", tenderState(t, e.tender))
+}
+
+func TestCorrection_HardStopOnWithOutstandingReturnable_DoesNotRepeatTheReturnablesCheck(t *testing.T) {
+	e, first := sealingCorrectable(t)
+	sealingHardStop(t, e, true)
+
+	got, _, err := sealingCorrect(e, sealingReturnables(t, e, false), "fix", first.ID, e.offer())
+
+	require.NoError(t, err, "the correction restates a submission already made (§7.4.16 step 4)")
+	require.NotNil(t, got.CorrectsID)
+	assert.Equal(t, first.ID, *got.CorrectsID)
+}
+
+func TestSubmissionStoreReturnablesHardStop_ReadsOnlyTheTenantsOwnSetting(t *testing.T) {
+	e := newSubEnv(t)
+	store := pgseal.NewStore(tenantPool(t, postgres.RoleApp))
+
+	before, err := store.ReturnablesHardStop(e.ctx, e.id.TenantID)
+	require.NoError(t, err)
+	assert.False(t, before, "no settings row, no hard stop")
+
+	sealingHardStop(t, e, true)
+	on, err := store.ReturnablesHardStop(e.ctx, e.id.TenantID)
+	require.NoError(t, err)
+	assert.True(t, on)
+
+	other := newSubEnv(t)
+	otherOn, err := pgseal.NewStore(tenantPool(t, postgres.RoleApp)).ReturnablesHardStop(other.ctx, other.id.TenantID)
+	require.NoError(t, err)
+	assert.False(t, otherOn, "another tenant's setting is its own")
 }

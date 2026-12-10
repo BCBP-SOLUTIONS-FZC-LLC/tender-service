@@ -10,6 +10,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 - The tenant setting `single_senior_approver` (default false) is read and updated through `GET` and `PATCH /api/v1/tenant-settings`, and a change appends a `TenantSettingChanged` entry. While it is off, a caller who already filled another slot of a decision and fills a further slot answers `409 APPROVER_ALREADY_ACTED` and the slot stays open; the check follows `NOT_AN_APPROVER` and `APPROVAL_SLOT_FILLED`, so it applies only to a slot the caller could fill. While it is on, the slot is filled and carries `same_person_multiple_slots`. The approval route lists the code in `api/openapi.yaml` (LLD §3.8, §5.2.6.7.2, §7.4.6).
 
+- The tenant setting `returnables_hard_stop` (default false) is read and updated through `GET` and `PATCH /api/v1/tenant-settings`, and a change appends a `TenantSettingChanged` entry. While it is on, recording a main or revised offer answers `409 RETURNABLES_OUTSTANDING` when a required returnable of the latest Key Tender Information version is outstanding. The check follows the proof-of-delivery checks and precedes `OFFER_NOT_APPROVED`, leaves no idempotency row and seals nothing. While it is off, an outstanding returnable is listed in the sealed record as before. A correction does not repeat the check. The submission route lists the code in `api/openapi.yaml` (LLD §3.8, §2.13.5, §5.2.6.7.2, §7.4.15, §7.4.16).
+
 ### Fixed
 
 - The retention purge keeps a Tender Rejected at intake 3 years from its `terminal_at`, and every other closed Tender for the tenant's `record_retention_years` (7 with no settings row), where it applied the tenant's years to all. The oldest-due age gauge and the purge's lock use the same period (LLD §19.2).

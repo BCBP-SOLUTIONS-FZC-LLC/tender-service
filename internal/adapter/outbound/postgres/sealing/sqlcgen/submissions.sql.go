@@ -13,6 +13,18 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const getReturnablesHardStop = `-- name: GetReturnablesHardStop :one
+SELECT returnables_hard_stop FROM tenant_settings WHERE tenant_id = $1
+`
+
+// The tenant setting that refuses a main or revised offer while a required returnable is outstanding.
+func (q *Queries) GetReturnablesHardStop(ctx context.Context, tenantID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, getReturnablesHardStop, tenantID)
+	var returnables_hard_stop bool
+	err := row.Scan(&returnables_hard_stop)
+	return returnables_hard_stop, err
+}
+
 const insertSubmissionSealed = `-- name: InsertSubmissionSealed :exec
 
 INSERT INTO submission_record (

@@ -184,8 +184,8 @@ func settingsJSON(s commercial.Settings) gin.H {
 		"two_person_rule": s.TwoPersonRule, "handover_hold_days": s.HandoverHoldDays,
 		"deleted_document_retention_days": s.DeletedDocumentRetentionDays, "record_retention_years": s.RecordRetentionYears,
 		"won_review_days": s.WonReviewDays, "deadline_warning_days": s.DeadlineWarningDays, "base_currency": s.BaseCurrency,
-		"single_senior_approver": s.SingleSeniorApprover,
-		"approval_limits":        commercial.OrEmpty(s.ApprovalLimits), "contract_positions": commercial.OrEmpty(s.ContractPositions),
+		"single_senior_approver": s.SingleSeniorApprover, "returnables_hard_stop": s.ReturnablesHardStop,
+		"approval_limits": commercial.OrEmpty(s.ApprovalLimits), "contract_positions": commercial.OrEmpty(s.ContractPositions),
 		"record_version": s.RecordVersion, "updated_at": web.Time(&s.UpdatedAt),
 	}
 	if s.TwoPersonRuleOffReason != nil {

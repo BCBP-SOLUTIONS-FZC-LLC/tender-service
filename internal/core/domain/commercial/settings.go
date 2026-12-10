@@ -39,6 +39,7 @@ const (
 	SettingContractPositions            = "contract_positions"
 	SettingBaseCurrency                 = "base_currency"
 	SettingSingleSeniorApprover         = "single_senior_approver"
+	SettingReturnablesHardStop          = "returnables_hard_stop"
 )
 
 // FieldTwoPersonRuleOffReason names the reason of a switch-off in a failing patch and in the settings answer.
@@ -91,8 +92,10 @@ type Settings struct {
 	BaseCurrency *string
 	// SingleSeniorApprover lets one person fill several approval slots of a decision (§7.4.6 step 7).
 	SingleSeniorApprover bool
-	RecordVersion        int64
-	UpdatedAt            time.Time
+	// ReturnablesHardStop refuses a main or revised offer while a required returnable is outstanding (§2.13.5).
+	ReturnablesHardStop bool
+	RecordVersion       int64
+	UpdatedAt           time.Time
 }
 
 // SettingsPatch is the scalar part of an update: each field present replaces the stored one (§5.2.6.7.2).
@@ -106,6 +109,7 @@ type SettingsPatch struct {
 	BaseCurrency                 *string `json:"base_currency"`
 	TwoPersonRuleOffReason       *string `json:"two_person_rule_off_reason"`
 	SingleSeniorApprover         *bool   `json:"single_senior_approver"`
+	ReturnablesHardStop          *bool   `json:"returnables_hard_stop"`
 	// WaiverID and ClearWaiver carry the waiver step of the update to the store; a request body never sets them.
 	WaiverID    *uuid.UUID `json:"-"`
 	ClearWaiver bool       `json:"-"`
@@ -206,6 +210,9 @@ func (p SettingsPatch) Changed(cur Settings) []string {
 	if p.SingleSeniorApprover != nil && *p.SingleSeniorApprover != cur.SingleSeniorApprover {
 		out = append(out, SettingSingleSeniorApprover)
 	}
+	if p.ReturnablesHardStop != nil && *p.ReturnablesHardStop != cur.ReturnablesHardStop {
+		out = append(out, SettingReturnablesHardStop)
+	}
 	return out
 }
 
@@ -233,6 +240,8 @@ func (s Settings) ValueHash(setting string) (string, error) {
 		v = s.BaseCurrency
 	case SettingSingleSeniorApprover:
 		v = s.SingleSeniorApprover
+	case SettingReturnablesHardStop:
+		v = s.ReturnablesHardStop
 	default:
 		return "", fmt.Errorf("unknown setting %q", setting)
 	}

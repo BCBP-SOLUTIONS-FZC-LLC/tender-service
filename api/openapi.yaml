@@ -9362,6 +9362,11 @@ components:
           description: When true, one person may fill several approval slots of a decision. When false,
             a caller who already filled another slot of the decision answers `409 APPROVER_ALREADY_ACTED`.
             Default false.
+        returnables_hard_stop:
+          type: boolean
+          description: When true, a main or revised offer is refused with `409 RETURNABLES_OUTSTANDING`
+            while a required returnable of the latest Key Tender Information version is outstanding.
+            Default false.
         approval_limits:
           type: array
           items:
@@ -9392,6 +9397,7 @@ components:
       - won_review_days
       - deadline_warning_days
       - single_senior_approver
+      - returnables_hard_stop
       - approval_limits
       - contract_positions
       - record_version
@@ -9462,6 +9468,10 @@ components:
         single_senior_approver:
           type: boolean
           description: When true, one person may fill several approval slots of a decision.
+        returnables_hard_stop:
+          type: boolean
+          description: When true, a main or revised offer is refused while a required returnable is
+            outstanding.
       required:
       - record_version
       description: The tenant's review rule, approval limits, standard contract positions, handover hold
@@ -17983,6 +17993,7 @@ paths:
         - ISSUE_NOT_PROPOSED
         - OFFER_NOT_APPROVED
         - PACKAGE_STATE_INVALID
+        - RETURNABLES_OUTSTANDING
         - SUBMISSION_NOT_ALLOWED_IN_STATE
         - SUBMISSION_PACKAGE_CHECKS_FAILED
         - SUBMISSION_PACKAGE_NOT_READY

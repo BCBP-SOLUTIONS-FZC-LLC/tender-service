@@ -45,6 +45,7 @@ jsonpath "$.deleted_document_retention_days" == 30
 jsonpath "$.record_retention_years" == 7
 jsonpath "$.won_review_days" == 30
 jsonpath "$.single_senior_approver" == false
+jsonpath "$.returnables_hard_stop" == false
 jsonpath "$.deadline_warning_days" count == 3
 jsonpath "$.approval_limits" count == 0
 jsonpath "$.contract_positions" count == 0
@@ -73,10 +74,11 @@ x-tenant-id: {{settings_tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tenant_admin
 x-auth-time: {{newDate}}
-{"record_version": 1, "two_person_rule": false, "two_person_rule_off_reason": "the second reviewer is on leave", "handover_hold_days": 30, "deadline_warning_days": [30, 14], "single_senior_approver": true}
+{"record_version": 1, "two_person_rule": false, "two_person_rule_off_reason": "the second reviewer is on leave", "handover_hold_days": 30, "deadline_warning_days": [30, 14], "single_senior_approver": true, "returnables_hard_stop": true}
 HTTP 200
 [Asserts]
 jsonpath "$.single_senior_approver" == true
+jsonpath "$.returnables_hard_stop" == true
 jsonpath "$.two_person_rule" == false
 jsonpath "$.two_person_rule_off_reason" == "the second reviewer is on leave"
 jsonpath "$.handover_hold_days" == 30

@@ -133,6 +133,32 @@ func TestCheckProof_KindWithoutProofOnAnotherRecord_AnswersValidationFailedNamin
 	}
 }
 
+func TestCheckReturnables(t *testing.T) {
+	cases := []struct {
+		name        string
+		kind        SubmissionKind
+		hardStop    bool
+		outstanding int
+		want        string
+	}{
+		{"main offer, stop on, one outstanding", SubmissionMainOffer, true, 1, "RETURNABLES_OUTSTANDING"},
+		{"revised offer, stop on, several outstanding", SubmissionRevisedOffer, true, 3, "RETURNABLES_OUTSTANDING"},
+		{"main offer, stop on, none outstanding", SubmissionMainOffer, true, 0, ""},
+		{"revised offer, stop on, none outstanding", SubmissionRevisedOffer, true, 0, ""},
+		{"main offer, stop off, outstanding listed only", SubmissionMainOffer, false, 2, ""},
+		{"revised offer, stop off, outstanding listed only", SubmissionRevisedOffer, false, 2, ""},
+		{"client letter, stop on, outstanding", SubmissionClientLetter, true, 2, ""},
+		{"clarification, stop on, outstanding", SubmissionClarification, true, 2, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckReturnables(tc.kind, tc.hardStop, tc.outstanding)
+
+			assert.Equal(t, tc.want, codeOf(err))
+		})
+	}
+}
+
 func TestCheckEnvelope(t *testing.T) {
 	group, other := uuid.New(), uuid.New()
 	technical, commercial := EnvelopeTechnical, EnvelopeCommercial

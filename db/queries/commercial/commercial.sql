@@ -561,7 +561,8 @@ SET two_person_rule = COALESCE(sqlc.narg(two_person_rule), two_person_rule),
     won_review_days = COALESCE(sqlc.narg(won_review_days), won_review_days),
     deadline_warning_days = COALESCE(sqlc.narg(deadline_warning_days)::text[]::int[], deadline_warning_days),
     base_currency = COALESCE(sqlc.narg(base_currency)::text, base_currency),
-    single_senior_approver = COALESCE(sqlc.narg(single_senior_approver), single_senior_approver)
+    single_senior_approver = COALESCE(sqlc.narg(single_senior_approver), single_senior_approver),
+    returnables_hard_stop = COALESCE(sqlc.narg(returnables_hard_stop), returnables_hard_stop)
 WHERE tenant_id = sqlc.arg(tenant_id) AND record_version = sqlc.arg(record_version)
 RETURNING *;
 

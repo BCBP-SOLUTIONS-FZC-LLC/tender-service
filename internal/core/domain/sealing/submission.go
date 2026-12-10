@@ -203,6 +203,20 @@ type SubmissionBody struct {
 	RegisterItemIDs      []uuid.UUID
 }
 
+// CheckReturnables refuses a main or revised offer while the tenant's hard stop is on and a required returnable is
+// outstanding (§7.4.15 step 5, §2.13.5 item 6).
+func CheckReturnables(kind SubmissionKind, hardStop bool, outstanding int) error {
+	if hardStop && outstanding > 0 && kind.IsOffer() {
+		return errcode.New(errcode.ReturnablesOutstanding, "")
+	}
+	return nil
+}
+
+// IsOffer reports whether the kind is a main or revised offer, the kinds the returnables hard stop applies to.
+func (k SubmissionKind) IsOffer() bool {
+	return k == SubmissionMainOffer || k == SubmissionRevisedOffer
+}
+
 // CheckSentAt requires a sent time no more than 5 minutes after the server time and no earlier than the Tender's
 // received time (§7.4.15 step 4).
 func CheckSentAt(sentAt, now, receivedAt time.Time) error {
