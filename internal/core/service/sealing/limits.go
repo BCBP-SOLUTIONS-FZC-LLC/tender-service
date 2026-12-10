@@ -19,7 +19,7 @@ func decisionValue(t lifecycle.Tender, kind sealing.DecisionKind, terms *PriceTe
 		return &sealing.Money{Amount: terms.FinalPrice, Currency: cur}
 	case kind == sealing.KindContractAcceptance && award != nil:
 		return award
-	case t.EstimatedValue == nil:
+	case kind != sealing.KindBid && kind != sealing.KindContractAcceptance, t.EstimatedValue == nil:
 		return nil
 	}
 	return &sealing.Money{Amount: *t.EstimatedValue, Currency: t.EstimatedValueCurrency}

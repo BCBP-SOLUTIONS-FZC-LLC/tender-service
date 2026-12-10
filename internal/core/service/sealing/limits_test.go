@@ -52,6 +52,15 @@ func TestDecisionValue_EachKindComparesItsOwnValue(t *testing.T) {
 	}
 }
 
+func TestDecisionValue_AKindWithoutLimitsComparesNothing(t *testing.T) {
+	aed := estimated("100000", "AED")
+	for _, kind := range []sealing.DecisionKind{sealing.KindNoBid, sealing.KindReject, sealing.KindWithdraw} {
+		t.Run(string(kind), func(t *testing.T) {
+			assert.Nil(t, decisionValue(aed, kind, nil, nil), "§7.4.2 step 14: only bid, price and contract_acceptance consult limits")
+		})
+	}
+}
+
 func TestUncomparable_AValueLimitIsNeverSkipped(t *testing.T) {
 	aed := "AED"
 	min := "1000"
