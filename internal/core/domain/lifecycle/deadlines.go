@@ -71,13 +71,17 @@ func (t Tender) LapseBasis() (at time.Time, basis string, ok bool) {
 
 // WarnsFor reports whether the locked Tender still holds the date a claimed warning names (§7.1.33 rules 2, 6 and 10).
 func (t Tender) WarnsFor(kind string, due time.Time) bool {
+	state := t.State
+	if state == StateOnHold && t.HeldFromState != nil {
+		state = *t.HeldFromState
+	}
 	var date *time.Time
 	switch {
-	case kind == DeadlineSubmission && (t.State == StateAssessing || t.State == StateActive):
+	case kind == DeadlineSubmission && (state == StateAssessing || state == StateActive):
 		date = t.SubmissionDeadline
-	case kind == DeadlineClarification && (t.State == StateAssessing || t.State == StateActive):
+	case kind == DeadlineClarification && (state == StateAssessing || state == StateActive):
 		date = t.ClarificationDeadline
-	case kind == DeadlineOfferValidity && t.State == StateSubmitted:
+	case kind == DeadlineOfferValidity && state == StateSubmitted:
 		date = t.OfferValidUntil
 	}
 	return date != nil && date.Equal(due)

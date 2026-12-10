@@ -2453,15 +2453,17 @@ CREATE FUNCTION claim_date_warnings(p_since timestamptz, p_until timestamptz,
                                     p_after_tenant uuid, p_after_id uuid, p_limit int)
 RETURNS TABLE (tenant_id uuid, tender_id uuid, deadline_kind text, due_at timestamptz, warn_days int)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
-  WITH d AS (
+  WITH live AS (
+    SELECT t.*, COALESCE(t.held_from_state, t.state) AS dated_state FROM tender t
+  ), d AS (
     SELECT t.tenant_id, t.id AS tender_id, 'submission_deadline'::text AS deadline_kind, t.submission_deadline AS due_at
-    FROM tender t WHERE t.state IN ('assessing', 'active') AND t.submission_deadline IS NOT NULL
+    FROM live t WHERE t.dated_state IN ('assessing', 'active') AND t.submission_deadline IS NOT NULL
     UNION ALL
     SELECT t.tenant_id, t.id, 'clarification_deadline'::text, t.clarification_deadline
-    FROM tender t WHERE t.state IN ('assessing', 'active') AND t.clarification_deadline IS NOT NULL
+    FROM live t WHERE t.dated_state IN ('assessing', 'active') AND t.clarification_deadline IS NOT NULL
     UNION ALL
     SELECT t.tenant_id, t.id, 'offer_validity'::text, t.offer_valid_until
-    FROM tender t WHERE t.state = 'submitted' AND t.offer_valid_until IS NOT NULL
+    FROM live t WHERE t.dated_state = 'submitted' AND t.offer_valid_until IS NOT NULL
   ), due AS (
     SELECT d.tenant_id, d.tender_id, d.deadline_kind, d.due_at, o.warn_days
     FROM d

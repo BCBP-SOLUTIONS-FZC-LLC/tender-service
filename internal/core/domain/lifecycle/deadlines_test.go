@@ -21,7 +21,9 @@ func TestWarningEnvelopeIDCarriesTheDate(t *testing.T) {
 
 func TestProposalEnvelopeIDIsPerRepeat(t *testing.T) {
 	tender := uuid.New()
-	assert.Equal(t, ProposalEnvelopeID(tender, DeadlineLapseProposal, 2), ProposalEnvelopeID(tender, DeadlineLapseProposal, 2))
+	first := ProposalEnvelopeID(tender, DeadlineLapseProposal, 2)
+	again := ProposalEnvelopeID(tender, DeadlineLapseProposal, 2)
+	assert.Equal(t, first, again, "the same repeat derives the same id")
 	assert.NotEqual(t, ProposalEnvelopeID(tender, DeadlineLapseProposal, 2), ProposalEnvelopeID(tender, DeadlineLapseProposal, 3))
 	assert.NotEqual(t, ProposalEnvelopeID(tender, DeadlineLapseProposal, 2), ProposalEnvelopeID(tender, DeadlineWonReview, 2))
 }
@@ -91,8 +93,32 @@ func TestWarnsFor(t *testing.T) {
 	assert.False(t, Tender{State: StateSubmitted, SubmissionDeadline: &d}.WarnsFor(DeadlineSubmission, d), "a submitted Tender warns of validity only")
 	assert.False(t, Tender{State: StateActive, OfferValidUntil: &d}.WarnsFor(DeadlineOfferValidity, d))
 	assert.False(t, Tender{State: StateActive, SubmissionDeadline: &d}.WarnsFor(DeadlineSubmission, d.Add(time.Hour)), "the date moved")
-	assert.False(t, Tender{State: StateOnHold, SubmissionDeadline: &d}.WarnsFor(DeadlineSubmission, d))
+	assert.False(t, Tender{State: StateOnHold, SubmissionDeadline: &d}.WarnsFor(DeadlineSubmission, d), "a hold that names no state it left warns of nothing")
 	assert.False(t, Tender{State: StateActive}.WarnsFor("unknown", d))
+}
+
+func TestWarnsForHeldTenderUsesTheDatesOfTheStateItLeft(t *testing.T) {
+	d := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
+	from := func(s State) *State { return &s }
+	cases := []struct {
+		name string
+		t    Tender
+		kind string
+		want bool
+	}{
+		{"submission deadline of a held Active Tender", Tender{State: StateOnHold, HeldFromState: from(StateActive), SubmissionDeadline: &d}, DeadlineSubmission, true},
+		{"clarification deadline of a held Assessing Tender", Tender{State: StateOnHold, HeldFromState: from(StateAssessing), ClarificationDeadline: &d}, DeadlineClarification, true},
+		{"offer validity of a held Submitted Tender", Tender{State: StateOnHold, HeldFromState: from(StateSubmitted), OfferValidUntil: &d}, DeadlineOfferValidity, true},
+		{"no submission deadline for a held Submitted Tender", Tender{State: StateOnHold, HeldFromState: from(StateSubmitted), SubmissionDeadline: &d}, DeadlineSubmission, false},
+		{"no offer validity for a held Active Tender", Tender{State: StateOnHold, HeldFromState: from(StateActive), OfferValidUntil: &d}, DeadlineOfferValidity, false},
+		{"no deadline for a held Won Tender", Tender{State: StateOnHold, HeldFromState: from(StateWon), SubmissionDeadline: &d}, DeadlineSubmission, false},
+		{"no warning for a terminal Tender", Tender{State: StateWithdrawn, SubmissionDeadline: &d}, DeadlineSubmission, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			assert.Equal(t, c.want, c.t.WarnsFor(c.kind, d))
+		})
+	}
 }
 
 func TestEventPayloads(t *testing.T) {

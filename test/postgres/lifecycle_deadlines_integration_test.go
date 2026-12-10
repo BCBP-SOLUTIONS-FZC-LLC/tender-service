@@ -20,9 +20,11 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 type approaching struct {
@@ -124,7 +126,7 @@ func TestDeadlineJob(t *testing.T) {
 	}
 	assert.Equal(t, map[string]int{"submission_deadline": 3, "clarification_deadline": 1}, warnings(active), "default offsets 7, 3 and 1")
 	assert.Equal(t, map[string]int{"offer_validity": 7}, warnings(submitted), "a Submitted Tender warns of its offer validity end")
-	assert.Empty(t, warnings(held), "a Tender on hold raises no warning")
+	assert.Equal(t, map[string]int{"submission_deadline": 3}, warnings(held), "a Tender on hold keeps the dates of the state it left")
 	assert.Empty(t, warnings(passed), "a date that has passed raises no warning")
 	assert.Empty(t, warnings(notYet), "a warning not yet due waits")
 	assert.Equal(t, map[string]int{"submission_deadline": 2}, warnings(assessing), "the tenant's own offset")
@@ -312,6 +314,150 @@ func dropDatesAtEnd(t *testing.T, tenants ...uuid.UUID) {
 // atSQL writes a time as a database literal.
 func atSQL(at time.Time) string {
 	return fmt.Sprintf("'%s'::timestamptz", at.UTC().Format(time.RFC3339Nano))
+}
+
+// warningsByKind maps each deadline kind a Tender was warned of to its offset.
+func warningsByKind(t *testing.T, db *pgx.Conn, tender uuid.UUID) map[string]int {
+	t.Helper()
+	out := map[string]int{}
+	for _, w := range approachingEvents(t, db, tender) {
+		require.NotNil(t, w.WarnDays)
+		out[w.Kind] = *w.WarnDays
+	}
+	return out
+}
+
+// seedHeldTender walks a Tender to the state it is held from, sets its dates, then places it On hold.
+func seedHeldTender(t *testing.T, db *pgx.Conn, tenant uuid.UUID, from string, dates map[string]string) uuid.UUID {
+	t.Helper()
+	id := seedTender(t, db, tenant, from, dates)
+	_, err := db.Exec(context.Background(), `UPDATE tender SET state = 'on_hold' WHERE id = $1`, id)
+	require.NoError(t, err)
+	return id
+}
+
+func TestDeadlineJobWarnsAHeldTenderForTheDatesOfTheStateItLeft(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	pass := farFrom(t)
+	tenant := uuid.New()
+	dropDatesAtEnd(t, tenant)
+	due3 := atSQL(pass.Add(3*24*time.Hour - 5*time.Minute))
+	due7 := atSQL(pass.Add(7*24*time.Hour - 5*time.Minute))
+	due1 := atSQL(pass.Add(1*24*time.Hour - 5*time.Minute))
+
+	fromActive := seedHeldTender(t, db, tenant, "active", map[string]string{"submission_deadline": due3, "clarification_deadline": due1, "offer_valid_until": due7})
+	fromAssessing := seedHeldTender(t, db, tenant, "assessing", map[string]string{"clarification_deadline": due1})
+	fromSubmitted := seedHeldTender(t, db, tenant, "submitted", map[string]string{"submission_deadline": due3, "offer_valid_until": due7})
+	fromWon := seedHeldTender(t, db, tenant, "won", map[string]string{"submission_deadline": due3, "offer_valid_until": due7})
+
+	pool := tenantPool(t, postgres.RoleLoop)
+	job := svclc.NewDeadlines(postgres.NewTransactor(pool), pglc.NewStore(pool), postgres.NewOutbox(), nopLog{}, 100).
+		WithClock(func() time.Time { return pass })
+	_, err := job.RunOnce(ctx)
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]int{"submission_deadline": 3, "clarification_deadline": 1}, warningsByKind(t, db, fromActive), "a Tender held from Active warns of its two dates, not of offer validity")
+	assert.Equal(t, map[string]int{"clarification_deadline": 1}, warningsByKind(t, db, fromAssessing))
+	assert.Equal(t, map[string]int{"offer_validity": 7}, warningsByKind(t, db, fromSubmitted), "a Tender held from Submitted warns of offer validity only")
+	assert.Empty(t, warningsByKind(t, db, fromWon), "a Won Tender holds no warning date")
+
+	_, err = job.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Len(t, approachingEvents(t, db, fromActive), 2, "a repeat pass publishes nothing new")
+}
+
+func TestDeadlineJobWarnsAHeldTenderWithAnEmptyRecipientsList(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	pass := farFrom(t)
+	tenant := uuid.New()
+	dropDatesAtEnd(t, tenant)
+	held := seedHeldTender(t, db, tenant, "active", map[string]string{"submission_deadline": atSQL(pass.Add(3*24*time.Hour - 5*time.Minute))})
+
+	pool := tenantPool(t, postgres.RoleLoop)
+	job := svclc.NewDeadlines(postgres.NewTransactor(pool), pglc.NewStore(pool), postgres.NewOutbox(), nopLog{}, 100).
+		WithClock(func() time.Time { return pass })
+	_, err := job.RunOnce(ctx)
+	require.NoError(t, err)
+
+	var kind string
+	var recipients int
+	require.NoError(t, db.QueryRow(ctx,
+		`SELECT payload::jsonb -> 'data' ->> 'deadline_kind', jsonb_array_length(payload::jsonb -> 'data' -> 'recipients')
+		 FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderDeadlineApproaching'`, held.String()).Scan(&kind, &recipients))
+	assert.Equal(t, "submission_deadline", kind)
+	assert.Zero(t, recipients, "Notification addresses an empty list to the Tender Admins only")
+}
+
+func TestDeadlineJobRaisesNoWarningForATerminalTender(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	pass := farFrom(t)
+	tenant := uuid.New()
+	dropDatesAtEnd(t, tenant)
+	due3 := atSQL(pass.Add(3*24*time.Hour - 5*time.Minute))
+	dates := map[string]string{"submission_deadline": due3, "clarification_deadline": due3, "offer_valid_until": due3}
+
+	cases := []struct{ name, from, to string }{
+		{"withdrawn", "active", "withdrawn"},
+		{"lapsed", "active", "lapsed"},
+		{"lost", "submitted", "lost"},
+		{"declined", "assessing", "declined"},
+	}
+	ids := map[string]uuid.UUID{}
+	for _, c := range cases {
+		id := seedTender(t, db, tenant, c.from, dates)
+		_, err := db.Exec(ctx, `UPDATE tender SET state = $2::tender_state WHERE id = $1`, id, c.to)
+		require.NoError(t, err)
+		ids[c.name] = id
+	}
+	live := seedTender(t, db, tenant, "active", map[string]string{"submission_deadline": due3})
+
+	pool := tenantPool(t, postgres.RoleLoop)
+	job := svclc.NewDeadlines(postgres.NewTransactor(pool), pglc.NewStore(pool), postgres.NewOutbox(), nopLog{}, 100).
+		WithClock(func() time.Time { return pass })
+	_, err := job.RunOnce(ctx)
+	require.NoError(t, err)
+
+	assert.Equal(t, map[string]int{"submission_deadline": 3}, warningsByKind(t, db, live), "the live Tender of the same tenant is warned")
+	for name, id := range ids {
+		assert.Empty(t, approachingEvents(t, db, id), "a %s Tender raises no warning", name)
+	}
+}
+
+func TestHoldMovesNoDeadline(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	svc := tenderService(t)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	tctx := asTenant(id.TenantID)
+	d, _, err := svc.Create(tctx, id, &write.Key{Value: "create", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	_, _, err = svc.Accept(tctx, id, &write.Key{Value: "accept", Fingerprint: "a"}, d.ID, nil)
+	require.NoError(t, err)
+	_, err = db.Exec(ctx, `UPDATE tender SET submission_deadline = now() + interval '10 days',
+		clarification_deadline = now() + interval '5 days', offer_valid_until = now() + interval '40 days' WHERE id = $1`, d.ID)
+	require.NoError(t, err)
+
+	type dates struct{ submission, clarification, validity time.Time }
+	read := func() dates {
+		var r dates
+		require.NoError(t, db.QueryRow(ctx,
+			`SELECT submission_deadline, clarification_deadline, offer_valid_until FROM tender WHERE id = $1`, d.ID).
+			Scan(&r.submission, &r.clarification, &r.validity))
+		return r
+	}
+	before := read()
+
+	held, _, err := svc.Hold(tctx, id, &write.Key{Value: "hold", Fingerprint: "h"}, d.ID, svclc.Hold{Reason: "client asked"})
+	require.NoError(t, err)
+	require.Equal(t, lifecycle.StateOnHold, held.State)
+	assert.Equal(t, before, read(), "placing a Tender On hold moves no date")
+
+	_, _, err = svc.Resume(tctx, id, &write.Key{Value: "resume", Fingerprint: "r"}, d.ID, "client confirmed")
+	require.NoError(t, err)
+	assert.Equal(t, before, read(), "resuming moves no date either")
 }
 
 func TestDeadlineJobLeavesATenderWhoseWarningFailsAndWarnsTheOthers(t *testing.T) {
