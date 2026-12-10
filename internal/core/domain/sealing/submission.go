@@ -33,6 +33,23 @@ var SubmissionKinds = []SubmissionKind{SubmissionMainOffer, SubmissionRevisedOff
 
 var Channels = []string{"portal", "physical_delivery", "email"}
 
+// Kinds of a proof of delivery (§2.13.5 item 5).
+const (
+	ProofPortalReceipt        = "portal_receipt"
+	ProofEmailWithReceipt     = "email_with_receipt"
+	ProofCourierReceipt       = "courier_receipt"
+	ProofSignedStampedReceipt = "signed_stamped_receipt"
+)
+
+// ProofKinds are the kinds of a proof of delivery.
+var ProofKinds = []string{ProofPortalReceipt, ProofEmailWithReceipt, ProofCourierReceipt, ProofSignedStampedReceipt}
+
+var proofKindsOfChannel = map[string][]string{
+	"portal":            {ProofPortalReceipt},
+	"email":             {ProofEmailWithReceipt},
+	"physical_delivery": {ProofCourierReceipt, ProofSignedStampedReceipt},
+}
+
 // Envelopes of a two-envelope submission.
 const (
 	EnvelopeTechnical  = "technical"
@@ -90,6 +107,7 @@ type Submission struct {
 	PackageID              *uuid.UUID
 	AboutDocumentVersionID *uuid.UUID
 	ProofDocumentVersionID *uuid.UUID
+	ProofKind              *string
 	IncludedArtifactIDs    []uuid.UUID
 	SubmissionPackageID    *uuid.UUID
 	SubmissionPackageHash  *string
@@ -177,6 +195,7 @@ type SubmissionBody struct {
 	SubmissionPackageID  *uuid.UUID
 	AboutDocumentVersion *uuid.UUID
 	ProofDocumentVersion *uuid.UUID
+	ProofKind            *string
 	ArtifactIDs          []uuid.UUID
 	ExternalInputs       []ExternalInput
 	AttachmentVersions   []uuid.UUID
@@ -215,6 +234,27 @@ func (b SubmissionBody) CheckShape() error {
 		}
 	}
 	return nil
+}
+
+// CheckProof applies the proof checks of §7.4.15 step 5 that need no read: an offer names a proof, a proof names a kind
+// that fits the channel, and a kind needs a proof.
+func (b SubmissionBody) CheckProof() error {
+	offer := b.Kind == SubmissionMainOffer || b.Kind == SubmissionRevisedOffer
+	switch {
+	case b.ProofDocumentVersion == nil && offer:
+		return errcode.New(errcode.ProofOfDeliveryRequired, "")
+	case b.ProofDocumentVersion == nil && b.ProofKind != nil:
+		return errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "proof_kind",
+			Message: "needs a proof_document_version_id"})
+	case b.ProofDocumentVersion != nil && (b.ProofKind == nil || !ProofKindFits(b.Channel, *b.ProofKind)):
+		return errcode.New(errcode.ProofOfDeliveryRequired, "the proof_kind is missing or does not fit the channel")
+	}
+	return nil
+}
+
+// ProofKindFits reports whether a proof of the kind is one the channel takes (§2.13.5 item 5).
+func ProofKindFits(channel, kind string) bool {
+	return slices.Contains(proofKindsOfChannel[channel], kind)
 }
 
 // CheckEnvelope applies the envelope rules of §7.4.15 step 11. current are the current main offer records of the

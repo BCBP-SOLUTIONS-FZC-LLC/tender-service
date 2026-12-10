@@ -102,7 +102,7 @@ x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
 x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
-{"kind": "main_offer", "channel": "portal", "sent_at": "{{newDate}}", "proof_document_version_id": "{{newUuid}}"}
+{"kind": "main_offer", "channel": "portal", "sent_at": "{{newDate}}", "proof_document_version_id": "{{newUuid}}", "proof_kind": "portal_receipt"}
 HTTP 409
 [Asserts]
 jsonpath "$.errorCode" == "SUBMISSION_NOT_ALLOWED_IN_STATE"
@@ -345,7 +345,7 @@ x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
 x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
-{"kind": "main_offer", "channel": "portal", "sent_at": "{{newDate}}", "proof_document_version_id": "{{newUuid}}"}
+{"kind": "main_offer", "channel": "portal", "sent_at": "{{newDate}}", "proof_document_version_id": "{{newUuid}}", "proof_kind": "portal_receipt"}
 HTTP 422
 [Asserts]
 jsonpath "$.errorCode" == "SUBMISSION_REFERENCE_INVALID"

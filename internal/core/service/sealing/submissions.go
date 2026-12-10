@@ -213,8 +213,10 @@ func (s *Submissions) prepare(ctx context.Context, id identity.Identity, key *wr
 	if err := sealing.CheckSentAt(body.SentAt, s.now(), t.ReceivedAt); err != nil {
 		return p, err
 	}
-	if body.Kind == sealing.SubmissionMainOffer && body.ProofDocumentVersion == nil {
-		return p, errcode.New(errcode.ProofOfDeliveryRequired, "")
+	if corrects == nil {
+		if err := body.CheckProof(); err != nil {
+			return p, err
+		}
 	}
 	if err := s.checkDocuments(ctx, t, &p); err != nil {
 		return p, err
@@ -236,6 +238,11 @@ func (s *Submissions) prepare(ctx context.Context, id identity.Identity, key *wr
 	}
 	if err := s.checkItems(ctx, t, &p); err != nil {
 		return p, err
+	}
+	if corrects != nil {
+		if err := body.CheckProof(); err != nil {
+			return p, err
+		}
 	}
 	if body.Kind == sealing.SubmissionClarification && corrects == nil {
 		p.holders = s.d.Tenders.Holders(ctx, t, id.UserID)
@@ -435,7 +442,9 @@ func (s *Submissions) sealedRecord(ctx context.Context, id identity.Identity, t 
 		rec["envelope"], rec["submission_group_id"] = *b.Envelope, *b.GroupID
 	}
 	if b.ProofDocumentVersion != nil {
-		rec["proof_of_delivery"] = doc(*b.ProofDocumentVersion)
+		proof := doc(*b.ProofDocumentVersion)
+		proof["kind"] = b.ProofKind
+		rec["proof_of_delivery"] = proof
 	}
 	if b.AboutDocumentVersion != nil {
 		rec["about_document"] = doc(*b.AboutDocumentVersion)
@@ -590,7 +599,7 @@ func (s *Submissions) effect(ctx context.Context, id identity.Identity, p prepar
 	rec := sealing.Submission{
 		ID: p.id, TenantID: cur.TenantID, TenderID: cur.ID, Kind: b.Kind, Channel: b.Channel, SentAt: b.SentAt, IssuedBy: id.UserID,
 		Envelope: b.Envelope, GroupID: b.GroupID, RevisesID: b.RevisesID, PackageID: b.PackageID, AboutDocumentVersionID: b.AboutDocumentVersion,
-		ProofDocumentVersionID: b.ProofDocumentVersion, IncludedArtifactIDs: nonNil(b.ArtifactIDs), SealedObjectKey: p.objectKey,
+		ProofDocumentVersionID: b.ProofDocumentVersion, ProofKind: b.ProofKind, IncludedArtifactIDs: nonNil(b.ArtifactIDs), SealedObjectKey: p.objectKey,
 		SealedHash: out.hash, SealKeyVersion: out.keyVersion, SealedAt: out.sealedAt, Source: sealing.SourceManual,
 	}
 	if p.corrects != nil {

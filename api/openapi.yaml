@@ -8556,6 +8556,15 @@ components:
           format: uuid
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: The uploaded proof of delivery. Required for a main or revised offer.
+        proof_kind:
+          type: string
+          enum:
+          - portal_receipt
+          - email_with_receipt
+          - courier_receipt
+          - signed_stamped_receipt
+          example: portal_receipt
+          description: The kind of the proof, fitting the channel. Set exactly when a proof is named.
         included_artifact_ids:
           type: array
           items:
@@ -8651,6 +8660,15 @@ components:
           format: uuid
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: Id of the proof document version.
+        proof_kind:
+          type: string
+          enum:
+          - portal_receipt
+          - email_with_receipt
+          - courier_receipt
+          - signed_stamped_receipt
+          example: portal_receipt
+          description: Required with a proof. `portal_receipt` for `portal`, `email_with_receipt` for `email`, `courier_receipt` or `signed_stamped_receipt` for `physical_delivery`. A kind that does not fit the channel answers `422 PROOF_OF_DELIVERY_REQUIRED`.
         about_document_version_id:
           type: string
           format: uuid
@@ -8757,6 +8775,15 @@ components:
           format: uuid
           description: Required for main_offer and revised_offer.
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
+        proof_kind:
+          type: string
+          enum:
+          - portal_receipt
+          - email_with_receipt
+          - courier_receipt
+          - signed_stamped_receipt
+          description: Required with a proof. `portal_receipt` for `portal`, `email_with_receipt` for `email`, `courier_receipt` or `signed_stamped_receipt` for `physical_delivery`. A missing kind or one that does not fit the channel answers `422 PROOF_OF_DELIVERY_REQUIRED`. A kind without a proof answers `422 PROOF_OF_DELIVERY_REQUIRED` on a main_offer or revised_offer and `400 VALIDATION_FAILED` on any other kind.
+          example: portal_receipt
         submission_package_id:
           type: string
           format: uuid

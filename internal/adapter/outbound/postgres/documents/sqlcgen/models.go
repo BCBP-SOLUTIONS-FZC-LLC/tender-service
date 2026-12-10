@@ -2896,6 +2896,7 @@ type SubmissionRecord struct {
 	PackageID              pgtype.UUID       `db:"package_id"`
 	AboutDocumentVersionID pgtype.UUID       `db:"about_document_version_id"`
 	ProofDocumentVersionID pgtype.UUID       `db:"proof_document_version_id"`
+	ProofKind              pgtype.Text       `db:"proof_kind"`
 	IncludedArtifactIds    []uuid.UUID       `db:"included_artifact_ids"`
 	SubmissionPackageID    pgtype.UUID       `db:"submission_package_id"`
 	SubmissionPackageHash  pgtype.Text       `db:"submission_package_hash"`

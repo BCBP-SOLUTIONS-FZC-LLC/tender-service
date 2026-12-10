@@ -755,6 +755,7 @@ CREATE TABLE submission_record (
   package_id uuid,
   about_document_version_id uuid,
   proof_document_version_id uuid,
+  proof_kind text,
   included_artifact_ids uuid[] NOT NULL DEFAULT '{}',
   submission_package_id uuid,
   submission_package_hash text,
@@ -770,6 +771,10 @@ CREATE TABLE submission_record (
   CHECK ((kind = 'revised_offer') = (revises_submission_id IS NOT NULL)),
   CHECK ((kind = 'vendor_package') = (package_id IS NOT NULL)),
   CHECK (kind NOT IN ('main_offer', 'revised_offer') OR proof_document_version_id IS NOT NULL),
+  CHECK ((proof_document_version_id IS NULL) = (proof_kind IS NULL)),
+  CHECK (proof_kind IS NULL OR (channel = 'portal' AND proof_kind = 'portal_receipt')
+    OR (channel = 'email' AND proof_kind = 'email_with_receipt')
+    OR (channel = 'physical_delivery' AND proof_kind IN ('courier_receipt', 'signed_stamped_receipt'))),
   CHECK (corrects_submission_id IS DISTINCT FROM id),
   CHECK ((submission_package_id IS NULL) = (submission_package_hash IS NULL)),
   CHECK ((kind IN ('main_offer', 'revised_offer')) = (submission_package_id IS NOT NULL))

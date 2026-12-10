@@ -72,7 +72,8 @@ type restoredRecord struct {
 		ID uuid.UUID `json:"artifact_id"`
 	} `json:"artifacts"`
 	Proof *struct {
-		ID uuid.UUID `json:"document_version_id"`
+		ID   uuid.UUID `json:"document_version_id"`
+		Kind *string   `json:"kind"`
 	} `json:"proof_of_delivery"`
 	About *struct {
 		ID uuid.UUID `json:"document_version_id"`
@@ -251,6 +252,8 @@ func restoredSubmission(tenantID uuid.UUID, c candidate, plain []byte, meta map[
 		return sealing.Submission{}, "the sealed record names an envelope without its group, or the reverse"
 	case kind == sealing.SubmissionMainOffer && rec.Proof == nil:
 		return sealing.Submission{}, "the sealed record of a main offer names no proof of delivery"
+	case rec.Proof != nil && (rec.Proof.Kind == nil || !sealing.ProofKindFits(rec.Channel, *rec.Proof.Kind)):
+		return sealing.Submission{}, "the sealed record names no kind of proof that fits its channel"
 	}
 	version, verr := strconv.Atoi(meta[metaKeyVersion])
 	sealedAt, terr := time.Parse(time.RFC3339Nano, meta[metaSealedAt])
@@ -266,7 +269,7 @@ func restoredSubmission(tenantID uuid.UUID, c candidate, plain []byte, meta map[
 		out.IncludedArtifactIDs = append(out.IncludedArtifactIDs, a.ID)
 	}
 	if rec.Proof != nil {
-		out.ProofDocumentVersionID = &rec.Proof.ID
+		out.ProofDocumentVersionID, out.ProofKind = &rec.Proof.ID, rec.Proof.Kind
 	}
 	if rec.About != nil {
 		out.AboutDocumentVersionID = &rec.About.ID

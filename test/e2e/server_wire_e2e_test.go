@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,7 +36,7 @@ func TestTenderLifeFromReceiptToWonThenPurgeAndRestore(t *testing.T) {
 
 	proof := tn.uploaded(f.tender, "portal-receipt.pdf", []byte("%PDF-1.4 portal receipt"), "proof_of_delivery")["version_id"].(string)
 	submission := tn.keyed(tn.admin, http.MethodPost, f.path("submissions"), map[string]any{
-		"kind": "main_offer", "channel": "portal", "sent_at": e2eDBNow(t), "proof_document_version_id": proof,
+		"kind": "main_offer", "channel": "portal", "sent_at": e2eDBNow(t), "proof_document_version_id": proof, "proof_kind": "portal_receipt",
 		"included_artifact_ids": []any{artifact}, "external_inputs": []any{map[string]any{"name": "Price book", "hash": strings.Repeat("0", 64)}},
 	}).ok(t, http.StatusCreated).JSON(t)
 	assert.Len(t, submission["sealed_hash"], 64, "the Submission record is sealed")
@@ -92,7 +93,9 @@ func (tn *e2eTenant) purgedAndRestored(f e2eFlow) {
 	_, err := e2eSuite.infra.s3.HeadObject(context.Background(), &s3.HeadObjectInput{
 		Bucket: aws.String(e2eDocuments), Key: aws.String(key), VersionId: aws.String(objectVersion),
 	})
-	require.Error(t, err, "the purge removes the encrypted object version")
+	var refused *awshttp.ResponseError
+	require.ErrorAs(t, err, &refused, "the purge removes the encrypted object version")
+	assert.Contains(t, []int{http.StatusNotFound, http.StatusBadRequest}, refused.HTTPStatusCode(), "the store no longer knows the version")
 	assert.Subset(t, e2eSuite.db.strings(t, `SELECT entry_type FROM evidence_log WHERE tenant_id = $1 ORDER BY entry_type`, tn.id),
 		[]string{"DocumentVersionDeleted", "DocumentVersionRestored", "DocumentVersionPurged"})
 	tn.published("TenderDocumentDeleted", "TenderDocumentRestored", "TenderDocumentPurged")

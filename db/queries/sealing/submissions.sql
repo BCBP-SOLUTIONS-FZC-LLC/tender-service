@@ -5,13 +5,13 @@
 INSERT INTO submission_record (
   id, tenant_id, tender_id, kind, channel, sent_at, issued_by_subject_id, envelope, submission_group_id,
   revises_submission_id, corrects_submission_id, package_id, about_document_version_id, proof_document_version_id,
-  included_artifact_ids, submission_package_id, submission_package_hash, sealed_object_key, sealed_hash,
+  proof_kind, included_artifact_ids, submission_package_id, submission_package_hash, sealed_object_key, sealed_hash,
   seal_key_version, sealed_at, source
 ) VALUES (
   sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.arg(kind), sqlc.arg(channel), sqlc.arg(sent_at),
   sqlc.arg(issued_by_subject_id), sqlc.narg(envelope), sqlc.narg(submission_group_id), sqlc.narg(revises_submission_id),
   sqlc.narg(corrects_submission_id), sqlc.narg(package_id), sqlc.narg(about_document_version_id),
-  sqlc.narg(proof_document_version_id), sqlc.arg(included_artifact_ids)::text[]::uuid[],
+  sqlc.narg(proof_document_version_id), sqlc.narg(proof_kind), sqlc.arg(included_artifact_ids)::text[]::uuid[],
   sqlc.narg(submission_package_id), sqlc.narg(submission_package_hash), sqlc.arg(sealed_object_key), sqlc.arg(sealed_hash),
   sqlc.arg(seal_key_version), sqlc.arg(sealed_at), sqlc.arg(source)
 );

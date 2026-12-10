@@ -74,21 +74,81 @@ func TestSubmissionBodyShape(t *testing.T) {
 	}
 }
 
+func TestCheckProof_ProofKindMustFitTheChannel(t *testing.T) {
+	proof := uuid.New()
+	kind := func(s string) *string { return &s }
+	tests := []struct {
+		name    string
+		kind    SubmissionKind
+		channel string
+		proof   *uuid.UUID
+		pk      *string
+		want    string
+	}{
+		{"portal with a portal receipt", SubmissionMainOffer, "portal", &proof, kind(ProofPortalReceipt), ""},
+		{"email with the email and its receipt", SubmissionMainOffer, "email", &proof, kind(ProofEmailWithReceipt), ""},
+		{"hand delivery with a courier receipt", SubmissionMainOffer, "physical_delivery", &proof, kind(ProofCourierReceipt), ""},
+		{"hand delivery with a signed and stamped receipt", SubmissionMainOffer, "physical_delivery", &proof, kind(ProofSignedStampedReceipt), ""},
+		{"a revised offer with a fitting kind", SubmissionRevisedOffer, "portal", &proof, kind(ProofPortalReceipt), ""},
+		{"a main offer with a proof and no kind", SubmissionMainOffer, "portal", &proof, nil, "PROOF_OF_DELIVERY_REQUIRED"},
+		{"portal with an email receipt", SubmissionMainOffer, "portal", &proof, kind(ProofEmailWithReceipt), "PROOF_OF_DELIVERY_REQUIRED"},
+		{"email with a courier receipt", SubmissionMainOffer, "email", &proof, kind(ProofCourierReceipt), "PROOF_OF_DELIVERY_REQUIRED"},
+		{"hand delivery with a portal receipt", SubmissionMainOffer, "physical_delivery", &proof, kind(ProofPortalReceipt), "PROOF_OF_DELIVERY_REQUIRED"},
+		{"a revised offer with a kind that does not fit", SubmissionRevisedOffer, "email", &proof, kind(ProofPortalReceipt), "PROOF_OF_DELIVERY_REQUIRED"},
+		{"a revised offer with a proof and no kind", SubmissionRevisedOffer, "email", &proof, nil, "PROOF_OF_DELIVERY_REQUIRED"},
+		{"another record with a fitting kind", SubmissionClientLetter, "email", &proof, kind(ProofEmailWithReceipt), ""},
+		{"another record with a kind that does not fit", SubmissionClientLetter, "email", &proof, kind(ProofPortalReceipt), "PROOF_OF_DELIVERY_REQUIRED"},
+		{"another record with a proof and no kind", SubmissionClarification, "portal", &proof, nil, "PROOF_OF_DELIVERY_REQUIRED"},
+		{"another record with neither", SubmissionClientLetter, "email", nil, nil, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := SubmissionBody{Kind: tt.kind, Channel: tt.channel, ProofDocumentVersion: tt.proof, ProofKind: tt.pk}
+			assert.Equal(t, tt.want, codeOf(b.CheckProof()))
+		})
+	}
+}
+
+func TestCheckProof_OfferWithoutProof_AnswersProofRequiredWhateverTheKind(t *testing.T) {
+	pk := ProofPortalReceipt
+	for _, kind := range []SubmissionKind{SubmissionMainOffer, SubmissionRevisedOffer} {
+		for _, given := range []*string{nil, &pk} {
+			b := SubmissionBody{Kind: kind, Channel: "portal", ProofKind: given}
+			err := b.CheckProof()
+			assert.Equal(t, "PROOF_OF_DELIVERY_REQUIRED", codeOf(err), "%s with kind %v", kind, given)
+		}
+	}
+}
+
+func TestCheckProof_KindWithoutProofOnAnotherRecord_AnswersValidationFailedNamingTheField(t *testing.T) {
+	pk := ProofPortalReceipt
+	b := SubmissionBody{Kind: SubmissionClientLetter, Channel: "portal", ProofKind: &pk}
+
+	err := b.CheckProof()
+
+	assert.Equal(t, "VALIDATION_FAILED", codeOf(err))
+	e, ok := errcode.As(err)
+	if assert.True(t, ok) && assert.Len(t, e.Fields, 1) {
+		assert.Equal(t, "proof_kind", e.Fields[0].Field)
+	}
+}
+
 func TestCheckEnvelope(t *testing.T) {
 	group, other := uuid.New(), uuid.New()
 	technical, commercial := EnvelopeTechnical, EnvelopeCommercial
 	current := []EnvelopeRecord{{ID: uuid.New(), Envelope: EnvelopeTechnical, GroupID: group}}
 
+	invalid := "ENVELOPE_INVALID"
 	assert.NoError(t, CheckEnvelope(false, SubmissionMainOffer, nil, nil, nil), "single envelope, none given")
-	assert.Error(t, CheckEnvelope(false, SubmissionMainOffer, &technical, &group, nil), "single envelope takes none")
-	assert.Error(t, CheckEnvelope(false, SubmissionMainOffer, &technical, nil, nil), "both or neither")
-	assert.Error(t, CheckEnvelope(true, SubmissionMainOffer, nil, nil, nil), "two envelopes need one")
+	assert.Equal(t, invalid, codeOf(CheckEnvelope(false, SubmissionMainOffer, &technical, &group, nil)), "single envelope takes none")
+	assert.Equal(t, invalid, codeOf(CheckEnvelope(false, SubmissionMainOffer, &technical, nil, nil)), "both or neither")
+	assert.Equal(t, invalid, codeOf(CheckEnvelope(true, SubmissionMainOffer, nil, nil, nil)), "two envelopes need one")
 	assert.NoError(t, CheckEnvelope(true, SubmissionMainOffer, &commercial, &group, current))
-	assert.Error(t, CheckEnvelope(true, SubmissionMainOffer, &technical, &group, current), "once per group")
+	assert.Equal(t, invalid, codeOf(CheckEnvelope(true, SubmissionMainOffer, &technical, &group, current)), "once per group")
 	assert.NoError(t, CheckEnvelope(true, SubmissionMainOffer, &technical, &other, current), "another group")
 	bad := "legal"
-	assert.Error(t, CheckEnvelope(true, SubmissionMainOffer, &bad, &group, nil))
-	assert.Error(t, CheckEnvelope(true, SubmissionEOI, &technical, &group, nil), "only a main offer carries an envelope")
+	assert.Equal(t, invalid, codeOf(CheckEnvelope(true, SubmissionMainOffer, &bad, &group, nil)))
+	assert.Equal(t, invalid, codeOf(CheckEnvelope(true, SubmissionEOI, &technical, &group, nil)), "only a main offer carries an envelope")
 	assert.NoError(t, CheckEnvelope(true, SubmissionEOI, nil, nil, nil))
 
 	assert.True(t, PairComplete(group, EnvelopeCommercial, current))

@@ -175,8 +175,9 @@ func (e *subEnv) activate(t *testing.T) {
 }
 
 func (e *subEnv) offer() sealing.SubmissionBody {
+	kind := sealing.ProofPortalReceipt
 	return sealing.SubmissionBody{Kind: sealing.SubmissionMainOffer, Channel: "portal", SentAt: time.Now().UTC(), ProofDocumentVersion: &e.proof,
-		ArtifactIDs: []uuid.UUID{e.artifact}, ExternalInputs: []sealing.ExternalInput{{Name: "Price book", Hash: hex.EncodeToString(make([]byte, 32))}}}
+		ProofKind: &kind, ArtifactIDs: []uuid.UUID{e.artifact}, ExternalInputs: []sealing.ExternalInput{{Name: "Price book", Hash: hex.EncodeToString(make([]byte, 32))}}}
 }
 
 func (e *subEnv) record(key string, b sealing.SubmissionBody) (sealing.Submission, bool, error) {
@@ -308,6 +309,199 @@ func TestRecordMainOffer(t *testing.T) {
 
 	_, _, err = e.record("second", e.offer())
 	assert.Equal(t, "SUBMISSION_NOT_ALLOWED_IN_STATE", codeName(t, err), "a Submitted Tender takes no main offer")
+}
+
+func proofKindPtr(kind string) *string { return &kind }
+
+func TestRecordMainOffer_ProofKindFitsTheChannel_StoresItInTheRowAndTheSealedRecord(t *testing.T) {
+	tests := []struct{ channel, kind string }{
+		{"portal", sealing.ProofPortalReceipt},
+		{"email", sealing.ProofEmailWithReceipt},
+		{"physical_delivery", sealing.ProofCourierReceipt},
+		{"physical_delivery", sealing.ProofSignedStampedReceipt},
+	}
+	for _, tt := range tests {
+		t.Run(tt.channel+" "+tt.kind, func(t *testing.T) {
+			e := newSubEnv(t)
+			e.activate(t)
+			body := e.offer()
+			body.Channel, body.ProofKind = tt.channel, proofKindPtr(tt.kind)
+
+			got, _, err := e.record("fitting", body)
+
+			require.NoError(t, err)
+			require.NotNil(t, got.ProofKind)
+			assert.Equal(t, tt.kind, *got.ProofKind)
+			var stored string
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT proof_kind FROM submission_record WHERE id = $1`, got.ID).Scan(&stored))
+			assert.Equal(t, tt.kind, stored)
+			proof, ok := e.open(t, got)["proof_of_delivery"].(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, tt.kind, proof["kind"], "the sealed record holds the proof's kind (§7.4.15 step 13)")
+			assert.Equal(t, "hash-"+e.proof.String(), proof["content_hash"], "and the proof's hash")
+		})
+	}
+}
+
+func TestRecordMainOffer_ProofKindMissingOrMisfit_RefusesBeforeAnythingIsStored(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(b *sealing.SubmissionBody)
+	}{
+		{"a proof with no kind", func(b *sealing.SubmissionBody) { b.ProofKind = nil }},
+		{"an email receipt on the portal", func(b *sealing.SubmissionBody) { b.ProofKind = proofKindPtr(sealing.ProofEmailWithReceipt) }},
+		{"a portal receipt on email", func(b *sealing.SubmissionBody) {
+			b.Channel, b.ProofKind = "email", proofKindPtr(sealing.ProofPortalReceipt)
+		}},
+		{"a portal receipt on hand delivery", func(b *sealing.SubmissionBody) {
+			b.Channel, b.ProofKind = "physical_delivery", proofKindPtr(sealing.ProofPortalReceipt)
+		}},
+		{"a kind with no proof", func(b *sealing.SubmissionBody) { b.ProofDocumentVersion = nil }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newSubEnv(t)
+			e.activate(t)
+			body := e.offer()
+			tt.mutate(&body)
+
+			_, _, err := e.record("misfit", body)
+
+			sealingRefused(t, err, "PROOF_OF_DELIVERY_REQUIRED", 422)
+			assert.Empty(t, e.sealed.objects)
+			assert.Equal(t, "active", tenderState(t, e.tender))
+		})
+	}
+}
+
+func TestRecordOtherKind_ProofKind_AppliesTheSameFitRule(t *testing.T) {
+	e := newSubEnv(t)
+	letter := func(proof *uuid.UUID, kind *string, channel string) sealing.SubmissionBody {
+		return sealing.SubmissionBody{Kind: sealing.SubmissionClientLetter, Channel: channel, SentAt: time.Now().UTC(), ProofDocumentVersion: proof, ProofKind: kind}
+	}
+
+	_, _, err := e.record("misfit", letter(&e.proof, proofKindPtr(sealing.ProofPortalReceipt), "email"))
+	sealingRefused(t, err, "PROOF_OF_DELIVERY_REQUIRED", 422)
+	_, _, err = e.record("no-kind", letter(&e.proof, nil, "email"))
+	sealingRefused(t, err, "PROOF_OF_DELIVERY_REQUIRED", 422)
+	_, _, err = e.record("kind-only", letter(nil, proofKindPtr(sealing.ProofEmailWithReceipt), "email"))
+	sealingRefused(t, err, "VALIDATION_FAILED", 400)
+	assert.Empty(t, e.sealed.objects)
+
+	got, _, err := e.record("fitting", letter(&e.proof, proofKindPtr(sealing.ProofEmailWithReceipt), "email"))
+	require.NoError(t, err)
+	assert.Equal(t, sealing.ProofEmailWithReceipt, *got.ProofKind)
+	plain, _, err := e.record("plain", letter(nil, nil, "email"))
+	require.NoError(t, err, "a record that names no proof names no kind")
+	assert.Nil(t, plain.ProofKind)
+}
+
+func TestRecordMainOffer_ProofRoleIsCheckedAfterTheKind(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	body := e.offer()
+	other := e.document(t, "unknown")
+	body.ProofDocumentVersion, body.ProofKind = &other, nil
+
+	_, _, err := e.record("both", body)
+	sealingRefused(t, err, "PROOF_OF_DELIVERY_REQUIRED", 422)
+
+	body.ProofKind = proofKindPtr(sealing.ProofPortalReceipt)
+	_, _, err = e.record("role-only", body)
+	sealingRefused(t, err, "SUBMISSION_REFERENCE_INVALID", 422)
+}
+
+func TestSubmissionRecord_ProofKindColumn_RefusesWhatDoesNotFitItsChannelOrItsProof(t *testing.T) {
+	e := newSubEnv(t)
+	insert := func(channel string, proof *uuid.UUID, kind *string) error {
+		_, err := admin(t).Exec(context.Background(), `INSERT INTO submission_record (id, tenant_id, tender_id, kind, channel, sent_at,
+			issued_by_subject_id, proof_document_version_id, proof_kind, sealed_object_key, sealed_hash, seal_key_version, sealed_at)
+			VALUES ($1, $2, $3, 'client_letter', $4, now(), $5, $6, $7, 'k', 'h', 1, now())`,
+			uuid.New(), e.id.TenantID, e.tender, channel, uuid.New(), proof, kind)
+		return err
+	}
+	for _, ok := range []struct{ channel, kind string }{
+		{"portal", sealing.ProofPortalReceipt}, {"email", sealing.ProofEmailWithReceipt},
+		{"physical_delivery", sealing.ProofCourierReceipt}, {"physical_delivery", sealing.ProofSignedStampedReceipt},
+	} {
+		assert.NoError(t, insert(ok.channel, &e.proof, &ok.kind), "%s with %s", ok.channel, ok.kind)
+	}
+	for _, bad := range []struct{ channel, kind string }{
+		{"portal", sealing.ProofEmailWithReceipt}, {"portal", sealing.ProofCourierReceipt}, {"email", sealing.ProofPortalReceipt},
+		{"email", sealing.ProofSignedStampedReceipt}, {"physical_delivery", sealing.ProofPortalReceipt},
+		{"physical_delivery", sealing.ProofEmailWithReceipt}, {"portal", "fax_receipt"},
+	} {
+		assert.ErrorContains(t, insert(bad.channel, &e.proof, &bad.kind), "violates check constraint", "%s with %s", bad.channel, bad.kind)
+	}
+	assert.ErrorContains(t, insert("portal", &e.proof, nil), "violates check constraint", "a proof with no kind")
+	assert.ErrorContains(t, insert("portal", nil, proofKindPtr(sealing.ProofPortalReceipt)), "violates check constraint", "a kind with no proof")
+	assert.NoError(t, insert("portal", nil, nil), "neither")
+}
+
+func TestCorrectionOfAnOffer_ProofKindMissingOrMisfit_AnswersProofRequired(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(b *sealing.SubmissionBody)
+	}{
+		{"no kind", func(b *sealing.SubmissionBody) { b.ProofKind = nil }},
+		{"a kind that does not fit the channel", func(b *sealing.SubmissionBody) { b.ProofKind = proofKindPtr(sealing.ProofCourierReceipt) }},
+		{"no proof", func(b *sealing.SubmissionBody) { b.ProofDocumentVersion, b.ProofKind = nil, nil }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, first := sealingCorrectable(t)
+			fixed := e.offer()
+			tt.mutate(&fixed)
+			objects := len(e.sealed.objects)
+
+			_, _, err := e.correct("fix", first.ID, svcseal.CorrectionInput{SubmissionBody: fixed})
+
+			sealingRefused(t, err, "PROOF_OF_DELIVERY_REQUIRED", 422)
+			assert.Len(t, e.sealed.objects, objects)
+		})
+	}
+	e, first := sealingCorrectable(t)
+	fixed := e.offer()
+	fixed.Channel, fixed.ProofKind = "email", proofKindPtr(sealing.ProofEmailWithReceipt)
+	got, _, err := e.correct("fits", first.ID, svcseal.CorrectionInput{SubmissionBody: fixed})
+	require.NoError(t, err)
+	assert.Equal(t, sealing.ProofEmailWithReceipt, *got.ProofKind, "a fitting kind is recorded with the correction")
+}
+
+func TestCorrectionOfAnOffer_FailingARepeatedCheckAndTheProofCheck_AnswersTheRepeatedCheck(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(t *testing.T, e *subEnv, b *sealing.SubmissionBody)
+		code   string
+		status int
+	}{
+		{"a proof that is not of the proof role", func(t *testing.T, e *subEnv, b *sealing.SubmissionBody) {
+			other := e.document(t, "unknown")
+			b.ProofDocumentVersion = &other
+		}, "SUBMISSION_REFERENCE_INVALID", 422},
+		{"no artifact of the compiled offer", func(_ *testing.T, _ *subEnv, b *sealing.SubmissionBody) {
+			b.ArtifactIDs = nil
+		}, "OFFER_NOT_APPROVED", 409},
+		{"a Package named", func(_ *testing.T, _ *subEnv, b *sealing.SubmissionBody) {
+			id := uuid.New()
+			b.SubmissionPackageID = &id
+		}, "SUBMISSION_REFERENCE_INVALID", 422},
+		{"a list over its bound", func(_ *testing.T, _ *subEnv, b *sealing.SubmissionBody) {
+			b.AttachmentVersions = make([]uuid.UUID, 101)
+		}, "VALIDATION_FAILED", 400},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, first := sealingCorrectable(t)
+			fixed := e.offer()
+			fixed.ProofKind = proofKindPtr(sealing.ProofEmailWithReceipt)
+			tt.mutate(t, e, &fixed)
+
+			_, _, err := e.correct("both", first.ID, svcseal.CorrectionInput{SubmissionBody: fixed})
+
+			sealingRefused(t, err, tt.code, tt.status)
+		})
+	}
 }
 
 func TestRecordMainOfferOfATwoEnvelopeTender(t *testing.T) {
@@ -469,7 +663,7 @@ func TestCorrectSubmission(t *testing.T) {
 	before := len(outboxTypes(t, e.tender.String()))
 
 	fixed := e.offer()
-	fixed.Channel = "email"
+	fixed.Channel, fixed.ProofKind = "email", proofKindPtr(sealing.ProofEmailWithReceipt)
 	fixed.ExternalInputs = nil
 	got, _, err := e.correct("fix", first.ID, svcseal.CorrectionInput{SubmissionBody: fixed})
 	require.NoError(t, err)
@@ -652,7 +846,7 @@ func TestSubmissionContentDecryptsTheSealedRecord(t *testing.T) {
 	_, err = e.submissions.Content(e.ctx, e.id, e.tender, uuid.New())
 	assert.Equal(t, "SUBMISSION_NOT_FOUND", codeName(t, err))
 	_, err = e.submissions.Content(e.ctx, e.id, uuid.New(), letter.ID)
-	assert.Error(t, err, "a record is read through its own Tender")
+	assert.Equal(t, "TENDER_NOT_FOUND", codeName(t, err), "a record is read through its own Tender")
 	elsewhere := newSubEnv(t)
 	_, err = elsewhere.submissions.Content(elsewhere.ctx, elsewhere.id, elsewhere.tender, letter.ID)
 	assert.Equal(t, "SUBMISSION_NOT_FOUND", codeName(t, err), "another tenant's record is not found")
@@ -857,8 +1051,9 @@ func TestCorrectingAndReadingSubmissionsReturnEveryStoreFailure(t *testing.T) {
 		e.activate(t)
 		first, _, err := e.record("offer", e.offer())
 		require.NoError(t, err)
+		assert.Equal(t, sealing.SubmissionMainOffer, first.Kind)
 		fixed := e.offer()
-		fixed.Channel = "email"
+		fixed.Channel, fixed.ProofKind = "email", proofKindPtr(sealing.ProofEmailWithReceipt)
 		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
 			got, _, err := e.correct("fix", first.ID, svcseal.CorrectionInput{SubmissionBody: fixed})
 			if err != nil {
@@ -1162,7 +1357,7 @@ func TestCorrectionOfAClientLetterMarksItsAddendumSuppliedAgain(t *testing.T) {
 func TestCorrectionWithARepeatedKeyAnswersTheFirstCorrection(t *testing.T) {
 	e, first := sealingCorrectable(t)
 	fixed := e.offer()
-	fixed.Channel = "email"
+	fixed.Channel, fixed.ProofKind = "email", proofKindPtr(sealing.ProofEmailWithReceipt)
 	in := svcseal.CorrectionInput{SubmissionBody: fixed}
 	got, replayed, err := e.correct("repeat", first.ID, in)
 	require.NoError(t, err)
@@ -1269,7 +1464,7 @@ func TestCorrectionWhileTheSameKeyIsStillStoringIsRefused(t *testing.T) {
 	// The lease outlasts the test, so the second request meets a live lease whatever the machine's speed.
 	svc := sealingSubmissions(t, e, func(d *svcseal.SubmissionDeps) { d.Sealed = bucket; d.Lease = 10 * time.Minute })
 	fixed := e.offer()
-	fixed.Channel = "email"
+	fixed.Channel, fixed.ProofKind = "email", proofKindPtr(sealing.ProofEmailWithReceipt)
 	type outcome struct {
 		got sealing.Submission
 		err error
@@ -1423,7 +1618,7 @@ func TestRecord_ChangedBodyUnderAKeyReleasedByARefusal_StoresItsOwnObject(t *tes
 	setState("active")
 
 	changed := e.offer()
-	changed.Channel = "email"
+	changed.Channel, changed.ProofKind = "email", proofKindPtr(sealing.ProofEmailWithReceipt)
 	got, _, err := e.submissions.Record(e.ctx, e.id, &write.Key{Value: "released", Fingerprint: "body-b"}, e.tender, changed)
 	require.NoError(t, err)
 	assert.Len(t, e.sealed.objects, 2, "the changed body is sealed under an object of its own")
@@ -1705,6 +1900,7 @@ func TestSubmissionReadRefusedByTheTenderAccessCheck(t *testing.T) {
 
 			_, err = e.submissions.Get(e.ctx, caller, e.tender, rec.ID)
 			sealingRefused(t, err, tt.code, tt.status)
+			assert.Len(t, e.sealed.objects, 1, "a refused read changes nothing")
 		})
 	}
 }
@@ -1864,13 +2060,29 @@ type sealingKeys struct {
 	unwrap func(wrapped string) ([]byte, error)
 	mu     sync.Mutex
 	asked  []string
+	rows   []uuid.UUID
+	tenant []uuid.UUID
 }
 
-func (k *sealingKeys) UnwrapDataKey(_ context.Context, _ uuid.UUID, _ string, _ uuid.UUID, wrapped string) ([]byte, error) {
+func (k *sealingKeys) UnwrapDataKey(_ context.Context, tenant uuid.UUID, _ string, row uuid.UUID, wrapped string) ([]byte, error) {
 	k.mu.Lock()
 	k.asked = append(k.asked, wrapped)
+	k.rows = append(k.rows, row)
+	k.tenant = append(k.tenant, tenant)
 	k.mu.Unlock()
 	return k.unwrap(wrapped)
+}
+
+func (k *sealingKeys) tenantsAsked() []uuid.UUID {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return append([]uuid.UUID(nil), k.tenant...)
+}
+
+func (k *sealingKeys) rowsAsked() []uuid.UUID {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return append([]uuid.UUID(nil), k.rows...)
 }
 
 func (k *sealingKeys) wrappedKeysAsked() []string {
@@ -1955,6 +2167,8 @@ func TestSubmissionContent_PeerFails_Answers503(t *testing.T) {
 			assert.Empty(t, got.Header.Get("Content-Disposition"), "a refusal is no attachment")
 			if keys != nil {
 				assert.Equal(t, tt.wanted, keys.wrappedKeysAsked(), "the key service was asked once, with the wrapped key the object carries")
+				assert.Equal(t, []uuid.UUID{rec.ID}, keys.rowsAsked(), "for the record that was read")
+				assert.Equal(t, []uuid.UUID{e.id.TenantID}, keys.tenantsAsked(), "under the caller's tenant")
 			}
 		})
 	}

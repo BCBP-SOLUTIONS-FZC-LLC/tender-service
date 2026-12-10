@@ -867,7 +867,7 @@ func (q *Queries) GetRiskProfileRef(ctx context.Context, arg GetRiskProfileRefPa
 
 const getSubmission = `-- name: GetSubmission :one
 
-SELECT s.id, s.tenant_id, s.tender_id, s.kind, s.channel, s.sent_at, s.issued_by_subject_id, s.envelope, s.submission_group_id, s.revises_submission_id, s.corrects_submission_id, s.package_id, s.about_document_version_id, s.proof_document_version_id, s.included_artifact_ids, s.submission_package_id, s.submission_package_hash, s.sealed_object_key, s.sealed_hash, s.seal_key_version, s.sealed_at, s.source, s.created_at, EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id) AS corrected
+SELECT s.id, s.tenant_id, s.tender_id, s.kind, s.channel, s.sent_at, s.issued_by_subject_id, s.envelope, s.submission_group_id, s.revises_submission_id, s.corrects_submission_id, s.package_id, s.about_document_version_id, s.proof_document_version_id, s.proof_kind, s.included_artifact_ids, s.submission_package_id, s.submission_package_hash, s.sealed_object_key, s.sealed_hash, s.seal_key_version, s.sealed_at, s.source, s.created_at, EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id) AS corrected
 FROM submission_record s
 WHERE s.tenant_id = $1 AND s.id = $2
 `
@@ -892,6 +892,7 @@ type GetSubmissionRow struct {
 	PackageID              pgtype.UUID       `db:"package_id"`
 	AboutDocumentVersionID pgtype.UUID       `db:"about_document_version_id"`
 	ProofDocumentVersionID pgtype.UUID       `db:"proof_document_version_id"`
+	ProofKind              pgtype.Text       `db:"proof_kind"`
 	IncludedArtifactIds    []uuid.UUID       `db:"included_artifact_ids"`
 	SubmissionPackageID    pgtype.UUID       `db:"submission_package_id"`
 	SubmissionPackageHash  pgtype.Text       `db:"submission_package_hash"`
@@ -923,6 +924,7 @@ func (q *Queries) GetSubmission(ctx context.Context, arg GetSubmissionParams) (G
 		&i.PackageID,
 		&i.AboutDocumentVersionID,
 		&i.ProofDocumentVersionID,
+		&i.ProofKind,
 		&i.IncludedArtifactIds,
 		&i.SubmissionPackageID,
 		&i.SubmissionPackageHash,
