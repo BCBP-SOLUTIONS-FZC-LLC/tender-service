@@ -82,17 +82,17 @@ type Settings struct {
 	// BaseCurrency is the ISO 4217 currency of the limits' minimum values; nil until the Tenant Admin sets it.
 	BaseCurrency  *string
 	RecordVersion int64
-	UpdatedAt                    time.Time
+	UpdatedAt     time.Time
 }
 
 // SettingsPatch is the scalar part of an update: each field present replaces the stored one (§5.2.6.7.2).
 type SettingsPatch struct {
-	TwoPersonRule                *bool  `json:"two_person_rule"`
-	HandoverHoldDays             *int   `json:"handover_hold_days"`
-	DeletedDocumentRetentionDays *int   `json:"deleted_document_retention_days"`
-	RecordRetentionYears         *int   `json:"record_retention_years"`
-	WonReviewDays                *int   `json:"won_review_days"`
-	DeadlineWarningDays          *[]int `json:"deadline_warning_days"`
+	TwoPersonRule                *bool   `json:"two_person_rule"`
+	HandoverHoldDays             *int    `json:"handover_hold_days"`
+	DeletedDocumentRetentionDays *int    `json:"deleted_document_retention_days"`
+	RecordRetentionYears         *int    `json:"record_retention_years"`
+	WonReviewDays                *int    `json:"won_review_days"`
+	DeadlineWarningDays          *[]int  `json:"deadline_warning_days"`
 	BaseCurrency                 *string `json:"base_currency"`
 }
 
@@ -221,7 +221,7 @@ func ChangedFacts(setting string, recordVersion int64, valueSHA256 string) map[s
 }
 
 var (
-	roleCode = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
+	roleCode     = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
 	money        = regexp.MustCompile(`^-?[0-9]{1,16}(\.[0-9]{1,2})?$`)
 	currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
 )
