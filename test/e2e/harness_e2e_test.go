@@ -651,7 +651,10 @@ func (tn *e2eTenant) accepted(title string) string {
 func (tn *e2eTenant) prepared(title string) e2eFlow {
 	tn.t.Helper()
 	f := e2eFlow{team: tn.team()}
-	f.tender = tn.keyed(tn.admin, http.MethodPost, "/api/v1/tenders", map[string]any{"title": title}).ok(tn.t, http.StatusCreated).JSON(tn.t)["id"].(string)
+	// A bid decision needs an estimate (LLD §2.12.2).
+	f.tender = tn.keyed(tn.admin, http.MethodPost, "/api/v1/tenders", map[string]any{
+		"title": title, "estimated_value": "1000000", "estimated_value_currency": "AED",
+	}).ok(tn.t, http.StatusCreated).JSON(tn.t)["id"].(string)
 	tn.call(tn.admin, http.MethodPut, f.path("classification"), map[string]any{"regime": "public", "structure": "design_build"}).ok(tn.t, http.StatusOK)
 	tn.keyed(tn.admin, http.MethodPost, f.path("acceptance"), map[string]any{}).ok(tn.t, http.StatusOK)
 	f.stage = tn.assign(f.tender, f.team)
