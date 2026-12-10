@@ -2084,7 +2084,7 @@ func (q *Queries) RecordPackageAttemptFailed(ctx context.Context, arg RecordPack
 const replaceApprovalLimits = `-- name: ReplaceApprovalLimits :one
 UPDATE tenant_settings SET approval_limits = $1::jsonb
 WHERE tenant_id = $2 AND record_version = $3
-RETURNING tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, record_version, created_at, updated_at
+RETURNING tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, record_version, created_at, updated_at
 `
 
 type ReplaceApprovalLimitsParams struct {
@@ -2108,6 +2108,7 @@ func (q *Queries) ReplaceApprovalLimits(ctx context.Context, arg ReplaceApproval
 		&i.WonReviewDays,
 		&i.DeadlineWarningDays,
 		&i.BaseCurrency,
+		&i.SingleSeniorApprover,
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -2118,7 +2119,7 @@ func (q *Queries) ReplaceApprovalLimits(ctx context.Context, arg ReplaceApproval
 const replaceContractPositions = `-- name: ReplaceContractPositions :one
 UPDATE tenant_settings SET contract_positions = $1::jsonb
 WHERE tenant_id = $2 AND record_version = $3
-RETURNING tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, record_version, created_at, updated_at
+RETURNING tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, record_version, created_at, updated_at
 `
 
 type ReplaceContractPositionsParams struct {
@@ -2142,6 +2143,7 @@ func (q *Queries) ReplaceContractPositions(ctx context.Context, arg ReplaceContr
 		&i.WonReviewDays,
 		&i.DeadlineWarningDays,
 		&i.BaseCurrency,
+		&i.SingleSeniorApprover,
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -2710,9 +2712,10 @@ SET two_person_rule = COALESCE($1, two_person_rule),
     record_retention_years = COALESCE($6, record_retention_years),
     won_review_days = COALESCE($7, won_review_days),
     deadline_warning_days = COALESCE($8::text[]::int[], deadline_warning_days),
-    base_currency = COALESCE($9::text, base_currency)
-WHERE tenant_id = $10 AND record_version = $11
-RETURNING tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, record_version, created_at, updated_at
+    base_currency = COALESCE($9::text, base_currency),
+    single_senior_approver = COALESCE($10, single_senior_approver)
+WHERE tenant_id = $11 AND record_version = $12
+RETURNING tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, record_version, created_at, updated_at
 `
 
 type UpdateTenantScalarSettingsParams struct {
@@ -2725,6 +2728,7 @@ type UpdateTenantScalarSettingsParams struct {
 	WonReviewDays                pgtype.Int4 `db:"won_review_days"`
 	DeadlineWarningDays          []string    `db:"deadline_warning_days"`
 	BaseCurrency                 pgtype.Text `db:"base_currency"`
+	SingleSeniorApprover         pgtype.Bool `db:"single_senior_approver"`
 	TenantID                     uuid.UUID   `db:"tenant_id"`
 	RecordVersion                int64       `db:"record_version"`
 }
@@ -2740,6 +2744,7 @@ func (q *Queries) UpdateTenantScalarSettings(ctx context.Context, arg UpdateTena
 		arg.WonReviewDays,
 		arg.DeadlineWarningDays,
 		arg.BaseCurrency,
+		arg.SingleSeniorApprover,
 		arg.TenantID,
 		arg.RecordVersion,
 	)
@@ -2756,6 +2761,7 @@ func (q *Queries) UpdateTenantScalarSettings(ctx context.Context, arg UpdateTena
 		&i.WonReviewDays,
 		&i.DeadlineWarningDays,
 		&i.BaseCurrency,
+		&i.SingleSeniorApprover,
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,

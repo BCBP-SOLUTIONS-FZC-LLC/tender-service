@@ -212,6 +212,7 @@ func TestApprovalWarnings(t *testing.T) {
 	e.id.Departments = map[uuid.UUID]identity.Level{engDept: identity.LevelApprover}
 	d, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
 	require.NoError(t, err)
+	e.singleSeniorApprover(t, true)
 
 	got, err := e.approve(e.id, "w1", d, nil)
 	require.NoError(t, err)
@@ -222,6 +223,59 @@ func TestApprovalWarnings(t *testing.T) {
 	got, err = e.approve(e.id, "w3", d, nil)
 	require.NoError(t, err)
 	assert.Equal(t, sealing.DecisionSealed, got.State, "the decider may fill every slot")
+}
+
+// singleSeniorApprover sets the tenant's setting that lets one person fill several approval slots.
+func (e *decisionEnv) singleSeniorApprover(t *testing.T, on bool) {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, single_senior_approver) VALUES ($1, $2)
+		ON CONFLICT (tenant_id) DO UPDATE SET single_senior_approver = EXCLUDED.single_senior_approver`, e.id.TenantID, on)
+	require.NoError(t, err)
+}
+
+func filledWarnings(t *testing.T, tender uuid.UUID) []string {
+	t.Helper()
+	rows, err := admin(t).Query(context.Background(), `SELECT coalesce(payload->>'warnings', '') FROM evidence_log
+		WHERE chain_key = $1 AND entry_type = 'DecisionApprovalFilled' ORDER BY seq`, tender)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var w string
+		require.NoError(t, rows.Scan(&w))
+		out = append(out, w)
+	}
+	return out
+}
+
+func TestApprovalByAPersonWhoFilledAnotherSlotNeedsTheSetting(t *testing.T) {
+	e := newDecisionEnv(t, `{"bid":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"},`+
+		`{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
+	d, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	require.NoError(t, err)
+	first := e.approver(nil, identity.LevelReviewer)
+	_, err = e.approve(first, "s1", d, nil)
+	require.NoError(t, err)
+
+	_, err = e.approve(first, "s2", d, nil)
+	assert.Equal(t, "APPROVER_ALREADY_ACTED", codeName(t, err), "the setting is off by default (§7.4.6 step 7)")
+	got, err := e.svc.Get(e.ctx, e.id, e.tender, d.ID)
+	require.NoError(t, err)
+	assert.Equal(t, sealing.DecisionAwaiting, got.State)
+	assert.True(t, got.Slots[1].Open(), "the slot stays open")
+	assert.Len(t, filledWarnings(t, e.tender), 1, "the refusal appends no approval entry")
+
+	e.singleSeniorApprover(t, true)
+	got, err = e.approve(first, "s2", d, nil)
+	require.NoError(t, err, "the same key runs again once the setting is on")
+	assert.Equal(t, sealing.DecisionSealed, got.State)
+	assert.Equal(t, []string{sealing.WarnSamePersonMultipleSlots}, got.Slots[1].Warnings, "the response carries the warning")
+	assert.Equal(t, []string{"", `["same_person_multiple_slots"]`}, filledWarnings(t, e.tender), "the DecisionApprovalFilled entry carries it")
+	requireSealRebuilds(t, e, got, nil)
+	approvals, ok := svcseal.CanonicalRecord(got.Decision, nil)["approvals"].([]map[string]any)
+	require.True(t, ok)
+	require.Len(t, approvals, 2)
+	assert.Equal(t, []string{sealing.WarnSamePersonMultipleSlots}, approvals[1]["warnings"], "the sealed record carries it")
 }
 
 func TestTheLastApprovalAtTheLimitLeavesTheSlotOpen(t *testing.T) {
@@ -426,20 +480,38 @@ func TestTheLastApprovalMarksTheCitedDocumentVersions(t *testing.T) {
 	assert.True(t, documentCited(t, cited), "the seal marks the cited versions (§7.4.6 step 12)")
 }
 
+// filledApprovals counts the approvals recorded on the decisions of a Tender.
+func filledApprovals(t *testing.T, tender uuid.UUID) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM decision_approval a
+		JOIN decision_record d ON d.id = a.decision_id WHERE d.tender_id = $1 AND a.approved_at IS NOT NULL`, tender).Scan(&n))
+	return n
+}
+
 func TestApprovingReturnsEveryStoreAndPeerFailure(t *testing.T) {
 	t.Run("a slot that leaves others open", func(t *testing.T) {
+		var recorded uuid.UUID
 		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
 			e, d := twoSlotBidWith(t, f)
+			if f.target == "" {
+				recorded = e.tender
+			}
 			eng := e.approver(nil, identity.LevelApprover)
 			return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
 				_, err := e.approve(eng, "a1", d, nil)
 				return err
 			}}
 		}, nil, nil)
+		assert.Equal(t, 1, filledApprovals(t, recorded), "the run without a failure filled the one slot")
 	})
 	t.Run("the last slot", func(t *testing.T) {
+		var recorded uuid.UUID
 		sweepFailures(t, func(t *testing.T, f *faults) failureScenario {
 			e, d := twoSlotBidWith(t, f)
+			if f.target == "" {
+				recorded = e.tender
+			}
 			ten := 10
 			e.limit = &ten
 			_, err := e.approve(e.approver(nil, identity.LevelApprover), "a1", d, nil)
@@ -454,6 +526,7 @@ func TestApprovingReturnsEveryStoreAndPeerFailure(t *testing.T) {
 			"seal.SetStepCompleted": completeStepAbsorbs, "tenders.Stage": completeStepAbsorbs, "engine.OpenSteps": completeStepAbsorbs,
 			"TenderStore.Stage": completeStepAbsorbs,
 		}, nil)
+		assert.Equal(t, 2, filledApprovals(t, recorded), "the run without a failure filled both slots")
 	})
 }
 
@@ -576,10 +649,15 @@ func TestWaitingOnMeReturnsEveryStoreAndPeerFailure(t *testing.T) {
 		e.granted = map[uuid.UUID]bool{e.tender: true}
 		board := e.approver([]string{"board"}, identity.LevelNone)
 		return failureScenario{writes: tenderWrites(t, e.tender), run: func() error {
-			if _, _, err := e.svc.WaitingOnMe(e.ctx, board, nil, 10); err != nil {
+			items, _, err := e.svc.WaitingOnMe(e.ctx, board, nil, 10)
+			if err != nil {
 				return err
 			}
-			_, err := e.svc.CountWaitingOnMe(e.ctx, board)
+			count, err := e.svc.CountWaitingOnMe(e.ctx, board)
+			if err == nil {
+				assert.Len(t, items, 1, "the one open board slot of the granted Tender")
+				assert.Zero(t, count, "the count leaves out a restricted Tender")
+			}
 			return err
 		}}
 	}, nil, map[string]errcode.Code{"grants.BatchCheck": errcode.TenderACLUnavailable})

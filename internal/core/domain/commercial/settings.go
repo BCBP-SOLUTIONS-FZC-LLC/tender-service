@@ -38,6 +38,7 @@ const (
 	SettingApprovalLimits               = "approval_limits"
 	SettingContractPositions            = "contract_positions"
 	SettingBaseCurrency                 = "base_currency"
+	SettingSingleSeniorApprover         = "single_senior_approver"
 )
 
 // FieldTwoPersonRuleOffReason names the reason of a switch-off in a failing patch and in the settings answer.
@@ -79,7 +80,7 @@ type Settings struct {
 	TwoPersonRuleWaiverID *uuid.UUID
 	// TwoPersonRuleOffReason is the open waiver's reason, read for a Tenant Admin only and absent after an erasure.
 	TwoPersonRuleOffReason       *string
-	ApprovalLimits              []ApprovalLimit
+	ApprovalLimits               []ApprovalLimit
 	ContractPositions            []ContractPosition
 	HandoverHoldDays             int
 	DeletedDocumentRetentionDays int
@@ -87,9 +88,11 @@ type Settings struct {
 	WonReviewDays                int
 	DeadlineWarningDays          []int
 	// BaseCurrency is the ISO 4217 currency of the limits' minimum values; nil until the Tenant Admin sets it.
-	BaseCurrency  *string
-	RecordVersion int64
-	UpdatedAt     time.Time
+	BaseCurrency *string
+	// SingleSeniorApprover lets one person fill several approval slots of a decision (§7.4.6 step 7).
+	SingleSeniorApprover bool
+	RecordVersion        int64
+	UpdatedAt            time.Time
 }
 
 // SettingsPatch is the scalar part of an update: each field present replaces the stored one (§5.2.6.7.2).
@@ -102,6 +105,7 @@ type SettingsPatch struct {
 	DeadlineWarningDays          *[]int  `json:"deadline_warning_days"`
 	BaseCurrency                 *string `json:"base_currency"`
 	TwoPersonRuleOffReason       *string `json:"two_person_rule_off_reason"`
+	SingleSeniorApprover         *bool   `json:"single_senior_approver"`
 	// WaiverID and ClearWaiver carry the waiver step of the update to the store; a request body never sets them.
 	WaiverID    *uuid.UUID `json:"-"`
 	ClearWaiver bool       `json:"-"`
@@ -199,6 +203,9 @@ func (p SettingsPatch) Changed(cur Settings) []string {
 	if p.BaseCurrency != nil && (cur.BaseCurrency == nil || *p.BaseCurrency != *cur.BaseCurrency) {
 		out = append(out, SettingBaseCurrency)
 	}
+	if p.SingleSeniorApprover != nil && *p.SingleSeniorApprover != cur.SingleSeniorApprover {
+		out = append(out, SettingSingleSeniorApprover)
+	}
 	return out
 }
 
@@ -224,6 +231,8 @@ func (s Settings) ValueHash(setting string) (string, error) {
 		v = OrEmpty(s.ContractPositions)
 	case SettingBaseCurrency:
 		v = s.BaseCurrency
+	case SettingSingleSeniorApprover:
+		v = s.SingleSeniorApprover
 	default:
 		return "", fmt.Errorf("unknown setting %q", setting)
 	}

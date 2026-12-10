@@ -7,6 +7,7 @@ var (
 	AddendumNotPending               = register("ADDENDUM_NOT_PENDING", 409, false)
 	ApprovalLimitInvalid             = register("APPROVAL_LIMIT_INVALID", 422, false)
 	ApprovalSlotFilled               = register("APPROVAL_SLOT_FILLED", 409, false)
+	ApproverAlreadyActed             = register("APPROVER_ALREADY_ACTED", 409, false)
 	ArchiveTooLarge                  = register("ARCHIVE_TOO_LARGE", 413, false)
 	ArtifactCharacterUnsupported     = register("ARTIFACT_CHARACTER_UNSUPPORTED", 422, false)
 	ArtifactNotCurrent               = register("ARTIFACT_NOT_CURRENT", 409, true)

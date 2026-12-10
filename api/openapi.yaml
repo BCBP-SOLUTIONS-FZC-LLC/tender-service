@@ -9357,6 +9357,11 @@ components:
           description: The ISO 4217 currency of the approval limits' minimum values. Null until the Tenant
             Admin sets it; while it is null, a decision of a kind with value limits answers
             `422 CURRENCY_RATE_UNAVAILABLE`.
+        single_senior_approver:
+          type: boolean
+          description: When true, one person may fill several approval slots of a decision. When false,
+            a caller who already filled another slot of the decision answers `409 APPROVER_ALREADY_ACTED`.
+            Default false.
         approval_limits:
           type: array
           items:
@@ -9386,6 +9391,7 @@ components:
       - record_retention_years
       - won_review_days
       - deadline_warning_days
+      - single_senior_approver
       - approval_limits
       - contract_positions
       - record_version
@@ -9453,6 +9459,9 @@ components:
           example: AED
           description: The ISO 4217 currency of the approval limits' minimum values. A value that is not
             three upper-case letters answers `422 SETTING_OUT_OF_RANGE`.
+        single_senior_approver:
+          type: boolean
+          description: When true, one person may fill several approval slots of a decision.
       required:
       - record_version
       description: The tenant's review rule, approval limits, standard contract positions, handover hold
@@ -17396,6 +17405,7 @@ paths:
         - TENDER_NOT_FOUND
         '409':
         - APPROVAL_SLOT_FILLED
+        - APPROVER_ALREADY_ACTED
         - AUTOMATION_PRINCIPAL_REVOKED
         - DECISION_NOT_ALLOWED_IN_STATE
         - DECISION_NOT_AWAITING_APPROVAL

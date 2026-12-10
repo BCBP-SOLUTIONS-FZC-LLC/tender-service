@@ -198,6 +198,37 @@ func TestTenantSettingsUpdate(t *testing.T) {
 	assert.Len(t, e.changes(t), 6)
 }
 
+func TestTenantSettingsSingleSeniorApprover(t *testing.T) {
+	e := newSettingsEnv(t)
+	set := func(version int64, on bool) (commercial.Settings, error) {
+		return e.svc.Update(e.ctx, e.tenantAdmin, version, commercial.SettingsPatch{SingleSeniorApprover: &on})
+	}
+	got, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.False(t, got.SingleSeniorApprover, "one person fills one slot until the Tenant Admin says otherwise (§3.8)")
+
+	got, err = set(1, true)
+	require.NoError(t, err)
+	assert.True(t, got.SingleSeniorApprover)
+	stored, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.True(t, stored.SingleSeniorApprover, "the setting is stored")
+	assert.EqualValues(t, 2, stored.RecordVersion)
+
+	same, err := set(2, true)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, same.RecordVersion, "the stored value again changes nothing")
+	back, err := set(2, false)
+	require.NoError(t, err)
+	assert.False(t, back.SingleSeniorApprover)
+
+	entries := e.changes(t)
+	require.Len(t, entries, 2, "one entry for each change")
+	assert.Equal(t, "single_senior_approver", entries[0]["setting"])
+	assert.Equal(t, evidence.HashText("true"), entries[0]["value_sha256"])
+	assert.Equal(t, evidence.HashText("false"), entries[1]["value_sha256"])
+}
+
 func TestTenantSettingsBaseCurrency(t *testing.T) {
 	e := newSettingsEnv(t)
 	got, err := e.svc.Get(e.ctx, e.tenantAdmin)

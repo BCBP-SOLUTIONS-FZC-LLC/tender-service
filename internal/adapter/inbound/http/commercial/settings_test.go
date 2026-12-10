@@ -16,6 +16,7 @@ import (
 
 	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
+	domaincomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	commercialmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/commercial"
@@ -72,6 +73,11 @@ func TestSettingsRouteRefusals(t *testing.T) {
 	}
 }
 
+func TestSettingsJSON_SingleSeniorApprover_IsAlwaysRenderedAsABoolean(t *testing.T) {
+	assert.Equal(t, false, settingsJSON(domaincomm.Settings{})["single_senior_approver"], "false renders, it is never left out")
+	assert.Equal(t, true, settingsJSON(domaincomm.Settings{SingleSeniorApprover: true})["single_senior_approver"])
+}
+
 func TestSettingsPutPositions_ServiceError_AnswersItsProblemAndNoBody(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -89,7 +95,8 @@ func TestSettingsPutPositions_ServiceError_AnswersItsProblemAndNoBody(t *testing
 			tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
 				func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) })
 			store := commercialmocks.NewMockSettingsStore(ctrl)
-			store.EXPECT().Ensure(gomock.Any(), gomock.Any()).Return(tc.ensureErr)
+			tenant := uuid.New()
+			store.EXPECT().Ensure(gomock.Any(), tenant).Return(tc.ensureErr)
 			svc := svccomm.NewSettings(svccomm.SettingsDeps{Tx: tx, Store: store})
 			router, err := web.NewRouter(web.Config{
 				Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
@@ -99,7 +106,7 @@ func TestSettingsPutPositions_ServiceError_AnswersItsProblemAndNoBody(t *testing
 			require.NoError(t, err)
 
 			req := httptest.NewRequest(http.MethodPut, "/api/v1/company-positions", strings.NewReader(`{"record_version":1,"positions":[]}`))
-			req.Header.Set("x-tenant-id", uuid.NewString())
+			req.Header.Set("x-tenant-id", tenant.String())
 			req.Header.Set("x-user-id", uuid.NewString())
 			req.Header.Set("x-tenant-roles", "tenant_admin")
 			req.Header.Set("Content-Type", "application/json")

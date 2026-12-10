@@ -41,6 +41,19 @@ func TestCreateDecisionRouteListsRiskProfileRequiredAmongItsConflicts(t *testing
 	assert.Contains(t, op.Codes["409"], "RISK_PROFILE_REQUIRED", "§5.2.4.1")
 }
 
+func TestDecisionApprovalRouteListsApproverAlreadyActedAmongItsConflicts(t *testing.T) {
+	var spec struct {
+		Paths map[string]map[string]struct {
+			Codes map[string][]string `yaml:"x-error-codes"`
+		} `yaml:"paths"`
+	}
+	require.NoError(t, yaml.Unmarshal(OpenAPI, &spec))
+
+	op := spec.Paths["/api/v1/tenders/{tender_id}/decisions/{decision_id}/approvals"]["post"]
+
+	assert.Contains(t, op.Codes["409"], "APPROVER_ALREADY_ACTED", "§5.2.4.1")
+}
+
 func TestMessages(t *testing.T) {
 	got, err := Messages()
 	require.NoError(t, err)

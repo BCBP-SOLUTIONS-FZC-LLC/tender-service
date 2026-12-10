@@ -1176,6 +1176,7 @@ CREATE TABLE tenant_settings (
   won_review_days int NOT NULL DEFAULT 30,
   deadline_warning_days int[] NOT NULL DEFAULT '{7,3,1}',
   base_currency char(3),
+  single_senior_approver boolean NOT NULL DEFAULT false,
   record_version bigint NOT NULL DEFAULT 1,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),

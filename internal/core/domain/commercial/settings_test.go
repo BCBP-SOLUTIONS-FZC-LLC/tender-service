@@ -1,6 +1,7 @@
 package commercial
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -177,6 +178,28 @@ func TestSettingsPatchChanges(t *testing.T) {
 	}
 	_, err := cur.ValueHash("no_such_setting")
 	assert.EqualError(t, err, `unknown setting "no_such_setting"`)
+}
+
+func TestSettingsPatchChanges_SingleSeniorApprover_IsChangedOnlyByAnotherValueAndHashesItsValue(t *testing.T) {
+	off, on := Settings{}, Settings{SingleSeniorApprover: true}
+
+	assert.Equal(t, []string{SettingSingleSeniorApprover}, SettingsPatch{SingleSeniorApprover: new(true)}.Changed(off), "off to on")
+	assert.Equal(t, []string{SettingSingleSeniorApprover}, SettingsPatch{SingleSeniorApprover: new(false)}.Changed(on), "on to off")
+	assert.Empty(t, SettingsPatch{SingleSeniorApprover: new(false)}.Changed(off), "the stored value again is no change")
+	assert.Empty(t, SettingsPatch{SingleSeniorApprover: new(true)}.Changed(on))
+	assert.Empty(t, SettingsPatch{}.Changed(on), "a patch that names nothing changes nothing")
+
+	h, err := on.ValueHash(SettingSingleSeniorApprover)
+	require.NoError(t, err)
+	assert.Equal(t, evidence.HashText("true"), h)
+	h, err = off.ValueHash(SettingSingleSeniorApprover)
+	require.NoError(t, err)
+	assert.Equal(t, evidence.HashText("false"), h)
+
+	var p SettingsPatch
+	require.NoError(t, json.Unmarshal([]byte(`{"single_senior_approver":true}`), &p))
+	require.NotNil(t, p.SingleSeniorApprover, "the request body names the setting single_senior_approver")
+	assert.True(t, *p.SingleSeniorApprover)
 }
 
 func TestEmptyListsAnswerAsLists(t *testing.T) {

@@ -36,6 +36,9 @@ func (s *Store) UpdateScalars(ctx context.Context, tenantID uuid.UUID, recordVer
 	if p.TwoPersonRule != nil {
 		arg.TwoPersonRule = pgtype.Bool{Bool: *p.TwoPersonRule, Valid: true}
 	}
+	if p.SingleSeniorApprover != nil {
+		arg.SingleSeniorApprover = pgtype.Bool{Bool: *p.SingleSeniorApprover, Valid: true}
+	}
 	if p.BaseCurrency != nil {
 		arg.BaseCurrency = pgtype.Text{String: *p.BaseCurrency, Valid: true}
 	}
@@ -121,7 +124,7 @@ func settings(r sqlcgen.TenantSetting) (commercial.Settings, error) {
 		TenantID: r.TenantID, TwoPersonRule: r.TwoPersonRule, HandoverHoldDays: int(r.HandoverHoldDays),
 		DeletedDocumentRetentionDays: int(r.DeletedDocumentRetentionDays), RecordRetentionYears: int(r.RecordRetentionYears),
 		WonReviewDays: int(r.WonReviewDays), RecordVersion: r.RecordVersion, UpdatedAt: r.UpdatedAt,
-		TwoPersonRuleWaiverID: pg.FromUUID(r.TwoPersonRuleWaiverID),
+		TwoPersonRuleWaiverID: pg.FromUUID(r.TwoPersonRuleWaiverID), SingleSeniorApprover: r.SingleSeniorApprover,
 	}
 	if r.BaseCurrency.Valid {
 		out.BaseCurrency = &r.BaseCurrency.String

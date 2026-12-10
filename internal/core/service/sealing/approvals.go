@@ -130,11 +130,11 @@ func (s *Decisions) prepareApproval(ctx context.Context, id identity.Identity, t
 	at := micro(s.now())
 	slot := d.Slots[idx]
 	slot.ApprovedBy, slot.ApprovedAt, slot.AuthTime = &id.UserID, &at, &authTime
-	for _, sl := range d.Slots {
-		if sl.ApprovedBy != nil && *sl.ApprovedBy == id.UserID {
-			slot.Warnings = append(slot.Warnings, sealing.WarnSamePersonMultipleSlots)
-			break
+	if slices.ContainsFunc(d.Slots, func(sl sealing.Slot) bool { return sl.ApprovedBy != nil && *sl.ApprovedBy == id.UserID }) {
+		if err := s.allowRepeatApprover(ctx, id.TenantID); err != nil {
+			return approval{}, err
 		}
+		slot.Warnings = append(slot.Warnings, sealing.WarnSamePersonMultipleSlots)
 	}
 	if d.AccountableID == id.UserID {
 		slot.Warnings = append(slot.Warnings, sealing.WarnApproverIsDecider)
@@ -146,6 +146,19 @@ func (s *Decisions) prepareApproval(ctx context.Context, id identity.Identity, t
 		return a, nil
 	}
 	return a, s.prepareSeal(ctx, id, &a)
+}
+
+// allowRepeatApprover refuses a person who already filled another slot unless the tenant's single senior approver
+// setting is on (§7.4.6 step 7).
+func (s *Decisions) allowRepeatApprover(ctx context.Context, tenantID uuid.UUID) error {
+	settings, err := s.d.Store.LimitSettings(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	if !settings.SingleSeniorApprover {
+		return errcode.New(errcode.ApproverAlreadyActed, "")
+	}
+	return nil
 }
 
 // pickSlot finds the named slot, or the open slot with the lowest id the caller matches (§7.4.6 steps 5 and 6).
