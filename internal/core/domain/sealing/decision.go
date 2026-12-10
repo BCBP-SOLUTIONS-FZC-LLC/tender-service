@@ -196,6 +196,28 @@ type ApprovalLimit struct {
 	ApproverRoleLevel    *string      `json:"approver_role_level,omitempty"`
 }
 
+// LimitSettings is the tenant's approval limits with the currency of their minimum values (§2.18.9).
+type LimitSettings struct {
+	Limits       []ApprovalLimit
+	BaseCurrency *string
+}
+
+// HasValueLimit reports whether a limit of the kind names a minimum value.
+func (s LimitSettings) HasValueLimit(kind DecisionKind) bool {
+	for _, l := range s.Limits {
+		if l.DecisionKind == kind && l.MinValue != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// Money is an amount with its currency, as a decision's value is compared with the limits (§2.12.2).
+type Money struct {
+	Amount   string
+	Currency *string
+}
+
 // ValidityRequest is the client's current request to extend the offer validity to a date (§2.13.6).
 type ValidityRequest struct {
 	ID         uuid.UUID

@@ -141,6 +141,8 @@ type draft struct {
 	risk       *sealing.RiskRef
 	validUntil *time.Time
 	limit      *int
+	// value is what the approval limits compare (§2.12.2), recorded in the inputs.
+	value *sealing.Money
 	// holders are the users a restricted Tender's events name, read before the transaction (§6.2.3.1).
 	holders []uuid.UUID
 }
@@ -278,7 +280,14 @@ func (s *Decisions) check(ctx context.Context, id identity.Identity, tenderID uu
 		}
 		dr.limit = ent.ConcurrentTenderLimit
 	}
-	slots, provenance, err := s.slots(ctx, id.TenantID, t, in.Kind, stageType, dr.risk)
+	var award *sealing.Money
+	if in.Kind == sealing.KindContractAcceptance {
+		if award, err = s.d.Store.FavourableAwardValue(ctx, id.TenantID, tenderID); err != nil {
+			return draft{}, err
+		}
+	}
+	dr.value = decisionValue(t, in.Kind, in.PriceTerms, award)
+	slots, provenance, err := s.slots(ctx, id.TenantID, in.Kind, stageType, dr.value, dr.risk)
 	if err != nil {
 		return draft{}, err
 	}
@@ -465,9 +474,10 @@ func (s *Decisions) stepHeld(ctx context.Context, id identity.Identity, tenderID
 }
 
 // slots makes the approval slots: the profile's approvers for the kind, narrowed by the Stage type, then one per
-// applicable approval limit (§7.4.2 step 14). provenance records what named each slot, for the inputs.
-func (s *Decisions) slots(ctx context.Context, tenantID uuid.UUID, t lifecycle.Tender, kind sealing.DecisionKind, stageType string,
-	risk *sealing.RiskRef,
+// applicable approval limit (§7.4.2 step 14). provenance records what named each slot, for the inputs. A value the
+// kind's value limits cannot compare is refused, so no value limit is skipped (§2.12.2).
+func (s *Decisions) slots(ctx context.Context, tenantID uuid.UUID, kind sealing.DecisionKind, stageType string,
+	value *sealing.Money, risk *sealing.RiskRef,
 ) ([]sealing.Slot, []map[string]any, error) {
 	prof, err := s.d.Profiles.Latest(ctx, tenantID)
 	if err != nil {
@@ -493,12 +503,19 @@ func (s *Decisions) slots(ctx context.Context, tenantID uuid.UUID, t lifecycle.T
 	if !slices.Contains(limitKinds, kind) {
 		return slots, provenance, nil
 	}
-	limits, err := s.d.Store.ApprovalLimits(ctx, tenantID)
+	settings, err := s.d.Store.LimitSettings(ctx, tenantID)
 	if err != nil {
 		return nil, nil, err
 	}
-	for i, l := range limits {
-		if l.DecisionKind != kind || !limitApplies(l, t.EstimatedValue, risk) {
+	if err := uncomparable(settings, kind, value); err != nil {
+		return nil, nil, err
+	}
+	var amount *string
+	if value != nil {
+		amount = &value.Amount
+	}
+	for i, l := range settings.Limits {
+		if l.DecisionKind != kind || !limitApplies(l, amount, risk) {
 			continue
 		}
 		slot := sealing.Slot{ID: s.newID(), ApproverRole: l.ApproverRole, DepartmentID: l.ApproverDepartmentID, RoleLevel: l.ApproverRoleLevel}
@@ -521,8 +538,8 @@ func approvalProvenance(prof profile.Profile, kind sealing.DecisionKind, a profi
 	return p
 }
 
-// limitApplies holds when the Tender's estimated value reaches the minimum value or the latest score reaches the
-// minimum risk score. A value threshold never applies to a Tender with no estimated value.
+// limitApplies holds when the decision's value reaches the minimum value or the latest score reaches the minimum risk
+// score. The caller has refused a value the limit cannot compare.
 func limitApplies(l sealing.ApprovalLimit, value *string, risk *sealing.RiskRef) bool {
 	if l.MinValue != nil && value != nil {
 		v, okV := new(big.Rat).SetString(*value)
@@ -551,6 +568,12 @@ func (s *Decisions) fillInputs(inputs map[string]any, t lifecycle.Tender, dr dra
 	}
 	if t.EstimatedValueCurrency != nil {
 		inputs["estimated_value_currency"] = *t.EstimatedValueCurrency
+	}
+	if dr.value != nil {
+		inputs["compared_value"] = dr.value.Amount
+		if dr.value.Currency != nil {
+			inputs["compared_value_currency"] = *dr.value.Currency
+		}
 	}
 	if dr.risk != nil {
 		inputs["risk_profile_id"], inputs["risk_score"], inputs["rule_version"] = dr.risk.ID, dr.risk.Score, dr.risk.RuleVersion

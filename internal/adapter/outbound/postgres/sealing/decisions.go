@@ -166,11 +166,31 @@ func (s *Store) RiskProfile(ctx context.Context, tenantID, tenderID, id uuid.UUI
 	return ref, err
 }
 
-func (s *Store) ApprovalLimits(ctx context.Context, tenantID uuid.UUID) ([]sealing.ApprovalLimit, error) {
-	var raw json.RawMessage
+func (s *Store) LimitSettings(ctx context.Context, tenantID uuid.UUID) (sealing.LimitSettings, error) {
+	var row sqlcgen.GetLimitSettingsRow
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
 		var err error
-		raw, err = q.GetApprovalLimits(ctx, tenantID)
+		row, err = q.GetLimitSettings(ctx, tenantID)
+		return err
+	})
+	if errors.Is(err, sealing.ErrNotFound) {
+		return sealing.LimitSettings{}, nil
+	}
+	if err != nil {
+		return sealing.LimitSettings{}, err
+	}
+	var out sealing.LimitSettings
+	if row.BaseCurrency.Valid {
+		out.BaseCurrency = &row.BaseCurrency.String
+	}
+	return out, json.Unmarshal(row.ApprovalLimits, &out.Limits)
+}
+
+func (s *Store) FavourableAwardValue(ctx context.Context, tenantID, tenderID uuid.UUID) (*sealing.Money, error) {
+	var row sqlcgen.GetFavourableAwardValueRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var err error
+		row, err = q.GetFavourableAwardValue(ctx, sqlcgen.GetFavourableAwardValueParams{TenantID: tenantID, TenderID: tenderID})
 		return err
 	})
 	if errors.Is(err, sealing.ErrNotFound) {
@@ -179,8 +199,11 @@ func (s *Store) ApprovalLimits(ctx context.Context, tenantID uuid.UUID) ([]seali
 	if err != nil {
 		return nil, err
 	}
-	var limits []sealing.ApprovalLimit
-	return limits, json.Unmarshal(raw, &limits)
+	out := &sealing.Money{Amount: numeric(row.ContractValue)}
+	if row.Currency.Valid {
+		out.Currency = &row.Currency.String
+	}
+	return out, nil
 }
 
 func (s *Store) CurrentValidityRequest(ctx context.Context, tenantID, tenderID uuid.UUID) (*sealing.ValidityRequest, error) {

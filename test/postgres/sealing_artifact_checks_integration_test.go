@@ -70,7 +70,7 @@ func TestApprovalChecksListWhatTheApproverMustSee(t *testing.T) {
 
 func TestApprovalChecksOfACompiledOffer(t *testing.T) {
 	e := newArtifactEnv(t)
-	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`, e.id.TenantID,
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits, base_currency) VALUES ($1, $2, 'AED')`, e.id.TenantID,
 		`[{"decision_kind":"price","min_value":"1000000","approver_role":"cfo"}]`)
 	require.NoError(t, err)
 	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET estimated_value = 2500000, estimated_value_currency = 'AED' WHERE id = $1`, e.tender)
@@ -111,6 +111,12 @@ func TestApprovalChecksOfACompiledOffer(t *testing.T) {
 	got, err = svc.Checks(e.ctx, e.approver, e.tender, e.deliverable)
 	require.NoError(t, err)
 	assert.False(t, got.PriceDecisionRequired, "the check reads the value at the moment of the call (§7.4.12 step 9)")
+
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET estimated_value_currency = 'USD' WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	got, err = svc.Checks(e.ctx, e.approver, e.tender, e.deliverable)
+	require.NoError(t, err)
+	assert.True(t, got.PriceDecisionRequired, "an estimate in another currency cannot be compared, so the limit applies (§2.12.4 step 4)")
 }
 
 func TestApprovalChecksListAnAddendumUntilItIsAcknowledged(t *testing.T) {

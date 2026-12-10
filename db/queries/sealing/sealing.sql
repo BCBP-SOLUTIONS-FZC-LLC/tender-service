@@ -182,9 +182,21 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND ki
 SELECT id, kind, state, taken_at FROM decision_record
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND kind IN ('bid', 'no_bid') AND state <> 'cancelled';
 
--- name: GetApprovalLimits :one
--- The tenant's approval limits, read with a decision (§2.18.9). A tenant with no settings row has none.
-SELECT approval_limits FROM tenant_settings WHERE tenant_id = sqlc.arg(tenant_id);
+-- name: GetLimitSettings :one
+-- The tenant's approval limits and their base currency, read with a decision (§2.18.9). A tenant with no settings row
+-- has none.
+SELECT approval_limits, base_currency FROM tenant_settings WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: GetFavourableAwardValue :one
+-- The contract value of the Tender's current award when it is favourable, for a contract acceptance (§2.12.2).
+SELECT cur.contract_value, cur.currency FROM (
+  SELECT r.contract_value, r.currency, r.favourable FROM counterparty_response r
+  WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.tender_id = sqlc.arg(tender_id) AND r.kind = 'award'
+    AND NOT EXISTS (SELECT 1 FROM counterparty_response c WHERE c.supersedes_response_id = r.id)
+  ORDER BY r.received_at DESC, r.id DESC
+  LIMIT 1
+) cur
+WHERE cur.favourable AND cur.contract_value IS NOT NULL;
 
 -- name: GetRiskProfileRef :one
 -- A named Risk Profile version of the Tender, for a bid or no-bid decision's inputs (§7.4.2 step 11).

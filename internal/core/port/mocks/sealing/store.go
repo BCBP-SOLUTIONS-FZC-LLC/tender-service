@@ -231,21 +231,6 @@ func (m *MockDecisionStore) EXPECT() *MockDecisionStoreMockRecorder {
 	return m.recorder
 }
 
-// ApprovalLimits mocks base method.
-func (m *MockDecisionStore) ApprovalLimits(ctx context.Context, tenantID uuid.UUID) ([]sealing.ApprovalLimit, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ApprovalLimits", ctx, tenantID)
-	ret0, _ := ret[0].([]sealing.ApprovalLimit)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// ApprovalLimits indicates an expected call of ApprovalLimits.
-func (mr *MockDecisionStoreMockRecorder) ApprovalLimits(ctx, tenantID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ApprovalLimits", reflect.TypeOf((*MockDecisionStore)(nil).ApprovalLimits), ctx, tenantID)
-}
-
 // CancelByAuthor mocks base method.
 func (m *MockDecisionStore) CancelByAuthor(ctx context.Context, tenantID, id, by uuid.UUID, at time.Time) error {
 	m.ctrl.T.Helper()
@@ -365,6 +350,21 @@ func (mr *MockDecisionStoreMockRecorder) Decisions(ctx, tenantID, tenderID, f an
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Decisions", reflect.TypeOf((*MockDecisionStore)(nil).Decisions), ctx, tenantID, tenderID, f)
 }
 
+// FavourableAwardValue mocks base method.
+func (m *MockDecisionStore) FavourableAwardValue(ctx context.Context, tenantID, tenderID uuid.UUID) (*sealing.Money, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FavourableAwardValue", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].(*sealing.Money)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// FavourableAwardValue indicates an expected call of FavourableAwardValue.
+func (mr *MockDecisionStoreMockRecorder) FavourableAwardValue(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FavourableAwardValue", reflect.TypeOf((*MockDecisionStore)(nil).FavourableAwardValue), ctx, tenantID, tenderID)
+}
+
 // FillSlot mocks base method.
 func (m *MockDecisionStore) FillSlot(ctx context.Context, tenantID, decisionID uuid.UUID, slot sealing.Slot) (bool, error) {
 	m.ctrl.T.Helper()
@@ -408,6 +408,21 @@ func (m *MockDecisionStore) LatestRiskProfile(ctx context.Context, tenantID, ten
 func (mr *MockDecisionStoreMockRecorder) LatestRiskProfile(ctx, tenantID, tenderID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LatestRiskProfile", reflect.TypeOf((*MockDecisionStore)(nil).LatestRiskProfile), ctx, tenantID, tenderID)
+}
+
+// LimitSettings mocks base method.
+func (m *MockDecisionStore) LimitSettings(ctx context.Context, tenantID uuid.UUID) (sealing.LimitSettings, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LimitSettings", ctx, tenantID)
+	ret0, _ := ret[0].(sealing.LimitSettings)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LimitSettings indicates an expected call of LimitSettings.
+func (mr *MockDecisionStoreMockRecorder) LimitSettings(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LimitSettings", reflect.TypeOf((*MockDecisionStore)(nil).LimitSettings), ctx, tenantID)
 }
 
 // LiveBidDecision mocks base method.

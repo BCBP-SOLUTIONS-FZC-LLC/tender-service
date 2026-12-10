@@ -60,7 +60,9 @@ type DecisionStore interface {
 	LiveBidDecision(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error)
 	LatestRiskProfile(ctx context.Context, tenantID, tenderID uuid.UUID) (*sealing.RiskRef, error)
 	RiskProfile(ctx context.Context, tenantID, tenderID, id uuid.UUID) (sealing.RiskRef, error)
-	ApprovalLimits(ctx context.Context, tenantID uuid.UUID) ([]sealing.ApprovalLimit, error)
+	LimitSettings(ctx context.Context, tenantID uuid.UUID) (sealing.LimitSettings, error)
+	// FavourableAwardValue reads the contract value of the Tender's current award when it is favourable, or nil.
+	FavourableAwardValue(ctx context.Context, tenantID, tenderID uuid.UUID) (*sealing.Money, error)
 	// DecisionForUpdate locks the decision row and reads it with its slots.
 	DecisionForUpdate(ctx context.Context, tenantID, id uuid.UUID) (sealing.Decision, error)
 	// FillSlot fills an open slot and reports false when it was already filled.

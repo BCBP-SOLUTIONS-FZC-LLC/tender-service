@@ -38,11 +38,16 @@ func newChecksRig(t *testing.T, value *string) *checksRig {
 	t.Helper()
 	ctrl := gomock.NewController(t)
 	tenant, tender := uuid.New(), uuid.New()
+	var currency *string
+	if value != nil {
+		aed := "AED"
+		currency = &aed
+	}
 	r := &checksRig{
 		store: sealingmocks.NewMockArtifactStore(ctrl), decisions: sealingmocks.NewMockDecisionStore(ctrl),
 		roles: authoringmocks.NewMockRoledDeliverables(ctrl), returnables: documentsmocks.NewMockReturnableReader(ctrl),
 		id:          identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{"tender_admin"}},
-		tender:      lifecycle.Tender{ID: tender, TenantID: tenant, EstimatedValue: value},
+		tender:      lifecycle.Tender{ID: tender, TenantID: tenant, EstimatedValue: value, EstimatedValueCurrency: currency},
 		deliverable: authoring.Deliverable{ID: uuid.New(), TenantID: tenant, TenderID: tender},
 	}
 	tenders := lifecyclemocks.NewMockTenderAccess(ctrl)
@@ -119,7 +124,7 @@ func TestArtifactServiceChecks_CompiledOffer_PriceDecisionRequiredByTheLimits(t 
 		{"a value that reaches the minimum", str("1000"), []sealing.ApprovalLimit{{DecisionKind: price, MinValue: str("1000")}}, nil, true},
 		{"a value below the minimum", str("999.99"), []sealing.ApprovalLimit{{DecisionKind: price, MinValue: str("1000")}}, nil, false},
 		{"a risk score that reaches the minimum", nil, []sealing.ApprovalLimit{{DecisionKind: price, MinRiskScore: flt(60)}}, &sealing.RiskRef{Score: "72.5"}, true},
-		{"no estimated value", nil, []sealing.ApprovalLimit{{DecisionKind: price, MinValue: str("1000")}}, nil, false},
+		{"no estimated value against a value limit applies (§2.12.4 step 4)", nil, []sealing.ApprovalLimit{{DecisionKind: price, MinValue: str("1000")}}, nil, true},
 		{"an unparseable estimated value", str("a lot"), []sealing.ApprovalLimit{{DecisionKind: price, MinValue: str("1000")}}, nil, false},
 		{"no risk profile", nil, []sealing.ApprovalLimit{{DecisionKind: price, MinRiskScore: flt(60)}}, nil, false},
 		{"a non-numeric risk score", nil, []sealing.ApprovalLimit{{DecisionKind: price, MinRiskScore: flt(60)}}, &sealing.RiskRef{Score: "high"}, false},
@@ -127,13 +132,14 @@ func TestArtifactServiceChecks_CompiledOffer_PriceDecisionRequiredByTheLimits(t 
 		{"only limits of another decision kind", str("5000"), []sealing.ApprovalLimit{{DecisionKind: sealing.KindBid, MinValue: str("1")}}, nil, false},
 		{"no limits at all", str("5000"), nil, &sealing.RiskRef{Score: "99"}, false},
 	}
+	aed := "AED"
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newChecksRig(t, tc.value)
 			r.store.EXPECT().Rendered(gomock.Any(), r.id.TenantID, r.deliverable.ID).Return(sealing.Artifact{}, sealing.ErrNotFound)
 			r.roles.EXPECT().DeliverableRole(gomock.Any(), r.id.TenantID, r.tender.ID, r.deliverable.ID).
 				Return(portauth.DeliverableRole{Role: "compiled_offer", StageType: "bid_preparation"}, nil)
-			r.decisions.EXPECT().ApprovalLimits(gomock.Any(), r.id.TenantID).Return(tc.limits, nil)
+			r.decisions.EXPECT().LimitSettings(gomock.Any(), r.id.TenantID).Return(sealing.LimitSettings{Limits: tc.limits, BaseCurrency: &aed}, nil)
 			r.decisions.EXPECT().LatestRiskProfile(gomock.Any(), r.id.TenantID, r.tender.ID).Return(tc.risk, nil)
 			r.store.EXPECT().SealedRevisedOfferMakes(gomock.Any(), r.id.TenantID, r.tender.ID).Return(0, nil)
 			r.store.EXPECT().LatestSealedPriceDecision(gomock.Any(), r.id.TenantID, r.tender.ID, r.deliverable.ID, 1).Return(nil, nil)

@@ -3,7 +3,6 @@ package sealing
 import (
 	"context"
 	"errors"
-	"slices"
 
 	"github.com/google/uuid"
 
@@ -88,7 +87,7 @@ func (s *ArtifactService) checks(ctx context.Context, id identity.Identity, t li
 // priceRule applies the tenant's price limits to the Tender's value and latest score, and looks for the sealed price
 // decision of the current offer round (§7.4.12 steps 3 to 5).
 func (s *ArtifactService) priceRule(ctx context.Context, tenantID uuid.UUID, t lifecycle.Tender, d authoring.Deliverable, out *Checks) error {
-	limits, err := s.d.Decisions.ApprovalLimits(ctx, tenantID)
+	settings, err := s.d.Decisions.LimitSettings(ctx, tenantID)
 	if err != nil {
 		return err
 	}
@@ -96,9 +95,7 @@ func (s *ArtifactService) priceRule(ctx context.Context, tenantID uuid.UUID, t l
 	if err != nil {
 		return err
 	}
-	out.PriceDecisionRequired = slices.ContainsFunc(limits, func(l sealing.ApprovalLimit) bool {
-		return l.DecisionKind == sealing.KindPrice && limitApplies(l, t.EstimatedValue, risk)
-	})
+	out.PriceDecisionRequired = priceLimitApplies(settings, t, risk)
 	makes, err := s.d.Store.SealedRevisedOfferMakes(ctx, tenantID, t.ID)
 	if err != nil {
 		return err

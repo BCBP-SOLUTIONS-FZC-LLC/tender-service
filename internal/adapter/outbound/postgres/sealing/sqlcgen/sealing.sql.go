@@ -241,18 +241,6 @@ func (q *Queries) FillDecisionApproval(ctx context.Context, arg FillDecisionAppr
 	return i, err
 }
 
-const getApprovalLimits = `-- name: GetApprovalLimits :one
-SELECT approval_limits FROM tenant_settings WHERE tenant_id = $1
-`
-
-// The tenant's approval limits, read with a decision (§2.18.9). A tenant with no settings row has none.
-func (q *Queries) GetApprovalLimits(ctx context.Context, tenantID uuid.UUID) (json.RawMessage, error) {
-	row := q.db.QueryRow(ctx, getApprovalLimits, tenantID)
-	var approval_limits json.RawMessage
-	err := row.Scan(&approval_limits)
-	return approval_limits, err
-}
-
 const getArtifact = `-- name: GetArtifact :one
 
 SELECT id, tenant_id, deliverable_id, rendering_template, state, source_versions, rendered_object_key, rendered_hash, sealed_object_key, sealed_hash, embedded_file_hash, approver_subject_id, approver_department_id, signature_image_hash, auth_time, sealing_key_version, sealed_at, protected, record_version, created_at, updated_at FROM artifact WHERE tenant_id = $1 AND id = $2
@@ -542,6 +530,35 @@ func (q *Queries) GetDecisionForUpdate(ctx context.Context, arg GetDecisionForUp
 	return i, err
 }
 
+const getFavourableAwardValue = `-- name: GetFavourableAwardValue :one
+SELECT cur.contract_value, cur.currency FROM (
+  SELECT r.contract_value, r.currency, r.favourable FROM counterparty_response r
+  WHERE r.tenant_id = $1 AND r.tender_id = $2 AND r.kind = 'award'
+    AND NOT EXISTS (SELECT 1 FROM counterparty_response c WHERE c.supersedes_response_id = r.id)
+  ORDER BY r.received_at DESC, r.id DESC
+  LIMIT 1
+) cur
+WHERE cur.favourable AND cur.contract_value IS NOT NULL
+`
+
+type GetFavourableAwardValueParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+type GetFavourableAwardValueRow struct {
+	ContractValue pgtype.Numeric `db:"contract_value"`
+	Currency      pgtype.Text    `db:"currency"`
+}
+
+// The contract value of the Tender's current award when it is favourable, for a contract acceptance (§2.12.2).
+func (q *Queries) GetFavourableAwardValue(ctx context.Context, arg GetFavourableAwardValueParams) (GetFavourableAwardValueRow, error) {
+	row := q.db.QueryRow(ctx, getFavourableAwardValue, arg.TenantID, arg.TenderID)
+	var i GetFavourableAwardValueRow
+	err := row.Scan(&i.ContractValue, &i.Currency)
+	return i, err
+}
+
 const getFirstMainOfferSentAt = `-- name: GetFirstMainOfferSentAt :one
 SELECT min(s.sent_at)::timestamptz AS first_sent_at
 FROM submission_record s
@@ -661,6 +678,24 @@ func (q *Queries) GetLatestSealedPriceDecision(ctx context.Context, arg GetLates
 		&i.SealedAt,
 		&i.Inputs,
 	)
+	return i, err
+}
+
+const getLimitSettings = `-- name: GetLimitSettings :one
+SELECT approval_limits, base_currency FROM tenant_settings WHERE tenant_id = $1
+`
+
+type GetLimitSettingsRow struct {
+	ApprovalLimits json.RawMessage `db:"approval_limits"`
+	BaseCurrency   pgtype.Text     `db:"base_currency"`
+}
+
+// The tenant's approval limits and their base currency, read with a decision (§2.18.9). A tenant with no settings row
+// has none.
+func (q *Queries) GetLimitSettings(ctx context.Context, tenantID uuid.UUID) (GetLimitSettingsRow, error) {
+	row := q.db.QueryRow(ctx, getLimitSettings, tenantID)
+	var i GetLimitSettingsRow
+	err := row.Scan(&i.ApprovalLimits, &i.BaseCurrency)
 	return i, err
 }
 

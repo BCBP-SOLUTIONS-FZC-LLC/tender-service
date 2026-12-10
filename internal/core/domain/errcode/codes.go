@@ -39,6 +39,7 @@ var (
 	ContentVersionNotFound           = register("CONTENT_VERSION_NOT_FOUND", 404, false)
 	ContractPositionInvalid          = register("CONTRACT_POSITION_INVALID", 422, false)
 	CorrectionMismatch               = register("CORRECTION_MISMATCH", 422, false)
+	CurrencyRateUnavailable          = register("CURRENCY_RATE_UNAVAILABLE", 422, false)
 	DecisionAlreadyTaken             = register("DECISION_ALREADY_TAKEN", 409, false)
 	DecisionNotAllowedInState        = register("DECISION_NOT_ALLOWED_IN_STATE", 409, false)
 	DecisionNotAwaitingApproval      = register("DECISION_NOT_AWAITING_APPROVAL", 409, false)
