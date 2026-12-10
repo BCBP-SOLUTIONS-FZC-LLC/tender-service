@@ -22,6 +22,32 @@ func fields(bad []errcode.FieldError) []string {
 	return out
 }
 
+func TestBaseCurrencyIsThreeUpperCaseLetters(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		bad   bool
+	}{{"AED", false}, {"USD", false}, {"aed", true}, {"AE", true}, {"AEDX", true}, {"", true}, {"A1D", true}} {
+		v := tc.value
+		got := fields(SettingsPatch{BaseCurrency: &v}.Check())
+		if tc.bad {
+			assert.Equal(t, []string{SettingBaseCurrency}, got, "%q is refused (§5.2.6.7.2)", tc.value)
+		} else {
+			assert.Empty(t, got, "%q is a currency code", tc.value)
+		}
+	}
+}
+
+func TestBaseCurrencyChangeIsNamedAndHashed(t *testing.T) {
+	aed, usd := "AED", "USD"
+	cur := Settings{BaseCurrency: &aed}
+	assert.Empty(t, SettingsPatch{BaseCurrency: &aed}.Changed(cur))
+	assert.Equal(t, []string{SettingBaseCurrency}, SettingsPatch{BaseCurrency: &usd}.Changed(cur))
+	assert.Equal(t, []string{SettingBaseCurrency}, SettingsPatch{BaseCurrency: &usd}.Changed(Settings{}), "a first value is a change")
+	h, err := cur.ValueHash(SettingBaseCurrency)
+	require.NoError(t, err)
+	assert.Len(t, h, 64)
+}
+
 func TestApprovalLimitsAreChecked(t *testing.T) {
 	dept := uuid.New()
 	role := func(s string) *string { return &s }

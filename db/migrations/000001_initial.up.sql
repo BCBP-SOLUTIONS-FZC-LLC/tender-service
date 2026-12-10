@@ -1155,6 +1155,7 @@ CREATE TABLE tenant_settings (
   record_retention_years int NOT NULL DEFAULT 7,
   won_review_days int NOT NULL DEFAULT 90,
   deadline_warning_days int[] NOT NULL DEFAULT '{7,3,1}',
+  base_currency char(3),
   record_version bigint NOT NULL DEFAULT 1,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
@@ -1163,6 +1164,7 @@ CREATE TABLE tenant_settings (
   CHECK (deleted_document_retention_days BETWEEN 1 AND 3650),
   CHECK (won_review_days BETWEEN 1 AND 3650),
   CHECK (record_retention_years BETWEEN 1 AND 50),
+  CHECK (base_currency ~ '^[A-Z]{3}$'),
   CHECK (cardinality(deadline_warning_days) BETWEEN 1 AND 5 AND 1 <= ALL (deadline_warning_days) AND 90 >= ALL (deadline_warning_days))
 );
 CREATE UNIQUE INDEX ON artifact (deliverable_id) WHERE state = 'rendered';

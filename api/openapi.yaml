@@ -9306,6 +9306,14 @@ components:
           items:
             type: integer
           description: Days before a date at which the deadline job warns. Default 7, 3 and 1.
+        base_currency:
+          type: string
+          nullable: true
+          pattern: '^[A-Z]{3}$'
+          example: AED
+          description: The ISO 4217 currency of the approval limits' minimum values. Null until the Tenant
+            Admin sets it; while it is null, a decision of a kind with value limits answers
+            `422 CURRENCY_RATE_UNAVAILABLE`.
         approval_limits:
           type: array
           items:
@@ -9390,6 +9398,11 @@ components:
           description: 'Days before a date at which the 5-minute deadline job warns: the Submission deadline,
             the offer validity end, the Clarification deadline and a Security''s validity end. One to
             five distinct values, each between 1 and 90.'
+        base_currency:
+          type: string
+          example: AED
+          description: The ISO 4217 currency of the approval limits' minimum values. A value that is not
+            three upper-case letters answers `422 SETTING_OUT_OF_RANGE`.
       required:
       - record_version
       description: The tenant's review rule, approval limits, standard contract positions, handover hold

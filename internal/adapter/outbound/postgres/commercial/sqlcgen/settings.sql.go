@@ -12,7 +12,7 @@ import (
 )
 
 const lockTenantSettings = `-- name: LockTenantSettings :one
-SELECT tenant_id, two_person_rule, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, record_version, created_at, updated_at FROM tenant_settings WHERE tenant_id = $1 FOR UPDATE
+SELECT tenant_id, two_person_rule, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, record_version, created_at, updated_at FROM tenant_settings WHERE tenant_id = $1 FOR UPDATE
 `
 
 // Locks the tenant's row so a change compares the values it replaces with the stored ones.
@@ -29,6 +29,7 @@ func (q *Queries) LockTenantSettings(ctx context.Context, tenantID uuid.UUID) (T
 		&i.RecordRetentionYears,
 		&i.WonReviewDays,
 		&i.DeadlineWarningDays,
+		&i.BaseCurrency,
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -38,7 +39,7 @@ func (q *Queries) LockTenantSettings(ctx context.Context, tenantID uuid.UUID) (T
 
 const readTenantSettings = `-- name: ReadTenantSettings :one
 
-SELECT tenant_id, two_person_rule, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, record_version, created_at, updated_at FROM tenant_settings WHERE tenant_id = $1
+SELECT tenant_id, two_person_rule, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, record_version, created_at, updated_at FROM tenant_settings WHERE tenant_id = $1
 `
 
 // Tenant settings queries added for the phase 1 routes (LLD section 4.6.8).
@@ -55,6 +56,7 @@ func (q *Queries) ReadTenantSettings(ctx context.Context, tenantID uuid.UUID) (T
 		&i.RecordRetentionYears,
 		&i.WonReviewDays,
 		&i.DeadlineWarningDays,
+		&i.BaseCurrency,
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,

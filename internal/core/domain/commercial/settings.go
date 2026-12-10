@@ -37,6 +37,7 @@ const (
 	SettingDeadlineWarningDays          = "deadline_warning_days"
 	SettingApprovalLimits               = "approval_limits"
 	SettingContractPositions            = "contract_positions"
+	SettingBaseCurrency                 = "base_currency"
 )
 
 // EntrySettingChanged is the tenant-chain entry of a changed setting.
@@ -78,7 +79,9 @@ type Settings struct {
 	RecordRetentionYears         int
 	WonReviewDays                int
 	DeadlineWarningDays          []int
-	RecordVersion                int64
+	// BaseCurrency is the ISO 4217 currency of the limits' minimum values; nil until the Tenant Admin sets it.
+	BaseCurrency  *string
+	RecordVersion int64
 	UpdatedAt                    time.Time
 }
 
@@ -90,6 +93,7 @@ type SettingsPatch struct {
 	RecordRetentionYears         *int   `json:"record_retention_years"`
 	WonReviewDays                *int   `json:"won_review_days"`
 	DeadlineWarningDays          *[]int `json:"deadline_warning_days"`
+	BaseCurrency                 *string `json:"base_currency"`
 }
 
 // outside refuses a value that is not a whole number from 1 to hi.
@@ -124,6 +128,9 @@ func (p SettingsPatch) Check() []errcode.FieldError {
 			bad = append(bad, errcode.FieldError{Field: SettingDeadlineWarningDays, Message: "is one to five distinct whole days, each from 1 to 90"})
 		}
 	}
+	if p.BaseCurrency != nil && !currencyCode.MatchString(*p.BaseCurrency) {
+		bad = append(bad, errcode.FieldError{Field: SettingBaseCurrency, Message: "is not three upper-case letters"})
+	}
 	return bad
 }
 
@@ -150,6 +157,9 @@ func (p SettingsPatch) Changed(cur Settings) []string {
 	if p.DeadlineWarningDays != nil && !slices.Equal(*p.DeadlineWarningDays, cur.DeadlineWarningDays) {
 		out = append(out, SettingDeadlineWarningDays)
 	}
+	if p.BaseCurrency != nil && (cur.BaseCurrency == nil || *p.BaseCurrency != *cur.BaseCurrency) {
+		out = append(out, SettingBaseCurrency)
+	}
 	return out
 }
 
@@ -173,6 +183,8 @@ func (s Settings) ValueHash(setting string) (string, error) {
 		v = OrEmpty(s.ApprovalLimits)
 	case SettingContractPositions:
 		v = OrEmpty(s.ContractPositions)
+	case SettingBaseCurrency:
+		v = s.BaseCurrency
 	default:
 		return "", fmt.Errorf("unknown setting %q", setting)
 	}
@@ -210,7 +222,8 @@ func ChangedFacts(setting string, recordVersion int64, valueSHA256 string) map[s
 
 var (
 	roleCode = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
-	money    = regexp.MustCompile(`^-?[0-9]{1,16}(\.[0-9]{1,2})?$`)
+	money        = regexp.MustCompile(`^-?[0-9]{1,16}(\.[0-9]{1,2})?$`)
+	currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
 )
 
 func limitKind(k sealing.DecisionKind) bool {

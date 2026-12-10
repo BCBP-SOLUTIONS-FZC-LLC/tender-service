@@ -34,6 +34,9 @@ func (s *Store) UpdateScalars(ctx context.Context, tenantID uuid.UUID, recordVer
 	if p.TwoPersonRule != nil {
 		arg.TwoPersonRule = pgtype.Bool{Bool: *p.TwoPersonRule, Valid: true}
 	}
+	if p.BaseCurrency != nil {
+		arg.BaseCurrency = pgtype.Text{String: *p.BaseCurrency, Valid: true}
+	}
 	if p.DeadlineWarningDays != nil {
 		// The pooler's simple-protocol mode cannot encode []int32, so the offsets travel as text.
 		for _, d := range *p.DeadlineWarningDays {
@@ -82,6 +85,9 @@ func settings(r sqlcgen.TenantSetting) (commercial.Settings, error) {
 		TenantID: r.TenantID, TwoPersonRule: r.TwoPersonRule, HandoverHoldDays: int(r.HandoverHoldDays),
 		DeletedDocumentRetentionDays: int(r.DeletedDocumentRetentionDays), RecordRetentionYears: int(r.RecordRetentionYears),
 		WonReviewDays: int(r.WonReviewDays), RecordVersion: r.RecordVersion, UpdatedAt: r.UpdatedAt,
+	}
+	if r.BaseCurrency.Valid {
+		out.BaseCurrency = &r.BaseCurrency.String
 	}
 	for _, d := range r.DeadlineWarningDays {
 		out.DeadlineWarningDays = append(out.DeadlineWarningDays, int(d))

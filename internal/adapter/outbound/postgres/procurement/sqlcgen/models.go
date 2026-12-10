@@ -2934,6 +2934,7 @@ type TenantSetting struct {
 	RecordRetentionYears         int32           `db:"record_retention_years"`
 	WonReviewDays                int32           `db:"won_review_days"`
 	DeadlineWarningDays          []int32         `db:"deadline_warning_days"`
+	BaseCurrency                 pgtype.Text     `db:"base_currency"`
 	RecordVersion                int64           `db:"record_version"`
 	CreatedAt                    time.Time       `db:"created_at"`
 	UpdatedAt                    time.Time       `db:"updated_at"`

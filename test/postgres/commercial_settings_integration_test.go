@@ -198,6 +198,30 @@ func TestTenantSettingsUpdate(t *testing.T) {
 	assert.Len(t, e.changes(t), 6)
 }
 
+func TestTenantSettingsBaseCurrency(t *testing.T) {
+	e := newSettingsEnv(t)
+	got, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.Nil(t, got.BaseCurrency, "no base currency until the Tenant Admin sets one (§3.8)")
+
+	aed, lower := "AED", "aed"
+	got, err = e.svc.Update(e.ctx, e.tenantAdmin, 1, commercial.SettingsPatch{BaseCurrency: &aed})
+	require.NoError(t, err)
+	require.NotNil(t, got.BaseCurrency)
+	assert.Equal(t, "AED", *got.BaseCurrency)
+	stored, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	require.NotNil(t, stored.BaseCurrency)
+	assert.Equal(t, "AED", *stored.BaseCurrency)
+	entries := e.changes(t)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "base_currency", entries[0]["setting"])
+	assert.Equal(t, evidence.HashText(`"AED"`), entries[0]["value_sha256"])
+
+	_, err = e.svc.Update(e.ctx, e.tenantAdmin, 2, commercial.SettingsPatch{BaseCurrency: &lower})
+	codeIs(t, "SETTING_OUT_OF_RANGE", err, "a code that is not three upper-case letters (§5.2.6.7.2)")
+}
+
 func TestTenantSettingsUpdate_TwoWritesAtTheSameVersionAnswerOneConflict(t *testing.T) {
 	e := newSettingsEnv(t)
 	_, err := e.svc.Get(e.ctx, e.tenantAdmin)
