@@ -77,6 +77,27 @@ func TestScoreRiskWorstFieldWeightedMeanAndNotes(t *testing.T) {
 	assert.False(t, RecommendBid(40.01, 40))
 }
 
+func TestScoreRiskScoresAFieldNotFoundAsUnknownRisk(t *testing.T) {
+	rules := riskRules(
+		profile.RiskFactor{Key: "payment", FieldKeys: []string{"payment_days", "retention_days"}, Weight: 1},
+		profile.RiskFactor{Key: "liability", FieldKeys: []string{"ld_percent"}, Weight: 1},
+	)
+	positions := []ContractPosition{
+		{FieldKey: "payment_days", Direction: DirectionAtMost, AcceptedBound: 60, FallbackBound: ptr(90.0)},
+		{FieldKey: "retention_days", Direction: DirectionAtMost, AcceptedBound: 30},
+		{FieldKey: "ld_percent", Direction: DirectionAtMost, AcceptedBound: 5},
+	}
+	got := ScoreRisk(RiskInputs{Rules: rules, Values: map[string]any{"payment_days": 45.0, "ld_percent": 120.0}, Positions: positions})
+	require.Len(t, got.Factors, 2)
+	assert.InDelta(t, 50, got.Factors[0].Score, 0, "a term the extraction did not find scores 50 (§7.4.20 step 7)")
+	assert.Equal(t, []string{"retention_days was not found"}, got.Factors[0].Notes)
+	assert.InDelta(t, 100, got.Factors[1].Score, 0, "a worse field found still wins")
+	assert.InDelta(t, 75, got.Score, 0)
+
+	none := ScoreRisk(RiskInputs{Rules: rules, Positions: positions})
+	assert.InDelta(t, 50, none.Score, 0, "nothing found is an unknown risk, not no risk")
+}
+
 func TestScoreRiskWithNoWeightScoresZero(t *testing.T) {
 	got := ScoreRisk(RiskInputs{Rules: riskRules(profile.RiskFactor{Key: "f", FieldKeys: []string{"x"}, Weight: 0})})
 	assert.Zero(t, got.Score)

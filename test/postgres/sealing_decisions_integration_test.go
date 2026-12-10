@@ -438,6 +438,35 @@ func TestBidValueLimitRefusesAValueItCannotCompare(t *testing.T) {
 	}
 }
 
+func TestContractRiskBandsAreRiskScoreLimits(t *testing.T) {
+	cases := []struct {
+		score string
+		want  []string
+	}{
+		{"40.00", nil},
+		{"41.00", []string{"director"}},
+		{"60.00", []string{"director"}},
+		{"61.00", []string{"director", "managing_director"}},
+	}
+	for _, tc := range cases {
+		t.Run("score "+tc.score, func(t *testing.T) {
+			e := newDecisionEnv(t, "")
+			_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, approval_limits) VALUES ($1, $2)`, e.id.TenantID,
+				`[{"decision_kind":"bid","min_risk_score":41,"approver_role":"director"},{"decision_kind":"bid","min_risk_score":61,"approver_role":"managing_director"}]`)
+			require.NoError(t, err)
+			insertRiskProfile(t, e.id.TenantID, e.tender, tc.score)
+
+			got, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+			require.NoError(t, err, "risk-score limits need no base currency")
+			var roles []string
+			for _, s := range got.Slots {
+				roles = append(roles, *s.ApproverRole)
+			}
+			assert.Equal(t, tc.want, roles, "40 or below acceptable, 41 to 60 a Director, above 60 the Managing Director too (§2.12.5)")
+		})
+	}
+}
+
 // sealingCancelBid takes a bid decision that waits for the engineering approver alone.
 func sealingCancelBid(t *testing.T, f *faults) (*decisionEnv, svcseal.Decision) {
 	t.Helper()

@@ -72,6 +72,7 @@ func TestRiskResponseBody(t *testing.T) {
 			assert.Equal(t, tt.wantScore, string(body["score"]), "the score is a JSON number (§5.2.4.5)")
 			assert.JSONEq(t, tt.wantFactors, string(body["factors"]))
 			assert.JSONEq(t, tt.wantInputs, string(body["inputs"]))
+			assert.JSONEq(t, `"Contract risk"`, string(body["label"]), "the score covers contract terms only (§7.4.21 step 1)")
 		})
 	}
 }

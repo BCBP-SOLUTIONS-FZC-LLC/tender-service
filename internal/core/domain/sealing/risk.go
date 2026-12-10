@@ -143,11 +143,13 @@ const (
 const (
 	scoreBeyondBoth     = 100
 	scoreBeyondAccepted = 50
+	scoreNotFound       = 50
 )
 
 // ScoreRisk applies the provisional rule: a field beyond both bounds of its position scores 100, beyond the accepted
-// bound and within the fallback 50, otherwise 0; a value that cannot be read as a number scores 0 and is noted; a factor
-// scores as its worst field; the score is the weighted mean of the factors, 0 to 100 (§7.4.20 steps 7 and 8).
+// bound and within the fallback 50, otherwise 0; a field the extraction did not find scores 50 and is noted, a missing
+// term being an unknown risk; a value that cannot be read as a number scores 0 and is noted; a factor scores as its
+// worst field; the score is the weighted mean of the factors, 0 to 100 (§7.4.20 steps 7 and 8).
 func ScoreRisk(in RiskInputs) RiskScore {
 	var weighted, weights float64
 	factors := make([]RiskFactor, 0, len(in.Rules.Factors))
@@ -156,6 +158,8 @@ func ScoreRisk(in RiskInputs) RiskScore {
 		for _, key := range rf.FieldKeys {
 			raw, found := in.Values[key]
 			if !found {
+				f.Notes = append(f.Notes, key+" was not found")
+				f.Score = math.Max(f.Score, scoreNotFound)
 				continue
 			}
 			x, ok := readNumber(raw)

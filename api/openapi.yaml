@@ -7497,6 +7497,11 @@ components:
         rule_version:
           type: string
           description: The rule set that produced the score and recommendation.
+        label:
+          type: string
+          enum:
+          - Contract risk
+          description: What the score covers. In the first release it covers contract terms only.
         score:
           type: number
           description: 0 to 100.
@@ -7505,7 +7510,8 @@ components:
           items:
             $ref: '#/components/schemas/RiskFactor'
           description: 'One entry per factor: key, score, weight and the Key Tender Information field
-            keys and deviation ids that drove it.'
+            keys and deviation ids that drove it. A field the extraction did not find scores 50 and is
+            noted.'
         recommend_bid:
           type: boolean
           description: The recommendation. Advisory.
@@ -7525,6 +7531,7 @@ components:
       - version_no
       - kti_version_id
       - rule_version
+      - label
       - score
       - factors
       - recommend_bid

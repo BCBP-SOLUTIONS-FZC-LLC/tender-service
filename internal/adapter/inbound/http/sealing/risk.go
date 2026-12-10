@@ -105,13 +105,17 @@ func (h *riskHandlers) recompute(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"recomputed": res.Recomputed, "risk_profile": riskJSON(res.Profile)})
 }
 
+// riskLabel names what the score covers in the first release: contract terms only (business Decision 18).
+const riskLabel = "Contract risk"
+
 func riskJSON(p sealing.RiskProfile) gin.H {
 	factors := p.Factors
 	if factors == nil {
 		factors = []sealing.RiskFactor{}
 	}
 	return gin.H{
-		"id": p.ID, "tender_id": p.TenderID, "version_no": p.VersionNo, "kti_version_id": p.KTIVersionID, "rule_version": p.RuleVersion,
+		"label": riskLabel,
+		"id":    p.ID, "tender_id": p.TenderID, "version_no": p.VersionNo, "kti_version_id": p.KTIVersionID, "rule_version": p.RuleVersion,
 		"score": scoreValue(p.Score), "factors": factors, "recommend_bid": p.RecommendBid, "inputs": p.Inputs,
 		"created_at": p.CreatedAt.UTC().Format(time.RFC3339Nano),
 	}
