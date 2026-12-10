@@ -1484,6 +1484,7 @@ func TestCountWaitingOnMe_SlotsOutOfTheWaitingSet_AreNotCounted(t *testing.T) {
 		{name: "a sealed decision", endWith: func(t *testing.T, e *decisionEnv, d svcseal.Decision, caller identity.Identity) {
 			_, err := e.approve(caller, "k1", d, &d.Slots[0].ID)
 			require.NoError(t, err)
+			e.singleSeniorApprover(t, true)
 			got, err := e.approve(caller, "k2", d, &d.Slots[1].ID)
 			require.NoError(t, err)
 			require.Equal(t, sealing.DecisionSealed, got.State)
