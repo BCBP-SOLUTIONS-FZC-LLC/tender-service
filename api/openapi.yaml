@@ -16161,6 +16161,7 @@ paths:
         - TENANT_NOT_ACTIVE
         '404':
         - GENERATION_NOT_FOUND
+        - REVIEW_OUTCOME_NOT_FOUND
         - TENANT_NOT_FOUND
         '409':
         - DELIVERABLE_NOT_GENERATABLE

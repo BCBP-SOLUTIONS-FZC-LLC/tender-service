@@ -262,3 +262,153 @@ func TestRequestGeneration_SameKeyTwice_OpensASecondStreamAndCountsEachCall(t *t
 
 	assert.Len(t, e.counted, 4, "each call is counted by the limiter; the route keeps no replay of its own")
 }
+
+// regenerating wires a store and an encrypter, and readies a regeneration whose base is a run of the Deliverable.
+func (e *authoringDraftEnv) regenerating(t *testing.T) (*authoringmocks.MockStore, *mocks.MockEncrypter) {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	store, crypto := authoringmocks.NewMockStore(ctrl), mocks.NewMockEncrypter(ctrl)
+	e.svc = New(Deps{
+		Reads: e.reads, Tenders: e.tenders, Entitlements: e.ents, Generation: e.gen, Store: store, Crypto: crypto,
+		Limiter: ratelimit.New(e.counter), GenerationLimit: ratelimit.Limit{PerUser: 2, PerTenant: 5},
+	})
+	artefact := "art-1"
+	store.EXPECT().RunByGeneration(gomock.Any(), e.tenant, "gen-1").Return(authoring.Run{DeliverableID: e.deliverable.ID, ArtefactID: &artefact}, nil)
+	e.loadsTender(1)
+	e.readsSection(1)
+	e.tenantActive(1)
+	e.countsWindows(2)
+	e.noOpenSteps(1)
+	return store, crypto
+}
+
+func TestRequestGeneration_RegenerationAfterAReturn_SendsTheOutcomesCommentsWithTheirThreadsOldestFirst(t *testing.T) {
+	t.Parallel()
+	e := newAuthoringDraftEnv(t)
+	store, crypto := e.regenerating(t)
+	version, outcomeID := uuid.New(), uuid.New()
+	store.EXPECT().OutcomeRow(gomock.Any(), e.tenant, outcomeID).Return(authoring.ReviewOutcome{
+		ID: outcomeID, SectionID: e.section.ID, ContentVersionID: version, Tier: 2,
+	}, nil)
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	top, reply, nested, system := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	resolved := at.Add(time.Hour)
+	rows := []authoring.Comment{
+		{ID: system, ContentVersionID: version, SystemAuthored: true, CreatedAt: at.Add(3 * time.Minute), Protected: "c-system"},
+		{ID: nested, ContentVersionID: version, ParentID: &reply, CreatedAt: at.Add(2 * time.Minute), Protected: "c-nested"},
+		{ID: top, ContentVersionID: version, OutcomeID: &outcomeID, CreatedAt: at, ResolvedAt: &resolved, Protected: "c-top"},
+		{ID: reply, ContentVersionID: version, ParentID: &top, CreatedAt: at.Add(time.Minute), Protected: "c-reply"},
+	}
+	store.EXPECT().Comments(gomock.Any(), e.tenant, e.section.ID, portauth.CommentFilter{ContentVersionID: &version, Limit: reviewCommentPage}).Return(rows, nil)
+	plain := map[string][]byte{
+		"c-system": []byte(`{"body":"Clause 4 is missing"}`),
+		"c-nested": []byte(`{"body":"Agreed"}`),
+		"c-top":    []byte(`{"body":"Use the client's term","quoted_passage":"the works"}`),
+		"c-reply":  []byte(`{"body":"Which term?"}`),
+	}
+	crypto.EXPECT().Decrypt(gomock.Any(), e.tenant, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, items []port.Protected) ([][]byte, error) {
+			out := make([][]byte, len(items))
+			for i, it := range items {
+				out[i] = plain[it.Ciphertext]
+			}
+			return out, nil
+		})
+	var call portauth.DraftCall
+	e.peerStreams(1, &call)
+
+	body, err := e.request(GenerationRequest{Prompt: "p", Regenerate: &Regenerate{BaseGenerationID: "gen-1", BaseSectionVersion: "v3", OutcomeID: &outcomeID}})
+
+	require.NoError(t, err)
+	require.NoError(t, body.Close())
+	quote := "the works"
+	assert.Equal(t, map[string]any{
+		"section_id": e.section.ID, "review_outcome_id": outcomeID, "tier": authoring.Tier(2),
+		"comments": []ReviewComment{
+			{ID: top, Body: "Use the client's term", Quote: &quote, Resolved: true, AuthorKind: "person", Thread: []ReviewComment{
+				{ID: reply, Body: "Which term?", AuthorKind: "person", Thread: []ReviewComment{}},
+				{ID: nested, Body: "Agreed", AuthorKind: "person", Thread: []ReviewComment{}},
+			}},
+			{ID: system, Body: "Clause 4 is missing", AuthorKind: "system", Thread: []ReviewComment{}},
+		},
+	}, call.Regenerate.ReviewContext)
+}
+
+func TestRequestGeneration_RegenerationNamesNoOutcome_SendsTheSectionOnly(t *testing.T) {
+	t.Parallel()
+	e := newAuthoringDraftEnv(t)
+	e.regenerating(t)
+	var call portauth.DraftCall
+	e.peerStreams(1, &call)
+
+	body, err := e.request(GenerationRequest{Prompt: "p", Regenerate: &Regenerate{BaseGenerationID: "gen-1", BaseSectionVersion: "v3"}})
+
+	require.NoError(t, err)
+	require.NoError(t, body.Close())
+	assert.Equal(t, map[string]any{"section_id": e.section.ID}, call.Regenerate.ReviewContext)
+}
+
+func TestRequestGeneration_RegenerationNamesAnOutcomeThatIsNotAReturnOfTheSection_AnswersReviewOutcomeNotFoundBeforeTheDraftCall(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		outcome func(sectionID uuid.UUID) authoring.ReviewOutcome
+		err     error
+	}{
+		{"the outcome is unknown", func(uuid.UUID) authoring.ReviewOutcome { return authoring.ReviewOutcome{} }, authoring.ErrNotFound},
+		{"the outcome belongs to another Section", func(uuid.UUID) authoring.ReviewOutcome { return authoring.ReviewOutcome{SectionID: uuid.New()} }, nil},
+		{"the outcome is an approval", func(s uuid.UUID) authoring.ReviewOutcome {
+			return authoring.ReviewOutcome{SectionID: s, Approved: true}
+		}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newAuthoringDraftEnv(t)
+			store, _ := e.regenerating(t)
+			outcomeID := uuid.New()
+			store.EXPECT().OutcomeRow(gomock.Any(), e.tenant, outcomeID).Return(tc.outcome(e.section.ID), tc.err)
+
+			body, err := e.request(GenerationRequest{Prompt: "p", Regenerate: &Regenerate{BaseGenerationID: "gen-1", BaseSectionVersion: "v3", OutcomeID: &outcomeID}})
+
+			assert.Nil(t, body)
+			got, ok := errcode.As(err)
+			require.True(t, ok)
+			assert.Equal(t, errcode.ReviewOutcomeNotFound, got.Code)
+		})
+	}
+}
+
+func TestRequestGeneration_RegenerationOverMoreThanOnePageOfComments_ReadsEachPage(t *testing.T) {
+	t.Parallel()
+	e := newAuthoringDraftEnv(t)
+	store, crypto := e.regenerating(t)
+	version, outcomeID := uuid.New(), uuid.New()
+	store.EXPECT().OutcomeRow(gomock.Any(), e.tenant, outcomeID).Return(authoring.ReviewOutcome{ID: outcomeID, SectionID: e.section.ID, ContentVersionID: version}, nil)
+	first := make([]authoring.Comment, reviewCommentPage)
+	for i := range first {
+		first[i] = authoring.Comment{ID: uuid.New(), ContentVersionID: version}
+	}
+	last := authoring.Comment{ID: uuid.New(), ContentVersionID: version}
+	gomock.InOrder(
+		store.EXPECT().Comments(gomock.Any(), e.tenant, e.section.ID, portauth.CommentFilter{ContentVersionID: &version, Limit: reviewCommentPage}).Return(first, nil),
+		store.EXPECT().Comments(gomock.Any(), e.tenant, e.section.ID,
+			portauth.CommentFilter{ContentVersionID: &version, After: first[reviewCommentPage-1].ID, Limit: reviewCommentPage}).Return([]authoring.Comment{last}, nil),
+	)
+	crypto.EXPECT().Decrypt(gomock.Any(), e.tenant, gomock.Len(reviewCommentPage+1)).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, items []port.Protected) ([][]byte, error) {
+			out := make([][]byte, len(items))
+			for i := range out {
+				out[i] = []byte(`{"body":"b"}`)
+			}
+			return out, nil
+		})
+	var call portauth.DraftCall
+	e.peerStreams(1, &call)
+
+	body, err := e.request(GenerationRequest{Prompt: "p", Regenerate: &Regenerate{BaseGenerationID: "gen-1", BaseSectionVersion: "v3", OutcomeID: &outcomeID}})
+
+	require.NoError(t, err)
+	require.NoError(t, body.Close())
+	assert.Len(t, call.Regenerate.ReviewContext["comments"], reviewCommentPage+1)
+}

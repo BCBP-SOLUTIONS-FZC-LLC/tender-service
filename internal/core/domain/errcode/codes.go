@@ -181,6 +181,7 @@ var (
 	RestoreRefused                   = register("RESTORE_REFUSED", 409, false)
 	ReturnableNotFound               = register("RETURNABLE_NOT_FOUND", 404, false)
 	ReturnCommentRequired            = register("RETURN_COMMENT_REQUIRED", 422, false)
+	ReviewOutcomeNotFound            = register("REVIEW_OUTCOME_NOT_FOUND", 404, false)
 	RiskProfileNotFound              = register("RISK_PROFILE_NOT_FOUND", 404, false)
 	RoleInsufficient                 = register("ROLE_INSUFFICIENT", 403, false)
 	RoleNotInTaxonomy                = register("ROLE_NOT_IN_TAXONOMY", 422, false)

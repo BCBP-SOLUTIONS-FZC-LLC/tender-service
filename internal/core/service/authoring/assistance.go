@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -26,6 +27,20 @@ type Regenerate struct {
 	BaseGenerationID   string
 	BaseSectionVersion string
 	OutcomeID          *uuid.UUID
+}
+
+// reviewCommentPage is how many comments of the returned version one read takes.
+const reviewCommentPage = 200
+
+// ReviewComment is one comment of a regeneration's review context. A top-level comment's thread holds its replies
+// at any depth, oldest first.
+type ReviewComment struct {
+	ID         uuid.UUID       `json:"id"`
+	Body       string          `json:"body"`
+	Quote      *string         `json:"quoted_passage"`
+	Resolved   bool            `json:"resolved"`
+	AuthorKind string          `json:"author_kind"`
+	Thread     []ReviewComment `json:"thread"`
 }
 
 // RequestGeneration opens an Assistance draft and returns its frames to relay unchanged. The verdict frame's
@@ -113,9 +128,81 @@ func (a *Authoring) regeneration(ctx context.Context, tenantID uuid.UUID, d auth
 	}
 	review := map[string]any{"section_id": sec.ID}
 	if in.OutcomeID != nil {
-		review["review_outcome_id"] = *in.OutcomeID
+		o, err := a.d.Store.OutcomeRow(ctx, tenantID, *in.OutcomeID)
+		if errors.Is(err, authoring.ErrNotFound) || err == nil && (o.SectionID != sec.ID || o.Approved) {
+			return nil, errcode.New(errcode.ReviewOutcomeNotFound, "")
+		}
+		if err != nil {
+			return nil, err
+		}
+		comments, err := a.reviewComments(ctx, tenantID, sec.ID, o.ContentVersionID)
+		if err != nil {
+			return nil, err
+		}
+		review["review_outcome_id"], review["tier"], review["comments"] = o.ID, o.Tier, comments
 	}
 	return &portauth.Regeneration{ArtefactID: artefact, BaseVersionID: in.BaseSectionVersion, ReviewContext: review}, nil
+}
+
+// reviewComments reads every comment of the returned version and puts each reply in the thread of the top-level
+// comment it answers, at any depth.
+func (a *Authoring) reviewComments(ctx context.Context, tenantID, sectionID, version uuid.UUID) ([]ReviewComment, error) {
+	var rows []authoring.Comment
+	f := portauth.CommentFilter{ContentVersionID: &version, Limit: reviewCommentPage}
+	for {
+		page, err := a.d.Store.Comments(ctx, tenantID, sectionID, f)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, page...)
+		if len(page) < f.Limit {
+			break
+		}
+		f.After = page[len(page)-1].ID
+	}
+	views, err := a.commentViews(ctx, tenantID, rows)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(views, func(x, y CommentView) int { return x.CreatedAt.Compare(y.CreatedAt) })
+	parent := make(map[uuid.UUID]uuid.UUID, len(views))
+	for _, v := range views {
+		if v.ParentID != nil {
+			parent[v.ID] = *v.ParentID
+		}
+	}
+	root := func(id uuid.UUID) uuid.UUID {
+		for range len(parent) {
+			p, ok := parent[id]
+			if !ok {
+				break
+			}
+			id = p
+		}
+		return id
+	}
+	out := []ReviewComment{}
+	at := map[uuid.UUID]int{}
+	for _, v := range views {
+		if v.ParentID == nil {
+			at[v.ID] = len(out)
+			out = append(out, reviewComment(v))
+		}
+	}
+	for _, v := range views {
+		if i, ok := at[root(v.ID)]; ok && v.ParentID != nil {
+			out[i].Thread = append(out[i].Thread, reviewComment(v))
+		}
+	}
+	return out, nil
+}
+
+func reviewComment(v CommentView) ReviewComment {
+	kind := "person"
+	if v.SystemAuthored {
+		kind = "system"
+	}
+	return ReviewComment{ID: v.ID, Body: v.Body, Quote: v.Quote, Resolved: v.ResolvedAt != nil, AuthorKind: kind, Thread: []ReviewComment{}}
 }
 
 func recipientsOf(in []map[string]any) []authoring.Recipient {
