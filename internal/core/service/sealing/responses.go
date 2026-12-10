@@ -126,7 +126,7 @@ func (s *Responses) Record(ctx context.Context, id identity.Identity, key *write
 		if err := s.d.Store.InsertResponse(ctx, rec); err != nil {
 			return idempotency.Result{}, err
 		}
-		if err := s.d.Moves.ApplyResponse(ctx, id, cur, portlc.ResponseMove{ResponseID: rec.ID, Kind: string(rec.Kind), Favourable: rec.Favourable, Holders: holders}); err != nil {
+		if err := s.d.Moves.ApplyResponse(ctx, id, cur, portlc.ResponseMove{ResponseID: rec.ID, Kind: string(rec.Kind), Favourable: rec.Favourable, AwardKind: rec.AwardKind, Holders: holders}); err != nil {
 			return idempotency.Result{}, err
 		}
 		return s.commit(ctx, id, cur, rec, in.Text)
@@ -349,6 +349,9 @@ func (s *Responses) post(ctx context.Context, id identity.Identity, rec sealing.
 			inputs["instance_id"] = *instance
 		}
 		return sealing.CompletionFailed, &portlc.TerminalFailure{Inputs: inputs, ErrorCode: code}
+	}
+	if rec.Kind == sealing.ResponseAward && rec.AwardKind != nil && *rec.AwardKind == sealing.AwardConditional {
+		return sealing.CompletionNone, nil
 	}
 	prof, err := s.d.Profiles.Latest(ctx, rec.TenantID)
 	if err != nil {

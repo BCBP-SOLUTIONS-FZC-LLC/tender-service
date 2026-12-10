@@ -6,6 +6,8 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Added
 
+- A favourable `conditional_award` recorded on a Submitted Tender leaves the Tender Submitted and the `post_bid_award` Stage in its state, calls no receive node of the engine and stores `workflow_completion` `none`. A later `letter_of_award` is a new response and moves the Tender to Won as before (LLD §2.13.6, §7.4.18).
+
 - Switching the two-person rule off needs a reason of 1 to 2000 characters in `two_person_rule_off_reason`, and a reason in any other patch answers `422 SETTING_OUT_OF_RANGE`. The switch-off opens a `two_person_rule_waiver` row (encrypted reason, caller, time) in the update's transaction, and the switch-on closes it. The database holds the rule, the waiver id and at most one open waiver per tenant together. A review outcome stores the open waiver id. The settings read shows the reason to a Tenant Admin only; the Section read and the review route's answer carry it on each outcome made while the rule was off, with one batch decrypt per page (LLD §3.8, §3.10, §7.3.24, §7.6.14).
 
 - The tenant setting `single_senior_approver` (default false) is read and updated through `GET` and `PATCH /api/v1/tenant-settings`, and a change appends a `TenantSettingChanged` entry. While it is off, a caller who already filled another slot of a decision and fills a further slot answers `409 APPROVER_ALREADY_ACTED` and the slot stays open; the check follows `NOT_AN_APPROVER` and `APPROVAL_SLOT_FILLED`, so it applies only to a slot the caller could fill. While it is on, the slot is filled and carries `same_person_multiple_slots`. The approval route lists the code in `api/openapi.yaml` (LLD §3.8, §5.2.6.7.2, §7.4.6).
