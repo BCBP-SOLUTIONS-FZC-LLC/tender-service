@@ -244,6 +244,20 @@ func TestTheLastApprovalAtTheLimitLeavesTheSlotOpen(t *testing.T) {
 	assert.Equal(t, sealing.DecisionSealed, got.State)
 }
 
+func TestTheLastBidApprovalNeedsTheEstimateStill(t *testing.T) {
+	e, d := twoSlotBid(t)
+	_, err := e.approve(e.approver(nil, identity.LevelApprover), "e1", d, nil)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET estimated_value = NULL, estimated_value_currency = NULL WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+
+	_, err = e.approve(e.approver([]string{"board"}, identity.LevelNone), "e2", d, nil)
+	assert.Equal(t, "ESTIMATE_REQUIRED", codeName(t, err), "the last approval re-reads the estimate (§7.4.6 step 8)")
+	got, err := e.svc.Get(e.ctx, e.id, e.tender, d.ID)
+	require.NoError(t, err)
+	assert.Equal(t, sealing.DecisionAwaiting, got.State)
+}
+
 func TestDecisionsWaitingOnMe(t *testing.T) {
 	e, d := twoSlotBid(t)
 	board := e.approver([]string{"board"}, identity.LevelNone)
@@ -719,6 +733,7 @@ func TestApproval_DecisionOfAnotherTenderOrTenant_AnswersNotFound(t *testing.T) 
 		other := uuid.New()
 		require.NoError(t, insertTender(e.ctx, tenantPool(t, postgres.RoleApp), other, e.id.TenantID))
 		setTenderState(t, other, "assessing")
+		withEstimate(t, other)
 		foreign, _, err := e.svc.Take(e.ctx, e.id, &write.Key{Value: "o1", Fingerprint: "o1"}, other,
 			svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", Rationale: "Fit."})
 		require.NoError(t, err)

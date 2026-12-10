@@ -125,6 +125,7 @@ func newDecisionEnv(t *testing.T, approvals string) *decisionEnv {
 func newDecisionEnvWith(t *testing.T, approvals string, f *faults) *decisionEnv {
 	t.Helper()
 	tenant, tender := acceptedTender(t)
+	withEstimate(t, tender)
 	pool := tenantPool(t, postgres.RoleApp)
 	ctrl := gomock.NewController(t)
 	store := pglc.NewStore(pool)
@@ -190,6 +191,13 @@ func newDecisionEnvWith(t *testing.T, approvals string, f *faults) *decisionEnv 
 	})
 	tenders.WithDecisions(e.svc)
 	return e
+}
+
+// withEstimate gives the Tender the estimated value a bid decision needs (§7.4.2 step 13).
+func withEstimate(t *testing.T, tender uuid.UUID) {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET estimated_value = 100000, estimated_value_currency = 'AED' WHERE id = $1`, tender)
+	require.NoError(t, err)
 }
 
 func (e *decisionEnv) take(key string, in svcseal.TakeInput) (svcseal.Decision, bool, error) {
@@ -313,6 +321,19 @@ func TestBidLimitCountsATenderHeldFromActive(t *testing.T) {
 	_, _, err := e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
 	assert.Equal(t, "TENDER_LIMIT_REACHED", codeName(t, err), "a Tender held from Active keeps its place in the count (§2.1.5)")
 	assert.Equal(t, "assessing", tenderState(t, e.tender))
+}
+
+func TestBidDecisionNeedsAnEstimate(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET estimated_value = NULL, estimated_value_currency = NULL WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+
+	_, _, err = e.take("bid", svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid"})
+	assert.Equal(t, "ESTIMATE_REQUIRED", codeName(t, err), "a bid decision needs an estimated value, with or without a limit (§7.4.2 step 13)")
+	assert.Equal(t, "assessing", tenderState(t, e.tender))
+
+	_, _, err = e.take("no-bid", svcseal.TakeInput{Kind: sealing.KindNoBid, Outcome: "no_bid"})
+	require.NoError(t, err, "a no-bid decision needs no estimate")
 }
 
 func TestBidDecisionAtTheLimitReleasesItsKey(t *testing.T) {
@@ -474,6 +495,7 @@ func TestDecisionCancel_DecisionOfAnotherTenderOrTenant_AnswersNotFound(t *testi
 		other := uuid.New()
 		require.NoError(t, insertTender(e.ctx, tenantPool(t, postgres.RoleApp), other, e.id.TenantID))
 		setTenderState(t, other, "assessing")
+		withEstimate(t, other)
 		foreign, _, err := e.svc.Take(e.ctx, e.id, &write.Key{Value: "o1", Fingerprint: "o1"}, other,
 			svcseal.TakeInput{Kind: sealing.KindBid, Outcome: "bid", Rationale: "Fit."})
 		require.NoError(t, err)

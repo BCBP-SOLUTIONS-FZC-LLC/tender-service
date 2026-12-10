@@ -266,6 +266,9 @@ func (s *Decisions) check(ctx context.Context, id identity.Identity, tenderID uu
 		return draft{}, err
 	}
 	if in.Kind == sealing.KindBid {
+		if t.EstimatedValue == nil {
+			return draft{}, errcode.New(errcode.EstimateRequired, "")
+		}
 		ent, err := s.d.Entitlements.Get(ctx, id.TenantID)
 		if err != nil {
 			return draft{}, err

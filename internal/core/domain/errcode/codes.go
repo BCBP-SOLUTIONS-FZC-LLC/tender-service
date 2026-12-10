@@ -68,6 +68,7 @@ var (
 	EnvelopeInvalid                  = register("ENVELOPE_INVALID", 422, false)
 	ErasureRefusedCited              = register("ERASURE_REFUSED_CITED", 409, false)
 	ErasureSubjectUnknown            = register("ERASURE_SUBJECT_UNKNOWN", 422, false)
+	EstimateRequired                 = register("ESTIMATE_REQUIRED", 409, false)
 	EvidenceIntegrityFailed          = register("EVIDENCE_INTEGRITY_FAILED", 502, false)
 	FileUploadNotAllowed             = register("FILE_UPLOAD_NOT_ALLOWED", 409, false)
 	FreshAuthenticationRequired      = register("FRESH_AUTHENTICATION_REQUIRED", 401, false)

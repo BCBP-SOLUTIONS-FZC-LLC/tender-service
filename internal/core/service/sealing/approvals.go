@@ -197,6 +197,9 @@ func (s *Decisions) prepareSeal(ctx context.Context, id identity.Identity, a *ap
 	}
 	switch {
 	case a.d.Kind == sealing.KindBid:
+		if t.EstimatedValue == nil {
+			return errcode.New(errcode.EstimateRequired, "")
+		}
 		ent, err := s.d.Entitlements.Get(ctx, id.TenantID)
 		if err != nil {
 			return err

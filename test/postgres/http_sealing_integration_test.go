@@ -1390,6 +1390,7 @@ func TestDecisionGet_DecisionOutsideTheTender_Answers404DecisionNotFound(t *test
 			other := uuid.New()
 			require.NoError(t, insertTender(e.ctx, tenantPool(t, postgres.RoleApp), other, e.id.TenantID))
 			setTenderState(t, other, "assessing")
+			withEstimate(t, other)
 			return sealingGetTake(t, e, other)
 		}},
 		{"a decision of another tenant", func(t *testing.T, e *decisionsHTTP) string {
