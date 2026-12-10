@@ -68,7 +68,7 @@ var knownCodes = map[string]bool{
 	"QUOTA_EXHAUSTED": true, "TENDER_CLOSED": true, "TENANT_NOT_ACTIVE": true, "WORKFLOW_STATE_CONFLICT": true,
 	"IDEMPOTENCY_KEY_CONFLICT": true, "PROFILE_VERSION_NOT_FOUND": true, "ARTEFACT_NOT_FOUND": true,
 	"COLLECTION_NOT_FOUND": true, "GENERATION_NOT_FOUND": true, "PACK_INVALID": true, "USER_INPUT_OVER_BUDGET": true,
-	"PACK_UNAVAILABLE": true, "PLAN_NOT_RECOGNISED": true,
+	"PACK_UNAVAILABLE": true, "PLAN_NOT_RECOGNISED": true, "GATE_NOT_OPEN": true,
 }
 
 // refusal gives a refused call its Tender answer (§16.10). An outage or a quota answer stays uncoded, so the

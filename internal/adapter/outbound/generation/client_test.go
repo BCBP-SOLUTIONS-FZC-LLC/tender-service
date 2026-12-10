@@ -138,6 +138,7 @@ func TestStartExtractionCountsOnlyACodeNoMappingCovers(t *testing.T) {
 		{status: http.StatusConflict, code: "SOMETHING_NEW", counted: true},
 		{status: http.StatusConflict, code: "IDEMPOTENCY_KEY_CONFLICT"},
 		{status: http.StatusConflict, code: "TENDER_CLOSED"},
+		{status: http.StatusConflict, code: "GATE_NOT_OPEN"},
 		{status: http.StatusTooManyRequests, code: "QUOTA_EXHAUSTED"},
 	}
 	for _, tt := range tests {
