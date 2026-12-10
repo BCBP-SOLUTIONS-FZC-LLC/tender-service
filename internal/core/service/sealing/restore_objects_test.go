@@ -1,0 +1,249 @@
+package sealing
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	sealingmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
+)
+
+type restoreObjectsRig struct {
+	job         *RestoreObjects
+	store       *sealingmocks.MockRestoreStore
+	submissions *sealingmocks.MockSubmissionStore
+	sealed      *mocks.MockSealedObjects
+	listing     *mocks.MockSealedListing
+	keys        *mocks.MockKeyService
+	log         *mocks.MockEvidenceLog
+	tenant      uuid.UUID
+	point       time.Time
+	dataKey     []byte
+}
+
+func newRestoreObjectsRig(t *testing.T) *restoreObjectsRig {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	tx := mocks.NewMockTransactor(ctrl)
+	tx.EXPECT().RunInTenantTx(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	r := &restoreObjectsRig{
+		store: sealingmocks.NewMockRestoreStore(ctrl), submissions: sealingmocks.NewMockSubmissionStore(ctrl),
+		sealed: mocks.NewMockSealedObjects(ctrl), listing: mocks.NewMockSealedListing(ctrl), keys: mocks.NewMockKeyService(ctrl),
+		log: mocks.NewMockEvidenceLog(ctrl), tenant: uuid.New(), point: time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC),
+		dataKey: make([]byte, 32),
+	}
+	r.job = NewRestoreObjects(RestoreDeps{Tx: tx, Store: r.store, Submissions: r.submissions, Sealed: r.sealed, Listing: r.listing, Keys: r.keys, Evidence: r.log})
+	return r
+}
+
+// list makes the artifact bucket hold the objects, each under its prefix.
+func (r *restoreObjectsRig) list(artifacts, submissions []port.SealedObject) {
+	for prefix, objects := range map[string][]port.SealedObject{"artifacts/": artifacts, "submissions/": submissions} {
+		r.listing.EXPECT().ListSealed(gomock.Any(), "tenants/"+r.tenant.String()+"/"+prefix, gomock.Any()).DoAndReturn(
+			func(_ context.Context, _ string, fn func(port.SealedObject) error) error {
+				for _, o := range objects {
+					if err := fn(o); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+	}
+}
+
+func (r *restoreObjectsRig) after() time.Time  { return r.point.Add(time.Hour) }
+func (r *restoreObjectsRig) before() time.Time { return r.point.Add(-time.Hour) }
+
+func (r *restoreObjectsRig) submissionKey(id uuid.UUID) string {
+	return "tenants/" + r.tenant.String() + "/submissions/" + id.String() + "/record.json"
+}
+
+// object stores a sealed Submission record the way the service writes it and lets the key service open its data key.
+func (r *restoreObjectsRig) object(t *testing.T, id uuid.UUID, record map[string]any, hashOf string) {
+	t.Helper()
+	canonical, err := json.Marshal(record)
+	require.NoError(t, err)
+	body, err := json.Marshal(sealedObject{Record: canonical, RecordSHA256: "r", KeyVersion: 3, SealedAt: r.after()})
+	require.NoError(t, err)
+	sum := sha256.Sum256(body)
+	plainHash := hex.EncodeToString(sum[:])
+	if hashOf != "" {
+		plainHash = hashOf
+	}
+	stored, err := envelope.SealAll(r.dataKey, body)
+	require.NoError(t, err)
+	meta := map[string]string{
+		metaWrappedKey: "wrapped", metaTender: record["tender_id"].(uuid.UUID).String(), metaKeyVersion: "3",
+		metaSealedAt: r.after().Format(time.RFC3339Nano), metaSealedHash: plainHash,
+	}
+	r.sealed.EXPECT().GetSealed(gomock.Any(), r.submissionKey(id)).Return(stored, meta, nil)
+	r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, sealing.TableSubmission, id, "wrapped").Return(r.dataKey, nil)
+}
+
+func (r *restoreObjectsRig) record(id, tender uuid.UUID, kind string) map[string]any {
+	return map[string]any{
+		"tenant_id": r.tenant, "tender_id": tender, "submission_id": id, "kind": kind, "channel": "email",
+		"sent_at": r.after().UTC(), "issuer_id": uuid.New(), "artifacts": []map[string]any{{"artifact_id": uuid.New(), "sealed_hash": "h"}},
+	}
+}
+
+func TestRestoreObjectsRecreatesASubmissionRecordFromItsSealedRecord(t *testing.T) {
+	r := newRestoreObjectsRig(t)
+	id, tender, corrected := uuid.New(), uuid.New(), uuid.New()
+	rec := r.record(id, tender, "clarification")
+	rec["corrects_submission_id"] = corrected
+	issuer := rec["issuer_id"].(uuid.UUID)
+	artifact := rec["artifacts"].([]map[string]any)[0]["artifact_id"].(uuid.UUID)
+	r.list(nil, []port.SealedObject{{Key: r.submissionKey(id), ModifiedAt: r.after()}})
+	r.store.EXPECT().SealedRowExists(gomock.Any(), r.tenant, sealing.TableSubmission, id).Return(false, nil)
+	r.object(t, id, rec, "")
+	r.store.EXPECT().MissingSubmissionReferences(gomock.Any(), gomock.Any()).Return(nil, nil)
+	var inserted sealing.Submission
+	r.submissions.EXPECT().InsertSubmission(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, s sealing.Submission) error {
+		inserted = s
+		return nil
+	})
+	var entry evidence.Draft
+	r.log.EXPECT().Append(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, d evidence.Draft) (evidence.Entry, error) {
+		entry = d
+		return evidence.Entry{Draft: d}, nil
+	})
+
+	got, err := r.job.RecoverSealed(context.Background(), r.tenant, r.point)
+	require.NoError(t, err)
+	assert.Equal(t, 1, got.Recreated)
+	assert.Zero(t, got.NotRecreated)
+	assert.Equal(t, id, inserted.ID)
+	assert.Equal(t, tender, inserted.TenderID)
+	assert.Equal(t, sealing.SubmissionKind("clarification"), inserted.Kind)
+	assert.Equal(t, "email", inserted.Channel)
+	assert.True(t, r.after().Equal(inserted.SentAt))
+	assert.Equal(t, issuer, inserted.IssuedBy)
+	assert.Equal(t, []uuid.UUID{artifact}, inserted.IncludedArtifactIDs)
+	assert.Equal(t, &corrected, inserted.CorrectsID)
+	assert.Equal(t, r.submissionKey(id), inserted.SealedObjectKey)
+	assert.Equal(t, 3, inserted.SealKeyVersion, "from the object's metadata")
+	assert.Equal(t, sealing.SourceManual, inserted.Source)
+	assert.NotEmpty(t, inserted.SealedHash)
+	assert.Equal(t, sealing.EntrySubmissionRecorded, entry.EntryType)
+	assert.Equal(t, tender, entry.ChainKey, "the entry joins the Tender's chain")
+	assert.Equal(t, evidence.JobActor("restore_reconciliation"), entry.Actor, "under the system actor of the job")
+	assert.Equal(t, inserted.SealedHash, entry.Payload["sealed_hash"])
+}
+
+func TestRestoreObjectsLeavesWhatItShouldNotRecreate(t *testing.T) {
+	r := newRestoreObjectsRig(t)
+	old, hasRow, revised, forged, orphaned := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	tender := uuid.New()
+	artifactWithRow, artifactLost := uuid.New(), uuid.New()
+	r.list(
+		[]port.SealedObject{
+			{Key: sealing.SealedKey(r.tenant, artifactWithRow), ModifiedAt: r.after()},
+			{Key: sealing.SealedKey(r.tenant, artifactLost), ModifiedAt: r.after()},
+			{Key: sealing.EmbeddedKey(r.tenant, artifactLost), ModifiedAt: r.after()},
+		},
+		[]port.SealedObject{
+			{Key: r.submissionKey(old), ModifiedAt: r.before()},
+			{Key: r.submissionKey(hasRow), ModifiedAt: r.after()},
+			{Key: r.submissionKey(revised), ModifiedAt: r.after()},
+			{Key: r.submissionKey(forged), ModifiedAt: r.after()},
+			{Key: r.submissionKey(orphaned), ModifiedAt: r.after()},
+		})
+	r.store.EXPECT().SealedRowExists(gomock.Any(), r.tenant, sealing.TableArtifact, artifactWithRow).Return(true, nil)
+	r.store.EXPECT().SealedRowExists(gomock.Any(), r.tenant, sealing.TableArtifact, artifactLost).Return(false, nil)
+	r.store.EXPECT().SealedRowExists(gomock.Any(), r.tenant, sealing.TableSubmission, hasRow).Return(true, nil)
+	for _, id := range []uuid.UUID{revised, forged, orphaned} {
+		r.store.EXPECT().SealedRowExists(gomock.Any(), r.tenant, sealing.TableSubmission, id).Return(false, nil)
+	}
+	r.object(t, revised, r.record(revised, tender, "revised_offer"), "")
+	r.object(t, forged, r.record(forged, tender, "clarification"), "not-the-hash")
+	r.object(t, orphaned, r.record(orphaned, tender, "clarification"), "")
+	r.store.EXPECT().MissingSubmissionReferences(gomock.Any(), gomock.Any()).Return([]string{"tender"}, nil)
+
+	got, err := r.job.RecoverSealed(context.Background(), r.tenant, r.point)
+	require.NoError(t, err, "no insert and no entry: gomock fails the test on one")
+	assert.Zero(t, got.Recreated)
+	assert.Equal(t, 4, got.NotRecreated, "one artifact, and three records")
+	reasons := map[string]string{}
+	for _, o := range got.Listed {
+		reasons[o.Key] = o.Reason
+	}
+	assert.Len(t, reasons, 4)
+	assert.Contains(t, reasons[sealing.SealedKey(r.tenant, artifactLost)], "Deliverable")
+	assert.Contains(t, reasons[r.submissionKey(revised)], "revises")
+	assert.Contains(t, reasons[r.submissionKey(forged)], "hash")
+	assert.Contains(t, reasons[r.submissionKey(orphaned)], "tender")
+}
+
+func TestRestoreObjectsListsAtMostTheCapButCountsEveryObject(t *testing.T) {
+	r := newRestoreObjectsRig(t)
+	r.job.listCap = 2
+	var objects []port.SealedObject
+	for range 3 {
+		id := uuid.New()
+		objects = append(objects, port.SealedObject{Key: sealing.SealedKey(r.tenant, id), ModifiedAt: r.after()})
+		r.store.EXPECT().SealedRowExists(gomock.Any(), r.tenant, sealing.TableArtifact, id).Return(false, nil)
+	}
+	r.list(objects, nil)
+	got, err := r.job.RecoverSealed(context.Background(), r.tenant, r.point)
+	require.NoError(t, err)
+	assert.Equal(t, 3, got.NotRecreated)
+	assert.Len(t, got.Listed, 2)
+}
+
+func TestRestoreObjectsFailuresStopTheTenant(t *testing.T) {
+	down := errors.New("object store down")
+	t.Run("the listing fails", func(t *testing.T) {
+		r := newRestoreObjectsRig(t)
+		r.listing.EXPECT().ListSealed(gomock.Any(), gomock.Any(), gomock.Any()).Return(down)
+		_, err := r.job.RecoverSealed(context.Background(), r.tenant, r.point)
+		require.ErrorIs(t, err, down)
+	})
+	t.Run("the row lookup fails", func(t *testing.T) {
+		r := newRestoreObjectsRig(t)
+		id := uuid.New()
+		r.list(nil, []port.SealedObject{{Key: r.submissionKey(id), ModifiedAt: r.after()}})
+		r.store.EXPECT().SealedRowExists(gomock.Any(), r.tenant, sealing.TableSubmission, id).Return(false, down)
+		_, err := r.job.RecoverSealed(context.Background(), r.tenant, r.point)
+		require.ErrorIs(t, err, down)
+	})
+	t.Run("the insert fails", func(t *testing.T) {
+		r := newRestoreObjectsRig(t)
+		id, tender := uuid.New(), uuid.New()
+		r.list(nil, []port.SealedObject{{Key: r.submissionKey(id), ModifiedAt: r.after()}})
+		r.store.EXPECT().SealedRowExists(gomock.Any(), r.tenant, sealing.TableSubmission, id).Return(false, nil)
+		r.object(t, id, r.record(id, tender, "clarification"), "")
+		r.store.EXPECT().MissingSubmissionReferences(gomock.Any(), gomock.Any()).Return(nil, nil)
+		r.submissions.EXPECT().InsertSubmission(gomock.Any(), gomock.Any()).Return(down)
+		_, err := r.job.RecoverSealed(context.Background(), r.tenant, r.point)
+		require.ErrorIs(t, err, down)
+	})
+	t.Run("a key that no longer unwraps lists the object", func(t *testing.T) {
+		r := newRestoreObjectsRig(t)
+		id := uuid.New()
+		r.list(nil, []port.SealedObject{{Key: r.submissionKey(id), ModifiedAt: r.after()}})
+		r.store.EXPECT().SealedRowExists(gomock.Any(), r.tenant, sealing.TableSubmission, id).Return(false, nil)
+		r.sealed.EXPECT().GetSealed(gomock.Any(), r.submissionKey(id)).Return([]byte("x"), map[string]string{metaWrappedKey: "w"}, nil)
+		r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, sealing.TableSubmission, id, "w").Return(nil, errors.New("key destroyed"))
+		got, err := r.job.RecoverSealed(context.Background(), r.tenant, r.point)
+		require.NoError(t, err, "a destroyed key is a finding, not a failure of the run")
+		assert.Equal(t, 1, got.NotRecreated)
+		assert.Contains(t, fmt.Sprint(got.Listed), "key")
+	})
+}

@@ -1,0 +1,25 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderTenantExportReadyPayload",
+  "type": "object",
+  "required": [
+    "export_id",
+    "expires_at",
+    "part_count"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "export_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "part_count": {
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}

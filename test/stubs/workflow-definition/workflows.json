@@ -1,0 +1,59 @@
+{
+  "mappings": [
+    {
+      "name": "workflow-definition: an unknown workflow",
+      "priority": 9,
+      "request": { "method": "GET", "urlPathPattern": "/workflow-definition/api/v1/workflows/[^/]+" },
+      "response": {
+        "status": 404,
+        "headers": { "Content-Type": "application/problem+json" },
+        "jsonBody": { "type": "about:blank", "title": "Not Found", "status": 404, "errorCode": "WORKFLOW_NOT_FOUND" }
+      }
+    },
+    {
+      "name": "workflow-definition: the published bid-preparation workflow",
+      "request": { "method": "GET", "urlPath": "/workflow-definition/api/v1/workflows/0198c0a2-0000-7000-8000-00000000f001" },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": { "id": "0198c0a2-0000-7000-8000-00000000f001", "active_version_id": "0198c0a2-0000-7000-8000-00000000f101" }
+      }
+    },
+    {
+      "name": "workflow-definition: a workflow with no published version",
+      "request": { "method": "GET", "urlPath": "/workflow-definition/api/v1/workflows/0198c0a2-0000-7000-8000-00000000f002" },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": { "id": "0198c0a2-0000-7000-8000-00000000f002", "active_version_id": null }
+      }
+    },
+    {
+      "name": "workflow-definition: the published workflow whose instances hold an open step",
+      "request": { "method": "GET", "urlPath": "/workflow-definition/api/v1/workflows/0198c0a2-0000-7000-8000-00000000f003" },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": { "id": "0198c0a2-0000-7000-8000-00000000f003", "active_version_id": "0198c0a2-0000-7000-8000-00000000f103" }
+      }
+    },
+    {
+      "name": "workflow-definition: the nodes of every published version",
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/workflow-definition/api/v1/workflows/0198c0a2-0000-7000-8000-00000000f00[13]/versions/0198c0a2-0000-7000-8000-00000000f10[13]/nodes"
+      },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": {
+          "nodes": [
+            { "node_key": "Eng/Prep", "role_level": "preparator", "department": { "iam_department_id": "0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a10" }, "extras": { "tier": "prepare" } },
+            { "node_key": "Eng/Review", "role_level": "reviewer", "department": { "iam_department_id": "0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a10" }, "extras": { "tier": "review" } },
+            { "node_key": "Fin/Ask", "role_level": "preparator", "department": { "iam_department_id": "0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a11" }, "extras": { "tier": "participation" } }
+          ]
+        }
+      }
+    }
+  ]
+}

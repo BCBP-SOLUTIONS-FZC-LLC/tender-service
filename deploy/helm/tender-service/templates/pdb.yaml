@@ -1,0 +1,30 @@
+{{- /* Disruption budgets of LLD §17.3. minAvailable 0 renders none. */ -}}
+{{- if gt (int .Values.pdb.minAvailable) 0 }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: tender-service
+  labels:
+    {{- include "tender.commonLabels" . | nindent 4 }}
+    {{- include "tender.apiSelector" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "tender.apiSelector" . | nindent 6 }}
+{{- end }}
+{{- if gt (int .Values.worker.pdb.minAvailable) 0 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: tender-worker
+  labels:
+    {{- include "tender.commonLabels" . | nindent 4 }}
+    {{- include "tender.workerSelector" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.worker.pdb.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "tender.workerSelector" . | nindent 6 }}
+{{- end }}

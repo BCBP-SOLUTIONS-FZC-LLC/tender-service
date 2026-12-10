@@ -1,0 +1,22 @@
+{
+  "mappings": [
+    {
+      "name": "org-membership: departments of every tenant",
+      "request": { "method": "GET", "urlPathPattern": "/org-membership/api/v1/internal/tenants/[0-9a-f-]{36}/departments" },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": {
+          "items": [
+            { "department_id": "0198c0a2-0000-7000-8000-0000000000b1", "name": "Tender BD", "is_active": true },
+            { "department_id": "0198c0a2-0000-7000-8000-0000000000b2", "name": "Procurement", "is_active": true },
+            { "department_id": "0198c0a2-0000-7000-8000-0000000000b3", "name": "Contracts", "is_active": true },
+            { "department_id": "0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a10", "name": "Engineering", "is_active": true },
+            { "department_id": "0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a11", "name": "Finance", "is_active": true },
+            { "department_id": "0198c0a2-0000-7000-8000-0000000000d9", "name": "Closed unit", "is_active": false }
+          ]
+        }
+      }
+    }
+  ]
+}

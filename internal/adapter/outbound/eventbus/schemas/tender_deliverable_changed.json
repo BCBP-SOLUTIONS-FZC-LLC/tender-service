@@ -1,0 +1,95 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderDeliverableChangedPayload",
+  "type": "object",
+  "required": [
+    "chain_seq",
+    "tender_id",
+    "deliverable_id",
+    "stage_id",
+    "deliverable_key",
+    "owning_department_id",
+    "contributing_department_ids",
+    "state",
+    "record_version",
+    "occurred_at"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "deliverable_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "stage_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "package_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "deliverable_key": {
+      "type": "string"
+    },
+    "owning_department_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "contributing_department_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "uuid"
+      }
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "not_started",
+        "in_preparation",
+        "in_review",
+        "awaiting_approval",
+        "approved",
+        "abandoned"
+      ]
+    },
+    "prepare_node_key": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "review_node_key": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "approve_node_key": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "record_version": {
+      "type": "integer",
+      "format": "int64"
+    },
+    "chain_seq": {
+      "type": "integer",
+      "format": "int64",
+      "minimum": 1
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

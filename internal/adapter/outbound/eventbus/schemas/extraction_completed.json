@@ -1,0 +1,66 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ExtractionCompletedPayload",
+  "type": "object",
+  "required": [
+    "tender_id",
+    "artefact_id",
+    "artefact_version_id",
+    "generation_id",
+    "schema_version",
+    "evidence_tier",
+    "recipients"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "artefact_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "artefact_version_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "generation_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "trigger_document_version_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "evidence_tier": {
+      "type": "string"
+    },
+    "recipients": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user",
+              "department"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ]
+      }
+    }
+  }
+}

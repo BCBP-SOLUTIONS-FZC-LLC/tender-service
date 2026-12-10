@@ -1,0 +1,47 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "DocumentPurgedPayload",
+  "type": "object",
+  "required": [
+    "tenant_id",
+    "tender_id",
+    "document_version_id"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "tenant_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "document_version_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "collection_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "stage": {
+      "type": "string"
+    },
+    "failure_count": {
+      "type": "integer"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "proposed_role": {
+      "type": "string"
+    },
+    "confidence": {
+      "type": "number"
+    },
+    "role_version": {
+      "type": "integer"
+    }
+  }
+}

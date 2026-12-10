@@ -1,0 +1,22 @@
+{
+  "mappings": [
+    {
+      "name": "catalog: system departments of every tenant",
+      "request": { "method": "GET", "urlPath": "/catalog/api/v1/internal/departments" },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": {
+          "as_of": "2026-12-01T00:00:00Z",
+          "departments": [
+            { "id": "0198c0a2-0000-7000-8000-0000000000b1", "code": "TENDER_BD" },
+            { "id": "0198c0a2-0000-7000-8000-0000000000b2", "code": "PROCUREMENT" },
+            { "id": "0198c0a2-0000-7000-8000-0000000000b3", "code": "CONTRACTS" },
+            { "id": "0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a10", "code": "ENGINEERING" },
+            { "id": "0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a11", "code": "FINANCE" }
+          ]
+        }
+      }
+    }
+  ]
+}

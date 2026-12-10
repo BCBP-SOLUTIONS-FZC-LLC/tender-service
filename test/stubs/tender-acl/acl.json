@@ -1,0 +1,94 @@
+{
+  "mappings": [
+    {
+      "name": "tender-acl: no grant by default",
+      "priority": 9,
+      "request": { "method": "GET", "urlPathPattern": "/tender-acl/internal/tenants/[0-9a-f-]{36}/tenders/[0-9a-f-]{36}/acl/[0-9a-f-]{36}" },
+      "response": { "status": 200, "headers": { "Content-Type": "application/json" }, "jsonBody": { "has_access": false, "access_level": "", "expires_at": null } }
+    },
+    {
+      "name": "tender-acl: the view grantee",
+      "request": { "method": "GET", "urlPathPattern": "/tender-acl/internal/tenants/[0-9a-f-]{36}/tenders/[0-9a-f-]{36}/acl/00000000-0000-4000-8000-00000000a001" },
+      "response": { "status": 200, "headers": { "Content-Type": "application/json" }, "jsonBody": { "has_access": true, "access_level": "view", "expires_at": null } }
+    },
+    {
+      "name": "tender-acl: the edit grantee",
+      "request": { "method": "GET", "urlPathPattern": "/tender-acl/internal/tenants/[0-9a-f-]{36}/tenders/[0-9a-f-]{36}/acl/00000000-0000-4000-8000-00000000a002" },
+      "response": { "status": 200, "headers": { "Content-Type": "application/json" }, "jsonBody": { "has_access": true, "access_level": "edit", "expires_at": null } }
+    },
+    {
+      "name": "tender-acl: the approve grantee",
+      "request": { "method": "GET", "urlPathPattern": "/tender-acl/internal/tenants/[0-9a-f-]{36}/tenders/[0-9a-f-]{36}/acl/00000000-0000-4000-8000-00000000a003" },
+      "response": { "status": 200, "headers": { "Content-Type": "application/json" }, "jsonBody": { "has_access": true, "access_level": "approve", "expires_at": null } }
+    },
+    {
+      "name": "tender-acl: batch check; the a001 to a003 grantees hold view, edit and approve",
+      "request": { "method": "POST", "urlPathPattern": "/tender-acl/internal/tenants/[0-9a-f-]{36}/acl/batch-check" },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": "{\"results\":[{{#each (jsonPath request.body '$.items') as |item|}}{{#if @index}},{{/if}}{{#eq item.user_id '00000000-0000-4000-8000-00000000a001'}}{\"has_access\":true,\"access_level\":\"view\"}{{else}}{{#eq item.user_id '00000000-0000-4000-8000-00000000a002'}}{\"has_access\":true,\"access_level\":\"edit\"}{{else}}{{#eq item.user_id '00000000-0000-4000-8000-00000000a003'}}{\"has_access\":true,\"access_level\":\"approve\"}{{else}}{\"has_access\":false}{{/eq}}{{/eq}}{{/eq}}{{/each}}]}"
+      }
+    },
+    {
+      "name": "tender-acl: the grant list is empty for the acting person",
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/tender-acl/api/v1/tenants/[0-9a-f-]{36}/tenders/[0-9a-f-]{36}/acl",
+        "headers": { "x-user-id": { "doesNotMatch": "iam-system" } }
+      },
+      "response": { "status": 200, "headers": { "Content-Type": "application/json" }, "jsonBody": { "entries": [], "has_more": false } }
+    },
+    {
+      "name": "tender-acl: the person grant list refuses the system caller",
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/tender-acl/api/v1/tenants/[0-9a-f-]{36}/tenders/[0-9a-f-]{36}/acl",
+        "headers": { "x-user-id": { "equalTo": "iam-system" } }
+      },
+      "response": {
+        "status": 403,
+        "headers": { "Content-Type": "application/problem+json" },
+        "jsonBody": { "type": "about:blank", "title": "Forbidden", "status": 403, "errorCode": "INSUFFICIENT_ROLE" }
+      }
+    },
+    {
+      "name": "tender-acl: the system grant list is empty",
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/tender-acl/internal/tenants/[0-9a-f-]{36}/tenders/[0-9a-f-]{36}/acl",
+        "headers": { "x-user-id": { "equalTo": "iam-system" } }
+      },
+      "response": { "status": 200, "headers": { "Content-Type": "application/json" }, "jsonBody": { "entries": [], "has_more": false } }
+    },
+    {
+      "name": "tender-acl: a grant is minted as asked",
+      "priority": 5,
+      "request": { "method": "POST", "urlPathPattern": "/tender-acl/api/v1/tenants/[0-9a-f-]{36}/tenders/[0-9a-f-]{36}/acl" },
+      "response": {
+        "status": 201,
+        "headers": { "Content-Type": "application/json" },
+        "body": "{\"user_id\":\"{{jsonPath request.body '$.user_id'}}\",\"access_level\":\"{{jsonPath request.body '$.access_level'}}\",\"expires_at\":null,\"reason\":null,\"granted_by\":\"{{request.headers.x-user-id}}\",\"created_at\":\"{{now}}\",\"record_version\":1}"
+      }
+    },
+    {
+      "name": "tender-acl: the a0e1 grantee is no active member",
+      "priority": 1,
+      "request": {
+        "method": "POST",
+        "urlPathPattern": "/tender-acl/api/v1/tenants/[0-9a-f-]{36}/tenders/[0-9a-f-]{36}/acl",
+        "bodyPatterns": [ { "matchesJsonPath": "$[?(@.user_id == '00000000-0000-4000-8000-00000000a0e1')]" } ]
+      },
+      "response": {
+        "status": 422,
+        "headers": { "Content-Type": "application/problem+json" },
+        "jsonBody": { "type": "about:blank", "title": "Unprocessable", "status": 422, "errorCode": "GRANTEE_NOT_ACTIVE_MEMBER" }
+      }
+    },
+    {
+      "name": "tender-acl: a revoke is taken",
+      "request": { "method": "DELETE", "urlPathPattern": "/tender-acl/api/v1/tenants/[0-9a-f-]{36}/tenders/[0-9a-f-]{36}/acl/[0-9a-f-]{36}" },
+      "response": { "status": 204 }
+    }
+  ]
+}

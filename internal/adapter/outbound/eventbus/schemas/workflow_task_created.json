@@ -1,0 +1,93 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "WorkflowTaskCreatedPayload",
+  "type": "object",
+  "required": [
+    "workflow_instance_id",
+    "subject_id",
+    "business_key",
+    "workflow_version_id",
+    "task_id",
+    "node_key"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "workflow_instance_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "subject_id": {
+      "type": "string"
+    },
+    "business_key": {
+      "type": "string"
+    },
+    "workflow_version_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "task_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "node_key": {
+      "type": "string"
+    },
+    "department_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "assignee_user_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "uuid"
+      }
+    },
+    "stage_type": {
+      "type": "string"
+    },
+    "due_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "follow_up_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "connector_type": {
+      "type": "string"
+    },
+    "resolved_inputs": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "output_mapping": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "recipients": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user",
+              "department"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      }
+    }
+  }
+}

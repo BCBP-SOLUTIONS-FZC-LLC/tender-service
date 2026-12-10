@@ -1,0 +1,104 @@
+# https://golangci-lint.run/docs/configuration/
+# Run through the Go tool dependency: `go tool golangci-lint run` (make lint).
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - depguard
+    - exhaustive
+    - forbidigo
+    - nilerr
+    - noctx
+    - revive
+    - unconvert
+    - unparam
+    - usetesting
+
+  settings:
+    revive:
+      rules:
+        - name: var-naming
+        - name: error-return
+        - name: error-strings
+        - name: error-naming
+
+    usetesting:
+      os-setenv: true
+
+    # Every database pool in this service, production and test alike, is built
+    # by pgcommon.NewPool (internal/adapter/outbound/postgres/pool.go), so the
+    # tenant settings for row-level security, tracing and slow-query logging
+    # cannot be bypassed (LLD §17.1.2). The rule bans the construction
+    # functions, not the pgxpool and pgx types: pgcommon's WithConn and RunInTx
+    # callbacks take *pgxpool.Conn and pgx.Tx as parameters.
+    forbidigo:
+      analyze-types: true
+      forbid:
+        # With analyze-types, forbidigo matches the resolved qualified name
+        # ("pgxpool.New"), not the call text, so the patterns end at the name.
+        - pattern: 'pgxpool\.(New|NewWithConfig|Connect)$'
+          msg: "construct pools only through pgcommon.NewPool (internal/adapter/outbound/postgres/pool.go), never pgxpool directly"
+        - pattern: 'pgx\.Connect(Config)?$'
+          msg: "construct connections only through pgcommon.NewPool, never a bare pgx.Connect"
+        - pattern: 'sql\.Open$'
+          msg: "this service uses pgx through pgcommon, not database/sql"
+        # Test rules: the exclusions below apply these two patterns to _test.go files only.
+        - pattern: 'time\.Sleep$'
+          msg: "time.Sleep waits on the clock; in a test wait on a channel, a hook in a fake or a bounded poll"
+        - pattern: 'os\.(Unsetenv|Clearenv)$'
+          msg: "in a test set the environment with t.Setenv, which restores it"
+
+    # LLD §17.1 rule 1: every event, envelope and dedup goes through
+    # platform-events, and the service imports no SNS or SQS client of the AWS
+    # SDK. LLD §17.1 rule 2: the service does not use the platform audit
+    # library; every audit record travels as a Tender event through the outbox.
+    depguard:
+      rules:
+        platform-boundaries:
+          list-mode: lax
+          files:
+            - $all
+          deny:
+            - pkg: github.com/aws/aws-sdk-go-v2/service/sns
+              desc: "publish through platform-events (outbox relay), never the SNS client (LLD §17.1 rule 1)"
+            - pkg: github.com/aws/aws-sdk-go-v2/service/sqs
+              desc: "consume through platform-events consumers, never the SQS client (LLD §17.1 rule 1)"
+            - pkg: github.com/aws/aws-sdk-go/service/sns
+              desc: "publish through platform-events, never the AWS SDK (LLD §17.1 rule 1)"
+            - pkg: github.com/aws/aws-sdk-go/service/sqs
+              desc: "consume through platform-events, never the AWS SDK (LLD §17.1 rule 1)"
+            - pkg: github.com/BCBP-SOLUTIONS-FZC-LLC/platform-audit
+              desc: "audit records travel as Tender events through the outbox; platform-audit is not used (LLD §17.1 rule 2)"
+
+  exclusions:
+    generated: lax
+    rules:
+      - path: '_test\.go'
+        linters:
+          - revive
+          - unparam
+          - noctx
+      - path: '^cmd/'
+        linters:
+          - revive
+      - path: '^test/'
+        linters:
+          - revive
+          - unparam
+          - noctx
+      # The test patterns of forbidigo guard tests only; production code may sleep (the shutdown grace).
+      - path-except: '_test\.go$'
+        linters:
+          - forbidigo
+        text: 'in a test'
+      # The database suite opens raw superuser connections to inspect the schema, so the pool rules do not apply
+      # there; the test patterns still do.
+      - path: '^test/postgres/'
+        linters:
+          - forbidigo
+        text: 'pgcommon|database/sql'

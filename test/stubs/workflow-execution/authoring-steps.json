@@ -1,0 +1,159 @@
+{
+  "mappings": [
+    {
+      "name": "workflow-execution (authoring): the authoring preparator b101 sees the prepare step Eng/Prep of any instance; the task id is the instance id",
+      "priority": 2,
+      "request": {
+        "method": "GET",
+        "urlPath": "/workflow-execution/api/v1/tasks",
+        "headers": {
+          "x-user-id": {
+            "equalTo": "00000000-0000-4000-8000-00000000b101"
+          }
+        },
+        "queryParameters": {
+          "instance_id": {
+            "matches": "[0-9a-f-]{36}"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"items\":[{\"id\":\"{{request.query.instance_id}}\",\"workflow_instance_id\":\"{{request.query.instance_id}}\",\"node_key\":\"Eng/Prep\",\"status\":\"READY\",\"record_version\":3,\"due_at\":null}],\"next_cursor\":\"\"}"
+      }
+    },
+    {
+      "name": "workflow-execution (authoring): the authoring reviewer b102 sees the review step Eng/Review of any instance",
+      "priority": 2,
+      "request": {
+        "method": "GET",
+        "urlPath": "/workflow-execution/api/v1/tasks",
+        "headers": {
+          "x-user-id": {
+            "equalTo": "00000000-0000-4000-8000-00000000b102"
+          }
+        },
+        "queryParameters": {
+          "instance_id": {
+            "matches": "[0-9a-f-]{36}"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"items\":[{\"id\":\"{{request.query.instance_id}}\",\"workflow_instance_id\":\"{{request.query.instance_id}}\",\"node_key\":\"Eng/Review\",\"status\":\"READY\",\"record_version\":3,\"due_at\":null}],\"next_cursor\":\"\"}"
+      }
+    },
+    {
+      "name": "workflow-execution (authoring): the prepare step is held, and reads back completed, by b101",
+      "priority": 2,
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/workflow-execution/api/v1/tasks/[0-9a-f-]{36}",
+        "headers": {
+          "x-user-id": {
+            "equalTo": "00000000-0000-4000-8000-00000000b101"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"id\":\"{{request.pathSegments.[4]}}\",\"workflow_instance_id\":\"{{request.pathSegments.[4]}}\",\"node_key\":\"Eng/Prep\",\"status\":\"COMPLETED\",\"record_version\":3,\"due_at\":null,\"assignments\":[{\"user_id\":\"00000000-0000-4000-8000-00000000b101\",\"is_active\":true,\"completed_at\":\"2026-01-01T00:00:00Z\"}]}"
+      }
+    },
+    {
+      "name": "workflow-execution (authoring): the review step is held, and reads back completed, by b102",
+      "priority": 2,
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/workflow-execution/api/v1/tasks/[0-9a-f-]{36}",
+        "headers": {
+          "x-user-id": {
+            "equalTo": "00000000-0000-4000-8000-00000000b102"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"id\":\"{{request.pathSegments.[4]}}\",\"workflow_instance_id\":\"{{request.pathSegments.[4]}}\",\"node_key\":\"Eng/Review\",\"status\":\"COMPLETED\",\"record_version\":3,\"due_at\":null,\"assignments\":[{\"user_id\":\"00000000-0000-4000-8000-00000000b102\",\"is_active\":true,\"completed_at\":\"2026-01-01T00:00:00Z\"}]}"
+      }
+    },
+    {
+      "name": "workflow-execution (authoring): the authoring participant b103 sees the participation step Fin/Ask of any instance",
+      "priority": 2,
+      "request": {
+        "method": "GET",
+        "urlPath": "/workflow-execution/api/v1/tasks",
+        "headers": {
+          "x-user-id": {
+            "equalTo": "00000000-0000-4000-8000-00000000b103"
+          }
+        },
+        "queryParameters": {
+          "instance_id": {
+            "matches": "[0-9a-f-]{36}"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"items\":[{\"id\":\"{{request.query.instance_id}}\",\"workflow_instance_id\":\"{{request.query.instance_id}}\",\"node_key\":\"Fin/Ask\",\"status\":\"READY\",\"record_version\":3,\"due_at\":null}],\"next_cursor\":\"\"}"
+      }
+    },
+    {
+      "name": "workflow-execution (authoring): the participation step is held by b103",
+      "priority": 2,
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/workflow-execution/api/v1/tasks/[0-9a-f-]{36}",
+        "headers": {
+          "x-user-id": {
+            "equalTo": "00000000-0000-4000-8000-00000000b103"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"id\":\"{{request.pathSegments.[4]}}\",\"workflow_instance_id\":\"{{request.pathSegments.[4]}}\",\"node_key\":\"Fin/Ask\",\"status\":\"COMPLETED\",\"record_version\":3,\"due_at\":null,\"assignments\":[{\"user_id\":\"00000000-0000-4000-8000-00000000b103\",\"is_active\":true,\"completed_at\":\"2026-01-01T00:00:00Z\"}]}"
+      }
+    },
+    {
+      "name": "workflow-execution (authoring): for the authoring admin b100 and reviewer b102 the prepare step Eng/Prep is live, so a return or force-back lands on it",
+      "priority": 2,
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/workflow-execution/api/v1/instances/[0-9a-f-]{36}",
+        "headers": {
+          "x-user-id": {
+            "matches": "00000000-0000-4000-8000-00000000b10[02]"
+          }
+        }
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"id\":\"{{request.pathSegments.[4]}}\",\"status\":\"RUNNING\",\"record_version\":2,\"tasks\":[{\"id\":\"{{request.pathSegments.[4]}}\",\"workflow_instance_id\":\"{{request.pathSegments.[4]}}\",\"node_key\":\"Eng/Prep\",\"status\":\"READY\",\"record_version\":3}]}"
+      }
+    }
+  ]
+}

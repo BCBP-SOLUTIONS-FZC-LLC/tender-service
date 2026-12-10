@@ -1,0 +1,38 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderAccessGrantedPayload",
+  "type": "object",
+  "required": [
+    "tender_id",
+    "user_id",
+    "access_level",
+    "granted_by"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "user_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "access_level": {
+      "type": "string",
+      "enum": [
+        "view",
+        "edit",
+        "approve"
+      ]
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "granted_by": {
+      "type": "string",
+      "format": "uuid"
+    }
+  }
+}

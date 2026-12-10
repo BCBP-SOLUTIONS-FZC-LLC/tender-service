@@ -1,0 +1,359 @@
+# CI for https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service
+#
+#   validate-test ──────┐
+#   build-image ────────┤──► trivy ──────┐
+#                       │   smoke ───────┤──► pr-summary (PR events only)
+#                       └────────────────┤──► push       (main only, needs quality too)
+#   validate-quality ───────────────────┘
+#
+# build-image lints the Dockerfile first, then builds all layers into the
+# cache that trivy, smoke and push reuse. smoke runs the smoke-tests script
+# once per binary in the image. push signs the image with keyless Cosign
+# and attaches the SBOM and build provenance (LLD §17.5 rule 8).
+name: CI
+
+"on":
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  pull_request:
+    branches: [main]
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  IMAGE_NAME: ghcr.io/bcbp-solutions-fzc-llc/tender-service
+  BUILDKIT_PROGRESS: plain
+
+jobs:
+  validate-test:
+    name: Validate / Test
+    uses: ./.github/workflows/validate-test.yml
+    secrets: inherit
+
+  validate-quality:
+    name: Validate / Quality
+    uses: ./.github/workflows/validate-quality.yml
+    secrets: inherit
+
+  build-image:
+    name: Build image (cache)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
+
+      - name: Hadolint
+        uses: hadolint/hadolint-action@v3.3.0
+        with:
+          dockerfile: Dockerfile
+          config: .hadolint.yaml
+
+      - name: Check .dockerignore exists
+        run: test -f .dockerignore
+
+      - name: Set SOURCE_DATE_EPOCH
+        id: sde
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4.2.0
+
+      - name: Build image → cache
+        uses: docker/build-push-action@v7.3.0
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: false
+          pull: ${{ github.event_name != 'pull_request' }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          build-args: |
+            BUILD_VERSION=${{ github.sha }}
+            SOURCE_DATE_EPOCH=${{ steps.sde.outputs.SOURCE_DATE_EPOCH }}
+          secrets: |
+            go_private_token=${{ secrets.GO_PRIVATE_TOKEN }}
+
+  trivy:
+    name: Trivy CVE scan
+    runs-on: ubuntu-latest
+    needs: [validate-test, build-image]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4.2.0
+
+      - name: Load image from cache
+        uses: docker/build-push-action@v7.3.0
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: tender-service-ci-test
+          cache-from: type=gha
+          build-args: BUILD_VERSION=${{ github.sha }}
+          secrets: |
+            go_private_token=${{ secrets.GO_PRIVATE_TOKEN }}
+
+      - name: Cache Trivy DB
+        uses: actions/cache@v6.1.0
+        with:
+          path: /tmp/trivy-cache
+          key: trivy-db-${{ runner.os }}
+          restore-keys: |
+            trivy-db-${{ runner.os }}-
+
+      - name: Trivy scan — CRITICAL / HIGH / UNKNOWN
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: tender-service-ci-test
+          format: table
+          exit-code: '1'
+          severity: CRITICAL,HIGH,UNKNOWN
+          ignore-unfixed: true
+          trivyignores: .trivyignore
+          cache-dir: /tmp/trivy-cache
+
+      - name: Trivy scan — SARIF upload
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: tender-service-ci-test
+          format: sarif
+          output: trivy-results.sarif
+          exit-code: '0'
+          ignore-unfixed: true
+          trivyignores: .trivyignore
+          cache-dir: /tmp/trivy-cache
+
+      - name: Upload SARIF to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v4.37.4
+        continue-on-error: true
+        with:
+          sarif_file: trivy-results.sarif
+
+  # Smoke-tests all four binaries the one image carries: the server (the
+  # default command) and the worker, reconciler and migrate entrypoints.
+  smoke:
+    name: Smoke tests
+    runs-on: ubuntu-latest
+    needs: [validate-test, build-image]
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4.2.0
+
+      - name: Load image from cache
+        uses: docker/build-push-action@v7.3.0
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: tender-service-ci-test
+          cache-from: type=gha
+          build-args: BUILD_VERSION=${{ github.sha }}
+          secrets: |
+            go_private_token=${{ secrets.GO_PRIVATE_TOKEN }}
+
+      - name: Smoke tests (server)
+        env:
+          IMAGE_TAG: tender-service-ci-test
+          BINARY: server
+        run: bash .github/scripts/smoke-tests.sh
+
+      - name: Smoke tests (worker)
+        env:
+          IMAGE_TAG: tender-service-ci-test
+          BINARY: worker
+          ENTRYPOINT: /worker
+        run: bash .github/scripts/smoke-tests.sh
+
+      - name: Smoke tests (reconciler)
+        env:
+          IMAGE_TAG: tender-service-ci-test
+          BINARY: reconciler
+          ENTRYPOINT: /reconciler
+        run: bash .github/scripts/smoke-tests.sh
+
+      - name: Smoke tests (migrate)
+        env:
+          IMAGE_TAG: tender-service-ci-test
+          BINARY: migrate
+          ENTRYPOINT: /migrate
+        run: bash .github/scripts/smoke-tests.sh
+
+  push:
+    name: Push image → GHCR
+    runs-on: ubuntu-latest
+    needs: [validate-test, trivy, smoke, validate-quality]
+    # main only: the Verify step accepts only a Sigstore certificate issued
+    # for refs/heads/main. Pull requests are covered by build and trivy.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
+
+      - name: Set SOURCE_DATE_EPOCH
+        id: sde
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct)" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6.2.0
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=sha,prefix=sha-,format=short
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4.2.0
+
+      # provenance and sbom attach BuildKit's SLSA provenance and SPDX SBOM
+      # attestations to the pushed image.
+      - name: Build and push
+        id: pushed
+        uses: docker/build-push-action@v7.3.0
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          pull: true
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            BUILD_VERSION=${{ github.sha }}
+            SOURCE_DATE_EPOCH=${{ steps.sde.outputs.SOURCE_DATE_EPOCH }}
+          secrets: |
+            go_private_token=${{ secrets.GO_PRIVATE_TOKEN }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v4.1.2
+
+      # Keyless signing through Sigstore OIDC: no long-lived key to rotate.
+      - name: Sign image with Cosign
+        run: |
+          cosign sign --yes "${{ env.IMAGE_NAME }}@${{ steps.pushed.outputs.digest }}"
+
+      - name: Verify image signature
+        run: |
+          cosign verify \
+            --certificate-identity-regexp "^https://github\.com/${{ github.repository }}/.github/workflows/.*@refs/heads/main$" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "${{ env.IMAGE_NAME }}@${{ steps.pushed.outputs.digest }}"
+
+      - name: Log image digest
+        run: |
+          {
+            echo "### Pushed image"
+            echo ""
+            echo "\`${{ env.IMAGE_NAME }}@${{ steps.pushed.outputs.digest }}\`"
+            echo ""
+            echo "Tags:"
+            echo "${{ steps.meta.outputs.tags }}" | sed 's/^/- /'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # A sticky comment with each job's result and the total coverage. It waits on
+  # every job above, so it reports the final result.
+  pr-summary:
+    name: PR summary
+    runs-on: ubuntu-latest
+    if: always() && github.event_name == 'pull_request'
+    needs: [validate-test, validate-quality, build-image, trivy, smoke]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
+
+      - name: Download coverage report
+        uses: actions/download-artifact@v8.0.1
+        continue-on-error: true
+        with:
+          name: coverage-report-${{ github.sha }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Compute total coverage
+        id: cov
+        run: |
+          if [ -f coverage.out ]; then
+            pct=$(go tool cover -func=coverage.out | tail -1 | awk '{print $3}' | tr -d '%')
+          else
+            pct="n/a"
+          fi
+          echo "pct=$pct" >> "$GITHUB_OUTPUT"
+
+      - name: Post summary
+        uses: actions/github-script@v7
+        env:
+          JOB_RESULTS: ${{ toJSON(needs) }}
+          COVERAGE_PCT: ${{ steps.cov.outputs.pct }}
+          COVERAGE_MIN: '95'
+        with:
+          script: |
+            const prSummary = require('./.github/scripts/pr-summary.js');
+            await prSummary({ github, context });

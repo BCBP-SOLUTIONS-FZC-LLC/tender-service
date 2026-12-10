@@ -1,0 +1,469 @@
+version: 3
+workdir: .
+
+allow:
+  depOnAnyVendor: true
+  # Deep scan follows method calls through the composition root and flags
+  # every wire (cmd passing an outbound adapter to a service constructor) as a
+  # cross-layer dependency. Import-level checks only.
+  deepScan: false
+
+# Tests, dev scripts and deploy manifests are not part of the runtime
+# architecture.
+exclude:
+  - test
+  - scripts
+  - deploy
+  - docs
+  - .claude
+
+excludeFiles:
+  - '.*_test\.go$'
+
+# Modules (LLD §1.3): lifecycle, documents, authoring, sealing, procurement and
+# commercial. Each module has one component per layer: domain_<m>, port_<m>,
+# service_<m>, http_<m> and pg_<m>. A module reaches another only through that
+# module's port: service_documents may depend on port_lifecycle and
+# domain_lifecycle, never on service_lifecycle or pg_lifecycle. The shared
+# kernel (identity, errors, evidence, idempotency, the write runner and the
+# shared ports) serves every module.
+
+components:
+  # Shared kernel.
+  domain_shared:
+    in:
+      - internal/core/domain/access
+      - internal/core/domain/envelope
+      - internal/core/domain/errcode
+      - internal/core/domain/evidence
+      - internal/core/domain/idempotency
+      - internal/core/domain/identity
+      - internal/core/domain/profile
+  port_shared:
+    in: internal/core/port
+  service_shared:
+    in:
+      - internal/core/service/write
+      - internal/core/service/ratelimit
+      - internal/core/service/evidence
+
+  # Lifecycle module.
+  domain_lifecycle:
+    in: internal/core/domain/lifecycle/**
+  port_lifecycle:
+    in: internal/core/port/lifecycle/**
+  service_lifecycle:
+    in: internal/core/service/lifecycle/**
+  http_lifecycle:
+    in: internal/adapter/inbound/http/lifecycle/**
+  pg_lifecycle:
+    in: internal/adapter/outbound/postgres/lifecycle/**
+
+  # Documents module.
+  domain_documents:
+    in: internal/core/domain/documents/**
+  port_documents:
+    in: internal/core/port/documents/**
+  service_documents:
+    in: internal/core/service/documents/**
+  http_documents:
+    in: internal/adapter/inbound/http/documents/**
+  pg_documents:
+    in: internal/adapter/outbound/postgres/documents/**
+
+  # Authoring and Review module.
+  domain_authoring:
+    in: internal/core/domain/authoring/**
+  port_authoring:
+    in: internal/core/port/authoring/**
+  service_authoring:
+    in: internal/core/service/authoring/**
+  http_authoring:
+    in: internal/adapter/inbound/http/authoring/**
+  pg_authoring:
+    in: internal/adapter/outbound/postgres/authoring/**
+
+  # Sealing and Decisions module.
+  domain_sealing:
+    in: internal/core/domain/sealing/**
+  port_sealing:
+    in: internal/core/port/sealing/**
+  service_sealing:
+    in: internal/core/service/sealing/**
+  http_sealing:
+    in: internal/adapter/inbound/http/sealing/**
+  pg_sealing:
+    in: internal/adapter/outbound/postgres/sealing/**
+
+  # Commercial Records module.
+  domain_commercial:
+    in: internal/core/domain/commercial/**
+  port_commercial:
+    in: internal/core/port/commercial/**
+  service_commercial:
+    in: internal/core/service/commercial/**
+  http_commercial:
+    in: internal/adapter/inbound/http/commercial/**
+  pg_commercial:
+    in: internal/adapter/outbound/postgres/commercial/**
+
+  # Generated port mocks, for tests only (make mocks).
+  mocks:
+    in: internal/core/port/mocks/**
+
+  # Configuration of LLD §17.7 and secret file locations. No project imports.
+  config:
+    in: internal/config
+
+  # Embedded OpenAPI and AsyncAPI files (api/embed.go).
+  apispec:
+    in: api
+
+  # The router, identity checks, error answers and request helpers every
+  # module's handlers use.
+  http:
+    in: internal/adapter/inbound/http
+
+  # Worker loops and, later, event consumers.
+  inbound:
+    in: internal/adapter/inbound/**
+
+  # Cache, events, object storage, transit, timestamp and peer clients.
+  outbound:
+    in: internal/adapter/outbound/**
+
+  # The shared HTTP client of every peer call (LLD §16.1).
+  peer:
+    in: internal/adapter/outbound/peer
+
+  # The shared PostgreSQL package: pools, migrations and the transaction runner.
+  pg:
+    in: internal/adapter/outbound/postgres
+
+  # Shared-kernel adapters, each with its own sqlcgen package (LLD §1.3).
+  pg_evidence:
+    in: internal/adapter/outbound/postgres/evidence/**
+  pg_idempotency:
+    in: internal/adapter/outbound/postgres/idempotency/**
+
+  # Embedded SQL migrations (db/migrations), applied by cmd/migrate.
+  migrations:
+    in: db/migrations/**
+
+  # Start-up and shutdown code shared by the composition roots.
+  boot:
+    in: cmd/internal/**
+
+  # Composition roots: server, worker, reconciler and migrate.
+  cmd:
+    in: cmd/**
+
+commonComponents:
+  - domain_shared
+
+deps:
+  domain_shared:
+    anyVendorDeps: true
+
+  domain_lifecycle:
+    anyVendorDeps: true
+
+  domain_documents:
+    anyVendorDeps: true
+
+  domain_authoring:
+    anyVendorDeps: true
+
+  domain_sealing:
+    anyVendorDeps: true
+    mayDependOn:
+      - domain_lifecycle
+
+  domain_commercial:
+    anyVendorDeps: true
+    mayDependOn:
+      - domain_sealing
+
+  port_commercial:
+    mayDependOn:
+      - domain_commercial
+
+  service_commercial:
+    anyVendorDeps: true
+    mayDependOn:
+      - service_shared
+      - domain_commercial
+      - domain_lifecycle
+      - port_shared
+      - port_commercial
+      - port_lifecycle
+
+  http_commercial:
+    mayDependOn:
+      - http
+      - service_commercial
+      - service_shared
+      - port_shared
+      - domain_commercial
+      - port_commercial
+
+  pg_commercial:
+    mayDependOn:
+      - pg
+      - pg_commercial
+      - port_commercial
+      - domain_commercial
+
+  port_sealing:
+    mayDependOn:
+      - domain_sealing
+
+  service_sealing:
+    anyVendorDeps: true
+    mayDependOn:
+      - service_shared
+      - domain_sealing
+      - domain_authoring
+      - domain_lifecycle
+      - domain_documents
+      - port_shared
+      - port_sealing
+      - port_authoring
+      - port_lifecycle
+      - port_documents
+
+  http_sealing:
+    mayDependOn:
+      - http
+      - service_sealing
+      - service_shared
+      - port_shared
+      - domain_sealing
+      - port_sealing
+
+  pg_sealing:
+    mayDependOn:
+      - pg
+      - pg_sealing
+      - port_sealing
+      - domain_sealing
+
+  port_authoring:
+    mayDependOn:
+      - domain_authoring
+
+  service_authoring:
+    mayDependOn:
+      - service_shared
+      - domain_authoring
+      - domain_lifecycle
+      - port_shared
+      - port_authoring
+      - port_lifecycle
+
+  http_authoring:
+    mayDependOn:
+      - http
+      - service_authoring
+      - service_shared
+      - domain_authoring
+      - port_authoring
+
+  pg_authoring:
+    mayDependOn:
+      - pg
+      - pg_authoring
+      - port_authoring
+      - domain_authoring
+
+  port_documents:
+    mayDependOn:
+      - domain_documents
+
+  service_documents:
+    mayDependOn:
+      - service_shared
+      - domain_documents
+      - domain_authoring
+      - domain_lifecycle
+      - port_shared
+      - port_documents
+      - port_lifecycle
+
+  http_documents:
+    mayDependOn:
+      - http
+      - service_documents
+      - domain_documents
+      - port_documents
+
+  pg_documents:
+    mayDependOn:
+      - pg
+      - pg_documents
+      - port_documents
+      - domain_documents
+
+  port_shared:
+    anyVendorDeps: true
+
+  port_lifecycle:
+    mayDependOn:
+      - domain_lifecycle
+
+  service_shared:
+    mayDependOn:
+      - port_shared
+
+  service_lifecycle:
+    mayDependOn:
+      - service_lifecycle
+      - service_shared
+      - domain_lifecycle
+      - domain_authoring
+      - port_shared
+      - port_lifecycle
+      - port_authoring
+
+  http:
+    mayDependOn:
+      - port_shared
+      - service_shared
+      - config
+      - apispec
+
+  http_lifecycle:
+    mayDependOn:
+      - http
+      - service_lifecycle
+      - service_shared
+      - domain_lifecycle
+      - port_lifecycle
+      - port_sealing
+
+  mocks:
+    anyVendorDeps: true
+    mayDependOn:
+      - port_shared
+      - port_lifecycle
+      - domain_lifecycle
+      - port_documents
+      - domain_documents
+      - port_authoring
+      - domain_authoring
+      - port_sealing
+      - domain_sealing
+      - port_commercial
+      - domain_commercial
+
+  config:
+    anyVendorDeps: true
+
+  apispec:
+    anyVendorDeps: true
+
+  inbound:
+    mayDependOn:
+      - port_shared
+      - service_lifecycle
+      - service_documents
+      - service_authoring
+
+  peer:
+    anyVendorDeps: true
+
+  outbound:
+    mayDependOn:
+      - peer
+      - port_shared
+      - port_lifecycle
+      - domain_lifecycle
+      - port_documents
+      - domain_documents
+      - port_authoring
+      - domain_authoring
+      - config
+
+  pg:
+    mayDependOn:
+      - port_shared
+      - config
+
+  pg_evidence:
+    mayDependOn:
+      - pg
+      - pg_evidence
+      - port_shared
+
+  pg_idempotency:
+    mayDependOn:
+      - pg
+      - pg_idempotency
+      - port_shared
+
+  pg_lifecycle:
+    mayDependOn:
+      - pg
+      - pg_lifecycle
+      - port_lifecycle
+      - domain_lifecycle
+
+  migrations:
+    anyVendorDeps: true
+
+  boot:
+    mayDependOn:
+      - port_shared
+      - service_shared
+      - service_lifecycle
+      - service_documents
+      - service_authoring
+      - service_sealing
+      - domain_lifecycle
+      - config
+      - apispec
+      - http
+      - inbound
+      - outbound
+      - peer
+      - pg
+      - pg_evidence
+      - pg_idempotency
+      - pg_lifecycle
+      - pg_documents
+      - pg_authoring
+      - pg_sealing
+      - pg_commercial
+      - migrations
+
+  cmd:
+    mayDependOn:
+      - boot
+      - migrations
+      - port_shared
+      - service_shared
+      - service_lifecycle
+      - domain_lifecycle
+      - config
+      - apispec
+      - http
+      - http_lifecycle
+      - inbound
+      - outbound
+      - peer
+      - pg
+      - pg_evidence
+      - pg_idempotency
+      - pg_lifecycle
+      - http_documents
+      - service_documents
+      - pg_documents
+      - service_authoring
+      - pg_authoring
+      - http_authoring
+      - http_sealing
+      - service_sealing
+      - pg_sealing
+      - http_commercial
+      - service_commercial
+      - pg_commercial

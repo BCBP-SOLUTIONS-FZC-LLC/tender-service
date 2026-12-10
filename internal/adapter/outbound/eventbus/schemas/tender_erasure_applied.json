@@ -1,0 +1,42 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderErasureAppliedPayload",
+  "type": "object",
+  "required": [
+    "request_id",
+    "subject_kind",
+    "counts"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "request_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "subject_kind": {
+      "type": "string",
+      "enum": [
+        "user",
+        "contact",
+        "document_version"
+      ]
+    },
+    "subject_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "owner_kind": {
+      "type": "string"
+    },
+    "owner_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer"
+      }
+    }
+  }
+}

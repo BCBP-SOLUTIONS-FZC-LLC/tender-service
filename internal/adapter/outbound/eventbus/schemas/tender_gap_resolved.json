@@ -1,0 +1,58 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderGapResolvedPayload",
+  "type": "object",
+  "required": [
+    "tender_id",
+    "gap_id",
+    "source",
+    "resolution",
+    "occurred_at"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "gap_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "source": {
+      "type": "string"
+    },
+    "subject_key": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "section_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "resolution": {
+      "type": "string",
+      "enum": [
+        "re_extracted",
+        "supplied",
+        "not_in_scope"
+      ]
+    },
+    "closed_by": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OutlineReadyPayload",
+  "type": "object",
+  "required": [
+    "generation_id",
+    "outline_version"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "generation_id": {
+      "type": "string"
+    },
+    "outline_version": {
+      "type": "integer"
+    },
+    "section_count": {
+      "type": "integer"
+    },
+    "gate_expires_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "tender_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    }
+  }
+}

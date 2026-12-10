@@ -1,0 +1,21 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderRestrictedPayload",
+  "type": "object",
+  "required": [
+    "chain_seq",
+    "tender_id"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "chain_seq": {
+      "type": "integer",
+      "format": "int64",
+      "minimum": 1
+    },
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  }
+}

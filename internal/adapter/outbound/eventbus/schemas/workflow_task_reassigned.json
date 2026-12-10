@@ -1,0 +1,93 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "WorkflowTaskReassignedPayload",
+  "type": "object",
+  "required": [
+    "workflow_instance_id",
+    "subject_id",
+    "business_key",
+    "workflow_version_id",
+    "task_id",
+    "node_key",
+    "new_user_id",
+    "initiator"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "workflow_instance_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "subject_id": {
+      "type": "string"
+    },
+    "business_key": {
+      "type": "string"
+    },
+    "workflow_version_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "task_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "node_key": {
+      "type": "string"
+    },
+    "department_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "assignee_user_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "uuid"
+      }
+    },
+    "new_user_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "old_user_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "initiator": {
+      "type": "string",
+      "enum": [
+        "admin",
+        "override",
+        "delegation"
+      ]
+    },
+    "delegation_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "recipients": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user",
+              "department"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      }
+    }
+  }
+}

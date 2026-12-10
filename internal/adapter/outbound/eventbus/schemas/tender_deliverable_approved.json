@@ -1,0 +1,68 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderDeliverableApprovedPayload",
+  "type": "object",
+  "required": [
+    "chain_seq",
+    "tender_id",
+    "deliverable_id",
+    "artifact_id",
+    "approver_id",
+    "signature_hash",
+    "artifact_hash",
+    "section_ids",
+    "mfa_verified_at",
+    "occurred_at"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "chain_seq": {
+      "type": "integer",
+      "format": "int64",
+      "minimum": 1
+    },
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "deliverable_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "artifact_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "approver_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "signature_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "artifact_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "section_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "uuid"
+      }
+    },
+    "mfa_verified_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "package_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

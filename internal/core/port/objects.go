@@ -1,0 +1,67 @@
+package port
+
+import (
+	"context"
+	"errors"
+	"io"
+	"time"
+)
+
+var ErrObjectMissing = errors.New("object is missing")
+
+type ObjectInfo struct {
+	Size      int64
+	SHA256    string // base64, as S3 reports the checksum
+	VersionID string
+}
+
+type PresignedPut struct {
+	URL     string
+	Headers map[string]string
+}
+
+// ObjectStore is the document bucket (§16.15). Keys are tenant-prefixed by the caller.
+type ObjectStore interface {
+	PresignPut(ctx context.Context, key, sha256Base64 string, size int64, ttl time.Duration) (PresignedPut, error)
+	PresignGet(ctx context.Context, key, versionID string, ttl time.Duration) (string, error)
+	Head(ctx context.Context, key string) (ObjectInfo, error)
+	Get(ctx context.Context, key, versionID string) (io.ReadCloser, error)
+	GetRange(ctx context.Context, key, versionID string, offset, length int64) ([]byte, error)
+	CopyFromIntake(ctx context.Context, intakeKey, key string) (ObjectInfo, error)
+	Copy(ctx context.Context, srcKey, srcVersionID, key string) (ObjectInfo, error)
+	Delete(ctx context.Context, key, versionID string) error
+	StartUpload(ctx context.Context, key string, metadata map[string]string) (uploadID string, err error)
+	UploadPart(ctx context.Context, key, uploadID string, part int32, body []byte) error
+	CompleteUpload(ctx context.Context, key, uploadID string) (versionID string, err error)
+}
+
+// ErrObjectExists is a conditional put that found an object under the key.
+var ErrObjectExists = errors.New("object exists")
+
+// SealedInfo is what the durability check reads of a sealed object (LLD §7.4.14 step 10).
+type SealedInfo struct {
+	SHA256      string // base64, as S3 reports the checksum
+	RetainUntil time.Time
+	Compliance  bool
+	Metadata    map[string]string
+}
+
+// SealedObjects is the artifact bucket of sealed artifacts and Submission records: a put that refuses an existing
+// object and locks the new one in compliance mode until retainUntil (LLD §7.4.13 step 14, §7.4.15 step 14).
+type SealedObjects interface {
+	PutSealed(ctx context.Context, key string, body []byte, retainUntil time.Time, metadata map[string]string) error
+	GetSealed(ctx context.Context, key string) ([]byte, map[string]string, error)
+	HeadSealed(ctx context.Context, key string) (SealedInfo, error)
+}
+
+// SealedObject is one object of a listing of the artifact bucket.
+type SealedObject struct {
+	Key        string
+	ModifiedAt time.Time
+}
+
+// SealedListing lists the artifact bucket by key prefix, in key order, until fn returns an error. The durability
+// reconciler reads it for the orphan count (LLD §7.4.14 step 13).
+type SealedListing interface {
+	ListSealed(ctx context.Context, prefix string, fn func(SealedObject) error) error
+}

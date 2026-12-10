@@ -1,0 +1,96 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderResumedPayload",
+  "type": "object",
+  "required": [
+    "state_changed_at",
+    "state",
+    "restricted",
+    "chain_seq",
+    "tender_id",
+    "resumed_to_state"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "state": {
+      "type": "string",
+      "enum": [
+        "received",
+        "assessing",
+        "rejected",
+        "declined",
+        "active",
+        "submitted",
+        "won",
+        "contracted",
+        "lost",
+        "lapsed",
+        "withdrawn",
+        "on_hold"
+      ]
+    },
+    "client_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "sector": {
+      "type": "string"
+    },
+    "region": {
+      "type": "string"
+    },
+    "estimated_value": {
+      "type": "string",
+      "pattern": "^-?[0-9]{1,16}(\\.[0-9]{1,2})?$"
+    },
+    "estimated_value_currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "bd_owner_user_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "submission_deadline": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "state_changed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "terminal_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "restricted": {
+      "type": "boolean"
+    },
+    "chain_seq": {
+      "type": "integer",
+      "format": "int64",
+      "minimum": 1
+    },
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "resumed_to_state": {
+      "type": "string",
+      "enum": [
+        "received",
+        "assessing",
+        "rejected",
+        "declined",
+        "active",
+        "submitted",
+        "won",
+        "contracted",
+        "lost",
+        "lapsed",
+        "withdrawn",
+        "on_hold"
+      ]
+    }
+  }
+}

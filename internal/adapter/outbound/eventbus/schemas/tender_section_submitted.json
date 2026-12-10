@@ -1,0 +1,83 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderSectionSubmittedPayload",
+  "type": "object",
+  "required": [
+    "chain_seq",
+    "tender_id",
+    "deliverable_id",
+    "section_id",
+    "content_version_id",
+    "version_no",
+    "author_id",
+    "tier_reached",
+    "section_state",
+    "recipients",
+    "occurred_at"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "chain_seq": {
+      "type": "integer",
+      "format": "int64",
+      "minimum": 1
+    },
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "deliverable_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "section_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "content_version_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "version_no": {
+      "type": "integer"
+    },
+    "author_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "tier_reached": {
+      "type": "integer"
+    },
+    "section_state": {
+      "type": "string",
+      "enum": [
+        "drafting",
+        "in_review",
+        "approved"
+      ]
+    },
+    "from_generation": {
+      "type": "boolean"
+    },
+    "is_file": {
+      "type": "boolean"
+    },
+    "kti_version_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    },
+    "recipients": {
+      "type": "array",
+      "items": {
+        "$ref": "#/components/schemas/Recipient"
+      }
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

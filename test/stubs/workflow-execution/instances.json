@@ -1,0 +1,75 @@
+{
+  "mappings": [
+    {
+      "name": "workflow-execution: start; the instance id is the Stage id",
+      "priority": 5,
+      "request": { "method": "POST", "urlPath": "/workflow-execution/api/v1/instances" },
+      "response": {
+        "status": 201,
+        "headers": { "Content-Type": "application/json" },
+        "body": "{\"id\":\"{{jsonPath request.body '$.business_key'}}\",\"subject_id\":\"{{jsonPath request.body '$.subject_id'}}\",\"business_key\":\"{{jsonPath request.body '$.business_key'}}\",\"status\":\"RUNNING\",\"record_version\":1,\"tasks\":[]}"
+      }
+    },
+    {
+      "name": "workflow-execution: start of the open-step workflow; the instance id is the Stage id with the 5e5e5e5e prefix",
+      "priority": 1,
+      "request": {
+        "method": "POST",
+        "urlPath": "/workflow-execution/api/v1/instances",
+        "bodyPatterns": [ { "matchesJsonPath": "$[?(@.workflow_version_id == '0198c0a2-0000-7000-8000-00000000f103')]" } ]
+      },
+      "response": {
+        "status": 201,
+        "headers": { "Content-Type": "application/json" },
+        "body": "{\"id\":\"5e5e5e5e{{substring (jsonPath request.body '$.business_key') 8}}\",\"subject_id\":\"{{jsonPath request.body '$.subject_id'}}\",\"business_key\":\"{{jsonPath request.body '$.business_key'}}\",\"status\":\"RUNNING\",\"record_version\":1,\"tasks\":[]}"
+      }
+    },
+    {
+      "name": "workflow-execution: system read of one instance",
+      "request": { "method": "GET", "urlPathPattern": "/workflow-execution/api/v1/internal/instances/[0-9a-f-]{36}" },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": "{\"id\":\"{{request.pathSegments.[5]}}\",\"status\":\"RUNNING\",\"record_version\":1,\"tasks\":[]}"
+      }
+    },
+    {
+      "name": "workflow-execution: system list of instances",
+      "request": { "method": "GET", "urlPath": "/workflow-execution/api/v1/internal/instances" },
+      "response": { "status": 200, "headers": { "Content-Type": "application/json" }, "jsonBody": { "items": [], "next_cursor": "" } }
+    },
+    {
+      "name": "workflow-execution: system signals (pause, resume, cancel, base-date)",
+      "request": { "method": "POST", "urlPathPattern": "/workflow-execution/api/v1/internal/instances/[0-9a-f-]{36}/(pause|resume|cancel|base-date)" },
+      "response": { "status": 202 }
+    },
+    {
+      "name": "workflow-execution: person read of one instance",
+      "request": { "method": "GET", "urlPathPattern": "/workflow-execution/api/v1/instances/[0-9a-f-]{36}" },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "body": "{\"id\":\"{{request.pathSegments.[4]}}\",\"status\":\"RUNNING\",\"record_version\":1,\"tasks\":[]}"
+      }
+    },
+    {
+      "name": "workflow-execution: force back and force forward",
+      "request": { "method": "POST", "urlPathPattern": "/workflow-execution/api/v1/instances/[0-9a-f-]{36}/force-(back|forward)" },
+      "response": { "status": 202 }
+    },
+    {
+      "name": "workflow-execution: a receive node takes its answer",
+      "request": { "method": "POST", "urlPathPattern": "/workflow-execution/api/v1/instances/[0-9a-f-]{36}/nodes/[^/]+/complete" },
+      "response": { "status": 202 }
+    },
+    {
+      "name": "workflow-execution: an assignee override",
+      "request": { "method": "POST", "urlPathPattern": "/workflow-execution/api/v1/instances/[0-9a-f-]{36}/nodes/[^/]+/override" },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": { "previous_user_id": "00000000-0000-4000-8000-00000000c001" }
+      }
+    }
+  ]
+}

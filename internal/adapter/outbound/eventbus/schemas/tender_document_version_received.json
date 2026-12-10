@@ -1,0 +1,88 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderDocumentVersionReceivedPayload",
+  "type": "object",
+  "required": [
+    "document_id",
+    "document_version_id",
+    "version_number",
+    "object_key",
+    "object_version_id",
+    "wrapped_data_key",
+    "data_key_version",
+    "media_type",
+    "size_bytes",
+    "sha256",
+    "claimed_role",
+    "role_confidence",
+    "role_set_by_person",
+    "role_version",
+    "tender_restricted",
+    "is_replacement"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "document_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "document_version_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "version_number": {
+      "type": "integer"
+    },
+    "object_key": {
+      "type": "string"
+    },
+    "object_version_id": {
+      "type": "string"
+    },
+    "wrapped_data_key": {
+      "type": "string"
+    },
+    "data_key_version": {
+      "type": "integer"
+    },
+    "media_type": {
+      "type": "string"
+    },
+    "extension": {
+      "type": "string"
+    },
+    "size_bytes": {
+      "type": "integer"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "claimed_role": {
+      "type": "string"
+    },
+    "role_confidence": {
+      "type": "number"
+    },
+    "role_set_by_person": {
+      "type": "boolean"
+    },
+    "role_version": {
+      "type": "integer"
+    },
+    "tender_restricted": {
+      "type": "boolean"
+    },
+    "duplicate_of_version_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "is_replacement": {
+      "type": "boolean"
+    }
+  }
+}

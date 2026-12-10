@@ -1,0 +1,61 @@
+# One image carries the four binaries of the Tender Service (LLD §17.6):
+# /server (API), /worker, /reconciler (every CronJob) and /migrate (the Helm
+# hook Job). The chart sets each workload's command; the default is the API.
+#
+# Base images are pinned to SHA digests for reproducible, supply-chain-safe
+# builds (LLD §17.1 rule 2). The digests are tracked in .docker-digests; CI
+# (validate-quality.yml, "Dockerfile base image digest check") fails on an
+# unpinned FROM line.
+FROM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS builder
+
+WORKDIR /build
+
+# hadolint ignore=DL3064
+ENV GOPRIVATE="github.com/BCBP-SOLUTIONS-FZC-LLC/*"
+# hadolint ignore=DL3064
+ENV GONOSUMDB="github.com/BCBP-SOLUTIONS-FZC-LLC/*"
+
+# hadolint ignore=DL3018
+RUN apk add --no-cache git
+
+ARG BUILD_VERSION=dev
+ARG SOURCE_DATE_EPOCH=0
+
+COPY go.mod go.sum ./
+
+RUN --mount=type=secret,id=go_private_token \
+    TOKEN=$(cat /run/secrets/go_private_token 2>/dev/null || true) && \
+    if [ -z "$TOKEN" ]; then echo "ERROR: go_private_token secret is missing or empty — pass --secret id=go_private_token,src=<token-file>"; exit 1; fi && \
+    git config --global url."https://x-access-token:${TOKEN}@github.com/".insteadOf "https://github.com/" && \
+    go mod download && \
+    git config --global --unset url."https://x-access-token:${TOKEN}@github.com/".insteadOf
+
+COPY --link . .
+
+RUN export CGO_ENABLED=0 GOOS=linux SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH}" && \
+    LDFLAGS="-s -w -X github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/boot.BuildVersion=${BUILD_VERSION}" && \
+    go build -trimpath -ldflags="${LDFLAGS}" -o bin/server ./cmd/server && \
+    go build -trimpath -ldflags="${LDFLAGS}" -o bin/worker ./cmd/worker && \
+    go build -trimpath -ldflags="${LDFLAGS}" -o bin/reconciler ./cmd/reconciler && \
+    go build -trimpath -ldflags="-s -w" -o bin/migrate ./cmd/migrate
+
+# Debian 13: the newest static-debian12 image still ships tzdata 2026b and
+# ca-certificates deb12u1, which fail the Trivy gate on fixed advisories.
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+
+ARG BUILD_VERSION=dev
+ENV BUILD_VERSION=${BUILD_VERSION}
+
+LABEL org.opencontainers.image.title="tender-service" \
+      org.opencontainers.image.source="https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service" \
+      org.opencontainers.image.vendor="BCBP Solutions FZC LLC" \
+      org.opencontainers.image.revision="${BUILD_VERSION}"
+
+COPY --from=builder /build/bin/server /server
+COPY --from=builder /build/bin/worker /worker
+COPY --from=builder /build/bin/reconciler /reconciler
+COPY --from=builder /build/bin/migrate /migrate
+
+EXPOSE 8080 9090
+
+CMD ["/server"]

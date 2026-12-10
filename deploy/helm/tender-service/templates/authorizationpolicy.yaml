@@ -1,0 +1,150 @@
+{{- /*
+Istio AuthorizationPolicies of LLD §17.10, one per Deployment. Each is an
+ALLOW list, so a request no rule matches is refused. The paths use Istio
+path templates ({*} matches one segment), which need Istio 1.22 or later;
+Istio strips the query string before matching. Health probes are rewritten
+by the sidecar to its own port and need no rule here. The handler compares
+the same principals again on each internal route (§12.9 rule 2), from the
+CALLER_* variables this chart sets from mesh.callers.*. CronJob pods serve
+nothing and admit no caller (§17.10 rule 1).
+*/ -}}
+{{- if .Values.mesh.enabled }}
+{{- $td := .Values.mesh.trustDomain }}
+{{- $c := .Values.mesh.callers }}
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: tender-service
+  labels:
+    {{- include "tender.commonLabels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "tender.apiSelector" . | nindent 6 }}
+  action: ALLOW
+  rules:
+    {{- if $c.gateway }}
+    # Gateway: every user route under /api/v1/, never the internal ones.
+    - from:
+        - source:
+            principals: [{{ include "tender.principal" (dict "trustDomain" $td "principal" $c.gateway) | quote }}]
+      to:
+        - operation:
+            ports: ["8080"]
+            paths: ["/api/v1/*"]
+            notPaths: ["/api/v1/internal/*"]
+    {{- end }}
+    {{- if $c.delegation }}
+    - from:
+        - source:
+            principals: [{{ include "tender.principal" (dict "trustDomain" $td "principal" $c.delegation) | quote }}]
+      to:
+        - operation:
+            ports: ["8080"]
+            methods: ["GET"]
+            paths: ["/api/v1/internal/tenants/{*}/tenders/{*}/exists"]
+    {{- end }}
+    {{- if or $c.notificationRouter $c.notificationDispatcher }}
+    # Notification: the router and the dispatcher read the Tender context.
+    - from:
+        - source:
+            principals:
+              {{- if $c.notificationRouter }}
+              - {{ include "tender.principal" (dict "trustDomain" $td "principal" $c.notificationRouter) | quote }}
+              {{- end }}
+              {{- if $c.notificationDispatcher }}
+              - {{ include "tender.principal" (dict "trustDomain" $td "principal" $c.notificationDispatcher) | quote }}
+              {{- end }}
+      to:
+        - operation:
+            ports: ["8080"]
+            methods: ["GET"]
+            paths: ["/api/v1/internal/tenants/{*}/tenders/{*}/notification-context"]
+    {{- end }}
+    {{- if $c.notificationDispatcher }}
+    # Only the dispatcher fetches an export link.
+    - from:
+        - source:
+            principals: [{{ include "tender.principal" (dict "trustDomain" $td "principal" $c.notificationDispatcher) | quote }}]
+      to:
+        - operation:
+            ports: ["8080"]
+            methods: ["POST"]
+            paths: ["/api/v1/internal/tenants/{*}/tenant-exports/{*}/link"]
+    {{- end }}
+    {{- if $c.mailIntake }}
+    - from:
+        - source:
+            principals: [{{ include "tender.principal" (dict "trustDomain" $td "principal" $c.mailIntake) | quote }}]
+      to:
+        - operation:
+            ports: ["8080"]
+            methods: ["POST"]
+            paths: ["/api/v1/internal/tenants/{*}/document-handovers"]
+    {{- end }}
+    {{- if $c.operator }}
+    - from:
+        - source:
+            principals: [{{ include "tender.principal" (dict "trustDomain" $td "principal" $c.operator) | quote }}]
+      to:
+        - operation:
+            ports: ["8080"]
+            methods: ["POST"]
+            paths: ["/api/v1/internal/tenants/{*}/restrictions:republish"]
+    {{- end }}
+    {{- if $c.tenderReporting }}
+    - from:
+        - source:
+            principals: [{{ include "tender.principal" (dict "trustDomain" $td "principal" $c.tenderReporting) | quote }}]
+      to:
+        - operation:
+            ports: ["8080"]
+            methods: ["GET"]
+            paths: ["/api/v1/internal/tenants/{*}/reporting-export"]
+    {{- end }}
+    {{- if $c.companyRecords }}
+    - from:
+        - source:
+            principals: [{{ include "tender.principal" (dict "trustDomain" $td "principal" $c.companyRecords) | quote }}]
+      to:
+        - operation:
+            ports: ["8080"]
+            methods: ["GET"]
+            paths: ["/api/v1/internal/tenants/{*}/document-versions/{*}"]
+    {{- end }}
+    {{- if $c.metricsScraper }}
+    - from:
+        - source:
+            principals: [{{ include "tender.principal" (dict "trustDomain" $td "principal" $c.metricsScraper) | quote }}]
+      to:
+        - operation:
+            ports: ["9090"]
+            methods: ["GET"]
+            paths: ["/metrics"]
+    {{- end }}
+---
+# The worker admits the metrics scraper only, so no user or internal route
+# reaches a worker pod (§17.10 rule 5).
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: tender-worker
+  labels:
+    {{- include "tender.commonLabels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "tender.workerSelector" . | nindent 6 }}
+  action: ALLOW
+  rules:
+    {{- if $c.metricsScraper }}
+    - from:
+        - source:
+            principals: [{{ include "tender.principal" (dict "trustDomain" $td "principal" $c.metricsScraper) | quote }}]
+      to:
+        - operation:
+            ports: ["9090"]
+            methods: ["GET"]
+            paths: ["/metrics"]
+    {{- end }}
+{{- end }}

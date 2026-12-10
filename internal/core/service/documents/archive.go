@@ -1,0 +1,349 @@
+package documents
+
+import (
+	"archive/zip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io"
+	"io/fs"
+	"mime"
+	"path"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+)
+
+const (
+	archiveJob   = "archive_expansion"
+	archiveBatch = 50
+)
+
+type ArchiveConfig struct {
+	MaxEntries       int64
+	MaxExpandedBytes int64
+	MaxRatio         int64
+	Lease            time.Duration
+	Policy           lifecycle.RetryPolicy
+}
+
+func (c ArchiveConfig) limits() documents.ArchiveLimits {
+	return documents.ArchiveLimits{
+		MaxEntries: int(c.MaxEntries), MaxExpandedBytes: uint64(c.MaxExpandedBytes), MaxRatio: uint64(c.MaxRatio), //nolint:gosec // positive configured values
+	}
+}
+
+// Archives is the archive expansion job (§7.2.3). It records each file of an encrypted archive as a
+// new version of the archive's Tender, which the document encryption job then encrypts.
+type Archives struct {
+	cfg      ArchiveConfig
+	tx       port.Transactor
+	store    portdoc.ArchiveStore
+	docs     *Documents
+	failures portlc.FailureRecorder
+	log      port.Logger
+	metrics  port.Metrics
+	now      func() time.Time
+}
+
+// NewArchives records through docs, which needs its key service and a Tender gate that locks without a caller.
+func NewArchives(cfg ArchiveConfig, tx port.Transactor, store portdoc.ArchiveStore, docs *Documents, failures portlc.FailureRecorder,
+	log port.Logger,
+) *Archives {
+	return &Archives{cfg: cfg, tx: tx, store: store, docs: docs, failures: failures, log: log, metrics: port.NopMetrics{}, now: time.Now}
+}
+
+func (a *Archives) WithMetrics(m port.Metrics) *Archives {
+	a.metrics = m
+	return a
+}
+
+// RunOnce expands one claimed archive.
+func (a *Archives) RunOnce(ctx context.Context) (int, error) {
+	refs, err := a.store.ClaimArchives(ctx, 1, a.cfg.Lease)
+	if err != nil {
+		return 0, err
+	}
+	for _, ref := range refs {
+		if err := a.expand(ctx, ref); err != nil {
+			a.log.Error("archive expansion failed", map[string]any{
+				"cronjob": archiveJob, "tenant_id": ref.TenantID.String(), "document_version_id": ref.VersionID.String(), "error": err.Error(),
+			})
+		}
+	}
+	return len(refs), nil
+}
+
+func (a *Archives) expand(ctx context.Context, ref portdoc.VersionRef) error {
+	var v documents.Version
+	err := a.tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
+		var err error
+		v, err = a.store.Get(ctx, ref.TenantID, ref.VersionID)
+		return err
+	})
+	if err != nil || v.TenderID == nil || v.ArchiveExpansion == nil || *v.ArchiveExpansion != "pending" || !v.Encrypted() {
+		return err
+	}
+	err = a.process(ctx, v)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	return a.fail(ctx, v, err)
+}
+
+// fail counts the failed pass, moves the next attempt out with the backoff of §7.1.20 step 14, and at the bound records a
+// terminal failure and quarantines the archive (§7.2.3 step 8).
+func (a *Archives) fail(ctx context.Context, v documents.Version, cause error) error {
+	terminal := false
+	err := a.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
+		terminal = false
+		n, err := a.store.FailArchive(ctx, v.TenantID, v.ID, a.cfg.Policy.NextAttempt(a.now(), v.ArchiveAttempts))
+		if err != nil || n != a.cfg.Policy.MaxTries {
+			return err
+		}
+		id := v.ID
+		if err := a.failures.Record(ctx, portlc.TerminalFailure{
+			TenantID: v.TenantID, TenderID: v.TenderID, Operation: archiveJob, SubjectID: &id,
+			Inputs: map[string]any{"document_version_id": v.ID}, Attempts: n, ErrorCode: codeOf(cause), At: a.now(),
+		}); err != nil {
+			return err
+		}
+		terminal = true
+		return a.store.QuarantineArchive(ctx, v.TenantID, v.ID, documents.ArchiveFailed)
+	})
+	if err != nil {
+		return err
+	}
+	if terminal {
+		a.metrics.ArchiveExpansion(documents.ArchiveFailed)
+	}
+	return cause
+}
+
+func (a *Archives) process(ctx context.Context, v documents.Version) error {
+	zr, err := a.open(ctx, v)
+	if errors.Is(err, zip.ErrFormat) || errors.Is(err, envelope.ErrTampered) {
+		return a.quarantine(ctx, v, documents.ArchiveUnreadable)
+	}
+	if err != nil {
+		return err
+	}
+	entries := make([]documents.ArchiveEntry, len(zr.File))
+	for i, f := range zr.File {
+		entries[i] = entryOf(f)
+	}
+	if reason := documents.CheckArchive(entries, a.cfg.limits()); reason != "" {
+		return a.quarantine(ctx, v, reason)
+	}
+	prof, err := a.docs.profiles.Latest(ctx, v.TenantID)
+	if err != nil {
+		return err
+	}
+	reason, err := a.record(ctx, v, zr.File, entries, prof)
+	switch {
+	case err != nil:
+		return err
+	case reason != "":
+		return a.quarantine(ctx, v, reason)
+	}
+	err = a.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
+		return a.store.FinishArchive(ctx, v.TenantID, v.ID)
+	})
+	if err == nil {
+		a.metrics.ArchiveExpansion("done")
+	}
+	return err
+}
+
+// open reads the archive's central directory through ranged reads of the encrypted object.
+func (a *Archives) open(ctx context.Context, v documents.Version) (*zip.Reader, error) {
+	key, err := a.docs.keys.UnwrapDataKey(ctx, v.TenantID, versionTable, v.KeyRowID(), *v.WrappedDataKey)
+	if err != nil {
+		return nil, err
+	}
+	ra := envelope.NewReaderAt(key, v.SizeBytes, func(off, n int64) ([]byte, error) {
+		return a.docs.objects.GetRange(ctx, v.ObjectKey, *v.ObjectVersionID, off, n)
+	})
+	return zip.NewReader(ra, v.SizeBytes)
+}
+
+func entryOf(f *zip.File) documents.ArchiveEntry {
+	return documents.ArchiveEntry{
+		Name: f.Name, Dir: f.FileInfo().IsDir(), Encrypted: f.Flags&0x1 != 0, Link: f.Mode()&fs.ModeSymlink != 0,
+		Size: f.UncompressedSize64, CompressedSize: f.CompressedSize64,
+	}
+}
+
+// record stages each file not yet recorded from this archive and records them archiveBatch at a time.
+// It returns a quarantine reason when an entry inflates past its limits; the files before it stay recorded.
+func (a *Archives) record(ctx context.Context, v documents.Version, files []*zip.File, entries []documents.ArchiveEntry,
+	prof profile.Profile,
+) (string, error) {
+	limit := documents.ExpansionLimit{Limits: a.cfg.limits()}
+	var batch []documents.Version
+	for i, f := range files {
+		if entries[i].Dir {
+			continue
+		}
+		folder, name := documents.SplitEntry(f.Name)
+		var recorded bool
+		err := a.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
+			var err error
+			recorded, err = a.store.EntryRecorded(ctx, v.TenantID, v.ID, folder, name)
+			return err
+		})
+		if err != nil {
+			return "", err
+		}
+		if recorded {
+			limit.Total += entries[i].Size
+			continue
+		}
+		draft, reason, err := a.stage(ctx, v, f, entries[i], &limit)
+		if err != nil || reason != "" {
+			return reason, errors.Join(err, a.flush(ctx, v, batch))
+		}
+		draft.Name, draft.FolderPath = &name, folder
+		draft.Role, draft.RoleConfidence = claimRole(prof, name, draft.MediaType)
+		if batch = append(batch, draft); len(batch) == archiveBatch {
+			if err := a.flush(ctx, v, batch); err != nil {
+				return "", err
+			}
+			batch = batch[:0]
+		}
+	}
+	return "", a.flush(ctx, v, batch)
+}
+
+// stage streams one entry to the staging key of a new version, hashing and counting it as it inflates.
+func (a *Archives) stage(ctx context.Context, archive documents.Version, f *zip.File, e documents.ArchiveEntry,
+	limit *documents.ExpansionLimit,
+) (documents.Version, string, error) {
+	id := a.docs.newID()
+	key := documents.StagingKey(archive.TenantID, id)
+	r, err := f.Open()
+	if err != nil {
+		return documents.Version{}, documents.ArchiveUnreadable, nil
+	}
+	defer func() { _ = r.Close() }()
+	upload, err := a.docs.objects.StartUpload(ctx, key, nil)
+	if err != nil {
+		return documents.Version{}, "", err
+	}
+	hash := sha256.New()
+	buf := make([]byte, envelope.PartSize)
+	var size uint64
+	for part := int32(1); ; part++ {
+		n, rerr := io.ReadFull(r, buf)
+		if rerr != nil && !errors.Is(rerr, io.EOF) && !errors.Is(rerr, io.ErrUnexpectedEOF) {
+			return documents.Version{}, documents.ArchiveUnreadable, nil
+		}
+		size += uint64(n) //nolint:gosec // n is not negative
+		if reason := limit.Check(e, size); reason != "" {
+			return documents.Version{}, reason, nil
+		}
+		hash.Write(buf[:n])
+		if n > 0 || part == 1 {
+			if err := a.docs.objects.UploadPart(ctx, key, upload, part, buf[:n]); err != nil {
+				return documents.Version{}, "", err
+			}
+		}
+		if n < len(buf) {
+			break
+		}
+	}
+	if _, err := a.docs.objects.CompleteUpload(ctx, key, upload); err != nil {
+		return documents.Version{}, "", err
+	}
+	limit.Total += size
+	tenderID, archiveID := *archive.TenderID, archive.ID
+	return documents.Version{
+		ID: id, TenantID: archive.TenantID, TenderID: &tenderID, ArchiveVersionID: &archiveID, DocumentID: a.docs.newID(), VersionNo: 1,
+		ObjectKey: documents.ObjectKey(archive.TenantID, tenderID, id), ContentHash: hex.EncodeToString(hash.Sum(nil)),
+		SizeBytes: int64(size), MediaType: mediaTypeOf(f.Name), RoleSource: documents.RoleClaim, //nolint:gosec // bounded by the limits
+	}, "", nil
+}
+
+// flush records staged versions in one transaction under the Tender lock (§7.2.3 steps 5 and 6).
+func (a *Archives) flush(ctx context.Context, archive documents.Version, batch []documents.Version) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	required, holders, err := a.prepare(ctx, archive)
+	if err != nil {
+		return err
+	}
+	var dups []string
+	err = rerunOnOriginal(func() error {
+		return a.tx.RunInTenantTx(ctx, archive.TenantID, func(ctx context.Context) error {
+			dups = nil
+			t, err := a.docs.tenders.Lock(ctx, archive.TenantID, *archive.TenderID)
+			if err != nil {
+				return err
+			}
+			for _, v := range batch {
+				_, dup, err := a.docs.insert(ctx, evidence.JobActor(archiveJob), "", t, v, nil, holders)
+				if err != nil {
+					return err
+				}
+				if dup {
+					dups = append(dups, documents.StagingKey(v.TenantID, v.ID))
+				}
+			}
+			if a.docs.hooks == nil {
+				return nil
+			}
+			system := identity.Identity{TenantID: archive.TenantID, System: true, RequestID: archiveJob}
+			return a.docs.hooks.CheckRequiredDocuments(ctx, system, *archive.TenderID, required)
+		})
+	})
+	for _, k := range dups {
+		_ = a.docs.objects.Delete(ctx, k, "")
+	}
+	return err
+}
+
+// prepare reads the Tender in its own short transaction, then the Domain Profile and the sealed gap descriptions of
+// the required-document check (§7.2.20 step 2), and the grant holders a restricted Tender's addendum notice names
+// (§6.2.3.1), before the flush transaction opens.
+func (a *Archives) prepare(ctx context.Context, archive documents.Version) (profile.RequiredDocumentsInput, []uuid.UUID, error) {
+	var t lifecycle.Tender
+	if err := a.tx.RunInTenantTx(ctx, archive.TenantID, func(ctx context.Context) error {
+		var err error
+		t, err = a.docs.tenders.Lock(ctx, archive.TenantID, *archive.TenderID)
+		return err
+	}); err != nil {
+		return profile.RequiredDocumentsInput{}, nil, err
+	}
+	holders := a.docs.tenders.Holders(ctx, t, uuid.Nil)
+	if a.docs.hooks == nil || t.Regime == nil {
+		return profile.RequiredDocumentsInput{}, holders, nil
+	}
+	required, err := a.docs.hooks.PrepareRequiredDocuments(ctx, archive.TenantID, t.Regime)
+	return required, holders, err
+}
+
+func (a *Archives) quarantine(ctx context.Context, v documents.Version, reason string) error {
+	a.metrics.ArchiveExpansion(reason)
+	return a.tx.RunInTenantTx(ctx, v.TenantID, func(ctx context.Context) error {
+		return a.store.QuarantineArchive(ctx, v.TenantID, v.ID, reason)
+	})
+}
+
+func mediaTypeOf(name string) string {
+	if t, _, err := mime.ParseMediaType(mime.TypeByExtension(path.Ext(name))); err == nil {
+		return t
+	}
+	return "application/octet-stream"
+}

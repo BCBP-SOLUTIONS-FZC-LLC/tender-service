@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "WorkflowTaskSlaBreachedPayload",
+  "type": "object",
+  "required": [
+    "subject_id",
+    "business_key",
+    "task_id"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "subject_id": {
+      "type": "string"
+    },
+    "business_key": {
+      "type": "string"
+    },
+    "task_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "assignee_user_ids": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "format": "uuid"
+      }
+    },
+    "recipients": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

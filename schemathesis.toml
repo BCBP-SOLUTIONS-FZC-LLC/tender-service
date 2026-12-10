@@ -1,0 +1,115 @@
+# Schemathesis over api/openapi.yaml against the blackbox stack: make schemathesis
+# (test/schemathesis/run.sh). The run script sets the identity of a fresh tenant,
+# whose transit keys it creates, and limits the run to the deployed operations.
+seed = 20261205
+workers = 1
+base-url = "${BLACKBOX_URL}"
+hooks = "test/schemathesis/hooks.py"
+# Failures recorded as findings (the spec looser than the code, or a status the
+# spec leaves out). Each entry names its reason; a new failure fails the run.
+baseline = "test/schemathesis/baseline.json"
+
+# The gateway's identity headers: a Tender Admin and Tenant Admin of the run's
+# tenant, a manager of the business-development department. The sign-in time
+# (x-auth-time) is set per call by the hooks, so it never goes stale.
+headers = { "x-tenant-id" = "${ST_TENANT}", "x-user-id" = "${ST_USER}", "x-tenant-roles" = "tender_admin,tenant_admin", "x-departments" = "${ST_DEPARTMENTS}" }
+
+[generation]
+max-examples = 25
+# No example database: every run generates from the seed alone, locally and in CI.
+database = "none"
+
+[phases.examples]
+enabled = true
+
+[phases.coverage]
+enabled = true
+
+[phases.fuzzing]
+enabled = true
+
+[phases.stateful]
+enabled = true
+max-steps = 10
+
+[checks]
+not_a_server_error.enabled = true
+status_code_conformance.enabled = true
+content_type_conformance.enabled = true
+response_schema_conformance.enabled = true
+response_headers_conformance.enabled = true
+negative_data_rejection.enabled = true
+# A body over 1 MB answers 413 PAYLOAD_TOO_LARGE before it is decoded (LLD §5.1).
+negative_data_rejection.expected-statuses = ["400", "401", "403", "404", "405", "406", "409", "413", "415", "422", "428", "429", "5xx"]
+positive_data_acceptance.enabled = true
+# The run's identity headers are set on every request, so a case that drops one
+# is sent with it again; the Hurl auth suite checks each missing identity header.
+missing_required_header.enabled = false
+unsupported_method.enabled = true
+use_after_free.enabled = true
+ensure_resource_availability.enabled = true
+# The run sends the gateway's identity on every request, so an unauthenticated
+# variant is the identity middleware's refusal, which the Hurl auth suite checks.
+ignored_auth.enabled = false
+
+# Expected statuses per operation. The default list of positive_data_acceptance
+# is 2xx, 3xx, 401, 403, 404, 409, 429 and 5xx.
+
+# A cursor is opaque: a schema-valid string the server did not issue answers
+# 400 INVALID_CURSOR (LLD §5.1).
+[[operations]]
+include-name = [
+  "GET /api/v1/addendum-reviews",
+  "GET /api/v1/decisions/waiting-on-me",
+  "GET /api/v1/deliverable-work-items",
+  "GET /api/v1/drafting-preferences",
+  "GET /api/v1/tenders",
+  "GET /api/v1/tenders/{tender_id}/access-grants",
+  "GET /api/v1/tenders/{tender_id}/clarifications",
+  "GET /api/v1/tenders/{tender_id}/compliance-items",
+  "GET /api/v1/tenders/{tender_id}/counterparty-responses",
+  "GET /api/v1/tenders/{tender_id}/decisions",
+  "GET /api/v1/tenders/{tender_id}/deliverables",
+  "GET /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/artifacts",
+  "GET /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/automation-runs",
+  "GET /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/sections",
+  "GET /api/v1/tenders/{tender_id}/documents",
+  "GET /api/v1/tenders/{tender_id}/documents/{document_id}/versions",
+  "GET /api/v1/tenders/{tender_id}/gaps",
+  "GET /api/v1/tenders/{tender_id}/key-information/versions",
+  "GET /api/v1/tenders/{tender_id}/participation-questions",
+  "GET /api/v1/tenders/{tender_id}/risk-profile/versions",
+  "GET /api/v1/tenders/{tender_id}/sections/{section_id}/comments",
+  "GET /api/v1/tenders/{tender_id}/sections/{section_id}/versions",
+  "GET /api/v1/tenders/{tender_id}/submissions",
+  "GET /api/v1/tenders/{tender_id}/workflows",
+  "GET /api/v1/terminal-failures",
+]
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "400", "401", "403", "404", "409", "429", "5xx"]
+
+# Rules of the domain that no schema states answer 422: a client reference out
+# of the client's format, an empty classification, an approval limit or company
+# position outside its bounds, a move to a role the version cannot take, a
+# return without a comment, a share that breaks a workflow binding.
+[[operations]]
+include-name = [
+  "POST /api/v1/tenders",
+  "PUT /api/v1/tenders/{tender_id}/classification",
+  "PUT /api/v1/approval-limits",
+  "PUT /api/v1/company-positions",
+  "POST /api/v1/tenders/{tender_id}/documents/{document_id}/versions/{version_id}/move",
+  "POST /api/v1/tenders/{tender_id}/sections/{section_id}/reviews",
+  "PUT /api/v1/tenders/{tender_id}/shared-departments/{department_id}",
+]
+checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "401", "403", "404", "409", "422", "429", "5xx"]
+
+# A Tender has no Key Tender Information or Risk Profile until an extraction
+# completes, so these reads answer 404 KEY_INFORMATION_NOT_FOUND or
+# RISK_PROFILE_NOT_FOUND for a Tender the stateful phase has just created.
+[[operations]]
+include-name = [
+  "GET /api/v1/tenders/{tender_id}/key-information",
+  "GET /api/v1/tenders/{tender_id}/returnables",
+  "GET /api/v1/tenders/{tender_id}/risk-profile",
+]
+checks.ensure_resource_availability.enabled = false

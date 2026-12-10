@@ -1,0 +1,54 @@
+{
+  "mappings": [
+    {
+      "name": "llm-generation: the extraction result sealing/risk.hurl announces, with the two risk fields found",
+      "priority": 1,
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/llm-generation/api/v1/artefacts/0198c0a2-0000-7000-8000-00000000ab07/versions/[0-9a-f-]{36}"
+      },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": {
+          "evidence_tier": "B",
+          "fields": {
+            "payment_days": {
+              "value": 75,
+              "provenance": [ { "chunk_id": "p1", "excerpt": "payment within 75 days" } ]
+            },
+            "warranty_months": {
+              "value": 12,
+              "provenance": [ { "chunk_id": "w1", "excerpt": "a warranty of 12 months" } ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "llm-generation: the second extraction result sealing/risk.hurl announces, with shorter payment terms, so the Risk Profile inputs change",
+      "priority": 1,
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/llm-generation/api/v1/artefacts/0198c0a2-0000-7000-8000-00000000ab09/versions/[0-9a-f-]{36}"
+      },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": {
+          "evidence_tier": "B",
+          "fields": {
+            "payment_days": {
+              "value": 30,
+              "provenance": [ { "chunk_id": "p2", "excerpt": "payment within 30 days" } ]
+            },
+            "warranty_months": {
+              "value": 12,
+              "provenance": [ { "chunk_id": "w2", "excerpt": "a warranty of 12 months" } ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

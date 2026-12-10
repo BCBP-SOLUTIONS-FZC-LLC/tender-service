@@ -1,0 +1,151 @@
+# Quarterly health review of the Tender Service's event schemas and the
+# tender-events Glue schema registry. Writes a report to the run's step summary
+# and never fails on a finding.
+#
+#   1. Lifecycle annotations: schema-gov validate over api/asyncapi.yaml and the
+#      payload schemas, with the deprecation warning window.
+#   2. Version accumulation: every registry schema whose latest Glue version
+#      is above the threshold is a compaction candidate.
+#
+# Environment secrets: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY. Environment
+# variable AWS_REGION is the switch: unset skips the job.
+name: Schema Health Quarterly Review
+
+"on":
+  schedule:
+    - cron: '0 9 1 1,4,7,10 *'   # 09:00 UTC on 1 January, April, July and October
+  workflow_dispatch:
+    inputs:
+      version_threshold:
+        description: 'Glue version count above which a schema is a compaction candidate (default 10)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  REGISTRY_NAME: tender-events
+  SCHEMA_DIR: internal/adapter/outbound/eventbus/schemas
+
+jobs:
+  health-review:
+    name: Quarterly schema health review
+    runs-on: ubuntu-latest
+    if: vars.AWS_REGION != ''
+    environment: staging
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
+
+      - name: Set up Python (schema-gov)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Install schema-gov (platform-schemagov v0.4.0)
+        env:
+          GO_PRIVATE_TOKEN: ${{ secrets.GO_PRIVATE_TOKEN }}
+        run: pip install --no-cache-dir "git+https://x-access-token:${GO_PRIVATE_TOKEN}@github.com/BCBP-SOLUTIONS-FZC-LLC/platform-schemagov.git@v0.4.0"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6.2.3
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Lifecycle lint
+        id: lifecycle
+        run: |
+          rc=0
+          if [ -d "$SCHEMA_DIR" ]; then
+            schema-gov validate \
+              --asyncapi   api/asyncapi.yaml \
+              --schema-dir "$SCHEMA_DIR" \
+              --warn-days  30 \
+              --max-window 180 \
+              2>&1 | tee "${RUNNER_TEMP}/lifecycle-output.txt" || rc=$?
+          else
+            echo "$SCHEMA_DIR does not exist yet; lifecycle lint skipped." | tee "${RUNNER_TEMP}/lifecycle-output.txt"
+          fi
+          echo "lifecycle_exit=${rc}" >> "${GITHUB_OUTPUT}"
+          if [ "${rc}" -ne 0 ]; then
+            echo "::warning title=Lifecycle violations::schema-gov validate reported violations. See the step summary."
+          fi
+
+      - name: Version accumulation scan
+        id: version_scan
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          VERSION_THRESHOLD_INPUT: ${{ inputs.version_threshold }}
+        run: |
+          threshold="${VERSION_THRESHOLD_INPUT:-10}"
+          echo "threshold=${threshold}" >> "${GITHUB_OUTPUT}"
+          echo "Registry ${REGISTRY_NAME}, threshold ${threshold}"
+          schemas=$(aws glue list-schemas \
+            --registry-id "RegistryName=${REGISTRY_NAME}" \
+            --query 'Schemas[].{name:SchemaName,arn:SchemaArn}' \
+            --output json 2>/dev/null || echo '[]')
+          count=0
+          : > "${RUNNER_TEMP}/version-candidates.txt"
+          while IFS='|' read -r name arn; do
+            [ -z "${name}" ] && continue
+            latest=$(aws glue get-schema --schema-id "SchemaArn=${arn}" \
+              --query 'LatestSchemaVersion' --output text 2>/dev/null || echo 0)
+            if [ "${latest:-0}" -gt "${threshold}" ] 2>/dev/null; then
+              echo "${name}  v${latest}" >> "${RUNNER_TEMP}/version-candidates.txt"
+              count=$((count + 1))
+              echo "::warning title=Version accumulation::${name} has reached Glue version ${latest} (threshold ${threshold}). Publish a new versioned type and retire this one (LLD §6.1)."
+            else
+              printf '  ok  %-40s v%s\n' "${name}" "${latest}"
+            fi
+          done < <(jq -r '.[] | "\(.name)|\(.arn)"' <<<"${schemas}")
+          echo "candidate_count=${count}" >> "${GITHUB_OUTPUT}"
+
+      - name: Write step summary
+        if: always()
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          LIFECYCLE_EXIT: ${{ steps.lifecycle.outputs.lifecycle_exit }}
+          CANDIDATE_COUNT: ${{ steps.version_scan.outputs.candidate_count }}
+          THRESHOLD: ${{ steps.version_scan.outputs.threshold }}
+        run: |
+          # shellcheck disable=SC2016 # Markdown backticks are literal text here
+          {
+            printf '# Schema registry health review, %s\n\n' "$(date -u +%Y-%m-%d)"
+            printf 'Registry `%s` in `%s`.\n\n' "${REGISTRY_NAME}" "${AWS_REGION}"
+            printf '## Lifecycle annotations\n\n'
+            if [ "${LIFECYCLE_EXIT:-0}" -eq 0 ]; then
+              printf 'No violation.\n\n'
+            else
+              printf '**Violations found.** Fix them before the next release.\n\n'
+            fi
+            printf '<details><summary>schema-gov validate output</summary>\n\n```\n'
+            cat "${RUNNER_TEMP}/lifecycle-output.txt" 2>/dev/null || echo "(no output)"
+            printf '\n```\n</details>\n\n'
+            printf '## Version accumulation\n\n'
+            printf 'Threshold: Glue version above `%s`.\n\n' "${THRESHOLD:-10}"
+            if [ "${CANDIDATE_COUNT:-0}" -eq 0 ]; then
+              printf 'Every schema is within the threshold.\n\n'
+            else
+              printf '%s schema(s) above the threshold:\n\n```\n' "${CANDIDATE_COUNT}"
+              cat "${RUNNER_TEMP}/version-candidates.txt"
+              printf '```\n\n'
+            fi
+            printf '## Follow-up\n\n'
+            printf '| Priority | Action | Where |\n'
+            printf '| :--- | :--- | :--- |\n'
+            if [ "${LIFECYCLE_EXIT:-0}" -ne 0 ]; then
+              printf '| High | Fix the lifecycle violations | `api/asyncapi.yaml` |\n'
+            fi
+            if [ "${CANDIDATE_COUNT:-0}" -gt 0 ]; then
+              printf '| Medium | Review the compaction candidates | `api/asyncapi.yaml` |\n'
+            fi
+            printf '| Low | Remove schemas in Glue with no produced event | `schema-prune.yml`, dry run first |\n'
+            printf '| Low | Review cold events | The usage check of `schema-registry.yml` |\n'
+          } >> "${GITHUB_STEP_SUMMARY}"

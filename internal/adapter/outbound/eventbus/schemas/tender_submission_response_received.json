@@ -1,0 +1,107 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderSubmissionResponseReceivedPayload",
+  "type": "object",
+  "required": [
+    "chain_seq",
+    "tender_id",
+    "response_id",
+    "kind",
+    "received_at",
+    "recorded_by_user_id",
+    "occurred_at"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "chain_seq": {
+      "type": "integer",
+      "format": "int64",
+      "minimum": 1
+    },
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "response_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "eoi_reply",
+        "qualification_result",
+        "client_verdict",
+        "award",
+        "validity_extension_request",
+        "revised_offer_request"
+      ]
+    },
+    "submission_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "favourable": {
+      "type": "boolean"
+    },
+    "award_kind": {
+      "type": "string",
+      "enum": [
+        "letter_of_intent",
+        "conditional_award",
+        "letter_of_award"
+      ]
+    },
+    "awarded_on": {
+      "type": "string",
+      "format": "date"
+    },
+    "contract_value": {
+      "type": "string",
+      "pattern": "^-?[0-9]{1,16}(\\.[0-9]{1,2})?$"
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
+    "supersedes_response_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "received_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "recorded_by_user_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "recipients": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user",
+              "department"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      }
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

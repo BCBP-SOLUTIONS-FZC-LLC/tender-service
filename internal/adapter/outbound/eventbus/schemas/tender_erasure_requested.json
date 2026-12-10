@@ -1,0 +1,71 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderErasureRequestedPayload",
+  "type": "object",
+  "required": [
+    "request_id",
+    "subject_kind",
+    "reference",
+    "basis",
+    "requested_by_subject_id",
+    "requested_at"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "request_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "subject_kind": {
+      "type": "string",
+      "enum": [
+        "user",
+        "contact",
+        "document_version"
+      ]
+    },
+    "subject_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "owner_kind": {
+      "type": "string"
+    },
+    "owner_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "entry_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "legal_determination_ref": {
+      "type": "string",
+      "maxLength": 100
+    },
+    "reference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "requested_by_subject_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "basis": {
+      "type": "string",
+      "enum": [
+        "data_subject_request",
+        "legal_instruction"
+      ]
+    },
+    "requested_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

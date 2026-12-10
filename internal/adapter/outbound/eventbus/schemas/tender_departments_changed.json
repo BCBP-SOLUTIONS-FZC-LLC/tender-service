@@ -1,0 +1,53 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderDepartmentsChangedPayload",
+  "type": "object",
+  "required": [
+    "chain_seq",
+    "restricted",
+    "tender_id",
+    "version",
+    "departments"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "chain_seq": {
+      "type": "integer",
+      "format": "int64",
+      "minimum": 1
+    },
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "version": {
+      "type": "integer"
+    },
+    "restricted": {
+      "type": "boolean"
+    },
+    "departments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "department_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "relation": {
+            "type": "string",
+            "enum": [
+              "working",
+              "shared"
+            ]
+          }
+        },
+        "required": [
+          "department_id",
+          "relation"
+        ]
+      }
+    }
+  }
+}

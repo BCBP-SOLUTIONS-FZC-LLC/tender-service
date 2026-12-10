@@ -1,0 +1,47 @@
+version: 2
+
+# Disabled: rename to dependabot.yml to turn Dependabot on.
+#
+# The registry entry gives Dependabot access to the private
+# github.com/BCBP-SOLUTIONS-FZC-LLC/* Go modules (platform-gincommon,
+# platform-pgcommon, platform-events). Without it Dependabot cannot resolve the
+# module graph for any gomod update and fails with
+# git_dependencies_not_reachable.
+#
+# It needs a Dependabot secret named GO_PRIVATE_TOKEN: a token with read access
+# to the organisation's private repositories, set under Settings, Secrets and
+# variables, Dependabot. Dependabot secrets are a separate store from Actions
+# secrets.
+#
+# LLD §17.1 rule 3: a platform library upgrade changes one library at a time,
+# so the platform modules are never grouped.
+registries:
+  github-bcbp:
+    type: git
+    url: https://github.com
+    username: x-access-token
+    password: ${{ secrets.GO_PRIVATE_TOKEN }}
+
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    registries:
+      - github-bcbp
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels: [dependencies, go]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    labels: [dependencies, docker]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels: [dependencies, github-actions]

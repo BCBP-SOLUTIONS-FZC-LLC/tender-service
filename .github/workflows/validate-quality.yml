@@ -1,0 +1,216 @@
+# Reusable workflow — quality gate (LLD §17.5).
+# fmt · tidy · vet · lint · platform-library guards · test-rule, go.mod and doc-heading guards · actionlint · sqlc ·
+# vuln-check · Dockerfile pins · alert rules (promtool) · metrics lint · Helm
+# (lint + template + kubeconform) · event schema validation.
+# Called by ci.yml and release.yml. Gates push and release.
+name: Validate / Quality
+
+"on":
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref to check out (leave empty to use the caller ref)'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+  PROMETHEUS_VERSION: '3.7.3'
+  # The version that generated the committed sqlcgen code; sqlc diff compares
+  # the version header too.
+  SQLC_VERSION: '1.31.1'
+
+jobs:
+  quality:
+    name: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+          token: ${{ secrets.CI_REPO_READ_TOKEN || github.token }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            go.mod
+
+      - name: Configure private module access
+        run: |
+          git config --global credential.helper store
+          echo "https://x-access-token:${{ secrets.GO_PRIVATE_TOKEN }}@github.com" > ~/.git-credentials
+          chmod 600 ~/.git-credentials
+
+      - name: Download modules
+        env:
+          GOPRIVATE: github.com/BCBP-SOLUTIONS-FZC-LLC/*
+          GONOSUMDB: github.com/BCBP-SOLUTIONS-FZC-LLC/*
+        run: go mod download
+
+      - name: Verify modules
+        run: make mod-verify
+
+      # Workflow files must use literal operators, not HTML entity encodings.
+      - name: Reject HTML-escaped operators in workflow files
+        run: |
+          if grep -REn '&(gt|lt|amp);' .github/workflows/ .github/scripts/; then
+            echo "::error::Workflow or script files contain HTML entities. Use literal operators instead."
+            exit 1
+          fi
+
+      # The tenant setting must be transaction-local (LLD §17.1.2 rule 2): a
+      # session-scoped SET would persist on a pooled backend and leak across
+      # tenants under PgBouncer.
+      - name: Reject non-LOCAL SET app.tenant_id
+        run: |
+          hits=$(grep -REn '\bSET[[:space:]]+("?app\.tenant_id"?)[[:space:]]*=' \
+                   --include='*.go' --include='*.sql' \
+                   cmd/ internal/ db/ 2>/dev/null | grep -v 'SET LOCAL' | grep -v 'set_config' || true)
+          if [ -n "$hits" ]; then
+            echo "::error::Non-LOCAL SET app.tenant_id detected. Use the database library's transaction-local settings."
+            echo "$hits"
+            exit 1
+          fi
+
+      - name: Format check
+        run: make fmt-check
+
+      - name: Tidy check
+        run: |
+          make tidy
+          if ! git diff --exit-code go.mod go.sum; then
+            echo "::error file=go.mod,title=Module drift::go.mod or go.sum is stale — run 'go mod tidy' and commit the result."
+            exit 1
+          fi
+
+      - name: Vet
+        run: make vet
+
+      # golangci-lint is a Go tool dependency (go tool golangci-lint), so its
+      # version is pinned by go.mod. Includes the forbidigo pool-construction
+      # rules and the depguard bans of LLD §17.1 rules 1 and 2.
+      - name: Lint
+        run: make lint
+
+      # Source scans behind the platform-library rules of LLD §17.1 rule 1.
+      # They complement golangci-lint's depguard and forbidigo rules with plain
+      # scans that survive a linter upgrade. .claude/hooks/guard-invariants.sh
+      # blocks the same violations at edit time.
+      - name: Database access only through platform-pgcommon
+        run: bash .github/scripts/check-database-access.sh
+
+      - name: Events only through platform-events
+        run: bash .github/scripts/check-forbidden-events-bypass.sh
+
+      - name: Events seams in one place
+        run: bash .github/scripts/check-events-platform.sh
+
+      - name: No hand-written outbox writes
+        run: bash .github/scripts/check-outbox-access.sh
+
+      - name: Metric construction and naming
+        run: bash .github/scripts/check-metric-naming.sh
+
+      # The standing test rules and repository conventions, as scans.
+      - name: Test rules (determinism and file layout)
+        run: bash .github/scripts/check-test-rules.sh
+
+      - name: No replace directive in go.mod
+        run: bash .github/scripts/check-go-mod.sh
+
+      - name: Doc headings are noun phrases
+        run: bash .github/scripts/check-doc-headings.sh
+
+      - name: Every image pinned by tag and digest
+        run: bash .github/scripts/check-image-pins.sh
+
+      - name: Lint GitHub Actions workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+      - name: Set up sqlc
+        uses: sqlc-dev/setup-sqlc@v4
+        with:
+          sqlc-version: ${{ env.SQLC_VERSION }}
+
+      # Generated query code must match db/ and sqlc.yaml.
+      - name: sqlc drift check
+        run: make sqlc-check
+
+      - name: Vulnerability check
+        run: |
+          if ! make vuln-check; then
+            echo "::error file=go.mod,title=Vulnerability found::govulncheck detected vulnerabilities — run 'make vuln-check' locally to view details."
+            exit 1
+          fi
+
+      # Floating tags can be overwritten upstream; every FROM is pinned by digest.
+      - name: Dockerfile base image digest check
+        run: |
+          if grep -E '^FROM [^ @]+:[^ @]+( AS .+)?$' Dockerfile; then
+            echo "::error file=Dockerfile,title=Unpinned base image::Dockerfile FROM lines must use digest-pinned references (see .docker-digests)."
+            exit 1
+          fi
+          echo "Dockerfile base images are digest-pinned."
+
+      - name: Install promtool
+        run: |
+          curl -fsSL "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/prometheus-${PROMETHEUS_VERSION}.linux-amd64.tar.gz" \
+            | tar -xz --strip-components=1 -C "$RUNNER_TEMP" "prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      # promtool check rules and promtool test rules (LLD §17.5 rule 5).
+      - name: Alert rules check and test
+        run: make alerts-check
+
+      # The HTTP library's metrics lint in strict mode over a real scrape
+      # (LLD §17.5 rule 2). Runs once the metrics adapter exists.
+      - name: Metrics lint
+        run: |
+          if [ -d internal/adapter/outbound/metrics ]; then
+            make metrics-lint
+          else
+            echo "::warning::internal/adapter/outbound/metrics does not exist yet; metrics lint skipped."
+          fi
+
+      - name: Cache helm + kubeconform binaries
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/go/bin
+          key: helm-check-tools-${{ runner.os }}-helm3.16.3-kubeconform0.6.7
+
+      # helm lint and kubeconform of the rendered chart for every
+      # environment's values (LLD §17.5 rule 6).
+      - name: Helm lint + template + kubeconform
+        run: make helm-check
+
+      # AsyncAPI file and event payload schemas (schema-gov validate).
+      # schema-gov is installed from source, as the IAM services do: the
+      # platform-schemagov GHCR package's Actions-access list does not include
+      # this repository, so pulling the image is refused. GO_PRIVATE_TOKEN
+      # authorizes the clone.
+      - name: Set up Python (schema-gov)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Install schema-gov (platform-schemagov v0.4.0)
+        run: pip install --no-cache-dir "git+https://x-access-token:${{ secrets.GO_PRIVATE_TOKEN }}@github.com/BCBP-SOLUTIONS-FZC-LLC/platform-schemagov.git@v0.4.0"
+
+      - name: Event schema validation
+        run: |
+          if [ -d internal/adapter/outbound/eventbus/schemas ]; then
+            schema-gov validate --asyncapi api/asyncapi.yaml --schema-dir internal/adapter/outbound/eventbus/schemas
+          else
+            echo "::warning::internal/adapter/outbound/eventbus/schemas does not exist yet; schema validation skipped."
+          fi

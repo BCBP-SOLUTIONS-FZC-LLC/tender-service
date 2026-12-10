@@ -1,0 +1,65 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderDeliverableAbandonedPayload",
+  "type": "object",
+  "required": [
+    "chain_seq",
+    "tender_id",
+    "deliverable_id",
+    "stage_id",
+    "owning_department_id",
+    "abandoned_by",
+    "section_count",
+    "artifact_voided",
+    "reason_hash",
+    "occurred_at"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "chain_seq": {
+      "type": "integer",
+      "format": "int64",
+      "minimum": 1
+    },
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "deliverable_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "stage_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "owning_department_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "abandoned_by": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "section_count": {
+      "type": "integer"
+    },
+    "artifact_voided": {
+      "type": "boolean"
+    },
+    "reason_hash": {
+      "type": "string"
+    },
+    "cause": {
+      "type": "string",
+      "enum": [
+        "by_user",
+        "stage_ended"
+      ]
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

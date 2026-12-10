@@ -1,0 +1,551 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/commercial"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+)
+
+type settingsEnv struct {
+	svc    *svccomm.Settings
+	tenant uuid.UUID
+	ctx    context.Context
+	// active is the department list Org and Membership answers; down makes the read fail.
+	active map[uuid.UUID]string
+	down   bool
+	// tenantAdmin, owner, tenderAdmin, approver, reviewer and nobody are the callers of the routes.
+	tenantAdmin, owner, tenderAdmin, approver, reviewer, nobody identity.Identity
+}
+
+func newSettingsEnv(t *testing.T) *settingsEnv {
+	t.Helper()
+	tenant := uuid.New()
+	pool := tenantPool(t, postgres.RoleApp)
+	ctrl := gomock.NewController(t)
+	store := pglc.NewStore(pool)
+	sysDepts := mocks.NewMockSystemDepartments(ctrl)
+	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).Return(access.SystemDepartments{TenderBD: commBDDept, Contracts: commContractsDept}, nil).AnyTimes()
+	tx := postgres.NewTransactor(pool)
+	writes := write.NewRunner(tx, pgidem.NewStore())
+	log := pgevidence.NewLog()
+	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, mocks.NewMockGrants(ctrl), store), store, log, postgres.NewOutbox(), writes, openCrypto{})
+	prof, err := profile.Parse([]byte(`{"version":"7","compliance":{"risk_rules":{"rule_version":"r1","factors":[
+		{"key":"liability","field_keys":["liability_cap","indirect_loss"],"weight":2},{"key":"payment","field_keys":["payment_terms"],"weight":1}]}}}`))
+	require.NoError(t, err)
+	e := &settingsEnv{tenant: tenant, ctx: asTenant(tenant), active: map[uuid.UUID]string{}}
+	dirs := mocks.NewMockDepartmentDirectory(ctrl)
+	dirs.EXPECT().Active(gomock.Any(), tenant).DoAndReturn(func(context.Context, uuid.UUID) (map[uuid.UUID]string, error) {
+		if e.down {
+			return nil, errcode.New(errcode.DepartmentsUnavailable, "")
+		}
+		return e.active, nil
+	}).AnyTimes()
+	e.svc = svccomm.NewSettings(svccomm.SettingsDeps{Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Departments: dirs,
+		Profiles: fixedProfile{prof}, Evidence: log})
+	person := func(roles []string, level identity.Level) identity.Identity {
+		id := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: roles}
+		if level != identity.LevelNone {
+			id.Departments = map[uuid.UUID]identity.Level{commContractsDept: level}
+		}
+		return id
+	}
+	e.tenantAdmin = person([]string{identity.RoleTenantAdmin}, identity.LevelNone)
+	e.owner = person([]string{identity.RoleTenantOwner}, identity.LevelNone)
+	e.tenderAdmin = person([]string{identity.RoleTenderAdmin}, identity.LevelNone)
+	e.approver = person(nil, identity.LevelApprover)
+	e.reviewer = person(nil, identity.LevelReviewer)
+	e.nobody = person(nil, identity.LevelNone)
+	return e
+}
+
+// changes lists the TenantSettingChanged payloads of the tenant chain, oldest first.
+func (e *settingsEnv) changes(t *testing.T) []map[string]any {
+	t.Helper()
+	rows, err := admin(t).Query(context.Background(), `SELECT payload::text FROM evidence_log WHERE chain_key = $1 AND entry_type = 'TenantSettingChanged' ORDER BY seq`, e.tenant)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		var raw string
+		require.NoError(t, rows.Scan(&raw))
+		var p map[string]any
+		require.NoError(t, json.Unmarshal([]byte(raw), &p))
+		out = append(out, p)
+	}
+	return out
+}
+
+func codeIs(t *testing.T, want string, err error, msg ...any) {
+	t.Helper()
+	require.Error(t, err, msg...)
+	assert.Equal(t, want, codeName(t, err), msg...)
+}
+
+func TestTenantSettingsRead(t *testing.T) {
+	e := newSettingsEnv(t)
+
+	got, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.True(t, got.TwoPersonRule, "the two-person rule is on by default (§2.18.13 step 2)")
+	assert.Equal(t, 14, got.HandoverHoldDays)
+	assert.Equal(t, 30, got.DeletedDocumentRetentionDays)
+	assert.Equal(t, 7, got.RecordRetentionYears)
+	assert.Equal(t, 90, got.WonReviewDays)
+	assert.Equal(t, []int{7, 3, 1}, got.DeadlineWarningDays)
+	assert.Empty(t, got.ApprovalLimits)
+	assert.Empty(t, got.ContractPositions)
+	assert.EqualValues(t, 1, got.RecordVersion)
+	assert.Empty(t, e.changes(t), "creating the row appends no entry (§7.6.14 step 1)")
+
+	for name, id := range map[string]identity.Identity{"a Tender Admin": e.tenderAdmin, "a Contracts member": e.reviewer, "a Tenant Owner": e.owner} {
+		again, err := e.svc.Get(e.ctx, id)
+		require.NoError(t, err, name)
+		assert.Equal(t, got.RecordVersion, again.RecordVersion, name)
+	}
+	var rows int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM tenant_settings WHERE tenant_id = $1`, e.tenant).Scan(&rows))
+	assert.Equal(t, 1, rows, "one row for the tenant")
+
+	_, err = e.svc.Get(e.ctx, e.nobody)
+	codeIs(t, "ROLE_INSUFFICIENT", err, "a member outside the three roles")
+	other := newSettingsEnv(t)
+	theirs, err := other.svc.Get(other.ctx, other.tenantAdmin)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, theirs.RecordVersion, "another tenant has a row of its own")
+}
+
+func TestTenantSettingsUpdate(t *testing.T) {
+	e := newSettingsEnv(t)
+	patch := func(body string) commercial.SettingsPatch {
+		var p commercial.SettingsPatch
+		require.NoError(t, json.Unmarshal([]byte(body), &p))
+		return p
+	}
+
+	got, err := e.svc.Update(e.ctx, e.tenantAdmin, 1, patch(`{"two_person_rule":false,"handover_hold_days":30,"deadline_warning_days":[30,14]}`))
+	require.NoError(t, err, "the first write of a tenant creates its row (§7.6.14 step 1)")
+	assert.False(t, got.TwoPersonRule)
+	assert.Equal(t, 30, got.HandoverHoldDays)
+	assert.Equal(t, []int{30, 14}, got.DeadlineWarningDays)
+	assert.Equal(t, 30, got.DeletedDocumentRetentionDays, "a setting the patch leaves out stays")
+	assert.EqualValues(t, 2, got.RecordVersion)
+	entries := e.changes(t)
+	require.Len(t, entries, 3, "one entry for each changed setting (§2.18.13 step 13)")
+	var names []string
+	for _, p := range entries {
+		names = append(names, p["setting"].(string))
+		assert.EqualValues(t, 2, p["record_version"], "the row's new version")
+	}
+	assert.Equal(t, []string{"two_person_rule", "handover_hold_days", "deadline_warning_days"}, names)
+	assert.Equal(t, evidence.HashText("false"), entries[0]["value_sha256"], "the hash of the new value")
+	assert.Equal(t, evidence.HashText("30"), entries[1]["value_sha256"])
+	assert.Equal(t, evidence.HashText("[30,14]"), entries[2]["value_sha256"])
+
+	same, err := e.svc.Update(e.ctx, e.tenantAdmin, 2, patch(`{"handover_hold_days":30,"two_person_rule":false}`))
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, same.RecordVersion, "a patch that gives every setting its stored value changes nothing")
+	assert.Len(t, e.changes(t), 3)
+	empty, err := e.svc.Update(e.ctx, e.owner, 2, patch(`{}`))
+	require.NoError(t, err, "a Tenant Owner changes settings too")
+	assert.EqualValues(t, 2, empty.RecordVersion)
+
+	_, err = e.svc.Update(e.ctx, e.tenantAdmin, 1, patch(`{"won_review_days":60}`))
+	codeIs(t, "OPTIMISTIC_LOCK_CONFLICT", err, "a stale version: the second editor retries (§7.6.14 step 3)")
+	_, err = e.svc.Update(e.ctx, e.tenantAdmin, 3, patch(`{}`))
+	codeIs(t, "OPTIMISTIC_LOCK_CONFLICT", err, "a version ahead of the row")
+	for name, body := range map[string]string{
+		"hold days of 0": `{"handover_hold_days":0}`, "retention years of 51": `{"record_retention_years":51}`,
+		"seven offsets": `{"deadline_warning_days":[1,2,3,4,5,6,7]}`, "a repeated offset": `{"deadline_warning_days":[3,3]}`,
+	} {
+		_, err = e.svc.Update(e.ctx, e.tenantAdmin, 2, patch(body))
+		codeIs(t, "SETTING_OUT_OF_RANGE", err, name)
+	}
+	for name, id := range map[string]identity.Identity{"a Tender Admin": e.tenderAdmin, "a Contracts approver": e.approver, "no role": e.nobody} {
+		_, err = e.svc.Update(e.ctx, id, 2, patch(`{"won_review_days":60}`))
+		codeIs(t, "ROLE_INSUFFICIENT", err, name+" changes no setting (§7.6.14 step 2)")
+	}
+	assert.Len(t, e.changes(t), 3, "a refusal appends nothing")
+
+	retained, err := e.svc.Update(e.ctx, e.tenantAdmin, 2, patch(`{"record_retention_years":50,"deleted_document_retention_days":3650,"won_review_days":3650}`))
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, retained.RecordVersion)
+	assert.Len(t, e.changes(t), 6)
+}
+
+func TestTenantSettingsBaseCurrency(t *testing.T) {
+	e := newSettingsEnv(t)
+	got, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.Nil(t, got.BaseCurrency, "no base currency until the Tenant Admin sets one (§3.8)")
+
+	aed, lower := "AED", "aed"
+	got, err = e.svc.Update(e.ctx, e.tenantAdmin, 1, commercial.SettingsPatch{BaseCurrency: &aed})
+	require.NoError(t, err)
+	require.NotNil(t, got.BaseCurrency)
+	assert.Equal(t, "AED", *got.BaseCurrency)
+	stored, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	require.NotNil(t, stored.BaseCurrency)
+	assert.Equal(t, "AED", *stored.BaseCurrency)
+	entries := e.changes(t)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "base_currency", entries[0]["setting"])
+	assert.Equal(t, evidence.HashText(`"AED"`), entries[0]["value_sha256"])
+
+	_, err = e.svc.Update(e.ctx, e.tenantAdmin, 2, commercial.SettingsPatch{BaseCurrency: &lower})
+	codeIs(t, "SETTING_OUT_OF_RANGE", err, "a code that is not three upper-case letters (§5.2.6.7.2)")
+}
+
+func TestTenantSettingsUpdate_TwoWritesAtTheSameVersionAnswerOneConflict(t *testing.T) {
+	e := newSettingsEnv(t)
+	_, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	days := []int{60, 61}
+	got := make([]commercial.Settings, len(days))
+	errs := make([]error, len(days))
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, d := range days {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			got[i], errs[i] = e.svc.Update(e.ctx, e.tenantAdmin, 1, commercial.SettingsPatch{WonReviewDays: &d})
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	winner, loser := 0, 1
+	if errs[0] != nil {
+		winner, loser = 1, 0
+	}
+	require.NoError(t, errs[winner], "one write wins")
+	codeIs(t, "OPTIMISTIC_LOCK_CONFLICT", errs[loser], "the other is refused (§7.6.14 step 3)")
+	assert.EqualValues(t, 2, got[winner].RecordVersion)
+	assert.Equal(t, days[winner], got[winner].WonReviewDays)
+	stored, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, stored.RecordVersion, "the version moved once")
+	assert.Equal(t, days[winner], stored.WonReviewDays, "the refused write left no trace")
+	assert.Len(t, e.changes(t), 1, "one entry, for the write that won")
+}
+
+func TestApprovalLimitsRead(t *testing.T) {
+	e := newSettingsEnv(t)
+	got, err := e.svc.Limits(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.Empty(t, got.ApprovalLimits)
+	assert.EqualValues(t, 1, got.RecordVersion)
+	_, err = e.svc.Limits(e.ctx, e.tenderAdmin)
+	require.NoError(t, err, "a Tender Admin reads the limits")
+	_, err = e.svc.Limits(e.ctx, e.owner)
+	require.NoError(t, err)
+
+	_, err = e.svc.PutLimits(e.ctx, e.tenantAdmin, 1, []commercial.ApprovalLimit{{DecisionKind: "bid", MinValue: new("5000000"), ApproverRole: new("board")}})
+	require.NoError(t, err)
+	got, err = e.svc.Limits(e.ctx, e.tenderAdmin)
+	require.NoError(t, err)
+	require.Len(t, got.ApprovalLimits, 1)
+	assert.Equal(t, "board", *got.ApprovalLimits[0].ApproverRole)
+	assert.EqualValues(t, 2, got.RecordVersion)
+
+	for name, id := range map[string]identity.Identity{"a Contracts approver": e.approver, "no role": e.nobody} {
+		_, err = e.svc.Limits(e.ctx, id)
+		codeIs(t, "ROLE_INSUFFICIENT", err, name)
+	}
+}
+
+func TestApprovalLimitsReplacement_TwoWritesAtTheSameVersionAnswerOneConflict(t *testing.T) {
+	e := newSettingsEnv(t)
+	_, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	lists := [][]commercial.ApprovalLimit{
+		{{DecisionKind: "bid", MinValue: new("100"), ApproverRole: new("cfo")}},
+		{{DecisionKind: "price", MinValue: new("200"), ApproverRole: new("board")}},
+	}
+	got := make([]commercial.Settings, len(lists))
+	errs := make([]error, len(lists))
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, l := range lists {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			got[i], errs[i] = e.svc.PutLimits(e.ctx, e.tenantAdmin, 1, l)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	winner, loser := 0, 1
+	if errs[0] != nil {
+		winner, loser = 1, 0
+	}
+	require.NoError(t, errs[winner], "one write wins")
+	codeIs(t, "OPTIMISTIC_LOCK_CONFLICT", errs[loser], "the other is refused (§7.6.14 step 3)")
+	assert.EqualValues(t, 2, got[winner].RecordVersion)
+	stored, err := e.svc.Limits(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, stored.RecordVersion, "the version moved once")
+	assert.Equal(t, lists[winner], stored.ApprovalLimits, "the refused list left no trace")
+	assert.Len(t, e.changes(t), 1, "one entry, for the write that won")
+}
+
+func TestApprovalLimitsReplacement(t *testing.T) {
+	e := newSettingsEnv(t)
+	dept := uuid.New()
+	e.active[dept] = "Finance"
+	list := []commercial.ApprovalLimit{
+		{DecisionKind: "bid", MinValue: new("5000000.50"), ApproverRole: new("board-member_1")},
+		{DecisionKind: "price", MinRiskScore: new(70.0), ApproverDepartmentID: &dept, ApproverRoleLevel: new("approver")},
+		{DecisionKind: "contract_acceptance", MinValue: new("0"), MinRiskScore: new(0.0), ApproverRole: new("cfo")},
+	}
+
+	got, err := e.svc.PutLimits(e.ctx, e.tenantAdmin, 1, list)
+	require.NoError(t, err)
+	assert.Equal(t, list, got.ApprovalLimits)
+	assert.EqualValues(t, 2, got.RecordVersion)
+	entries := e.changes(t)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "approval_limits", entries[0]["setting"])
+	assert.EqualValues(t, 2, entries[0]["record_version"])
+	var stored string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT approval_limits->1->>'approver_department_id' FROM tenant_settings WHERE tenant_id = $1`, e.tenant).Scan(&stored))
+	assert.Equal(t, dept.String(), stored, "the Sealing module reads the stored shape")
+
+	same, err := e.svc.PutLimits(e.ctx, e.tenantAdmin, 2, list)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, same.RecordVersion, "a list equal to the stored one changes nothing")
+	assert.Len(t, e.changes(t), 1, "and appends nothing (§7.6.14 step 12)")
+
+	removed, err := e.svc.PutLimits(e.ctx, e.owner, 2, list[:1])
+	require.NoError(t, err, "a limit the new list no longer holds is removed")
+	assert.Len(t, removed.ApprovalLimits, 1)
+	cleared, err := e.svc.PutLimits(e.ctx, e.tenantAdmin, 3, nil)
+	require.NoError(t, err)
+	assert.Empty(t, cleared.ApprovalLimits)
+	assert.Len(t, e.changes(t), 3)
+	var raw string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT approval_limits::text FROM tenant_settings WHERE tenant_id = $1`, e.tenant).Scan(&raw))
+	assert.Equal(t, "[]", raw, "no limits are stored as an empty list, not null")
+
+	_, err = e.svc.PutLimits(e.ctx, e.tenantAdmin, 3, list)
+	codeIs(t, "OPTIMISTIC_LOCK_CONFLICT", err, "a stale version")
+	for name, id := range map[string]identity.Identity{"a Tender Admin": e.tenderAdmin, "a Contracts approver": e.approver} {
+		_, err = e.svc.PutLimits(e.ctx, id, 4, list)
+		codeIs(t, "ROLE_INSUFFICIENT", err, name+" sets no limit")
+	}
+	unknown := uuid.New()
+	tooMany := make([]commercial.ApprovalLimit, 101)
+	for i := range tooMany {
+		tooMany[i] = list[0]
+	}
+	for name, bad := range map[string][]commercial.ApprovalLimit{
+		"an unknown kind":               {{DecisionKind: "reject", MinValue: new("1"), ApproverRole: new("cfo")}},
+		"no minimum":                    {{DecisionKind: "bid", ApproverRole: new("cfo")}},
+		"a negative value":              {{DecisionKind: "bid", MinValue: new("-1"), ApproverRole: new("cfo")}},
+		"a score over 100":              {{DecisionKind: "bid", MinRiskScore: new(101.0), ApproverRole: new("cfo")}},
+		"two approvers":                 {{DecisionKind: "bid", MinValue: new("1"), ApproverRole: new("cfo"), ApproverDepartmentID: &dept, ApproverRoleLevel: new("approver")}},
+		"a role with a capital":         {{DecisionKind: "bid", MinValue: new("1"), ApproverRole: new("CFO")}},
+		"a role of 65 characters":       {{DecisionKind: "bid", MinValue: new("1"), ApproverRole: new(strings.Repeat("r", 65))}},
+		"a department the tenant lacks": {{DecisionKind: "bid", MinValue: new("1"), ApproverDepartmentID: &unknown, ApproverRoleLevel: new("approver")}},
+		"a hundred and one limits":      tooMany,
+	} {
+		_, err = e.svc.PutLimits(e.ctx, e.tenantAdmin, 4, bad)
+		codeIs(t, "APPROVAL_LIMIT_INVALID", err, name)
+	}
+	assert.Len(t, e.changes(t), 3, "a refusal changes nothing")
+
+	e.down = true
+	_, err = e.svc.PutLimits(e.ctx, e.tenantAdmin, 4, list)
+	codeIs(t, "DEPARTMENTS_UNAVAILABLE", err, "an Org and Membership failure answers the standard 503")
+	e.down = false
+	_, err = e.svc.PutLimits(e.ctx, e.tenantAdmin, 4, list[:1])
+	require.NoError(t, err, "a list that names no department reads no directory")
+}
+
+func TestContractPositionsRead(t *testing.T) {
+	e := newSettingsEnv(t)
+	got, err := e.svc.Positions(e.ctx, e.reviewer)
+	require.NoError(t, err, "a Contracts member reads the positions")
+	assert.Empty(t, got.ContractPositions)
+	assert.EqualValues(t, 1, got.RecordVersion)
+	for name, id := range map[string]identity.Identity{"a Tender Admin": e.tenderAdmin, "a Tenant Admin": e.tenantAdmin, "an approver": e.approver} {
+		_, err = e.svc.Positions(e.ctx, id)
+		require.NoError(t, err, name)
+	}
+	_, err = e.svc.PutPositions(e.ctx, e.approver, 1, []commercial.ContractPosition{{FieldKey: "liability_cap", Direction: "at_most", AcceptedBound: 100,
+		FallbackBound: new(150.0), Unit: new("percent")}})
+	require.NoError(t, err)
+	got, err = e.svc.Positions(e.ctx, e.reviewer)
+	require.NoError(t, err)
+	require.Len(t, got.ContractPositions, 1)
+	assert.Equal(t, "liability_cap", got.ContractPositions[0].FieldKey)
+	assert.Equal(t, 150.0, *got.ContractPositions[0].FallbackBound)
+	_, err = e.svc.Positions(e.ctx, e.nobody)
+	codeIs(t, "ROLE_INSUFFICIENT", err)
+}
+
+func TestContractPositionsReplacement(t *testing.T) {
+	e := newSettingsEnv(t)
+	list := []commercial.ContractPosition{
+		{FieldKey: "liability_cap", Direction: commercial.DirectionAtMost, AcceptedBound: 100, FallbackBound: new(150.0), Unit: new("percent of the contract value")},
+		{FieldKey: "payment_terms", Direction: commercial.DirectionAtLeast, AcceptedBound: 30, FallbackBound: new(14.0), Unit: new("days")},
+		{FieldKey: "indirect_loss", Direction: commercial.DirectionAtMost, AcceptedBound: 0},
+	}
+
+	got, err := e.svc.PutPositions(e.ctx, e.approver, 1, list)
+	require.NoError(t, err, "a Contracts approver replaces the positions")
+	assert.Equal(t, list, got.ContractPositions)
+	assert.EqualValues(t, 2, got.RecordVersion)
+	entries := e.changes(t)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "contract_positions", entries[0]["setting"])
+	assert.EqualValues(t, 2, entries[0]["record_version"])
+	assert.Equal(t, "percent of the contract value", *got.ContractPositions[0].Unit, "a unit is stored as given")
+
+	same, err := e.svc.PutPositions(e.ctx, e.tenantAdmin, 2, list)
+	require.NoError(t, err, "a Tenant Admin replaces them too")
+	assert.EqualValues(t, 2, same.RecordVersion, "a list equal to the stored one changes nothing")
+	assert.Len(t, e.changes(t), 1)
+	var recomputes int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM evidence_log WHERE tenant_id = $1 AND entry_type = 'RiskProfileComputed'`, e.tenant).Scan(&recomputes))
+	assert.Zero(t, recomputes, "the reconciler picks the change up, not this route (§7.6.14 step 14)")
+
+	shorter, err := e.svc.PutPositions(e.ctx, e.owner, 2, list[:1])
+	require.NoError(t, err)
+	assert.Len(t, shorter.ContractPositions, 1, "a position the new list no longer holds is removed")
+	cleared, err := e.svc.PutPositions(e.ctx, e.approver, 3, nil)
+	require.NoError(t, err)
+	assert.Empty(t, cleared.ContractPositions)
+	assert.Len(t, e.changes(t), 3)
+
+	_, err = e.svc.PutPositions(e.ctx, e.approver, 3, list)
+	codeIs(t, "OPTIMISTIC_LOCK_CONFLICT", err, "a stale version")
+	for name, id := range map[string]identity.Identity{"a Contracts reviewer": e.reviewer, "a Tender Admin": e.tenderAdmin, "no role": e.nobody} {
+		_, err = e.svc.PutPositions(e.ctx, id, 4, list)
+		codeIs(t, "ROLE_INSUFFICIENT", err, name+" sets no position")
+	}
+	tooMany := make([]commercial.ContractPosition, 201)
+	for i := range tooMany {
+		tooMany[i] = commercial.ContractPosition{FieldKey: fmt.Sprintf("liability_cap_%d", i), Direction: "at_most", AcceptedBound: 1}
+	}
+	for name, bad := range map[string][]commercial.ContractPosition{
+		"a field no risk factor names":          {{FieldKey: "submission_deadline", Direction: "at_most", AcceptedBound: 1}},
+		"an at-most fallback that is stricter":  {{FieldKey: "liability_cap", Direction: "at_most", AcceptedBound: 100, FallbackBound: new(50.0)}},
+		"an at-least fallback that is stricter": {{FieldKey: "payment_terms", Direction: "at_least", AcceptedBound: 14, FallbackBound: new(30.0)}},
+		"an unknown direction":                  {{FieldKey: "liability_cap", Direction: "around", AcceptedBound: 1}},
+		"a unit over 30 characters":             {{FieldKey: "liability_cap", Direction: "at_most", AcceptedBound: 1, Unit: new(strings.Repeat("u", 31))}},
+		"a field named twice":                   {{FieldKey: "liability_cap", Direction: "at_most", AcceptedBound: 1}, {FieldKey: "liability_cap", Direction: "at_least", AcceptedBound: 1}},
+		"two hundred and one positions":         tooMany,
+	} {
+		_, err = e.svc.PutPositions(e.ctx, e.approver, 4, bad)
+		codeIs(t, "CONTRACT_POSITION_INVALID", err, name)
+	}
+	assert.Len(t, e.changes(t), 3, "a refusal changes nothing")
+}
+
+func TestContractPositionsReplacement_FirstWriteCreatesTheRow(t *testing.T) {
+	e := newSettingsEnv(t)
+	rows := func() int {
+		var n int
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM tenant_settings WHERE tenant_id = $1`, e.tenant).Scan(&n))
+		return n
+	}
+	require.Zero(t, rows(), "the tenant has no settings row before its first call")
+	list := []commercial.ContractPosition{{FieldKey: "liability_cap", Direction: commercial.DirectionAtMost, AcceptedBound: 100}}
+
+	got, err := e.svc.PutPositions(e.ctx, e.tenantAdmin, 1, list)
+	require.NoError(t, err, "the default row's version is the one the first write names (§7.6.14 step 1)")
+	assert.Equal(t, list, got.ContractPositions)
+	assert.EqualValues(t, 2, got.RecordVersion)
+	assert.Equal(t, 1, rows(), "the write created the tenant's row")
+}
+
+func TestContractPositionsReplacement_TwoWritesAtTheSameVersionAnswerOneConflict(t *testing.T) {
+	e := newSettingsEnv(t)
+	_, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	lists := [][]commercial.ContractPosition{
+		{{FieldKey: "liability_cap", Direction: commercial.DirectionAtMost, AcceptedBound: 100}},
+		{{FieldKey: "payment_terms", Direction: commercial.DirectionAtLeast, AcceptedBound: 30}},
+	}
+	got := make([]commercial.Settings, len(lists))
+	errs := make([]error, len(lists))
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, l := range lists {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			got[i], errs[i] = e.svc.PutPositions(e.ctx, e.tenantAdmin, 1, l)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	winner, loser := 0, 1
+	if errs[0] != nil {
+		winner, loser = 1, 0
+	}
+	require.NoError(t, errs[winner], "one write wins")
+	codeIs(t, "OPTIMISTIC_LOCK_CONFLICT", errs[loser], "the other is refused (§7.6.14 step 3)")
+	assert.EqualValues(t, 2, got[winner].RecordVersion)
+	stored, err := e.svc.Positions(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, stored.RecordVersion, "the version moved once")
+	assert.Equal(t, lists[winner], stored.ContractPositions, "the refused list left no trace")
+	assert.Len(t, e.changes(t), 1, "one entry, for the write that won")
+}
+
+func TestContractPositionsReplacement_LeavesAnotherTenantsRowAlone(t *testing.T) {
+	a, b := newSettingsEnv(t), newSettingsEnv(t)
+	theirs := []commercial.ContractPosition{{FieldKey: "payment_terms", Direction: commercial.DirectionAtLeast, AcceptedBound: 30}}
+	_, err := b.svc.Get(b.ctx, b.tenantAdmin)
+	require.NoError(t, err)
+	_, err = b.svc.PutPositions(b.ctx, b.tenantAdmin, 1, theirs)
+	require.NoError(t, err)
+
+	got, err := a.svc.PutPositions(a.ctx, a.tenantAdmin, 1, []commercial.ContractPosition{{FieldKey: "liability_cap", Direction: commercial.DirectionAtMost, AcceptedBound: 100}})
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, got.RecordVersion)
+
+	after, err := b.svc.Positions(b.ctx, b.tenantAdmin)
+	require.NoError(t, err)
+	assert.Equal(t, theirs, after.ContractPositions, "tenant B's positions are as tenant B left them")
+	assert.EqualValues(t, 2, after.RecordVersion, "tenant B's version moved only for tenant B's own write")
+	assert.Len(t, b.changes(t), 1, "tenant A's write appended nothing to tenant B's chain")
+	assert.Len(t, a.changes(t), 1)
+}

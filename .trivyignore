@@ -1,0 +1,3 @@
+# Trivy findings accepted for this image. Each entry needs a comment stating
+# the finding, why it is not exploitable here, what blocks the fix upstream,
+# and an exp:YYYY-MM-DD date that forces a re-check. Empty: nothing accepted.

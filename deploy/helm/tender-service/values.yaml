@@ -1,0 +1,690 @@
+# Tender Service chart values. The chart interface is LLD §17.9; the
+# per-environment fill-in list is the deployment notes, "Environment values".
+# Overlay one of values-dev.yaml, values-staging.yaml or values-prod.yaml:
+#   helm upgrade --install tender-service deploy/helm/tender-service \
+#     -n tender-app -f values.yaml -f values-<env>.yaml --set image.digest=sha256:...
+
+# The signed image, pinned by digest (§17.1 rule 2). Set by the pipeline.
+image:
+  repository: ghcr.io/bcbp-solutions-fzc-llc/tender-service
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# API Deployment tender-service (§17.3). min == max disables the autoscaler.
+api:
+  replicas:
+    min: 2
+    max: 6
+  hpa:
+    cpu: 70
+    memory: 80
+
+# Worker Deployment tender-worker: loops, consumers, outbox relay and the
+# database-state gauges (§15.4, §17.6). Scaling on queue depth and loop backlog
+# goes through the platform's external-metrics adapter (open item B7); the
+# metric names below are what that adapter must expose.
+worker:
+  replicas:
+    min: 2
+    max: 4
+  scale:
+    queueDepth: 100
+    backlog: 1
+    queueDepthMetric: tender_service_inbound_queue_depth
+    backlogMetric: tender_management_tender_service_loop_backlog
+  pdb:
+    minAvailable: 1
+
+# API disruption budget. 0 renders none (development and staging).
+pdb:
+  minAvailable: 1
+
+topologySpread:
+  zone: true
+
+# Resource classes of §17.3.
+resources:
+  api:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { cpu: "1", memory: 1Gi }
+  worker:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { cpu: "1", memory: 1Gi }
+  cronjobOrdinary:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { cpu: 500m, memory: 256Mi }
+  # archive_expansion, subject_access, departure, retention_purge
+  cronjobMedium:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { cpu: "1", memory: 1Gi }
+  # packaging (PDF and PDF/A conversion, §12.11 rule 11)
+  cronjobLarge:
+    requests: { cpu: 500m, memory: 1Gi }
+    limits: { cpu: "2", memory: 2Gi }
+  migrate:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { cpu: 500m, memory: 256Mi }
+
+# Scheduled workloads of §15.2, all running `reconciler --job <name>`. Schedules
+# are UTC. intervalSeconds is pushed as job_interval_seconds and sets
+# startingDeadlineSeconds; staleAfterSeconds is pushed as
+# job_stale_after_seconds (§15.5); batchLimit is RECONCILER_BATCH_LIMIT
+# (0 leaves it unset: the job has no row batch). enabled false leaves the
+# CronJob out of the release (later phases).
+cronjobs:
+  approval_reconciler:
+    enabled: true
+    schedule: "* * * * *"
+    suspend: false
+    activeDeadlineSeconds: 50
+    staleAfterSeconds: 600
+    intervalSeconds: 60
+    batchLimit: 100
+  decision_step:
+    enabled: true
+    schedule: "* * * * *"
+    suspend: false
+    activeDeadlineSeconds: 50
+    staleAfterSeconds: 600
+    intervalSeconds: 60
+    batchLimit: 100
+  archive_expansion:
+    enabled: true
+    schedule: "* * * * *"
+    suspend: false
+    activeDeadlineSeconds: 3600
+    staleAfterSeconds: 7200
+    intervalSeconds: 60
+    batchLimit: 1
+  deadline:
+    enabled: true
+    schedule: "*/5 * * * *"
+    suspend: false
+    activeDeadlineSeconds: 240
+    staleAfterSeconds: 900
+    intervalSeconds: 300
+    batchLimit: 100
+  deadline_daily:
+    enabled: true
+    schedule: "15 2 * * *"
+    suspend: false
+    activeDeadlineSeconds: 3600
+    staleAfterSeconds: 93600
+    intervalSeconds: 86400
+    batchLimit: 500
+  risk_reconciler:
+    enabled: true
+    schedule: "*/5 * * * *"
+    suspend: false
+    activeDeadlineSeconds: 240
+    staleAfterSeconds: 1800
+    intervalSeconds: 300
+    batchLimit: 200
+  authoring_runs:
+    enabled: true
+    schedule: "*/5 * * * *"
+    suspend: false
+    activeDeadlineSeconds: 240
+    staleAfterSeconds: 1800
+    intervalSeconds: 300
+    batchLimit: 100
+  authoring_projection:
+    enabled: true
+    schedule: "10 * * * *"
+    suspend: false
+    activeDeadlineSeconds: 3000
+    staleAfterSeconds: 10800
+    intervalSeconds: 3600
+    batchLimit: 0
+  authoring_projection_full:
+    enabled: true
+    schedule: "10 3 * * 0"
+    suspend: false
+    activeDeadlineSeconds: 21600
+    staleAfterSeconds: 691200
+    intervalSeconds: 604800
+    batchLimit: 0
+  authoring_alignment:
+    enabled: true
+    schedule: "30 1 * * *"
+    suspend: false
+    activeDeadlineSeconds: 3600
+    staleAfterSeconds: 93600
+    intervalSeconds: 86400
+    batchLimit: 200
+  projection_rebuild:
+    enabled: true
+    schedule: "0 4 * * 0"
+    suspend: false
+    activeDeadlineSeconds: 21600
+    staleAfterSeconds: 691200
+    intervalSeconds: 604800
+    batchLimit: 0
+  durability_reconciler:
+    enabled: true
+    schedule: "20 * * * *"
+    suspend: false
+    activeDeadlineSeconds: 3000
+    staleAfterSeconds: 10800
+    intervalSeconds: 3600
+    batchLimit: 2000
+  chain_verification:
+    enabled: true
+    schedule: "30 3 * * *"
+    suspend: false
+    activeDeadlineSeconds: 10800
+    staleAfterSeconds: 93600
+    intervalSeconds: 86400
+    batchLimit: 10000
+  chain_verification_full:
+    enabled: true
+    schedule: "0 22 * * 6"
+    suspend: false
+    activeDeadlineSeconds: 43200
+    staleAfterSeconds: 691200
+    intervalSeconds: 604800
+    batchLimit: 10000
+  tenant_checkpoint:
+    enabled: true
+    schedule: "0 5 * * *"
+    suspend: false
+    activeDeadlineSeconds: 3600
+    staleAfterSeconds: 93600
+    intervalSeconds: 86400
+    batchLimit: 0
+  document_purge:
+    enabled: true
+    schedule: "40 * * * *"
+    suspend: false
+    activeDeadlineSeconds: 3000
+    staleAfterSeconds: 10800
+    intervalSeconds: 3600
+    batchLimit: 200
+  retention_purge:
+    enabled: true
+    schedule: "30 0 * * *"
+    suspend: false
+    activeDeadlineSeconds: 14400
+    staleAfterSeconds: 93600
+    intervalSeconds: 86400
+    batchLimit: 50
+  pruning:
+    enabled: true
+    schedule: "0 1 * * *"
+    suspend: false
+    activeDeadlineSeconds: 3600
+    staleAfterSeconds: 93600
+    intervalSeconds: 86400
+    batchLimit: 10000
+  partition_maintenance:
+    enabled: true
+    schedule: "5 0 * * *"
+    suspend: false
+    activeDeadlineSeconds: 600
+    staleAfterSeconds: 93600
+    intervalSeconds: 86400
+    batchLimit: 0
+  # One-off Job started by the restore runbook (§20.6), not a CronJob. Render
+  # it with --set cronjobs.restore_reconciliation.enabled=true.
+  restore_reconciliation:
+    enabled: false
+    schedule: ""
+    suspend: true
+    activeDeadlineSeconds: 86400
+    staleAfterSeconds: 0
+    intervalSeconds: 0
+    batchLimit: 0
+  # Phase 2: present, disabled.
+  company_copy_resync:
+    enabled: false
+    schedule: "* * * * *"
+    suspend: false
+    activeDeadlineSeconds: 3000
+    staleAfterSeconds: 7200
+    intervalSeconds: 60
+    batchLimit: 5
+  erasure:
+    enabled: false
+    schedule: "* * * * *"
+    suspend: false
+    activeDeadlineSeconds: 3000
+    staleAfterSeconds: 7200
+    intervalSeconds: 60
+    batchLimit: 10
+  subject_access:
+    enabled: false
+    schedule: "* * * * *"
+    suspend: false
+    activeDeadlineSeconds: 3000
+    staleAfterSeconds: 7200
+    intervalSeconds: 60
+    batchLimit: 1
+  departure:
+    enabled: false
+    schedule: "*/5 * * * *"
+    suspend: false
+    activeDeadlineSeconds: 21600
+    staleAfterSeconds: 28800
+    intervalSeconds: 300
+    batchLimit: 0
+  destruction_reconciler:
+    enabled: false
+    schedule: "0 6 * * *"
+    suspend: false
+    activeDeadlineSeconds: 1800
+    staleAfterSeconds: 93600
+    intervalSeconds: 86400
+    batchLimit: 0
+  packaging:
+    enabled: false
+    schedule: "* * * * *"
+    suspend: false
+    activeDeadlineSeconds: 1800
+    staleAfterSeconds: 7200
+    intervalSeconds: 60
+    batchLimit: 1
+
+# Variables of §17.7. An empty value is not rendered, so the binary's default
+# applies, or its required-variable check stops it naming the variable.
+# The *_FILE variables come from secrets.* and the CALLER_* variables from
+# mesh.callers.*; RECONCILER_BATCH_LIMIT comes from cronjobs.<name>.batchLimit.
+env:
+  # Process and telemetry
+  SERVICE_NAME: tender-service
+  OBSERVABILITY_DOMAIN: tender_management
+  APP_ENV: ""
+  HTTP_PORT: "8080"
+  METRICS_PORT: "9090"
+  LOG_LEVEL: info
+  OTEL_EXPORTER_OTLP_ENDPOINT: ""
+  PROMETHEUS_PUSHGATEWAY_URL: ""
+  OTEL_TRACES_SAMPLER_ARG: "0.1"
+  REQUEST_DEADLINE: 30s
+  SEALING_REQUEST_DEADLINE: 10s
+  SHUTDOWN_GRACE: 25s
+  RESTORE_HOLD: "false"
+  # Database (pool sizes: DB_MAX_CONNS defaults to 20 on the API and 10 on jobs
+  # in the binary, so it is not set here)
+  PG_BOUNCER_MODE: "true"
+  LOOP_DB_MAX_CONNS: "6"
+  SYSTEM_DB_MAX_CONNS: "4"
+  INBOX_DB_MAX_CONNS: "8"
+  PG_STATEMENT_TIMEOUT: 5s
+  RECONCILER_STATEMENT_TIMEOUT: 300s
+  RECONCILER_SHARD_COUNT: "24"
+  PG_LOCK_TIMEOUT: 2s
+  TX_RETRY_ATTEMPTS: "5"
+  TX_RETRY_MIN: 10ms
+  TX_RETRY_MAX: 200ms
+  # Cache and events
+  VALKEY_ADDR: ""
+  CACHE_TIMEOUT: 50ms
+  TENDER_EVENTS_TOPIC_ARN: ""
+  SCHEMA_REGISTRY_NAME: tender-events
+  QUEUE_URL_WF_WORKFLOW: ""
+  QUEUE_URL_MEMBERSHIP: ""
+  QUEUE_URL_LLM_DOCUMENT: ""
+  QUEUE_URL_LLM_GENERATION: ""
+  QUEUE_URL_ENTITLEMENTS: ""
+  QUEUE_URL_SERVICEACCOUNT: ""
+  QUEUE_URL_DOMAINPROFILE: ""
+  QUEUE_URL_COMPANYRECORDS: ""        # phase 2
+  INBOX_MAX_RECEIVE_COUNT: "3"
+  INBOX_VISIBILITY_TIMEOUT: 60s
+  INBOX_RETENTION: 192h
+  OUTBOX_POLL_INTERVAL: 500ms
+  OUTBOX_PRUNE_AFTER: 168h
+  OUTBOX_MAX_ATTEMPTS: "5"
+  # Peers: <PEER>_BASE_URL is required; <PEER>_TIMEOUT and the per-class
+  # <PEER>_<CLASS>_TIMEOUT default to §16.1.2 in the binary.
+  WORKFLOW_EXECUTION_BASE_URL: ""
+  WORKFLOW_EXECUTION_READ_TIMEOUT: 2s
+  WORKFLOW_EXECUTION_WRITE_TIMEOUT: 2s
+  WORKFLOW_EXECUTION_DASHBOARD_READ_TIMEOUT: 300ms
+  WORKFLOW_DEFINITION_BASE_URL: ""
+  WORKFLOW_DEFINITION_TIMEOUT: 2s
+  TENDER_ACL_BASE_URL: ""
+  TENDER_ACL_CHECK_TIMEOUT: 250ms
+  TENDER_ACL_LIST_TIMEOUT: 1s
+  TENDER_ACL_WRITE_TIMEOUT: 1s
+  CATALOG_BASE_URL: ""
+  CATALOG_TIMEOUT: 1s
+  ORG_MEMBERSHIP_BASE_URL: ""
+  ORG_MEMBERSHIP_TIMEOUT: 1s
+  USER_PROFILE_BASE_URL: ""
+  USER_PROFILE_TIMEOUT: 1s
+  TOKEN_SERVICE_BASE_URL: ""
+  TOKEN_SERVICE_TIMEOUT: 1s
+  ENTITLEMENTS_BASE_URL: ""
+  ENTITLEMENTS_TIMEOUT: 3s
+  LLM_GENERATION_BASE_URL: ""
+  LLM_GENERATION_START_TIMEOUT: 5s
+  LLM_GENERATION_READ_TIMEOUT: 2s
+  LLM_GENERATION_STREAM_FIRST_FRAME_TIMEOUT: 5s
+  LLM_GENERATION_STREAM_FRAME_GAP_TIMEOUT: 60s
+  INGESTION_BASE_URL: ""
+  INGESTION_TIMEOUT: 5s
+  DOMAIN_PROFILE_BASE_URL: ""
+  DOMAIN_PROFILE_READ_TIMEOUT: 500ms
+  DOMAIN_PROFILE_DELETE_TIMEOUT: 10s
+  AUDIT_LOG_BASE_URL: ""
+  AUDIT_LOG_TIMEOUT: 5s
+  COMPANY_RECORDS_BASE_URL: ""        # phase 2
+  COMPANY_RECORDS_WRITE_TIMEOUT: 1s
+  COMPANY_RECORDS_READ_TIMEOUT: 5s
+  COMPANY_RECORDS_DELETE_TIMEOUT: 10s
+  TENDER_REPORTING_BASE_URL: ""       # phase 2
+  TENDER_REPORTING_TIMEOUT: 10s
+  # Storage, keys and timestamps
+  AWS_REGION: ""
+  DOCUMENT_BUCKET: ""
+  ARTIFACT_BUCKET: ""
+  # Replica buckets and region the retention purge deletes from as well: all three, or none
+  REPLICA_REGION: ""
+  REPLICA_DOCUMENT_BUCKET: ""
+  REPLICA_ARTIFACT_BUCKET: ""
+  INTAKE_STAGING_BUCKET: ""
+  OBJECT_STORE_SIGNATURE_HOST: ""
+  PRESIGN_PUT_TTL: 15m
+  PRESIGN_GET_TTL: 5m
+  EXPORT_PRESIGN_GET_TTL: 15m
+  OPENBAO_ADDR: ""
+  OPENBAO_AUTH_ROLE: tender-service
+  TRANSIT_MOUNT: ""
+  TRANSIT_ERASURE_KEY_TEMPLATE: ""
+  TRANSIT_SEALING_KEY_TEMPLATE: ""
+  SEALING_CHAIN_PATH_TEMPLATE: ""
+  TSA_URL: ""
+  # Domain rules and bounds
+  FRESH_AUTH_MAX_AGE_SECONDS: "900"
+  DOCUMENT_MAX_BYTES: "1073741824"
+  ARCHIVE_MAX_BYTES: "2147483648"
+  ARCHIVE_MAX_ENTRIES: "1000"
+  ARCHIVE_MAX_EXPANDED_BYTES: "4294967296"
+  ARCHIVE_MAX_RATIO: "100"
+  ARTIFACT_LOCK_YEARS: "10"
+  SUBJECT_ACCESS_EXPORT_DAYS: "30"
+  ENGINE_RETRY_BASE: 15s
+  ENGINE_RETRY_CAP: 15m
+  ENGINE_RETRY_JITTER: "0.2"
+  ENGINE_RETRY_MAX_ATTEMPTS: "24"
+  DECISION_STEP_GRACE: 30s
+  DECISION_STEP_WINDOW: 24h
+  AUTOMATION_START_WINDOW: 10m
+  AUTOMATION_QUIET_BOUND: 30m
+  VENDOR_ISSUE_FLAG_HOURS: "72"
+  EXTRACTION_COALESCE_WINDOW: 5m
+  EXTRACTION_RETRY_BASE: 30s
+  LOOP_INTERVAL: 15s
+  LOOP_PASS_BUDGET: 30s
+  ENCRYPTION_LEASE: 5m
+  EXTRACTION_LEASE: 2m
+  OBJECT_PART_TIMEOUT: 30s
+  STAGE_RETRY_LEASE: 2m
+  WORK_LIST_HORIZON: 36h
+  STAGE_RETRY_BATCH: "50"
+  ENCRYPTION_BATCH: "20"
+  EXTRACTION_BATCH: "20"
+  PACKAGE_MAX_FILES: "2000"
+  PACKAGE_MAX_BYTES: "4294967296"
+  PACKAGE_CONVERSION_MAX_BYTES: "524288000"
+  PACKAGE_CONVERSION_TIMEOUT: 120s
+  # Rate limits (§14.5)
+  RATE_LIMIT_GENERATION_PER_USER: "10"
+  RATE_LIMIT_GENERATION_PER_TENANT: "120"
+  RATE_LIMIT_EXTRACTION_PER_USER: "6"
+  RATE_LIMIT_EXTRACTION_PER_TENANT: "60"
+  RATE_LIMIT_UPLOAD_URL_PER_USER: "60"
+  RATE_LIMIT_UPLOAD_URL_PER_TENANT: "600"
+  RATE_LIMIT_RENDER_PER_USER: "10"
+  RATE_LIMIT_RENDER_PER_TENANT: "60"
+  RATE_LIMIT_EXPORT_DOWNLOAD_PER_EXPORT: "10"
+
+# Secrets (§12.13, §17.8). Each credential is a Kubernetes Secret synced from
+# the platform secret store path storePath, mounted as a file under
+# mountPath/<credential>/<key>; envVar names that path. Each workload mounts
+# only its own: API database; worker loopDatabase, systemDatabase,
+# relayDatabase; each CronJob its item role's credential; the migration Job
+# migrationDatabase. valkeyPassword and tsaTrustBundle go to API, worker and jobs.
+secrets:
+  mountPath: /var/run/secrets/tender
+  database:
+    envVar: DATABASE_URL_FILE
+    secretName: tender-db-app
+    key: url
+    storePath: ""
+  loopDatabase:
+    envVar: LOOP_DATABASE_URL_FILE
+    secretName: tender-db-loop
+    key: url
+    storePath: ""
+  systemDatabase:
+    envVar: SYSTEM_DATABASE_URL_FILE
+    secretName: tender-db-system
+    key: url
+    storePath: ""
+  relayDatabase:
+    envVar: OUTBOX_RELAY_DATABASE_URL_FILE
+    secretName: tender-db-relay
+    key: url
+    storePath: ""
+  purgeDatabase:
+    envVar: PURGE_DATABASE_URL_FILE
+    secretName: tender-db-purge
+    key: url
+    storePath: ""
+  migrationDatabase:
+    envVar: MIGRATION_DATABASE_URL_FILE
+    secretName: tender-db-migration
+    key: url
+    storePath: ""
+  valkeyPassword:
+    envVar: VALKEY_PASSWORD_FILE
+    secretName: tender-valkey
+    key: password
+    storePath: ""
+  tsaTrustBundle:
+    envVar: TSA_TRUST_BUNDLE_FILE
+    secretName: tender-tsa-trust-bundle
+    key: bundle.pem
+    storePath: ""
+
+# ServiceAccounts and their AWS role ARNs (§17.8 rule 3). An empty roleArn
+# renders no IRSA annotation.
+serviceAccounts:
+  api:
+    name: tender-service
+    roleArn: ""
+  worker:
+    name: tender-worker
+    roleArn: ""
+  departure:
+    name: tender-departure
+    roleArn: ""
+
+# Mesh (§17.10). enabled false (development without Istio) skips the
+# AuthorizationPolicies, VirtualServices and DestinationRules.
+mesh:
+  enabled: true
+  trustDomain: cluster.local
+  # Principals "<namespace>/<service account>" admitted on the API (§17.10
+  # table); also rendered as the CALLER_* variables. Empty skips the rule.
+  callers:
+    gateway: ""
+    delegation: ""
+    notificationRouter: ""
+    notificationDispatcher: ""
+    mailIntake: ""            # phase 3
+    operator: ""
+    metricsScraper: ""
+    companyRecords: ""        # phase 2: tender-app/company-records
+    tenderReporting: ""       # phase 2: tender-app/tender-reporting
+  # Peers of §17.11: host and port for the VirtualService and DestinationRule,
+  # namespace and podLabel (its app.kubernetes.io/name) for the NetworkPolicy
+  # egress, and the workloads that call it: "api", "worker", a job name, or
+  # "cronjobs" for every job. The defaults are the platform's namespaces and
+  # names; an environment that differs replaces the whole list. Company Records
+  # (company-records) and Tender Reporting (tender-reporting) join in phase 2.
+  peers:
+    - name: workflow-execution
+      host: workflow-execution.workflow-app.svc.cluster.local
+      port: 8080
+      namespace: workflow-app
+      podLabel: workflow-execution
+      workloads: [api, worker, decision_step, approval_reconciler, authoring_alignment, authoring_runs, restore_reconciliation]
+    - name: workflow-definition
+      host: workflow-definition.workflow-app.svc.cluster.local
+      port: 8080
+      namespace: workflow-app
+      podLabel: workflow-definition
+      workloads: [api]
+    - name: tender-acl
+      host: iam-tender-acl.iam.svc.cluster.local
+      port: 8080
+      namespace: iam
+      podLabel: iam-tender-acl
+      workloads: [api, worker, subject_access, approval_reconciler, archive_expansion]
+    - name: catalog
+      host: iam-catalog-admin.iam.svc.cluster.local
+      port: 8080
+      namespace: iam
+      podLabel: iam-catalog-admin
+      workloads: [api]
+    - name: org-membership
+      host: iam-org-membership.iam.svc.cluster.local
+      port: 8080
+      namespace: iam
+      podLabel: iam-org-membership
+      workloads: [api, worker, departure]
+    - name: audit-log
+      host: iam-audit-log.iam.svc.cluster.local
+      port: 8080
+      namespace: iam
+      podLabel: iam-audit-log
+      workloads: [restore_reconciliation]
+    - name: user-profile
+      host: iam-user-profile.iam.svc.cluster.local
+      port: 8080
+      namespace: iam
+      podLabel: iam-user-profile
+      workloads: [api]
+    - name: token-service
+      host: iam-token-service.iam.svc.cluster.local
+      port: 8080
+      namespace: iam
+      podLabel: iam-token-service
+      workloads: [api, worker]
+    - name: entitlements
+      host: commercial-entitlements.commercial.svc.cluster.local
+      port: 8080
+      namespace: commercial
+      podLabel: commercial-entitlements
+      workloads: [api, worker]
+    - name: llm-generation
+      host: llm-retrieval-generation.tender-app.svc.cluster.local
+      port: 8080
+      namespace: tender-app
+      podLabel: llm-retrieval-generation
+      workloads: [api, worker, authoring_runs, restore_reconciliation]
+    - name: ingestion
+      host: llm-ingestion.tender-app.svc.cluster.local
+      port: 8080
+      namespace: tender-app
+      podLabel: llm-ingestion
+      workloads: [api]
+    - name: domain-profile
+      host: domain-profile.tender-app.svc.cluster.local
+      port: 8080
+      namespace: tender-app
+      podLabel: domain-profile
+      workloads: [api, worker, risk_reconciler, archive_expansion, departure]
+    - name: openbao
+      host: openbao.openbao.svc.cluster.local
+      port: 8200
+      namespace: openbao
+      podLabel: openbao
+      workloads: [api, worker, cronjobs]
+  # Outlier detection of §16.1.4 rule 2.
+  outlier:
+    consecutive5xxErrors: 5
+    interval: 10s
+    baseEjectionTime: 30s
+    maxEjectionPercent: 100
+  # Connection pool of §16.1.4 rule 3.
+  connectionPool:
+    maxConcurrentRequests: 200
+    maxPendingRequests: 100
+
+# NetworkPolicy (§17.11). A NetworkPolicy cannot name a host: AWS services go
+# through VPC endpoints whose CIDRs are listed here, and the timestamp service
+# through the mesh egress gateway.
+network:
+  egressCidrs:
+    database: []
+    cache: []
+    awsEndpoints: []
+  # Pod labels of each admitted caller, beside its namespace from mesh.callers.
+  callerPodLabels:
+    gateway: {}
+    delegation: {}
+    notificationRouter: {}
+    notificationDispatcher: {}
+    mailIntake: {}
+    operator: {}
+    metricsScraper: {}
+    companyRecords:
+      app.kubernetes.io/name: company-records
+    tenderReporting:
+      app.kubernetes.io/name: tender-reporting
+  dns:
+    namespace: kube-system
+    podLabels:
+      k8s-app: kube-dns
+  istiod:
+    namespace: istio-system
+    podLabels:
+      app: istiod
+  egressGateway:
+    namespace: istio-system
+    podLabels:
+      istio: egressgateway
+  traceCollector:
+    namespace: observability
+    podLabels:
+      app.kubernetes.io/name: opentelemetry-collector
+  pushgateway:
+    namespace: monitoring
+    podLabels:
+      app.kubernetes.io/name: prometheus-pushgateway
+    port: 9091
+
+# Ships tender_alerts.yaml (§13.3) as a PrometheusRule.
+prometheusRule:
+  enabled: true
+  additionalLabels: {}
+
+# Scrapes the metrics ports of the API and worker Deployments.
+serviceMonitor:
+  enabled: true
+  interval: 30s
+  scrapeTimeout: 10s
+  additionalLabels: {}
+
+# Pushgateway scrape (§15.5 rule 7): honor_labels and only series whose
+# service label is tender-service.
+pushgatewayScrape:
+  enabled: true
+  interval: 30s
+  serviceLabels:
+    app.kubernetes.io/name: prometheus-pushgateway
+  port: http
+
+# Migration hook Job (§17.4 rule 2).
+migrations:
+  backoffLimit: 0
+  activeDeadlineSeconds: 900
+
+nodeSelector: {}
+tolerations: []

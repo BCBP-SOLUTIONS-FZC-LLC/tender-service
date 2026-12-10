@@ -1,0 +1,209 @@
+package main
+
+import (
+	"context"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/engine"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/extraction"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
+
+	httpadapter "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
+	authoringhttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/authoring"
+	commercialhttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/commercial"
+	documentshttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/documents"
+	lifecyclehttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/lifecycle"
+	sealinghttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/catalog"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/generation"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/ingestion"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/orgmembership"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
+	pgcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/commercial"
+	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/tenderacl"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/token"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/workflow"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
+	domlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
+	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
+	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/ratelimit"
+	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+)
+
+func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache port.Cache, m port.Metrics, logger port.Logger) (httpadapter.Routes, error) {
+	acl := cfg.Peers["TENDER_ACL"]
+	cat := cfg.Peers["CATALOG"]
+	org := cfg.Peers["ORG_MEMBERSHIP"]
+	withM := peer.WithMetrics(m)
+	grants := tenderacl.New(peer.New("tender-acl", acl.BaseURL, nil, withM), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE"))
+	depts := catalog.NewDepartments(peer.New("catalog", cat.BaseURL, nil, withM), cache, cat.Timeout("")).WithMetrics(m)
+
+	crypto := storage.Transit(cfg, m)
+	def := cfg.Peers["WORKFLOW_DEFINITION"]
+	definition := workflow.NewDefinition(peer.New("workflow-definition", def.BaseURL, nil, withM), def.Timeout(""))
+
+	tx := postgres.NewTransactor(pool)
+	log := pgevidence.NewLog().WithMetrics(m)
+	store := pglc.NewStore(pool)
+	keys := pgidem.NewStore()
+	writes := write.NewRunner(tx, keys).WithMetrics(m)
+	client := engine.Client(cfg, m)
+	access := svclc.NewAccess(depts, grants, store).WithSteps(client)
+	trigger := svclc.NewExtractionTrigger(store, extraction.Entitlements(cfg, cache, m), cfg.Rules.ExtractionCoalesceWindow)
+	tenders := svclc.NewTenders(access, store, log, postgres.NewOutbox(), writes, crypto)
+	stages := svcauth.NewStages(pgauth.NewStore(pool), svclc.NewGate(tenders), log, postgres.NewOutbox())
+	retry := engine.StageRetry(cfg, pool, m, logger).WithDeliverables(stages)
+	tenders.WithEngine(retry).WithExtractions(trigger).WithMetrics(m).WithDeliverables(stages).WithGrantList(grants)
+	grantSvc := svclc.NewGrants(svclc.GrantDeps{
+		Store: store, ACL: grants, Engine: client, Writes: writes, Tx: tx, Evidence: log,
+		Outbox: postgres.NewOutbox(), Cache: cache, Crypto: crypto, Log: logger,
+		Lease: cfg.Process.RequestDeadline,
+	})
+	departments := orgmembership.NewDepartments(peer.New("org-membership", org.BaseURL, nil, withM), cache, org.Timeout("")).WithMetrics(m)
+	sharing := svclc.NewSharing(access, tx, store, departments, log, postgres.NewOutbox(), cache)
+	profiles := extraction.Profiles(cfg, cache, m)
+	lifecycle := lifecyclehttp.Services{
+		Tenders: tenders,
+		Assignment: svclc.NewAssignment(tenders, store, definition, profiles, extraction.Entitlements(cfg, cache, m), stages, retry,
+			cfg.Process.RequestDeadline),
+		Bindings:    svclc.NewBindings(tx, store, definition, log),
+		Failures:    svclc.NewFailures(access, store, writes, log, crypto).WithExtractions(trigger),
+		Sharing:     sharing,
+		Grants:      grantSvc,
+		Restriction: svclc.NewRestriction(tenders, grantSvc, sharing, access, keys),
+		Internal:    svclc.NewInternal(tx, store, postgres.NewOutbox(), grants),
+		Dashboard:   svclc.NewDashboard(access, store, client, cache).WithMetrics(m),
+		Callers: lifecyclehttp.Callers{
+			Delegation: cfg.Callers.Delegation, Operator: cfg.Callers.Operator,
+			NotificationRouter: cfg.Callers.NotificationRouter, NotificationDispatcher: cfg.Callers.NotificationDispatcher,
+		},
+	}
+	objects, err := storage.Objects(ctx, cfg)
+	if err != nil {
+		return httpadapter.Routes{}, err
+	}
+	ing := cfg.Peers["INGESTION"]
+	docStore := pgdoc.NewStore(pool)
+	docs := documentshttp.Services{
+		Documents: svcdoc.New(
+			svcdoc.Config{DocumentMaxBytes: cfg.Rules.DocumentMaxBytes, ArchiveMaxBytes: cfg.Rules.ArchiveMaxBytes},
+			svclc.NewGate(tenders), docStore, objects, profiles, log, postgres.NewOutbox(), writes,
+		).WithKeys(crypto).WithLogger(logger),
+		Versions: svcdoc.NewVersions(svclc.NewGate(tenders), docStore, docStore, objects, log, postgres.NewOutbox(), writes, crypto, cfg.Process.RequestDeadline).
+			WithExtractions(trigger).WithKeys(crypto).WithLogger(logger).WithMetrics(m),
+		Roles: svcdoc.NewRoles(tx, svclc.NewGate(tenders), docStore, profiles,
+			ingestion.New(peer.New("ingestion", ing.BaseURL, nil, withM), ing.Timeout("")), log, postgres.NewOutbox(), writes,
+			cfg.Process.RequestDeadline).WithMetrics(m),
+		Extractions: extraction.Service(cfg, pool, cache, svclc.NewGate(tenders), m, logger),
+		Keys:        svcdoc.NewKeys(tx, svclc.NewGate(tenders), svclc.NewDates(store, postgres.NewOutbox()), docStore, profiles, crypto, log),
+		Log:         logger,
+	}
+	authStore := pgauth.NewStore(pool)
+	gen, tok := cfg.Peers["LLM_GENERATION"], cfg.Peers["TOKEN_SERVICE"]
+	counter, _ := cache.(port.Counter)
+	artifacts := svcseal.NewArtifacts(pgseal.NewStore(pool), objects, crypto, log)
+	stages.WithArtifacts(artifacts)
+	authoring := authoringhttp.Services{
+		Reads: svcauth.NewReads(svcauth.ReadsDeps{
+			Store: authStore, Tenders: svclc.NewGate(tenders), Engine: client, Grants: grants, Profiles: profiles,
+			Objects: objects, Crypto: crypto, Artifacts: artifacts,
+		}),
+		Authoring: svcauth.New(svcauth.Deps{
+			Tx: tx, Store: authStore, Reads: authStore, Tenders: svclc.NewGate(tenders), Engine: client, Grants: grants,
+			Profiles: profiles, Objects: objects, Crypto: crypto, Cache: cache, Evidence: log, Outbox: postgres.NewOutbox(),
+			Writes: writes, Lease: cfg.Process.RequestDeadline, FileMaxBytes: cfg.Rules.DocumentMaxBytes,
+			Steps: client, Catalog: definition, Failures: svclc.NewRecorder(store, log, "authoring"), Artifacts: artifacts,
+			Keys: docs.Keys, Terms: docs.Keys, Metrics: m, Log: logger,
+			Generation:   generation.New(peer.New("llm-generation", gen.BaseURL, nil, withM), gen.Timeout("START"), gen.Timeout("READ")),
+			Principals:   token.New(peer.New("token-service", tok.BaseURL, nil, withM), cache, tok.Timeout("")).WithMetrics(m),
+			Entitlements: extraction.Entitlements(cfg, cache, m), Limiter: ratelimit.New(counter).WithMetrics(m),
+			GenerationLimit: ratelimit.Limit{PerUser: cfg.Limits.Generation.PerUser, PerTenant: cfg.Limits.Generation.PerTenant},
+			RenderLimit:     ratelimit.Limit{PerUser: cfg.Limits.Render.PerUser, PerTenant: cfg.Limits.Render.PerTenant},
+		}),
+	}
+	stageTriggers := svclc.NewStageTriggers(tx, store, profiles, postgres.NewOutbox(), logger)
+	docs.Roles.WithStageTriggers(stageTriggers)
+	docs.Documents.WithAuthoring(authoring.Authoring).WithStageTriggers(stageTriggers).
+		WithLimiter(ratelimit.New(counter).WithMetrics(m), ratelimit.Limit{PerUser: cfg.Limits.UploadURL.PerUser, PerTenant: cfg.Limits.UploadURL.PerTenant})
+	docs.Extractions.WithLimiter(ratelimit.New(counter).WithMetrics(m), ratelimit.Limit{PerUser: cfg.Limits.Extraction.PerUser, PerTenant: cfg.Limits.Extraction.PerTenant})
+	docs.Roles.WithAuthoring(authoring.Authoring)
+	docs.Versions.WithAuthoring(authoring.Authoring)
+	docs.Addenda = svcdoc.NewAddenda(svclc.NewGate(tenders), docStore, docStore, docStore, lifecycle.Assignment,
+		svclc.NewDates(store, postgres.NewOutbox()), log, writes)
+	tenders.WithClassification(profiles, docs.Addenda, authoring.Authoring)
+	lifecycle.Steps = svclc.NewSteps(tenders, client, client, authoring.Authoring, profiles, cache, cfg.Process.RequestDeadline).
+		WithDecisionSteps(pgseal.NewStore(pool))
+	stamps, err := storage.Timestamps(cfg, m)
+	if err != nil {
+		return httpadapter.Routes{}, err
+	}
+	decisions := svcseal.NewDecisions(svcseal.DecisionDeps{
+		Tx: tx, Store: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: authoring.Authoring, Engine: client,
+		Steps: client, Failures: svclc.NewRecorder(store, log, "sealing"), Cited: docStore, Refs: pgseal.NewStore(pool),
+		Entitlements: extraction.Entitlements(cfg, cache, m), Grants: grants, Profiles: profiles, Sealer: svcseal.NewSealer(crypto, stamps),
+		Crypto:   crypto,
+		Evidence: log, Outbox: postgres.NewOutbox(), Writes: writes, Lease: cfg.Process.SealingRequestDeadline,
+	}).WithStageTriggers(stageTriggers)
+	sealed, err := storage.Sealed(ctx, cfg)
+	if err != nil {
+		return httpadapter.Routes{}, err
+	}
+	pdfSealer, err := storage.PDFSealer(cfg, crypto)
+	if err != nil {
+		return httpadapter.Routes{}, err
+	}
+	sealStore := pgseal.NewStore(pool)
+	artifactSvc := svcseal.NewArtifactService(svcseal.ArtifactDeps{
+		Tx: tx, Store: sealStore, Decisions: sealStore, Tenders: svclc.NewGate(tenders), Handoff: authoring.Authoring, Roles: authoring.Authoring,
+		Artifacts: artifacts, Returnables: docs.Keys, Cited: docStore, Engine: client, Steps: client, Objects: objects, Sealed: sealed,
+		Crypto: crypto, Keys: crypto, Signatures: storage.Signatures(cfg, m), PDF: pdfSealer, Evidence: log, Outbox: postgres.NewOutbox(),
+		Writes: writes, Idempotency: keys, Limiter: ratelimit.New(counter).WithMetrics(m),
+		RenderLimit: ratelimit.Limit{PerUser: cfg.Limits.Render.PerUser, PerTenant: cfg.Limits.Render.PerTenant},
+		LockYears:   int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline, Metrics: m, Log: logger,
+	})
+	tenders.WithDecisions(decisions)
+	lifecycle.Failures.WithDecisionSteps(decisions).
+		WithReplay(domlc.OpDocumentEncryption, svcdoc.NewEncryptionReplay(docStore)).
+		WithReplay(domlc.OpArchiveExpansion, svcdoc.NewArchiveReplay(docStore))
+	lifecycle.Reject = decisions.Reject
+	responses := svcseal.NewResponses(svcseal.ResponseDeps{
+		Tx: tx, Store: pgseal.NewStore(pool), Refs: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), Moves: tenders, Reader: client,
+		Engine: client, Profiles: profiles, Failures: svclc.NewRecorder(store, log, "counterparty_response"), Crypto: crypto, Evidence: log,
+		Outbox: postgres.NewOutbox(), Writes: writes, Log: logger, Metrics: m,
+	})
+	risk := svcseal.NewRisk(svcseal.RiskDeps{
+		Tx: tx, Store: pgseal.NewStore(pool), Keys: docs.Keys, Tenders: svclc.NewGate(tenders), Profiles: profiles, Scorer: svcseal.BoundsScorer{},
+		Evidence: log, Outbox: postgres.NewOutbox(), Writes: writes,
+	})
+	submissions := svcseal.NewSubmissions(svcseal.SubmissionDeps{
+		Tx: tx, Store: sealStore, Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: authoring.Authoring, Authoring: authoring.Authoring,
+		Keys: docs.Keys, Cited: docStore, Addenda: docStore, Sealer: svcseal.NewSealer(crypto, stamps), KeyService: crypto, Sealed: sealed, Evidence: log,
+		Outbox: postgres.NewOutbox(), Writes: writes, LockYears: int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline,
+		Metrics: m, Log: logger,
+	})
+	docs.Keys.WithRisk(risk, logger)
+	compliance := svccomm.NewCompliance(svccomm.ComplianceDeps{
+		Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Crypto: crypto, Evidence: log, Writes: writes, Log: logger,
+		Risk: risk,
+	})
+	settings := svccomm.NewSettings(svccomm.SettingsDeps{
+		Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Departments: departments, Profiles: profiles, Evidence: log,
+	})
+	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs), authoringhttp.Routes(authoring),
+		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions, Artifacts: artifactSvc, Responses: responses, Risk: risk,
+			Submissions: submissions}),
+		commercialhttp.Routes(commercialhttp.Services{Compliance: compliance, Settings: settings})), nil
+}

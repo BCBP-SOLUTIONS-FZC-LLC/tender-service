@@ -1,0 +1,580 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"errors"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	"io"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+)
+
+// fixedKeys issues one data key and unwraps only its own token.
+type fixedKeys struct{ key []byte }
+
+func (k fixedKeys) DataKey(context.Context, uuid.UUID, string, uuid.UUID) ([]byte, string, int, error) {
+	return k.key, "vault:v3:wrapped", 3, nil
+}
+
+func (k fixedKeys) UnwrapDataKey(_ context.Context, _ uuid.UUID, _ string, _ uuid.UUID, wrapped string) ([]byte, error) {
+	if wrapped != "vault:v3:wrapped" {
+		return nil, assert.AnError
+	}
+	return k.key, nil
+}
+
+func (k fixedKeys) WrapDataKey(context.Context, uuid.UUID, string, uuid.UUID, []byte) (string, int, error) {
+	return "vault:v3:wrapped", 3, nil
+}
+
+func TestDocumentEncryptionJob(t *testing.T) {
+	svc, tenders, objects := documentsService(t)
+	keys := fixedKeys{key: []byte("0123456789abcdef0123456789abcdef")}
+	svc.WithKeys(keys)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+
+	good, tampered := []byte("bill of quantities"), []byte("drawings")
+	slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload("boq.pdf", good), upload("dwg.pdf", tampered)}, false)
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), good)
+	objects.put(documents.StagingKey(id.TenantID, slots[1].UploadID), tampered)
+	got, _, err := svc.Record(ctx, id, &write.Key{Value: "r", Fingerprint: "r"}, d.ID, []documents.Recording{
+		{UploadID: slots[0].UploadID, Upload: upload("boq.pdf", good)}, {UploadID: slots[1].UploadID, Upload: upload("dwg.pdf", tampered)},
+	})
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[1].UploadID), []byte("drawings, swapped after recording"))
+
+	pool := tenantPool(t, postgres.RoleLoop)
+	lcStore := pglc.NewStore(pool)
+	logger := mocks.NewMockLogger(gomock.NewController(t))
+	logger.EXPECT().Error(gomock.Any(), gomock.Any()).AnyTimes()
+	job := svcdoc.NewEncryption(svcdoc.EncryptionConfig{Batch: 500, Lease: time.Minute,
+		Policy: lifecycle.RetryPolicy{Base: time.Second, Cap: time.Minute, MaxTries: 24}},
+		postgres.NewTransactor(pool), pgdoc.NewStore(pool), svclc.NewLockGate(lcStore), objects, keys,
+		postgres.NewOutbox(), svclc.NewRecorder(lcStore, pgevidence.NewLog(), "document_encryption"), logger)
+	_, err = job.RunOnce(context.Background())
+	require.NoError(t, err)
+
+	v, body, err := svc.Content(ctx, id, d.ID, got[0].DocumentID, got[0].ID)
+	require.NoError(t, err)
+	assert.True(t, v.Encrypted())
+	require.NotNil(t, v.DataKeyVersion)
+	assert.Equal(t, 3, *v.DataKeyVersion)
+	plain, err := io.ReadAll(body)
+	require.NoError(t, err)
+	assert.Equal(t, good, plain, "the download decrypts the final object")
+	stored := objects.objects[v.ObjectKey]
+	assert.NotEqual(t, good, stored[:min(len(stored), len(good))], "the final object is encrypted")
+	_, err = objects.Head(ctx, documents.StagingKey(id.TenantID, v.ID))
+	assert.Error(t, err, "the staging object is deleted after the commit")
+
+	var state, reason string
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT ingest_state::text, quarantine_reason FROM document_version WHERE id = $1`, got[1].ID).Scan(&state, &reason))
+	assert.Equal(t, []string{"quarantined", "staging_hash_mismatch"}, []string{state, reason})
+
+	events := map[string]int{}
+	rows, err := admin(t).Query(context.Background(), `SELECT event_type FROM outbox_events WHERE ordering_key = $1`, d.ID.String())
+	require.NoError(t, err)
+	for rows.Next() {
+		var s string
+		require.NoError(t, rows.Scan(&s))
+		events[s]++
+	}
+	assert.Equal(t, 1, events["TenderDocumentVersionReceived"], "announced once encrypted, for ingestion")
+	assert.Equal(t, 1, events["TenderDocumentQuarantined"])
+}
+
+func TestEncryptionJobEncryptsTheFileRecordedAgainAfterAHashMismatch(t *testing.T) {
+	svc, tenders, objects := documentsService(t)
+	keys := fixedKeys{key: []byte("0123456789abcdef0123456789abcdef")}
+	svc.WithKeys(keys)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	pool := tenantPool(t, postgres.RoleLoop)
+	lcStore := pglc.NewStore(pool)
+	run := func(v documents.Version) {
+		t.Helper()
+		job := svcdoc.NewEncryption(svcdoc.EncryptionConfig{Batch: 500, Lease: time.Minute,
+			Policy: lifecycle.RetryPolicy{Base: time.Second, Cap: time.Minute, MaxTries: 24}},
+			postgres.NewTransactor(pool),
+			ownedClaims{EncryptionStore: pgdoc.NewStore(pool), refs: []portdoc.VersionRef{{TenantID: id.TenantID, VersionID: v.ID}}},
+			svclc.NewLockGate(lcStore), objects, keys, postgres.NewOutbox(),
+			svclc.NewRecorder(lcStore, pgevidence.NewLog(), "document_encryption"), nopLog{})
+		_, err := job.RunOnce(context.Background())
+		require.NoError(t, err)
+	}
+	record := func(key string, swappedAfter []byte) documents.Version {
+		t.Helper()
+		body := []byte("bill of quantities")
+		slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload("boq.pdf", body)}, false)
+		require.NoError(t, err)
+		objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+		got, _, err := svc.Record(ctx, id, &write.Key{Value: key, Fingerprint: key}, d.ID, []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("boq.pdf", body)}})
+		require.NoError(t, err)
+		if swappedAfter != nil {
+			objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), swappedAfter)
+		}
+		return got[0]
+	}
+
+	bad := record("r1", []byte("swapped after recording"))
+	run(bad)
+	assert.Equal(t, "quarantined", ingestOf(t, bad.ID).State)
+
+	again := record("r2", nil)
+	assert.Nil(t, again.DuplicateOfID, "a quarantined hash mismatch is no live original")
+	run(again)
+	v, body, err := svc.Content(ctx, id, d.ID, again.DocumentID, again.ID)
+	require.NoError(t, err)
+	assert.True(t, v.Encrypted())
+	plain, err := io.ReadAll(body)
+	require.NoError(t, err)
+	assert.Equal(t, []byte("bill of quantities"), plain, "the file recorded again downloads its own bytes")
+}
+
+// emptyEntryBucket refuses to complete an upload that has no part, as S3 does.
+type emptyEntryBucket struct {
+	*memObjects
+	mu    sync.Mutex
+	parts map[string]int
+}
+
+func (b *emptyEntryBucket) UploadPart(ctx context.Context, key, uploadID string, part int32, body []byte) error {
+	b.mu.Lock()
+	b.parts[uploadID]++
+	b.mu.Unlock()
+	return b.memObjects.UploadPart(ctx, key, uploadID, part, body)
+}
+
+func (b *emptyEntryBucket) CompleteUpload(ctx context.Context, key, uploadID string) (string, error) {
+	b.mu.Lock()
+	n := b.parts[uploadID]
+	b.mu.Unlock()
+	if n == 0 {
+		return "", errors.New("MalformedXML: the upload has no parts")
+	}
+	return b.memObjects.CompleteUpload(ctx, key, uploadID)
+}
+
+func TestEncryptionJobSealsAnEmptyFileAsOneEmptyPart(t *testing.T) {
+	svc, tenders, objects := documentsService(t)
+	keys := fixedKeys{key: []byte("0123456789abcdef0123456789abcdef")}
+	svc.WithKeys(keys)
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload("empty.txt", nil)}, false)
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), nil)
+	got, _, err := svc.Record(ctx, id, &write.Key{Value: "r", Fingerprint: "r"}, d.ID, []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("empty.txt", nil)}})
+	require.NoError(t, err)
+
+	pool := tenantPool(t, postgres.RoleLoop)
+	lcStore := pglc.NewStore(pool)
+	job := svcdoc.NewEncryption(svcdoc.EncryptionConfig{Batch: 500, Lease: time.Minute,
+		Policy: lifecycle.RetryPolicy{Base: time.Second, Cap: time.Minute, MaxTries: 24}},
+		postgres.NewTransactor(pool),
+		ownedClaims{EncryptionStore: pgdoc.NewStore(pool), refs: []portdoc.VersionRef{{TenantID: id.TenantID, VersionID: got[0].ID}}},
+		svclc.NewLockGate(lcStore), &emptyEntryBucket{memObjects: objects, parts: map[string]int{}}, keys, postgres.NewOutbox(),
+		svclc.NewRecorder(lcStore, pgevidence.NewLog(), "document_encryption"), nopLog{})
+	_, err = job.RunOnce(context.Background())
+	require.NoError(t, err)
+
+	v, body, err := svc.Content(ctx, id, d.ID, got[0].DocumentID, got[0].ID)
+	require.NoError(t, err)
+	assert.True(t, v.Encrypted(), "an empty file is encrypted like any other")
+	plain, err := io.ReadAll(body)
+	require.NoError(t, err)
+	assert.Empty(t, plain)
+}
+
+// ownedClaims hands the job the versions of one test instead of claiming the due versions of every tenant, so that
+// a pass touches no other test's rows.
+type ownedClaims struct {
+	portdoc.EncryptionStore
+	refs []portdoc.VersionRef
+}
+
+func (o ownedClaims) ClaimEncryptions(context.Context, int, time.Duration) ([]portdoc.VersionRef, error) {
+	return o.refs, nil
+}
+
+// recordLog keeps the error lines a job logs.
+type recordLog struct {
+	nopLog
+	mu     sync.Mutex
+	errors []string
+}
+
+func (l *recordLog) Error(msg string, _ map[string]any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.errors = append(l.errors, msg)
+}
+
+func (l *recordLog) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.errors)
+}
+
+type encryptionFixture struct {
+	job     *svcdoc.Encryption
+	log     *recordLog
+	svc     *svcdoc.Documents
+	objects *memObjects
+	id      identity.Identity
+	tender  uuid.UUID
+	version documents.Version
+	body    []byte
+}
+
+// newEncryptionFixture records one version and builds the encryption job on dependencies that fail at the armed call.
+func newEncryptionFixture(t *testing.T, f *armedFaults, maxTries int, jobKeys port.KeyService) encryptionFixture {
+	t.Helper()
+	return newEncryptionFixtureWith(t, f, maxTries, jobKeys, nil)
+}
+
+// newEncryptionFixtureWith lets a test put its own bucket between the job and the in-memory one.
+func newEncryptionFixtureWith(t *testing.T, f *armedFaults, maxTries int, jobKeys port.KeyService, bucket func(port.ObjectStore) port.ObjectStore) encryptionFixture {
+	t.Helper()
+	svc, tenders, objects := documentsService(t)
+	keys := fixedKeys{key: []byte("0123456789abcdef0123456789abcdef")}
+	id := identity.Identity{TenantID: uuid.New(), UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
+	ctx := asTenant(id.TenantID)
+	d, _, err := tenders.Create(ctx, id, &write.Key{Value: "c", Fingerprint: "c"}, lifecycle.NewTender{Title: "Bridge works"})
+	require.NoError(t, err)
+	body := []byte("bill of quantities")
+	slots, err := svc.UploadURLs(ctx, id, d.ID, []documents.Upload{upload("boq.pdf", body)}, false)
+	require.NoError(t, err)
+	objects.put(documents.StagingKey(id.TenantID, slots[0].UploadID), body)
+	got, _, err := svc.Record(ctx, id, &write.Key{Value: "r", Fingerprint: "r"}, d.ID, []documents.Recording{{UploadID: slots[0].UploadID, Upload: upload("boq.pdf", body)}})
+	require.NoError(t, err)
+	svc.WithKeys(keys)
+
+	if jobKeys == nil {
+		jobKeys = keys
+	}
+	pool := tenantPool(t, postgres.RoleLoop)
+	lcStore := pglc.NewStore(pool)
+	c := f.ctrl
+	log := &recordLog{}
+	var jobObjects port.ObjectStore = objects
+	if bucket != nil {
+		jobObjects = bucket(objects)
+	}
+	job := svcdoc.NewEncryption(svcdoc.EncryptionConfig{Batch: 500, Lease: time.Minute,
+		Policy: lifecycle.RetryPolicy{Base: time.Second, Cap: time.Minute, MaxTries: maxTries}},
+		postgres.NewTransactor(pool),
+		faulty[portdoc.EncryptionStore](f, "Store", documentsmocks.NewMockEncryptionStore(c),
+			portdoc.EncryptionStore(ownedClaims{EncryptionStore: pgdoc.NewStore(pool), refs: []portdoc.VersionRef{{TenantID: id.TenantID, VersionID: got[0].ID}}})),
+		faulty[portlc.TenderAccess](f, "Tenders", lifecyclemocks.NewMockTenderAccess(c), svclc.NewLockGate(lcStore)),
+		faulty[port.ObjectStore](f, "Objects", mocks.NewMockObjectStore(c), jobObjects),
+		faulty[port.KeyService](f, "Keys", mocks.NewMockKeyService(c), jobKeys),
+		faulty[port.Outbox](f, "Outbox", mocks.NewMockOutbox(c), postgres.NewOutbox()),
+		faulty[portlc.FailureRecorder](f, "Failures", lifecyclemocks.NewMockFailureRecorder(c), svclc.NewRecorder(lcStore, pgevidence.NewLog(), "document_encryption")),
+		log)
+	return encryptionFixture{job: job, log: log, svc: svc, objects: objects, id: id, tender: d.ID, version: got[0], body: body}
+}
+
+func (x encryptionFixture) announced(t *testing.T) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT count(*) FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderDocumentVersionReceived'`, x.tender.String()).Scan(&n))
+	return n
+}
+
+func (x encryptionFixture) encrypted(t *testing.T) bool {
+	t.Helper()
+	var yes bool
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT wrapped_data_key IS NOT NULL FROM document_version WHERE id = $1`, x.version.ID).Scan(&yes))
+	return yes
+}
+
+func TestEncryptionJobRecoversFromAnyDependencyFailure(t *testing.T) {
+	f := newArmedFaults(t)
+	f.spare("Objects.Delete")
+	var failed []string
+	eachCall(t, 60, func(t *testing.T, call int) bool {
+		x := newEncryptionFixture(t, f, 1000, nil)
+		f.arm(call)
+		_, err := x.job.RunOnce(context.Background())
+		name, fired := f.result()
+		f.arm(0)
+		if !fired {
+			require.NoError(t, err)
+			assert.Zero(t, x.log.count(), "a pass no failure reached logs nothing")
+			assert.True(t, x.encrypted(t))
+			return false
+		}
+		failed = append(failed, name)
+		if name == "Store.ClaimEncryptions" {
+			assert.ErrorIs(t, err, f.err, "a failed claim ends the pass")
+			return true
+		}
+		require.NoError(t, err, "a version that fails does not fail the pass (%s)", name)
+		assert.Equal(t, 1, x.log.count(), "the failure of %s is logged once", name)
+		assert.False(t, x.encrypted(t), "a failed %s leaves the version unencrypted", name)
+		assert.Zero(t, x.announced(t), "and unannounced")
+
+		_, err = x.job.RunOnce(context.Background())
+		require.NoError(t, err)
+		assert.True(t, x.encrypted(t), "the next pass finishes the version after a failed %s", name)
+		assert.Equal(t, 1, x.announced(t), "and announces it once")
+		_, body, err := x.svc.Content(asTenant(x.id.TenantID), x.id, x.tender, x.version.DocumentID, x.version.ID)
+		require.NoError(t, err)
+		plain, err := io.ReadAll(body)
+		require.NoError(t, err)
+		assert.Equal(t, x.body, plain)
+		return true
+	})
+	for _, call := range []string{"Store.ClaimEncryptions", "Store.Get", "Keys.DataKey", "Objects.StartUpload", "Store.StartEncryption", "Objects.Get",
+		"Objects.UploadPart", "Store.AdvanceEncryption", "Objects.CompleteUpload", "Tenders.Lock", "Store.CompleteEncryption", "Outbox.Enqueue"} {
+		assert.Contains(t, failed, call)
+	}
+}
+
+// brokenKeys cannot issue a data key.
+type brokenKeys struct{ fixedKeys }
+
+func (brokenKeys) DataKey(context.Context, uuid.UUID, string, uuid.UUID) ([]byte, string, int, error) {
+	return nil, "", 0, errcode.New(errcode.EncryptionUnavailable, "")
+}
+
+func TestEncryptionJobRecordsTheTerminalFailureAtTheBound(t *testing.T) {
+	f := newArmedFaults(t)
+	x := newEncryptionFixture(t, f, 1, brokenKeys{})
+	_, err := x.job.RunOnce(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 1, x.log.count())
+	var failures int
+	var code string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*), coalesce(max(error_code), '') FROM terminal_failure
+		WHERE tenant_id = $1 AND operation = 'document_encryption'`, x.id.TenantID).Scan(&failures, &code))
+	assert.Equal(t, 1, failures, "the first failure of a one-try policy is terminal (§7.2.19 step 9)")
+	assert.Equal(t, "ENCRYPTION_UNAVAILABLE", code, "the record names the error code of the cause")
+	assert.False(t, x.encrypted(t))
+}
+
+func TestEncryptionJobLogsAFailureItCannotBackOff(t *testing.T) {
+	f := newArmedFaults(t)
+	x := newEncryptionFixture(t, f, 24, brokenKeys{})
+	// The claim, the read of the version and the data key come first; the back-off is the next dependency call.
+	f.arm(4)
+	_, err := x.job.RunOnce(context.Background())
+	require.NoError(t, err)
+	name, fired := f.result()
+	f.arm(0)
+	require.True(t, fired)
+	assert.Equal(t, "Store.FailEncryption", name)
+	assert.Equal(t, 1, x.log.count(), "the pass logs the job's error and goes on")
+	assert.False(t, x.encrypted(t))
+}
+
+// cancelingBucket cancels the pass while the job reads the staging object.
+type cancelingBucket struct {
+	port.ObjectStore
+	cancel context.CancelFunc
+	once   *sync.Once
+}
+
+func (b cancelingBucket) Get(ctx context.Context, key, version string) (io.ReadCloser, error) {
+	canceled := false
+	b.once.Do(func() {
+		b.cancel()
+		canceled = true
+	})
+	if canceled {
+		return nil, ctx.Err()
+	}
+	return b.ObjectStore.Get(ctx, key, version)
+}
+
+// brokenReadBucket serves a staging object whose read fails.
+type brokenReadBucket struct{ port.ObjectStore }
+
+type brokenReader struct{}
+
+func (brokenReader) Read([]byte) (int, error) { return 0, errors.New("connection reset") }
+func (brokenReader) Close() error             { return nil }
+
+func (brokenReadBucket) Get(context.Context, string, string) (io.ReadCloser, error) {
+	return brokenReader{}, nil
+}
+
+// shortKeys issues a data key that is too short to seal with, under a token that names no key version.
+type shortKeys struct{ fixedKeys }
+
+func (shortKeys) DataKey(context.Context, uuid.UUID, string, uuid.UUID) ([]byte, string, int, error) {
+	return []byte("short"), "opaque-token", 1, nil
+}
+
+// opaqueKeys issues a usable data key under a token that names no key version.
+type opaqueKeys struct{ fixedKeys }
+
+func (k opaqueKeys) DataKey(context.Context, uuid.UUID, string, uuid.UUID) ([]byte, string, int, error) {
+	return k.key, "opaque-token", 1, nil
+}
+
+type countedMetrics struct {
+	port.NopMetrics
+	mismatches, recorded int
+	archives             []string
+	retries              []string
+}
+
+func (m *countedMetrics) IngestionRetry(outcome string) { m.retries = append(m.retries, outcome) }
+
+func (m *countedMetrics) ArchiveExpansion(result string) { m.archives = append(m.archives, result) }
+
+func (m *countedMetrics) StagingHashMismatch()             { m.mismatches++ }
+func (m *countedMetrics) DocumentRecorded(d time.Duration) { m.recorded++ }
+
+func TestEncryptionJobPassesAndRefusals(t *testing.T) {
+	f := newArmedFaults(t)
+	ctx := context.Background()
+
+	x := newEncryptionFixture(t, f, 24, nil)
+	m := &countedMetrics{}
+	x.job.WithMetrics(m)
+	_, err := x.job.RunOnce(ctx)
+	require.NoError(t, err)
+	require.True(t, x.encrypted(t))
+	assert.Equal(t, 1, m.recorded, "an announced version counts as recorded")
+	_, err = x.job.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, x.announced(t), "a version that is already encrypted is left alone")
+	assert.Equal(t, 1, m.recorded)
+
+	x = newEncryptionFixture(t, f, 24, nil)
+	_, err = admin(t).Exec(ctx, `DELETE FROM document_version WHERE id = $1`, x.version.ID)
+	require.NoError(t, err)
+	ticks := 0
+	n, err := x.job.RunOnce(port.WithTick(ctx, func() { ticks++ }))
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, 1, ticks, "a skipped version still ticks the loop (§15.4 rule 5)")
+	assert.Zero(t, x.log.count(), "a claimed version that is gone is skipped")
+
+	x = newEncryptionFixture(t, f, 24, nil)
+	m = &countedMetrics{}
+	x.job.WithMetrics(m)
+	x.objects.put(documents.StagingKey(x.id.TenantID, x.version.ID), []byte("swapped after recording"))
+	_, err = x.job.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, m.mismatches, "a staging object that differs from the recorded hash is counted")
+
+	canceled, cancel := context.WithCancel(ctx)
+	x = newEncryptionFixtureWith(t, f, 24, nil, func(o port.ObjectStore) port.ObjectStore {
+		return cancelingBucket{ObjectStore: o, cancel: cancel, once: &sync.Once{}}
+	})
+	_, err = x.job.RunOnce(canceled)
+	require.NoError(t, err)
+	assert.Zero(t, x.log.count(), "a pass that ran out of budget logs nothing")
+	var failures int
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT ingest_failure_count FROM document_version WHERE id = $1`, x.version.ID).Scan(&failures))
+	assert.Zero(t, failures, "and does not count the interrupted version as failed")
+	assert.False(t, x.encrypted(t))
+	_, err = x.job.RunOnce(ctx)
+	require.NoError(t, err)
+	assert.True(t, x.encrypted(t), "the next pass resumes it")
+
+	x = newEncryptionFixture(t, f, 24, opaqueKeys{fixedKeys{key: []byte("0123456789abcdef0123456789abcdef")}})
+	_, err = x.job.RunOnce(ctx)
+	require.NoError(t, err)
+	require.True(t, x.encrypted(t))
+	var keyVersion int
+	require.NoError(t, admin(t).QueryRow(ctx, `SELECT data_key_version FROM document_version WHERE id = $1`, x.version.ID).Scan(&keyVersion))
+	assert.Zero(t, keyVersion, "a token that names no key version records version 0")
+
+	for name, setup := range map[string]func() encryptionFixture{
+		"a staging read that breaks": func() encryptionFixture {
+			return newEncryptionFixtureWith(t, f, 24, nil, func(o port.ObjectStore) port.ObjectStore { return brokenReadBucket{o} })
+		},
+		"a data key too short to seal with": func() encryptionFixture { return newEncryptionFixture(t, f, 24, shortKeys{}) },
+	} {
+		x = setup()
+		_, err = x.job.RunOnce(ctx)
+		require.NoError(t, err, name)
+		assert.Equal(t, 1, x.log.count(), name)
+		assert.False(t, x.encrypted(t), name)
+		assert.Zero(t, x.announced(t), name)
+	}
+}
+
+func TestQuarantineRecoversFromAnyDependencyFailure(t *testing.T) {
+	f := newArmedFaults(t)
+	f.spare("Objects.Delete")
+	ctx := context.Background()
+	quarantined := func(x encryptionFixture) (state string, events int) {
+		require.NoError(t, admin(t).QueryRow(ctx, `SELECT ingest_state::text FROM document_version WHERE id = $1`, x.version.ID).Scan(&state))
+		require.NoError(t, admin(t).QueryRow(ctx, `SELECT count(*) FROM outbox_events WHERE ordering_key = $1 AND event_type = 'TenderDocumentQuarantined'`,
+			x.tender.String()).Scan(&events))
+		return state, events
+	}
+	var failed []string
+	eachCall(t, 60, func(t *testing.T, call int) bool {
+		x := newEncryptionFixture(t, f, 1000, nil)
+		x.objects.put(documents.StagingKey(x.id.TenantID, x.version.ID), []byte("swapped after recording"))
+		f.arm(call)
+		_, err := x.job.RunOnce(ctx)
+		name, fired := f.result()
+		f.arm(0)
+		if !fired {
+			require.NoError(t, err)
+			state, events := quarantined(x)
+			assert.Equal(t, "quarantined", state)
+			assert.Equal(t, 1, events)
+			return false
+		}
+		failed = append(failed, name)
+		if name == "Store.ClaimEncryptions" {
+			return true
+		}
+		state, events := quarantined(x)
+		assert.NotEqual(t, "quarantined", state, "a failed %s leaves the version out of quarantine", name)
+		assert.Zero(t, events, "and the Tender unannounced")
+		_, err = x.job.RunOnce(ctx)
+		require.NoError(t, err)
+		state, events = quarantined(x)
+		assert.Equal(t, "quarantined", state, "the next pass quarantines it after a failed %s", name)
+		assert.Equal(t, 1, events)
+		return true
+	})
+	for _, call := range []string{"Tenders.Lock", "Store.QuarantineMismatch", "Outbox.Enqueue"} {
+		assert.Contains(t, failed, call)
+	}
+}

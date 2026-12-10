@@ -1,0 +1,866 @@
+{
+  "format_version": 1,
+  "schemathesis_version": "4.33.2",
+  "entries": [
+    {
+      "id": "b147c0",
+      "operation": "DELETE /api/v1/stage-bindings/{workflow_id}",
+      "check": "negative_data_rejection",
+      "failure": "AcceptedNegativeData",
+      "signature": "204",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A workflow id that is not a UUID names no binding, so the removal answers 204 (LLD §5.2.1.7.3: removing an absent binding answers 204); the spec declares the path parameter a UUID."
+    },
+    {
+      "id": "ab65e4",
+      "operation": "DELETE /api/v1/tenders/{tender_id}/clarifications/{clarification_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A record_version query value above the int64 range answers 400 \"is required\"; the spec types the parameter as an integer with no format or bound."
+    },
+    {
+      "id": "f073bb",
+      "operation": "DELETE /api/v1/tenders/{tender_id}/documents/{document_id}/versions/{version_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The removal body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "d86fe8",
+      "operation": "DELETE /api/v1/tenders/{tender_id}/sections/{section_id}/draft",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A record_version query value below 1 answers 400 \"is required\"; the spec types the parameter as an integer with no minimum."
+    },
+    {
+      "id": "48dabc",
+      "operation": "DELETE /api/v1/tenders/{tender_id}/shared-departments/{department_id}",
+      "check": "status_code_conformance",
+      "failure": "UndefinedStatusCode",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A department_id that is not an active department of the tenant, malformed ids included, answers 422 DEPARTMENT_NOT_ACTIVE; the spec and the LLD facet list only the common errors for this route."
+    },
+    {
+      "id": "609eeb",
+      "operation": "GET /api/v1/tenders/{tender_id}/key-information",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A version_no query value above the platform int range answers 400 \"is not a positive integer\"; the spec gives the integer a minimum of 1 and no maximum."
+    },
+    {
+      "id": "308575",
+      "operation": "GET /api/v1/tenders/{tender_id}/risk-profile",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A version query value below 1 answers 400 \"is not a version number\"; the spec types the parameter as an integer with no minimum."
+    },
+    {
+      "id": "1b493d",
+      "operation": "PATCH /api/v1/tenant-settings",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The tenant settings update refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "057b62",
+      "operation": "PATCH /api/v1/tenders/{tender_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A Tender update carrying only record_version answers \"the request changes no field\", and estimated_value and estimated_value_currency must be set together; the schema states neither. It also refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    },
+    {
+      "id": "48609e",
+      "operation": "PATCH /api/v1/tenders/{tender_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A client_id that names no client of the tenant answers 422 CLIENT_REFERENCE_INVALID; the spec accepts any UUID there."
+    },
+    {
+      "id": "d637ac",
+      "operation": "PATCH /api/v1/tenders/{tender_id}/clarifications/{clarification_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "On a clarification update, question or reference as an empty string answers \"is required\"; the schema gives both no minLength. The body also refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    },
+    {
+      "id": "9b9109",
+      "operation": "PATCH /api/v1/tenders/{tender_id}/compliance-items/{item_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "On a compliance item update, requirement as an empty string answers \"is required\", and a control character in field_key, requirement or qualification_wording answers 400; the schema sets no minLength and no character rule."
+    },
+    {
+      "id": "380339",
+      "operation": "PATCH /api/v1/tenders/{tender_id}/key-information/fields/{field_key}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "kti_version_no 0 answers \"is required\" (the schema gives the integer no minimum), and extract_id as an empty string answers \"is required\" or holding a control character answers 400."
+    },
+    {
+      "id": "7a9d5a",
+      "operation": "PATCH /api/v1/tenders/{tender_id}/sections/{section_id}/comments/{comment_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The comment update answers \"resolved and record_version are required\" on the resolved field, and refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    },
+    {
+      "id": "a0b75d",
+      "operation": "POST /api/v1/documents/{document_id}/versions/{version_id}/purge",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The purge body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "232157",
+      "operation": "POST /api/v1/tenders",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The title is trimmed before its length check, so a whitespace-only title answers \"has the wrong length\" (the schema's minLength 1 counts the spaces); estimated_value and estimated_value_currency must be set together."
+    },
+    {
+      "id": "74b375",
+      "operation": "POST /api/v1/tenders/{tender_id}/acceptance",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Acceptance refuses a control character in note or in the Idempotency-Key header (the schemas set no character rule) and an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    },
+    {
+      "id": "b93d0b",
+      "operation": "POST /api/v1/tenders/{tender_id}/access-grants",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A new access grant refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "0ace8c",
+      "operation": "POST /api/v1/tenders/{tender_id}/access-grants",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A grantee who is not an active member of the tenant answers 422 GRANTEE_NOT_ACTIVE_MEMBER (LLD §5.2.1.10); the schema accepts any UUID, and only a run against Org and Membership reaches the rule."
+    },
+    {
+      "id": "c63006",
+      "operation": "POST /api/v1/tenders/{tender_id}/automation-runs/{run_id}/cancel",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Cancelling an automation run refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "0ef2af",
+      "operation": "POST /api/v1/tenders/{tender_id}/clarifications",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A new clarification answers reference as an empty string answers \"is required\" (the schema gives reference no minLength) and refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    },
+    {
+      "id": "0d5992",
+      "operation": "POST /api/v1/tenders/{tender_id}/clarifications",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A clarification that names both or neither of raised_by_department_id and the counterparty direction answers 422 CLARIFICATION_DIRECTION_INVALID, a rule the schema does not state."
+    },
+    {
+      "id": "4aeb08",
+      "operation": "POST /api/v1/tenders/{tender_id}/clarifications/{clarification_id}/acceptance",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Clarification acceptance answers note as an empty string answers \"is required\"; the schema gives note no minLength. The body also refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    },
+    {
+      "id": "5b6487",
+      "operation": "POST /api/v1/tenders/{tender_id}/clarifications/{clarification_id}/follow-up",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A follow-up question holding a control character answers 400; the schema sets no character rule."
+    },
+    {
+      "id": "06e38a",
+      "operation": "POST /api/v1/tenders/{tender_id}/clarifications/{clarification_id}/issue",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Issuing a clarification refuses a control character in the Idempotency-Key header (the spec sets no character rule) and an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    },
+    {
+      "id": "248468",
+      "operation": "POST /api/v1/tenders/{tender_id}/clarifications/{clarification_id}/response",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A clarification response holding a control character answers 400, and the body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    },
+    {
+      "id": "14764f",
+      "operation": "POST /api/v1/tenders/{tender_id}/compliance-items",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A new compliance item answers requirement as an empty string answers \"is required\"; the schema gives requirement no minLength."
+    },
+    {
+      "id": "d1dbec",
+      "operation": "POST /api/v1/tenders/{tender_id}/compliance-items",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Fields that do not fit the item kind, such as a clarification_item_id of another clarification, answer 422 COMPLIANCE_FIELDS_INVALID (LLD §5.2.6.4); the schema cannot state rules between records."
+    },
+    {
+      "id": "439cfa",
+      "operation": "POST /api/v1/tenders/{tender_id}/compliance-items/{item_id}/restore",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Restoring a compliance item refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "d1eff1",
+      "operation": "POST /api/v1/tenders/{tender_id}/compliance-items/{item_id}/withdraw",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Withdrawing a compliance item refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "fd1b11",
+      "operation": "POST /api/v1/tenders/{tender_id}/contract-execution",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Recording contract execution refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "324764",
+      "operation": "POST /api/v1/tenders/{tender_id}/counterparty-responses",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A counterparty response answers counterparty_reason, notes or reason_category as an empty string answers \"is required\"; the schema gives them no minLength."
+    },
+    {
+      "id": "86f8a4",
+      "operation": "POST /api/v1/tenders/{tender_id}/counterparty-responses/{response_id}/correction",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A counterparty response correction answers counterparty_reason, notes or reason_category as an empty string answers \"is required\", and refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    },
+    {
+      "id": "0c2790",
+      "operation": "POST /api/v1/tenders/{tender_id}/counterparty-withdrawal",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A counterparty withdrawal party holding a control character answers 400 (the schema sets no character rule), and the body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    },
+    {
+      "id": "11379e",
+      "operation": "POST /api/v1/tenders/{tender_id}/decisions",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A new decision answers outcome, rationale, reason_category or step_key as an empty string answers \"is required\", and a control character in outcome or rationale answers 400; the schema sets no minLength and no character rule."
+    },
+    {
+      "id": "b284dc",
+      "operation": "POST /api/v1/tenders/{tender_id}/decisions",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "An outcome that is not legal for the decision kind answers 422 DECISION_OUTCOME_INVALID (LLD §5.2.4.1: the pair of kind and outcome is one of the sixteen legal pairs); the schema types outcome as a free string."
+    },
+    {
+      "id": "fe6e83",
+      "operation": "POST /api/v1/tenders/{tender_id}/decisions/{decision_id}/approvals",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A decision approval refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "9c7bc0",
+      "operation": "POST /api/v1/tenders/{tender_id}/decisions/{decision_id}/cancel",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Cancelling a decision refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "d669d0",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/abandon",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "An abandon reason holding a control character answers 400; the schema sets no character rule."
+    },
+    {
+      "id": "0a5e92",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/approval",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A Deliverable approval answers outcome as an empty string answers \"is required\" (the schema says it defaults to approved and gives no minLength) and refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    },
+    {
+      "id": "d0018e",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/automation-runs",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Every recipients item must name a kind and an id (\"each names a kind of user or department and an id\"), a rule the item schema does not require; a control character in the Idempotency-Key header also answers 400."
+    },
+    {
+      "id": "c18131",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/file-upload-urls",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A Deliverable file upload URL request answers file_name as an empty string answers \"is required\" (the schema gives it no minLength), and file_name holding a control character answers 400."
+    },
+    {
+      "id": "2873d9",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/file-upload-urls",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "413",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A size_bytes above the configured upload limit answers 413 UPLOAD_TOO_LARGE; the schema gives size_bytes no maximum."
+    },
+    {
+      "id": "00e6af",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/force-back",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A force-back reason or Idempotency-Key header holding a control character answers 400; the spec sets no character rule."
+    },
+    {
+      "id": "a365c1",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/outline-release",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "An outline_version below 1 answers \"is a positive integer\"; the schema types it as an integer with no minimum."
+    },
+    {
+      "id": "668a46",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/reopen",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Reopening a Deliverable refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "3c2005",
+      "operation": "POST /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/review-submission",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Submitting a Deliverable for review refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "d84864",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A documents[].package_id answers 400 \"vendor offers arrive in release phase 2\", a phase rule the schema does not state; the body also refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    },
+    {
+      "id": "33cdbb",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Registering documents whose upload_id names no uploaded object answers 422 UPLOAD_OBJECT_MISSING; the schema states no such precondition."
+    },
+    {
+      "id": "81c3e6",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents/archive-upload-urls",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "An archive upload name holding a control character answers 400; the schema sets no character rule."
+    },
+    {
+      "id": "33caf6",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents/upload-urls",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "An empty files array answers \"is required\" (the schema gives files no minItems), and files[].client_file_id holding a control character answers 400."
+    },
+    {
+      "id": "bc2426",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents/{document_id}/versions/{version_id}/materiality",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Marking a document version's materiality refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "330e0c",
+      "operation": "POST /api/v1/tenders/{tender_id}/documents/{document_id}/versions/{version_id}/move",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Moving a document version refuses a control character in the Idempotency-Key header (the spec sets no character rule) and an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    },
+    {
+      "id": "0ca2fc",
+      "operation": "POST /api/v1/tenders/{tender_id}/gaps/{gap_id}/resolution",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A gap resolution answers assumption, value or note as an empty string answers \"is required\" (no minLength in the schema), and note holding a control character answers 400."
+    },
+    {
+      "id": "bd87a6",
+      "operation": "POST /api/v1/tenders/{tender_id}/hold",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Putting a Tender on hold refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "a43505",
+      "operation": "POST /api/v1/tenders/{tender_id}/lapse",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A lapse reason holding a control character answers 400 (the schema sets no character rule), and the body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    },
+    {
+      "id": "f392be",
+      "operation": "POST /api/v1/tenders/{tender_id}/participation-questions/{question_id}/answer",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A record_version above the int64 range (9223372036854775808) answers 400 \"the body is not a valid request\"; the schema types record_version as an integer with no format or bound."
+    },
+    {
+      "id": "a389a5",
+      "operation": "POST /api/v1/tenders/{tender_id}/rejection",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A rejection rationale or Idempotency-Key header holding a control character answers 400, and the body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    },
+    {
+      "id": "8ca287",
+      "operation": "POST /api/v1/tenders/{tender_id}/resume",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Resuming a Tender refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "7e3575",
+      "operation": "POST /api/v1/tenders/{tender_id}/sections/{section_id}/comments",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A new comment answers quoted_passage or body as an empty string answers \"is required\"; the schema gives quoted_passage no minLength and requires no field."
+    },
+    {
+      "id": "1633f7",
+      "operation": "POST /api/v1/tenders/{tender_id}/sections/{section_id}/generations",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A regenerate object must name the base generation and its Section version (\"names the base generation and its Section version\"); the schema requires no property of it."
+    },
+    {
+      "id": "c4475b",
+      "operation": "POST /api/v1/tenders/{tender_id}/sections/{section_id}/reviews",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Every additional_returns item must name section_id and content_version_id (\"names a section_id and a content_version_id\"), which the item schema does not require; the body also refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    },
+    {
+      "id": "334f3f",
+      "operation": "POST /api/v1/tenders/{tender_id}/sections/{section_id}/versions",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A source of draft without draft_record_version answers \"is required with source draft\", and generation_id as an empty string answers \"is required\"; the schema states neither."
+    },
+    {
+      "id": "7849cb",
+      "operation": "POST /api/v1/tenders/{tender_id}/submissions",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A sent_at later than 5 minutes from now or earlier than the Tender's received time answers 400, a window the schema does not state; the body also refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    },
+    {
+      "id": "009564",
+      "operation": "POST /api/v1/tenders/{tender_id}/submissions",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A package_id answers 422 SUBMISSION_REFERENCE_INVALID (no Package exists in release phase 1), and a short generated Idempotency-Key reused with another body answers 422 IDEMPOTENCY_KEY_REUSED."
+    },
+    {
+      "id": "6d00e0",
+      "operation": "POST /api/v1/tenders/{tender_id}/submissions/{submission_id}/correction",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A submission correction refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "d47cdb",
+      "operation": "POST /api/v1/tenders/{tender_id}/workflows",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Starting a Stage refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "0416aa",
+      "operation": "POST /api/v1/tenders/{tender_id}/workflows",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A workflow_id with no stage binding for the tenant answers 422 WORKFLOW_NOT_BOUND; the spec accepts any UUID there."
+    },
+    {
+      "id": "90556f",
+      "operation": "POST /api/v1/tenders/{tender_id}/workflows/{stage_id}/cancel",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A Stage cancel reason holding a control character answers 400; the schema sets no character rule."
+    },
+    {
+      "id": "e9b771",
+      "operation": "POST /api/v1/tenders/{tender_id}/workflows/{stage_id}/steps/{step_id}/assignee-override",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "An assignee override refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "4084d7",
+      "operation": "POST /api/v1/tenders/{tender_id}/workflows/{stage_id}/steps/{step_id}/completion",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A step completion outcome holding a control character answers 400; the schema sets no character rule."
+    },
+    {
+      "id": "7cf612",
+      "operation": "POST /api/v1/terminal-failures/{failure_id}/dismiss",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Dismissing a terminal failure with a note holding a control character answers 400; the schema sets no character rule."
+    },
+    {
+      "id": "dd4ecb",
+      "operation": "POST /api/v1/terminal-failures/{failure_id}/replay",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Replaying a terminal failure refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "8bbd31",
+      "operation": "PUT /api/v1/approval-limits",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "An approval limits record_version above the int64 range answers 400 (the schema gives the integer no format or bound), and the body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    },
+    {
+      "id": "c366f4",
+      "operation": "PUT /api/v1/company-positions",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The company positions body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400, at the top level or inside a positions item."
+    },
+    {
+      "id": "1f8325",
+      "operation": "PUT /api/v1/drafting-preferences/{capability}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A capability path value holding a control character answers 400; the spec sets no character rule on it."
+    },
+    {
+      "id": "1767c4",
+      "operation": "PUT /api/v1/stage-bindings/{workflow_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A Stage binding body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
+    },
+    {
+      "id": "d6b77f",
+      "operation": "PUT /api/v1/stage-bindings/{workflow_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A per-package binding for a Stage type other than subcontractor procurement or vendor bid evaluation answers 422 WORKFLOW_BINDING_INVALID; the schema does not state the rule."
+    },
+    {
+      "id": "7d144e",
+      "operation": "PUT /api/v1/tenders/{tender_id}/bid-cost",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "amount and currency must be set together (\"is set together with currency\"), a pairing the schema does not state; the body also refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    },
+    {
+      "id": "b1402b",
+      "operation": "PUT /api/v1/tenders/{tender_id}/classification",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A classification note holding a control character answers 400 (the schema sets no character rule), and the body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    },
+    {
+      "id": "64effa",
+      "operation": "PUT /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/file",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The Deliverable file upload answers \"is not a valid key\" for an Idempotency-Key holding a control character; the spec sets no character rule on the header."
+    },
+    {
+      "id": "cfd08e",
+      "operation": "PUT /api/v1/tenders/{tender_id}/deliverables/{deliverable_id}/profile-version",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "The profile-version move answers profile_version as an empty string answers \"is required\"; the schema gives the string no minimum length."
+    },
+    {
+      "id": "392f94",
+      "operation": "PUT /api/v1/tenders/{tender_id}/documents/{document_id}/versions/{version_id}/role",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "An expected_role_version of 0 or below answers \"is required\" (the schema gives the integer no minimum), and document_role holding a control character answers 400."
+    },
+    {
+      "id": "2fba7a",
+      "operation": "PUT /api/v1/tenders/{tender_id}/restriction",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "Every retained_grants item must carry user_id and access_level (\"each grant needs a user_id and an access_level\"), which GrantInput does not require in this body."
+    },
+    {
+      "id": "3fa9f6",
+      "operation": "PUT /api/v1/tenders/{tender_id}/returnables/{field_key}/mark",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "kti_version_no is optional in the schema but absent or 0 answers \"is required\"."
+    },
+    {
+      "id": "153774",
+      "operation": "PUT /api/v1/tenders/{tender_id}/sections/{section_id}/draft",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "400",
+      "first_seen": "2026-12-05",
+      "last_seen": "2026-12-05",
+      "reason": "A Section draft text holding a control character answers 400 (the schema sets no character rule), and the body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+    }
+  ]
+}

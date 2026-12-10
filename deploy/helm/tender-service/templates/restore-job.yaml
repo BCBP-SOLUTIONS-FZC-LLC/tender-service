@@ -1,0 +1,24 @@
+{{- /*
+restore_reconciliation (LLD §15.2, §20.6): a one-off Job the restore runbook
+starts, not a CronJob. Off by default; the runbook renders it with
+--set cronjobs.restore_reconciliation.enabled=true. It is the only job that
+runs while RESTORE_HOLD is set (§15.1 rule 10).
+*/ -}}
+{{- $name := "restore_reconciliation" }}
+{{- $cj := index .Values.cronjobs $name | default dict }}
+{{- if and $cj.enabled (not $cj.schedule) }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: tender-service-{{ include "tender.jobKebab" $name }}
+  labels:
+    {{- include "tender.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/name: tender-service
+    app.kubernetes.io/component: job
+    tender.bcbp-solutions.com/job: {{ include "tender.jobKebab" $name }}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ $cj.activeDeadlineSeconds }}
+  template:
+    {{- include "tender.jobPodTemplate" (dict "root" . "name" $name "cj" $cj) | nindent 4 }}
+{{- end }}

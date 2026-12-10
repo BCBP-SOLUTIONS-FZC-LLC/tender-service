@@ -1,0 +1,55 @@
+{
+  "mappings": [
+    {
+      "name": "llm-generation: the extraction result documents/key_information.hurl announces; the version id is the Tender id, unique per run",
+      "priority": 1,
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/llm-generation/api/v1/artefacts/0198c0a2-0000-7000-8000-00000000ab01/versions/[0-9a-f-]{36}"
+      },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": {
+          "evidence_tier": "B",
+          "fields": {
+            "closing_date": {
+              "value": "2031-01-15T12:00:00Z",
+              "provenance": [ { "chunk_id": "c1", "excerpt": "15 Jan 2031, noon" }, { "chunk_id": "c2", "excerpt": "mid January 2031" } ]
+            },
+            "liquidated_damages": {
+              "value": "0.1%",
+              "provenance": [ { "chunk_id": "l1", "excerpt": "0.1% per day" } ]
+            },
+            "payment_days": { "value": null, "gap": true, "gap_reason": "no_support" },
+            "bid_bond": {
+              "value": "2%",
+              "provenance": [ { "chunk_id": "b1", "excerpt": "a bid bond of 2% of the price" } ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "llm-generation: the extraction result with a moved deadline documents/materiality.hurl announces",
+      "priority": 1,
+      "request": {
+        "method": "GET",
+        "urlPathPattern": "/llm-generation/api/v1/artefacts/0198c0a2-0000-7000-8000-00000000ab04/versions/[0-9a-f-]{36}"
+      },
+      "response": {
+        "status": 200,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": {
+          "evidence_tier": "B",
+          "fields": {
+            "closing_date": {
+              "value": "2031-02-01T12:00:00Z",
+              "provenance": [ { "chunk_id": "c3", "excerpt": "1 Feb 2031, noon" } ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

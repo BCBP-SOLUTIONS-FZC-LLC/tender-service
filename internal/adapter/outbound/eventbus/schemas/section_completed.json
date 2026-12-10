@@ -1,0 +1,48 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "SectionCompletedPayload",
+  "type": "object",
+  "required": [
+    "generation_id",
+    "section_ref",
+    "state"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "generation_id": {
+      "type": "string"
+    },
+    "section_ref": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string",
+      "enum": [
+        "complete",
+        "gap",
+        "failed"
+      ]
+    },
+    "origin": {
+      "type": "string",
+      "enum": [
+        "original",
+        "regeneration",
+        "coherence_repair"
+      ]
+    },
+    "section_version_id": {
+      "type": "string"
+    },
+    "evidence_tier": {
+      "type": "string"
+    },
+    "tender_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "uuid"
+    }
+  }
+}

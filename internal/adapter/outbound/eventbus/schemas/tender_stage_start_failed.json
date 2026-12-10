@@ -1,0 +1,47 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderStageStartFailedPayload",
+  "type": "object",
+  "required": [
+    "tender_id",
+    "stage_type",
+    "error_code",
+    "attempts",
+    "failure_id"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "stage_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "stage_type": {
+      "type": "string",
+      "enum": [
+        "expression_of_interest",
+        "prequalification",
+        "bid_no_bid",
+        "tender_strategy",
+        "bid_preparation",
+        "subcontractor_procurement",
+        "vendor_bid_evaluation",
+        "post_bid_award",
+        "generic"
+      ]
+    },
+    "error_code": {
+      "type": "string"
+    },
+    "attempts": {
+      "type": "integer"
+    },
+    "failure_id": {
+      "type": "string",
+      "format": "uuid"
+    }
+  }
+}

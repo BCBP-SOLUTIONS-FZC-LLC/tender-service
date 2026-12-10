@@ -1,0 +1,59 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderKeyInformationReExtractedPayload",
+  "type": "object",
+  "required": [
+    "tender_id",
+    "kti_version_no",
+    "previous_version_no",
+    "profile_version",
+    "changed_field_count",
+    "recipients"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "kti_version_no": {
+      "type": "integer"
+    },
+    "previous_version_no": {
+      "type": "integer"
+    },
+    "profile_version": {
+      "type": "string"
+    },
+    "source_document_version_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "changed_field_count": {
+      "type": "integer"
+    },
+    "recipients": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user",
+              "department"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "kind",
+          "id"
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TenderDeadlineApproachingPayload",
+  "type": "object",
+  "required": [
+    "tender_id",
+    "deadline_kind",
+    "due_at",
+    "occurred_at",
+    "recipients"
+  ],
+  "additionalProperties": true,
+  "properties": {
+    "tender_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "deadline_kind": {
+      "type": "string",
+      "enum": [
+        "submission_deadline",
+        "offer_validity",
+        "clarification_deadline",
+        "security_validity",
+        "security_coverage_gap",
+        "package_offer_due",
+        "lapse_proposal",
+        "won_review"
+      ]
+    },
+    "due_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "subject_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "outstanding_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "repeat_number": {
+      "type": "integer"
+    },
+    "warn_days": {
+      "type": "integer"
+    },
+    "proposal_basis": {
+      "type": "string",
+      "enum": [
+        "submission_deadline",
+        "offer_validity"
+      ]
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "recipients": {
+      "type": "array",
+      "items": {
+        "$ref": "#/components/schemas/Recipient"
+      }
+    }
+  }
+}

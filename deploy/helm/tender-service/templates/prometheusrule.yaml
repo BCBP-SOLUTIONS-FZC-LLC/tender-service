@@ -1,0 +1,17 @@
+{{- /*
+The alert and recording rules of LLD §13.3, shipped verbatim from
+files/tender_alerts.yaml. make alerts-check runs its promtool tests.
+*/ -}}
+{{- if .Values.prometheusRule.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: tender-service
+  labels:
+    {{- include "tender.commonLabels" . | nindent 4 }}
+    {{- with .Values.prometheusRule.additionalLabels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  {{- .Files.Get "files/tender_alerts.yaml" | nindent 2 }}
+{{- end }}
