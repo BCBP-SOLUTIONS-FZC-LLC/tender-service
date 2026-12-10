@@ -189,7 +189,7 @@ func TestTenantSettingsRoutes(t *testing.T) {
 	assert.EqualValues(t, 14, got["handover_hold_days"])
 	assert.EqualValues(t, 30, got["deleted_document_retention_days"])
 	assert.EqualValues(t, 7, got["record_retention_years"])
-	assert.EqualValues(t, 90, got["won_review_days"])
+	assert.EqualValues(t, 30, got["won_review_days"])
 	assert.Equal(t, []any{float64(7), float64(3), float64(1)}, got["deadline_warning_days"])
 	assert.Equal(t, []any{}, got["approval_limits"], "no limits answer an empty list, not null")
 	assert.Equal(t, []any{}, got["contract_positions"])
@@ -236,7 +236,7 @@ func TestTenantSettingsRoutes_ReadCreatesOnlyTheCallersTenantRow(t *testing.T) {
 
 	a.api.do(a.tenantAdmin, http.MethodPatch, path, map[string]any{"record_version": 1, "won_review_days": 60}).ok(t, http.StatusOK)
 	other := b.api.do(b.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
-	assert.EqualValues(t, 90, other["won_review_days"], "the other tenant reads its own defaults")
+	assert.EqualValues(t, 30, other["won_review_days"], "the other tenant reads its own defaults")
 	assert.EqualValues(t, 1, other["record_version"])
 	own := a.api.do(a.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
 	assert.EqualValues(t, 60, own["won_review_days"])
@@ -264,7 +264,7 @@ func TestTenantSettingsRoutes_UpdateChangesOnlyTheCallersTenantRow(t *testing.T)
 	assert.Empty(t, b.changes(t), "the other tenant's chain has no entry")
 
 	other := b.api.do(b.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK).JSON(t)
-	assert.EqualValues(t, 90, other["won_review_days"])
+	assert.EqualValues(t, 30, other["won_review_days"])
 	assert.Equal(t, true, other["two_person_rule"])
 	assert.EqualValues(t, 1, other["record_version"])
 }
@@ -390,6 +390,7 @@ func TestApprovalLimitRoutes_StoredJSONThatCannotBeDecodedAnswers500(t *testing.
 			require.NoError(t, err)
 
 			e.api.do(e.tenantAdmin, http.MethodGet, path, nil).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+			assert.Equal(t, 1, settingsRows(t, e.tenant), "the refused read leaves the one settings row")
 		})
 	}
 }

@@ -43,7 +43,7 @@ jsonpath "$.two_person_rule" == true
 jsonpath "$.handover_hold_days" == 14
 jsonpath "$.deleted_document_retention_days" == 30
 jsonpath "$.record_retention_years" == 7
-jsonpath "$.won_review_days" == 90
+jsonpath "$.won_review_days" == 30
 jsonpath "$.deadline_warning_days" count == 3
 jsonpath "$.approval_limits" count == 0
 jsonpath "$.contract_positions" count == 0

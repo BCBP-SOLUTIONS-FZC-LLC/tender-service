@@ -21,7 +21,7 @@ func TestDeadlineDailyJob(t *testing.T) {
 	ctx := context.Background()
 	db := admin(t)
 	tenant, thirty := uuid.New(), uuid.New()
-	_, err := db.Exec(ctx, `INSERT INTO tenant_settings (tenant_id, won_review_days) VALUES ($1, 30)`, thirty)
+	_, err := db.Exec(ctx, `INSERT INTO tenant_settings (tenant_id, won_review_days) VALUES ($1, 45)`, thirty)
 	require.NoError(t, err)
 
 	// A date or a state change that lies a whole number of periods plus one hour before the run puts a repeat
@@ -38,8 +38,8 @@ func TestDeadlineDailyJob(t *testing.T) {
 	between := seedTender(t, db, tenant, "active", map[string]string{
 		"submission_deadline": "now() - interval '10 days'", "state_changed_at": "now() - interval '30 days'",
 	})
-	wonDefault := seedTender(t, db, tenant, "won", map[string]string{"state_changed_at": "now() - interval '90 days' - interval '1 hour'"})
-	wonThirty := seedTender(t, db, thirty, "won", map[string]string{"state_changed_at": "now() - interval '60 days' - interval '1 hour'"})
+	wonDefault := seedTender(t, db, tenant, "won", map[string]string{"state_changed_at": "now() - interval '30 days' - interval '1 hour'"})
+	wonThirty := seedTender(t, db, thirty, "won", map[string]string{"state_changed_at": "now() - interval '90 days' - interval '1 hour'"})
 	wonNow := seedTender(t, db, tenant, "won", nil)
 
 	pool := tenantPool(t, postgres.RoleLoop)
@@ -144,7 +144,7 @@ func TestDeadlineDailyJobLeavesACandidateWhoseProposalFailsAndProposesTheOthers(
 		{"a lapse proposal", "active", map[string]string{
 			"submission_deadline": "now() - interval '14 days' - interval '1 hour'", "state_changed_at": "now() - interval '30 days'",
 		}, "lapse_proposal"},
-		{"a Won review", "won", map[string]string{"state_changed_at": "now() - interval '90 days' - interval '1 hour'"}, "won_review"},
+		{"a Won review", "won", map[string]string{"state_changed_at": "now() - interval '30 days' - interval '1 hour'"}, "won_review"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -216,8 +216,8 @@ func TestDeadlineDailyJobEndsTheRunWhenAClaimFails(t *testing.T) {
 			assert.ErrorIs(t, err, errClaimDown, "the claim's error is the run's")
 			assert.Len(t, store.claimCalls("reviews"), tc.reviewClaimed)
 			if tc.lapsePublish {
-				assert.GreaterOrEqual(t, n, 1, "the run answers the proposals it published before the claim failed")
-				assert.Len(t, approachingEvents(t, db, lapse), 1)
+				assert.Positive(t, n, "the run answers the proposals it published before the claim failed")
+				assert.Len(t, approachingEvents(t, db, lapse), 1, "the proposals published before the claim failed stay")
 			} else {
 				assert.Zero(t, n)
 				assert.Empty(t, approachingEvents(t, db, lapse))

@@ -116,7 +116,7 @@ func TestTenantSettingsRead(t *testing.T) {
 	assert.Equal(t, 14, got.HandoverHoldDays)
 	assert.Equal(t, 30, got.DeletedDocumentRetentionDays)
 	assert.Equal(t, 7, got.RecordRetentionYears)
-	assert.Equal(t, 90, got.WonReviewDays)
+	assert.Equal(t, 30, got.WonReviewDays)
 	assert.Equal(t, []int{7, 3, 1}, got.DeadlineWarningDays)
 	assert.Empty(t, got.ApprovalLimits)
 	assert.Empty(t, got.ContractPositions)

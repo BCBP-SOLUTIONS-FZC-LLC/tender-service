@@ -1153,7 +1153,7 @@ CREATE TABLE tenant_settings (
   handover_hold_days int NOT NULL DEFAULT 14,
   deleted_document_retention_days int NOT NULL DEFAULT 30,
   record_retention_years int NOT NULL DEFAULT 7,
-  won_review_days int NOT NULL DEFAULT 90,
+  won_review_days int NOT NULL DEFAULT 30,
   deadline_warning_days int[] NOT NULL DEFAULT '{7,3,1}',
   base_currency char(3),
   record_version bigint NOT NULL DEFAULT 1,
@@ -2407,13 +2407,13 @@ CREATE FUNCTION claim_won_review_candidates(p_since timestamptz, p_until timesta
                                             p_after_tenant uuid, p_after_id uuid, p_limit int)
 RETURNS TABLE (tenant_id uuid, tender_id uuid, won_since timestamptz, won_review_days int)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_temp AS $$
-  SELECT t.tenant_id, t.id, t.state_changed_at, COALESCE(s.won_review_days, 90)
+  SELECT t.tenant_id, t.id, t.state_changed_at, COALESCE(s.won_review_days, 30)
   FROM tender t
   LEFT JOIN tenant_settings s ON s.tenant_id = t.tenant_id
   WHERE (p_after_tenant IS NULL OR (t.tenant_id, t.id) > (p_after_tenant, p_after_id))
     AND t.state = 'won'
-    AND floor(extract(epoch FROM (p_until - t.state_changed_at)) / (COALESCE(s.won_review_days, 90) * 86400.0))
-      > floor(extract(epoch FROM (p_since - t.state_changed_at)) / (COALESCE(s.won_review_days, 90) * 86400.0))
+    AND floor(extract(epoch FROM (p_until - t.state_changed_at)) / (COALESCE(s.won_review_days, 30) * 86400.0))
+      > floor(extract(epoch FROM (p_since - t.state_changed_at)) / (COALESCE(s.won_review_days, 30) * 86400.0))
   ORDER BY t.tenant_id, t.id
   LIMIT p_limit;
 $$;

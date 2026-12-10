@@ -7,6 +7,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 ### Fixed
 
 - A `bid`, `price` or `contract_acceptance` decision whose kind has a risk-score limit answers `409 RISK_PROFILE_REQUIRED` while the Tender has no Risk Profile version, so a risk-score limit is never skipped. A compiled offer's approval checks count a price risk-score limit as applying on such a Tender, so the price decision is required. The create-decision route lists the code in `api/openapi.yaml`.
+- A new tenant settings row, and a tenant with no settings row, default to a Won review period of 30 days instead of 90. A tenant that has set its own `won_review_days` keeps its value.
 
 - `make test-ci` runs the database tier as four processes at once (`POSTGRES_SHARDS`), each with its own PostgreSQL container and a fixed share of the tests, sorted by name and dealt in turn (`.github/scripts/test-postgres-shard.sh`). Run as one process, its 1,467 tests ran one after another and passed the 25 minute limit on the hosted runner. Test runs no longer start a trace exporter that dialled `localhost:4317` for the whole run. `make test-ci` runs the race detector on the unit tier only, as the test rules ask; the Docker tiers run without it (`DOCKER_TIER_RACE`), and `make test-stable-full` still runs every tier with it. The end-to-end watchdog kills its process group with `kill -s KILL`, which dash, Debian's `/bin/sh`, accepts; it refused the old form, so a child of a killed test binary kept running.
 
