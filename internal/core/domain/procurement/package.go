@@ -129,6 +129,16 @@ type Patch struct {
 	SectionID          *uuid.UUID
 }
 
+// ValidFallAwayReason reports whether s is a reason a person gives for a selection that falls away (§7.5.4 step 6).
+func ValidFallAwayReason(s string) bool { return s == "company_withdrew" || s == "vendor_withdrew" }
+
+// Retender is a re-tender request (§7.5.4).
+type Retender struct {
+	RecordVersion  int64
+	OfferDueAt     *time.Time
+	FallAwayReason *string
+}
+
 // MovedFacts are the facts of PackageMoved. from is empty for a creation.
 func MovedFacts(p Package, from PackageState, to PackageState) map[string]any {
 	var f any

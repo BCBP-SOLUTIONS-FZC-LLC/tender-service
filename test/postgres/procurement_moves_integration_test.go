@@ -22,8 +22,11 @@ import (
 	pgproc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/procurement"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/procurement"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
@@ -44,8 +47,9 @@ type mvsEnded struct {
 
 // mvsStages records the Stage ends and starts the package moves ask for.
 type mvsStages struct {
-	ended   []mvsEnded
-	planned []portlc.ServiceStart
+	ended    []mvsEnded
+	planned  []portlc.ServiceStart
+	inserted int
 }
 
 func (s *mvsStages) PlanService(_ context.Context, _ identity.Identity, _ lifecycle.Tender, start portlc.ServiceStart) (portlc.ServicePlan, error) {
@@ -54,6 +58,7 @@ func (s *mvsStages) PlanService(_ context.Context, _ identity.Identity, _ lifecy
 }
 
 func (s *mvsStages) InsertService(context.Context, identity.Identity, uuid.UUID, uuid.UUID, portlc.ServicePlan) error {
+	s.inserted++
 	return nil
 }
 
@@ -89,16 +94,20 @@ func newMvsEnv(t *testing.T) *mvsEnv {
 		Tx: tx, Store: pgcomm.NewStore(pool), Packages: pgproc.NewStore(pool), Documents: pgdoc.NewStore(pool),
 		Tenders: svclc.NewGate(tenders), SysDepts: sysDepts, Evidence: log, Writes: writes,
 	})
+	prof, err := profile.Parse([]byte(pkgsProfile))
+	require.NoError(t, err)
+	profiles := mocks.NewMockProfileSource(ctrl)
+	profiles.EXPECT().Pinned(gomock.Any(), tenant, "vpl").Return(prof, nil).AnyTimes()
 	e := &mvsEnv{stages: &mvsStages{}, tx: tx, tenant: tenant, tender: tender, ctx: asTenant(tenant)}
 	e.svc = svcproc.NewPackages(svcproc.PackageDeps{
 		Tx: tx, Store: pgproc.NewStore(pool), Issues: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), SysDepts: sysDepts,
-		Departments: mocks.NewMockDepartmentDirectory(ctrl), Profiles: mocks.NewMockProfileSource(ctrl), Stages: e.stages,
+		Departments: mocks.NewMockDepartmentDirectory(ctrl), Profiles: profiles, Stages: e.stages,
 		Invitations: invitations, Evidence: log, Writes: writes,
 	})
 	e.admin = identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}}
 	e.proc = identity.Identity{TenantID: tenant, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{mvsProcDept: identity.LevelPreparator}}
 	stage := insertStage(t, tenant, tender, "bid_preparation", false)
-	_, err := admin(t).Exec(context.Background(), `INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, deliverable_key, title,
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, deliverable_key, title,
 		profile_version, eligibility, owning_department_id) VALUES ($1, $2, $3, $4, 'vendor_quotes', 'Vendor quotes', 'v1', 'not_generatable', $5)`,
 		uuid.New(), tenant, tender, stage, mvsProcDept)
 	require.NoError(t, err)
@@ -148,6 +157,29 @@ func (e *mvsEnv) invitation(t *testing.T, pkg uuid.UUID, status string) uuid.UUI
 		_, err = admin(t).Exec(context.Background(), `UPDATE invitation SET status = $2 WHERE id = $1`, id, status)
 		require.NoError(t, err)
 	}
+	return id
+}
+
+// approvePackageList gives the Tender an approved package list Deliverable, so a re-tender starts a package workflow.
+func (e *mvsEnv) approvePackageList(t *testing.T) {
+	t.Helper()
+	stage := insertStage(t, e.tenant, e.tender, "subcontractor_procurement", false)
+	id := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, deliverable_key, title,
+		profile_version, eligibility, owning_department_id) VALUES ($1, $2, $3, $4, 'pkg_list', 'Package list', 'vpl', 'not_generatable', $5)`,
+		id, e.tenant, e.tender, stage, mvsProcDept)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE deliverable SET state = 'approved' WHERE id = $1`, id)
+	require.NoError(t, err)
+}
+
+// selected marks a round 1 invitation of the Package as the selection.
+func (e *mvsEnv) selected(t *testing.T, pkg uuid.UUID) uuid.UUID {
+	t.Helper()
+	id := e.invitation(t, pkg, "offer_received")
+	_, err := admin(t).Exec(context.Background(), `UPDATE invitation SET offer_amount = 1000, offer_currency = 'AED', selected_at = now()
+		WHERE id = $1`, id)
+	require.NoError(t, err)
 	return id
 }
 
@@ -276,4 +308,153 @@ func TestPackagesOnTenderClosedAbandonsTheOpenPackages(t *testing.T) {
 		AND payload->>'reason' = 'tender_closed' AND actor_kind = 'system'`, e.tender))
 	assert.Equal(t, 1, mvsCount(t, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'InvitationWithdrawn'`, e.tender))
 	assert.Empty(t, e.stages.ended, "the Tender's own move ends the Stages (§7.5.10 step 5)")
+}
+
+var mvsPast = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// mvsField is the one field a VALIDATION_FAILED error names.
+func mvsField(t *testing.T, err error) string {
+	t.Helper()
+	e, ok := errcode.As(err)
+	require.True(t, ok, "%v", err)
+	require.Len(t, e.Fields, 1)
+	return e.Fields[0].Field
+}
+
+func TestPackagesRetenderFromUnderEvaluationEndsTheEvaluationAndStartsANewRound(t *testing.T) {
+	e := newMvsEnv(t)
+	e.approvePackageList(t)
+	pkg := e.pkg(t, e.tender, "under_evaluation", mvsPast)
+	offered := e.invitation(t, pkg, "offer_received")
+	key := e.key()
+
+	got, replayed, err := e.svc.Retender(e.ctx, e.proc, key, e.tender, pkg, procurement.Retender{RecordVersion: e.version(t, pkg), OfferDueAt: &mvsDue})
+
+	require.NoError(t, err)
+	assert.False(t, replayed)
+	assert.Equal(t, "drafting", string(got.State))
+	assert.Equal(t, 2, got.Round)
+	require.NotNil(t, got.OfferDueAt)
+	assert.True(t, mvsDue.Equal(*got.OfferDueAt))
+	assert.Equal(t, "offer_received 1", mvsText(t, `SELECT status::text || ' ' || round FROM invitation WHERE id = $1`, offered),
+		"the earlier round's invitations stay (§7.5.4 step 7)")
+	assert.Equal(t, 1, mvsCount(t, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'PackageRetendered'
+		AND payload->>'package_id' = $2 AND payload->>'from_state' = 'under_evaluation' AND payload->>'from_round' = '1'
+		AND payload->>'round' = '2' AND payload->'fall_away_reason' = 'null'::jsonb`, e.tender, pkg.String()))
+	assert.Equal(t, []mvsEnded{{pkg: pkg, cause: "package_retendered", to: map[string]string{"vendor_bid_evaluation": "re_tendered"}}}, e.stages.ended)
+	require.Len(t, e.stages.planned, 1)
+	assert.Equal(t, lifecycle.StageSubcontractorProcurement, e.stages.planned[0].StageType)
+	assert.Equal(t, pkg, *e.stages.planned[0].PackageID)
+	assert.Equal(t, "package_retendered", e.stages.planned[0].Cause)
+	assert.Equal(t, 1, e.stages.inserted)
+
+	again, replayed, err := e.svc.Retender(e.ctx, e.proc, key, e.tender, pkg, procurement.Retender{})
+	require.NoError(t, err)
+	assert.True(t, replayed)
+	assert.Equal(t, 2, again.Round, "the replay raises no second round")
+}
+
+func TestPackagesRetenderFromSelectedWithdrawsTheSelection(t *testing.T) {
+	e := newMvsEnv(t)
+	pkg := e.pkg(t, e.tender, "selected", mvsDue)
+	chosen := e.selected(t, pkg)
+	reason := "vendor_withdrew"
+
+	got, _, err := e.svc.Retender(e.ctx, e.admin, e.key(), e.tender, pkg, procurement.Retender{RecordVersion: e.version(t, pkg), FallAwayReason: &reason})
+
+	require.NoError(t, err)
+	assert.Equal(t, "drafting", string(got.State))
+	assert.Equal(t, "withdrawn vendor_withdrew true", mvsText(t,
+		`SELECT status::text || ' ' || withdrawn_reason || ' ' || (selected_at IS NOT NULL)::text FROM invitation WHERE id = $1`, chosen),
+		"the selection falls away and keeps its selection time (§7.5.4 step 6)")
+	assert.Equal(t, 1, mvsCount(t, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'InvitationWithdrawn'
+		AND payload->>'invitation_id' = $2 AND payload->>'reason' = 'vendor_withdrew' AND payload->>'round' = '1'`, e.tender, chosen.String()))
+	assert.Equal(t, 1, mvsCount(t, `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'PackageRetendered'
+		AND payload->>'from_state' = 'selected' AND payload->>'fall_away_reason' = 'vendor_withdrew'`, e.tender))
+	assert.Empty(t, e.stages.ended, "only an under-evaluation Package ends its evaluation Stage (§7.5.4 step 8)")
+	assert.Empty(t, e.stages.planned, "no package workflow before the package list approval (§7.5.1 step 12)")
+}
+
+func TestPackagesRetenderRefusals(t *testing.T) {
+	reason, early := "company_withdrew", mvsPast
+	cases := []struct {
+		name  string
+		state string
+		due   time.Time
+		in    func(e *mvsEnv, version int64) (identity.Identity, procurement.Retender)
+		other bool
+		close bool
+		code  string
+		field string
+	}{
+		{name: "a drafting Package, the state checked before the role", state: "drafting", due: mvsDue, code: "PACKAGE_STATE_INVALID",
+			in: func(e *mvsEnv, v int64) (identity.Identity, procurement.Retender) {
+				return e.admin, procurement.Retender{RecordVersion: v}
+			}},
+		{name: "a Procurement user on a selected Package", state: "selected", due: mvsDue, code: "ROLE_INSUFFICIENT",
+			in: func(e *mvsEnv, v int64) (identity.Identity, procurement.Retender) {
+				return e.proc, procurement.Retender{RecordVersion: v, FallAwayReason: &reason}
+			}},
+		{name: "a Tender Admin on an evaluated Package", state: "under_evaluation", due: mvsDue, code: "ROLE_INSUFFICIENT",
+			in: func(e *mvsEnv, v int64) (identity.Identity, procurement.Retender) {
+				return e.admin, procurement.Retender{RecordVersion: v}
+			}},
+		{name: "a stale version", state: "offers_received", due: mvsDue, code: "OPTIMISTIC_LOCK_CONFLICT",
+			in: func(e *mvsEnv, v int64) (identity.Identity, procurement.Retender) {
+				return e.proc, procurement.Retender{RecordVersion: v + 1}
+			}},
+		{name: "a passed due date and no new one", state: "offers_received", due: mvsPast, code: "OFFER_DUE_DATE_REQUIRED",
+			in: func(e *mvsEnv, v int64) (identity.Identity, procurement.Retender) {
+				return e.proc, procurement.Retender{RecordVersion: v}
+			}},
+		{name: "a new due date that has passed", state: "offers_received", due: mvsPast, code: "VALIDATION_FAILED", field: "offer_due_at",
+			in: func(e *mvsEnv, v int64) (identity.Identity, procurement.Retender) {
+				return e.proc, procurement.Retender{RecordVersion: v, OfferDueAt: &early}
+			}},
+		{name: "a selected Package without a fall-away reason", state: "selected", due: mvsDue, code: "VALIDATION_FAILED", field: "fall_away_reason",
+			in: func(e *mvsEnv, v int64) (identity.Identity, procurement.Retender) {
+				return e.admin, procurement.Retender{RecordVersion: v}
+			}},
+		{name: "a fall-away reason on a Package that is not selected", state: "offers_received", due: mvsDue, code: "VALIDATION_FAILED",
+			field: "fall_away_reason",
+			in: func(e *mvsEnv, v int64) (identity.Identity, procurement.Retender) {
+				return e.proc, procurement.Retender{RecordVersion: v, FallAwayReason: &reason}
+			}},
+		{name: "a closed Tender", state: "offers_received", due: mvsDue, close: true, code: "TENDER_CLOSED",
+			in: func(e *mvsEnv, v int64) (identity.Identity, procurement.Retender) {
+				return e.proc, procurement.Retender{RecordVersion: v}
+			}},
+		{name: "a Package of another Tender", state: "offers_received", due: mvsDue, other: true, code: "PACKAGE_NOT_FOUND",
+			in: func(e *mvsEnv, v int64) (identity.Identity, procurement.Retender) {
+				return e.proc, procurement.Retender{RecordVersion: v}
+			}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newMvsEnv(t)
+			e.approvePackageList(t)
+			pkg := e.pkg(t, e.tender, c.state, c.due)
+			target := pkg
+			if c.other {
+				other := uuid.New()
+				require.NoError(t, insertTender(e.ctx, tenantPool(t, postgres.RoleApp), other, e.tenant))
+				target = e.pkg(t, other, c.state, c.due)
+			}
+			if c.close {
+				_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = 'lost' WHERE id = $1`, e.tender)
+				require.NoError(t, err)
+			}
+			id, in := c.in(e, e.version(t, target))
+
+			_, _, err := e.svc.Retender(e.ctx, id, e.key(), e.tender, target, in)
+
+			assert.Equal(t, c.code, codeName(t, err))
+			if c.field != "" {
+				assert.Equal(t, c.field, mvsField(t, err))
+			}
+			assert.Equal(t, c.state+" 1", mvsText(t, `SELECT state::text || ' ' || round FROM package WHERE id = $1`, target))
+			assert.Empty(t, e.stages.ended)
+			assert.Zero(t, e.stages.inserted)
+		})
+	}
 }

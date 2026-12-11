@@ -99,7 +99,7 @@ func (s *Packages) Create(ctx context.Context, id identity.Identity, key *write.
 		return procurement.Package{}, false, err
 	}
 	packageID := s.newID()
-	start, err := s.packageStage(ctx, id, t, packageID)
+	start, err := s.packageStage(ctx, id, t, packageID, procurement.CausePackageCreated)
 	if err != nil {
 		return procurement.Package{}, false, err
 	}
@@ -148,15 +148,17 @@ func (s *Packages) insert(ctx context.Context, id identity.Identity, tenderID, p
 	return idempotency.Result{Status: 201, Type: resultPackage, ID: p.ID}, nil
 }
 
-// packageStage plans the package workflow of a Package created after the package list approval, before the creation
-// transaction; nil before the approval (§7.5.1 step 12).
-func (s *Packages) packageStage(ctx context.Context, id identity.Identity, t lifecycle.Tender, packageID uuid.UUID) (*portlc.ServicePlan, error) {
+// packageStage plans a Package's package workflow before the transaction that inserts it; nil before the package list
+// approval, which starts one for every drafting Package itself (§7.5.1 step 12, §7.5.4 step 8).
+func (s *Packages) packageStage(ctx context.Context, id identity.Identity, t lifecycle.Tender, packageID uuid.UUID, cause string) (
+	*portlc.ServicePlan, error,
+) {
 	approved, err := s.packageListApproved(ctx, id.TenantID, t.ID)
 	if err != nil || !approved {
 		return nil, err
 	}
 	plan, err := s.d.Stages.PlanService(ctx, id, t, portlc.ServiceStart{
-		StageType: lifecycle.StageSubcontractorProcurement, PackageID: &packageID, Cause: procurement.CausePackageCreated,
+		StageType: lifecycle.StageSubcontractorProcurement, PackageID: &packageID, Cause: cause,
 	})
 	if err != nil {
 		return nil, err
