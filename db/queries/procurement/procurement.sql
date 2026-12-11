@@ -90,6 +90,13 @@ UPDATE package SET state = 'under_evaluation'
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = 'offers_received'
 RETURNING id, round, record_version;
 
+-- name: PackageHasLiveStage :one
+SELECT EXISTS (
+  SELECT 1 FROM stage
+  WHERE tenant_id = sqlc.arg(tenant_id) AND package_id = sqlc.arg(package_id) AND stage_type = sqlc.arg(stage_type)::stage_type
+    AND ended_at IS NULL
+);
+
 -- name: MovePackageToSelected :one
 UPDATE package SET state = 'selected'
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = 'under_evaluation'

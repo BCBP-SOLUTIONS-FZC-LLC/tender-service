@@ -141,6 +141,37 @@ func TestUploadAndRecordingRefusals(t *testing.T) {
 	})
 }
 
+func TestRecordingOfAVendorOfferFromPhase2_HalfAPair_NamesTheMissingField(t *testing.T) {
+	router, err := web.NewRouter(web.Config{
+		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+		AppEnv: "test", DeployedPhase: 2, DB: web.PingFunc(func(context.Context) error { return nil }),
+		Routes: Routes(Services{DeployedPhase: 2}),
+	})
+	require.NoError(t, err)
+	id := uuid.NewString()
+	for name, c := range map[string]struct{ extra, field, other string }{
+		"package without vendor": {extra: `,"package_id":"` + id + `"`, field: "documents[0].vendor_id", other: "documents[0].package_id"},
+		"vendor without package": {extra: `,"vendor_id":"` + id + `"`, field: "documents[0].package_id", other: "documents[0].vendor_id"},
+		"a partner":              {extra: `,"partner_id":"` + id + `","package_id":"` + id + `","vendor_id":"` + id + `"`, field: "documents[0].partner_id", other: "documents[0].package_id"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := `{"documents":[{"upload_id":"` + uuid.NewString() + `","name":"a.pdf","size_bytes":3,"media_type":"application/pdf","sha256":"` +
+				strings.Repeat("a", 64) + `"` + c.extra + `}]}`
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/tenders/"+uuid.NewString()+"/documents", strings.NewReader(body))
+			req.Header.Set("x-tenant-id", uuid.NewString())
+			req.Header.Set("x-user-id", uuid.NewString())
+			req.Header.Set("x-tenant-roles", "tender_admin")
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", "k1")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), c.field)
+			assert.NotContains(t, w.Body.String(), c.other)
+		})
+	}
+}
+
 func TestArchiveUploadURLs_BadName_RefusesOnlyTheName(t *testing.T) {
 	t.Parallel()
 	router, err := web.NewRouter(web.Config{

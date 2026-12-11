@@ -212,6 +212,8 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Profiles: profiles, Stages: serviceStages, Invitations: invitations, Evidence: log, Writes: writes,
 	})
 	tenders.WithClosedHook(packages)
+	docs.Documents.WithOffers(packages)
+	docs.DeployedPhase = config.DeployedPhase
 	submissions := svcseal.NewSubmissions(svcseal.SubmissionDeps{
 		Tx: tx, Store: sealStore, Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: authoring.Authoring, Authoring: authoring.Authoring,
 		Keys: docs.Keys, Returnables: docs.Keys, Cited: docStore, Addenda: docStore, Sealer: svcseal.NewSealer(crypto, stamps), KeyService: crypto,

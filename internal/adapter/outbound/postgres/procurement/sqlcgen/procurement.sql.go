@@ -977,6 +977,27 @@ func (q *Queries) MovePackageToSelected(ctx context.Context, arg MovePackageToSe
 	return i, err
 }
 
+const packageHasLiveStage = `-- name: PackageHasLiveStage :one
+SELECT EXISTS (
+  SELECT 1 FROM stage
+  WHERE tenant_id = $1 AND package_id = $2 AND stage_type = $3::stage_type
+    AND ended_at IS NULL
+)
+`
+
+type PackageHasLiveStageParams struct {
+	TenantID  uuid.UUID   `db:"tenant_id"`
+	PackageID pgtype.UUID `db:"package_id"`
+	StageType StageType   `db:"stage_type"`
+}
+
+func (q *Queries) PackageHasLiveStage(ctx context.Context, arg PackageHasLiveStageParams) (bool, error) {
+	row := q.db.QueryRow(ctx, packageHasLiveStage, arg.TenantID, arg.PackageID, arg.StageType)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const retenderPackage = `-- name: RetenderPackage :one
 UPDATE package
 SET state = 'drafting', round = round + 1, offer_due_at = COALESCE($1, offer_due_at)

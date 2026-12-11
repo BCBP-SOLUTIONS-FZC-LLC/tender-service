@@ -178,6 +178,21 @@ func (mr *MockPackageStoreMockRecorder) GetForUpdate(ctx, tenantID, tenderID, pa
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetForUpdate", reflect.TypeOf((*MockPackageStore)(nil).GetForUpdate), ctx, tenantID, tenderID, packageID)
 }
 
+// HasLiveStage mocks base method.
+func (m *MockPackageStore) HasLiveStage(ctx context.Context, tenantID, packageID uuid.UUID, stageType string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "HasLiveStage", ctx, tenantID, packageID, stageType)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// HasLiveStage indicates an expected call of HasLiveStage.
+func (mr *MockPackageStoreMockRecorder) HasLiveStage(ctx, tenantID, packageID, stageType any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HasLiveStage", reflect.TypeOf((*MockPackageStore)(nil).HasLiveStage), ctx, tenantID, packageID, stageType)
+}
+
 // Insert mocks base method.
 func (m *MockPackageStore) Insert(ctx context.Context, id, tenantID, tenderID uuid.UUID, in procurement.NewPackage) (procurement.Package, error) {
 	m.ctrl.T.Helper()
@@ -304,6 +319,20 @@ func (m *MockInvitationEffects) EXPECT() *MockInvitationEffectsMockRecorder {
 	return m.recorder
 }
 
+// CheckVendor mocks base method.
+func (m *MockInvitationEffects) CheckVendor(ctx context.Context, tenantID, vendorID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CheckVendor", ctx, tenantID, vendorID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CheckVendor indicates an expected call of CheckVendor.
+func (mr *MockInvitationEffectsMockRecorder) CheckVendor(ctx, tenantID, vendorID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckVendor", reflect.TypeOf((*MockInvitationEffects)(nil).CheckVendor), ctx, tenantID, vendorID)
+}
+
 // CloseRound mocks base method.
 func (m *MockInvitationEffects) CloseRound(ctx context.Context, actor evidence.Actor, tenantID, tenderID, packageID uuid.UUID, round int) error {
 	m.ctrl.T.Helper()
@@ -345,6 +374,21 @@ func (m *MockInvitationEffects) MarkIssued(ctx context.Context, tenantID, packag
 func (mr *MockInvitationEffectsMockRecorder) MarkIssued(ctx, tenantID, packageID, round, ids, submissionID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkIssued", reflect.TypeOf((*MockInvitationEffects)(nil).MarkIssued), ctx, tenantID, packageID, round, ids, submissionID)
+}
+
+// OfferArrived mocks base method.
+func (m *MockInvitationEffects) OfferArrived(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID, packageID, vendorID uuid.UUID, at time.Time) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "OfferArrived", ctx, actor, traceID, tenantID, tenderID, packageID, vendorID, at)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// OfferArrived indicates an expected call of OfferArrived.
+func (mr *MockInvitationEffectsMockRecorder) OfferArrived(ctx, actor, traceID, tenantID, tenderID, packageID, vendorID, at any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OfferArrived", reflect.TypeOf((*MockInvitationEffects)(nil).OfferArrived), ctx, actor, traceID, tenantID, tenderID, packageID, vendorID, at)
 }
 
 // RoundOffers mocks base method.

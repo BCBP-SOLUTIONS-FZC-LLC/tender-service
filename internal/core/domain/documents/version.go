@@ -150,6 +150,8 @@ type Recording struct {
 	Upload             Upload
 	Role               *string
 	ReplacesDocumentID *uuid.UUID
+	PackageID          *uuid.UUID
+	VendorID           *uuid.UUID
 }
 
 type ListView string

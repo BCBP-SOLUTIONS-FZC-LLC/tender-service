@@ -2,6 +2,7 @@ package documents
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -30,6 +31,15 @@ type AuthoringHooks interface {
 type KeyDependents interface {
 	SectionsDependOn(ctx context.Context, tenantID, tenderID, ktiVersionID uuid.UUID) (bool, error)
 	KeyFieldsExtracted(ctx context.Context, tenantID, tenderID uuid.UUID, missing, present []string) error
+}
+
+// OfferApply runs in the recording transaction, after the offer's version is inserted.
+type OfferApply = func(ctx context.Context, receivedAt time.Time) error
+
+// OfferArrivals is the Procurement module's part of recording a vendor offer (§7.5.7). PrepareOffer makes the checks and
+// peer calls before the recording transaction.
+type OfferArrivals interface {
+	PrepareOffer(ctx context.Context, id identity.Identity, tenderID, packageID, vendorID uuid.UUID) (OfferApply, error)
 }
 
 // AddendumStore reads the version a Regime change flags and records a decision (§7.1.7 step 6, §7.2.13).

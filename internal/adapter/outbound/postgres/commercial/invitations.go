@@ -2,6 +2,7 @@ package commercial
 
 import (
 	"context"
+	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
@@ -169,6 +170,21 @@ func (s *Store) CountRoundOffers(ctx context.Context, tenantID, packageID uuid.U
 		return e
 	})
 	return int(n), err
+}
+
+func (s *Store) MarkOfferArrived(ctx context.Context, tenantID, packageID, vendorID uuid.UUID, at time.Time) (
+	commercial.Invitation, commercial.InvitationStatus, error,
+) {
+	var r sqlcgen.MarkInvitationOfferArrivedRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		r, e = q.MarkInvitationOfferArrived(ctx, sqlcgen.MarkInvitationOfferArrivedParams{ArrivedAt: at, TenantID: tenantID, PackageID: packageID, VendorID: vendorID})
+		return e
+	})
+	inv := commercial.Invitation{
+		ID: r.ID, TenantID: tenantID, PackageID: r.PackageID, VendorID: r.VendorID, Round: int(r.Round), Status: commercial.InvitationStatus(r.Status),
+	}
+	return inv, commercial.InvitationStatus(r.FromStatus), err
 }
 
 func (s *Store) Vendor(ctx context.Context, tenantID, vendorID uuid.UUID) (commercial.Vendor, error) {

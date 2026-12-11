@@ -9,6 +9,7 @@ import (
 
 const (
 	CausePackageClosed      = "package_closed"
+	CauseOfferArrived       = "offer_arrived"
 	DeadlinePackageOfferDue = "package_offer_due"
 	ReminderLead            = 24 * time.Hour
 )

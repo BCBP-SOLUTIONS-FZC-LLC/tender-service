@@ -2,6 +2,7 @@ package commercial
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -43,6 +44,9 @@ type InvitationStore interface {
 	// the status it left.
 	SetRoundNoResponse(ctx context.Context, tenantID, packageID uuid.UUID, round int) ([]commercial.Invitation, error)
 	CountRoundOffers(ctx context.Context, tenantID, packageID uuid.UUID, round int) (int, error)
+	// MarkOfferArrived moves the vendor's open invitation of the Package's round to offer_received, or late after the
+	// offer due date. The invitation returned carries the status it left; none answers commercial.ErrNotFound.
+	MarkOfferArrived(ctx context.Context, tenantID, packageID, vendorID uuid.UUID, at time.Time) (commercial.Invitation, commercial.InvitationStatus, error)
 	Vendor(ctx context.Context, tenantID, vendorID uuid.UUID) (commercial.Vendor, error)
 	// VendorHistory reads a vendor's invitations across Tenders, newest first, after the given id.
 	VendorHistory(ctx context.Context, tenantID, vendorID uuid.UUID, after *uuid.UUID, limit int) ([]commercial.HistoryItem, error)

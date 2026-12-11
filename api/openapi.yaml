@@ -3329,17 +3329,19 @@ components:
           type: string
           format: uuid
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
-          description: Id of the Package.
+          description: Id of a Package of the Tender. With vendor_id, files the document as the vendor's offer
+            in the Package's current round, which moves the vendor's invitation to offer_received, or late
+            after the offer due date. Given only with vendor_id. Release phase 2.
         vendor_id:
           type: string
           format: uuid
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
-          description: Id of the Vendor.
+          description: Id of the vendor whose offer the document is. Given only with package_id. Release phase 2.
         partner_id:
           type: string
           format: uuid
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
-          description: Id of the partner.
+          description: Id of the partner. Refused until partner documents are released.
       required:
       - upload_id
       - name
@@ -13375,8 +13377,10 @@ paths:
         '403':
         - GRANT_LEVEL_INSUFFICIENT
         '404':
+        - PACKAGE_NOT_FOUND
         - VENDOR_NOT_FOUND
         '409':
+        - AUTOMATION_PRINCIPAL_REVOKED
         - TENDER_CLOSED
         '413':
         - UPLOAD_BATCH_TOO_LARGE
@@ -13387,6 +13391,7 @@ paths:
         - UPLOAD_HASH_MISMATCH
         - UPLOAD_OBJECT_MISSING
         '503':
+        - AUTOMATION_PRINCIPAL_UNAVAILABLE
         - ENCRYPTION_UNAVAILABLE
         - OBJECT_STORE_UNAVAILABLE
         - PROFILE_UNRESOLVABLE

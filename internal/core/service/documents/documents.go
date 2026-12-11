@@ -53,6 +53,7 @@ type Documents struct {
 	limiter  *ratelimit.Limiter
 	limit    ratelimit.Limit
 	triggers portlc.StageTriggers
+	offers   portdoc.OfferArrivals
 	log      port.Logger
 	now      func() time.Time
 	newID    func() uuid.UUID
@@ -79,6 +80,12 @@ func (s *Documents) WithLogger(l port.Logger) *Documents {
 // WithStageTriggers names the stage trigger check, run after a recording commits (§7.1.34).
 func (s *Documents) WithStageTriggers(t portlc.StageTriggers) *Documents {
 	s.triggers = t
+	return s
+}
+
+// WithOffers names the Procurement module's part of recording a vendor offer (§7.5.7).
+func (s *Documents) WithOffers(o portdoc.OfferArrivals) *Documents {
+	s.offers = o
 	return s
 }
 
@@ -167,6 +174,11 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 			pending := "pending"
 			drafts[i].ArchiveExpansion = &pending
 		}
+		drafts[i].PackageID, drafts[i].VendorID = it.PackageID, it.VendorID
+	}
+	offers, err := s.prepareOffers(ctx, id, tenderID, items)
+	if err != nil {
+		return nil, false, err
 	}
 	required, err := prepareRequired(ctx, s.hooks, id.TenantID, tender.Regime)
 	if err != nil {
@@ -192,6 +204,11 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 			recorded = append(recorded, out)
 			if dup {
 				dupObjects = append(dupObjects, documents.StagingKey(id.TenantID, v.ID))
+			}
+			if apply, ok := offers[i]; ok {
+				if err := apply(ctx, out.ReceivedAt); err != nil {
+					return idempotency.Result{}, err
+				}
 			}
 		}
 		if s.hooks != nil {
@@ -219,6 +236,23 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 		}
 	}
 	return recorded, replayed, nil
+}
+
+func (s *Documents) prepareOffers(ctx context.Context, id identity.Identity, tenderID uuid.UUID, items []documents.Recording) (
+	map[int]portdoc.OfferApply, error,
+) {
+	applies := map[int]portdoc.OfferApply{}
+	for i, it := range items {
+		if it.PackageID == nil || it.VendorID == nil || s.offers == nil {
+			continue
+		}
+		apply, err := s.offers.PrepareOffer(ctx, id, tenderID, *it.PackageID, *it.VendorID)
+		if err != nil {
+			return nil, err
+		}
+		applies[i] = apply
+	}
+	return applies, nil
 }
 
 // local runs the recording transaction, again once when a concurrent recording of the same bytes took the live

@@ -12,6 +12,7 @@ package commercialmocks
 import (
 	context "context"
 	reflect "reflect"
+	time "time"
 
 	commercial "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	documents "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
@@ -130,6 +131,22 @@ func (m *MockInvitationStore) LockInvitation(ctx context.Context, tenantID, id u
 func (mr *MockInvitationStoreMockRecorder) LockInvitation(ctx, tenantID, id any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockInvitation", reflect.TypeOf((*MockInvitationStore)(nil).LockInvitation), ctx, tenantID, id)
+}
+
+// MarkOfferArrived mocks base method.
+func (m *MockInvitationStore) MarkOfferArrived(ctx context.Context, tenantID, packageID, vendorID uuid.UUID, at time.Time) (commercial.Invitation, commercial.InvitationStatus, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MarkOfferArrived", ctx, tenantID, packageID, vendorID, at)
+	ret0, _ := ret[0].(commercial.Invitation)
+	ret1, _ := ret[1].(commercial.InvitationStatus)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// MarkOfferArrived indicates an expected call of MarkOfferArrived.
+func (mr *MockInvitationStoreMockRecorder) MarkOfferArrived(ctx, tenantID, packageID, vendorID, at any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkOfferArrived", reflect.TypeOf((*MockInvitationStore)(nil).MarkOfferArrived), ctx, tenantID, packageID, vendorID, at)
 }
 
 // SetInvitationOffer mocks base method.

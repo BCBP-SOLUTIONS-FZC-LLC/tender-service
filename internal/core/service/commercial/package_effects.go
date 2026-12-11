@@ -3,6 +3,7 @@ package commercial
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -91,6 +92,32 @@ func (s *Invitations) CloseRound(ctx context.Context, actor evidence.Actor, tena
 
 func (s *Invitations) RoundOffers(ctx context.Context, tenantID, packageID uuid.UUID, round int) (int, error) {
 	return s.d.Store.CountRoundOffers(ctx, tenantID, packageID, round)
+}
+
+func (s *Invitations) CheckVendor(ctx context.Context, tenantID, vendorID uuid.UUID) error {
+	_, err := s.d.Store.Vendor(ctx, tenantID, vendorID)
+	if errors.Is(err, commercial.ErrNotFound) {
+		return errcode.New(errcode.VendorNotFound, "")
+	}
+	return err
+}
+
+// OfferArrived moves the invitation a recorded vendor offer answers (§7.5.7 step 2).
+func (s *Invitations) OfferArrived(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID, packageID, vendorID uuid.UUID,
+	at time.Time,
+) (bool, error) {
+	inv, from, err := s.d.Store.MarkOfferArrived(ctx, tenantID, packageID, vendorID, at)
+	if errors.Is(err, commercial.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	_, err = s.d.Evidence.Append(ctx, evidence.Draft{
+		ID: s.newID(), TenantID: tenantID, ChainKey: tenderID, OccurredAt: s.now(), EntryType: commercial.EntryInvitationMoved,
+		Actor: actor, Payload: commercial.MovedFacts(inv, from, inv.Status), TraceID: traceID,
+	})
+	return err == nil, err
 }
 
 func (s *Invitations) appendAs(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID uuid.UUID, facts map[string]any) error {

@@ -112,6 +112,18 @@ func (s *Store) MoveToEvaluation(ctx context.Context, tenantID, packageID uuid.U
 	})
 }
 
+func (s *Store) HasLiveStage(ctx context.Context, tenantID, packageID uuid.UUID, stageType string) (bool, error) {
+	var live bool
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		live, e = q.PackageHasLiveStage(ctx, sqlcgen.PackageHasLiveStageParams{
+			TenantID: tenantID, PackageID: pgtype.UUID{Bytes: packageID, Valid: true}, StageType: sqlcgen.StageType(stageType),
+		})
+		return e
+	})
+	return live, err
+}
+
 func (s *Store) ClaimCloses(ctx context.Context, batch int, lease time.Duration) ([]portproc.PackageRef, error) {
 	var rows []sqlcgen.ClaimPackageClosesRow
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

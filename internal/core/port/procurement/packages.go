@@ -56,6 +56,8 @@ type PackageStore interface {
 	MoveToEvaluation(ctx context.Context, tenantID, packageID uuid.UUID) error
 	ClaimCloses(ctx context.Context, batch int, lease time.Duration) ([]PackageRef, error)
 	ClaimReminders(ctx context.Context, since, until time.Time, batch int, lease time.Duration) ([]PackageRef, error)
+	// HasLiveStage reports whether the Package has a Stage of the type that has not ended.
+	HasLiveStage(ctx context.Context, tenantID, packageID uuid.UUID, stageType string) (bool, error)
 }
 
 type PackageRef struct {
@@ -79,6 +81,12 @@ type InvitationEffects interface {
 	MarkIssued(ctx context.Context, tenantID, packageID uuid.UUID, round int, ids []uuid.UUID, submissionID uuid.UUID) error
 	CloseRound(ctx context.Context, actor evidence.Actor, tenantID, tenderID, packageID uuid.UUID, round int) error
 	RoundOffers(ctx context.Context, tenantID, packageID uuid.UUID, round int) (int, error)
+	// CheckVendor answers VENDOR_NOT_FOUND for a vendor the tenant's vendor copy does not hold.
+	CheckVendor(ctx context.Context, tenantID, vendorID uuid.UUID) error
+	// OfferArrived moves the vendor's invitation of the Package's round to offer_received or late, by whether the offer
+	// arrived by the due date, and appends InvitationMoved. It answers false when the vendor has no invitation that moves.
+	OfferArrived(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID, packageID, vendorID uuid.UUID,
+		at time.Time) (bool, error)
 }
 
 // VendorIssues reads every issue sent to a Package's vendors, from its vendor_package Submission records.

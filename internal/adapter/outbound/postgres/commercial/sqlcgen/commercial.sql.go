@@ -2130,13 +2130,17 @@ func (q *Queries) MarkBidBondsReleaseDue(ctx context.Context, arg MarkBidBondsRe
 }
 
 const markInvitationOfferArrived = `-- name: MarkInvitationOfferArrived :one
+WITH open AS (
+  SELECT x.id, x.status FROM invitation x JOIN package p ON p.tenant_id = x.tenant_id AND p.id = x.package_id AND x.round = p.round
+  WHERE x.tenant_id = $2 AND x.package_id = $3 AND x.vendor_id = $4
+    AND x.status IN ('invited', 'acknowledged', 'no_response')
+  FOR UPDATE OF x
+)
 UPDATE invitation i
 SET status = CASE WHEN $1::timestamptz > p.offer_due_at THEN 'late'::invitation_status ELSE 'offer_received'::invitation_status END
-FROM package p
-WHERE i.tenant_id = $2 AND p.tenant_id = i.tenant_id AND p.id = i.package_id
-  AND i.package_id = $3 AND i.vendor_id = $4 AND i.round = p.round
-  AND i.status IN ('invited', 'acknowledged', 'no_response')
-RETURNING i.id, i.status, i.record_version
+FROM package p, open o
+WHERE i.id = o.id AND i.tenant_id = $2 AND p.tenant_id = i.tenant_id AND p.id = i.package_id
+RETURNING i.id, i.package_id, i.vendor_id, i.round, o.status AS from_status, i.status
 `
 
 type MarkInvitationOfferArrivedParams struct {
@@ -2147,9 +2151,12 @@ type MarkInvitationOfferArrivedParams struct {
 }
 
 type MarkInvitationOfferArrivedRow struct {
-	ID            uuid.UUID        `db:"id"`
-	Status        InvitationStatus `db:"status"`
-	RecordVersion int64            `db:"record_version"`
+	ID         uuid.UUID        `db:"id"`
+	PackageID  uuid.UUID        `db:"package_id"`
+	VendorID   uuid.UUID        `db:"vendor_id"`
+	Round      int32            `db:"round"`
+	FromStatus InvitationStatus `db:"from_status"`
+	Status     InvitationStatus `db:"status"`
 }
 
 // A vendor's offer document is filed. The invitation becomes offer_received, or late when the offer is after the due date.
@@ -2161,7 +2168,14 @@ func (q *Queries) MarkInvitationOfferArrived(ctx context.Context, arg MarkInvita
 		arg.VendorID,
 	)
 	var i MarkInvitationOfferArrivedRow
-	err := row.Scan(&i.ID, &i.Status, &i.RecordVersion)
+	err := row.Scan(
+		&i.ID,
+		&i.PackageID,
+		&i.VendorID,
+		&i.Round,
+		&i.FromStatus,
+		&i.Status,
+	)
 	return i, err
 }
 

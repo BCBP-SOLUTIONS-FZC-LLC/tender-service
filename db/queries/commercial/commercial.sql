@@ -85,13 +85,17 @@ RETURNING id;
 
 -- name: MarkInvitationOfferArrived :one
 -- A vendor's offer document is filed. The invitation becomes offer_received, or late when the offer is after the due date.
+WITH open AS (
+  SELECT x.id, x.status FROM invitation x JOIN package p ON p.tenant_id = x.tenant_id AND p.id = x.package_id AND x.round = p.round
+  WHERE x.tenant_id = sqlc.arg(tenant_id) AND x.package_id = sqlc.arg(package_id) AND x.vendor_id = sqlc.arg(vendor_id)
+    AND x.status IN ('invited', 'acknowledged', 'no_response')
+  FOR UPDATE OF x
+)
 UPDATE invitation i
 SET status = CASE WHEN sqlc.arg(arrived_at)::timestamptz > p.offer_due_at THEN 'late'::invitation_status ELSE 'offer_received'::invitation_status END
-FROM package p
-WHERE i.tenant_id = sqlc.arg(tenant_id) AND p.tenant_id = i.tenant_id AND p.id = i.package_id
-  AND i.package_id = sqlc.arg(package_id) AND i.vendor_id = sqlc.arg(vendor_id) AND i.round = p.round
-  AND i.status IN ('invited', 'acknowledged', 'no_response')
-RETURNING i.id, i.status, i.record_version;
+FROM package p, open o
+WHERE i.id = o.id AND i.tenant_id = sqlc.arg(tenant_id) AND p.tenant_id = i.tenant_id AND p.id = i.package_id
+RETURNING i.id, i.package_id, i.vendor_id, i.round, o.status AS from_status, i.status;
 
 -- name: SelectInvitation :one
 -- The sealing of a vendor_selection decision. The unique partial index allows one selection per package round.
