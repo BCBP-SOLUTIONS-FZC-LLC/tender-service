@@ -71,6 +71,10 @@ func (g Gate) RequireContractsApprover(ctx context.Context, id identity.Identity
 	return g.t.access.RequireContractsApprover(ctx, id)
 }
 
+func (g Gate) VisibleRestricted(ctx context.Context, id identity.Identity, tenderIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
+	return g.t.access.VisibleRestricted(ctx, id, tenderIDs)
+}
+
 func (g Gate) SetCollection(ctx context.Context, tenantID, tenderID, collectionID uuid.UUID) error {
 	return g.t.store.SetCollection(ctx, tenantID, tenderID, collectionID)
 }

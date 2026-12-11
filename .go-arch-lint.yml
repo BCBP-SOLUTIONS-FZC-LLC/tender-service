@@ -199,6 +199,7 @@ deps:
   port_commercial:
     mayDependOn:
       - domain_commercial
+      - domain_documents
 
   service_commercial:
     anyVendorDeps: true
@@ -206,9 +207,12 @@ deps:
       - service_shared
       - domain_commercial
       - domain_lifecycle
+      - domain_procurement
+      - domain_documents
       - port_shared
       - port_commercial
       - port_lifecycle
+      - port_procurement
 
   http_commercial:
     mayDependOn:

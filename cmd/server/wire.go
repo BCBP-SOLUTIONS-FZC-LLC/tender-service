@@ -214,9 +214,13 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Tx: tx, Store: pgproc.NewStore(pool), Issues: sealStore, Tenders: svclc.NewGate(tenders), SysDepts: depts, Departments: departments,
 		Profiles: profiles, Stages: serviceStages, Evidence: log, Writes: writes,
 	})
+	invitations := svccomm.NewInvitations(svccomm.InvitationDeps{
+		Tx: tx, Store: pgcomm.NewStore(pool), Packages: pgproc.NewStore(pool), Documents: docStore, Tenders: svclc.NewGate(tenders),
+		SysDepts: depts, Evidence: log, Writes: writes,
+	})
 	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs), authoringhttp.Routes(authoring),
 		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions, Artifacts: artifactSvc, Responses: responses, Risk: risk,
 			Submissions: submissions}),
-		commercialhttp.Routes(commercialhttp.Services{Compliance: compliance, Settings: settings}),
+		commercialhttp.Routes(commercialhttp.Services{Compliance: compliance, Settings: settings, Invitations: invitations}),
 		procurementhttp.Routes(procurementhttp.Services{Packages: packages})), nil
 }

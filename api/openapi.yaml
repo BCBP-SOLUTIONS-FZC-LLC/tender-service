@@ -4548,6 +4548,7 @@ components:
         vendor_prequalified_until:
           type: string
           format: date
+          nullable: true
           description: End of the vendor's own prequalification.
         client_approval:
           type: string
@@ -4555,7 +4556,9 @@ components:
           - approved
           - not_approved
           - pending_prequalification
-          description: The vendor's status with the Tender's client. Absent when none is recorded.
+          - null
+          nullable: true
+          description: The vendor's status with the Tender's client. Null when none is recorded.
         round:
           type: integer
           description: The package round the Invitation belongs to.
@@ -4577,21 +4580,29 @@ components:
           - company_withdrew
           - vendor_withdrew
           - package_abandoned
+          - null
+          nullable: true
           description: Company_withdrew, vendor_withdrew or package_abandoned. Set when status is withdrawn.
         issued_submission_id:
           type: string
           format: uuid
+          nullable: true
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: The vendor-package submission that issued it.
         offer_amount:
-          $ref: '#/components/schemas/Money'
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          type: string
         offer_currency:
           type: string
           pattern: ^[A-Z]{3}$
+          nullable: true
           description: ISO 4217.
         selected_at:
           type: string
           format: date-time
+          nullable: true
           example: '2026-12-01T09:30:00Z'
           description: Set when the Vendor is selected for the Package round.
         record_version:
@@ -10390,14 +10401,19 @@ components:
           - withdrawn
           description: The current status.
         offer_amount:
-          $ref: '#/components/schemas/Money'
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          type: string
         offer_currency:
           type: string
           pattern: ^[A-Z]{3}$
+          nullable: true
           description: ISO 4217.
         selected_at:
           type: string
           format: date-time
+          nullable: true
           example: '2026-12-01T09:30:00Z'
           description: When the record was selected.
       required:
@@ -19008,6 +19024,7 @@ paths:
       x-error-codes:
         '400':
         - INVALID_CURSOR
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
@@ -19801,8 +19818,8 @@ paths:
       - Invitations
       summary: Vendor invitation history
       description: List a vendor's invitations across Tenders, newest first, with the vendor read from
-        the copy of Company Records vendors. Items of restricted Tenders show only to grant holders and
-        Tender Admins.
+        the copy of Company Records vendors. Items of restricted Tenders show only to holders of a grant
+        on them.
       operationId: listVendorInvitations
       x-error-codes:
         '400':
@@ -19858,6 +19875,7 @@ paths:
       x-error-codes:
         '400':
         - INVALID_CURSOR
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
@@ -20000,7 +20018,6 @@ paths:
         - INVITATION_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - INVITATION_SELECTED
         - INVITATION_STATE_INVALID
         - OPTIMISTIC_LOCK_CONFLICT
@@ -20008,7 +20025,6 @@ paths:
         '415':
         - UNSUPPORTED_MEDIA_TYPE
         '422':
-        - IDEMPOTENCY_KEY_REUSED
         - OFFER_AMOUNT_INVALID
         '503':
         - TENDER_ACL_UNAVAILABLE
@@ -20059,8 +20075,6 @@ paths:
       description: Remove an entry of the bidder list before the Package is issued. The row is deleted.
       operationId: removeInvitation
       x-error-codes:
-        '400':
-        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
@@ -20070,13 +20084,8 @@ paths:
         - INVITATION_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - INVITATION_NOT_REMOVABLE
         - TENDER_CLOSED
-        '415':
-        - UNSUPPORTED_MEDIA_TYPE
-        '422':
-        - IDEMPOTENCY_KEY_REUSED
         '503':
         - TENDER_ACL_UNAVAILABLE
       parameters:
@@ -20091,8 +20100,6 @@ paths:
       responses:
         '204':
           description: Success. No body.
-        '400':
-          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -20101,10 +20108,6 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/StateConflict'
-        '415':
-          $ref: '#/components/responses/UnsupportedMediaType'
-        '422':
-          $ref: '#/components/responses/BusinessRuleViolation'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '503':
@@ -20129,7 +20132,6 @@ paths:
         - INVITATION_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - INVITATION_SELECTED
         - INVITATION_STATE_INVALID
         - OPTIMISTIC_LOCK_CONFLICT
@@ -20138,7 +20140,6 @@ paths:
         - UNSUPPORTED_MEDIA_TYPE
         '422':
         - DOCUMENT_REFERENCE_INVALID
-        - IDEMPOTENCY_KEY_REUSED
         '503':
         - TENDER_ACL_UNAVAILABLE
       parameters:

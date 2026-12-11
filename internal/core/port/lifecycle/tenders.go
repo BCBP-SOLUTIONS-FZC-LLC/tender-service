@@ -33,6 +33,9 @@ type TenderAccess interface {
 	SetCollection(ctx context.Context, tenantID, tenderID, collectionID uuid.UUID) error
 	// Stage reads a Stage of the Tender; another Tender's Stage answers STAGE_NOT_FOUND.
 	Stage(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (lifecycle.Stage, error)
+	// VisibleRestricted reports which of the restricted Tenders the caller holds a live grant on, in one Tender ACL batch
+	// check per 50 Tenders.
+	VisibleRestricted(ctx context.Context, id identity.Identity, tenderIDs []uuid.UUID) (map[uuid.UUID]bool, error)
 }
 
 // KeyDates copies a corrected Key Tender Information date onto a Tender the caller has locked (§7.2.16 step 8).

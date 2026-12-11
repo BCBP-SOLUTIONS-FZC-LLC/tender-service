@@ -214,7 +214,7 @@ type DeleteInvitationBeforeIssueParams struct {
 	ID       uuid.UUID `db:"id"`
 }
 
-// Before the Package is issued an invitation is an entry on the bidder list. The trigger refuses a delete otherwise.
+// Before the Package is issued an invitation is an entry on the bidder list. Another invitation matches no row.
 func (q *Queries) DeleteInvitationBeforeIssue(ctx context.Context, arg DeleteInvitationBeforeIssueParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, deleteInvitationBeforeIssue, arg.TenantID, arg.ID)
 	var id uuid.UUID
@@ -477,6 +477,72 @@ func (q *Queries) GetInvitationForUpdate(ctx context.Context, arg GetInvitationF
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getInvitationView = `-- name: GetInvitationView :one
+SELECT i.id, i.package_id, i.vendor_id, i.round, i.status, i.withdrawn_reason, i.issued_submission_id, i.offer_amount,
+       i.offer_currency, i.selected_at, i.record_version, i.updated_at,
+       v.name AS vendor_name, v.archived_at AS vendor_archived_at, v.prequalified_until,
+       v.client_approvals ->> (SELECT t.client_id::text FROM tender t WHERE t.tenant_id = i.tenant_id AND t.id = $1) AS client_approval
+FROM invitation i
+JOIN vendor_copy v ON v.tenant_id = i.tenant_id AND v.id = i.vendor_id
+WHERE i.tenant_id = $2 AND i.package_id = $3 AND i.id = $4
+`
+
+type GetInvitationViewParams struct {
+	TenderID  uuid.UUID `db:"tender_id"`
+	TenantID  uuid.UUID `db:"tenant_id"`
+	PackageID uuid.UUID `db:"package_id"`
+	ID        uuid.UUID `db:"id"`
+}
+
+type GetInvitationViewRow struct {
+	ID                 uuid.UUID          `db:"id"`
+	PackageID          uuid.UUID          `db:"package_id"`
+	VendorID           uuid.UUID          `db:"vendor_id"`
+	Round              int32              `db:"round"`
+	Status             InvitationStatus   `db:"status"`
+	WithdrawnReason    pgtype.Text        `db:"withdrawn_reason"`
+	IssuedSubmissionID pgtype.UUID        `db:"issued_submission_id"`
+	OfferAmount        pgtype.Numeric     `db:"offer_amount"`
+	OfferCurrency      pgtype.Text        `db:"offer_currency"`
+	SelectedAt         pgtype.Timestamptz `db:"selected_at"`
+	RecordVersion      int64              `db:"record_version"`
+	UpdatedAt          time.Time          `db:"updated_at"`
+	VendorName         string             `db:"vendor_name"`
+	VendorArchivedAt   pgtype.Timestamptz `db:"vendor_archived_at"`
+	PrequalifiedUntil  pgtype.Date        `db:"prequalified_until"`
+	ClientApproval     interface{}        `db:"client_approval"`
+}
+
+// One invitation of a Package as the bidder list shows it.
+func (q *Queries) GetInvitationView(ctx context.Context, arg GetInvitationViewParams) (GetInvitationViewRow, error) {
+	row := q.db.QueryRow(ctx, getInvitationView,
+		arg.TenderID,
+		arg.TenantID,
+		arg.PackageID,
+		arg.ID,
+	)
+	var i GetInvitationViewRow
+	err := row.Scan(
+		&i.ID,
+		&i.PackageID,
+		&i.VendorID,
+		&i.Round,
+		&i.Status,
+		&i.WithdrawnReason,
+		&i.IssuedSubmissionID,
+		&i.OfferAmount,
+		&i.OfferCurrency,
+		&i.SelectedAt,
+		&i.RecordVersion,
+		&i.UpdatedAt,
+		&i.VendorName,
+		&i.VendorArchivedAt,
+		&i.PrequalifiedUntil,
+		&i.ClientApproval,
 	)
 	return i, err
 }
@@ -788,6 +854,28 @@ func (q *Queries) GetTenderOutcome(ctx context.Context, arg GetTenderOutcomePara
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
+	return i, err
+}
+
+const getVendorCopy = `-- name: GetVendorCopy :one
+SELECT id, name, archived_at FROM vendor_copy WHERE tenant_id = $1 AND id = $2
+`
+
+type GetVendorCopyParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+type GetVendorCopyRow struct {
+	ID         uuid.UUID          `db:"id"`
+	Name       string             `db:"name"`
+	ArchivedAt pgtype.Timestamptz `db:"archived_at"`
+}
+
+func (q *Queries) GetVendorCopy(ctx context.Context, arg GetVendorCopyParams) (GetVendorCopyRow, error) {
+	row := q.db.QueryRow(ctx, getVendorCopy, arg.TenantID, arg.ID)
+	var i GetVendorCopyRow
+	err := row.Scan(&i.ID, &i.Name, &i.ArchivedAt)
 	return i, err
 }
 

@@ -177,6 +177,21 @@ func (mr *MockTenderAccessMockRecorder) Stage(ctx, tenantID, tenderID, stageID a
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Stage", reflect.TypeOf((*MockTenderAccess)(nil).Stage), ctx, tenantID, tenderID, stageID)
 }
 
+// VisibleRestricted mocks base method.
+func (m *MockTenderAccess) VisibleRestricted(ctx context.Context, id identity.Identity, tenderIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "VisibleRestricted", ctx, id, tenderIDs)
+	ret0, _ := ret[0].(map[uuid.UUID]bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// VisibleRestricted indicates an expected call of VisibleRestricted.
+func (mr *MockTenderAccessMockRecorder) VisibleRestricted(ctx, id, tenderIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "VisibleRestricted", reflect.TypeOf((*MockTenderAccess)(nil).VisibleRestricted), ctx, id, tenderIDs)
+}
+
 // WorkingDepartments mocks base method.
 func (m *MockTenderAccess) WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error) {
 	m.ctrl.T.Helper()

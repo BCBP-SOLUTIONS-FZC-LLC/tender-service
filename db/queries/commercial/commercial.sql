@@ -32,6 +32,19 @@ WHERE i.tenant_id = sqlc.arg(tenant_id) AND i.package_id = sqlc.arg(package_id)
 ORDER BY i.id
 LIMIT sqlc.arg(page_size);
 
+-- name: GetInvitationView :one
+-- One invitation of a Package as the bidder list shows it.
+SELECT i.id, i.package_id, i.vendor_id, i.round, i.status, i.withdrawn_reason, i.issued_submission_id, i.offer_amount,
+       i.offer_currency, i.selected_at, i.record_version, i.updated_at,
+       v.name AS vendor_name, v.archived_at AS vendor_archived_at, v.prequalified_until,
+       v.client_approvals ->> (SELECT t.client_id::text FROM tender t WHERE t.tenant_id = i.tenant_id AND t.id = sqlc.arg(tender_id)) AS client_approval
+FROM invitation i
+JOIN vendor_copy v ON v.tenant_id = i.tenant_id AND v.id = i.vendor_id
+WHERE i.tenant_id = sqlc.arg(tenant_id) AND i.package_id = sqlc.arg(package_id) AND i.id = sqlc.arg(id);
+
+-- name: GetVendorCopy :one
+SELECT id, name, archived_at FROM vendor_copy WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
 -- name: GetInvitation :one
 SELECT * FROM invitation WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 
@@ -44,7 +57,7 @@ VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(package_id), sqlc.arg(vendor
 RETURNING id, status, record_version, created_at;
 
 -- name: DeleteInvitationBeforeIssue :one
--- Before the Package is issued an invitation is an entry on the bidder list. The trigger refuses a delete otherwise.
+-- Before the Package is issued an invitation is an entry on the bidder list. Another invitation matches no row.
 DELETE FROM invitation
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND status = 'invited' AND issued_submission_id IS NULL
 RETURNING id;

@@ -13,19 +13,28 @@ import (
 )
 
 type Services struct {
-	Compliance *svccomm.Compliance
-	Settings   *svccomm.Settings
+	Compliance  *svccomm.Compliance
+	Settings    *svccomm.Settings
+	Invitations *svccomm.Invitations
 }
 
 // Routes lists the module's routes. Nil services still list them, for the spec checks.
 func Routes(s Services) web.Routes {
-	c, t := &complianceHandlers{svc: s.Compliance}, &settingsHandlers{svc: s.Settings}
-	return web.Routes{User: slices.Concat(c.routes(), t.routes())}
+	c, t, i := &complianceHandlers{svc: s.Compliance}, &settingsHandlers{svc: s.Settings}, &invitationHandlers{svc: s.Invitations}
+	return web.Routes{User: slices.Concat(c.routes(), t.routes(), i.routes())}
+}
+
+var notFound = map[string]errcode.Code{
+	"tender_id": errcode.TenderNotFound, "item_id": errcode.ComplianceItemNotFound, "package_id": errcode.PackageNotFound,
+	"invitation_id": errcode.InvitationNotFound,
 }
 
 // pathIDs reads the named path parameters; a malformed one answers its not-found code.
 func pathIDs(c *gin.Context, names ...string) ([]uuid.UUID, bool) {
-	codes := map[string]errcode.Code{"tender_id": errcode.TenderNotFound, "item_id": errcode.ComplianceItemNotFound}
+	return pathIDsAs(c, notFound, names...)
+}
+
+func pathIDsAs(c *gin.Context, codes map[string]errcode.Code, names ...string) ([]uuid.UUID, bool) {
 	out := make([]uuid.UUID, len(names))
 	for i, n := range names {
 		id, err := uuid.Parse(c.Param(n))
