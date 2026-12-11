@@ -14,6 +14,7 @@ import (
 	commercialhttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/commercial"
 	documentshttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/documents"
 	lifecyclehttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/lifecycle"
+	procurementhttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/procurement"
 	sealinghttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/catalog"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/generation"
@@ -27,6 +28,7 @@ import (
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	pgproc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/procurement"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/tenderacl"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/token"
@@ -38,6 +40,7 @@ import (
 	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	svcproc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/procurement"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/ratelimit"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
@@ -204,8 +207,16 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Departments: departments, Profiles: profiles, Evidence: log,
 		Crypto: crypto,
 	})
+	serviceStages := svclc.NewServiceStages(lifecycle.Assignment,
+		token.New(peer.New("token-service", tok.BaseURL, nil, withM), cache, tok.Timeout("")).WithMetrics(m),
+		svclc.NewRecorder(store, log, "procurement"))
+	packages := svcproc.NewPackages(svcproc.PackageDeps{
+		Tx: tx, Store: pgproc.NewStore(pool), Issues: sealStore, Tenders: svclc.NewGate(tenders), SysDepts: depts, Departments: departments,
+		Profiles: profiles, Stages: serviceStages, Evidence: log, Writes: writes,
+	})
 	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs), authoringhttp.Routes(authoring),
 		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions, Artifacts: artifactSvc, Responses: responses, Risk: risk,
 			Submissions: submissions}),
-		commercialhttp.Routes(commercialhttp.Services{Compliance: compliance, Settings: settings})), nil
+		commercialhttp.Routes(commercialhttp.Services{Compliance: compliance, Settings: settings}),
+		procurementhttp.Routes(procurementhttp.Services{Packages: packages})), nil
 }

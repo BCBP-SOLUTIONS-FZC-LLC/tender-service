@@ -1,4 +1,4 @@
--- Queries of the procurement module (LLD section 4). 21 queries.
+-- Queries of the procurement module (LLD section 4). 24 queries.
 -- Row-level security supplies the tenant; every tenant-scoped query still filters by tenant_id.
 
 -- ---------- Packages ----------
@@ -27,6 +27,37 @@ LIMIT sqlc.arg(page_size);
 
 -- name: GetPackage :one
 SELECT * FROM package WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
+
+-- name: GetPackageView :one
+-- One Package of a Tender with the counts of its current round, as ListPackagesByTender counts them.
+SELECT p.id, p.ordinal, p.name, p.owning_department_id, p.state, p.round, p.offer_due_at, p.section_id, p.abandon_reason,
+       p.record_version, p.updated_at,
+       COALESCE(c.invited, 0)::int AS invited_count,
+       COALESCE(c.responded, 0)::int AS responded_count,
+       COALESCE(c.outstanding, 0)::int AS outstanding_count
+FROM package p
+LEFT JOIN LATERAL (
+  SELECT count(*) AS invited,
+         count(*) FILTER (WHERE i.status IN ('declined', 'offer_received', 'late')) AS responded,
+         count(*) FILTER (WHERE i.status IN ('invited', 'acknowledged')) AS outstanding
+  FROM invitation i
+  WHERE i.tenant_id = p.tenant_id AND i.package_id = p.id AND i.round = p.round
+) c ON true
+WHERE p.tenant_id = sqlc.arg(tenant_id) AND p.tender_id = sqlc.arg(tender_id) AND p.id = sqlc.arg(id);
+
+-- name: SectionOfTender :one
+SELECT EXISTS (
+  SELECT 1 FROM section WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(id)
+)::boolean AS present;
+
+-- name: ApprovedPackageListCandidates :many
+-- The approved Deliverables of the Tender's Stage-level subcontractor_procurement Stages. The package list is the one
+-- whose key the pinned profile version names under the role package_list (§7.4.13 step 32).
+SELECT d.deliverable_key, d.profile_version
+FROM deliverable d
+JOIN stage s ON s.tenant_id = d.tenant_id AND s.id = d.stage_id
+WHERE d.tenant_id = sqlc.arg(tenant_id) AND d.tender_id = sqlc.arg(tender_id) AND d.state = 'approved'
+  AND d.package_id IS NULL AND s.package_id IS NULL AND s.stage_type = 'subcontractor_procurement';
 
 -- name: GetPackageForUpdate :one
 SELECT * FROM package WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) FOR UPDATE;

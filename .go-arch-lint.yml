@@ -95,6 +95,18 @@ components:
   pg_sealing:
     in: internal/adapter/outbound/postgres/sealing/**
 
+  # Procurement and Registers module.
+  domain_procurement:
+    in: internal/core/domain/procurement/**
+  port_procurement:
+    in: internal/core/port/procurement/**
+  service_procurement:
+    in: internal/core/service/procurement/**
+  http_procurement:
+    in: internal/adapter/inbound/http/procurement/**
+  pg_procurement:
+    in: internal/adapter/outbound/postgres/procurement/**
+
   # Commercial Records module.
   domain_commercial:
     in: internal/core/domain/commercial/**
@@ -247,6 +259,41 @@ deps:
       - pg_sealing
       - port_sealing
       - domain_sealing
+      - port_procurement
+      - domain_procurement
+
+  domain_procurement:
+    anyVendorDeps: true
+
+  port_procurement:
+    mayDependOn:
+      - domain_procurement
+
+  service_procurement:
+    anyVendorDeps: true
+    mayDependOn:
+      - service_shared
+      - domain_procurement
+      - domain_lifecycle
+      - port_shared
+      - port_procurement
+      - port_lifecycle
+
+  http_procurement:
+    mayDependOn:
+      - http
+      - service_procurement
+      - service_shared
+      - port_shared
+      - domain_procurement
+      - port_procurement
+
+  pg_procurement:
+    mayDependOn:
+      - pg
+      - pg_procurement
+      - port_procurement
+      - domain_procurement
 
   port_authoring:
     mayDependOn:
@@ -355,6 +402,8 @@ deps:
       - domain_sealing
       - port_commercial
       - domain_commercial
+      - port_procurement
+      - domain_procurement
 
   config:
     anyVendorDeps: true
@@ -470,3 +519,6 @@ deps:
       - http_commercial
       - service_commercial
       - pg_commercial
+      - http_procurement
+      - service_procurement
+      - pg_procurement

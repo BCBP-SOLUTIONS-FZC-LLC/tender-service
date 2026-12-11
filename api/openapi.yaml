@@ -5366,17 +5366,20 @@ components:
         offer_due_at:
           type: string
           format: date-time
+          nullable: true
           example: '2026-12-01T09:30:00Z'
           description: When vendor offers are due. Set before the Package is issued.
         section_id:
           type: string
           format: uuid
+          nullable: true
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: Id of the Section. The Section of the Package list that carries the Package's scope.
             The foreign key is checked at commit, because Section, Deliverable and Package form a cycle
             that the purge deletes in one transaction.
         abandon_reason:
           type: string
+          nullable: true
           enum:
           - by_user
           - tender_closed
@@ -5468,6 +5471,7 @@ components:
         about_document_version_id:
           type: string
           format: uuid
+          nullable: true
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: Id of the about document version.
       required:
@@ -19177,14 +19181,12 @@ paths:
         - PACKAGE_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - OPTIMISTIC_LOCK_CONFLICT
         - PACKAGE_STATE_INVALID
         - TENDER_CLOSED
         '415':
         - UNSUPPORTED_MEDIA_TYPE
         '422':
-        - IDEMPOTENCY_KEY_REUSED
         - PACKAGE_REFERENCE_INVALID
         '503':
         - TENDER_ACL_UNAVAILABLE

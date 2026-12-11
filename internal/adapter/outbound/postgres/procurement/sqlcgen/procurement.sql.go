@@ -74,6 +74,46 @@ func (q *Queries) AbandonPackage(ctx context.Context, arg AbandonPackageParams) 
 	return i, err
 }
 
+const approvedPackageListCandidates = `-- name: ApprovedPackageListCandidates :many
+SELECT d.deliverable_key, d.profile_version
+FROM deliverable d
+JOIN stage s ON s.tenant_id = d.tenant_id AND s.id = d.stage_id
+WHERE d.tenant_id = $1 AND d.tender_id = $2 AND d.state = 'approved'
+  AND d.package_id IS NULL AND s.package_id IS NULL AND s.stage_type = 'subcontractor_procurement'
+`
+
+type ApprovedPackageListCandidatesParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+type ApprovedPackageListCandidatesRow struct {
+	DeliverableKey string `db:"deliverable_key"`
+	ProfileVersion string `db:"profile_version"`
+}
+
+// The approved Deliverables of the Tender's Stage-level subcontractor_procurement Stages. The package list is the one
+// whose key the pinned profile version names under the role package_list (§7.4.13 step 32).
+func (q *Queries) ApprovedPackageListCandidates(ctx context.Context, arg ApprovedPackageListCandidatesParams) ([]ApprovedPackageListCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, approvedPackageListCandidates, arg.TenantID, arg.TenderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ApprovedPackageListCandidatesRow{}
+	for rows.Next() {
+		var i ApprovedPackageListCandidatesRow
+		if err := rows.Scan(&i.DeliverableKey, &i.ProfileVersion); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const closePackage = `-- name: ClosePackage :one
 UPDATE package SET state = 'offers_received'
 WHERE tenant_id = $1 AND id = $2 AND state = 'issued' AND offer_due_at <= $3::timestamptz
@@ -159,6 +199,69 @@ func (q *Queries) GetPackageForUpdate(ctx context.Context, arg GetPackageForUpda
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getPackageView = `-- name: GetPackageView :one
+SELECT p.id, p.ordinal, p.name, p.owning_department_id, p.state, p.round, p.offer_due_at, p.section_id, p.abandon_reason,
+       p.record_version, p.updated_at,
+       COALESCE(c.invited, 0)::int AS invited_count,
+       COALESCE(c.responded, 0)::int AS responded_count,
+       COALESCE(c.outstanding, 0)::int AS outstanding_count
+FROM package p
+LEFT JOIN LATERAL (
+  SELECT count(*) AS invited,
+         count(*) FILTER (WHERE i.status IN ('declined', 'offer_received', 'late')) AS responded,
+         count(*) FILTER (WHERE i.status IN ('invited', 'acknowledged')) AS outstanding
+  FROM invitation i
+  WHERE i.tenant_id = p.tenant_id AND i.package_id = p.id AND i.round = p.round
+) c ON true
+WHERE p.tenant_id = $1 AND p.tender_id = $2 AND p.id = $3
+`
+
+type GetPackageViewParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+type GetPackageViewRow struct {
+	ID                 uuid.UUID          `db:"id"`
+	Ordinal            int32              `db:"ordinal"`
+	Name               string             `db:"name"`
+	OwningDepartmentID uuid.UUID          `db:"owning_department_id"`
+	State              PackageState       `db:"state"`
+	Round              int32              `db:"round"`
+	OfferDueAt         pgtype.Timestamptz `db:"offer_due_at"`
+	SectionID          pgtype.UUID        `db:"section_id"`
+	AbandonReason      pgtype.Text        `db:"abandon_reason"`
+	RecordVersion      int64              `db:"record_version"`
+	UpdatedAt          time.Time          `db:"updated_at"`
+	InvitedCount       int32              `db:"invited_count"`
+	RespondedCount     int32              `db:"responded_count"`
+	OutstandingCount   int32              `db:"outstanding_count"`
+}
+
+// One Package of a Tender with the counts of its current round, as ListPackagesByTender counts them.
+func (q *Queries) GetPackageView(ctx context.Context, arg GetPackageViewParams) (GetPackageViewRow, error) {
+	row := q.db.QueryRow(ctx, getPackageView, arg.TenantID, arg.TenderID, arg.ID)
+	var i GetPackageViewRow
+	err := row.Scan(
+		&i.ID,
+		&i.Ordinal,
+		&i.Name,
+		&i.OwningDepartmentID,
+		&i.State,
+		&i.Round,
+		&i.OfferDueAt,
+		&i.SectionID,
+		&i.AbandonReason,
+		&i.RecordVersion,
+		&i.UpdatedAt,
+		&i.InvitedCount,
+		&i.RespondedCount,
+		&i.OutstandingCount,
 	)
 	return i, err
 }
@@ -335,7 +438,7 @@ type ListPackagesByTenderRow struct {
 	OutstandingCount   int32              `db:"outstanding_count"`
 }
 
-// Queries of the procurement module (LLD section 4). 21 queries.
+// Queries of the procurement module (LLD section 4). 24 queries.
 // Row-level security supplies the tenant; every tenant-scoped query still filters by tenant_id.
 // ---------- Packages ----------
 // The package list of a Tender with the counts of its current round. Invited counts every invitation of the round.
@@ -814,6 +917,25 @@ func (q *Queries) RetenderPackage(ctx context.Context, arg RetenderPackageParams
 	var i RetenderPackageRow
 	err := row.Scan(&i.ID, &i.Round, &i.RecordVersion)
 	return i, err
+}
+
+const sectionOfTender = `-- name: SectionOfTender :one
+SELECT EXISTS (
+  SELECT 1 FROM section WHERE tenant_id = $1 AND tender_id = $2 AND id = $3
+)::boolean AS present
+`
+
+type SectionOfTenderParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+func (q *Queries) SectionOfTender(ctx context.Context, arg SectionOfTenderParams) (bool, error) {
+	row := q.db.QueryRow(ctx, sectionOfTender, arg.TenantID, arg.TenderID, arg.ID)
+	var present bool
+	err := row.Scan(&present)
+	return present, err
 }
 
 const setOpenInvitationsNoResponse = `-- name: SetOpenInvitationsNoResponse :many
