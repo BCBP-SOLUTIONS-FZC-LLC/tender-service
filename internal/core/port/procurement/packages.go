@@ -3,9 +3,11 @@ package procurement
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/procurement"
 )
 
@@ -37,6 +39,25 @@ type PackageStore interface {
 	Update(ctx context.Context, tenantID, packageID uuid.UUID, version int64, p procurement.Patch) error
 	SectionOfTender(ctx context.Context, tenantID, tenderID, sectionID uuid.UUID) (bool, error)
 	ApprovedPackageListCandidates(ctx context.Context, tenantID, tenderID uuid.UUID) ([]PackageListDeliverable, error)
+	// Abandon moves an open Package to abandoned with the reason by_user; another state answers ErrNotFound.
+	Abandon(ctx context.Context, tenantID, packageID uuid.UUID) error
+	// AbandonOpenOnClose abandons the Tender's open Packages with the reason tender_closed. Each Package returned
+	// carries the state it had before the move.
+	AbandonOpenOnClose(ctx context.Context, tenantID, tenderID uuid.UUID) ([]procurement.Package, error)
+	// Retender moves a Package to drafting in its next round, with the new offer due date when one is given, and
+	// returns the round; a Package that cannot be re-tendered answers ErrNotFound.
+	Retender(ctx context.Context, tenantID, packageID uuid.UUID, offerDueAt *time.Time) (int, error)
+}
+
+// InvitationEffects are the Commercial module's moves of a Package's invitations, run in the caller's transaction.
+type InvitationEffects interface {
+	// WithdrawOpen withdraws the invited and acknowledged invitations of the Packages with the reason package_abandoned
+	// and appends InvitationWithdrawn for each (§7.5.5 step 4, §7.5.10 step 2).
+	WithdrawOpen(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID uuid.UUID, packageIDs []uuid.UUID) error
+	// WithdrawSelected withdraws the selected invitation of the round with the reason given and appends
+	// InvitationWithdrawn (§7.5.4 step 6).
+	WithdrawSelected(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID, packageID uuid.UUID, round int,
+		reason string) error
 }
 
 // VendorIssues reads every issue sent to a Package's vendors, from its vendor_package Submission records.

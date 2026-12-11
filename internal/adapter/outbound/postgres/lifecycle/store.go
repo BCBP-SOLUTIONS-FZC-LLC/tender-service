@@ -335,6 +335,12 @@ func (s *Store) CancelInstancesOfEndedStages(ctx context.Context, tenantID, tend
 	})
 }
 
+func (s *Store) CancelStageInstance(ctx context.Context, tenantID, stageID uuid.UUID) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		return q.CancelStageInstance(ctx, sqlcgen.CancelStageInstanceParams{TenantID: tenantID, ID: stageID})
+	})
+}
+
 func (s *Store) PendingEngineCalls(ctx context.Context, tenantID, tenderID uuid.UUID) (int, error) {
 	var n int64
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

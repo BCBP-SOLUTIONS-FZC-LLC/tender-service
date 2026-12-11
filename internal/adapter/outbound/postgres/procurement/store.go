@@ -4,6 +4,7 @@ package procurement
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
@@ -140,6 +141,39 @@ func (s *Store) ApprovedPackageListCandidates(ctx context.Context, tenantID, ten
 		out[i] = portproc.PackageListDeliverable{Key: r.DeliverableKey, ProfileVersion: r.ProfileVersion}
 	}
 	return out, err
+}
+
+func (s *Store) Abandon(ctx context.Context, tenantID, packageID uuid.UUID) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		_, e := q.AbandonPackage(ctx, sqlcgen.AbandonPackageParams{TenantID: tenantID, ID: packageID})
+		return e
+	})
+}
+
+func (s *Store) AbandonOpenOnClose(ctx context.Context, tenantID, tenderID uuid.UUID) ([]procurement.Package, error) {
+	var rows []sqlcgen.AbandonOpenPackagesOnCloseRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.AbandonOpenPackagesOnClose(ctx, sqlcgen.AbandonOpenPackagesOnCloseParams{TenantID: tenantID, TenderID: tenderID})
+		return e
+	})
+	out := make([]procurement.Package, len(rows))
+	for i, r := range rows {
+		out[i] = procurement.Package{
+			ID: r.ID, TenantID: tenantID, TenderID: tenderID, Ordinal: int(r.Ordinal), Round: int(r.Round), State: procurement.PackageState(r.FromState),
+		}
+	}
+	return out, err
+}
+
+func (s *Store) Retender(ctx context.Context, tenantID, packageID uuid.UUID, offerDueAt *time.Time) (int, error) {
+	var row sqlcgen.RetenderPackageRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.RetenderPackage(ctx, sqlcgen.RetenderPackageParams{OfferDueAt: pg.Timestamp(offerDueAt), TenantID: tenantID, ID: packageID})
+		return e
+	})
+	return int(row.Round), err
 }
 
 func view(tenantID, tenderID uuid.UUID, r sqlcgen.GetPackageViewRow) procurement.Package {

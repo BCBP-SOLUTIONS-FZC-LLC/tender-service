@@ -108,11 +108,18 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state IN ('draft
 RETURNING id, record_version;
 
 -- name: AbandonOpenPackagesOnClose :many
--- Closing cascade. A selected package stays as it is.
-UPDATE package SET state = 'abandoned', abandon_reason = 'tender_closed'
-WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
-  AND state IN ('drafting', 'issued', 'offers_received', 'under_evaluation')
-RETURNING id, round;
+-- Closing cascade. A selected package stays as it is. The state before the move is returned for PackageAbandoned.
+WITH open AS (
+  SELECT c.id, c.state FROM package c
+  WHERE c.tenant_id = sqlc.arg(tenant_id)::uuid AND c.tender_id = sqlc.arg(tender_id)::uuid
+    AND c.state IN ('drafting', 'issued', 'offers_received', 'under_evaluation')
+  ORDER BY c.ordinal
+  FOR UPDATE
+)
+UPDATE package p SET state = 'abandoned', abandon_reason = 'tender_closed'
+FROM open o
+WHERE p.tenant_id = sqlc.arg(tenant_id)::uuid AND p.id = o.id
+RETURNING p.id, p.ordinal, p.round, o.state AS from_state;
 
 -- name: ListPackagesDueToClose :many
 -- The claim across tenants, run inside the job claim function. The deadline job: issued packages whose offer due date has passed. One package per transaction.

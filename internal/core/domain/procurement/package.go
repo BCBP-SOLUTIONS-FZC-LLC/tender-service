@@ -32,14 +32,48 @@ func (s PackageState) Valid() bool {
 // Editable reports whether a Package in the state takes an update (§7.5.1 step 8).
 func (s PackageState) Editable() bool { return s != PackageSelected && s != PackageAbandoned }
 
+// Open reports whether a Package in the state is still pursued: it can be issued or abandoned (§7.5.2 step 3, §7.5.5 step 2).
+func (s PackageState) Open() bool { return s != PackageSelected && s != PackageAbandoned }
+
+// Retenderable reports whether a Package in the state can go back to drafting for a new round (§7.5.4 step 1).
+func (s PackageState) Retenderable() bool {
+	return s == PackageOffersReceived || s == PackageUnderEvaluation || s == PackageSelected
+}
+
 const (
 	// NameMax is the longest Package name.
 	NameMax = 200
 	// EntryPackageMoved is the evidence entry of a Package's move.
-	EntryPackageMoved = "PackageMoved"
+	EntryPackageMoved      = "PackageMoved"
+	EntryPackageAbandoned  = "PackageAbandoned"
+	EntryPackageRetendered = "PackageRetendered"
 	// CausePackageCreated is the cause of the Stage a Package created after the package list approval starts.
-	CausePackageCreated = "package_created"
+	CausePackageCreated    = "package_created"
+	CausePackageAbandoned  = "package_abandoned"
+	CausePackageRetendered = "package_retendered"
+	// AbandonByUser and AbandonTenderClosed are the reasons a Package is abandoned (§7.5.5 step 3, §7.5.10 step 1).
+	AbandonByUser       = "by_user"
+	AbandonTenderClosed = "tender_closed"
 )
+
+// AbandonedFacts are the facts of PackageAbandoned.
+func AbandonedFacts(p Package, from PackageState, reason string) map[string]any {
+	return map[string]any{
+		"package_id": p.ID, "tender_id": p.TenderID, "ordinal": p.Ordinal, "round": p.Round, "from_state": string(from), "reason": reason,
+	}
+}
+
+// RetenderedFacts are the facts of PackageRetendered; p is the Package before the move.
+func RetenderedFacts(p Package, round int, fallAway *string) map[string]any {
+	var reason any
+	if fallAway != nil {
+		reason = *fallAway
+	}
+	return map[string]any{
+		"package_id": p.ID, "tender_id": p.TenderID, "ordinal": p.Ordinal, "from_state": string(p.State), "from_round": p.Round,
+		"round": round, "fall_away_reason": reason,
+	}
+}
 
 var (
 	ErrNotFound = errors.New("procurement: not found")
@@ -108,4 +142,6 @@ func MovedFacts(p Package, from PackageState, to PackageState) map[string]any {
 
 func init() {
 	evidence.RegisterShape(EntryPackageMoved, "package_id", "tender_id", "ordinal", "round", "from_state", "to_state")
+	evidence.RegisterShape(EntryPackageAbandoned, "package_id", "tender_id", "ordinal", "round", "from_state", "reason")
+	evidence.RegisterShape(EntryPackageRetendered, "package_id", "tender_id", "ordinal", "from_state", "from_round", "round", "fall_away_reason")
 }

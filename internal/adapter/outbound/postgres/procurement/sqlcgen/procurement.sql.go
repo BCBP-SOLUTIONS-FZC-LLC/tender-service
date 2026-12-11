@@ -14,10 +14,17 @@ import (
 )
 
 const abandonOpenPackagesOnClose = `-- name: AbandonOpenPackagesOnClose :many
-UPDATE package SET state = 'abandoned', abandon_reason = 'tender_closed'
-WHERE tenant_id = $1 AND tender_id = $2
-  AND state IN ('drafting', 'issued', 'offers_received', 'under_evaluation')
-RETURNING id, round
+WITH open AS (
+  SELECT c.id, c.state FROM package c
+  WHERE c.tenant_id = $1::uuid AND c.tender_id = $2::uuid
+    AND c.state IN ('drafting', 'issued', 'offers_received', 'under_evaluation')
+  ORDER BY c.ordinal
+  FOR UPDATE
+)
+UPDATE package p SET state = 'abandoned', abandon_reason = 'tender_closed'
+FROM open o
+WHERE p.tenant_id = $1::uuid AND p.id = o.id
+RETURNING p.id, p.ordinal, p.round, o.state AS from_state
 `
 
 type AbandonOpenPackagesOnCloseParams struct {
@@ -26,11 +33,13 @@ type AbandonOpenPackagesOnCloseParams struct {
 }
 
 type AbandonOpenPackagesOnCloseRow struct {
-	ID    uuid.UUID `db:"id"`
-	Round int32     `db:"round"`
+	ID        uuid.UUID    `db:"id"`
+	Ordinal   int32        `db:"ordinal"`
+	Round     int32        `db:"round"`
+	FromState PackageState `db:"from_state"`
 }
 
-// Closing cascade. A selected package stays as it is.
+// Closing cascade. A selected package stays as it is. The state before the move is returned for PackageAbandoned.
 func (q *Queries) AbandonOpenPackagesOnClose(ctx context.Context, arg AbandonOpenPackagesOnCloseParams) ([]AbandonOpenPackagesOnCloseRow, error) {
 	rows, err := q.db.Query(ctx, abandonOpenPackagesOnClose, arg.TenantID, arg.TenderID)
 	if err != nil {
@@ -40,7 +49,12 @@ func (q *Queries) AbandonOpenPackagesOnClose(ctx context.Context, arg AbandonOpe
 	items := []AbandonOpenPackagesOnCloseRow{}
 	for rows.Next() {
 		var i AbandonOpenPackagesOnCloseRow
-		if err := rows.Scan(&i.ID, &i.Round); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Ordinal,
+			&i.Round,
+			&i.FromState,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

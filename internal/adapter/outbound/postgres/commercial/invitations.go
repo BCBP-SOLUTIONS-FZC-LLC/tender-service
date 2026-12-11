@@ -105,6 +105,36 @@ func (s *Store) SetInvitationOffer(ctx context.Context, tenantID, id uuid.UUID, 
 	})
 }
 
+func (s *Store) WithdrawOpenInvitations(ctx context.Context, tenantID uuid.UUID, packageIDs []uuid.UUID) ([]commercial.Invitation, error) {
+	ids := make([]string, len(packageIDs))
+	for i, id := range packageIDs {
+		ids[i] = id.String()
+	}
+	var rows []sqlcgen.WithdrawOpenInvitationsOnAbandonRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.WithdrawOpenInvitationsOnAbandon(ctx, sqlcgen.WithdrawOpenInvitationsOnAbandonParams{TenantID: tenantID, PackageIds: ids})
+		return e
+	})
+	out := make([]commercial.Invitation, len(rows))
+	for i, r := range rows {
+		out[i] = commercial.Invitation{ID: r.ID, TenantID: tenantID, PackageID: r.PackageID, VendorID: r.VendorID, Round: int(r.Round)}
+	}
+	return out, err
+}
+
+func (s *Store) WithdrawSelectedInvitation(ctx context.Context, tenantID, packageID uuid.UUID, round int, reason string) (commercial.Invitation, error) {
+	var r sqlcgen.WithdrawSelectedInvitationRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		r, e = q.WithdrawSelectedInvitation(ctx, sqlcgen.WithdrawSelectedInvitationParams{
+			WithdrawnReason: pg.Text(&reason), TenantID: tenantID, PackageID: packageID, Round: int32(round), //nolint:gosec // a round is small
+		})
+		return e
+	})
+	return commercial.Invitation{ID: r.ID, TenantID: tenantID, PackageID: packageID, VendorID: r.VendorID, Round: round}, err
+}
+
 func (s *Store) Vendor(ctx context.Context, tenantID, vendorID uuid.UUID) (commercial.Vendor, error) {
 	var r sqlcgen.GetVendorCopyRow
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

@@ -89,6 +89,10 @@ type ServiceStages interface {
 	// InsertService writes the Stage, or the configuration fault's record, in the causing transaction after its Tender
 	// row lock. The Stage retry job sends the start.
 	InsertService(ctx context.Context, id identity.Identity, tenderID, stageID uuid.UUID, p ServicePlan) error
+	// EndPackageStages moves each live Stage of the Package whose type the map names to the state it gives, appends
+	// StageMoved with the cause, abandons the Stage's open Deliverables and wants its instance cancelled, in the caller's
+	// transaction after its Tender row lock (§7.5.4 step 8, §7.5.5 step 5).
+	EndPackageStages(ctx context.Context, id identity.Identity, tenderID, packageID uuid.UUID, to map[string]string, cause string) error
 }
 
 // AddendumFlagger flags the latest live version that arrived since the Tender left Received, and appends

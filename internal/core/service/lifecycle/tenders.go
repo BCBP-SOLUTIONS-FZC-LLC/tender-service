@@ -90,6 +90,12 @@ func (s *Tenders) WithDecisions(h ClosedHook) *Tenders {
 	return s
 }
 
+// WithClosedHook runs another module's closed-state effects after those already named.
+func (s *Tenders) WithClosedHook(h ClosedHook) *Tenders {
+	s.closedHooks = append(s.closedHooks, h)
+	return s
+}
+
 // WithDeliverables names the module that creates and abandons a Stage's Deliverables (§7.3.2, §7.3.31), and runs
 // its closed-state effects when it has any (§6.2.3.14).
 func (s *Tenders) WithDeliverables(d portauth.StageDeliverables) *Tenders {

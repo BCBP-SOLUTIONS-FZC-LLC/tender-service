@@ -12,7 +12,9 @@ package procurementmocks
 import (
 	context "context"
 	reflect "reflect"
+	time "time"
 
+	evidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	procurement "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/procurement"
 	procurement0 "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/procurement"
 	uuid "github.com/google/uuid"
@@ -41,6 +43,35 @@ func NewMockPackageStore(ctrl *gomock.Controller) *MockPackageStore {
 // EXPECT returns an object that allows the caller to indicate expected use.
 func (m *MockPackageStore) EXPECT() *MockPackageStoreMockRecorder {
 	return m.recorder
+}
+
+// Abandon mocks base method.
+func (m *MockPackageStore) Abandon(ctx context.Context, tenantID, packageID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Abandon", ctx, tenantID, packageID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Abandon indicates an expected call of Abandon.
+func (mr *MockPackageStoreMockRecorder) Abandon(ctx, tenantID, packageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Abandon", reflect.TypeOf((*MockPackageStore)(nil).Abandon), ctx, tenantID, packageID)
+}
+
+// AbandonOpenOnClose mocks base method.
+func (m *MockPackageStore) AbandonOpenOnClose(ctx context.Context, tenantID, tenderID uuid.UUID) ([]procurement.Package, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AbandonOpenOnClose", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].([]procurement.Package)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// AbandonOpenOnClose indicates an expected call of AbandonOpenOnClose.
+func (mr *MockPackageStoreMockRecorder) AbandonOpenOnClose(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AbandonOpenOnClose", reflect.TypeOf((*MockPackageStore)(nil).AbandonOpenOnClose), ctx, tenantID, tenderID)
 }
 
 // ApprovedPackageListCandidates mocks base method.
@@ -118,6 +149,21 @@ func (mr *MockPackageStoreMockRecorder) List(ctx, tenantID, tenderID, f any) *go
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "List", reflect.TypeOf((*MockPackageStore)(nil).List), ctx, tenantID, tenderID, f)
 }
 
+// Retender mocks base method.
+func (m *MockPackageStore) Retender(ctx context.Context, tenantID, packageID uuid.UUID, offerDueAt *time.Time) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Retender", ctx, tenantID, packageID, offerDueAt)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Retender indicates an expected call of Retender.
+func (mr *MockPackageStoreMockRecorder) Retender(ctx, tenantID, packageID, offerDueAt any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Retender", reflect.TypeOf((*MockPackageStore)(nil).Retender), ctx, tenantID, packageID, offerDueAt)
+}
+
 // SectionOfTender mocks base method.
 func (m *MockPackageStore) SectionOfTender(ctx context.Context, tenantID, tenderID, sectionID uuid.UUID) (bool, error) {
 	m.ctrl.T.Helper()
@@ -145,6 +191,58 @@ func (m *MockPackageStore) Update(ctx context.Context, tenantID, packageID uuid.
 func (mr *MockPackageStoreMockRecorder) Update(ctx, tenantID, packageID, version, p any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Update", reflect.TypeOf((*MockPackageStore)(nil).Update), ctx, tenantID, packageID, version, p)
+}
+
+// MockInvitationEffects is a mock of InvitationEffects interface.
+type MockInvitationEffects struct {
+	ctrl     *gomock.Controller
+	recorder *MockInvitationEffectsMockRecorder
+	isgomock struct{}
+}
+
+// MockInvitationEffectsMockRecorder is the mock recorder for MockInvitationEffects.
+type MockInvitationEffectsMockRecorder struct {
+	mock *MockInvitationEffects
+}
+
+// NewMockInvitationEffects creates a new mock instance.
+func NewMockInvitationEffects(ctrl *gomock.Controller) *MockInvitationEffects {
+	mock := &MockInvitationEffects{ctrl: ctrl}
+	mock.recorder = &MockInvitationEffectsMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockInvitationEffects) EXPECT() *MockInvitationEffectsMockRecorder {
+	return m.recorder
+}
+
+// WithdrawOpen mocks base method.
+func (m *MockInvitationEffects) WithdrawOpen(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID uuid.UUID, packageIDs []uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WithdrawOpen", ctx, actor, traceID, tenantID, tenderID, packageIDs)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// WithdrawOpen indicates an expected call of WithdrawOpen.
+func (mr *MockInvitationEffectsMockRecorder) WithdrawOpen(ctx, actor, traceID, tenantID, tenderID, packageIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WithdrawOpen", reflect.TypeOf((*MockInvitationEffects)(nil).WithdrawOpen), ctx, actor, traceID, tenantID, tenderID, packageIDs)
+}
+
+// WithdrawSelected mocks base method.
+func (m *MockInvitationEffects) WithdrawSelected(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID, packageID uuid.UUID, round int, reason string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WithdrawSelected", ctx, actor, traceID, tenantID, tenderID, packageID, round, reason)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// WithdrawSelected indicates an expected call of WithdrawSelected.
+func (mr *MockInvitationEffectsMockRecorder) WithdrawSelected(ctx, actor, traceID, tenantID, tenderID, packageID, round, reason any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WithdrawSelected", reflect.TypeOf((*MockInvitationEffects)(nil).WithdrawSelected), ctx, actor, traceID, tenantID, tenderID, packageID, round, reason)
 }
 
 // MockVendorIssues is a mock of VendorIssues interface.

@@ -96,6 +96,49 @@ func (s *ServiceStages) InsertService(ctx context.Context, id identity.Identity,
 	return err
 }
 
+// EndPackageStages ends the live Stages of a Package that the map names by type (§7.5.4 step 8, §7.5.5 step 5).
+func (s *ServiceStages) EndPackageStages(ctx context.Context, id identity.Identity, tenderID, packageID uuid.UUID, to map[string]string,
+	cause string,
+) error {
+	store := s.a.t.store
+	live, err := store.LockLiveStages(ctx, id.TenantID, tenderID)
+	if err != nil {
+		return err
+	}
+	for _, st := range live {
+		target, named := to[st.Type]
+		if !named || st.PackageID == nil || *st.PackageID != packageID {
+			continue
+		}
+		allowed, err := store.StageMoveAllowed(ctx, st.Type, st.State, target)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			continue
+		}
+		if err := store.MoveStage(ctx, id.TenantID, st.ID, st.State, target); err != nil {
+			return err
+		}
+		if _, err := s.a.t.appendFact(ctx, id, tenderID, lifecycle.EntryStageMoved, lifecycle.StageMovedFacts(st, target, cause)); err != nil {
+			return err
+		}
+		if s.a.stages != nil {
+			err := s.a.stages.Ended(ctx, portauth.StageEnd{
+				TenantID: id.TenantID, TenderID: tenderID, StageID: st.ID, Cause: cause,
+				Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, TraceID: id.RequestID,
+			})
+			if err != nil {
+				return err
+			}
+		}
+		if err := store.CancelStageInstance(ctx, id.TenantID, st.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // fault records the configuration fault of §7.1.22 step 5 and tells the Tender Admin, naming no Stage.
 func (s *ServiceStages) fault(ctx context.Context, tenantID, tenderID uuid.UUID, p portlc.ServicePlan) error {
 	failureID := s.a.t.newID()

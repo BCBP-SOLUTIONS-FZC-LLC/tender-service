@@ -110,7 +110,7 @@ RETURNING id, vendor_id;
 -- name: WithdrawOpenInvitationsOnAbandon :many
 UPDATE invitation SET status = 'withdrawn', withdrawn_reason = 'package_abandoned'
 WHERE tenant_id = sqlc.arg(tenant_id) AND package_id = ANY(sqlc.arg(package_ids)::text[]::uuid[]) AND status IN ('invited', 'acknowledged')
-RETURNING id, package_id, vendor_id;
+RETURNING id, package_id, vendor_id, round;
 
 -- name: ListSelectedInvitationsForTender :many
 -- The selected offer of each package in its current round.

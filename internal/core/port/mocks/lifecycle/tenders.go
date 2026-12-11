@@ -363,6 +363,20 @@ func (m *MockServiceStages) EXPECT() *MockServiceStagesMockRecorder {
 	return m.recorder
 }
 
+// EndPackageStages mocks base method.
+func (m *MockServiceStages) EndPackageStages(ctx context.Context, id identity.Identity, tenderID, packageID uuid.UUID, to map[string]string, cause string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "EndPackageStages", ctx, id, tenderID, packageID, to, cause)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// EndPackageStages indicates an expected call of EndPackageStages.
+func (mr *MockServiceStagesMockRecorder) EndPackageStages(ctx, id, tenderID, packageID, to, cause any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EndPackageStages", reflect.TypeOf((*MockServiceStages)(nil).EndPackageStages), ctx, id, tenderID, packageID, to, cause)
+}
+
 // InsertService mocks base method.
 func (m *MockServiceStages) InsertService(ctx context.Context, id identity.Identity, tenderID, stageID uuid.UUID, p lifecycle0.ServicePlan) error {
 	m.ctrl.T.Helper()

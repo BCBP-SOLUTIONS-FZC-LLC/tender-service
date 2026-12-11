@@ -17,7 +17,7 @@ type Services struct {
 // Routes lists the module's routes. Nil services still list them, for the spec checks.
 func Routes(s Services) web.Routes {
 	p := &packageHandlers{svc: s.Packages}
-	return web.Routes{User: p.routes()}
+	return web.Routes{User: append(p.routes(), p.moveRoutes()...)}
 }
 
 // pathIDs reads the named path parameters; a malformed one answers its not-found code.

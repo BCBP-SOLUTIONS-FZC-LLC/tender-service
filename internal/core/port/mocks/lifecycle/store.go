@@ -58,6 +58,20 @@ func (mr *MockStoreMockRecorder) CancelInstancesOfEndedStages(ctx, tenantID, ten
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CancelInstancesOfEndedStages", reflect.TypeOf((*MockStore)(nil).CancelInstancesOfEndedStages), ctx, tenantID, tenderID)
 }
 
+// CancelStageInstance mocks base method.
+func (m *MockStore) CancelStageInstance(ctx context.Context, tenantID, stageID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CancelStageInstance", ctx, tenantID, stageID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CancelStageInstance indicates an expected call of CancelStageInstance.
+func (mr *MockStoreMockRecorder) CancelStageInstance(ctx, tenantID, stageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CancelStageInstance", reflect.TypeOf((*MockStore)(nil).CancelStageInstance), ctx, tenantID, stageID)
+}
+
 // Client mocks base method.
 func (m *MockStore) Client(ctx context.Context, tenantID, clientID uuid.UUID) (lifecycle0.Client, error) {
 	m.ctrl.T.Helper()

@@ -33,8 +33,9 @@ func (s InvitationStatus) Valid() bool {
 
 // Withdrawal reasons a person states; the system alone uses package_abandoned (§7.6.2 step 12).
 const (
-	WithdrawnByCompany = "company_withdrew"
-	WithdrawnByVendor  = "vendor_withdrew"
+	WithdrawnByCompany        = "company_withdrew"
+	WithdrawnByVendor         = "vendor_withdrew"
+	WithdrawnPackageAbandoned = "package_abandoned"
 )
 
 func ValidWithdrawReason(s string) bool { return s == WithdrawnByCompany || s == WithdrawnByVendor }

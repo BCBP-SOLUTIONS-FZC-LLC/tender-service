@@ -30,6 +30,7 @@ type PackageDeps struct {
 	Departments port.DepartmentDirectory
 	Profiles    port.ProfileSource
 	Stages      portlc.ServiceStages
+	Invitations portproc.InvitationEffects
 	Evidence    port.EvidenceLog
 	Writes      *write.Runner
 }

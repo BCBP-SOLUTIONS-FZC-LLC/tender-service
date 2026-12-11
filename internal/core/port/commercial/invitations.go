@@ -32,6 +32,11 @@ type InvitationStore interface {
 	// SetInvitationStatus and SetInvitationOffer match the record version; no match answers commercial.ErrNotFound.
 	SetInvitationStatus(ctx context.Context, tenantID, id uuid.UUID, version int64, status commercial.InvitationStatus, reason *string) error
 	SetInvitationOffer(ctx context.Context, tenantID, id uuid.UUID, version int64, amount, currency string) error
+	// WithdrawOpenInvitations withdraws the invited and acknowledged invitations of the Packages with the reason
+	// package_abandoned and returns them.
+	WithdrawOpenInvitations(ctx context.Context, tenantID uuid.UUID, packageIDs []uuid.UUID) ([]commercial.Invitation, error)
+	// WithdrawSelectedInvitation withdraws the selected invitation of the Package round; none answers commercial.ErrNotFound.
+	WithdrawSelectedInvitation(ctx context.Context, tenantID, packageID uuid.UUID, round int, reason string) (commercial.Invitation, error)
 	Vendor(ctx context.Context, tenantID, vendorID uuid.UUID) (commercial.Vendor, error)
 	// VendorHistory reads a vendor's invitations across Tenders, newest first, after the given id.
 	VendorHistory(ctx context.Context, tenantID, vendorID uuid.UUID, after *uuid.UUID, limit int) ([]commercial.HistoryItem, error)

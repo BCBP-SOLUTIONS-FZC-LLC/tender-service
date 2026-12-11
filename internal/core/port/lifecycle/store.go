@@ -54,6 +54,8 @@ type Store interface {
 	LockLiveStages(ctx context.Context, tenantID, tenderID uuid.UUID) ([]lifecycle.LiveStage, error)
 	MoveStage(ctx context.Context, tenantID, stageID uuid.UUID, from, to string) error
 	CancelInstancesOfEndedStages(ctx context.Context, tenantID, tenderID uuid.UUID) error
+	// CancelStageInstance wants the instance of one ended Stage cancelled.
+	CancelStageInstance(ctx context.Context, tenantID, stageID uuid.UUID) error
 	PendingEngineCalls(ctx context.Context, tenantID, tenderID uuid.UUID) (int, error)
 	// CountTowardLimit counts the tenant's Tenders whose counts_toward_limit is true (§4.1.4).
 	CountTowardLimit(ctx context.Context, tenantID uuid.UUID) (int, error)

@@ -159,6 +159,22 @@ func (q *Queries) CancelInstancesOfEndedStages(ctx context.Context, arg CancelIn
 	return items, nil
 }
 
+const cancelStageInstance = `-- name: CancelStageInstance :exec
+UPDATE stage SET engine_wanted = 'cancelled', engine_attempts = 0, engine_next_attempt_at = now()
+WHERE tenant_id = $1 AND id = $2 AND engine_ended_at IS NULL AND engine_wanted <> 'cancelled'
+`
+
+type CancelStageInstanceParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+// A package move that ends one Stage wants its instance, or a start still pending, cancelled (§7.5.5 step 5). Re-arms the call.
+func (q *Queries) CancelStageInstance(ctx context.Context, arg CancelStageInstanceParams) error {
+	_, err := q.db.Exec(ctx, cancelStageInstance, arg.TenantID, arg.ID)
+	return err
+}
+
 const claimKtiExtractions = `-- name: ClaimKtiExtractions :many
 SELECT tenant_id::uuid AS tenant_id, tender_id::uuid AS tender_id, claimed_due_at::timestamptz AS claimed_due_at,
        claimed_at::timestamptz AS claimed_at

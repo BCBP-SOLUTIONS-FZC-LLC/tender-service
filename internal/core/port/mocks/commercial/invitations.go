@@ -175,6 +175,36 @@ func (mr *MockInvitationStoreMockRecorder) VendorHistory(ctx, tenantID, vendorID
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "VendorHistory", reflect.TypeOf((*MockInvitationStore)(nil).VendorHistory), ctx, tenantID, vendorID, after, limit)
 }
 
+// WithdrawOpenInvitations mocks base method.
+func (m *MockInvitationStore) WithdrawOpenInvitations(ctx context.Context, tenantID uuid.UUID, packageIDs []uuid.UUID) ([]commercial.Invitation, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WithdrawOpenInvitations", ctx, tenantID, packageIDs)
+	ret0, _ := ret[0].([]commercial.Invitation)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// WithdrawOpenInvitations indicates an expected call of WithdrawOpenInvitations.
+func (mr *MockInvitationStoreMockRecorder) WithdrawOpenInvitations(ctx, tenantID, packageIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WithdrawOpenInvitations", reflect.TypeOf((*MockInvitationStore)(nil).WithdrawOpenInvitations), ctx, tenantID, packageIDs)
+}
+
+// WithdrawSelectedInvitation mocks base method.
+func (m *MockInvitationStore) WithdrawSelectedInvitation(ctx context.Context, tenantID, packageID uuid.UUID, round int, reason string) (commercial.Invitation, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WithdrawSelectedInvitation", ctx, tenantID, packageID, round, reason)
+	ret0, _ := ret[0].(commercial.Invitation)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// WithdrawSelectedInvitation indicates an expected call of WithdrawSelectedInvitation.
+func (mr *MockInvitationStoreMockRecorder) WithdrawSelectedInvitation(ctx, tenantID, packageID, round, reason any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WithdrawSelectedInvitation", reflect.TypeOf((*MockInvitationStore)(nil).WithdrawSelectedInvitation), ctx, tenantID, packageID, round, reason)
+}
+
 // MockOfferDocuments is a mock of OfferDocuments interface.
 type MockOfferDocuments struct {
 	ctrl     *gomock.Controller

@@ -276,6 +276,11 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
   AND engine_wanted <> 'cancelled'
 RETURNING id;
 
+-- name: CancelStageInstance :exec
+-- A package move that ends one Stage wants its instance, or a start still pending, cancelled (§7.5.5 step 5). Re-arms the call.
+UPDATE stage SET engine_wanted = 'cancelled', engine_attempts = 0, engine_next_attempt_at = now()
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND engine_ended_at IS NULL AND engine_wanted <> 'cancelled';
+
 -- name: SetWantedPaused :many
 -- Hold. Every instance that has not ended, whether or not its Stage has ended.
 UPDATE stage SET engine_wanted = 'paused', engine_attempts = 0, engine_next_attempt_at = now()

@@ -60,6 +60,10 @@ func (s *pkgsStages) InsertService(context.Context, identity.Identity, uuid.UUID
 	return nil
 }
 
+func (s *pkgsStages) EndPackageStages(context.Context, identity.Identity, uuid.UUID, uuid.UUID, map[string]string, string) error {
+	return nil
+}
+
 type pkgsEnv struct {
 	svc    *svcproc.Packages
 	stages *pkgsStages

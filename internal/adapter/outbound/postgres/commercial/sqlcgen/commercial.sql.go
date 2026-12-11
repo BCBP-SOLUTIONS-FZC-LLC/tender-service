@@ -3192,7 +3192,7 @@ func (q *Queries) WithdrawLibraryCopiesBeforeEpoch(ctx context.Context, arg With
 const withdrawOpenInvitationsOnAbandon = `-- name: WithdrawOpenInvitationsOnAbandon :many
 UPDATE invitation SET status = 'withdrawn', withdrawn_reason = 'package_abandoned'
 WHERE tenant_id = $1 AND package_id = ANY($2::text[]::uuid[]) AND status IN ('invited', 'acknowledged')
-RETURNING id, package_id, vendor_id
+RETURNING id, package_id, vendor_id, round
 `
 
 type WithdrawOpenInvitationsOnAbandonParams struct {
@@ -3204,6 +3204,7 @@ type WithdrawOpenInvitationsOnAbandonRow struct {
 	ID        uuid.UUID `db:"id"`
 	PackageID uuid.UUID `db:"package_id"`
 	VendorID  uuid.UUID `db:"vendor_id"`
+	Round     int32     `db:"round"`
 }
 
 func (q *Queries) WithdrawOpenInvitationsOnAbandon(ctx context.Context, arg WithdrawOpenInvitationsOnAbandonParams) ([]WithdrawOpenInvitationsOnAbandonRow, error) {
@@ -3215,7 +3216,12 @@ func (q *Queries) WithdrawOpenInvitationsOnAbandon(ctx context.Context, arg With
 	items := []WithdrawOpenInvitationsOnAbandonRow{}
 	for rows.Next() {
 		var i WithdrawOpenInvitationsOnAbandonRow
-		if err := rows.Scan(&i.ID, &i.PackageID, &i.VendorID); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.PackageID,
+			&i.VendorID,
+			&i.Round,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

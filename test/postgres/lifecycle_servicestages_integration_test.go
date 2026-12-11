@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -235,6 +236,47 @@ func TestServiceStageStageLevelBindingDoesNotStartAPackageWorkflow(t *testing.T)
 
 	require.NoError(t, err)
 	assert.Equal(t, "STAGE_BINDING_MISSING", p.Fault, "a package workflow takes the package binding (§7.1.22 step 2)")
+}
+
+func TestServiceStageEndPackageStagesEndsOnlyTheNamedStagesOfThePackage(t *testing.T) {
+	e := newSvcStartEnv(t, true)
+	ended, other := uuid.New(), uuid.New()
+	first := e.pkg
+	_, err := e.run(t, ended)
+	require.NoError(t, err)
+	e.pkg = uuid.New()
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO package (id, tenant_id, tender_id, ordinal, name, owning_department_id)
+		VALUES ($1, $2, $3, 2, 'Glazing', $4)`, e.pkg, e.tenant, e.tender, engDept)
+	require.NoError(t, err)
+	_, err = e.run(t, other)
+	require.NoError(t, err)
+
+	err = e.tx.RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
+		return e.svc.EndPackageStages(ctx, e.id, e.tender, first, map[string]string{
+			lifecycle.StageSubcontractorProcurement: "abandoned", lifecycle.StageVendorBidEvaluation: "cancelled",
+		}, "package_abandoned")
+	})
+
+	require.NoError(t, err)
+	var state, wanted string
+	var endedAt *time.Time
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text, engine_wanted::text, ended_at FROM stage WHERE id = $1`,
+		ended).Scan(&state, &wanted, &endedAt))
+	assert.Equal(t, "abandoned", state)
+	assert.NotNil(t, endedAt)
+	assert.Equal(t, "cancelled", wanted, "the retry job cancels the instance (§7.5.5 step 5)")
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text, engine_wanted::text FROM stage WHERE id = $1`,
+		other).Scan(&state, &wanted))
+	assert.Equal(t, "in_progress", state, "another Package's Stage is left as it is")
+	assert.Equal(t, "running", wanted)
+	var deliverable string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM deliverable WHERE stage_id = $1`, ended).Scan(&deliverable))
+	assert.Equal(t, "abandoned", deliverable, "its open Deliverables are abandoned (§7.3.31)")
+	var moved int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM evidence_log WHERE chain_key = $1 AND entry_type = 'StageMoved'
+		AND payload->>'stage_id' = $2 AND payload->>'to_state' = 'abandoned' AND payload->>'cause' = 'package_abandoned'`,
+		e.tender, ended.String()).Scan(&moved))
+	assert.Equal(t, 1, moved)
 }
 
 func TestServiceStageReadFailuresWriteNothing(t *testing.T) {
