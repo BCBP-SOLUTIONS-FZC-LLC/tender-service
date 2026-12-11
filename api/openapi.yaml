@@ -8526,48 +8526,58 @@ components:
           description: The person who issued the record.
         envelope:
           type: string
+          nullable: true
           enum:
           - technical
           - commercial
+          - null
           description: Technical or commercial for one record of a two-envelope submission. Null otherwise.
         submission_group_id:
           type: string
           format: uuid
+          nullable: true
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: Shared by the two records of a two-envelope submission. Null otherwise.
         revises_submission_id:
           type: string
           format: uuid
+          nullable: true
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: The submission a revised offer replaces.
         corrects_submission_id:
           type: string
           format: uuid
+          nullable: true
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: The record this one corrects. Null for an original record. The correcting record
             has the same Tender, kind, package, envelope and submission group.
         package_id:
           type: string
           format: uuid
+          nullable: true
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: Set for a Vendor package.
         about_document_version_id:
           type: string
           format: uuid
+          nullable: true
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: The client addendum or clarification a Vendor package passes on.
         proof_document_version_id:
           type: string
           format: uuid
+          nullable: true
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: The uploaded proof of delivery. Required for a main or revised offer.
         proof_kind:
           type: string
+          nullable: true
           enum:
           - portal_receipt
           - email_with_receipt
           - courier_receipt
           - signed_stamped_receipt
+          - null
           example: portal_receipt
           description: The kind of the proof, fitting the channel. Set exactly when a proof is named.
         included_artifact_ids:
@@ -8580,10 +8590,12 @@ components:
         submission_package_id:
           type: string
           format: uuid
+          nullable: true
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: The assembled submission package a main or revised offer was uploaded as.
         submission_package_hash:
           type: string
+          nullable: true
           pattern: ^[0-9a-f]{64}$
           description: SHA-256 of the Package archive. Set with submission_package_id and covered by the
             sealed record.
@@ -9462,6 +9474,7 @@ components:
             five distinct values, each between 1 and 90.'
         base_currency:
           type: string
+          pattern: '^[A-Z]{3}$'
           example: AED
           description: The ISO 4217 currency of the approval limits' minimum values. A value that is not
             three upper-case letters answers `422 SETTING_OUT_OF_RANGE`.

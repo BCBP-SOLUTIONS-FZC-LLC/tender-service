@@ -48,6 +48,9 @@ REASONS = {
         "integer with no minimum.",
     ("PATCH /api/v1/tenant-settings", POS, "400"):
         f"The tenant settings update refuses {UNKNOWN} with 400.",
+    ("PATCH /api/v1/tenant-settings", POS, "422"):
+        "A two_person_rule_off_reason is accepted only in the patch that switches the two-person rule off, and any "
+        "other patch answers 422 SETTING_OUT_OF_RANGE (LLD §7.6.14); the schema cannot tie the reason to the switch.",
     (f"PATCH {T}", POS, "422"):
         "A client_id that names no client of the tenant answers 422 CLIENT_REFERENCE_INVALID; the spec accepts any "
         "UUID there.",
