@@ -582,3 +582,45 @@ func TestDeadlineJobEndsTheRunWhenAClaimFails(t *testing.T) {
 	}
 	assert.Equal(t, 1, published, "the one page published before the claim failed warned its Tender once and the other waits")
 }
+
+const wrdClaimSQL = `SELECT tender_id, won_review_days FROM claim_won_review_candidates(
+	now() - interval '49 hours', now(), NULL, NULL, 100000) WHERE tenant_id = $1`
+
+func wrdClaims(t *testing.T, tenant uuid.UUID) map[uuid.UUID]int {
+	t.Helper()
+	rows, err := admin(t).Query(context.Background(), wrdClaimSQL, tenant)
+	require.NoError(t, err)
+	defer rows.Close()
+	out := map[uuid.UUID]int{}
+	for rows.Next() {
+		var id uuid.UUID
+		var days int
+		require.NoError(t, rows.Scan(&id, &days))
+		out[id] = days
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+func TestWonReviewUsesThirtyDaysForATenantWithNoSettingsRow(t *testing.T) {
+	db := admin(t)
+	tenant := uuid.New()
+	due := seedTender(t, db, tenant, "won", map[string]string{"state_changed_at": "now() - interval '30 days' - interval '1 hour'"})
+	notDue := seedTender(t, db, tenant, "won", map[string]string{"state_changed_at": "now() - interval '29 days'"})
+	got := wrdClaims(t, tenant)
+	assert.Equal(t, map[uuid.UUID]int{due: 30}, got, "only the Tender past 30 days is claimed, and with 30 days")
+	assert.NotContains(t, got, notDue)
+}
+
+func TestWonReviewUsesTheTenantsOwnPeriodNotThirty(t *testing.T) {
+	db := admin(t)
+	tenant := uuid.New()
+	_, err := db.Exec(context.Background(),
+		`INSERT INTO tenant_settings (tenant_id, won_review_days) VALUES ($1, 45)`, tenant)
+	require.NoError(t, err)
+	atFortyFive := seedTender(t, db, tenant, "won", map[string]string{"state_changed_at": "now() - interval '45 days' - interval '1 hour'"})
+	atThirty := seedTender(t, db, tenant, "won", map[string]string{"state_changed_at": "now() - interval '30 days' - interval '1 hour'"})
+	got := wrdClaims(t, tenant)
+	assert.Equal(t, map[uuid.UUID]int{atFortyFive: 45}, got)
+	assert.NotContains(t, got, atThirty, "30 days no longer ends the review")
+}

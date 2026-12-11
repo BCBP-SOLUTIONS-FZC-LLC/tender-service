@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -610,4 +611,44 @@ func TestContractPositionsReplacement_LeavesAnotherTenantsRowAlone(t *testing.T)
 	assert.EqualValues(t, 2, after.RecordVersion, "tenant B's version moved only for tenant B's own write")
 	assert.Len(t, b.changes(t), 1, "tenant A's write appended nothing to tenant B's chain")
 	assert.Len(t, a.changes(t), 1)
+}
+
+func TestWonReviewDaysDefaultsToThirtyOnANewSettingsRow(t *testing.T) {
+	db := admin(t)
+	tenant := uuid.New()
+	_, err := db.Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id) VALUES ($1)`, tenant)
+	require.NoError(t, err)
+	var days int
+	require.NoError(t, db.QueryRow(context.Background(),
+		`SELECT won_review_days FROM tenant_settings WHERE tenant_id = $1`, tenant).Scan(&days))
+	assert.Equal(t, 30, days)
+}
+
+func TestWonReviewDaysCheckRefusesValuesOutsideOneToThreeThousandSixHundredFifty(t *testing.T) {
+	db := admin(t)
+	for name, tc := range map[string]struct {
+		days int
+		ok   bool
+	}{"zero": {0, false}, "negative": {-1, false}, "one": {1, true},
+		"top of the range": {3650, true}, "above the range": {3651, false}} {
+		_, err := db.Exec(context.Background(),
+			`INSERT INTO tenant_settings (tenant_id, won_review_days) VALUES ($1, $2)`, uuid.New(), tc.days)
+		if tc.ok {
+			require.NoError(t, err, name)
+			continue
+		}
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), "won_review_days", name)
+	}
+}
+
+func TestTenantSettingsUpdateRefusesWonReviewDaysOutsideTheRange(t *testing.T) {
+	e := newSettingsHTTP(t)
+	const path = "/api/v1/tenant-settings"
+	e.api.do(e.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK)
+	for _, days := range []int{0, 3651} {
+		e.api.do(e.tenantAdmin, http.MethodPatch, path, map[string]any{"record_version": 1, "won_review_days": days}).
+			refused(t, http.StatusUnprocessableEntity, "SETTING_OUT_OF_RANGE")
+	}
+	assert.Empty(t, e.changes(t), "a refusal appends nothing")
 }
