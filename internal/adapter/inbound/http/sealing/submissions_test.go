@@ -73,6 +73,43 @@ func TestSubmissionRequestsRefusedBeforeTheService(t *testing.T) {
 	})
 }
 
+func TestPackageIssueRefusals(t *testing.T) {
+	h := &submissionHandlers{}
+	tender := gin.Param{Key: "tender_id", Value: uuid.NewString()}
+	pkg := gin.Param{Key: "package_id", Value: uuid.NewString()}
+	valid := `"channel":"email","sent_at":"2026-12-01T09:30:00Z","record_version":1`
+	inv := `,"invitation_ids":["` + uuid.NewString() + `"]`
+	tests := []struct {
+		name string
+		w    *httptest.ResponseRecorder
+		code string
+	}{
+		{"an issue without a key", call(h.issue, http.MethodPost, "", `{`+valid+inv+`}`, false, tender, pkg), "IDEMPOTENCY_KEY_REQUIRED"},
+		{"an issue without a channel", call(h.issue, http.MethodPost, "", `{"sent_at":"2026-12-01T09:30:00Z","record_version":1`+inv+`}`, true, tender, pkg), "VALIDATION_FAILED"},
+		{"an issue without a time", call(h.issue, http.MethodPost, "", `{"channel":"email","record_version":1`+inv+`}`, true, tender, pkg), "VALIDATION_FAILED"},
+		{"an issue without a version", call(h.issue, http.MethodPost, "", `{"channel":"email","sent_at":"2026-12-01T09:30:00Z"`+inv+`}`, true, tender, pkg), "VALIDATION_FAILED"},
+		{"an issue without invitations", call(h.issue, http.MethodPost, "", `{`+valid+`}`, true, tender, pkg), "VALIDATION_FAILED"},
+		{"an issue with an unknown field", call(h.issue, http.MethodPost, "", `{`+valid+inv+`,"kind":"vendor_package"}`, true, tender, pkg), "VALIDATION_FAILED"},
+		{"an issue with a bad input hash", call(h.issue, http.MethodPost, "", `{`+valid+inv+`,"external_inputs":[{"name":"a","hash":"abc"}]}`, true, tender, pkg), "VALIDATION_FAILED"},
+		{"an issue on a malformed Tender", call(h.issue, http.MethodPost, "", `{}`, true, gin.Param{Key: "tender_id", Value: "x"}, pkg), "TENDER_NOT_FOUND"},
+		{"an issue of a malformed Package", call(h.issue, http.MethodPost, "", `{}`, true, tender, gin.Param{Key: "package_id", Value: "x"}), "PACKAGE_NOT_FOUND"},
+		{"an issue with a media type", func() *httptest.ResponseRecorder {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(`{}`))
+			c.Request.Header.Set("Content-Type", "text/plain")
+			c.Params = gin.Params{tender, pkg}
+			h.issue(c)
+			return w
+		}(), "UNSUPPORTED_MEDIA_TYPE"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.code, code(tt.w), tt.w.Body.String())
+		})
+	}
+}
+
 func TestSubmissionNamesItsContentRouteOnlyOnTheSingleRead(t *testing.T) {
 	tender, id := uuid.New(), uuid.New()
 	assert.Equal(t, "/api/v1/tenders/"+tender.String()+"/submissions/"+id.String()+"/content", submissionContentPath(tender, id))

@@ -44,6 +44,8 @@ type PackageStore interface {
 	// AbandonOpenOnClose abandons the Tender's open Packages with the reason tender_closed. Each Package returned
 	// carries the state it had before the move.
 	AbandonOpenOnClose(ctx context.Context, tenantID, tenderID uuid.UUID) ([]procurement.Package, error)
+	// MoveToIssued moves a drafting Package with an offer due date to issued; another answers ErrNotFound.
+	MoveToIssued(ctx context.Context, tenantID, packageID uuid.UUID) error
 	// Retender moves a Package to drafting in its next round, with the new offer due date when one is given, and
 	// returns the round; a Package that cannot be re-tendered answers ErrNotFound.
 	Retender(ctx context.Context, tenantID, packageID uuid.UUID, offerDueAt *time.Time) (int, error)
@@ -58,6 +60,11 @@ type InvitationEffects interface {
 	// InvitationWithdrawn (§7.5.4 step 6).
 	WithdrawSelected(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID, packageID uuid.UUID, round int,
 		reason string) error
+	// IssueVendors answers the vendor of each named invitation, in order. Each is an invitation of the Package's round in
+	// status invited or acknowledged, otherwise SUBMISSION_REFERENCE_INVALID naming invitation_ids (§7.4.15 step 10).
+	IssueVendors(ctx context.Context, tenantID, tenderID, packageID uuid.UUID, round int, ids []uuid.UUID) ([]uuid.UUID, error)
+	// MarkIssued sets the issuing record on the named invitations that have none (§7.4.15 step 19).
+	MarkIssued(ctx context.Context, tenantID, packageID uuid.UUID, round int, ids []uuid.UUID, submissionID uuid.UUID) error
 }
 
 // VendorIssues reads every issue sent to a Package's vendors, from its vendor_package Submission records.

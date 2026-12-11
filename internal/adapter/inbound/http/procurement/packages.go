@@ -84,6 +84,18 @@ func (h *packageHandlers) get(c *gin.Context) {
 	c.JSON(http.StatusOK, packageJSON(p, true))
 }
 
+// IssuedPackage writes the Package a Package issue answers with, read after the issue (§7.5.2 step 10). The Sealing
+// module records the issue and calls it.
+func IssuedPackage(svc *svcproc.Packages) func(c *gin.Context, tenderID, packageID uuid.UUID) (gin.H, error) {
+	return func(c *gin.Context, tenderID, packageID uuid.UUID) (gin.H, error) {
+		p, err := svc.Get(c.Request.Context(), web.Caller(c), tenderID, packageID)
+		if err != nil {
+			return nil, err
+		}
+		return packageJSON(p, true), nil
+	}
+}
+
 type createBody struct {
 	Name               *string    `json:"name"`
 	OwningDepartmentID *uuid.UUID `json:"owning_department_id"`

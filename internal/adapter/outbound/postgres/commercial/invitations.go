@@ -123,6 +123,16 @@ func (s *Store) WithdrawOpenInvitations(ctx context.Context, tenantID uuid.UUID,
 	return out, err
 }
 
+func (s *Store) SetInvitationsIssued(ctx context.Context, tenantID, packageID uuid.UUID, round int, ids []uuid.UUID, submissionID uuid.UUID) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		_, e := q.SetInvitationsIssued(ctx, sqlcgen.SetInvitationsIssuedParams{
+			IssuedSubmissionID: pg.UUID(&submissionID), TenantID: tenantID, PackageID: packageID,
+			Round: int32(round), InvitationIds: pg.UUIDs(ids), //nolint:gosec // a round is small
+		})
+		return e
+	})
+}
+
 func (s *Store) WithdrawSelectedInvitation(ctx context.Context, tenantID, packageID uuid.UUID, round int, reason string) (commercial.Invitation, error) {
 	var r sqlcgen.WithdrawSelectedInvitationRow
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

@@ -191,13 +191,6 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Tx: tx, Store: pgseal.NewStore(pool), Keys: docs.Keys, Tenders: svclc.NewGate(tenders), Profiles: profiles, Scorer: svcseal.BoundsScorer{},
 		Evidence: log, Outbox: postgres.NewOutbox(), Writes: writes,
 	})
-	submissions := svcseal.NewSubmissions(svcseal.SubmissionDeps{
-		Tx: tx, Store: sealStore, Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: authoring.Authoring, Authoring: authoring.Authoring,
-		Keys: docs.Keys, Returnables: docs.Keys, Cited: docStore, Addenda: docStore, Sealer: svcseal.NewSealer(crypto, stamps), KeyService: crypto,
-		Sealed: sealed, Evidence: log,
-		Outbox: postgres.NewOutbox(), Writes: writes, LockYears: int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline,
-		Metrics: m, Log: logger,
-	})
 	docs.Keys.WithRisk(risk, logger)
 	compliance := svccomm.NewCompliance(svccomm.ComplianceDeps{
 		Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Crypto: crypto, Evidence: log, Writes: writes, Log: logger,
@@ -219,9 +212,16 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Profiles: profiles, Stages: serviceStages, Invitations: invitations, Evidence: log, Writes: writes,
 	})
 	tenders.WithClosedHook(packages)
+	submissions := svcseal.NewSubmissions(svcseal.SubmissionDeps{
+		Tx: tx, Store: sealStore, Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: authoring.Authoring, Authoring: authoring.Authoring,
+		Keys: docs.Keys, Returnables: docs.Keys, Cited: docStore, Addenda: docStore, Sealer: svcseal.NewSealer(crypto, stamps), KeyService: crypto,
+		Sealed: sealed, Evidence: log, Packages: packages,
+		Outbox: postgres.NewOutbox(), Writes: writes, LockYears: int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline,
+		Metrics: m, Log: logger,
+	})
 	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs), authoringhttp.Routes(authoring),
 		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions, Artifacts: artifactSvc, Responses: responses, Risk: risk,
-			Submissions: submissions}),
+			Submissions: submissions, Packages: procurementhttp.IssuedPackage(packages)}),
 		commercialhttp.Routes(commercialhttp.Services{Compliance: compliance, Settings: settings, Invitations: invitations}),
 		procurementhttp.Routes(procurementhttp.Services{Packages: packages})), nil
 }

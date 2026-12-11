@@ -161,6 +161,7 @@ var submissionStates = map[SubmissionKind][]lifecycle.State{
 	SubmissionEOI:           {lifecycle.StateAssessing},
 	SubmissionPrequal:       {lifecycle.StateAssessing},
 	SubmissionClarification: {lifecycle.StateAssessing, lifecycle.StateActive, lifecycle.StateSubmitted, lifecycle.StateWon},
+	SubmissionVendorPackage: {lifecycle.StateActive, lifecycle.StateSubmitted, lifecycle.StateWon, lifecycle.StateContracted},
 }
 
 // SubmissionAllowedIn reports whether a record of the kind may be made on a Tender in the state (§7.4.15 step 3). A

@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	portproc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/procurement"
 )
@@ -45,6 +46,30 @@ func (s *Invitations) WithdrawSelected(ctx context.Context, actor evidence.Actor
 		return err
 	}
 	return s.appendAs(ctx, actor, traceID, tenantID, tenderID, commercial.WithdrawnFacts(inv, reason))
+}
+
+// IssueVendors checks the invitations an issue names and answers their vendors, in order (§7.4.15 step 10).
+func (s *Invitations) IssueVendors(ctx context.Context, tenantID, tenderID, packageID uuid.UUID, round int, ids []uuid.UUID) ([]uuid.UUID, error) {
+	vendors := make([]uuid.UUID, len(ids))
+	for i, id := range ids {
+		inv, err := s.d.Store.GetInvitation(ctx, tenantID, tenderID, packageID, id)
+		if errors.Is(err, commercial.ErrNotFound) || (err == nil && (inv.Round != round ||
+			(inv.Status != commercial.InvitationInvited && inv.Status != commercial.InvitationAcknowledged))) {
+			return nil, errcode.New(errcode.SubmissionReferenceInvalid, "").WithFields(errcode.FieldError{
+				Field: "invitation_ids", Message: "names an invitation that is not invited or acknowledged in the current round",
+			})
+		}
+		if err != nil {
+			return nil, err
+		}
+		vendors[i] = inv.VendorID
+	}
+	return vendors, nil
+}
+
+// MarkIssued sets the issuing record on the invitations a first issue reaches (§7.4.15 step 19).
+func (s *Invitations) MarkIssued(ctx context.Context, tenantID, packageID uuid.UUID, round int, ids []uuid.UUID, submissionID uuid.UUID) error {
+	return s.d.Store.SetInvitationsIssued(ctx, tenantID, packageID, round, ids, submissionID)
 }
 
 func (s *Invitations) appendAs(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID uuid.UUID, facts map[string]any) error {

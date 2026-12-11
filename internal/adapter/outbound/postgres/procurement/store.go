@@ -166,6 +166,13 @@ func (s *Store) AbandonOpenOnClose(ctx context.Context, tenantID, tenderID uuid.
 	return out, err
 }
 
+func (s *Store) MoveToIssued(ctx context.Context, tenantID, packageID uuid.UUID) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		_, e := q.MovePackageToIssued(ctx, sqlcgen.MovePackageToIssuedParams{TenantID: tenantID, ID: packageID})
+		return e
+	})
+}
+
 func (s *Store) Retender(ctx context.Context, tenantID, packageID uuid.UUID, offerDueAt *time.Time) (int, error) {
 	var row sqlcgen.RetenderPackageRow
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

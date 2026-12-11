@@ -145,6 +145,20 @@ func (mr *MockInvitationStoreMockRecorder) SetInvitationStatus(ctx, tenantID, id
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetInvitationStatus", reflect.TypeOf((*MockInvitationStore)(nil).SetInvitationStatus), ctx, tenantID, id, version, status, reason)
 }
 
+// SetInvitationsIssued mocks base method.
+func (m *MockInvitationStore) SetInvitationsIssued(ctx context.Context, tenantID, packageID uuid.UUID, round int, ids []uuid.UUID, submissionID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetInvitationsIssued", ctx, tenantID, packageID, round, ids, submissionID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetInvitationsIssued indicates an expected call of SetInvitationsIssued.
+func (mr *MockInvitationStoreMockRecorder) SetInvitationsIssued(ctx, tenantID, packageID, round, ids, submissionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetInvitationsIssued", reflect.TypeOf((*MockInvitationStore)(nil).SetInvitationsIssued), ctx, tenantID, packageID, round, ids, submissionID)
+}
+
 // Vendor mocks base method.
 func (m *MockInvitationStore) Vendor(ctx context.Context, tenantID, vendorID uuid.UUID) (commercial.Vendor, error) {
 	m.ctrl.T.Helper()

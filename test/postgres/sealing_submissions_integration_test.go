@@ -114,6 +114,29 @@ type subEnv struct {
 	artifact    uuid.UUID
 	proof       uuid.UUID
 	stamps      *decisionKeys
+	packages    *subPackages
+}
+
+// subPackages stands in for the Procurement module's side of a Package issue.
+type subPackages struct {
+	vendors  []uuid.UUID
+	checkErr error
+	applied  []uuid.UUID
+	applyErr error
+	inTx     bool
+}
+
+func (p *subPackages) CheckIssue(context.Context, identity.Identity, uuid.UUID, uuid.UUID, int64, []uuid.UUID, *uuid.UUID) ([]uuid.UUID, error) {
+	return p.vendors, p.checkErr
+}
+
+func (p *subPackages) ApplyIssue(ctx context.Context, _ identity.Identity, _, _ uuid.UUID, _ int64, _ []uuid.UUID, _ *uuid.UUID, submissionID uuid.UUID) error {
+	if p.applyErr != nil {
+		return p.applyErr
+	}
+	_, p.inTx = postgres.TxFrom(ctx)
+	p.applied = append(p.applied, submissionID)
+	return nil
 }
 
 func newSubEnv(t *testing.T) *subEnv {
@@ -127,9 +150,10 @@ func newSubEnvWith(t *testing.T, f *faults) *subEnv {
 	r := newRegisterEnv(t)
 	pool := tenantPool(t, postgres.RoleApp)
 	e := &subEnv{registerEnv: r, sealed: &subSealed{objects: map[string][]byte{}, meta: map[string]map[string]string{}, retain: map[string]time.Time{}},
-		roles: subRoles{r.deliverable: sealing.RoleCompiledOffer}, stamps: &decisionKeys{}, lock: &lockHook{TenderAccess: svclc.NewGate(r.tenders)}}
+		roles: subRoles{r.deliverable: sealing.RoleCompiledOffer}, stamps: &decisionKeys{}, lock: &lockHook{TenderAccess: svclc.NewGate(r.tenders)},
+		packages: &subPackages{}}
 	deps := svcseal.SubmissionDeps{
-		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: r.tenders, Roles: e.roles,
+		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: r.tenders, Roles: e.roles, Packages: e.packages,
 		Authoring: r.svc, Keys: r.keys, Returnables: r.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: svcseal.NewSealer(e.stamps, decisionStamps{}), KeyService: subDataKeys{},
 		Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: r.writes, LockYears: 10, Lease: 10 * time.Second,
 	}
@@ -2406,4 +2430,152 @@ func TestSubmissionStoreReturnablesHardStop_ReadsOnlyTheTenantsOwnSetting(t *tes
 	otherOn, err := pgseal.NewStore(tenantPool(t, postgres.RoleApp)).ReturnablesHardStop(other.ctx, other.id.TenantID)
 	require.NoError(t, err)
 	assert.False(t, otherOn, "another tenant's setting is its own")
+}
+
+func (e *subEnv) issue(key string, pkg uuid.UUID, b sealing.SubmissionBody) (sealing.Submission, bool, error) {
+	return e.submissions.IssuePackage(e.ctx, e.id, &write.Key{Value: key, Fingerprint: key}, e.tender, pkg, 3, b)
+}
+
+func subIssueBody(invitations ...uuid.UUID) sealing.SubmissionBody {
+	return sealing.SubmissionBody{Channel: "email", SentAt: time.Now().UTC(), InvitationIDs: invitations}
+}
+
+func TestIssuePackage_RecordsAVendorPackageRecordWithTheVendorsAndWritesThePackageSideInItsTransaction(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	pkg := sealingPackage(t, e, 31)
+	a, b := uuid.New(), uuid.New()
+	va, vb := uuid.New(), uuid.New()
+	e.packages.vendors = []uuid.UUID{va, vb}
+
+	got, replayed, err := e.issue("issue", pkg, subIssueBody(a, b))
+
+	require.NoError(t, err)
+	assert.False(t, replayed)
+	assert.Equal(t, sealing.SubmissionVendorPackage, got.Kind)
+	require.NotNil(t, got.PackageID)
+	assert.Equal(t, pkg, *got.PackageID)
+	assert.Equal(t, []uuid.UUID{got.ID}, e.packages.applied, "the Package side is written once, for this record")
+	assert.True(t, e.packages.inTx, "the Package side is written in the record's transaction (§7.5.2 step 8)")
+	rec := e.open(t, got)
+	assert.Equal(t, "vendor_package", rec["kind"])
+	assert.Equal(t, pkg.String(), rec["package_id"])
+	assert.Equal(t, []any{
+		map[string]any{"invitation_id": a.String(), "vendor_id": va.String()},
+		map[string]any{"invitation_id": b.String(), "vendor_id": vb.String()},
+	}, rec["invitations"], "the sealed record names each invitation with its vendor")
+	var ids string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT (payload::jsonb -> 'data' -> 'invitation_ids')::text FROM outbox_events
+		WHERE ordering_key = $1 AND event_type = 'TenderSubmissionIssued'`, e.tender.String()).Scan(&ids))
+	assert.JSONEq(t, `["`+a.String()+`","`+b.String()+`"]`, ids)
+	assert.Equal(t, "active", tenderState(t, e.tender), "a Package issue moves no Tender")
+
+	again, replayed, err := e.issue("issue", pkg, subIssueBody(a, b))
+	require.NoError(t, err)
+	assert.True(t, replayed, "a repeated key answers the first record")
+	assert.Equal(t, got.ID, again.ID)
+	assert.Len(t, e.packages.applied, 1)
+}
+
+func TestIssuePackage_TenderStates(t *testing.T) {
+	tests := []struct {
+		state string
+		path  []string
+		code  string
+	}{
+		{"active", []string{"active"}, ""},
+		{"submitted", []string{"active", "submitted"}, ""},
+		{"won", []string{"active", "submitted", "won"}, ""},
+		{"assessing", nil, "SUBMISSION_NOT_ALLOWED_IN_STATE"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.state, func(t *testing.T) {
+			e := newSubEnv(t)
+			for _, s := range tt.path {
+				_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = $2 WHERE id = $1`, e.tender, s)
+				require.NoError(t, err)
+			}
+			e.packages.vendors = []uuid.UUID{uuid.New()}
+
+			_, _, err := e.issue("issue", sealingPackage(t, e, 31), subIssueBody(uuid.New()))
+
+			if tt.code == "" {
+				assert.NoError(t, err, "§7.4.15 step 3")
+				return
+			}
+			assert.Equal(t, tt.code, codeName(t, err), "§7.4.15 step 3")
+		})
+	}
+}
+
+func TestIssuePackage_Refusals(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, e *subEnv, b *sealing.SubmissionBody)
+		code  string
+	}{
+		{name: "a Package check refused", code: "PACKAGE_STATE_INVALID",
+			setup: func(_ *testing.T, e *subEnv, _ *sealing.SubmissionBody) {
+				e.packages.checkErr = errcode.New(errcode.PackageStateInvalid, "")
+			}},
+		{name: "a document that is not a client addendum", code: "ISSUE_NOT_PROPOSED",
+			setup: func(t *testing.T, e *subEnv, b *sealing.SubmissionBody) {
+				doc := e.document(t, "unknown")
+				b.AboutDocumentVersion = &doc
+			}},
+		{name: "a submission package", code: "SUBMISSION_REFERENCE_INVALID",
+			setup: func(_ *testing.T, _ *subEnv, b *sealing.SubmissionBody) {
+				missing := uuid.New()
+				b.SubmissionPackageID = &missing
+			}},
+		{name: "an unknown channel", code: "VALIDATION_FAILED",
+			setup: func(_ *testing.T, _ *subEnv, b *sealing.SubmissionBody) { b.Channel = "fax" }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newSubEnv(t)
+			e.activate(t)
+			e.packages.vendors = []uuid.UUID{uuid.New()}
+			body := subIssueBody(uuid.New())
+			tt.setup(t, e, &body)
+
+			_, _, err := e.issue("issue", sealingPackage(t, e, 31), body)
+
+			assert.Equal(t, tt.code, codeName(t, err))
+			assert.Empty(t, e.sealed.objects, "a refused issue stores nothing")
+			assert.Empty(t, e.packages.applied)
+		})
+	}
+}
+
+func TestIssuePackage_PassesOnAClientAddendum(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	e.packages.vendors = []uuid.UUID{uuid.New()}
+	doc := e.document(t, documents.RoleAddendum)
+	body := subIssueBody(uuid.New())
+	body.AboutDocumentVersion = &doc
+
+	got, _, err := e.issue("issue", sealingPackage(t, e, 31), body)
+
+	require.NoError(t, err)
+	assert.Equal(t, doc.String(), e.open(t, got)["about_document"].(map[string]any)["document_version_id"])
+}
+
+func TestIssuePackage_APackageThatMovedInsideTheTransactionReleasesTheKey(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	pkg := sealingPackage(t, e, 31)
+	e.packages.vendors = []uuid.UUID{uuid.New()}
+	e.packages.applyErr = errcode.New(errcode.OptimisticLockConflict, "")
+
+	_, _, err := e.issue("issue", pkg, subIssueBody(uuid.New()))
+	require.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err))
+	assert.Equal(t, 0, mvsCount(t, `SELECT count(*) FROM submission_record WHERE package_id = $1`, pkg), "the record rolls back with the Package side")
+
+	e.packages.applyErr = nil
+	got, replayed, err := e.issue("issue", pkg, subIssueBody(uuid.New()))
+	require.NoError(t, err, "the refusal released the key, so the retry runs")
+	assert.False(t, replayed)
+	assert.Equal(t, []uuid.UUID{got.ID}, e.packages.applied)
 }

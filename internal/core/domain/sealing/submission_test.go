@@ -37,6 +37,12 @@ func TestSubmissionStates(t *testing.T) {
 		{SubmissionClientLetter, lifecycle.StateContracted, ""},
 		{SubmissionClientLetter, lifecycle.StateReceived, "SUBMISSION_NOT_ALLOWED_IN_STATE"},
 		{SubmissionRevisedOffer, lifecycle.StateActive, "SUBMISSION_NOT_ALLOWED_IN_STATE"},
+		{SubmissionVendorPackage, lifecycle.StateActive, ""},
+		{SubmissionVendorPackage, lifecycle.StateSubmitted, ""},
+		{SubmissionVendorPackage, lifecycle.StateWon, ""},
+		{SubmissionVendorPackage, lifecycle.StateContracted, ""},
+		{SubmissionVendorPackage, lifecycle.StateAssessing, "SUBMISSION_NOT_ALLOWED_IN_STATE"},
+		{SubmissionVendorPackage, lifecycle.StateLost, "TENDER_CLOSED"},
 	}
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, codeOf(SubmissionState(tt.kind, tt.state)), "%s in %s", tt.kind, tt.state)

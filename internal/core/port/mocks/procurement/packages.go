@@ -149,6 +149,20 @@ func (mr *MockPackageStoreMockRecorder) List(ctx, tenantID, tenderID, f any) *go
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "List", reflect.TypeOf((*MockPackageStore)(nil).List), ctx, tenantID, tenderID, f)
 }
 
+// MoveToIssued mocks base method.
+func (m *MockPackageStore) MoveToIssued(ctx context.Context, tenantID, packageID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MoveToIssued", ctx, tenantID, packageID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// MoveToIssued indicates an expected call of MoveToIssued.
+func (mr *MockPackageStoreMockRecorder) MoveToIssued(ctx, tenantID, packageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MoveToIssued", reflect.TypeOf((*MockPackageStore)(nil).MoveToIssued), ctx, tenantID, packageID)
+}
+
 // Retender mocks base method.
 func (m *MockPackageStore) Retender(ctx context.Context, tenantID, packageID uuid.UUID, offerDueAt *time.Time) (int, error) {
 	m.ctrl.T.Helper()
@@ -215,6 +229,35 @@ func NewMockInvitationEffects(ctrl *gomock.Controller) *MockInvitationEffects {
 // EXPECT returns an object that allows the caller to indicate expected use.
 func (m *MockInvitationEffects) EXPECT() *MockInvitationEffectsMockRecorder {
 	return m.recorder
+}
+
+// IssueVendors mocks base method.
+func (m *MockInvitationEffects) IssueVendors(ctx context.Context, tenantID, tenderID, packageID uuid.UUID, round int, ids []uuid.UUID) ([]uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "IssueVendors", ctx, tenantID, tenderID, packageID, round, ids)
+	ret0, _ := ret[0].([]uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// IssueVendors indicates an expected call of IssueVendors.
+func (mr *MockInvitationEffectsMockRecorder) IssueVendors(ctx, tenantID, tenderID, packageID, round, ids any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IssueVendors", reflect.TypeOf((*MockInvitationEffects)(nil).IssueVendors), ctx, tenantID, tenderID, packageID, round, ids)
+}
+
+// MarkIssued mocks base method.
+func (m *MockInvitationEffects) MarkIssued(ctx context.Context, tenantID, packageID uuid.UUID, round int, ids []uuid.UUID, submissionID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MarkIssued", ctx, tenantID, packageID, round, ids, submissionID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// MarkIssued indicates an expected call of MarkIssued.
+func (mr *MockInvitationEffectsMockRecorder) MarkIssued(ctx, tenantID, packageID, round, ids, submissionID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkIssued", reflect.TypeOf((*MockInvitationEffects)(nil).MarkIssued), ctx, tenantID, packageID, round, ids, submissionID)
 }
 
 // WithdrawOpen mocks base method.

@@ -18,6 +18,7 @@ type Services struct {
 	Responses   *svcseal.Responses
 	Risk        *svcseal.Risk
 	Submissions *svcseal.Submissions
+	Packages    PackageWriter
 }
 
 // Routes lists the module's routes. Nil services still list them, for the spec checks.
@@ -26,7 +27,7 @@ func Routes(s Services) web.Routes {
 	a := &artifactHandlers{svc: s.Artifacts}
 	r := &responseHandlers{svc: s.Responses}
 	k := &riskHandlers{svc: s.Risk}
-	m := &submissionHandlers{svc: s.Submissions}
+	m := &submissionHandlers{svc: s.Submissions, packages: s.Packages}
 	return web.Routes{User: slices.Concat(d.routes(), a.routes(), r.routes(), k.routes(), m.routes())}
 }
 
@@ -34,7 +35,7 @@ func Routes(s Services) web.Routes {
 func pathIDs(c *gin.Context, names ...string) ([]uuid.UUID, bool) {
 	codes := map[string]errcode.Code{"tender_id": errcode.TenderNotFound, "decision_id": errcode.DecisionNotFound,
 		"deliverable_id": errcode.DeliverableNotFound, "artifact_id": errcode.ArtifactNotFound, "response_id": errcode.ResponseNotFound,
-		"submission_id": errcode.SubmissionNotFound}
+		"submission_id": errcode.SubmissionNotFound, "package_id": errcode.PackageNotFound}
 	out := make([]uuid.UUID, len(names))
 	for i, n := range names {
 		id, err := uuid.Parse(c.Param(n))
