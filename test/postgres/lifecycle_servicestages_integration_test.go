@@ -114,8 +114,8 @@ func newSvcStartEnv(t *testing.T, binding bool) *svcStartEnv {
 	return env
 }
 
-func (e *svcStartEnv) start() svclc.ServiceStart {
-	return svclc.ServiceStart{StageType: lifecycle.StageSubcontractorProcurement, PackageID: &e.pkg, Cause: "package_created"}
+func (e *svcStartEnv) start() portlc.ServiceStart {
+	return portlc.ServiceStart{StageType: lifecycle.StageSubcontractorProcurement, PackageID: &e.pkg, Cause: "package_created"}
 }
 
 func (e *svcStartEnv) tenderRow() lifecycle.Tender {
@@ -124,14 +124,14 @@ func (e *svcStartEnv) tenderRow() lifecycle.Tender {
 }
 
 // run plans the start and inserts it in one tenant transaction, as a causing route does.
-func (e *svcStartEnv) run(t *testing.T, stageID uuid.UUID) (svclc.ServicePlan, error) {
+func (e *svcStartEnv) run(t *testing.T, stageID uuid.UUID) (portlc.ServicePlan, error) {
 	t.Helper()
-	p, err := e.svc.Plan(e.ctx, e.id, e.tenderRow(), e.start())
+	p, err := e.svc.PlanService(e.ctx, e.id, e.tenderRow(), e.start())
 	if err != nil {
 		return p, err
 	}
 	return p, e.tx.RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
-		return e.svc.Insert(ctx, e.id, e.tender, stageID, p)
+		return e.svc.InsertService(ctx, e.id, e.tender, stageID, p)
 	})
 }
 
@@ -231,7 +231,7 @@ func TestServiceStageStageLevelBindingDoesNotStartAPackageWorkflow(t *testing.T)
 		VALUES ($1, $2, $3, 'subcontractor_procurement')`, uuid.New(), e.tenant, uuid.New())
 	require.NoError(t, err)
 
-	p, err := e.svc.Plan(e.ctx, e.id, e.tenderRow(), e.start())
+	p, err := e.svc.PlanService(e.ctx, e.id, e.tenderRow(), e.start())
 
 	require.NoError(t, err)
 	assert.Equal(t, "STAGE_BINDING_MISSING", p.Fault, "a package workflow takes the package binding (§7.1.22 step 2)")
@@ -258,7 +258,7 @@ func TestServiceStageReadFailuresWriteNothing(t *testing.T) {
 			e := newSvcStartEnv(t, true)
 			c.setup(e)
 
-			_, err := e.svc.Plan(e.ctx, e.id, e.tenderRow(), e.start())
+			_, err := e.svc.PlanService(e.ctx, e.id, e.tenderRow(), e.start())
 
 			assert.Equal(t, c.code, codeName(t, err), "the causing route refuses and writes nothing (§7.1.22 steps 3 and 4)")
 		})

@@ -15,22 +15,6 @@ import (
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 )
 
-// ServiceStart names a Stage the service starts and the act that causes it (§7.1.22 step 1).
-type ServiceStart struct {
-	StageType string
-	PackageID *uuid.UUID
-	Cause     string
-}
-
-// ServicePlan is a service Stage start resolved before the causing transaction. Fault holds the code of a
-// configuration fault: the act still commits, with a terminal-failure record in place of the Stage (§7.1.22 step 5).
-type ServicePlan struct {
-	Start     ServiceStart
-	Principal uuid.UUID
-	Plan      StagePlan
-	Fault     string
-}
-
 // ServiceStages starts the Stages the service starts under the tenant's automation principal (§7.1.22).
 type ServiceStages struct {
 	a          *Assignment
@@ -38,22 +22,31 @@ type ServiceStages struct {
 	failures   portlc.FailureRecorder
 }
 
+var _ portlc.ServiceStages = (*ServiceStages)(nil)
+
 func NewServiceStages(a *Assignment, principals portauth.Principals, failures portlc.FailureRecorder) *ServiceStages {
 	return &ServiceStages{a: a, principals: principals, failures: failures}
+}
+
+// servicePlan is the lifecycle module's part of a service Stage plan.
+type servicePlan struct {
+	principal uuid.UUID
+	plan      StagePlan
 }
 
 // configFaults are the answers of the plan reads that §7.1.22 step 5 treats as a configuration fault.
 var configFaults = []errcode.Code{errcode.WorkflowNotFound, errcode.WorkflowNotPublished, errcode.WorkflowBindingInvalid}
 
-// Plan runs the reads of §7.1.22 steps 2 to 5 before the causing transaction. A principal, Definition Service or
-// Domain Profile failure is returned for the causing route to answer; a configuration fault is returned in the plan.
-func (s *ServiceStages) Plan(ctx context.Context, id identity.Identity, t lifecycle.Tender, start ServiceStart) (ServicePlan, error) {
-	out := ServicePlan{Start: start}
+// PlanService runs the reads of §7.1.22 steps 2 to 5 before the causing transaction. A principal, Definition Service
+// or Domain Profile failure is returned for the causing route to answer; a configuration fault is returned in the plan.
+func (s *ServiceStages) PlanService(ctx context.Context, id identity.Identity, t lifecycle.Tender, start portlc.ServiceStart) (
+	portlc.ServicePlan, error,
+) {
+	out := portlc.ServicePlan{Start: start}
 	pr, err := s.principals.Principal(ctx, id.TenantID)
 	if err != nil {
 		return out, err
 	}
-	out.Principal = pr.ID
 	bindings, err := s.a.bindings.Bindings(ctx, id.TenantID)
 	if err != nil {
 		return out, err
@@ -70,26 +63,30 @@ func (s *ServiceStages) Plan(ctx context.Context, id identity.Identity, t lifecy
 		out.Fault = e.Code.Name()
 		return out, nil
 	}
-	out.Plan = plan
+	out.Plan = servicePlan{principal: pr.ID, plan: plan}
 	return out, err
 }
 
-// Insert writes the planned Stage, or the terminal-failure record of a configuration fault, in the causing
+// InsertService writes the planned Stage, or the terminal-failure record of a configuration fault, in the causing
 // transaction after its Tender row lock (§7.1.22 steps 5 to 8). The Stage on a Tender On hold is inserted paused.
-func (s *ServiceStages) Insert(ctx context.Context, id identity.Identity, tenderID, stageID uuid.UUID, p ServicePlan) error {
+func (s *ServiceStages) InsertService(ctx context.Context, id identity.Identity, tenderID, stageID uuid.UUID, p portlc.ServicePlan) error {
 	if p.Fault != "" {
 		return s.fault(ctx, id.TenantID, tenderID, p)
 	}
+	sp, ok := p.Plan.(servicePlan)
+	if !ok {
+		return errcode.New(errcode.InternalError, "a service Stage plan of another kind")
+	}
 	st, err := s.a.t.store.InsertStage(ctx, lifecycle.NewStage{
-		ID: stageID, TenantID: id.TenantID, TenderID: tenderID, PackageID: p.Start.PackageID, Type: p.Plan.StageType,
-		WorkflowID: p.Plan.WorkflowID, WorkflowVersionID: p.Plan.VersionID, StartedBy: p.Principal, StartedByService: true,
+		ID: stageID, TenantID: id.TenantID, TenderID: tenderID, PackageID: p.Start.PackageID, Type: sp.plan.StageType,
+		WorkflowID: sp.plan.WorkflowID, WorkflowVersionID: sp.plan.VersionID, StartedBy: sp.principal, StartedByService: true,
 	})
 	if err != nil {
 		return err
 	}
 	err = s.a.stages.Created(ctx, portauth.StageStart{
 		TenantID: id.TenantID, TenderID: tenderID, StageID: st.ID, PackageID: p.Start.PackageID,
-		ProfileVersion: p.Plan.ProfileVersion, Set: p.Plan.Set, Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID},
+		ProfileVersion: sp.plan.ProfileVersion, Set: sp.plan.Set, Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID},
 		TraceID: id.RequestID,
 	})
 	if err != nil {
@@ -100,7 +97,7 @@ func (s *ServiceStages) Insert(ctx context.Context, id identity.Identity, tender
 }
 
 // fault records the configuration fault of §7.1.22 step 5 and tells the Tender Admin, naming no Stage.
-func (s *ServiceStages) fault(ctx context.Context, tenantID, tenderID uuid.UUID, p ServicePlan) error {
+func (s *ServiceStages) fault(ctx context.Context, tenantID, tenderID uuid.UUID, p portlc.ServicePlan) error {
 	failureID := s.a.t.newID()
 	var pkg any
 	if p.Start.PackageID != nil {

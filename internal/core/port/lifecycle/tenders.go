@@ -62,6 +62,32 @@ type GenericStages interface {
 	Start(ctx context.Context, tenantID, tenderID, stageID uuid.UUID)
 }
 
+// ServiceStart names a Stage the service starts and the act that causes it (§7.1.22 step 1).
+type ServiceStart struct {
+	StageType string
+	PackageID *uuid.UUID
+	Cause     string
+}
+
+// ServicePlan is a service Stage start resolved before the causing transaction. Fault holds the code of a
+// configuration fault: the act still commits, with a terminal-failure record in place of the Stage (§7.1.22 step 5).
+// Plan is the lifecycle module's own.
+type ServicePlan struct {
+	Start ServiceStart
+	Fault string
+	Plan  any
+}
+
+// ServiceStages starts a Stage under the tenant's automation principal on behalf of another module's act (§7.1.22).
+type ServiceStages interface {
+	// PlanService runs the reads before the causing transaction. A principal or peer failure is returned for the
+	// causing route to answer.
+	PlanService(ctx context.Context, id identity.Identity, t lifecycle.Tender, start ServiceStart) (ServicePlan, error)
+	// InsertService writes the Stage, or the configuration fault's record, in the causing transaction after its Tender
+	// row lock. The Stage retry job sends the start.
+	InsertService(ctx context.Context, id identity.Identity, tenderID, stageID uuid.UUID, p ServicePlan) error
+}
+
 // AddendumFlagger flags the latest live version that arrived since the Tender left Received, and appends
 // AddendumFlagged, inside the caller's transaction (§7.1.7 step 6).
 type AddendumFlagger interface {
