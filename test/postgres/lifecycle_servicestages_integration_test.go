@@ -1,0 +1,266 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
+	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
+	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
+	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
+	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
+	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
+	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
+)
+
+const svcStartProfile = `{"version":"v9","required_facts":{"descriptive":[]},
+	"intake_flow":{"stage_types":{"subcontractor_procurement":{"deliverables":[
+		{"key":"package_scope","title":"Package scope","owning_department":"0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a10",
+		 "eligibility":"generatable","regimes":["public"]}]}}},
+	"outline_skeletons":{}}`
+
+type svcStartEnv struct {
+	svc       *svclc.ServiceStages
+	tx        port.Transactor
+	id        identity.Identity
+	tenant    uuid.UUID
+	tender    uuid.UUID
+	pkg       uuid.UUID
+	principal uuid.UUID
+	ctx       context.Context
+	// published is the version the catalog answers; nil answers a workflow with no published version.
+	published *uuid.UUID
+	// principalErr and catalogErr make the principal or the catalog read fail.
+	principalErr, catalogErr error
+}
+
+// newSvcStartEnv builds a classified Tender with one Package and the tenant's per-package binding for
+// subcontractor_procurement, unless binding is false.
+func newSvcStartEnv(t *testing.T, binding bool) *svcStartEnv {
+	t.Helper()
+	tenant, tender := acceptedTender(t)
+	ctx := context.Background()
+	_, err := admin(t).Exec(ctx, `UPDATE tender SET regime = 'public', structure = 'design_build' WHERE id = $1`, tender)
+	require.NoError(t, err)
+	pkg, workflow, version := uuid.New(), uuid.New(), uuid.New()
+	_, err = admin(t).Exec(ctx, `INSERT INTO package (id, tenant_id, tender_id, ordinal, name, owning_department_id)
+		VALUES ($1, $2, $3, 1, 'Steelwork', $4)`, pkg, tenant, tender, engDept)
+	require.NoError(t, err)
+	if binding {
+		_, err = admin(t).Exec(ctx, `INSERT INTO stage_workflow_binding (id, tenant_id, workflow_id, stage_type, per_package)
+			VALUES ($1, $2, $3, 'subcontractor_procurement', true)`, uuid.New(), tenant, workflow)
+		require.NoError(t, err)
+	}
+
+	pool := tenantPool(t, postgres.RoleApp)
+	ctrl := gomock.NewController(t)
+	crypto := mocks.NewMockEncrypter(ctrl)
+	crypto.EXPECT().Encrypt(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return("vault:v1:test", nil).AnyTimes()
+	store := pglc.NewStore(pool)
+	sysDepts := mocks.NewMockSystemDepartments(ctrl)
+	sysDepts.EXPECT().Resolve(gomock.Any(), tenant).Return(access.SystemDepartments{TenderBD: uuid.New()}, nil).AnyTimes()
+	grants := mocks.NewMockGrants(ctrl)
+	grants.EXPECT().Check(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(access.Grant{Level: access.LevelApprove}, nil).AnyTimes()
+	tx := postgres.NewTransactor(pool)
+	tenders := svclc.NewTenders(svclc.NewAccess(sysDepts, grants, store), store, pgevidence.NewLog(), postgres.NewOutbox(),
+		write.NewRunner(tx, pgidem.NewStore()), crypto)
+	stages := svcauth.NewStages(pgauth.NewStore(pool), svclc.NewGate(tenders), pgevidence.NewLog(), postgres.NewOutbox())
+	tenders.WithDeliverables(stages)
+
+	env := &svcStartEnv{published: &version}
+	catalog := lifecyclemocks.NewMockWorkflowCatalog(ctrl)
+	catalog.EXPECT().Workflow(gomock.Any(), gomock.Any(), workflow).DoAndReturn(func(context.Context, identity.Identity, uuid.UUID) (portlc.Workflow, error) {
+		return portlc.Workflow{ID: workflow, PublishedVersion: env.published}, env.catalogErr
+	}).AnyTimes()
+	catalog.EXPECT().Nodes(gomock.Any(), gomock.Any(), workflow, version).Return([]portlc.Node{
+		{Key: "Eng/Prep", DepartmentID: &engDept, Tier: "prepare"},
+	}, nil).AnyTimes()
+	prof, err := profile.Parse([]byte(svcStartProfile))
+	require.NoError(t, err)
+	profiles := mocks.NewMockProfileSource(ctrl)
+	profiles.EXPECT().Latest(gomock.Any(), tenant).Return(prof, nil).AnyTimes()
+	principal := uuid.New()
+	principals := authoringmocks.NewMockPrincipals(ctrl)
+	principals.EXPECT().Principal(gomock.Any(), tenant).DoAndReturn(func(context.Context, uuid.UUID) (portauth.Principal, error) {
+		return portauth.Principal{ID: principal, Status: "active"}, env.principalErr
+	}).AnyTimes()
+	assign := svclc.NewAssignment(tenders, store, catalog, profiles, mocks.NewMockEntitlementSource(ctrl), stages, nil, 0)
+
+	*env = svcStartEnv{
+		svc: svclc.NewServiceStages(assign, principals, svclc.NewRecorder(store, pgevidence.NewLog(), "test")),
+		tx:  tx, id: identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}},
+		tenant: tenant, tender: tender, pkg: pkg, principal: principal, ctx: asTenant(tenant), published: &version,
+	}
+	return env
+}
+
+func (e *svcStartEnv) start() svclc.ServiceStart {
+	return svclc.ServiceStart{StageType: lifecycle.StageSubcontractorProcurement, PackageID: &e.pkg, Cause: "package_created"}
+}
+
+func (e *svcStartEnv) tenderRow() lifecycle.Tender {
+	regime, structure := "public", "design_build"
+	return lifecycle.Tender{ID: e.tender, TenantID: e.tenant, Regime: &regime, Structure: &structure}
+}
+
+// run plans the start and inserts it in one tenant transaction, as a causing route does.
+func (e *svcStartEnv) run(t *testing.T, stageID uuid.UUID) (svclc.ServicePlan, error) {
+	t.Helper()
+	p, err := e.svc.Plan(e.ctx, e.id, e.tenderRow(), e.start())
+	if err != nil {
+		return p, err
+	}
+	return p, e.tx.RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
+		return e.svc.Insert(ctx, e.id, e.tender, stageID, p)
+	})
+}
+
+func TestServiceStageStartsThePackageWorkflowUnderThePrincipal(t *testing.T) {
+	e := newSvcStartEnv(t, true)
+	stageID := uuid.New()
+
+	p, err := e.run(t, stageID)
+
+	require.NoError(t, err)
+	assert.Empty(t, p.Fault)
+	var pkg, startedBy uuid.UUID
+	var byService bool
+	var wanted string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT package_id, started_by_subject_id, started_by_service,
+		engine_wanted::text FROM stage WHERE id = $1`, stageID).Scan(&pkg, &startedBy, &byService, &wanted))
+	assert.Equal(t, e.pkg, pkg)
+	assert.Equal(t, e.principal, startedBy, "the automation principal starts it (§7.1.22 step 6)")
+	assert.True(t, byService)
+	assert.Equal(t, "running", wanted)
+	var deliverablePkg uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT package_id FROM deliverable WHERE stage_id = $1`, stageID).Scan(&deliverablePkg))
+	assert.Equal(t, e.pkg, deliverablePkg, "a Deliverable of a package workflow carries the Package (§7.1.22 step 7)")
+	assert.Equal(t, []string{"DeliverableMoved", "StageStarted"}, entryTypes(t, e.tender))
+	var cause string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload->>'cause' FROM evidence_log
+		WHERE chain_key = $1 AND entry_type = 'StageStarted'`, e.tender).Scan(&cause))
+	assert.Equal(t, "package_created", cause)
+}
+
+func TestServiceStageOnAHeldTenderWaitsForTheResume(t *testing.T) {
+	e := newSvcStartEnv(t, true)
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = 'on_hold' WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	stageID := uuid.New()
+
+	_, err = e.run(t, stageID)
+
+	require.NoError(t, err)
+	var wanted string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT engine_wanted::text FROM stage WHERE id = $1`, stageID).Scan(&wanted))
+	assert.Equal(t, "paused", wanted)
+}
+
+func TestServiceStageConfigurationFaultsCommitAFailureRecord(t *testing.T) {
+	cases := []struct {
+		name    string
+		binding bool
+		setup   func(e *svcStartEnv)
+		code    string
+	}{
+		{name: "no package binding", binding: false, code: "STAGE_BINDING_MISSING"},
+		{name: "no published version", binding: true, setup: func(e *svcStartEnv) { e.published = nil }, code: "WORKFLOW_NOT_PUBLISHED"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newSvcStartEnv(t, c.binding)
+			if c.setup != nil {
+				c.setup(e)
+			}
+			stageID := uuid.New()
+
+			p, err := e.run(t, stageID)
+
+			require.NoError(t, err, "the causing act still commits (§7.1.22 step 5)")
+			assert.Equal(t, c.code, p.Fault)
+			var stages int
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM stage WHERE tender_id = $1`, e.tender).Scan(&stages))
+			assert.Zero(t, stages)
+			var op, code string
+			var subject *uuid.UUID
+			var inputs []byte
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT operation, error_code, subject_id, inputs FROM terminal_failure
+				WHERE tender_id = $1`, e.tender).Scan(&op, &code, &subject, &inputs))
+			assert.Equal(t, "stage_start", op)
+			assert.Equal(t, c.code, code)
+			assert.Nil(t, subject)
+			var in map[string]any
+			require.NoError(t, json.Unmarshal(inputs, &in))
+			assert.Equal(t, map[string]any{"stage_type": "subcontractor_procurement", "package_id": e.pkg.String(), "cause": "package_created"}, in)
+			assert.Equal(t, []string{"TenderStageStartFailed"}, outboxTypes(t, e.tender.String()))
+			var payload []byte
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload::jsonb -> 'data' FROM outbox_events WHERE ordering_key = $1`,
+				e.tender.String()).Scan(&payload))
+			var ev map[string]any
+			require.NoError(t, json.Unmarshal(payload, &ev))
+			assert.NotContains(t, ev, "stage_id", "no Stage exists to name")
+			assert.Equal(t, "subcontractor_procurement", ev["stage_type"])
+			assert.Equal(t, c.code, ev["error_code"])
+		})
+	}
+}
+
+func TestServiceStageStageLevelBindingDoesNotStartAPackageWorkflow(t *testing.T) {
+	e := newSvcStartEnv(t, false)
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO stage_workflow_binding (id, tenant_id, workflow_id, stage_type)
+		VALUES ($1, $2, $3, 'subcontractor_procurement')`, uuid.New(), e.tenant, uuid.New())
+	require.NoError(t, err)
+
+	p, err := e.svc.Plan(e.ctx, e.id, e.tenderRow(), e.start())
+
+	require.NoError(t, err)
+	assert.Equal(t, "STAGE_BINDING_MISSING", p.Fault, "a package workflow takes the package binding (§7.1.22 step 2)")
+}
+
+func TestServiceStageReadFailuresWriteNothing(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(e *svcStartEnv)
+		code  string
+	}{
+		{name: "principal revoked", setup: func(e *svcStartEnv) {
+			e.principalErr = errcode.New(errcode.AutomationPrincipalRevoked, "")
+		}, code: "AUTOMATION_PRINCIPAL_REVOKED"},
+		{name: "token service down", setup: func(e *svcStartEnv) {
+			e.principalErr = errcode.New(errcode.AutomationPrincipalUnavailable, "")
+		}, code: "AUTOMATION_PRINCIPAL_UNAVAILABLE"},
+		{name: "definition service down", setup: func(e *svcStartEnv) {
+			e.catalogErr = errcode.New(errcode.WorkflowEngineUnavailable, "")
+		}, code: "WORKFLOW_ENGINE_UNAVAILABLE"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newSvcStartEnv(t, true)
+			c.setup(e)
+
+			_, err := e.svc.Plan(e.ctx, e.id, e.tenderRow(), e.start())
+
+			assert.Equal(t, c.code, codeName(t, err), "the causing route refuses and writes nothing (§7.1.22 steps 3 and 4)")
+		})
+	}
+}
