@@ -368,6 +368,7 @@ deps:
       - service_lifecycle
       - service_documents
       - service_authoring
+      - service_commercial
 
   peer:
     anyVendorDeps: true
@@ -382,6 +383,8 @@ deps:
       - domain_documents
       - port_authoring
       - domain_authoring
+      - port_commercial
+      - domain_commercial
       - config
 
   pg:

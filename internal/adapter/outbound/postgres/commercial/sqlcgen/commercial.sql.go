@@ -83,6 +83,43 @@ func (q *Queries) CancelRequestedSecuritiesOnClose(ctx context.Context, arg Canc
 	return items, nil
 }
 
+const claimCompanyCopyResyncs = `-- name: ClaimCompanyCopyResyncs :many
+SELECT tenant_id::uuid AS tenant_id, target_epoch::int AS target_epoch, claimed_at::timestamptz AS claimed_at
+FROM claim_company_copy_resyncs($1::int, make_interval(secs => $2::int))
+`
+
+type ClaimCompanyCopyResyncsParams struct {
+	Batch        int32 `db:"batch"`
+	LeaseSeconds int32 `db:"lease_seconds"`
+}
+
+type ClaimCompanyCopyResyncsRow struct {
+	TenantID    uuid.UUID `db:"tenant_id"`
+	TargetEpoch int32     `db:"target_epoch"`
+	ClaimedAt   time.Time `db:"claimed_at"`
+}
+
+// Resynchronisation job: leases the tenants whose copy waits for a records read (4.6, claim_company_copy_resyncs).
+func (q *Queries) ClaimCompanyCopyResyncs(ctx context.Context, arg ClaimCompanyCopyResyncsParams) ([]ClaimCompanyCopyResyncsRow, error) {
+	rows, err := q.db.Query(ctx, claimCompanyCopyResyncs, arg.Batch, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimCompanyCopyResyncsRow{}
+	for rows.Next() {
+		var i ClaimCompanyCopyResyncsRow
+		if err := rows.Scan(&i.TenantID, &i.TargetEpoch, &i.ClaimedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimPackageForAssembly = `-- name: ClaimPackageForAssembly :one
 SELECT id, tenant_id, tender_id, kind, envelope, state, requested_by_subject_id, artifact_ids, native_file_version_ids, rules, rules_source, rules_hash, manifest, checks, failed_check_count, object_key, package_hash, size_bytes, attempts, next_attempt_at, failure_reason, assembled_at, record_version, created_at, updated_at FROM submission_package
 WHERE state = 'assembling' AND next_attempt_at <= now()
@@ -364,6 +401,22 @@ func (q *Queries) ExportTenderRecords(ctx context.Context, arg ExportTenderRecor
 		return nil, err
 	}
 	return items, nil
+}
+
+const extendCompanyCopyResyncLease = `-- name: ExtendCompanyCopyResyncLease :exec
+UPDATE company_copy_state SET job_lease_until = now() + make_interval(secs => $1::int)
+WHERE tenant_id = $2
+`
+
+type ExtendCompanyCopyResyncLeaseParams struct {
+	LeaseSeconds int32     `db:"lease_seconds"`
+	TenantID     uuid.UUID `db:"tenant_id"`
+}
+
+// Extends a claimed tenant's lease after each page of the records read.
+func (q *Queries) ExtendCompanyCopyResyncLease(ctx context.Context, arg ExtendCompanyCopyResyncLeaseParams) error {
+	_, err := q.db.Exec(ctx, extendCompanyCopyResyncLease, arg.LeaseSeconds, arg.TenantID)
+	return err
 }
 
 const getInvitation = `-- name: GetInvitation :one

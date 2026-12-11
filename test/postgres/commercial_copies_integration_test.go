@@ -1,0 +1,278 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/commercial"
+	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
+	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
+)
+
+// copiesEnv is the copy service over the real stores, under the worker's loop role, as the inbox transaction runs it.
+type copiesEnv struct {
+	tenant uuid.UUID
+	store  *pgcomm.Store
+	docs   *pgdoc.Store
+	tx     *postgres.Transactor
+	svc    *svccomm.Copies
+}
+
+func newCopiesEnv(t *testing.T) *copiesEnv {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleLoop)
+	e := &copiesEnv{tenant: uuid.New(), store: pgcomm.NewStore(pool), docs: pgdoc.NewStore(pool), tx: postgres.NewTransactor(pool)}
+	e.svc = svccomm.NewCopies(e.store, e.docs)
+	return e
+}
+
+func (e *copiesEnv) apply(t *testing.T, epoch int, r commercial.CopyRecord) {
+	t.Helper()
+	require.NoError(t, e.tx.RunInTenantTx(context.Background(), e.tenant, func(ctx context.Context) error {
+		return e.svc.Apply(ctx, e.tenant, epoch, r)
+	}))
+}
+
+func copiesVendor(id uuid.UUID, version int64, name string, docs ...uuid.UUID) commercial.CopyRecord {
+	return commercial.CopyRecord{Vendor: &commercial.VendorCopy{ID: id, Name: name, RecordVersion: version,
+		ClientApprovals: map[string]string{"c1": "approved"}, PrequalificationDocumentIDs: docs}}
+}
+
+func copiesClient(id uuid.UUID, version int64, name string) commercial.CopyRecord {
+	return commercial.CopyRecord{Client: &commercial.ClientCopy{ID: id, Name: name, Kind: "owner", RecordVersion: version}}
+}
+
+func copiesLibrary(id uuid.UUID, retired bool) commercial.CopyRecord {
+	return commercial.CopyRecord{Library: &commercial.LibraryVersionCopy{ID: id, ItemID: uuid.New(), VersionNo: 1, Kind: "cv",
+		DocumentVersionIDs: []uuid.UUID{}, Retired: retired}}
+}
+
+type copiesVendorRow struct {
+	Name          string
+	SourceVersion int64
+	Epoch         int
+	Archived      bool
+}
+
+func copiesVendorOf(t *testing.T, id uuid.UUID) copiesVendorRow {
+	t.Helper()
+	var r copiesVendorRow
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT name, source_version, restore_epoch, archived_at IS NOT NULL FROM vendor_copy WHERE id = $1`, id).
+		Scan(&r.Name, &r.SourceVersion, &r.Epoch, &r.Archived))
+	return r
+}
+
+type copiesStateRow struct {
+	Restore, Wanted int
+	Due             bool
+	Leased          bool
+}
+
+func copiesStateOf(t *testing.T, tenant uuid.UUID) copiesStateRow {
+	t.Helper()
+	var r copiesStateRow
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT restore_epoch, wanted_epoch, resync_next_attempt_at IS NOT NULL, job_lease_until IS NOT NULL
+		 FROM company_copy_state WHERE tenant_id = $1`, tenant).Scan(&r.Restore, &r.Wanted, &r.Due, &r.Leased))
+	return r
+}
+
+// copiesTenantDocument inserts a tenant-level document version and returns its id.
+func copiesTenantDocument(t *testing.T, tenant uuid.UUID) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	_, err := admin(t).Exec(context.Background(),
+		`INSERT INTO document_version (id, tenant_id, tenant_level, tenant_purpose, document_id, version_no, object_key, content_hash,
+		 size_bytes, media_type, received_at, document_role, role_source, role_confidence, name)
+		 VALUES ($1, $2, true, 'library_item', $3, 1, $4, $5, 4, 'application/pdf', now(), 'unknown', 'claim', 0, 'prequal.pdf')`,
+		id, tenant, uuid.New(), "k-"+id.String(), id.String())
+	require.NoError(t, err)
+	return id
+}
+
+func copiesCited(t *testing.T, id uuid.UUID) bool {
+	t.Helper()
+	var cited bool
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT cited FROM document_version WHERE id = $1`, id).Scan(&cited))
+	return cited
+}
+
+func TestCopiesFirstVendorEventWritesTheCopyAndCitesItsDocuments(t *testing.T) {
+	e := newCopiesEnv(t)
+	vendor, doc := uuid.New(), copiesTenantDocument(t, e.tenant)
+
+	e.apply(t, 1, copiesVendor(vendor, 1, "Gulf Steel", doc))
+
+	assert.Equal(t, copiesVendorRow{Name: "Gulf Steel", SourceVersion: 1, Epoch: 1}, copiesVendorOf(t, vendor))
+	assert.Equal(t, copiesStateRow{Restore: 1, Wanted: 1}, copiesStateOf(t, e.tenant), "the first event sets both epochs")
+	assert.True(t, copiesCited(t, doc), "a cited version is never purged (§6.3.3 Writes)")
+}
+
+func TestCopiesOlderVersionWithinTheEpochChangesNothing(t *testing.T) {
+	e := newCopiesEnv(t)
+	vendor := uuid.New()
+	e.apply(t, 1, copiesVendor(vendor, 2, "Gulf Steel LLC"))
+
+	e.apply(t, 1, copiesVendor(vendor, 1, "Gulf Steel"))
+
+	assert.Equal(t, "Gulf Steel LLC", copiesVendorOf(t, vendor).Name, "redelivery and reordering keep the highest version")
+}
+
+func TestCopiesHigherEpochRequestsAResyncAndWritesTheRow(t *testing.T) {
+	e := newCopiesEnv(t)
+	vendor := uuid.New()
+	e.apply(t, 1, copiesVendor(vendor, 5, "Before restore"))
+
+	e.apply(t, 2, copiesVendor(vendor, 1, "After restore"))
+
+	assert.Equal(t, copiesVendorRow{Name: "After restore", SourceVersion: 1, Epoch: 2}, copiesVendorOf(t, vendor),
+		"a version can repeat across epochs, and the higher epoch wins")
+	assert.Equal(t, copiesStateRow{Restore: 1, Wanted: 2, Due: true}, copiesStateOf(t, e.tenant))
+}
+
+func TestCopiesLowerEpochEventChangesNothing(t *testing.T) {
+	e := newCopiesEnv(t)
+	vendor := uuid.New()
+	e.apply(t, 2, copiesVendor(vendor, 1, "Current"))
+
+	e.apply(t, 1, copiesVendor(vendor, 9, "Stale"))
+
+	assert.Equal(t, "Current", copiesVendorOf(t, vendor).Name)
+}
+
+func TestCopiesLibraryVersionIsWrittenOncePerEpoch(t *testing.T) {
+	e := newCopiesEnv(t)
+	version := uuid.New()
+	e.apply(t, 1, copiesLibrary(version, false))
+
+	e.apply(t, 1, copiesLibrary(version, true))
+
+	var retired bool
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT retired FROM library_item_copy WHERE id = $1`, version).Scan(&retired))
+	assert.False(t, retired, "a published version never changes")
+}
+
+func TestCopiesMarkTenantLevelCitedSetsCitedAndSkipsUnknownVersions(t *testing.T) {
+	e := newCopiesEnv(t)
+	tenantLevel := copiesTenantDocument(t, e.tenant)
+
+	require.NoError(t, e.tx.RunInTenantTx(context.Background(), e.tenant, func(ctx context.Context) error {
+		return e.docs.MarkTenantLevelCited(ctx, e.tenant, []uuid.UUID{tenantLevel, uuid.New()})
+	}))
+
+	assert.True(t, copiesCited(t, tenantLevel))
+}
+
+// copiesRecords is a records read that serves one tenant's records in pages.
+type copiesRecords struct {
+	tenant uuid.UUID
+	pages  [][]commercial.CopyRecord
+}
+
+func (s copiesRecords) RecordsPage(_ context.Context, tenantID uuid.UUID, cursor string) (portcomm.RecordsPage, error) {
+	if tenantID != s.tenant {
+		return portcomm.RecordsPage{}, nil
+	}
+	i := 0
+	if cursor != "" {
+		i = 1
+	}
+	page := portcomm.RecordsPage{Records: s.pages[i]}
+	if i+1 < len(s.pages) {
+		page.NextCursor = "next"
+	}
+	return page, nil
+}
+
+// copiesOneClaim claims one tenant at a time, so the run leases no other test's row.
+type copiesOneClaim struct{ *pgcomm.Store }
+
+func (s copiesOneClaim) ClaimResyncs(ctx context.Context, _ int, lease time.Duration) ([]portcomm.ResyncClaim, error) {
+	return s.Store.ClaimResyncs(ctx, 1, lease)
+}
+
+type copiesNoFailures struct{ t *testing.T }
+
+func (f copiesNoFailures) Record(context.Context, portlc.TerminalFailure) error {
+	f.t.Error("no terminal failure expected")
+	return nil
+}
+
+func TestCopiesResyncReplacesTheCopyFromTheRecordsRead(t *testing.T) {
+	e := newCopiesEnv(t)
+	client, kept, gone, version := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	e.apply(t, 1, copiesClient(client, 3, "Port Authority"))
+	e.apply(t, 1, copiesVendor(kept, 1, "Kept"))
+	e.apply(t, 1, copiesVendor(gone, 1, "Gone"))
+	e.apply(t, 2, copiesClient(client, 1, "Port Authority (restored)"))
+	_, err := admin(t).Exec(context.Background(),
+		`UPDATE company_copy_state SET resync_next_attempt_at = '2000-01-01' WHERE tenant_id = $1`, e.tenant)
+	require.NoError(t, err, "the oldest due row is claimed first")
+	records := copiesRecords{tenant: e.tenant, pages: [][]commercial.CopyRecord{
+		{copiesClient(client, 1, "Port Authority (restored)"), copiesVendor(kept, 1, "Kept")},
+		{copiesLibrary(version, false)},
+	}}
+	job := svccomm.NewResync(svccomm.ResyncDeps{Tx: e.tx, Store: copiesOneClaim{e.store}, Cited: e.docs, Records: records,
+		Failures: copiesNoFailures{t}, Log: nopLog{}})
+
+	n, err := job.RunOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.Equal(t, copiesVendorRow{Name: "Kept", SourceVersion: 1, Epoch: 2}, copiesVendorOf(t, kept))
+	assert.Equal(t, copiesVendorRow{Name: "Gone", SourceVersion: 1, Epoch: 2, Archived: true}, copiesVendorOf(t, gone),
+		"a vendor the read no longer returns is archived, and its row stays for the invitations that name it")
+	var withdrawn bool
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT withdrawn_at IS NOT NULL FROM library_item_copy WHERE id = $1`, version).Scan(&withdrawn))
+	assert.False(t, withdrawn)
+	assert.Equal(t, copiesStateRow{Restore: 2, Wanted: 2}, copiesStateOf(t, e.tenant), "the copy is complete for the epoch and no longer due")
+}
+
+func TestCopiesResyncFailureDefersWithBackoff(t *testing.T) {
+	e := newCopiesEnv(t)
+	e.apply(t, 1, copiesClient(uuid.New(), 1, "A"))
+	e.apply(t, 2, copiesClient(uuid.New(), 1, "B"))
+	_, err := admin(t).Exec(context.Background(),
+		`UPDATE company_copy_state SET resync_next_attempt_at = '2000-01-01' WHERE tenant_id = $1`, e.tenant)
+	require.NoError(t, err)
+	job := svccomm.NewResync(svccomm.ResyncDeps{Tx: e.tx, Store: copiesOneClaim{e.store}, Cited: e.docs,
+		Records: copiesFailingRecords{}, Failures: copiesNoFailures{t}, Log: nopLog{}})
+	before := dbNow(t)
+
+	n, err := job.RunOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	var attempts int
+	var next time.Time
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT resync_attempts, resync_next_attempt_at FROM company_copy_state WHERE tenant_id = $1`, e.tenant).Scan(&attempts, &next))
+	assert.Equal(t, 1, attempts)
+	assert.True(t, next.After(before), "the next attempt waits (15 s times 2 to the power of the attempts made)")
+	assert.Equal(t, copiesStateRow{Restore: 1, Wanted: 2, Due: true}, copiesStateOf(t, e.tenant), "the copy stays as it was")
+}
+
+type copiesFailingRecords struct{}
+
+func (copiesFailingRecords) RecordsPage(context.Context, uuid.UUID, string) (portcomm.RecordsPage, error) {
+	return portcomm.RecordsPage{}, errCopiesReadDown
+}
+
+var errCopiesReadDown = errorString("records read unavailable")
+
+type errorString string
+
+func (e errorString) Error() string { return string(e) }

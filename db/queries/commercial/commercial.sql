@@ -336,6 +336,16 @@ UPDATE company_copy_state
 SET resync_requested_at = now(), resync_attempts = 0, resync_next_attempt_at = now()
 WHERE tenant_id = sqlc.arg(tenant_id);
 
+-- name: ClaimCompanyCopyResyncs :many
+-- Resynchronisation job: leases the tenants whose copy waits for a records read (4.6, claim_company_copy_resyncs).
+SELECT tenant_id::uuid AS tenant_id, target_epoch::int AS target_epoch, claimed_at::timestamptz AS claimed_at
+FROM claim_company_copy_resyncs(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
+
+-- name: ExtendCompanyCopyResyncLease :exec
+-- Extends a claimed tenant's lease after each page of the records read.
+UPDATE company_copy_state SET job_lease_until = now() + make_interval(secs => sqlc.arg(lease_seconds)::int)
+WHERE tenant_id = sqlc.arg(tenant_id);
+
 -- name: CompleteCompanyCopyResync :exec
 -- The resynchronisation committed at epoch target_epoch. A request made after the claim stays due.
 UPDATE company_copy_state

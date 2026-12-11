@@ -40,6 +40,17 @@ func (s *Store) MarkCited(ctx context.Context, tenantID, tenderID uuid.UUID, ver
 	})
 }
 
+// MarkTenantLevelCited sets cited on the tenant-level versions a company record copy names, in the caller's transaction
+// (§6.3.3 Writes). A version of a Tender is left alone.
+func (s *Store) MarkTenantLevelCited(ctx context.Context, tenantID uuid.UUID, versionIDs []uuid.UUID) error {
+	if len(versionIDs) == 0 {
+		return nil
+	}
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		return q.MarkDocumentVersionsCited(ctx, sqlcgen.MarkDocumentVersionsCitedParams{TenantID: tenantID, TenderID: pg.UUID(nil), Ids: pg.UUIDs(versionIDs)})
+	})
+}
+
 // Insert records a version. A repeated upload id inserts nothing and reports false. A second live original of the same
 // bytes in the Tender answers ErrOriginalExists.
 func (s *Store) Insert(ctx context.Context, v documents.Version) (documents.Version, bool, error) {
