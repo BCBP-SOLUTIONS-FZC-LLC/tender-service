@@ -185,6 +185,25 @@ func (q *Queries) CompleteCompanyCopyResync(ctx context.Context, arg CompleteCom
 	return err
 }
 
+const countRoundOffers = `-- name: CountRoundOffers :one
+SELECT count(*)::int FROM invitation
+WHERE tenant_id = $1 AND package_id = $2 AND round = $3
+  AND status IN ('offer_received', 'late')
+`
+
+type CountRoundOffersParams struct {
+	TenantID  uuid.UUID `db:"tenant_id"`
+	PackageID uuid.UUID `db:"package_id"`
+	Round     int32     `db:"round"`
+}
+
+func (q *Queries) CountRoundOffers(ctx context.Context, arg CountRoundOffersParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countRoundOffers, arg.TenantID, arg.PackageID, arg.Round)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const deferCompanyCopyResync = `-- name: DeferCompanyCopyResync :one
 UPDATE company_copy_state
 SET resync_attempts = resync_attempts + 1,
@@ -2591,6 +2610,60 @@ func (q *Queries) SetInvitationsIssued(ctx context.Context, arg SetInvitationsIs
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const setRoundNoResponse = `-- name: SetRoundNoResponse :many
+WITH open AS (
+  SELECT x.id, x.status FROM invitation x
+  WHERE x.tenant_id = $1 AND x.package_id = $2 AND x.round = $3
+    AND x.status IN ('invited', 'acknowledged')
+  ORDER BY x.id
+  FOR UPDATE
+)
+UPDATE invitation i SET status = 'no_response'
+FROM open o
+WHERE i.tenant_id = $1 AND i.id = o.id
+RETURNING i.id, i.package_id, i.vendor_id, i.round, o.status AS from_status
+`
+
+type SetRoundNoResponseParams struct {
+	TenantID  uuid.UUID `db:"tenant_id"`
+	PackageID uuid.UUID `db:"package_id"`
+	Round     int32     `db:"round"`
+}
+
+type SetRoundNoResponseRow struct {
+	ID         uuid.UUID        `db:"id"`
+	PackageID  uuid.UUID        `db:"package_id"`
+	VendorID   uuid.UUID        `db:"vendor_id"`
+	Round      int32            `db:"round"`
+	FromStatus InvitationStatus `db:"from_status"`
+}
+
+func (q *Queries) SetRoundNoResponse(ctx context.Context, arg SetRoundNoResponseParams) ([]SetRoundNoResponseRow, error) {
+	rows, err := q.db.Query(ctx, setRoundNoResponse, arg.TenantID, arg.PackageID, arg.Round)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SetRoundNoResponseRow{}
+	for rows.Next() {
+		var i SetRoundNoResponseRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PackageID,
+			&i.VendorID,
+			&i.Round,
+			&i.FromStatus,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

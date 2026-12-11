@@ -126,7 +126,7 @@ func (s *ServiceStages) EndPackageStages(ctx context.Context, id identity.Identi
 		if s.a.stages != nil {
 			err := s.a.stages.Ended(ctx, portauth.StageEnd{
 				TenantID: id.TenantID, TenderID: tenderID, StageID: st.ID, Cause: cause,
-				Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, TraceID: id.RequestID,
+				Actor: actorOf(id), TraceID: id.RequestID,
 			})
 			if err != nil {
 				return err

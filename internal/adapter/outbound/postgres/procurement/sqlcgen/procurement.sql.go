@@ -128,29 +128,100 @@ func (q *Queries) ApprovedPackageListCandidates(ctx context.Context, arg Approve
 	return items, nil
 }
 
+const claimPackageCloses = `-- name: ClaimPackageCloses :many
+SELECT tenant_id::uuid AS tenant_id, package_id::uuid AS package_id
+FROM claim_package_closes($1::int, make_interval(secs => $2::int))
+`
+
+type ClaimPackageClosesParams struct {
+	Batch        int32 `db:"batch"`
+	LeaseSeconds int32 `db:"lease_seconds"`
+}
+
+type ClaimPackageClosesRow struct {
+	TenantID  uuid.UUID `db:"tenant_id"`
+	PackageID uuid.UUID `db:"package_id"`
+}
+
+func (q *Queries) ClaimPackageCloses(ctx context.Context, arg ClaimPackageClosesParams) ([]ClaimPackageClosesRow, error) {
+	rows, err := q.db.Query(ctx, claimPackageCloses, arg.Batch, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimPackageClosesRow{}
+	for rows.Next() {
+		var i ClaimPackageClosesRow
+		if err := rows.Scan(&i.TenantID, &i.PackageID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const claimPackageReminders = `-- name: ClaimPackageReminders :many
+SELECT tenant_id::uuid AS tenant_id, package_id::uuid AS package_id
+FROM claim_package_reminders($1::timestamptz, $2::timestamptz, $3::int,
+                             make_interval(secs => $4::int))
+`
+
+type ClaimPackageRemindersParams struct {
+	Since        time.Time `db:"since"`
+	Until        time.Time `db:"until"`
+	Batch        int32     `db:"batch"`
+	LeaseSeconds int32     `db:"lease_seconds"`
+}
+
+type ClaimPackageRemindersRow struct {
+	TenantID  uuid.UUID `db:"tenant_id"`
+	PackageID uuid.UUID `db:"package_id"`
+}
+
+func (q *Queries) ClaimPackageReminders(ctx context.Context, arg ClaimPackageRemindersParams) ([]ClaimPackageRemindersRow, error) {
+	rows, err := q.db.Query(ctx, claimPackageReminders,
+		arg.Since,
+		arg.Until,
+		arg.Batch,
+		arg.LeaseSeconds,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimPackageRemindersRow{}
+	for rows.Next() {
+		var i ClaimPackageRemindersRow
+		if err := rows.Scan(&i.TenantID, &i.PackageID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const closePackage = `-- name: ClosePackage :one
-UPDATE package SET state = 'offers_received'
-WHERE tenant_id = $1 AND id = $2 AND state = 'issued' AND offer_due_at <= $3::timestamptz
-RETURNING id, round, tender_id
+UPDATE package SET state = 'offers_received', job_lease_until = NULL
+WHERE tenant_id = $1 AND id = $2 AND state = 'issued' AND offer_due_at <= now()
+RETURNING id
 `
 
 type ClosePackageParams struct {
 	TenantID uuid.UUID `db:"tenant_id"`
 	ID       uuid.UUID `db:"id"`
-	Now      time.Time `db:"now"`
 }
 
-type ClosePackageRow struct {
-	ID       uuid.UUID `db:"id"`
-	Round    int32     `db:"round"`
-	TenderID uuid.UUID `db:"tender_id"`
-}
-
-func (q *Queries) ClosePackage(ctx context.Context, arg ClosePackageParams) (ClosePackageRow, error) {
-	row := q.db.QueryRow(ctx, closePackage, arg.TenantID, arg.ID, arg.Now)
-	var i ClosePackageRow
-	err := row.Scan(&i.ID, &i.Round, &i.TenderID)
-	return i, err
+func (q *Queries) ClosePackage(ctx context.Context, arg ClosePackageParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, closePackage, arg.TenantID, arg.ID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const getPackage = `-- name: GetPackage :one
@@ -950,45 +1021,6 @@ func (q *Queries) SectionOfTender(ctx context.Context, arg SectionOfTenderParams
 	var present bool
 	err := row.Scan(&present)
 	return present, err
-}
-
-const setOpenInvitationsNoResponse = `-- name: SetOpenInvitationsNoResponse :many
-UPDATE invitation SET status = 'no_response'
-WHERE tenant_id = $1 AND package_id = $2 AND round = $3
-  AND status IN ('invited', 'acknowledged')
-RETURNING id, vendor_id
-`
-
-type SetOpenInvitationsNoResponseParams struct {
-	TenantID  uuid.UUID `db:"tenant_id"`
-	PackageID uuid.UUID `db:"package_id"`
-	Round     int32     `db:"round"`
-}
-
-type SetOpenInvitationsNoResponseRow struct {
-	ID       uuid.UUID `db:"id"`
-	VendorID uuid.UUID `db:"vendor_id"`
-}
-
-// A package that closes turns every invited or acknowledged invitation of its round into no_response.
-func (q *Queries) SetOpenInvitationsNoResponse(ctx context.Context, arg SetOpenInvitationsNoResponseParams) ([]SetOpenInvitationsNoResponseRow, error) {
-	rows, err := q.db.Query(ctx, setOpenInvitationsNoResponse, arg.TenantID, arg.PackageID, arg.Round)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []SetOpenInvitationsNoResponseRow{}
-	for rows.Next() {
-		var i SetOpenInvitationsNoResponseRow
-		if err := rows.Scan(&i.ID, &i.VendorID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const updatePackage = `-- name: UpdatePackage :one

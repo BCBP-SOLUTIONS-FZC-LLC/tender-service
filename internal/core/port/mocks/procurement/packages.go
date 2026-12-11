@@ -89,6 +89,65 @@ func (mr *MockPackageStoreMockRecorder) ApprovedPackageListCandidates(ctx, tenan
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ApprovedPackageListCandidates", reflect.TypeOf((*MockPackageStore)(nil).ApprovedPackageListCandidates), ctx, tenantID, tenderID)
 }
 
+// ClaimCloses mocks base method.
+func (m *MockPackageStore) ClaimCloses(ctx context.Context, batch int, lease time.Duration) ([]procurement0.PackageRef, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClaimCloses", ctx, batch, lease)
+	ret0, _ := ret[0].([]procurement0.PackageRef)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClaimCloses indicates an expected call of ClaimCloses.
+func (mr *MockPackageStoreMockRecorder) ClaimCloses(ctx, batch, lease any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimCloses", reflect.TypeOf((*MockPackageStore)(nil).ClaimCloses), ctx, batch, lease)
+}
+
+// ClaimReminders mocks base method.
+func (m *MockPackageStore) ClaimReminders(ctx context.Context, since, until time.Time, batch int, lease time.Duration) ([]procurement0.PackageRef, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClaimReminders", ctx, since, until, batch, lease)
+	ret0, _ := ret[0].([]procurement0.PackageRef)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClaimReminders indicates an expected call of ClaimReminders.
+func (mr *MockPackageStoreMockRecorder) ClaimReminders(ctx, since, until, batch, lease any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimReminders", reflect.TypeOf((*MockPackageStore)(nil).ClaimReminders), ctx, since, until, batch, lease)
+}
+
+// Close mocks base method.
+func (m *MockPackageStore) Close(ctx context.Context, tenantID, packageID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Close", ctx, tenantID, packageID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Close indicates an expected call of Close.
+func (mr *MockPackageStoreMockRecorder) Close(ctx, tenantID, packageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Close", reflect.TypeOf((*MockPackageStore)(nil).Close), ctx, tenantID, packageID)
+}
+
+// Find mocks base method.
+func (m *MockPackageStore) Find(ctx context.Context, tenantID, packageID uuid.UUID) (procurement.Package, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Find", ctx, tenantID, packageID)
+	ret0, _ := ret[0].(procurement.Package)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Find indicates an expected call of Find.
+func (mr *MockPackageStoreMockRecorder) Find(ctx, tenantID, packageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Find", reflect.TypeOf((*MockPackageStore)(nil).Find), ctx, tenantID, packageID)
+}
+
 // Get mocks base method.
 func (m *MockPackageStore) Get(ctx context.Context, tenantID, tenderID, packageID uuid.UUID) (procurement.Package, error) {
 	m.ctrl.T.Helper()
@@ -147,6 +206,20 @@ func (m *MockPackageStore) List(ctx context.Context, tenantID, tenderID uuid.UUI
 func (mr *MockPackageStoreMockRecorder) List(ctx, tenantID, tenderID, f any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "List", reflect.TypeOf((*MockPackageStore)(nil).List), ctx, tenantID, tenderID, f)
+}
+
+// MoveToEvaluation mocks base method.
+func (m *MockPackageStore) MoveToEvaluation(ctx context.Context, tenantID, packageID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MoveToEvaluation", ctx, tenantID, packageID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// MoveToEvaluation indicates an expected call of MoveToEvaluation.
+func (mr *MockPackageStoreMockRecorder) MoveToEvaluation(ctx, tenantID, packageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MoveToEvaluation", reflect.TypeOf((*MockPackageStore)(nil).MoveToEvaluation), ctx, tenantID, packageID)
 }
 
 // MoveToIssued mocks base method.
@@ -231,6 +304,20 @@ func (m *MockInvitationEffects) EXPECT() *MockInvitationEffectsMockRecorder {
 	return m.recorder
 }
 
+// CloseRound mocks base method.
+func (m *MockInvitationEffects) CloseRound(ctx context.Context, actor evidence.Actor, tenantID, tenderID, packageID uuid.UUID, round int) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CloseRound", ctx, actor, tenantID, tenderID, packageID, round)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CloseRound indicates an expected call of CloseRound.
+func (mr *MockInvitationEffectsMockRecorder) CloseRound(ctx, actor, tenantID, tenderID, packageID, round any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CloseRound", reflect.TypeOf((*MockInvitationEffects)(nil).CloseRound), ctx, actor, tenantID, tenderID, packageID, round)
+}
+
 // IssueVendors mocks base method.
 func (m *MockInvitationEffects) IssueVendors(ctx context.Context, tenantID, tenderID, packageID uuid.UUID, round int, ids []uuid.UUID) ([]uuid.UUID, error) {
 	m.ctrl.T.Helper()
@@ -258,6 +345,21 @@ func (m *MockInvitationEffects) MarkIssued(ctx context.Context, tenantID, packag
 func (mr *MockInvitationEffectsMockRecorder) MarkIssued(ctx, tenantID, packageID, round, ids, submissionID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkIssued", reflect.TypeOf((*MockInvitationEffects)(nil).MarkIssued), ctx, tenantID, packageID, round, ids, submissionID)
+}
+
+// RoundOffers mocks base method.
+func (m *MockInvitationEffects) RoundOffers(ctx context.Context, tenantID, packageID uuid.UUID, round int) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RoundOffers", ctx, tenantID, packageID, round)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RoundOffers indicates an expected call of RoundOffers.
+func (mr *MockInvitationEffectsMockRecorder) RoundOffers(ctx, tenantID, packageID, round any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RoundOffers", reflect.TypeOf((*MockInvitationEffects)(nil).RoundOffers), ctx, tenantID, packageID, round)
 }
 
 // WithdrawOpen mocks base method.

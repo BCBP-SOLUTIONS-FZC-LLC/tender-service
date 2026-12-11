@@ -72,6 +72,27 @@ func (s *Invitations) MarkIssued(ctx context.Context, tenantID, packageID uuid.U
 	return s.d.Store.SetInvitationsIssued(ctx, tenantID, packageID, round, ids, submissionID)
 }
 
+func (s *Invitations) CloseRound(ctx context.Context, actor evidence.Actor, tenantID, tenderID, packageID uuid.UUID, round int) error {
+	closed, err := s.d.Store.SetRoundNoResponse(ctx, tenantID, packageID, round)
+	if err != nil {
+		return err
+	}
+	for _, inv := range closed {
+		_, err := s.d.Evidence.Append(ctx, evidence.Draft{
+			ID: s.newID(), TenantID: tenantID, ChainKey: tenderID, OccurredAt: s.now(), EntryType: commercial.EntryInvitationMoved,
+			Actor: actor, Payload: commercial.MovedFacts(inv, inv.Status, commercial.InvitationNoResponse),
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Invitations) RoundOffers(ctx context.Context, tenantID, packageID uuid.UUID, round int) (int, error) {
+	return s.d.Store.CountRoundOffers(ctx, tenantID, packageID, round)
+}
+
 func (s *Invitations) appendAs(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID uuid.UUID, facts map[string]any) error {
 	_, err := s.d.Evidence.Append(ctx, evidence.Draft{
 		ID: s.newID(), TenantID: tenantID, ChainKey: tenderID, OccurredAt: s.now(), EntryType: commercial.EntryInvitationWithdrawn,

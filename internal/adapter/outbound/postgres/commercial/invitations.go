@@ -145,6 +145,32 @@ func (s *Store) WithdrawSelectedInvitation(ctx context.Context, tenantID, packag
 	return commercial.Invitation{ID: r.ID, TenantID: tenantID, PackageID: packageID, VendorID: r.VendorID, Round: round}, err
 }
 
+func (s *Store) SetRoundNoResponse(ctx context.Context, tenantID, packageID uuid.UUID, round int) ([]commercial.Invitation, error) {
+	var rows []sqlcgen.SetRoundNoResponseRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.SetRoundNoResponse(ctx, sqlcgen.SetRoundNoResponseParams{TenantID: tenantID, PackageID: packageID, Round: int32(round)}) //nolint:gosec // a round is small
+		return e
+	})
+	out := make([]commercial.Invitation, len(rows))
+	for i, r := range rows {
+		out[i] = commercial.Invitation{
+			ID: r.ID, TenantID: tenantID, PackageID: r.PackageID, VendorID: r.VendorID, Round: int(r.Round), Status: commercial.InvitationStatus(r.FromStatus),
+		}
+	}
+	return out, err
+}
+
+func (s *Store) CountRoundOffers(ctx context.Context, tenantID, packageID uuid.UUID, round int) (int, error) {
+	var n int32
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		n, e = q.CountRoundOffers(ctx, sqlcgen.CountRoundOffersParams{TenantID: tenantID, PackageID: packageID, Round: int32(round)}) //nolint:gosec // a round is small
+		return e
+	})
+	return int(n), err
+}
+
 func (s *Store) Vendor(ctx context.Context, tenantID, vendorID uuid.UUID) (commercial.Vendor, error) {
 	var r sqlcgen.GetVendorCopyRow
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

@@ -49,6 +49,18 @@ type PackageStore interface {
 	// Retender moves a Package to drafting in its next round, with the new offer due date when one is given, and
 	// returns the round; a Package that cannot be re-tendered answers ErrNotFound.
 	Retender(ctx context.Context, tenantID, packageID uuid.UUID, offerDueAt *time.Time) (int, error)
+	Find(ctx context.Context, tenantID, packageID uuid.UUID) (procurement.Package, error)
+	// Close moves an issued Package whose offer due date has passed to offers_received; another answers ErrNotFound.
+	Close(ctx context.Context, tenantID, packageID uuid.UUID) error
+	// MoveToEvaluation moves an offers_received Package to under_evaluation; another answers ErrNotFound.
+	MoveToEvaluation(ctx context.Context, tenantID, packageID uuid.UUID) error
+	ClaimCloses(ctx context.Context, batch int, lease time.Duration) ([]PackageRef, error)
+	ClaimReminders(ctx context.Context, since, until time.Time, batch int, lease time.Duration) ([]PackageRef, error)
+}
+
+type PackageRef struct {
+	TenantID  uuid.UUID
+	PackageID uuid.UUID
 }
 
 // InvitationEffects are the Commercial module's moves of a Package's invitations, run in the caller's transaction.
@@ -65,6 +77,8 @@ type InvitationEffects interface {
 	IssueVendors(ctx context.Context, tenantID, tenderID, packageID uuid.UUID, round int, ids []uuid.UUID) ([]uuid.UUID, error)
 	// MarkIssued sets the issuing record on the named invitations that have none (§7.4.15 step 19).
 	MarkIssued(ctx context.Context, tenantID, packageID uuid.UUID, round int, ids []uuid.UUID, submissionID uuid.UUID) error
+	CloseRound(ctx context.Context, actor evidence.Actor, tenantID, tenderID, packageID uuid.UUID, round int) error
+	RoundOffers(ctx context.Context, tenantID, packageID uuid.UUID, round int) (int, error)
 }
 
 // VendorIssues reads every issue sent to a Package's vendors, from its vendor_package Submission records.

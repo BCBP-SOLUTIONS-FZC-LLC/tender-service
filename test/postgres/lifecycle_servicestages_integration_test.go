@@ -279,6 +279,36 @@ func TestServiceStageEndPackageStagesEndsOnlyTheNamedStagesOfThePackage(t *testi
 	assert.Equal(t, 1, moved)
 }
 
+func TestServiceStageEndPackageStagesOfAJobRecordsTheSystemActor(t *testing.T) {
+	e := newSvcStartEnv(t, true)
+	stageID := uuid.New()
+	_, err := e.run(t, stageID)
+	require.NoError(t, err)
+	job := identity.Identity{TenantID: e.tenant, System: true, RequestID: "deadline"}
+	var before int64
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT max(seq) FROM evidence_log WHERE chain_key = $1`, e.tender).Scan(&before))
+
+	err = e.tx.RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
+		return e.svc.EndPackageStages(ctx, job, e.tender, e.pkg, map[string]string{lifecycle.StageSubcontractorProcurement: "offers_received"}, "package_closed")
+	})
+
+	require.NoError(t, err)
+	rows, err := admin(t).Query(context.Background(), `SELECT entry_type, actor_kind::text, coalesce(actor_sub_at_time, '')
+		FROM evidence_log WHERE chain_key = $1 AND entry_type IN ('StageMoved', 'DeliverableMoved') AND seq > $2 ORDER BY seq`, e.tender, before)
+	require.NoError(t, err)
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var entry, kind, sub string
+		require.NoError(t, rows.Scan(&entry, &kind, &sub))
+		assert.Equal(t, "system", kind, entry)
+		assert.Equal(t, "tender-service/deadline", sub, entry)
+		n++
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, 2, n, "the StageMoved and the abandoned Deliverable's DeliverableMoved")
+}
+
 func TestServiceStageReadFailuresWriteNothing(t *testing.T) {
 	cases := []struct {
 		name  string

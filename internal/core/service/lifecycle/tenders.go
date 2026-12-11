@@ -470,9 +470,16 @@ func (s *Tenders) checkReissued(ctx context.Context, id identity.Identity, tende
 func (s *Tenders) appendFact(ctx context.Context, id identity.Identity, tenderID uuid.UUID, entryType string, facts map[string]any) (int64, error) {
 	e, err := s.evidence.Append(ctx, evidence.Draft{
 		ID: s.newID(), TenantID: id.TenantID, ChainKey: tenderID, OccurredAt: s.now(), EntryType: entryType,
-		Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, Payload: facts, TraceID: id.RequestID,
+		Actor: actorOf(id), Payload: facts, TraceID: id.RequestID,
 	})
 	return e.Seq, err
+}
+
+func actorOf(id identity.Identity) evidence.Actor {
+	if id.System {
+		return evidence.JobActor(id.RequestID)
+	}
+	return evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}
 }
 
 func (s *Tenders) enqueue(ctx context.Context, t lifecycle.Tender, eventType string, payload map[string]any) error {

@@ -112,6 +112,24 @@ UPDATE invitation SET status = 'withdrawn', withdrawn_reason = 'package_abandone
 WHERE tenant_id = sqlc.arg(tenant_id) AND package_id = ANY(sqlc.arg(package_ids)::text[]::uuid[]) AND status IN ('invited', 'acknowledged')
 RETURNING id, package_id, vendor_id, round;
 
+-- name: SetRoundNoResponse :many
+WITH open AS (
+  SELECT x.id, x.status FROM invitation x
+  WHERE x.tenant_id = sqlc.arg(tenant_id) AND x.package_id = sqlc.arg(package_id) AND x.round = sqlc.arg(round)
+    AND x.status IN ('invited', 'acknowledged')
+  ORDER BY x.id
+  FOR UPDATE
+)
+UPDATE invitation i SET status = 'no_response'
+FROM open o
+WHERE i.tenant_id = sqlc.arg(tenant_id) AND i.id = o.id
+RETURNING i.id, i.package_id, i.vendor_id, i.round, o.status AS from_status;
+
+-- name: CountRoundOffers :one
+SELECT count(*)::int FROM invitation
+WHERE tenant_id = sqlc.arg(tenant_id) AND package_id = sqlc.arg(package_id) AND round = sqlc.arg(round)
+  AND status IN ('offer_received', 'late');
+
 -- name: ListSelectedInvitationsForTender :many
 -- The selected offer of each package in its current round.
 SELECT p.id AS package_id, p.name AS package_name, i.id AS invitation_id, i.vendor_id, i.offer_amount, i.offer_currency, i.selected_at

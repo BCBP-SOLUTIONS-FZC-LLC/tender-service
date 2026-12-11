@@ -44,6 +44,21 @@ func (m *MockInvitationStore) EXPECT() *MockInvitationStoreMockRecorder {
 	return m.recorder
 }
 
+// CountRoundOffers mocks base method.
+func (m *MockInvitationStore) CountRoundOffers(ctx context.Context, tenantID, packageID uuid.UUID, round int) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CountRoundOffers", ctx, tenantID, packageID, round)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CountRoundOffers indicates an expected call of CountRoundOffers.
+func (mr *MockInvitationStoreMockRecorder) CountRoundOffers(ctx, tenantID, packageID, round any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CountRoundOffers", reflect.TypeOf((*MockInvitationStore)(nil).CountRoundOffers), ctx, tenantID, packageID, round)
+}
+
 // DeleteInvitation mocks base method.
 func (m *MockInvitationStore) DeleteInvitation(ctx context.Context, tenantID, id uuid.UUID) error {
 	m.ctrl.T.Helper()
@@ -157,6 +172,21 @@ func (m *MockInvitationStore) SetInvitationsIssued(ctx context.Context, tenantID
 func (mr *MockInvitationStoreMockRecorder) SetInvitationsIssued(ctx, tenantID, packageID, round, ids, submissionID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetInvitationsIssued", reflect.TypeOf((*MockInvitationStore)(nil).SetInvitationsIssued), ctx, tenantID, packageID, round, ids, submissionID)
+}
+
+// SetRoundNoResponse mocks base method.
+func (m *MockInvitationStore) SetRoundNoResponse(ctx context.Context, tenantID, packageID uuid.UUID, round int) ([]commercial.Invitation, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetRoundNoResponse", ctx, tenantID, packageID, round)
+	ret0, _ := ret[0].([]commercial.Invitation)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SetRoundNoResponse indicates an expected call of SetRoundNoResponse.
+func (mr *MockInvitationStoreMockRecorder) SetRoundNoResponse(ctx, tenantID, packageID, round any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetRoundNoResponse", reflect.TypeOf((*MockInvitationStore)(nil).SetRoundNoResponse), ctx, tenantID, packageID, round)
 }
 
 // Vendor mocks base method.

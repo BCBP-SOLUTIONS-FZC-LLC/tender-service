@@ -76,12 +76,72 @@ func (s *Store) GetForUpdate(ctx context.Context, tenantID, tenderID, packageID 
 	if err == nil && row.TenderID != tenderID {
 		err = procurement.ErrNotFound
 	}
+	return packageRow(row), err
+}
+
+func (s *Store) Find(ctx context.Context, tenantID, packageID uuid.UUID) (procurement.Package, error) {
+	var row sqlcgen.Package
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.GetPackage(ctx, sqlcgen.GetPackageParams{TenantID: tenantID, ID: packageID})
+		return e
+	})
+	return packageRow(row), err
+}
+
+func packageRow(row sqlcgen.Package) procurement.Package {
 	return procurement.Package{
 		ID: row.ID, TenantID: row.TenantID, TenderID: row.TenderID, Ordinal: int(row.Ordinal), Name: row.Name,
 		OwningDepartmentID: row.OwningDepartmentID, State: procurement.PackageState(row.State), Round: int(row.Round),
 		OfferDueAt: pg.FromTimestamp(row.OfferDueAt), SectionID: pg.FromUUID(row.SectionID), AbandonReason: pg.FromText(row.AbandonReason),
 		RecordVersion: row.RecordVersion, UpdatedAt: row.UpdatedAt,
-	}, err
+	}
+}
+
+func (s *Store) Close(ctx context.Context, tenantID, packageID uuid.UUID) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		_, e := q.ClosePackage(ctx, sqlcgen.ClosePackageParams{TenantID: tenantID, ID: packageID})
+		return e
+	})
+}
+
+func (s *Store) MoveToEvaluation(ctx context.Context, tenantID, packageID uuid.UUID) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		_, e := q.MovePackageToEvaluation(ctx, sqlcgen.MovePackageToEvaluationParams{TenantID: tenantID, ID: packageID})
+		return e
+	})
+}
+
+func (s *Store) ClaimCloses(ctx context.Context, batch int, lease time.Duration) ([]portproc.PackageRef, error) {
+	var rows []sqlcgen.ClaimPackageClosesRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ClaimPackageCloses(ctx, sqlcgen.ClaimPackageClosesParams{
+			Batch: int32(batch), LeaseSeconds: int32(lease.Seconds()), //nolint:gosec // configured bounds
+		})
+		return e
+	})
+	out := make([]portproc.PackageRef, len(rows))
+	for i, r := range rows {
+		out[i] = portproc.PackageRef{TenantID: r.TenantID, PackageID: r.PackageID}
+	}
+	return out, err
+}
+
+func (s *Store) ClaimReminders(ctx context.Context, since, until time.Time, batch int, lease time.Duration) ([]portproc.PackageRef, error) {
+	var rows []sqlcgen.ClaimPackageRemindersRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ClaimPackageReminders(ctx, sqlcgen.ClaimPackageRemindersParams{
+			Since: since, Until: until, Batch: int32(batch), LeaseSeconds: int32(lease.Seconds()), //nolint:gosec // configured bounds
+		})
+		return e
+	})
+	out := make([]portproc.PackageRef, len(rows))
+	for i, r := range rows {
+		out[i] = portproc.PackageRef{TenantID: r.TenantID, PackageID: r.PackageID}
+	}
+	return out, err
 }
 
 func (s *Store) Insert(ctx context.Context, id, tenantID, tenderID uuid.UUID, in procurement.NewPackage) (procurement.Package, error) {

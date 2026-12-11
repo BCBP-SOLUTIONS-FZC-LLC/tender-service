@@ -39,6 +39,10 @@ type InvitationStore interface {
 	SetInvitationsIssued(ctx context.Context, tenantID, packageID uuid.UUID, round int, ids []uuid.UUID, submissionID uuid.UUID) error
 	// WithdrawSelectedInvitation withdraws the selected invitation of the Package round; none answers commercial.ErrNotFound.
 	WithdrawSelectedInvitation(ctx context.Context, tenantID, packageID uuid.UUID, round int, reason string) (commercial.Invitation, error)
+	// SetRoundNoResponse moves the round's invited and acknowledged invitations to no_response; each returned carries
+	// the status it left.
+	SetRoundNoResponse(ctx context.Context, tenantID, packageID uuid.UUID, round int) ([]commercial.Invitation, error)
+	CountRoundOffers(ctx context.Context, tenantID, packageID uuid.UUID, round int) (int, error)
 	Vendor(ctx context.Context, tenantID, vendorID uuid.UUID) (commercial.Vendor, error)
 	// VendorHistory reads a vendor's invitations across Tenders, newest first, after the given id.
 	VendorHistory(ctx context.Context, tenantID, vendorID uuid.UUID, after *uuid.UUID, limit int) ([]commercial.HistoryItem, error)

@@ -130,17 +130,19 @@ ORDER BY offer_due_at, id
 LIMIT sqlc.arg(page_size)
 FOR UPDATE SKIP LOCKED;
 
--- name: ClosePackage :one
-UPDATE package SET state = 'offers_received'
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = 'issued' AND offer_due_at <= sqlc.arg(now)::timestamptz
-RETURNING id, round, tender_id;
+-- name: ClaimPackageCloses :many
+SELECT tenant_id::uuid AS tenant_id, package_id::uuid AS package_id
+FROM claim_package_closes(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
 
--- name: SetOpenInvitationsNoResponse :many
--- A package that closes turns every invited or acknowledged invitation of its round into no_response.
-UPDATE invitation SET status = 'no_response'
-WHERE tenant_id = sqlc.arg(tenant_id) AND package_id = sqlc.arg(package_id) AND round = sqlc.arg(round)
-  AND status IN ('invited', 'acknowledged')
-RETURNING id, vendor_id;
+-- name: ClaimPackageReminders :many
+SELECT tenant_id::uuid AS tenant_id, package_id::uuid AS package_id
+FROM claim_package_reminders(sqlc.arg(since)::timestamptz, sqlc.arg(until)::timestamptz, sqlc.arg(batch)::int,
+                             make_interval(secs => sqlc.arg(lease_seconds)::int));
+
+-- name: ClosePackage :one
+UPDATE package SET state = 'offers_received', job_lease_until = NULL
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND state = 'issued' AND offer_due_at <= now()
+RETURNING id;
 
 -- name: ListPackagesClosingSoon :many
 -- The claim across tenants, run inside the job claim function. The day-before reminder: issued packages that close inside the window and still have

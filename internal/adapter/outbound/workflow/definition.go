@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/google/uuid"
@@ -28,10 +29,7 @@ func (d *Definition) Workflow(ctx context.Context, caller identity.Identity, wor
 		ID              uuid.UUID  `json:"id"`
 		ActiveVersionID *uuid.UUID `json:"active_version_id"`
 	}
-	err := d.peer.Do(identity.With(ctx, caller), peer.Call{
-		Method: http.MethodGet, Path: "/api/v1/workflows/" + workflowID.String() + "?versions_limit=1",
-		Tenant: caller.TenantID, Caller: peer.Person, Timeout: d.timeout, Retries: 1, Response: &out,
-	})
+	err := d.peer.Do(identity.With(ctx, caller), d.read(caller, "/workflows/"+workflowID.String(), url.Values{"versions_limit": {"1"}}, &out))
 	var se *peer.StatusError
 	switch {
 	case err == nil:
@@ -40,6 +38,22 @@ func (d *Definition) Workflow(ctx context.Context, caller identity.Identity, wor
 		return portlc.Workflow{}, errcode.New(errcode.WorkflowNotFound, "")
 	}
 	return portlc.Workflow{}, d.failure(err)
+}
+
+func (d *Definition) read(caller identity.Identity, path string, q url.Values, out any) peer.Call {
+	call := peer.Call{Method: http.MethodGet, Tenant: caller.TenantID, Caller: peer.Person, Timeout: d.timeout, Retries: 1, Response: out}
+	if caller.System {
+		if q == nil {
+			q = url.Values{}
+		}
+		q.Set("tenant_id", caller.TenantID.String())
+		call.Caller, path = peer.SystemInternal, "/internal"+path
+	}
+	call.Path = "/api/v1" + path
+	if len(q) > 0 {
+		call.Path += "?" + q.Encode()
+	}
+	return call
 }
 
 // failure answers a failed read: a refusal that §16.2.1 does not map is a 500 INTERNAL_ERROR and is counted, and
@@ -71,10 +85,7 @@ func (d *Definition) Nodes(ctx context.Context, caller identity.Identity, workfl
 			} `json:"extras"`
 		} `json:"nodes"`
 	}
-	err := d.peer.Do(identity.With(ctx, caller), peer.Call{
-		Method: http.MethodGet, Path: "/api/v1/workflows/" + workflowID.String() + "/versions/" + versionID.String() + "/nodes",
-		Tenant: caller.TenantID, Caller: peer.Person, Timeout: d.timeout, Retries: 1, Response: &out,
-	})
+	err := d.peer.Do(identity.With(ctx, caller), d.read(caller, "/workflows/"+workflowID.String()+"/versions/"+versionID.String()+"/nodes", nil, &out))
 	var se *peer.StatusError
 	switch {
 	case errors.As(err, &se) && se.Status == http.StatusNotFound:
