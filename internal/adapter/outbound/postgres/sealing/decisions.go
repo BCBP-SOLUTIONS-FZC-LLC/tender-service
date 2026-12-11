@@ -179,7 +179,7 @@ func (s *Store) LimitSettings(ctx context.Context, tenantID uuid.UUID) (sealing.
 	if err != nil {
 		return sealing.LimitSettings{}, err
 	}
-	var out sealing.LimitSettings
+	out := sealing.LimitSettings{SingleSeniorApprover: row.SingleSeniorApprover}
 	if row.BaseCurrency.Valid {
 		out.BaseCurrency = &row.BaseCurrency.String
 	}

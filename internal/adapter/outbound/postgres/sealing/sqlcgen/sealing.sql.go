@@ -682,20 +682,21 @@ func (q *Queries) GetLatestSealedPriceDecision(ctx context.Context, arg GetLates
 }
 
 const getLimitSettings = `-- name: GetLimitSettings :one
-SELECT approval_limits, base_currency FROM tenant_settings WHERE tenant_id = $1
+SELECT approval_limits, base_currency, single_senior_approver FROM tenant_settings WHERE tenant_id = $1
 `
 
 type GetLimitSettingsRow struct {
-	ApprovalLimits json.RawMessage `db:"approval_limits"`
-	BaseCurrency   pgtype.Text     `db:"base_currency"`
+	ApprovalLimits       json.RawMessage `db:"approval_limits"`
+	BaseCurrency         pgtype.Text     `db:"base_currency"`
+	SingleSeniorApprover bool            `db:"single_senior_approver"`
 }
 
-// The tenant's approval limits and their base currency, read with a decision (§2.18.9). A tenant with no settings row
-// has none.
+// The tenant's approval limits, their base currency and whether one person may fill several slots, read with a
+// decision (§2.18.9, §7.4.6 step 7). A tenant with no settings row has none and the setting off.
 func (q *Queries) GetLimitSettings(ctx context.Context, tenantID uuid.UUID) (GetLimitSettingsRow, error) {
 	row := q.db.QueryRow(ctx, getLimitSettings, tenantID)
 	var i GetLimitSettingsRow
-	err := row.Scan(&i.ApprovalLimits, &i.BaseCurrency)
+	err := row.Scan(&i.ApprovalLimits, &i.BaseCurrency, &i.SingleSeniorApprover)
 	return i, err
 }
 
@@ -867,7 +868,7 @@ func (q *Queries) GetRiskProfileRef(ctx context.Context, arg GetRiskProfileRefPa
 
 const getSubmission = `-- name: GetSubmission :one
 
-SELECT s.id, s.tenant_id, s.tender_id, s.kind, s.channel, s.sent_at, s.issued_by_subject_id, s.envelope, s.submission_group_id, s.revises_submission_id, s.corrects_submission_id, s.package_id, s.about_document_version_id, s.proof_document_version_id, s.included_artifact_ids, s.submission_package_id, s.submission_package_hash, s.sealed_object_key, s.sealed_hash, s.seal_key_version, s.sealed_at, s.source, s.created_at, EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id) AS corrected
+SELECT s.id, s.tenant_id, s.tender_id, s.kind, s.channel, s.sent_at, s.issued_by_subject_id, s.envelope, s.submission_group_id, s.revises_submission_id, s.corrects_submission_id, s.package_id, s.about_document_version_id, s.proof_document_version_id, s.proof_kind, s.included_artifact_ids, s.submission_package_id, s.submission_package_hash, s.sealed_object_key, s.sealed_hash, s.seal_key_version, s.sealed_at, s.source, s.created_at, EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id) AS corrected
 FROM submission_record s
 WHERE s.tenant_id = $1 AND s.id = $2
 `
@@ -892,6 +893,7 @@ type GetSubmissionRow struct {
 	PackageID              pgtype.UUID       `db:"package_id"`
 	AboutDocumentVersionID pgtype.UUID       `db:"about_document_version_id"`
 	ProofDocumentVersionID pgtype.UUID       `db:"proof_document_version_id"`
+	ProofKind              pgtype.Text       `db:"proof_kind"`
 	IncludedArtifactIds    []uuid.UUID       `db:"included_artifact_ids"`
 	SubmissionPackageID    pgtype.UUID       `db:"submission_package_id"`
 	SubmissionPackageHash  pgtype.Text       `db:"submission_package_hash"`
@@ -923,6 +925,7 @@ func (q *Queries) GetSubmission(ctx context.Context, arg GetSubmissionParams) (G
 		&i.PackageID,
 		&i.AboutDocumentVersionID,
 		&i.ProofDocumentVersionID,
+		&i.ProofKind,
 		&i.IncludedArtifactIds,
 		&i.SubmissionPackageID,
 		&i.SubmissionPackageHash,

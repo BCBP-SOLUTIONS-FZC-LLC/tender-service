@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -144,6 +145,7 @@ func TestDecisionApprovalRoute_RecordVersionOutOfRange_Answers409(t *testing.T) 
 			e.api.keyed(eng, http.MethodPost, e.path(id, "approvals"), map[string]any{"record_version": tc.version}).
 				refused(t, http.StatusConflict, "OPTIMISTIC_LOCK_CONFLICT")
 			got := e.api.do(e.id, http.MethodGet, e.path(id), nil).ok(t, http.StatusOK).JSON(t)
+			require.Len(t, got["slots"], 2, "the board's two slots are still open")
 			for _, sl := range got["slots"].([]any) {
 				assert.Nil(t, sl.(map[string]any)["approved_by_user_id"], "no range check, so the version only fails the comparison and fills nothing")
 			}
@@ -568,9 +570,11 @@ func TestArtifactRoutesApprovalChecks_RestrictedTender_AnswersByGrant(t *testing
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			e := sealingChecksHTTP(t, sealingChecksAccess{grants: sealingFixedGrants{tc.level}})
+			log := &sealingTenantLog{}
+			e := sealingChecksHTTP(t, sealingChecksAccess{grants: sealingFixedGrants{level: tc.level, log: log}})
 			asReplica(t, "UPDATE tender SET restricted = true WHERE id = '"+e.tender.String()+"'")
 			res := e.api.do(e.approver, http.MethodGet, e.deliverablePath("approval-checks"), nil)
+			defer log.onlyAskedAbout(t, e.approver.TenantID)
 			if tc.status == http.StatusOK {
 				assert.Equal(t, e.artifact.String(), res.ok(t, http.StatusOK).JSON(t)["artifact_id"])
 				return
@@ -588,7 +592,7 @@ func TestArtifactRoutesApprovalChecks_AccessDependencyDown_Answers503(t *testing
 		code       string
 	}{
 		{"the grant check is down", true, sealingChecksAccess{grants: sealingChecksDownGrants{errcode.New(errcode.TenderACLUnavailable, "")}}, "TENDER_ACL_UNAVAILABLE"},
-		{"the department catalogue is down", false, sealingChecksAccess{deptsErr: errcode.New(errcode.DepartmentsUnavailable, ""), grants: sealingFixedGrants{access.LevelApprove}},
+		{"the department catalogue is down", false, sealingChecksAccess{deptsErr: errcode.New(errcode.DepartmentsUnavailable, ""), grants: sealingFixedGrants{level: access.LevelApprove}},
 			"DEPARTMENTS_UNAVAILABLE"},
 	}
 	for _, tc := range cases {
@@ -866,13 +870,42 @@ func TestRiskVersionsRoute_CursorAndHistory_AnswerThePageAsked(t *testing.T) {
 }
 
 // sealingVersionsGrants answers every user the same grant level on every Tender.
-type sealingVersionsGrants struct{ level access.Level }
+type sealingVersionsGrants struct {
+	level access.Level
+	log   *sealingTenantLog
+}
+
+// sealingTenantLog notes the tenant ids a grant fake was asked about; a nil log notes nothing.
+type sealingTenantLog struct {
+	mu  sync.Mutex
+	ids []uuid.UUID
+}
+
+func (l *sealingTenantLog) note(id uuid.UUID) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.ids = append(l.ids, id)
+}
+
+// onlyAskedAbout asserts that every tenant the fake was asked about is the caller's.
+func (l *sealingTenantLog) onlyAskedAbout(t *testing.T, tenant uuid.UUID) {
+	t.Helper()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, id := range l.ids {
+		assert.Equal(t, tenant, id, "the grant check is for the caller's tenant")
+	}
+}
 
 func (g sealingVersionsGrants) Check(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
 	return access.Grant{Level: g.level}, nil
 }
 
-func (g sealingVersionsGrants) BatchCheck(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+func (g sealingVersionsGrants) BatchCheck(_ context.Context, tenant uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+	g.log.note(tenant)
 	out := make([]access.Grant, len(pairs))
 	for i := range out {
 		out[i] = access.Grant{Level: g.level}
@@ -897,8 +930,10 @@ func TestRiskVersionsRoute_RestrictedTender_AnswersByGrant(t *testing.T) {
 			require.NoError(t, err)
 			asReplica(t, "UPDATE tender SET restricted = true WHERE id = '"+e.tender.String()+"'")
 			store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
-			e.lock.TenderAccess = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(nil, sealingVersionsGrants{tc.level}, store), store, nil, nil, nil, nil))
+			log := &sealingTenantLog{}
+			e.lock.TenderAccess = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(nil, sealingVersionsGrants{level: tc.level, log: log}, store), store, nil, nil, nil, nil))
 			res := e.api.do(e.id, http.MethodGet, e.path("versions"), nil)
+			defer log.onlyAskedAbout(t, e.id.TenantID)
 			if tc.items == 0 {
 				res.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
 				return
@@ -1007,9 +1042,11 @@ func TestRiskRecomputeRoute_ReplayAfterTheGrantChanged_AnswersByTheViewGrant(t *
 			e.api.do(e.id, http.MethodPost, e.path("recompute"), nil, "Idempotency-Key", key).ok(t, http.StatusOK)
 			asReplica(t, "UPDATE tender SET restricted = true WHERE id = '"+e.tender.String()+"'")
 			store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
-			e.lock.TenderAccess = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(nil, sealingVersionsGrants{tc.level}, store), store, nil, nil, nil, nil))
+			log := &sealingTenantLog{}
+			e.lock.TenderAccess = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(nil, sealingVersionsGrants{level: tc.level, log: log}, store), store, nil, nil, nil, nil))
 
 			res := e.api.do(e.id, http.MethodPost, e.path("recompute"), nil, "Idempotency-Key", key)
+			defer log.onlyAskedAbout(t, e.id.TenantID)
 
 			if tc.status == http.StatusNotFound {
 				res.refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
@@ -1066,6 +1103,9 @@ func TestRiskProfileGet_CorruptStoredJSON_Answers500(t *testing.T) {
 			require.NoError(t, err)
 			e.api.do(e.id, http.MethodGet, e.path(), nil).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
 			e.api.do(e.id, http.MethodGet, e.path()+"?version=1", nil).refused(t, http.StatusInternalServerError, "INTERNAL_ERROR")
+			var rows int
+			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM risk_profile WHERE tender_id = $1`, e.tender).Scan(&rows))
+			assert.Equal(t, 1, rows, "a refused read writes nothing")
 		})
 	}
 }
@@ -1100,7 +1140,7 @@ func (e *submissionsHTTP) offerBody(t *testing.T) map[string]any {
 	t.Helper()
 	return map[string]any{
 		"kind": "main_offer", "channel": "portal", "sent_at": sentAt(t, 10), "proof_document_version_id": e.proof,
-		"included_artifact_ids": []any{e.artifact}, "external_inputs": []any{map[string]any{"name": "Price book", "hash": strings.Repeat("0", 64)}},
+		"proof_kind": "portal_receipt", "included_artifact_ids": []any{e.artifact}, "external_inputs": []any{map[string]any{"name": "Price book", "hash": strings.Repeat("0", 64)}},
 	}
 }
 
@@ -1126,7 +1166,7 @@ func TestSubmissionRoutesRecordCorrectAndRead(t *testing.T) {
 	e.api.keyed(e.id, http.MethodPost, e.path(), e.offerBody(t)).refused(t, http.StatusConflict, "SUBMISSION_NOT_ALLOWED_IN_STATE")
 
 	fix := e.offerBody(t)
-	fix["channel"] = "email"
+	fix["channel"], fix["proof_kind"] = "email", "email_with_receipt"
 	fix["external_inputs"] = []any{}
 	corrected := e.api.keyed(e.id, http.MethodPost, e.path(id, "correction"), fix).ok(t, http.StatusCreated).JSON(t)
 	assert.Equal(t, id, corrected["corrects_submission_id"])
@@ -1181,6 +1221,47 @@ func TestSubmissionRoutesRefuseWhatTheServiceRefuses(t *testing.T) {
 	assert.Equal(t, "active", tenderState(t, e.tender), "a client letter moves nothing")
 	assert.Len(t, e.api.do(e.id, http.MethodGet, e.path(), nil).ok(t, http.StatusOK).Items(t), 2)
 	e.api.do(e.id, http.MethodGet, "/api/v1/tenders/"+uuid.NewString()+"/submissions", nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+}
+
+func TestSubmissionRoutes_ProofKind_IsAcceptedAndReturned(t *testing.T) {
+	e := newSubmissionsHTTP(t)
+	e.activate(t)
+	offer := e.offerBody(t)
+	offer["channel"], offer["proof_kind"] = "physical_delivery", "signed_stamped_receipt"
+
+	first := e.api.keyed(e.id, http.MethodPost, e.path(), offer).ok(t, http.StatusCreated).JSON(t)
+
+	assert.Equal(t, "signed_stamped_receipt", first["proof_kind"])
+	got := e.api.do(e.id, http.MethodGet, e.path(first["id"].(string)), nil).ok(t, http.StatusOK).JSON(t)
+	assert.Equal(t, "signed_stamped_receipt", got["proof_kind"], "the single read returns it")
+	listed := e.api.do(e.id, http.MethodGet, e.path(), nil).ok(t, http.StatusOK).Items(t)
+	require.Len(t, listed, 1)
+	assert.Equal(t, "signed_stamped_receipt", listed[0]["proof_kind"], "and so does the list")
+	letter := e.api.keyed(e.id, http.MethodPost, e.path(), map[string]any{"kind": "client_letter", "channel": "email", "sent_at": sentAt(t, 20)}).
+		ok(t, http.StatusCreated).JSON(t)
+	assert.Nil(t, letter["proof_kind"], "a record that names no proof carries no kind")
+}
+
+func TestSubmissionRoutes_ProofKindThatIsRefused_AnswersTheCodeOfItsRule(t *testing.T) {
+	e := newSubmissionsHTTP(t)
+	e.activate(t)
+	with := func(edit func(b map[string]any)) map[string]any {
+		b := e.offerBody(t)
+		edit(b)
+		return b
+	}
+	e.api.keyed(e.id, http.MethodPost, e.path(), with(func(b map[string]any) { b["proof_kind"] = "courier_receipt" })).
+		refused(t, http.StatusUnprocessableEntity, "PROOF_OF_DELIVERY_REQUIRED")
+	e.api.keyed(e.id, http.MethodPost, e.path(), with(func(b map[string]any) { delete(b, "proof_kind") })).
+		refused(t, http.StatusUnprocessableEntity, "PROOF_OF_DELIVERY_REQUIRED")
+	e.api.keyed(e.id, http.MethodPost, e.path(), with(func(b map[string]any) { delete(b, "proof_document_version_id") })).
+		refused(t, http.StatusUnprocessableEntity, "PROOF_OF_DELIVERY_REQUIRED")
+	e.api.keyed(e.id, http.MethodPost, e.path(), with(func(b map[string]any) { b["proof_kind"] = "fax_receipt" })).
+		refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	e.api.keyed(e.id, http.MethodPost, e.path(), map[string]any{
+		"kind": "client_letter", "channel": "email", "sent_at": sentAt(t, 20), "proof_kind": "email_with_receipt",
+	}).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
+	assert.Equal(t, "active", tenderState(t, e.tender))
 }
 
 // serveCancelled sends a request whose context is already cancelled, so every store read of the handler fails.
@@ -1308,13 +1389,17 @@ func sealingDecisionRows(t *testing.T, tender uuid.UUID) int {
 }
 
 // sealingFixedGrants answers every user the same grant level on every Tender.
-type sealingFixedGrants struct{ level access.Level }
+type sealingFixedGrants struct {
+	level access.Level
+	log   *sealingTenantLog
+}
 
 func (g sealingFixedGrants) Check(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
 	return access.Grant{Level: g.level}, nil
 }
 
-func (g sealingFixedGrants) BatchCheck(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+func (g sealingFixedGrants) BatchCheck(_ context.Context, tenant uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+	g.log.note(tenant)
 	out := make([]access.Grant, len(pairs))
 	for i := range out {
 		out[i] = access.Grant{Level: g.level}
@@ -1327,7 +1412,7 @@ func (g sealingFixedGrants) BatchCheck(_ context.Context, _ uuid.UUID, pairs []p
 func sealingGrantLevel(t *testing.T, e *decisionEnv, level access.Level) {
 	t.Helper()
 	store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
-	e.hook.TenderAccess = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(nil, sealingFixedGrants{level}, store), store, nil, nil, nil, nil))
+	e.hook.TenderAccess = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(nil, sealingFixedGrants{level: level}, store), store, nil, nil, nil, nil))
 }
 
 func TestDecisionTake_RestrictedTender_RefusesByGrant(t *testing.T) {
@@ -1355,13 +1440,17 @@ func TestDecisionTake_RestrictedTender_RefusesByGrant(t *testing.T) {
 }
 
 // sealingGetGrants answers every user the same grant level on every Tender.
-type sealingGetGrants struct{ level access.Level }
+type sealingGetGrants struct {
+	level access.Level
+	log   *sealingTenantLog
+}
 
 func (g sealingGetGrants) Check(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, bool) (access.Grant, error) {
 	return access.Grant{Level: g.level}, nil
 }
 
-func (g sealingGetGrants) BatchCheck(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+func (g sealingGetGrants) BatchCheck(_ context.Context, tenant uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+	g.log.note(tenant)
 	out := make([]access.Grant, len(pairs))
 	for i := range out {
 		out[i] = access.Grant{Level: g.level}
@@ -1432,8 +1521,10 @@ func TestDecisionGet_RestrictedTender_AnswersByGrant(t *testing.T) {
 			id := sealingGetTake(t, e, e.tender)
 			asReplica(t, "UPDATE tender SET restricted = true WHERE id = '"+e.tender.String()+"'")
 			store := pglc.NewStore(tenantPool(t, postgres.RoleApp))
-			e.hook.TenderAccess = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(nil, sealingGetGrants{tc.level}, store), store, nil, nil, nil, nil))
+			log := &sealingTenantLog{}
+			e.hook.TenderAccess = svclc.NewGate(svclc.NewTenders(svclc.NewAccess(nil, sealingGetGrants{level: tc.level, log: log}, store), store, nil, nil, nil, nil))
 			res := e.api.do(e.id, http.MethodGet, e.path(id), nil)
+			defer log.onlyAskedAbout(t, e.id.TenantID)
 			if tc.status == http.StatusNotFound {
 				res.refused(t, tc.status, "TENDER_NOT_FOUND")
 				return

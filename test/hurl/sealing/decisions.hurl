@@ -383,7 +383,7 @@ x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
 x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
-{"title": "Sealing cancellation"}
+{"title": "Sealing cancellation", "estimated_value": "1000000", "estimated_value_currency": "AED"}
 HTTP 201
 [Captures]
 second_id: jsonpath "$.id"

@@ -7,12 +7,80 @@ package sqlcgen
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const closeTwoPersonRuleWaiver = `-- name: CloseTwoPersonRuleWaiver :execrows
+UPDATE two_person_rule_waiver SET switched_on_at = $1
+WHERE tenant_id = $2 AND id = $3 AND switched_on_at IS NULL
+`
+
+type CloseTwoPersonRuleWaiverParams struct {
+	SwitchedOnAt pgtype.Timestamptz `db:"switched_on_at"`
+	TenantID     uuid.UUID          `db:"tenant_id"`
+	ID           uuid.UUID          `db:"id"`
+}
+
+// A switch-on closes the tenant's open waiver.
+func (q *Queries) CloseTwoPersonRuleWaiver(ctx context.Context, arg CloseTwoPersonRuleWaiverParams) (int64, error) {
+	result, err := q.db.Exec(ctx, closeTwoPersonRuleWaiver, arg.SwitchedOnAt, arg.TenantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const getTwoPersonRuleWaiver = `-- name: GetTwoPersonRuleWaiver :one
+SELECT id, protected FROM two_person_rule_waiver WHERE tenant_id = $1 AND id = $2
+`
+
+type GetTwoPersonRuleWaiverParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+type GetTwoPersonRuleWaiverRow struct {
+	ID        uuid.UUID `db:"id"`
+	Protected string    `db:"protected"`
+}
+
+func (q *Queries) GetTwoPersonRuleWaiver(ctx context.Context, arg GetTwoPersonRuleWaiverParams) (GetTwoPersonRuleWaiverRow, error) {
+	row := q.db.QueryRow(ctx, getTwoPersonRuleWaiver, arg.TenantID, arg.ID)
+	var i GetTwoPersonRuleWaiverRow
+	err := row.Scan(&i.ID, &i.Protected)
+	return i, err
+}
+
+const insertTwoPersonRuleWaiver = `-- name: InsertTwoPersonRuleWaiver :exec
+INSERT INTO two_person_rule_waiver (id, tenant_id, switched_off_at, switched_off_by, protected)
+VALUES ($1, $2, $3, $4, $5)
+`
+
+type InsertTwoPersonRuleWaiverParams struct {
+	ID            uuid.UUID `db:"id"`
+	TenantID      uuid.UUID `db:"tenant_id"`
+	SwitchedOffAt time.Time `db:"switched_off_at"`
+	SwitchedOffBy uuid.UUID `db:"switched_off_by"`
+	Protected     string    `db:"protected"`
+}
+
+// A switch-off opens a waiver holding the encrypted reason, the caller and the time (§7.6.14 step 5).
+func (q *Queries) InsertTwoPersonRuleWaiver(ctx context.Context, arg InsertTwoPersonRuleWaiverParams) error {
+	_, err := q.db.Exec(ctx, insertTwoPersonRuleWaiver,
+		arg.ID,
+		arg.TenantID,
+		arg.SwitchedOffAt,
+		arg.SwitchedOffBy,
+		arg.Protected,
+	)
+	return err
+}
+
 const lockTenantSettings = `-- name: LockTenantSettings :one
-SELECT tenant_id, two_person_rule, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, record_version, created_at, updated_at FROM tenant_settings WHERE tenant_id = $1 FOR UPDATE
+SELECT tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at FROM tenant_settings WHERE tenant_id = $1 FOR UPDATE
 `
 
 // Locks the tenant's row so a change compares the values it replaces with the stored ones.
@@ -22,6 +90,7 @@ func (q *Queries) LockTenantSettings(ctx context.Context, tenantID uuid.UUID) (T
 	err := row.Scan(
 		&i.TenantID,
 		&i.TwoPersonRule,
+		&i.TwoPersonRuleWaiverID,
 		&i.ApprovalLimits,
 		&i.ContractPositions,
 		&i.HandoverHoldDays,
@@ -30,6 +99,8 @@ func (q *Queries) LockTenantSettings(ctx context.Context, tenantID uuid.UUID) (T
 		&i.WonReviewDays,
 		&i.DeadlineWarningDays,
 		&i.BaseCurrency,
+		&i.SingleSeniorApprover,
+		&i.ReturnablesHardStop,
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -39,7 +110,7 @@ func (q *Queries) LockTenantSettings(ctx context.Context, tenantID uuid.UUID) (T
 
 const readTenantSettings = `-- name: ReadTenantSettings :one
 
-SELECT tenant_id, two_person_rule, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, record_version, created_at, updated_at FROM tenant_settings WHERE tenant_id = $1
+SELECT tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at FROM tenant_settings WHERE tenant_id = $1
 `
 
 // Tenant settings queries added for the phase 1 routes (LLD section 4.6.8).
@@ -49,6 +120,7 @@ func (q *Queries) ReadTenantSettings(ctx context.Context, tenantID uuid.UUID) (T
 	err := row.Scan(
 		&i.TenantID,
 		&i.TwoPersonRule,
+		&i.TwoPersonRuleWaiverID,
 		&i.ApprovalLimits,
 		&i.ContractPositions,
 		&i.HandoverHoldDays,
@@ -57,6 +129,8 @@ func (q *Queries) ReadTenantSettings(ctx context.Context, tenantID uuid.UUID) (T
 		&i.WonReviewDays,
 		&i.DeadlineWarningDays,
 		&i.BaseCurrency,
+		&i.SingleSeniorApprover,
+		&i.ReturnablesHardStop,
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,

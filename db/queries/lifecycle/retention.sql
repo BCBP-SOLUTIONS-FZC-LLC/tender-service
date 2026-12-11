@@ -2,29 +2,30 @@
 -- The Tender's cycles of foreign keys are deferred to the commit.
 
 -- name: DueTendersForPurge :many
--- Tenders whose terminal_at is older than the tenant's record_retention_years, 7 for a tenant with no settings row.
+-- Tenders whose terminal_at is older than their retention: 3 years for a Tender Rejected at intake, else the tenant's
+-- record_retention_years, 7 for a tenant with no settings row.
 SELECT t.tenant_id::uuid AS tenant_id, t.id::uuid AS tender_id
 FROM tender t
 LEFT JOIN tenant_settings s ON s.tenant_id = t.tenant_id
 WHERE t.terminal_at IS NOT NULL
-  AND t.terminal_at < now() - make_interval(years => COALESCE(s.record_retention_years, 7))
+  AND t.terminal_at < now() - make_interval(years => CASE WHEN t.state = 'rejected' THEN 3 ELSE COALESCE(s.record_retention_years, 7) END)
 ORDER BY t.terminal_at, t.id
 LIMIT sqlc.arg(batch)::int;
 
 -- name: OldestPurgeDueAge :one
 -- Seconds since the Tender that fell due for purge first did, 0 when none is due. It scans every tenant, under the system role.
-SELECT COALESCE(EXTRACT(EPOCH FROM now() - MIN(t.terminal_at + make_interval(years => COALESCE(s.record_retention_years, 7)))), 0)::float8 AS age_seconds
+SELECT COALESCE(EXTRACT(EPOCH FROM now() - MIN(t.terminal_at + make_interval(years => CASE WHEN t.state = 'rejected' THEN 3 ELSE COALESCE(s.record_retention_years, 7) END))), 0)::float8 AS age_seconds
 FROM tender t
 LEFT JOIN tenant_settings s ON s.tenant_id = t.tenant_id
 WHERE t.terminal_at IS NOT NULL
-  AND t.terminal_at < now() - make_interval(years => COALESCE(s.record_retention_years, 7));
+  AND t.terminal_at < now() - make_interval(years => CASE WHEN t.state = 'rejected' THEN 3 ELSE COALESCE(s.record_retention_years, 7) END);
 
 -- name: LockDueTenderForPurge :one
 SELECT t.id FROM tender t
 LEFT JOIN tenant_settings s ON s.tenant_id = t.tenant_id
 WHERE t.tenant_id = sqlc.arg(tenant_id) AND t.id = sqlc.arg(tender_id)
   AND t.terminal_at IS NOT NULL
-  AND t.terminal_at < now() - make_interval(years => COALESCE(s.record_retention_years, 7))
+  AND t.terminal_at < now() - make_interval(years => CASE WHEN t.state = 'rejected' THEN 3 ELSE COALESCE(s.record_retention_years, 7) END)
 FOR UPDATE OF t SKIP LOCKED;
 
 -- name: PurgeDocumentObjectKeys :many

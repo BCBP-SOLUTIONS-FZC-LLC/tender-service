@@ -471,11 +471,16 @@ func (a *Authoring) outcomeAnswer(ctx context.Context, id identity.Identity, d a
 		c, _ := errcode.Lookup(code)
 		return OutcomeResult{}, replayed, errcode.New(c, "")
 	}
-	if !replayed {
-		return out, false, nil
+	answer := out
+	if replayed {
+		if answer, err = a.replayedOutcome(ctx, id, d, sectionIDs, res); err != nil {
+			return OutcomeResult{}, true, err
+		}
 	}
-	answer, err := a.replayedOutcome(ctx, id, d, sectionIDs, res)
-	return answer, true, err
+	if answer.Outcomes, err = withWaiverReasons(ctx, a.d.Reads, a.d.Crypto, id.TenantID, answer.Outcomes); err != nil {
+		return OutcomeResult{}, replayed, err
+	}
+	return answer, replayed, nil
 }
 
 func (a *Authoring) sectionDeliverable(ctx context.Context, tenantID, tenderID, sectionID uuid.UUID) (authoring.Deliverable, error) {

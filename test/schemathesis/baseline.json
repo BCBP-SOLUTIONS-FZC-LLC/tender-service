@@ -9,7 +9,7 @@
       "failure": "AcceptedNegativeData",
       "signature": "204",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A workflow id that is not a UUID names no binding, so the removal answers 204 (LLD §5.2.1.7.3: removing an absent binding answers 204); the spec declares the path parameter a UUID."
     },
     {
@@ -19,7 +19,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A record_version query value above the int64 range answers 400 \"is required\"; the spec types the parameter as an integer with no format or bound."
     },
     {
@@ -29,7 +29,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "The removal body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
@@ -39,7 +39,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A record_version query value below 1 answers 400 \"is required\"; the spec types the parameter as an integer with no minimum."
     },
     {
@@ -49,7 +49,7 @@
       "failure": "UndefinedStatusCode",
       "signature": "422",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A department_id that is not an active department of the tenant, malformed ids included, answers 422 DEPARTMENT_NOT_ACTIVE; the spec and the LLD facet list only the common errors for this route."
     },
     {
@@ -83,13 +83,23 @@
       "reason": "The tenant settings update refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
+      "id": "b0714b",
+      "operation": "PATCH /api/v1/tenant-settings",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-11",
+      "last_seen": "2026-12-11",
+      "reason": "A two_person_rule_off_reason is accepted only in the patch that switches the two-person rule off, and any other patch answers 422 SETTING_OUT_OF_RANGE (LLD §7.6.14); the schema cannot tie the reason to the switch."
+    },
+    {
       "id": "057b62",
       "operation": "PATCH /api/v1/tenders/{tender_id}",
       "check": "positive_data_acceptance",
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A Tender update carrying only record_version answers \"the request changes no field\", and estimated_value and estimated_value_currency must be set together; the schema states neither. It also refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
@@ -99,7 +109,7 @@
       "failure": "RejectedPositiveData",
       "signature": "422",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A client_id that names no client of the tenant answers 422 CLIENT_REFERENCE_INVALID; the spec accepts any UUID there."
     },
     {
@@ -109,7 +119,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "On a clarification update, question or reference as an empty string answers \"is required\"; the schema gives both no minLength. The body also refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
@@ -119,7 +129,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "On a compliance item update, requirement as an empty string answers \"is required\", and a control character in field_key, requirement or qualification_wording answers 400; the schema sets no minLength and no character rule."
     },
     {
@@ -129,7 +139,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "kti_version_no 0 answers \"is required\" (the schema gives the integer no minimum), and extract_id as an empty string answers \"is required\" or holding a control character answers 400."
     },
     {
@@ -139,7 +149,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "The comment update answers \"resolved and record_version are required\" on the resolved field, and refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
@@ -149,7 +159,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "The purge body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
@@ -159,7 +169,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "The title is trimmed before its length check, so a whitespace-only title answers \"has the wrong length\" (the schema's minLength 1 counts the spaces); estimated_value and estimated_value_currency must be set together."
     },
     {
@@ -169,7 +179,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Acceptance refuses a control character in note or in the Idempotency-Key header (the schemas set no character rule) and an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
@@ -179,7 +189,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A new access grant refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
@@ -199,7 +209,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Cancelling an automation run refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
@@ -209,7 +219,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A new clarification answers reference as an empty string answers \"is required\" (the schema gives reference no minLength) and refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
@@ -219,7 +229,7 @@
       "failure": "RejectedPositiveData",
       "signature": "422",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A clarification that names both or neither of raised_by_department_id and the counterparty direction answers 422 CLARIFICATION_DIRECTION_INVALID, a rule the schema does not state."
     },
     {
@@ -229,7 +239,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Clarification acceptance answers note as an empty string answers \"is required\"; the schema gives note no minLength. The body also refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
@@ -239,7 +249,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A follow-up question holding a control character answers 400; the schema sets no character rule."
     },
     {
@@ -249,7 +259,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Issuing a clarification refuses a control character in the Idempotency-Key header (the spec sets no character rule) and an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
@@ -259,7 +269,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A clarification response holding a control character answers 400, and the body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
@@ -269,7 +279,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A new compliance item answers requirement as an empty string answers \"is required\"; the schema gives requirement no minLength."
     },
     {
@@ -279,7 +289,7 @@
       "failure": "RejectedPositiveData",
       "signature": "422",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Fields that do not fit the item kind, such as a clarification_item_id of another clarification, answer 422 COMPLIANCE_FIELDS_INVALID (LLD §5.2.6.4); the schema cannot state rules between records."
     },
     {
@@ -289,7 +299,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Restoring a compliance item refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
@@ -299,7 +309,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Withdrawing a compliance item refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
@@ -309,7 +319,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Recording contract execution refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
@@ -319,7 +329,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A counterparty response answers counterparty_reason, notes or reason_category as an empty string answers \"is required\"; the schema gives them no minLength."
     },
     {
@@ -329,7 +339,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A counterparty response correction answers counterparty_reason, notes or reason_category as an empty string answers \"is required\", and refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
@@ -339,7 +349,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A counterparty withdrawal party holding a control character answers 400 (the schema sets no character rule), and the body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
@@ -349,7 +359,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A new decision answers outcome, rationale, reason_category or step_key as an empty string answers \"is required\", and a control character in outcome or rationale answers 400; the schema sets no minLength and no character rule."
     },
     {
@@ -369,7 +379,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A decision approval refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
@@ -379,7 +389,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Cancelling a decision refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
@@ -389,7 +399,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "An abandon reason holding a control character answers 400; the schema sets no character rule."
     },
     {
@@ -399,7 +409,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A Deliverable approval answers outcome as an empty string answers \"is required\" (the schema says it defaults to approved and gives no minLength) and refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
@@ -409,7 +419,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Every recipients item must name a kind and an id (\"each names a kind of user or department and an id\"), a rule the item schema does not require; a control character in the Idempotency-Key header also answers 400."
     },
     {
@@ -419,7 +429,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A Deliverable file upload URL request answers file_name as an empty string answers \"is required\" (the schema gives it no minLength), and file_name holding a control character answers 400."
     },
     {
@@ -439,7 +449,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A force-back reason or Idempotency-Key header holding a control character answers 400; the spec sets no character rule."
     },
     {
@@ -449,7 +459,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "An outline_version below 1 answers \"is a positive integer\"; the schema types it as an integer with no minimum."
     },
     {
@@ -459,7 +469,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Reopening a Deliverable refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
@@ -469,7 +479,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Submitting a Deliverable for review refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
@@ -479,7 +489,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A documents[].package_id answers 400 \"vendor offers arrive in release phase 2\", a phase rule the schema does not state; the body also refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
@@ -489,7 +499,7 @@
       "failure": "RejectedPositiveData",
       "signature": "422",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Registering documents whose upload_id names no uploaded object answers 422 UPLOAD_OBJECT_MISSING; the schema states no such precondition."
     },
     {
@@ -499,7 +509,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "An archive upload name holding a control character answers 400; the schema sets no character rule."
     },
     {
@@ -509,7 +519,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "An empty files array answers \"is required\" (the schema gives files no minItems), and files[].client_file_id holding a control character answers 400."
     },
     {
@@ -519,7 +529,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Marking a document version's materiality refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
@@ -529,7 +539,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Moving a document version refuses a control character in the Idempotency-Key header (the spec sets no character rule) and an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
@@ -539,7 +549,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A gap resolution answers assumption, value or note as an empty string answers \"is required\" (no minLength in the schema), and note holding a control character answers 400."
     },
     {
@@ -549,7 +559,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Putting a Tender on hold refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
@@ -559,7 +569,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A lapse reason holding a control character answers 400 (the schema sets no character rule), and the body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
@@ -569,7 +579,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A record_version above the int64 range (9223372036854775808) answers 400 \"the body is not a valid request\"; the schema types record_version as an integer with no format or bound."
     },
     {
@@ -579,7 +589,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A rejection rationale or Idempotency-Key header holding a control character answers 400, and the body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
@@ -589,7 +599,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Resuming a Tender refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
@@ -599,7 +609,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A new comment answers quoted_passage or body as an empty string answers \"is required\"; the schema gives quoted_passage no minLength and requires no field."
     },
     {
@@ -609,7 +619,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A regenerate object must name the base generation and its Section version (\"names the base generation and its Section version\"); the schema requires no property of it."
     },
     {
@@ -619,7 +629,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Every additional_returns item must name section_id and content_version_id (\"names a section_id and a content_version_id\"), which the item schema does not require; the body also refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
@@ -629,7 +639,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A source of draft without draft_record_version answers \"is required with source draft\", and generation_id as an empty string answers \"is required\"; the schema states neither."
     },
     {
@@ -639,7 +649,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A sent_at later than 5 minutes from now or earlier than the Tender's received time answers 400, a window the schema does not state; the body also refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
@@ -649,7 +659,7 @@
       "failure": "RejectedPositiveData",
       "signature": "422",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A package_id answers 422 SUBMISSION_REFERENCE_INVALID (no Package exists in release phase 1), and a short generated Idempotency-Key reused with another body answers 422 IDEMPOTENCY_KEY_REUSED."
     },
     {
@@ -659,7 +669,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A submission correction refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
@@ -669,7 +679,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Starting a Stage refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
@@ -679,7 +689,7 @@
       "failure": "RejectedPositiveData",
       "signature": "422",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A workflow_id with no stage binding for the tenant answers 422 WORKFLOW_NOT_BOUND; the spec accepts any UUID there."
     },
     {
@@ -689,7 +699,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A Stage cancel reason holding a control character answers 400; the schema sets no character rule."
     },
     {
@@ -699,7 +709,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "An assignee override refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
@@ -709,7 +719,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A step completion outcome holding a control character answers 400; the schema sets no character rule."
     },
     {
@@ -719,7 +729,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Dismissing a terminal failure with a note holding a control character answers 400; the schema sets no character rule."
     },
     {
@@ -729,7 +739,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Replaying a terminal failure refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
@@ -739,7 +749,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "An approval limits record_version above the int64 range answers 400 (the schema gives the integer no format or bound), and the body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
@@ -749,7 +759,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "The company positions body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400, at the top level or inside a positions item."
     },
     {
@@ -759,7 +769,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A capability path value holding a control character answers 400; the spec sets no character rule on it."
     },
     {
@@ -769,7 +779,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A Stage binding body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false) with 400."
     },
     {
@@ -779,7 +789,7 @@
       "failure": "RejectedPositiveData",
       "signature": "422",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A per-package binding for a Stage type other than subcontractor procurement or vendor bid evaluation answers 422 WORKFLOW_BINDING_INVALID; the schema does not state the rule."
     },
     {
@@ -789,7 +799,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "amount and currency must be set together (\"is set together with currency\"), a pairing the schema does not state; the body also refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
@@ -799,7 +809,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A classification note holding a control character answers 400 (the schema sets no character rule), and the body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
@@ -809,7 +819,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "The Deliverable file upload answers \"is not a valid key\" for an Idempotency-Key holding a control character; the spec sets no character rule on the header."
     },
     {
@@ -819,7 +829,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "The profile-version move answers profile_version as an empty string answers \"is required\"; the schema gives the string no minimum length."
     },
     {
@@ -829,7 +839,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "An expected_role_version of 0 or below answers \"is required\" (the schema gives the integer no minimum), and document_role holding a control character answers 400."
     },
     {
@@ -839,7 +849,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "Every retained_grants item must carry user_id and access_level (\"each grant needs a user_id and an access_level\"), which GrantInput does not require in this body."
     },
     {
@@ -849,7 +859,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "kti_version_no is optional in the schema but absent or 0 answers \"is required\"."
     },
     {
@@ -859,7 +869,7 @@
       "failure": "RejectedPositiveData",
       "signature": "400",
       "first_seen": "2026-12-05",
-      "last_seen": "2026-12-05",
+      "last_seen": "2026-12-11",
       "reason": "A Section draft text holding a control character answers 400 (the schema sets no character rule), and the body refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     }
   ]

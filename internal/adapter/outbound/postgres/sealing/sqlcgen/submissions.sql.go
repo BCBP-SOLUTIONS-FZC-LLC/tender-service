@@ -13,20 +13,32 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const getReturnablesHardStop = `-- name: GetReturnablesHardStop :one
+SELECT returnables_hard_stop FROM tenant_settings WHERE tenant_id = $1
+`
+
+// The tenant setting that refuses a main or revised offer while a required returnable is outstanding.
+func (q *Queries) GetReturnablesHardStop(ctx context.Context, tenantID uuid.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, getReturnablesHardStop, tenantID)
+	var returnables_hard_stop bool
+	err := row.Scan(&returnables_hard_stop)
+	return returnables_hard_stop, err
+}
+
 const insertSubmissionSealed = `-- name: InsertSubmissionSealed :exec
 
 INSERT INTO submission_record (
   id, tenant_id, tender_id, kind, channel, sent_at, issued_by_subject_id, envelope, submission_group_id,
   revises_submission_id, corrects_submission_id, package_id, about_document_version_id, proof_document_version_id,
-  included_artifact_ids, submission_package_id, submission_package_hash, sealed_object_key, sealed_hash,
+  proof_kind, included_artifact_ids, submission_package_id, submission_package_hash, sealed_object_key, sealed_hash,
   seal_key_version, sealed_at, source
 ) VALUES (
   $1, $2, $3, $4, $5, $6,
   $7, $8, $9, $10,
   $11, $12, $13,
-  $14, $15::text[]::uuid[],
-  $16, $17, $18, $19,
-  $20, $21, $22
+  $14, $15, $16::text[]::uuid[],
+  $17, $18, $19, $20,
+  $21, $22, $23
 )
 `
 
@@ -45,6 +57,7 @@ type InsertSubmissionSealedParams struct {
 	PackageID              pgtype.UUID       `db:"package_id"`
 	AboutDocumentVersionID pgtype.UUID       `db:"about_document_version_id"`
 	ProofDocumentVersionID pgtype.UUID       `db:"proof_document_version_id"`
+	ProofKind              pgtype.Text       `db:"proof_kind"`
 	IncludedArtifactIds    []string          `db:"included_artifact_ids"`
 	SubmissionPackageID    pgtype.UUID       `db:"submission_package_id"`
 	SubmissionPackageHash  pgtype.Text       `db:"submission_package_hash"`
@@ -73,6 +86,7 @@ func (q *Queries) InsertSubmissionSealed(ctx context.Context, arg InsertSubmissi
 		arg.PackageID,
 		arg.AboutDocumentVersionID,
 		arg.ProofDocumentVersionID,
+		arg.ProofKind,
 		arg.IncludedArtifactIds,
 		arg.SubmissionPackageID,
 		arg.SubmissionPackageHash,
@@ -166,7 +180,7 @@ func (q *Queries) ListSealedArtifactsOfTender(ctx context.Context, arg ListSeale
 }
 
 const listSubmissionsWithSeal = `-- name: ListSubmissionsWithSeal :many
-SELECT s.id, s.tenant_id, s.tender_id, s.kind, s.channel, s.sent_at, s.issued_by_subject_id, s.envelope, s.submission_group_id, s.revises_submission_id, s.corrects_submission_id, s.package_id, s.about_document_version_id, s.proof_document_version_id, s.included_artifact_ids, s.submission_package_id, s.submission_package_hash, s.sealed_object_key, s.sealed_hash, s.seal_key_version, s.sealed_at, s.source, s.created_at, EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id) AS corrected
+SELECT s.id, s.tenant_id, s.tender_id, s.kind, s.channel, s.sent_at, s.issued_by_subject_id, s.envelope, s.submission_group_id, s.revises_submission_id, s.corrects_submission_id, s.package_id, s.about_document_version_id, s.proof_document_version_id, s.proof_kind, s.included_artifact_ids, s.submission_package_id, s.submission_package_hash, s.sealed_object_key, s.sealed_hash, s.seal_key_version, s.sealed_at, s.source, s.created_at, EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id) AS corrected
 FROM submission_record s
 WHERE s.tenant_id = $1 AND s.tender_id = $2
   AND ($3::submission_kind IS NULL OR s.kind = $3::submission_kind)
@@ -204,6 +218,7 @@ type ListSubmissionsWithSealRow struct {
 	PackageID              pgtype.UUID       `db:"package_id"`
 	AboutDocumentVersionID pgtype.UUID       `db:"about_document_version_id"`
 	ProofDocumentVersionID pgtype.UUID       `db:"proof_document_version_id"`
+	ProofKind              pgtype.Text       `db:"proof_kind"`
 	IncludedArtifactIds    []uuid.UUID       `db:"included_artifact_ids"`
 	SubmissionPackageID    pgtype.UUID       `db:"submission_package_id"`
 	SubmissionPackageHash  pgtype.Text       `db:"submission_package_hash"`
@@ -250,6 +265,7 @@ func (q *Queries) ListSubmissionsWithSeal(ctx context.Context, arg ListSubmissio
 			&i.PackageID,
 			&i.AboutDocumentVersionID,
 			&i.ProofDocumentVersionID,
+			&i.ProofKind,
 			&i.IncludedArtifactIds,
 			&i.SubmissionPackageID,
 			&i.SubmissionPackageHash,

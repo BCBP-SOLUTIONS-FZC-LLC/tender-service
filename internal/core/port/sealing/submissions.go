@@ -23,4 +23,7 @@ type SubmissionStore interface {
 	SealedArtifacts(ctx context.Context, tenantID, tenderID uuid.UUID, ids []uuid.UUID) ([]sealing.SealedArtifactRef, error)
 	// DocumentVersions reads the named undeleted document versions of the Tender; others are left out.
 	DocumentVersions(ctx context.Context, tenantID, tenderID uuid.UUID, ids []uuid.UUID) ([]sealing.DocumentRef, error)
+	// ReturnablesHardStop reads the tenant setting that refuses an offer while a required returnable is outstanding
+	// (§2.13.5 item 6). A tenant with no settings row has it off.
+	ReturnablesHardStop(ctx context.Context, tenantID uuid.UUID) (bool, error)
 }

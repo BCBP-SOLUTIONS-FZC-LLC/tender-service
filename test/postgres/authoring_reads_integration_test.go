@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
@@ -62,7 +63,9 @@ func newReadsEnv(t *testing.T) *readsEnv {
 
 	ctrl := gomock.NewController(t)
 	crypto := mocks.NewMockEncrypter(ctrl)
-	crypto.EXPECT().Decrypt(gomock.Any(), e.id.TenantID, gomock.Any()).Return([][]byte{[]byte("Our method statement.")}, nil).AnyTimes()
+	crypto.EXPECT().Decrypt(gomock.Any(), e.id.TenantID, gomock.Cond(func(items []port.Protected) bool {
+		return len(items) > 0 && items[0].Table == "content_version"
+	})).Return([][]byte{[]byte("Our method statement.")}, nil).AnyTimes()
 	prof, err := profile.Parse([]byte(assignmentProfile))
 	require.NoError(t, err)
 	profiles := mocks.NewMockProfileSource(ctrl)
@@ -170,8 +173,10 @@ func TestFileVersionReadIsAPresignedLink(t *testing.T) {
 	content, err := e.reads.Version(e.ctx, e.id, e.tender, method, v)
 	require.NoError(t, err)
 	require.NotNil(t, content.DownloadURL, "a file version is a presigned download link (§7.3.5 step 6)")
+	assert.Contains(t, *content.DownloadURL, "/versions/"+v.String()+"?signed", "the link names the version and is signed")
 	assert.Nil(t, content.Content)
 	require.NotNil(t, content.ExpiresAt)
+	assert.False(t, content.ExpiresAt.IsZero(), "the link carries an expiry")
 }
 
 func TestWorkList(t *testing.T) {
@@ -202,7 +207,7 @@ func TestWorkList(t *testing.T) {
 	e.engine.down = false
 	_, err = admin(t).Exec(context.Background(), `UPDATE tender SET restricted = true WHERE id = $1`, e.tender)
 	require.NoError(t, err)
-	e.grants.EXPECT().BatchCheck(gomock.Any(), e.id.TenantID, gomock.Any()).Return([]access.Grant{{Level: access.LevelView}}, nil)
+	e.grants.EXPECT().BatchCheck(gomock.Any(), e.id.TenantID, []port.GrantPair{{TenderID: e.tender, UserID: e.id.UserID}}).Return([]access.Grant{{Level: access.LevelView}}, nil)
 	page, err = e.reads.WorkItems(e.ctx, e.id, 0, uuid.Nil, 50)
 	require.NoError(t, err)
 	assert.Empty(t, page.Items, "a restricted Tender needs a grant at the step's level (§7.3.11 step 3)")
@@ -559,7 +564,7 @@ func TestWorkListFailuresPagingAndSteps(t *testing.T) {
 		_, err := svcauth.NewReads(faultyReadsDeps(fi, e.deps)).WorkItems(e.ctx, e.id, 0, uuid.Nil, 10)
 		return err
 	})
-	require.Error(t, err, "a failed read of the service's own store is an error and not a department list")
+	require.ErrorIs(t, err, fi.err, "a failed read of the service's own store is an error and not a department list")
 
 	// Only the first 200 steps of the engine's list are read.
 	crowd := make([]portlc.Step, 0, 201)
@@ -706,9 +711,23 @@ func authoringCommentsAndGaps(t *testing.T, e *authHTTP, section, version uuid.U
 
 func authoringTwoPersonRule(t *testing.T, e *authHTTP, on bool) {
 	t.Helper()
-	_, err := admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, two_person_rule) VALUES ($1, $2)
-		ON CONFLICT (tenant_id) DO UPDATE SET two_person_rule = EXCLUDED.two_person_rule`, e.id.TenantID, on)
+	ctx := context.Background()
+	if !on {
+		// The rule is off while a waiver is open (§3.8), so the switch-off opens one the tenant has none of.
+		_, err := admin(t).Exec(ctx, `INSERT INTO two_person_rule_waiver (id, tenant_id, switched_off_at, switched_off_by, protected)
+			VALUES ($1, $2, now(), $3, $4) ON CONFLICT (tenant_id) WHERE switched_on_at IS NULL DO NOTHING`,
+			uuid.New(), e.id.TenantID, e.id.UserID, "vault:v1:"+base64.StdEncoding.EncodeToString([]byte(`{"reason":"switched off by the test"}`)))
+		require.NoError(t, err)
+	}
+	_, err := admin(t).Exec(ctx, `INSERT INTO tenant_settings (tenant_id, two_person_rule, two_person_rule_waiver_id)
+		VALUES ($1, $2, (SELECT id FROM two_person_rule_waiver WHERE tenant_id = $1 AND switched_on_at IS NULL AND NOT $2))
+		ON CONFLICT (tenant_id) DO UPDATE SET two_person_rule = EXCLUDED.two_person_rule,
+			two_person_rule_waiver_id = EXCLUDED.two_person_rule_waiver_id`, e.id.TenantID, on)
 	require.NoError(t, err)
+	if on {
+		_, err = admin(t).Exec(ctx, `UPDATE two_person_rule_waiver SET switched_on_at = now() WHERE tenant_id = $1 AND switched_on_at IS NULL`, e.id.TenantID)
+		require.NoError(t, err)
+	}
 }
 
 func TestSectionDetailRouteAnswersTheViewOfOneSection(t *testing.T) {
@@ -901,7 +920,9 @@ func TestSectionDetailRouteRefusesATenderOrSectionTheCallerCannotSee(t *testing.
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			e.api.do(e.id, http.MethodGet, authoringSectionURL(tc.tender, tc.section), nil).refused(t, http.StatusNotFound, tc.code)
+			res := e.api.do(e.id, http.MethodGet, authoringSectionURL(tc.tender, tc.section), nil)
+			require.Equal(t, http.StatusNotFound, res.Status, "body: %s", res.Body)
+			assert.Equal(t, tc.code, res.Code())
 		})
 	}
 }
@@ -1127,7 +1148,9 @@ func TestVersionRoute_UnseenTenderSectionOrVersion_Returns404(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			e.api.do(caller, http.MethodGet, authoringVersionURL(tc.tender, tc.section, tc.version), nil).refused(t, http.StatusNotFound, tc.code)
+			res := e.api.do(caller, http.MethodGet, authoringVersionURL(tc.tender, tc.section, tc.version), nil)
+			require.Equal(t, http.StatusNotFound, res.Status, "body: %s", res.Body)
+			assert.Equal(t, tc.code, res.Code())
 		})
 	}
 }

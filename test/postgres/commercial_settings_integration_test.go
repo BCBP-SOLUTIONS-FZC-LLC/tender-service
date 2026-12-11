@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -67,7 +68,7 @@ func newSettingsEnv(t *testing.T) *settingsEnv {
 		return e.active, nil
 	}).AnyTimes()
 	e.svc = svccomm.NewSettings(svccomm.SettingsDeps{Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Departments: dirs,
-		Profiles: fixedProfile{prof}, Evidence: log})
+		Profiles: fixedProfile{prof}, Evidence: log, Crypto: openCrypto{}})
 	person := func(roles []string, level identity.Level) identity.Identity {
 		id := identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: roles}
 		if level != identity.LevelNone {
@@ -116,7 +117,7 @@ func TestTenantSettingsRead(t *testing.T) {
 	assert.Equal(t, 14, got.HandoverHoldDays)
 	assert.Equal(t, 30, got.DeletedDocumentRetentionDays)
 	assert.Equal(t, 7, got.RecordRetentionYears)
-	assert.Equal(t, 90, got.WonReviewDays)
+	assert.Equal(t, 30, got.WonReviewDays)
 	assert.Equal(t, []int{7, 3, 1}, got.DeadlineWarningDays)
 	assert.Empty(t, got.ApprovalLimits)
 	assert.Empty(t, got.ContractPositions)
@@ -148,7 +149,7 @@ func TestTenantSettingsUpdate(t *testing.T) {
 		return p
 	}
 
-	got, err := e.svc.Update(e.ctx, e.tenantAdmin, 1, patch(`{"two_person_rule":false,"handover_hold_days":30,"deadline_warning_days":[30,14]}`))
+	got, err := e.svc.Update(e.ctx, e.tenantAdmin, 1, patch(`{"two_person_rule":false,"two_person_rule_off_reason":"the second reviewer is on leave","handover_hold_days":30,"deadline_warning_days":[30,14]}`))
 	require.NoError(t, err, "the first write of a tenant creates its row (§7.6.14 step 1)")
 	assert.False(t, got.TwoPersonRule)
 	assert.Equal(t, 30, got.HandoverHoldDays)
@@ -196,6 +197,68 @@ func TestTenantSettingsUpdate(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualValues(t, 3, retained.RecordVersion)
 	assert.Len(t, e.changes(t), 6)
+}
+
+func TestTenantSettingsSingleSeniorApprover(t *testing.T) {
+	e := newSettingsEnv(t)
+	set := func(version int64, on bool) (commercial.Settings, error) {
+		return e.svc.Update(e.ctx, e.tenantAdmin, version, commercial.SettingsPatch{SingleSeniorApprover: &on})
+	}
+	got, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.False(t, got.SingleSeniorApprover, "one person fills one slot until the Tenant Admin says otherwise (§3.8)")
+
+	got, err = set(1, true)
+	require.NoError(t, err)
+	assert.True(t, got.SingleSeniorApprover)
+	stored, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.True(t, stored.SingleSeniorApprover, "the setting is stored")
+	assert.EqualValues(t, 2, stored.RecordVersion)
+
+	same, err := set(2, true)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, same.RecordVersion, "the stored value again changes nothing")
+	back, err := set(2, false)
+	require.NoError(t, err)
+	assert.False(t, back.SingleSeniorApprover)
+
+	entries := e.changes(t)
+	require.Len(t, entries, 2, "one entry for each change")
+	assert.Equal(t, "single_senior_approver", entries[0]["setting"])
+	assert.Equal(t, evidence.HashText("true"), entries[0]["value_sha256"])
+	assert.Equal(t, evidence.HashText("false"), entries[1]["value_sha256"])
+}
+
+func TestTenantSettingsReturnablesHardStop(t *testing.T) {
+	e := newSettingsEnv(t)
+	set := func(version int64, on bool) (commercial.Settings, error) {
+		return e.svc.Update(e.ctx, e.tenantAdmin, version, commercial.SettingsPatch{ReturnablesHardStop: &on})
+	}
+	got, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.False(t, got.ReturnablesHardStop, "an outstanding returnable refuses nothing until the Tenant Admin says otherwise (§3.8)")
+
+	got, err = set(1, true)
+	require.NoError(t, err)
+	assert.True(t, got.ReturnablesHardStop)
+	stored, err := e.svc.Get(e.ctx, e.tenantAdmin)
+	require.NoError(t, err)
+	assert.True(t, stored.ReturnablesHardStop, "the setting is stored")
+	assert.EqualValues(t, 2, stored.RecordVersion)
+
+	same, err := set(2, true)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, same.RecordVersion, "the stored value again changes nothing")
+	back, err := set(2, false)
+	require.NoError(t, err)
+	assert.False(t, back.ReturnablesHardStop)
+
+	entries := e.changes(t)
+	require.Len(t, entries, 2, "one entry for each change")
+	assert.Equal(t, "returnables_hard_stop", entries[0]["setting"])
+	assert.Equal(t, evidence.HashText("true"), entries[0]["value_sha256"])
+	assert.Equal(t, evidence.HashText("false"), entries[1]["value_sha256"])
 }
 
 func TestTenantSettingsBaseCurrency(t *testing.T) {
@@ -548,4 +611,44 @@ func TestContractPositionsReplacement_LeavesAnotherTenantsRowAlone(t *testing.T)
 	assert.EqualValues(t, 2, after.RecordVersion, "tenant B's version moved only for tenant B's own write")
 	assert.Len(t, b.changes(t), 1, "tenant A's write appended nothing to tenant B's chain")
 	assert.Len(t, a.changes(t), 1)
+}
+
+func TestWonReviewDaysDefaultsToThirtyOnANewSettingsRow(t *testing.T) {
+	db := admin(t)
+	tenant := uuid.New()
+	_, err := db.Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id) VALUES ($1)`, tenant)
+	require.NoError(t, err)
+	var days int
+	require.NoError(t, db.QueryRow(context.Background(),
+		`SELECT won_review_days FROM tenant_settings WHERE tenant_id = $1`, tenant).Scan(&days))
+	assert.Equal(t, 30, days)
+}
+
+func TestWonReviewDaysCheckRefusesValuesOutsideOneToThreeThousandSixHundredFifty(t *testing.T) {
+	db := admin(t)
+	for name, tc := range map[string]struct {
+		days int
+		ok   bool
+	}{"zero": {0, false}, "negative": {-1, false}, "one": {1, true},
+		"top of the range": {3650, true}, "above the range": {3651, false}} {
+		_, err := db.Exec(context.Background(),
+			`INSERT INTO tenant_settings (tenant_id, won_review_days) VALUES ($1, $2)`, uuid.New(), tc.days)
+		if tc.ok {
+			require.NoError(t, err, name)
+			continue
+		}
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), "won_review_days", name)
+	}
+}
+
+func TestTenantSettingsUpdateRefusesWonReviewDaysOutsideTheRange(t *testing.T) {
+	e := newSettingsHTTP(t)
+	const path = "/api/v1/tenant-settings"
+	e.api.do(e.tenantAdmin, http.MethodGet, path, nil).ok(t, http.StatusOK)
+	for _, days := range []int{0, 3651} {
+		e.api.do(e.tenantAdmin, http.MethodPatch, path, map[string]any{"record_version": 1, "won_review_days": days}).
+			refused(t, http.StatusUnprocessableEntity, "SETTING_OUT_OF_RANGE")
+	}
+	assert.Empty(t, e.changes(t), "a refusal appends nothing")
 }

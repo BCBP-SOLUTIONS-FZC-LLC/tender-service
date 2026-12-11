@@ -4,7 +4,6 @@ package postgres_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -40,7 +38,7 @@ func TestMigrationsCreateTheVerifiedSchema(t *testing.T) {
 		WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND NOT c.relispartition
 		  AND c.relname NOT LIKE '%migrations' AND c.relname NOT LIKE 'outbox%'
 		  AND c.relname NOT LIKE 'inbox%' AND c.relname <> 'processed_events'`).Scan(&tables))
-	assert.Equal(t, 47, tables, "LLD §1.3: 47 tables")
+	assert.Equal(t, 48, tables, "the 47 tables of LLD §1.3 and the two-person rule waiver table of §3.8")
 
 	version, dirty, err := postgres.SchemaVersion(ctx, suite.adminDSN, migrations.FS)
 	require.NoError(t, err)
@@ -81,7 +79,7 @@ func TestEveryTenantTableForcesRowLevelSecurity(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	sort.Strings(without)
-	assert.Equal(t, 44, scoped)
+	assert.Equal(t, 45, scoped)
 	assert.Subset(t, unscoped, without, "only the move and departure tables go without row-level security")
 }
 
@@ -151,10 +149,8 @@ func TestRowLevelSecurityIsolatesTenants(t *testing.T) {
 	assert.Equal(t, 0, count(context.Background()), "a use with no identity sees no row (§17.1.2 rule 2)")
 
 	err := insertTender(asTenant(b), pool, uuid.New(), a)
-	require.Error(t, err, "a row of another tenant is refused by the policy's check")
-	var pgErr *pgconn.PgError
-	require.True(t, errors.As(err, &pgErr))
-	assert.Equal(t, "42501", pgErr.Code)
+	require.ErrorContains(t, err, `new row violates row-level security policy for table "tender"`, "a row of another tenant is refused by the policy's check")
+	assert.Equal(t, 1, count(asTenant(a)), "the refused insert left no row behind")
 }
 
 func TestMoveTableRefusesAnIllegalMove(t *testing.T) {
@@ -170,11 +166,7 @@ func TestMoveTableRefusesAnIllegalMove(t *testing.T) {
 		})
 	}
 	err := move("active")
-	require.Error(t, err, "Received to Active has no row in the move table (LLD §2.1.1)")
-	var pgErr *pgconn.PgError
-	require.True(t, errors.As(err, &pgErr))
-	assert.Equal(t, "23514", pgErr.Code, "a refused move is a check violation, as for every other machine")
-	assert.Contains(t, pgErr.Message, "illegal Tender move received to active")
+	require.ErrorContains(t, err, "illegal Tender move received to active", "Received to Active has no row in the move table (LLD §2.1.1)")
 
 	require.NoError(t, move("assessing"))
 
@@ -366,10 +358,10 @@ func TestTenderInsertIsAMoveFromNone(t *testing.T) {
 		_, err := tx.Exec(ctx, `INSERT INTO tender (id, tenant_id, title, received_at, state) VALUES ($1, $2, 'Bridge works', now(), 'won')`, uuid.New(), tenant)
 		return err
 	})
-	require.Error(t, err, "a Tender starts in Received: the only move from (none) (§2.1.1)")
-	var pgErr *pgconn.PgError
-	require.True(t, errors.As(err, &pgErr))
-	assert.Equal(t, "23514", pgErr.Code)
+	require.ErrorContains(t, err, "illegal Tender move", "a Tender starts in Received: the only move from (none) (§2.1.1)")
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM tender WHERE tenant_id = $1`, tenant).Scan(&n))
+	assert.Equal(t, 0, n, "the refused insert left no row behind")
 }
 
 // reviewFixture inserts a Tender, a Stage, a Deliverable and an In review Section declaring tiers 1 and 2
@@ -417,13 +409,14 @@ func TestTwoPersonRuleRefusesAnOutcomeByTheAuthor(t *testing.T) {
 	}
 
 	err := outcome(author)
-	require.Error(t, err, "the author of a content version may not act at a later tier (§7.3.24 rule 4)")
-	var pgErr *pgconn.PgError
-	require.True(t, errors.As(err, &pgErr))
-	assert.Equal(t, "23514", pgErr.Code)
-	assert.Equal(t, "review_outcome_two_person_rule", pgErr.ConstraintName)
+	require.ErrorContains(t, err, "ERROR: two-person rule", "the author of a content version may not act at a later tier (§7.3.24 rule 4)")
 
-	_, err = admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, two_person_rule) VALUES ($1, false)`, tenant)
+	waiver := uuid.New()
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO two_person_rule_waiver (id, tenant_id, switched_off_at, switched_off_by, protected)
+		VALUES ($1, $2, now(), $3, 'p')`, waiver, tenant, author)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `INSERT INTO tenant_settings (tenant_id, two_person_rule, two_person_rule_waiver_id)
+		VALUES ($1, false, $2)`, tenant, waiver)
 	require.NoError(t, err)
 	require.NoError(t, outcome(author), "with the rule off one person may act at several tiers (§7.3.24 rule 5)")
 }
@@ -441,9 +434,7 @@ func TestComputedMachinesRefuseIllegalMoves(t *testing.T) {
 	}
 	refused := func(t *testing.T, err error) {
 		t.Helper()
-		var pgErr *pgconn.PgError
-		require.True(t, errors.As(err, &pgErr), "%v", err)
-		assert.Equal(t, "23514", pgErr.Code)
+		require.ErrorContains(t, err, "illegal ")
 	}
 
 	t.Run("comment", func(t *testing.T) {
@@ -506,10 +497,7 @@ func walkMachine(t *testing.T, steps []moveStep) {
 				require.NoError(t, err)
 				return
 			}
-			var pgErr *pgconn.PgError
-			require.True(t, errors.As(err, &pgErr), "the move is refused: %v", err)
-			assert.Equal(t, "23514", pgErr.Code)
-			assert.Contains(t, pgErr.Message, "machine "+s.refusedBy)
+			require.ErrorContains(t, err, "machine "+s.refusedBy, "the move is refused")
 		})
 	}
 }
@@ -529,6 +517,15 @@ func TestDocumentLifecycleMoveTable(t *testing.T) {
 		{name: "deleted to purged", sql: `UPDATE document_version SET purged_at = now(), name = NULL, folder_path = NULL WHERE id = $1`, args: []any{id}},
 		{name: "purged to deleted", sql: `UPDATE document_version SET purged_at = NULL WHERE id = $1`, args: []any{id}, refusedBy: "document_lifecycle"},
 	})
+	assert.Equal(t, "true", schemaScalar(t, `SELECT (purged_at IS NOT NULL)::text FROM document_version WHERE id = $1`, id), "the refused move left the version purged")
+}
+
+// schemaScalar reads one value of one row, as text, through the admin connection.
+func schemaScalar(t *testing.T, query string, args ...any) string {
+	t.Helper()
+	var out string
+	require.NoError(t, admin(t).QueryRow(context.Background(), query, args...).Scan(&out))
+	return out
 }
 
 func TestClassificationSourceMoveTable(t *testing.T) {
@@ -547,6 +544,8 @@ func TestClassificationSourceMoveTable(t *testing.T) {
 		{name: "insert as claim", sql: insert("claim"), args: []any{claimed, tenant, tender, uuid.New()}},
 		{name: "claim to proposal", sql: `UPDATE document_version SET role_source = 'proposal' WHERE id = $1`, args: []any{claimed}},
 	})
+	assert.Equal(t, "person", schemaScalar(t, `SELECT role_source FROM document_version WHERE id = $1`, moved), "the refused move left the person's classification")
+	assert.Equal(t, "proposal", schemaScalar(t, `SELECT role_source FROM document_version WHERE id = $1`, claimed))
 }
 
 func TestTenderRestrictionMoveTable(t *testing.T) {
@@ -584,6 +583,7 @@ func TestComplianceItemMoveTable(t *testing.T) {
 		{name: "active to withdrawn", sql: `UPDATE compliance_item SET withdrawn_at = now(), withdrawn_by_subject_id = $2 WHERE id = $1`, args: []any{id, uuid.New()}},
 		{name: "withdrawn to active", sql: `UPDATE compliance_item SET withdrawn_at = NULL, withdrawn_by_subject_id = NULL WHERE id = $1`, args: []any{id}},
 	})
+	assert.Equal(t, "false", schemaScalar(t, `SELECT (withdrawn_at IS NOT NULL)::text FROM compliance_item WHERE id = $1`, id), "the item ends active")
 }
 
 func TestDecisionApprovalMoveTable(t *testing.T) {
@@ -602,6 +602,7 @@ func TestDecisionApprovalMoveTable(t *testing.T) {
 		{name: "filled to open", sql: `UPDATE decision_approval SET approved_by_subject_id = NULL, approved_at = NULL, auth_time = NULL WHERE id = $1`,
 			args: []any{slot}, refusedBy: "decision_approval"},
 	})
+	assert.Equal(t, approver.String(), schemaScalar(t, `SELECT approved_by_subject_id::text FROM decision_approval WHERE id = $1`, slot), "the refused move left the slot filled")
 }
 
 func TestIdempotencyKeyMoveTable(t *testing.T) {
@@ -636,6 +637,7 @@ func TestPricingHandoffMoveTable(t *testing.T) {
 		{name: "returned to sent", sql: `UPDATE pricing_handoff SET returned_at = NULL, priced_deliverable_id = NULL, direct_cost = NULL, indirect_cost = NULL,
 			risk_cost = NULL, currency = NULL WHERE id = $1`, args: []any{id}, refusedBy: "pricing_handoff"},
 	})
+	assert.Equal(t, "USD", schemaScalar(t, `SELECT currency FROM pricing_handoff WHERE id = $1`, id), "the refused move left the handoff returned")
 }
 
 func TestTenderOutcomeMoveTable(t *testing.T) {
@@ -667,9 +669,7 @@ func TestChainHeadIsAdvancedOnlyByTheTrigger(t *testing.T) {
 					_, err := tx.Exec(ctx, `UPDATE chain_head SET `+set+` WHERE chain_key = $1`, chain)
 					return err
 				})
-				var pgErr *pgconn.PgError
-				require.ErrorAs(t, err, &pgErr, set)
-				assert.Equal(t, "42501", pgErr.Code, set)
+				require.ErrorContains(t, err, "permission denied for table chain_head", set)
 			}
 			var last int64
 			require.NoError(t, pgcommon.RunInTx(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {

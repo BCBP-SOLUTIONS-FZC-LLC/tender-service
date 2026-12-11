@@ -1,6 +1,7 @@
 package commercial
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -176,7 +177,50 @@ func TestSettingsPatchChanges(t *testing.T) {
 		assert.Len(t, h, 64, name)
 	}
 	_, err := cur.ValueHash("no_such_setting")
-	assert.Error(t, err)
+	assert.EqualError(t, err, `unknown setting "no_such_setting"`)
+}
+
+func TestSettingsPatchChanges_SingleSeniorApprover_IsChangedOnlyByAnotherValueAndHashesItsValue(t *testing.T) {
+	off, on := Settings{}, Settings{SingleSeniorApprover: true}
+
+	assert.Equal(t, []string{SettingSingleSeniorApprover}, SettingsPatch{SingleSeniorApprover: new(true)}.Changed(off), "off to on")
+	assert.Equal(t, []string{SettingSingleSeniorApprover}, SettingsPatch{SingleSeniorApprover: new(false)}.Changed(on), "on to off")
+	assert.Empty(t, SettingsPatch{SingleSeniorApprover: new(false)}.Changed(off), "the stored value again is no change")
+	assert.Empty(t, SettingsPatch{SingleSeniorApprover: new(true)}.Changed(on))
+	assert.Empty(t, SettingsPatch{}.Changed(on), "a patch that names nothing changes nothing")
+
+	h, err := on.ValueHash(SettingSingleSeniorApprover)
+	require.NoError(t, err)
+	assert.Equal(t, evidence.HashText("true"), h)
+	h, err = off.ValueHash(SettingSingleSeniorApprover)
+	require.NoError(t, err)
+	assert.Equal(t, evidence.HashText("false"), h)
+
+	var p SettingsPatch
+	require.NoError(t, json.Unmarshal([]byte(`{"single_senior_approver":true}`), &p))
+	require.NotNil(t, p.SingleSeniorApprover, "the request body names the setting single_senior_approver")
+	assert.True(t, *p.SingleSeniorApprover)
+}
+
+func TestSettingsPatchChanges_ReturnablesHardStop_IsChangedOnlyByAnotherValueAndHashesItsValue(t *testing.T) {
+	off, on := Settings{}, Settings{ReturnablesHardStop: true}
+
+	assert.Equal(t, []string{SettingReturnablesHardStop}, SettingsPatch{ReturnablesHardStop: new(true)}.Changed(off), "off to on")
+	assert.Equal(t, []string{SettingReturnablesHardStop}, SettingsPatch{ReturnablesHardStop: new(false)}.Changed(on), "on to off")
+	assert.Empty(t, SettingsPatch{ReturnablesHardStop: new(false)}.Changed(off), "the stored value again is no change")
+	assert.Empty(t, SettingsPatch{ReturnablesHardStop: new(true)}.Changed(on))
+
+	h, err := on.ValueHash(SettingReturnablesHardStop)
+	require.NoError(t, err)
+	assert.Equal(t, evidence.HashText("true"), h)
+	h, err = off.ValueHash(SettingReturnablesHardStop)
+	require.NoError(t, err)
+	assert.Equal(t, evidence.HashText("false"), h)
+
+	var p SettingsPatch
+	require.NoError(t, json.Unmarshal([]byte(`{"returnables_hard_stop":true}`), &p))
+	require.NotNil(t, p.ReturnablesHardStop, "the request body names the setting returnables_hard_stop")
+	assert.True(t, *p.ReturnablesHardStop)
 }
 
 func TestEmptyListsAnswerAsLists(t *testing.T) {
@@ -205,6 +249,68 @@ func TestValueHashIsTheHashOfTheCanonicalValue(t *testing.T) {
 	empty, _ := Settings{}.ValueHash(SettingApprovalLimits)
 	assert.Equal(t, evidence.HashText("[]"), empty, "no limits hash as an empty list, not null")
 }
+
+func waiverReason(s string) *string { return &s }
+
+func waiverBool(b bool) *bool { return &b }
+
+func TestSettingsPatchCheckReason(t *testing.T) {
+	cases := []struct {
+		name   string
+		ruleOn bool
+		patch  SettingsPatch
+		want   []string
+	}{
+		{name: "a switch-off without a reason", ruleOn: true, patch: SettingsPatch{TwoPersonRule: waiverBool(false)},
+			want: []string{FieldTwoPersonRuleOffReason}},
+		{name: "a switch-off with an empty reason", ruleOn: true,
+			patch: SettingsPatch{TwoPersonRule: waiverBool(false), TwoPersonRuleOffReason: waiverReason("")},
+			want:  []string{FieldTwoPersonRuleOffReason}},
+		{name: "a switch-off with a reason of 2001 characters", ruleOn: true,
+			patch: SettingsPatch{TwoPersonRule: waiverBool(false), TwoPersonRuleOffReason: waiverReason(strings.Repeat("a", 2001))},
+			want:  []string{FieldTwoPersonRuleOffReason}},
+		{name: "a switch-off with a reason of one character", ruleOn: true,
+			patch: SettingsPatch{TwoPersonRule: waiverBool(false), TwoPersonRuleOffReason: waiverReason("x")}},
+		{name: "a switch-off with a reason of 2000 characters", ruleOn: true,
+			patch: SettingsPatch{TwoPersonRule: waiverBool(false), TwoPersonRuleOffReason: waiverReason(strings.Repeat("a", 2000))}},
+		{name: "a reason of 2000 characters that take more than 2000 bytes counts characters", ruleOn: true,
+			patch: SettingsPatch{TwoPersonRule: waiverBool(false), TwoPersonRuleOffReason: waiverReason(strings.Repeat("é", 2000))}},
+		{name: "a patch that finds the rule already off and carries a reason is no switch-off", ruleOn: false,
+			patch: SettingsPatch{TwoPersonRule: waiverBool(false), TwoPersonRuleOffReason: waiverReason("again")},
+			want:  []string{FieldTwoPersonRuleOffReason}},
+		{name: "a patch that finds the rule already off and carries no reason", ruleOn: false,
+			patch: SettingsPatch{TwoPersonRule: waiverBool(false)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.True(t, tc.patch.SetsRuleOff())
+			assert.Equal(t, tc.want, fields(tc.patch.CheckReason(Settings{TwoPersonRule: tc.ruleOn})))
+		})
+	}
+}
+
+func TestSettingsPatchCheckRefusesAReasonOutsideASwitchOff(t *testing.T) {
+	cases := []struct {
+		name  string
+		patch SettingsPatch
+		want  []string
+	}{
+		{name: "a reason with the rule set on", patch: SettingsPatch{TwoPersonRule: waiverBool(true), TwoPersonRuleOffReason: waiverReason("why")},
+			want: []string{FieldTwoPersonRuleOffReason}},
+		{name: "a reason with no rule setting", patch: SettingsPatch{TwoPersonRuleOffReason: waiverReason("why")},
+			want: []string{FieldTwoPersonRuleOffReason}},
+		{name: "a reason beside another failing setting names both", patch: SettingsPatch{HandoverHoldDays: waiverInt(0), TwoPersonRuleOffReason: waiverReason("why")},
+			want: []string{SettingHandoverHoldDays, FieldTwoPersonRuleOffReason}},
+		{name: "no reason", patch: SettingsPatch{TwoPersonRule: waiverBool(true)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, fields(tc.patch.Check()))
+		})
+	}
+}
+
+func waiverInt(n int) *int { return &n }
 
 func TestSettingChangedFactsFitTheirShape(t *testing.T) {
 	d := evidence.Draft{ID: uuid.New(), TenantID: uuid.New(), ChainKey: uuid.New(), OccurredAt: time.Now(), EntryType: EntrySettingChanged,

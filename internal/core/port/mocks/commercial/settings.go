@@ -12,6 +12,7 @@ package commercialmocks
 import (
 	context "context"
 	reflect "reflect"
+	time "time"
 
 	commercial "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	uuid "github.com/google/uuid"
@@ -42,6 +43,20 @@ func (m *MockSettingsStore) EXPECT() *MockSettingsStoreMockRecorder {
 	return m.recorder
 }
 
+// CloseWaiver mocks base method.
+func (m *MockSettingsStore) CloseWaiver(ctx context.Context, tenantID, waiverID uuid.UUID, at time.Time) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CloseWaiver", ctx, tenantID, waiverID, at)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CloseWaiver indicates an expected call of CloseWaiver.
+func (mr *MockSettingsStoreMockRecorder) CloseWaiver(ctx, tenantID, waiverID, at any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CloseWaiver", reflect.TypeOf((*MockSettingsStore)(nil).CloseWaiver), ctx, tenantID, waiverID, at)
+}
+
 // Ensure mocks base method.
 func (m *MockSettingsStore) Ensure(ctx context.Context, tenantID uuid.UUID) error {
 	m.ctrl.T.Helper()
@@ -54,6 +69,20 @@ func (m *MockSettingsStore) Ensure(ctx context.Context, tenantID uuid.UUID) erro
 func (mr *MockSettingsStoreMockRecorder) Ensure(ctx, tenantID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Ensure", reflect.TypeOf((*MockSettingsStore)(nil).Ensure), ctx, tenantID)
+}
+
+// OpenWaiver mocks base method.
+func (m *MockSettingsStore) OpenWaiver(ctx context.Context, w commercial.Waiver) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "OpenWaiver", ctx, w)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// OpenWaiver indicates an expected call of OpenWaiver.
+func (mr *MockSettingsStoreMockRecorder) OpenWaiver(ctx, w any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OpenWaiver", reflect.TypeOf((*MockSettingsStore)(nil).OpenWaiver), ctx, w)
 }
 
 // ReplaceLimits mocks base method.
@@ -129,4 +158,19 @@ func (m *MockSettingsStore) UpdateScalars(ctx context.Context, tenantID uuid.UUI
 func (mr *MockSettingsStoreMockRecorder) UpdateScalars(ctx, tenantID, recordVersion, p any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateScalars", reflect.TypeOf((*MockSettingsStore)(nil).UpdateScalars), ctx, tenantID, recordVersion, p)
+}
+
+// Waiver mocks base method.
+func (m *MockSettingsStore) Waiver(ctx context.Context, tenantID, waiverID uuid.UUID) (commercial.Waiver, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Waiver", ctx, tenantID, waiverID)
+	ret0, _ := ret[0].(commercial.Waiver)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Waiver indicates an expected call of Waiver.
+func (mr *MockSettingsStoreMockRecorder) Waiver(ctx, tenantID, waiverID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Waiver", reflect.TypeOf((*MockSettingsStore)(nil).Waiver), ctx, tenantID, waiverID)
 }

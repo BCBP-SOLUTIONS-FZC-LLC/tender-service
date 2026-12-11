@@ -2,6 +2,7 @@ package sealing
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -26,7 +27,7 @@ func (s *Store) InsertSubmission(ctx context.Context, r sealing.Submission) erro
 			SentAt: r.SentAt, IssuedBySubjectID: r.IssuedBy, Envelope: pg.Text(r.Envelope), SubmissionGroupID: pg.UUID(r.GroupID),
 			RevisesSubmissionID: pg.UUID(r.RevisesID), CorrectsSubmissionID: pg.UUID(r.CorrectsID), PackageID: pg.UUID(r.PackageID),
 			AboutDocumentVersionID: pg.UUID(r.AboutDocumentVersionID), ProofDocumentVersionID: pg.UUID(r.ProofDocumentVersionID),
-			IncludedArtifactIds: pg.UUIDs(r.IncludedArtifactIDs), SubmissionPackageID: pg.UUID(r.SubmissionPackageID),
+			ProofKind: pg.Text(r.ProofKind), IncludedArtifactIds: pg.UUIDs(r.IncludedArtifactIDs), SubmissionPackageID: pg.UUID(r.SubmissionPackageID),
 			SubmissionPackageHash: pg.Text(r.SubmissionPackageHash), SealedObjectKey: r.SealedObjectKey, SealedHash: r.SealedHash,
 			SealKeyVersion: int32(r.SealKeyVersion), SealedAt: r.SealedAt, Source: r.Source, //nolint:gosec // a key version
 		})
@@ -115,13 +116,26 @@ func (s *Store) DocumentVersions(ctx context.Context, tenantID, tenderID uuid.UU
 	return out, err
 }
 
+func (s *Store) ReturnablesHardStop(ctx context.Context, tenantID uuid.UUID) (bool, error) {
+	var on bool
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		on, e = q.GetReturnablesHardStop(ctx, tenantID)
+		return e
+	})
+	if errors.Is(err, sealing.ErrNotFound) {
+		return false, nil
+	}
+	return on, err
+}
+
 func submission(r sqlcgen.ListSubmissionsWithSealRow) sealing.Submission {
 	return sealing.Submission{
 		ID: r.ID, TenantID: r.TenantID, TenderID: r.TenderID, Kind: sealing.SubmissionKind(r.Kind), Channel: string(r.Channel), SentAt: r.SentAt,
 		IssuedBy: r.IssuedBySubjectID, Envelope: pg.FromText(r.Envelope), GroupID: pg.FromUUID(r.SubmissionGroupID),
 		RevisesID: pg.FromUUID(r.RevisesSubmissionID), CorrectsID: pg.FromUUID(r.CorrectsSubmissionID), PackageID: pg.FromUUID(r.PackageID),
 		AboutDocumentVersionID: pg.FromUUID(r.AboutDocumentVersionID), ProofDocumentVersionID: pg.FromUUID(r.ProofDocumentVersionID),
-		IncludedArtifactIDs: r.IncludedArtifactIds, SubmissionPackageID: pg.FromUUID(r.SubmissionPackageID),
+		ProofKind: pg.FromText(r.ProofKind), IncludedArtifactIDs: r.IncludedArtifactIds, SubmissionPackageID: pg.FromUUID(r.SubmissionPackageID),
 		SubmissionPackageHash: pg.FromText(r.SubmissionPackageHash), SealedObjectKey: r.SealedObjectKey, SealedHash: r.SealedHash,
 		SealKeyVersion: int(r.SealKeyVersion), SealedAt: r.SealedAt, Source: r.Source, Corrected: r.Corrected, CreatedAt: r.CreatedAt,
 	}

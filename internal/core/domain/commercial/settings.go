@@ -38,7 +38,12 @@ const (
 	SettingApprovalLimits               = "approval_limits"
 	SettingContractPositions            = "contract_positions"
 	SettingBaseCurrency                 = "base_currency"
+	SettingSingleSeniorApprover         = "single_senior_approver"
+	SettingReturnablesHardStop          = "returnables_hard_stop"
 )
+
+// FieldTwoPersonRuleOffReason names the reason of a switch-off in a failing patch and in the settings answer.
+const FieldTwoPersonRuleOffReason = "two_person_rule_off_reason"
 
 // EntrySettingChanged is the tenant-chain entry of a changed setting.
 const EntrySettingChanged = "TenantSettingChanged"
@@ -70,8 +75,12 @@ type ContractPosition struct {
 
 // Settings is the tenant's settings row (§3.8).
 type Settings struct {
-	TenantID                     uuid.UUID
-	TwoPersonRule                bool
+	TenantID      uuid.UUID
+	TwoPersonRule bool
+	// TwoPersonRuleWaiverID is the open waiver, set exactly while the rule is off (§3.8).
+	TwoPersonRuleWaiverID *uuid.UUID
+	// TwoPersonRuleOffReason is the open waiver's reason, read for a Tenant Admin only and absent after an erasure.
+	TwoPersonRuleOffReason       *string
 	ApprovalLimits               []ApprovalLimit
 	ContractPositions            []ContractPosition
 	HandoverHoldDays             int
@@ -80,9 +89,13 @@ type Settings struct {
 	WonReviewDays                int
 	DeadlineWarningDays          []int
 	// BaseCurrency is the ISO 4217 currency of the limits' minimum values; nil until the Tenant Admin sets it.
-	BaseCurrency  *string
-	RecordVersion int64
-	UpdatedAt     time.Time
+	BaseCurrency *string
+	// SingleSeniorApprover lets one person fill several approval slots of a decision (§7.4.6 step 7).
+	SingleSeniorApprover bool
+	// ReturnablesHardStop refuses a main or revised offer while a required returnable is outstanding (§2.13.5).
+	ReturnablesHardStop bool
+	RecordVersion       int64
+	UpdatedAt           time.Time
 }
 
 // SettingsPatch is the scalar part of an update: each field present replaces the stored one (§5.2.6.7.2).
@@ -94,6 +107,37 @@ type SettingsPatch struct {
 	WonReviewDays                *int    `json:"won_review_days"`
 	DeadlineWarningDays          *[]int  `json:"deadline_warning_days"`
 	BaseCurrency                 *string `json:"base_currency"`
+	TwoPersonRuleOffReason       *string `json:"two_person_rule_off_reason"`
+	SingleSeniorApprover         *bool   `json:"single_senior_approver"`
+	ReturnablesHardStop          *bool   `json:"returnables_hard_stop"`
+	// WaiverID and ClearWaiver carry the waiver step of the update to the store; a request body never sets them.
+	WaiverID    *uuid.UUID `json:"-"`
+	ClearWaiver bool       `json:"-"`
+}
+
+// SetsRuleOff reports whether the patch sets the two-person rule to false. Whether that switches the rule off depends on
+// the stored value, which only the locked row gives.
+func (p SettingsPatch) SetsRuleOff() bool { return p.TwoPersonRule != nil && !*p.TwoPersonRule }
+
+// CheckReason names the reason when it breaks §7.6.14 step 5 for a patch that sets the rule to false: a switch-off needs
+// a reason of 1 to 2000 characters, and a patch that finds the rule already off is no switch-off, so a reason in it is
+// refused.
+func (p SettingsPatch) CheckReason(cur Settings) []errcode.FieldError {
+	r := p.TwoPersonRuleOffReason
+	switch {
+	case cur.TwoPersonRule && r == nil:
+		return []errcode.FieldError{{Field: FieldTwoPersonRuleOffReason, Message: "is required when the patch switches the rule off"}}
+	case cur.TwoPersonRule && !validReason(*r):
+		return []errcode.FieldError{{Field: FieldTwoPersonRuleOffReason, Message: "is not 1 to 2000 characters"}}
+	case !cur.TwoPersonRule && r != nil:
+		return []errcode.FieldError{{Field: FieldTwoPersonRuleOffReason, Message: "is accepted only in the patch that switches the rule off"}}
+	}
+	return nil
+}
+
+func validReason(s string) bool {
+	n := utf8.RuneCountInString(s)
+	return n >= 1 && n <= MaxReasonChars
 }
 
 // outside refuses a value that is not a whole number from 1 to hi.
@@ -131,6 +175,9 @@ func (p SettingsPatch) Check() []errcode.FieldError {
 	if p.BaseCurrency != nil && !currencyCode.MatchString(*p.BaseCurrency) {
 		bad = append(bad, errcode.FieldError{Field: SettingBaseCurrency, Message: "is not three upper-case letters"})
 	}
+	if p.TwoPersonRuleOffReason != nil && !p.SetsRuleOff() {
+		bad = append(bad, errcode.FieldError{Field: FieldTwoPersonRuleOffReason, Message: "is accepted only in the patch that switches the rule off"})
+	}
 	return bad
 }
 
@@ -160,6 +207,12 @@ func (p SettingsPatch) Changed(cur Settings) []string {
 	if p.BaseCurrency != nil && (cur.BaseCurrency == nil || *p.BaseCurrency != *cur.BaseCurrency) {
 		out = append(out, SettingBaseCurrency)
 	}
+	if p.SingleSeniorApprover != nil && *p.SingleSeniorApprover != cur.SingleSeniorApprover {
+		out = append(out, SettingSingleSeniorApprover)
+	}
+	if p.ReturnablesHardStop != nil && *p.ReturnablesHardStop != cur.ReturnablesHardStop {
+		out = append(out, SettingReturnablesHardStop)
+	}
 	return out
 }
 
@@ -185,6 +238,10 @@ func (s Settings) ValueHash(setting string) (string, error) {
 		v = OrEmpty(s.ContractPositions)
 	case SettingBaseCurrency:
 		v = s.BaseCurrency
+	case SettingSingleSeniorApprover:
+		v = s.SingleSeniorApprover
+	case SettingReturnablesHardStop:
+		v = s.ReturnablesHardStop
 	default:
 		return "", fmt.Errorf("unknown setting %q", setting)
 	}

@@ -86,6 +86,21 @@ func (mr *MockSubmissionStoreMockRecorder) InsertSubmission(ctx, s any) *gomock.
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertSubmission", reflect.TypeOf((*MockSubmissionStore)(nil).InsertSubmission), ctx, s)
 }
 
+// ReturnablesHardStop mocks base method.
+func (m *MockSubmissionStore) ReturnablesHardStop(ctx context.Context, tenantID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ReturnablesHardStop", ctx, tenantID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ReturnablesHardStop indicates an expected call of ReturnablesHardStop.
+func (mr *MockSubmissionStoreMockRecorder) ReturnablesHardStop(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReturnablesHardStop", reflect.TypeOf((*MockSubmissionStore)(nil).ReturnablesHardStop), ctx, tenantID)
+}
+
 // SealedArtifacts mocks base method.
 func (m *MockSubmissionStore) SealedArtifacts(ctx context.Context, tenantID, tenderID uuid.UUID, ids []uuid.UUID) ([]sealing.SealedArtifactRef, error) {
 	m.ctrl.T.Helper()

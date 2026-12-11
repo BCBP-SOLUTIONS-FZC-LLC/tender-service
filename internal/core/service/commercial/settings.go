@@ -3,6 +3,7 @@ package commercial
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,6 +24,8 @@ type SettingsDeps struct {
 	Departments port.DepartmentDirectory
 	Profiles    port.ProfileSource
 	Evidence    port.EvidenceLog
+	// Crypto seals and opens the reason of a waiver (§3.10).
+	Crypto port.Encrypter
 }
 
 // Settings reads and changes the tenant's settings row, its approval limits and its contract positions (§7.6.14).
@@ -39,6 +42,14 @@ func NewSettings(d SettingsDeps) *Settings {
 // Get reads the row for a Tenant Admin, a Tender Admin or a Contracts member (§5.2.6.7.1). The approval limits are
 // left empty for a caller who is neither a Tenant Admin nor a Tender Admin, as the approval-limits route refuses them.
 func (s *Settings) Get(ctx context.Context, id identity.Identity) (commercial.Settings, error) {
+	row, err := s.read(ctx, id)
+	if err != nil {
+		return commercial.Settings{}, err
+	}
+	return s.withReason(ctx, id, row)
+}
+
+func (s *Settings) read(ctx context.Context, id identity.Identity) (commercial.Settings, error) {
 	if err := s.requireReader(ctx, id); err != nil {
 		return commercial.Settings{}, err
 	}
@@ -52,6 +63,24 @@ func (s *Settings) Get(ctx context.Context, id identity.Identity) (commercial.Se
 	return row, nil
 }
 
+// withReason shows the open waiver's reason to a Tenant Admin only (§7.6.14 step 5). A waiver whose reason an erasure
+// replaced with a tombstone shows none.
+func (s *Settings) withReason(ctx context.Context, id identity.Identity, row commercial.Settings) (commercial.Settings, error) {
+	if !id.IsTenantAdmin() || row.TwoPersonRuleWaiverID == nil {
+		return row, nil
+	}
+	w, err := s.d.Store.Waiver(ctx, id.TenantID, *row.TwoPersonRuleWaiverID)
+	if err != nil {
+		return row, err
+	}
+	plain, err := s.d.Crypto.Decrypt(ctx, id.TenantID, []port.Protected{{Table: commercial.TableWaiver, RowID: w.ID, Ciphertext: w.Protected}})
+	if err != nil {
+		return row, err
+	}
+	row.TwoPersonRuleOffReason, err = commercial.OpenReason(plain[0])
+	return row, err
+}
+
 // Limits reads the row for a Tenant Admin or a Tender Admin (§5.2.6.7.3).
 func (s *Settings) Limits(ctx context.Context, id identity.Identity) (commercial.Settings, error) {
 	if !id.IsTenantAdmin() && !id.HasRole(identity.RoleTenderAdmin) {
@@ -62,7 +91,7 @@ func (s *Settings) Limits(ctx context.Context, id identity.Identity) (commercial
 
 // Positions reads the row for a Tender Admin, a Tenant Admin or a Contracts member (§5.2.6.7.5).
 func (s *Settings) Positions(ctx context.Context, id identity.Identity) (commercial.Settings, error) {
-	return s.Get(ctx, id)
+	return s.read(ctx, id)
 }
 
 // Update changes the scalar settings; only a Tenant Admin does (§7.6.14 step 2).
@@ -70,17 +99,55 @@ func (s *Settings) Update(ctx context.Context, id identity.Identity, version int
 	if !id.IsTenantAdmin() {
 		return commercial.Settings{}, errcode.New(errcode.RoleInsufficient, "")
 	}
-	if bad := p.Check(); len(bad) > 0 {
+	var refuse func(commercial.Settings) []errcode.FieldError
+	if p.SetsRuleOff() {
+		refuse = func(cur commercial.Settings) []errcode.FieldError { return append(p.Check(), p.CheckReason(cur)...) }
+	} else if bad := p.Check(); len(bad) > 0 {
 		return commercial.Settings{}, errcode.New(errcode.SettingOutOfRange, "").WithFields(bad...)
 	}
-	return s.change(ctx, id, version, func(ctx context.Context, cur commercial.Settings) (commercial.Settings, []string, error) {
+	return s.change(ctx, id, version, refuse, func(ctx context.Context, cur commercial.Settings) (commercial.Settings, []string, error) {
 		changed := p.Changed(cur)
 		if len(changed) == 0 {
-			return cur, nil, nil
+			shown, err := s.withReason(ctx, id, cur)
+			return shown, nil, err
 		}
-		updated, err := s.d.Store.UpdateScalars(ctx, id.TenantID, version, p)
+		step, err := s.waiverStep(ctx, id, cur, p, changed)
+		if err != nil {
+			return cur, nil, err
+		}
+		updated, err := s.d.Store.UpdateScalars(ctx, id.TenantID, version, step)
+		if err != nil {
+			return updated, changed, err
+		}
+		if step.WaiverID != nil {
+			updated.TwoPersonRuleOffReason = p.TwoPersonRuleOffReason
+			return updated, changed, nil
+		}
+		updated, err = s.withReason(ctx, id, updated)
 		return updated, changed, err
 	})
+}
+
+// waiverStep opens a waiver when the patch switches the rule off and closes the open one when it switches the rule on,
+// in the update's transaction (§7.6.14 step 5).
+func (s *Settings) waiverStep(ctx context.Context, id identity.Identity, cur commercial.Settings, p commercial.SettingsPatch, changed []string) (commercial.SettingsPatch, error) {
+	if !slices.Contains(changed, commercial.SettingTwoPersonRule) {
+		return p, nil
+	}
+	if cur.TwoPersonRule {
+		w := commercial.Waiver{ID: s.newID(), TenantID: id.TenantID, SwitchedOffAt: s.now(), SwitchedOffBy: id.UserID}
+		plain, err := commercial.SealReason(*p.TwoPersonRuleOffReason)
+		if err != nil {
+			return p, err
+		}
+		if w.Protected, err = s.d.Crypto.Encrypt(ctx, id.TenantID, commercial.TableWaiver, w.ID, plain); err != nil {
+			return p, err
+		}
+		p.WaiverID = &w.ID
+		return p, s.d.Store.OpenWaiver(ctx, w)
+	}
+	p.ClearWaiver = true
+	return p, s.d.Store.CloseWaiver(ctx, id.TenantID, *cur.TwoPersonRuleWaiverID, s.now())
 }
 
 // PutLimits replaces the approval limits. Each department a limit names is an active department of the tenant (§7.6.14 step 8).
@@ -191,7 +258,7 @@ func (s *Settings) positionsWithoutRisk(ctx context.Context, tenantID uuid.UUID,
 func (s *Settings) replace(ctx context.Context, id identity.Identity, version int64, setting string, with func(commercial.Settings) commercial.Settings,
 	write func(context.Context) (commercial.Settings, error),
 ) (commercial.Settings, error) {
-	return s.change(ctx, id, version, func(ctx context.Context, cur commercial.Settings) (commercial.Settings, []string, error) {
+	return s.change(ctx, id, version, nil, func(ctx context.Context, cur commercial.Settings) (commercial.Settings, []string, error) {
 		was, err := cur.ValueHash(setting)
 		if err != nil {
 			return cur, nil, err
@@ -209,8 +276,9 @@ func (s *Settings) replace(ctx context.Context, id identity.Identity, version in
 }
 
 // change runs one write of the tenant's row in a transaction: it creates the row when the tenant has none, locks it,
-// refuses a stale record version and appends one TenantSettingChanged for each setting the write changed.
-func (s *Settings) change(ctx context.Context, id identity.Identity, version int64,
+// refuses a value that breaks its range given the locked row, then a stale record version, and appends one
+// TenantSettingChanged for each setting the write changed (§7.6.14 step 3).
+func (s *Settings) change(ctx context.Context, id identity.Identity, version int64, refuse func(commercial.Settings) []errcode.FieldError,
 	mutate func(ctx context.Context, cur commercial.Settings) (commercial.Settings, []string, error),
 ) (commercial.Settings, error) {
 	var out commercial.Settings
@@ -221,6 +289,11 @@ func (s *Settings) change(ctx context.Context, id identity.Identity, version int
 		cur, err := s.d.Store.SettingsForUpdate(ctx, id.TenantID)
 		if err != nil {
 			return err
+		}
+		if refuse != nil {
+			if bad := refuse(cur); len(bad) > 0 {
+				return errcode.New(errcode.SettingOutOfRange, "").WithFields(bad...)
+			}
 		}
 		if cur.RecordVersion != version {
 			return errcode.New(errcode.OptimisticLockConflict, "").With("current_record_version", cur.RecordVersion)

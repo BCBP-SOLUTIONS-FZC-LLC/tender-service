@@ -38,21 +38,23 @@ const (
 )
 
 type SubmissionDeps struct {
-	Tx         port.Transactor
-	Store      portseal.SubmissionStore
-	Tenders    portlc.TenderAccess
-	Moves      portlc.SubmissionMoves
-	Roles      portauth.RoledDeliverables
-	Authoring  portauth.SubmissionHooks
-	Keys       portdoc.KeyReader
-	Cited      portdoc.CitedMarker
-	Addenda    portdoc.AddendumAcknowledger
-	Sealer     *Sealer
-	KeyService port.KeyService
-	Sealed     port.SealedObjects
-	Evidence   port.EvidenceLog
-	Outbox     port.Outbox
-	Writes     *write.Runner
+	Tx        port.Transactor
+	Store     portseal.SubmissionStore
+	Tenders   portlc.TenderAccess
+	Moves     portlc.SubmissionMoves
+	Roles     portauth.RoledDeliverables
+	Authoring portauth.SubmissionHooks
+	Keys      portdoc.KeyReader
+	// Returnables reads the returnables the hard stop of a main or revised offer looks at (§7.4.15 step 5).
+	Returnables portdoc.ReturnableReader
+	Cited       portdoc.CitedMarker
+	Addenda     portdoc.AddendumAcknowledger
+	Sealer      *Sealer
+	KeyService  port.KeyService
+	Sealed      port.SealedObjects
+	Evidence    port.EvidenceLog
+	Outbox      port.Outbox
+	Writes      *write.Runner
 	// LockYears is the compliance retention of a sealed record after its sent time (ARTIFACT_LOCK_YEARS).
 	LockYears int
 	Lease     time.Duration
@@ -213,11 +215,18 @@ func (s *Submissions) prepare(ctx context.Context, id identity.Identity, key *wr
 	if err := sealing.CheckSentAt(body.SentAt, s.now(), t.ReceivedAt); err != nil {
 		return p, err
 	}
-	if body.Kind == sealing.SubmissionMainOffer && body.ProofDocumentVersion == nil {
-		return p, errcode.New(errcode.ProofOfDeliveryRequired, "")
+	if corrects == nil {
+		if err := body.CheckProof(); err != nil {
+			return p, err
+		}
 	}
 	if err := s.checkDocuments(ctx, t, &p); err != nil {
 		return p, err
+	}
+	if corrects == nil {
+		if err := s.CheckReturnables(ctx, id, t, body.Kind); err != nil {
+			return p, err
+		}
 	}
 	if err := s.checkArtifacts(ctx, t, &p); err != nil {
 		return p, err
@@ -236,6 +245,11 @@ func (s *Submissions) prepare(ctx context.Context, id identity.Identity, key *wr
 	}
 	if err := s.checkItems(ctx, t, &p); err != nil {
 		return p, err
+	}
+	if corrects != nil {
+		if err := body.CheckProof(); err != nil {
+			return p, err
+		}
 	}
 	if body.Kind == sealing.SubmissionClarification && corrects == nil {
 		p.holders = s.d.Tenders.Holders(ctx, t, id.UserID)
@@ -281,6 +295,31 @@ func (s *Submissions) checkDocuments(ctx context.Context, t lifecycle.Tender, p 
 		return errcode.New(errcode.SubmissionReferenceInvalid, "the proof of delivery is not a document with that role")
 	}
 	return nil
+}
+
+// CheckReturnables applies the tenant's returnables hard stop to a main or revised offer (§7.4.15 step 5).
+func (s *Submissions) CheckReturnables(ctx context.Context, id identity.Identity, t lifecycle.Tender, kind sealing.SubmissionKind) error {
+	if !kind.IsOffer() {
+		return nil
+	}
+	hardStop, err := s.d.Store.ReturnablesHardStop(ctx, t.TenantID)
+	if err != nil || !hardStop {
+		return err
+	}
+	_, fields, err := s.d.Returnables.Returnables(ctx, id, t.ID)
+	if e, ok := errcode.As(err); ok && e.Code == errcode.KeyInformationNotFound {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	outstanding := 0
+	for i := range fields {
+		if fields[i].Returnable() && fields[i].ReturnableStatus() == documents.ReturnableOutstanding {
+			outstanding++
+		}
+	}
+	return sealing.CheckReturnables(kind, hardStop, outstanding)
 }
 
 // checkArtifacts checks that every included artifact is a sealed artifact of a Deliverable of the Tender, and that a main
@@ -435,7 +474,9 @@ func (s *Submissions) sealedRecord(ctx context.Context, id identity.Identity, t 
 		rec["envelope"], rec["submission_group_id"] = *b.Envelope, *b.GroupID
 	}
 	if b.ProofDocumentVersion != nil {
-		rec["proof_of_delivery"] = doc(*b.ProofDocumentVersion)
+		proof := doc(*b.ProofDocumentVersion)
+		proof["kind"] = b.ProofKind
+		rec["proof_of_delivery"] = proof
 	}
 	if b.AboutDocumentVersion != nil {
 		rec["about_document"] = doc(*b.AboutDocumentVersion)
@@ -590,7 +631,7 @@ func (s *Submissions) effect(ctx context.Context, id identity.Identity, p prepar
 	rec := sealing.Submission{
 		ID: p.id, TenantID: cur.TenantID, TenderID: cur.ID, Kind: b.Kind, Channel: b.Channel, SentAt: b.SentAt, IssuedBy: id.UserID,
 		Envelope: b.Envelope, GroupID: b.GroupID, RevisesID: b.RevisesID, PackageID: b.PackageID, AboutDocumentVersionID: b.AboutDocumentVersion,
-		ProofDocumentVersionID: b.ProofDocumentVersion, IncludedArtifactIDs: nonNil(b.ArtifactIDs), SealedObjectKey: p.objectKey,
+		ProofDocumentVersionID: b.ProofDocumentVersion, ProofKind: b.ProofKind, IncludedArtifactIDs: nonNil(b.ArtifactIDs), SealedObjectKey: p.objectKey,
 		SealedHash: out.hash, SealKeyVersion: out.keyVersion, SealedAt: out.sealedAt, Source: sealing.SourceManual,
 	}
 	if p.corrects != nil {

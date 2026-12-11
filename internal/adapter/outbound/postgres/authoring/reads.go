@@ -247,6 +247,18 @@ func (s *Store) Outcomes(ctx context.Context, tenantID, sectionID uuid.UUID, lim
 	return mapAll(rows, outcome), err
 }
 
+func (s *Store) Waivers(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]portauth.Waiver, error) {
+	var rows []sqlcgen.ListTwoPersonRuleWaiversByIDsRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ListTwoPersonRuleWaiversByIDs(ctx, sqlcgen.ListTwoPersonRuleWaiversByIDsParams{TenantID: tenantID, Ids: pg.UUIDs(ids)})
+		return e
+	})
+	return mapAll(rows, func(r sqlcgen.ListTwoPersonRuleWaiversByIDsRow) portauth.Waiver {
+		return portauth.Waiver{ID: r.ID, Protected: r.Protected}
+	}), err
+}
+
 func (s *Store) TwoPersonRule(ctx context.Context, tenantID uuid.UUID) (bool, error) {
 	var on bool
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
@@ -343,5 +355,6 @@ func outcome(r sqlcgen.ReviewOutcome) authoring.ReviewOutcome {
 	return authoring.ReviewOutcome{
 		ID: r.ID, TenantID: r.TenantID, SectionID: r.SectionID, ContentVersionID: r.ContentVersionID, Tier: authoring.Tier(r.Tier),
 		Approved: r.Approved, ActorID: r.ActorSubjectID, ReturnTargetNodeKey: pg.FromText(r.ReturnTargetNodeKey), CreatedAt: r.CreatedAt,
+		TwoPersonRuleWaiverID: pg.FromUUID(r.TwoPersonRuleWaiverID),
 	}
 }

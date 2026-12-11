@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	pg "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/commercial/sqlcgen"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
@@ -34,9 +36,16 @@ func (s *Store) UpdateScalars(ctx context.Context, tenantID uuid.UUID, recordVer
 	if p.TwoPersonRule != nil {
 		arg.TwoPersonRule = pgtype.Bool{Bool: *p.TwoPersonRule, Valid: true}
 	}
+	if p.SingleSeniorApprover != nil {
+		arg.SingleSeniorApprover = pgtype.Bool{Bool: *p.SingleSeniorApprover, Valid: true}
+	}
+	if p.ReturnablesHardStop != nil {
+		arg.ReturnablesHardStop = pgtype.Bool{Bool: *p.ReturnablesHardStop, Valid: true}
+	}
 	if p.BaseCurrency != nil {
 		arg.BaseCurrency = pgtype.Text{String: *p.BaseCurrency, Valid: true}
 	}
+	arg.ClearWaiver, arg.WaiverID = p.ClearWaiver, pg.UUID(p.WaiverID)
 	if p.DeadlineWarningDays != nil {
 		// The pooler's simple-protocol mode cannot encode []int32, so the offsets travel as text.
 		for _, d := range *p.DeadlineWarningDays {
@@ -66,6 +75,39 @@ func (s *Store) ReplacePositions(ctx context.Context, tenantID uuid.UUID, record
 	})
 }
 
+func (s *Store) OpenWaiver(ctx context.Context, w commercial.Waiver) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		return q.InsertTwoPersonRuleWaiver(ctx, sqlcgen.InsertTwoPersonRuleWaiverParams{
+			ID: w.ID, TenantID: w.TenantID, SwitchedOffAt: w.SwitchedOffAt, SwitchedOffBy: w.SwitchedOffBy, Protected: w.Protected,
+		})
+	})
+}
+
+func (s *Store) CloseWaiver(ctx context.Context, tenantID, waiverID uuid.UUID, at time.Time) error {
+	var closed int64
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		closed, e = q.CloseTwoPersonRuleWaiver(ctx, sqlcgen.CloseTwoPersonRuleWaiverParams{
+			SwitchedOnAt: pg.Timestamp(&at), TenantID: tenantID, ID: waiverID,
+		})
+		return e
+	})
+	if err == nil && closed == 0 {
+		return commercial.ErrNotFound
+	}
+	return err
+}
+
+func (s *Store) Waiver(ctx context.Context, tenantID, waiverID uuid.UUID) (commercial.Waiver, error) {
+	var row sqlcgen.GetTwoPersonRuleWaiverRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.GetTwoPersonRuleWaiver(ctx, sqlcgen.GetTwoPersonRuleWaiverParams{TenantID: tenantID, ID: waiverID})
+		return e
+	})
+	return commercial.Waiver{ID: row.ID, TenantID: tenantID, Protected: row.Protected}, err
+}
+
 // read runs a query that returns the settings row and converts it.
 func (s *Store) read(ctx context.Context, fn func(*sqlcgen.Queries) (sqlcgen.TenantSetting, error)) (commercial.Settings, error) {
 	var row sqlcgen.TenantSetting
@@ -85,6 +127,8 @@ func settings(r sqlcgen.TenantSetting) (commercial.Settings, error) {
 		TenantID: r.TenantID, TwoPersonRule: r.TwoPersonRule, HandoverHoldDays: int(r.HandoverHoldDays),
 		DeletedDocumentRetentionDays: int(r.DeletedDocumentRetentionDays), RecordRetentionYears: int(r.RecordRetentionYears),
 		WonReviewDays: int(r.WonReviewDays), RecordVersion: r.RecordVersion, UpdatedAt: r.UpdatedAt,
+		TwoPersonRuleWaiverID: pg.FromUUID(r.TwoPersonRuleWaiverID), SingleSeniorApprover: r.SingleSeniorApprover,
+		ReturnablesHardStop: r.ReturnablesHardStop,
 	}
 	if r.BaseCurrency.Valid {
 		out.BaseCurrency = &r.BaseCurrency.String

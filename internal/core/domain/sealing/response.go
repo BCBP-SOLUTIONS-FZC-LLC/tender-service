@@ -33,7 +33,10 @@ const (
 var ResponseKinds = []ResponseKind{ResponseEOIReply, ResponseQualificationResult, ResponseClientVerdict, ResponseAward,
 	ResponseValidityExtensionReq, ResponseRevisedOfferRequestKind}
 
-var AwardKinds = []string{"letter_of_intent", "conditional_award", "letter_of_award"}
+// AwardConditional is the award kind that leaves the Tender Submitted (§2.13.6 item 10).
+const AwardConditional = "conditional_award"
+
+var AwardKinds = []string{"letter_of_intent", AwardConditional, "letter_of_award"}
 
 // The outside answer to the workflow after a response (§7.4.18 steps 13 and 14).
 const (

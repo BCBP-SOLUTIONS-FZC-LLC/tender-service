@@ -136,6 +136,7 @@ type submissionBody struct {
 	PackageID           *uuid.UUID              `json:"package_id"`
 	AboutDocumentID     *uuid.UUID              `json:"about_document_version_id"`
 	ProofDocumentID     *uuid.UUID              `json:"proof_document_version_id"`
+	ProofKind           *string                 `json:"proof_kind"`
 	SubmissionPackageID *uuid.UUID              `json:"submission_package_id"`
 	IncludedArtifactIDs []uuid.UUID             `json:"included_artifact_ids"`
 	ExternalInputs      []sealing.ExternalInput `json:"external_inputs"`
@@ -155,6 +156,9 @@ func (b submissionBody) validate(create bool) error {
 	if b.Envelope != nil && *b.Envelope != sealing.EnvelopeTechnical && *b.Envelope != sealing.EnvelopeCommercial {
 		bad = append(bad, &errcode.FieldError{Field: "envelope", Message: "is not an envelope"})
 	}
+	if b.ProofKind != nil && !slices.Contains(sealing.ProofKinds, *b.ProofKind) {
+		bad = append(bad, &errcode.FieldError{Field: "proof_kind", Message: "is not a kind of proof of delivery"})
+	}
 	for _, in := range b.ExternalInputs {
 		if !hexHash.MatchString(in.Hash) {
 			bad = append(bad, &errcode.FieldError{Field: "external_inputs.hash", Message: "is not a lower-case SHA-256"})
@@ -167,7 +171,7 @@ func (b submissionBody) body() sealing.SubmissionBody {
 	out := sealing.SubmissionBody{
 		Envelope: b.Envelope, GroupID: b.SubmissionGroupID, RevisesID: b.RevisesSubmissionID, PackageID: b.PackageID,
 		SubmissionPackageID: b.SubmissionPackageID, AboutDocumentVersion: b.AboutDocumentID, ProofDocumentVersion: b.ProofDocumentID,
-		ArtifactIDs: b.IncludedArtifactIDs, ExternalInputs: b.ExternalInputs, AttachmentVersions: b.AttachmentIDs,
+		ProofKind: b.ProofKind, ArtifactIDs: b.IncludedArtifactIDs, ExternalInputs: b.ExternalInputs, AttachmentVersions: b.AttachmentIDs,
 		InvitationIDs: b.InvitationIDs, RegisterItemIDs: b.ClarificationIDs,
 	}
 	if b.Kind != nil {
@@ -259,7 +263,7 @@ func submissionJSON(r sealing.Submission) gin.H {
 		"id": r.ID, "tender_id": r.TenderID, "kind": r.Kind, "channel": r.Channel, "sent_at": r.SentAt.UTC().Format(time.RFC3339Nano),
 		"issued_by_user_id": r.IssuedBy, "envelope": r.Envelope, "submission_group_id": r.GroupID, "revises_submission_id": r.RevisesID,
 		"corrects_submission_id": r.CorrectsID, "package_id": r.PackageID, "about_document_version_id": r.AboutDocumentVersionID,
-		"proof_document_version_id": r.ProofDocumentVersionID, "included_artifact_ids": included, "submission_package_id": r.SubmissionPackageID,
+		"proof_document_version_id": r.ProofDocumentVersionID, "proof_kind": r.ProofKind, "included_artifact_ids": included, "submission_package_id": r.SubmissionPackageID,
 		"submission_package_hash": r.SubmissionPackageHash, "sealed_hash": r.SealedHash, "sealed_download_url": nil, "corrected": r.Corrected,
 		"created_at": r.CreatedAt.UTC().Format(time.RFC3339Nano),
 	}

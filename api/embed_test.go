@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func TestEmbeddedContractsArePresent(t *testing.T) {
@@ -27,11 +28,71 @@ func TestOperationsIgnoresPathLevelKeysAndRejectsMalformedYAML(t *testing.T) {
 	assert.ErrorContains(t, err, "api/openapi.yaml")
 }
 
+func TestCreateDecisionRouteListsRiskProfileRequiredAmongItsConflicts(t *testing.T) {
+	var spec struct {
+		Paths map[string]map[string]struct {
+			Codes map[string][]string `yaml:"x-error-codes"`
+		} `yaml:"paths"`
+	}
+	require.NoError(t, yaml.Unmarshal(OpenAPI, &spec))
+
+	op := spec.Paths["/api/v1/tenders/{tender_id}/decisions"]["post"]
+
+	assert.Contains(t, op.Codes["409"], "RISK_PROFILE_REQUIRED", "§5.2.4.1")
+}
+
+func TestDecisionApprovalRouteListsApproverAlreadyActedAmongItsConflicts(t *testing.T) {
+	var spec struct {
+		Paths map[string]map[string]struct {
+			Codes map[string][]string `yaml:"x-error-codes"`
+		} `yaml:"paths"`
+	}
+	require.NoError(t, yaml.Unmarshal(OpenAPI, &spec))
+
+	op := spec.Paths["/api/v1/tenders/{tender_id}/decisions/{decision_id}/approvals"]["post"]
+
+	assert.Contains(t, op.Codes["409"], "APPROVER_ALREADY_ACTED", "§5.2.4.1")
+}
+
+func TestTenantSettingsSchemasCarryReturnablesHardStop(t *testing.T) {
+	var spec struct {
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]struct {
+					Type string `yaml:"type"`
+				} `yaml:"properties"`
+				Required []string `yaml:"required"`
+			} `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	require.NoError(t, yaml.Unmarshal(OpenAPI, &spec))
+
+	answer, patch := spec.Components.Schemas["TenantSettings"], spec.Components.Schemas["TenantSettingsPatch"]
+
+	assert.Equal(t, "boolean", answer.Properties["returnables_hard_stop"].Type, "§5.2.6.7.2 response")
+	assert.Contains(t, answer.Required, "returnables_hard_stop")
+	assert.Equal(t, "boolean", patch.Properties["returnables_hard_stop"].Type, "§5.2.6.7.2 request")
+	assert.NotContains(t, patch.Required, "returnables_hard_stop")
+}
+
+func TestSubmissionRecordingRouteListsReturnablesOutstandingAmongItsConflicts(t *testing.T) {
+	var spec struct {
+		Paths map[string]map[string]struct {
+			Codes map[string][]string `yaml:"x-error-codes"`
+		} `yaml:"paths"`
+	}
+	require.NoError(t, yaml.Unmarshal(OpenAPI, &spec))
+
+	op := spec.Paths["/api/v1/tenders/{tender_id}/submissions"]["post"]
+
+	assert.Contains(t, op.Codes["409"], "RETURNABLES_OUTSTANDING", "§7.4.15 step 5")
+}
+
 func TestMessages(t *testing.T) {
 	got, err := Messages()
 	require.NoError(t, err)
 	assert.True(t, got["TenderReceived"])
 	assert.False(t, got["TenderRecorded"], "an evidence entry is no event")
 	_, err = messages([]byte("components: ["))
-	assert.Error(t, err)
+	assert.ErrorContains(t, err, "api/asyncapi.yaml")
 }

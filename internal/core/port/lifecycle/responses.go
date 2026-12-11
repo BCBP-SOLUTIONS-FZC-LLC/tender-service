@@ -15,6 +15,8 @@ type ResponseMove struct {
 	ResponseID uuid.UUID
 	Kind       string
 	Favourable *bool
+	// AwardKind is the kind of an award response; a conditional award moves nothing (§7.4.18 step 8).
+	AwardKind *string
 	// Holders are the users TenderWon and TenderLost name on a restricted Tender, read before the transaction (§6.2.3.1).
 	Holders []uuid.UUID
 }

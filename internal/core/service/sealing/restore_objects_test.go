@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -96,6 +97,11 @@ func (r *restoreObjectsRig) object(t *testing.T, id uuid.UUID, record map[string
 	r.keys.EXPECT().UnwrapDataKey(gomock.Any(), r.tenant, sealing.TableSubmission, id, "wrapped").Return(r.dataKey, nil)
 }
 
+// recordOf matches the Submission record rebuilt for the id.
+func recordOf(id uuid.UUID) gomock.Matcher {
+	return gomock.Cond(func(s sealing.Submission) bool { return s.ID == id })
+}
+
 func (r *restoreObjectsRig) record(id, tender uuid.UUID, kind string) map[string]any {
 	return map[string]any{
 		"tenant_id": r.tenant, "tender_id": tender, "submission_id": id, "kind": kind, "channel": "email",
@@ -113,7 +119,7 @@ func TestRestoreObjectsRecreatesASubmissionRecordFromItsSealedRecord(t *testing.
 	r.list(nil, []port.SealedObject{{Key: r.submissionKey(id), ModifiedAt: r.after()}})
 	r.store.EXPECT().SealedRowExists(gomock.Any(), r.tenant, sealing.TableSubmission, id).Return(false, nil)
 	r.object(t, id, rec, "")
-	r.store.EXPECT().MissingSubmissionReferences(gomock.Any(), gomock.Any()).Return(nil, nil)
+	r.store.EXPECT().MissingSubmissionReferences(gomock.Any(), recordOf(id)).Return(nil, nil)
 	var inserted sealing.Submission
 	r.submissions.EXPECT().InsertSubmission(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, s sealing.Submission) error {
 		inserted = s
@@ -147,6 +153,67 @@ func TestRestoreObjectsRecreatesASubmissionRecordFromItsSealedRecord(t *testing.
 	assert.Equal(t, inserted.SealedHash, entry.Payload["sealed_hash"])
 }
 
+func TestRestoreObjectsTakesTheProofKindFromTheSealedRecord(t *testing.T) {
+	r := newRestoreObjectsRig(t)
+	id, tender, proof := uuid.New(), uuid.New(), uuid.New()
+	rec := r.record(id, tender, "client_letter")
+	rec["proof_of_delivery"] = map[string]any{"document_version_id": proof, "content_hash": "h", "kind": sealing.ProofEmailWithReceipt}
+	r.list(nil, []port.SealedObject{{Key: r.submissionKey(id), ModifiedAt: r.after()}})
+	r.store.EXPECT().SealedRowExists(gomock.Any(), r.tenant, sealing.TableSubmission, id).Return(false, nil)
+	r.object(t, id, rec, "")
+	var checked sealing.Submission
+	r.store.EXPECT().MissingSubmissionReferences(gomock.Any(), gomock.Cond(func(s sealing.Submission) bool {
+		checked = s
+		return true
+	})).Return(nil, nil)
+	var inserted sealing.Submission
+	r.submissions.EXPECT().InsertSubmission(gomock.Any(), gomock.Cond(func(s sealing.Submission) bool {
+		inserted = s
+		return true
+	})).Return(nil)
+	var entry evidence.Draft
+	r.log.EXPECT().Append(gomock.Any(), gomock.Cond(func(d evidence.Draft) bool {
+		entry = d
+		return true
+	})).Return(evidence.Entry{}, nil)
+
+	got, err := r.job.RecoverSealed(context.Background(), r.tenant, r.point)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, got.Recreated)
+	assert.Equal(t, inserted.SealedHash, entry.Payload["sealed_hash"])
+	assert.Equal(t, &proof, checked.ProofDocumentVersionID, "the references checked include the proof")
+	assert.Equal(t, &proof, inserted.ProofDocumentVersionID)
+	if assert.NotNil(t, inserted.ProofKind) {
+		assert.Equal(t, sealing.ProofEmailWithReceipt, *inserted.ProofKind)
+	}
+}
+
+func TestRestoreObjectsLeavesARecordWhoseProofKindIsMissingOrDoesNotFitItsChannel(t *testing.T) {
+	r := newRestoreObjectsRig(t)
+	tender := uuid.New()
+	noKind, misfit := uuid.New(), uuid.New()
+	r.list(nil, []port.SealedObject{{Key: r.submissionKey(noKind), ModifiedAt: r.after()}, {Key: r.submissionKey(misfit), ModifiedAt: r.after()}})
+	for id, proof := range map[uuid.UUID]map[string]any{
+		noKind: {"document_version_id": uuid.New(), "content_hash": "h"},
+		misfit: {"document_version_id": uuid.New(), "content_hash": "h", "kind": sealing.ProofPortalReceipt},
+	} {
+		r.store.EXPECT().SealedRowExists(gomock.Any(), r.tenant, sealing.TableSubmission, id).Return(false, nil)
+		rec := r.record(id, tender, "client_letter")
+		rec["proof_of_delivery"] = proof
+		r.object(t, id, rec, "")
+	}
+
+	got, err := r.job.RecoverSealed(context.Background(), r.tenant, r.point)
+
+	require.NoError(t, err, "no insert and no entry: gomock fails the test on one")
+	assert.Zero(t, got.Recreated)
+	assert.Equal(t, 2, got.NotRecreated)
+	for _, o := range got.Listed {
+		assert.Contains(t, o.Reason, "kind of proof")
+	}
+}
+
 func TestRestoreObjectsLeavesWhatItShouldNotRecreate(t *testing.T) {
 	r := newRestoreObjectsRig(t)
 	old, hasRow, revised, forged, orphaned := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
@@ -174,7 +241,7 @@ func TestRestoreObjectsLeavesWhatItShouldNotRecreate(t *testing.T) {
 	r.object(t, revised, r.record(revised, tender, "revised_offer"), "")
 	r.object(t, forged, r.record(forged, tender, "clarification"), "not-the-hash")
 	r.object(t, orphaned, r.record(orphaned, tender, "clarification"), "")
-	r.store.EXPECT().MissingSubmissionReferences(gomock.Any(), gomock.Any()).Return([]string{"tender"}, nil)
+	r.store.EXPECT().MissingSubmissionReferences(gomock.Any(), recordOf(orphaned)).Return([]string{"tender"}, nil)
 
 	got, err := r.job.RecoverSealed(context.Background(), r.tenant, r.point)
 	require.NoError(t, err, "no insert and no entry: gomock fails the test on one")
@@ -211,7 +278,8 @@ func TestRestoreObjectsFailuresStopTheTenant(t *testing.T) {
 	down := errors.New("object store down")
 	t.Run("the listing fails", func(t *testing.T) {
 		r := newRestoreObjectsRig(t)
-		r.listing.EXPECT().ListSealed(gomock.Any(), gomock.Any(), gomock.Any()).Return(down)
+		r.listing.EXPECT().ListSealed(gomock.Any(), gomock.Cond(func(prefix string) bool { return strings.HasPrefix(prefix, "tenants/"+r.tenant.String()+"/") }),
+			gomock.Cond(func(fn func(port.SealedObject) error) bool { return fn != nil })).Return(down)
 		_, err := r.job.RecoverSealed(context.Background(), r.tenant, r.point)
 		require.ErrorIs(t, err, down)
 	})
@@ -229,8 +297,8 @@ func TestRestoreObjectsFailuresStopTheTenant(t *testing.T) {
 		r.list(nil, []port.SealedObject{{Key: r.submissionKey(id), ModifiedAt: r.after()}})
 		r.store.EXPECT().SealedRowExists(gomock.Any(), r.tenant, sealing.TableSubmission, id).Return(false, nil)
 		r.object(t, id, r.record(id, tender, "clarification"), "")
-		r.store.EXPECT().MissingSubmissionReferences(gomock.Any(), gomock.Any()).Return(nil, nil)
-		r.submissions.EXPECT().InsertSubmission(gomock.Any(), gomock.Any()).Return(down)
+		r.store.EXPECT().MissingSubmissionReferences(gomock.Any(), recordOf(id)).Return(nil, nil)
+		r.submissions.EXPECT().InsertSubmission(gomock.Any(), recordOf(id)).Return(down)
 		_, err := r.job.RecoverSealed(context.Background(), r.tenant, r.point)
 		require.ErrorIs(t, err, down)
 	})

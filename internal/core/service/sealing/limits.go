@@ -39,9 +39,22 @@ func uncomparable(s sealing.LimitSettings, kind sealing.DecisionKind, v *sealing
 	return nil
 }
 
+// riskProfileRequired answers the refusal of a decision taken with no Risk Profile version while a limit of its kind
+// has a minimum risk score, so no risk-score limit is skipped (§2.12.2).
+func riskProfileRequired(s sealing.LimitSettings, kind sealing.DecisionKind, risk *sealing.RiskRef) error {
+	if risk == nil && s.HasRiskLimit(kind) {
+		return errcode.New(errcode.RiskProfileRequired, "")
+	}
+	return nil
+}
+
 // priceLimitApplies reports whether a price limit applies to the Tender at the approval of its compiled offer. A
-// value limit that cannot be compared with the estimate applies (§2.12.4 step 4).
+// value limit that cannot be compared with the estimate applies, and so does a risk-score limit when the Tender has no
+// Risk Profile version (§2.12.4 step 4).
 func priceLimitApplies(s sealing.LimitSettings, t lifecycle.Tender, risk *sealing.RiskRef) bool {
+	if riskProfileRequired(s, sealing.KindPrice, risk) != nil {
+		return true
+	}
 	estimate := decisionValue(t, sealing.KindBid, nil, nil)
 	comparable := uncomparable(s, sealing.KindPrice, estimate) == nil
 	for _, l := range s.Limits {

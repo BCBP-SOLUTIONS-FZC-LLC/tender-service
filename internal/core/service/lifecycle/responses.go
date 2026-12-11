@@ -19,6 +19,7 @@ const (
 	eventWon      = "TenderWon"
 	eventLost     = "TenderLost"
 
+	awardConditional      = "conditional_award"
 	responseAward         = "award"
 	responseQualification = "qualification_result"
 )
@@ -41,6 +42,8 @@ func (s *Tenders) ApplyResponse(ctx context.Context, id identity.Identity, cur l
 			return err
 		}
 		return s.responseLost(ctx, id, cur, "prequalification", []string{"in_progress", "submitted"}, "not_qualified", facts, extra)
+	case m.Kind == responseAward && favourable && m.AwardKind != nil && *m.AwardKind == awardConditional:
+		return nil
 	case m.Kind == responseAward && favourable && cur.State == lifecycle.StateSubmitted:
 		if err := s.tell(ctx, cur, m.Holders, extra); err != nil {
 			return err

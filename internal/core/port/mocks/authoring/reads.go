@@ -387,3 +387,18 @@ func (mr *MockReadStoreMockRecorder) TwoPersonRule(ctx, tenantID any) *gomock.Ca
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TwoPersonRule", reflect.TypeOf((*MockReadStore)(nil).TwoPersonRule), ctx, tenantID)
 }
+
+// Waivers mocks base method.
+func (m *MockReadStore) Waivers(ctx context.Context, tenantID uuid.UUID, ids []uuid.UUID) ([]authoring0.Waiver, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Waivers", ctx, tenantID, ids)
+	ret0, _ := ret[0].([]authoring0.Waiver)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// Waivers indicates an expected call of Waivers.
+func (mr *MockReadStoreMockRecorder) Waivers(ctx, tenantID, ids any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Waivers", reflect.TypeOf((*MockReadStore)(nil).Waivers), ctx, tenantID, ids)
+}

@@ -1106,7 +1106,7 @@ func (q *Queries) GetTenantDocumentVersion(ctx context.Context, arg GetTenantDoc
 }
 
 const getTenantSettings = `-- name: GetTenantSettings :one
-SELECT tenant_id, two_person_rule, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, record_version, created_at, updated_at FROM tenant_settings WHERE tenant_id = $1
+SELECT tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at FROM tenant_settings WHERE tenant_id = $1
 `
 
 func (q *Queries) GetTenantSettings(ctx context.Context, tenantID uuid.UUID) (TenantSetting, error) {
@@ -1115,6 +1115,7 @@ func (q *Queries) GetTenantSettings(ctx context.Context, tenantID uuid.UUID) (Te
 	err := row.Scan(
 		&i.TenantID,
 		&i.TwoPersonRule,
+		&i.TwoPersonRuleWaiverID,
 		&i.ApprovalLimits,
 		&i.ContractPositions,
 		&i.HandoverHoldDays,
@@ -1123,6 +1124,8 @@ func (q *Queries) GetTenantSettings(ctx context.Context, tenantID uuid.UUID) (Te
 		&i.WonReviewDays,
 		&i.DeadlineWarningDays,
 		&i.BaseCurrency,
+		&i.SingleSeniorApprover,
+		&i.ReturnablesHardStop,
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,

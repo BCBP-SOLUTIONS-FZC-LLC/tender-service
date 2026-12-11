@@ -196,16 +196,28 @@ type ApprovalLimit struct {
 	ApproverRoleLevel    *string      `json:"approver_role_level,omitempty"`
 }
 
-// LimitSettings is the tenant's approval limits with the currency of their minimum values (§2.18.9).
+// LimitSettings is the tenant's approval limits with the currency of their minimum values (§2.18.9), and whether one
+// person may fill several approval slots of a decision (§7.4.6 step 7).
 type LimitSettings struct {
-	Limits       []ApprovalLimit
-	BaseCurrency *string
+	Limits               []ApprovalLimit
+	BaseCurrency         *string
+	SingleSeniorApprover bool
 }
 
 // HasValueLimit reports whether a limit of the kind names a minimum value.
 func (s LimitSettings) HasValueLimit(kind DecisionKind) bool {
 	for _, l := range s.Limits {
 		if l.DecisionKind == kind && l.MinValue != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// HasRiskLimit reports whether a limit of the kind names a minimum risk score.
+func (s LimitSettings) HasRiskLimit(kind DecisionKind) bool {
+	for _, l := range s.Limits {
+		if l.DecisionKind == kind && l.MinRiskScore != nil {
 			return true
 		}
 	}

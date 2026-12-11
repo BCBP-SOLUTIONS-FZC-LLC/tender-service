@@ -33,7 +33,7 @@ SELECT t.tenant_id::uuid AS tenant_id, t.id::uuid AS tender_id
 FROM tender t
 LEFT JOIN tenant_settings s ON s.tenant_id = t.tenant_id
 WHERE t.terminal_at IS NOT NULL
-  AND t.terminal_at < now() - make_interval(years => COALESCE(s.record_retention_years, 7))
+  AND t.terminal_at < now() - make_interval(years => CASE WHEN t.state = 'rejected' THEN 3 ELSE COALESCE(s.record_retention_years, 7) END)
 ORDER BY t.terminal_at, t.id
 LIMIT $1::int
 `
@@ -45,7 +45,8 @@ type DueTendersForPurgeRow struct {
 
 // Whole-Tender purge (§19.2). Every statement runs under the retention purge role in one transaction, children first.
 // The Tender's cycles of foreign keys are deferred to the commit.
-// Tenders whose terminal_at is older than the tenant's record_retention_years, 7 for a tenant with no settings row.
+// Tenders whose terminal_at is older than their retention: 3 years for a Tender Rejected at intake, else the tenant's
+// record_retention_years, 7 for a tenant with no settings row.
 func (q *Queries) DueTendersForPurge(ctx context.Context, batch int32) ([]DueTendersForPurgeRow, error) {
 	rows, err := q.db.Query(ctx, dueTendersForPurge, batch)
 	if err != nil {
@@ -71,7 +72,7 @@ SELECT t.id FROM tender t
 LEFT JOIN tenant_settings s ON s.tenant_id = t.tenant_id
 WHERE t.tenant_id = $1 AND t.id = $2
   AND t.terminal_at IS NOT NULL
-  AND t.terminal_at < now() - make_interval(years => COALESCE(s.record_retention_years, 7))
+  AND t.terminal_at < now() - make_interval(years => CASE WHEN t.state = 'rejected' THEN 3 ELSE COALESCE(s.record_retention_years, 7) END)
 FOR UPDATE OF t SKIP LOCKED
 `
 
@@ -88,11 +89,11 @@ func (q *Queries) LockDueTenderForPurge(ctx context.Context, arg LockDueTenderFo
 }
 
 const oldestPurgeDueAge = `-- name: OldestPurgeDueAge :one
-SELECT COALESCE(EXTRACT(EPOCH FROM now() - MIN(t.terminal_at + make_interval(years => COALESCE(s.record_retention_years, 7)))), 0)::float8 AS age_seconds
+SELECT COALESCE(EXTRACT(EPOCH FROM now() - MIN(t.terminal_at + make_interval(years => CASE WHEN t.state = 'rejected' THEN 3 ELSE COALESCE(s.record_retention_years, 7) END))), 0)::float8 AS age_seconds
 FROM tender t
 LEFT JOIN tenant_settings s ON s.tenant_id = t.tenant_id
 WHERE t.terminal_at IS NOT NULL
-  AND t.terminal_at < now() - make_interval(years => COALESCE(s.record_retention_years, 7))
+  AND t.terminal_at < now() - make_interval(years => CASE WHEN t.state = 'rejected' THEN 3 ELSE COALESCE(s.record_retention_years, 7) END)
 `
 
 // Seconds since the Tender that fell due for purge first did, 0 when none is due. It scans every tenant, under the system role.

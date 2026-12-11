@@ -15,6 +15,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
@@ -22,6 +23,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	sealingmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
@@ -155,6 +157,106 @@ func TestSubmissionsContent_OutageOfAPeer_StaysUnavailableAndCountsNothing(t *te
 			requireCode(t, r.content(t), tc.want)
 		})
 	}
+}
+
+type subReturnablesRig struct {
+	svc     *svcseal.Submissions
+	store   *sealingmocks.MockSubmissionStore
+	reader  *documentsmocks.MockReturnableReader
+	id      identity.Identity
+	tender  lifecycle.Tender
+	require func(kind sealing.SubmissionKind) error
+}
+
+func newSubReturnablesRig(t *testing.T) *subReturnablesRig {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	r := &subReturnablesRig{
+		store: sealingmocks.NewMockSubmissionStore(ctrl), reader: documentsmocks.NewMockReturnableReader(ctrl),
+		id: identity.Identity{TenantID: uuid.New(), UserID: uuid.New()},
+	}
+	r.tender = lifecycle.Tender{ID: uuid.New(), TenantID: r.id.TenantID}
+	r.svc = svcseal.NewSubmissions(svcseal.SubmissionDeps{Store: r.store, Returnables: r.reader})
+	r.require = func(kind sealing.SubmissionKind) error {
+		return r.svc.CheckReturnables(context.Background(), r.id, r.tender, kind)
+	}
+	return r
+}
+
+// outcome is the code the check answers, empty when it lets the record through.
+func (r *subReturnablesRig) outcome(kind sealing.SubmissionKind) string {
+	if e, ok := errcode.As(r.require(kind)); ok {
+		return e.Code.Name()
+	}
+	return ""
+}
+
+func (r *subReturnablesRig) stop(on bool) {
+	r.store.EXPECT().ReturnablesHardStop(gomock.Any(), r.id.TenantID).Return(on, nil)
+}
+
+func (r *subReturnablesRig) fields(fields ...documents.KeyField) {
+	r.reader.EXPECT().Returnables(gomock.Any(), r.id, r.tender.ID).Return(documents.KeyVersion{}, fields, nil)
+}
+
+func TestSubmissionsCheckReturnables_OfferKinds_RefusedOnlyWhileStopIsOnAndARequiredReturnableIsOutstanding(t *testing.T) {
+	supplied := documents.ReturnableSupplied
+	outstanding := documents.KeyField{Key: "bid_bond", Group: documents.ReturnablesGroup, Outcome: documents.OutcomeFound}
+	done := documents.KeyField{Key: "power_of_attorney", Group: documents.ReturnablesGroup, Outcome: documents.OutcomeFound, ReturnableMark: &supplied}
+	notRequired := documents.KeyField{Key: "tender_security", Group: documents.ReturnablesGroup, Outcome: documents.OutcomeNoSupport}
+	elsewhere := documents.KeyField{Key: "submission_envelopes", Group: "general", Outcome: documents.OutcomeFound}
+	for _, kind := range []sealing.SubmissionKind{sealing.SubmissionMainOffer, sealing.SubmissionRevisedOffer} {
+		t.Run(string(kind)+" with an outstanding returnable", func(t *testing.T) {
+			r := newSubReturnablesRig(t)
+			r.stop(true)
+			r.fields(done, outstanding)
+
+			requireCode(t, r.require(kind), errcode.ReturnablesOutstanding)
+		})
+		t.Run(string(kind)+" with every required returnable marked", func(t *testing.T) {
+			r := newSubReturnablesRig(t)
+			r.stop(true)
+			r.fields(done, notRequired, elsewhere)
+
+			assert.Empty(t, r.outcome(kind))
+		})
+		t.Run(string(kind)+" with no Key Tender Information version", func(t *testing.T) {
+			r := newSubReturnablesRig(t)
+			r.stop(true)
+			r.reader.EXPECT().Returnables(gomock.Any(), r.id, r.tender.ID).Return(documents.KeyVersion{}, nil, errcode.New(errcode.KeyInformationNotFound, ""))
+
+			assert.Empty(t, r.outcome(kind))
+		})
+		t.Run(string(kind)+" with the stop off reads no returnable", func(t *testing.T) {
+			r := newSubReturnablesRig(t)
+			r.stop(false)
+
+			assert.Empty(t, r.outcome(kind), "an outstanding returnable is listed in the sealed record only")
+		})
+	}
+}
+
+func TestSubmissionsCheckReturnables_OtherKind_ReadsNothing(t *testing.T) {
+	r := newSubReturnablesRig(t)
+
+	assert.Empty(t, r.outcome(sealing.SubmissionClientLetter), "no settings and no returnables are read")
+}
+
+func TestSubmissionsCheckReturnables_PeerFails_AnswersTheFailure(t *testing.T) {
+	down := errors.New("peer down")
+	t.Run("the settings read", func(t *testing.T) {
+		r := newSubReturnablesRig(t)
+		r.store.EXPECT().ReturnablesHardStop(gomock.Any(), r.id.TenantID).Return(false, down)
+
+		assert.ErrorIs(t, r.require(sealing.SubmissionMainOffer), down)
+	})
+	t.Run("the returnables read", func(t *testing.T) {
+		r := newSubReturnablesRig(t)
+		r.stop(true)
+		r.reader.EXPECT().Returnables(gomock.Any(), r.id, r.tender.ID).Return(documents.KeyVersion{}, nil, down)
+
+		assert.ErrorIs(t, r.require(sealing.SubmissionRevisedOffer), down)
+	})
 }
 
 func TestSubmissionsContent_IntactSealedCopy_StreamsTheRecord(t *testing.T) {

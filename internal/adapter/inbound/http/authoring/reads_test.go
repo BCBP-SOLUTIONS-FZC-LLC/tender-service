@@ -323,3 +323,26 @@ func TestWorkItemsRoute_ApproveItem_CarriesTheArtifactAndOtherItemsNull(t *testi
 	assert.Contains(t, body.Items[1], "artifact", "the key is present for every item")
 	assert.Nil(t, body.Items[1]["artifact"])
 }
+
+func TestOutcomeJSONCarriesTheWaiverReasonOnlyWhenThereIsOne(t *testing.T) {
+	waiver := uuid.New()
+	cases := []struct {
+		name    string
+		outcome domauth.ReviewOutcome
+		want    any
+		present bool
+	}{
+		{name: "an outcome made while the rule was off", outcome: domauth.ReviewOutcome{TwoPersonRuleWaiverID: &waiver, TwoPersonRuleOffReason: new("on leave")},
+			want: "on leave", present: true},
+		{name: "an outcome made while the rule was on", outcome: domauth.ReviewOutcome{}},
+		{name: "an outcome whose waiver reason was erased", outcome: domauth.ReviewOutcome{TwoPersonRuleWaiverID: &waiver}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, present := OutcomeJSON(tc.outcome)["two_person_rule_off_reason"]
+
+			assert.Equal(t, tc.present, present)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
