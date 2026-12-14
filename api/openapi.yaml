@@ -12512,7 +12512,9 @@ paths:
       tags:
       - Terminal failures
       summary: Terminal failure replay
-      description: Repeats the failed operation. A replay that fails again writes a new record.
+      description: Repeats the failed operation. A replay that fails again writes a new record. A service Stage start
+        that inserted no Stage runs its reads again first; a Package abandoned or selected since answers
+        PACKAGE_STATE_INVALID and the record stays open.
       operationId: replayTerminalFailure
       x-error-codes:
         '400':
@@ -12523,8 +12525,14 @@ paths:
         - TERMINAL_FAILURE_NOT_FOUND
         '409':
         - TERMINAL_FAILURE_RESOLVED
+        - PACKAGE_STATE_INVALID
+        - AUTOMATION_PRINCIPAL_REVOKED
         '422':
         - REPLAY_NOT_SUPPORTED
+        '503':
+        - AUTOMATION_PRINCIPAL_UNAVAILABLE
+        - WORKFLOW_ENGINE_UNAVAILABLE
+        - PROFILE_UNRESOLVABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'
@@ -12558,6 +12566,8 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/BusinessRuleViolation'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
         '500':
           $ref: '#/components/responses/InternalServerError'
   /api/v1/privacy/erasure-requests:
@@ -19771,13 +19781,11 @@ paths:
         - POST_BID_ITEM_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - OPTIMISTIC_LOCK_CONFLICT
         - POST_BID_NOT_ALLOWED_IN_STATE
         '415':
         - UNSUPPORTED_MEDIA_TYPE
         '422':
-        - IDEMPOTENCY_KEY_REUSED
         - POST_BID_REFERENCE_INVALID
         '503':
         - TENDER_ACL_UNAVAILABLE
