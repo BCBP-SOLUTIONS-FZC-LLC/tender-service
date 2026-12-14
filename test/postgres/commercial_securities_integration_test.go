@@ -433,6 +433,38 @@ func TestSecuritiesListPagesAndFilters(t *testing.T) {
 	assert.Equal(t, secsFar, *byStatus[0].ValidUntil)
 }
 
+func TestSecuritiesListHoldsOnlyTheRecordsOfThePathTenderAndTenant(t *testing.T) {
+	e := newSecsEnv(t)
+	other := newSecsEnv(t)
+	sibling := e.sibling(t)
+	mine := e.create(t, commercial.SecurityBidBond, commercial.SecurityFields{})
+	mineToo := e.create(t, commercial.SecurityPerformanceBond, commercial.SecurityFields{})
+	_, _, err := e.svc.Create(e.ctx, e.bd, e.key(), sibling, svccomm.NewSecurity{Kind: commercial.SecurityBidBond})
+	require.NoError(t, err, "a record of a second Tender of the same tenant")
+	foreign := other.create(t, commercial.SecurityBidBond, commercial.SecurityFields{})
+
+	got, more, err := e.svc.List(e.ctx, e.bd, e.tender, portcomm.SecurityFilter{Limit: 50})
+
+	require.NoError(t, err)
+	assert.False(t, more)
+	var ids []uuid.UUID
+	for _, s := range got {
+		ids = append(ids, s.ID)
+		assert.Equal(t, e.tender, s.TenderID, "every record belongs to the path Tender")
+		assert.Equal(t, e.tenant, s.TenantID)
+	}
+	assert.ElementsMatch(t, []uuid.UUID{mine.ID, mineToo.ID}, ids)
+	assert.NotContains(t, ids, foreign.ID, "another tenant's record never appears")
+
+	store := pgcomm.NewStore(tenantPool(t, postgres.RoleApp))
+	siblings, err := store.ListSecurities(e.ctx, e.tenant, sibling, portcomm.SecurityFilter{Limit: 50})
+	require.NoError(t, err)
+	assert.Len(t, siblings, 1, "the second Tender's list holds its own record only")
+	crossed, err := store.ListSecurities(e.ctx, other.tenant, other.tender, portcomm.SecurityFilter{Limit: 50})
+	require.NoError(t, err)
+	assert.Empty(t, crossed, "another tenant's Tender lists nothing under this tenant's session")
+}
+
 func TestSecuritiesOfAnotherTenderOrTenantAreNotFound(t *testing.T) {
 	e := newSecsEnv(t)
 	other := newSecsEnv(t)

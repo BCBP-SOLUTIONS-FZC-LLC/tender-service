@@ -331,3 +331,22 @@ func TestFxFailedPostAwardRecordRollsTheResponseBack(t *testing.T) {
 	assert.Empty(t, fxMoves(t, e.tender))
 	assert.False(t, fxRead(t, bond).ReleaseDue)
 }
+
+func TestFxCorrectionIntoALetterOfAwardWithAFailedPostAwardRecordRollsTheCorrectionBack(t *testing.T) {
+	e := fxAwardEnv(t, []documents.PostAwardRequirement{{Kind: "performance_bond"}, {Kind: "surety"}})
+	bond := fxSecurity(t, e.id.TenantID, e.tender, "bid_bond", "received", "2027-03-10")
+	intent := respAward(true)
+	intent.AwardKind = new("letter_of_intent")
+	first, _, err := e.record("fx-corr-loi", intent)
+	require.NoError(t, err, "a letter of intent reads no requirement")
+
+	_, _, err = e.correct("fx-corr-bad", first.ID, svcseal.CorrectInput{ResponseInput: respAward(true)})
+
+	require.Error(t, err)
+	assert.Equal(t, 1, fxCount(t, `SELECT count(*) FROM counterparty_response WHERE tender_id = $1`, e.tender), "the correction is not kept")
+	assert.Zero(t, fxCount(t, `SELECT count(*) FROM counterparty_response WHERE supersedes_response_id = $1`, first.ID))
+	assert.Equal(t, "won", tenderState(t, e.tender), "the Tender stays where the letter of intent left it")
+	assert.Empty(t, fxPostAward(t, e.tender))
+	assert.Empty(t, fxMoves(t, e.tender))
+	assert.False(t, fxRead(t, bond).ReleaseDue)
+}

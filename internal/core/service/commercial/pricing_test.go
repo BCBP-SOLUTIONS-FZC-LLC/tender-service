@@ -455,6 +455,17 @@ func TestPricingCreate(t *testing.T) {
 		assert.Empty(t, r.entries)
 	})
 
+	t.Run("a repeated key whose first hand-off is no longer found answers not found", func(t *testing.T) {
+		r := newPrRig(t)
+		r.keys.EXPECT().Lookup(gomock.Any(), r.id.TenantID, "k-1").Return(&idempotency.Record{Fingerprint: "f-1",
+			Result: &idempotency.Result{Status: 201, Type: "pricing_handoff", ID: r.handoff}}, nil)
+		r.store.EXPECT().GetHandoff(gomock.Any(), r.id.TenantID, r.handoff).Return(commercial.Handoff{}, commercial.ErrNotFound)
+		_, replayed, err := r.svc.Create(context.Background(), r.id, key, r.tender, NewHandoff{BoQVersionID: r.boq})
+		assertCode(t, err, errcode.PricingHandoffNotFound)
+		assert.True(t, replayed, "the answer is a replay")
+		assert.Empty(t, r.entries)
+	})
+
 	t.Run("a key used with another body is refused", func(t *testing.T) {
 		r := newPrRig(t)
 		r.keys.EXPECT().Lookup(gomock.Any(), r.id.TenantID, "k-1").Return(&idempotency.Record{Fingerprint: "other"}, nil)
@@ -523,6 +534,9 @@ func TestPricingCreate(t *testing.T) {
 		}},
 		{name: "a caller without edit standing", want: errcode.GrantLevelInsufficient, setup: func(r *prRig) {
 			r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, access.LevelEdit, true).Return(lifecycle.Tender{}, errcode.New(errcode.GrantLevelInsufficient, ""))
+		}},
+		{name: "a Tender the caller has no standing on", want: errcode.TenderNotFound, setup: func(r *prRig) {
+			r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, access.LevelEdit, true).Return(lifecycle.Tender{}, errcode.New(errcode.TenderNotFound, ""))
 		}},
 		{name: "a closed Tender", want: errcode.TenderClosed, setup: func(r *prRig) { r.writer(lifecycle.StateLost) }},
 		{name: "a Tender with no Key Tender Information version", want: errcode.PricingInputMissing, setup: func(r *prRig) {

@@ -381,6 +381,68 @@ func TestPricingListIsLatestFirstAndPagesByCursor(t *testing.T) {
 	assert.Nil(t, latest, "none has returned")
 }
 
+func TestPricingListHoldsOnlyTheHandoffsOfThePathTenderAndTenant(t *testing.T) {
+	e := newPrcEnv(t)
+	other := newPrcEnv(t)
+	sibling := e.sibling(t)
+	insert := func(env *prcEnv, tender uuid.UUID) uuid.UUID {
+		id := uuid.New()
+		require.NoError(t, env.store.InsertHandoff(env.ctx, commercial.Handoff{ID: id, TenantID: env.tenant, TenderID: tender, SentAt: prcDay, SentByID: env.bd.UserID,
+			KTIVersionID: env.kti, VendorPrices: []commercial.VendorPrice{}, BundleObjectKey: "k" + id.String(), BundleHash: strings.Repeat("c", 64)}))
+		return id
+	}
+	mine, mineToo := insert(e, e.tender), insert(e, e.tender)
+	onSibling := insert(e, sibling)
+	foreign := insert(other, other.tender)
+
+	got, more, err := e.svc.List(e.ctx, e.bd, e.tender, nil, 50)
+
+	require.NoError(t, err)
+	assert.False(t, more)
+	var ids []uuid.UUID
+	for _, h := range got {
+		ids = append(ids, h.ID)
+		assert.Equal(t, e.tender, h.TenderID, "every hand-off belongs to the path Tender")
+		assert.Equal(t, e.tenant, h.TenantID)
+	}
+	assert.ElementsMatch(t, []uuid.UUID{mine, mineToo}, ids)
+	assert.NotContains(t, ids, onSibling)
+	assert.NotContains(t, ids, foreign, "another tenant's hand-off never appears")
+
+	onOther, err := e.store.ListHandoffs(e.ctx, e.tenant, sibling, nil, 50)
+	require.NoError(t, err)
+	require.Len(t, onOther, 1, "the second Tender's list holds its own hand-off only")
+	assert.Equal(t, onSibling, onOther[0].ID)
+	crossed, err := e.store.ListHandoffs(e.ctx, other.tenant, other.tender, nil, 50)
+	require.NoError(t, err)
+	assert.Empty(t, crossed, "another tenant's Tender lists nothing under this tenant's session")
+}
+
+func TestPricingCreateOnATenderThatHasAHandoffMakesANewOneAndKeepsTheEarlier(t *testing.T) {
+	e := newPrcEnv(t)
+	first := e.create(t)
+
+	second, replayed, err := e.svc.Create(e.ctx, e.bd, e.key(), e.tender, svccomm.NewHandoff{BoQVersionID: e.document(t, e.tender)})
+
+	require.NoError(t, err)
+	assert.False(t, replayed)
+	assert.NotEqual(t, first.ID, second.ID, "a second hand-off is a new record")
+	assert.False(t, second.SentAt.Before(first.SentAt), "the new hand-off is the later one")
+	assert.Equal(t, 2, e.rows(t))
+	assert.Equal(t, 2, e.entries(t))
+	kept, err := e.store.GetHandoff(e.ctx, e.tenant, first.ID)
+	require.NoError(t, err)
+	assert.Equal(t, commercial.HandoffSent, kept.State(), "the earlier hand-off stays as it was")
+	assert.Equal(t, first.BundleHash, kept.BundleHash)
+	listed, _, err := e.svc.List(e.ctx, e.bd, e.tender, nil, 50)
+	require.NoError(t, err)
+	var ids []uuid.UUID
+	for _, h := range listed {
+		ids = append(ids, h.ID)
+	}
+	assert.ElementsMatch(t, []uuid.UUID{first.ID, second.ID}, ids)
+}
+
 func TestPricingLatestReturnedIsTheLatestHandoffThatReturned(t *testing.T) {
 	e := newPrcEnv(t)
 	deliverable := e.deliverable(t, true)

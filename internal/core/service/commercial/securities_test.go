@@ -470,6 +470,12 @@ func TestSecuritiesUpdate(t *testing.T) {
 		_, err := r.svc.Update(context.Background(), r.id, r.tender, r.sec, 4, patch)
 		assertCode(t, err, errcode.TenderClosed)
 	})
+	t.Run("a caller without edit standing on a restricted Tender", func(t *testing.T) {
+		r := newSecRig(t)
+		r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, access.LevelEdit, true).Return(lifecycle.Tender{}, errcode.New(errcode.GrantLevelInsufficient, ""))
+		_, err := r.svc.Update(context.Background(), r.id, r.tender, r.sec, 4, patch)
+		assertCode(t, err, errcode.GrantLevelInsufficient)
+	})
 	t.Run("a caller outside Tender/BD", func(t *testing.T) {
 		r := newSecRig(t)
 		r.tenders.EXPECT().Load(gomock.Any(), r.id, r.tender, access.LevelEdit, true).Return(lifecycle.Tender{State: lifecycle.StateActive}, nil)
