@@ -623,3 +623,227 @@ func TestPostBidSealAndRecordInTx(t *testing.T) {
 		code(t, err, errcode.PostBidReferenceInvalid)
 	})
 }
+
+// pbfStore is the register store over the shared failure-injection rig: every call counts as a dependency call.
+type pbfStore struct {
+	portproc.PostBidStore
+	r        *pkRig
+	items    map[uuid.UUID]procurement.PostBidItem
+	fallback procurement.PostBidItem
+	listed   []procurement.PostBidItem
+	hasOffer bool
+	offerOK  bool
+	subOK    bool
+	getErr   error
+}
+
+func (s *pbfStore) List(context.Context, uuid.UUID, uuid.UUID, portproc.PostBidFilter) ([]procurement.PostBidItem, error) {
+	return append([]procurement.PostBidItem(nil), s.listed...), s.r.step()
+}
+func (s *pbfStore) Get(_ context.Context, _, _, id uuid.UUID) (procurement.PostBidItem, error) {
+	if s.getErr != nil {
+		return procurement.PostBidItem{}, s.getErr
+	}
+	if err := s.r.step(); err != nil {
+		return procurement.PostBidItem{}, err
+	}
+	if it, ok := s.items[id]; ok {
+		return it, nil
+	}
+	return s.fallback, nil
+}
+func (s *pbfStore) Insert(context.Context, procurement.PostBidItem) error { return s.r.step() }
+func (s *pbfStore) Update(context.Context, uuid.UUID, uuid.UUID, int64, portproc.PostBidChange) error {
+	return s.r.step()
+}
+func (s *pbfStore) HasCurrentMainOffer(context.Context, uuid.UUID, uuid.UUID) (bool, error) {
+	return s.hasOffer, s.r.step()
+}
+func (s *pbfStore) CurrentOffer(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (bool, error) {
+	return s.offerOK, s.r.step()
+}
+func (s *pbfStore) SubmissionOfTender(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (bool, error) {
+	return s.subOK, s.r.step()
+}
+
+type pbfCrypto struct {
+	r     *pkRig
+	short bool
+}
+
+func (c *pbfCrypto) Encrypt(context.Context, uuid.UUID, string, uuid.UUID, []byte) (string, error) {
+	return "ct", c.r.step()
+}
+func (c *pbfCrypto) Decrypt(_ context.Context, _ uuid.UUID, items []port.Protected) ([][]byte, error) {
+	if err := c.r.step(); err != nil {
+		return nil, err
+	}
+	n := len(items)
+	if c.short {
+		n--
+	}
+	out := make([][]byte, n)
+	for i := range out {
+		out[i] = []byte("text")
+	}
+	return out, nil
+}
+
+func (x *pkTenders) RequireTenderBDOrAdmin(context.Context, identity.Identity) error {
+	return x.r.step()
+}
+
+type pbfRig struct {
+	*pkRig
+	svc    *PostBids
+	store  *pbfStore
+	crypto *pbfCrypto
+	item   procurement.PostBidItem
+	query  procurement.PostBidItem
+}
+
+func newPbfRig(t *testing.T) *pbfRig {
+	t.Helper()
+	r := newPkRig(t)
+	tx := &pkTx{r: r}
+	b := &pbfRig{pkRig: r}
+	b.query = procurement.PostBidItem{ID: uuid.New(), TenantID: r.tenant, TenderID: r.tender.ID, Kind: procurement.PostBidQuery, RecordVersion: 1, Protected: "ct"}
+	parent := b.query.ID
+	b.item = procurement.PostBidItem{
+		ID: uuid.New(), TenantID: r.tenant, TenderID: r.tender.ID, Kind: procurement.PostBidAnswer, ParentItemID: &parent, RecordVersion: 3, Protected: "ct",
+	}
+	b.store = &pbfStore{r: r, items: map[uuid.UUID]procurement.PostBidItem{b.query.ID: b.query}, fallback: b.item, offerOK: true, subOK: true, hasOffer: true}
+	b.crypto = &pbfCrypto{r: r}
+	b.svc = NewPostBids(PostBidDeps{
+		Tx: tx, Store: b.store, Tenders: &pkTenders{r: r}, Crypto: b.crypto, Evidence: &pkEvidence{r: r}, Writes: write.NewRunner(tx, &pkKeys{r: r}),
+	})
+	b.svc.now = func() time.Time { return r.now }
+	return b
+}
+
+// pbfSweep is pkSweep over the register rig.
+func pbfSweep(t *testing.T, build func(t *testing.T) *pbfRig, run func(b *pbfRig) error) {
+	t.Helper()
+	var cur *pbfRig
+	pkSweep(t, func(t *testing.T) *pkRig {
+		cur = build(t)
+		return cur.pkRig
+	}, func(*pkRig) error { return run(cur) })
+}
+
+func TestPostBidsCreatePassesOnADependencyFailure(t *testing.T) {
+	sub, on := uuid.New(), "2026-12-01"
+	cases := []struct {
+		name  string
+		setup func(b *pbfRig)
+		in    func(b *pbfRig) procurement.NewPostBidItem
+	}{
+		{name: "an answer to a query naming a Submission record", setup: func(b *pbfRig) {},
+			in: func(b *pbfRig) procurement.NewPostBidItem {
+				return procurement.NewPostBidItem{Kind: procurement.PostBidAnswer, Text: "a", ParentItemID: b.item.ParentItemID, SubmissionID: &sub}
+			}},
+		{name: "a concession of an Active Tender by a Tender/BD user", setup: func(b *pbfRig) {
+			b.tender.State = lifecycle.StateActive
+			b.id.Roles = nil
+		}, in: func(b *pbfRig) procurement.NewPostBidItem {
+			return procurement.NewPostBidItem{Kind: procurement.PostBidConcession, Text: "c", SubmissionID: &sub}
+		}},
+		{name: "a meeting", setup: func(b *pbfRig) {}, in: func(b *pbfRig) procurement.NewPostBidItem {
+			return procurement.NewPostBidItem{Kind: procurement.PostBidMeeting, Text: "m", OccurredOn: &on}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pbfSweep(t, func(t *testing.T) *pbfRig {
+				b := newPbfRig(t)
+				tc.setup(b)
+				return b
+			}, func(b *pbfRig) error {
+				_, _, err := b.svc.Create(context.Background(), b.id, pkKey(), b.tender.ID, tc.in(b))
+				return err
+			})
+		})
+	}
+}
+
+func TestPostBidsReadsPassOnADependencyFailure(t *testing.T) {
+	pbfSweep(t, newPbfRig, func(b *pbfRig) error {
+		b.store.listed = []procurement.PostBidItem{b.item, b.item, b.item}
+		_, _, err := b.svc.List(context.Background(), b.id, b.tender.ID, portproc.PostBidFilter{Limit: 2})
+		return err
+	})
+	pbfSweep(t, newPbfRig, func(b *pbfRig) error {
+		_, err := b.svc.Get(context.Background(), b.id, b.tender.ID, b.item.ID)
+		return err
+	})
+}
+
+func TestPostBidsListRefusesADecryptionThatReturnsFewerTexts(t *testing.T) {
+	b := newPbfRig(t)
+	b.store.listed = []procurement.PostBidItem{b.item}
+	b.crypto.short = true
+
+	_, _, err := b.svc.List(context.Background(), b.id, b.tender.ID, portproc.PostBidFilter{Limit: 5})
+
+	require.Error(t, err, "§4.5.4 a text that does not decrypt is never answered as empty")
+}
+
+func TestPostBidsUpdatePassesOnADependencyFailure(t *testing.T) {
+	pbfSweep(t, newPbfRig, func(b *pbfRig) error {
+		text, sub := "new text", uuid.New()
+		_, err := b.svc.Update(context.Background(), b.id, b.tender.ID, b.item.ID, b.item.RecordVersion,
+			procurement.PostBidPatch{Text: &text, ParentItemID: &b.query.ID, SubmissionID: &sub})
+		return err
+	})
+}
+
+func TestPostBidsRecordInTxPassesOnADependencyFailure(t *testing.T) {
+	pbfSweep(t, newPbfRig, func(b *pbfRig) error {
+		id, protected, hash, err := b.svc.Seal(context.Background(), b.tenant, "text")
+		if err != nil {
+			return err
+		}
+		return b.svc.RecordInTx(context.Background(), evidence.JobActor("job"), "trace", b.tenant, b.tender.ID, id, "grading", nil, nil, nil, protected, hash)
+	})
+}
+
+func TestPostBidsReferencesRefuseWhatTheKindDoesNotAccept(t *testing.T) {
+	sub := uuid.New()
+	tests := []struct {
+		name  string
+		setup func(b *pbfRig)
+		in    func(b *pbfRig) procurement.NewPostBidItem
+		field string
+	}{
+		{name: "an answer to an item that is not a query", setup: func(b *pbfRig) { b.store.items[b.query.ID] = b.item },
+			in: func(b *pbfRig) procurement.NewPostBidItem {
+				return procurement.NewPostBidItem{Kind: procurement.PostBidAnswer, Text: "a", ParentItemID: &b.query.ID}
+			}, field: "parent_item_id"},
+		{name: "a concession of a Submission that is not a current offer", setup: func(b *pbfRig) { b.store.offerOK = false },
+			in: func(b *pbfRig) procurement.NewPostBidItem {
+				return procurement.NewPostBidItem{Kind: procurement.PostBidConcession, Text: "c", SubmissionID: &sub}
+			}, field: "submission_id"},
+		{name: "a query naming a Submission that is not of the Tender", setup: func(b *pbfRig) { b.store.subOK = false },
+			in: func(b *pbfRig) procurement.NewPostBidItem {
+				return procurement.NewPostBidItem{Kind: procurement.PostBidQuery, Text: "q", SubmissionID: &sub}
+			}, field: "submission_id"},
+		{name: "a follow-up of an item that is not of the Tender", setup: func(b *pbfRig) { b.store.getErr = procurement.ErrNotFound },
+			in: func(b *pbfRig) procurement.NewPostBidItem {
+				return procurement.NewPostBidItem{Kind: procurement.PostBidQuery, Text: "q", ParentItemID: &b.query.ID}
+			}, field: "parent_item_id"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := newPbfRig(t)
+			tt.setup(b)
+
+			_, _, err := b.svc.Create(context.Background(), b.id, pkKey(), b.tender.ID, tt.in(b))
+
+			e, ok := errcode.As(err)
+			require.True(t, ok, "%v", err)
+			assert.Equal(t, errcode.PostBidReferenceInvalid, e.Code, "§7.5.9 steps 3 and 4")
+			require.Len(t, e.Fields, 1)
+			assert.Equal(t, tt.field, e.Fields[0].Field)
+		})
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"go.uber.org/mock/gomock"
 
 	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/procurement"
@@ -56,6 +57,10 @@ func TestPostBidRequestsRefusedBeforeTheService(t *testing.T) {
 			body: `{"kind":"answer","text":"a","parent_item_id":"x"}`, status: 400, code: "VALIDATION_FAILED", field: "parent_item_id", headers: key},
 		{name: "a creation with an unknown field", method: http.MethodPost, path: base, body: `{"kind":"grading","text":"B","state":"open"}`,
 			status: 400, code: "VALIDATION_FAILED", field: "state", headers: key},
+		{name: "a creation that is not JSON", method: http.MethodPost, path: base, body: `x`, status: 415, code: "UNSUPPORTED_MEDIA_TYPE",
+			headers: []string{"Idempotency-Key", "k1", "Content-Type", "text/plain"}},
+		{name: "an update that is not JSON", method: http.MethodPatch, path: item, body: `x`, status: 415, code: "UNSUPPORTED_MEDIA_TYPE",
+			headers: []string{"Content-Type", "text/plain"}},
 		{name: "an update without a version", method: http.MethodPatch, path: item, body: `{"text":"B"}`, status: 400, code: "VALIDATION_FAILED",
 			field: "record_version"},
 		{name: "an update to empty text", method: http.MethodPatch, path: item, body: `{"record_version":1,"text":""}`, status: 400,
@@ -271,4 +276,35 @@ func TestPostBidUpdateWithAStaleVersionAnswers409(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
 	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", decodeItem(t, w)["errorCode"])
 	assert.Contains(t, w.Body.String(), "current_record_version")
+}
+
+func TestPostBidListRefusalOfTheServiceIsRendered(t *testing.T) {
+	h := newPbHTTP(t)
+	h.store.EXPECT().List(gomock.Any(), gomock.Any(), h.tender, gomock.Any()).Return(nil, errcode.New(errcode.TenderNotFound, ""))
+
+	w := h.do(http.MethodGet, "/post-bid-items", "")
+
+	assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+	assert.Equal(t, "TENDER_NOT_FOUND", decodeItem(t, w)["errorCode"])
+}
+
+func TestPostBidUpdateOfAMeetingDateAnswers200WithTheNewDate(t *testing.T) {
+	h := newPbHTTP(t)
+	cur := h.stored(procurement.PostBidMeeting, 2)
+	cur.ParentItemID = nil
+	on := "2026-12-01"
+	cur.OccurredOn = &on
+	h.store.EXPECT().Get(gomock.Any(), gomock.Any(), h.tender, h.item).Return(cur, nil).Times(3)
+	h.crypto.EXPECT().Decrypt(gomock.Any(), gomock.Any(), gomock.Any()).Return([][]byte{[]byte("minutes")}, nil)
+	h.store.EXPECT().Update(gomock.Any(), gomock.Any(), h.item, int64(2), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _, _ uuid.UUID, _ int64, ch portproc.PostBidChange) error {
+			require.NotNil(t, ch.OccurredOn)
+			assert.Equal(t, "2026-12-02", *ch.OccurredOn, "§7.5.9 step 7 the new date reaches the store")
+			return nil
+		})
+
+	w := h.do(http.MethodPatch, "/post-bid-items/"+h.item.String(), `{"record_version":2,"occurred_on":"2026-12-02"}`)
+
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, "minutes", decodeItem(t, w)["text"])
 }

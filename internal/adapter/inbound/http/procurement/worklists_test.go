@@ -161,3 +161,33 @@ func TestProposedIssuesAnswerThePairsOfTheTender(t *testing.T) {
 	assert.Equal(t, false, page.Items[0]["unconfirmed_flag"], "due in 100 hours is outside the 72 hour window")
 	assert.Equal(t, "Addendum 1", page.Items[0]["document_name"])
 }
+
+func TestProposedIssuesOfACallerOutsideProcurementAnswer403(t *testing.T) {
+	w := newWlRouter(t)
+
+	rec := w.get("/api/v1/tenders/"+uuid.NewString()+"/proposed-vendor-issues", false)
+
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "ROLE_INSUFFICIENT")
+}
+
+func TestWorkListAnswersAProposedIssueWithItsDocumentAndNoDueDate(t *testing.T) {
+	w := newWlRouter(t)
+	row := procurement.WorkItem{
+		Kind: procurement.KindProposedIssue, TenderID: uuid.New(), PackageID: uuid.New(), DocumentVersionID: uuid.New(),
+		ReceivedAt: time.Now().UTC(), PackageState: procurement.PackageDrafting,
+	}
+	w.store.EXPECT().ProposedIssues(gomock.Any(), w.tenant, nil, []string{"addendum"}, nil, 51).Return([]procurement.WorkItem{row}, nil)
+
+	rec := w.get("/api/v1/work-lists/procurement?kind=proposed_issue", true)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var page struct {
+		Items []map[string]any `json:"items"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &page))
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, row.DocumentVersionID.String(), page.Items[0]["document_version_id"], "§5.2.5.3.2 a proposed issue names its document")
+	assert.NotContains(t, page.Items[0], "outstanding_count")
+	assert.NotContains(t, page.Items[0], "due_at", "§5.2.5.3.2 a drafting Package with no due date writes none")
+}

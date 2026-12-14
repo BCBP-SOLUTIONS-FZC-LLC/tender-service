@@ -74,4 +74,7 @@ func TestRecordsPageFailures(t *testing.T) {
 
 	_, err = serve(t, http.StatusOK, `{"items":[{"type":"CompanyContactChanged"}]}`, &seen).RecordsPage(context.Background(), uuid.New(), "")
 	assert.ErrorIs(t, err, commercial.ErrUnknownCopyType, "an item the copy cannot hold fails the page")
+
+	_, err = serve(t, http.StatusOK, `{"items":["not an object"]}`, &seen).RecordsPage(context.Background(), uuid.New(), "")
+	assert.Error(t, err, "an item that is not a JSON object fails the page")
 }

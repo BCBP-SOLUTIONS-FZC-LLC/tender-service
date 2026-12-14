@@ -21,6 +21,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	procmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/procurement"
+	portproc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/procurement"
 )
 
 var wlNow = time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
@@ -287,5 +288,112 @@ func TestWorkListReadsOnWhenAWholeBatchIsHiddenRestricted(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, wlIDs(second), wlIDs(items), "the next batch is read from the last row examined")
+	assert.Nil(t, next)
+}
+
+// wlfStore is the work list store over the shared failure-injection rig.
+type wlfStore struct {
+	portproc.WorkListStore
+	r       *pkRig
+	issues  []procurement.WorkItem
+	closing []procurement.WorkItem
+}
+
+func (s *wlfStore) ProposedIssues(context.Context, uuid.UUID, *uuid.UUID, []string, *procurement.Cursor, int) ([]procurement.WorkItem, error) {
+	return append([]procurement.WorkItem(nil), s.issues...), s.r.step()
+}
+func (s *wlfStore) ClosingPackages(context.Context, uuid.UUID, time.Time, *procurement.Cursor, int) ([]procurement.WorkItem, error) {
+	rows := append([]procurement.WorkItem(nil), s.closing...)
+	s.closing = nil // the next page of the keyset read is empty
+	return rows, s.r.step()
+}
+
+type wlfProfiles struct {
+	port.ProfileSource
+	r *pkRig
+}
+
+func (p *wlfProfiles) Latest(context.Context, uuid.UUID) (profile.Profile, error) {
+	return profile.Profile{}, p.r.step()
+}
+
+type wlfGrants struct {
+	port.Grants
+	r *pkRig
+}
+
+func (g *wlfGrants) BatchCheck(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+	if err := g.r.step(); err != nil {
+		return nil, err
+	}
+	return make([]access.Grant, len(pairs)), nil
+}
+
+type wlfRig struct {
+	*pkRig
+	svc   *WorkLists
+	store *wlfStore
+}
+
+func newWlfRig(t *testing.T) *wlfRig {
+	t.Helper()
+	r := newPkRig(t)
+	w := &wlfRig{pkRig: r, store: &wlfStore{r: r}}
+	w.svc = NewWorkLists(WorkListDeps{
+		Store: w.store, Tenders: &pkTenders{r: r}, SysDepts: &pkSys{r: r}, Profiles: &wlfProfiles{r: r}, Grants: &wlfGrants{r: r},
+		FlagHours: 72, Horizon: 36 * time.Hour,
+	})
+	w.svc.now = func() time.Time { return r.now }
+	return w
+}
+
+func wlfSweep(t *testing.T, build func(t *testing.T) *wlfRig, run func(w *wlfRig) error) {
+	t.Helper()
+	var cur *wlfRig
+	pkSweep(t, func(t *testing.T) *pkRig {
+		cur = build(t)
+		return cur.pkRig
+	}, func(*pkRig) error { return run(cur) })
+}
+
+func TestWorkListsPassOnADependencyFailure(t *testing.T) {
+	restricted := func(t *testing.T) *wlfRig {
+		w := newWlfRig(t)
+		it := wlClosing(w.tender.ID, time.Hour)
+		it.Restricted = true
+		w.store.issues = []procurement.WorkItem{wlIssue(w.tender.ID, true, -time.Hour, nil)}
+		w.store.closing = []procurement.WorkItem{it}
+		return w
+	}
+	t.Run("the proposed issues of one Tender", func(t *testing.T) {
+		wlfSweep(t, restricted, func(w *wlfRig) error {
+			_, _, err := w.svc.ProposedIssues(context.Background(), w.id, w.tender.ID, nil, 5)
+			return err
+		})
+	})
+	t.Run("the issues then the closing Packages of the work list", func(t *testing.T) {
+		wlfSweep(t, restricted, func(w *wlfRig) error {
+			_, _, err := w.svc.WorkList(context.Background(), w.id, procurement.WorkQuery{Issues: true, Closing: true, Limit: 5})
+			return err
+		})
+	})
+	t.Run("the closing Packages alone", func(t *testing.T) {
+		wlfSweep(t, restricted, func(w *wlfRig) error {
+			_, _, err := w.svc.WorkList(context.Background(), w.id, procurement.WorkQuery{Closing: true, Limit: 5})
+			return err
+		})
+	})
+}
+
+func TestWorkListsPageThroughRowsTheCallerCannotView(t *testing.T) {
+	w := newWlfRig(t)
+	hidden := wlClosing(w.tender.ID, time.Hour)
+	hidden.Restricted = true
+	w.store.closing = []procurement.WorkItem{hidden, hidden}
+
+	items, next, err := w.svc.WorkList(context.Background(), w.id, procurement.WorkQuery{Closing: true, Limit: 1})
+
+	require.NoError(t, err)
+	assert.Empty(t, items, "§7.5.6 step 6 a restricted Tender without a view grant is left out")
 	assert.Nil(t, next)
 }
