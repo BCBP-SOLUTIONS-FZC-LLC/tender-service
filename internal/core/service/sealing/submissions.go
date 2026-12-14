@@ -139,9 +139,6 @@ func (s *Submissions) Record(ctx context.Context, id identity.Identity, key *wri
 	if err := s.d.Tenders.RequireTenderBDOrAdmin(ctx, id); err != nil {
 		return sealing.Submission{}, false, err
 	}
-	if body.Kind == sealing.SubmissionRevisedOffer {
-		return sealing.Submission{}, false, errcode.New(errcode.SubmissionNotAllowedInState, "a revised offer is recorded from release phase 2")
-	}
 	if body.Kind == sealing.SubmissionVendorPackage {
 		return sealing.Submission{}, false, errcode.New(errcode.SubmissionReferenceInvalid, "a vendor_package record is recorded through the Package issue route")
 	}
@@ -292,8 +289,8 @@ func (s *Submissions) prepare(ctx context.Context, id identity.Identity, key *wr
 	if about := body.AboutDocumentVersion; issue != nil && about != nil && !slices.Contains(issue.roles, p.documents[*about].Role) {
 		return p, errcode.New(errcode.IssueNotProposed, "the document is not a client addendum or clarification")
 	}
-	if body.RevisesID != nil && body.Kind != sealing.SubmissionRevisedOffer {
-		return p, errcode.New(errcode.SubmissionReferenceInvalid, "only a revised offer names a revised record")
+	if err := s.checkRevises(ctx, t, body, corrects); err != nil {
+		return p, err
 	}
 	if err := s.checkEnvelope(ctx, t, &p); err != nil {
 		return p, err
@@ -400,10 +397,21 @@ func (s *Submissions) checkArtifacts(ctx context.Context, t lifecycle.Tender, p 
 			}
 		}
 	}
-	if p.body.Kind != sealing.SubmissionMainOffer {
+	if p.body.Kind != sealing.SubmissionMainOffer && p.body.Kind != sealing.SubmissionRevisedOffer {
 		return nil
 	}
+	var after *time.Time
+	if p.body.Kind == sealing.SubmissionRevisedOffer {
+		made, err := s.d.Store.LatestRevisedOfferMake(ctx, t.TenantID, t.ID)
+		if err != nil {
+			return err
+		}
+		after = made
+	}
 	for _, a := range p.artifacts {
+		if after != nil && !a.SealedAt.After(*after) {
+			continue
+		}
 		role, err := s.d.Roles.DeliverableRole(ctx, t.TenantID, t.ID, a.DeliverableID)
 		if errors.Is(err, authoring.ErrNotFound) {
 			continue
@@ -416,6 +424,31 @@ func (s *Submissions) checkArtifacts(ctx context.Context, t lifecycle.Tender, p 
 		}
 	}
 	return errcode.New(errcode.OfferNotApproved, "")
+}
+
+// checkRevises checks that a revised offer names the current offer record and that no other kind names one (§7.4.15
+// step 7). A correction carries the reference of the record it corrects.
+func (s *Submissions) checkRevises(ctx context.Context, t lifecycle.Tender, body sealing.SubmissionBody, corrects *sealing.Submission) error {
+	if body.Kind != sealing.SubmissionRevisedOffer {
+		if body.RevisesID != nil {
+			return errcode.New(errcode.SubmissionReferenceInvalid, "only a revised offer names a revised record")
+		}
+		return nil
+	}
+	if corrects != nil {
+		return nil
+	}
+	if body.RevisesID == nil {
+		return errcode.New(errcode.SubmissionReferenceInvalid, "a revised offer names the record it revises")
+	}
+	records, err := s.d.Store.CurrentOfferRecords(ctx, t.TenantID, t.ID)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(sealing.CurrentOffer(records), *body.RevisesID) {
+		return errcode.New(errcode.SubmissionReferenceInvalid, "the revised record is not the current offer")
+	}
+	return nil
 }
 
 // checkEnvelope reads the Tender's submission mode and applies the envelope rules (§7.4.15 step 11). A correction takes
@@ -783,6 +816,9 @@ func (s *Submissions) recorded(ctx context.Context, id identity.Identity, cur li
 	move := portlc.SubmissionMove{SubmissionID: rec.ID, Kind: string(rec.Kind)}
 	if rec.Kind == sealing.SubmissionMainOffer {
 		move.MoveTender = rec.Envelope == nil || sealing.PairComplete(*rec.GroupID, *rec.Envelope, current)
+	}
+	if rec.Kind == sealing.SubmissionRevisedOffer {
+		move.MoveTender = true
 	}
 	if err := s.d.Moves.ApplySubmission(ctx, id, cur, move); err != nil {
 		return idempotency.Result{}, err

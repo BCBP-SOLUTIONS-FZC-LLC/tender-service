@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
@@ -63,8 +64,31 @@ func (s *ServiceStages) PlanService(ctx context.Context, id identity.Identity, t
 		out.Fault = e.Code.Name()
 		return out, nil
 	}
+	if err == nil && !reopenPlanned(start.Reopen, plan.Set) {
+		out.Fault = errcode.WorkflowBindingInvalid.Name()
+		return out, nil
+	}
 	out.Plan = servicePlan{principal: pr.ID, plan: plan}
 	return out, err
+}
+
+// reopenPlanned reports whether every Deliverable a revised offer reopens has a plan in the new Stage's set, which
+// gives it the node keys of the version the Stage runs (§7.1.22 step 5).
+func reopenPlanned(reopen []portlc.Reopen, set authoring.Set) bool {
+	for _, r := range reopen {
+		if !slices.ContainsFunc(set.Deliverables, func(p authoring.Plan) bool { return p.Key == r.Key }) {
+			return false
+		}
+	}
+	return true
+}
+
+func reopened(reopen []portlc.Reopen) []portauth.Reopened {
+	out := make([]portauth.Reopened, 0, len(reopen))
+	for _, r := range reopen {
+		out = append(out, portauth.Reopened{DeliverableID: r.DeliverableID, Key: r.Key})
+	}
+	return out
 }
 
 // InsertService writes the planned Stage, or the terminal-failure record of a configuration fault, in the causing
@@ -86,7 +110,8 @@ func (s *ServiceStages) InsertService(ctx context.Context, id identity.Identity,
 	}
 	err = s.a.stages.Created(ctx, portauth.StageStart{
 		TenantID: id.TenantID, TenderID: tenderID, StageID: st.ID, PackageID: p.Start.PackageID,
-		ProfileVersion: sp.plan.ProfileVersion, Set: sp.plan.Set, Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID},
+		ProfileVersion: sp.plan.ProfileVersion, Set: sp.plan.Set, Reopen: reopened(p.Start.Reopen),
+		Actor:   evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID},
 		TraceID: id.RequestID,
 	})
 	if err != nil {
@@ -149,10 +174,12 @@ func (s *ServiceStages) fault(ctx context.Context, tenantID, tenderID uuid.UUID,
 	if p.Start.PackageID != nil {
 		pkg = p.Start.PackageID.String()
 	}
+	inputs := map[string]any{"stage_type": p.Start.StageType, "package_id": pkg, "cause": p.Start.Cause, "per_package": perPackage(p.Start)}
+	if len(p.Start.Reopen) > 0 {
+		inputs["reopen"] = p.Start.Reopen
+	}
 	err := s.failures.Record(ctx, portlc.TerminalFailure{
-		ID: failureID, TenantID: tenantID, TenderID: &tenderID, Operation: OpStageStart,
-		Inputs: map[string]any{"stage_type": p.Start.StageType, "package_id": pkg, "cause": p.Start.Cause,
-			"per_package": perPackage(p.Start)}, Attempts: 1,
+		ID: failureID, TenantID: tenantID, TenderID: &tenderID, Operation: OpStageStart, Inputs: inputs, Attempts: 1,
 		ErrorCode: p.Fault, At: s.a.t.now(),
 	})
 	if err != nil {

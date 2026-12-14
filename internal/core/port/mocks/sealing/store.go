@@ -290,6 +290,21 @@ func (mr *MockDecisionStoreMockRecorder) CountWaitingOnMe(ctx, tenantID, roles, 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CountWaitingOnMe", reflect.TypeOf((*MockDecisionStore)(nil).CountWaitingOnMe), ctx, tenantID, roles, departments)
 }
 
+// CurrentRevisedOfferRequest mocks base method.
+func (m *MockDecisionStore) CurrentRevisedOfferRequest(ctx context.Context, tenantID, tenderID uuid.UUID) (*uuid.UUID, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CurrentRevisedOfferRequest", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].(*uuid.UUID)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CurrentRevisedOfferRequest indicates an expected call of CurrentRevisedOfferRequest.
+func (mr *MockDecisionStoreMockRecorder) CurrentRevisedOfferRequest(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CurrentRevisedOfferRequest", reflect.TypeOf((*MockDecisionStore)(nil).CurrentRevisedOfferRequest), ctx, tenantID, tenderID)
+}
+
 // CurrentValidityRequest mocks base method.
 func (m *MockDecisionStore) CurrentValidityRequest(ctx context.Context, tenantID, tenderID uuid.UUID) (*sealing.ValidityRequest, error) {
 	m.ctrl.T.Helper()
@@ -467,6 +482,21 @@ func (m *MockDecisionStore) SealAwaiting(ctx context.Context, tenantID, id uuid.
 func (mr *MockDecisionStoreMockRecorder) SealAwaiting(ctx, tenantID, id, seal any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SealAwaiting", reflect.TypeOf((*MockDecisionStore)(nil).SealAwaiting), ctx, tenantID, id, seal)
+}
+
+// SealedRevisedOfferMakes mocks base method.
+func (m *MockDecisionStore) SealedRevisedOfferMakes(ctx context.Context, tenantID, tenderID uuid.UUID) (int, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SealedRevisedOfferMakes", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].(int)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// SealedRevisedOfferMakes indicates an expected call of SealedRevisedOfferMakes.
+func (mr *MockDecisionStoreMockRecorder) SealedRevisedOfferMakes(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SealedRevisedOfferMakes", reflect.TypeOf((*MockDecisionStore)(nil).SealedRevisedOfferMakes), ctx, tenantID, tenderID)
 }
 
 // SetStepCompleted mocks base method.

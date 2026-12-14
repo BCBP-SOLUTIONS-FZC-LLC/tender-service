@@ -73,6 +73,15 @@ type ServiceStart struct {
 	// PerPackage reads the per-package binding for a start that names no Package: the package list approval's plan,
 	// made before the Packages are read, and its configuration fault when there are none.
 	PerPackage bool
+	// Reopen names the Approved Deliverables a revised offer's Stage takes as a new round in place of its Deliverable
+	// set (§7.1.22 step 7).
+	Reopen []Reopen
+}
+
+// Reopen is a Deliverable a revised offer reopens, with its key in the profile.
+type Reopen struct {
+	DeliverableID uuid.UUID `json:"deliverable_id"`
+	Key           string    `json:"key"`
 }
 
 // ServicePlan is a service Stage start resolved before the causing transaction. Fault holds the code of a

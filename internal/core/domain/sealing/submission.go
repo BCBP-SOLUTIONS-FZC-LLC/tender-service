@@ -141,6 +141,28 @@ type SealedArtifactRef struct {
 	ID            uuid.UUID
 	DeliverableID uuid.UUID
 	SealedHash    string
+	SealedAt      time.Time
+}
+
+// OfferRecord is a main-offer or revised-offer record that no record corrects.
+type OfferRecord struct {
+	ID   uuid.UUID
+	Kind SubmissionKind
+}
+
+// CurrentOffer names the records a revised offer may revise: the latest current revised offer, or else the current
+// main-offer records (§7.4.15 step 7). records are oldest sent first.
+func CurrentOffer(records []OfferRecord) []uuid.UUID {
+	for _, r := range slices.Backward(records) {
+		if r.Kind == SubmissionRevisedOffer {
+			return []uuid.UUID{r.ID}
+		}
+	}
+	out := make([]uuid.UUID, 0, len(records))
+	for _, r := range records {
+		out = append(out, r.ID)
+	}
+	return out
 }
 
 // DocumentRef is a document version a record names, with what the sealed record covers.
@@ -158,6 +180,7 @@ type ExternalInput struct {
 
 var submissionStates = map[SubmissionKind][]lifecycle.State{
 	SubmissionMainOffer:     {lifecycle.StateActive},
+	SubmissionRevisedOffer:  {lifecycle.StateActive},
 	SubmissionEOI:           {lifecycle.StateAssessing},
 	SubmissionPrequal:       {lifecycle.StateAssessing},
 	SubmissionClarification: {lifecycle.StateAssessing, lifecycle.StateActive, lifecycle.StateSubmitted, lifecycle.StateWon},

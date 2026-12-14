@@ -225,6 +225,22 @@ func (s *Store) CurrentValidityRequest(ctx context.Context, tenantID, tenderID u
 	return out, err
 }
 
+func (s *Store) CurrentRevisedOfferRequest(ctx context.Context, tenantID, tenderID uuid.UUID) (*uuid.UUID, error) {
+	var out *uuid.UUID
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		row, err := q.GetCurrentResponseOfKind(ctx, sqlcgen.GetCurrentResponseOfKindParams{TenantID: tenantID, TenderID: tenderID,
+			Kind: sqlcgen.ResponseKindRevisedOfferRequest})
+		if err == nil {
+			out = &row.ID
+		}
+		return err
+	})
+	if errors.Is(err, sealing.ErrNotFound) {
+		return nil, nil
+	}
+	return out, err
+}
+
 func (s *Store) DecisionForUpdate(ctx context.Context, tenantID, id uuid.UUID) (sealing.Decision, error) {
 	var out sealing.Decision
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

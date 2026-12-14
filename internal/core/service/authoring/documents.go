@@ -278,7 +278,7 @@ func (a *Authoring) DeliverableRole(ctx context.Context, tenantID, tenderID, del
 	if err != nil {
 		return portauth.DeliverableRole{}, err
 	}
-	out := portauth.DeliverableRole{ID: d.ID, StageID: d.StageID, StageType: st.Type, State: d.State}
+	out := portauth.DeliverableRole{ID: d.ID, Key: d.Key, StageID: d.StageID, StageType: st.Type, State: d.State}
 	prof, err := a.d.Profiles.Pinned(ctx, tenantID, d.ProfileVersion)
 	if err != nil {
 		return out, err

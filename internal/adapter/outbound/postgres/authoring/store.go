@@ -146,6 +146,19 @@ func (s *Store) MoveDeliverable(ctx context.Context, d authoring.Deliverable, to
 	return deliverable(row), err
 }
 
+func (s *Store) StartRound(ctx context.Context, d authoring.Deliverable, stageID uuid.UUID, nodes authoring.NodeKeys) (authoring.Deliverable, error) {
+	var row sqlcgen.Deliverable
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.StartDeliverableRound(ctx, sqlcgen.StartDeliverableRoundParams{
+			StageID: stageID, PrepareNodeKey: pg.Text(nodes.Prepare), ReviewNodeKey: pg.Text(nodes.Review),
+			ApproveNodeKey: pg.Text(nodes.Approve), TenantID: d.TenantID, TenderID: d.TenderID, DeliverableID: d.ID,
+		})
+		return e
+	})
+	return deliverable(row), err
+}
+
 func (s *Store) MoveSection(ctx context.Context, sec authoring.Section, to authoring.SectionState, tierReached authoring.Tier) (authoring.Section, error) {
 	var row sqlcgen.Section
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

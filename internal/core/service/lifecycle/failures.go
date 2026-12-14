@@ -277,10 +277,11 @@ func (s *Failures) replay(ctx context.Context, id identity.Identity, f lifecycle
 // stageStartInputs are the inputs a failed service Stage start recorded (§7.1.22 step 5). A record written before
 // per_package was recorded reads the per-package binding exactly when it names a Package.
 type stageStartInputs struct {
-	StageType  string     `json:"stage_type"`
-	PackageID  *uuid.UUID `json:"package_id"`
-	Cause      string     `json:"cause"`
-	PerPackage *bool      `json:"per_package"`
+	StageType  string          `json:"stage_type"`
+	PackageID  *uuid.UUID      `json:"package_id"`
+	Cause      string          `json:"cause"`
+	PerPackage *bool           `json:"per_package"`
+	Reopen     []portlc.Reopen `json:"reopen"`
 }
 
 // planStageStart runs the reads of a service Stage start that inserted no Stage again, before the replay's
@@ -297,7 +298,7 @@ func (s *Failures) planStageStart(ctx context.Context, id identity.Identity, f l
 	if err != nil {
 		return nil, err
 	}
-	start := portlc.ServiceStart{StageType: in.StageType, PackageID: in.PackageID, Cause: in.Cause}
+	start := portlc.ServiceStart{StageType: in.StageType, PackageID: in.PackageID, Cause: in.Cause, Reopen: in.Reopen}
 	if in.PerPackage != nil {
 		start.PerPackage = *in.PerPackage
 	}

@@ -4,11 +4,14 @@ package authoring
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -41,6 +44,9 @@ func (s *Stages) WithArtifacts(a portauth.Artifacts) *Stages {
 }
 
 func (s *Stages) Created(ctx context.Context, in portauth.StageStart) error {
+	if len(in.Reopen) > 0 {
+		return s.newRound(ctx, in)
+	}
 	var last int64
 	for _, plan := range in.Set.Deliverables {
 		_, seq, err := s.create(ctx, in.Actor, in.TraceID, in.TenantID, in.TenderID, in.StageID, in.PackageID, in.ProfileVersion, plan)
@@ -105,6 +111,51 @@ func (s *Stages) create(ctx context.Context, actor evidence.Actor, trace string,
 	}
 	seq, err := s.moved(ctx, actor, trace, d, nil, authoring.CauseCreated, nil, nil)
 	return d, seq, err
+}
+
+// newRound takes each reopened Deliverable into the new Stage with the node keys of its plan in the Stage's set
+// (§7.3.30). The working departments do not change, so no TenderDepartmentsChanged is enqueued.
+func (s *Stages) newRound(ctx context.Context, in portauth.StageStart) error {
+	reopen := slices.Clone(in.Reopen)
+	slices.SortFunc(reopen, func(a, b portauth.Reopened) int {
+		return strings.Compare(a.DeliverableID.String(), b.DeliverableID.String())
+	})
+	for _, r := range reopen {
+		i := slices.IndexFunc(in.Set.Deliverables, func(p authoring.Plan) bool { return p.Key == r.Key })
+		if i < 0 {
+			return errcode.New(errcode.WorkflowBindingInvalid, "the reopened Deliverable has no node in the new Stage's workflow")
+		}
+		d, err := s.store.LockDeliverable(ctx, in.TenantID, in.TenderID, r.DeliverableID)
+		if err != nil {
+			return err
+		}
+		if d.State != authoring.DeliverableApproved {
+			return errcode.New(errcode.DecisionReferenceInvalid, "a reopened Deliverable is no longer Approved")
+		}
+		sections, err := s.store.LockSections(ctx, in.TenantID, d.ID)
+		if err != nil {
+			return err
+		}
+		var moved []uuid.UUID
+		for _, sec := range sections {
+			if sec.State != authoring.SectionApproved {
+				continue
+			}
+			if _, err := s.store.MoveSection(ctx, sec, authoring.SectionDrafting, 0); err != nil {
+				return err
+			}
+			moved = append(moved, sec.ID)
+		}
+		after, err := s.store.StartRound(ctx, d, in.StageID, in.Set.Deliverables[i].Nodes.Keys())
+		if err != nil {
+			return err
+		}
+		from := d.State
+		if _, err := s.moved(ctx, in.Actor, in.TraceID, after, &from, authoring.CauseNewRound, moved, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Stages) Ended(ctx context.Context, in portauth.StageEnd) error {

@@ -36,6 +36,7 @@ const (
 	CauseReturned            = "returned"
 	CauseForcedBack          = "forced_back"
 	CauseReopened            = "reopened"
+	CauseNewRound            = "new_round"
 	CauseProfileMoved        = "profile_moved"
 	CauseAbandoned           = "abandoned"
 	CauseStageEnd            = "stage_ended"

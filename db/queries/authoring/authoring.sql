@@ -120,7 +120,7 @@ UPDATE deliverable
 SET stage_id = sqlc.arg(stage_id), prepare_node_key = sqlc.narg(prepare_node_key), review_node_key = sqlc.narg(review_node_key),
     approve_node_key = sqlc.narg(approve_node_key), state = 'in_preparation'
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(deliverable_id) AND state = 'approved'
-RETURNING id, state, record_version;
+RETURNING *;
 
 -- name: LockOpenDeliverablesOfStage :many
 -- The Deliverables an ended Stage abandons: neither Approved nor Abandoned, locked in id order.

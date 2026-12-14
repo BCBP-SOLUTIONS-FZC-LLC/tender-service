@@ -18,8 +18,17 @@ type StageStart struct {
 	PackageID      *uuid.UUID
 	ProfileVersion string
 	Set            authoring.Set
-	Actor          evidence.Actor
-	TraceID        string
+	// Reopen names the Approved Deliverables a revised offer takes into the new Stage as a new round, in place of
+	// creating the set's Deliverables (§7.1.22 step 7, §7.3.30).
+	Reopen  []Reopened
+	Actor   evidence.Actor
+	TraceID string
+}
+
+// Reopened is a Deliverable a revised offer reopens, with its key, which finds its plan in the Stage's set.
+type Reopened struct {
+	DeliverableID uuid.UUID
+	Key           string
 }
 
 // StageEnd is a Stage that reached a final state for a cause other than a closing Tender (§7.3.31).
@@ -51,6 +60,7 @@ type StageDeliverables interface {
 // under its Stage type: compiled_offer, contract_review, package_list, or empty (§16.12).
 type DeliverableRole struct {
 	ID        uuid.UUID
+	Key       string
 	StageID   uuid.UUID
 	StageType string
 	Role      string

@@ -82,8 +82,39 @@ func (s *Tenders) ApplyDecision(ctx context.Context, id identity.Identity, cur l
 		return s.movePackageStage(ctx, id, cur, *m.PackageID, "vendor_bid_evaluation", "selected", facts)
 	case m.Kind == "validity_extension" && m.Outcome == "accept" && m.OfferValidUntil != nil:
 		return s.extendValidity(ctx, cur, m)
+	case m.Kind == "revised_offer" && m.Outcome == "make" && m.SubmissionDeadline != nil:
+		return s.startRevision(ctx, id, cur, m, facts, decided)
 	}
 	return nil
+}
+
+// startRevision moves the submission deadline and the Tender Submitted to Active, then enqueues TenderRevisionStarted
+// and TenderDeadlineMoved with source revised_offer (§7.4.5).
+func (s *Tenders) startRevision(ctx context.Context, id identity.Identity, cur lifecycle.Tender, m portlc.DecisionMove,
+	facts, decided map[string]any,
+) error {
+	t := cur
+	prev, changed := t.SetKeyDate(lifecycle.DeadlineSubmission, *m.SubmissionDeadline)
+	if changed {
+		var err error
+		if t, err = s.store.SetKeyDates(ctx, t); err != nil {
+			return err
+		}
+	}
+	if err := s.decisionMove(ctx, id, t, lifecycle.StateActive, facts, eventRevisionStarted, decided); err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	to, err := workingRecipients(ctx, s.store, t, m.Holders)
+	if err != nil {
+		return err
+	}
+	p := lifecycle.DeadlineMovedEvent(t.ID, lifecycle.DeadlineSubmission, sourceRevisedOffer, prev, *m.SubmissionDeadline, s.now())
+	p["caused_by_id"], p["recipients"] = m.DecisionID, to
+	return s.outbox.Enqueue(ctx, port.Event{Type: lifecycle.EventDeadlineMoved, TenantID: t.TenantID, OrderingKey: t.ID,
+		Subject: t.ID.String(), Payload: p})
 }
 
 // decisionMove moves the Tender to an open state, appends TenderMoved and enqueues the lifecycle event.
@@ -185,4 +216,8 @@ func (s *Tenders) extendValidity(ctx context.Context, cur lifecycle.Tender, m po
 		Subject: out.ID.String(), Payload: p})
 }
 
-const sourceValidityExtension = "validity_extension"
+const (
+	sourceValidityExtension = "validity_extension"
+	sourceRevisedOffer      = "revised_offer"
+	eventRevisionStarted    = "TenderRevisionStarted"
+)

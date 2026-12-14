@@ -5770,7 +5770,7 @@ UPDATE deliverable
 SET stage_id = $1, prepare_node_key = $2, review_node_key = $3,
     approve_node_key = $4, state = 'in_preparation'
 WHERE tenant_id = $5 AND tender_id = $6 AND id = $7 AND state = 'approved'
-RETURNING id, state, record_version
+RETURNING id, tenant_id, tender_id, stage_id, package_id, deliverable_key, title, skeleton_key, profile_version, eligibility, native_file, owning_department_id, contributing_department_ids, prepare_node_key, review_node_key, approve_node_key, state, alignment_lease_until, record_version, created_at, updated_at
 `
 
 type StartDeliverableRoundParams struct {
@@ -5783,15 +5783,9 @@ type StartDeliverableRoundParams struct {
 	DeliverableID  uuid.UUID   `db:"deliverable_id"`
 }
 
-type StartDeliverableRoundRow struct {
-	ID            uuid.UUID        `db:"id"`
-	State         DeliverableState `db:"state"`
-	RecordVersion int64            `db:"record_version"`
-}
-
 // A revised offer starts a new round: an Approved Deliverable joins the new bid preparation Stage with the node keys of
 // the workflow that Stage runs and returns to In preparation.
-func (q *Queries) StartDeliverableRound(ctx context.Context, arg StartDeliverableRoundParams) (StartDeliverableRoundRow, error) {
+func (q *Queries) StartDeliverableRound(ctx context.Context, arg StartDeliverableRoundParams) (Deliverable, error) {
 	row := q.db.QueryRow(ctx, startDeliverableRound,
 		arg.StageID,
 		arg.PrepareNodeKey,
@@ -5801,8 +5795,30 @@ func (q *Queries) StartDeliverableRound(ctx context.Context, arg StartDeliverabl
 		arg.TenderID,
 		arg.DeliverableID,
 	)
-	var i StartDeliverableRoundRow
-	err := row.Scan(&i.ID, &i.State, &i.RecordVersion)
+	var i Deliverable
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.StageID,
+		&i.PackageID,
+		&i.DeliverableKey,
+		&i.Title,
+		&i.SkeletonKey,
+		&i.ProfileVersion,
+		&i.Eligibility,
+		&i.NativeFile,
+		&i.OwningDepartmentID,
+		&i.ContributingDepartmentIds,
+		&i.PrepareNodeKey,
+		&i.ReviewNodeKey,
+		&i.ApproveNodeKey,
+		&i.State,
+		&i.AlignmentLeaseUntil,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 

@@ -222,6 +222,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	decisions.WithSelector(packages)
 	responses.WithConditions(postBids)
 	lifecycle.Failures.WithStageStarts(serviceStages, packages)
+	decisions.WithStageStarts(serviceStages)
 	if config.DeployedPhase >= 2 {
 		artifactSvc.WithPackageStages(packages)
 	}

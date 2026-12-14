@@ -251,6 +251,86 @@ func stageStateOf(t *testing.T, tender uuid.UUID, stageType string) string {
 	return s
 }
 
+// revisedSetup records the main offer, then reopens the Tender the way a sealed revised-offer make does. On the database
+// clock the main offer's artifact is sealed now, the decision an hour later and the new compiled-offer artifact two.
+func revisedSetup(t *testing.T, e *subEnv) (mainOffer sealing.Submission, newArtifact uuid.UUID) {
+	t.Helper()
+	e.activate(t)
+	mainOffer, _, err := e.record("offer", e.offer())
+	require.NoError(t, err)
+	revisedMake(t, e, "1 hour")
+	e.activate(t)
+	return mainOffer, revisedArtifact(t, e, "2 hours")
+}
+
+// revisedMake inserts a sealed revised-offer make decision sealed the given interval after the database's now.
+func revisedMake(t *testing.T, e *subEnv, after string) {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO decision_record (id, tenant_id, tender_id, kind, outcome, state, accountable_subject_id,
+		taken_at, auth_time, inputs, rationale_hash, canonical_hash, seal, seal_key_version, sealed_at, protected)
+		VALUES ($1, $2, $3, 'revised_offer', 'make', 'sealed', $4, now(), now(), '{}', 'h', 'c', '\x01', 1, now() + $5::interval, 'p')`,
+		uuid.New(), e.id.TenantID, e.tender, e.id.UserID, after)
+	require.NoError(t, err)
+}
+
+// revisedArtifact inserts a sealed artifact of the compiled offer sealed the given interval after the database's now.
+func revisedArtifact(t *testing.T, e *subEnv, after string) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO artifact (id, tenant_id, deliverable_id, rendering_template, source_versions,
+		rendered_object_key, rendered_hash) VALUES ($1, $2, $3, 'builtin:plain', '[]', 'r', 'rh')`, id, e.id.TenantID, e.deliverable)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE artifact SET state = 'sealed', sealed_object_key = 's', sealed_hash = 'sealed-artifact-hash',
+		approver_subject_id = $2, auth_time = now(), sealing_key_version = 1, sealed_at = now() + $3::interval WHERE id = $1`, id, uuid.New(), after)
+	require.NoError(t, err)
+	return id
+}
+
+func (e *subEnv) revised(artifact uuid.UUID, revises *uuid.UUID) sealing.SubmissionBody {
+	b := e.offer()
+	b.Kind, b.ArtifactIDs, b.RevisesID = sealing.SubmissionRevisedOffer, []uuid.UUID{artifact}, revises
+	return b
+}
+
+func TestRecordRevisedOfferRevisesTheCurrentOfferAndResubmits(t *testing.T) {
+	e := newSubEnv(t)
+	mainOffer, fresh := revisedSetup(t, e)
+
+	got, _, err := e.record("revised", e.revised(fresh, &mainOffer.ID))
+
+	require.NoError(t, err)
+	assert.Equal(t, sealing.SubmissionRevisedOffer, got.Kind)
+	require.NotNil(t, got.RevisesID)
+	assert.Equal(t, mainOffer.ID, *got.RevisesID)
+	assert.Equal(t, "submitted", tenderState(t, e.tender), "a revised offer moves the Tender Active to Submitted (§7.4.15 step 16)")
+	assert.Contains(t, outboxTypes(t, e.tender.String()), "TenderSubmitted")
+
+	revisedMake(t, e, "3 hours")
+	e.activate(t)
+	latest := revisedArtifact(t, e, "4 hours")
+	_, _, err = e.record("again-main", e.revised(latest, &mainOffer.ID))
+	assert.Equal(t, "SUBMISSION_REFERENCE_INVALID", codeName(t, err), "the latest revised offer is the current offer once recorded (step 7)")
+	second, _, err := e.record("again", e.revised(latest, &got.ID))
+	require.NoError(t, err)
+	assert.Equal(t, got.ID, *second.RevisesID)
+}
+
+func TestRecordRevisedOfferRefusals(t *testing.T) {
+	e := newSubEnv(t)
+	mainOffer, fresh := revisedSetup(t, e)
+	other := uuid.New()
+
+	_, _, err := e.record("old-artifact", e.revised(e.artifact, &mainOffer.ID))
+	assert.Equal(t, "OFFER_NOT_APPROVED", codeName(t, err), "the compiled offer must be sealed after the latest make (step 6)")
+	_, _, err = e.record("no-revises", e.revised(fresh, nil))
+	assert.Equal(t, "SUBMISSION_REFERENCE_INVALID", codeName(t, err), "a revised offer names the record it revises (step 7)")
+	_, _, err = e.record("unknown", e.revised(fresh, &other))
+	assert.Equal(t, "SUBMISSION_REFERENCE_INVALID", codeName(t, err))
+	setTenderState(t, e.tender, "submitted")
+	_, _, err = e.record("submitted", e.revised(fresh, &mainOffer.ID))
+	assert.Equal(t, "SUBMISSION_NOT_ALLOWED_IN_STATE", codeName(t, err), "a revised offer needs an Active Tender (step 3)")
+}
+
 func TestRecordMainOffer(t *testing.T) {
 	e := newSubEnv(t)
 	gap := e.insertGap(t, authoring.GapKeyInformationField, "bid_bond")
@@ -260,10 +340,6 @@ func TestRecordMainOffer(t *testing.T) {
 	assert.Equal(t, "SUBMISSION_NOT_ALLOWED_IN_STATE", codeName(t, err), "a main offer needs an Active Tender (§7.4.15 step 3)")
 	e.activate(t)
 
-	revised := e.offer()
-	revised.Kind = sealing.SubmissionRevisedOffer
-	_, _, err = e.record("revised", revised)
-	assert.Equal(t, "SUBMISSION_NOT_ALLOWED_IN_STATE", codeName(t, err), "a revised offer is phase 2")
 	vendor := e.offer()
 	vendor.Kind = sealing.SubmissionVendorPackage
 	_, _, err = e.record("vendor", vendor)

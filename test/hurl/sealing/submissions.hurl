@@ -368,6 +368,6 @@ x-tenant-roles: tender_admin,tenant_admin
 x-auth-time: {{newDate}}
 Idempotency-Key: {{newUuid}}
 {"kind": "revised_offer", "channel": "portal", "sent_at": "{{newDate}}"}
-HTTP 409
+HTTP 422
 [Asserts]
-jsonpath "$.errorCode" == "SUBMISSION_NOT_ALLOWED_IN_STATE"
+jsonpath "$.errorCode" == "PROOF_OF_DELIVERY_REQUIRED"

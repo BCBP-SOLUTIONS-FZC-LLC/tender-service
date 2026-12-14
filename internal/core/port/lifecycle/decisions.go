@@ -19,6 +19,8 @@ type DecisionMove struct {
 	OfferValidUntil *time.Time
 	// PackageID is the Package a vendor selection names; its evaluation Stage moves to selected.
 	PackageID *uuid.UUID
+	// SubmissionDeadline is the new submission deadline of a revised offer the company makes.
+	SubmissionDeadline *time.Time
 	// Holders are the users TenderDeadlineMoved names on a restricted Tender, read before the transaction (§6.2.3.1).
 	Holders []uuid.UUID
 }

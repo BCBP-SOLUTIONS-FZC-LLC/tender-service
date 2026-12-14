@@ -37,6 +37,9 @@ import (
 const svcStartProfile = `{"version":"v9","required_facts":{"descriptive":[]},
 	"intake_flow":{"stage_types":{"subcontractor_procurement":{"deliverables":[
 		{"key":"package_scope","title":"Package scope","owning_department":"0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a10",
+		 "eligibility":"generatable","regimes":["public"]}]},
+		"bid_preparation":{"deliverables":[
+		{"key":"offer","title":"Offer","owning_department":"0198c0a2-5b1e-7c3d-8a11-2f4e6d9b7a10",
 		 "eligibility":"generatable","regimes":["public"]}]}}},
 	"outline_skeletons":{}}`
 
@@ -48,6 +51,7 @@ type svcStartEnv struct {
 	tender    uuid.UUID
 	pkg       uuid.UUID
 	principal uuid.UUID
+	workflow  uuid.UUID
 	ctx       context.Context
 	// published is the version the catalog answers; nil answers a workflow with no published version.
 	published *uuid.UUID
@@ -110,7 +114,7 @@ func newSvcStartEnv(t *testing.T, binding bool) *svcStartEnv {
 	*env = svcStartEnv{
 		svc: svclc.NewServiceStages(assign, principals, svclc.NewRecorder(store, pgevidence.NewLog(), "test")),
 		tx:  tx, id: identity.Identity{TenantID: tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenderAdmin}},
-		tenant: tenant, tender: tender, pkg: pkg, principal: principal, ctx: asTenant(tenant), published: &version,
+		tenant: tenant, tender: tender, pkg: pkg, principal: principal, workflow: workflow, ctx: asTenant(tenant), published: &version,
 	}
 	return env
 }
@@ -161,6 +165,77 @@ func TestServiceStageStartsThePackageWorkflowUnderThePrincipal(t *testing.T) {
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload->>'cause' FROM evidence_log
 		WHERE chain_key = $1 AND entry_type = 'StageStarted'`, e.tender).Scan(&cause))
 	assert.Equal(t, "package_created", cause)
+}
+
+// revisedOffer gives the tenant a Stage-level binding for bid_preparation and the Tender an Approved offer
+// Deliverable in an earlier bid preparation Stage, and answers the start a revised offer makes for it under key.
+func (e *svcStartEnv) revisedOffer(t *testing.T, key string) (portlc.ServiceStart, uuid.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	_, err := admin(t).Exec(ctx, `INSERT INTO stage_workflow_binding (id, tenant_id, workflow_id, stage_type, per_package)
+		VALUES ($1, $2, $3, 'bid_preparation', false)`, uuid.New(), e.tenant, e.workflow)
+	require.NoError(t, err)
+	old := insertStage(t, e.tenant, e.tender, "bid_preparation", false)
+	offer := uuid.New()
+	_, err = admin(t).Exec(ctx, `INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, deliverable_key, title, profile_version,
+		eligibility, owning_department_id, prepare_node_key) VALUES ($1, $2, $3, $4, 'offer', 'Offer', 'v9', 'generatable', $5, 'Old/Prep')`,
+		offer, e.tenant, e.tender, old, engDept)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(ctx, `UPDATE deliverable SET state = 'approved' WHERE id = $1`, offer)
+	require.NoError(t, err)
+	return portlc.ServiceStart{StageType: "bid_preparation", Cause: "revised_offer",
+		Reopen: []portlc.Reopen{{DeliverableID: offer, Key: key}}}, offer
+}
+
+// runStart plans the start and inserts it in one tenant transaction.
+func (e *svcStartEnv) runStart(t *testing.T, stageID uuid.UUID, start portlc.ServiceStart) (portlc.ServicePlan, error) {
+	t.Helper()
+	p, err := e.svc.PlanService(e.ctx, e.id, e.tenderRow(), start)
+	if err != nil {
+		return p, err
+	}
+	return p, e.tx.RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
+		return e.svc.InsertService(ctx, e.id, e.tender, stageID, p)
+	})
+}
+
+func TestServiceStageOfARevisedOfferReopensOnlyTheNamedDeliverables(t *testing.T) {
+	e := newSvcStartEnv(t, false)
+	start, offer := e.revisedOffer(t, "offer")
+	stageID := uuid.New()
+
+	p, err := e.runStart(t, stageID, start)
+
+	require.NoError(t, err)
+	assert.Empty(t, p.Fault)
+	var stageOf uuid.UUID
+	var state, prep string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT stage_id, state::text, prepare_node_key FROM deliverable WHERE id = $1`,
+		offer).Scan(&stageOf, &state, &prep))
+	assert.Equal(t, stageID, stageOf, "the reopened Deliverable joins the revised offer's Stage (§7.1.22 step 7)")
+	assert.Equal(t, "in_preparation", state)
+	assert.Equal(t, "Eng/Prep", prep, "with the node keys of the version the Stage runs")
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM deliverable WHERE stage_id = $1`, stageID).Scan(&n))
+	assert.Equal(t, 1, n, "no Deliverable of the set is created")
+}
+
+func TestServiceStageOfARevisedOfferWithADeliverableOutsideTheSetIsAFault(t *testing.T) {
+	e := newSvcStartEnv(t, false)
+	start, offer := e.revisedOffer(t, "retired")
+	stageID := uuid.New()
+
+	p, err := e.runStart(t, stageID, start)
+
+	require.NoError(t, err, "the decision still commits (§7.1.22 step 5)")
+	assert.Equal(t, "WORKFLOW_BINDING_INVALID", p.Fault, "a reopened Deliverable with no plan in the new version is a configuration fault")
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM stage WHERE id = $1`, stageID).Scan(&n))
+	assert.Zero(t, n)
+	var reopen string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT inputs->'reopen'->0->>'deliverable_id' FROM terminal_failure
+		WHERE tender_id = $1 AND operation = 'stage_start'`, e.tender).Scan(&reopen))
+	assert.Equal(t, offer.String(), reopen, "the record names the Deliverables, so its replay reopens them")
 }
 
 func TestServiceStageOnAHeldTenderWaitsForTheResume(t *testing.T) {

@@ -85,4 +85,8 @@ type DecisionStore interface {
 	CountWaitingOnMe(ctx context.Context, tenantID uuid.UUID, roles []string, departments map[uuid.UUID]string) (int, error)
 	// CurrentValidityRequest reads the current validity extension request of the Tender, or nil.
 	CurrentValidityRequest(ctx context.Context, tenantID, tenderID uuid.UUID) (*sealing.ValidityRequest, error)
+	// CurrentRevisedOfferRequest reads the id of the current revised-offer request of the Tender, or nil.
+	CurrentRevisedOfferRequest(ctx context.Context, tenantID, tenderID uuid.UUID) (*uuid.UUID, error)
+	// SealedRevisedOfferMakes counts the Tender's sealed revised-offer decisions with outcome make.
+	SealedRevisedOfferMakes(ctx context.Context, tenantID, tenderID uuid.UUID) (int, error)
 }
