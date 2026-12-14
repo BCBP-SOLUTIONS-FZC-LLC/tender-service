@@ -23,7 +23,7 @@ internal/adapter/inbound/http/<module>/        handlers
 internal/adapter/outbound/postgres/<module>/   repositories, with sqlc output in sqlcgen/
 ```
 
-The modules are `lifecycle` (including the evidence log), `documents`, `authoring`, `sealing`, `procurement` and `commercial`. Lifecycle, Documents and Authoring are built for release phase 1; `sealing` holds only the internal render and void of a Deliverable's artifact so far.
+The modules are `lifecycle` (including the evidence log), `documents`, `authoring`, `sealing`, `procurement` and `commercial`. Every module's release phase 1 routes are built. Release phase 2 adds vendor procurement: Packages, their issue to vendors, proposed vendor issues and the Procurement work list, and the post-bid register in `procurement`; invitations and a vendor's invitation history in `commercial`; vendor selection decisions in `sealing`; and the Package workflow Stages started at the package list approval, which cross from `sealing` to `procurement` through the procurement port.
 
 Where a module needs another inside its transaction it calls a port the other implements, wired in `cmd/`: Documents calls Authoring's required-document check and citation notice (`port/documents/hooks.go`), Lifecycle calls Documents' addendum flag and Authoring's Stage Deliverables (`port/lifecycle`, `port/authoring`), and Authoring calls Documents' key-field supply and term check (`port/authoring/documents.go`).
 
