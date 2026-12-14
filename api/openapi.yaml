@@ -5513,7 +5513,10 @@ components:
             type: string
             format: uuid
             example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
-          description: The invitations of the current round the issue goes to, at least one.
+          maxItems: 50
+          uniqueItems: true
+          description: The invitations of the current round the issue goes to, at least one and at most 50, each named
+            once.
         about_document_version_id:
           type: string
           format: uuid
@@ -6027,15 +6030,18 @@ components:
           format: uuid
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: The query an answer replies to, or the item a follow-up continues.
+          nullable: true
         submission_id:
           type: string
           format: uuid
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: The submission the item is about. Required for a concession.
+          nullable: true
         occurred_on:
           type: string
           format: date
           description: The date of a meeting. Null for other kinds.
+          nullable: true
         text:
           type: string
           description: Text of the item.
@@ -19507,6 +19513,7 @@ paths:
       x-error-codes:
         '400':
         - INVALID_CURSOR
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
@@ -19555,6 +19562,7 @@ paths:
       x-error-codes:
         '400':
         - INVALID_CURSOR
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
@@ -19614,6 +19622,7 @@ paths:
       x-error-codes:
         '400':
         - INVALID_CURSOR
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
@@ -19622,6 +19631,7 @@ paths:
         '404':
         - TENDER_NOT_FOUND
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -19690,6 +19700,7 @@ paths:
         - IDEMPOTENCY_KEY_REUSED
         - POST_BID_REFERENCE_INVALID
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -19747,6 +19758,7 @@ paths:
         - POST_BID_ITEM_NOT_FOUND
         - TENDER_NOT_FOUND
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -19797,6 +19809,7 @@ paths:
         '422':
         - POST_BID_REFERENCE_INVALID
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
