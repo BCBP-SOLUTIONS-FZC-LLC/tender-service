@@ -61,7 +61,7 @@ func (s *Store) Insert(ctx context.Context, v documents.Version) (documents.Vers
 	p := sqlcgen.InsertDocumentVersionParams{
 		ID: v.ID, TenantID: v.TenantID, TenderID: pg.UUID(v.TenderID), HandoverID: pg.UUID(v.HandoverID),
 		DocumentID: v.DocumentID, VersionNo: int32(v.VersionNo), ArchiveVersionID: pg.UUID(v.ArchiveVersionID), //nolint:gosec // small
-		PackageID: pg.UUID(v.PackageID), VendorID: pg.UUID(v.VendorID), ObjectKey: v.ObjectKey,
+		PackageID: pg.UUID(v.PackageID), PartnerID: pg.UUID(v.PartnerID), VendorID: pg.UUID(v.VendorID), ObjectKey: v.ObjectKey,
 		ObjectVersionID: pg.Text(v.ObjectVersionID), ContentHash: v.ContentHash, SizeBytes: v.SizeBytes, MediaType: v.MediaType,
 		ReceivedAt: v.ReceivedAt, IngestStage: pg.Text(v.IngestStage), DocumentRole: v.Role,
 		RoleSource: sqlcgen.ClassificationSource(v.RoleSource), RoleConfidence: conf, Name: pg.Text(v.Name),
@@ -222,7 +222,7 @@ func version(r sqlcgen.DocumentVersion) documents.Version {
 	v := documents.Version{
 		ID: r.ID, TenantID: r.TenantID, TenderID: pg.FromUUID(r.TenderID), HandoverID: pg.FromUUID(r.HandoverID),
 		DocumentID: r.DocumentID, VersionNo: int(r.VersionNo), ArchiveVersionID: pg.FromUUID(r.ArchiveVersionID),
-		PackageID: pg.FromUUID(r.PackageID), VendorID: pg.FromUUID(r.VendorID), ObjectKey: r.ObjectKey,
+		PackageID: pg.FromUUID(r.PackageID), PartnerID: pg.FromUUID(r.PartnerID), VendorID: pg.FromUUID(r.VendorID), ObjectKey: r.ObjectKey,
 		ObjectVersionID: pg.FromText(r.ObjectVersionID), WrappedDataKey: pg.FromText(r.WrappedDataKey),
 		EncryptedAt: pg.FromTimestamp(r.EncryptedAt), AnnouncedAt: pg.FromTimestamp(r.AnnouncedAt), ContentHash: r.ContentHash, SizeBytes: r.SizeBytes, MediaType: r.MediaType,
 		ReceivedAt: r.ReceivedAt, IngestState: documents.IngestState(r.IngestState), IngestStage: pg.FromText(r.IngestStage),

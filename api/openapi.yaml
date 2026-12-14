@@ -3368,7 +3368,8 @@ components:
           type: string
           format: uuid
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
-          description: Id of the partner. Refused until partner documents are released.
+          description: Id of an entry of the Tender's partner list that is not removed. Files the document as that
+            partner's contribution. Not given with package_id or vendor_id. Release phase 2.
       required:
       - upload_id
       - name
@@ -21383,14 +21384,12 @@ paths:
         - PARTNER_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - OPTIMISTIC_LOCK_CONFLICT
         - PARTNER_REMOVED
         - TENDER_CLOSED
         '415':
         - UNSUPPORTED_MEDIA_TYPE
         '422':
-        - IDEMPOTENCY_KEY_REUSED
         - PARTNER_RULE_VIOLATED
         '503':
         - TENDER_ACL_UNAVAILABLE
@@ -21452,14 +21451,11 @@ paths:
         - PARTNER_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - OPTIMISTIC_LOCK_CONFLICT
         - PARTNER_REMOVED
         - TENDER_CLOSED
         '415':
         - UNSUPPORTED_MEDIA_TYPE
-        '422':
-        - IDEMPOTENCY_KEY_REUSED
         '503':
         - TENDER_ACL_UNAVAILABLE
       parameters:
@@ -21472,7 +21468,7 @@ paths:
       - $ref: '#/components/parameters/PartnerIdPath'
       - name: entry_version
         in: query
-        required: false
+        required: true
         description: The entry version the caller read.
         schema:
           type: integer
@@ -21495,8 +21491,6 @@ paths:
           $ref: '#/components/responses/StateConflict'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
-        '422':
-          $ref: '#/components/responses/BusinessRuleViolation'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '503':

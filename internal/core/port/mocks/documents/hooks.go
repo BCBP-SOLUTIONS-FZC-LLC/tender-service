@@ -195,6 +195,45 @@ func (mr *MockOfferArrivalsMockRecorder) PrepareOffer(ctx, id, tenderID, package
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PrepareOffer", reflect.TypeOf((*MockOfferArrivals)(nil).PrepareOffer), ctx, id, tenderID, packageID, vendorID)
 }
 
+// MockPartnerCheck is a mock of PartnerCheck interface.
+type MockPartnerCheck struct {
+	ctrl     *gomock.Controller
+	recorder *MockPartnerCheckMockRecorder
+	isgomock struct{}
+}
+
+// MockPartnerCheckMockRecorder is the mock recorder for MockPartnerCheck.
+type MockPartnerCheckMockRecorder struct {
+	mock *MockPartnerCheck
+}
+
+// NewMockPartnerCheck creates a new mock instance.
+func NewMockPartnerCheck(ctrl *gomock.Controller) *MockPartnerCheck {
+	mock := &MockPartnerCheck{ctrl: ctrl}
+	mock.recorder = &MockPartnerCheckMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockPartnerCheck) EXPECT() *MockPartnerCheckMockRecorder {
+	return m.recorder
+}
+
+// IsActivePartner mocks base method.
+func (m *MockPartnerCheck) IsActivePartner(ctx context.Context, tenantID, tenderID, partnerID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "IsActivePartner", ctx, tenantID, tenderID, partnerID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// IsActivePartner indicates an expected call of IsActivePartner.
+func (mr *MockPartnerCheckMockRecorder) IsActivePartner(ctx, tenantID, tenderID, partnerID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IsActivePartner", reflect.TypeOf((*MockPartnerCheck)(nil).IsActivePartner), ctx, tenantID, tenderID, partnerID)
+}
+
 // MockAddendumStore is a mock of AddendumStore interface.
 type MockAddendumStore struct {
 	ctrl     *gomock.Controller

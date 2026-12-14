@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 
@@ -54,6 +55,7 @@ type Documents struct {
 	limit    ratelimit.Limit
 	triggers portlc.StageTriggers
 	offers   portdoc.OfferArrivals
+	partners portdoc.PartnerCheck
 	log      port.Logger
 	now      func() time.Time
 	newID    func() uuid.UUID
@@ -87,6 +89,37 @@ func (s *Documents) WithStageTriggers(t portlc.StageTriggers) *Documents {
 func (s *Documents) WithOffers(o portdoc.OfferArrivals) *Documents {
 	s.offers = o
 	return s
+}
+
+// WithPartners names the check that a document's partner is an entry of the Tender's partner list (§7.6.11 step 8).
+func (s *Documents) WithPartners(p portdoc.PartnerCheck) *Documents {
+	s.partners = p
+	return s
+}
+
+// checkPartners refuses an item whose partner is not an entry of the Tender's list that is not removed. It makes a peer
+// call, so it runs before the recording transaction.
+func (s *Documents) checkPartners(ctx context.Context, tenantID, tenderID uuid.UUID, items []documents.Recording) error {
+	var bad []errcode.FieldError
+	for i, it := range items {
+		if it.PartnerID == nil {
+			continue
+		}
+		ok := false
+		if s.partners != nil {
+			var err error
+			if ok, err = s.partners.IsActivePartner(ctx, tenantID, tenderID, *it.PartnerID); err != nil {
+				return err
+			}
+		}
+		if !ok {
+			bad = append(bad, errcode.FieldError{Field: fmt.Sprintf("documents[%d].partner_id", i), Message: "is not a partner of the Tender"})
+		}
+	}
+	if len(bad) > 0 {
+		return errcode.New(errcode.ValidationFailed, "").WithFields(bad...)
+	}
+	return nil
 }
 
 // WithLimiter names the upload-URL limiter and its calls per user and per tenant (§7.2.1 step 4).
@@ -174,7 +207,10 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 			pending := "pending"
 			drafts[i].ArchiveExpansion = &pending
 		}
-		drafts[i].PackageID, drafts[i].VendorID = it.PackageID, it.VendorID
+		drafts[i].PackageID, drafts[i].VendorID, drafts[i].PartnerID = it.PackageID, it.VendorID, it.PartnerID
+	}
+	if err := s.checkPartners(ctx, id.TenantID, tenderID, items); err != nil {
+		return nil, false, err
 	}
 	offers, err := s.prepareOffers(ctx, id, tenderID, items)
 	if err != nil {

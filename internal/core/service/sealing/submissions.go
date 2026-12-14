@@ -27,6 +27,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
@@ -50,7 +51,10 @@ type SubmissionDeps struct {
 	Cited       portdoc.CitedMarker
 	Addenda     portdoc.AddendumAcknowledger
 	// Packages checks and writes the Package side of a vendor_package record (§7.5.2).
-	Packages   portseal.PackageIssuer
+	Packages portseal.PackageIssuer
+	// Partners names the Tender's partners and their roles for the sealed record (§7.4.15 step 13); nil in a build with
+	// no partners, which seals no partner list.
+	Partners   portcomm.PartnerRoles
 	Sealer     *Sealer
 	KeyService port.KeyService
 	Sealed     port.SealedObjects
@@ -568,6 +572,18 @@ func (s *Submissions) sealedRecord(ctx context.Context, id identity.Identity, t 
 	}
 	if b.AboutDocumentVersion != nil {
 		rec["about_document"] = doc(*b.AboutDocumentVersion)
+	}
+	if s.d.Partners != nil {
+		// The partners as they stand, by id with no name (LLD §7.4.15 step 13); a later removal leaves the sealed record alone.
+		roles, err := s.d.Partners.PartnerRoles(ctx, t.TenantID, t.ID)
+		if err != nil {
+			return nil, err
+		}
+		partners := make([]map[string]any, len(roles))
+		for i, r := range roles {
+			partners[i] = map[string]any{"partner_id": r.ID, "role": r.Role}
+		}
+		rec["partners"] = partners
 	}
 	if p.corrects != nil {
 		rec["corrects_submission_id"] = p.corrects.ID

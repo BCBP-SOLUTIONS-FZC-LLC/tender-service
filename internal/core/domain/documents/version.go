@@ -64,6 +64,7 @@ type Version struct {
 	VersionNo        int
 	ArchiveVersionID *uuid.UUID
 	PackageID        *uuid.UUID
+	PartnerID        *uuid.UUID
 	VendorID         *uuid.UUID
 	ObjectKey        string
 	ObjectVersionID  *string
@@ -152,6 +153,7 @@ type Recording struct {
 	ReplacesDocumentID *uuid.UUID
 	PackageID          *uuid.UUID
 	VendorID           *uuid.UUID
+	PartnerID          *uuid.UUID
 }
 
 type ListView string

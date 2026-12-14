@@ -42,6 +42,13 @@ type OfferArrivals interface {
 	PrepareOffer(ctx context.Context, id identity.Identity, tenderID, packageID, vendorID uuid.UUID) (OfferApply, error)
 }
 
+// PartnerCheck is the Commercial Records module's part of recording a partner's document (§7.6.11 step 8). It makes a
+// peer call, so it runs before the recording transaction.
+type PartnerCheck interface {
+	// IsActivePartner reports whether the id names an entry of the Tender's partner list that is not removed.
+	IsActivePartner(ctx context.Context, tenantID, tenderID, partnerID uuid.UUID) (bool, error)
+}
+
 // AddendumStore reads the version a Regime change flags and records a decision (§7.1.7 step 6, §7.2.13).
 type AddendumStore interface {
 	LatestSinceReceived(ctx context.Context, tenantID, tenderID uuid.UUID) (uuid.UUID, error)

@@ -241,19 +241,26 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		artifactSvc.WithPackageStages(packages).WithPricing(pricing)
 		decisions.WithPricing(pricing)
 	}
-	docs.Documents.WithOffers(packages)
+	partners := svccomm.NewPartners(svccomm.PartnerDeps{
+		Tx: tx, Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Crypto: crypto, Evidence: log, Writes: writes,
+	})
+	docs.Documents.WithOffers(packages).WithPartners(partners)
 	docs.DeployedPhase = config.DeployedPhase
-	submissions := svcseal.NewSubmissions(svcseal.SubmissionDeps{
+	submissionDeps := svcseal.SubmissionDeps{
 		Tx: tx, Store: sealStore, Tenders: svclc.NewGate(tenders), Moves: tenders, Roles: authoring.Authoring, Authoring: authoring.Authoring,
 		Keys: docs.Keys, Returnables: docs.Keys, Cited: docStore, Addenda: docStore, Sealer: svcseal.NewSealer(crypto, stamps), KeyService: crypto,
 		Sealed: sealed, Evidence: log, Packages: packages,
 		Outbox: postgres.NewOutbox(), Writes: writes, LockYears: int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline,
 		Metrics: m, Log: logger,
-	})
+	}
+	if config.DeployedPhase >= 2 {
+		submissionDeps.Partners = partners
+	}
+	submissions := svcseal.NewSubmissions(submissionDeps)
 	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs), authoringhttp.Routes(authoring),
 		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions, Artifacts: artifactSvc, Responses: responses, Risk: risk,
 			Submissions: submissions, Packages: procurementhttp.IssuedPackage(packages)}),
 		commercialhttp.Routes(commercialhttp.Services{Compliance: compliance, Settings: settings, Invitations: invitations,
-			Securities: securities, Pricing: pricing, Outcomes: outcomes}),
+			Securities: securities, Pricing: pricing, Outcomes: outcomes, Partners: partners}),
 		procurementhttp.Routes(procurementhttp.Services{Packages: packages, WorkLists: workLists, PostBids: postBids})), nil
 }

@@ -20,6 +20,7 @@ import (
 	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 )
 
@@ -170,6 +171,30 @@ func TestRecordingOfAVendorOfferFromPhase2_HalfAPair_NamesTheMissingField(t *tes
 			assert.NotContains(t, w.Body.String(), c.other)
 		})
 	}
+}
+
+func TestOfferFields_PartnerDocument(t *testing.T) {
+	id := uuid.New()
+	fields := func(bad []*errcode.FieldError) []string {
+		var out []string
+		for _, f := range bad {
+			out = append(out, f.Field)
+		}
+		return out
+	}
+	t.Run("phase 1 refuses a partner like every other vendor-offer field", func(t *testing.T) {
+		assert.Equal(t, []string{"d.package_id"}, fields((&handlers{phase: 1}).offerFields("d.", nil, nil, &id)))
+	})
+	t.Run("from phase 2 a partner alone is a partner's document", func(t *testing.T) {
+		assert.Empty(t, (&handlers{phase: 2}).offerFields("d.", nil, nil, &id))
+	})
+	t.Run("a partner with a Package or a vendor is refused", func(t *testing.T) {
+		assert.Equal(t, []string{"d.partner_id"}, fields((&handlers{phase: 2}).offerFields("d.", &id, &id, &id)))
+		assert.Equal(t, []string{"d.vendor_id", "d.partner_id"}, fields((&handlers{phase: 2}).offerFields("d.", &id, nil, &id)))
+	})
+	t.Run("a vendor offer with no partner is checked as before", func(t *testing.T) {
+		assert.Empty(t, (&handlers{phase: 2}).offerFields("d.", &id, &id, nil))
+	})
 }
 
 func TestArchiveUploadURLs_BadName_RefusesOnlyTheName(t *testing.T) {

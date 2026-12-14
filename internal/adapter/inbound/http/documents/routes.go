@@ -217,7 +217,7 @@ func (h *handlers) record(c *gin.Context) {
 		}
 		items[i] = documents.Recording{
 			UploadID: *d.UploadID, Archive: d.Kind != nil && *d.Kind == "archive", Upload: u, Role: d.DocumentRole,
-			ReplacesDocumentID: d.ReplacesDocumentID, PackageID: d.PackageID, VendorID: d.VendorID,
+			ReplacesDocumentID: d.ReplacesDocumentID, PackageID: d.PackageID, VendorID: d.VendorID, PartnerID: d.PartnerID,
 		}
 	}
 	if err := web.Fields(bad...); err != nil {
@@ -245,14 +245,14 @@ func (h *handlers) offerFields(field string, packageID, vendorID, partnerID *uui
 		return nil
 	}
 	var bad []*errcode.FieldError
-	if partnerID != nil {
-		bad = append(bad, &errcode.FieldError{Field: field + "partner_id", Message: "partner documents arrive in a later release"})
-	}
 	switch {
 	case packageID != nil && vendorID == nil:
 		bad = append(bad, &errcode.FieldError{Field: field + "vendor_id", Message: "is required with package_id"})
 	case vendorID != nil && packageID == nil:
 		bad = append(bad, &errcode.FieldError{Field: field + "package_id", Message: "is required with vendor_id"})
+	}
+	if partnerID != nil && (packageID != nil || vendorID != nil) {
+		bad = append(bad, &errcode.FieldError{Field: field + "partner_id", Message: "is not given with package_id or vendor_id"})
 	}
 	return bad
 }

@@ -116,3 +116,47 @@ func TestSourceOpen(t *testing.T) {
 		assert.Equal(t, errcode.DocumentVersionNotFound, e.Code)
 	})
 }
+
+func TestCheckPartners(t *testing.T) {
+	tenant, tender := uuid.New(), uuid.New()
+	active, removed, other := uuid.New(), uuid.New(), uuid.New()
+	item := func(partner *uuid.UUID) documents.Recording {
+		return documents.Recording{UploadID: uuid.New(), PartnerID: partner}
+	}
+
+	newDocs := func(t *testing.T, calls int) *Documents {
+		check := documentsmocks.NewMockPartnerCheck(gomock.NewController(t))
+		check.EXPECT().IsActivePartner(gomock.Any(), tenant, tender, gomock.Any()).DoAndReturn(
+			func(_ context.Context, _, _, id uuid.UUID) (bool, error) { return id == active, nil }).Times(calls)
+		return (&Documents{}).WithPartners(check)
+	}
+
+	t.Run("items that name no partner call nothing", func(t *testing.T) {
+		require.NoError(t, newDocs(t, 0).checkPartners(context.Background(), tenant, tender, []documents.Recording{item(nil), item(nil)}))
+	})
+	t.Run("a partner that is not removed passes", func(t *testing.T) {
+		require.NoError(t, newDocs(t, 1).checkPartners(context.Background(), tenant, tender, []documents.Recording{item(nil), item(&active)}))
+	})
+	t.Run("a removed or unknown partner is refused with the pointer of its item", func(t *testing.T) {
+		err := newDocs(t, 3).checkPartners(context.Background(), tenant, tender, []documents.Recording{item(&active), item(&removed), item(&other)})
+		e, ok := errcode.As(err)
+		require.True(t, ok)
+		assert.Equal(t, errcode.ValidationFailed, e.Code)
+		require.Len(t, e.Fields, 2)
+		assert.Equal(t, "documents[1].partner_id", e.Fields[0].Field)
+		assert.Equal(t, "documents[2].partner_id", e.Fields[1].Field)
+	})
+	t.Run("the check fails", func(t *testing.T) {
+		down := errors.New("key service down")
+		check := documentsmocks.NewMockPartnerCheck(gomock.NewController(t))
+		check.EXPECT().IsActivePartner(gomock.Any(), tenant, tender, active).Return(false, down)
+		err := (&Documents{}).WithPartners(check).checkPartners(context.Background(), tenant, tender, []documents.Recording{item(&active)})
+		assert.ErrorIs(t, err, down)
+	})
+	t.Run("a build with no partner check refuses a partner", func(t *testing.T) {
+		err := (&Documents{}).checkPartners(context.Background(), tenant, tender, []documents.Recording{item(&active)})
+		e, ok := errcode.As(err)
+		require.True(t, ok)
+		assert.Equal(t, errcode.ValidationFailed, e.Code)
+	})
+}
