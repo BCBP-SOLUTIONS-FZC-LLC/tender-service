@@ -11,6 +11,16 @@ import (
 
 var _ portdoc.KeyReader = (*Keys)(nil)
 
+var _ portdoc.PostAwardReader = (*Keys)(nil)
+
+// PostAwardRequirements answers the post-award securities the Key Tender Information requires (LLD §7.6.6 step 1).
+// A version holds its fields under the keys of the tenant's extraction schema, and neither the LLD nor the Domain
+// Profile names the fields that carry the performance bond, the advance payment guarantee or the insurances, their
+// amounts or their due days. Until it does, no requirement is read and a letter of award only marks the bid bonds.
+func (k *Keys) PostAwardRequirements(context.Context, uuid.UUID, uuid.UUID) ([]documents.PostAwardRequirement, error) {
+	return nil, nil
+}
+
 // LatestKeyInformation reads and decrypts the latest version, for another module's computation. It checks no caller:
 // the caller has checked standing on the Tender. The read binds the tenant, for a job or an inbound step.
 func (k *Keys) LatestKeyInformation(ctx context.Context, tenantID, tenderID uuid.UUID) (documents.KeyVersion, documents.KeyInformation, error) {

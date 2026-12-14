@@ -57,6 +57,21 @@ func (mr *MockResponseStoreMockRecorder) InsertResponse(ctx, r any) *gomock.Call
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertResponse", reflect.TypeOf((*MockResponseStore)(nil).InsertResponse), ctx, r)
 }
 
+// LetterOfAwardRecorded mocks base method.
+func (m *MockResponseStore) LetterOfAwardRecorded(ctx context.Context, tenantID, tenderID, exceptID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LetterOfAwardRecorded", ctx, tenantID, tenderID, exceptID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LetterOfAwardRecorded indicates an expected call of LetterOfAwardRecorded.
+func (mr *MockResponseStoreMockRecorder) LetterOfAwardRecorded(ctx, tenantID, tenderID, exceptID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LetterOfAwardRecorded", reflect.TypeOf((*MockResponseStore)(nil).LetterOfAwardRecorded), ctx, tenantID, tenderID, exceptID)
+}
+
 // Response mocks base method.
 func (m *MockResponseStore) Response(ctx context.Context, tenantID, id uuid.UUID) (sealing.Response, error) {
 	m.ctrl.T.Helper()

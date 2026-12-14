@@ -2324,10 +2324,17 @@ func (q *Queries) RequestCompanyCopyResyncAfterRestore(ctx context.Context, tena
 }
 
 const requestExtensionOnBidSecurities = `-- name: RequestExtensionOnBidSecurities :many
-UPDATE security_record SET status = 'extension_requested'
-WHERE tenant_id = $1 AND tender_id = $2 AND kind = 'bid_bond'
-  AND status IN ('received', 'submitted', 'extended') AND valid_until < $3::date
-RETURNING id, valid_until
+WITH due AS (
+  SELECT b.id, b.status FROM security_record b
+  WHERE b.tenant_id = $1 AND b.tender_id = $2 AND b.kind = 'bid_bond'
+    AND b.status IN ('received', 'submitted', 'extended') AND b.valid_until < $3::date
+  ORDER BY b.id
+  FOR UPDATE
+)
+UPDATE security_record s SET status = 'extension_requested'
+FROM due
+WHERE s.tenant_id = $1 AND s.id = due.id
+RETURNING s.id, due.status AS from_status
 `
 
 type RequestExtensionOnBidSecuritiesParams struct {
@@ -2337,11 +2344,12 @@ type RequestExtensionOnBidSecuritiesParams struct {
 }
 
 type RequestExtensionOnBidSecuritiesRow struct {
-	ID         uuid.UUID   `db:"id"`
-	ValidUntil pgtype.Date `db:"valid_until"`
+	ID         uuid.UUID      `db:"id"`
+	FromStatus SecurityStatus `db:"from_status"`
 }
 
-// An accepted validity extension: every bid bond whose validity end falls before the new offer validity end.
+// An accepted validity extension: every bid bond whose validity end falls before the new offer validity end. The rows
+// are locked in id order (LLD §10.2 rule 2) and each answers the status it left, for its SecurityRecordMoved entry.
 func (q *Queries) RequestExtensionOnBidSecurities(ctx context.Context, arg RequestExtensionOnBidSecuritiesParams) ([]RequestExtensionOnBidSecuritiesRow, error) {
 	rows, err := q.db.Query(ctx, requestExtensionOnBidSecurities, arg.TenantID, arg.TenderID, arg.NewValidUntil)
 	if err != nil {
@@ -2351,7 +2359,7 @@ func (q *Queries) RequestExtensionOnBidSecurities(ctx context.Context, arg Reque
 	items := []RequestExtensionOnBidSecuritiesRow{}
 	for rows.Next() {
 		var i RequestExtensionOnBidSecuritiesRow
-		if err := rows.Scan(&i.ID, &i.ValidUntil); err != nil {
+		if err := rows.Scan(&i.ID, &i.FromStatus); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

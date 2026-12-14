@@ -433,6 +433,15 @@ WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.tender_id = sqlc.arg(tender_id) AN
 ORDER BY r.received_at DESC, r.id DESC
 LIMIT 1;
 
+-- name: LetterOfAwardRecorded :one
+-- Any other favourable letter of award recorded on the Tender, superseded or not: the post-award records are made once
+-- (LLD §7.4.18 step 10, §7.6.6).
+SELECT EXISTS (
+  SELECT 1 FROM counterparty_response r
+  WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.tender_id = sqlc.arg(tender_id) AND r.kind = 'award' AND r.favourable
+    AND r.award_kind = 'letter_of_award' AND r.id <> sqlc.arg(except_id)
+) AS recorded;
+
 -- name: GetCurrentResponseOfKind :one
 SELECT r.id, r.kind, r.favourable, r.requested_valid_until, r.received_at FROM counterparty_response r
 WHERE r.tenant_id = sqlc.arg(tenant_id) AND r.tender_id = sqlc.arg(tender_id) AND r.kind = sqlc.arg(kind)

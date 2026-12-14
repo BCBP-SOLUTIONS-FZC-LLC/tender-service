@@ -308,6 +308,9 @@ func (s *Decisions) commitApproval(ctx context.Context, id identity.Identity, a 
 		OfferValidUntil: a.validUntil, PackageID: d.PackageID, Holders: a.holders}); err != nil {
 		return idempotency.Result{}, err
 	}
+	if err := s.requestBondExtensions(ctx, id, d, a.validUntil); err != nil {
+		return idempotency.Result{}, err
+	}
 	sealed, err := s.d.Store.Decision(ctx, id.TenantID, d.ID)
 	if err != nil {
 		return idempotency.Result{}, err

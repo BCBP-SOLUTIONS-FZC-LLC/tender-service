@@ -179,6 +179,12 @@ func SecurityMovedFacts(s Security, from, to SecurityStatus) map[string]any {
 	return map[string]any{"security_id": s.ID, "kind": string(s.Kind), "from_state": f, "to_state": string(to)}
 }
 
+// BondMove is a bid bond a validity extension moved to extension_requested, with the status it left.
+type BondMove struct {
+	ID   uuid.UUID
+	From SecurityStatus
+}
+
 // SecurityCancelledFacts is the SecurityCancelled payload.
 func SecurityCancelledFacts(s Security) map[string]any {
 	return map[string]any{"security_id": s.ID, "kind": string(s.Kind)}

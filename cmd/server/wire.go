@@ -223,8 +223,8 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Tx: tx, Store: pgproc.NewPostBidStore(pool), Tenders: svclc.NewGate(tenders), Crypto: crypto, Evidence: log, Writes: writes,
 	})
 	tenders.WithClosedHook(packages)
-	decisions.WithSelector(packages)
-	responses.WithConditions(postBids)
+	decisions.WithSelector(packages).WithSecurities(securities)
+	responses.WithConditions(postBids).WithSecurities(securities, docs.Keys)
 	lifecycle.Failures.WithStageStarts(serviceStages, packages)
 	decisions.WithStageStarts(serviceStages)
 	if config.DeployedPhase >= 2 {

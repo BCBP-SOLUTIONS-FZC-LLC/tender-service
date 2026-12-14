@@ -19,6 +19,9 @@ type ResponseStore interface {
 	Responses(ctx context.Context, tenantID, tenderID uuid.UUID, f sealing.ResponseFilter) ([]sealing.Response, error)
 	// SetWorkflowCompletion records the outside answer once, and reports false when it was already recorded.
 	SetWorkflowCompletion(ctx context.Context, tenantID, id uuid.UUID, completion string) (bool, error)
+	// LetterOfAwardRecorded reports whether the Tender holds a favourable letter of award other than the named response,
+	// superseded or not.
+	LetterOfAwardRecorded(ctx context.Context, tenantID, tenderID, exceptID uuid.UUID) (bool, error)
 }
 
 // ConditionRecorder is the post-bid register's side of a favourable conditional award, which opens a post-bid item

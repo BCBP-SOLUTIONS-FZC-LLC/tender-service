@@ -98,6 +98,16 @@ func (s *Store) SetWorkflowCompletion(ctx context.Context, tenantID, id uuid.UUI
 	return n == 1, err
 }
 
+func (s *Store) LetterOfAwardRecorded(ctx context.Context, tenantID, tenderID, exceptID uuid.UUID) (bool, error) {
+	var recorded bool
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var err error
+		recorded, err = q.LetterOfAwardRecorded(ctx, sqlcgen.LetterOfAwardRecordedParams{TenantID: tenantID, TenderID: tenderID, ExceptID: exceptID})
+		return err
+	})
+	return recorded, err
+}
+
 func (s *Store) LiveDocumentVersion(ctx context.Context, tenantID, tenderID, versionID uuid.UUID) (bool, error) {
 	var live bool
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

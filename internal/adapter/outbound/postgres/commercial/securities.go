@@ -1,7 +1,9 @@
 package commercial
 
 import (
+	"bytes"
 	"context"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -123,6 +125,34 @@ func (s *Store) SecurityCoverage(ctx context.Context, tenantID, tenderID uuid.UU
 		}
 	}
 	return out, err
+}
+
+func (s *Store) RequestBidBondExtensions(ctx context.Context, tenantID, tenderID uuid.UUID, offerValidUntil string) ([]commercial.BondMove, error) {
+	date, err := pg.Date(&offerValidUntil)
+	if err != nil {
+		return nil, err
+	}
+	var rows []sqlcgen.RequestExtensionOnBidSecuritiesRow
+	err = s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.RequestExtensionOnBidSecurities(ctx, sqlcgen.RequestExtensionOnBidSecuritiesParams{
+			TenantID: tenantID, TenderID: tenderID, NewValidUntil: date,
+		})
+		return e
+	})
+	out := make([]commercial.BondMove, len(rows))
+	for i, r := range rows {
+		out[i] = commercial.BondMove{ID: r.ID, From: commercial.SecurityStatus(r.FromStatus)}
+	}
+	slices.SortFunc(out, func(a, b commercial.BondMove) int { return bytes.Compare(a.ID[:], b.ID[:]) })
+	return out, err
+}
+
+func (s *Store) MarkBidBondsReleaseDue(ctx context.Context, tenantID, tenderID uuid.UUID) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		_, e := q.MarkBidBondsReleaseDue(ctx, sqlcgen.MarkBidBondsReleaseDueParams{TenantID: tenantID, TenderID: tenderID})
+		return e
+	})
 }
 
 func securityDetails(rec commercial.Security) (sqlcgen.UpdateSecurityDetailsParams, error) {

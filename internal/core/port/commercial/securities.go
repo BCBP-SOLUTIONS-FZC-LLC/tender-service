@@ -34,6 +34,11 @@ type SecurityStore interface {
 		documentID *uuid.UUID, validUntil *string) error
 	// SecurityCoverage compares each live security's validity end with the date it must cover, at the database's date.
 	SecurityCoverage(ctx context.Context, tenantID, tenderID uuid.UUID) ([]commercial.CoverageItem, error)
+	// RequestBidBondExtensions moves the Tender's bid bonds in status received, submitted or extended whose validity end
+	// is before the date to extension_requested, in id order, and answers each with the status it left (§7.6.5 step 2).
+	RequestBidBondExtensions(ctx context.Context, tenantID, tenderID uuid.UUID, offerValidUntil string) ([]commercial.BondMove, error)
+	// MarkBidBondsReleaseDue sets the release flag on the Tender's bid bonds that are not terminal (§7.6.6 step 4).
+	MarkBidBondsReleaseDue(ctx context.Context, tenantID, tenderID uuid.UUID) error
 }
 
 // SecurityDocuments reads the document version a status move files and marks it cited in the caller's transaction

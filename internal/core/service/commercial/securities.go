@@ -356,9 +356,15 @@ func belonging(got commercial.Security, err error, tenderID uuid.UUID) (commerci
 }
 
 func (s *Securities) append(ctx context.Context, id identity.Identity, tenderID uuid.UUID, entry string, facts map[string]any) error {
+	return s.appendAs(ctx, evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, id.RequestID, id.TenantID, tenderID, entry, facts)
+}
+
+func (s *Securities) appendAs(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID uuid.UUID, entry string,
+	facts map[string]any,
+) error {
 	_, err := s.d.Evidence.Append(ctx, evidence.Draft{
-		ID: s.newID(), TenantID: id.TenantID, ChainKey: tenderID, OccurredAt: s.now(), EntryType: entry,
-		Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, Payload: facts, TraceID: id.RequestID,
+		ID: s.newID(), TenantID: tenantID, ChainKey: tenderID, OccurredAt: s.now(), EntryType: entry,
+		Actor: actor, Payload: facts, TraceID: traceID,
 	})
 	return err
 }

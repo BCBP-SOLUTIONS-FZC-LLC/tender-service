@@ -247,6 +247,7 @@ deps:
       - port_authoring
       - port_lifecycle
       - port_documents
+      - port_commercial
 
   http_sealing:
     mayDependOn:

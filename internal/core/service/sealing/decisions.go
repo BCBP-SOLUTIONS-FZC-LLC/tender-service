@@ -25,6 +25,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
@@ -60,13 +61,15 @@ type DecisionDeps struct {
 	Grants       port.Grants
 	Profiles     port.ProfileSource
 	Selector     portseal.VendorSelector
-	Starts       portlc.ServiceStages
-	Sealer       *Sealer
-	Crypto       port.Encrypter
-	Evidence     port.EvidenceLog
-	Outbox       port.Outbox
-	Writes       *write.Runner
-	Lease        time.Duration
+	// Securities is the Commercial side of an accepted validity extension; nil asks for no bond extension.
+	Securities portcomm.SecurityEffects
+	Starts     portlc.ServiceStages
+	Sealer     *Sealer
+	Crypto     port.Encrypter
+	Evidence   port.EvidenceLog
+	Outbox     port.Outbox
+	Writes     *write.Runner
+	Lease      time.Duration
 }
 
 // Decisions takes, reads and cancels the Tender's decisions (§7.4.2 to §7.4.7, §7.4.22, §7.4.23).
@@ -86,6 +89,12 @@ func (s *Decisions) WithStageTriggers(t portlc.StageTriggers) *Decisions {
 // WithSelector names the Procurement side of a vendor selection, which is built after the decision service.
 func (s *Decisions) WithSelector(v portseal.VendorSelector) *Decisions {
 	s.d.Selector = v
+	return s
+}
+
+// WithSecurities names the Commercial side of an accepted validity extension, which is built after the decision service.
+func (s *Decisions) WithSecurities(e portcomm.SecurityEffects) *Decisions {
+	s.d.Securities = e
 	return s
 }
 
@@ -752,6 +761,9 @@ func (s *Decisions) commit(ctx context.Context, id identity.Identity, rec sealin
 			OfferValidUntil: dr.validUntil, PackageID: rec.PackageID, SubmissionDeadline: dr.deadline, Holders: dr.holders}); err != nil {
 			return idempotency.Result{}, err
 		}
+		if err := s.requestBondExtensions(ctx, id, rec, dr.validUntil); err != nil {
+			return idempotency.Result{}, err
+		}
 		if dr.round != nil {
 			if err := s.d.Starts.InsertService(ctx, id, rec.TenderID, s.newID(), *dr.round); err != nil {
 				return idempotency.Result{}, err
@@ -777,6 +789,16 @@ func (s *Decisions) applySelection(ctx context.Context, id identity.Identity, d 
 		return refInvalid("no Package of the Tender is under evaluation")
 	}
 	return s.d.Selector.ApplySelection(ctx, id, d.TenderID, *d.PackageID, *d.InvitationID, at)
+}
+
+// requestBondExtensions asks Commercial to move the bid bonds the accepted extension leaves uncovered to
+// extension_requested, in the sealing transaction after the Tender lock (§7.4.5, §7.6.5 step 2).
+func (s *Decisions) requestBondExtensions(ctx context.Context, id identity.Identity, d sealing.Decision, validUntil *time.Time) error {
+	if s.d.Securities == nil || d.Kind != sealing.KindValidityExtension || d.Outcome != "accept" || validUntil == nil {
+		return nil
+	}
+	return s.d.Securities.RequestBidBondExtensions(ctx, evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, id.RequestID,
+		d.TenantID, d.TenderID, *validUntil)
 }
 
 // citedDocuments are the document versions a decision's inputs name (§7.4.2 step 20). The inputs are typed when the

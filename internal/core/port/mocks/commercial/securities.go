@@ -103,6 +103,35 @@ func (mr *MockSecurityStoreMockRecorder) LockSecurity(ctx, tenantID, id any) *go
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockSecurity", reflect.TypeOf((*MockSecurityStore)(nil).LockSecurity), ctx, tenantID, id)
 }
 
+// MarkBidBondsReleaseDue mocks base method.
+func (m *MockSecurityStore) MarkBidBondsReleaseDue(ctx context.Context, tenantID, tenderID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MarkBidBondsReleaseDue", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// MarkBidBondsReleaseDue indicates an expected call of MarkBidBondsReleaseDue.
+func (mr *MockSecurityStoreMockRecorder) MarkBidBondsReleaseDue(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkBidBondsReleaseDue", reflect.TypeOf((*MockSecurityStore)(nil).MarkBidBondsReleaseDue), ctx, tenantID, tenderID)
+}
+
+// RequestBidBondExtensions mocks base method.
+func (m *MockSecurityStore) RequestBidBondExtensions(ctx context.Context, tenantID, tenderID uuid.UUID, offerValidUntil string) ([]commercial.BondMove, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RequestBidBondExtensions", ctx, tenantID, tenderID, offerValidUntil)
+	ret0, _ := ret[0].([]commercial.BondMove)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RequestBidBondExtensions indicates an expected call of RequestBidBondExtensions.
+func (mr *MockSecurityStoreMockRecorder) RequestBidBondExtensions(ctx, tenantID, tenderID, offerValidUntil any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RequestBidBondExtensions", reflect.TypeOf((*MockSecurityStore)(nil).RequestBidBondExtensions), ctx, tenantID, tenderID, offerValidUntil)
+}
+
 // SecurityCoverage mocks base method.
 func (m *MockSecurityStore) SecurityCoverage(ctx context.Context, tenantID, tenderID uuid.UUID) ([]commercial.CoverageItem, error) {
 	m.ctrl.T.Helper()
