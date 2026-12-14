@@ -21280,6 +21280,7 @@ paths:
         '404':
         - TENDER_NOT_FOUND
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -21332,6 +21333,7 @@ paths:
         - IDEMPOTENCY_KEY_REUSED
         - PARTNER_RULE_VIOLATED
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -21400,6 +21402,7 @@ paths:
         '422':
         - PARTNER_RULE_VIOLATED
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -21463,6 +21466,7 @@ paths:
         - PARTNER_REMOVED
         - TENDER_CLOSED
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
