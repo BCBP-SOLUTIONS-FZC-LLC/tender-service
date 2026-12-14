@@ -20667,6 +20667,7 @@ paths:
         - GRANT_LEVEL_INSUFFICIENT
         - ROLE_INSUFFICIENT
         '404':
+        - DOCUMENT_VERSION_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
         - IDEMPOTENCY_KEY_IN_FLIGHT
@@ -20678,6 +20679,7 @@ paths:
         - IDEMPOTENCY_KEY_REUSED
         - PRICING_INPUT_MISSING
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - OBJECT_STORE_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
