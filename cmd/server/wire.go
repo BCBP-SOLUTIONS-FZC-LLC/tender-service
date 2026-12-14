@@ -207,6 +207,10 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Tx: tx, Store: pgcomm.NewStore(pool), Packages: pgproc.NewStore(pool), Documents: docStore, Tenders: svclc.NewGate(tenders),
 		SysDepts: depts, Evidence: log, Writes: writes,
 	})
+	securities := svccomm.NewSecurities(svccomm.SecurityDeps{
+		Tx: tx, Store: pgcomm.NewStore(pool), Documents: docStore, Tenders: svclc.NewGate(tenders), Evidence: log,
+		Outbox: postgres.NewOutbox(), Writes: writes,
+	})
 	packages := svcproc.NewPackages(svcproc.PackageDeps{
 		Tx: tx, Store: pgproc.NewStore(pool), Issues: sealStore, Tenders: svclc.NewGate(tenders), SysDepts: depts, Departments: departments,
 		Profiles: profiles, Stages: serviceStages, Invitations: invitations, Evidence: log, Writes: writes,
@@ -238,6 +242,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs), authoringhttp.Routes(authoring),
 		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions, Artifacts: artifactSvc, Responses: responses, Risk: risk,
 			Submissions: submissions, Packages: procurementhttp.IssuedPackage(packages)}),
-		commercialhttp.Routes(commercialhttp.Services{Compliance: compliance, Settings: settings, Invitations: invitations}),
+		commercialhttp.Routes(commercialhttp.Services{Compliance: compliance, Settings: settings, Invitations: invitations,
+			Securities: securities}),
 		procurementhttp.Routes(procurementhttp.Services{Packages: packages, WorkLists: workLists, PostBids: postBids})), nil
 }

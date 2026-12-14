@@ -1824,15 +1824,18 @@ func (q *Queries) ListSecuritiesWithCoverageGap(ctx context.Context) ([]ListSecu
 }
 
 const listSecurityCoverage = `-- name: ListSecurityCoverage :many
-SELECT s.id, s.kind, s.status, s.valid_until,
-       COALESCE(s.required_until, (t.offer_valid_until AT TIME ZONE 'UTC')::date) AS must_cover_until,
-       (s.valid_until IS NOT NULL AND s.valid_until >= COALESCE(s.required_until, (t.offer_valid_until AT TIME ZONE 'UTC')::date)) AS covers,
-       (s.valid_until - current_date) AS days_remaining
-FROM security_record s
-JOIN tender t ON t.tenant_id = s.tenant_id AND t.id = s.tender_id
-WHERE s.tenant_id = $1 AND s.tender_id = $2
-  AND s.status NOT IN ('released', 'expired', 'cancelled', 'requested')
-ORDER BY s.kind, s.id
+SELECT c.id, c.kind, c.status, c.valid_until, c.must_cover_until,
+       (c.must_cover_until IS NULL OR c.valid_until >= c.must_cover_until) AS covers,
+       (c.valid_until - current_date) AS days_remaining
+FROM (
+  SELECT s.id, s.kind, s.status, s.valid_until,
+         CASE WHEN s.kind = 'bid_bond' THEN (t.offer_valid_until AT TIME ZONE 'UTC')::date ELSE s.required_until END::date AS must_cover_until
+  FROM security_record s
+  JOIN tender t ON t.tenant_id = s.tenant_id AND t.id = s.tender_id
+  WHERE s.tenant_id = $1 AND s.tender_id = $2
+    AND s.status NOT IN ('released', 'expired', 'cancelled', 'requested')
+) c
+ORDER BY c.kind, c.id
 `
 
 type ListSecurityCoverageParams struct {
@@ -1850,7 +1853,8 @@ type ListSecurityCoverageRow struct {
 	DaysRemaining  int32          `db:"days_remaining"`
 }
 
-// Coverage of each live security: the validity end against the date it must cover. A bid security covers the offer validity end.
+// Coverage of each live security: the validity end against the date it must cover. A bid bond covers the offer validity
+// end, and a post-award security its contractual period end; with no such date there is nothing to cover.
 func (q *Queries) ListSecurityCoverage(ctx context.Context, arg ListSecurityCoverageParams) ([]ListSecurityCoverageRow, error) {
 	rows, err := q.db.Query(ctx, listSecurityCoverage, arg.TenantID, arg.TenderID)
 	if err != nil {

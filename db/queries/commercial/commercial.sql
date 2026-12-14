@@ -193,16 +193,20 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND record_version =
 RETURNING id, status, valid_until, record_version;
 
 -- name: ListSecurityCoverage :many
--- Coverage of each live security: the validity end against the date it must cover. A bid security covers the offer validity end.
-SELECT s.id, s.kind, s.status, s.valid_until,
-       COALESCE(s.required_until, (t.offer_valid_until AT TIME ZONE 'UTC')::date) AS must_cover_until,
-       (s.valid_until IS NOT NULL AND s.valid_until >= COALESCE(s.required_until, (t.offer_valid_until AT TIME ZONE 'UTC')::date)) AS covers,
-       (s.valid_until - current_date) AS days_remaining
-FROM security_record s
-JOIN tender t ON t.tenant_id = s.tenant_id AND t.id = s.tender_id
-WHERE s.tenant_id = sqlc.arg(tenant_id) AND s.tender_id = sqlc.arg(tender_id)
-  AND s.status NOT IN ('released', 'expired', 'cancelled', 'requested')
-ORDER BY s.kind, s.id;
+-- Coverage of each live security: the validity end against the date it must cover. A bid bond covers the offer validity
+-- end, and a post-award security its contractual period end; with no such date there is nothing to cover.
+SELECT c.id, c.kind, c.status, c.valid_until, c.must_cover_until,
+       (c.must_cover_until IS NULL OR c.valid_until >= c.must_cover_until) AS covers,
+       (c.valid_until - current_date) AS days_remaining
+FROM (
+  SELECT s.id, s.kind, s.status, s.valid_until,
+         CASE WHEN s.kind = 'bid_bond' THEN (t.offer_valid_until AT TIME ZONE 'UTC')::date ELSE s.required_until END::date AS must_cover_until
+  FROM security_record s
+  JOIN tender t ON t.tenant_id = s.tenant_id AND t.id = s.tender_id
+  WHERE s.tenant_id = sqlc.arg(tenant_id) AND s.tender_id = sqlc.arg(tender_id)
+    AND s.status NOT IN ('released', 'expired', 'cancelled', 'requested')
+) c
+ORDER BY c.kind, c.id;
 
 -- name: RequestExtensionOnBidSecurities :many
 -- An accepted validity extension: every bid bond whose validity end falls before the new offer validity end.
