@@ -1950,7 +1950,7 @@ The commercial module carries the per-Tender records of Tender HLD §6.9 beside 
 #### 2.18.4 Pricing hand-off
 
 1. Prices are produced in the tenant's estimating system (Tender HLD §6.9.3, Pricing Hand-off).
-2. A Tender/BD user creates a pricing hand-off. It sends the estimator a pricing package: the bill of quantities document, the commercial terms of the latest Key Tender Information version, the selected vendor prices per package and the resource estimate from the programme.
+2. A Tender/BD user creates a pricing hand-off. It sends the estimator a pricing package: the bill of quantities document, the commercial terms of the latest Key Tender Information version that the Domain Profile names, the selected vendor prices per package and the resource estimate from the programme.
 3. The hand-off stores the package as an object and records the selected vendor price per Package at send time.
 4. The priced result returns as a new version of the priced bill of quantities Deliverable, a native-file Deliverable.
 5. The return records the net cost build-up: direct cost, indirect cost and risk cost, with a currency.
@@ -3595,7 +3595,7 @@ The identifiers and outcome of a Tender that reached Won or a terminal state. Ke
 | `region` | `text` |  |
 | `final_state` | `tender_state NOT NULL` | won or a terminal state. Moves from won to contracted or to withdrawn. |
 | `submitted_at` | `timestamptz` | The first main offer's sent time. NULL when nothing was submitted. |
-| `closed_on` | `date NOT NULL` | The award date while Won or Contracted, otherwise the UTC date of the Tender's `state_changed_at` (§7.6.12 rule 4). |
+| `closed_on` | `date NOT NULL` | The award date while Won or Contracted, otherwise the UTC date of the Tender's `state_changed_at`, which also applies to a Contracted record first written at the contract move (§7.6.12 rule 4). |
 | `reason_category` | `text` | The Domain-defined category of the loss, decline or award reason. |
 | `estimated_value` | `numeric(18,2)` |  |
 | `awarded_value` | `numeric(18,2)` |  |
@@ -7729,7 +7729,7 @@ The roles, standing rule and body conventions of 5.2.4 apply. Tender-level recor
 | Facet | Detail |
 | :--- | :--- |
 | Route and method | `POST /api/v1/tenders/:tender_id/pricing-handoffs` (operation `createPricingHandoff`) |
-| Purpose | Assemble and store the pricing package for the estimator: the bill of quantities, the commercial terms of the latest Key Tender Information version, the selected vendor price per Package and the resource estimate. |
+| Purpose | Assemble and store the pricing package for the estimator: the bill of quantities, the commercial terms of the latest Key Tender Information version that the Domain Profile names, the selected vendor price per Package and the resource estimate. |
 | Who may call it | Tender/BD user or Tender Admin (a Tender Admin may do everything a Tender/BD user may). Standing on the Tender. On a restricted Tender: a grant at edit level or above. |
 | Request | Path: `tender_id` uuid. Header: `Idempotency-Key`. Body `PricingHandoffCreate` (* required): `boq_document_version_id`* (uuid), `resource_estimate_document_version_id` (uuid). |
 | Response | `201` `PricingHandoff`: `id`*, `tender_id`*, `state`*, `sent_at`*, `sent_by_user_id`*, `kti_version_id`*, `vendor_prices`*, `bundle_hash`*, `returned_at`, `priced_deliverable_id`, `direct_cost`, `indirect_cost`, `risk_cost`, `currency`, `record_version`*. |
@@ -10797,7 +10797,7 @@ Route `POST .../counterparty-responses/:response_id/correction`.
 2. The named response is the current response of its fact, otherwise `409 RESPONSE_ALREADY_SUPERSEDED`.
 3. The superseding response takes the Tender, kind and `favourable` value of the response it supersedes. The body also carries optional `kind` and `favourable`. An absent value takes the value of the superseded response. A stated value that differs, including any `favourable` value on a response that has none, answers `422 SUPERSEDE_MISMATCH`, whatever the value of `kind`, including a value outside the six kinds. The field rules of 7.4.18 check 2 apply to the inherited kind, including that `requested_valid_until` is after the Tender's offer validity end. A named submission must be a current record of the Tender, otherwise `422 SUBMISSION_REFERENCE_INVALID`, and a named document version an undeleted document of the Tender, otherwise `422 DOCUMENT_REFERENCE_INVALID`. `reason_category` must be a lowercase snake-case token of at most 64 characters, otherwise `422 REASON_CATEGORY_INVALID`.
 4. In the transaction, the handler inserts the response with `supersedes_response_id`. A second correction fails on the unique index and answers `409 RESPONSE_ALREADY_SUPERSEDED`.
-5. A superseding `award` updates the outcome record's awarded value, currency, reason category and competitors, and closing date.
+5. A superseding `award` updates the outcome record's awarded value, currency, reason category and competitors, and closing date, and appends `OutcomeWritten` (§7.6.12 rule 11).
 6. A superseding `award` whose kind is `letter_of_award`, where the Tender has no earlier favourable `letter_of_award` response, superseded or not, creates the post-award security records and marks the bid bonds for release as 7.6.6 states. A letter of intent corrected into a letter of award meets this condition.
 7. In the transaction, the handler appends `CounterpartyResponseRecorded` with the superseded id, enqueues `TenderSubmissionResponseReceived`, and completes the idempotency row.
 8. A superseding response moves no Tender or Stage state and completes no workflow task. A superseding conditional award opens no second `condition` item and does not require notes.
@@ -11151,7 +11151,7 @@ Routes under `.../pricing-handoffs`. Read paths 4.6.5.
 
 1. A Tender/BD user or a Tender Admin creates a hand-off, with standing and, on a restricted Tender, a grant at edit level. A closed Tender answers `409 TENDER_CLOSED`.
 2. The Tender has a bill of quantities document version named in the request and a Key Tender Information version, otherwise `422 PRICING_INPUT_MISSING`. A named version that is not a live, unquarantined version of the Tender answers `422 DOCUMENT_REFERENCE_INVALID`, because the package leaves the platform.
-3. The handler assembles the pricing package as a zip archive built in memory: `bill_of_quantities/<file name>`, `resource_estimate/<file name>` when named, `vendor_prices.json` and `manifest.json`. The manifest holds the ids of the hand-off, the Tender and the Key Tender Information version, the send time, and the version id and content hash of each file. A file name is the base name of its version's name, with a backslash read as a separator, and an empty, missing or dot name falls back to the version id. The package carries the Key Tender Information commercial terms whose fields the Domain Profile names (Open item B22).
+3. The handler assembles the pricing package as a zip archive built in memory: `bill_of_quantities/<file name>`, `resource_estimate/<file name>` when named, `vendor_prices.json` and `manifest.json`. The manifest holds the ids of the hand-off, the Tender and the Key Tender Information version, the send time, and the version id and content hash of each file. A file name is the base name of its version's name, with a backslash read as a separator, and an empty, missing or dot name falls back to the version id. The package carries the Key Tender Information commercial terms whose fields the Domain Profile names (Open item B22). A named version whose data key or object cannot be read answers `503 ENCRYPTION_UNAVAILABLE` or `404 DOCUMENT_VERSION_NOT_FOUND`, and nothing is written.
 4. The handler stores the package as an object under `tenants/<tenant>/pricing/<hand-off id>/bundle.zip` and records its SHA-256 before the transaction. The object is stored unencrypted, and the detail read alone gives its presigned download link. The object is written before the transaction, so the create route claims its idempotency row first, with a lease.
 5. In the transaction, the handler inserts the hand-off with the selected vendor price of each Package at send time, appends `PricingHandoffMoved` with the move from none to sent, and completes the idempotency row.
 6. A hand-off sent in error is replaced by a new hand-off. The latest hand-off is the live one and the earlier hand-offs stay.
@@ -11237,7 +11237,7 @@ The outcome record is written in the transaction that moves a Tender to Won or t
 8. The bid cost comes from the Tender's bid cost columns: the hours, the amount and the currency.
 9. The handler appends `OutcomeWritten` with the Tender id and the final state, under the actor who made the move, and enqueues `TenderOutcomeRecorded` with the record and that entry's chain sequence in the same transaction.
 10. A Tender that reaches Contracted updates the Won record to `contracted`. A Won Tender that is withdrawn updates it to `withdrawn` with the date of the withdrawal, and keeps the reason category and the award facts. Each update raises `record_version` by one and appends its own `OutcomeWritten`. A Tender whose Won record is missing gets a full record on either path: a contract inserts it as `won` and moves it to `contracted` in the same write, with one entry and `record_version` 2, and a withdrawal inserts it as `withdrawn`.
-11. A superseding award response updates the awarded value, the reason category, the competitors and the close date (7.4.19).
+11. A superseding award response updates the awarded value, the reason category, the competitors and the close date, and appends its own `OutcomeWritten` (7.4.19).
 12. The record holds identifiers, dates, values and structured data, and no free text. It outlives the Tender's evidence chain and is kept for the life of the tenant.
 13. The record is read through `GET /api/v1/tenders/:tender_id/outcome`, with standing on the Tender.
 14. The record copies the Tender's `restricted` flag when it is written. The restriction of a Tender that has a record sets the flag and enqueues `TenderOutcomeRecorded` again.
@@ -15171,10 +15171,10 @@ Every `errorCode` the Tender Service returns, in the problem document of §9.1. 
 | `DOCUMENT_NOT_FOUND` | 404 | The Document does not exist on this Tender. | No | 5.2.2.1, 5.2.2.3 |
 | `DOCUMENT_PURGED` | 410 | The version is purged. Only its identifier remains. | No | 5.2.2.1 |
 | `DOCUMENT_REFERENCE_INVALID` | 422 | A named document version does not exist, is deleted or has the wrong scope. | No | 5.2.4.4, 5.2.6.1, 5.2.6.2, 5.2.6.3 |
-| `DOCUMENT_VERSION_NOT_FOUND` | 404 | The version does not exist on this Tender. | No | 5.2.1.3, 5.2.2.1 |
+| `DOCUMENT_VERSION_NOT_FOUND` | 404 | The version does not exist on this Tender. | No | 5.2.1.3, 5.2.2.1, 5.2.6.3.1 |
 | `DRAFT_NOT_FOUND` | 404 | The Section has no working draft. | No | 5.2.3.2 |
 | `DUPLICATE_INVITATION` | 409 | The vendor already holds an invitation on this Package round. | No | 5.2.6.1 |
-| `ENCRYPTION_UNAVAILABLE` | 503 | The transit engine did not encrypt or decrypt. Nothing was written. | Yes, same `Idempotency-Key` | 5.2.0 (every route that the rule names), 5.2.1.4, 5.2.1.5, 5.2.1.11, 5.2.1.12, 5.2.1.13, 5.2.1.14, 5.2.2.1, 5.2.2.2, 5.2.3.2, 5.2.3.3, 5.2.3.5, 5.2.3.6, 5.2.4.2, 5.2.4.3, 5.2.4.6 |
+| `ENCRYPTION_UNAVAILABLE` | 503 | The transit engine did not encrypt or decrypt. Nothing was written. | Yes, same `Idempotency-Key` | 5.2.0 (every route that the rule names), 5.2.1.4, 5.2.1.5, 5.2.1.11, 5.2.1.12, 5.2.1.13, 5.2.1.14, 5.2.2.1, 5.2.2.2, 5.2.3.2, 5.2.3.3, 5.2.3.5, 5.2.3.6, 5.2.4.2, 5.2.4.3, 5.2.4.6, 5.2.6.3.1 |
 | `ENTITLEMENTS_UNAVAILABLE` | 503 | The Entitlements answer is older than its bound and a fresh read failed. | Yes, same `Idempotency-Key` | 5.2.0 (every route that the rule names), 5.2.1.6, 5.2.2.1, 5.2.2.2, 5.2.3.4, 5.2.4.1 |
 | `ENVELOPE_INVALID` | 422 | The envelope and the submission group do not describe a valid two-envelope pair. | No | 5.2.4.3, 5.2.4.6 |
 | `ESTIMATE_REQUIRED` | 409 | A bid decision, or the last approval of a bid decision, on a Tender with no estimated value, or a decision of a kind with value limits that has no value to compare. | No | 5.2.4.1 |
