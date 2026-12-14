@@ -86,6 +86,20 @@ func TestPartnerPatch(t *testing.T) {
 	assert.Equal(t, int64(2), got.EntryVersion)
 }
 
+func TestPartnerPatch_ClearContactName_RemovesTheContact(t *testing.T) {
+	patch := PartnerPatch{ClearContactName: true}
+	assert.True(t, patch.Touches())
+
+	cur := partner("20", true)
+	cur.ContactName = new("Sam")
+	got := patch.Apply(cur)
+	assert.Nil(t, got.ContactName)
+	assert.Equal(t, int64(2), got.EntryVersion)
+
+	kept := PartnerPatch{Lead: new(false)}.Apply(cur)
+	assert.Equal(t, "Sam", *kept.ContactName, "a patch without the flag leaves the contact")
+}
+
 func TestPartnerEntriesAreChainShaped(t *testing.T) {
 	for _, entry := range []string{EntryPartnerRecorded, EntryPartnerChanged, EntryPartnerRemoved} {
 		fields, ok := evidence.Shape(entry)

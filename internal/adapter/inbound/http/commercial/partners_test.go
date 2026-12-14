@@ -56,6 +56,8 @@ func TestPartnerBodyRefusals(t *testing.T) {
 			field: "entry_version"},
 		{name: "update with a blank organisation", method: http.MethodPatch, path: item, body: `{"entry_version":1,"organisation":""}`, status: 400,
 			code: "VALIDATION_FAILED", field: "organisation"},
+		{name: "update with a blank contact", method: http.MethodPatch, path: item, body: `{"entry_version":1,"contact_name":""}`, status: 400,
+			code: "VALIDATION_FAILED", field: "contact_name"},
 		{name: "update with a share above 100", method: http.MethodPatch, path: item, body: `{"entry_version":1,"share_pct":101}`, status: 400,
 			code: "VALIDATION_FAILED", field: "share_pct"},
 		{name: "update with a body that is not JSON", method: http.MethodPatch, path: item, body: `x`, status: 415, code: "UNSUPPORTED_MEDIA_TYPE",
@@ -68,6 +70,26 @@ func TestPartnerBodyRefusals(t *testing.T) {
 		{name: "removal of a malformed partner", method: http.MethodDelete, path: base + "/x?entry_version=1", status: 404, code: "PARTNER_NOT_FOUND"},
 		{name: "list of a malformed Tender", method: http.MethodGet, path: "/api/v1/tenders/x/partners", status: 404, code: "TENDER_NOT_FOUND"},
 	})
+}
+
+func TestPartnerPatch_ContactName_NullClearsAbsentKeepsValueSets(t *testing.T) {
+	patchOf := func(body string) commercial.PartnerPatch {
+		var req partnerUpdateBody
+		require.NoError(t, json.Unmarshal([]byte(body), &req))
+		return partnerPatch([]byte(body), req)
+	}
+	cleared := patchOf(`{"entry_version":1,"contact_name":null}`)
+	assert.True(t, cleared.ClearContactName)
+	assert.Nil(t, cleared.ContactName)
+	assert.True(t, cleared.Touches())
+
+	absent := patchOf(`{"entry_version":1,"lead":true}`)
+	assert.False(t, absent.ClearContactName)
+	assert.Nil(t, absent.ContactName)
+
+	set := patchOf(`{"entry_version":1,"contact_name":"Sam"}`)
+	assert.False(t, set.ClearContactName)
+	assert.Equal(t, "Sam", *set.ContactName)
 }
 
 func TestPartnerRoutesBelongToPhase2(t *testing.T) {

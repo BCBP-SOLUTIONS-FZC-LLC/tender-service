@@ -57,15 +57,17 @@ func (p Partner) Removed() bool { return p.RemovedAt != nil }
 
 // PartnerPatch holds the fields an update sends; a nil field stays as it is.
 type PartnerPatch struct {
-	Organisation  *string
-	SharePct      *json.Number
-	Lead          *bool
-	ContactName   *string
-	Contributions *[]Contribution
+	Organisation *string
+	SharePct     *json.Number
+	Lead         *bool
+	ContactName  *string
+	// ClearContactName removes the contact; it wins over ContactName.
+	ClearContactName bool
+	Contributions    *[]Contribution
 }
 
 func (p PartnerPatch) Touches() bool {
-	return p.Organisation != nil || p.SharePct != nil || p.Lead != nil || p.ContactName != nil || p.Contributions != nil
+	return p.Organisation != nil || p.SharePct != nil || p.Lead != nil || p.ContactName != nil || p.ClearContactName || p.Contributions != nil
 }
 
 // Apply returns the entry with the patch's fields set and its entry version raised.
@@ -79,7 +81,9 @@ func (p PartnerPatch) Apply(cur Partner) Partner {
 	if p.Lead != nil {
 		cur.Lead = *p.Lead
 	}
-	if p.ContactName != nil {
+	if p.ClearContactName {
+		cur.ContactName = nil
+	} else if p.ContactName != nil {
 		cur.ContactName = p.ContactName
 	}
 	if p.Contributions != nil {

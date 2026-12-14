@@ -1,6 +1,7 @@
 package commercial
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -142,6 +143,17 @@ func (h *partnerHandlers) update(c *gin.Context) {
 		web.AbortWithError(c, err)
 		return
 	}
+	patch := partnerPatch(body, req)
+	p, err := h.svc.Update(c.Request.Context(), web.Caller(c), ids[0], ids[1], *req.EntryVersion, patch)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, partnerJSON(p))
+}
+
+// partnerPatch turns the update body into a patch. A contact_name of JSON null clears the contact; an absent one leaves it.
+func partnerPatch(body []byte, req partnerUpdateBody) commercial.PartnerPatch {
 	patch := commercial.PartnerPatch{Organisation: req.Organisation, Lead: req.Lead, ContactName: req.ContactName}
 	if req.SharePct != nil {
 		n := shareNumber(*req.SharePct)
@@ -151,12 +163,11 @@ func (h *partnerHandlers) update(c *gin.Context) {
 		cs := contributions(req.Contributions)
 		patch.Contributions = &cs
 	}
-	p, err := h.svc.Update(c.Request.Context(), web.Caller(c), ids[0], ids[1], *req.EntryVersion, patch)
-	if err != nil {
-		web.AbortWithError(c, err)
-		return
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(body, &raw) == nil {
+		patch.ClearContactName = string(bytes.TrimSpace(raw["contact_name"])) == "null"
 	}
-	c.JSON(http.StatusOK, partnerJSON(p))
+	return patch
 }
 
 func (h *partnerHandlers) remove(c *gin.Context) {

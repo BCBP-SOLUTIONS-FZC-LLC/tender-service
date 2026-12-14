@@ -207,6 +207,18 @@ func TestJvPartnersAreAddedListedChangedAndRemoved(t *testing.T) {
 	}
 }
 
+func TestJvClearingTheContactLeavesTheStoredEntryWithoutOne(t *testing.T) {
+	e := newJvEnv(t)
+	p := e.add(t, svccomm.NewPartner{Organisation: "Acme Civil LLC", SharePct: "40", Lead: true, ContactName: new("Sam Partner")})
+	require.NotNil(t, e.list(t).Partners[0].ContactName)
+
+	changed, err := e.partners.Update(e.ctx, e.id, e.tender, p.ID, 1, commercial.PartnerPatch{ClearContactName: true})
+	require.NoError(t, err)
+	assert.Nil(t, changed.ContactName)
+	assert.Equal(t, int64(2), changed.EntryVersion)
+	assert.Nil(t, e.list(t).Partners[0].ContactName, "the stored list has no contact after the update")
+}
+
 func TestJvPartnerListIsEncryptedAtRest(t *testing.T) {
 	e := newJvEnv(t)
 	assert.Nil(t, jvProtected(t, e.tender), "a Tender with no partner holds no list")

@@ -451,7 +451,7 @@ func versionsJSON(vs []documents.Version) []gin.H {
 			"document_role": v.Role, "role_source": v.RoleSource, "role_confidence": v.RoleConfidence, "role_version": v.RoleVersion,
 			"role_reindex_pending":    v.RoleReindexPending(),
 			"duplicate_of_version_id": v.DuplicateOfID, "handover_id": v.HandoverID, "archive_version_id": v.ArchiveVersionID,
-			"package_id": v.PackageID, "vendor_id": v.VendorID, "addendum_pending": v.AddendumPending(),
+			"package_id": v.PackageID, "vendor_id": v.VendorID, "partner_id": v.PartnerID, "addendum_pending": v.AddendumPending(),
 			"addendum_reasons": v.AddendumReasons, "addendum_material": v.AddendumMaterial, "deleted_at": web.Time(v.DeletedAt),
 			"deleted_reason": v.DeletedReason, "purge_due_at": web.Time(v.PurgeDueAt), "purged": v.PurgedAt != nil,
 			"record_version": v.RecordVersion,

@@ -3523,6 +3523,12 @@ components:
           nullable: true
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: The vendor the Document came from, in the copy of Company Records vendors (vendor_copy).
+        partner_id:
+          type: string
+          format: uuid
+          nullable: true
+          example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
+          description: The joint-venture partner whose contribution the document is, from release phase 2.
         addendum_pending:
           type: boolean
           description: True while the version is flagged as a material addendum and awaits a Tender Admin's
@@ -6019,8 +6025,9 @@ components:
             are not removed.
         contact_name:
           type: string
+          nullable: true
           maxLength: 200
-          description: Name of the partner's contact person.
+          description: Name of the partner's contact person. Null clears it.
         contributions:
           type: array
           items:
@@ -21317,6 +21324,7 @@ paths:
         - TENDER_NOT_FOUND
         '409':
         - IDEMPOTENCY_KEY_IN_FLIGHT
+        - OPTIMISTIC_LOCK_CONFLICT
         - TENDER_CLOSED
         '415':
         - UNSUPPORTED_MEDIA_TYPE

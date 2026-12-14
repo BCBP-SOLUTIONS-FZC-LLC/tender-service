@@ -197,6 +197,16 @@ func TestOfferFields_PartnerDocument(t *testing.T) {
 	})
 }
 
+func TestVersionsJSON_PartnerVersion_ShowsPartnerID(t *testing.T) {
+	partner := uuid.New()
+	out := versionsJSON([]documents.Version{{ID: uuid.New(), PartnerID: &partner}, {ID: uuid.New()}})
+	require.Len(t, out, 2)
+	assert.Equal(t, &partner, out[0]["partner_id"])
+	v, ok := out[1]["partner_id"]
+	assert.True(t, ok, "the key is present with a null value")
+	assert.Equal(t, (*uuid.UUID)(nil), v)
+}
+
 func TestArchiveUploadURLs_BadName_RefusesOnlyTheName(t *testing.T) {
 	t.Parallel()
 	router, err := web.NewRouter(web.Config{

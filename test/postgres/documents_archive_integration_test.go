@@ -327,6 +327,46 @@ func TestArchiveExpansionLeavesADuplicateArchiveAlone(t *testing.T) {
 	assert.Empty(t, expanded(t, duplicate.ID))
 }
 
+func TestArchiveExpansionCarriesTheArchivesPackageVendorAndPartner(t *testing.T) {
+	x := newArchiveEnv(t, newArmedFaults(t), archiveLimits)
+	ctx := context.Background()
+	pkg, vendor, partner := uuid.New(), uuid.New(), uuid.New()
+	_, err := admin(t).Exec(ctx, `INSERT INTO package (id, tenant_id, tender_id, ordinal, name, owning_department_id)
+		VALUES ($1, $2, $3, 1, 'Steelwork', $4)`, pkg, x.id.TenantID, x.tender, engDept)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(ctx, `INSERT INTO vendor_copy (id, tenant_id, name, source_version, restore_epoch)
+		VALUES ($1, $2, 'Acme Steel', 1, 1)`, vendor, x.id.TenantID)
+	require.NoError(t, err)
+	offer := x.record(t, "offer.zip", orderedZip(t, zipEntry{"price.xlsx", "prices"}))
+	_, err = admin(t).Exec(ctx, `UPDATE document_version SET package_id = $2, vendor_id = $3 WHERE id = $1`, offer.ID, pkg, vendor)
+	require.NoError(t, err)
+	_, err = x.job.RunOnce(ctx)
+	require.NoError(t, err)
+	contribution := x.record(t, "contribution.zip", orderedZip(t, zipEntry{"method.pdf", "method statement"}))
+	_, err = admin(t).Exec(ctx, `UPDATE document_version SET partner_id = $2 WHERE id = $1`, contribution.ID, partner)
+	require.NoError(t, err)
+	_, err = x.job.RunOnce(ctx)
+	require.NoError(t, err)
+
+	owners := func(archive uuid.UUID) (pk, vd, pt *uuid.UUID, n int) {
+		rows, err := admin(t).Query(ctx, `SELECT package_id, vendor_id, partner_id FROM document_version WHERE archive_version_id = $1`, archive)
+		require.NoError(t, err)
+		defer rows.Close()
+		for rows.Next() {
+			require.NoError(t, rows.Scan(&pk, &vd, &pt))
+			n++
+		}
+		require.NoError(t, rows.Err())
+		return pk, vd, pt, n
+	}
+	pk, vd, pt, n := owners(offer.ID)
+	require.Equal(t, 1, n)
+	assert.Equal(t, []*uuid.UUID{&pkg, &vendor, nil}, []*uuid.UUID{pk, vd, pt}, "a vendor's zipped offer keeps its Package and vendor")
+	pk, vd, pt, n = owners(contribution.ID)
+	require.Equal(t, 1, n)
+	assert.Equal(t, []*uuid.UUID{nil, nil, &partner}, []*uuid.UUID{pk, vd, pt}, "a partner's zipped contribution keeps its partner")
+}
+
 func TestArchiveWithTheBytesOfAPlainDocumentIsExpandedThroughItsOriginalsKey(t *testing.T) {
 	e := newVersionsEnv(t)
 	ctx := context.Background()
