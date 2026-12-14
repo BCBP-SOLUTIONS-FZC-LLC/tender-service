@@ -149,6 +149,20 @@ func (mr *MockInvitationStoreMockRecorder) MarkOfferArrived(ctx, tenantID, packa
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkOfferArrived", reflect.TypeOf((*MockInvitationStore)(nil).MarkOfferArrived), ctx, tenantID, packageID, vendorID, at)
 }
 
+// SelectInvitation mocks base method.
+func (m *MockInvitationStore) SelectInvitation(ctx context.Context, tenantID, packageID uuid.UUID, round int, id uuid.UUID, at time.Time) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SelectInvitation", ctx, tenantID, packageID, round, id, at)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SelectInvitation indicates an expected call of SelectInvitation.
+func (mr *MockInvitationStoreMockRecorder) SelectInvitation(ctx, tenantID, packageID, round, id, at any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SelectInvitation", reflect.TypeOf((*MockInvitationStore)(nil).SelectInvitation), ctx, tenantID, packageID, round, id, at)
+}
+
 // SetInvitationOffer mocks base method.
 func (m *MockInvitationStore) SetInvitationOffer(ctx context.Context, tenantID, id uuid.UUID, version int64, amount, currency string) error {
 	m.ctrl.T.Helper()

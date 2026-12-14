@@ -251,6 +251,20 @@ func (mr *MockPackageStoreMockRecorder) MoveToIssued(ctx, tenantID, packageID an
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MoveToIssued", reflect.TypeOf((*MockPackageStore)(nil).MoveToIssued), ctx, tenantID, packageID)
 }
 
+// MoveToSelected mocks base method.
+func (m *MockPackageStore) MoveToSelected(ctx context.Context, tenantID, packageID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MoveToSelected", ctx, tenantID, packageID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// MoveToSelected indicates an expected call of MoveToSelected.
+func (mr *MockPackageStoreMockRecorder) MoveToSelected(ctx, tenantID, packageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MoveToSelected", reflect.TypeOf((*MockPackageStore)(nil).MoveToSelected), ctx, tenantID, packageID)
+}
+
 // Retender mocks base method.
 func (m *MockPackageStore) Retender(ctx context.Context, tenantID, packageID uuid.UUID, offerDueAt *time.Time) (int, error) {
 	m.ctrl.T.Helper()
@@ -317,6 +331,20 @@ func NewMockInvitationEffects(ctrl *gomock.Controller) *MockInvitationEffects {
 // EXPECT returns an object that allows the caller to indicate expected use.
 func (m *MockInvitationEffects) EXPECT() *MockInvitationEffectsMockRecorder {
 	return m.recorder
+}
+
+// CheckSelectable mocks base method.
+func (m *MockInvitationEffects) CheckSelectable(ctx context.Context, tenantID, tenderID, packageID uuid.UUID, round int, invitationID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CheckSelectable", ctx, tenantID, tenderID, packageID, round, invitationID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CheckSelectable indicates an expected call of CheckSelectable.
+func (mr *MockInvitationEffectsMockRecorder) CheckSelectable(ctx, tenantID, tenderID, packageID, round, invitationID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckSelectable", reflect.TypeOf((*MockInvitationEffects)(nil).CheckSelectable), ctx, tenantID, tenderID, packageID, round, invitationID)
 }
 
 // CheckVendor mocks base method.
@@ -404,6 +432,20 @@ func (m *MockInvitationEffects) RoundOffers(ctx context.Context, tenantID, packa
 func (mr *MockInvitationEffectsMockRecorder) RoundOffers(ctx, tenantID, packageID, round any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RoundOffers", reflect.TypeOf((*MockInvitationEffects)(nil).RoundOffers), ctx, tenantID, packageID, round)
+}
+
+// Select mocks base method.
+func (m *MockInvitationEffects) Select(ctx context.Context, tenantID, packageID uuid.UUID, round int, invitationID uuid.UUID, at time.Time) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Select", ctx, tenantID, packageID, round, invitationID, at)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// Select indicates an expected call of Select.
+func (mr *MockInvitationEffectsMockRecorder) Select(ctx, tenantID, packageID, round, invitationID, at any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Select", reflect.TypeOf((*MockInvitationEffects)(nil).Select), ctx, tenantID, packageID, round, invitationID, at)
 }
 
 // WithdrawOpen mocks base method.

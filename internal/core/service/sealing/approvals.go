@@ -301,8 +301,11 @@ func (s *Decisions) commitApproval(ctx context.Context, id identity.Identity, a 
 	if err := s.d.Store.SealAwaiting(ctx, id.TenantID, d.ID, seal); err != nil {
 		return idempotency.Result{}, err
 	}
+	if err := s.applySelection(ctx, id, d, seal.SealedAt); err != nil {
+		return idempotency.Result{}, err
+	}
 	if err := s.d.Moves.ApplyDecision(ctx, id, cur, portlc.DecisionMove{DecisionID: d.ID, Kind: string(d.Kind), Outcome: d.Outcome,
-		OfferValidUntil: a.validUntil, Holders: a.holders}); err != nil {
+		OfferValidUntil: a.validUntil, PackageID: d.PackageID, Holders: a.holders}); err != nil {
 		return idempotency.Result{}, err
 	}
 	sealed, err := s.d.Store.Decision(ctx, id.TenantID, d.ID)

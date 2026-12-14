@@ -17,6 +17,8 @@ type DecisionMove struct {
 	Outcome    string
 	// OfferValidUntil is the new offer validity end of an accepted validity extension.
 	OfferValidUntil *time.Time
+	// PackageID is the Package a vendor selection names; its evaluation Stage moves to selected.
+	PackageID *uuid.UUID
 	// Holders are the users TenderDeadlineMoved names on a restricted Tender, read before the transaction (§6.2.3.1).
 	Holders []uuid.UUID
 }

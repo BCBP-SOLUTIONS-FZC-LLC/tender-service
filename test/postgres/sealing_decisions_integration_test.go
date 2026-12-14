@@ -22,10 +22,12 @@ import (
 
 	lchttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/commercial"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	pgproc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/procurement"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
@@ -44,7 +46,9 @@ import (
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	sealmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
+	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	svcproc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/procurement"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
@@ -2278,4 +2282,96 @@ func TestDecisionRecordedNamesItsRecipients(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, [][]string{{}}, decisionRecipients(t, e.tender))
 	})
+}
+
+// vselPick is a Package under evaluation of the Tender, with its live evaluation Stage and an offer to select.
+type vselPick struct {
+	pkg, inv, stage uuid.UUID
+}
+
+// vselWire gives the decision service its Procurement side and makes the Tender Active with a Package to choose.
+func vselWire(t *testing.T, e *decisionEnv) vselPick {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	log := pgevidence.NewLog()
+	invitations := svccomm.NewInvitations(svccomm.InvitationDeps{Store: pgcomm.NewStore(pool), Evidence: log})
+	e.svc.WithSelector(svcproc.NewPackages(svcproc.PackageDeps{Store: pgproc.NewStore(pool), Invitations: invitations, Evidence: log}))
+	setTenderState(t, e.tender, "active")
+	p := vselPick{pkg: uuid.New(), inv: uuid.New()}
+	vendor := uuid.New()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO package (id, tenant_id, tender_id, ordinal, name, owning_department_id, offer_due_at)
+			VALUES ($1, $2, $3, 1, 'Steelwork', $4, '2099-01-01')`, []any{p.pkg, e.id.TenantID, e.tender, engDept}},
+		{`UPDATE package SET state = 'issued' WHERE id = $1`, []any{p.pkg}},
+		{`UPDATE package SET state = 'offers_received' WHERE id = $1`, []any{p.pkg}},
+		{`UPDATE package SET state = 'under_evaluation' WHERE id = $1`, []any{p.pkg}},
+		{`INSERT INTO vendor_copy (id, tenant_id, name, source_version, restore_epoch) VALUES ($1, $2, 'Vendor', 1, 0)`,
+			[]any{vendor, e.id.TenantID}},
+		{`INSERT INTO invitation (id, tenant_id, package_id, vendor_id, round) VALUES ($1, $2, $3, $4, 1)`,
+			[]any{p.inv, e.id.TenantID, p.pkg, vendor}},
+		{`UPDATE invitation SET status = 'offer_received', offer_amount = 980, offer_currency = 'AED' WHERE id = $1`, []any{p.inv}},
+	} {
+		_, err := admin(t).Exec(context.Background(), q.sql, q.args...)
+		require.NoError(t, err)
+	}
+	p.stage = insertStage(t, e.id.TenantID, e.tender, "vendor_bid_evaluation", false)
+	_, err := admin(t).Exec(context.Background(), `UPDATE stage SET package_id = $2 WHERE id = $1`, p.stage, p.pkg)
+	require.NoError(t, err)
+	return p
+}
+
+func (p vselPick) input() svcseal.TakeInput {
+	return svcseal.TakeInput{Kind: sealing.KindVendorSelection, Outcome: "selected", PackageID: &p.pkg, InvitationID: &p.inv}
+}
+
+func TestVendorSelectionSealedAtCreationSelectsTheOffer(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	p := vselWire(t, e)
+
+	got, _, err := e.take("vs", p.input())
+
+	require.NoError(t, err)
+	assert.Equal(t, sealing.DecisionSealed, got.State)
+	assert.Equal(t, p.pkg, *got.PackageID)
+	assert.Equal(t, p.inv, *got.InvitationID)
+	assert.Equal(t, "selected", mvsText(t, `SELECT state::text FROM package WHERE id = $1`, p.pkg), "§7.4.5")
+	assert.Equal(t, 1, mvsCount(t, `SELECT count(*) FROM invitation i JOIN decision_record d ON d.invitation_id = i.id
+		WHERE i.id = $1 AND i.selected_at = d.sealed_at`, p.inv), "the selection time is the seal time")
+	assert.Equal(t, "selected", mvsText(t, `SELECT state::text FROM stage WHERE id = $1`, p.stage), "the Package's evaluation Stage")
+	assert.Equal(t, "active", tenderState(t, e.tender), "a selection leaves the Tender where it is")
+	assert.Equal(t, []string{"DecisionRecorded", "PackageMoved", "StageMoved"}, entryTypes(t, e.tender)[len(entryTypes(t, e.tender))-3:])
+}
+
+func TestVendorSelectionReferenceRefusals(t *testing.T) {
+	cases := []struct {
+		name string
+		in   func(p vselPick) svcseal.TakeInput
+		want string
+	}{
+		{"no invitation named", func(p vselPick) svcseal.TakeInput {
+			in := p.input()
+			in.InvitationID = nil
+			return in
+		}, "DECISION_REFERENCE_INVALID"},
+		{"a Package of no Tender", func(p vselPick) svcseal.TakeInput {
+			in := p.input()
+			other := uuid.New()
+			in.PackageID = &other
+			return in
+		}, "DECISION_REFERENCE_INVALID"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionEnv(t, "")
+			p := vselWire(t, e)
+
+			_, _, err := e.take("vs", tc.in(p))
+
+			assert.Equal(t, tc.want, codeName(t, err))
+			assert.Equal(t, "under_evaluation", mvsText(t, `SELECT state::text FROM package WHERE id = $1`, p.pkg))
+		})
+	}
 }

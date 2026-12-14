@@ -120,6 +120,31 @@ func (s *Invitations) OfferArrived(ctx context.Context, actor evidence.Actor, tr
 	return err == nil, err
 }
 
+// CheckSelectable checks the invitation a vendor_selection decision names (§7.4.2 step 11).
+func (s *Invitations) CheckSelectable(ctx context.Context, tenantID, tenderID, packageID uuid.UUID, round int, invitationID uuid.UUID) error {
+	inv, err := s.d.Store.GetInvitation(ctx, tenantID, tenderID, packageID, invitationID)
+	if errors.Is(err, commercial.ErrNotFound) || (err == nil && (inv.Round != round ||
+		(inv.Status != commercial.InvitationOfferReceived && inv.Status != commercial.InvitationLate))) {
+		return errcode.New(errcode.DecisionReferenceInvalid, "the invitation holds no offer of the Package's current round")
+	}
+	if err != nil {
+		return err
+	}
+	if inv.OfferAmount == nil {
+		return errcode.New(errcode.SelectedOfferMissing, "")
+	}
+	return nil
+}
+
+// Select sets the selection time of the invitation a sealed vendor_selection decision names (§7.4.5).
+func (s *Invitations) Select(ctx context.Context, tenantID, packageID uuid.UUID, round int, invitationID uuid.UUID, at time.Time) error {
+	err := s.d.Store.SelectInvitation(ctx, tenantID, packageID, round, invitationID, at)
+	if errors.Is(err, commercial.ErrNotFound) {
+		return errcode.New(errcode.SelectedOfferMissing, "the invitation can no longer be selected")
+	}
+	return err
+}
+
 func (s *Invitations) appendAs(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID uuid.UUID, facts map[string]any) error {
 	_, err := s.d.Evidence.Append(ctx, evidence.Draft{
 		ID: s.newID(), TenantID: tenantID, ChainKey: tenderID, OccurredAt: s.now(), EntryType: commercial.EntryInvitationWithdrawn,

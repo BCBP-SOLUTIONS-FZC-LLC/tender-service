@@ -101,6 +101,50 @@ func TestTheLastApprovalSealsTheDecision(t *testing.T) {
 	assert.Equal(t, "DECISION_NOT_AWAITING_APPROVAL", codeName(t, err))
 }
 
+func TestTheLastApprovalOfAVendorSelection(t *testing.T) {
+	cases := []struct {
+		name  string
+		move  string
+		want  string
+		state string
+	}{
+		{"selects the offer", "", "", "selected"},
+		{"refuses a Package abandoned while it waited", `UPDATE package SET state = 'abandoned', abandon_reason = 'by_user' WHERE id = $1`,
+			"PACKAGE_STATE_INVALID", "abandoned"},
+		{"refuses an invitation withdrawn while it waited",
+			`UPDATE invitation SET status = 'withdrawn', withdrawn_reason = 'vendor_withdrew' WHERE package_id = $1`,
+			"SELECTED_OFFER_MISSING", "under_evaluation"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionEnv(t, `{"vendor_selection":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
+			p := vselWire(t, e)
+			d, _, err := e.take("vs", p.input())
+			require.NoError(t, err)
+			require.Equal(t, sealing.DecisionAwaiting, d.State)
+			if tc.move != "" {
+				_, err = admin(t).Exec(context.Background(), tc.move, p.pkg)
+				require.NoError(t, err)
+			}
+
+			got, err := e.approve(e.approver(nil, identity.LevelApprover), "a1", d, nil)
+
+			assert.Equal(t, tc.state, mvsText(t, `SELECT state::text FROM package WHERE id = $1`, p.pkg))
+			if tc.want == "" {
+				require.NoError(t, err)
+				assert.Equal(t, sealing.DecisionSealed, got.State)
+				assert.Equal(t, "selected", mvsText(t, `SELECT state::text FROM stage WHERE id = $1`, p.stage))
+				return
+			}
+			assert.Equal(t, tc.want, codeName(t, err), "the author cancels the decision and takes a new one")
+			assert.Equal(t, "awaiting_approval", mvsText(t, `SELECT state::text FROM decision_record WHERE id = $1`, d.ID), "nothing is sealed")
+			assert.Equal(t, 0, mvsCount(t, `SELECT count(*) FROM invitation WHERE id = $1 AND selected_at IS NOT NULL`, p.inv))
+			_, err = e.approve(e.approver(nil, identity.LevelApprover), "a1", d, nil)
+			assert.Equal(t, tc.want, codeName(t, err), "the refusal released the key, so a retry runs again")
+		})
+	}
+}
+
 func TestApprovalEventsNameTheirRecipients(t *testing.T) {
 	t.Run("on an ordinary Tender taking names the open slots' departments and the seal names no department", func(t *testing.T) {
 		e, d := twoSlotBid(t)

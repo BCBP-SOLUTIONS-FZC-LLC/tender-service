@@ -212,6 +212,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Profiles: profiles, Stages: serviceStages, Invitations: invitations, Evidence: log, Writes: writes,
 	})
 	tenders.WithClosedHook(packages)
+	decisions.WithSelector(packages)
 	docs.Documents.WithOffers(packages)
 	docs.DeployedPhase = config.DeployedPhase
 	submissions := svcseal.NewSubmissions(svcseal.SubmissionDeps{

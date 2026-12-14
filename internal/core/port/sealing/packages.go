@@ -2,6 +2,7 @@ package sealing
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -17,4 +18,13 @@ type PackageIssuer interface {
 	// ApplyIssue writes the Package side in the record's transaction, after the Tender lock.
 	ApplyIssue(ctx context.Context, id identity.Identity, tenderID, packageID uuid.UUID, version int64, invitationIDs []uuid.UUID,
 		about *uuid.UUID, submissionID uuid.UUID) error
+}
+
+// VendorSelector is the Procurement module's side of a vendor_selection decision (§7.4.2 step 11, §7.4.5).
+type VendorSelector interface {
+	// CheckSelection checks the named Package and invitation before the decision is taken.
+	CheckSelection(ctx context.Context, tenantID, tenderID, packageID, invitationID uuid.UUID) error
+	// ApplySelection selects the invitation and moves the Package in the sealing transaction, after the Tender lock. A
+	// Package or invitation that moved while the decision waited for approval refuses the seal.
+	ApplySelection(ctx context.Context, id identity.Identity, tenderID, packageID, invitationID uuid.UUID, at time.Time) error
 }

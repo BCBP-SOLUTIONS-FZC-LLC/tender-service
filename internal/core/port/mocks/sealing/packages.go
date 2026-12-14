@@ -12,6 +12,7 @@ package sealingmocks
 import (
 	context "context"
 	reflect "reflect"
+	time "time"
 
 	identity "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	uuid "github.com/google/uuid"
@@ -69,4 +70,56 @@ func (m *MockPackageIssuer) CheckIssue(ctx context.Context, id identity.Identity
 func (mr *MockPackageIssuerMockRecorder) CheckIssue(ctx, id, tenderID, packageID, version, invitationIDs, about any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckIssue", reflect.TypeOf((*MockPackageIssuer)(nil).CheckIssue), ctx, id, tenderID, packageID, version, invitationIDs, about)
+}
+
+// MockVendorSelector is a mock of VendorSelector interface.
+type MockVendorSelector struct {
+	ctrl     *gomock.Controller
+	recorder *MockVendorSelectorMockRecorder
+	isgomock struct{}
+}
+
+// MockVendorSelectorMockRecorder is the mock recorder for MockVendorSelector.
+type MockVendorSelectorMockRecorder struct {
+	mock *MockVendorSelector
+}
+
+// NewMockVendorSelector creates a new mock instance.
+func NewMockVendorSelector(ctrl *gomock.Controller) *MockVendorSelector {
+	mock := &MockVendorSelector{ctrl: ctrl}
+	mock.recorder = &MockVendorSelectorMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockVendorSelector) EXPECT() *MockVendorSelectorMockRecorder {
+	return m.recorder
+}
+
+// ApplySelection mocks base method.
+func (m *MockVendorSelector) ApplySelection(ctx context.Context, id identity.Identity, tenderID, packageID, invitationID uuid.UUID, at time.Time) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ApplySelection", ctx, id, tenderID, packageID, invitationID, at)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// ApplySelection indicates an expected call of ApplySelection.
+func (mr *MockVendorSelectorMockRecorder) ApplySelection(ctx, id, tenderID, packageID, invitationID, at any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ApplySelection", reflect.TypeOf((*MockVendorSelector)(nil).ApplySelection), ctx, id, tenderID, packageID, invitationID, at)
+}
+
+// CheckSelection mocks base method.
+func (m *MockVendorSelector) CheckSelection(ctx context.Context, tenantID, tenderID, packageID, invitationID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CheckSelection", ctx, tenantID, tenderID, packageID, invitationID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CheckSelection indicates an expected call of CheckSelection.
+func (mr *MockVendorSelectorMockRecorder) CheckSelection(ctx, tenantID, tenderID, packageID, invitationID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckSelection", reflect.TypeOf((*MockVendorSelector)(nil).CheckSelection), ctx, tenantID, tenderID, packageID, invitationID)
 }

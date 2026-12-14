@@ -59,6 +59,7 @@ type DecisionDeps struct {
 	Entitlements port.EntitlementSource
 	Grants       port.Grants
 	Profiles     port.ProfileSource
+	Selector     portseal.VendorSelector
 	Sealer       *Sealer
 	Crypto       port.Encrypter
 	Evidence     port.EvidenceLog
@@ -78,6 +79,12 @@ type Decisions struct {
 // WithStageTriggers names the stage trigger check, run after a decision is sealed (§7.1.34).
 func (s *Decisions) WithStageTriggers(t portlc.StageTriggers) *Decisions {
 	s.triggers = t
+	return s
+}
+
+// WithSelector names the Procurement side of a vendor selection, which is built after the decision service.
+func (s *Decisions) WithSelector(v portseal.VendorSelector) *Decisions {
+	s.d.Selector = v
 	return s
 }
 
@@ -217,7 +224,7 @@ func refusedInTx(err error) bool {
 	e, ok := errcode.As(err)
 	return ok && slices.Contains([]errcode.Code{errcode.TenderClosed, errcode.TenderOnHold, errcode.DecisionNotAllowedInState,
 		errcode.DecisionAlreadyTaken, errcode.TenderLimitReached, errcode.AcceptanceNotReceived, errcode.DecisionNotAwaitingApproval,
-		errcode.ApprovalSlotFilled}, e.Code)
+		errcode.ApprovalSlotFilled, errcode.PackageStateInvalid, errcode.SelectedOfferMissing}, e.Code)
 }
 
 // check runs steps 1 to 16 of §7.4.2 before anything is sealed.
@@ -346,7 +353,13 @@ func (s *Decisions) references(ctx context.Context, id identity.Identity, dr *dr
 	}
 	switch in.Kind {
 	case sealing.KindVendorSelection:
-		return "", refInvalid("no Package of the Tender is under evaluation")
+		if s.d.Selector == nil || in.PackageID == nil || in.InvitationID == nil {
+			return "", refInvalid("no Package of the Tender is under evaluation")
+		}
+		if err := s.d.Selector.CheckSelection(ctx, id.TenantID, dr.t.ID, *in.PackageID, *in.InvitationID); err != nil {
+			return "", err
+		}
+		dr.rec.PackageID, dr.rec.InvitationID = in.PackageID, in.InvitationID
 	case sealing.KindPrice:
 		if err := s.roledDeliverable(ctx, id, dr, in, "compiled_offer", "bid_preparation", false); err != nil {
 			return "", err
@@ -666,8 +679,11 @@ func (s *Decisions) commit(ctx context.Context, id identity.Identity, rec sealin
 		return idempotency.Result{}, err
 	}
 	if sealed {
+		if err := s.applySelection(ctx, id, rec, *rec.SealedAt); err != nil {
+			return idempotency.Result{}, err
+		}
 		if err := s.d.Moves.ApplyDecision(ctx, id, cur, portlc.DecisionMove{DecisionID: rec.ID, Kind: string(rec.Kind), Outcome: rec.Outcome,
-			OfferValidUntil: dr.validUntil, Holders: dr.holders}); err != nil {
+			OfferValidUntil: dr.validUntil, PackageID: rec.PackageID, Holders: dr.holders}); err != nil {
 			return idempotency.Result{}, err
 		}
 		if err := s.d.Cited.MarkCited(ctx, id.TenantID, rec.TenderID, citedDocuments(rec.Inputs)); err != nil {
@@ -678,6 +694,18 @@ func (s *Decisions) commit(ctx context.Context, id identity.Identity, rec sealin
 		return idempotency.Result{}, err
 	}
 	return idempotency.Result{Status: 201, Type: resultDecision, ID: rec.ID}, nil
+}
+
+// applySelection selects the invitation a sealed vendor selection names and moves its Package (§7.4.5). A Package or
+// invitation that moved while the decision waited for approval refuses the seal, and the author cancels the decision.
+func (s *Decisions) applySelection(ctx context.Context, id identity.Identity, d sealing.Decision, at time.Time) error {
+	if d.Kind != sealing.KindVendorSelection {
+		return nil
+	}
+	if s.d.Selector == nil || d.PackageID == nil || d.InvitationID == nil {
+		return refInvalid("no Package of the Tender is under evaluation")
+	}
+	return s.d.Selector.ApplySelection(ctx, id, d.TenderID, *d.PackageID, *d.InvitationID, at)
 }
 
 // citedDocuments are the document versions a decision's inputs name (§7.4.2 step 20). The inputs are typed when the

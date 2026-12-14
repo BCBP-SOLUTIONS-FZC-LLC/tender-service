@@ -112,6 +112,13 @@ func (s *Store) MoveToEvaluation(ctx context.Context, tenantID, packageID uuid.U
 	})
 }
 
+func (s *Store) MoveToSelected(ctx context.Context, tenantID, packageID uuid.UUID) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		_, e := q.MovePackageToSelected(ctx, sqlcgen.MovePackageToSelectedParams{TenantID: tenantID, ID: packageID})
+		return e
+	})
+}
+
 func (s *Store) HasLiveStage(ctx context.Context, tenantID, packageID uuid.UUID, stageType string) (bool, error) {
 	var live bool
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

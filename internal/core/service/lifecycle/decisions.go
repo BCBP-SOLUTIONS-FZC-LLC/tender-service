@@ -78,6 +78,8 @@ func (s *Tenders) ApplyDecision(ctx context.Context, id identity.Identity, cur l
 			decided)
 	case m.Kind == "strategy_approval":
 		return s.moveLiveStage(ctx, id, cur, "tender_strategy", "approved", facts)
+	case m.Kind == "vendor_selection" && m.PackageID != nil:
+		return s.movePackageStage(ctx, id, cur, *m.PackageID, "vendor_bid_evaluation", "selected", facts)
 	case m.Kind == "validity_extension" && m.Outcome == "accept" && m.OfferValidUntil != nil:
 		return s.extendValidity(ctx, cur, m)
 	}
@@ -126,12 +128,27 @@ func (s *Tenders) decisionMoved(ctx context.Context, id identity.Identity, befor
 
 // moveLiveStage moves the Tender's live Stage of the type from in_progress, when it has one (§7.4.5).
 func (s *Tenders) moveLiveStage(ctx context.Context, id identity.Identity, cur lifecycle.Tender, stageType, to string, facts map[string]any) error {
+	return s.moveStageWhere(ctx, id, cur, to, facts, func(st lifecycle.LiveStage) bool { return st.Type == stageType })
+}
+
+// movePackageStage moves the Package's live Stage of the type from in_progress, when it has one (§7.4.5).
+func (s *Tenders) movePackageStage(ctx context.Context, id identity.Identity, cur lifecycle.Tender, packageID uuid.UUID, stageType, to string,
+	facts map[string]any,
+) error {
+	return s.moveStageWhere(ctx, id, cur, to, facts, func(st lifecycle.LiveStage) bool {
+		return st.Type == stageType && st.PackageID != nil && *st.PackageID == packageID
+	})
+}
+
+func (s *Tenders) moveStageWhere(ctx context.Context, id identity.Identity, cur lifecycle.Tender, to string, facts map[string]any,
+	match func(lifecycle.LiveStage) bool,
+) error {
 	live, err := s.store.LockLiveStages(ctx, id.TenantID, cur.ID)
 	if err != nil {
 		return err
 	}
 	for _, st := range live {
-		if st.Type != stageType || st.State != "in_progress" {
+		if !match(st) || st.State != "in_progress" {
 			continue
 		}
 		if err := s.store.MoveStage(ctx, id.TenantID, st.ID, st.State, to); err != nil {

@@ -54,6 +54,8 @@ type PackageStore interface {
 	Close(ctx context.Context, tenantID, packageID uuid.UUID) error
 	// MoveToEvaluation moves an offers_received Package to under_evaluation; another answers ErrNotFound.
 	MoveToEvaluation(ctx context.Context, tenantID, packageID uuid.UUID) error
+	// MoveToSelected moves an under_evaluation Package to selected; another answers ErrNotFound.
+	MoveToSelected(ctx context.Context, tenantID, packageID uuid.UUID) error
 	ClaimCloses(ctx context.Context, batch int, lease time.Duration) ([]PackageRef, error)
 	ClaimReminders(ctx context.Context, since, until time.Time, batch int, lease time.Duration) ([]PackageRef, error)
 	// HasLiveStage reports whether the Package has a Stage of the type that has not ended.
@@ -81,6 +83,12 @@ type InvitationEffects interface {
 	MarkIssued(ctx context.Context, tenantID, packageID uuid.UUID, round int, ids []uuid.UUID, submissionID uuid.UUID) error
 	CloseRound(ctx context.Context, actor evidence.Actor, tenantID, tenderID, packageID uuid.UUID, round int) error
 	RoundOffers(ctx context.Context, tenantID, packageID uuid.UUID, round int) (int, error)
+	// CheckSelectable answers DECISION_REFERENCE_INVALID for an invitation that is not of the Package's round in status
+	// offer_received or late, and SELECTED_OFFER_MISSING for one with no offer amount (§7.4.2 step 11).
+	CheckSelectable(ctx context.Context, tenantID, tenderID, packageID uuid.UUID, round int, invitationID uuid.UUID) error
+	// Select sets the invitation's selection time; an invitation that can no longer be selected answers
+	// SELECTED_OFFER_MISSING (§7.4.5).
+	Select(ctx context.Context, tenantID, packageID uuid.UUID, round int, invitationID uuid.UUID, at time.Time) error
 	// CheckVendor answers VENDOR_NOT_FOUND for a vendor the tenant's vendor copy does not hold.
 	CheckVendor(ctx context.Context, tenantID, vendorID uuid.UUID) error
 	// OfferArrived moves the vendor's invitation of the Package's round to offer_received or late, by whether the offer

@@ -146,6 +146,16 @@ func (s *Store) WithdrawSelectedInvitation(ctx context.Context, tenantID, packag
 	return commercial.Invitation{ID: r.ID, TenantID: tenantID, PackageID: packageID, VendorID: r.VendorID, Round: round}, err
 }
 
+func (s *Store) SelectInvitation(ctx context.Context, tenantID, packageID uuid.UUID, round int, id uuid.UUID, at time.Time) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		_, e := q.SelectInvitation(ctx, sqlcgen.SelectInvitationParams{
+			SelectedAt: pg.Timestamp(&at), TenantID: tenantID, ID: id, PackageID: packageID,
+			Round: int32(round), //nolint:gosec // a round is small
+		})
+		return e
+	})
+}
+
 func (s *Store) SetRoundNoResponse(ctx context.Context, tenantID, packageID uuid.UUID, round int) ([]commercial.Invitation, error) {
 	var rows []sqlcgen.SetRoundNoResponseRow
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
