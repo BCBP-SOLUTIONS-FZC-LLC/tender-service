@@ -72,6 +72,21 @@ func (mr *MockPackageIssuerMockRecorder) CheckIssue(ctx, id, tenderID, packageID
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckIssue", reflect.TypeOf((*MockPackageIssuer)(nil).CheckIssue), ctx, id, tenderID, packageID, version, invitationIDs, about)
 }
 
+// IssueRoles mocks base method.
+func (m *MockPackageIssuer) IssueRoles(ctx context.Context, tenantID uuid.UUID) ([]string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "IssueRoles", ctx, tenantID)
+	ret0, _ := ret[0].([]string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// IssueRoles indicates an expected call of IssueRoles.
+func (mr *MockPackageIssuerMockRecorder) IssueRoles(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IssueRoles", reflect.TypeOf((*MockPackageIssuer)(nil).IssueRoles), ctx, tenantID)
+}
+
 // MockPackageStageStarter is a mock of PackageStageStarter interface.
 type MockPackageStageStarter struct {
 	ctrl     *gomock.Controller

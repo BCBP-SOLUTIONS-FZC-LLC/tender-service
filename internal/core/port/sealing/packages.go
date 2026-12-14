@@ -18,6 +18,8 @@ type PackageIssuer interface {
 	// ApplyIssue writes the Package side in the record's transaction, after the Tender lock.
 	ApplyIssue(ctx context.Context, id identity.Identity, tenderID, packageID uuid.UUID, version int64, invitationIDs []uuid.UUID,
 		about *uuid.UUID, submissionID uuid.UUID) error
+	// IssueRoles answers the document roles an issue may pass on to vendors (§7.5.6 step 1).
+	IssueRoles(ctx context.Context, tenantID uuid.UUID) ([]string, error)
 }
 
 // PackageStageStarter is the Procurement module's side of the package list approval, which starts one package

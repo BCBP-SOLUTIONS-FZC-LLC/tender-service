@@ -115,11 +115,9 @@ type packageIssue struct {
 	version   int64
 	// vendors are the vendors of the named invitations, in their order.
 	vendors []uuid.UUID
+	// roles are the document roles the issue may pass on, read when it names a document.
+	roles []string
 }
-
-// vendorIssueRoles are the document roles a Package issue passes on: the client addenda and clarifications (§7.5.6 step 1).
-// The Domain Profile names no such roles yet, so only the addendum role counts.
-var vendorIssueRoles = []string{documents.RoleAddendum}
 
 // stored is what the sealed object put leaves for the transaction.
 type stored struct {
@@ -175,11 +173,21 @@ func (s *Submissions) IssuePackage(ctx context.Context, id identity.Identity, ke
 		return sealing.Submission{}, false, err
 	}
 	body.Kind, body.PackageID = sealing.SubmissionVendorPackage, &packageID
+	// The Tender state answers before any Package check (§7.5.2 step 1).
+	if err := sealing.SubmissionState(body.Kind, t.State); err != nil {
+		return sealing.Submission{}, false, err
+	}
 	vendors, err := s.d.Packages.CheckIssue(ctx, id, tenderID, packageID, version, body.InvitationIDs, body.AboutDocumentVersion)
 	if err != nil {
 		return sealing.Submission{}, false, err
 	}
-	p, err := s.prepare(ctx, id, key, t, body, nil, &packageIssue{packageID: packageID, version: version, vendors: vendors})
+	issue := &packageIssue{packageID: packageID, version: version, vendors: vendors}
+	if body.AboutDocumentVersion != nil {
+		if issue.roles, err = s.d.Packages.IssueRoles(ctx, id.TenantID); err != nil {
+			return sealing.Submission{}, false, err
+		}
+	}
+	p, err := s.prepare(ctx, id, key, t, body, nil, issue)
 	if err != nil {
 		return sealing.Submission{}, false, err
 	}
@@ -281,7 +289,7 @@ func (s *Submissions) prepare(ctx context.Context, id identity.Identity, key *wr
 	if issue == nil && (body.PackageID != nil || len(body.InvitationIDs) > 0) {
 		return p, errcode.New(errcode.SubmissionReferenceInvalid, "only the Package issue route names a Package or invitations")
 	}
-	if about := body.AboutDocumentVersion; issue != nil && about != nil && !slices.Contains(vendorIssueRoles, p.documents[*about].Role) {
+	if about := body.AboutDocumentVersion; issue != nil && about != nil && !slices.Contains(issue.roles, p.documents[*about].Role) {
 		return p, errcode.New(errcode.IssueNotProposed, "the document is not a client addendum or clarification")
 	}
 	if body.RevisesID != nil && body.Kind != sealing.SubmissionRevisedOffer {

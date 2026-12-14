@@ -124,10 +124,18 @@ type subPackages struct {
 	applied  []uuid.UUID
 	applyErr error
 	inTx     bool
+	roles    []string
 }
 
 func (p *subPackages) CheckIssue(context.Context, identity.Identity, uuid.UUID, uuid.UUID, int64, []uuid.UUID, *uuid.UUID) ([]uuid.UUID, error) {
 	return p.vendors, p.checkErr
+}
+
+func (p *subPackages) IssueRoles(context.Context, uuid.UUID) ([]string, error) {
+	if p.roles == nil {
+		return []string{documents.RoleAddendum}, nil
+	}
+	return p.roles, nil
 }
 
 func (p *subPackages) ApplyIssue(ctx context.Context, _ identity.Identity, _, _ uuid.UUID, _ int64, _ []uuid.UUID, _ *uuid.UUID, submissionID uuid.UUID) error {
@@ -2560,6 +2568,37 @@ func TestIssuePackage_PassesOnAClientAddendum(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, doc.String(), e.open(t, got)["about_document"].(map[string]any)["document_version_id"])
+}
+
+func TestIssuePackage_AContractedTenderAnswersTenderClosedBeforeThePackageChecks(t *testing.T) {
+	e := newSubEnv(t)
+	pkg := sealingPackage(t, e, 31)
+	for _, s := range []string{"active", "submitted", "won"} {
+		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = $2 WHERE id = $1`, e.tender, s)
+		require.NoError(t, err)
+	}
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = 'contracted', contract_executed_on = current_date,
+		terminal_at = clock_timestamp() WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	e.packages.checkErr = errcode.New(errcode.PackageStateInvalid, "")
+
+	_, _, err = e.issue("issue", pkg, subIssueBody(uuid.New()))
+
+	assert.Equal(t, "TENDER_CLOSED", codeName(t, err), "the Tender state is checked before the Package (§7.5.2 step 1)")
+}
+
+func TestIssuePackage_PassesOnADocumentOfARoleTheProfileNames(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	e.packages.vendors = []uuid.UUID{uuid.New()}
+	e.packages.roles = []string{documents.RoleAddendum, "clarification"}
+	doc := e.document(t, "clarification")
+	body := subIssueBody(uuid.New())
+	body.AboutDocumentVersion = &doc
+
+	_, _, err := e.issue("issue", sealingPackage(t, e, 31), body)
+
+	require.NoError(t, err, "the roles come from taxonomy.vendor_issue_roles (§7.5.6 step 1)")
 }
 
 func TestIssuePackage_APackageThatMovedInsideTheTransactionReleasesTheKey(t *testing.T) {

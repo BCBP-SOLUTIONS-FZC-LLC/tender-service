@@ -47,6 +47,15 @@ func (s *Packages) CheckIssue(ctx context.Context, id identity.Identity, tenderI
 	return vendors, nil
 }
 
+// IssueRoles reads the document roles of client addenda and clarifications from the latest profile (§7.5.6 step 1).
+func (s *Packages) IssueRoles(ctx context.Context, tenantID uuid.UUID) ([]string, error) {
+	prof, err := s.d.Profiles.Latest(ctx, tenantID)
+	if err != nil {
+		return nil, errcode.Wrap(errcode.ProfileUnresolvable, "", err)
+	}
+	return prof.VendorIssueRoles(), nil
+}
+
 // ApplyIssue writes the Package side of an issue in the record's transaction, after the Tender lock: the issuing record
 // on the invitations it reaches first and, for the first issue, the move to issued (§7.5.2 step 8).
 func (s *Packages) ApplyIssue(ctx context.Context, id identity.Identity, tenderID, packageID uuid.UUID, version int64, invitationIDs []uuid.UUID,
