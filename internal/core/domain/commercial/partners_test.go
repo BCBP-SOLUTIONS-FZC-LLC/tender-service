@@ -23,6 +23,15 @@ func removed(p Partner) Partner {
 	return p
 }
 
+// entries is a list of n removed entries with no share, so only the list size can refuse it.
+func entries(n int) Partners {
+	l := make(Partners, n)
+	for i := range l {
+		l[i] = removed(partner("0", false))
+	}
+	return l
+}
+
 func TestPartnersCheck(t *testing.T) {
 	cases := map[string]struct {
 		list Partners
@@ -36,6 +45,11 @@ func TestPartnersCheck(t *testing.T) {
 		"removed lead is not counted":  {list: Partners{removed(partner("10", true)), partner("10", true)}, ok: true},
 		"removed share is not counted": {list: Partners{removed(partner("90", false)), partner("90", false)}, ok: true},
 		"a share that is no number":    {list: Partners{partner("abc", false)}, ok: false},
+		"a share with an exponent":     {list: Partners{partner("1e-999999", false)}, ok: false},
+		"a share with five decimals":   {list: Partners{partner("40.00001", false)}, ok: false},
+		"a share with four decimals":   {list: Partners{partner("40.0001", false)}, ok: true},
+		"a list of 100 entries":        {list: entries(100), ok: true},
+		"a list of 101 entries":        {list: entries(101), ok: false},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

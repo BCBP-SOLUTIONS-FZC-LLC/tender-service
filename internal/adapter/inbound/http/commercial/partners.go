@@ -208,7 +208,7 @@ func (b partnerCreateBody) check() []*errcode.FieldError {
 	if b.SharePct != nil {
 		share, ok := commercial.ParseShare(json.Number(*b.SharePct))
 		if !ok || share.Sign() < 0 || share.Cmp(big.NewRat(100, 1)) > 0 {
-			bad = append(bad, &errcode.FieldError{Field: "share_pct", Message: "is not between 0 and 100"})
+			bad = append(bad, &errcode.FieldError{Field: "share_pct", Message: "is not a decimal from 0 to 100 with at most four decimals"})
 		}
 	}
 	if b.Contributions == nil {

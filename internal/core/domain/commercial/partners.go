@@ -2,7 +2,9 @@ package commercial
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/big"
+	"regexp"
 	"slices"
 	"time"
 
@@ -112,15 +114,29 @@ func (l Partners) Active() Partners {
 	return out
 }
 
-var hundred = big.NewRat(100, 1)
+var (
+	hundred = big.NewRat(100, 1)
+	// A plain decimal only: an exponent such as 1e-999999 would make every later write parse a huge rational.
+	shareFormat = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{1,4})?$`)
+)
 
-// ParseShare reads a share as an exact decimal, false for text that is not a number.
+// MaxPartners bounds a Tender's list, removed entries included, since each write decrypts and checks the whole list.
+const MaxPartners = 100
+
+// ParseShare reads a share as an exact decimal, false for text that is not a plain decimal of at most three integer
+// digits and four decimals.
 func ParseShare(n json.Number) (*big.Rat, bool) {
+	if !shareFormat.MatchString(n.String()) {
+		return nil, false
+	}
 	return new(big.Rat).SetString(n.String())
 }
 
-// Check applies the lead rule and the share total to the entries that are not removed (§7.6.11 step 5).
+// Check applies the list size, the lead rule and the share total to the entries that are not removed (§7.6.11 step 5).
 func (l Partners) Check() error {
+	if len(l) > MaxPartners {
+		return errcode.New(errcode.PartnerRuleViolated, fmt.Sprintf("a Tender has at most %d partner entries", MaxPartners))
+	}
 	leads, total := 0, new(big.Rat)
 	for _, p := range l.Active() {
 		share, ok := ParseShare(p.SharePct)

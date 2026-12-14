@@ -5960,28 +5960,39 @@ components:
           format: uuid
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: Id of the Section.
+      anyOf:
+      - required:
+        - deliverable_id
+      - required:
+        - section_id
       description: A Deliverable, or a Section of one, that a partner contributes to.
     PartnerCreate:
       type: object
       properties:
         organisation:
           type: string
+          minLength: 1
           maxLength: 300
           description: Name of the partner organisation.
         share_pct:
           type: number
-          description: The partner's share of the joint bid, in percent. The shares of the entries that
-            are not removed total at most 100.
+          minimum: 0
+          maximum: 100
+          description: The partner's share of the joint bid, in percent, written as a plain decimal with
+            at most four decimals and no exponent. The shares of the entries that are not removed total
+            at most 100, and a Tender holds at most 100 entries, removed ones included.
         lead:
           type: boolean
           description: True for the lead partner. A Tender has at most one lead among the entries that
             are not removed.
         contact_name:
           type: string
+          minLength: 1
           maxLength: 200
           description: Name of the partner's contact person.
         contributions:
           type: array
+          maxItems: 500
           items:
             $ref: '#/components/schemas/PartnerContribution'
           description: The Deliverables and Sections the partner contributes to.
@@ -6010,15 +6021,20 @@ components:
       properties:
         entry_version:
           type: integer
+          minimum: 1
           description: Version of the entry as read, for concurrent edits.
         organisation:
           type: string
+          minLength: 1
           maxLength: 300
           description: Name of the partner organisation.
         share_pct:
           type: number
-          description: The partner's share of the joint bid, in percent. The shares of the entries that
-            are not removed total at most 100.
+          minimum: 0
+          maximum: 100
+          description: The partner's share of the joint bid, in percent, written as a plain decimal with
+            at most four decimals and no exponent. The shares of the entries that are not removed total
+            at most 100.
         lead:
           type: boolean
           description: True for the lead partner. A Tender has at most one lead among the entries that
@@ -6026,10 +6042,12 @@ components:
         contact_name:
           type: string
           nullable: true
+          minLength: 1
           maxLength: 200
           description: Name of the partner's contact person. Null clears it.
         contributions:
           type: array
+          maxItems: 500
           items:
             $ref: '#/components/schemas/PartnerContribution'
           description: The Deliverables and Sections the partner contributes to.
@@ -18119,6 +18137,7 @@ paths:
         - SUBMISSION_PACKAGE_REQUIRED
         - SUBMISSION_REFERENCE_INVALID
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - OBJECT_STORE_UNAVAILABLE
         - SEALING_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
@@ -21482,6 +21501,7 @@ paths:
         description: The entry version the caller read.
         schema:
           type: integer
+          minimum: 1
       responses:
         '200':
           description: OK.
@@ -21906,7 +21926,7 @@ paths:
       tags:
       - Internal routes
       summary: Reporting export
-      description: Pages through the tenant's Tenders, Deliverables or outcome records, each with the
+      description: Pages through the tenant's Tenders, Deliverables, Sections, Submission records or outcome records, each with the
         fields of its event payload and `chain_seq`, so the Tender Reporting Service rebuilds its read
         model.
       operationId: getReportingExport
