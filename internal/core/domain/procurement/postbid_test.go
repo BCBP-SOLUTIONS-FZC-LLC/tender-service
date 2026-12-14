@@ -41,7 +41,7 @@ func TestPostBidShape(t *testing.T) {
 		{"a meeting without a date", PostBidItem{Kind: PostBidMeeting}, []string{"occurred_on"}},
 		{"a grading may name a submission", PostBidItem{Kind: PostBidGrading, SubmissionID: ref()}, nil},
 		{"a query alone", PostBidItem{Kind: PostBidQuery}, nil},
-		{"a query with a parent", PostBidItem{Kind: PostBidQuery, ParentItemID: ref()}, []string{"parent_item_id"}},
+		{"a follow-up query names the item it continues", PostBidItem{Kind: PostBidQuery, ParentItemID: ref()}, nil},
 		{"a grading with a date", PostBidItem{Kind: PostBidGrading, OccurredOn: day()}, []string{"occurred_on"}},
 		{"a meeting with a malformed date", PostBidItem{Kind: PostBidMeeting, OccurredOn: ptr("1 Dec")}, []string{"occurred_on"}},
 	}

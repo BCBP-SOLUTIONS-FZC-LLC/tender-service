@@ -268,7 +268,12 @@ func (s *PostBids) references(ctx context.Context, it procurement.PostBidItem, p
 		if err != nil && !errors.Is(err, procurement.ErrNotFound) {
 			return err
 		}
-		if err != nil || p.Kind != procurement.PostBidQuery {
+		// An answer replies to a query; another kind is a follow-up of any item of the Tender (LLD §7.5.9 step 3,
+		// post_bid_item.parent_item_id).
+		switch {
+		case err != nil:
+			bad = append(bad, errcode.FieldError{Field: "parent_item_id", Message: "is not an item of the Tender"})
+		case it.Kind == procurement.PostBidAnswer && p.Kind != procurement.PostBidQuery:
 			bad = append(bad, errcode.FieldError{Field: "parent_item_id", Message: "is not a query of the Tender"})
 		}
 	}

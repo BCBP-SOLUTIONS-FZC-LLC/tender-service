@@ -319,6 +319,19 @@ func TestPostBidCreateRefusals(t *testing.T) {
 			})
 		}
 	})
+	t.Run("a follow-up's parent is any item of the Tender", func(t *testing.T) {
+		parent := uuid.New()
+		r := newPbRig(t)
+		r.loads(lifecycle.StateSubmitted)
+		r.locks(lifecycle.StateSubmitted)
+		r.sealsAs(t, "x", "ct")
+		r.store.EXPECT().Get(gomock.Any(), r.id.TenantID, r.tender, parent).Return(procurement.PostBidItem{}, procurement.ErrNotFound)
+		_, _, err := r.svc.Create(context.Background(), r.id, nil, r.tender,
+			procurement.NewPostBidItem{Kind: procurement.PostBidQuery, Text: "x", ParentItemID: &parent})
+		e := codeOf(t, err, errcode.PostBidReferenceInvalid)
+		assert.Equal(t, "parent_item_id", e.Fields[0].Field)
+		assert.Equal(t, "is not an item of the Tender", e.Fields[0].Message)
+	})
 	t.Run("a concession that names no current offer answers POST_BID_REFERENCE_INVALID", func(t *testing.T) {
 		sub := uuid.New()
 		r := newPbRig(t)
@@ -551,8 +564,8 @@ func TestPostBidUpdate(t *testing.T) {
 		r := newPbRig(t)
 		r.loads(lifecycle.StateSubmitted)
 		r.holds(r.stored(procurement.PostBidGrading), old)
-		parent := uuid.New()
-		_, err := r.svc.Update(context.Background(), r.id, r.tender, r.item, 3, procurement.PostBidPatch{ParentItemID: &parent})
+		on := "2026-12-01"
+		_, err := r.svc.Update(context.Background(), r.id, r.tender, r.item, 3, procurement.PostBidPatch{OccurredOn: &on})
 		code(t, err, errcode.PostBidReferenceInvalid)
 	})
 }

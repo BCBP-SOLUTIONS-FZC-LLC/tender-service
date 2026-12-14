@@ -254,6 +254,7 @@ func TestPostBidsCreateReferences(t *testing.T) {
 		{"a concession on a client letter", procurement.NewPostBidItem{Kind: procurement.PostBidConcession, Text: "c", SubmissionID: &letter}},
 		{"a grading on another Tender's record", procurement.NewPostBidItem{Kind: procurement.PostBidGrading, Text: "g", SubmissionID: &foreign}},
 		{"a concession on another Tender's offer", procurement.NewPostBidItem{Kind: procurement.PostBidConcession, Text: "c", SubmissionID: &foreign}},
+		{"a follow-up of another Tender's item", procurement.NewPostBidItem{Kind: procurement.PostBidQuery, Text: "f", ParentItemID: &otherQuery}},
 	}
 	for _, c := range refused {
 		t.Run(c.name+" is refused", func(t *testing.T) {
@@ -270,6 +271,7 @@ func TestPostBidsCreateReferences(t *testing.T) {
 		{"a concession on a revised offer", procurement.NewPostBidItem{Kind: procurement.PostBidConcession, Text: "c", SubmissionID: &revised}},
 		{"a meeting with its date", procurement.NewPostBidItem{Kind: procurement.PostBidMeeting, Text: "m", OccurredOn: &day}},
 		{"a grading about a client letter", procurement.NewPostBidItem{Kind: procurement.PostBidGrading, Text: "g", SubmissionID: &letter}},
+		{"a follow-up query continuing a grading", procurement.NewPostBidItem{Kind: procurement.PostBidQuery, Text: "f", ParentItemID: &grading.ID}},
 	}
 	for _, c := range accepted {
 		t.Run(c.name+" is recorded", func(t *testing.T) {

@@ -73,11 +73,8 @@ type PostBidPatch struct {
 // Shape returns the field errors of an item whose references do not fit its kind (§7.5.9 step 3).
 func (i PostBidItem) Shape() []errcode.FieldError {
 	var bad []errcode.FieldError
-	switch {
-	case i.Kind == PostBidAnswer && i.ParentItemID == nil:
+	if i.Kind == PostBidAnswer && i.ParentItemID == nil {
 		bad = append(bad, errcode.FieldError{Field: "parent_item_id", Message: "is required for an answer"})
-	case i.Kind != PostBidAnswer && i.ParentItemID != nil:
-		bad = append(bad, errcode.FieldError{Field: "parent_item_id", Message: "is for an answer only"})
 	}
 	if i.Kind == PostBidConcession && i.SubmissionID == nil {
 		bad = append(bad, errcode.FieldError{Field: "submission_id", Message: "is required for a concession"})
