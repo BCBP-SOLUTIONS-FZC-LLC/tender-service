@@ -92,6 +92,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Callers: lifecyclehttp.Callers{
 			Delegation: cfg.Callers.Delegation, Operator: cfg.Callers.Operator,
 			NotificationRouter: cfg.Callers.NotificationRouter, NotificationDispatcher: cfg.Callers.NotificationDispatcher,
+			TenderReporting: cfg.Callers.TenderReporting,
 		},
 	}
 	objects, err := storage.Objects(ctx, cfg)
@@ -115,6 +116,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Log:         logger,
 	}
 	authStore := pgauth.NewStore(pool)
+	lifecycle.Reporting = svclc.NewReporting(tx, store, authStore, pgcomm.NewStore(pool))
 	gen, tok := cfg.Peers["LLM_GENERATION"], cfg.Peers["TOKEN_SERVICE"]
 	counter, _ := cache.(port.Counter)
 	artifacts := svcseal.NewArtifacts(pgseal.NewStore(pool), objects, crypto, log)

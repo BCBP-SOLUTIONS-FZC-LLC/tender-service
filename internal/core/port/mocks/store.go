@@ -86,6 +86,44 @@ func (mr *MockTransactorMockRecorder) RunSerializable(ctx, fn any) *gomock.Call 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RunSerializable", reflect.TypeOf((*MockTransactor)(nil).RunSerializable), ctx, fn)
 }
 
+// MockSnapshotRunner is a mock of SnapshotRunner interface.
+type MockSnapshotRunner struct {
+	ctrl     *gomock.Controller
+	recorder *MockSnapshotRunnerMockRecorder
+	isgomock struct{}
+}
+
+// MockSnapshotRunnerMockRecorder is the mock recorder for MockSnapshotRunner.
+type MockSnapshotRunnerMockRecorder struct {
+	mock *MockSnapshotRunner
+}
+
+// NewMockSnapshotRunner creates a new mock instance.
+func NewMockSnapshotRunner(ctrl *gomock.Controller) *MockSnapshotRunner {
+	mock := &MockSnapshotRunner{ctrl: ctrl}
+	mock.recorder = &MockSnapshotRunnerMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockSnapshotRunner) EXPECT() *MockSnapshotRunnerMockRecorder {
+	return m.recorder
+}
+
+// RunSnapshot mocks base method.
+func (m *MockSnapshotRunner) RunSnapshot(ctx context.Context, fn func(context.Context) error) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RunSnapshot", ctx, fn)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RunSnapshot indicates an expected call of RunSnapshot.
+func (mr *MockSnapshotRunnerMockRecorder) RunSnapshot(ctx, fn any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RunSnapshot", reflect.TypeOf((*MockSnapshotRunner)(nil).RunSnapshot), ctx, fn)
+}
+
 // MockEvidenceLog is a mock of EvidenceLog interface.
 type MockEvidenceLog struct {
 	ctrl     *gomock.Controller

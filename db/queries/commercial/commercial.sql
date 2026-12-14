@@ -498,7 +498,8 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND restore_epoch < sqlc.arg(restore_epoch
 
 -- name: ExportTenderRecords :many
 -- Reporting export, records of their own: Submission records, counterparty responses, decisions and sealed
--- Deliverable approvals, each with the last sequence of the Tender's chain.
+-- Deliverable approvals, each with the last sequence of the Tender's chain. An approval has no kind and answers an
+-- empty one, because the first branch of the union fixes the column as not null.
 WITH r AS (
   SELECT 'submission'::text AS record_type, sr.id, sr.tenant_id, sr.tender_id, NULL::uuid AS deliverable_id,
          sr.kind::text AS kind, NULL::text AS state, sr.sent_at AS occurred_at
@@ -511,7 +512,7 @@ WITH r AS (
          dr.updated_at
   FROM decision_record dr WHERE dr.tenant_id = sqlc.arg(tenant_id)
   UNION ALL
-  SELECT 'approval', a.id, a.tenant_id, d.tender_id, a.deliverable_id, NULL::text, a.state::text, a.sealed_at
+  SELECT 'approval', a.id, a.tenant_id, d.tender_id, a.deliverable_id, ''::text, a.state::text, a.sealed_at
   FROM artifact a
   JOIN deliverable d ON d.tenant_id = a.tenant_id AND d.id = a.deliverable_id
   WHERE a.tenant_id = sqlc.arg(tenant_id) AND a.state = 'sealed'

@@ -478,7 +478,7 @@ WITH r AS (
          dr.updated_at
   FROM decision_record dr WHERE dr.tenant_id = $3
   UNION ALL
-  SELECT 'approval', a.id, a.tenant_id, d.tender_id, a.deliverable_id, NULL::text, a.state::text, a.sealed_at
+  SELECT 'approval', a.id, a.tenant_id, d.tender_id, a.deliverable_id, ''::text, a.state::text, a.sealed_at
   FROM artifact a
   JOIN deliverable d ON d.tenant_id = a.tenant_id AND d.id = a.deliverable_id
   WHERE a.tenant_id = $3 AND a.state = 'sealed'
@@ -509,7 +509,8 @@ type ExportTenderRecordsRow struct {
 }
 
 // Reporting export, records of their own: Submission records, counterparty responses, decisions and sealed
-// Deliverable approvals, each with the last sequence of the Tender's chain.
+// Deliverable approvals, each with the last sequence of the Tender's chain. An approval has no kind and answers an
+// empty one, because the first branch of the union fixes the column as not null.
 func (q *Queries) ExportTenderRecords(ctx context.Context, arg ExportTenderRecordsParams) ([]ExportTenderRecordsRow, error) {
 	rows, err := q.db.Query(ctx, exportTenderRecords, arg.CursorID, arg.PageSize, arg.TenantID)
 	if err != nil {

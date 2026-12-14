@@ -17,10 +17,16 @@ import (
 
 	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
+	commercialmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/commercial"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 )
@@ -30,6 +36,7 @@ const (
 	operator   = "cluster.local/ns/ops/sa/tooling"
 	router     = "cluster.local/ns/notification/sa/notification-router"
 	dispatcher = "cluster.local/ns/notification/sa/notification-dispatcher"
+	reporting  = "cluster.local/ns/tender-app/sa/tender-reporting"
 )
 
 func internalAPI(t *testing.T) (*lifecyclemocks.MockStore, *mocks.MockOutbox, http.Handler) {
@@ -259,5 +266,207 @@ func TestInternalRoutesAnswerAStoreFailureAsAServerError(t *testing.T) {
 	w := callInternal(h, http.MethodGet, base+"/tenders/"+tender.String()+"/exists", tenant.String(), delegation)
 	assert.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
 	w = callInternal(h, http.MethodPost, base+"/restrictions:republish", tenant.String(), operator)
+	assert.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
+}
+
+type exportStores struct {
+	tenders    *lifecyclemocks.MockExportStore
+	authoring  *authoringmocks.MockExportStore
+	commercial *commercialmocks.MockExportStore
+}
+
+// exportAPI is the router at release phase 2, where the reporting export is registered.
+func exportAPI(t *testing.T, phase int) (exportStores, http.Handler) {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	st := exportStores{lifecyclemocks.NewMockExportStore(ctrl), authoringmocks.NewMockExportStore(ctrl), commercialmocks.NewMockExportStore(ctrl)}
+	tx := mocks.NewMockSnapshotRunner(ctrl)
+	tx.EXPECT().RunSnapshot(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	st.tenders.EXPECT().SnapshotTime(gomock.Any()).Return(time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC), nil).AnyTimes()
+	r, err := web.NewRouter(web.Config{
+		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+		AppEnv: "dev", DeployedPhase: phase, DB: web.PingFunc(func(context.Context) error { return nil }),
+		Routes: Routes(Services{
+			Reporting: svclc.NewReporting(tx, st.tenders, st.authoring, st.commercial),
+			Callers:   Callers{Operator: operator, TenderReporting: reporting},
+		}),
+	})
+	require.NoError(t, err)
+	return st, r
+}
+
+func callExport(h http.Handler, tenant uuid.UUID, query, principal string) *httptest.ResponseRecorder {
+	return callInternal(h, http.MethodGet, "/api/v1/internal/tenants/"+tenant.String()+"/reporting-export"+query, tenant.String(), principal)
+}
+
+func TestReportingExportAnswersEachKindWithTheFieldsOfItsSchema(t *testing.T) {
+	at := time.Date(2026, 12, 1, 9, 30, 0, 0, time.UTC)
+	id, tender, dept, client := uuid.UUID{1}, uuid.UUID{2}, uuid.UUID{3}, uuid.UUID{4}
+	tests := []struct {
+		kind  string
+		setup func(st exportStores)
+		want  string
+	}{
+		{"tender", func(st exportStores) {
+			held := "active"
+			value, cur := "1000.50", "AED"
+			st.tenders.EXPECT().ExportTenders(gomock.Any(), gomock.Any(), nil, 501).Return([]portlc.ExportTender{{
+				ID: id, State: "on_hold", HeldFromState: &held, ClientID: &client, Restricted: true, EstimatedValue: &value,
+				EstimatedValueCurrency: &cur, ReceivedAt: at, StateChangedAt: at, SharedDepartmentIDs: []uuid.UUID{dept},
+				DepartmentsVersion: 3, ChainSeq: 12,
+			}}, nil)
+		}, `{"tender_id":"01000000-0000-0000-0000-000000000000","state":"on_hold","held_from_state":"active",
+			"client_id":"04000000-0000-0000-0000-000000000000","sector":null,"region":null,"estimated_value":"1000.50",
+			"estimated_value_currency":"AED","restricted":true,"bd_owner_user_id":null,
+			"shared_department_ids":["03000000-0000-0000-0000-000000000000"],"departments_version":3,
+			"received_at":"2026-12-01T09:30:00Z","submission_deadline":null,"state_changed_at":"2026-12-01T09:30:00Z",
+			"terminal_at":null,"chain_seq":12}`},
+		{"deliverable", func(st exportStores) {
+			st.authoring.EXPECT().ExportDeliverables(gomock.Any(), gomock.Any(), nil, 501).Return([]portauth.ExportDeliverable{{
+				ID: id, TenderID: tender, StageID: dept, Key: "offer", OwningDepartmentID: dept, State: "in_review",
+				RecordVersion: 4, OccurredAt: at, ChainSeq: 7,
+			}}, nil)
+		}, `{"tender_id":"02000000-0000-0000-0000-000000000000","deliverable_id":"01000000-0000-0000-0000-000000000000",
+			"stage_id":"03000000-0000-0000-0000-000000000000","package_id":null,"deliverable_key":"offer",
+			"owning_department_id":"03000000-0000-0000-0000-000000000000","contributing_department_ids":[],"state":"in_review",
+			"prepare_node_key":null,"review_node_key":null,"approve_node_key":null,"record_version":4,
+			"chain_seq":7,"occurred_at":"2026-12-01T09:30:00Z"}`},
+		{"section", func(st exportStores) {
+			st.authoring.EXPECT().ExportSections(gomock.Any(), gomock.Any(), nil, 501).Return([]portauth.ExportSection{{
+				ID: id, TenderID: tender, DeliverableID: dept, State: "approved", OccurredAt: at, ChainSeq: 9,
+			}}, nil)
+		}, `{"tender_id":"02000000-0000-0000-0000-000000000000","deliverable_id":"03000000-0000-0000-0000-000000000000",
+			"section_id":"01000000-0000-0000-0000-000000000000","section_state":"approved",
+			"occurred_at":"2026-12-01T09:30:00Z","chain_seq":9}`},
+		{"record", func(st exportStores) {
+			kind := "main_offer"
+			st.commercial.EXPECT().ExportRecords(gomock.Any(), gomock.Any(), nil, 501).Return([]portcomm.ExportRecord{{
+				Type: "submission", ID: id, TenderID: tender, Kind: &kind, OccurredAt: at, ChainSeq: 5,
+			}}, nil)
+		}, `{"record_type":"submission","record_id":"01000000-0000-0000-0000-000000000000",
+			"tender_id":"02000000-0000-0000-0000-000000000000","deliverable_id":null,"kind":"main_offer","state":null,
+			"occurred_at":"2026-12-01T09:30:00Z","chain_seq":5}`},
+		{"outcome", func(st exportStores) {
+			amount, cur, awarded := "5000.25", "AED", "90000.00"
+			st.commercial.EXPECT().ExportOutcomes(gomock.Any(), gomock.Any(), nil, 501).Return([]commercial.Outcome{{
+				ID: id, TenderID: tender, ChainSeq: 8, FinalState: "won", ClosedOn: "2026-12-01", AwardedValue: &awarded, Currency: &cur,
+				BidCostAmount: &amount, BidCostCurrency: &cur, RecordVersion: 2, OccurredAt: at,
+			}}, nil)
+		}, `{"tender_id":"02000000-0000-0000-0000-000000000000","outcome_id":"01000000-0000-0000-0000-000000000000",
+			"client_id":null,"sector":null,"region":null,"final_state":"won","submitted_at":null,"closed_on":"2026-12-01",
+			"reason_category":null,"estimated_value":null,"awarded_value":"90000.00","currency":"AED","bid_cost_hours":null,
+			"bid_cost_amount":"5000.25","bid_cost_currency":"AED","competitors":[],"restricted":false,"record_version":2,
+			"chain_seq":8,"occurred_at":"2026-12-01T09:30:00Z"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.kind, func(t *testing.T) {
+			st, h := exportAPI(t, 2)
+			tt.setup(st)
+			tenant := uuid.New()
+			w := callExport(h, tenant, "?kind="+tt.kind, reporting)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			var body struct {
+				Kind       string            `json:"kind"`
+				AsOf       time.Time         `json:"as_of"`
+				Items      []json.RawMessage `json:"items"`
+				NextCursor *string           `json:"next_cursor"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+			assert.Equal(t, tt.kind, body.Kind)
+			assert.False(t, body.AsOf.IsZero())
+			assert.Nil(t, body.NextCursor, "the last page answers a null next_cursor")
+			require.Len(t, body.Items, 1)
+			assert.JSONEq(t, tt.want, string(body.Items[0]))
+		})
+	}
+}
+
+func TestReportingExportPagesByTheCursorItAnswers(t *testing.T) {
+	st, h := exportAPI(t, 2)
+	tenant := uuid.New()
+	first, second, third := uuid.UUID{1}, uuid.UUID{2}, uuid.UUID{3}
+	st.authoring.EXPECT().ExportSections(gomock.Any(), tenant, nil, 3).
+		Return([]portauth.ExportSection{{ID: first}, {ID: second}, {ID: third}}, nil)
+	w := callExport(h, tenant, "?kind=section&limit=2", reporting)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var page struct {
+		Items      []map[string]any `json:"items"`
+		NextCursor string           `json:"next_cursor"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
+	require.Len(t, page.Items, 2)
+	require.NotEmpty(t, page.NextCursor)
+
+	st.authoring.EXPECT().ExportSections(gomock.Any(), tenant, &second, 3).Return([]portauth.ExportSection{{ID: third}}, nil)
+	w = callExport(h, tenant, "?kind=section&limit=2&cursor="+page.NextCursor, reporting)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), `"next_cursor":null`)
+}
+
+func TestReportingExportRefusals(t *testing.T) {
+	tenant := uuid.New()
+	tests := []struct {
+		name, query, principal string
+		status                 int
+		code                   string
+	}{
+		{"no kind", "", reporting, http.StatusBadRequest, "VALIDATION_FAILED"},
+		{"an unknown kind", "?kind=vendor", reporting, http.StatusBadRequest, "VALIDATION_FAILED"},
+		{"a limit of zero", "?kind=tender&limit=0", reporting, http.StatusBadRequest, "VALIDATION_FAILED"},
+		{"a limit over 500", "?kind=tender&limit=501", reporting, http.StatusBadRequest, "VALIDATION_FAILED"},
+		{"a limit that is no number", "?kind=tender&limit=many", reporting, http.StatusBadRequest, "VALIDATION_FAILED"},
+		{"a cursor that is no id", "?kind=tender&cursor=!!", reporting, http.StatusBadRequest, "INVALID_CURSOR"},
+		{"a cursor of the wrong length", "?kind=tender&cursor=AQID", reporting, http.StatusBadRequest, "INVALID_CURSOR"},
+		{"another workload", "?kind=tender", operator, http.StatusForbidden, "CALLER_NOT_ADMITTED"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, h := exportAPI(t, 2)
+			w := callExport(h, tenant, tt.query, tt.principal)
+			require.Equal(t, tt.status, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), tt.code)
+		})
+	}
+	t.Run("a caller that is not the system user", func(t *testing.T) {
+		_, h := exportAPI(t, 2)
+		path := "/api/v1/internal/tenants/" + tenant.String() + "/reporting-export?kind=tender"
+		w := callInternalAs(h, http.MethodGet, path, tenant.String(), reporting, "tender_admin")
+		assert.Equal(t, http.StatusUnauthorized, w.Code, w.Body.String())
+		assert.Contains(t, w.Body.String(), "IDENTITY_MISSING")
+	})
+	t.Run("a system user without the role", func(t *testing.T) {
+		_, h := exportAPI(t, 2)
+		path := "/api/v1/internal/tenants/" + tenant.String() + "/reporting-export?kind=tender"
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("x-tenant-id", tenant.String())
+		req.Header.Set("x-user-id", "iam-system")
+		req.Header.Set("x-tenant-roles", "tender_admin")
+		req.Header.Set("x-forwarded-client-cert", `By=spiffe://cluster.local/ns/tender/sa/tender;URI=spiffe://`+reporting)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+		assert.Contains(t, w.Body.String(), "ROLE_INSUFFICIENT")
+	})
+	t.Run("a path tenant that differs from the header", func(t *testing.T) {
+		_, h := exportAPI(t, 2)
+		path := "/api/v1/internal/tenants/" + tenant.String() + "/reporting-export?kind=tender"
+		w := callInternal(h, http.MethodGet, path, uuid.NewString(), reporting)
+		assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+		assert.Contains(t, w.Body.String(), "TENANT_PATH_MISMATCH")
+	})
+}
+
+func TestReportingExportIsNotServedBeforeReleasePhaseTwo(t *testing.T) {
+	_, h := exportAPI(t, 1)
+	tenant := uuid.New()
+	w := callExport(h, tenant, "?kind=tender", reporting)
+	assert.Equal(t, http.StatusNotFound, w.Code)
+}
+
+func TestReportingExportAnswersAStoreFailureAsAServerError(t *testing.T) {
+	st, h := exportAPI(t, 2)
+	st.tenders.EXPECT().ExportTenders(gomock.Any(), gomock.Any(), nil, 501).Return(nil, errors.New("database down"))
+	w := callExport(h, uuid.New(), "?kind=tender", reporting)
 	assert.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
 }

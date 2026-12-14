@@ -541,6 +541,10 @@ LIMIT sqlc.arg(page_size);
 -- Failed-operations gauge source. Cross-tenant aggregate under the system role.
 SELECT count(*) AS open_failures FROM terminal_failure WHERE resolved_at IS NULL;
 
+-- name: SnapshotTime :one
+-- Reporting export: the transaction's start time, read by the snapshot's first statement.
+SELECT now()::timestamptz AS snapshot_at;
+
 -- name: ExportTenders :many
 -- Reporting export, Tenders: the fields of the TenderMoved payload with the last sequence of the Tender's chain.
 SELECT t.id, t.state, t.held_from_state, t.client_id, t.sector, t.region, t.restricted, t.estimated_value, t.estimated_value_currency,

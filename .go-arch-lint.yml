@@ -377,6 +377,8 @@ deps:
       - port_shared
       - port_lifecycle
       - port_authoring
+      - port_commercial
+      - domain_commercial
 
   http:
     mayDependOn:

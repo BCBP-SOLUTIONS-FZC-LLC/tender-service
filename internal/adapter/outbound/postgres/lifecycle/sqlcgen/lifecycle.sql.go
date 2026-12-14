@@ -3857,6 +3857,18 @@ func (q *Queries) SetWantedRunning(ctx context.Context, arg SetWantedRunningPara
 	return items, nil
 }
 
+const snapshotTime = `-- name: SnapshotTime :one
+SELECT now()::timestamptz AS snapshot_at
+`
+
+// Reporting export: the transaction's start time, read by the snapshot's first statement.
+func (q *Queries) SnapshotTime(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRow(ctx, snapshotTime)
+	var snapshot_at time.Time
+	err := row.Scan(&snapshot_at)
+	return snapshot_at, err
+}
+
 const stageMoveAllowed = `-- name: StageMoveAllowed :one
 SELECT EXISTS (SELECT 1 FROM state_transition WHERE machine = $1::text
                AND from_state = $2::text AND to_state = $3::text) AS allowed

@@ -18,6 +18,7 @@ type Services struct {
 	Grants      *svclc.Grants
 	Restriction *svclc.Restriction
 	Internal    *svclc.Internal
+	Reporting   *svclc.Reporting
 	Dashboard   *svclc.Dashboard
 	Steps       *svclc.Steps
 	Reject      RejectFunc
@@ -32,7 +33,7 @@ func Routes(s Services) web.Routes {
 	d := &departmentHandlers{Sharing: s.Sharing}
 	g := &grantHandlers{Grants: s.Grants}
 	r := &restrictionHandlers{Restriction: s.Restriction}
-	i := &internalHandlers{Internal: s.Internal}
+	i := &internalHandlers{Internal: s.Internal, Reporting: s.Reporting}
 	db := &dashboardHandlers{Dashboard: s.Dashboard}
 	st := &stepHandlers{Steps: s.Steps}
 	rj := &rejectionHandlers{tenders: s.Tenders, reject: s.Reject}
