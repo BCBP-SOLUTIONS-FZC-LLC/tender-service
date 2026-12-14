@@ -515,3 +515,11 @@ func TestInvitationsReadOfAnotherTendersPackageFindsNothing(t *testing.T) {
 
 	assert.ErrorIs(t, err, commercial.ErrNotFound, "an invitation is read only through its own Tender, so another Tender's id tells nothing")
 }
+
+func TestInvitationStoreRefusesAnOfferAmountThatIsNotANumber(t *testing.T) {
+	tenant := uuid.New()
+
+	err := stxStore(t).SetInvitationOffer(asTenant(tenant), tenant, uuid.New(), 1, stxNotANumber, "AED")
+
+	stxAssertNotANumber(t, err)
+}

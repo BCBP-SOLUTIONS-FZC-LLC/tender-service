@@ -285,6 +285,82 @@ func (copiesFailingRecords) RecordsPage(context.Context, uuid.UUID, string) (por
 	return portcomm.RecordsPage{}, errCopiesReadDown
 }
 
+func TestCopiesStoreUpsertRefusesARecordThatNamesNothing(t *testing.T) {
+	e := newCopiesEnv(t)
+
+	err := e.store.Upsert(asTenant(e.tenant), e.tenant, 1, commercial.CopyRecord{})
+
+	assert.ErrorContains(t, err, "names no client, vendor or library version")
+}
+
+func TestCopiesStoreUpsertKeepsAVendorPrequalificationDateAndEmptyApprovals(t *testing.T) {
+	e := newCopiesEnv(t)
+	id := uuid.New()
+	until := time.Date(2027, 3, 31, 0, 0, 0, 0, time.UTC)
+	rec := commercial.CopyRecord{Vendor: &commercial.VendorCopy{ID: id, Name: "Vendor", RecordVersion: 1, PrequalifiedUntil: &until}}
+
+	require.NoError(t, e.store.Upsert(asTenant(e.tenant), e.tenant, 1, rec))
+
+	var prequalified, approvals string
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT prequalified_until::text, client_approvals::text FROM vendor_copy WHERE id = $1`, id).Scan(&prequalified, &approvals))
+	assert.Equal(t, "2027-03-31", prequalified)
+	assert.JSONEq(t, `{}`, approvals, "a vendor with no approvals is stored as an empty object")
+}
+
+// copiesBlockedCall runs call while a second connection holds the row lock, waits until the call's statement waits on
+// that lock, then cancels the call's context and returns its error.
+func copiesBlockedCall(t *testing.T, tenant uuid.UUID, lockSQL string, id uuid.UUID, call func(ctx context.Context) error) error {
+	t.Helper()
+	bg := context.Background()
+	tx, err := admin(t).Begin(bg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(bg) })
+	var holder int
+	require.NoError(t, tx.QueryRow(bg, `SELECT pg_backend_pid()`).Scan(&holder))
+	_, err = tx.Exec(bg, lockSQL, id)
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithCancel(asTenant(tenant))
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- call(ctx) }()
+	observer := admin(t)
+	require.Eventually(t, func() bool {
+		var n int
+		return observer.QueryRow(bg, `SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`, holder).Scan(&n) == nil && n > 0
+	}, 30*time.Second, 20*time.Millisecond, "the store's statement never waited on the lock")
+	cancel()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(30 * time.Second):
+		t.Fatal("the store's call did not return after its context was canceled")
+		return nil
+	}
+}
+
+func TestCopiesStoreRetireBeforeStopsAtTheCopyItCannotArchive(t *testing.T) {
+	cases := []struct{ name, table, insert string }{
+		{"a client", "client_copy", `INSERT INTO client_copy (id, tenant_id, name, kind, source_version, restore_epoch) VALUES ($1, $2, 'Client', 'owner', 1, 0)`},
+		{"a vendor", "vendor_copy", `INSERT INTO vendor_copy (id, tenant_id, name, source_version, restore_epoch) VALUES ($1, $2, 'Vendor', 1, 0)`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newCopiesEnv(t)
+			id := uuid.New()
+			_, err := admin(t).Exec(context.Background(), c.insert, id, e.tenant)
+			require.NoError(t, err)
+
+			err = copiesBlockedCall(t, e.tenant, `SELECT 1 FROM `+c.table+` WHERE id = $1 FOR UPDATE`, id, func(ctx context.Context) error {
+				return e.store.RetireBefore(ctx, e.tenant, 5)
+			})
+
+			assert.ErrorIs(t, err, context.Canceled)
+		})
+	}
+}
+
 var errCopiesReadDown = errorString("records read unavailable")
 
 type errorString string

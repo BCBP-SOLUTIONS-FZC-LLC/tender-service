@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -634,4 +636,98 @@ func TestPricingCreateWhenTheObjectStoreFailsLeavesNoRowAndTheLapsedKeyRetries(t
 	assert.Equal(t, 1, e.rows(t))
 	assert.Equal(t, 1, e.entries(t))
 	assert.Contains(t, e.uploads, h.BundleObjectKey)
+}
+
+// stxRawHandoff inserts a hand-off whose vendor prices are the given JSON, as an older writer may have left them.
+func stxRawHandoff(t *testing.T, e *prcEnv, tender uuid.UUID, prices string) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO pricing_handoff (id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id,
+		vendor_prices, bundle_object_key, bundle_hash) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, 'bundle-key', 'bundle-hash')`,
+		id, e.tenant, tender, prcDay, uuid.New(), e.kti, prices)
+	require.NoError(t, err)
+	return id
+}
+
+func TestPricingStoreRefusesACostThatIsNotANumber(t *testing.T) {
+	store := stxStore(t)
+	tenant := uuid.New()
+	ctx := asTenant(tenant)
+	good, bad := "10.00", stxNotANumber
+	results := []commercial.PricedResult{
+		{DirectCost: bad, IndirectCost: good, RiskCost: good},
+		{DirectCost: good, IndirectCost: bad, RiskCost: good},
+		{DirectCost: good, IndirectCost: good, RiskCost: bad},
+	}
+
+	for _, r := range results {
+		stxAssertNotANumber(t, store.ReturnHandoff(ctx, tenant, uuid.New(), 1, prcDay, r))
+	}
+}
+
+func TestPricingStoreReadsReportADatabaseFailure(t *testing.T) {
+	store := stxStore(t)
+	tenant := uuid.New()
+	ctx := stxCanceled(tenant)
+
+	list, err := store.ListHandoffs(ctx, tenant, uuid.New(), nil, 10)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Nil(t, list)
+	latest, err := store.LatestReturnedHandoff(ctx, tenant, uuid.New())
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Nil(t, latest)
+	_, err = store.ReadPricingFlags(ctx, tenant, uuid.New())
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestPricingStoreRefusesStoredVendorPricesItCannotRead(t *testing.T) {
+	e := newPrcEnv(t)
+	broken := stxRawHandoff(t, e, e.tender, `{}`)
+	var typeErr *json.UnmarshalTypeError
+
+	_, err := e.store.GetHandoff(e.ctx, e.tenant, broken)
+	assert.ErrorAs(t, err, &typeErr)
+	_, err = e.store.ListHandoffs(e.ctx, e.tenant, e.tender, nil, 10)
+	assert.ErrorAs(t, err, &typeErr)
+}
+
+func TestPricingStoreReadsStoredNullVendorPricesAsEmpty(t *testing.T) {
+	e := newPrcEnv(t)
+	id := stxRawHandoff(t, e, e.sibling(t), `null`)
+
+	h, err := e.store.GetHandoff(e.ctx, e.tenant, id)
+
+	require.NoError(t, err)
+	assert.NotNil(t, h.VendorPrices)
+	assert.Empty(t, h.VendorPrices)
+}
+
+func TestPricingStoreFlagsReportAFailedHandoffRead(t *testing.T) {
+	pool := tenantPool(t, postgres.RoleApp)
+	store := pgcomm.NewStore(pool)
+	tenant := uuid.New()
+
+	err := postgres.NewTransactor(pool).RunInTenantTx(context.Background(), tenant, func(ctx context.Context) error {
+		tx, ok := postgres.TxFrom(ctx)
+		require.True(t, ok)
+		_, failed := tx.Exec(ctx, `SELECT 1 / 0`)
+		require.Error(t, failed)
+		_, err := store.ReadPricingFlags(ctx, tenant, uuid.New())
+		return err
+	})
+
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	assert.Equal(t, "25P02", pgErr.Code, "the read ran in a transaction that had already failed")
+}
+
+func TestPricingStoreFlagsReportAStoredPriceItCannotCompare(t *testing.T) {
+	e := newPrcEnv(t)
+	stxRawHandoff(t, e, e.tender, `[{"package_id":"`+uuid.NewString()+`","amount":"`+stxNotANumber+`","currency":"AED"}]`)
+
+	_, err := e.store.ReadPricingFlags(e.ctx, e.tenant, e.tender)
+
+	var pgErr *pgconn.PgError
+	require.ErrorAs(t, err, &pgErr)
+	assert.Equal(t, "22P02", pgErr.Code, "the stored amount is not a number")
 }

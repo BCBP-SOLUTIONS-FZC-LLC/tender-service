@@ -533,3 +533,27 @@ func TestSecuritiesCoverageTakesTheDateToCoverFromTheKind(t *testing.T) {
 	assert.Nil(t, got.Items[1].MustCoverUntil, "a post-award security with no contractual period end has nothing to cover")
 	assert.True(t, got.Items[1].Covers)
 }
+
+func TestSecurityStoreRefusesAValueThePostgresTypesCannotHold(t *testing.T) {
+	store := stxStore(t)
+	tenant := uuid.New()
+	ctx := asTenant(tenant)
+	badNumber, badDate := stxNotANumber, stxNotADate
+	record := func(mutate func(*commercial.Security)) commercial.Security {
+		s := commercial.Security{ID: uuid.New(), TenantID: tenant, TenderID: uuid.New(), Kind: commercial.SecurityBidBond}
+		mutate(&s)
+		return s
+	}
+	amount := record(func(s *commercial.Security) { s.Amount = &badNumber })
+	required := record(func(s *commercial.Security) { s.RequiredUntil = &badDate })
+	due := record(func(s *commercial.Security) { s.DueOn = &badDate })
+
+	stxAssertNotANumber(t, store.InsertSecurity(ctx, amount))
+	stxAssertNotADate(t, store.InsertSecurity(ctx, required))
+	stxAssertNotADate(t, store.InsertSecurity(ctx, due))
+	stxAssertNotANumber(t, store.UpdateSecurityDetails(ctx, tenant, 1, amount))
+	stxAssertNotADate(t, store.SetSecurityStatus(ctx, tenant, uuid.New(), 1, commercial.SecurityReceived, nil, &badDate))
+	moves, err := store.RequestBidBondExtensions(ctx, tenant, uuid.New(), badDate)
+	stxAssertNotADate(t, err)
+	assert.Nil(t, moves)
+}

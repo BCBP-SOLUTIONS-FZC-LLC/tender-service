@@ -18,6 +18,7 @@ import (
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 )
@@ -328,4 +329,32 @@ func TestSecurityExpirySkipsASecurityAnotherRunHolds(t *testing.T) {
 	assert.Equal(t, "received", status, "the lease keeps the security from a second run until it lapses")
 	assert.NotNil(t, lease)
 	assert.Empty(t, e.moves(t))
+}
+
+func TestSecurityDeadlineStoreClaimsPageAfterTheKeysetPosition(t *testing.T) {
+	store := pgcomm.NewStore(tenantPool(t, postgres.RoleLoop))
+	last := uuid.MustParse("ffffffff-ffff-ffff-ffff-ffffffffffff")
+	after := &portcomm.SecurityRef{TenantID: last, SecurityID: last}
+	now := time.Date(2026, 12, 14, 0, 5, 0, 0, time.UTC)
+
+	warnings, err := store.ClaimWarnings(context.Background(), now.Add(-time.Hour), now, after, 10)
+	require.NoError(t, err)
+	assert.Empty(t, warnings, "no security sorts after the highest key")
+	gaps, err := store.ClaimCoverageGaps(context.Background(), after, 10)
+	require.NoError(t, err)
+	assert.Empty(t, gaps, "no security sorts after the highest key")
+}
+
+func TestSecurityDeadlineStoreExpireRefusesABadDayAndSkipsAnUnknownSecurity(t *testing.T) {
+	store := stxStore(t)
+	tenant := uuid.New()
+	ctx := asTenant(tenant)
+
+	expired, err := store.Expire(ctx, tenant, uuid.New(), stxNotADate)
+	stxAssertNotADate(t, err)
+	assert.False(t, expired)
+
+	expired, err = store.Expire(ctx, tenant, uuid.New(), "2026-12-14")
+	require.NoError(t, err, "a security that is gone or no longer expiring is not an error")
+	assert.False(t, expired)
 }

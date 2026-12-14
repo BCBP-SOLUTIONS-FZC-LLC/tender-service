@@ -24,6 +24,7 @@ import (
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
@@ -731,4 +732,60 @@ func TestOcOutcomeRouteRefusesACallerWithoutStanding(t *testing.T) {
 	stranger := identity.Identity{TenantID: e.tenant, UserID: uuid.New()}
 
 	api.do(stranger, http.MethodGet, "/api/v1/tenders/"+e.tender.String()+"/outcome", nil).refused(t, http.StatusNotFound, "TENDER_NOT_FOUND")
+}
+
+// stxStore is the Commercial store under the application role, called without a service in front of it.
+func stxStore(t *testing.T) *pgcomm.Store { return pgcomm.NewStore(tenantPool(t, postgres.RoleApp)) }
+
+// stxCanceled is a tenant context whose caller has already given up.
+func stxCanceled(tenant uuid.UUID) context.Context {
+	ctx, cancel := context.WithCancel(asTenant(tenant))
+	cancel()
+	return ctx
+}
+
+const stxNotANumber, stxNotADate = "not-a-number", "31/12/2026"
+
+func stxAssertNotANumber(t *testing.T, err error) {
+	t.Helper()
+	assert.ErrorContains(t, err, stxNotANumber)
+}
+
+func stxAssertNotADate(t *testing.T, err error) {
+	t.Helper()
+	var parse *time.ParseError
+	assert.ErrorAs(t, err, &parse)
+}
+
+func TestOutcomeStoreRefusesAValueThePostgresTypesCannotHold(t *testing.T) {
+	store := stxStore(t)
+	tenant := uuid.New()
+	ctx := asTenant(tenant)
+	bad := stxNotANumber
+	insert := func(mutate func(*commercial.Outcome)) error {
+		o := commercial.Outcome{ID: uuid.New(), TenantID: tenant, TenderID: uuid.New(), FinalState: "lost", ClosedOn: "2026-12-01"}
+		mutate(&o)
+		return store.InsertOutcome(ctx, o)
+	}
+
+	stxAssertNotADate(t, insert(func(o *commercial.Outcome) { o.ClosedOn = stxNotADate }))
+	stxAssertNotANumber(t, insert(func(o *commercial.Outcome) { o.EstimatedValue = &bad }))
+	stxAssertNotANumber(t, insert(func(o *commercial.Outcome) { o.AwardedValue = &bad }))
+	stxAssertNotANumber(t, insert(func(o *commercial.Outcome) { o.BidCostHours = &bad }))
+	stxAssertNotANumber(t, insert(func(o *commercial.Outcome) { o.BidCostAmount = &bad }))
+
+	badDate := stxNotADate
+	stxAssertNotADate(t, store.UpdateOutcomeState(ctx, tenant, uuid.New(), "lost", &badDate, 1))
+	stxAssertNotANumber(t, store.UpdateOutcomeAward(ctx, tenant, uuid.New(), commercial.OutcomeAward{AwardedValue: &bad}, 1))
+	stxAssertNotANumber(t, store.UpdateOutcomeAward(ctx, tenant, uuid.New(), commercial.OutcomeAward{EstimatedValue: &bad}, 1))
+	stxAssertNotADate(t, store.UpdateOutcomeAward(ctx, tenant, uuid.New(), commercial.OutcomeAward{ClosedOn: &badDate}, 1))
+}
+
+func TestOutcomeStoreFirstOfferReadReportsADatabaseFailure(t *testing.T) {
+	tenant := uuid.New()
+
+	sent, err := stxStore(t).FirstMainOfferSentAt(stxCanceled(tenant), tenant, uuid.New())
+
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Nil(t, sent)
 }
