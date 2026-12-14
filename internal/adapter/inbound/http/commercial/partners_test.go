@@ -92,6 +92,17 @@ func TestPartnerPatch_ContactName_NullClearsAbsentKeepsValueSets(t *testing.T) {
 	assert.Equal(t, "Sam", *set.ContactName)
 }
 
+func TestPartnerPatch_SharePct_KeptAsWritten(t *testing.T) {
+	for _, share := range []string{"50.0", "33.333333333333333333", "0.10"} {
+		body := `{"entry_version":1,"share_pct":` + share + `}`
+		var req partnerUpdateBody
+		require.NoError(t, json.Unmarshal([]byte(body), &req))
+		got := partnerPatch([]byte(body), req)
+		require.NotNil(t, got.SharePct, share)
+		assert.Equal(t, share, got.SharePct.String(), "the share is stored as written")
+	}
+}
+
 func TestPartnerRoutesBelongToPhase2(t *testing.T) {
 	var seen int
 	for _, rt := range (&partnerHandlers{}).routes() {

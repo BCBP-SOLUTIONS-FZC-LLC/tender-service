@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"net/http"
+	"reflect"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -59,9 +61,21 @@ type contributionBody struct {
 	SectionID     *uuid.UUID `json:"section_id"`
 }
 
+// shareValue keeps a share exactly as written, because the shares are summed as exact decimals (LLD §7.6.11 step 5).
+type shareValue json.Number
+
+func (s *shareValue) UnmarshalJSON(b []byte) error {
+	var n json.Number
+	if len(b) > 0 && b[0] == '"' || json.Unmarshal(b, &n) != nil {
+		return &json.UnmarshalTypeError{Value: "string", Type: reflect.TypeOf(0.0)}
+	}
+	*s = shareValue(n)
+	return nil
+}
+
 type partnerCreateBody struct {
 	Organisation  *string             `json:"organisation"`
-	SharePct      *float64            `json:"share_pct"`
+	SharePct      *shareValue         `json:"share_pct"`
 	Lead          *bool               `json:"lead"`
 	ContactName   *string             `json:"contact_name"`
 	Contributions *[]contributionBody `json:"contributions"`
@@ -191,8 +205,11 @@ func (h *partnerHandlers) remove(c *gin.Context) {
 // check holds the shape rules the create and update bodies share.
 func (b partnerCreateBody) check() []*errcode.FieldError {
 	bad := []*errcode.FieldError{web.Optional("organisation", b.Organisation, organisationMax), web.Optional("contact_name", b.ContactName, contactNameMax)}
-	if b.SharePct != nil && (*b.SharePct < 0 || *b.SharePct > 100) {
-		bad = append(bad, &errcode.FieldError{Field: "share_pct", Message: "is not between 0 and 100"})
+	if b.SharePct != nil {
+		share, ok := commercial.ParseShare(json.Number(*b.SharePct))
+		if !ok || share.Sign() < 0 || share.Cmp(big.NewRat(100, 1)) > 0 {
+			bad = append(bad, &errcode.FieldError{Field: "share_pct", Message: "is not between 0 and 100"})
+		}
 	}
 	if b.Contributions == nil {
 		return bad
@@ -208,7 +225,7 @@ func (b partnerCreateBody) check() []*errcode.FieldError {
 	return bad
 }
 
-func shareNumber(v float64) json.Number { return json.Number(strconv.FormatFloat(v, 'f', -1, 64)) }
+func shareNumber(v shareValue) json.Number { return json.Number(v) }
 
 func contributions(in *[]contributionBody) []commercial.Contribution {
 	if in == nil {
