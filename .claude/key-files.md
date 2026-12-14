@@ -15,7 +15,7 @@ The files that carry the critical logic of `tender-service`. [ARCHITECTURE.md](.
 - **`internal/core/port/`**: the shared interfaces. `store.go` holds `Transactor`, `EvidenceLog` and `IdempotencyStore`; `events.go` holds `Outbox`, the enqueue in the caller's transaction. `mocks/` is `make mocks` output.
 - **`internal/adapter/outbound/postgres/pool.go`**: every pool, built with `pgcommon.NewPool` and checked for its role. **`tx.go`**: the transaction runner with the retry settings of LLD §17.1.2 rule 6. **`migrate.go`**: the migration runner.
 - **`internal/adapter/outbound/postgres/evidence/`**: the chain-head lock and evidence append. **`idempotency/`**: the `Idempotency-Key` store. Each module adapter has its `sqlcgen/` from `make sqlc`.
-- **`db/migrations/000001_initial.up.sql`**: all 47 tables, triggers, roles, forced row-level security and the claim functions. **`db/queries/<module>/`**: the sqlc queries.
+- **`db/migrations/000001_initial.up.sql`**: the tables of LLD §1.3, triggers, roles, forced row-level security and the claim functions. **`db/queries/<module>/`**: the sqlc queries.
 - **`api/openapi.yaml`**, **`api/asyncapi.yaml`**, **`api/embed.go`**: the contracts and their embedding for the parity tests.
 - **`deploy/helm/tender-service/`**: the chart; `files/tender_alerts.yaml` and `files/tender_alerts_test.yaml` are the alert rules.
 - **`.github/scripts/check-*.sh`**: the guard scans CI runs: platform libraries, test rules, `go.mod` and doc headings. **`.claude/hooks/guard-invariants.sh`** blocks the same violations at edit time, apart from the test-file layout and host-clock rules.
