@@ -54,6 +54,11 @@ func (s SecurityStatus) Terminal() bool {
 	return s == SecurityReleased || s == SecurityExpired || s == SecurityCancelled
 }
 
+// Expirable reports whether a record in the status holds a filed instrument whose validity end can pass (§7.6.4 step 6).
+func (s SecurityStatus) Expirable() bool {
+	return s == SecurityReceived || s == SecuritySubmitted || s == SecurityExtensionRequested || s == SecurityExtended
+}
+
 const (
 	EntrySecurityRecordMoved = "SecurityRecordMoved"
 	EntrySecurityCancelled   = "SecurityCancelled"
@@ -147,6 +152,23 @@ func FilesInstrument(to SecurityStatus) bool { return to == SecurityReceived || 
 
 // Releasable reports whether the record may move to released: a bid bond only when its release is due (§7.6.3 rule 5).
 func (s Security) Releasable() bool { return s.Kind != SecurityBidBond || s.ReleaseDue }
+
+// CoverageGap reports whether the record ends before the date it must cover: a bid bond covers the Tender's offer
+// validity end, any other kind its own required_until, and a kind with neither has no gap (§7.6.3 rule 11).
+func (s Security) CoverageGap(offerValidUntil *time.Time) bool {
+	if s.ValidUntil == nil {
+		return false
+	}
+	must := s.RequiredUntil
+	if s.Kind == SecurityBidBond {
+		must = nil
+		if offerValidUntil != nil {
+			day := offerValidUntil.UTC().Format(time.DateOnly)
+			must = &day
+		}
+	}
+	return must != nil && *s.ValidUntil < *must
+}
 
 // SecurityMovedFacts is the SecurityRecordMoved payload; from is empty for a new record (§7.6.3 rule 8).
 func SecurityMovedFacts(s Security, from, to SecurityStatus) map[string]any {

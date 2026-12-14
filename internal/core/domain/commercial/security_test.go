@@ -2,6 +2,7 @@ package commercial
 
 import (
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -30,6 +31,16 @@ func TestSecurityStatusTerminal(t *testing.T) {
 	}
 	for s, want := range cases {
 		assert.Equal(t, want, s.Terminal(), s)
+	}
+}
+
+func TestSecurityStatusExpirable(t *testing.T) {
+	cases := map[SecurityStatus]bool{
+		SecurityRequested: false, SecurityReceived: true, SecuritySubmitted: true, SecurityExtensionRequested: true,
+		SecurityExtended: true, SecurityReleased: false, SecurityExpired: false, SecurityCancelled: false,
+	}
+	for s, want := range cases {
+		assert.Equal(t, want, s.Expirable(), s)
 	}
 }
 
@@ -124,6 +135,33 @@ func TestSecurityFacts(t *testing.T) {
 	assert.Equal(t, map[string]any{"security_id": s.ID, "kind": "bid_bond", "from_state": "requested", "to_state": "received"},
 		SecurityMovedFacts(s, SecurityRequested, SecurityReceived))
 	assert.Equal(t, map[string]any{"security_id": s.ID, "kind": "bid_bond"}, SecurityCancelledFacts(s))
+}
+
+func TestSecurityCoverageGap(t *testing.T) {
+	str := func(s string) *string { return &s }
+	offer := time.Date(2026, 9, 30, 23, 59, 59, 0, time.UTC)
+	cases := []struct {
+		name  string
+		s     Security
+		offer *time.Time
+		want  bool
+	}{
+		{"bid bond ending before the offer validity", Security{Kind: SecurityBidBond, ValidUntil: str("2026-09-29")}, &offer, true},
+		{"bid bond ending on the offer validity day", Security{Kind: SecurityBidBond, ValidUntil: str("2026-09-30")}, &offer, false},
+		{"bid bond judged by the offer validity, not its own required_until", Security{Kind: SecurityBidBond, ValidUntil: str("2026-09-15"),
+			RequiredUntil: str("2026-09-01")}, &offer, true},
+		{"bid bond of a Tender with no offer validity", Security{Kind: SecurityBidBond, ValidUntil: str("2026-01-01")}, nil, false},
+		{"performance bond ending before its required end", Security{Kind: SecurityPerformanceBond, ValidUntil: str("2027-01-01"),
+			RequiredUntil: str("2027-06-30")}, &offer, true},
+		{"performance bond covering its required end", Security{Kind: SecurityPerformanceBond, ValidUntil: str("2027-06-30"),
+			RequiredUntil: str("2027-06-30")}, &offer, false},
+		{"performance bond with no required end is never judged by the offer validity", Security{Kind: SecurityPerformanceBond,
+			ValidUntil: str("2026-01-01")}, &offer, false},
+		{"security with no validity end", Security{Kind: SecurityBidBond}, &offer, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, tc.s.CoverageGap(tc.offer)) })
+	}
 }
 
 func TestSecurityEntryShapesAreRegistered(t *testing.T) {

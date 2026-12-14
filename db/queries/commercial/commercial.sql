@@ -227,44 +227,28 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND ki
   AND status NOT IN ('released', 'expired', 'cancelled') AND NOT release_due
 RETURNING id;
 
--- name: ListSecuritiesForWarning :many
--- The claim across tenants, run inside the job claim function. Open securities with a validity end. The warning offsets are the tenant's
--- deadline_warning_days. A warning is due when validity end minus the offset falls inside [window_start, window_end).
-SELECT s.tenant_id, s.id AS security_id, s.tender_id, s.kind, s.valid_until, w.days AS warn_days,
-       (s.valid_until - w.days)::timestamptz AS due_at
-FROM security_record s
-LEFT JOIN tenant_settings ts ON ts.tenant_id = s.tenant_id
-CROSS JOIN LATERAL unnest(COALESCE(ts.deadline_warning_days, '{7,3,1}'::int[])) AS w(days)
-WHERE s.valid_until IS NOT NULL AND s.status NOT IN ('requested', 'released', 'expired', 'cancelled')
-  AND (s.valid_until - w.days)::timestamptz >= sqlc.arg(window_start)::timestamptz
-  AND (s.valid_until - w.days)::timestamptz < sqlc.arg(window_end)::timestamptz
-ORDER BY due_at, s.id;
+-- name: ClaimSecurityWarnings :many
+-- Deadline job (§7.6.4 step 2): the validity warnings due in the window, one row per security and offset, after the keyset.
+SELECT tenant_id::uuid AS tenant_id, security_record_id::uuid AS security_id, offset_days::int AS offset_days
+FROM claim_security_warnings(sqlc.arg(since)::timestamptz, sqlc.arg(until)::timestamptz,
+                             sqlc.narg(after_tenant)::uuid, sqlc.narg(after_id)::uuid, sqlc.arg(batch)::int);
 
--- name: ListSecuritiesWithCoverageGap :many
--- The claim across tenants, run inside the job claim function. Securities of live Tenders whose validity end falls before the date they must cover.
-SELECT s.tenant_id, s.id AS security_id, s.tender_id, s.kind, s.valid_until,
-       COALESCE(s.required_until, (t.offer_valid_until AT TIME ZONE 'UTC')::date) AS must_cover_until
-FROM security_record s
-JOIN tender t ON t.tenant_id = s.tenant_id AND t.id = s.tender_id
-WHERE s.valid_until IS NOT NULL AND s.status IN ('received', 'submitted', 'extended')
-  AND t.state IN ('active', 'submitted', 'won', 'on_hold')
-  AND s.valid_until < COALESCE(s.required_until, (t.offer_valid_until AT TIME ZONE 'UTC')::date)
-ORDER BY s.tenant_id, s.id;
+-- name: ClaimSecurityCoverageGaps :many
+-- Deadline job (§7.6.4 step 4): the live securities that end before the date they must cover, after the keyset.
+SELECT tenant_id::uuid AS tenant_id, security_record_id::uuid AS security_id
+FROM claim_security_coverage_gaps(sqlc.narg(after_tenant)::uuid, sqlc.narg(after_id)::uuid, sqlc.arg(batch)::int);
 
--- name: ListSecuritiesToExpire :many
--- The claim across tenants, run inside the job claim function. Securities whose validity end has passed. One security per transaction.
-SELECT tenant_id, id, tender_id, kind, valid_until
-FROM security_record
-WHERE valid_until < sqlc.arg(today)::date AND status IN ('received', 'submitted', 'extension_requested', 'extended')
-ORDER BY valid_until, id
-LIMIT sqlc.arg(page_size)
-FOR UPDATE SKIP LOCKED;
+-- name: ClaimSecurityExpiries :many
+-- Deadline job (§7.6.4 step 6): the securities whose validity end has passed, leased to this run.
+SELECT tenant_id::uuid AS tenant_id, security_record_id::uuid AS security_id
+FROM claim_security_expiries(sqlc.arg(batch)::int, make_interval(secs => sqlc.arg(lease_seconds)::int));
 
 -- name: ExpireSecurity :one
-UPDATE security_record SET status = 'expired'
+-- The expiry of one claimed security; the lease is cleared with the move. A security already moved matches nothing.
+UPDATE security_record SET status = 'expired', job_lease_until = NULL
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND valid_until < sqlc.arg(today)::date
   AND status IN ('received', 'submitted', 'extension_requested', 'extended')
-RETURNING id, tender_id;
+RETURNING id;
 
 -- ---------- Pricing hand-off ----------
 

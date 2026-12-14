@@ -40,7 +40,8 @@ func deadline(ctx context.Context, cfg *config.Config, m port.Metrics, log port.
 		return n, err
 	}
 	p, perr := runPackageDeadlines(ctx, cfg, pool, m, log)
-	return n + p, errors.Join(err, perr)
+	s, serr := runSecurityDeadlines(ctx, cfg, pool, m, log)
+	return n + p + s, errors.Join(err, perr, serr)
 }
 
 // deadlineDaily proposes the lapses and the Won reviews that fell due in the last 49 hours (§7.1.32).

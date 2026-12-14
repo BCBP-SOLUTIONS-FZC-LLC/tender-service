@@ -162,6 +162,126 @@ func (q *Queries) ClaimPackageForAssembly(ctx context.Context) (SubmissionPackag
 	return i, err
 }
 
+const claimSecurityCoverageGaps = `-- name: ClaimSecurityCoverageGaps :many
+SELECT tenant_id::uuid AS tenant_id, security_record_id::uuid AS security_id
+FROM claim_security_coverage_gaps($1::uuid, $2::uuid, $3::int)
+`
+
+type ClaimSecurityCoverageGapsParams struct {
+	AfterTenant pgtype.UUID `db:"after_tenant"`
+	AfterID     pgtype.UUID `db:"after_id"`
+	Batch       int32       `db:"batch"`
+}
+
+type ClaimSecurityCoverageGapsRow struct {
+	TenantID   uuid.UUID `db:"tenant_id"`
+	SecurityID uuid.UUID `db:"security_id"`
+}
+
+// Deadline job (§7.6.4 step 4): the live securities that end before the date they must cover, after the keyset.
+func (q *Queries) ClaimSecurityCoverageGaps(ctx context.Context, arg ClaimSecurityCoverageGapsParams) ([]ClaimSecurityCoverageGapsRow, error) {
+	rows, err := q.db.Query(ctx, claimSecurityCoverageGaps, arg.AfterTenant, arg.AfterID, arg.Batch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimSecurityCoverageGapsRow{}
+	for rows.Next() {
+		var i ClaimSecurityCoverageGapsRow
+		if err := rows.Scan(&i.TenantID, &i.SecurityID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const claimSecurityExpiries = `-- name: ClaimSecurityExpiries :many
+SELECT tenant_id::uuid AS tenant_id, security_record_id::uuid AS security_id
+FROM claim_security_expiries($1::int, make_interval(secs => $2::int))
+`
+
+type ClaimSecurityExpiriesParams struct {
+	Batch        int32 `db:"batch"`
+	LeaseSeconds int32 `db:"lease_seconds"`
+}
+
+type ClaimSecurityExpiriesRow struct {
+	TenantID   uuid.UUID `db:"tenant_id"`
+	SecurityID uuid.UUID `db:"security_id"`
+}
+
+// Deadline job (§7.6.4 step 6): the securities whose validity end has passed, leased to this run.
+func (q *Queries) ClaimSecurityExpiries(ctx context.Context, arg ClaimSecurityExpiriesParams) ([]ClaimSecurityExpiriesRow, error) {
+	rows, err := q.db.Query(ctx, claimSecurityExpiries, arg.Batch, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimSecurityExpiriesRow{}
+	for rows.Next() {
+		var i ClaimSecurityExpiriesRow
+		if err := rows.Scan(&i.TenantID, &i.SecurityID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const claimSecurityWarnings = `-- name: ClaimSecurityWarnings :many
+SELECT tenant_id::uuid AS tenant_id, security_record_id::uuid AS security_id, offset_days::int AS offset_days
+FROM claim_security_warnings($1::timestamptz, $2::timestamptz,
+                             $3::uuid, $4::uuid, $5::int)
+`
+
+type ClaimSecurityWarningsParams struct {
+	Since       time.Time   `db:"since"`
+	Until       time.Time   `db:"until"`
+	AfterTenant pgtype.UUID `db:"after_tenant"`
+	AfterID     pgtype.UUID `db:"after_id"`
+	Batch       int32       `db:"batch"`
+}
+
+type ClaimSecurityWarningsRow struct {
+	TenantID   uuid.UUID `db:"tenant_id"`
+	SecurityID uuid.UUID `db:"security_id"`
+	OffsetDays int32     `db:"offset_days"`
+}
+
+// Deadline job (§7.6.4 step 2): the validity warnings due in the window, one row per security and offset, after the keyset.
+func (q *Queries) ClaimSecurityWarnings(ctx context.Context, arg ClaimSecurityWarningsParams) ([]ClaimSecurityWarningsRow, error) {
+	rows, err := q.db.Query(ctx, claimSecurityWarnings,
+		arg.Since,
+		arg.Until,
+		arg.AfterTenant,
+		arg.AfterID,
+		arg.Batch,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimSecurityWarningsRow{}
+	for rows.Next() {
+		var i ClaimSecurityWarningsRow
+		if err := rows.Scan(&i.TenantID, &i.SecurityID, &i.OffsetDays); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const completeCompanyCopyResync = `-- name: CompleteCompanyCopyResync :exec
 UPDATE company_copy_state
 SET restore_epoch = $1,
@@ -266,10 +386,10 @@ func (q *Queries) EnsureTenantSettings(ctx context.Context, tenantID uuid.UUID) 
 }
 
 const expireSecurity = `-- name: ExpireSecurity :one
-UPDATE security_record SET status = 'expired'
+UPDATE security_record SET status = 'expired', job_lease_until = NULL
 WHERE tenant_id = $1 AND id = $2 AND valid_until < $3::date
   AND status IN ('received', 'submitted', 'extension_requested', 'extended')
-RETURNING id, tender_id
+RETURNING id
 `
 
 type ExpireSecurityParams struct {
@@ -278,16 +398,12 @@ type ExpireSecurityParams struct {
 	Today    pgtype.Date `db:"today"`
 }
 
-type ExpireSecurityRow struct {
-	ID       uuid.UUID `db:"id"`
-	TenderID uuid.UUID `db:"tender_id"`
-}
-
-func (q *Queries) ExpireSecurity(ctx context.Context, arg ExpireSecurityParams) (ExpireSecurityRow, error) {
+// The expiry of one claimed security; the lease is cleared with the move. A security already moved matches nothing.
+func (q *Queries) ExpireSecurity(ctx context.Context, arg ExpireSecurityParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, expireSecurity, arg.TenantID, arg.ID, arg.Today)
-	var i ExpireSecurityRow
-	err := row.Scan(&i.ID, &i.TenderID)
-	return i, err
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const exportTenderOutcomes = `-- name: ExportTenderOutcomes :many
@@ -1658,160 +1774,6 @@ func (q *Queries) ListSecuritiesByTender(ctx context.Context, arg ListSecurities
 			&i.ReleaseDue,
 			&i.RecordVersion,
 			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listSecuritiesForWarning = `-- name: ListSecuritiesForWarning :many
-SELECT s.tenant_id, s.id AS security_id, s.tender_id, s.kind, s.valid_until, w.days AS warn_days,
-       (s.valid_until - w.days)::timestamptz AS due_at
-FROM security_record s
-LEFT JOIN tenant_settings ts ON ts.tenant_id = s.tenant_id
-CROSS JOIN LATERAL unnest(COALESCE(ts.deadline_warning_days, '{7,3,1}'::int[])) AS w(days)
-WHERE s.valid_until IS NOT NULL AND s.status NOT IN ('requested', 'released', 'expired', 'cancelled')
-  AND (s.valid_until - w.days)::timestamptz >= $1::timestamptz
-  AND (s.valid_until - w.days)::timestamptz < $2::timestamptz
-ORDER BY due_at, s.id
-`
-
-type ListSecuritiesForWarningParams struct {
-	WindowStart time.Time `db:"window_start"`
-	WindowEnd   time.Time `db:"window_end"`
-}
-
-type ListSecuritiesForWarningRow struct {
-	TenantID   uuid.UUID    `db:"tenant_id"`
-	SecurityID uuid.UUID    `db:"security_id"`
-	TenderID   uuid.UUID    `db:"tender_id"`
-	Kind       SecurityKind `db:"kind"`
-	ValidUntil pgtype.Date  `db:"valid_until"`
-	WarnDays   interface{}  `db:"warn_days"`
-	DueAt      time.Time    `db:"due_at"`
-}
-
-// The claim across tenants, run inside the job claim function. Open securities with a validity end. The warning offsets are the tenant's
-// deadline_warning_days. A warning is due when validity end minus the offset falls inside [window_start, window_end).
-func (q *Queries) ListSecuritiesForWarning(ctx context.Context, arg ListSecuritiesForWarningParams) ([]ListSecuritiesForWarningRow, error) {
-	rows, err := q.db.Query(ctx, listSecuritiesForWarning, arg.WindowStart, arg.WindowEnd)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListSecuritiesForWarningRow{}
-	for rows.Next() {
-		var i ListSecuritiesForWarningRow
-		if err := rows.Scan(
-			&i.TenantID,
-			&i.SecurityID,
-			&i.TenderID,
-			&i.Kind,
-			&i.ValidUntil,
-			&i.WarnDays,
-			&i.DueAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listSecuritiesToExpire = `-- name: ListSecuritiesToExpire :many
-SELECT tenant_id, id, tender_id, kind, valid_until
-FROM security_record
-WHERE valid_until < $1::date AND status IN ('received', 'submitted', 'extension_requested', 'extended')
-ORDER BY valid_until, id
-LIMIT $2
-FOR UPDATE SKIP LOCKED
-`
-
-type ListSecuritiesToExpireParams struct {
-	Today    pgtype.Date `db:"today"`
-	PageSize int32       `db:"page_size"`
-}
-
-type ListSecuritiesToExpireRow struct {
-	TenantID   uuid.UUID    `db:"tenant_id"`
-	ID         uuid.UUID    `db:"id"`
-	TenderID   uuid.UUID    `db:"tender_id"`
-	Kind       SecurityKind `db:"kind"`
-	ValidUntil pgtype.Date  `db:"valid_until"`
-}
-
-// The claim across tenants, run inside the job claim function. Securities whose validity end has passed. One security per transaction.
-func (q *Queries) ListSecuritiesToExpire(ctx context.Context, arg ListSecuritiesToExpireParams) ([]ListSecuritiesToExpireRow, error) {
-	rows, err := q.db.Query(ctx, listSecuritiesToExpire, arg.Today, arg.PageSize)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListSecuritiesToExpireRow{}
-	for rows.Next() {
-		var i ListSecuritiesToExpireRow
-		if err := rows.Scan(
-			&i.TenantID,
-			&i.ID,
-			&i.TenderID,
-			&i.Kind,
-			&i.ValidUntil,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listSecuritiesWithCoverageGap = `-- name: ListSecuritiesWithCoverageGap :many
-SELECT s.tenant_id, s.id AS security_id, s.tender_id, s.kind, s.valid_until,
-       COALESCE(s.required_until, (t.offer_valid_until AT TIME ZONE 'UTC')::date) AS must_cover_until
-FROM security_record s
-JOIN tender t ON t.tenant_id = s.tenant_id AND t.id = s.tender_id
-WHERE s.valid_until IS NOT NULL AND s.status IN ('received', 'submitted', 'extended')
-  AND t.state IN ('active', 'submitted', 'won', 'on_hold')
-  AND s.valid_until < COALESCE(s.required_until, (t.offer_valid_until AT TIME ZONE 'UTC')::date)
-ORDER BY s.tenant_id, s.id
-`
-
-type ListSecuritiesWithCoverageGapRow struct {
-	TenantID       uuid.UUID    `db:"tenant_id"`
-	SecurityID     uuid.UUID    `db:"security_id"`
-	TenderID       uuid.UUID    `db:"tender_id"`
-	Kind           SecurityKind `db:"kind"`
-	ValidUntil     pgtype.Date  `db:"valid_until"`
-	MustCoverUntil pgtype.Date  `db:"must_cover_until"`
-}
-
-// The claim across tenants, run inside the job claim function. Securities of live Tenders whose validity end falls before the date they must cover.
-func (q *Queries) ListSecuritiesWithCoverageGap(ctx context.Context) ([]ListSecuritiesWithCoverageGapRow, error) {
-	rows, err := q.db.Query(ctx, listSecuritiesWithCoverageGap)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListSecuritiesWithCoverageGapRow{}
-	for rows.Next() {
-		var i ListSecuritiesWithCoverageGapRow
-		if err := rows.Scan(
-			&i.TenantID,
-			&i.SecurityID,
-			&i.TenderID,
-			&i.Kind,
-			&i.ValidUntil,
-			&i.MustCoverUntil,
 		); err != nil {
 			return nil, err
 		}
