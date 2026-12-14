@@ -18,7 +18,8 @@ type Profile struct {
 type body struct {
 	Version  string `json:"version"`
 	Taxonomy struct {
-		DocumentRoles []string `json:"document_roles"`
+		DocumentRoles    []string `json:"document_roles"`
+		VendorIssueRoles []string `json:"vendor_issue_roles"`
 	} `json:"taxonomy"`
 	ClassificationRules struct {
 		Regimes    []Regime   `json:"regimes"`
@@ -151,6 +152,17 @@ func Parse(raw []byte) (Profile, error) {
 func (p Profile) Raw() json.RawMessage { return p.raw }
 
 func (p Profile) DocumentRoles() []string { return p.body.Taxonomy.DocumentRoles }
+
+// DefaultVendorIssueRole is the one role taken when a profile carries no taxonomy.vendor_issue_roles.
+const DefaultVendorIssueRole = "addendum"
+
+// VendorIssueRoles are the document roles of client addenda and clarifications (§7.5.6 step 1).
+func (p Profile) VendorIssueRoles() []string {
+	if len(p.body.Taxonomy.VendorIssueRoles) == 0 {
+		return []string{DefaultVendorIssueRole}
+	}
+	return p.body.Taxonomy.VendorIssueRoles
+}
 
 func (p Profile) Regimes() []Regime { return p.body.ClassificationRules.Regimes }
 

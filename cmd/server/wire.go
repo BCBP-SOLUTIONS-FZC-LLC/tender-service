@@ -211,6 +211,10 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Tx: tx, Store: pgproc.NewStore(pool), Issues: sealStore, Tenders: svclc.NewGate(tenders), SysDepts: depts, Departments: departments,
 		Profiles: profiles, Stages: serviceStages, Invitations: invitations, Evidence: log, Writes: writes,
 	})
+	workLists := svcproc.NewWorkLists(svcproc.WorkListDeps{
+		Store: pgproc.NewStore(pool), Tenders: svclc.NewGate(tenders), SysDepts: depts, Profiles: profiles, Grants: grants,
+		FlagHours: cfg.Rules.VendorIssueFlagHours, Horizon: cfg.Rules.WorkListHorizon,
+	})
 	tenders.WithClosedHook(packages)
 	decisions.WithSelector(packages)
 	docs.Documents.WithOffers(packages)
@@ -226,5 +230,5 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions, Artifacts: artifactSvc, Responses: responses, Risk: risk,
 			Submissions: submissions, Packages: procurementhttp.IssuedPackage(packages)}),
 		commercialhttp.Routes(commercialhttp.Services{Compliance: compliance, Settings: settings, Invitations: invitations}),
-		procurementhttp.Routes(procurementhttp.Services{Packages: packages})), nil
+		procurementhttp.Routes(procurementhttp.Services{Packages: packages, WorkLists: workLists})), nil
 }

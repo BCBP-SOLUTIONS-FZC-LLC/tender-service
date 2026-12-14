@@ -827,23 +827,25 @@ FROM document_version dv
 JOIN package p ON p.tenant_id = dv.tenant_id AND p.tender_id = dv.tender_id
 JOIN tender t ON t.tenant_id = dv.tenant_id AND t.id = dv.tender_id
 WHERE dv.tenant_id = $1
+  AND ($2::uuid IS NULL OR dv.tender_id = $2::uuid)
   AND dv.deleted_at IS NULL AND dv.purged_at IS NULL
   AND dv.package_id IS NULL AND dv.vendor_id IS NULL AND dv.partner_id IS NULL
-  AND dv.document_role = ANY($2::text[])
+  AND dv.document_role = ANY($3::text[])
   AND p.state IN ('drafting', 'issued', 'offers_received', 'under_evaluation')
   AND t.state NOT IN ('rejected', 'declined', 'lost', 'lapsed', 'withdrawn', 'contracted')
   AND NOT EXISTS (
         SELECT 1 FROM submission_record s
         WHERE s.tenant_id = dv.tenant_id AND s.kind = 'vendor_package' AND s.package_id = p.id
           AND s.about_document_version_id = dv.id)
-  AND ($3::timestamptz IS NULL
-       OR (dv.received_at, dv.id, p.id) > ($3::timestamptz, $4::uuid, $5::uuid))
+  AND ($4::timestamptz IS NULL
+       OR (dv.received_at, dv.id, p.id) > ($4::timestamptz, $5::uuid, $6::uuid))
 ORDER BY dv.received_at, dv.id, p.id
-LIMIT $6
+LIMIT $7
 `
 
 type ListProposedVendorIssuesForTenantParams struct {
 	TenantID         uuid.UUID          `db:"tenant_id"`
+	TenderID         pgtype.UUID        `db:"tender_id"`
 	AddendumRoles    []string           `db:"addendum_roles"`
 	CursorReceivedAt pgtype.Timestamptz `db:"cursor_received_at"`
 	CursorDocumentID pgtype.UUID        `db:"cursor_document_id"`
@@ -865,10 +867,12 @@ type ListProposedVendorIssuesForTenantRow struct {
 	TenderRestricted  bool               `db:"tender_restricted"`
 }
 
-// Procurement's cross-Tender work list of proposed vendor issues. Restricted Tenders are filtered per item afterwards.
+// Procurement's cross-Tender work list of proposed vendor issues, or those of the one Tender named. Restricted Tenders
+// are filtered per item afterwards.
 func (q *Queries) ListProposedVendorIssuesForTenant(ctx context.Context, arg ListProposedVendorIssuesForTenantParams) ([]ListProposedVendorIssuesForTenantRow, error) {
 	rows, err := q.db.Query(ctx, listProposedVendorIssuesForTenant,
 		arg.TenantID,
+		arg.TenderID,
 		arg.AddendumRoles,
 		arg.CursorReceivedAt,
 		arg.CursorDocumentID,

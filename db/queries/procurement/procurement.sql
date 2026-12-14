@@ -180,7 +180,8 @@ ORDER BY p.offer_due_at, p.id
 LIMIT sqlc.arg(page_size);
 
 -- name: ListProposedVendorIssuesForTenant :many
--- Procurement's cross-Tender work list of proposed vendor issues. Restricted Tenders are filtered per item afterwards.
+-- Procurement's cross-Tender work list of proposed vendor issues, or those of the one Tender named. Restricted Tenders
+-- are filtered per item afterwards.
 SELECT dv.id AS document_version_id, dv.tender_id, dv.received_at, dv.name AS document_name,
        p.id AS package_id, p.name AS package_name, p.round, p.state AS package_state, p.offer_due_at,
        t.title AS tender_title, t.restricted AS tender_restricted
@@ -188,6 +189,7 @@ FROM document_version dv
 JOIN package p ON p.tenant_id = dv.tenant_id AND p.tender_id = dv.tender_id
 JOIN tender t ON t.tenant_id = dv.tenant_id AND t.id = dv.tender_id
 WHERE dv.tenant_id = sqlc.arg(tenant_id)
+  AND (sqlc.narg(tender_id)::uuid IS NULL OR dv.tender_id = sqlc.narg(tender_id)::uuid)
   AND dv.deleted_at IS NULL AND dv.purged_at IS NULL
   AND dv.package_id IS NULL AND dv.vendor_id IS NULL AND dv.partner_id IS NULL
   AND dv.document_role = ANY(sqlc.arg(addendum_roles)::text[])

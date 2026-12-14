@@ -2,6 +2,8 @@
 package procurement
 
 import (
+	"slices"
+
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
@@ -11,13 +13,15 @@ import (
 )
 
 type Services struct {
-	Packages *svcproc.Packages
+	Packages  *svcproc.Packages
+	WorkLists *svcproc.WorkLists
 }
 
 // Routes lists the module's routes. Nil services still list them, for the spec checks.
 func Routes(s Services) web.Routes {
 	p := &packageHandlers{svc: s.Packages}
-	return web.Routes{User: append(p.routes(), p.moveRoutes()...)}
+	w := &workListHandlers{svc: s.WorkLists}
+	return web.Routes{User: slices.Concat(p.routes(), p.moveRoutes(), w.routes())}
 }
 
 // pathIDs reads the named path parameters; a malformed one answers its not-found code.

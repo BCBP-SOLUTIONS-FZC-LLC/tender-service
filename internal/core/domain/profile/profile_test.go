@@ -36,6 +36,18 @@ const sample = `{
   "approvals": {"reject": [{"department_id": "d1", "role_level": "approver", "stage_type": "bid"}]}
 }`
 
+func TestVendorIssueRolesReadTheTaxonomyFieldAndDefaultToAddendum(t *testing.T) {
+	named, err := Parse([]byte(`{"taxonomy": {"vendor_issue_roles": ["addendum", "clarification"]}}`))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"addendum", "clarification"}, named.VendorIssueRoles())
+
+	for name, body := range map[string]string{"absent": `{"taxonomy": {}}`, "empty": `{"taxonomy": {"vendor_issue_roles": []}}`} {
+		p, err := Parse([]byte(body))
+		require.NoError(t, err, name)
+		assert.Equal(t, []string{"addendum"}, p.VendorIssueRoles(), name)
+	}
+}
+
 func TestParse(t *testing.T) {
 	p, err := Parse([]byte(sample))
 	require.NoError(t, err)
