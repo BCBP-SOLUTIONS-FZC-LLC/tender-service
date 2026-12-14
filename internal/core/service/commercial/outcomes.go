@@ -85,7 +85,7 @@ func (s *Outcomes) insert(ctx context.Context, actor evidence.Actor, traceID str
 	o := commercial.Outcome{
 		ID: s.newID(), TenantID: t.TenantID, TenderID: t.ID, ClientID: t.ClientID, Sector: t.Sector, Region: t.Region,
 		FinalState: string(t.State), SubmittedAt: submitted, ClosedOn: moved, ReasonCategory: f.ReasonCategory,
-		BidCostHours: t.BidCostHours, BidCostAmount: t.BidCostAmount, Restricted: t.Restricted,
+		BidCostHours: t.BidCostHours, BidCostAmount: t.BidCostAmount, BidCostCurrency: t.BidCostCurrency, Restricted: t.Restricted,
 	}
 	var awarded, awardedCurrency *string
 	competitors := []lifecycle.Competitor{}
@@ -203,6 +203,7 @@ func outcomeEvent(o commercial.Outcome) map[string]any {
 	for k, v := range map[string]*string{
 		"sector": o.Sector, "region": o.Region, "reason_category": o.ReasonCategory, "estimated_value": o.EstimatedValue,
 		"awarded_value": o.AwardedValue, "currency": o.Currency, "bid_cost_hours": o.BidCostHours, "bid_cost_amount": o.BidCostAmount,
+		"bid_cost_currency": o.BidCostCurrency,
 	} {
 		if v != nil {
 			p[k] = *v

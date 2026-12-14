@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
@@ -37,6 +38,9 @@ func (s *Tenders) ApplyResponse(ctx context.Context, id identity.Identity, cur l
 	case m.Kind == responseQualification && favourable:
 		return s.moveStageWithCause(ctx, id, cur, "prequalification", []string{"in_progress", "submitted"}, "qualified", causeResponse, facts)
 	case m.Kind == responseQualification:
+		if err := s.requireBidCost(ctx, cur); err != nil {
+			return err
+		}
 		extra["response_kind"] = m.Kind
 		if err := s.tell(ctx, cur, m.Holders, extra); err != nil {
 			return err
@@ -45,6 +49,9 @@ func (s *Tenders) ApplyResponse(ctx context.Context, id identity.Identity, cur l
 	case m.Kind == responseAward && favourable && m.AwardKind != nil && *m.AwardKind == awardConditional:
 		return nil
 	case m.Kind == responseAward && favourable && cur.State == lifecycle.StateSubmitted:
+		if err := s.requireBidCost(ctx, cur); err != nil {
+			return err
+		}
 		if err := s.tell(ctx, cur, m.Holders, extra); err != nil {
 			return err
 		}
@@ -60,11 +67,27 @@ func (s *Tenders) ApplyResponse(ctx context.Context, id identity.Identity, cur l
 		}
 		return s.recordOutcome(ctx, id, after, cur.State, m)
 	case m.Kind == responseAward && !favourable:
+		if err := s.requireBidCost(ctx, cur); err != nil {
+			return err
+		}
 		extra["response_kind"] = m.Kind
 		if err := s.tell(ctx, cur, m.Holders, extra); err != nil {
 			return err
 		}
 		return s.responseLost(ctx, id, cur, "post_bid_award", []string{"in_progress"}, "not_awarded", facts, extra, m)
+	}
+	return nil
+}
+
+// requireBidCost refuses a move to Won or Lost while the Tender's currency or any of the four bid cost categories is
+// missing. A category of zero is filled (LLD §7.6.12 rule 8).
+func (s *Tenders) requireBidCost(ctx context.Context, cur lifecycle.Tender) error {
+	items, err := s.store.BidCostItems(ctx, cur.TenantID, cur.ID)
+	if err != nil {
+		return err
+	}
+	if cur.BidCostCurrency == nil || len(items) < len(lifecycle.BidCostCategories) {
+		return errcode.New(errcode.BidCostRequired, "")
 	}
 	return nil
 }

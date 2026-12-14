@@ -57,9 +57,11 @@ func TestLifecycleStoreTenderRecord(t *testing.T) {
 	_, err = store.UpdateMetadata(ctx, tenant, id, lifecycle.Patch{RecordVersion: 1, Title: strp("stale")})
 	assert.ErrorIs(t, err, lifecycle.ErrVersionConflict)
 
-	costed, err := store.UpdateBidCost(ctx, tenant, id, lifecycle.BidCost{RecordVersion: 2, Hours: strp("12.5"), Amount: strp("300"), Currency: strp("AED")})
+	require.NoError(t, store.SetBidCostItems(ctx, tenant, id, map[lifecycle.BidCostCategory]*string{lifecycle.BidCostStaffTime: strp("300")}))
+	costed, err := store.UpdateBidCost(ctx, tenant, id, lifecycle.BidCost{RecordVersion: 2, Hours: strp("12.5"), Currency: strp("AED")})
 	require.NoError(t, err)
 	assert.Equal(t, "12.50", *costed.BidCostHours)
+	assert.Equal(t, "300.00", *costed.BidCostAmount, "the amount is the sum of the category rows")
 
 	require.NoError(t, tx.RunInTx(ctx, func(ctx context.Context) error {
 		if _, err := store.GetForUpdate(ctx, tenant, id); err != nil {
@@ -265,8 +267,8 @@ func TestLifecycleStoreRefusesInvalidInput(t *testing.T) {
 	assert.ErrorContains(t, err, "expected issue date")
 	_, err = store.UpdateBidCost(ctx, tenant, id, lifecycle.BidCost{Hours: &bad})
 	assert.ErrorContains(t, err, "hours")
-	_, err = store.UpdateBidCost(ctx, tenant, id, lifecycle.BidCost{Amount: &bad})
-	assert.ErrorContains(t, err, "amount")
+	err = store.SetBidCostItems(ctx, tenant, id, map[lifecycle.BidCostCategory]*string{lifecycle.BidCostBonds: &bad})
+	assert.ErrorContains(t, err, "category bonds")
 	_, err = store.MoveToContracted(ctx, tenant, id, lifecycle.StateWon, bad)
 	assert.Error(t, err, "a contract date that is not a date")
 }

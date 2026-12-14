@@ -30,7 +30,8 @@ func (s *Store) Outcome(ctx context.Context, tenantID, tenderID uuid.UUID) (comm
 		Sector: pg.FromText(row.Sector), Region: pg.FromText(row.Region), FinalState: string(row.FinalState),
 		SubmittedAt: pg.FromTimestamp(row.SubmittedAt), ClosedOn: *pg.FromDate(row.ClosedOn), ReasonCategory: pg.FromText(row.ReasonCategory),
 		EstimatedValue: pg.FromNumeric(row.EstimatedValue), AwardedValue: pg.FromNumeric(row.AwardedValue), Currency: pg.FromText(row.Currency),
-		BidCostHours: pg.FromNumeric(row.BidCostHours), BidCostAmount: pg.FromNumeric(row.BidCostAmount), Competitors: row.Competitors,
+		BidCostHours: pg.FromNumeric(row.BidCostHours), BidCostAmount: pg.FromNumeric(row.BidCostAmount),
+		BidCostCurrency: pg.FromText(row.BidCostCurrency), Competitors: row.Competitors,
 		Restricted: row.Restricted, RecordVersion: row.RecordVersion, OccurredAt: row.UpdatedAt,
 	}, nil
 }
@@ -39,7 +40,7 @@ func (s *Store) InsertOutcome(ctx context.Context, o commercial.Outcome) error {
 	p := sqlcgen.InsertTenderOutcomeParams{
 		ID: o.ID, TenantID: o.TenantID, TenderID: o.TenderID, ClientID: pg.UUID(o.ClientID), Sector: pg.Text(o.Sector), Region: pg.Text(o.Region),
 		FinalState: sqlcgen.TenderState(o.FinalState), SubmittedAt: pg.Timestamp(o.SubmittedAt), ReasonCategory: pg.Text(o.ReasonCategory),
-		Currency: pg.Text(o.Currency), Competitors: o.Competitors, Restricted: o.Restricted, ChainSeq: o.ChainSeq,
+		Currency: pg.Text(o.Currency), BidCostCurrency: pg.Text(o.BidCostCurrency), Competitors: o.Competitors, Restricted: o.Restricted, ChainSeq: o.ChainSeq,
 	}
 	var err error
 	if p.ClosedOn, err = pg.Date(&o.ClosedOn); err != nil {

@@ -89,10 +89,25 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND record_version =
 RETURNING *;
 
 -- name: UpdateTenderBidCost :one
-UPDATE tender SET bid_cost_hours = sqlc.narg(bid_cost_hours), bid_cost_amount = sqlc.narg(bid_cost_amount),
-                  bid_cost_currency = sqlc.narg(bid_cost_currency)
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND record_version = sqlc.arg(record_version)
+-- The amount is the sum of the category rows, which the caller has already written in the same transaction (LLD §7.6.12 rule 8).
+UPDATE tender SET bid_cost_hours = sqlc.narg(bid_cost_hours), bid_cost_currency = sqlc.narg(bid_cost_currency),
+                  bid_cost_amount = (SELECT sum(i.amount) FROM bid_cost_item i WHERE i.tenant_id = sqlc.arg(tenant_id) AND i.tender_id = sqlc.arg(id))
+WHERE tender.tenant_id = sqlc.arg(tenant_id) AND tender.id = sqlc.arg(id) AND tender.record_version = sqlc.arg(record_version)
 RETURNING *;
+
+-- name: ListBidCostItems :many
+SELECT category, amount FROM bid_cost_item
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
+ORDER BY category;
+
+-- name: UpsertBidCostItem :exec
+INSERT INTO bid_cost_item (tenant_id, tender_id, category, amount)
+VALUES (sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.arg(category), sqlc.arg(amount))
+ON CONFLICT (tenant_id, tender_id, category) DO UPDATE SET amount = EXCLUDED.amount;
+
+-- name: DeleteBidCostItem :exec
+DELETE FROM bid_cost_item
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND category = sqlc.arg(category);
 
 -- name: MoveTender :one
 -- The move trigger checks the move against state_transition and sets held_from_state, state_changed_at and terminal_at.

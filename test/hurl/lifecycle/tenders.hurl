@@ -161,12 +161,14 @@ x-tenant-id: {{tenant}}
 x-user-id: {{admin_user}}
 x-tenant-roles: tender_admin,tenant_admin
 x-auth-time: {{newDate}}
-{"record_version": {{rv2}}, "hours": "120.5", "amount": "9000.00", "currency": "AED"}
+{"record_version": {{rv2}}, "hours": "120.5", "categories": {"staff_time": "7000.00", "consultants": "2000.00"}, "currency": "AED"}
 HTTP 200
 [Asserts]
 jsonpath "$.bid_cost_hours" == "120.50"
 jsonpath "$.bid_cost_amount" == "9000.00"
 jsonpath "$.bid_cost_currency" == "AED"
+jsonpath "$.categories.staff_time" == "7000.00"
+jsonpath "$.categories.consultants" == "2000.00"
 
 PUT {{base_url}}/api/v1/tenders/{{tender_id}}/bid-cost
 x-tenant-id: {{tenant}}

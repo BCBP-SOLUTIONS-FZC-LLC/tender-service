@@ -150,6 +150,7 @@ func TestOutcomesOnTenderOutcomeInsertsTheRecord(t *testing.T) {
 			assert.Equal(t, r.tender.Region, inserted.Region)
 			assert.Equal(t, new("40.50"), inserted.BidCostHours, "the bid cost is copied as stored")
 			assert.Equal(t, new("5000.25"), inserted.BidCostAmount)
+			assert.Equal(t, new("AED"), inserted.BidCostCurrency, "the currency of the amount is copied with it")
 			assert.True(t, inserted.Restricted, "the Tender's restricted flag is copied (rule 14)")
 			assert.EqualValues(t, 42, inserted.ChainSeq, "the record keeps the sequence of the entry appended before it")
 
@@ -441,7 +442,7 @@ func TestOutcomeEventOmitsWhatIsUnset(t *testing.T) {
 		RecordVersion: 3, ChainSeq: 9, OccurredAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.FixedZone("GST", 4*3600))}
 	p := outcomeEvent(o)
 	for _, unset := range []string{"client_id", "sector", "region", "submitted_at", "reason_category", "estimated_value", "awarded_value", "currency",
-		"bid_cost_hours", "bid_cost_amount"} {
+		"bid_cost_hours", "bid_cost_amount", "bid_cost_currency"} {
 		assert.NotContains(t, p, unset)
 	}
 	assert.Equal(t, o.OccurredAt.UTC(), p["occurred_at"])
@@ -451,7 +452,10 @@ func TestOutcomeEventOmitsWhatIsUnset(t *testing.T) {
 	client, sent := uuid.New(), time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	o.ClientID, o.SubmittedAt, o.Sector, o.Region, o.ReasonCategory = &client, &sent, new("s"), new("r"), new("price")
 	o.EstimatedValue, o.AwardedValue, o.Currency, o.BidCostHours, o.BidCostAmount = new("1.00"), new("2.00"), new("AED"), new("3.00"), new("4.00")
+	o.BidCostCurrency = new("USD")
 	p = outcomeEvent(o)
+	assert.Equal(t, "USD", p["bid_cost_currency"], "the bid cost currency is its own field, apart from the award's")
+	assert.Equal(t, "AED", p["currency"])
 	assert.Equal(t, client, p["client_id"])
 	assert.Equal(t, sent, p["submitted_at"])
 	assert.Equal(t, "price", p["reason_category"])

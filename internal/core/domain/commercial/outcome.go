@@ -44,10 +44,12 @@ type Outcome struct {
 	Currency       *string
 	BidCostHours   *string
 	BidCostAmount  *string
-	Competitors    json.RawMessage
-	Restricted     bool
-	RecordVersion  int64
-	OccurredAt     time.Time
+	// BidCostCurrency is the currency of BidCostAmount, kept apart from Currency, which is the estimate's or the award's.
+	BidCostCurrency *string
+	Competitors     json.RawMessage
+	Restricted      bool
+	RecordVersion   int64
+	OccurredAt      time.Time
 }
 
 // OutcomeAward is what a superseding award response sets on the record (LLD §7.6.12 rule 11). EstimatedValue and

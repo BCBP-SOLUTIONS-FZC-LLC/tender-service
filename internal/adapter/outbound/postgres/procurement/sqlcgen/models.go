@@ -238,6 +238,50 @@ func (ns NullAwardKind) Value() (driver.Value, error) {
 	return string(ns.AwardKind), nil
 }
 
+type BidCostCategory string
+
+const (
+	BidCostCategoryStaffTime       BidCostCategory = "staff_time"
+	BidCostCategoryConsultants     BidCostCategory = "consultants"
+	BidCostCategoryPrintingCourier BidCostCategory = "printing_courier"
+	BidCostCategoryBonds           BidCostCategory = "bonds"
+)
+
+func (e *BidCostCategory) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = BidCostCategory(s)
+	case string:
+		*e = BidCostCategory(s)
+	default:
+		return fmt.Errorf("unsupported scan type for BidCostCategory: %T", src)
+	}
+	return nil
+}
+
+type NullBidCostCategory struct {
+	BidCostCategory BidCostCategory
+	Valid           bool // Valid is true if BidCostCategory is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullBidCostCategory) Scan(value interface{}) error {
+	if value == nil {
+		ns.BidCostCategory, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.BidCostCategory.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullBidCostCategory) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.BidCostCategory), nil
+}
+
 type ClarificationImpact string
 
 const (
@@ -2136,6 +2180,16 @@ type AutomationRun struct {
 	UpdatedAt                    time.Time               `db:"updated_at"`
 }
 
+type BidCostItem struct {
+	TenantID      uuid.UUID       `db:"tenant_id"`
+	TenderID      uuid.UUID       `db:"tender_id"`
+	Category      BidCostCategory `db:"category"`
+	Amount        pgtype.Numeric  `db:"amount"`
+	RecordVersion int64           `db:"record_version"`
+	CreatedAt     time.Time       `db:"created_at"`
+	UpdatedAt     time.Time       `db:"updated_at"`
+}
+
 type ChainHead struct {
 	TenantID      uuid.UUID `db:"tenant_id"`
 	ChainKey      uuid.UUID `db:"chain_key"`
@@ -2994,27 +3048,28 @@ type Tender struct {
 }
 
 type TenderOutcome struct {
-	ID             uuid.UUID          `db:"id"`
-	TenantID       uuid.UUID          `db:"tenant_id"`
-	TenderID       uuid.UUID          `db:"tender_id"`
-	ChainSeq       int64              `db:"chain_seq"`
-	ClientID       pgtype.UUID        `db:"client_id"`
-	Sector         pgtype.Text        `db:"sector"`
-	Region         pgtype.Text        `db:"region"`
-	FinalState     TenderState        `db:"final_state"`
-	SubmittedAt    pgtype.Timestamptz `db:"submitted_at"`
-	ClosedOn       pgtype.Date        `db:"closed_on"`
-	ReasonCategory pgtype.Text        `db:"reason_category"`
-	EstimatedValue pgtype.Numeric     `db:"estimated_value"`
-	AwardedValue   pgtype.Numeric     `db:"awarded_value"`
-	Currency       pgtype.Text        `db:"currency"`
-	BidCostHours   pgtype.Numeric     `db:"bid_cost_hours"`
-	BidCostAmount  pgtype.Numeric     `db:"bid_cost_amount"`
-	Competitors    json.RawMessage    `db:"competitors"`
-	Restricted     bool               `db:"restricted"`
-	RecordVersion  int64              `db:"record_version"`
-	CreatedAt      time.Time          `db:"created_at"`
-	UpdatedAt      time.Time          `db:"updated_at"`
+	ID              uuid.UUID          `db:"id"`
+	TenantID        uuid.UUID          `db:"tenant_id"`
+	TenderID        uuid.UUID          `db:"tender_id"`
+	ChainSeq        int64              `db:"chain_seq"`
+	ClientID        pgtype.UUID        `db:"client_id"`
+	Sector          pgtype.Text        `db:"sector"`
+	Region          pgtype.Text        `db:"region"`
+	FinalState      TenderState        `db:"final_state"`
+	SubmittedAt     pgtype.Timestamptz `db:"submitted_at"`
+	ClosedOn        pgtype.Date        `db:"closed_on"`
+	ReasonCategory  pgtype.Text        `db:"reason_category"`
+	EstimatedValue  pgtype.Numeric     `db:"estimated_value"`
+	AwardedValue    pgtype.Numeric     `db:"awarded_value"`
+	Currency        pgtype.Text        `db:"currency"`
+	BidCostHours    pgtype.Numeric     `db:"bid_cost_hours"`
+	BidCostAmount   pgtype.Numeric     `db:"bid_cost_amount"`
+	Competitors     json.RawMessage    `db:"competitors"`
+	Restricted      bool               `db:"restricted"`
+	RecordVersion   int64              `db:"record_version"`
+	CreatedAt       time.Time          `db:"created_at"`
+	UpdatedAt       time.Time          `db:"updated_at"`
+	BidCostCurrency pgtype.Text        `db:"bid_cost_currency"`
 }
 
 type TerminalFailure struct {

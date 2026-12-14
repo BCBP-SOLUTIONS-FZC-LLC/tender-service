@@ -411,6 +411,7 @@ func (e *ocEnv) record(t *testing.T, svc *svcseal.Responses, in svcseal.Response
 
 func TestOcUnfavourableAwardRecordsALostOutcome(t *testing.T) {
 	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
 	svc := ocResponses(t, e)
 	ocSubmission(t, e.tenant, e.tender, time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC), nil)
 	requested := fxSecurity(t, e.tenant, e.tender, "performance_bond", "requested", "")
@@ -435,6 +436,7 @@ func TestOcUnfavourableAwardRecordsALostOutcome(t *testing.T) {
 
 func TestOcUnfavourableQualificationRecordsALostOutcome(t *testing.T) {
 	e := newOcEnv(t)
+	ocBidCost(t, e)
 	svc := ocResponses(t, e)
 
 	e.record(t, svc, svcseal.ResponseInput{Kind: sealing.ResponseQualificationResult, Favourable: new(false), ReasonCategory: new("experience")})
@@ -456,6 +458,7 @@ func ocWon(t *testing.T, e *ocEnv, svc *svcseal.Responses, currency string) svcs
 
 func TestOcFavourableAwardRecordsAWonOutcome(t *testing.T) {
 	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
 	svc := ocResponses(t, e)
 	requested := fxSecurity(t, e.tenant, e.tender, "performance_bond", "requested", "")
 
@@ -475,6 +478,7 @@ func TestOcFavourableAwardRecordsAWonOutcome(t *testing.T) {
 
 func TestOcAwardInAnotherCurrencyEmptiesTheEstimate(t *testing.T) {
 	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
 	svc := ocResponses(t, e)
 
 	ocWon(t, e, svc, "USD")
@@ -488,6 +492,7 @@ func TestOcAwardInAnotherCurrencyEmptiesTheEstimate(t *testing.T) {
 
 func TestOcContractExecutionUpdatesTheWonRecord(t *testing.T) {
 	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
 	svc := ocResponses(t, e)
 	ocWon(t, e, svc, "AED")
 	won := ocMustRead(t, e.tender)
@@ -509,6 +514,7 @@ func TestOcContractExecutionUpdatesTheWonRecord(t *testing.T) {
 
 func TestOcWithdrawalOfAWonTenderUpdatesTheWonRecord(t *testing.T) {
 	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
 	svc := ocResponses(t, e)
 	ocWon(t, e, svc, "AED")
 	won := ocMustRead(t, e.tender)
@@ -540,6 +546,7 @@ func TestOcMissingWonRecordIsInsertedWhenTheTenderIsContracted(t *testing.T) {
 
 func TestOcSupersedingAwardUpdatesTheRecord(t *testing.T) {
 	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
 	svc := ocResponses(t, e)
 	award := ocWon(t, e, svc, "AED")
 	won := ocMustRead(t, e.tender)
@@ -566,6 +573,7 @@ func TestOcSupersedingAwardUpdatesTheRecord(t *testing.T) {
 
 func TestOcSupersedingAwardOfALostTenderKeepsTheMoveDate(t *testing.T) {
 	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
 	svc := ocResponses(t, e)
 	lost := e.record(t, svc, svcseal.ResponseInput{Kind: sealing.ResponseAward, Favourable: new(false), AwardedOn: new("2026-12-03"),
 		ReasonCategory: new("price")})
@@ -587,6 +595,7 @@ func TestOcSupersedingAwardOfALostTenderKeepsTheMoveDate(t *testing.T) {
 
 func TestOcSupersedingAwardWithoutARecordWritesNothing(t *testing.T) {
 	e := newOcEnv(t, "active", "submitted")
+	ocBidCost(t, e)
 	svc := ocResponses(t, e)
 	conditional := e.record(t, svc, svcseal.ResponseInput{Kind: sealing.ResponseAward, Favourable: new(true), AwardKind: new("letter_of_intent"),
 		AwardedOn: new("2026-12-03"), ContractValue: new("10.00"), Currency: new("AED")})

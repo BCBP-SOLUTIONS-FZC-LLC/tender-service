@@ -138,6 +138,23 @@ func (q *Queries) PurgeAutomationRunRows(ctx context.Context, arg PurgeAutomatio
 	return result.RowsAffected(), nil
 }
 
+const purgeBidCostItemRows = `-- name: PurgeBidCostItemRows :execrows
+DELETE FROM bid_cost_item WHERE bid_cost_item.tenant_id = $1 AND bid_cost_item.tender_id = $2
+`
+
+type PurgeBidCostItemRowsParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+func (q *Queries) PurgeBidCostItemRows(ctx context.Context, arg PurgeBidCostItemRowsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeBidCostItemRows, arg.TenantID, arg.TenderID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const purgeChainHeadRows = `-- name: PurgeChainHeadRows :execrows
 DELETE FROM chain_head WHERE chain_head.tenant_id = $1 AND chain_head.chain_key = $2
 `

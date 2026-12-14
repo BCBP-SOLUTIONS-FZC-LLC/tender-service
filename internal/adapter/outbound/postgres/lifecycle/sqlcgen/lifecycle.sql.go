@@ -446,6 +446,22 @@ func (q *Queries) CountTendersTowardLimit(ctx context.Context, tenantID uuid.UUI
 	return active_count, err
 }
 
+const deleteBidCostItem = `-- name: DeleteBidCostItem :exec
+DELETE FROM bid_cost_item
+WHERE tenant_id = $1 AND tender_id = $2 AND category = $3
+`
+
+type DeleteBidCostItemParams struct {
+	TenantID uuid.UUID       `db:"tenant_id"`
+	TenderID uuid.UUID       `db:"tender_id"`
+	Category BidCostCategory `db:"category"`
+}
+
+func (q *Queries) DeleteBidCostItem(ctx context.Context, arg DeleteBidCostItemParams) error {
+	_, err := q.db.Exec(ctx, deleteBidCostItem, arg.TenantID, arg.TenderID, arg.Category)
+	return err
+}
+
 const deleteBinding = `-- name: DeleteBinding :execrows
 DELETE FROM stage_workflow_binding WHERE tenant_id = $1 AND workflow_id = $2
 `
@@ -1862,6 +1878,42 @@ func (q *Queries) IsLiveDocumentVersionOfTender(ctx context.Context, arg IsLiveD
 	var live bool
 	err := row.Scan(&live)
 	return live, err
+}
+
+const listBidCostItems = `-- name: ListBidCostItems :many
+SELECT category, amount FROM bid_cost_item
+WHERE tenant_id = $1 AND tender_id = $2
+ORDER BY category
+`
+
+type ListBidCostItemsParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+type ListBidCostItemsRow struct {
+	Category BidCostCategory `db:"category"`
+	Amount   pgtype.Numeric  `db:"amount"`
+}
+
+func (q *Queries) ListBidCostItems(ctx context.Context, arg ListBidCostItemsParams) ([]ListBidCostItemsRow, error) {
+	rows, err := q.db.Query(ctx, listBidCostItems, arg.TenantID, arg.TenderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListBidCostItemsRow{}
+	for rows.Next() {
+		var i ListBidCostItemsRow
+		if err := rows.Scan(&i.Category, &i.Amount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listBindings = `-- name: ListBindings :many
@@ -3824,25 +3876,24 @@ func (q *Queries) StageMoveAllowed(ctx context.Context, arg StageMoveAllowedPara
 }
 
 const updateTenderBidCost = `-- name: UpdateTenderBidCost :one
-UPDATE tender SET bid_cost_hours = $1, bid_cost_amount = $2,
-                  bid_cost_currency = $3
-WHERE tenant_id = $4 AND id = $5 AND record_version = $6
+UPDATE tender SET bid_cost_hours = $1, bid_cost_currency = $2,
+                  bid_cost_amount = (SELECT sum(i.amount) FROM bid_cost_item i WHERE i.tenant_id = $3 AND i.tender_id = $4)
+WHERE tender.tenant_id = $3 AND tender.id = $4 AND tender.record_version = $5
 RETURNING id, tenant_id, state, held_from_state, title, client_id, client_reference, reissues_tender_id, restricted, shared_department_ids, departments_version, submission_deadline, offer_valid_until, contract_executed_on, clarification_deadline, packaging_rules, sector, region, bid_cost_hours, bid_cost_amount, bid_cost_currency, expected_issue_date, estimated_value, estimated_value_currency, bd_owner_user_id, win_probability_pct, regime, structure, collection_id, kti_extraction_due_at, risk_lease_until, kti_extraction_requested_at, kti_extraction_called_at, kti_extraction_attempts, kti_extraction_source_version_id, received_at, state_changed_at, lapse_proposed_at, terminal_at, counts_toward_limit, protected, record_version, created_at, updated_at
 `
 
 type UpdateTenderBidCostParams struct {
 	BidCostHours    pgtype.Numeric `db:"bid_cost_hours"`
-	BidCostAmount   pgtype.Numeric `db:"bid_cost_amount"`
 	BidCostCurrency pgtype.Text    `db:"bid_cost_currency"`
 	TenantID        uuid.UUID      `db:"tenant_id"`
 	ID              uuid.UUID      `db:"id"`
 	RecordVersion   int64          `db:"record_version"`
 }
 
+// The amount is the sum of the category rows, which the caller has already written in the same transaction (LLD §7.6.12 rule 8).
 func (q *Queries) UpdateTenderBidCost(ctx context.Context, arg UpdateTenderBidCostParams) (Tender, error) {
 	row := q.db.QueryRow(ctx, updateTenderBidCost,
 		arg.BidCostHours,
-		arg.BidCostAmount,
 		arg.BidCostCurrency,
 		arg.TenantID,
 		arg.ID,
@@ -4011,6 +4062,29 @@ func (q *Queries) UpdateTenderMetadata(ctx context.Context, arg UpdateTenderMeta
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const upsertBidCostItem = `-- name: UpsertBidCostItem :exec
+INSERT INTO bid_cost_item (tenant_id, tender_id, category, amount)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (tenant_id, tender_id, category) DO UPDATE SET amount = EXCLUDED.amount
+`
+
+type UpsertBidCostItemParams struct {
+	TenantID uuid.UUID       `db:"tenant_id"`
+	TenderID uuid.UUID       `db:"tender_id"`
+	Category BidCostCategory `db:"category"`
+	Amount   pgtype.Numeric  `db:"amount"`
+}
+
+func (q *Queries) UpsertBidCostItem(ctx context.Context, arg UpsertBidCostItemParams) error {
+	_, err := q.db.Exec(ctx, upsertBidCostItem,
+		arg.TenantID,
+		arg.TenderID,
+		arg.Category,
+		arg.Amount,
+	)
+	return err
 }
 
 const upsertBinding = `-- name: UpsertBinding :one

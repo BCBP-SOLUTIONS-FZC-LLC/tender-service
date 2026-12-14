@@ -100,6 +100,7 @@ func newRespEnvWith(t *testing.T, f *faults, state ...string) *respEnv {
 		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = $2::tender_state WHERE id = $1`, tender, s)
 		require.NoError(t, err)
 	}
+	bciFill(t, tender, "AED", "100.00", "0", "20.00", "30.00") // a move to Won or Lost needs the bid cost (LLD §7.6.12 rule 8)
 	pool := tenantPool(t, postgres.RoleApp)
 	ctrl := gomock.NewController(t)
 	store := pglc.NewStore(pool)
@@ -709,6 +710,7 @@ type sealingCorrection struct {
 func newSealingCorrection(t *testing.T, o sealingCorrectionOpts) *sealingCorrection {
 	t.Helper()
 	tenant, tender := acceptedTender(t)
+	bciFill(t, tender, "AED", "100.00", "0", "20.00", "30.00")
 	for _, s := range []string{"active", "submitted"} {
 		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = $2::tender_state WHERE id = $1`, tender, s)
 		require.NoError(t, err)
@@ -1805,6 +1807,7 @@ func (r *respRetryFailures) Record(ctx context.Context, f portlc.TerminalFailure
 func respRetryEnv(t *testing.T, mutate func(d *svcseal.ResponseDeps)) *respEnv {
 	t.Helper()
 	tenant, tender := acceptedTender(t)
+	bciFill(t, tender, "AED", "100.00", "0", "20.00", "30.00")
 	for _, s := range []string{"active", "submitted"} {
 		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = $2::tender_state WHERE id = $1`, tender, s)
 		require.NoError(t, err)

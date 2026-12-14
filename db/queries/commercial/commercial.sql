@@ -588,10 +588,10 @@ SELECT * FROM tender_outcome WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id
 
 -- name: InsertTenderOutcome :one
 INSERT INTO tender_outcome (id, tenant_id, tender_id, client_id, sector, region, final_state, submitted_at, closed_on, reason_category,
-                            estimated_value, awarded_value, currency, bid_cost_hours, bid_cost_amount, competitors, restricted, chain_seq)
+                            estimated_value, awarded_value, currency, bid_cost_hours, bid_cost_amount, bid_cost_currency, competitors, restricted, chain_seq)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.narg(client_id), sqlc.narg(sector), sqlc.narg(region),
         sqlc.arg(final_state), sqlc.narg(submitted_at), sqlc.arg(closed_on), sqlc.narg(reason_category), sqlc.narg(estimated_value),
-        sqlc.narg(awarded_value), sqlc.narg(currency), sqlc.narg(bid_cost_hours), sqlc.narg(bid_cost_amount), sqlc.arg(competitors)::jsonb,
+        sqlc.narg(awarded_value), sqlc.narg(currency), sqlc.narg(bid_cost_hours), sqlc.narg(bid_cost_amount), sqlc.narg(bid_cost_currency), sqlc.arg(competitors)::jsonb,
         sqlc.arg(restricted), sqlc.arg(chain_seq))
 RETURNING id, record_version, created_at;
 

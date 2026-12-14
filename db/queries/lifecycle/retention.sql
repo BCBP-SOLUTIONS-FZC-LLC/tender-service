@@ -64,6 +64,9 @@ DELETE FROM compliance_item WHERE compliance_item.tenant_id = sqlc.arg(tenant_id
 -- name: PurgePostBidItemRows :execrows
 DELETE FROM post_bid_item WHERE post_bid_item.tenant_id = sqlc.arg(tenant_id) AND post_bid_item.tender_id = sqlc.arg(tender_id);
 
+-- name: PurgeBidCostItemRows :execrows
+DELETE FROM bid_cost_item WHERE bid_cost_item.tenant_id = sqlc.arg(tenant_id) AND bid_cost_item.tender_id = sqlc.arg(tender_id);
+
 -- name: PurgePricingHandoffRows :execrows
 DELETE FROM pricing_handoff WHERE pricing_handoff.tenant_id = sqlc.arg(tenant_id) AND pricing_handoff.tender_id = sqlc.arg(tender_id);
 

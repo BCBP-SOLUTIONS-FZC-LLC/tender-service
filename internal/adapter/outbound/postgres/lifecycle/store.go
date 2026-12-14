@@ -154,20 +154,60 @@ func (s *Store) UpdateBidCost(ctx context.Context, tenantID, id uuid.UUID, b lif
 	if err != nil {
 		return lifecycle.Tender{}, fmt.Errorf("hours: %w", err)
 	}
-	amount, err := pg.Numeric(b.Amount)
-	if err != nil {
-		return lifecycle.Tender{}, fmt.Errorf("amount: %w", err)
-	}
 	var row sqlcgen.Tender
 	err = s.q(ctx, func(q *sqlcgen.Queries) error {
 		var e error
 		row, e = q.UpdateTenderBidCost(ctx, sqlcgen.UpdateTenderBidCostParams{
-			BidCostHours: hours, BidCostAmount: amount, BidCostCurrency: pg.Text(b.Currency),
+			BidCostHours: hours, BidCostCurrency: pg.Text(b.Currency),
 			TenantID: tenantID, ID: id, RecordVersion: b.RecordVersion,
 		})
 		return e
 	})
 	return result(row, err, lifecycle.ErrVersionConflict)
+}
+
+func (s *Store) BidCostItems(ctx context.Context, tenantID, tenderID uuid.UUID) ([]lifecycle.BidCostItem, error) {
+	var rows []sqlcgen.ListBidCostItemsRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.ListBidCostItems(ctx, sqlcgen.ListBidCostItemsParams{TenantID: tenantID, TenderID: tenderID})
+		return e
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]lifecycle.BidCostItem, 0, len(rows))
+	for _, r := range rows {
+		if amount := pg.FromNumeric(r.Amount); amount != nil {
+			out = append(out, lifecycle.BidCostItem{Category: lifecycle.BidCostCategory(r.Category), Amount: *amount})
+		}
+	}
+	return out, nil
+}
+
+func (s *Store) SetBidCostItems(ctx context.Context, tenantID, tenderID uuid.UUID, changes map[lifecycle.BidCostCategory]*string) error {
+	return s.q(ctx, func(q *sqlcgen.Queries) error {
+		for _, c := range lifecycle.BidCostCategories {
+			amount, named := changes[c]
+			if !named {
+				continue
+			}
+			if amount == nil {
+				if err := q.DeleteBidCostItem(ctx, sqlcgen.DeleteBidCostItemParams{TenantID: tenantID, TenderID: tenderID, Category: sqlcgen.BidCostCategory(c)}); err != nil {
+					return err
+				}
+				continue
+			}
+			n, err := pg.Numeric(amount)
+			if err != nil {
+				return fmt.Errorf("category %s: %w", c, err)
+			}
+			if err := q.UpsertBidCostItem(ctx, sqlcgen.UpsertBidCostItemParams{TenantID: tenantID, TenderID: tenderID, Category: sqlcgen.BidCostCategory(c), Amount: n}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (s *Store) Move(ctx context.Context, tenantID, id uuid.UUID, from, to lifecycle.State) (lifecycle.Tender, error) {

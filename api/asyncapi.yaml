@@ -4753,6 +4753,10 @@ components:
           type: string
           pattern: ^-?[0-9]{1,16}(\.[0-9]{1,2})?$
           description: Cost of the bid. Set with its currency.
+        bid_cost_currency:
+          type: string
+          pattern: ^[A-Z]{3}$
+          description: ISO 4217 currency of `bid_cost_amount`.
         competitors:
           type: array
           maxItems: 50

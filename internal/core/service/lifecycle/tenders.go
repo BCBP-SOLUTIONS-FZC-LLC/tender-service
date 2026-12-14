@@ -27,6 +27,8 @@ var reportingFields = []string{"client_id", "sector", "region", "estimated_value
 type Detail struct {
 	lifecycle.Tender
 	LiveStages []lifecycle.LiveStage
+	// BidCostItems is set by the single-Tender reads and writes, not by the list.
+	BidCostItems []lifecycle.BidCostItem
 }
 
 func (d Detail) Headline() string { return lifecycle.Headline(d.State, d.LiveStages) }
@@ -329,6 +331,17 @@ func (s *Tenders) SetBidCost(ctx context.Context, id identity.Identity, tenderID
 		if cur.State.Closed() {
 			return idempotency.Result{}, errcode.New(errcode.TenderClosed, "")
 		}
+		if err := s.store.SetBidCostItems(ctx, id.TenantID, tenderID, b.Categories); err != nil {
+			return idempotency.Result{}, err
+		}
+		items, err := s.store.BidCostItems(ctx, id.TenantID, tenderID)
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		// A category the request leaves alone may still be set, so the currency is checked against the stored rows.
+		if len(items) > 0 && b.Currency == nil {
+			return idempotency.Result{}, errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "currency", Message: "is required while a category is set"})
+		}
 		t, err := s.store.UpdateBidCost(ctx, id.TenantID, tenderID, b)
 		if err != nil {
 			return idempotency.Result{}, versioned(err, cur.RecordVersion)
@@ -444,7 +457,14 @@ func (s *Tenders) detail(ctx context.Context, t lifecycle.Tender) (Detail, error
 	if err != nil {
 		return Detail{}, err
 	}
-	return Detail{Tender: t, LiveStages: live[t.ID]}, nil
+	items, err := s.store.BidCostItems(ctx, t.TenantID, t.ID)
+	if err != nil {
+		return Detail{}, err
+	}
+	if items == nil {
+		items = []lifecycle.BidCostItem{}
+	}
+	return Detail{Tender: t, LiveStages: live[t.ID], BidCostItems: items}, nil
 }
 
 func (s *Tenders) checkClient(ctx context.Context, tenantID uuid.UUID, clientID *uuid.UUID) error {

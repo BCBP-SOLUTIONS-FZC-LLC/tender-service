@@ -1407,19 +1407,46 @@ components:
           pattern: ^-?\d{1,7}(\.\d{1,2})?$
           nullable: true
           description: Hours spent on the bid. Null clears it.
-        amount:
-          type: string
-          pattern: ^-?\d{1,16}(\.\d{1,2})?$
-          nullable: true
-          description: Money spent on the bid, set together with `currency`. Null clears it.
         currency:
           type: string
           pattern: ^[A-Z]{3}$
           nullable: true
-          description: ISO 4217 currency code.
+          description: ISO 4217 currency code of the categories. It replaces the stored currency, so
+            null clears it. A request that leaves a category set while the currency is null answers
+            `400 VALIDATION_FAILED` naming `currency`.
+        categories:
+          $ref: '#/components/schemas/BidCostCategories'
       required:
       - record_version
-      description: Request body of `PUT /api/v1/tenders/{tender_id}/bid-cost`.
+      description: Request body of `PUT /api/v1/tenders/{tender_id}/bid-cost`. `hours` and `currency`
+        replace the stored values. A category named in `categories` is set or replaced by its amount
+        and cleared by null, and a category not named is left as it is.
+    BidCostCategories:
+      type: object
+      additionalProperties: false
+      properties:
+        staff_time:
+          type: string
+          pattern: ^\d{1,16}(\.\d{1,2})?$
+          nullable: true
+          description: Cost of staff time, an amount of zero or more in the bid cost currency.
+        consultants:
+          type: string
+          pattern: ^\d{1,16}(\.\d{1,2})?$
+          nullable: true
+          description: Cost of consultants, an amount of zero or more in the bid cost currency.
+        printing_courier:
+          type: string
+          pattern: ^\d{1,16}(\.\d{1,2})?$
+          nullable: true
+          description: Cost of printing and courier, an amount of zero or more in the bid cost currency.
+        bonds:
+          type: string
+          pattern: ^\d{1,16}(\.\d{1,2})?$
+          nullable: true
+          description: Cost of bonds, an amount of zero or more in the bid cost currency.
+      description: The bid cost by category. In a request each key is optional, a number sets or replaces
+        the category and null clears it. In a response only the categories that are set appear.
     ClarificationAcceptRequest:
       type: object
       required:
@@ -6888,6 +6915,10 @@ components:
           type: string
           nullable: true
           description: Cost of the bid. Set with its currency.
+        bid_cost_currency:
+          type: string
+          nullable: true
+          description: ISO 4217 currency of `bid_cost_amount`.
         competitors:
           type: array
           items:
@@ -9781,12 +9812,14 @@ components:
           type: string
           pattern: ^-?\d{1,16}(\.\d{1,2})?$
           nullable: true
-          description: Cost of the bid. Set with its currency.
+          description: Cost of the bid, the sum of `categories`. Null when no category is set.
         bid_cost_currency:
           type: string
           pattern: ^[A-Z]{3}$
           nullable: true
           description: ISO 4217.
+        categories:
+          $ref: '#/components/schemas/BidCostCategories'
         regime:
           type: string
           nullable: true
@@ -9915,6 +9948,10 @@ components:
           description: Effort spent on the bid, entered by Tender / Business Development.
         bid_cost_amount:
           $ref: '#/components/schemas/Money'
+        bid_cost_currency:
+          type: string
+          pattern: ^[A-Z]{3}$
+          description: ISO 4217 currency of `bid_cost_amount`. Present with it.
         competitors:
           type: array
           items:
@@ -10952,7 +10989,9 @@ paths:
       tags:
       - Tenders
       summary: Bid cost
-      description: Sets or clears the effort and cost spent on the bid.
+      description: Sets or clears the effort spent on the bid and the cost of the bid by category. The
+        Tender's `bid_cost_amount` is the sum of the categories and is null when none is set. The
+        response also returns `categories`.
       operationId: putBidCost
       x-error-codes:
         '400':
@@ -18373,6 +18412,7 @@ paths:
         '404':
         - TENDER_NOT_FOUND
         '409':
+        - BID_COST_REQUIRED
         - IDEMPOTENCY_KEY_IN_FLIGHT
         - RESPONSE_NOT_ALLOWED_IN_STATE
         - TENDER_CLOSED

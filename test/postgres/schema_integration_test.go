@@ -38,7 +38,7 @@ func TestMigrationsCreateTheVerifiedSchema(t *testing.T) {
 		WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND NOT c.relispartition
 		  AND c.relname NOT LIKE '%migrations' AND c.relname NOT LIKE 'outbox%'
 		  AND c.relname NOT LIKE 'inbox%' AND c.relname <> 'processed_events'`).Scan(&tables))
-	assert.Equal(t, 48, tables, "the 47 tables of LLD §1.3 and the two-person rule waiver table of §3.8")
+	assert.Equal(t, 49, tables, "the 47 tables of LLD §1.3, the two-person rule waiver table of §3.8 and the bid cost item table of migration 4")
 
 	version, dirty, err := postgres.SchemaVersion(ctx, suite.adminDSN, migrations.FS)
 	require.NoError(t, err)
@@ -79,7 +79,7 @@ func TestEveryTenantTableForcesRowLevelSecurity(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	sort.Strings(without)
-	assert.Equal(t, 45, scoped)
+	assert.Equal(t, 46, scoped)
 	assert.Subset(t, unscoped, without, "only the move and departure tables go without row-level security")
 }
 

@@ -41,6 +41,12 @@ func TestTenderLifeFromReceiptToWonThenPurgeAndRestore(t *testing.T) {
 	}).ok(t, http.StatusCreated).JSON(t)
 	assert.Len(t, submission["sealed_hash"], 64, "the Submission record is sealed")
 	assert.Equal(t, "submitted", tn.state(f.tender))
+	// The award moves the Tender to Won, which needs all four bid cost categories and the currency (LLD §7.6.12 rule 8).
+	detail := tn.call(tn.admin, http.MethodGet, "/api/v1/tenders/"+f.tender, nil).ok(t, http.StatusOK).JSON(t)
+	tn.call(tn.admin, http.MethodPut, "/api/v1/tenders/"+f.tender+"/bid-cost", map[string]any{
+		"record_version": detail["record_version"], "currency": "AED",
+		"categories": map[string]any{"staff_time": "1000.00", "consultants": "0", "printing_courier": "50.00", "bonds": "200.00"},
+	}).ok(t, http.StatusOK)
 	award := tn.keyed(tn.admin, http.MethodPost, f.path("counterparty-responses"), map[string]any{
 		"kind": "award", "received_at": e2eDBNow(t), "favourable": true, "award_kind": "letter_of_award", "awarded_on": "2026-12-03",
 		"contract_value": "48000000.00", "currency": "AED", "reason_category": "best_value",

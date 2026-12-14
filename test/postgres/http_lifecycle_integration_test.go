@@ -331,10 +331,12 @@ func TestTenderRoutesCreateReadEditAndList(t *testing.T) {
 
 	// The cost of the bid is a separate record that names the version too.
 	cost := e.api.do(e.admin, http.MethodPut, "/api/v1/tenders/"+id+"/bid-cost",
-		map[string]any{"record_version": edited["record_version"], "hours": "120.5", "amount": "9000.00", "currency": "AED"}).ok(t, http.StatusOK).JSON(t)
+		map[string]any{"record_version": edited["record_version"], "hours": "120.5", "currency": "AED",
+			"categories": map[string]any{"staff_time": "7000.00", "consultants": "2000.00"}}).ok(t, http.StatusOK).JSON(t)
 	assert.Equal(t, "120.50", cost["bid_cost_hours"])
-	assert.Equal(t, "9000.00", cost["bid_cost_amount"])
+	assert.Equal(t, "9000.00", cost["bid_cost_amount"], "the amount is the sum of the categories")
 	assert.Equal(t, "AED", cost["bid_cost_currency"])
+	assert.Equal(t, map[string]any{"staff_time": "7000.00", "consultants": "2000.00"}, cost["categories"])
 	e.api.do(e.admin, http.MethodPut, "/api/v1/tenders/"+id+"/bid-cost", map[string]any{"hours": "1"}).refused(t, http.StatusBadRequest, "VALIDATION_FAILED")
 
 	// The list is newest first and filters by state, client and title.

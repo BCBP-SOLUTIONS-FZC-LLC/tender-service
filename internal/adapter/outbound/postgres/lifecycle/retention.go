@@ -33,6 +33,9 @@ var purgeSteps = []purgeStep{
 	{"post_bid_item", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
 		return q.PurgePostBidItemRows(ctx, sqlcgen.PurgePostBidItemRowsParams{TenantID: tenant, TenderID: tender})
 	}},
+	{"bid_cost_item", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
+		return q.PurgeBidCostItemRows(ctx, sqlcgen.PurgeBidCostItemRowsParams{TenantID: tenant, TenderID: tender})
+	}},
 	{"pricing_handoff", func(ctx context.Context, q *sqlcgen.Queries, tenant, tender uuid.UUID) (int64, error) {
 		return q.PurgePricingHandoffRows(ctx, sqlcgen.PurgePricingHandoffRowsParams{TenantID: tenant, TenderID: tender})
 	}},
