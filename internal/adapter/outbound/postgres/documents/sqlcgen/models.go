@@ -1266,6 +1266,7 @@ const (
 	PostBidKindAnswer     PostBidKind = "answer"
 	PostBidKindMeeting    PostBidKind = "meeting"
 	PostBidKindConcession PostBidKind = "concession"
+	PostBidKindCondition  PostBidKind = "condition"
 )
 
 func (e *PostBidKind) Scan(src interface{}) error {

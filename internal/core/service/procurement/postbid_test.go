@@ -319,6 +319,15 @@ func TestPostBidCreateRefusals(t *testing.T) {
 			})
 		}
 	})
+	t.Run("a condition is recorded only by a conditional award", func(t *testing.T) {
+		r := newPbRig(t)
+		r.loads(lifecycle.StateSubmitted)
+		_, _, err := r.svc.Create(context.Background(), r.id, nil, r.tender,
+			procurement.NewPostBidItem{Kind: procurement.PostBidCondition, Text: "x"})
+		e := codeOf(t, err, errcode.ValidationFailed)
+		assert.Equal(t, "kind", e.Fields[0].Field)
+		assert.Zero(t, r.txRuns)
+	})
 	t.Run("a follow-up's parent is any item of the Tender", func(t *testing.T) {
 		parent := uuid.New()
 		r := newPbRig(t)

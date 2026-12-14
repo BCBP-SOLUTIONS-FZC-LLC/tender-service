@@ -19,8 +19,8 @@ func fieldsOf(i PostBidItem) []string {
 	return out
 }
 
-func TestPostBidKindsAreTheFive(t *testing.T) {
-	for _, k := range []PostBidKind{PostBidGrading, PostBidQuery, PostBidAnswer, PostBidMeeting, PostBidConcession} {
+func TestPostBidKindsAreTheSix(t *testing.T) {
+	for _, k := range []PostBidKind{PostBidGrading, PostBidQuery, PostBidAnswer, PostBidMeeting, PostBidConcession, PostBidKind("condition")} {
 		assert.True(t, k.Valid(), k)
 	}
 	assert.False(t, PostBidKind("note").Valid())

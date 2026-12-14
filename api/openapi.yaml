@@ -6019,7 +6019,9 @@ components:
           - answer
           - meeting
           - concession
-          description: The kind of record.
+          - condition
+          description: The kind of record. A `condition` item records the condition a favourable conditional
+            award leaves open and is written only by the award response.
         parent_item_id:
           type: string
           format: uuid

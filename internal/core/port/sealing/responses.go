@@ -5,6 +5,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 )
 
@@ -18,6 +19,17 @@ type ResponseStore interface {
 	Responses(ctx context.Context, tenantID, tenderID uuid.UUID, f sealing.ResponseFilter) ([]sealing.Response, error)
 	// SetWorkflowCompletion records the outside answer once, and reports false when it was already recorded.
 	SetWorkflowCompletion(ctx context.Context, tenantID, id uuid.UUID, completion string) (bool, error)
+}
+
+// ConditionRecorder is the post-bid register's side of a favourable conditional award, which opens a post-bid item
+// recording the condition (§2.13.6 item 10).
+type ConditionRecorder interface {
+	// Seal encrypts the item's text before the recording transaction and answers the new item's id, its ciphertext
+	// and the text's hash.
+	Seal(ctx context.Context, tenantID uuid.UUID, text string) (itemID uuid.UUID, protected, hash string, err error)
+	// RecordInTx inserts the item and appends its evidence entry in the recording transaction, after the Tender lock.
+	RecordInTx(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID, itemID uuid.UUID, kind string,
+		parentItemID, submissionID *uuid.UUID, occurredOn *string, protected, hash string) error
 }
 
 // References checks the records a response or a Submission record names.

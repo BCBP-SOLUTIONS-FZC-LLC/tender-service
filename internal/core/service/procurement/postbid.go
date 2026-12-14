@@ -86,8 +86,9 @@ func (s *PostBids) Create(ctx context.Context, id identity.Identity, key *write.
 	if err := s.allowed(ctx, id.TenantID, t); err != nil {
 		return procurement.PostBidItem{}, false, err
 	}
-	if !in.Kind.Valid() {
-		return procurement.PostBidItem{}, false, errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "kind", Message: "is not a post-bid kind"})
+	if !in.Kind.Valid() || in.Kind == procurement.PostBidCondition {
+		// A condition item is opened by a favourable conditional award only (LLD §2.13.6 item 10).
+		return procurement.PostBidItem{}, false, errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "kind", Message: "is not a post-bid kind a person records"})
 	}
 	it := procurement.PostBidItem{
 		TenantID: id.TenantID, TenderID: tenderID, Kind: in.Kind, ParentItemID: in.ParentItemID, SubmissionID: in.SubmissionID,

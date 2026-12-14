@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -47,6 +48,8 @@ type ResponseDeps struct {
 	Log      port.Logger
 	// Metrics counts the outside answer results that are not stored; nil counts nothing.
 	Metrics port.Metrics
+	// Conditions opens the post-bid item of a favourable conditional award; nil refuses such an award.
+	Conditions portseal.ConditionRecorder
 }
 
 // Responses records, corrects and reads the counterparty responses of a Tender (§7.4.18, §7.4.19, §7.4.23).
@@ -61,6 +64,13 @@ func NewResponses(d ResponseDeps) *Responses {
 		d.Metrics = port.NopMetrics{}
 	}
 	return &Responses{d: d, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
+}
+
+// WithConditions sets the post-bid register that records a conditional award's condition. It is set after
+// construction because the register is built after the responses.
+func (s *Responses) WithConditions(c portseal.ConditionRecorder) *Responses {
+	s.d.Conditions = c
+	return s
 }
 
 // ResponseInput is a recording request (§5.2.4.4.2).
@@ -115,6 +125,10 @@ func (s *Responses) Record(ctx context.Context, id identity.Identity, key *write
 	if err := s.encryptText(ctx, id.TenantID, &rec, in.Text); err != nil {
 		return Response{}, false, err
 	}
+	cond, err := s.sealCondition(ctx, id.TenantID, rec, in.Text)
+	if err != nil {
+		return Response{}, false, err
+	}
 	res, replayed, err := s.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		cur, err := s.d.Tenders.Lock(ctx, id.TenantID, tenderID)
 		if err != nil {
@@ -127,6 +141,9 @@ func (s *Responses) Record(ctx context.Context, id identity.Identity, key *write
 			return idempotency.Result{}, err
 		}
 		if err := s.d.Moves.ApplyResponse(ctx, id, cur, portlc.ResponseMove{ResponseID: rec.ID, Kind: string(rec.Kind), Favourable: rec.Favourable, AwardKind: rec.AwardKind, Holders: holders}); err != nil {
+			return idempotency.Result{}, err
+		}
+		if err := s.recordCondition(ctx, id, rec, cond); err != nil {
 			return idempotency.Result{}, err
 		}
 		return s.commit(ctx, id, cur, rec, in.Text)
@@ -170,6 +187,10 @@ func (s *Responses) checkRecording(ctx context.Context, t lifecycle.Tender, rec 
 	if err := sealing.CheckResponseText(in.Text); err != nil {
 		return err
 	}
+	if conditionalAward(rec) && (in.Text.Notes == nil || strings.TrimSpace(*in.Text.Notes) == "") {
+		return errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "notes",
+			Message: "is required for a favourable conditional award: it is the condition"})
+	}
 	return s.checkReferences(ctx, rec)
 }
 
@@ -212,6 +233,41 @@ func (s *Responses) checkReferences(ctx context.Context, r sealing.Response) err
 }
 
 // encryptText encrypts the stated reason and the notes under the tenant's key before the transaction (§7.4.18).
+// conditionalAward reports whether the response is a favourable conditional award, which opens a post-bid item that
+// records the condition (§2.13.6 item 10).
+func conditionalAward(r sealing.Response) bool {
+	return r.Kind == sealing.ResponseAward && r.Favourable != nil && *r.Favourable &&
+		r.AwardKind != nil && *r.AwardKind == sealing.AwardConditional
+}
+
+// postBidCondition is the post-bid kind of a condition item, named here because modules meet only through ports.
+const postBidCondition = "condition"
+
+// sealedCondition is the condition item sealed before the recording transaction; a zero value records none.
+type sealedCondition struct {
+	itemID          uuid.UUID
+	protected, hash string
+}
+
+func (s *Responses) sealCondition(ctx context.Context, tenantID uuid.UUID, rec sealing.Response, text sealing.ResponseText) (sealedCondition, error) {
+	if !conditionalAward(rec) {
+		return sealedCondition{}, nil
+	}
+	if s.d.Conditions == nil {
+		return sealedCondition{}, errors.New("no post-bid register records the condition of a conditional award")
+	}
+	id, protected, hash, err := s.d.Conditions.Seal(ctx, tenantID, *text.Notes)
+	return sealedCondition{itemID: id, protected: protected, hash: hash}, err
+}
+
+func (s *Responses) recordCondition(ctx context.Context, id identity.Identity, rec sealing.Response, c sealedCondition) error {
+	if c.itemID == uuid.Nil {
+		return nil
+	}
+	return s.d.Conditions.RecordInTx(ctx, evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, id.RequestID,
+		id.TenantID, rec.TenderID, c.itemID, postBidCondition, nil, rec.SubmissionID, nil, c.protected, c.hash)
+}
+
 func (s *Responses) encryptText(ctx context.Context, tenantID uuid.UUID, rec *sealing.Response, text sealing.ResponseText) error {
 	if text.Empty() {
 		return nil

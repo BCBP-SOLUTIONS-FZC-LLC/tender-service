@@ -17,6 +17,8 @@ const (
 	PostBidAnswer     PostBidKind = "answer"
 	PostBidMeeting    PostBidKind = "meeting"
 	PostBidConcession PostBidKind = "concession"
+	// PostBidCondition records the condition a favourable conditional award leaves open (LLD §2.13.6 item 10).
+	PostBidCondition PostBidKind = "condition"
 )
 
 const (
@@ -30,7 +32,7 @@ const (
 
 func (k PostBidKind) Valid() bool {
 	switch k {
-	case PostBidGrading, PostBidQuery, PostBidAnswer, PostBidMeeting, PostBidConcession:
+	case PostBidGrading, PostBidQuery, PostBidAnswer, PostBidMeeting, PostBidConcession, PostBidCondition:
 		return true
 	}
 	return false
