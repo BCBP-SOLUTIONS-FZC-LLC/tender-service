@@ -533,7 +533,7 @@ func TestSetBidCost(t *testing.T) {
 	f := newFixture(t)
 	id := admin()
 	tid := uuid.New()
-	tender := lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateActive}
+	tender := lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateActive, RecordVersion: 1}
 	f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(tender, nil)
 	f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(tender, nil)
 	f.store.EXPECT().SetBidCostItems(gomock.Any(), id.TenantID, tid, gomock.Any()).Return(nil)
@@ -555,8 +555,21 @@ func TestSetBidCost(t *testing.T) {
 func TestSetBidCost_Categories(t *testing.T) {
 	id := admin()
 	tid := uuid.New()
-	tender := lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateActive}
+	tender := lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateActive, RecordVersion: 1}
 	staff := []lifecycle.BidCostItem{{Category: lifecycle.BidCostStaffTime, Amount: "100.00"}}
+
+	t.Run("a stale version is refused before the categories are written or checked", func(t *testing.T) {
+		f := newFixture(t)
+		f.bidCost = staff
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(tender, nil)
+		f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateActive, RecordVersion: 2}, nil)
+
+		_, err := f.svc.SetBidCost(context.Background(), id, tid, lifecycle.BidCost{RecordVersion: 1})
+
+		require.Equal(t, errcode.OptimisticLockConflict, codeOf(t, err))
+		e, _ := errcode.As(err)
+		assert.EqualValues(t, 2, e.Extensions["current_record_version"])
+	})
 
 	t.Run("the categories reach the store and come back in the answer", func(t *testing.T) {
 		f := newFixture(t)

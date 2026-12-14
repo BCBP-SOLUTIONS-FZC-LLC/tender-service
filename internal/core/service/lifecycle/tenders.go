@@ -331,6 +331,10 @@ func (s *Tenders) SetBidCost(ctx context.Context, id identity.Identity, tenderID
 		if cur.State.Closed() {
 			return idempotency.Result{}, errcode.New(errcode.TenderClosed, "")
 		}
+		// The currency rule reads the stored categories, so a stale caller is refused before it is judged on them.
+		if cur.RecordVersion != b.RecordVersion {
+			return idempotency.Result{}, versioned(lifecycle.ErrVersionConflict, cur.RecordVersion)
+		}
 		if err := s.store.SetBidCostItems(ctx, id.TenantID, tenderID, b.Categories); err != nil {
 			return idempotency.Result{}, err
 		}
