@@ -508,6 +508,7 @@ SELECT i.id, i.package_id, i.vendor_id, i.round, i.status, i.withdrawn_reason, i
 FROM invitation i
 JOIN vendor_copy v ON v.tenant_id = i.tenant_id AND v.id = i.vendor_id
 WHERE i.tenant_id = $2 AND i.package_id = $3 AND i.id = $4
+  AND EXISTS (SELECT 1 FROM package p WHERE p.tenant_id = i.tenant_id AND p.id = i.package_id AND p.tender_id = $1)
 `
 
 type GetInvitationViewParams struct {

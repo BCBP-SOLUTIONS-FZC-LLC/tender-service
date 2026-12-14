@@ -1,7 +1,14 @@
 -- 000002_post_bid_condition: reverses the up migration. PostgreSQL drops no enum value, so the type is rebuilt
 -- without it; the table's kind checks are dropped and added back around the swap. A condition item left in the
--- register fails the cast and stops the rollback.
+-- register stops the rollback before any change.
 SET lock_timeout = '5s';
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM post_bid_item WHERE kind = 'condition') THEN
+    RAISE EXCEPTION 'post_bid_item holds condition items; the rollback would lose them';
+  END IF;
+END $$;
 
 ALTER TABLE post_bid_item
   DROP CONSTRAINT post_bid_item_check,

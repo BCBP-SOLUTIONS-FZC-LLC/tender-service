@@ -71,6 +71,10 @@ func (s *Packages) ApplyIssue(ctx context.Context, id identity.Identity, tenderI
 	if err := issuable(row, about); err != nil {
 		return err
 	}
+	// Removal and status moves lock this Package row too, so the check before the seal is repeated here (§7.4.15 step 10).
+	if _, err := s.d.Invitations.IssueVendors(ctx, id.TenantID, tenderID, packageID, row.Round, invitationIDs); err != nil {
+		return err
+	}
 	if err := s.d.Invitations.MarkIssued(ctx, id.TenantID, packageID, row.Round, invitationIDs, submissionID); err != nil {
 		return err
 	}

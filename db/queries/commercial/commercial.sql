@@ -40,7 +40,8 @@ SELECT i.id, i.package_id, i.vendor_id, i.round, i.status, i.withdrawn_reason, i
        v.client_approvals ->> (SELECT t.client_id::text FROM tender t WHERE t.tenant_id = i.tenant_id AND t.id = sqlc.arg(tender_id)) AS client_approval
 FROM invitation i
 JOIN vendor_copy v ON v.tenant_id = i.tenant_id AND v.id = i.vendor_id
-WHERE i.tenant_id = sqlc.arg(tenant_id) AND i.package_id = sqlc.arg(package_id) AND i.id = sqlc.arg(id);
+WHERE i.tenant_id = sqlc.arg(tenant_id) AND i.package_id = sqlc.arg(package_id) AND i.id = sqlc.arg(id)
+  AND EXISTS (SELECT 1 FROM package p WHERE p.tenant_id = i.tenant_id AND p.id = i.package_id AND p.tender_id = sqlc.arg(tender_id));
 
 -- name: GetVendorCopy :one
 SELECT id, name, archived_at FROM vendor_copy WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);

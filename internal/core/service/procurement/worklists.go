@@ -38,6 +38,9 @@ func NewWorkLists(d WorkListDeps) *WorkLists { return &WorkLists{d: d, now: time
 // grantBatch is the most pairs one batch grant check of the Tender ACL Service takes (§16.3).
 const grantBatch = 50
 
+// maxScan bounds one read of the work list's restricted-row scan.
+const maxScan = 400
+
 // ProposedIssues lists the proposed vendor issues of one Tender (§7.5.6 steps 1 to 4 and 7).
 func (s *WorkLists) ProposedIssues(ctx context.Context, id identity.Identity, tenderID uuid.UUID, after *procurement.Cursor, limit int) (
 	[]procurement.WorkItem, *procurement.Cursor, error,
@@ -134,8 +137,9 @@ func (s *WorkLists) read(ctx context.Context, id identity.Identity, limit int, a
 	fetch func(n int, after *procurement.Cursor) ([]procurement.WorkItem, error),
 ) ([]procurement.WorkItem, bool, error) {
 	var shown []procurement.WorkItem
-	for {
-		rows, err := fetch(limit+1, after)
+	// A pass that reads to its end doubles the next read, so a run of hidden rows costs few reads and grant checks.
+	for n := limit + 1; ; n = min(2*n, maxScan) {
+		rows, err := fetch(n, after)
 		if err != nil {
 			return nil, false, err
 		}
@@ -154,7 +158,7 @@ func (s *WorkLists) read(ctx context.Context, id identity.Identity, limit int, a
 			}
 			shown = append(shown, r)
 		}
-		if len(rows) < limit+1 {
+		if len(rows) < n {
 			return shown, false, nil
 		}
 		last := rows[len(rows)-1].CursorOf()

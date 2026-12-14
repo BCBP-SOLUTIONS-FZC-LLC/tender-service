@@ -79,6 +79,12 @@ func TestPackageIssueRefusals(t *testing.T) {
 	pkg := gin.Param{Key: "package_id", Value: uuid.NewString()}
 	valid := `"channel":"email","sent_at":"2026-12-01T09:30:00Z","record_version":1`
 	inv := `,"invitation_ids":["` + uuid.NewString() + `"]`
+	dup := uuid.NewString()
+	ids := make([]string, 51)
+	for i := range ids {
+		ids[i] = `"` + uuid.NewString() + `"`
+	}
+	many := "[" + strings.Join(ids, ",") + "]"
 	tests := []struct {
 		name string
 		w    *httptest.ResponseRecorder
@@ -89,6 +95,8 @@ func TestPackageIssueRefusals(t *testing.T) {
 		{"an issue without a time", call(h.issue, http.MethodPost, "", `{"channel":"email","record_version":1`+inv+`}`, true, tender, pkg), "VALIDATION_FAILED"},
 		{"an issue without a version", call(h.issue, http.MethodPost, "", `{"channel":"email","sent_at":"2026-12-01T09:30:00Z"`+inv+`}`, true, tender, pkg), "VALIDATION_FAILED"},
 		{"an issue without invitations", call(h.issue, http.MethodPost, "", `{`+valid+`}`, true, tender, pkg), "VALIDATION_FAILED"},
+		{"an issue naming an invitation twice", call(h.issue, http.MethodPost, "", `{`+valid+`,"invitation_ids":["`+dup+`","`+dup+`"]}`, true, tender, pkg), "VALIDATION_FAILED"},
+		{"an issue naming more than 50 invitations", call(h.issue, http.MethodPost, "", `{`+valid+`,"invitation_ids":`+many+`}`, true, tender, pkg), "VALIDATION_FAILED"},
 		{"an issue with an unknown field", call(h.issue, http.MethodPost, "", `{`+valid+inv+`,"kind":"vendor_package"}`, true, tender, pkg), "VALIDATION_FAILED"},
 		{"an issue with a bad input hash", call(h.issue, http.MethodPost, "", `{`+valid+inv+`,"external_inputs":[{"name":"a","hash":"abc"}]}`, true, tender, pkg), "VALIDATION_FAILED"},
 		{"an issue on a malformed Tender", call(h.issue, http.MethodPost, "", `{}`, true, gin.Param{Key: "tender_id", Value: "x"}, pkg), "TENDER_NOT_FOUND"},

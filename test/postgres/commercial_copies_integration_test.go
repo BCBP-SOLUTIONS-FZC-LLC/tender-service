@@ -241,6 +241,20 @@ func TestCopiesResyncReplacesTheCopyFromTheRecordsRead(t *testing.T) {
 	assert.Equal(t, copiesStateRow{Restore: 2, Wanted: 2}, copiesStateOf(t, e.tenant), "the copy is complete for the epoch and no longer due")
 }
 
+func TestCopiesResyncLeaseExtendsUnderTheLoopRole(t *testing.T) {
+	e := newCopiesEnv(t)
+	e.apply(t, 1, copiesClient(uuid.New(), 1, "Port Authority"))
+	_, err := admin(t).Exec(context.Background(), `UPDATE company_copy_state SET job_lease_until = clock_timestamp() WHERE tenant_id = $1`, e.tenant)
+	require.NoError(t, err)
+
+	require.NoError(t, e.store.ExtendResyncLease(context.Background(), e.tenant, time.Hour))
+
+	var extended bool
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT job_lease_until > clock_timestamp() + interval '30 minutes' FROM company_copy_state WHERE tenant_id = $1`, e.tenant).Scan(&extended))
+	assert.True(t, extended, "the lease of a claimed tenant is extended after each page of the records read (LLD §6.3.3)")
+}
+
 func TestCopiesResyncFailureDefersWithBackoff(t *testing.T) {
 	e := newCopiesEnv(t)
 	e.apply(t, 1, copiesClient(uuid.New(), 1, "A"))

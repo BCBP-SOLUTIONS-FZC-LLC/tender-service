@@ -503,3 +503,15 @@ func TestInvitationsHistoryRefusals(t *testing.T) {
 	_, _, err = e.svc.History(e.ctx, e.proc, uuid.New(), nil, 50)
 	assert.Equal(t, "VENDOR_NOT_FOUND", codeName(t, err))
 }
+
+func TestInvitationsReadOfAnotherTendersPackageFindsNothing(t *testing.T) {
+	e := newInvsEnv(t)
+	inv := e.invite(t, e.vendor(t, "A", false))
+	other := uuid.New()
+	pool := tenantPool(t, postgres.RoleApp)
+	require.NoError(t, insertTender(e.ctx, pool, other, e.tenant))
+
+	_, err := pgcomm.NewStore(pool).GetInvitation(e.ctx, e.tenant, other, e.pkg, inv.ID)
+
+	assert.ErrorIs(t, err, commercial.ErrNotFound, "an invitation is read only through its own Tender, so another Tender's id tells nothing")
+}

@@ -51,6 +51,23 @@ type packageIssueBody struct {
 	RecordVersion   *int64                  `json:"record_version"`
 }
 
+// maxIssueInvitations bounds one issue's invitation list; a Package round holds a handful of invitations (LLD §4.6).
+const maxIssueInvitations = 50
+
+func issueIDsField(ids []uuid.UUID) *errcode.FieldError {
+	if len(ids) > maxIssueInvitations {
+		return &errcode.FieldError{Field: "invitation_ids", Message: "names more than 50 invitations"}
+	}
+	seen := make(map[uuid.UUID]bool, len(ids))
+	for _, id := range ids {
+		if seen[id] {
+			return &errcode.FieldError{Field: "invitation_ids", Message: "names an invitation twice"}
+		}
+		seen[id] = true
+	}
+	return nil
+}
+
 func (b packageIssueBody) validate() error {
 	bad := []*errcode.FieldError{web.Required("channel", b.Channel, 32)}
 	if b.SentAt == nil {
@@ -61,6 +78,9 @@ func (b packageIssueBody) validate() error {
 	}
 	if b.InvitationIDs == nil {
 		bad = append(bad, &errcode.FieldError{Field: "invitation_ids", Message: "is required"})
+	}
+	if f := issueIDsField(b.InvitationIDs); f != nil {
+		bad = append(bad, f)
 	}
 	for _, in := range b.ExternalInputs {
 		if !hexHash.MatchString(in.Hash) {

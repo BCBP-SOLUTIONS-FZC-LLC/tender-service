@@ -167,3 +167,28 @@ func TestPackagesApplyIssueRefusesAPackageThatMovedSinceTheCheck(t *testing.T) {
 
 	assert.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err))
 }
+
+func TestPackagesApplyIssueRefusesAnInvitationThatChangedSinceTheCheck(t *testing.T) {
+	for name, change := range map[string]string{
+		"withdrawn": `UPDATE invitation SET status = 'withdrawn', withdrawn_reason = 'vendor_withdrew' WHERE id = $1`,
+		"removed":   `DELETE FROM invitation WHERE id = $1`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newMvsEnv(t)
+			pkg := e.pkg(t, e.tender, "drafting", mvsDue)
+			kept, changed := e.invitation(t, pkg, "invited"), e.invitation(t, pkg, "invited")
+			version := e.version(t, pkg)
+			_, err := admin(t).Exec(context.Background(), change, changed)
+			require.NoError(t, err)
+			record := issRecord(t, e, pkg, nil)
+
+			err = e.tx.RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
+				return e.svc.ApplyIssue(ctx, e.proc, e.tender, pkg, version, []uuid.UUID{kept, changed}, nil, record)
+			})
+
+			assert.Equal(t, "SUBMISSION_REFERENCE_INVALID", codeName(t, err),
+				"the invitations are checked again under the Package lock, so the sealed record names only open invitations (§7.4.15 step 10)")
+			assert.Equal(t, "drafting", mvsText(t, `SELECT state::text FROM package WHERE id = $1`, pkg))
+		})
+	}
+}

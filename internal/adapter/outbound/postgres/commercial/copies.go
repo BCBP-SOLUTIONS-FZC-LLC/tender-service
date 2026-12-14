@@ -97,8 +97,9 @@ func (s *Store) ClaimResyncs(ctx context.Context, batch int, lease time.Duration
 	return out, err
 }
 
+// ExtendResyncLease runs outside a transaction, so it sets the tenant for row-level security itself.
 func (s *Store) ExtendResyncLease(ctx context.Context, tenantID uuid.UUID, lease time.Duration) error {
-	return s.q(ctx, func(q *sqlcgen.Queries) error {
+	return s.q(pg.WithTenant(ctx, tenantID), func(q *sqlcgen.Queries) error {
 		return q.ExtendCompanyCopyResyncLease(ctx, sqlcgen.ExtendCompanyCopyResyncLeaseParams{LeaseSeconds: seconds(lease), TenantID: tenantID})
 	})
 }

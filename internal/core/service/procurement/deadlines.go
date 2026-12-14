@@ -88,7 +88,20 @@ func jobIdentity(tenantID uuid.UUID) identity.Identity {
 	return identity.Identity{TenantID: tenantID, System: true, RequestID: deadlineJob}
 }
 
+// errOffersArrived is an offer counted under the Package lock that the plan made before the lock did not see.
+var errOffersArrived = errors.New("an offer arrived after the evaluation plan")
+
+// close runs the close once more when an offer arrived between its two transactions, so the second pass plans the
+// evaluation Stage; a Package whose offers keep arriving is left for the next run.
 func (d *Deadlines) close(ctx context.Context, ref portproc.PackageRef) (bool, error) {
+	closed, err := d.closeOnce(ctx, ref)
+	if errors.Is(err, errOffersArrived) {
+		return d.closeOnce(ctx, ref)
+	}
+	return closed, err
+}
+
+func (d *Deadlines) closeOnce(ctx context.Context, ref portproc.PackageRef) (bool, error) {
 	sys := jobIdentity(ref.TenantID)
 	var (
 		cur    procurement.Package
@@ -137,6 +150,15 @@ func (d *Deadlines) close(ctx context.Context, ref portproc.PackageRef) (bool, e
 		}
 		if row.State != procurement.PackageIssued {
 			return nil
+		}
+		if plan == nil {
+			n, err := d.p.d.Invitations.RoundOffers(ctx, ref.TenantID, ref.PackageID, row.Round)
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				return errOffersArrived
+			}
 		}
 		if err := d.p.d.Store.Close(ctx, ref.TenantID, ref.PackageID); errors.Is(err, procurement.ErrNotFound) {
 			return nil

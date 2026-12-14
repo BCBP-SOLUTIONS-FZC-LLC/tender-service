@@ -185,3 +185,44 @@ func TestDeadlinesSkipAPackageThatWentMissing(t *testing.T) {
 		assert.Zero(t, once.sent, "§7.5.9 a Package that no longer exists gets no reminder")
 	})
 }
+
+// pkOffersSeq answers RoundOffers from seq in order, to drive an offer that arrives between the close's two transactions.
+type pkOffersSeq struct {
+	*pkInv
+	seq []int
+}
+
+func (i *pkOffersSeq) RoundOffers(context.Context, uuid.UUID, uuid.UUID, int) (int, error) {
+	n := i.seq[0]
+	i.seq = i.seq[1:]
+	return n, nil
+}
+
+func TestDeadlinesCloseStartsTheEvaluationOfAnOfferThatArrivedAfterThePlan(t *testing.T) {
+	r := newPkRig(t)
+	r.pkg.State = procurement.PackageIssued
+	offers := &pkOffersSeq{pkInv: r.svc.d.Invitations.(*pkInv), seq: []int{0, 1, 1}}
+	r.svc.d.Invitations = offers
+	d, _, _ := pkDeadlines(r, 10)
+
+	closed, err := d.close(context.Background(), portproc.PackageRef{TenantID: r.tenant, PackageID: r.pkg.ID})
+
+	require.NoError(t, err)
+	assert.True(t, closed)
+	assert.Equal(t, 1, r.stageStarts, "the close plans again and starts the evaluation Stage of the offer it now counts (§7.5.8)")
+	assert.Empty(t, offers.seq, "the close counts the offers again under the Package lock")
+}
+
+func TestDeadlinesCloseLeavesThePackageForTheNextRunWhenOffersKeepArriving(t *testing.T) {
+	r := newPkRig(t)
+	r.pkg.State = procurement.PackageIssued
+	r.svc.d.Invitations = &pkOffersSeq{pkInv: r.svc.d.Invitations.(*pkInv), seq: []int{0, 1, 0, 1}}
+	d, _, _ := pkDeadlines(r, 10)
+
+	closed, err := d.close(context.Background(), portproc.PackageRef{TenantID: r.tenant, PackageID: r.pkg.ID})
+
+	require.Error(t, err)
+	assert.False(t, closed)
+	assert.Zero(t, r.stageStarts)
+	assert.Empty(t, r.appended, "nothing is closed without the evaluation Stage its offers need")
+}

@@ -282,7 +282,7 @@ func TestWorkListReadsOnWhenAWholeBatchIsHiddenRestricted(t *testing.T) {
 	f.store.EXPECT().ClosingPackages(gomock.Any(), f.tenant, gomock.Any(), nil, 2).Return(first, nil)
 	f.grants.EXPECT().BatchCheck(gomock.Any(), f.tenant, gomock.Len(1)).Return([]access.Grant{{}}, nil)
 	after := first[1].CursorOf()
-	f.store.EXPECT().ClosingPackages(gomock.Any(), f.tenant, gomock.Any(), &after, 2).Return(second, nil)
+	f.store.EXPECT().ClosingPackages(gomock.Any(), f.tenant, gomock.Any(), &after, 4).Return(second, nil)
 
 	items, next, err := f.svc.WorkList(context.Background(), f.proc, procurement.WorkQuery{Closing: true, Limit: 1})
 
@@ -396,4 +396,36 @@ func TestWorkListsPageThroughRowsTheCallerCannotView(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, items, "§7.5.6 step 6 a restricted Tender without a view grant is left out")
 	assert.Nil(t, next)
+}
+
+func TestWorkListDoublesTheReadAfterAPassOfHiddenRows(t *testing.T) {
+	f := newWlFixture(t)
+	hidden := func(n int) []procurement.WorkItem {
+		rows := make([]procurement.WorkItem, n)
+		for i := range rows {
+			rows[i] = wlClosing(uuid.New(), time.Hour)
+			rows[i].Restricted = true
+		}
+		return rows
+	}
+	var sizes []int
+	f.store.EXPECT().ClosingPackages(gomock.Any(), f.tenant, gomock.Any(), gomock.Any(), gomock.Any()).Times(4).
+		DoAndReturn(func(_ context.Context, _ uuid.UUID, _ time.Time, _ *procurement.Cursor, n int) ([]procurement.WorkItem, error) {
+			sizes = append(sizes, n)
+			if n < 16 {
+				return hidden(n), nil
+			}
+			return hidden(3), nil
+		})
+	f.grants.EXPECT().BatchCheck(gomock.Any(), f.tenant, gomock.Any()).AnyTimes().
+		DoAndReturn(func(_ context.Context, _ uuid.UUID, pairs []port.GrantPair) ([]access.Grant, error) {
+			return make([]access.Grant, len(pairs)), nil
+		})
+
+	items, next, err := f.svc.WorkList(context.Background(), f.proc, procurement.WorkQuery{Closing: true, Limit: 1})
+
+	require.NoError(t, err)
+	assert.Empty(t, items)
+	assert.Nil(t, next)
+	assert.Equal(t, []int{2, 4, 8, 16}, sizes, "a pass whose rows are all hidden doubles the next read, so hidden rows cost few reads")
 }
