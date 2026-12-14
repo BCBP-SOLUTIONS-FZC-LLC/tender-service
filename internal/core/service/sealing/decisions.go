@@ -685,6 +685,14 @@ func positive(amount string) bool {
 	return ok && v.Sign() > 0
 }
 
+// inputReason is the reason category a decision's inputs hold (§7.4.2 step 15), which the outcome record keeps.
+func inputReason(inputs map[string]any) *string {
+	if v, ok := inputs["reason_category"].(string); ok {
+		return &v
+	}
+	return nil
+}
+
 // fillInputs records what the decision rested on (§7.4.2 step 15).
 func (s *Decisions) fillInputs(inputs map[string]any, t lifecycle.Tender, dr draft, in TakeInput, provenance []map[string]any) {
 	if t.EstimatedValue != nil {
@@ -791,7 +799,8 @@ func (s *Decisions) commit(ctx context.Context, id identity.Identity, rec sealin
 			return idempotency.Result{}, err
 		}
 		if err := s.d.Moves.ApplyDecision(ctx, id, cur, portlc.DecisionMove{DecisionID: rec.ID, Kind: string(rec.Kind), Outcome: rec.Outcome,
-			OfferValidUntil: dr.validUntil, PackageID: rec.PackageID, SubmissionDeadline: dr.deadline, Holders: dr.holders}); err != nil {
+			OfferValidUntil: dr.validUntil, PackageID: rec.PackageID, SubmissionDeadline: dr.deadline, ReasonCategory: inputReason(rec.Inputs),
+			Holders: dr.holders}); err != nil {
 			return idempotency.Result{}, err
 		}
 		if err := s.requestBondExtensions(ctx, id, rec, dr.validUntil); err != nil {

@@ -21,6 +21,8 @@ type DecisionMove struct {
 	PackageID *uuid.UUID
 	// SubmissionDeadline is the new submission deadline of a revised offer the company makes.
 	SubmissionDeadline *time.Time
+	// ReasonCategory is the decision's reason category, which the outcome record of a closing decision keeps (§7.6.12 rule 5).
+	ReasonCategory *string
 	// Holders are the users TenderDeadlineMoved names on a restricted Tender, read before the transaction (§6.2.3.1).
 	Holders []uuid.UUID
 }

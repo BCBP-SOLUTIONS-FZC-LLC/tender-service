@@ -41,7 +41,7 @@ func (s *Tenders) ApplyResponse(ctx context.Context, id identity.Identity, cur l
 		if err := s.tell(ctx, cur, m.Holders, extra); err != nil {
 			return err
 		}
-		return s.responseLost(ctx, id, cur, "prequalification", []string{"in_progress", "submitted"}, "not_qualified", facts, extra)
+		return s.responseLost(ctx, id, cur, "prequalification", []string{"in_progress", "submitted"}, "not_qualified", facts, extra, m)
 	case m.Kind == responseAward && favourable && m.AwardKind != nil && *m.AwardKind == awardConditional:
 		return nil
 	case m.Kind == responseAward && favourable && cur.State == lifecycle.StateSubmitted:
@@ -55,15 +55,26 @@ func (s *Tenders) ApplyResponse(ctx context.Context, id identity.Identity, cur l
 		if err := s.decisionMoved(ctx, id, cur, after, causeResponse, facts, eventWon, extra); err != nil {
 			return err
 		}
-		return s.moveStageWithCause(ctx, id, cur, "post_bid_award", []string{"in_progress"}, "awarded", causeResponse, facts)
+		if err := s.moveStageWithCause(ctx, id, cur, "post_bid_award", []string{"in_progress"}, "awarded", causeResponse, facts); err != nil {
+			return err
+		}
+		return s.recordOutcome(ctx, id, after, cur.State, m)
 	case m.Kind == responseAward && !favourable:
 		extra["response_kind"] = m.Kind
 		if err := s.tell(ctx, cur, m.Holders, extra); err != nil {
 			return err
 		}
-		return s.responseLost(ctx, id, cur, "post_bid_award", []string{"in_progress"}, "not_awarded", facts, extra)
+		return s.responseLost(ctx, id, cur, "post_bid_award", []string{"in_progress"}, "not_awarded", facts, extra, m)
 	}
 	return nil
+}
+
+// recordOutcome calls the outcome hook for the move to Won, which the closed-state path does not cover (§7.6.12).
+func (s *Tenders) recordOutcome(ctx context.Context, id identity.Identity, after lifecycle.Tender, from lifecycle.State, m portlc.ResponseMove) error {
+	if s.outcome == nil {
+		return nil
+	}
+	return s.outcome.OnTenderOutcome(ctx, id, after, from, lifecycle.OutcomeFacts{ReasonCategory: m.ReasonCategory, Award: m.Award})
 }
 
 // tell puts the recipients of TenderWon or TenderLost into the event's extra fields. The working departments are read
@@ -77,9 +88,9 @@ func (s *Tenders) tell(ctx context.Context, cur lifecycle.Tender, holders []uuid
 // responseLost moves the Tender to Lost with the closed-state effects of §7.1.13, moving the response's own Stage as
 // stageType and to say before the others are cancelled.
 func (s *Tenders) responseLost(ctx context.Context, id identity.Identity, cur lifecycle.Tender, stageType string, from []string, to string,
-	facts, extra map[string]any,
+	facts, extra map[string]any, m portlc.ResponseMove,
 ) error {
-	after, _, err := s.close(ctx, id, cur, lifecycle.StateLost, nil, func(st lifecycle.LiveStage) (string, string, bool) {
+	after, _, err := s.close(ctx, id, cur, lifecycle.StateLost, nil, lifecycle.OutcomeFacts{ReasonCategory: m.ReasonCategory, Award: m.Award}, func(st lifecycle.LiveStage) (string, string, bool) {
 		if st.Type == stageType && slices.Contains(from, st.State) {
 			return to, causeResponse, true
 		}

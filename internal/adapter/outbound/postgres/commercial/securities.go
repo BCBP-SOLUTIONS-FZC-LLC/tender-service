@@ -155,6 +155,20 @@ func (s *Store) MarkBidBondsReleaseDue(ctx context.Context, tenantID, tenderID u
 	})
 }
 
+func (s *Store) CancelRequestedOnClose(ctx context.Context, tenantID, tenderID uuid.UUID) ([]commercial.Security, error) {
+	var rows []sqlcgen.CancelRequestedSecuritiesOnCloseRow
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.CancelRequestedSecuritiesOnClose(ctx, sqlcgen.CancelRequestedSecuritiesOnCloseParams{TenantID: tenantID, TenderID: tenderID})
+		return e
+	})
+	out := make([]commercial.Security, len(rows))
+	for i, r := range rows {
+		out[i] = commercial.Security{ID: r.ID, TenantID: tenantID, TenderID: tenderID, Kind: commercial.SecurityKind(r.Kind)}
+	}
+	return out, err
+}
+
 func securityDetails(rec commercial.Security) (sqlcgen.UpdateSecurityDetailsParams, error) {
 	var p sqlcgen.UpdateSecurityDetailsParams
 	var err error

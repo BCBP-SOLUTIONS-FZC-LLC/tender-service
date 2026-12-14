@@ -258,3 +258,21 @@ func TestDecisionsPricingInputs(t *testing.T) {
 		})
 	}
 }
+
+func TestDecisionsInputReason_ReasonCategoryInTheInputs_IsReadForTheOutcomeRecord(t *testing.T) {
+	tests := []struct {
+		name   string
+		inputs map[string]any
+		want   *string
+	}{
+		{name: "a category is read", inputs: map[string]any{"reason_category": "no_capacity"}, want: new("no_capacity")},
+		{name: "no category gives nil", inputs: map[string]any{"estimated_value": "1.00"}},
+		{name: "a value that is no string gives nil", inputs: map[string]any{"reason_category": 3}},
+		{name: "no inputs gives nil"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, inputReason(tc.inputs))
+		})
+	}
+}

@@ -44,6 +44,7 @@ type Tenders struct {
 	writes      *write.Runner
 	crypto      port.Encrypter
 	closedHooks []ClosedHook
+	outcome     OutcomeHook
 	profiles    port.ProfileSource
 	flagger     portlc.AddendumFlagger
 	required    portauth.RequiredDocuments
@@ -93,6 +94,12 @@ func (s *Tenders) WithDecisions(h ClosedHook) *Tenders {
 // WithClosedHook runs another module's closed-state effects after those already named.
 func (s *Tenders) WithClosedHook(h ClosedHook) *Tenders {
 	s.closedHooks = append(s.closedHooks, h)
+	return s
+}
+
+// WithOutcomeHook names the module that writes the outcome record. It runs after every closed-state hook (§7.6.12).
+func (s *Tenders) WithOutcomeHook(h OutcomeHook) *Tenders {
+	s.outcome = h
 	return s
 }
 

@@ -139,3 +139,20 @@ func TestResponsesAwardSecurities(t *testing.T) {
 		require.ErrorIs(t, e.svc.awardSecurities(context.Background(), e.caller, e.rec, reqs), down)
 	})
 }
+
+func TestResponsesAwardFacts_AwardResponse_CarriesWhatTheOutcomeRecordKeeps(t *testing.T) {
+	award := sealing.Response{Kind: sealing.ResponseAward, AwardedOn: new("2026-12-03"), ContractValue: new("10.00"), Currency: new("AED"),
+		Competitors: []sealing.Competitor{{Name: "Acme", Price: new("9.00"), Currency: new("AED"), Rank: new(1)}}}
+	got := awardFacts(award)
+	require.NotNil(t, got)
+	assert.Equal(t, "2026-12-03", got.AwardedOn)
+	assert.Equal(t, new("10.00"), got.Value)
+	assert.Equal(t, new("AED"), got.Currency)
+	require.Len(t, got.Competitors, 1)
+	assert.Equal(t, "Acme", got.Competitors[0].Name)
+	assert.Equal(t, new("9.00"), got.Competitors[0].Price)
+	assert.Equal(t, new(1), got.Competitors[0].Rank)
+
+	assert.Nil(t, awardFacts(sealing.Response{Kind: sealing.ResponseQualificationResult, AwardedOn: new("2026-12-03")}), "another kind says nothing")
+	assert.Nil(t, awardFacts(sealing.Response{Kind: sealing.ResponseAward}), "an award with no date says nothing")
+}

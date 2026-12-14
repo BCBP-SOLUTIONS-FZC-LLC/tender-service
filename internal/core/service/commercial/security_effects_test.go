@@ -3,6 +3,7 @@ package commercial
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 )
 
 func effectActor(r *secRig) evidence.Actor {
@@ -170,4 +172,57 @@ func TestSecurityEffectsAwardSecurities(t *testing.T) {
 		err := r.svc.AwardSecurities(context.Background(), effectActor(r), "", r.id.TenantID, r.tender, "2026-12-03", nil)
 		require.ErrorIs(t, err, down)
 	})
+}
+
+func TestSecurityEffectsOnTenderClosed(t *testing.T) {
+	down := errors.New("database down")
+	first, second := uuid.MustParse("00000000-0000-7000-8000-000000000001"), uuid.MustParse("00000000-0000-7000-8000-000000000002")
+	cancelled := []commercial.Security{{ID: second, Kind: commercial.SecurityPerformanceBond}, {ID: first, Kind: commercial.SecurityBidBond}}
+	both := []map[string]any{{"security_id": first, "kind": "bid_bond"}, {"security_id": second, "kind": "performance_bond"}}
+	tests := []struct {
+		name        string
+		state       lifecycle.State
+		cancelErr   error
+		entryErr    error
+		markErr     error
+		wantMarked  bool
+		wantCancel  bool
+		wantEntries []map[string]any
+		wantErr     error
+	}{
+		{name: "a rejection cancels the requested records and marks no bond", state: lifecycle.StateRejected, wantCancel: true, wantEntries: both},
+		{name: "a decline cancels the requested records and marks no bond", state: lifecycle.StateDeclined, wantCancel: true, wantEntries: both},
+		{name: "a loss cancels and marks the bid bonds", state: lifecycle.StateLost, wantCancel: true, wantMarked: true, wantEntries: both},
+		{name: "a lapse cancels and marks the bid bonds", state: lifecycle.StateLapsed, wantCancel: true, wantMarked: true, wantEntries: both},
+		{name: "a withdrawal cancels and marks the bid bonds", state: lifecycle.StateWithdrawn, wantCancel: true, wantMarked: true, wantEntries: both},
+		{name: "a contract keeps the requested records", state: lifecycle.StateContracted},
+		{name: "a Tender that is not closed is left alone", state: lifecycle.StateWon},
+		{name: "a cancel failure is answered", state: lifecycle.StateLost, wantCancel: true, cancelErr: down, wantErr: down},
+		{name: "an evidence failure is answered and marks nothing", state: lifecycle.StateLost, wantCancel: true, entryErr: down, wantErr: down},
+		{name: "a marking failure is answered", state: lifecycle.StateLost, wantCancel: true, wantMarked: true, markErr: down, wantErr: down, wantEntries: both},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSecRig(t)
+			r.entryErr = tc.entryErr
+			if tc.wantCancel {
+				r.store.EXPECT().CancelRequestedOnClose(gomock.Any(), r.id.TenantID, r.tender).Return(slices.Clone(cancelled), tc.cancelErr)
+			}
+			if tc.wantMarked {
+				r.store.EXPECT().MarkBidBondsReleaseDue(gomock.Any(), r.id.TenantID, r.tender).Return(tc.markErr)
+			}
+			err := r.svc.OnTenderClosed(context.Background(), lifecycle.Tender{ID: r.tender, TenantID: r.id.TenantID, State: tc.state})
+			require.ErrorIs(t, err, tc.wantErr)
+			if tc.entryErr != nil {
+				return
+			}
+			require.Len(t, r.entries, len(tc.wantEntries))
+			for i, want := range tc.wantEntries {
+				assert.Equal(t, commercial.EntrySecurityCancelled, r.entries[i].EntryType)
+				assert.Equal(t, want, r.entries[i].Payload, "one entry for each record, in id order")
+				assert.Equal(t, r.tender, r.entries[i].ChainKey)
+				assert.Equal(t, evidence.JobActor("tender_closed"), r.entries[i].Actor)
+			}
+		})
+	}
 }

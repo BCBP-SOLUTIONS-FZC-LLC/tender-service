@@ -69,6 +69,12 @@ func NewRestriction(t *Tenders, g *Grants, s *Sharing, a *Access, keys port.Idem
 	return &Restriction{tenders: t, grants: g, sharing: s, access: a, keys: keys, hooks: hooks}
 }
 
+// WithHook adds a module's restriction effects after construction, for a module built after the restriction service.
+func (r *Restriction) WithHook(h RestrictedHook) *Restriction {
+	r.hooks = append(r.hooks, h)
+	return r
+}
+
 func (r *Restriction) State(ctx context.Context, id identity.Identity, tenderID uuid.UUID) (RestrictionState, error) {
 	t, err := r.grants.restricted(ctx, id, tenderID, false)
 	if err != nil {

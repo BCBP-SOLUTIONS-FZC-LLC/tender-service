@@ -53,7 +53,8 @@ func (s *Tenders) ApplyDecision(ctx context.Context, id identity.Identity, cur l
 	}
 	switch {
 	case m.Kind == "reject":
-		return s.decisionClose(ctx, id, cur, lifecycle.StateRejected, causeRejection, facts, cancelOthers(none), eventRejected, decided)
+		return s.decisionClose(ctx, id, cur, lifecycle.StateRejected, causeRejection, facts, cancelOthers(none), eventRejected, decided,
+			m.ReasonCategory)
 	case m.Kind == "bid":
 		if err := s.decisionMove(ctx, id, cur, lifecycle.StateActive, facts, eventActivated, decided); err != nil {
 			return err
@@ -62,20 +63,20 @@ func (s *Tenders) ApplyDecision(ctx context.Context, id identity.Identity, cur l
 	case m.Kind == "no_bid":
 		decided["decision_kind"] = m.Kind
 		return s.decisionClose(ctx, id, cur, lifecycle.StateDeclined, causeDecision, facts, cancelOthers(of("bid_no_bid", "no_bid")),
-			eventDeclined, decided)
+			eventDeclined, decided, m.ReasonCategory)
 	case m.Kind == "eoi_response" && m.Outcome == "decline":
 		decided["decision_kind"] = m.Kind
 		return s.decisionClose(ctx, id, cur, lifecycle.StateDeclined, causeDecision, facts,
-			cancelOthers(of("expression_of_interest", "declined")), eventDeclined, decided)
+			cancelOthers(of("expression_of_interest", "declined")), eventDeclined, decided, m.ReasonCategory)
 	case m.Kind == "prequalification_pursuit" && m.Outcome == "decline":
 		decided["decision_kind"] = m.Kind
 		return s.decisionClose(ctx, id, cur, lifecycle.StateDeclined, causeDecision, facts, cancelOthers(of("prequalification", "declined")),
-			eventDeclined, decided)
+			eventDeclined, decided, m.ReasonCategory)
 	case m.Kind == "withdraw":
 		bidPrep := func(st lifecycle.LiveStage) (string, bool) { return "withdrawn", st.Type == "bid_preparation" }
 		decided["party_kind"], decided["withdrawn_from_state"] = "company", string(cur.State)
 		return s.decisionClose(ctx, id, cur, lifecycle.StateWithdrawn, causeDecision, facts, cancelOthers(bidPrep), lifecycle.EventWithdrawn,
-			decided)
+			decided, m.ReasonCategory)
 	case m.Kind == "strategy_approval":
 		return s.moveLiveStage(ctx, id, cur, "tender_strategy", "approved", facts)
 	case m.Kind == "vendor_selection" && m.PackageID != nil:
@@ -132,8 +133,9 @@ func (s *Tenders) decisionMove(ctx context.Context, id identity.Identity, cur li
 // own Stage as stageMove says before the others are cancelled.
 func (s *Tenders) decisionClose(ctx context.Context, id identity.Identity, cur lifecycle.Tender, to lifecycle.State, cause string,
 	facts map[string]any, stageMove func(lifecycle.LiveStage) (string, string, bool), eventType string, extra map[string]any,
+	reasonCategory *string,
 ) error {
-	after, _, err := s.close(ctx, id, cur, to, nil, stageMove)
+	after, _, err := s.close(ctx, id, cur, to, nil, lifecycle.OutcomeFacts{ReasonCategory: reasonCategory}, stageMove)
 	if err != nil {
 		return err
 	}

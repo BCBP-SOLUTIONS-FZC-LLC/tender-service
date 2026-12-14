@@ -226,9 +226,13 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	postBids := svcproc.NewPostBids(svcproc.PostBidDeps{
 		Tx: tx, Store: pgproc.NewPostBidStore(pool), Tenders: svclc.NewGate(tenders), Crypto: crypto, Evidence: log, Writes: writes,
 	})
-	tenders.WithClosedHook(packages)
+	outcomes := svccomm.NewOutcomes(svccomm.OutcomeDeps{
+		Store: pgcomm.NewStore(pool), Tenders: svclc.NewGate(tenders), Evidence: log, Outbox: postgres.NewOutbox(),
+	})
+	tenders.WithClosedHook(packages).WithClosedHook(securities).WithOutcomeHook(outcomes)
+	lifecycle.Restriction.WithHook(outcomes)
 	decisions.WithSelector(packages).WithSecurities(securities)
-	responses.WithConditions(postBids).WithSecurities(securities, docs.Keys)
+	responses.WithConditions(postBids).WithSecurities(securities, docs.Keys).WithOutcomes(outcomes)
 	lifecycle.Failures.WithStageStarts(serviceStages, packages)
 	decisions.WithStageStarts(serviceStages)
 	if config.DeployedPhase >= 2 {
@@ -248,6 +252,6 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions, Artifacts: artifactSvc, Responses: responses, Risk: risk,
 			Submissions: submissions, Packages: procurementhttp.IssuedPackage(packages)}),
 		commercialhttp.Routes(commercialhttp.Services{Compliance: compliance, Settings: settings, Invitations: invitations,
-			Securities: securities, Pricing: pricing}),
+			Securities: securities, Pricing: pricing, Outcomes: outcomes}),
 		procurementhttp.Routes(procurementhttp.Services{Packages: packages, WorkLists: workLists, PostBids: postBids})), nil
 }

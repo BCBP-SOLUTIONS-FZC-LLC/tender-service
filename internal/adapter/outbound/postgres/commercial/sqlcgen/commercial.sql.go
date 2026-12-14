@@ -554,6 +554,27 @@ func (q *Queries) ExtendCompanyCopyResyncLease(ctx context.Context, arg ExtendCo
 	return err
 }
 
+const firstMainOfferSentAt = `-- name: FirstMainOfferSentAt :one
+SELECT s.sent_at FROM submission_record s
+WHERE s.tenant_id = $1 AND s.tender_id = $2 AND s.kind = 'main_offer'
+  AND NOT EXISTS (SELECT 1 FROM submission_record c WHERE c.tenant_id = s.tenant_id AND c.corrects_submission_id = s.id)
+ORDER BY s.sent_at, s.id
+LIMIT 1
+`
+
+type FirstMainOfferSentAtParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+// The earliest sent time among the Tender's current main_offer records (§7.6.12 rule 3); no row when none.
+func (q *Queries) FirstMainOfferSentAt(ctx context.Context, arg FirstMainOfferSentAtParams) (time.Time, error) {
+	row := q.db.QueryRow(ctx, firstMainOfferSentAt, arg.TenantID, arg.TenderID)
+	var sent_at time.Time
+	err := row.Scan(&sent_at)
+	return sent_at, err
+}
+
 const getCurrentRoundPriceDecision = `-- name: GetCurrentRoundPriceDecision :one
 SELECT d.id, d.sealed_at
 FROM decision_record d
@@ -1074,6 +1095,27 @@ func (q *Queries) GetSubmissionPackage(ctx context.Context, arg GetSubmissionPac
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
+	return i, err
+}
+
+const getTenderEstimate = `-- name: GetTenderEstimate :one
+SELECT estimated_value, estimated_value_currency FROM tender WHERE tenant_id = $1 AND id = $2
+`
+
+type GetTenderEstimateParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+type GetTenderEstimateRow struct {
+	EstimatedValue         pgtype.Numeric `db:"estimated_value"`
+	EstimatedValueCurrency pgtype.Text    `db:"estimated_value_currency"`
+}
+
+func (q *Queries) GetTenderEstimate(ctx context.Context, arg GetTenderEstimateParams) (GetTenderEstimateRow, error) {
+	row := q.db.QueryRow(ctx, getTenderEstimate, arg.TenantID, arg.TenderID)
+	var i GetTenderEstimateRow
+	err := row.Scan(&i.EstimatedValue, &i.EstimatedValueCurrency)
 	return i, err
 }
 
@@ -3133,15 +3175,16 @@ func (q *Queries) UpdateTenantScalarSettings(ctx context.Context, arg UpdateTena
 
 const updateTenderOutcomeAward = `-- name: UpdateTenderOutcomeAward :one
 UPDATE tender_outcome
-SET awarded_value = $1, currency = COALESCE($2, currency),
-    reason_category = $3, competitors = $4::jsonb,
-    closed_on = COALESCE($5, closed_on), chain_seq = $6
-WHERE tenant_id = $7 AND tender_id = $8
+SET awarded_value = $1, estimated_value = $2, currency = $3,
+    reason_category = $4, competitors = $5::jsonb,
+    closed_on = COALESCE($6, closed_on), chain_seq = $7
+WHERE tenant_id = $8 AND tender_id = $9
 RETURNING id, record_version
 `
 
 type UpdateTenderOutcomeAwardParams struct {
 	AwardedValue   pgtype.Numeric  `db:"awarded_value"`
+	EstimatedValue pgtype.Numeric  `db:"estimated_value"`
 	Currency       pgtype.Text     `db:"currency"`
 	ReasonCategory pgtype.Text     `db:"reason_category"`
 	Competitors    json.RawMessage `db:"competitors"`
@@ -3156,10 +3199,12 @@ type UpdateTenderOutcomeAwardRow struct {
 	RecordVersion int64     `db:"record_version"`
 }
 
-// A superseding award response updates the awarded value, the reason category and the competitors.
+// A superseding award response updates the awarded value, its currency, the reason category, the competitors and the
+// close date. The estimated value and the currency follow the one-currency rule of §7.6.12 rule 7.
 func (q *Queries) UpdateTenderOutcomeAward(ctx context.Context, arg UpdateTenderOutcomeAwardParams) (UpdateTenderOutcomeAwardRow, error) {
 	row := q.db.QueryRow(ctx, updateTenderOutcomeAward,
 		arg.AwardedValue,
+		arg.EstimatedValue,
 		arg.Currency,
 		arg.ReasonCategory,
 		arg.Competitors,
@@ -3175,23 +3220,17 @@ func (q *Queries) UpdateTenderOutcomeAward(ctx context.Context, arg UpdateTender
 
 const updateTenderOutcomeState = `-- name: UpdateTenderOutcomeState :one
 UPDATE tender_outcome
-SET final_state = $1, closed_on = COALESCE($2, closed_on),
-    reason_category = COALESCE($3, reason_category),
-    bid_cost_hours = COALESCE($4, bid_cost_hours),
-    bid_cost_amount = COALESCE($5, bid_cost_amount), chain_seq = $6
-WHERE tenant_id = $7 AND tender_id = $8
+SET final_state = $1, closed_on = COALESCE($2, closed_on), chain_seq = $3
+WHERE tenant_id = $4 AND tender_id = $5
 RETURNING id, record_version
 `
 
 type UpdateTenderOutcomeStateParams struct {
-	FinalState     TenderState    `db:"final_state"`
-	ClosedOn       pgtype.Date    `db:"closed_on"`
-	ReasonCategory pgtype.Text    `db:"reason_category"`
-	BidCostHours   pgtype.Numeric `db:"bid_cost_hours"`
-	BidCostAmount  pgtype.Numeric `db:"bid_cost_amount"`
-	ChainSeq       int64          `db:"chain_seq"`
-	TenantID       uuid.UUID      `db:"tenant_id"`
-	TenderID       uuid.UUID      `db:"tender_id"`
+	FinalState TenderState `db:"final_state"`
+	ClosedOn   pgtype.Date `db:"closed_on"`
+	ChainSeq   int64       `db:"chain_seq"`
+	TenantID   uuid.UUID   `db:"tenant_id"`
+	TenderID   uuid.UUID   `db:"tender_id"`
 }
 
 type UpdateTenderOutcomeStateRow struct {
@@ -3199,14 +3238,11 @@ type UpdateTenderOutcomeStateRow struct {
 	RecordVersion int64     `db:"record_version"`
 }
 
-// Won to contracted, or Won to withdrawn. The move trigger checks the pair.
+// Won to contracted, or Won to withdrawn with the date of the withdrawal. The move trigger checks the pair.
 func (q *Queries) UpdateTenderOutcomeState(ctx context.Context, arg UpdateTenderOutcomeStateParams) (UpdateTenderOutcomeStateRow, error) {
 	row := q.db.QueryRow(ctx, updateTenderOutcomeState,
 		arg.FinalState,
 		arg.ClosedOn,
-		arg.ReasonCategory,
-		arg.BidCostHours,
-		arg.BidCostAmount,
 		arg.ChainSeq,
 		arg.TenantID,
 		arg.TenderID,

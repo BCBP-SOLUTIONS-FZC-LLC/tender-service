@@ -200,6 +200,7 @@ deps:
     mayDependOn:
       - domain_commercial
       - domain_documents
+      - domain_lifecycle
 
   service_commercial:
     anyVendorDeps: true

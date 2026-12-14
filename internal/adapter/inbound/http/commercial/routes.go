@@ -18,13 +18,14 @@ type Services struct {
 	Invitations *svccomm.Invitations
 	Securities  *svccomm.Securities
 	Pricing     *svccomm.Pricing
+	Outcomes    *svccomm.Outcomes
 }
 
 // Routes lists the module's routes. Nil services still list them, for the spec checks.
 func Routes(s Services) web.Routes {
 	c, t, i := &complianceHandlers{svc: s.Compliance}, &settingsHandlers{svc: s.Settings}, &invitationHandlers{svc: s.Invitations}
-	sec, pr := &securityHandlers{svc: s.Securities}, &pricingHandlers{svc: s.Pricing}
-	return web.Routes{User: slices.Concat(c.routes(), t.routes(), i.routes(), sec.routes(), pr.routes())}
+	sec, pr, oc := &securityHandlers{svc: s.Securities}, &pricingHandlers{svc: s.Pricing}, &outcomeHandlers{svc: s.Outcomes}
+	return web.Routes{User: slices.Concat(c.routes(), t.routes(), i.routes(), sec.routes(), pr.routes(), oc.routes())}
 }
 
 var notFound = map[string]errcode.Code{

@@ -56,6 +56,8 @@ type ResponseDeps struct {
 	// Securities and PostAward make the post-award records of a letter of award (§7.6.6); either nil makes none.
 	Securities portcomm.SecurityEffects
 	PostAward  portdoc.PostAwardReader
+	// Outcomes updates the outcome record from a superseding award (§7.4.19 step 5); nil updates none.
+	Outcomes portcomm.OutcomeEffects
 }
 
 // Responses records, corrects and reads the counterparty responses of a Tender (§7.4.18, §7.4.19, §7.4.23).
@@ -112,6 +114,35 @@ func (s *Responses) awardSecurities(ctx context.Context, id identity.Identity, r
 	}
 	return s.d.Securities.AwardSecurities(ctx, evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, id.RequestID,
 		rec.TenantID, rec.TenderID, *rec.AwardedOn, reqs)
+}
+
+// awardFacts is what an award response says for the outcome record (§7.6.12 rule 6); other kinds say nothing.
+func awardFacts(r sealing.Response) *lifecycle.AwardFacts {
+	if r.Kind != sealing.ResponseAward || r.AwardedOn == nil {
+		return nil
+	}
+	a := &lifecycle.AwardFacts{AwardedOn: *r.AwardedOn, Value: r.ContractValue, Currency: r.Currency}
+	for _, c := range r.Competitors {
+		a.Competitors = append(a.Competitors, lifecycle.Competitor{Name: c.Name, Price: c.Price, Currency: c.Currency, Rank: c.Rank})
+	}
+	return a
+}
+
+// correctOutcome hands a superseding award to the outcome record, when the Tender has one (§7.4.19 step 5).
+func (s *Responses) correctOutcome(ctx context.Context, id identity.Identity, rec sealing.Response) error {
+	award := awardFacts(rec)
+	if s.d.Outcomes == nil || award == nil {
+		return nil
+	}
+	return s.d.Outcomes.CorrectAward(ctx, evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, id.RequestID,
+		rec.TenantID, rec.TenderID, *award, rec.ReasonCategory)
+}
+
+// WithOutcomes names the Commercial side of a superseding award. It is set after construction because Commercial is
+// built after the responses.
+func (s *Responses) WithOutcomes(o portcomm.OutcomeEffects) *Responses {
+	s.d.Outcomes = o
+	return s
 }
 
 // ResponseInput is a recording request (§5.2.4.4.2).
@@ -185,7 +216,8 @@ func (s *Responses) Record(ctx context.Context, id identity.Identity, key *write
 		if err := s.d.Store.InsertResponse(ctx, rec); err != nil {
 			return idempotency.Result{}, err
 		}
-		if err := s.d.Moves.ApplyResponse(ctx, id, cur, portlc.ResponseMove{ResponseID: rec.ID, Kind: string(rec.Kind), Favourable: rec.Favourable, AwardKind: rec.AwardKind, Holders: holders}); err != nil {
+		if err := s.d.Moves.ApplyResponse(ctx, id, cur, portlc.ResponseMove{ResponseID: rec.ID, Kind: string(rec.Kind), Favourable: rec.Favourable,
+			AwardKind: rec.AwardKind, ReasonCategory: rec.ReasonCategory, Award: awardFacts(rec), Holders: holders}); err != nil {
 			return idempotency.Result{}, err
 		}
 		if err := s.awardSecurities(ctx, id, rec, awardReqs); err != nil {
@@ -560,6 +592,9 @@ func (s *Responses) Correct(ctx context.Context, id identity.Identity, key *writ
 			return idempotency.Result{}, err
 		}
 		if err := s.awardSecurities(ctx, id, rec, awardReqs); err != nil {
+			return idempotency.Result{}, err
+		}
+		if err := s.correctOutcome(ctx, id, rec); err != nil {
 			return idempotency.Result{}, err
 		}
 		return s.commit(ctx, id, cur, rec, in.Text)

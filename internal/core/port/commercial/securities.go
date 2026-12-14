@@ -39,6 +39,9 @@ type SecurityStore interface {
 	RequestBidBondExtensions(ctx context.Context, tenantID, tenderID uuid.UUID, offerValidUntil string) ([]commercial.BondMove, error)
 	// MarkBidBondsReleaseDue sets the release flag on the Tender's bid bonds that are not terminal (§7.6.6 step 4).
 	MarkBidBondsReleaseDue(ctx context.Context, tenantID, tenderID uuid.UUID) error
+	// CancelRequestedOnClose cancels every record of the Tender in status requested, in no particular order, and answers
+	// each with its kind (§7.6.15 rule 1).
+	CancelRequestedOnClose(ctx context.Context, tenantID, tenderID uuid.UUID) ([]commercial.Security, error)
 }
 
 // SecurityDocuments reads the document version a status move files and marks it cited in the caller's transaction

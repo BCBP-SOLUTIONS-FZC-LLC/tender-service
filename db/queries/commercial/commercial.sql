@@ -596,23 +596,32 @@ VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.narg(client
 RETURNING id, record_version, created_at;
 
 -- name: UpdateTenderOutcomeState :one
--- Won to contracted, or Won to withdrawn. The move trigger checks the pair.
+-- Won to contracted, or Won to withdrawn with the date of the withdrawal. The move trigger checks the pair.
 UPDATE tender_outcome
-SET final_state = sqlc.arg(final_state), closed_on = COALESCE(sqlc.narg(closed_on), closed_on),
-    reason_category = COALESCE(sqlc.narg(reason_category), reason_category),
-    bid_cost_hours = COALESCE(sqlc.narg(bid_cost_hours), bid_cost_hours),
-    bid_cost_amount = COALESCE(sqlc.narg(bid_cost_amount), bid_cost_amount), chain_seq = sqlc.arg(chain_seq)
+SET final_state = sqlc.arg(final_state), closed_on = COALESCE(sqlc.narg(closed_on), closed_on), chain_seq = sqlc.arg(chain_seq)
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
 RETURNING id, record_version;
 
 -- name: UpdateTenderOutcomeAward :one
--- A superseding award response updates the awarded value, the reason category and the competitors.
+-- A superseding award response updates the awarded value, its currency, the reason category, the competitors and the
+-- close date. The estimated value and the currency follow the one-currency rule of §7.6.12 rule 7.
 UPDATE tender_outcome
-SET awarded_value = sqlc.narg(awarded_value), currency = COALESCE(sqlc.narg(currency), currency),
+SET awarded_value = sqlc.narg(awarded_value), estimated_value = sqlc.narg(estimated_value), currency = sqlc.narg(currency),
     reason_category = sqlc.narg(reason_category), competitors = sqlc.arg(competitors)::jsonb,
     closed_on = COALESCE(sqlc.narg(closed_on), closed_on), chain_seq = sqlc.arg(chain_seq)
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
 RETURNING id, record_version;
+
+-- name: FirstMainOfferSentAt :one
+-- The earliest sent time among the Tender's current main_offer records (§7.6.12 rule 3); no row when none.
+SELECT s.sent_at FROM submission_record s
+WHERE s.tenant_id = sqlc.arg(tenant_id) AND s.tender_id = sqlc.arg(tender_id) AND s.kind = 'main_offer'
+  AND NOT EXISTS (SELECT 1 FROM submission_record c WHERE c.tenant_id = s.tenant_id AND c.corrects_submission_id = s.id)
+ORDER BY s.sent_at, s.id
+LIMIT 1;
+
+-- name: GetTenderEstimate :one
+SELECT estimated_value, estimated_value_currency FROM tender WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(tender_id);
 
 -- name: SetTenderOutcomeRestricted :one
 -- The restriction of a Tender that has an outcome record, through the commercial module's port.

@@ -1,8 +1,10 @@
 package commercial
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -10,6 +12,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 )
 
@@ -57,6 +60,30 @@ func (s *Securities) AwardSecurities(ctx context.Context, actor evidence.Actor, 
 		}
 	}
 	return s.d.Store.MarkBidBondsReleaseDue(ctx, tenantID, tenderID)
+}
+
+// OnTenderClosed cancels the requested records of a Tender that was rejected, declined, lost, lapsed or withdrawn, and
+// marks the bid bonds of a lost, lapsed or withdrawn Tender for release (§7.6.15 rules 1 to 4). A Contracted Tender
+// keeps its requested records, because the post-award instruments are still due.
+func (s *Securities) OnTenderClosed(ctx context.Context, t lifecycle.Tender) error {
+	if !slices.Contains([]lifecycle.State{lifecycle.StateRejected, lifecycle.StateDeclined, lifecycle.StateLost, lifecycle.StateLapsed, lifecycle.StateWithdrawn}, t.State) {
+		return nil
+	}
+	cancelled, err := s.d.Store.CancelRequestedOnClose(ctx, t.TenantID, t.ID)
+	if err != nil {
+		return err
+	}
+	slices.SortFunc(cancelled, func(a, b commercial.Security) int { return bytes.Compare(a.ID[:], b.ID[:]) })
+	actor := evidence.JobActor("tender_closed")
+	for _, rec := range cancelled {
+		if err := s.appendAs(ctx, actor, "", t.TenantID, t.ID, commercial.EntrySecurityCancelled, commercial.SecurityCancelledFacts(rec)); err != nil {
+			return err
+		}
+	}
+	if t.State == lifecycle.StateRejected || t.State == lifecycle.StateDeclined {
+		return nil
+	}
+	return s.d.Store.MarkBidBondsReleaseDue(ctx, t.TenantID, t.ID)
 }
 
 // postAward is the requested record of one requirement, due the stated days after the award date.

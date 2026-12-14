@@ -44,6 +44,21 @@ func (m *MockSecurityStore) EXPECT() *MockSecurityStoreMockRecorder {
 	return m.recorder
 }
 
+// CancelRequestedOnClose mocks base method.
+func (m *MockSecurityStore) CancelRequestedOnClose(ctx context.Context, tenantID, tenderID uuid.UUID) ([]commercial.Security, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CancelRequestedOnClose", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].([]commercial.Security)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CancelRequestedOnClose indicates an expected call of CancelRequestedOnClose.
+func (mr *MockSecurityStoreMockRecorder) CancelRequestedOnClose(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CancelRequestedOnClose", reflect.TypeOf((*MockSecurityStore)(nil).CancelRequestedOnClose), ctx, tenantID, tenderID)
+}
+
 // GetSecurity mocks base method.
 func (m *MockSecurityStore) GetSecurity(ctx context.Context, tenantID, id uuid.UUID) (commercial.Security, error) {
 	m.ctrl.T.Helper()
