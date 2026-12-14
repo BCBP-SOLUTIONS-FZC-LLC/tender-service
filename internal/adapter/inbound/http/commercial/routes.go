@@ -17,18 +17,20 @@ type Services struct {
 	Settings    *svccomm.Settings
 	Invitations *svccomm.Invitations
 	Securities  *svccomm.Securities
+	Pricing     *svccomm.Pricing
 }
 
 // Routes lists the module's routes. Nil services still list them, for the spec checks.
 func Routes(s Services) web.Routes {
 	c, t, i := &complianceHandlers{svc: s.Compliance}, &settingsHandlers{svc: s.Settings}, &invitationHandlers{svc: s.Invitations}
-	sec := &securityHandlers{svc: s.Securities}
-	return web.Routes{User: slices.Concat(c.routes(), t.routes(), i.routes(), sec.routes())}
+	sec, pr := &securityHandlers{svc: s.Securities}, &pricingHandlers{svc: s.Pricing}
+	return web.Routes{User: slices.Concat(c.routes(), t.routes(), i.routes(), sec.routes(), pr.routes())}
 }
 
 var notFound = map[string]errcode.Code{
 	"tender_id": errcode.TenderNotFound, "item_id": errcode.ComplianceItemNotFound, "package_id": errcode.PackageNotFound,
 	"invitation_id": errcode.InvitationNotFound, "security_id": errcode.SecurityNotFound,
+	"handoff_id": errcode.PricingHandoffNotFound,
 }
 
 // pathIDs reads the named path parameters; a malformed one answers its not-found code.

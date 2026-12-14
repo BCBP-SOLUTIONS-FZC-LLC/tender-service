@@ -554,6 +554,54 @@ func (q *Queries) ExtendCompanyCopyResyncLease(ctx context.Context, arg ExtendCo
 	return err
 }
 
+const getCurrentRoundPriceDecision = `-- name: GetCurrentRoundPriceDecision :one
+SELECT d.id, d.sealed_at
+FROM decision_record d
+WHERE d.tenant_id = $1 AND d.tender_id = $2 AND d.kind = 'price' AND d.state = 'sealed'
+  AND d.offer_round = 1 + (
+    SELECT count(*)::int FROM decision_record r
+    WHERE r.tenant_id = d.tenant_id AND r.tender_id = d.tender_id AND r.kind = 'revised_offer' AND r.outcome = 'make' AND r.state = 'sealed')
+ORDER BY d.sealed_at DESC, d.id DESC
+LIMIT 1
+`
+
+type GetCurrentRoundPriceDecisionParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+type GetCurrentRoundPriceDecisionRow struct {
+	ID       uuid.UUID          `db:"id"`
+	SealedAt pgtype.Timestamptz `db:"sealed_at"`
+}
+
+// The latest sealed price decision of the Tender's current offer round: 1 plus the sealed revised-offer decisions with
+// outcome make (§7.6.8 step 6).
+func (q *Queries) GetCurrentRoundPriceDecision(ctx context.Context, arg GetCurrentRoundPriceDecisionParams) (GetCurrentRoundPriceDecisionRow, error) {
+	row := q.db.QueryRow(ctx, getCurrentRoundPriceDecision, arg.TenantID, arg.TenderID)
+	var i GetCurrentRoundPriceDecisionRow
+	err := row.Scan(&i.ID, &i.SealedAt)
+	return i, err
+}
+
+const getDeliverableNativeFile = `-- name: GetDeliverableNativeFile :one
+SELECT native_file FROM deliverable
+WHERE tenant_id = $1 AND tender_id = $2 AND id = $3
+`
+
+type GetDeliverableNativeFileParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+func (q *Queries) GetDeliverableNativeFile(ctx context.Context, arg GetDeliverableNativeFileParams) (bool, error) {
+	row := q.db.QueryRow(ctx, getDeliverableNativeFile, arg.TenantID, arg.TenderID, arg.ID)
+	var native_file bool
+	err := row.Scan(&native_file)
+	return native_file, err
+}
+
 const getInvitation = `-- name: GetInvitation :one
 SELECT id, tenant_id, package_id, vendor_id, round, status, withdrawn_reason, issued_submission_id, offer_amount, offer_currency, selected_at, record_version, created_at, updated_at FROM invitation WHERE tenant_id = $1 AND id = $2
 `
@@ -684,11 +732,12 @@ func (q *Queries) GetInvitationView(ctx context.Context, arg GetInvitationViewPa
 }
 
 const getLatestPriceChangeAt = `-- name: GetLatestPriceChangeAt :one
-SELECT GREATEST(max(i.selected_at),
-                max(i.updated_at) FILTER (WHERE i.selected_at IS NOT NULL AND i.status = 'withdrawn'))::timestamptz AS changed_at
+SELECT GREATEST(i.selected_at, CASE WHEN i.status = 'withdrawn' THEN i.updated_at END)::timestamptz AS changed_at
 FROM invitation i
 JOIN package p ON p.tenant_id = i.tenant_id AND p.id = i.package_id
 WHERE i.tenant_id = $1 AND p.tender_id = $2 AND i.selected_at IS NOT NULL
+ORDER BY 1 DESC
+LIMIT 1
 `
 
 type GetLatestPriceChangeAtParams struct {
@@ -697,6 +746,7 @@ type GetLatestPriceChangeAtParams struct {
 }
 
 // The latest time a selected price changed on the Tender: a selection, or the withdrawal of a selected invitation.
+// A Tender with no selection has no row.
 func (q *Queries) GetLatestPriceChangeAt(ctx context.Context, arg GetLatestPriceChangeAtParams) (time.Time, error) {
 	row := q.db.QueryRow(ctx, getLatestPriceChangeAt, arg.TenantID, arg.TenderID)
 	var changed_at time.Time
@@ -718,6 +768,45 @@ type GetLatestPricingHandoffParams struct {
 
 func (q *Queries) GetLatestPricingHandoff(ctx context.Context, arg GetLatestPricingHandoffParams) (PricingHandoff, error) {
 	row := q.db.QueryRow(ctx, getLatestPricingHandoff, arg.TenantID, arg.TenderID)
+	var i PricingHandoff
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.SentAt,
+		&i.SentBySubjectID,
+		&i.KtiVersionID,
+		&i.VendorPrices,
+		&i.BundleObjectKey,
+		&i.BundleHash,
+		&i.ReturnedAt,
+		&i.PricedDeliverableID,
+		&i.DirectCost,
+		&i.IndirectCost,
+		&i.RiskCost,
+		&i.Currency,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getLatestReturnedPricingHandoff = `-- name: GetLatestReturnedPricingHandoff :one
+SELECT id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, vendor_prices, bundle_object_key, bundle_hash, returned_at, priced_deliverable_id, direct_cost, indirect_cost, risk_cost, currency, record_version, created_at, updated_at FROM pricing_handoff
+WHERE tenant_id = $1 AND tender_id = $2 AND returned_at IS NOT NULL
+ORDER BY sent_at DESC, id DESC
+LIMIT 1
+`
+
+type GetLatestReturnedPricingHandoffParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+// The cost build-up a price decision rests on: the live hand-off, when it has returned (§7.4.2 step 15).
+func (q *Queries) GetLatestReturnedPricingHandoff(ctx context.Context, arg GetLatestReturnedPricingHandoffParams) (PricingHandoff, error) {
+	row := q.db.QueryRow(ctx, getLatestReturnedPricingHandoff, arg.TenantID, arg.TenderID)
 	var i PricingHandoff
 	err := row.Scan(
 		&i.ID,
@@ -811,6 +900,41 @@ type GetPricingHandoffParams struct {
 
 func (q *Queries) GetPricingHandoff(ctx context.Context, arg GetPricingHandoffParams) (PricingHandoff, error) {
 	row := q.db.QueryRow(ctx, getPricingHandoff, arg.TenantID, arg.ID)
+	var i PricingHandoff
+	err := row.Scan(
+		&i.ID,
+		&i.TenantID,
+		&i.TenderID,
+		&i.SentAt,
+		&i.SentBySubjectID,
+		&i.KtiVersionID,
+		&i.VendorPrices,
+		&i.BundleObjectKey,
+		&i.BundleHash,
+		&i.ReturnedAt,
+		&i.PricedDeliverableID,
+		&i.DirectCost,
+		&i.IndirectCost,
+		&i.RiskCost,
+		&i.Currency,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getPricingHandoffForUpdate = `-- name: GetPricingHandoffForUpdate :one
+SELECT id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, vendor_prices, bundle_object_key, bundle_hash, returned_at, priced_deliverable_id, direct_cost, indirect_cost, risk_cost, currency, record_version, created_at, updated_at FROM pricing_handoff WHERE tenant_id = $1 AND id = $2 FOR UPDATE
+`
+
+type GetPricingHandoffForUpdateParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+func (q *Queries) GetPricingHandoffForUpdate(ctx context.Context, arg GetPricingHandoffForUpdateParams) (PricingHandoff, error) {
+	row := q.db.QueryRow(ctx, getPricingHandoffForUpdate, arg.TenantID, arg.ID)
 	var i PricingHandoff
 	err := row.Scan(
 		&i.ID,
@@ -1559,8 +1683,7 @@ func (q *Queries) ListLibraryVersionStatus(ctx context.Context, arg ListLibraryV
 
 const listPricingHandoffs = `-- name: ListPricingHandoffs :many
 
-SELECT id, sent_at, sent_by_subject_id, kti_version_id, vendor_prices, bundle_hash, returned_at, priced_deliverable_id,
-       direct_cost, indirect_cost, risk_cost, currency, record_version
+SELECT id, tenant_id, tender_id, sent_at, sent_by_subject_id, kti_version_id, vendor_prices, bundle_object_key, bundle_hash, returned_at, priced_deliverable_id, direct_cost, indirect_cost, risk_cost, currency, record_version, created_at, updated_at
 FROM pricing_handoff
 WHERE tenant_id = $1 AND tender_id = $2
   AND ($3::timestamptz IS NULL OR (sent_at, id) < ($3::timestamptz, $4::uuid))
@@ -1576,24 +1699,8 @@ type ListPricingHandoffsParams struct {
 	PageSize     int32              `db:"page_size"`
 }
 
-type ListPricingHandoffsRow struct {
-	ID                  uuid.UUID          `db:"id"`
-	SentAt              time.Time          `db:"sent_at"`
-	SentBySubjectID     uuid.UUID          `db:"sent_by_subject_id"`
-	KtiVersionID        uuid.UUID          `db:"kti_version_id"`
-	VendorPrices        json.RawMessage    `db:"vendor_prices"`
-	BundleHash          string             `db:"bundle_hash"`
-	ReturnedAt          pgtype.Timestamptz `db:"returned_at"`
-	PricedDeliverableID pgtype.UUID        `db:"priced_deliverable_id"`
-	DirectCost          pgtype.Numeric     `db:"direct_cost"`
-	IndirectCost        pgtype.Numeric     `db:"indirect_cost"`
-	RiskCost            pgtype.Numeric     `db:"risk_cost"`
-	Currency            pgtype.Text        `db:"currency"`
-	RecordVersion       int64              `db:"record_version"`
-}
-
 // ---------- Pricing hand-off ----------
-func (q *Queries) ListPricingHandoffs(ctx context.Context, arg ListPricingHandoffsParams) ([]ListPricingHandoffsRow, error) {
+func (q *Queries) ListPricingHandoffs(ctx context.Context, arg ListPricingHandoffsParams) ([]PricingHandoff, error) {
 	rows, err := q.db.Query(ctx, listPricingHandoffs,
 		arg.TenantID,
 		arg.TenderID,
@@ -1605,15 +1712,18 @@ func (q *Queries) ListPricingHandoffs(ctx context.Context, arg ListPricingHandof
 		return nil, err
 	}
 	defer rows.Close()
-	items := []ListPricingHandoffsRow{}
+	items := []PricingHandoff{}
 	for rows.Next() {
-		var i ListPricingHandoffsRow
+		var i PricingHandoff
 		if err := rows.Scan(
 			&i.ID,
+			&i.TenantID,
+			&i.TenderID,
 			&i.SentAt,
 			&i.SentBySubjectID,
 			&i.KtiVersionID,
 			&i.VendorPrices,
+			&i.BundleObjectKey,
 			&i.BundleHash,
 			&i.ReturnedAt,
 			&i.PricedDeliverableID,
@@ -1622,6 +1732,8 @@ func (q *Queries) ListPricingHandoffs(ctx context.Context, arg ListPricingHandof
 			&i.RiskCost,
 			&i.Currency,
 			&i.RecordVersion,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1654,6 +1766,7 @@ SELECT COALESCE(sent.package_id, sel.package_id) AS package_id, sent.amount AS p
 FROM sent FULL OUTER JOIN sel ON sel.package_id = sent.package_id
 WHERE EXISTS (SELECT 1 FROM h)
   AND (sent.amount IS DISTINCT FROM sel.offer_amount OR sent.currency IS DISTINCT FROM sel.offer_currency)
+ORDER BY COALESCE(sent.package_id, sel.package_id)
 `
 
 type ListPricingStalenessParams struct {
@@ -1888,6 +2001,46 @@ func (q *Queries) ListSelectedInvitationsForTender(ctx context.Context, arg List
 			&i.OfferCurrency,
 			&i.SelectedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSelectedVendorPrices = `-- name: ListSelectedVendorPrices :many
+SELECT p.id AS package_id, i.offer_amount, i.offer_currency
+FROM package p
+JOIN invitation i ON i.tenant_id = p.tenant_id AND i.package_id = p.id AND i.round = p.round
+WHERE p.tenant_id = $1 AND p.tender_id = $2 AND i.selected_at IS NOT NULL AND i.status <> 'withdrawn'
+ORDER BY p.id
+`
+
+type ListSelectedVendorPricesParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+type ListSelectedVendorPricesRow struct {
+	PackageID     uuid.UUID      `db:"package_id"`
+	OfferAmount   pgtype.Numeric `db:"offer_amount"`
+	OfferCurrency pgtype.Text    `db:"offer_currency"`
+}
+
+// The selected offer of each Package of the current round, at the moment of the call (§7.6.7 step 5).
+func (q *Queries) ListSelectedVendorPrices(ctx context.Context, arg ListSelectedVendorPricesParams) ([]ListSelectedVendorPricesRow, error) {
+	rows, err := q.db.Query(ctx, listSelectedVendorPrices, arg.TenantID, arg.TenderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSelectedVendorPricesRow{}
+	for rows.Next() {
+		var i ListSelectedVendorPricesRow
+		if err := rows.Scan(&i.PackageID, &i.OfferAmount, &i.OfferCurrency); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

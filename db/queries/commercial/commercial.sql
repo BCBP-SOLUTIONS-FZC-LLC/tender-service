@@ -261,8 +261,7 @@ RETURNING id;
 -- ---------- Pricing hand-off ----------
 
 -- name: ListPricingHandoffs :many
-SELECT id, sent_at, sent_by_subject_id, kti_version_id, vendor_prices, bundle_hash, returned_at, priced_deliverable_id,
-       direct_cost, indirect_cost, risk_cost, currency, record_version
+SELECT *
 FROM pricing_handoff
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
   AND (sqlc.narg(cursor_sent_at)::timestamptz IS NULL OR (sent_at, id) < (sqlc.narg(cursor_sent_at)::timestamptz, sqlc.narg(cursor_id)::uuid))
@@ -272,10 +271,44 @@ LIMIT sqlc.arg(page_size);
 -- name: GetPricingHandoff :one
 SELECT * FROM pricing_handoff WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);
 
+-- name: GetPricingHandoffForUpdate :one
+SELECT * FROM pricing_handoff WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) FOR UPDATE;
+
 -- name: GetLatestPricingHandoff :one
 SELECT * FROM pricing_handoff
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
 ORDER BY sent_at DESC, id DESC
+LIMIT 1;
+
+-- name: GetLatestReturnedPricingHandoff :one
+-- The cost build-up a price decision rests on: the live hand-off, when it has returned (§7.4.2 step 15).
+SELECT * FROM pricing_handoff
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND returned_at IS NOT NULL
+ORDER BY sent_at DESC, id DESC
+LIMIT 1;
+
+-- name: ListSelectedVendorPrices :many
+-- The selected offer of each Package of the current round, at the moment of the call (§7.6.7 step 5).
+SELECT p.id AS package_id, i.offer_amount, i.offer_currency
+FROM package p
+JOIN invitation i ON i.tenant_id = p.tenant_id AND i.package_id = p.id AND i.round = p.round
+WHERE p.tenant_id = sqlc.arg(tenant_id) AND p.tender_id = sqlc.arg(tender_id) AND i.selected_at IS NOT NULL AND i.status <> 'withdrawn'
+ORDER BY p.id;
+
+-- name: GetDeliverableNativeFile :one
+SELECT native_file FROM deliverable
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(id);
+
+-- name: GetCurrentRoundPriceDecision :one
+-- The latest sealed price decision of the Tender's current offer round: 1 plus the sealed revised-offer decisions with
+-- outcome make (§7.6.8 step 6).
+SELECT d.id, d.sealed_at
+FROM decision_record d
+WHERE d.tenant_id = sqlc.arg(tenant_id) AND d.tender_id = sqlc.arg(tender_id) AND d.kind = 'price' AND d.state = 'sealed'
+  AND d.offer_round = 1 + (
+    SELECT count(*)::int FROM decision_record r
+    WHERE r.tenant_id = d.tenant_id AND r.tender_id = d.tender_id AND r.kind = 'revised_offer' AND r.outcome = 'make' AND r.state = 'sealed')
+ORDER BY d.sealed_at DESC, d.id DESC
 LIMIT 1;
 
 -- name: InsertPricingHandoff :one
@@ -315,15 +348,18 @@ SELECT COALESCE(sent.package_id, sel.package_id) AS package_id, sent.amount AS p
        sel.offer_amount AS price_selected, sel.offer_currency AS currency_selected, sel.selected_at
 FROM sent FULL OUTER JOIN sel ON sel.package_id = sent.package_id
 WHERE EXISTS (SELECT 1 FROM h)
-  AND (sent.amount IS DISTINCT FROM sel.offer_amount OR sent.currency IS DISTINCT FROM sel.offer_currency);
+  AND (sent.amount IS DISTINCT FROM sel.offer_amount OR sent.currency IS DISTINCT FROM sel.offer_currency)
+ORDER BY COALESCE(sent.package_id, sel.package_id);
 
 -- name: GetLatestPriceChangeAt :one
 -- The latest time a selected price changed on the Tender: a selection, or the withdrawal of a selected invitation.
-SELECT GREATEST(max(i.selected_at),
-                max(i.updated_at) FILTER (WHERE i.selected_at IS NOT NULL AND i.status = 'withdrawn'))::timestamptz AS changed_at
+-- A Tender with no selection has no row.
+SELECT GREATEST(i.selected_at, CASE WHEN i.status = 'withdrawn' THEN i.updated_at END)::timestamptz AS changed_at
 FROM invitation i
 JOIN package p ON p.tenant_id = i.tenant_id AND p.id = i.package_id
-WHERE i.tenant_id = sqlc.arg(tenant_id) AND p.tender_id = sqlc.arg(tender_id) AND i.selected_at IS NOT NULL;
+WHERE i.tenant_id = sqlc.arg(tenant_id) AND p.tender_id = sqlc.arg(tender_id) AND i.selected_at IS NOT NULL
+ORDER BY 1 DESC
+LIMIT 1;
 
 -- ---------- Company record copies ----------
 

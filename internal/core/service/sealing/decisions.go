@@ -63,13 +63,15 @@ type DecisionDeps struct {
 	Selector     portseal.VendorSelector
 	// Securities is the Commercial side of an accepted validity extension; nil asks for no bond extension.
 	Securities portcomm.SecurityEffects
-	Starts     portlc.ServiceStages
-	Sealer     *Sealer
-	Crypto     port.Encrypter
-	Evidence   port.EvidenceLog
-	Outbox     port.Outbox
-	Writes     *write.Runner
-	Lease      time.Duration
+	// Pricing is set in release phase 2; without it a price decision records no hand-off.
+	Pricing  portcomm.PricingReads
+	Starts   portlc.ServiceStages
+	Sealer   *Sealer
+	Crypto   port.Encrypter
+	Evidence port.EvidenceLog
+	Outbox   port.Outbox
+	Writes   *write.Runner
+	Lease    time.Duration
 }
 
 // Decisions takes, reads and cancels the Tender's decisions (§7.4.2 to §7.4.7, §7.4.22, §7.4.23).
@@ -96,6 +98,34 @@ func (s *Decisions) WithSelector(v portseal.VendorSelector) *Decisions {
 func (s *Decisions) WithSecurities(e portcomm.SecurityEffects) *Decisions {
 	s.d.Securities = e
 	return s
+}
+
+// WithPricing names the Commercial side of a price decision's inputs, which is built after the decision service.
+func (s *Decisions) WithPricing(p portcomm.PricingReads) *Decisions {
+	s.d.Pricing = p
+	return s
+}
+
+// pricingInputs records the id and cost build-up of the latest returned pricing hand-off on a price decision (§7.4.2
+// step 15). A Tender with no returned hand-off records none.
+func (s *Decisions) pricingInputs(ctx context.Context, tenantID, tenderID uuid.UUID, kind sealing.DecisionKind, inputs map[string]any) error {
+	if kind != sealing.KindPrice || s.d.Pricing == nil {
+		return nil
+	}
+	h, err := s.d.Pricing.LatestReturned(ctx, tenantID, tenderID)
+	if err != nil || h == nil {
+		return err
+	}
+	inputs["pricing_handoff_id"] = h.ID
+	// A returned hand-off holds all four result columns together (the table's check).
+	costs := map[string]any{}
+	for k, v := range map[string]*string{"direct_cost": h.DirectCost, "indirect_cost": h.IndirectCost, "risk_cost": h.RiskCost, "currency": h.Currency} {
+		if v != nil {
+			costs[k] = *v
+		}
+	}
+	inputs["cost_build_up"] = costs
+	return nil
 }
 
 // WithStageStarts names the service Stage start a revised offer's new bid preparation round uses (§7.1.22).
@@ -315,6 +345,9 @@ func (s *Decisions) check(ctx context.Context, id identity.Identity, tenderID uu
 		return draft{}, err
 	}
 	dr.rec.Slots = slots
+	if err := s.pricingInputs(ctx, id.TenantID, tenderID, in.Kind, inputs); err != nil {
+		return draft{}, err
+	}
 	s.fillInputs(inputs, t, dr, in, provenance)
 	dr.rec.Inputs = inputs
 	sum := sha256.Sum256([]byte(in.Rationale))

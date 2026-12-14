@@ -19,6 +19,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
@@ -42,6 +43,8 @@ type ArtifactDeps struct {
 	Roles       portauth.RoledDeliverables
 	Artifacts   portauth.Artifacts
 	Returnables portdoc.ReturnableReader
+	// Pricing is set in release phase 2; without it no pricing check is raised.
+	Pricing     portcomm.PricingReads
 	Cited       portdoc.CitedMarker
 	Engine      portlc.WorkflowEngine
 	Steps       portlc.StepActions

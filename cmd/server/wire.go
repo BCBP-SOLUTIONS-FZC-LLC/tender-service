@@ -211,6 +211,10 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Tx: tx, Store: pgcomm.NewStore(pool), Documents: docStore, Tenders: svclc.NewGate(tenders), Evidence: log,
 		Outbox: postgres.NewOutbox(), Writes: writes,
 	})
+	pricing := svccomm.NewPricing(svccomm.PricingDeps{
+		Tx: tx, Store: pgcomm.NewStore(pool), Documents: docs.Documents.Source(), Keys: docs.Keys, Objects: objects,
+		Tenders: svclc.NewGate(tenders), Evidence: log, Writes: writes, Lease: cfg.Process.RequestDeadline,
+	})
 	packages := svcproc.NewPackages(svcproc.PackageDeps{
 		Tx: tx, Store: pgproc.NewStore(pool), Issues: sealStore, Tenders: svclc.NewGate(tenders), SysDepts: depts, Departments: departments,
 		Profiles: profiles, Stages: serviceStages, Invitations: invitations, Evidence: log, Writes: writes,
@@ -228,7 +232,8 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	lifecycle.Failures.WithStageStarts(serviceStages, packages)
 	decisions.WithStageStarts(serviceStages)
 	if config.DeployedPhase >= 2 {
-		artifactSvc.WithPackageStages(packages)
+		artifactSvc.WithPackageStages(packages).WithPricing(pricing)
+		decisions.WithPricing(pricing)
 	}
 	docs.Documents.WithOffers(packages)
 	docs.DeployedPhase = config.DeployedPhase
@@ -243,6 +248,6 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions, Artifacts: artifactSvc, Responses: responses, Risk: risk,
 			Submissions: submissions, Packages: procurementhttp.IssuedPackage(packages)}),
 		commercialhttp.Routes(commercialhttp.Services{Compliance: compliance, Settings: settings, Invitations: invitations,
-			Securities: securities}),
+			Securities: securities, Pricing: pricing}),
 		procurementhttp.Routes(procurementhttp.Services{Packages: packages, WorkLists: workLists, PostBids: postBids})), nil
 }

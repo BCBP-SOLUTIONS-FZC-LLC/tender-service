@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
@@ -210,6 +211,50 @@ func TestDecisionsRequestBondExtensions(t *testing.T) {
 			err := e.svc.requestBondExtensions(context.Background(), caller, d, tc.validUntil)
 
 			require.ErrorIs(t, err, tc.wantErr)
+		})
+	}
+}
+
+func TestDecisionsPricingInputs(t *testing.T) {
+	down := errors.New("database down")
+	str := func(s string) *string { return &s }
+	handoff := uuid.New()
+	returned := &commercial.Handoff{ID: handoff, DirectCost: str("100.00"), IndirectCost: str("20.00"), RiskCost: str("5.50"), Currency: str("AED")}
+	tests := []struct {
+		name    string
+		kind    sealing.DecisionKind
+		wired   bool
+		read    bool
+		latest  *commercial.Handoff
+		readErr error
+		want    map[string]any
+		wantErr error
+	}{
+		{name: "a price decision records the latest returned hand-off and its cost build-up", kind: sealing.KindPrice, wired: true, read: true, latest: returned,
+			want: map[string]any{"pricing_handoff_id": handoff, "cost_build_up": map[string]any{
+				"direct_cost": "100.00", "indirect_cost": "20.00", "risk_cost": "5.50", "currency": "AED"}}},
+		{name: "a price decision with no returned hand-off records none", kind: sealing.KindPrice, wired: true, read: true, want: map[string]any{}},
+		{name: "another decision kind reads nothing", kind: sealing.KindBid, wired: true, want: map[string]any{}},
+		{name: "with no Commercial side nothing is read", kind: sealing.KindPrice, want: map[string]any{}},
+		{name: "a failed read is answered", kind: sealing.KindPrice, wired: true, read: true, readErr: down, wantErr: down, want: map[string]any{}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newSealingDecisionEnv(t)
+			if tc.wired {
+				reads := commercialmocks.NewMockPricingReads(gomock.NewController(t))
+				if tc.read {
+					reads.EXPECT().LatestReturned(gomock.Any(), e.caller.TenantID, e.tender.ID).Return(tc.latest, tc.readErr)
+				}
+				e.svc.WithPricing(reads)
+			}
+			inputs := map[string]any{}
+
+			err := e.svc.pricingInputs(context.Background(), e.caller.TenantID, e.tender.ID, tc.kind, inputs)
+
+			require.ErrorIs(t, err, tc.wantErr)
+			assert.Equal(t, tc.want, inputs)
 		})
 	}
 }

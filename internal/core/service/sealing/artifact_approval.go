@@ -26,6 +26,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
@@ -109,6 +110,12 @@ func (s *ArtifactService) Approve(ctx context.Context, id identity.Identity, key
 		return Approved{}, false, err
 	}
 	return s.answer(ctx, id, res, replayed, r.checks)
+}
+
+// WithPricing sets the Commercial module's pricing reads, which feed the stale-pricing checks (§7.4.12 step 6).
+func (s *ArtifactService) WithPricing(p portcomm.PricingReads) *ArtifactService {
+	s.d.Pricing = p
+	return s
 }
 
 // WithPackageStages sets the Procurement module's start of the package workflows. It is set after construction

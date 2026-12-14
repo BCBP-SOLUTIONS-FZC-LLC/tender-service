@@ -24,15 +24,22 @@ func (k *Keys) PostAwardRequirements(context.Context, uuid.UUID, uuid.UUID) ([]d
 // LatestKeyInformation reads and decrypts the latest version, for another module's computation. It checks no caller:
 // the caller has checked standing on the Tender. The read binds the tenant, for a job or an inbound step.
 func (k *Keys) LatestKeyInformation(ctx context.Context, tenantID, tenderID uuid.UUID) (documents.KeyVersion, documents.KeyInformation, error) {
+	v, err := k.LatestKeyVersion(ctx, tenantID, tenderID)
+	if err != nil {
+		return documents.KeyVersion{}, documents.KeyInformation{}, err
+	}
+	info, err := k.open(ctx, v)
+	return v, info, err
+}
+
+// LatestKeyVersion reads the latest version without opening it, for the pricing hand-off, which records the version it
+// sent (LLD §7.6.7 step 2). A Tender with no version answers documents.ErrNotFound.
+func (k *Keys) LatestKeyVersion(ctx context.Context, tenantID, tenderID uuid.UUID) (documents.KeyVersion, error) {
 	var v documents.KeyVersion
 	err := k.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
 		var err error
 		v, err = k.store.LatestKey(ctx, tenantID, tenderID)
 		return err
 	})
-	if err != nil {
-		return documents.KeyVersion{}, documents.KeyInformation{}, err
-	}
-	info, err := k.open(ctx, v)
-	return v, info, err
+	return v, err
 }

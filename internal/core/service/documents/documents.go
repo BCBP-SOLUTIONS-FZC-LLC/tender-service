@@ -526,26 +526,46 @@ func (s *Documents) Content(ctx context.Context, id identity.Identity, tenderID,
 	case (v.DeletedAt != nil || v.IngestState == documents.IngestQuarantined) && !id.HasRole(identity.RoleTenderAdmin):
 		return v, nil, errcode.New(errcode.DocumentVersionNotFound, "")
 	}
+	body, err := s.openVersion(ctx, id.TenantID, v)
+	return v, body, err
+}
+
+// openVersion opens a version's bytes, decrypting them with the data key its row wraps.
+func (s *Documents) openVersion(ctx context.Context, tenantID uuid.UUID, v documents.Version) (io.ReadCloser, error) {
 	if !v.Encrypted() {
 		staged := v.ID
 		if v.DuplicateOfID != nil {
 			staged = *v.DuplicateOfID
 		}
-		body, err := s.objects.Get(ctx, documents.StagingKey(id.TenantID, staged), "")
-		return v, body, objectGone(s.log, v, err)
+		body, err := s.objects.Get(ctx, documents.StagingKey(tenantID, staged), "")
+		return body, objectGone(s.log, v, err)
 	}
-	key, err := s.keys.UnwrapDataKey(ctx, id.TenantID, versionTable, v.KeyRowID(), *v.WrappedDataKey)
+	key, err := s.keys.UnwrapDataKey(ctx, tenantID, versionTable, v.KeyRowID(), *v.WrappedDataKey)
 	if err != nil {
-		return v, nil, err
+		return nil, err
 	}
 	if err := envelope.CheckKey(key); err != nil {
-		return v, nil, errcode.Wrap(errcode.EncryptionUnavailable, "", err)
+		return nil, errcode.Wrap(errcode.EncryptionUnavailable, "", err)
 	}
 	object, err := s.objects.Get(ctx, v.ObjectKey, deref(v.ObjectVersionID))
 	if err != nil {
-		return v, nil, objectGone(s.log, v, err)
+		return nil, objectGone(s.log, v, err)
 	}
-	return v, decrypted{Reader: envelope.NewDecryptReader(key, object), Closer: object}, nil
+	return decrypted{Reader: envelope.NewDecryptReader(key, object), Closer: object}, nil
+}
+
+// Source reads document versions for the pricing package of another module: the version's row, and its bytes opened
+// after the caller has checked that the version is its own to read.
+type Source struct{ docs *Documents }
+
+func (s *Documents) Source() *Source { return &Source{docs: s} }
+
+func (x *Source) Get(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
+	return x.docs.store.Get(ctx, tenantID, versionID)
+}
+
+func (x *Source) Open(ctx context.Context, tenantID uuid.UUID, v documents.Version) (io.ReadCloser, error) {
+	return x.docs.openVersion(ctx, tenantID, v)
 }
 
 // objectGone answers a version whose object is no longer in the bucket as a version that is not found, and logs it.
