@@ -19118,7 +19118,9 @@ paths:
         - PACKAGE_REFERENCE_INVALID
         '503':
         - AUTOMATION_PRINCIPAL_UNAVAILABLE
+        - PROFILE_UNRESOLVABLE
         - TENDER_ACL_UNAVAILABLE
+        - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'
@@ -19451,7 +19453,9 @@ paths:
         - OFFER_DUE_DATE_REQUIRED
         '503':
         - AUTOMATION_PRINCIPAL_UNAVAILABLE
+        - PROFILE_UNRESOLVABLE
         - TENDER_ACL_UNAVAILABLE
+        - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'
