@@ -28,6 +28,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
@@ -948,4 +949,101 @@ func TestApproval_EngineRefusalButCallerCompletedTask_Returns200(t *testing.T) {
 			assert.Contains(t, outboxTypes(t, e.tender.String()), "TenderDeliverableApproved")
 		})
 	}
+}
+
+// plapRoles answers the Deliverable's role as the package list of a Stage-level procurement Stage, or another role.
+type plapRoles struct{ role string }
+
+func (r *plapRoles) DeliverableRole(_ context.Context, _, _, deliverableID uuid.UUID) (portauth.DeliverableRole, error) {
+	return portauth.DeliverableRole{ID: deliverableID, StageType: "subcontractor_procurement", Role: r.role}, nil
+}
+
+// plapStarter records the package list plan and the start, and whether anything was sealed when the plan was read.
+type plapStarter struct {
+	sealed            *memSealed
+	planned           int
+	sealedAtPlan      int
+	started           []any
+	planErr, startErr error
+}
+
+func (s *plapStarter) PlanPackageStages(context.Context, identity.Identity, uuid.UUID) (any, error) {
+	s.planned++
+	s.sealedAtPlan = s.sealed.puts
+	return "the plan", s.planErr
+}
+
+func (s *plapStarter) StartPackageStages(_ context.Context, _ identity.Identity, _ uuid.UUID, plan any) error {
+	s.started = append(s.started, plan)
+	return s.startErr
+}
+
+// plapWire makes the env's Deliverable answer the role and gives the service the recording starter.
+func plapWire(e *approvalEnv, role string) (*plapRoles, *plapStarter) {
+	roles, starter := &plapRoles{role: role}, &plapStarter{sealed: e.sealed}
+	e.deps.Roles, e.deps.PackageStages = roles, starter
+	e.svc = svcseal.NewArtifactService(e.deps)
+	return roles, starter
+}
+
+func TestPackageListApprovalStartsThePackageWorkflows(t *testing.T) {
+	e := newApprovalEnv(t)
+	_, starter := plapWire(e, "package_list")
+
+	_, _, err := e.approve(e.signer(), "plap-1")
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, starter.planned)
+	assert.Zero(t, starter.sealedAtPlan, "the reads run before anything is sealed (§7.4.13 step 9)")
+	assert.Equal(t, []any{"the plan"}, starter.started, "the approval's transaction inserts the Stages (§7.4.13 step 32)")
+	assert.Equal(t, "sealed", artifactState(t, e.artifact))
+}
+
+func TestPackageListApprovalWithAFailedReadSealsNothing(t *testing.T) {
+	e := newApprovalEnv(t)
+	_, starter := plapWire(e, "package_list")
+	starter.planErr = errcode.New(errcode.AutomationPrincipalRevoked, "")
+
+	_, _, err := e.approve(e.signer(), "plap-2")
+
+	assert.Equal(t, "AUTOMATION_PRINCIPAL_REVOKED", codeName(t, err))
+	assert.Empty(t, starter.started)
+	assert.Zero(t, e.sealed.puts)
+	sealingAssertNothingSealed(t, e, "rendered")
+}
+
+func TestPackageListApprovalRollsBackWhenTheStagesFail(t *testing.T) {
+	e := newApprovalEnv(t)
+	_, starter := plapWire(e, "package_list")
+	starter.startErr = errcode.New(errcode.InternalError, "the Stage insert fails")
+
+	_, _, err := e.approve(e.signer(), "plap-3")
+
+	assert.Equal(t, "INTERNAL_ERROR", codeName(t, err))
+	assert.Len(t, starter.started, 1)
+	assert.Equal(t, "rendered", artifactState(t, e.artifact), "the approval and its Stages commit together (§7.4.13 step 34)")
+	assert.NotContains(t, entryTypes(t, e.tender), "ArtifactSealed")
+}
+
+func TestApprovalOfAnotherDeliverableStartsNoPackageWorkflow(t *testing.T) {
+	t.Run("another role", func(t *testing.T) {
+		e := newApprovalEnv(t)
+		_, starter := plapWire(e, "scope_notes")
+
+		_, _, err := e.approve(e.signer(), "plap-4")
+
+		require.NoError(t, err)
+		assert.Zero(t, starter.planned)
+		assert.Empty(t, starter.started)
+	})
+	t.Run("no starter, as in phase 1", func(t *testing.T) {
+		e := newApprovalEnv(t)
+		e.deps.Roles = &plapRoles{role: "package_list"}
+		e.svc = svcseal.NewArtifactService(e.deps)
+
+		_, _, err := e.approve(e.signer(), "plap-5")
+
+		require.NoError(t, err, "a phase 1 approval seals the package list and touches no Package (§7.4.13 step 9)")
+		assert.Equal(t, "sealed", artifactState(t, e.artifact))
+	})
 }

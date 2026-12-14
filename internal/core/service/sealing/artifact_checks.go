@@ -17,6 +17,7 @@ import (
 
 const (
 	roleCompiledOffer   = "compiled_offer"
+	rolePackageList     = "package_list"
 	stageBidPreparation = "bid_preparation"
 )
 

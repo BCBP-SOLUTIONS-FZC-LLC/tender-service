@@ -63,6 +63,9 @@ type ArtifactDeps struct {
 	Metrics port.Metrics
 	// Log records a sealed copy that a download finds missing or failing its integrity check; nil logs nothing.
 	Log port.Logger
+	// PackageStages starts the package workflows when the package list is approved; nil starts none, as in phase 1
+	// (§7.4.13 step 9).
+	PackageStages portseal.PackageStageStarter
 }
 
 // ArtifactService reads, renders and approves the artifacts of a Deliverable (§7.4.10 to §7.4.13).

@@ -212,7 +212,8 @@ func TestServiceStageConfigurationFaultsCommitAFailureRecord(t *testing.T) {
 			assert.Nil(t, subject)
 			var in map[string]any
 			require.NoError(t, json.Unmarshal(inputs, &in))
-			assert.Equal(t, map[string]any{"stage_type": "subcontractor_procurement", "package_id": e.pkg.String(), "cause": "package_created"}, in)
+			assert.Equal(t, map[string]any{"stage_type": "subcontractor_procurement", "package_id": e.pkg.String(), "cause": "package_created",
+				"per_package": true}, in, "the replay reads the same binding again (§7.1.30 step 4)")
 			assert.Equal(t, []string{"TenderStageStartFailed"}, outboxTypes(t, e.tender.String()))
 			var payload []byte
 			require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload::jsonb -> 'data' FROM outbox_events WHERE ordering_key = $1`,
@@ -224,6 +225,38 @@ func TestServiceStageConfigurationFaultsCommitAFailureRecord(t *testing.T) {
 			assert.Equal(t, c.code, ev["error_code"])
 		})
 	}
+}
+
+func TestServiceStagePerPackageStartWithNoPackage(t *testing.T) {
+	perPackage := portlc.ServiceStart{StageType: lifecycle.StageSubcontractorProcurement, Cause: "package_list_approved", PerPackage: true}
+	t.Run("plans from the per-package binding", func(t *testing.T) {
+		e := newSvcStartEnv(t, true)
+
+		p, err := e.svc.PlanService(e.ctx, e.id, e.tenderRow(), perPackage)
+
+		require.NoError(t, err)
+		assert.Empty(t, p.Fault, "the package list approval plans before it reads its Packages (§7.4.13 step 9)")
+	})
+	t.Run("a missing binding records a failure naming no Package", func(t *testing.T) {
+		e := newSvcStartEnv(t, false)
+		_, err := admin(t).Exec(context.Background(), `INSERT INTO stage_workflow_binding (id, tenant_id, workflow_id, stage_type)
+			VALUES ($1, $2, $3, 'subcontractor_procurement')`, uuid.New(), e.tenant, uuid.New())
+		require.NoError(t, err)
+
+		p, err := e.svc.PlanService(e.ctx, e.id, e.tenderRow(), perPackage)
+		require.NoError(t, err)
+		assert.Equal(t, "STAGE_BINDING_MISSING", p.Fault, "the Stage-level binding is not a package workflow's")
+		require.NoError(t, e.tx.RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
+			return e.svc.InsertService(ctx, e.id, e.tender, uuid.New(), p)
+		}))
+
+		var inputs []byte
+		require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT inputs FROM terminal_failure WHERE tender_id = $1`, e.tender).Scan(&inputs))
+		var in map[string]any
+		require.NoError(t, json.Unmarshal(inputs, &in))
+		assert.Equal(t, map[string]any{"stage_type": "subcontractor_procurement", "package_id": nil, "cause": "package_list_approved",
+			"per_package": true}, in)
+	})
 }
 
 func TestServiceStageStageLevelBindingDoesNotStartAPackageWorkflow(t *testing.T) {

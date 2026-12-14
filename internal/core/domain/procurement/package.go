@@ -48,9 +48,11 @@ const (
 	EntryPackageAbandoned  = "PackageAbandoned"
 	EntryPackageRetendered = "PackageRetendered"
 	// CausePackageCreated is the cause of the Stage a Package created after the package list approval starts.
-	CausePackageCreated    = "package_created"
-	CausePackageAbandoned  = "package_abandoned"
-	CausePackageRetendered = "package_retendered"
+	CausePackageCreated = "package_created"
+	// CausePackageListApproved is the cause of the package workflows the package list approval starts.
+	CausePackageListApproved = "package_list_approved"
+	CausePackageAbandoned    = "package_abandoned"
+	CausePackageRetendered   = "package_retendered"
 	// AbandonByUser and AbandonTenderClosed are the reasons a Package is abandoned (§7.5.5 step 3, §7.5.10 step 1).
 	AbandonByUser       = "by_user"
 	AbandonTenderClosed = "tender_closed"

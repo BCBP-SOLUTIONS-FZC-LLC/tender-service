@@ -52,7 +52,7 @@ func (s *ServiceStages) PlanService(ctx context.Context, id identity.Identity, t
 		return out, err
 	}
 	i := slices.IndexFunc(bindings, func(b lifecycle.Binding) bool {
-		return b.StageType == start.StageType && b.PerPackage == (start.PackageID != nil)
+		return b.StageType == start.StageType && b.PerPackage == perPackage(start)
 	})
 	if i < 0 {
 		out.Fault = errcode.StageBindingMissing.Name()
@@ -139,6 +139,9 @@ func (s *ServiceStages) EndPackageStages(ctx context.Context, id identity.Identi
 	return nil
 }
 
+// perPackage reports whether the start reads the per-package binding (§7.1.22 step 2).
+func perPackage(s portlc.ServiceStart) bool { return s.PackageID != nil || s.PerPackage }
+
 // fault records the configuration fault of §7.1.22 step 5 and tells the Tender Admin, naming no Stage.
 func (s *ServiceStages) fault(ctx context.Context, tenantID, tenderID uuid.UUID, p portlc.ServicePlan) error {
 	failureID := s.a.t.newID()
@@ -148,7 +151,8 @@ func (s *ServiceStages) fault(ctx context.Context, tenantID, tenderID uuid.UUID,
 	}
 	err := s.failures.Record(ctx, portlc.TerminalFailure{
 		ID: failureID, TenantID: tenantID, TenderID: &tenderID, Operation: OpStageStart,
-		Inputs: map[string]any{"stage_type": p.Start.StageType, "package_id": pkg, "cause": p.Start.Cause}, Attempts: 1,
+		Inputs: map[string]any{"stage_type": p.Start.StageType, "package_id": pkg, "cause": p.Start.Cause,
+			"per_package": perPackage(p.Start)}, Attempts: 1,
 		ErrorCode: p.Fault, At: s.a.t.now(),
 	})
 	if err != nil {

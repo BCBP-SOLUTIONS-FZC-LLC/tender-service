@@ -46,3 +46,9 @@ type OperationReplay interface {
 type DecisionStepReplay interface {
 	ReplayStep(ctx context.Context, tenantID, decisionID uuid.UUID) error
 }
+
+// PackageStates tells a replayed service Stage start whether its Package can still take a Stage: one abandoned or
+// selected since the failure cannot (§7.1.30 step 4). It runs in the replay's transaction, with the Tender locked.
+type PackageStates interface {
+	PackageOpen(ctx context.Context, tenantID, packageID uuid.UUID) (bool, error)
+}

@@ -18,6 +18,7 @@ import (
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
@@ -557,4 +558,32 @@ func TestApprovalRepairReturnsEveryStoreAndPeerFailure(t *testing.T) {
 			return repair(t, e, f, "r5-late", e.artifact)
 		}, nil, nil)
 	})
+}
+
+func TestApprovalReconcilerOfAPackageListStartsThePackageWorkflows(t *testing.T) {
+	e := newApprovalEnv(t)
+	step := e.approveStep().ID
+	staleApproval(t, e, "r-pl")
+	e.engine.completed = map[uuid.UUID]uuid.UUID{step: e.approver.UserID}
+	starter := &plapStarter{sealed: e.sealed}
+	sweep := func() *write.Sweep {
+		return approvalSweepWith(t, e, func(d *svcseal.ArtifactDeps) {
+			d.Roles, d.PackageStages = &plapRoles{role: "package_list"}, starter
+		})
+	}
+
+	starter.planErr = errcode.New(errcode.AutomationPrincipalUnavailable, "")
+	res, err := sweep().Run(context.Background(), 100, time.Minute)
+	assert.Equal(t, "AUTOMATION_PRINCIPAL_UNAVAILABLE", codeName(t, err), "the run reports the read that failed")
+	assert.Equal(t, 1, res.Left, "a failed read leaves the item for the next run (§7.1.22 step 4)")
+	assert.Equal(t, "rendered", artifactState(t, e.artifact))
+	assert.Empty(t, starter.started)
+
+	starter.planErr = nil
+	makeStale(t, e.id.TenantID, "r-pl")
+	res, err = sweep().Run(context.Background(), 100, time.Minute)
+	require.NoError(t, err)
+	assert.Equal(t, 1, res.Repaired)
+	assert.Equal(t, "sealed", artifactState(t, e.artifact))
+	assert.Equal(t, []any{"the plan"}, starter.started, "the writes of §7.4.13 steps 21 to 27 include the Stages (§7.4.14 step 5)")
 }

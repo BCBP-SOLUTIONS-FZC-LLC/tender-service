@@ -40,6 +40,20 @@ const (
 )
 
 func packageDeadlines(cfg *config.Config, pool *pgcommon.Pool, m port.Metrics, log port.Logger) (*svcproc.Deadlines, error) {
+	packages, err := procurementPackages(cfg, pool, m, log)
+	if err != nil {
+		return nil, err
+	}
+	batch := int(cfg.Database.ReconcilerBatch)
+	if batch <= 0 {
+		batch = packageBatch
+	}
+	return svcproc.NewDeadlines(packages, postgres.NewOutbox(), log, batch, packageLease), nil
+}
+
+// procurementPackages is the Package service with the service Stage start under the automation principal, as the
+// deadline job and the approval reconciler use it (§7.1.22).
+func procurementPackages(cfg *config.Config, pool *pgcommon.Pool, m port.Metrics, log port.Logger) (*svcproc.Packages, error) {
 	password, err := cfg.Cache.PasswordFile.Read()
 	if err != nil {
 		return nil, err
@@ -65,15 +79,10 @@ func packageDeadlines(cfg *config.Config, pool *pgcommon.Pool, m port.Metrics, l
 		Tx: tx, Store: pgcomm.NewStore(pool), Packages: pgproc.NewStore(pool), Documents: pgdoc.NewStore(pool), Tenders: svclc.NewGate(tenders),
 		SysDepts: depts, Evidence: evidence, Writes: writes,
 	})
-	packages := svcproc.NewPackages(svcproc.PackageDeps{
+	return svcproc.NewPackages(svcproc.PackageDeps{
 		Tx: tx, Store: pgproc.NewStore(pool), Issues: pgseal.NewStore(pool), Tenders: svclc.NewGate(tenders), SysDepts: depts,
 		Stages: serviceStages, Invitations: invitations, Evidence: evidence, Writes: writes,
-	})
-	batch := int(cfg.Database.ReconcilerBatch)
-	if batch <= 0 {
-		batch = packageBatch
-	}
-	return svcproc.NewDeadlines(packages, postgres.NewOutbox(), log, batch, packageLease), nil
+	}), nil
 }
 
 func runPackageDeadlines(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, m port.Metrics, log port.Logger) (int, error) {

@@ -72,6 +72,59 @@ func (mr *MockPackageIssuerMockRecorder) CheckIssue(ctx, id, tenderID, packageID
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckIssue", reflect.TypeOf((*MockPackageIssuer)(nil).CheckIssue), ctx, id, tenderID, packageID, version, invitationIDs, about)
 }
 
+// MockPackageStageStarter is a mock of PackageStageStarter interface.
+type MockPackageStageStarter struct {
+	ctrl     *gomock.Controller
+	recorder *MockPackageStageStarterMockRecorder
+	isgomock struct{}
+}
+
+// MockPackageStageStarterMockRecorder is the mock recorder for MockPackageStageStarter.
+type MockPackageStageStarterMockRecorder struct {
+	mock *MockPackageStageStarter
+}
+
+// NewMockPackageStageStarter creates a new mock instance.
+func NewMockPackageStageStarter(ctrl *gomock.Controller) *MockPackageStageStarter {
+	mock := &MockPackageStageStarter{ctrl: ctrl}
+	mock.recorder = &MockPackageStageStarterMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockPackageStageStarter) EXPECT() *MockPackageStageStarterMockRecorder {
+	return m.recorder
+}
+
+// PlanPackageStages mocks base method.
+func (m *MockPackageStageStarter) PlanPackageStages(ctx context.Context, id identity.Identity, tenderID uuid.UUID) (any, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PlanPackageStages", ctx, id, tenderID)
+	ret0, _ := ret[0].(any)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PlanPackageStages indicates an expected call of PlanPackageStages.
+func (mr *MockPackageStageStarterMockRecorder) PlanPackageStages(ctx, id, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PlanPackageStages", reflect.TypeOf((*MockPackageStageStarter)(nil).PlanPackageStages), ctx, id, tenderID)
+}
+
+// StartPackageStages mocks base method.
+func (m *MockPackageStageStarter) StartPackageStages(ctx context.Context, id identity.Identity, tenderID uuid.UUID, plan any) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StartPackageStages", ctx, id, tenderID, plan)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// StartPackageStages indicates an expected call of StartPackageStages.
+func (mr *MockPackageStageStarterMockRecorder) StartPackageStages(ctx, id, tenderID, plan any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartPackageStages", reflect.TypeOf((*MockPackageStageStarter)(nil).StartPackageStages), ctx, id, tenderID, plan)
+}
+
 // MockVendorSelector is a mock of VendorSelector interface.
 type MockVendorSelector struct {
 	ctrl     *gomock.Controller

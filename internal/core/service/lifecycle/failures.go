@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -43,6 +44,8 @@ type Failures struct {
 	extraction portlc.ExtractionTrigger
 	steps      portlc.DecisionStepReplay
 	replays    map[string]portlc.OperationReplay
+	starts     *ServiceStages
+	packages   portlc.PackageStates
 	now        func() time.Time
 	newID      func() uuid.UUID
 }
@@ -145,8 +148,12 @@ func (s *Failures) resolve(ctx context.Context, id identity.Identity, key *write
 	if err != nil {
 		return FailureDetail{}, false, err
 	}
+	var start *portlc.ServicePlan
 	if resolution == lifecycle.ResolutionReplayed {
 		if err := s.replayDecisionStep(ctx, visible); err != nil {
+			return FailureDetail{}, false, err
+		}
+		if start, err = s.planStageStart(ctx, id, visible); err != nil {
 			return FailureDetail{}, false, err
 		}
 	}
@@ -168,7 +175,7 @@ func (s *Failures) resolve(ctx context.Context, id identity.Identity, key *write
 			return idempotency.Result{}, errcode.New(errcode.TerminalFailureResolved, "")
 		}
 		if resolution == lifecycle.ResolutionReplayed {
-			if err := s.replay(ctx, f); err != nil {
+			if err := s.replay(ctx, id, f, start); err != nil {
 				return idempotency.Result{}, err
 			}
 		}
@@ -237,6 +244,12 @@ func (s *Failures) WithReplay(operation string, r portlc.OperationReplay) *Failu
 	return s
 }
 
+// WithStageStarts sets the replay of a service Stage start that inserted no Stage (§7.1.30 step 4).
+func (s *Failures) WithStageStarts(starts *ServiceStages, packages portlc.PackageStates) *Failures {
+	s.starts, s.packages = starts, packages
+	return s
+}
+
 func (s *Failures) WithExtractions(x portlc.ExtractionTrigger) *Failures {
 	s.extraction = x
 	return s
@@ -244,11 +257,13 @@ func (s *Failures) WithExtractions(x portlc.ExtractionTrigger) *Failures {
 
 // replay re-arms the Stage call of a Stage operation, asks for a new extraction, or calls the replay of the module
 // that owns the operation (§7.1.30 step 4, §7.2.18 step 14). An operation with none answers REPLAY_NOT_SUPPORTED.
-func (s *Failures) replay(ctx context.Context, f lifecycle.Failure) error {
+func (s *Failures) replay(ctx context.Context, id identity.Identity, f lifecycle.Failure, start *portlc.ServicePlan) error {
 	if r, ok := s.replays[f.Operation]; ok && f.SubjectID != nil {
 		return r.Replay(ctx, f.TenantID, *f.SubjectID)
 	}
 	switch {
+	case start != nil:
+		return s.replayStageStart(ctx, id, *f.TenderID, *start)
 	case f.Operation == lifecycle.OpKTIExtraction && f.TenderID != nil && s.extraction != nil:
 		return s.extraction.Ask(ctx, f.TenantID, *f.TenderID)
 	case f.Operation == lifecycle.OpDecisionStep && s.steps != nil:
@@ -257,6 +272,58 @@ func (s *Failures) replay(ctx context.Context, f lifecycle.Failure) error {
 		return errcode.New(errcode.ReplayNotSupported, "")
 	}
 	return s.store.RearmStageCall(ctx, f.TenantID, *f.SubjectID)
+}
+
+// stageStartInputs are the inputs a failed service Stage start recorded (§7.1.22 step 5). A record written before
+// per_package was recorded reads the per-package binding exactly when it names a Package.
+type stageStartInputs struct {
+	StageType  string     `json:"stage_type"`
+	PackageID  *uuid.UUID `json:"package_id"`
+	Cause      string     `json:"cause"`
+	PerPackage *bool      `json:"per_package"`
+}
+
+// planStageStart runs the reads of a service Stage start that inserted no Stage again, before the replay's
+// transaction (§7.1.30 step 4, §7.1.22 steps 2 to 5). Any other record has no plan.
+func (s *Failures) planStageStart(ctx context.Context, id identity.Identity, f lifecycle.Failure) (*portlc.ServicePlan, error) {
+	if f.Operation != OpStageStart || f.SubjectID != nil || f.TenderID == nil || f.ResolvedAt != nil || s.starts == nil {
+		return nil, nil
+	}
+	var in stageStartInputs
+	if err := json.Unmarshal(f.Inputs, &in); err != nil {
+		return nil, fmt.Errorf("read the inputs of failure %s: %w", f.ID, err)
+	}
+	t, err := s.access.store.Get(ctx, f.TenantID, *f.TenderID)
+	if err != nil {
+		return nil, err
+	}
+	start := portlc.ServiceStart{StageType: in.StageType, PackageID: in.PackageID, Cause: in.Cause}
+	if in.PerPackage != nil {
+		start.PerPackage = *in.PerPackage
+	}
+	p, err := s.starts.PlanService(ctx, id, t, start)
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+// replayStageStart inserts the Stage, or records the fault again, in the replay's transaction. A Package abandoned
+// or selected since the failure takes no Stage, and the record stays open. A package list approval that found no
+// Package only checks its binding again: a Package created since started its own Stage.
+func (s *Failures) replayStageStart(ctx context.Context, id identity.Identity, tenderID uuid.UUID, p portlc.ServicePlan) error {
+	if pkg := p.Start.PackageID; pkg != nil {
+		open, err := s.packages.PackageOpen(ctx, id.TenantID, *pkg)
+		if err != nil {
+			return err
+		}
+		if !open {
+			return errcode.New(errcode.PackageStateInvalid, "")
+		}
+	} else if p.Start.PerPackage && p.Fault == "" {
+		return nil
+	}
+	return s.starts.InsertService(ctx, id, tenderID, s.newID(), p)
 }
 
 func (s *Failures) visible(ctx context.Context, id identity.Identity, failureID uuid.UUID) (lifecycle.Failure, error) {

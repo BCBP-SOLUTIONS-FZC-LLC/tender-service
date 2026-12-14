@@ -282,3 +282,42 @@ func (mr *MockDecisionStepReplayMockRecorder) ReplayStep(ctx, tenantID, decision
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReplayStep", reflect.TypeOf((*MockDecisionStepReplay)(nil).ReplayStep), ctx, tenantID, decisionID)
 }
+
+// MockPackageStates is a mock of PackageStates interface.
+type MockPackageStates struct {
+	ctrl     *gomock.Controller
+	recorder *MockPackageStatesMockRecorder
+	isgomock struct{}
+}
+
+// MockPackageStatesMockRecorder is the mock recorder for MockPackageStates.
+type MockPackageStatesMockRecorder struct {
+	mock *MockPackageStates
+}
+
+// NewMockPackageStates creates a new mock instance.
+func NewMockPackageStates(ctrl *gomock.Controller) *MockPackageStates {
+	mock := &MockPackageStates{ctrl: ctrl}
+	mock.recorder = &MockPackageStatesMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockPackageStates) EXPECT() *MockPackageStatesMockRecorder {
+	return m.recorder
+}
+
+// PackageOpen mocks base method.
+func (m *MockPackageStates) PackageOpen(ctx context.Context, tenantID, packageID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PackageOpen", ctx, tenantID, packageID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PackageOpen indicates an expected call of PackageOpen.
+func (mr *MockPackageStatesMockRecorder) PackageOpen(ctx, tenantID, packageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackageOpen", reflect.TypeOf((*MockPackageStates)(nil).PackageOpen), ctx, tenantID, packageID)
+}

@@ -221,6 +221,10 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	tenders.WithClosedHook(packages)
 	decisions.WithSelector(packages)
 	responses.WithConditions(postBids)
+	lifecycle.Failures.WithStageStarts(serviceStages, packages)
+	if config.DeployedPhase >= 2 {
+		artifactSvc.WithPackageStages(packages)
+	}
 	docs.Documents.WithOffers(packages)
 	docs.DeployedPhase = config.DeployedPhase
 	submissions := svcseal.NewSubmissions(svcseal.SubmissionDeps{

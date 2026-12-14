@@ -903,3 +903,188 @@ func TestTerminalFailureListRoute_OpenRecordsOfAnotherTenant_AreNeverReturned(t 
 	assert.ElementsMatch(t, []string{theirs.String(), theirsNoTender.String()}, ids(lifecycleFailureCaller(tenantB), ""))
 	assert.Empty(t, ids(lifecycleFailureCaller(tenantA), "?tender_id="+tenderB.String()), "a Tender of another tenant names no record")
 }
+
+// ssrPackages answers whether a Package can still take a Stage, and records the Packages it was asked about.
+type ssrPackages struct {
+	open  bool
+	asked []uuid.UUID
+}
+
+func (p *ssrPackages) PackageOpen(_ context.Context, _, packageID uuid.UUID) (bool, error) {
+	p.asked = append(p.asked, packageID)
+	return p.open, nil
+}
+
+// ssrEnv is a classified Tender with one Package and its per-package binding, whose service Stage start failed
+// because the workflow had no published version. fix publishes it again.
+type ssrEnv struct {
+	*svcStartEnv
+	failures *svclc.Failures
+	packages *ssrPackages
+	version  *uuid.UUID
+}
+
+func newSsrEnv(t *testing.T) *ssrEnv {
+	t.Helper()
+	e := newSvcStartEnv(t, true)
+	svc, _, _ := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+	pk := &ssrPackages{open: true}
+	svc.WithStageStarts(e.svc, pk)
+	env := &ssrEnv{svcStartEnv: e, failures: svc, packages: pk, version: e.published}
+	e.published = nil
+	return env
+}
+
+func (e *ssrEnv) fix() { e.published = e.version }
+
+// failPackageStart records the failed start of the Package's Stage, as Package creation does.
+func (e *ssrEnv) failPackageStart(t *testing.T) uuid.UUID {
+	t.Helper()
+	p, err := e.run(t, uuid.New())
+	require.NoError(t, err)
+	require.Equal(t, "WORKFLOW_NOT_PUBLISHED", p.Fault)
+	return ssrOpenFailure(t, e.tender)
+}
+
+// failPackageListStart records the failed start of the package list approval that found no drafting Package.
+func (e *ssrEnv) failPackageListStart(t *testing.T) uuid.UUID {
+	t.Helper()
+	p, err := e.svc.PlanService(e.ctx, e.id, e.tenderRow(), portlc.ServiceStart{
+		StageType: lifecycle.StageSubcontractorProcurement, Cause: "package_list_approved", PerPackage: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "WORKFLOW_NOT_PUBLISHED", p.Fault)
+	require.NoError(t, e.tx.RunInTenantTx(e.ctx, e.tenant, func(ctx context.Context) error {
+		return e.svc.InsertService(ctx, e.id, e.tender, uuid.New(), p)
+	}))
+	return ssrOpenFailure(t, e.tender)
+}
+
+func (e *ssrEnv) replay(failureID uuid.UUID, key string) error {
+	_, _, err := e.failures.Replay(e.ctx, e.id, &write.Key{Value: key, Fingerprint: key}, failureID, nil)
+	return err
+}
+
+func ssrOpenFailure(t *testing.T, tender uuid.UUID) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT id FROM terminal_failure WHERE tender_id = $1 AND resolved_at IS NULL`,
+		tender).Scan(&id))
+	return id
+}
+
+// ssrState is the Packages of the Tender's Stages, and its open and resolved failure records.
+func ssrState(t *testing.T, tender uuid.UUID) (stages []*uuid.UUID, open, resolved int) {
+	t.Helper()
+	rows, err := admin(t).Query(context.Background(), `SELECT package_id FROM stage WHERE tender_id = $1`, tender)
+	require.NoError(t, err)
+	defer rows.Close()
+	for rows.Next() {
+		var pkg *uuid.UUID
+		require.NoError(t, rows.Scan(&pkg))
+		stages = append(stages, pkg)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FILTER (WHERE resolved_at IS NULL),
+		count(*) FILTER (WHERE resolved_at IS NOT NULL) FROM terminal_failure WHERE tender_id = $1`, tender).Scan(&open, &resolved))
+	return stages, open, resolved
+}
+
+func TestReplayOfAServiceStageStartInsertsTheStage(t *testing.T) {
+	e := newSsrEnv(t)
+	failure := e.failPackageStart(t)
+	e.fix()
+
+	require.NoError(t, e.replay(failure, "ssr-1"))
+
+	stages, open, resolved := ssrState(t, e.tender)
+	require.Len(t, stages, 1, "the replay runs the start again (§7.1.30 step 4)")
+	assert.Equal(t, &e.pkg, stages[0])
+	assert.Equal(t, 0, open)
+	assert.Equal(t, 1, resolved)
+	assert.Equal(t, []uuid.UUID{e.pkg}, e.packages.asked)
+	assert.Contains(t, entryTypes(t, e.tender), "StageStarted")
+}
+
+func TestReplayOfAServiceStageStartWithTheFaultStillThereWritesANewRecord(t *testing.T) {
+	e := newSsrEnv(t)
+	failure := e.failPackageStart(t)
+
+	require.NoError(t, e.replay(failure, "ssr-2"))
+
+	stages, open, resolved := ssrState(t, e.tender)
+	assert.Empty(t, stages)
+	assert.Equal(t, 1, open, "the start fails again and records its fault (§7.1.22 step 5)")
+	assert.Equal(t, 1, resolved)
+	assert.NotEqual(t, failure, ssrOpenFailure(t, e.tender))
+}
+
+func TestReplayOfAServiceStageStartOfAClosedPackageIsRefused(t *testing.T) {
+	e := newSsrEnv(t)
+	failure := e.failPackageStart(t)
+	e.fix()
+	e.packages.open = false
+
+	err := e.replay(failure, "ssr-3")
+
+	assert.Equal(t, "PACKAGE_STATE_INVALID", codeName(t, err), "an abandoned or selected Package takes no Stage")
+	stages, open, resolved := ssrState(t, e.tender)
+	assert.Empty(t, stages)
+	assert.Equal(t, 1, open, "the record stays open for the Tender Admin to dismiss")
+	assert.Zero(t, resolved)
+}
+
+func TestReplayOfAPackageListFaultWithNoPackage(t *testing.T) {
+	t.Run("a binding now sound resolves the record and starts nothing", func(t *testing.T) {
+		e := newSsrEnv(t)
+		failure := e.failPackageListStart(t)
+		e.fix()
+
+		require.NoError(t, e.replay(failure, "ssr-4"))
+
+		stages, open, resolved := ssrState(t, e.tender)
+		assert.Empty(t, stages, "no Package waited on this record; a later Package started its own Stage")
+		assert.Equal(t, 0, open)
+		assert.Equal(t, 1, resolved)
+		assert.Empty(t, e.packages.asked)
+	})
+	t.Run("a binding still faulty writes a new record", func(t *testing.T) {
+		e := newSsrEnv(t)
+		failure := e.failPackageListStart(t)
+
+		require.NoError(t, e.replay(failure, "ssr-5"))
+
+		stages, open, resolved := ssrState(t, e.tender)
+		assert.Empty(t, stages)
+		assert.Equal(t, 1, open)
+		assert.Equal(t, 1, resolved)
+		assert.NotEqual(t, failure, ssrOpenFailure(t, e.tender))
+	})
+}
+
+func TestReplayOfAServiceStageStartWithAFailedReadChangesNothing(t *testing.T) {
+	e := newSsrEnv(t)
+	failure := e.failPackageStart(t)
+	e.fix()
+	e.principalErr = errcode.New(errcode.AutomationPrincipalRevoked, "")
+
+	err := e.replay(failure, "ssr-6")
+
+	assert.Equal(t, "AUTOMATION_PRINCIPAL_REVOKED", codeName(t, err), "the reads run before the replay's transaction")
+	stages, open, resolved := ssrState(t, e.tender)
+	assert.Empty(t, stages)
+	assert.Equal(t, 1, open)
+	assert.Zero(t, resolved)
+}
+
+func TestReplayOfAServiceStageStartWithoutItsReplayIsNotSupported(t *testing.T) {
+	e := newSsrEnv(t)
+	failure := e.failPackageStart(t)
+	svc, _, _ := failureService(t, mocks.NewMockGrants(gomock.NewController(t)))
+
+	_, _, err := svc.Replay(e.ctx, e.id, &write.Key{Value: "ssr-7", Fingerprint: "ssr-7"}, failure, nil)
+
+	assert.Equal(t, "REPLAY_NOT_SUPPORTED", codeName(t, err))
+	_, open, _ := ssrState(t, e.tender)
+	assert.Equal(t, 1, open)
+}

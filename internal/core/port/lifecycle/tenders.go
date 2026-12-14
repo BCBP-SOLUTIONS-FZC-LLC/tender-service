@@ -70,6 +70,9 @@ type ServiceStart struct {
 	StageType string
 	PackageID *uuid.UUID
 	Cause     string
+	// PerPackage reads the per-package binding for a start that names no Package: the package list approval's plan,
+	// made before the Packages are read, and its configuration fault when there are none.
+	PerPackage bool
 }
 
 // ServicePlan is a service Stage start resolved before the causing transaction. Fault holds the code of a

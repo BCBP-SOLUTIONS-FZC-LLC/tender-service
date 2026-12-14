@@ -118,22 +118,31 @@ func approvalReconciler(ctx context.Context, cfg *config.Config, m port.Metrics,
 	if err != nil {
 		return 0, err
 	}
-	tx, lcStore, evidence := postgres.NewTransactor(pool), pglc.NewStore(pool), pgevidence.NewLog().WithMetrics(m)
-	gate, client := svclc.NewLockGate(lcStore), engine.Client(cfg, m)
-	authStore := pgauth.NewStore(pool)
-	handoff := svcauth.New(svcauth.Deps{
-		Tx: tx, Store: authStore, Reads: authStore, Tenders: gate, Evidence: evidence, Outbox: postgres.NewOutbox(),
-	})
-	artifacts := svcseal.NewArtifactService(svcseal.ArtifactDeps{
-		Tx: tx, Store: pgseal.NewStore(pool), Tenders: gate, Handoff: handoff, Cited: pgdoc.NewStore(pool), Engine: client, Steps: client,
-		Sealed: sealed, Crypto: storage.Transit(cfg, m), Evidence: evidence, Outbox: postgres.NewOutbox(), Idempotency: pgidem.NewStore(),
-	})
-	keys := pgidem.NewStore()
 	password, err := cfg.Cache.PasswordFile.Read()
 	if err != nil {
 		return 0, err
 	}
 	cache := valkey.New(valkey.Dial(cfg.Cache.Addr, password), cfg.Cache.Timeout)
+	tx, lcStore, evidence := postgres.NewTransactor(pool), pglc.NewStore(pool), pgevidence.NewLog().WithMetrics(m)
+	gate, client := svclc.NewLockGate(lcStore), engine.Client(cfg, m)
+	authStore := pgauth.NewStore(pool)
+	handoff := svcauth.New(svcauth.Deps{
+		Tx: tx, Store: authStore, Reads: authStore, Tenders: gate, Evidence: evidence, Outbox: postgres.NewOutbox(),
+		Profiles: extraction.Profiles(cfg, cache, m),
+	})
+	artifacts := svcseal.NewArtifactService(svcseal.ArtifactDeps{
+		Tx: tx, Store: pgseal.NewStore(pool), Tenders: gate, Handoff: handoff, Roles: handoff, Cited: pgdoc.NewStore(pool), Engine: client,
+		Steps: client, Sealed: sealed, Crypto: storage.Transit(cfg, m), Evidence: evidence, Outbox: postgres.NewOutbox(),
+		Idempotency: pgidem.NewStore(),
+	})
+	if config.DeployedPhase >= 2 {
+		packages, err := procurementPackages(cfg, pool, m, log)
+		if err != nil {
+			return 0, err
+		}
+		artifacts.WithPackageStages(packages)
+	}
+	keys := pgidem.NewStore()
 	acl := cfg.Peers["TENDER_ACL"]
 	grants := svclc.NewGrants(svclc.GrantDeps{
 		Store: lcStore, ACL: tenderacl.New(peer.New("tender-acl", acl.BaseURL, nil, peer.WithMetrics(m)), acl.Timeout("CHECK"), acl.Timeout("LIST"), acl.Timeout("WRITE")),

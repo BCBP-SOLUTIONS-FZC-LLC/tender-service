@@ -20,6 +20,16 @@ type PackageIssuer interface {
 		about *uuid.UUID, submissionID uuid.UUID) error
 }
 
+// PackageStageStarter is the Procurement module's side of the package list approval, which starts one package
+// workflow per drafting Package (§7.4.13 steps 9 and 32). The plan is the module's own.
+type PackageStageStarter interface {
+	// PlanPackageStages runs the reads of a service Stage start before anything is sealed.
+	PlanPackageStages(ctx context.Context, id identity.Identity, tenderID uuid.UUID) (any, error)
+	// StartPackageStages inserts the Stages, or the configuration fault's record, in the approval's transaction
+	// after the Tender lock.
+	StartPackageStages(ctx context.Context, id identity.Identity, tenderID uuid.UUID, plan any) error
+}
+
 // VendorSelector is the Procurement module's side of a vendor_selection decision (§7.4.2 step 11, §7.4.5).
 type VendorSelector interface {
 	// CheckSelection checks the named Package and invitation before the decision is taken.
