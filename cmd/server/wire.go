@@ -215,6 +215,9 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Store: pgproc.NewStore(pool), Tenders: svclc.NewGate(tenders), SysDepts: depts, Profiles: profiles, Grants: grants,
 		FlagHours: cfg.Rules.VendorIssueFlagHours, Horizon: cfg.Rules.WorkListHorizon,
 	})
+	postBids := svcproc.NewPostBids(svcproc.PostBidDeps{
+		Tx: tx, Store: pgproc.NewPostBidStore(pool), Tenders: svclc.NewGate(tenders), Crypto: crypto, Evidence: log, Writes: writes,
+	})
 	tenders.WithClosedHook(packages)
 	decisions.WithSelector(packages)
 	docs.Documents.WithOffers(packages)
@@ -230,5 +233,5 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions, Artifacts: artifactSvc, Responses: responses, Risk: risk,
 			Submissions: submissions, Packages: procurementhttp.IssuedPackage(packages)}),
 		commercialhttp.Routes(commercialhttp.Services{Compliance: compliance, Settings: settings, Invitations: invitations}),
-		procurementhttp.Routes(procurementhttp.Services{Packages: packages, WorkLists: workLists})), nil
+		procurementhttp.Routes(procurementhttp.Services{Packages: packages, WorkLists: workLists, PostBids: postBids})), nil
 }

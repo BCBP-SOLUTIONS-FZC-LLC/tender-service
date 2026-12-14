@@ -674,7 +674,7 @@ func (q *Queries) ListPackagesDueToClose(ctx context.Context, arg ListPackagesDu
 
 const listPostBidItems = `-- name: ListPostBidItems :many
 
-SELECT id, kind, parent_item_id, submission_id, occurred_on, recorded_by_subject_id, recorded_at, record_version, updated_at
+SELECT id, kind, parent_item_id, submission_id, occurred_on, recorded_by_subject_id, recorded_at, protected, record_version, updated_at
 FROM post_bid_item
 WHERE tenant_id = $1 AND tender_id = $2
   AND ($3::post_bid_kind IS NULL OR kind = $3::post_bid_kind)
@@ -703,6 +703,7 @@ type ListPostBidItemsRow struct {
 	OccurredOn          pgtype.Date `db:"occurred_on"`
 	RecordedBySubjectID uuid.UUID   `db:"recorded_by_subject_id"`
 	RecordedAt          time.Time   `db:"recorded_at"`
+	Protected           string      `db:"protected"`
 	RecordVersion       int64       `db:"record_version"`
 	UpdatedAt           time.Time   `db:"updated_at"`
 }
@@ -733,6 +734,7 @@ func (q *Queries) ListPostBidItems(ctx context.Context, arg ListPostBidItemsPara
 			&i.OccurredOn,
 			&i.RecordedBySubjectID,
 			&i.RecordedAt,
+			&i.Protected,
 			&i.RecordVersion,
 			&i.UpdatedAt,
 		); err != nil {
@@ -1000,6 +1002,63 @@ func (q *Queries) PackageHasLiveStage(ctx context.Context, arg PackageHasLiveSta
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const postBidHasCurrentMainOffer = `-- name: PostBidHasCurrentMainOffer :one
+SELECT EXISTS (SELECT 1 FROM submission_record s
+               WHERE s.tenant_id = $1 AND s.tender_id = $2 AND s.kind = 'main_offer'
+                 AND NOT EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id)) AS present
+`
+
+type PostBidHasCurrentMainOfferParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+// A current record is one that no later record corrects (LLD §3.6).
+func (q *Queries) PostBidHasCurrentMainOffer(ctx context.Context, arg PostBidHasCurrentMainOfferParams) (bool, error) {
+	row := q.db.QueryRow(ctx, postBidHasCurrentMainOffer, arg.TenantID, arg.TenderID)
+	var present bool
+	err := row.Scan(&present)
+	return present, err
+}
+
+const postBidIsCurrentOffer = `-- name: PostBidIsCurrentOffer :one
+SELECT EXISTS (SELECT 1 FROM submission_record s
+               WHERE s.tenant_id = $1 AND s.tender_id = $2 AND s.id = $3
+                 AND s.kind IN ('main_offer', 'revised_offer')
+                 AND NOT EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id)) AS current
+`
+
+type PostBidIsCurrentOfferParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+func (q *Queries) PostBidIsCurrentOffer(ctx context.Context, arg PostBidIsCurrentOfferParams) (bool, error) {
+	row := q.db.QueryRow(ctx, postBidIsCurrentOffer, arg.TenantID, arg.TenderID, arg.ID)
+	var current bool
+	err := row.Scan(&current)
+	return current, err
+}
+
+const postBidIsSubmissionOfTender = `-- name: PostBidIsSubmissionOfTender :one
+SELECT EXISTS (SELECT 1 FROM submission_record
+               WHERE tenant_id = $1 AND tender_id = $2 AND id = $3) AS present
+`
+
+type PostBidIsSubmissionOfTenderParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+func (q *Queries) PostBidIsSubmissionOfTender(ctx context.Context, arg PostBidIsSubmissionOfTenderParams) (bool, error) {
+	row := q.db.QueryRow(ctx, postBidIsSubmissionOfTender, arg.TenantID, arg.TenderID, arg.ID)
+	var present bool
+	err := row.Scan(&present)
+	return present, err
 }
 
 const retenderPackage = `-- name: RetenderPackage :one

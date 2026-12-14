@@ -207,7 +207,7 @@ LIMIT sqlc.arg(page_size);
 -- ---------- Post-bid register ----------
 
 -- name: ListPostBidItems :many
-SELECT id, kind, parent_item_id, submission_id, occurred_on, recorded_by_subject_id, recorded_at, record_version, updated_at
+SELECT id, kind, parent_item_id, submission_id, occurred_on, recorded_by_subject_id, recorded_at, protected, record_version, updated_at
 FROM post_bid_item
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
   AND (sqlc.narg(kind)::post_bid_kind IS NULL OR kind = sqlc.narg(kind)::post_bid_kind)
@@ -216,6 +216,22 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
        OR (recorded_at, id) > (sqlc.narg(cursor_recorded_at)::timestamptz, sqlc.narg(cursor_id)::uuid))
 ORDER BY recorded_at, id
 LIMIT sqlc.arg(page_size);
+
+-- name: PostBidHasCurrentMainOffer :one
+-- A current record is one that no later record corrects (LLD §3.6).
+SELECT EXISTS (SELECT 1 FROM submission_record s
+               WHERE s.tenant_id = sqlc.arg(tenant_id) AND s.tender_id = sqlc.arg(tender_id) AND s.kind = 'main_offer'
+                 AND NOT EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id)) AS present;
+
+-- name: PostBidIsCurrentOffer :one
+SELECT EXISTS (SELECT 1 FROM submission_record s
+               WHERE s.tenant_id = sqlc.arg(tenant_id) AND s.tender_id = sqlc.arg(tender_id) AND s.id = sqlc.arg(id)
+                 AND s.kind IN ('main_offer', 'revised_offer')
+                 AND NOT EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id)) AS current;
+
+-- name: PostBidIsSubmissionOfTender :one
+SELECT EXISTS (SELECT 1 FROM submission_record
+               WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(id)) AS present;
 
 -- name: GetPostBidItem :one
 SELECT * FROM post_bid_item WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id);

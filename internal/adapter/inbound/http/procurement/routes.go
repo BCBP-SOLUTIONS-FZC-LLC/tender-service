@@ -15,18 +15,20 @@ import (
 type Services struct {
 	Packages  *svcproc.Packages
 	WorkLists *svcproc.WorkLists
+	PostBids  *svcproc.PostBids
 }
 
 // Routes lists the module's routes. Nil services still list them, for the spec checks.
 func Routes(s Services) web.Routes {
 	p := &packageHandlers{svc: s.Packages}
 	w := &workListHandlers{svc: s.WorkLists}
-	return web.Routes{User: slices.Concat(p.routes(), p.moveRoutes(), w.routes())}
+	b := &postBidHandlers{svc: s.PostBids}
+	return web.Routes{User: slices.Concat(p.routes(), p.moveRoutes(), w.routes(), b.routes())}
 }
 
 // pathIDs reads the named path parameters; a malformed one answers its not-found code.
 func pathIDs(c *gin.Context, names ...string) ([]uuid.UUID, bool) {
-	codes := map[string]errcode.Code{"tender_id": errcode.TenderNotFound, "package_id": errcode.PackageNotFound}
+	codes := map[string]errcode.Code{"tender_id": errcode.TenderNotFound, "package_id": errcode.PackageNotFound, "item_id": errcode.PostBidItemNotFound}
 	out := make([]uuid.UUID, len(names))
 	for i, n := range names {
 		id, err := uuid.Parse(c.Param(n))
