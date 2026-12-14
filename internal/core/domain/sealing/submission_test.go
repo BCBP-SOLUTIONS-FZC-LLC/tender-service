@@ -40,7 +40,7 @@ func TestSubmissionStates(t *testing.T) {
 		{SubmissionVendorPackage, lifecycle.StateActive, ""},
 		{SubmissionVendorPackage, lifecycle.StateSubmitted, ""},
 		{SubmissionVendorPackage, lifecycle.StateWon, ""},
-		{SubmissionVendorPackage, lifecycle.StateContracted, ""},
+		{SubmissionVendorPackage, lifecycle.StateContracted, "TENDER_CLOSED"},
 		{SubmissionVendorPackage, lifecycle.StateAssessing, "SUBMISSION_NOT_ALLOWED_IN_STATE"},
 		{SubmissionVendorPackage, lifecycle.StateLost, "TENDER_CLOSED"},
 	}
