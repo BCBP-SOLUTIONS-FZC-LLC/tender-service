@@ -2,6 +2,7 @@ package commercial
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -55,6 +56,12 @@ func TestSecurityRequestsRefusedBeforeTheService(t *testing.T) {
 			status: 400, code: "VALIDATION_FAILED", field: "required_until", headers: key},
 		{name: "a creation with a due date in another format", method: http.MethodPost, path: base, body: `{"kind":"performance_bond","due_on":"30/01/2027"}`,
 			status: 400, code: "VALIDATION_FAILED", field: "due_on", headers: key},
+		{name: "a creation with an unknown field", method: http.MethodPost, path: base, body: `{"kind":"bid_bond","colour":"red"}`, status: 400,
+			code: "VALIDATION_FAILED", field: "colour", headers: key},
+		{name: "an update with an unknown field", method: http.MethodPatch, path: item, body: `{"record_version":1,"colour":"red"}`, status: 400,
+			code: "VALIDATION_FAILED", field: "colour"},
+		{name: "a move with an unknown field", method: http.MethodPost, path: item + "/status", body: `{"record_version":1,"status":"submitted","colour":"red"}`,
+			status: 400, code: "VALIDATION_FAILED", field: "colour"},
 		{name: "a creation that names a status", method: http.MethodPost, path: base, body: `{"kind":"bid_bond","status":"received"}`, status: 400,
 			code: "VALIDATION_FAILED", headers: key},
 		{name: "an update without a version", method: http.MethodPatch, path: item, body: `{"issuer":"Bank"}`, status: 400, code: "VALIDATION_FAILED",
@@ -238,6 +245,19 @@ func TestSecurityGetRefusalOfTheServiceIsRendered(t *testing.T) {
 
 	assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
 	assert.Equal(t, "SECURITY_NOT_FOUND", decodeBody(t, w)["errorCode"])
+}
+
+func TestSecurityListAndCoverageRenderTheStoreFailure(t *testing.T) {
+	h := newSecHTTP(t)
+	h.store.EXPECT().ListSecurities(gomock.Any(), gomock.Any(), h.tender, gomock.Any()).Return(nil, errors.New("database down"))
+	h.store.EXPECT().SecurityCoverage(gomock.Any(), gomock.Any(), h.tender).Return(nil, errors.New("database down"))
+
+	for _, path := range []string{h.base(), h.base() + "/coverage"} {
+		w := h.do(http.MethodGet, path, "")
+
+		require.Equal(t, http.StatusInternalServerError, w.Code, path+": "+w.Body.String())
+		assert.Equal(t, "INTERNAL_ERROR", decodeBody(t, w)["errorCode"], path)
+	}
 }
 
 func TestSecurityCoverageAnswers200(t *testing.T) {
