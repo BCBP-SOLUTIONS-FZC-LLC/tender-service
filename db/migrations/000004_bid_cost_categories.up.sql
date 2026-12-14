@@ -27,16 +27,20 @@ GRANT SELECT ON bid_cost_item TO tender_system;
 
 ALTER TABLE tender_outcome ADD COLUMN bid_cost_currency char(3);
 
--- The new rule is implied by the old one, so validating it never fails on an existing row.
+-- The old rule's constraint has a generated name, so it is found by its definition; finding none stops the migration,
+-- because the old rule would otherwise stay and refuse a currency set before any category.
 DO $$
-DECLARE c text;
+DECLARE c text; dropped int := 0;
 BEGIN
   FOR c IN SELECT conname FROM pg_constraint
            WHERE conrelid = 'tender'::regclass AND contype = 'c'
              AND pg_get_constraintdef(oid) = 'CHECK (((bid_cost_amount IS NULL) = (bid_cost_currency IS NULL)))'
   LOOP
     EXECUTE format('ALTER TABLE tender DROP CONSTRAINT %I', c);
+    dropped := dropped + 1;
   END LOOP;
+  IF dropped = 0 THEN
+    RAISE EXCEPTION 'the bid cost currency rule of tender was not found';
+  END IF;
 END $$;
-ALTER TABLE tender ADD CONSTRAINT tender_bid_cost_currency_check CHECK (bid_cost_amount IS NULL OR bid_cost_currency IS NOT NULL) NOT VALID;
-ALTER TABLE tender VALIDATE CONSTRAINT tender_bid_cost_currency_check;
+ALTER TABLE tender ADD CONSTRAINT tender_bid_cost_currency_check CHECK (bid_cost_amount IS NULL OR bid_cost_currency IS NOT NULL);

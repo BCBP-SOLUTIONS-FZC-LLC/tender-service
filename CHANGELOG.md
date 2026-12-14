@@ -158,8 +158,18 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 - PostgreSQL 19 everywhere: `docker-compose.yml` runs `postgres:19.0` and the database, integration, end-to-end and server wiring tests run `postgres:19.0-alpine` through testcontainers; the migrations run unchanged on 19. Every image the repository runs is pinned by exact tag and digest and listed in `.docker-digests`, among them Valkey (`valkey/valkey:8.1.12-alpine`), Floci, OpenBao, the timestamp server, the Pushgateway and the MinIO image of the tests, which ran `latest`. `.github/scripts/check-image-pins.sh`, run by `make platform-guards` and the quality job, fails on an unpinned or unlisted image. A local compose volume an older major wrote is left aside: run `docker compose down -v` once.
 - CI runs a smoke-test job for the four binaries in the image (startup gate and image size), and the release smoke-tests the pushed digest before signing it. The CI graph matches the IAM services.
 - The design sync check is removed from CI and the Makefile.
+- The bid cost is entered by category. `PUT /api/v1/tenders/{tender_id}/bid-cost` takes `categories` (`staff_time`, `consultants`, `printing_courier`, `bonds`; each an amount of zero or more with at most fifteen integer digits, null to clear) instead of `amount`, and `bid_cost_amount` is their sum. A currency is required while a category is set; a currency with no amount is allowed. The Tender read returns `categories`. Migration `000004` adds the `bid_cost_item` table and copies the currency onto the outcome record (LLD §5.2.1.1.5, §7.6.12 rule 8).
+- Recording a client response that moves the Tender to Won or Lost answers `409 BID_COST_REQUIRED` while any category or the currency is empty; zero counts as filled. Other closing moves and the correction route do not check it (LLD §7.4.18).
 
 ### Added
+
+- Release phase 2 Commercial, served once `config.DeployedPhase` is 2 (LLD §7.6):
+  - Revised offers: a `revised_offer` decision with outcome `make` moves the Submitted Tender back to Active with a new submission deadline and starts a new `bid_preparation` Stage that reopens the named Deliverables, also when the decision is sealed by its last approval. A request, deadline or Deliverable that changed while the decision waited refuses that approval with `422 DECISION_REFERENCE_INVALID` (LLD §7.4.5, §7.4.6, §7.1.22).
+  - Security records: list, creation, detail, update and status change of bid, performance, advance payment and retention securities (LLD §7.6.3).
+  - The `deadline` job warns before a security's validity ends, flags a coverage gap against the offer validity, and expires a lapsed security (LLD §7.6.4).
+  - A validity extension decision requests extensions on the bid securities; a favourable letter of award requests the post-award securities and marks bid bonds for release (LLD §7.6.5, §7.6.6).
+  - Pricing hand-offs: creation, list, detail, latest returned and return, with the bundle of filed documents stored to the object store before the transaction and handed out by a presigned link. A quarantined document is refused with `422 DOCUMENT_REFERENCE_INVALID` (LLD §7.6.7, §7.6.8).
+  - The Tender outcome record, written at Won, Contracted and every closing move, with its read route and `TenderOutcomeRecorded`. Closing cancels requested securities, and a loss, lapse or withdrawal marks bid bonds for release (LLD §7.6.12, §7.6.15).
 
 - Release phase 2 vendor procurement, served once `config.DeployedPhase` is 2 (LLD §7.5, §7.6.2):
   - Packages: list, creation, detail, update, abandon and re-tender, with a Package's workflow Stage started at its creation once the package list is approved, at its close and at each re-tender (LLD §7.5.1 to §7.5.4).

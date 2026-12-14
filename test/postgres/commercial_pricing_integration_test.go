@@ -265,6 +265,13 @@ func TestPricingCreateRefusalsWriteNothing(t *testing.T) {
 	}{
 		{name: "a bill of quantities of another Tender", who: e.bd, boq: func() uuid.UUID { return e.document(t, other) }, want: "DOCUMENT_REFERENCE_INVALID"},
 		{name: "a bill of quantities that does not exist", who: e.bd, boq: uuid.New, want: "DOCUMENT_REFERENCE_INVALID"},
+		{name: "a quarantined bill of quantities, which never leaves the platform", who: e.bd, boq: func() uuid.UUID {
+			id := e.document(t, e.tender)
+			_, err := admin(t).Exec(context.Background(), `UPDATE document_version SET ingest_state = 'quarantined',
+				quarantine_reason = 'malware' WHERE id = $1`, id)
+			require.NoError(t, err)
+			return id
+		}, want: "DOCUMENT_REFERENCE_INVALID"},
 		{name: "a Tender with no Key Tender Information", who: e.bd, boq: func() uuid.UUID { return e.document(t, e.tender) }, kti: documents.ErrNotFound,
 			want: "PRICING_INPUT_MISSING"},
 		{name: "a caller with no standing on the Tender", who: outsider, boq: func() uuid.UUID { return e.document(t, e.tender) }, want: "TENDER_NOT_FOUND"},

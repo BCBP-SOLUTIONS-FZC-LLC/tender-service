@@ -4752,7 +4752,7 @@ components:
         bid_cost_amount:
           type: string
           pattern: ^-?[0-9]{1,16}(\.[0-9]{1,2})?$
-          description: Cost of the bid. Set with its currency.
+          description: Cost of the bid, the sum of its categories. Always has `bid_cost_currency`.
         bid_cost_currency:
           type: string
           pattern: ^[A-Z]{3}$

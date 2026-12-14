@@ -1427,22 +1427,22 @@ components:
       properties:
         staff_time:
           type: string
-          pattern: ^\d{1,16}(\.\d{1,2})?$
+          pattern: ^\d{1,15}(\.\d{1,2})?$
           nullable: true
           description: Cost of staff time, an amount of zero or more in the bid cost currency.
         consultants:
           type: string
-          pattern: ^\d{1,16}(\.\d{1,2})?$
+          pattern: ^\d{1,15}(\.\d{1,2})?$
           nullable: true
           description: Cost of consultants, an amount of zero or more in the bid cost currency.
         printing_courier:
           type: string
-          pattern: ^\d{1,16}(\.\d{1,2})?$
+          pattern: ^\d{1,15}(\.\d{1,2})?$
           nullable: true
           description: Cost of printing and courier, an amount of zero or more in the bid cost currency.
         bonds:
           type: string
-          pattern: ^\d{1,16}(\.\d{1,2})?$
+          pattern: ^\d{1,15}(\.\d{1,2})?$
           nullable: true
           description: Cost of bonds, an amount of zero or more in the bid cost currency.
       description: The bid cost by category. In a request each key is optional, a number sets or replaces
@@ -6914,7 +6914,7 @@ components:
         bid_cost_amount:
           type: string
           nullable: true
-          description: Cost of the bid. Set with its currency.
+          description: Cost of the bid, the sum of its categories. Always has `bid_cost_currency`.
         bid_cost_currency:
           type: string
           nullable: true
@@ -9951,7 +9951,7 @@ components:
         bid_cost_currency:
           type: string
           pattern: ^[A-Z]{3}$
-          description: ISO 4217 currency of `bid_cost_amount`. Present with it.
+          description: ISO 4217 currency of the bid cost. Always present when `bid_cost_amount` is.
         competitors:
           type: array
           items:
@@ -17525,15 +17525,18 @@ paths:
         '415':
         - UNSUPPORTED_MEDIA_TYPE
         '422':
+        - DECISION_REFERENCE_INVALID
         - IDEMPOTENCY_KEY_REUSED
         - SELECTED_OFFER_MISSING
         '503':
         - AUTOMATION_PRINCIPAL_UNAVAILABLE
         - ENTITLEMENTS_UNAVAILABLE
+        - PROFILE_UNRESOLVABLE
         - SEALING_UNAVAILABLE
         - SERIALIZATION_RETRY_EXHAUSTED
         - TENDER_ACL_UNAVAILABLE
         - TIMESTAMP_UNAVAILABLE
+        - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'
@@ -20485,13 +20488,11 @@ paths:
         - SECURITY_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - OPTIMISTIC_LOCK_CONFLICT
         - SECURITY_STATE_INVALID
+        - TENDER_CLOSED
         '415':
         - UNSUPPORTED_MEDIA_TYPE
-        '422':
-        - IDEMPOTENCY_KEY_REUSED
         '503':
         - TENDER_ACL_UNAVAILABLE
       parameters:
@@ -20554,14 +20555,12 @@ paths:
         - SECURITY_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - OPTIMISTIC_LOCK_CONFLICT
         - SECURITY_STATE_INVALID
         '415':
         - UNSUPPORTED_MEDIA_TYPE
         '422':
         - DOCUMENT_REFERENCE_INVALID
-        - IDEMPOTENCY_KEY_REUSED
         - SECURITY_VALIDITY_REQUIRED
         '503':
         - TENDER_ACL_UNAVAILABLE
@@ -20778,6 +20777,7 @@ paths:
         - PRICING_HANDOFF_NOT_FOUND
         - TENDER_NOT_FOUND
         '503':
+        - OBJECT_STORE_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -20823,13 +20823,11 @@ paths:
         - PRICING_HANDOFF_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - OPTIMISTIC_LOCK_CONFLICT
         - PRICING_HANDOFF_ALREADY_RETURNED
         '415':
         - UNSUPPORTED_MEDIA_TYPE
         '422':
-        - IDEMPOTENCY_KEY_REUSED
         - PRICED_DELIVERABLE_INVALID
         '503':
         - TENDER_ACL_UNAVAILABLE

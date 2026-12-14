@@ -2,9 +2,13 @@ package lifecycle
 
 import (
 	"maps"
+	"regexp"
 	"slices"
-	"strings"
 )
+
+// category takes at most fifteen integer digits, so the four categories always sum within the Tender's bid cost
+// amount, a numeric(18,2).
+var category = regexp.MustCompile(`^\d{1,15}(\.\d{1,2})?$`)
 
 // BidCostCategory is one of the four closed categories a Tender's bid cost is recorded in (LLD §7.6.12 rule 8).
 type BidCostCategory string
@@ -47,8 +51,8 @@ func (b *BidCost) Validate() error {
 		amount, named := b.Categories[c]
 		if named && amount != nil {
 			sets = true
-			if !money.MatchString(*amount) || strings.HasPrefix(*amount, "-") {
-				v.fail("categories."+string(c), "is not a decimal of zero or more with at most two places")
+			if !category.MatchString(*amount) {
+				v.fail("categories."+string(c), "is not a decimal of zero or more with at most fifteen integer digits and two places")
 			}
 		}
 	}

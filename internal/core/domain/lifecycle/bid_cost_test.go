@@ -21,7 +21,9 @@ func TestBidCostValidateCategories(t *testing.T) {
 		return (&BidCost{Categories: m, Currency: cur}).Validate()
 	}
 
-	assert.Nil(t, fieldsOf(t, set(map[BidCostCategory]*string{BidCostStaffTime: ptr("9999999999999999.99"), BidCostBonds: ptr("0")}, usd)))
+	assert.Nil(t, fieldsOf(t, set(map[BidCostCategory]*string{BidCostStaffTime: ptr("999999999999999.99"), BidCostBonds: ptr("0")}, usd)))
+	assert.Equal(t, []string{"categories.staff_time"}, fieldsOf(t, set(map[BidCostCategory]*string{BidCostStaffTime: ptr("1000000000000000")}, usd)),
+		"sixteen integer digits, so that four categories still sum within the amount column")
 	assert.Nil(t, fieldsOf(t, set(map[BidCostCategory]*string{BidCostConsultants: nil}, nil)), "clearing a category needs no currency")
 	assert.Equal(t, []string{"currency"}, fieldsOf(t, set(map[BidCostCategory]*string{BidCostStaffTime: ptr("10")}, nil)), "a category set with no currency")
 	assert.Equal(t, []string{"categories.consultants"}, fieldsOf(t, set(map[BidCostCategory]*string{BidCostConsultants: ptr("-1")}, usd)), "below zero")

@@ -495,36 +495,41 @@ func (s *Decisions) revisedOffer(ctx context.Context, id identity.Identity, dr *
 	if len(in.ReopenedDeliverableIDs) == 0 {
 		return errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "reopened_deliverable_ids", Message: "names one or more Deliverables"})
 	}
-	var reopen []portlc.Reopen
-	for _, did := range in.ReopenedDeliverableIDs {
-		if slices.ContainsFunc(reopen, func(r portlc.Reopen) bool { return r.DeliverableID == did }) {
-			continue
-		}
-		role, err := s.d.Roles.DeliverableRole(ctx, id.TenantID, dr.t.ID, did)
-		if errors.Is(err, authoring.ErrNotFound) {
-			return refInvalid("a reopened Deliverable is not a Deliverable of the Tender")
-		}
-		if err != nil {
-			return err
-		}
-		if role.StageType != "bid_preparation" || role.State != authoring.DeliverableApproved {
-			return refInvalid("a reopened Deliverable is not an Approved Deliverable of a bid preparation Stage")
-		}
-		reopen = append(reopen, portlc.Reopen{DeliverableID: did, Key: role.Key})
-	}
 	deadline := micro(*in.SubmissionDeadline)
-	dr.deadline = &deadline
 	inputs["submission_deadline"] = deadline.UTC()
 	inputs["reopened_deliverable_ids"] = in.ReopenedDeliverableIDs
-	if s.d.Starts == nil {
-		return errcode.New(errcode.InternalError, "no service Stage start is wired")
-	}
-	plan, err := s.d.Starts.PlanService(ctx, id, dr.t, portlc.ServiceStart{StageType: "bid_preparation", Cause: "revised_offer", Reopen: reopen})
+	plan, err := s.planRevision(ctx, id, dr.t, in.ReopenedDeliverableIDs)
 	if err != nil {
 		return err
 	}
-	dr.round = &plan
+	dr.deadline, dr.round = &deadline, &plan
 	return nil
+}
+
+// planRevision checks that each reopened Deliverable is an Approved Deliverable of a bid preparation Stage and plans
+// the new round before the transaction (§7.4.2 step 13, §7.4.6 step 8).
+func (s *Decisions) planRevision(ctx context.Context, id identity.Identity, t lifecycle.Tender, ids []uuid.UUID) (portlc.ServicePlan, error) {
+	var reopen []portlc.Reopen
+	for _, did := range ids {
+		if slices.ContainsFunc(reopen, func(r portlc.Reopen) bool { return r.DeliverableID == did }) {
+			continue
+		}
+		role, err := s.d.Roles.DeliverableRole(ctx, id.TenantID, t.ID, did)
+		if errors.Is(err, authoring.ErrNotFound) {
+			return portlc.ServicePlan{}, refInvalid("a reopened Deliverable is not a Deliverable of the Tender")
+		}
+		if err != nil {
+			return portlc.ServicePlan{}, err
+		}
+		if role.StageType != "bid_preparation" || role.State != authoring.DeliverableApproved {
+			return portlc.ServicePlan{}, refInvalid("a reopened Deliverable is not an Approved Deliverable of a bid preparation Stage")
+		}
+		reopen = append(reopen, portlc.Reopen{DeliverableID: did, Key: role.Key})
+	}
+	if s.d.Starts == nil {
+		return portlc.ServicePlan{}, errcode.New(errcode.InternalError, "no service Stage start is wired")
+	}
+	return s.d.Starts.PlanService(ctx, id, t, portlc.ServiceStart{StageType: "bid_preparation", Cause: "revised_offer", Reopen: reopen})
 }
 
 // inputRefs checks each document version an input reference names (§7.4.2 step 11).

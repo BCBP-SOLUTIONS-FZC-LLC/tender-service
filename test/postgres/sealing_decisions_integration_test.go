@@ -1946,7 +1946,13 @@ type revisedEnv struct {
 
 func newRevisedEnv(t *testing.T, binding bool) *revisedEnv {
 	t.Helper()
-	e := &revisedEnv{decisionEnv: newDecisionEnv(t, ""), request: uuid.New(), offer: uuid.New()}
+	return newRevisedEnvWith(t, binding, "")
+}
+
+// newRevisedEnvWith builds the revised-offer environment under a profile naming approvals.
+func newRevisedEnvWith(t *testing.T, binding bool, approvals string) *revisedEnv {
+	t.Helper()
+	e := &revisedEnv{decisionEnv: newDecisionEnv(t, approvals), request: uuid.New(), offer: uuid.New()}
 	ctx, tenant := context.Background(), e.id.TenantID
 	_, err := admin(t).Exec(ctx, `UPDATE tender SET regime = 'public', structure = 'design_build' WHERE id = $1`, e.tender)
 	require.NoError(t, err)

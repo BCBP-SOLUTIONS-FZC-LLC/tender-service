@@ -303,7 +303,8 @@ func (p *Pricing) lockOpen(ctx context.Context, tenantID, tenderID uuid.UUID) er
 	return nil
 }
 
-// filed reads a document version the request names and refuses one that is not a live version of the Tender.
+// filed reads a document version the request names and refuses one that is not a live version of the Tender. A
+// quarantined version is refused too, because the package leaves the platform by a presigned download (LLD §2.7, §7.6.7).
 func (p *Pricing) filed(ctx context.Context, tenantID, tenderID, versionID uuid.UUID, field string) (documents.Version, error) {
 	bad := errcode.New(errcode.DocumentReferenceInvalid, "").WithFields(errcode.FieldError{
 		Field: field, Message: "is not a filed document version of the Tender",
@@ -314,7 +315,8 @@ func (p *Pricing) filed(ctx context.Context, tenantID, tenderID, versionID uuid.
 		return v, bad
 	case err != nil:
 		return v, err
-	case v.TenderID == nil || *v.TenderID != tenderID || v.DeletedAt != nil || v.PurgedAt != nil:
+	case v.TenderID == nil || *v.TenderID != tenderID || v.DeletedAt != nil || v.PurgedAt != nil ||
+		v.IngestState == documents.IngestQuarantined:
 		return v, bad
 	}
 	return v, nil

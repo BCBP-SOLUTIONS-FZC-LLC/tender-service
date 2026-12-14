@@ -413,6 +413,12 @@ func TestBidCostMigration_DownRefusesDataTheOldSchemaCannotHold_AndRoundTripsOth
 
 	_, err = conn.Exec(ctx, `UPDATE tender SET bid_cost_currency = NULL WHERE id = $1`, tender)
 	require.NoError(t, err)
+	_, err = conn.Exec(ctx, `INSERT INTO tender_outcome (id, tenant_id, tender_id, chain_seq, final_state, closed_on, bid_cost_amount, bid_cost_currency)
+		VALUES ($1, $2, $3, 1, 'lost', '2026-12-01', 10, 'AED')`, uuid.New(), tenant, tender)
+	require.NoError(t, err)
+	assert.ErrorContains(t, runDown(), "an outcome record holds a bid cost currency", "the rollback would lose an outcome's bid cost currency")
+	_, err = conn.Exec(ctx, `DELETE FROM tender_outcome WHERE tender_id = $1`, tender)
+	require.NoError(t, err)
 	require.NoError(t, runDown())
 	var table, column, enum, rule int
 	require.NoError(t, conn.QueryRow(ctx, `SELECT
