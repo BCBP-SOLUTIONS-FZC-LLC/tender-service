@@ -290,7 +290,8 @@ func evidenceMonths(first, now time.Time) []evidenceRange {
 		t = t.UTC()
 		return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
 	}
-	last := month(now)
+	// One month past now, so an entry stamped across a month boundary by a skewed clock is still read.
+	last := month(now).AddDate(0, 1, 0)
 	var out []evidenceRange
 	for from := month(first); !from.After(last) || len(out) == 0; from = from.AddDate(0, 1, 0) {
 		out = append(out, evidenceRange{from, from.AddDate(0, 1, 0)})

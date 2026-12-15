@@ -608,19 +608,21 @@ func TestSubjectAccessFailureOfAPortLeavesTheRequestPending(t *testing.T) {
 	})
 }
 
-func TestEvidenceMonthsSpanTheMonthOfTheFirstEntryToTheMonthOfNow(t *testing.T) {
+func TestEvidenceMonthsSpanTheMonthOfTheFirstEntryToTheMonthAfterNow(t *testing.T) {
 	utc := func(y int, m time.Month, d, h int) time.Time { return time.Date(y, m, d, h, 0, 0, 0, time.UTC) }
 	tests := []struct {
 		name       string
 		first, now time.Time
 		want       []evidenceRange
 	}{
-		{"one month", utc(2026, 12, 3, 4), utc(2026, 12, 15, 10), []evidenceRange{{utc(2026, 12, 1, 0), utc(2027, 1, 1, 0)}}},
+		{"one month and the next", utc(2026, 12, 3, 4), utc(2026, 12, 15, 10), []evidenceRange{
+			{utc(2026, 12, 1, 0), utc(2027, 1, 1, 0)}, {utc(2027, 1, 1, 0), utc(2027, 2, 1, 0)}}},
 		{"across a year end", utc(2026, 11, 30, 23), utc(2027, 1, 1, 0), []evidenceRange{
-			{utc(2026, 11, 1, 0), utc(2026, 12, 1, 0)}, {utc(2026, 12, 1, 0), utc(2027, 1, 1, 0)}, {utc(2027, 1, 1, 0), utc(2027, 2, 1, 0)}}},
+			{utc(2026, 11, 1, 0), utc(2026, 12, 1, 0)}, {utc(2026, 12, 1, 0), utc(2027, 1, 1, 0)},
+			{utc(2027, 1, 1, 0), utc(2027, 2, 1, 0)}, {utc(2027, 2, 1, 0), utc(2027, 3, 1, 0)}}},
 		{"a first entry in another zone is read in UTC", time.Date(2026, 3, 1, 1, 0, 0, 0, time.FixedZone("p", 2*3600)), utc(2026, 3, 5, 0),
-			[]evidenceRange{{utc(2026, 2, 1, 0), utc(2026, 3, 1, 0)}, {utc(2026, 3, 1, 0), utc(2026, 4, 1, 0)}}},
-		{"a first entry after now still gets its own month", utc(2026, 12, 20, 0), utc(2026, 12, 15, 0), []evidenceRange{{utc(2026, 12, 1, 0), utc(2027, 1, 1, 0)}}},
+			[]evidenceRange{{utc(2026, 2, 1, 0), utc(2026, 3, 1, 0)}, {utc(2026, 3, 1, 0), utc(2026, 4, 1, 0)}, {utc(2026, 4, 1, 0), utc(2026, 5, 1, 0)}}},
+		{"a first entry after now ends at its own month", utc(2027, 2, 20, 0), utc(2026, 12, 15, 0), []evidenceRange{{utc(2027, 2, 1, 0), utc(2027, 3, 1, 0)}}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -644,7 +646,7 @@ func TestSubjectAccessReadsEvidenceOnePartitionRangeAtATime(t *testing.T) {
 	month := func(m time.Month) evidenceRange {
 		return evidenceRange{time.Date(2026, m, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, m+1, 1, 0, 0, 0, 0, time.UTC)}
 	}
-	assert.Equal(t, []evidenceRange{month(10), month(11), month(12)}, r.ranges, "one bounded read per month from the oldest entry to now, no month skipped")
+	assert.Equal(t, []evidenceRange{month(10), month(11), month(12), month(13)}, r.ranges, "one bounded read per month from the oldest entry to the month after now, no month skipped")
 	var types []string
 	for _, e := range r.export(t)["evidence_entries"].([]any) {
 		types = append(types, e.(map[string]any)["entry_type"].(string))
@@ -675,5 +677,5 @@ func TestSubjectAccessPagesEvidenceInsideARange(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Len(t, r.export(t)["evidence_entries"], subjectAccessEvidence+6)
-	assert.Len(t, r.ranges, 3, "two reads for the full month, one for December")
+	assert.Len(t, r.ranges, 4, "two reads for the full month, one for December, one for the month after")
 }
