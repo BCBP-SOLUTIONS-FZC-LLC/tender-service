@@ -7,7 +7,7 @@
 | Document Type | Low-Level Design (LLD) |
 | Service | Tender Service (`tender-service`) |
 | Subsystem | Tender |
-| Version | 0.32 |
+| Version | 0.33 |
 | Date | 2026-12-15 |
 | Status | First draft for review |
 | Owner | Tender team |
@@ -177,7 +177,7 @@
   - 16.14 Mail intake
   - 16.15 Object storage
   - 16.16 OpenBao transit engine
-  - 16.17 Timestamp service
+  - 16.17 Timestamp service and PDF augmenter
   - 16.18 Delegation
   - 16.19 Company Records Service
   - 16.20 Tender Reporting Service
@@ -3106,6 +3106,7 @@ A rendered or sealed document of a Deliverable. Sealed rows are the signed artif
 | `signature_image_hash` | `text` | SHA-256 of the signature image fetched from the User Profile service and verified before sealing. |
 | `auth_time` | `timestamptz` | Authentication time from x-auth-time. Set when the artifact is sealed or unattached. |
 | `sealing_key_version` | `int` | Version of the tenant sealing key that signed. |
+| `tsa_profile` | `text NOT NULL DEFAULT 'platform'` | The timestamp authority profile that stamped the PDF signature (§16.17). |
 | `sealed_at` | `timestamptz` |  |
 | `protected` | `text` | Transit ciphertext holding the citations and groundedness frozen at approval. NULL until sealed. |
 
@@ -3139,6 +3140,8 @@ What went to a counterparty: kind, channel, time sent, proof of delivery and the
 | `sealed_object_key` | `text NOT NULL` | The sealed record: artifact hashes, externally produced inputs, open gaps and clarifications, recipients and attachment hashes, partners of a joint bid. Artifact bucket, tenants/{tenant}/submissions/{record}/record.json, written by a conditional put and locked until ARTIFACT_LOCK_YEARS after sent_at. |
 | `sealed_hash` | `text NOT NULL` | SHA-256 of the sealed record before encryption. The object's metadata carries the SHA-256 of its stored, encrypted bytes as `stored-hash`. |
 | `seal_key_version` | `int NOT NULL` | Version of the tenant sealing key that signed the record. |
+| `seal_version` | `int NOT NULL DEFAULT 1` | Format version of the seal, as the sealing library returns it (§7.4.1 rule 11). |
+| `tsa_profile` | `text NOT NULL DEFAULT 'platform'` | The timestamp authority profile that stamped the seal (§16.17). |
 | `sealed_at` | `timestamptz NOT NULL` | When the record was signed and timestamped. |
 | `source` | `text NOT NULL DEFAULT 'manual'` | manual for a record a person entered, connector_step for a record of a connector send step that the decision step job sealed. |
 
@@ -3206,6 +3209,8 @@ A decision of the Tender Admin. It is mutable while it awaits further approvers 
 | `canonical_hash` | `text` | Hash of the canonical serialisation. Set when sealed. |
 | `seal` | `bytea` | Signature over canonical_hash. Set when sealed. |
 | `seal_key_version` | `int` | Version of the tenant sealing key. Set when sealed. |
+| `seal_version` | `int NOT NULL DEFAULT 1` | Format version of the seal, as the sealing library returns it (§7.4.1 rule 11). |
+| `tsa_profile` | `text NOT NULL DEFAULT 'platform'` | The timestamp authority profile that stamped the seal (§16.17). |
 | `timestamp_token` | `bytea` | Trusted timestamp over the seal. Set when sealed. |
 | `sealed_at` | `timestamptz` |  |
 | `step_lease_until` | `timestamptz` | Claim lease of the decision step job. Set by the claim and cleared when the attempt ends. The freeze trigger allows this column on a sealed decision. |
@@ -10368,18 +10373,19 @@ Conventions of this part. A step marked "in the transaction" commits or rolls ba
 
 #### 7.4.1 Signing responsibilities
 
-The Tender Service signs nothing with a private key. Every signature is made by the platform secret manager's transit mount, called the key service in this section.
+The Tender Service signs nothing with a private key. Every signature is made by the platform secret manager's transit mount, called the key service in this section. The Tender Service seals through the Platform's shared sealing library, `platform-sealing`, which makes the calls of §16.16 and §16.17 on its behalf.
 
-1. The Tender Service builds the bytes that are signed: the RFC 8785 canonical serialisation of a decision, the canonical record of a Submission record, and the PAdES signed attributes of an artifact.
-2. The Tender Service computes the SHA-256 digest of those bytes and sends only the digest to the key service, with the name of the tenant's sealing key.
-3. The key service returns the signature and the version of the key that made it. The private key never leaves the key service.
-4. The Tender Service builds the RFC 3161 timestamp request over the SHA-256 of the signature value, posts it to the timestamp authority, and refuses a token whose message imprint or nonce differs from the request or whose status is not granted.
-5. The Tender Service assembles the signed document: the PAdES signature dictionary, the CMS container with the signature, the signing certificate chain and the timestamp token for an artifact, and the canonical record with an embedded signature block for a decision and for a Submission record.
-6. The Tender Service stores the signed object and keeps the key version in the row.
+1. The Tender Service builds the value that is sealed: the record of a decision and the record of a Submission record, and for an artifact the rendered PDF with the signer, the department, the reason `approved` and the signed attributes `role_level`, `auth_time` and `signature_image_hash`.
+2. The library computes the RFC 8785 canonical serialisation of a record, or the PAdES signed attributes of a PDF, and sends only their SHA-256 digest to the key service with the name of the tenant's sealing key.
+3. The key service returns the signature and the version of the key that made it. The private key never leaves the key service. The library checks the signature against that version's public key before it continues.
+4. The library requests an RFC 3161 timestamp over the SHA-256 of the signature value and refuses a token whose status is not granted, whose message imprint or nonce differs from the request, whose signing certificate is outside the timestamp trust bundle, or whose policy is not the configured one (§16.17).
+5. For a record the library returns the canonical bytes, the hash, the signature, the key version, the token, the timestamp authority profile, the seal format version and the time sealed. For an artifact it builds a PAdES-B-T signature with the signing certificate chain, and the PDF augmenter extends it to PAdES-B-LT by adding the certificate and revocation evidence (§16.17). The sealed PDF is at B-LT.
+6. The Tender Service stores the signed object and keeps the key version, the seal format version and the timestamp authority profile in the row.
 7. The sealing key is a key of its own, separate from the tenant's key that encrypts protected columns. A call that encrypts or decrypts protected columns never signs.
 8. The Token Service has no sealing function and the Tender Service calls no IAM service to seal.
-9. A failure of the key service answers `503 SEALING_UNAVAILABLE` and a failure of the timestamp authority answers `503 TIMESTAMP_UNAVAILABLE`. Neither writes a row.
+9. A failure of the key service, of the augmenter or of the revocation evidence answers `503 SEALING_UNAVAILABLE`, and a failure of the timestamp authority answers `503 TIMESTAMP_UNAVAILABLE`. A rendered PDF the sealer cannot open answers `503 RENDER_UNAVAILABLE`. None writes a row. An input or configuration refusal from the library is a defect of the service and answers `500 INTERNAL_ERROR`.
 10. A signature is verified with the public key of the recorded key version, read from the key service, and with the timestamp token.
+11. The seal format version and the timestamp authority profile are the library's. A change of either for the same input needs a new seal format version, so a stored seal stays verifiable by the version that made it.
 
 Identity headers on outbound calls:
 
@@ -10452,7 +10458,7 @@ A decision is sealed when it is taken with no slot or when the last open slot is
 1. The canonical serialisation covers the tenant id, decision id, kind, outcome, Tender id, accountable person, authentication time of the accountable person, time taken, `inputs`, rationale hash, the Risk Profile version number where one applies, and for each approval the slot id, the approver, the approval time and the approver's authentication time. Every time in the record is truncated to microseconds before it is serialised, so the stored row rebuilds the sealed bytes. A Submission record's `sent_at` is truncated the same way.
 2. The rationale text is outside the serialisation, which carries its hash. Replacing the text with a redaction marker leaves the seal verifiable.
 3. The handler signs and timestamps the serialisation before the transaction as 7.4.1 states. The seal time is the time of the signing call.
-4. A sealed decision stores `canonical_hash`, `seal` (the signature), `seal_key_version`, `timestamp_token` and `sealed_at`.
+4. A sealed decision stores `canonical_hash`, `seal` (the signature), `seal_key_version`, `seal_version`, `tsa_profile`, `timestamp_token` and `sealed_at`.
 5. The sealing transaction appends the entry of the moment: `DecisionRecorded` for a decision sealed at creation and `DecisionApprovalFilled` with the canonical hash for the last approval.
 6. The sealing transaction enqueues `TenderDecisionRecorded` with state `sealed`.
 7. Once sealed, the database allows two writes: the step completion time, and the redaction marker in the protected object on a person's erasure request.
@@ -10723,7 +10729,7 @@ Sealed record, before the transaction:
 
 Writes, in one transaction at read committed isolation, after locking the Tender row:
 
-15. Insert the Submission record with the object key, the hash of the stored object, `seal_key_version`, `sealed_at`, and for a main or revised offer the package id and hash. A package that moved to `superseded` since step 9 makes the insert fail, and the answer is `409 SUBMISSION_PACKAGE_NOT_READY`.
+15. Insert the Submission record with the object key, the hash of the stored object, `seal_key_version`, `seal_version`, `tsa_profile`, `sealed_at`, and for a main or revised offer the package id and hash. A package that moved to `superseded` since step 9 makes the insert fail, and the answer is `409 SUBMISSION_PACKAGE_NOT_READY`.
 16. For `main_offer` or `revised_offer`, move the Tender Active to Submitted through the lifecycle module and move the `bid_preparation` Stage to `submitted`. In two-envelope mode the move happens when the second envelope of the group is inserted, which the Tender row lock serialises.
 17. For `expression_of_interest` move the Stage `in_progress` to `responded`. For `prequalification` move it to `submitted`.
 18. For `clarification` move the named register items from `drafted` to `issued` through the authoring module and set their issuing record.
@@ -12899,6 +12905,7 @@ The Stage retry job (`stage_retry`) finds, reads, pauses, resumes and cancels a 
 | Ingestion, re-index | 5 s | None |
 | Transit engine, encrypt, decrypt or sign | 1 s | One |
 | Timestamp service | 2 s | One |
+| PDF augmenter | The sealing library's own | None |
 | Object storage, head, put, get, delete | 2 s | One |
 | Object storage, one part of a multipart upload | `OBJECT_PART_TIMEOUT`, 30 s | None. The encryption loop resumes from the last completed part (§15.4 rule 12) |
 | Object storage, server-side copy | 30 s | One |
@@ -12953,6 +12960,7 @@ The Stage retry job (`stage_retry`) finds, reads, pauses, resumes and cancels a 
 | Transit engine, encrypt or decrypt | `503 ENCRYPTION_UNAVAILABLE` | Fail closed. Nothing is written |
 | Transit engine, sign | `503 SEALING_UNAVAILABLE` | Fail closed. Nothing is appended |
 | Timestamp service | `503 TIMESTAMP_UNAVAILABLE` | Fail closed. Nothing is appended |
+| PDF augmenter, Platform PKI revocation | `503 SEALING_UNAVAILABLE` | Fail closed. No artifact is sealed |
 | Object storage | `503 OBJECT_STORE_UNAVAILABLE` | Fail closed |
 
 #### 16.1.6 Admission per environment
@@ -13401,7 +13409,7 @@ The Platform provides and operates the transit engine, the per-tenant erasure ke
 | `POST /v1/<mount>/keys/<erasure key>/config` | `deletion_allowed` true | `204` | 1 s; the departure job repeats | §19.6 destruction step 4 |
 | `DELETE /v1/<mount>/keys/<erasure key>` | None | `204` | 1 s; the departure job repeats. A key already absent counts as deleted | §19.6 destruction step 4 |
 
-1. The mount and key names come from configuration: `OPENBAO_ADDR`, `TRANSIT_MOUNT`, `TRANSIT_ERASURE_KEY_TEMPLATE`, `TRANSIT_SEALING_KEY_TEMPLATE` and the KV path of the sealing certificate chains `SEALING_CHAIN_PATH_TEMPLATE`, each template filled with the tenant id. The sealing key is ECDSA P-256, and its certificate carries the document-signing key usage (`id-kp-documentSigning`, RFC 9336).
+1. The mount and key names come from configuration: `OPENBAO_ADDR`, `TRANSIT_MOUNT`, `TRANSIT_ERASURE_KEY_TEMPLATE`, `TRANSIT_SEALING_KEY_TEMPLATE` and the KV path of the sealing certificate chains `TRANSIT_SEALING_CHAIN_PATH_TEMPLATE`, each template filled with the tenant id. The sealing key is ECDSA P-256, and its certificate carries the document-signing key usage (`id-kp-documentSigning`, RFC 9336). The sign, key and chain calls are made by the sealing library (§7.4.1), which refuses a leaf that is a CA or whose key usage forbids signing. Outside a local development stack the library reaches OpenBao over https only, with the CA bundle of `OPENBAO_CA_FILE`; open item B7 covers it.
 2. The erasure key is a derived key, so the context binds each token to its tenant, table and row.
 3. The request-serving role may encrypt, decrypt and sign. It may never delete, export or rewrap a key.
 4. The service sends only a digest to sign and never receives private key material.
@@ -13409,17 +13417,21 @@ The Platform provides and operates the transit engine, the per-tenant erasure ke
 6. Key destruction at departure is the `departure` job's alone (§15.2). The departure workload logs in with its own role, which may only configure and delete erasure keys.
 7. Open item B7: Platform, the transit engine mounts, keys and policies. Deployment steps: Tender deployment notes, Provisioning.
 
-### 16.17 Timestamp service
+### 16.17 Timestamp service and PDF augmenter
 
 | Call | Request essentials | Response essentials | Timeout, retry | Use cases |
 | :--- | :--- | :--- | :--- | :--- |
 | `POST {TSA_URL}` with `Content-Type: application/timestamp-query` | An RFC 3161 request over the SHA-256 of the signature value, or for a tenant checkpoint over the heads hash itself, with a nonce and `certReq` true | `application/timestamp-reply` with status and token | 2 s, 1.6 s at approval; one retry | §3.9, §7.1.6, §7.4.1, §7.4.2, §7.4.6, §7.4.13, §7.4.15 |
+| `POST {AUGMENTER_URL}/v1/extend` | A PAdES-B-T PDF | The same PDF extended to PAdES-B-LT with the certificate and revocation evidence | The library's timeout; no retry | §7.4.1 rule 5, §7.4.13 |
 
-1. The service refuses a reply whose status is not granted.
+1. The calls are made by the sealing library (§7.4.1). The service refuses a reply whose status is not granted.
 2. The service refuses a token whose message imprint or nonce differs from the request.
-3. The service refuses a token whose signing certificate does not chain to a root in the bundle read from `TSA_TRUST_BUNDLE_FILE`.
-4. A refusal or a failure answers `503 TIMESTAMP_UNAVAILABLE` and appends nothing.
+3. The service refuses a token whose signing certificate does not chain to a root in the bundle read from `TSA_TRUST_BUNDLE_ROOTS_FILE`, or whose policy is not `TSA_POLICY_OID`.
+4. A refusal or a failure of the timestamp service answers `503 TIMESTAMP_UNAVAILABLE` and appends nothing.
 5. The service reaches the timestamp service at `TSA_URL`. Open item B8: Platform, naming the RFC 3161 timestamp service. Deployment steps: Tender deployment notes, Provisioning.
+6. The PDF augmenter is the Platform's `platform-pades-augmenter`, reached at `AUGMENTER_URL` through the service mesh. It fetches the OCSP and CRL evidence of the Platform PKI for the signing and timestamp chains. A failure of the augmenter or of the revocation evidence answers `503 SEALING_UNAVAILABLE` and writes no row.
+7. The library verifies a sealed PDF offline with the signing trust bundle of `SEALING_TRUST_BUNDLE_ROOTS_FILE` and the timestamp trust bundle.
+8. Only the API workload seals PDFs, so only it reaches the augmenter.
 
 ### 16.18 Delegation
 
@@ -13537,7 +13549,7 @@ The Domain Profile Service follows the same rules for build, health, replicas, m
 2. On the worker, `/healthz` also fails when a loop's last tick is older than four intervals plus `LOOP_PASS_BUDGET`, 90 seconds with the defaults (§15.4 rule 7). The API's `/healthz` checks no loop.
 3. At start the service reads the connected role of each database pool and refuses to start when it is not the role that pool expects (§12.13).
 4. `/readyz` depends on the service's own database alone. It runs one `SELECT 1` through the workload's first pool with a 1 second timeout.
-5. The cache, the Workflow Engine, IAM, the LLM subsystem, the Domain Profile Service, the transit engine and object storage are reported on `/readyz` as information and never gate readiness. If they gated it, an outage of any of them would remove every Tender pod and break the degradation Tender HLD §17.2 promises.
+5. The cache, the Workflow Engine, IAM, the LLM subsystem, the Domain Profile Service, the transit engine, the sealing library's own probe of the timestamp service and object storage are reported on `/readyz` as information and never gate readiness. If they gated it, an outage of any of them would remove every Tender pod and break the degradation Tender HLD §17.2 promises.
 6. Each image declares the schema versions it supports: its own latest migration and the one after it, because a release adds at most one migration and a rollback runs the previous image against the newer schema. `/readyz` reads the applied schema version and the dirty flag through the workload's first pool and reports them as `checks.schema`. A pod whose schema is dirty or outside the declared versions fails readiness and logs the applied and the supported versions once for each state.
 7. Under `RESTORE_HOLD` readiness stays true, so callers receive `503 SERVICE_RESTORING` with `Retry-After` from the service rather than a connection failure (§20.3).
 8. On the termination signal an API pod fails readiness first, waits 5 seconds for the load balancer to drop it, then stops accepting connections and drains in-flight requests within `SHUTDOWN_GRACE` (25 s), which covers the 10-second sealing deadline. A worker pod stops its loops from claiming, stops its consumers from receiving, finishes the items in hand and stops the outbox relay after its last commit, within `SHUTDOWN_GRACE`. Each pod's `terminationGracePeriodSeconds` is `SHUTDOWN_GRACE` plus 5 seconds.
@@ -13694,8 +13706,14 @@ Every variable has the default shown unless marked required. A required variable
 | `TRANSIT_MOUNT` | Required | §16.16 |
 | `TRANSIT_ERASURE_KEY_TEMPLATE`, `TRANSIT_SEALING_KEY_TEMPLATE` | Required | Key names, filled with the tenant id |
 | `TSA_URL` | Required | §16.17 |
-| `TSA_TRUST_BUNDLE_FILE` | Required | §16.17 rule 3 |
-| `SEALING_CHAIN_PATH_TEMPLATE` | Required | The OpenBao KV path of a tenant's sealing certificate chains, filled with the tenant id (§16.16) |
+| `TSA_TRUST_BUNDLE_ROOTS_FILE` | Required | §16.17 rule 3 |
+| `TSA_POLICY_OID` | Required | The timestamp policy the service accepts (§16.17 rule 3) |
+| `TRANSIT_SEALING_CHAIN_PATH_TEMPLATE` | Required | The OpenBao KV path of a tenant's sealing certificate chains, filled with the tenant id (§16.16) |
+| `OPENBAO_CA_FILE` | Unset | The CA bundle for OpenBao over https; required outside a local stack (§16.16 rule 1) |
+| `AUGMENTER_URL` | Required on the API | The PDF augmenter's extend route, ending `/v1/extend`; the library posts to it as given (§16.17 rule 6) |
+| `AUGMENTER_MESH_MTLS`, `TSA_MESH_MTLS` | `false` | The service mesh carries mutual TLS to the augmenter and the timestamp service |
+| `SEALING_TRUST_BUNDLE_ROOTS_FILE` | Required on the API | The signing trust bundle (§16.17 rule 7) |
+| `SEALING_ALLOW_NO_SIGNING_BUNDLE` | `false` | Local development only: seals without a signing trust bundle |
 
 **Domain rules and bounds.**
 
@@ -13819,6 +13837,7 @@ The chart ships one AuthorizationPolicy for each of the API and worker Deploymen
 | Tender Reporting Service | Namespace `tender-app`, `app.kubernetes.io/name: tender-reporting` | Chart value, 8080 by convention | `departure` |
 | OpenBao | Its namespace and pod label | 8200 | API, worker, jobs that read or write protected values, `decision_step`, `departure`, `destruction_reconciler` |
 | Timestamp service | Mesh egress gateway | 443 | API, `decision_step`, `tenant_checkpoint`, `departure` |
+| PDF augmenter | Its namespace and pod label | Chart value, 8080 by convention | API |
 | S3, SNS, SQS, STS | `network.egressCidrs.awsEndpoints` | 443 | All |
 | Trace collector | Its namespace and pod label | 4317 | All |
 | Pushgateway | Its namespace and pod label, chart values | 9091 | CronJobs |
@@ -13897,7 +13916,7 @@ Each obligation runs in continuous integration. Each obligation names the LLD se
 4. Standing is tested per kind of person and per Tender kind of §12.5, and the role and grant pairs of §12.6 rule 5 each give the stated permission.
 5. The fresh-authentication backstop refuses a missing `x-auth-time`, one older than `FRESH_AUTH_MAX_AGE_SECONDS` and one more than 60 seconds ahead (§12.8).
 6. The canonical serialisation of a decision and of a Submission record matches the RFC 8785 test vectors and the golden vectors of §18.9.
-7. The timestamp-token check refuses a status other than granted, a different imprint, a different nonce and a certificate outside the bundle of `TSA_TRUST_BUNDLE_FILE` (§16.17).
+7. The timestamp-token check refuses a status other than granted, a different imprint, a different nonce, a certificate outside the bundle of `TSA_TRUST_BUNDLE_ROOTS_FILE` and a policy other than `TSA_POLICY_OID` (§16.17).
 8. The retry backoff of §7.1.20 step 14 stays within its jitter band for every attempt number, and attempt 24 writes a terminal-failure record.
 9. The coalescing rule of §7.2.18 step 4 makes one call for several triggers inside five minutes.
 10. The slot computation of §7.4.2 step 14 is tested at each limit boundary, for a Tender with no estimated value and for each kind that consults limits. Each kind's value is a case, and so are a value in another currency, a tenant with no `base_currency`, and a risk-score limit with no base currency set. The last approval of a bid decision whose estimate was cleared is a case. A Tender with no Risk Profile version is a case for each kind with a risk-score limit, and for a compiled offer's approval checks with a price risk-score limit.
@@ -14118,7 +14137,9 @@ The local stack is the `tender-local-stack` repository. It runs the Tender Servi
 | AWS emulator | Floci with SNS, SQS and the Glue schema registry | Seeded from a topology file with `tender.events`, its subscriber queues and the eight consumed queues of §6.3.1 with their dead-letter queues |
 | Object storage | MinIO, with versioning and object lock in compliance mode | Document, artifact and intake staging buckets. MinIO serves object storage only; Floci keeps SNS, SQS and the schema registry |
 | OpenBao | Dev server with a transit mount, a derived erasure key and a sealing key per test tenant | A server with disk storage for the tests of §18.11 |
-| Timestamp authority | A local RFC 3161 timestamp authority with a test root in the bundle of `TSA_TRUST_BUNDLE_FILE` | Signs a real token for every nonce |
+| Test PKI | A root with sealing and timestamp intermediates, serving OCSP and CRL | Issues each test tenant's sealing chain and the timestamp authority's key and chain |
+| Timestamp authority | A local RFC 3161 timestamp authority signing with a key the test PKI issued, its root in the bundle of `TSA_TRUST_BUNDLE_ROOTS_FILE` | Signs a real token for every nonce |
+| PDF augmenter | The published `platform-pades-augmenter` image, trusting the test PKI | Extends every sealed PDF to PAdES-B-LT; the end-to-end flow verifies the level |
 | Workflow Engine | Definition, Execution API and worker, Temporal dev server, Workflow events consumer, stream gateway | Built from local checkouts or published images |
 | IAM peers | Org and Membership, Catalog, User Profile and Tender ACL from their published images. WireMock for Token Service, Audit Log, Entitlements and the Tender ACL system grant list | Each test tenant activates `TENDER_BD` and `CONTRACTS` unless the seed already did (§7.1.0, system departments rule 7). WireMock answer states switch per scenario |
 | LLM peers | WireMock for Retrieval and Generation and Ingestion, with an event publisher for their events | |
@@ -14393,6 +14414,7 @@ Deployment steps: Tender deployment notes, Drills.
 | Transit engine, sealing | Sign calls fail | Decisions sealed at creation or at the last approval, Deliverable approvals, Submission records and rejections answer `503 SEALING_UNAVAILABLE` and write nothing. A decision with open slots is still recorded unsealed | The client retries | Key store unavailable to the service (critical); approval-stage latency over budget |
 | Transit engine, a tenant key lost | Every protected column and content object of the tenant is unreadable | Reads of the tenant answer `503 ENCRYPTION_UNAVAILABLE`. Hashes and the chain still verify | Key store restore with the destruction register re-applied (Tender HLD §17.2, Targets and Approach) | `TenderErasureKeyMissing` (page) |
 | Timestamp service | Requests fail, time out, or return a bad token | Sealing answers `503 TIMESTAMP_UNAVAILABLE` before any object is stored and writes nothing | The client retries | Approval-stage latency over budget |
+| PDF augmenter or Platform PKI revocation | The augmenter is down, busy, or cannot fetch OCSP or CRL evidence | Artifact approval answers `503 SEALING_UNAVAILABLE` before any object is stored and writes nothing; decisions and Submission records are not affected | The client retries | Approval-stage latency over budget |
 | SNS, outbox relay | Publishing fails | Events wait in the outbox. Nothing user-facing fails. Peers see state late: the dashboard relay, notifications, ingestion handover and the gateway's restricted flag | The relay publishes with backoff until each row lands | Oldest pending outbox row older than 5 minutes |
 | SQS, inbound queues | Receives fail, or a message keeps failing | Inbound effects wait. A message that fails three handled attempts goes to its dead-letter queue | Redelivery, then the dead-letter-queue drain runbook | Dead-letter queue depth above zero |
 
@@ -15405,7 +15427,7 @@ Each item is an answer the design needs from another team, Workflow Engine work,
 | B5 | IAM | External principals for joint-venture partner users | Partners act through the Tender team; no partner user signs in | §2.18.11 |
 | B6 | Notification | ~~The Notification Service's owner, its queue and the Tender types it accepts~~ RESOLVED (rev 0.18, Notification's hand-off of 8 December): Notification is its own domain, owns `tender-notification-q`, consumes the notifying types of §6.2 and calls the context and export link reads as `notification-system` | — | §6.2, §16.13 |
 | B7 | Platform | Transit engine mounts, per-tenant keys and policies, with decrypt-only access for Ingestion's workload on the tenants' erasure keys; the buckets; database backup retention and replica region; the Pushgateway address and persistence; the `btree_gin` extension; the shape and mesh identity of the worker Deployment `tender-worker`; the KV path and format of the sealing certificate chains and their document-signing key usage | As stated in §16.15, §16.16, §15.5, §17.6 and §20 | §3.3, §15.5, §16.15, §16.16, §17.6, §20.4 |
-| B8 | Platform (passed on by IAM) | The RFC 3161 timestamp service and its trust bundle. PDF signing and timestamping move to a shared library that another team builds later (IAM reply of 10 December 2026); the service keeps its own signing and timestamp client until then | A platform timestamp authority reachable as in §16.17 | §7.4.1, §16.16, §16.17 |
+| B8 | Platform (passed on by IAM) | The RFC 3161 timestamp service, its trust bundle and policy OID; the deployed PDF augmenter and the OCSP and CRL endpoints of the Platform PKI; the signing trust bundle; OpenBao reachable over https with its CA bundle. The service seals through the shared `platform-sealing` library | A platform timestamp authority, augmenter and PKI reachable as in §16.17, and OpenBao as in §16.16 | §7.4.1, §16.16, §16.17 |
 | B9 | LLM | ~~Authorising Automation calls by the run's starter~~ RESOLVED (0.1, LLM reply of 1 December 2026): a run is scoped to whoever calls the start route, and the Tender Service calls it with the starter's identity | — | §7.3.17, §16.10 |
 | B10 | LLM | ~~The owner of the generated-output check~~ RESOLVED (0.1, LLM reply of 1 December 2026): the check is the Tender Service's, and the first release relies on human review of every generated Section | — | §2.9.6 |
 | B11 | LLM | The progress forwarder to the stream gateway, which waits on the next stream-gateway release; erasure of one person's stored instruction texts, with Legal and IAM; the read of a tenant's runs changed after a time, for restore; the read of the Section versions that were offered or cited a document version, with `offered` and `cited` apart; the exemption that lets the tenant's automation principal release an outline (and call W-4 and W-7), authorised against the run's starter; `409 GATE_NOT_OPEN` on an outline approval; the recipient cap as a setting, its default and the answer above it; the `gap_reason` that means not applicable, and a mark on the `provenance[]` entry a value was taken from; when `document_ids` and `profile_version` are carried into an extraction run. ~~The extraction result shape and the cited document versions of a grounding report~~ RESOLVED (rev 0.20 — LLM reply of 9 December 2026: §2.8, §7.2.14, §7.3.6, §16.10) | Live progress waits on the forwarder; purges and restores proceed as §7.2, §19 and §20.6 state; a not-ready outline answers `409 OUTLINE_VERSION_STALE` until `GATE_NOT_OPEN` ships; the automatic outline release fails until the exemption exists, and a person releases the outline | §2.8, §7.3.18, §16.10, §19, §20.6 |
@@ -15457,3 +15479,4 @@ Each item is an answer the design needs from another team, Workflow Engine work,
 | 0.30 | 15 December 2026 | Only the Tenant Admin who made a subject access request downloads its export, another admin answering `403 ROLE_INSUFFICIENT`, and a request past `export_expires_at` answers `404`; evidence entries on a restricted Tender's chain are withheld like its other items. A document version's erasure soft-deletes it in a first transaction, deletes the object, then marks it purged in a second. The erasure job sets `erasure_oldest_pending_age_seconds`. The packaging job deletes the objects it wrote for a package superseded while it worked. The package objects' lock is set before the Submission record's transaction. The package request checks its file limit before the artifact and native-file checks. The package list's default limit is 50. `claim_expired_privacy_exports` joins the claim functions. `clarification_item_author_idx` ends with `id`. `CONVERTER_BASE_URL` is required for the reconciler from release phase 2, and the converter is a `dependency` value of the peer metrics (§3, §3.9, §5.2.1.13.5, §5.2.4.6, §7.4.15, §7.4.25, §7.4.26, §13.1, §17, §19.4, §19.5). |
 | 0.31 | 15 December 2026 | Tenant departure is specified as built. The departure job reads and records the Tenant Owner's contact; the purge event's time is the envelope's; a closed record can move to `destroying` (§3.9); the consumer moves the row under a lock; the job takes destructions first and rotates the rest by `last_attempt_at`. The export is ZIP parts under `tenants/{tenant}/export/`, replacing an earlier build, each with its own data key, with `manifest.json` and `manifest-seal.json`, and a failed multipart upload is aborted. The emailed link is refused once `TENANT_EXPORT_WINDOW` has passed, every download is audited with its byte range, and the link route takes an optional `Idempotency-Key` and returns the first link on a replay, keeping the token encrypted in `export_link_protected`. `tenant_departure` gains `export_parts`, `export_manifest_sha256`, `last_attempt_at` and `export_link_protected`, and the window and link base URL are configuration (§3.9, §5.2.1.12.4, §17, §19.6). |
 | 0.32 | 15 December 2026 | The reply to Ingestion of 15 December is taken in. Ingestion publishes no role proposal at launch: a role comes from the claim or a correction, a version moves from Received straight to Indexed, and the proposal handler stays for a later release. The unwrap context's row id is the last segment of `object_key`, so a restored duplicate with its own object names its own id. No LLM derived corpus is encrypted under the tenant key at launch. On `TenderRestricted`, Retrieval moves the Tender to its own corpus and Ingestion acts only through Retrieval's copy request (§6.2, §7.2.10, §7.2.19, §19.6). |
+| 0.33 | 15 December 2026 | The service seals through the Platform's shared `platform-sealing` library (§7.4.1). Records keep their RFC 8785 canonical form, and the library checks the key service's signature before stamping it. A sealed PDF is extended from PAdES-B-T to PAdES-B-LT by the Platform's PDF augmenter, which adds the certificate and revocation evidence (§16.17, now "Timestamp service and PDF augmenter"). A failure of the augmenter or of the revocation evidence answers `503 SEALING_UNAVAILABLE`; a rendered PDF the sealer cannot open still answers `503 RENDER_UNAVAILABLE`; an input or configuration refusal from the library is `500 INTERNAL_ERROR` (§7.4.1 rule 9). Decisions and Submission records store the seal format version and the timestamp authority profile, and artifacts the profile (§3, §7.4.2, §7.4.15, §7.4.1 rule 11). The timestamp service is also checked against `TSA_POLICY_OID`. Settings renamed: `TSA_TRUST_BUNDLE_FILE` to `TSA_TRUST_BUNDLE_ROOTS_FILE` and `SEALING_CHAIN_PATH_TEMPLATE` to `TRANSIT_SEALING_CHAIN_PATH_TEMPLATE`; new: `TSA_POLICY_OID`, `OPENBAO_CA_FILE`, `AUGMENTER_URL`, `AUGMENTER_MESH_MTLS`, `TSA_MESH_MTLS`, `SEALING_TRUST_BUNDLE_ROOTS_FILE` and the local-only `SEALING_ALLOW_NO_SIGNING_BUNDLE` (§17). Outside a local stack OpenBao is reached over https with a CA bundle (§16.16 rule 1). The library's probe of the timestamp service is reported on `/readyz` without gating it (§17). The test stacks gain a test PKI with OCSP and CRL and the published augmenter (§18). Open item B8 now lists what the library needs from Platform. |
