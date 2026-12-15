@@ -103,6 +103,21 @@ func (mr *MockDepartureStoreMockRecorder) InsertDeparture(ctx, tenantID, state, 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertDeparture", reflect.TypeOf((*MockDepartureStore)(nil).InsertDeparture), ctx, tenantID, state, move)
 }
 
+// LockDeparture mocks base method.
+func (m *MockDepartureStore) LockDeparture(ctx context.Context, tenantID uuid.UUID) (lifecycle.Departure, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LockDeparture", ctx, tenantID)
+	ret0, _ := ret[0].(lifecycle.Departure)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LockDeparture indicates an expected call of LockDeparture.
+func (mr *MockDepartureStoreMockRecorder) LockDeparture(ctx, tenantID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockDeparture", reflect.TypeOf((*MockDepartureStore)(nil).LockDeparture), ctx, tenantID)
+}
+
 // MarkDestroyed mocks base method.
 func (m *MockDepartureStore) MarkDestroyed(ctx context.Context, tenantID uuid.UUID, at time.Time) (bool, error) {
 	m.ctrl.T.Helper()
@@ -146,6 +161,20 @@ func (m *MockDepartureStore) MoveDeparture(ctx context.Context, tenantID uuid.UU
 func (mr *MockDepartureStoreMockRecorder) MoveDeparture(ctx, tenantID, from, to, move any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MoveDeparture", reflect.TypeOf((*MockDepartureStore)(nil).MoveDeparture), ctx, tenantID, from, to, move)
+}
+
+// NoteAttempt mocks base method.
+func (m *MockDepartureStore) NoteAttempt(ctx context.Context, tenantID uuid.UUID, at time.Time) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "NoteAttempt", ctx, tenantID, at)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// NoteAttempt indicates an expected call of NoteAttempt.
+func (mr *MockDepartureStoreMockRecorder) NoteAttempt(ctx, tenantID, at any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "NoteAttempt", reflect.TypeOf((*MockDepartureStore)(nil).NoteAttempt), ctx, tenantID, at)
 }
 
 // NoteStateChange mocks base method.
@@ -193,18 +222,18 @@ func (mr *MockDepartureStoreMockRecorder) SetDestructionStep(ctx, tenantID, step
 }
 
 // SetExportToken mocks base method.
-func (m *MockDepartureStore) SetExportToken(ctx context.Context, tenantID, exportID uuid.UUID, sha256 string) (bool, error) {
+func (m *MockDepartureStore) SetExportToken(ctx context.Context, tenantID, exportID uuid.UUID, sha256, protected string) (bool, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "SetExportToken", ctx, tenantID, exportID, sha256)
+	ret := m.ctrl.Call(m, "SetExportToken", ctx, tenantID, exportID, sha256, protected)
 	ret0, _ := ret[0].(bool)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // SetExportToken indicates an expected call of SetExportToken.
-func (mr *MockDepartureStoreMockRecorder) SetExportToken(ctx, tenantID, exportID, sha256 any) *gomock.Call {
+func (mr *MockDepartureStoreMockRecorder) SetExportToken(ctx, tenantID, exportID, sha256, protected any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetExportToken", reflect.TypeOf((*MockDepartureStore)(nil).SetExportToken), ctx, tenantID, exportID, sha256)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetExportToken", reflect.TypeOf((*MockDepartureStore)(nil).SetExportToken), ctx, tenantID, exportID, sha256, protected)
 }
 
 // StartExport mocks base method.
@@ -277,11 +306,12 @@ func (m *MockDestructionStore) EXPECT() *MockDestructionStoreMockRecorder {
 }
 
 // InsertKeyDestruction mocks base method.
-func (m *MockDestructionStore) InsertKeyDestruction(ctx context.Context, row lifecycle.KeyDestruction) error {
+func (m *MockDestructionStore) InsertKeyDestruction(ctx context.Context, row lifecycle.KeyDestruction) (bool, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "InsertKeyDestruction", ctx, row)
-	ret0, _ := ret[0].(error)
-	return ret0
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
 // InsertKeyDestruction indicates an expected call of InsertKeyDestruction.
@@ -380,6 +410,20 @@ func (m *MockDestructionStore) PurgeTender(ctx context.Context, tenantID, tender
 func (mr *MockDestructionStoreMockRecorder) PurgeTender(ctx, tenantID, tenderID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PurgeTender", reflect.TypeOf((*MockDestructionStore)(nil).PurgeTender), ctx, tenantID, tenderID)
+}
+
+// SetKeyDestructionAudit mocks base method.
+func (m *MockDestructionStore) SetKeyDestructionAudit(ctx context.Context, id, auditEventID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetKeyDestructionAudit", ctx, id, auditEventID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetKeyDestructionAudit indicates an expected call of SetKeyDestructionAudit.
+func (mr *MockDestructionStoreMockRecorder) SetKeyDestructionAudit(ctx, id, auditEventID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetKeyDestructionAudit", reflect.TypeOf((*MockDestructionStore)(nil).SetKeyDestructionAudit), ctx, id, auditEventID)
 }
 
 // TenderIDs mocks base method.

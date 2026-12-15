@@ -372,6 +372,35 @@ func TestRouteChainsApplyIdentityChecks(t *testing.T) {
 	}
 }
 
+// TestPublicRoutesNeedNoIdentityWhileUserRoutesStillRefuseWithout checks the Public chain beside the User chain: the holder of a
+// link sends no identity headers and reaches the handler, and a User route in the same router still refuses without them
+// (§5.2.1.14.3).
+func TestPublicRoutesNeedNoIdentityWhileUserRoutesStillRefuseWithout(t *testing.T) {
+	reached := 0
+	ok := func(c *gin.Context) { reached++; c.Status(http.StatusNoContent) }
+	pm, public := specOpWith(t, PublicPrefix+"/", func(*openapi3.Operation) bool { return true })
+	um, user := specOpWith(t, UserPrefix+"/", func(op *openapi3.Operation) bool { return !freshAuth(op) })
+	r, err := NewRouter(Config{
+		Gin: ginConfig(), AppEnv: "dev", DeployedPhase: 99, DB: okPing(),
+		Routes: Routes{
+			Public: []Route{{Method: pm, Path: strings.TrimPrefix(public, PublicPrefix), Phase: 1, Handlers: []gin.HandlerFunc{ok}}},
+			User:   []Route{{Method: um, Path: strings.TrimPrefix(user, UserPrefix), Phase: 1, Handlers: []gin.HandlerFunc{ok}}},
+		},
+	})
+	require.NoError(t, err)
+	fill := strings.NewReplacer(":export_id", uuid.NewString(), ":part_name", "part-0001.zip", ":tender_id", uuid.NewString(), ":deliverable_id", uuid.NewString(),
+		":decision_id", uuid.NewString(), ":slot_id", uuid.NewString(), ":section_id", uuid.NewString(), ":document_id", uuid.NewString(), ":version_id", uuid.NewString())
+
+	got := serve(r, pm, fill.Replace(public))
+	assert.Equal(t, http.StatusNoContent, got.Code, got.Body.String())
+	assert.Equal(t, 1, reached, "the public handler ran with no identity header")
+
+	refused := serve(r, um, fill.Replace(user))
+	assert.Equal(t, http.StatusUnauthorized, refused.Code, refused.Body.String())
+	assert.Contains(t, refused.Body.String(), `"errorCode":"IDENTITY_MISSING"`)
+	assert.Equal(t, 1, reached, "the identity route's handler did not run")
+}
+
 func TestSixRoutesNeedFreshAuthentication(t *testing.T) {
 	marked := 0
 	for _, item := range specDoc(t).Paths.Map() {

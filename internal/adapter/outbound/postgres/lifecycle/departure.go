@@ -33,6 +33,9 @@ func departure(r sqlcgen.TenantDeparture) (lifecycle.Departure, error) {
 	if s := pg.FromText(r.Protected); s != nil {
 		d.Protected = *s
 	}
+	if s := pg.FromText(r.ExportLinkProtected); s != nil {
+		d.ExportLinkProtected = *s
+	}
 	if s := pg.FromText(r.ExportManifestSha256); s != nil {
 		d.ExportManifestHash = *s
 	}
@@ -59,6 +62,16 @@ func (s *Store) Departure(ctx context.Context, tenantID uuid.UUID) (lifecycle.De
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
 		var e error
 		row, e = q.GetTenantDeparture(ctx, tenantID)
+		return e
+	})
+	return departureResult(row, err)
+}
+
+func (s *Store) LockDeparture(ctx context.Context, tenantID uuid.UUID) (lifecycle.Departure, error) {
+	var row sqlcgen.TenantDeparture
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.LockTenantDeparture(ctx, tenantID)
 		return e
 	})
 	return departureResult(row, err)
@@ -134,10 +147,23 @@ func (s *Store) MarkExportReady(ctx context.Context, tenantID, exportID uuid.UUI
 	})
 }
 
-func (s *Store) SetExportToken(ctx context.Context, tenantID, exportID uuid.UUID, sha256 string) (bool, error) {
+func (s *Store) SetExportToken(ctx context.Context, tenantID, exportID uuid.UUID, sha256, protected string) (bool, error) {
+	var link *string
+	if protected != "" {
+		link = &protected
+	}
 	return s.changed(ctx, func(q *sqlcgen.Queries) (int64, error) {
-		return q.SetDepartureExportToken(ctx, sqlcgen.SetDepartureExportTokenParams{TenantID: tenantID, ExportID: pg.UUID(&exportID), TokenSha256: pg.Text(&sha256)})
+		return q.SetDepartureExportToken(ctx, sqlcgen.SetDepartureExportTokenParams{
+			TenantID: tenantID, ExportID: pg.UUID(&exportID), TokenSha256: pg.Text(&sha256), LinkProtected: pg.Text(link),
+		})
 	})
+}
+
+func (s *Store) NoteAttempt(ctx context.Context, tenantID uuid.UUID, at time.Time) error {
+	_, err := s.changed(ctx, func(q *sqlcgen.Queries) (int64, error) {
+		return q.NoteDepartureAttempt(ctx, sqlcgen.NoteDepartureAttemptParams{TenantID: tenantID, AttemptedAt: pg.Timestamp(&at)})
+	})
+	return err
 }
 
 func (s *Store) ClearExport(ctx context.Context, tenantID uuid.UUID) (bool, error) {
@@ -208,12 +234,19 @@ func (s *Store) KeyDestruction(ctx context.Context, tenantID uuid.UUID, keyName 
 	return keyDestruction(row), err == nil, err
 }
 
-func (s *Store) InsertKeyDestruction(ctx context.Context, r lifecycle.KeyDestruction) error {
-	return s.q(ctx, func(q *sqlcgen.Queries) error {
+func (s *Store) InsertKeyDestruction(ctx context.Context, r lifecycle.KeyDestruction) (bool, error) {
+	return s.changed(ctx, func(q *sqlcgen.Queries) (int64, error) {
 		return q.InsertKeyDestruction(ctx, sqlcgen.InsertKeyDestructionParams{
 			ID: r.ID, TenantID: r.TenantID, KeyName: r.KeyName, Reason: r.Reason, RecordedAt: r.RecordedAt, AuditEventID: r.AuditEvent,
 		})
 	})
+}
+
+func (s *Store) SetKeyDestructionAudit(ctx context.Context, id, auditEventID uuid.UUID) error {
+	_, err := s.changed(ctx, func(q *sqlcgen.Queries) (int64, error) {
+		return q.SetKeyDestructionAuditEvent(ctx, sqlcgen.SetKeyDestructionAuditEventParams{ID: id, AuditEventID: auditEventID})
+	})
+	return err
 }
 
 func (s *Store) MarkKeyDestroyed(ctx context.Context, id uuid.UUID, at time.Time) (bool, error) {

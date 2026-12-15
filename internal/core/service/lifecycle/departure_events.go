@@ -65,25 +65,40 @@ func (d *DepartureEvents) MembershipsPurged(ctx context.Context, tenantID uuid.U
 		portlc.DepartureTimes{ChangedAt: &changedAt, DestructionStartedAt: &changedAt})
 }
 
-// current reads the state and the time of the last move; a tenant with no record has the empty state.
+// current reads the state and the time of the last move under a row lock, so a concurrent event waits and then reads the
+// state this one leaves; a tenant with no record has the empty state.
 func (d *DepartureEvents) current(ctx context.Context, tenantID uuid.UUID) (string, *time.Time, error) {
-	row, err := d.store.Departure(ctx, tenantID)
+	row, err := d.store.LockDeparture(ctx, tenantID)
 	if errors.Is(err, lifecycle.ErrNotFound) {
 		return "", nil, nil
 	}
 	return row.State, row.LastStateChangedAt, err
 }
 
+// errDepartureMoved is a move whose row another transaction changed after it was read. The event fails and is delivered
+// again, so it is judged against the row as it now is.
+var errDepartureMoved = errors.New("departure moved by another transaction")
+
 func (d *DepartureEvents) move(ctx context.Context, tenantID uuid.UUID, from, to, cause string, times portlc.DepartureTimes) error {
 	if from == "" {
 		if err := d.store.InsertDeparture(ctx, tenantID, to, times); err != nil {
 			return err
 		}
+		row, err := d.store.LockDeparture(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		if row.State != to {
+			return errDepartureMoved
+		}
 		from = noRecord
 	} else {
 		moved, err := d.store.MoveDeparture(ctx, tenantID, from, to, times)
-		if err != nil || !moved {
+		if err != nil {
 			return err
+		}
+		if !moved {
+			return errDepartureMoved
 		}
 	}
 	_, err := d.evidence.Append(ctx, evidence.Draft{

@@ -75,7 +75,9 @@ func (nopDepartureMetrics) DepartureStepAge(string, time.Duration) {}
 func (nopDepartureMetrics) DestroyedKeyFound()                     {}
 
 // Run drives each tenant with work through as many steps as it can. A tenant whose step fails is left for the next run and
-// does not hold up the others. It answers the number of tenants it moved forward.
+// does not hold up the others. Each tenant's attempt is noted before its step, so the store lists a tenant that fails on
+// every run after the ones not yet tried and a batch is never filled by the same tenants. It answers the number of tenants it
+// moved forward.
 func (j *Departure) Run(ctx context.Context) (int, error) {
 	j.refreshAges(ctx)
 	work, err := j.d.Store.WithWork(ctx, j.d.Batch)
@@ -85,6 +87,9 @@ func (j *Departure) Run(ctx context.Context) (int, error) {
 	var errs []error
 	done := 0
 	for _, dep := range work {
+		if err := j.d.Store.NoteAttempt(ctx, dep.TenantID, j.now()); err != nil {
+			j.d.Log.Error("departure attempt not noted", map[string]any{"cronjob": departureJob, "tenant_id": dep.TenantID.String(), "error": err.Error()})
+		}
 		if err := j.process(ctx, dep); err != nil {
 			port.ItemResult(ctx, port.ItemRetry)
 			j.d.Log.Error("departure step failed", map[string]any{"cronjob": departureJob, "tenant_id": dep.TenantID.String(), "state": dep.State, "error": err.Error()})
@@ -248,15 +253,20 @@ func (j *Departure) step(ctx context.Context, tenantID uuid.UUID, step int) (wai
 	return false, nil
 }
 
-// register writes the destruction register row and enqueues the key event in one transaction, before anything is destroyed
-// (§19.6 step 1, §20.4 rule 4). A row that exists already is left as it is.
+// register inserts the destruction register row and, only when the insert made a row, enqueues the key event and names its
+// envelope on the row, in one transaction before anything is destroyed (§19.6 step 1, §20.4 rule 4). The key's unique row
+// is the check, so a re-run, or a run beside this one, publishes no second event.
 func (j *Departure) register(ctx context.Context, tenantID uuid.UUID) error {
 	name := j.d.Keys.KeyName(tenantID)
-	if _, found, err := j.d.Destruction.KeyDestruction(ctx, tenantID, name); err != nil || found {
-		return err
-	}
 	at := j.now()
 	return j.d.Tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		id := j.newID()
+		inserted, err := j.d.Destruction.InsertKeyDestruction(ctx, lifecycle.KeyDestruction{
+			ID: id, TenantID: tenantID, KeyName: name, Reason: lifecycle.ReasonTenantDeparture, RecordedAt: at,
+		})
+		if err != nil || !inserted {
+			return err
+		}
 		if err := j.d.Outbox.Enqueue(ctx, port.Event{
 			Type: lifecycle.EventTenantKeyDestroyed, TenantID: tenantID, OrderingKey: tenantID, Subject: name,
 			Payload: lifecycle.KeyDestroyedEvent(name, lifecycle.ReasonTenantDeparture, at), Job: departureJob,
@@ -267,24 +277,25 @@ func (j *Departure) register(ctx context.Context, tenantID uuid.UUID) error {
 		if err != nil {
 			return err
 		}
-		return j.d.Destruction.InsertKeyDestruction(ctx, lifecycle.KeyDestruction{
-			ID: j.newID(), TenantID: tenantID, KeyName: name, Reason: lifecycle.ReasonTenantDeparture, RecordedAt: at, AuditEvent: audit,
-		})
+		return j.d.Destruction.SetKeyDestructionAudit(ctx, id, audit)
 	})
 }
 
 // purgeEvents enqueues TenderPurged for each Tender that has none and answers wait while any of the tenant's has not been
-// published, so the next run resumes here (§19.6 step 3).
+// published, so the next run resumes here (§19.6 step 3). Each batch is listed in the transaction that enqueues it, under
+// the lock of the tenant's departure row, so a run beside this one lists what this one enqueued.
 func (j *Departure) purgeEvents(ctx context.Context, tenantID uuid.UUID) (bool, error) {
 	for {
-		ids, err := j.d.Destruction.TendersWithoutPurgeEvent(ctx, tenantID, departurePurgeSets)
-		if err != nil {
-			return false, err
-		}
-		if len(ids) == 0 {
-			break
-		}
-		err = j.d.Tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+		enqueued := 0
+		err := j.d.Tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
+			enqueued = 0
+			if _, err := j.d.Store.LockDeparture(ctx, tenantID); err != nil {
+				return err
+			}
+			ids, err := j.d.Destruction.TendersWithoutPurgeEvent(ctx, tenantID, departurePurgeSets)
+			if err != nil {
+				return err
+			}
 			for _, id := range ids {
 				if err := j.d.Outbox.Enqueue(ctx, port.Event{
 					Type: lifecycle.EventPurged, TenantID: tenantID, OrderingKey: id, Subject: id.String(),
@@ -293,10 +304,14 @@ func (j *Departure) purgeEvents(ctx context.Context, tenantID uuid.UUID) (bool, 
 					return err
 				}
 			}
+			enqueued = len(ids)
 			return nil
 		})
 		if err != nil {
 			return false, err
+		}
+		if enqueued == 0 {
+			break
 		}
 	}
 	pending, err := j.d.Destruction.UnpublishedPurgeEvents(ctx, tenantID)

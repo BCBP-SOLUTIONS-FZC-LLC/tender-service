@@ -51,6 +51,13 @@ type djRig struct {
 	pending  int
 	failAt   string
 	tt       *testing.T
+	// outboxID is the envelope id of the key event the outbox holds; row, registered and audit are the register row the
+	// insert saw, whether the key has one, and the audit event id set on it.
+	outboxID   uuid.UUID
+	row        lifecycle.KeyDestruction
+	registered bool
+	audit      uuid.UUID
+	attempts   []uuid.UUID
 }
 
 // call records a step and fails it when the rig is told to.
@@ -91,6 +98,16 @@ func newDJRig(t *testing.T) *djRig {
 	metrics := lifecyclemocks.NewMockDepartureMetrics(ctrl)
 	metrics.EXPECT().DepartureStepAge(gomock.Any(), gomock.Any()).AnyTimes()
 	r.store.EXPECT().WorkAges(gomock.Any()).Return(map[string]time.Duration{}, nil).AnyTimes()
+	r.store.EXPECT().NoteAttempt(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, id uuid.UUID, at time.Time) error {
+		assert.True(t, at.Equal(r.job.now()))
+		r.attempts = append(r.attempts, id)
+		return nil
+	}).AnyTimes()
+	r.store.EXPECT().LockDeparture(gomock.Any(), r.tenant).DoAndReturn(func(context.Context, uuid.UUID) (lifecycle.Departure, error) {
+		r.calls = append(r.calls, "lock departure")
+		return destroying(r.tenant, 2), nil
+	}).AnyTimes()
+	r.outboxID = uuid.New()
 	r.keys.EXPECT().KeyName(r.tenant).Return("erasure-key").AnyTimes()
 	for range 3 {
 		r.deleters = append(r.deleters, lifecyclemocks.NewMockTenantDeleter(ctrl))
@@ -116,11 +133,22 @@ func (r *djRig) destruction() {
 	r.destr.EXPECT().KeyDestruction(gomock.Any(), r.tenant, "erasure-key").DoAndReturn(func(context.Context, uuid.UUID, string) (lifecycle.KeyDestruction, bool, error) {
 		return lifecycle.KeyDestruction{ID: uuid.New(), TenantID: r.tenant}, slices.Contains(r.calls, "insert register"), nil
 	}).AnyTimes()
-	r.destr.EXPECT().LastOutboxEvent(gomock.Any(), r.tenant, lifecycle.EventTenantKeyDestroyed).Return(uuid.New(), nil).AnyTimes()
-	r.destr.EXPECT().InsertKeyDestruction(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, row lifecycle.KeyDestruction) error {
+	r.destr.EXPECT().LastOutboxEvent(gomock.Any(), r.tenant, lifecycle.EventTenantKeyDestroyed).DoAndReturn(func(context.Context, uuid.UUID, string) (uuid.UUID, error) {
+		return r.outboxID, nil
+	}).AnyTimes()
+	r.destr.EXPECT().InsertKeyDestruction(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, row lifecycle.KeyDestruction) (bool, error) {
 		assert.Equal(r.tt, lifecycle.ReasonTenantDeparture, row.Reason)
 		assert.Equal(r.tt, "erasure-key", row.KeyName)
-		return r.call("insert register")
+		if r.registered {
+			return false, nil
+		}
+		r.registered, r.row = true, row
+		return true, r.call("insert register")
+	}).AnyTimes()
+	r.destr.EXPECT().SetKeyDestructionAudit(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, id, audit uuid.UUID) error {
+		assert.Equal(r.tt, r.row.ID, id)
+		r.audit = audit
+		return r.call("set audit")
 	}).AnyTimes()
 	listed := 0
 	r.destr.EXPECT().TendersWithoutPurgeEvent(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(func(context.Context, uuid.UUID, int) ([]uuid.UUID, error) {
@@ -170,9 +198,9 @@ func TestDepartureDestroysATenantInTheStepOrderOfTheLLD(t *testing.T) {
 	require.NoError(t, r.job.destroy(context.Background(), destroying(r.tenant, 0)))
 
 	want := []string{
-		"enqueue TenderTenantKeyDestroyed", "insert register", "step done",
+		"insert register", "enqueue TenderTenantKeyDestroyed", "set audit", "step done",
 		"delete domain profile", "delete company records", "delete reporting", "step done",
-		"enqueue TenderPurged", "enqueue TenderPurged", "step done",
+		"lock departure", "enqueue TenderPurged", "enqueue TenderPurged", "lock departure", "step done",
 		"delete key", "mark key destroyed", "step done",
 		"documents primary", "sealed primary", "documents replica", "sealed replica", "step done",
 		"purge tender", "purge tenant rows", "step done",
@@ -205,18 +233,29 @@ func TestDepartureStopsAtStepThreeWhilePurgeEventsAreUnpublished(t *testing.T) {
 	r.destruction()
 	r.pending = 2
 	require.NoError(t, r.job.destroy(context.Background(), destroying(r.tenant, 2)), "waiting is not a failure")
-	assert.Equal(t, []string{"enqueue TenderPurged", "enqueue TenderPurged"}, r.calls, "the key is not touched while events wait")
+	assert.Equal(t, []string{"lock departure", "enqueue TenderPurged", "enqueue TenderPurged", "lock departure"}, r.calls, "the key is not touched while events wait")
 	assert.Empty(t, r.steps, "step 3 is not recorded, so the next run resumes at it")
 }
 
 func TestDepartureDoesNotEnqueueAPurgeEventTwice(t *testing.T) {
 	r := newDJRig(t)
-	r.destr.EXPECT().TendersWithoutPurgeEvent(gomock.Any(), r.tenant, gomock.Any()).Return(nil, nil)
+	r.destr.EXPECT().TendersWithoutPurgeEvent(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(func(context.Context, uuid.UUID, int) ([]uuid.UUID, error) {
+		r.calls = append(r.calls, "list tenders")
+		return nil, nil
+	})
 	r.destr.EXPECT().UnpublishedPurgeEvents(gomock.Any(), r.tenant).Return(0, nil)
 	wait, err := r.job.step(context.Background(), r.tenant, 3)
 	require.NoError(t, err)
 	assert.False(t, wait)
 	assert.Empty(t, r.events, "Tenders that already have an event get no second one")
+	assert.Equal(t, []string{"lock departure", "list tenders"}, r.calls, "the list is read after the tenant's row is locked, so a run beside this one lists what it enqueued")
+}
+
+func TestDepartureAnswersAnErrorWhenThePurgeEventsCannotBeListedOrLocked(t *testing.T) {
+	r := newDJRig(t)
+	r.destr.EXPECT().TendersWithoutPurgeEvent(gomock.Any(), r.tenant, gomock.Any()).Return(nil, errors.New("db down"))
+	_, err := r.job.step(context.Background(), r.tenant, 3)
+	require.Error(t, err)
 }
 
 func TestDepartureLeavesAFailedStepForTheNextRun(t *testing.T) {
@@ -234,13 +273,39 @@ func TestDepartureLeavesAFailedStepForTheNextRun(t *testing.T) {
 	}
 }
 
-func TestDepartureSkipsTheRegisterRowItAlreadyWrote(t *testing.T) {
+func TestDepartureRegistersTheKeyOnceWhateverTheReruns(t *testing.T) {
 	r := newDJRig(t)
-	r.destr.EXPECT().KeyDestruction(gomock.Any(), r.tenant, "erasure-key").Return(lifecycle.KeyDestruction{}, true, nil)
-	wait, err := r.job.step(context.Background(), r.tenant, 1)
-	require.NoError(t, err)
-	assert.False(t, wait)
-	assert.Empty(t, r.events, "a repeated step writes no second event")
+	r.destruction()
+	for range 3 {
+		wait, err := r.job.step(context.Background(), r.tenant, 1)
+		require.NoError(t, err)
+		assert.False(t, wait)
+	}
+	require.Len(t, r.events, 1, "a re-run of the step publishes no second TenderTenantKeyDestroyed")
+	assert.Equal(t, r.outboxID, r.audit, "the register row names the envelope of the event this run enqueued")
+	assert.Equal(t, []string{"insert register", "enqueue TenderTenantKeyDestroyed", "set audit"}, r.calls)
+}
+
+func TestDepartureAnswersAnErrorWhenTheRegisterCannotBeWritten(t *testing.T) {
+	for _, failAt := range []string{"insert register", "enqueue", "audit", "set audit"} {
+		r := newDJRig(t)
+		r.destruction()
+		r.failAt = failAt
+		switch failAt {
+		case "enqueue":
+			ctrl := gomock.NewController(t)
+			outbox := mocks.NewMockOutbox(ctrl)
+			outbox.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(errors.New("outbox down"))
+			r.job.d.Outbox = outbox
+		case "audit":
+			r.destr = lifecyclemocks.NewMockDestructionStore(gomock.NewController(t))
+			r.job.d.Destruction = r.destr
+			r.destr.EXPECT().InsertKeyDestruction(gomock.Any(), gomock.Any()).Return(true, nil)
+			r.destr.EXPECT().LastOutboxEvent(gomock.Any(), r.tenant, gomock.Any()).Return(uuid.Nil, errors.New("db down"))
+		}
+		_, err := r.job.step(context.Background(), r.tenant, 1)
+		require.Error(t, err, failAt)
+	}
 }
 
 func windowOpen(tenant uuid.UUID) lifecycle.Departure {
@@ -359,4 +424,210 @@ func TestDepartureIgnoresAStateItHasNoWorkIn(t *testing.T) {
 	for _, state := range []string{lifecycle.DepartureExportReady, lifecycle.DepartureDestroyed} {
 		require.NoError(t, r.job.process(context.Background(), lifecycle.Departure{TenantID: r.tenant, State: state}))
 	}
+}
+
+func TestDepartureRunNotesEachAttemptBeforeTheStepSoAFailingTenantFallsBehind(t *testing.T) {
+	r := newDJRig(t)
+	other := uuid.New()
+	closed := lifecycle.Departure{TenantID: other, State: lifecycle.DepartureClosed}
+	r.store.EXPECT().WithWork(gomock.Any(), gomock.Any()).Return([]lifecycle.Departure{windowOpen(r.tenant), closed}, nil)
+	r.contacts.EXPECT().OwnerEmail(gomock.Any(), r.tenant).Return("", errors.New("no Tenant Owner has an email address"))
+
+	_, err := r.job.Run(context.Background())
+	require.Error(t, err)
+	assert.Equal(t, []uuid.UUID{r.tenant, other}, r.attempts, "the failed tenant's attempt is noted too, and the next run lists it after the others")
+}
+
+func TestDepartureRunGoesOnWhenAnAttemptCannotBeNoted(t *testing.T) {
+	r := newDJRig(t)
+	r.store = lifecyclemocks.NewMockDepartureStore(gomock.NewController(t))
+	r.job.d.Store = r.store
+	r.store.EXPECT().WorkAges(gomock.Any()).Return(map[string]time.Duration{}, nil)
+	closed := lifecycle.Departure{TenantID: r.tenant, State: lifecycle.DepartureClosed}
+	r.store.EXPECT().WithWork(gomock.Any(), gomock.Any()).Return([]lifecycle.Departure{closed}, nil)
+	r.store.EXPECT().NoteAttempt(gomock.Any(), r.tenant, gomock.Any()).Return(errors.New("db down"))
+	n, err := r.job.Run(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+}
+
+func TestDepartureDefaultsItsBatchAndMetrics(t *testing.T) {
+	job := NewDeparture(DepartureDeps{})
+	assert.Equal(t, departureBatch, job.d.Batch)
+	require.NotNil(t, job.d.Metrics)
+	job.d.Metrics.DepartureStepAge("export", time.Hour)
+	job.d.Metrics.DestroyedKeyFound()
+}
+
+func TestDepartureRunGoesOnWhenTheAgesCannotBeRead(t *testing.T) {
+	r := newDJRig(t)
+	r.store = lifecyclemocks.NewMockDepartureStore(gomock.NewController(t))
+	r.job.d.Store = r.store
+	r.store.EXPECT().WorkAges(gomock.Any()).Return(nil, errors.New("db down"))
+	r.store.EXPECT().WithWork(gomock.Any(), gomock.Any()).Return(nil, nil)
+	n, err := r.job.Run(context.Background())
+	require.NoError(t, err)
+	assert.Zero(t, n)
+}
+
+func TestDepartureExportAnswersEachFailureBeforeTheBuild(t *testing.T) {
+	down := errors.New("db down")
+	t.Run("the address cannot be encrypted", func(t *testing.T) {
+		r := newDJRig(t)
+		r.contacts.EXPECT().OwnerEmail(gomock.Any(), r.tenant).Return("owner@example.com", nil)
+		r.crypto.EXPECT().Encrypt(gomock.Any(), r.tenant, lifecycle.DepartureTable, r.tenant, gomock.Any()).Return("", down)
+		require.ErrorIs(t, r.job.export(context.Background(), windowOpen(r.tenant)), down)
+		assert.Zero(t, r.builder.calls)
+	})
+	t.Run("the address cannot be stored", func(t *testing.T) {
+		r := newDJRig(t)
+		r.contacts.EXPECT().OwnerEmail(gomock.Any(), r.tenant).Return("owner@example.com", nil)
+		r.crypto.EXPECT().Encrypt(gomock.Any(), r.tenant, lifecycle.DepartureTable, r.tenant, gomock.Any()).Return("cipher", nil)
+		r.store.EXPECT().SetContact(gomock.Any(), r.tenant, "cipher").Return(false, down)
+		require.ErrorIs(t, r.job.export(context.Background(), windowOpen(r.tenant)), down)
+		assert.Zero(t, r.builder.calls)
+	})
+	t.Run("the export cannot be started", func(t *testing.T) {
+		r := newDJRig(t)
+		d := windowOpen(r.tenant)
+		d.Protected = "cipher"
+		r.store.EXPECT().StartExport(gomock.Any(), r.tenant, gomock.Any()).Return(false, down)
+		require.ErrorIs(t, r.job.export(context.Background(), d), down)
+		assert.Zero(t, r.builder.calls)
+	})
+	t.Run("another run started it", func(t *testing.T) {
+		r := newDJRig(t)
+		d := windowOpen(r.tenant)
+		d.Protected = "cipher"
+		r.store.EXPECT().StartExport(gomock.Any(), r.tenant, gomock.Any()).Return(false, nil)
+		require.NoError(t, r.job.export(context.Background(), d))
+		assert.Zero(t, r.builder.calls, "the run that started the export builds it")
+	})
+}
+
+func TestDepartureExportMeasuresTheWindowFromNowWhenTheRowHasNoOpeningTime(t *testing.T) {
+	r := newDJRig(t)
+	d := windowOpen(r.tenant)
+	d.WindowOpenedAt = nil
+	d.Protected = "cipher"
+	id := uuid.New()
+	d.ExportID = &id
+	r.store.EXPECT().MarkExportReady(gomock.Any(), r.tenant, id, gomock.Any(), gomock.Any(), gomock.Any()).Return(true, nil)
+	require.NoError(t, r.job.export(context.Background(), d))
+	require.Len(t, r.events, 1)
+	assert.Equal(t, lifecycle.ExportReadyEvent(id, r.job.now().Add(48*time.Hour), 0), r.events[0].Payload)
+}
+
+func TestDepartureExportKeepsTheMoveOutOfTheTransactionWhenTheEntryCannotBeWritten(t *testing.T) {
+	r := newDJRig(t)
+	d := windowOpen(r.tenant)
+	d.Protected = "cipher"
+	id := uuid.New()
+	d.ExportID = &id
+	log := mocks.NewMockEvidenceLog(gomock.NewController(t))
+	log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, errors.New("evidence down"))
+	r.job.d.Evidence = log
+	r.store.EXPECT().MarkExportReady(gomock.Any(), r.tenant, id, gomock.Any(), gomock.Any(), gomock.Any()).Return(true, nil)
+	require.Error(t, r.job.export(context.Background(), d))
+	assert.Empty(t, r.events, "no event is queued beside a move whose entry failed")
+}
+
+func TestDepartureDestroyStopsWhenAStepCannotBeRecorded(t *testing.T) {
+	down := errors.New("db down")
+	for name, answer := range map[string]func() (bool, error){
+		"an error":            func() (bool, error) { return false, down },
+		"a row that moved on": func() (bool, error) { return false, nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newDJRig(t)
+			r.destruction()
+			r.store = lifecyclemocks.NewMockDepartureStore(gomock.NewController(t))
+			r.job.d.Store = r.store
+			r.store.EXPECT().SetDestructionStep(gomock.Any(), r.tenant, 6).DoAndReturn(func(context.Context, uuid.UUID, int) (bool, error) { return answer() })
+			err := r.job.destroy(context.Background(), destroying(r.tenant, 5))
+			if name == "an error" {
+				require.ErrorIs(t, err, down)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.NotContains(t, r.calls, "destroyed")
+		})
+	}
+}
+
+func TestDepartureDestroyAnswersAnErrorWhenTheTenantCannotBeMarkedDestroyed(t *testing.T) {
+	r := newDJRig(t)
+	r.destruction()
+	r.store = lifecyclemocks.NewMockDepartureStore(gomock.NewController(t))
+	r.job.d.Store = r.store
+	r.store.EXPECT().MarkDestroyed(gomock.Any(), r.tenant, gomock.Any()).Return(false, errors.New("db down"))
+	require.Error(t, r.job.destroy(context.Background(), destroying(r.tenant, 7)))
+}
+
+func TestDepartureAnswersAFailureOfEachDestructionCall(t *testing.T) {
+	down := errors.New("db down")
+	ctx := context.Background()
+	t.Run("the purge events cannot be locked", func(t *testing.T) {
+		r := newDJRig(t)
+		r.store = lifecyclemocks.NewMockDepartureStore(gomock.NewController(t))
+		r.job.d.Store = r.store
+		r.store.EXPECT().LockDeparture(gomock.Any(), r.tenant).Return(lifecycle.Departure{}, down)
+		_, err := r.job.step(ctx, r.tenant, 3)
+		require.ErrorIs(t, err, down)
+	})
+	t.Run("a purge event cannot be queued", func(t *testing.T) {
+		r := newDJRig(t)
+		r.destr.EXPECT().TendersWithoutPurgeEvent(gomock.Any(), r.tenant, gomock.Any()).Return([]uuid.UUID{uuid.New()}, nil)
+		outbox := mocks.NewMockOutbox(gomock.NewController(t))
+		outbox.EXPECT().Enqueue(gomock.Any(), gomock.Any()).Return(down)
+		r.job.d.Outbox = outbox
+		_, err := r.job.step(ctx, r.tenant, 3)
+		require.ErrorIs(t, err, down)
+	})
+	t.Run("the key register row cannot be read or is missing", func(t *testing.T) {
+		r := newDJRig(t)
+		r.keys.EXPECT().Delete(gomock.Any(), r.tenant).Return(nil).Times(2)
+		r.destr.EXPECT().KeyDestruction(gomock.Any(), r.tenant, "erasure-key").Return(lifecycle.KeyDestruction{}, false, down)
+		require.ErrorIs(t, r.job.destroyKey(ctx, r.tenant), down)
+		r.destr.EXPECT().KeyDestruction(gomock.Any(), r.tenant, "erasure-key").Return(lifecycle.KeyDestruction{}, false, nil)
+		require.NoError(t, r.job.destroyKey(ctx, r.tenant), "a key with no register row has nothing to mark")
+	})
+	t.Run("a bucket cannot be emptied", func(t *testing.T) {
+		r := newDJRig(t)
+		prefix := lifecycle.TenantPrefix(r.tenant)
+		r.objects.EXPECT().DeleteDocumentPrefix(gomock.Any(), prefix).Return(down)
+		require.ErrorIs(t, r.job.deleteObjects(ctx, r.tenant), down)
+	})
+	t.Run("the Tenders cannot be listed", func(t *testing.T) {
+		r := newDJRig(t)
+		r.destr.EXPECT().TenderIDs(gomock.Any(), r.tenant, uuid.Nil, gomock.Any()).Return(nil, down)
+		require.ErrorIs(t, r.job.deleteRows(ctx, r.tenant), down)
+	})
+	t.Run("a Tender cannot be purged", func(t *testing.T) {
+		r := newDJRig(t)
+		r.destr.EXPECT().TenderIDs(gomock.Any(), r.tenant, uuid.Nil, gomock.Any()).Return([]uuid.UUID{uuid.New()}, nil)
+		r.destr.EXPECT().PurgeTender(gomock.Any(), r.tenant, gomock.Any()).Return(nil, false, down)
+		err := r.job.deleteRows(ctx, r.tenant)
+		require.ErrorIs(t, err, down)
+		assert.Contains(t, err.Error(), "purge tender")
+	})
+}
+
+func TestDepartureReadsTheNextPageOfTendersWhenThePageWasFull(t *testing.T) {
+	r := newDJRig(t)
+	full := make([]uuid.UUID, departureTenders)
+	for i := range full {
+		full[i] = uuid.New()
+	}
+	last := full[len(full)-1]
+	purged := 0
+	r.destr.EXPECT().TenderIDs(gomock.Any(), r.tenant, uuid.Nil, gomock.Any()).Return(full, nil)
+	r.destr.EXPECT().TenderIDs(gomock.Any(), r.tenant, last, gomock.Any()).Return(nil, nil)
+	r.destr.EXPECT().PurgeTender(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(func(context.Context, uuid.UUID, uuid.UUID) (map[string]int64, bool, error) {
+		purged++
+		return nil, true, nil
+	}).Times(departureTenders)
+	r.destr.EXPECT().PurgeTenantRows(gomock.Any(), r.tenant).Return(nil, nil)
+	require.NoError(t, r.job.deleteRows(context.Background(), r.tenant))
+	assert.Equal(t, departureTenders, purged)
 }

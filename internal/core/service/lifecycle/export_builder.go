@@ -84,8 +84,13 @@ type manifestSeal struct {
 
 // Build writes every part, the manifest and its seal under tenants/{tenant}/export/, replacing the objects of an earlier
 // attempt, and answers the parts with the manifest and its seal listed last, and the manifest's SHA-256.
-func (b *ExportBuilder) Build(ctx context.Context, tenantID, exportID uuid.UUID) ([]lifecycle.ExportPart, string, error) {
+func (b *ExportBuilder) Build(ctx context.Context, tenantID, exportID uuid.UUID) (parts []lifecycle.ExportPart, manifestSHA string, err error) {
 	w := &exportWriter{b: b, ctx: ctx, tenant: tenantID, export: exportID}
+	defer func() {
+		if err != nil {
+			w.abortOpen()
+		}
+	}()
 	if err := w.evidence(); err != nil {
 		return nil, "", err
 	}
@@ -144,6 +149,8 @@ type exportWriter struct {
 	ctx    context.Context
 	tenant uuid.UUID
 	export uuid.UUID
+	// sinks are the uploads started, so a failed build aborts the ones it did not complete.
+	sinks []*partSink
 
 	parts []lifecycle.ExportPart
 	files []manifestFile
@@ -183,7 +190,7 @@ func (w *exportWriter) begin(path string, sizeHint int64) (*entry, error) {
 		}
 	}
 	if w.sink == nil {
-		sink, err := w.b.newSink(w.ctx, w.tenant, w.export, lifecycle.PartNameOf(len(w.parts)+1))
+		sink, err := w.newSink(lifecycle.PartNameOf(len(w.parts) + 1))
 		if err != nil {
 			return nil, err
 		}
@@ -194,6 +201,28 @@ func (w *exportWriter) begin(path string, sizeHint int64) (*entry, error) {
 		return nil, err
 	}
 	return &entry{w: w, path: path, part: w.sink.name, sum: sha256.New(), inner: inner}, nil
+}
+
+// newSink starts the multipart upload of a file and records it with the writer.
+func (w *exportWriter) newSink(name string) (*partSink, error) {
+	sink, err := w.b.newSink(w.ctx, w.tenant, w.export, name)
+	if err != nil {
+		return nil, err
+	}
+	w.sinks = append(w.sinks, sink)
+	return sink, nil
+}
+
+// abortOpen aborts every upload the build started and did not complete, so a failed build leaves no incomplete multipart
+// upload in the bucket. It runs after the build's context may have ended, outside any transaction, and a failed abort does
+// not replace the build's error; the bucket's lifecycle rule for incomplete uploads removes what stays.
+func (w *exportWriter) abortOpen() {
+	ctx := context.WithoutCancel(w.ctx)
+	for _, s := range w.sinks {
+		if !s.completed {
+			_ = w.b.d.Objects.AbortUpload(ctx, s.key, s.uploadID)
+		}
+	}
 }
 
 func (w *exportWriter) closePart() error {
@@ -227,7 +256,7 @@ func (w *exportWriter) bytes(path string, body []byte) error {
 
 // single writes a one-file object that is not a zip, under its own name: the manifest and its seal.
 func (w *exportWriter) single(name string, body []byte) (lifecycle.ExportPart, error) {
-	sink, err := w.b.newSink(w.ctx, w.tenant, w.export, name)
+	sink, err := w.newSink(name)
 	if err != nil {
 		return lifecycle.ExportPart{}, err
 	}
@@ -568,6 +597,8 @@ type partSink struct {
 	s3Part   int32
 	sum      hash.Hash
 	size     int64
+	// completed is true once the upload is complete, which a failed build leaves alone.
+	completed bool
 }
 
 func (b *ExportBuilder) newSink(ctx context.Context, tenantID, exportID uuid.UUID, name string) (*partSink, error) {
@@ -628,5 +659,6 @@ func (s *partSink) close() (lifecycle.ExportPart, error) {
 	if _, err := s.b.d.Objects.CompleteUpload(s.ctx, s.key, s.uploadID); err != nil {
 		return lifecycle.ExportPart{}, fmt.Errorf("complete export upload: %w", err)
 	}
+	s.completed = true
 	return lifecycle.ExportPart{PartName: s.name, SizeBytes: s.size, SHA256: hex.EncodeToString(s.sum.Sum(nil))}, nil
 }

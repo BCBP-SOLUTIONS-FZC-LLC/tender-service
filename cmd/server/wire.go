@@ -125,7 +125,7 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 	lifecycle.TenantExports = svclc.NewTenantExports(svclc.TenantExportDeps{
 		Tx: tx, Store: store, Objects: objects, Keys: crypto, Crypto: crypto, Outbox: postgres.NewOutbox(),
 		Limiter: ratelimit.New(counter).WithMetrics(m), PerMinute: cfg.Limits.ExportDownloadPerExport,
-		LinkBaseURL: cfg.Rules.ExportLinkBaseURL, Window: cfg.Rules.ExportWindow,
+		LinkBaseURL: cfg.Rules.ExportLinkBaseURL, Window: cfg.Rules.ExportWindow, Writes: writes,
 	})
 	artifacts := svcseal.NewArtifacts(pgseal.NewStore(pool), objects, crypto, log)
 	stages.WithArtifacts(artifacts)

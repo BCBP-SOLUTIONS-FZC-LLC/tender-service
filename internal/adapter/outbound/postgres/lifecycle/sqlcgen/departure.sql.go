@@ -16,7 +16,7 @@ import (
 
 const clearDepartureExport = `-- name: ClearDepartureExport :execrows
 UPDATE tenant_departure
-SET export_id = NULL, export_ready_at = NULL, export_token_sha256 = NULL, export_parts = NULL, export_manifest_sha256 = NULL
+SET export_id = NULL, export_ready_at = NULL, export_token_sha256 = NULL, export_link_protected = NULL, export_parts = NULL, export_manifest_sha256 = NULL
 WHERE departing_tenant_id = $1 AND state = 'closed'
 `
 
@@ -261,7 +261,7 @@ func (q *Queries) GetKeyDestruction(ctx context.Context, arg GetKeyDestructionPa
 
 const getTenantDeparture = `-- name: GetTenantDeparture :one
 
-SELECT departing_tenant_id, state, last_state_changed_at, window_opened_at, export_id, export_ready_at, export_token_sha256, destruction_step, destruction_started_at, destroyed_at, protected, record_version, created_at, updated_at, export_parts, export_manifest_sha256 FROM tenant_departure WHERE departing_tenant_id = $1
+SELECT departing_tenant_id, state, last_state_changed_at, window_opened_at, export_id, export_ready_at, export_token_sha256, destruction_step, destruction_started_at, destroyed_at, protected, record_version, created_at, updated_at, export_parts, export_manifest_sha256, last_attempt_at, export_link_protected FROM tenant_departure WHERE departing_tenant_id = $1
 `
 
 // Tenant departure queries (LLD sections 3.9, 19.6). tenant_departure and key_destruction have no row-level security. The
@@ -287,12 +287,14 @@ func (q *Queries) GetTenantDeparture(ctx context.Context, tenantID uuid.UUID) (T
 		&i.UpdatedAt,
 		&i.ExportParts,
 		&i.ExportManifestSha256,
+		&i.LastAttemptAt,
+		&i.ExportLinkProtected,
 	)
 	return i, err
 }
 
 const getTenantDepartureByExport = `-- name: GetTenantDepartureByExport :one
-SELECT departing_tenant_id, state, last_state_changed_at, window_opened_at, export_id, export_ready_at, export_token_sha256, destruction_step, destruction_started_at, destroyed_at, protected, record_version, created_at, updated_at, export_parts, export_manifest_sha256 FROM tenant_departure WHERE export_id = $1
+SELECT departing_tenant_id, state, last_state_changed_at, window_opened_at, export_id, export_ready_at, export_token_sha256, destruction_step, destruction_started_at, destroyed_at, protected, record_version, created_at, updated_at, export_parts, export_manifest_sha256, last_attempt_at, export_link_protected FROM tenant_departure WHERE export_id = $1
 `
 
 func (q *Queries) GetTenantDepartureByExport(ctx context.Context, exportID pgtype.UUID) (TenantDeparture, error) {
@@ -315,11 +317,13 @@ func (q *Queries) GetTenantDepartureByExport(ctx context.Context, exportID pgtyp
 		&i.UpdatedAt,
 		&i.ExportParts,
 		&i.ExportManifestSha256,
+		&i.LastAttemptAt,
+		&i.ExportLinkProtected,
 	)
 	return i, err
 }
 
-const insertKeyDestruction = `-- name: InsertKeyDestruction :exec
+const insertKeyDestruction = `-- name: InsertKeyDestruction :execrows
 INSERT INTO key_destruction (id, departed_tenant_id, key_name, reason, recorded_at, audit_event_id)
 VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (departed_tenant_id, key_name) DO NOTHING
@@ -334,8 +338,8 @@ type InsertKeyDestructionParams struct {
 	AuditEventID uuid.UUID `db:"audit_event_id"`
 }
 
-func (q *Queries) InsertKeyDestruction(ctx context.Context, arg InsertKeyDestructionParams) error {
-	_, err := q.db.Exec(ctx, insertKeyDestruction,
+func (q *Queries) InsertKeyDestruction(ctx context.Context, arg InsertKeyDestructionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertKeyDestruction,
 		arg.ID,
 		arg.TenantID,
 		arg.KeyName,
@@ -343,7 +347,10 @@ func (q *Queries) InsertKeyDestruction(ctx context.Context, arg InsertKeyDestruc
 		arg.RecordedAt,
 		arg.AuditEventID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const insertTenantDeparture = `-- name: InsertTenantDeparture :exec
@@ -402,13 +409,15 @@ func (q *Queries) ListDepartureTenderIDs(ctx context.Context, arg ListDepartureT
 }
 
 const listDeparturesWithWork = `-- name: ListDeparturesWithWork :many
-SELECT departing_tenant_id, state, last_state_changed_at, window_opened_at, export_id, export_ready_at, export_token_sha256, destruction_step, destruction_started_at, destroyed_at, protected, record_version, created_at, updated_at, export_parts, export_manifest_sha256 FROM tenant_departure
+SELECT departing_tenant_id, state, last_state_changed_at, window_opened_at, export_id, export_ready_at, export_token_sha256, destruction_step, destruction_started_at, destroyed_at, protected, record_version, created_at, updated_at, export_parts, export_manifest_sha256, last_attempt_at, export_link_protected FROM tenant_departure
 WHERE state IN ('window_open', 'destroying') OR (state = 'closed' AND export_id IS NOT NULL)
-ORDER BY created_at, departing_tenant_id
+ORDER BY (state = 'destroying') DESC, last_attempt_at NULLS FIRST, departing_tenant_id
 LIMIT $1::int
 `
 
 // A window with no export ready, a destruction under way, and a closed window whose export objects are still to delete.
+// Destructions come first, then each group by its last attempt with the never attempted first, so a tenant that fails on
+// every run falls behind the others instead of holding the batch.
 func (q *Queries) ListDeparturesWithWork(ctx context.Context, batch int32) ([]TenantDeparture, error) {
 	rows, err := q.db.Query(ctx, listDeparturesWithWork, batch)
 	if err != nil {
@@ -435,6 +444,8 @@ func (q *Queries) ListDeparturesWithWork(ctx context.Context, batch int32) ([]Te
 			&i.UpdatedAt,
 			&i.ExportParts,
 			&i.ExportManifestSha256,
+			&i.LastAttemptAt,
+			&i.ExportLinkProtected,
 		); err != nil {
 			return nil, err
 		}
@@ -487,6 +498,37 @@ func (q *Queries) ListKeyDestructions(ctx context.Context, arg ListKeyDestructio
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockTenantDeparture = `-- name: LockTenantDeparture :one
+SELECT departing_tenant_id, state, last_state_changed_at, window_opened_at, export_id, export_ready_at, export_token_sha256, destruction_step, destruction_started_at, destroyed_at, protected, record_version, created_at, updated_at, export_parts, export_manifest_sha256, last_attempt_at, export_link_protected FROM tenant_departure WHERE departing_tenant_id = $1 FOR UPDATE
+`
+
+// The row locked for the rest of the transaction, so a concurrent move or run waits for it.
+func (q *Queries) LockTenantDeparture(ctx context.Context, tenantID uuid.UUID) (TenantDeparture, error) {
+	row := q.db.QueryRow(ctx, lockTenantDeparture, tenantID)
+	var i TenantDeparture
+	err := row.Scan(
+		&i.DepartingTenantID,
+		&i.State,
+		&i.LastStateChangedAt,
+		&i.WindowOpenedAt,
+		&i.ExportID,
+		&i.ExportReadyAt,
+		&i.ExportTokenSha256,
+		&i.DestructionStep,
+		&i.DestructionStartedAt,
+		&i.DestroyedAt,
+		&i.Protected,
+		&i.RecordVersion,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.ExportParts,
+		&i.ExportManifestSha256,
+		&i.LastAttemptAt,
+		&i.ExportLinkProtected,
+	)
+	return i, err
 }
 
 const lockTenderForDeparture = `-- name: LockTenderForDeparture :one
@@ -602,6 +644,23 @@ func (q *Queries) MoveTenantDeparture(ctx context.Context, arg MoveTenantDepartu
 	return result.RowsAffected(), nil
 }
 
+const noteDepartureAttempt = `-- name: NoteDepartureAttempt :execrows
+UPDATE tenant_departure SET last_attempt_at = $1 WHERE departing_tenant_id = $2
+`
+
+type NoteDepartureAttemptParams struct {
+	AttemptedAt pgtype.Timestamptz `db:"attempted_at"`
+	TenantID    uuid.UUID          `db:"tenant_id"`
+}
+
+func (q *Queries) NoteDepartureAttempt(ctx context.Context, arg NoteDepartureAttemptParams) (int64, error) {
+	result, err := q.db.Exec(ctx, noteDepartureAttempt, arg.AttemptedAt, arg.TenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const noteTenantStateChange = `-- name: NoteTenantStateChange :execrows
 UPDATE tenant_departure SET last_state_changed_at = $1
 WHERE departing_tenant_id = $2 AND (last_state_changed_at IS NULL OR last_state_changed_at < $1)
@@ -673,18 +732,24 @@ func (q *Queries) SetDepartureContact(ctx context.Context, arg SetDepartureConta
 }
 
 const setDepartureExportToken = `-- name: SetDepartureExportToken :execrows
-UPDATE tenant_departure SET export_token_sha256 = $1
-WHERE departing_tenant_id = $2 AND state = 'export_ready' AND export_id = $3
+UPDATE tenant_departure SET export_token_sha256 = $1, export_link_protected = $2
+WHERE departing_tenant_id = $3 AND state = 'export_ready' AND export_id = $4
 `
 
 type SetDepartureExportTokenParams struct {
-	TokenSha256 pgtype.Text `db:"token_sha256"`
-	TenantID    uuid.UUID   `db:"tenant_id"`
-	ExportID    pgtype.UUID `db:"export_id"`
+	TokenSha256   pgtype.Text `db:"token_sha256"`
+	LinkProtected pgtype.Text `db:"link_protected"`
+	TenantID      uuid.UUID   `db:"tenant_id"`
+	ExportID      pgtype.UUID `db:"export_id"`
 }
 
 func (q *Queries) SetDepartureExportToken(ctx context.Context, arg SetDepartureExportTokenParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setDepartureExportToken, arg.TokenSha256, arg.TenantID, arg.ExportID)
+	result, err := q.db.Exec(ctx, setDepartureExportToken,
+		arg.TokenSha256,
+		arg.LinkProtected,
+		arg.TenantID,
+		arg.ExportID,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -703,6 +768,23 @@ type SetDestructionStepParams struct {
 
 func (q *Queries) SetDestructionStep(ctx context.Context, arg SetDestructionStepParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setDestructionStep, arg.Step, arg.TenantID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setKeyDestructionAuditEvent = `-- name: SetKeyDestructionAuditEvent :execrows
+UPDATE key_destruction SET audit_event_id = $1 WHERE id = $2
+`
+
+type SetKeyDestructionAuditEventParams struct {
+	AuditEventID uuid.UUID `db:"audit_event_id"`
+	ID           uuid.UUID `db:"id"`
+}
+
+func (q *Queries) SetKeyDestructionAuditEvent(ctx context.Context, arg SetKeyDestructionAuditEventParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setKeyDestructionAuditEvent, arg.AuditEventID, arg.ID)
 	if err != nil {
 		return 0, err
 	}

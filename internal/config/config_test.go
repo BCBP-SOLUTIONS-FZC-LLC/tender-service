@@ -310,3 +310,43 @@ func TestOSSource(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, "x", v)
 }
+
+func TestExportRulesFromPhase2RefuseAWeakLinkPageAndAZeroWindow(t *testing.T) {
+	read := func(w Workload, phase int, env map[string]string) (string, time.Duration, error) {
+		r := &reader{src: MapSource(env)}
+		base, window := exportRules(r, w, phase)
+		return base, window, r.err()
+	}
+	good := map[string]string{"TENANT_EXPORT_LINK_BASE_URL": "https://app.example/export", "TENANT_EXPORT_WINDOW": "720h"}
+
+	base, window, err := read(API, 2, good)
+	require.NoError(t, err)
+	assert.Equal(t, "https://app.example/export", base)
+	assert.Equal(t, 720*time.Hour, window)
+
+	for name, url := range map[string]string{"absent": "", "http": "http://app.example/export", "relative": "/export", "no host": "https://", "not a URL": "https://%zz"} {
+		env := map[string]string{"TENANT_EXPORT_LINK_BASE_URL": url}
+		_, _, err := read(API, 2, env)
+		require.ErrorContains(t, err, "TENANT_EXPORT_LINK_BASE_URL", name)
+		_, _, err = read(API, 1, env)
+		require.NoError(t, err, "%s: a phase 1 deployment has no export", name)
+		_, _, err = read(Worker, 2, env)
+		require.NoError(t, err, "%s: the worker reads no link page", name)
+		_, _, err = read(Reconciler, 2, env)
+		require.NoError(t, err, "%s: the departure job reads no link page", name)
+	}
+
+	zero := map[string]string{"TENANT_EXPORT_LINK_BASE_URL": "https://app.example/export", "TENANT_EXPORT_WINDOW": "0s"}
+	for _, w := range []Workload{API, Reconciler} {
+		_, _, err = read(w, 2, zero)
+		require.ErrorContains(t, err, "TENANT_EXPORT_WINDOW", string(w))
+	}
+	_, _, err = read(Worker, 2, zero)
+	require.NoError(t, err, "the worker reads no window")
+	_, _, err = read(API, 1, zero)
+	require.NoError(t, err)
+
+	_, window, err = read(Reconciler, 2, map[string]string{})
+	require.NoError(t, err, "the departure job needs no link page")
+	assert.Equal(t, 30*24*time.Hour, window, "the default window")
+}

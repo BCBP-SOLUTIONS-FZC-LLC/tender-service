@@ -11,16 +11,9 @@
       "type": "string",
       "format": "uuid"
     },
-    "user_id": {
+    "actor_id": {
       "type": "string",
       "format": "uuid"
-    },
-    "status": {
-      "type": "string"
-    },
-    "changed_at": {
-      "type": "string",
-      "format": "date-time"
     }
   }
 }

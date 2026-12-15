@@ -33,6 +33,8 @@ type ObjectStore interface {
 	StartUpload(ctx context.Context, key string, metadata map[string]string) (uploadID string, err error)
 	UploadPart(ctx context.Context, key, uploadID string, part int32, body []byte) error
 	CompleteUpload(ctx context.Context, key, uploadID string) (versionID string, err error)
+	// AbortUpload drops the parts of an upload that will not be completed, so the bucket keeps no incomplete upload.
+	AbortUpload(ctx context.Context, key, uploadID string) error
 }
 
 // ErrObjectExists is a conditional put that found an object under the key.

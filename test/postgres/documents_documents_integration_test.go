@@ -526,6 +526,13 @@ func (m *memObjects) UploadPart(_ context.Context, _, uploadID string, part int3
 	return nil
 }
 
+func (m *memObjects) AbortUpload(_ context.Context, _, uploadID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.uploads, uploadID)
+	return nil
+}
+
 func (m *memObjects) CompleteUpload(_ context.Context, key, uploadID string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

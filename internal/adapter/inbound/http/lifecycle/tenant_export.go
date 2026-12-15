@@ -86,10 +86,10 @@ func (h *tenantExportHandlers) byLink(c *gin.Context) {
 	h.stream(c, content, lifecycle.ChannelEmailedLink)
 }
 
-// stream writes the part, honouring Range. A call that starts at byte zero records the download first (§19.6 export step 9).
+// stream writes the part, honouring Range. A call that serves bytes records its range first (§19.6 export step 9).
 func (h *tenantExportHandlers) stream(c *gin.Context, content svclc.PartContent, channel string) {
-	if lifecycle.StartsAtByteZero(c.GetHeader("Range"), content.Size) {
-		if err := h.Exports.Downloaded(c.Request.Context(), content, channel); err != nil {
+	if start, end, ok := lifecycle.ServedRange(c.GetHeader("Range"), content.Size); ok {
+		if err := h.Exports.Downloaded(c.Request.Context(), content, channel, start, end); err != nil {
 			web.AbortWithError(c, err)
 			return
 		}
@@ -106,7 +106,12 @@ func (h *tenantExportHandlers) link(c *gin.Context) {
 		web.AbortWithError(c, errcode.New(errcode.TenantExportNotFound, ""))
 		return
 	}
-	v, err := h.Exports.Link(c.Request.Context(), tenantID, exportID)
+	key, err := web.OptionalIdempotencyKey(c, nil)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	v, err := h.Exports.Link(c.Request.Context(), tenantID, exportID, key)
 	if err != nil {
 		web.AbortWithError(c, err)
 		return

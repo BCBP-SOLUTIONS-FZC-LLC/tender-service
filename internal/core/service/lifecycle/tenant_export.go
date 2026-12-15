@@ -13,11 +13,13 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/ratelimit"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 // exportLimiterName names the limiter of the download by link (§5.2.1.14.3).
@@ -39,6 +41,11 @@ type TenantExportDeps struct {
 	Window      time.Duration
 	// Random is the source of link tokens; nil is the operating system's.
 	Random io.Reader
+	// Writes keeps the Idempotency-Key of a link request, so a retried request returns the link it first minted; nil serves
+	// every request as new.
+	Writes *write.Runner
+	// Now is the clock the link's expiry is read against; nil is the host's.
+	Now func() time.Time
 }
 
 // TenantExports serves the export of a departing tenant (§5.2.1.12.4, §5.2.1.14).
@@ -47,6 +54,9 @@ type TenantExports struct{ d TenantExportDeps }
 func NewTenantExports(d TenantExportDeps) *TenantExports {
 	if d.Random == nil {
 		d.Random = rand.Reader
+	}
+	if d.Now == nil {
+		d.Now = time.Now
 	}
 	return &TenantExports{d: d}
 }
@@ -88,7 +98,7 @@ func (e *TenantExports) Parts(ctx context.Context, id identity.Identity) (Export
 	if err != nil {
 		return ExportView{}, err
 	}
-	if !d.OfferedInInterface() || d.ExportID == nil {
+	if !d.OfferedInInterface() || d.ExportID == nil || e.expired(d) {
 		return ExportView{}, exportNotFound()
 	}
 	parts := d.ExportParts
@@ -135,23 +145,37 @@ func (e *TenantExports) ByLink(ctx context.Context, exportID uuid.UUID, name, to
 	return e.open(ctx, d, name)
 }
 
-// Downloaded records a download that started at byte zero (§19.6 export step 9).
-func (e *TenantExports) Downloaded(ctx context.Context, c PartContent, channel string) error {
+// Downloaded records a download call with the first and last byte it serves (§19.6 export step 9).
+func (e *TenantExports) Downloaded(ctx context.Context, c PartContent, channel string, rangeStart, rangeEnd int64) error {
 	return e.d.Tx.RunInTenantTx(ctx, c.TenantID, func(ctx context.Context) error {
 		return e.d.Outbox.Enqueue(ctx, port.Event{
 			Type: lifecycle.EventTenantExportDownloaded, TenantID: c.TenantID, OrderingKey: c.TenantID, Subject: c.ExportID.String(),
-			Payload: lifecycle.ExportDownloadedEvent(c.ExportID, c.Name, channel),
+			Payload: lifecycle.ExportDownloadedEvent(c.ExportID, c.Name, channel, rangeStart, rangeEnd),
 		})
 	})
 }
 
-// Link mints a new token for a ready export, which ends the earlier link (§5.2.1.12.4).
-func (e *TenantExports) Link(ctx context.Context, tenantID, exportID uuid.UUID) (LinkView, error) {
+// ResultTenantExportLink is the result type a keyed link request completes its idempotency row with.
+const ResultTenantExportLink = "tenant_export_link"
+
+// Link mints a new token for a ready export, which ends the earlier link (§5.2.1.12.4). A request with an Idempotency-Key
+// that was answered returns the link it first minted, so a retry does not end the link that was emailed. The token is kept
+// under the tenant's key beside the record for that replay, and goes with the record's export.
+func (e *TenantExports) Link(ctx context.Context, tenantID, exportID uuid.UUID, key *write.Key) (LinkView, error) {
+	keyed := key != nil && e.d.Writes != nil
+	if keyed {
+		if _, replayed, err := e.d.Writes.Replay(ctx, tenantID, key); err != nil || replayed {
+			if err != nil {
+				return LinkView{}, err
+			}
+			return e.replayLink(ctx, tenantID, exportID)
+		}
+	}
 	d, err := e.departure(ctx, tenantID)
 	if err != nil {
 		return LinkView{}, err
 	}
-	if d.State != lifecycle.DepartureExportReady || d.ExportID == nil || *d.ExportID != exportID || d.Protected == "" {
+	if !e.linkable(d, exportID) {
 		return LinkView{}, exportNotFound()
 	}
 	plain, err := e.d.Crypto.Decrypt(ctx, tenantID, []port.Protected{{Table: lifecycle.DepartureTable, RowID: tenantID, Ciphertext: d.Protected}})
@@ -166,25 +190,75 @@ func (e *TenantExports) Link(ctx context.Context, tenantID, exportID uuid.UUID) 
 	if err != nil {
 		return LinkView{}, err
 	}
-	set, err := e.d.Store.SetExportToken(ctx, tenantID, exportID, sum)
+	if !keyed {
+		set, err := e.d.Store.SetExportToken(ctx, tenantID, exportID, sum, "")
+		if err != nil {
+			return LinkView{}, err
+		}
+		if !set {
+			return LinkView{}, exportNotFound()
+		}
+		return e.linkView(d, exportID, token, string(plain[0])), nil
+	}
+	protected, err := e.d.Crypto.Encrypt(ctx, tenantID, lifecycle.DepartureTable, exportID, []byte(token))
+	if err != nil {
+		return LinkView{}, errcode.New(errcode.EncryptionUnavailable, "")
+	}
+	_, replayed, err := e.d.Writes.Local(ctx, tenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+		set, err := e.d.Store.SetExportToken(ctx, tenantID, exportID, sum, protected)
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		if !set {
+			return idempotency.Result{}, exportNotFound()
+		}
+		return idempotency.Result{Status: 200, Type: ResultTenantExportLink, ID: exportID}, nil
+	})
 	if err != nil {
 		return LinkView{}, err
 	}
-	if !set {
+	if replayed {
+		return e.replayLink(ctx, tenantID, exportID)
+	}
+	return e.linkView(d, exportID, token, string(plain[0])), nil
+}
+
+// linkable is true for a ready export of the record that has not expired.
+func (e *TenantExports) linkable(d lifecycle.Departure, exportID uuid.UUID) bool {
+	return d.State == lifecycle.DepartureExportReady && d.ExportID != nil && *d.ExportID == exportID && d.Protected != "" && !e.expired(d)
+}
+
+// replayLink answers a keyed request that was answered before with the link the record still holds.
+func (e *TenantExports) replayLink(ctx context.Context, tenantID, exportID uuid.UUID) (LinkView, error) {
+	d, err := e.departure(ctx, tenantID)
+	if err != nil {
+		return LinkView{}, err
+	}
+	if !e.linkable(d, exportID) || d.ExportLinkProtected == "" {
 		return LinkView{}, exportNotFound()
 	}
-	opened := d.WindowOpenedAt
-	if opened == nil {
-		opened = d.ExportReadyAt
+	plain, err := e.d.Crypto.Decrypt(ctx, tenantID, []port.Protected{
+		{Table: lifecycle.DepartureTable, RowID: tenantID, Ciphertext: d.Protected},
+		{Table: lifecycle.DepartureTable, RowID: exportID, Ciphertext: d.ExportLinkProtected},
+	})
+	if err != nil || len(plain) != 2 {
+		return LinkView{}, errcode.New(errcode.EncryptionUnavailable, "")
 	}
-	var expires time.Time
-	if opened != nil {
-		expires = opened.Add(e.d.Window)
-	}
+	return e.linkView(d, exportID, string(plain[1]), string(plain[0])), nil
+}
+
+func (e *TenantExports) linkView(d lifecycle.Departure, exportID uuid.UUID, token, recipient string) LinkView {
+	expires, _ := d.LinkExpiresAt(e.d.Window)
 	return LinkView{
 		ExportID: exportID, Link: strings.TrimRight(e.d.LinkBaseURL, "/") + "/" + exportID.String() + "#" + token,
-		ExpiresAt: expires, Recipient: string(plain[0]),
-	}, nil
+		ExpiresAt: expires, Recipient: recipient,
+	}
+}
+
+// expired reports whether the export's window, and so its link, has ended at the clock's time (§5.2.1.14, §19.6 export step 8).
+func (e *TenantExports) expired(d lifecycle.Departure) bool {
+	end, ok := d.LinkExpiresAt(e.d.Window)
+	return ok && !e.d.Now().Before(end)
 }
 
 func (e *TenantExports) departure(ctx context.Context, tenantID uuid.UUID) (lifecycle.Departure, error) {
@@ -198,7 +272,7 @@ func (e *TenantExports) departure(ctx context.Context, tenantID uuid.UUID) (life
 // open reads the part's header, unwraps its data key and returns the decrypting reader. The part name is checked against the
 // export's own part list before it names an object key.
 func (e *TenantExports) open(ctx context.Context, d lifecycle.Departure, name string) (PartContent, error) {
-	if d.State != lifecycle.DepartureExportReady || d.ExportID == nil || !lifecycle.IsExportFile(name) {
+	if d.State != lifecycle.DepartureExportReady || d.ExportID == nil || !lifecycle.IsExportFile(name) || e.expired(d) {
 		return PartContent{}, exportNotFound()
 	}
 	part, ok := d.Part(name)

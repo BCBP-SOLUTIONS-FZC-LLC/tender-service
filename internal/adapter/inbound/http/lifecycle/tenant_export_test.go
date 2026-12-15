@@ -18,11 +18,13 @@ import (
 
 	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/envelope"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
 // teAPI is the tenant export routes over mocked ports, with one ready export whose part holds plain.
@@ -45,14 +47,14 @@ func newTEAPI(t *testing.T) *teAPI {
 	opened := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	row := lifecycle.Departure{
 		TenantID: a.tenant, State: lifecycle.DepartureExportReady, ExportID: &a.export, WindowOpenedAt: &opened, ExportTokenSHA256: sum,
-		Protected: "cipher", ExportManifestHash: "abc",
+		Protected: "cipher", ExportManifestHash: "abc", ExportLinkProtected: "link-cipher",
 		ExportParts: []lifecycle.ExportPart{{PartName: "part-0001.zip", SizeBytes: int64(len(a.plain)), SHA256: "def"}},
 	}
 	store := lifecyclemocks.NewMockDepartureStore(ctrl)
 	store.EXPECT().Departure(gomock.Any(), a.tenant).Return(row, nil).AnyTimes()
 	store.EXPECT().DepartureByExport(gomock.Any(), a.export).Return(row, nil).AnyTimes()
 	store.EXPECT().DepartureByExport(gomock.Any(), gomock.Any()).Return(lifecycle.Departure{}, lifecycle.ErrNotFound).AnyTimes()
-	store.EXPECT().SetExportToken(gomock.Any(), a.tenant, a.export, gomock.Any()).Return(true, nil).AnyTimes()
+	store.EXPECT().SetExportToken(gomock.Any(), a.tenant, a.export, gomock.Any(), gomock.Any()).Return(true, nil).AnyTimes()
 
 	key := make([]byte, 32)
 	sealed, err := envelope.SealAll(key, a.plain)
@@ -65,7 +67,23 @@ func newTEAPI(t *testing.T) *teAPI {
 	keys := mocks.NewMockKeyService(ctrl)
 	keys.EXPECT().UnwrapDataKey(gomock.Any(), a.tenant, lifecycle.DepartureTable, a.export, "key").Return(key, nil).AnyTimes()
 	crypto := mocks.NewMockEncrypter(ctrl)
-	crypto.EXPECT().Decrypt(gomock.Any(), a.tenant, gomock.Any()).Return([][]byte{[]byte("owner@example.com")}, nil).AnyTimes()
+	var minted []byte
+	crypto.EXPECT().Decrypt(gomock.Any(), a.tenant, gomock.Any()).DoAndReturn(func(_ context.Context, _ uuid.UUID, items []port.Protected) ([][]byte, error) {
+		out := make([][]byte, len(items))
+		for i, it := range items {
+			out[i] = []byte("owner@example.com")
+			if it.Ciphertext == "link-cipher" {
+				out[i] = minted
+
+			}
+		}
+		return out, nil
+	}).AnyTimes()
+	crypto.EXPECT().Encrypt(gomock.Any(), a.tenant, lifecycle.DepartureTable, a.export, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, _ string, _ uuid.UUID, plain []byte) (string, error) {
+			minted = plain
+			return "link-cipher", nil
+		}).AnyTimes()
 	outbox := mocks.NewMockOutbox(ctrl)
 	outbox.EXPECT().Enqueue(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, ev ...port.Event) error {
 		a.events = append(a.events, ev...)
@@ -75,9 +93,30 @@ func newTEAPI(t *testing.T) *teAPI {
 	tx.EXPECT().RunInTenantTx(gomock.Any(), a.tenant, gomock.Any()).DoAndReturn(
 		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
 
+	idem := mocks.NewMockIdempotencyStore(ctrl)
+	var answered *idempotency.Result
+	var fingerprint string
+	idem.EXPECT().Lookup(gomock.Any(), a.tenant, "k-1").DoAndReturn(func(context.Context, uuid.UUID, string) (*idempotency.Record, error) {
+		if answered == nil {
+			return nil, nil
+		}
+		return &idempotency.Record{Fingerprint: fingerprint, Result: answered}, nil
+	}).AnyTimes()
+	idem.EXPECT().Claim(gomock.Any(), a.tenant, "k-1", gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, _, fp string, _ *time.Time) (*idempotency.Record, error) {
+			fingerprint = fp
+			return nil, nil
+		}).AnyTimes()
+	idem.EXPECT().Complete(gomock.Any(), a.tenant, "k-1", gomock.Any()).DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, res idempotency.Result) error {
+		answered = &res
+		return nil
+	}).AnyTimes()
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+
 	svc := svclc.NewTenantExports(svclc.TenantExportDeps{
-		Tx: tx, Store: store, Objects: objects, Keys: keys, Crypto: crypto, Outbox: outbox,
-		LinkBaseURL: "https://app.example/export", Window: 24 * time.Hour,
+		Writes: write.NewRunner(tx, idem),
+		Tx:     tx, Store: store, Objects: objects, Keys: keys, Crypto: crypto, Outbox: outbox,
+		LinkBaseURL: "https://app.example/export", Window: 24 * time.Hour, Now: func() time.Time { return opened.Add(time.Hour) },
 	})
 	router, err := web.NewRouter(web.Config{
 		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
@@ -130,7 +169,7 @@ func TestTenantExportRoutesListTheParts(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, a.user(http.MethodGet, "/api/v1/tenant-export", "tender_admin").Code, "only a Tenant Admin lists the export")
 }
 
-func TestTenantExportRoutesStreamAPartAndRecordTheDownloadOnceFromByteZero(t *testing.T) {
+func TestTenantExportRoutesStreamAPartAndRecordEveryCallWithItsRange(t *testing.T) {
 	a := newTEAPI(t)
 	path := "/api/v1/tenant-export/parts/part-0001.zip/content"
 
@@ -139,16 +178,23 @@ func TestTenantExportRoutesStreamAPartAndRecordTheDownloadOnceFromByteZero(t *te
 	assert.Equal(t, a.plain, w.Body.Bytes())
 	assert.Equal(t, "application/octet-stream", w.Header().Get("Content-Type"))
 	require.Len(t, a.events, 1)
-	assert.Equal(t, lifecycle.ExportDownloadedEvent(a.export, "part-0001.zip", lifecycle.ChannelInterface), a.events[0].Payload)
+	last := int64(len(a.plain) - 1)
+	assert.Equal(t, lifecycle.ExportDownloadedEvent(a.export, "part-0001.zip", lifecycle.ChannelInterface, 0, last), a.events[0].Payload)
 
 	w = a.user(http.MethodGet, path, "tenant_admin", "Range", "bytes=10-19")
 	require.Equal(t, http.StatusPartialContent, w.Code)
 	assert.Equal(t, a.plain[10:20], w.Body.Bytes())
-	assert.Len(t, a.events, 1, "a resumed call is not a new download")
+	require.Len(t, a.events, 2, "a resumed call is recorded too")
+	assert.Equal(t, lifecycle.ExportDownloadedEvent(a.export, "part-0001.zip", lifecycle.ChannelInterface, 10, 19), a.events[1].Payload)
 
 	w = a.user(http.MethodGet, path, "tenant_admin", "Range", "bytes=0-9")
 	require.Equal(t, http.StatusPartialContent, w.Code)
-	assert.Len(t, a.events, 2, "a ranged call from byte zero is a download")
+	require.Len(t, a.events, 3)
+	assert.Equal(t, lifecycle.ExportDownloadedEvent(a.export, "part-0001.zip", lifecycle.ChannelInterface, 0, 9), a.events[2].Payload)
+
+	w = a.user(http.MethodGet, path, "tenant_admin", "Range", "bytes=5000-")
+	assert.Equal(t, http.StatusRequestedRangeNotSatisfiable, w.Code)
+	assert.Len(t, a.events, 3, "a call that serves no byte records nothing")
 
 	w = a.user(http.MethodGet, "/api/v1/tenant-export/parts/part-0009.zip/content", "tenant_admin")
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -164,6 +210,12 @@ func TestTenantExportRoutesStreamToTheHolderOfTheLinkWithNoSession(t *testing.T)
 	assert.Equal(t, a.plain, w.Body.Bytes())
 	require.Len(t, a.events, 1)
 	assert.Equal(t, lifecycle.ChannelEmailedLink, a.events[0].Payload.(map[string]any)["channel"])
+
+	w = a.public(path, `{"token":"`+a.token+`"}`, "Range", "bytes=100-199")
+	require.Equal(t, http.StatusPartialContent, w.Code)
+	require.Len(t, a.events, 2, "a resumed call by link is recorded too")
+	assert.Equal(t, lifecycle.ExportDownloadedEvent(a.export, "part-0001.zip", lifecycle.ChannelEmailedLink, 100, 199), a.events[1].Payload)
+	a.events = a.events[:1]
 
 	other, _, err := lifecycle.NewLinkToken(append(make([]byte, 31), 9))
 	require.NoError(t, err)
@@ -195,4 +247,27 @@ func TestTenantExportRoutesMintALinkForTheDispatcherOnly(t *testing.T) {
 	bad := "/api/v1/internal/tenants/" + a.tenant.String() + "/tenant-exports/x/link"
 	w = callInternalAs(a.router, http.MethodPost, bad, a.tenant.String(), dispatcher, "notification-system")
 	assert.Equal(t, http.StatusNotFound, w.Code)
+}
+
+func TestTenantExportRoutesReturnTheSameLinkToARetriedKeyedRequest(t *testing.T) {
+	a := newTEAPI(t)
+	path := "/api/v1/internal/tenants/" + a.tenant.String() + "/tenant-exports/" + a.export.String() + "/link"
+	send := func(key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		req.Header.Set("x-tenant-id", a.tenant.String())
+		req.Header.Set("x-user-id", "notification-system")
+		req.Header.Set("x-tenant-roles", "notification-system")
+		req.Header.Set("x-forwarded-client-cert", `By=spiffe://cluster.local/ns/tender/sa/tender;URI=spiffe://`+dispatcher)
+		req.Header.Set("Idempotency-Key", key)
+		w := httptest.NewRecorder()
+		a.router.ServeHTTP(w, req)
+		return w
+	}
+	first := send("k-1")
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	again := send("k-1")
+	require.Equal(t, http.StatusOK, again.Code, again.Body.String())
+	assert.JSONEq(t, first.Body.String(), again.Body.String())
+
+	assert.Equal(t, http.StatusBadRequest, send(strings.Repeat("k", 300)).Code, "a key that is not a valid key")
 }

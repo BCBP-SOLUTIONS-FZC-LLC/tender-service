@@ -23,6 +23,13 @@ func DepartureHandlers(s *svclc.DepartureEvents) map[string][]Handler {
 		}
 		return in, nil
 	}
+	// TenantMembershipsPurged carries the tenant and an optional actor, no time, so the envelope's time orders it.
+	purgedAt := func(ev Event) (time.Time, error) {
+		if _, err := Decode[struct{}](ev); err != nil || ev.TenantID == uuid.Nil || ev.Time.IsZero() {
+			return time.Time{}, ErrPoison
+		}
+		return ev.Time, nil
+	}
 	return map[string][]Handler{
 		"TenantStateChanged": {{Apply: func(ctx context.Context, ev Event, _ any) ([]string, error) {
 			in, err := read(ev)
@@ -32,11 +39,11 @@ func DepartureHandlers(s *svclc.DepartureEvents) map[string][]Handler {
 			return nil, s.StateChanged(ctx, ev.TenantID, in.Status, in.ChangedAt)
 		}}},
 		"TenantMembershipsPurged": {{Apply: func(ctx context.Context, ev Event, _ any) ([]string, error) {
-			in, err := read(ev)
+			at, err := purgedAt(ev)
 			if err != nil {
 				return nil, err
 			}
-			return nil, s.MembershipsPurged(ctx, ev.TenantID, in.ChangedAt)
+			return nil, s.MembershipsPurged(ctx, ev.TenantID, at)
 		}}},
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -101,6 +102,21 @@ type Departure struct {
 	DestructionStarted *time.Time
 	DestroyedAt        *time.Time
 	Protected          string
+	// ExportLinkProtected is the emailed link's token under the tenant's key, kept only for a replayed link request.
+	ExportLinkProtected string
+}
+
+// LinkExpiresAt is when the emailed link ends: the window's length after it opened, or after the export was ready when the
+// open time is unknown. ok is false when the record has neither time.
+func (d Departure) LinkExpiresAt(window time.Duration) (time.Time, bool) {
+	opened := d.WindowOpenedAt
+	if opened == nil {
+		opened = d.ExportReadyAt
+	}
+	if opened == nil {
+		return time.Time{}, false
+	}
+	return opened.Add(window), true
 }
 
 // ExportPart is one downloadable file of an export: a data part, the manifest or its seal. SizeBytes is the plain size.
@@ -176,36 +192,62 @@ func (d Departure) TokenMatches(token string) bool {
 	return subtle.ConstantTimeCompare([]byte(TokenSHA256(token)), []byte(d.ExportTokenSHA256)) == 1
 }
 
-// StartsAtByteZero reports whether a Range header (empty for none) asks for the first byte of a body of size bytes, which
-// makes the call one that the download event records (§19.6 export step 9).
-func StartsAtByteZero(header string, size int64) bool {
+// ServedRange is the first and last byte that a Range header (empty for none) makes a response of size bytes carry, which
+// the download event records (§19.6 export step 9). A header that asks for several ranges is covered by one span from the
+// first byte served to the last. ok is false when the call serves no byte: the header names no byte of the body.
+func ServedRange(header string, size int64) (start, end int64, ok bool) {
 	const unit = "bytes="
-	if header == "" {
-		return true
+	if size <= 0 {
+		return 0, 0, false
 	}
-	if len(header) < len(unit) || header[:len(unit)] != unit {
-		return true
+	whole := func() (int64, int64, bool) { return 0, size - 1, true }
+	if header == "" || !strings.HasPrefix(header, unit) {
+		return whole()
 	}
-	spec := header[len(unit):]
-	for i := 0; i < len(spec); i++ {
-		if spec[i] == ',' {
-			spec = spec[:i]
-			break
-		}
-	}
-	for i := 0; i < len(spec); i++ {
-		if spec[i] != '-' {
+	var total int64
+	start, end = size, -1
+	for _, spec := range strings.Split(header[len(unit):], ",") {
+		from, to, valid := byteRange(strings.TrimSpace(spec), size)
+		if !valid {
 			continue
 		}
-		start, end := spec[:i], spec[i+1:]
-		if start == "" {
-			n, err := strconv.ParseInt(end, 10, 64)
-			return err != nil || n >= size
-		}
-		n, err := strconv.ParseInt(start, 10, 64)
-		return err != nil || n == 0
+		total += to - from + 1
+		start, end = min(start, from), max(end, to)
 	}
-	return true
+	if end < 0 {
+		return 0, 0, false
+	}
+	if total > size {
+		return whole()
+	}
+	return start, end, true
+}
+
+// byteRange resolves one range spec against a body of size bytes; valid is false for a spec that names no byte of it.
+func byteRange(spec string, size int64) (from, to int64, valid bool) {
+	first, last, found := strings.Cut(spec, "-")
+	if !found {
+		return 0, 0, false
+	}
+	if first == "" {
+		n, err := strconv.ParseInt(last, 10, 64)
+		if err != nil || n <= 0 {
+			return 0, 0, false
+		}
+		return max(size-n, 0), size - 1, true
+	}
+	from, err := strconv.ParseInt(first, 10, 64)
+	if err != nil || from < 0 || from >= size {
+		return 0, 0, false
+	}
+	if last == "" {
+		return from, size - 1, true
+	}
+	to, err = strconv.ParseInt(last, 10, 64)
+	if err != nil || to < from {
+		return 0, 0, false
+	}
+	return from, min(to, size-1), true
 }
 
 // DepartureMovedFacts is the TenantDepartureMoved entry of the tenant chain: the move and what caused it (§3.9).
@@ -227,9 +269,9 @@ func ExportReadyEvent(exportID uuid.UUID, expiresAt time.Time, parts int) map[st
 	return map[string]any{"export_id": exportID, "expires_at": expiresAt.UTC(), "part_count": parts}
 }
 
-// ExportDownloadedEvent is the TenderTenantExportDownloaded payload (§6.2.1.20).
-func ExportDownloadedEvent(exportID uuid.UUID, part, channel string) map[string]any {
-	return map[string]any{"export_id": exportID, "part_name": part, "channel": channel}
+// ExportDownloadedEvent is the TenderTenantExportDownloaded payload (§6.2.1.20): the part and the bytes the call served.
+func ExportDownloadedEvent(exportID uuid.UUID, part, channel string, rangeStart, rangeEnd int64) map[string]any {
+	return map[string]any{"export_id": exportID, "part_name": part, "channel": channel, "range_start": rangeStart, "range_end": rangeEnd}
 }
 
 // KeyDestroyedEvent is the TenderTenantKeyDestroyed payload (§6.2.1.19).

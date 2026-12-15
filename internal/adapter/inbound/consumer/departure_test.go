@@ -29,7 +29,10 @@ func TestDepartureHandlersOpenAWindowOnTenantStateChanged(t *testing.T) {
 	h, store, log := departureHandlers(t)
 	tenant := uuid.New()
 	changed := time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
-	store.EXPECT().Departure(gomock.Any(), tenant).Return(domlc.Departure{}, domlc.ErrNotFound)
+	gomock.InOrder(
+		store.EXPECT().LockDeparture(gomock.Any(), tenant).Return(domlc.Departure{}, domlc.ErrNotFound),
+		store.EXPECT().LockDeparture(gomock.Any(), tenant).Return(domlc.Departure{TenantID: tenant, State: domlc.DepartureWindowOpen}, nil),
+	)
 	store.EXPECT().InsertDeparture(gomock.Any(), tenant, domlc.DepartureWindowOpen, gomock.Any()).DoAndReturn(
 		func(_ context.Context, _ uuid.UUID, _ string, tm portlc.DepartureTimes) error {
 			require.NotNil(t, tm.WindowOpenedAt)
@@ -46,13 +49,14 @@ func TestDepartureHandlersOpenAWindowOnTenantStateChanged(t *testing.T) {
 func TestDepartureHandlersStartDestructionOnTenantMembershipsPurged(t *testing.T) {
 	h, store, log := departureHandlers(t)
 	tenant := uuid.New()
-	store.EXPECT().Departure(gomock.Any(), tenant).Return(domlc.Departure{TenantID: tenant, State: domlc.DepartureClosed}, nil)
+	store.EXPECT().LockDeparture(gomock.Any(), tenant).Return(domlc.Departure{TenantID: tenant, State: domlc.DepartureClosed}, nil)
 	store.EXPECT().MoveDeparture(gomock.Any(), tenant, domlc.DepartureClosed, domlc.DepartureDestroying, gomock.Any()).Return(true, nil)
 	log.EXPECT().Append(gomock.Any(), gomock.Any()).Return(evidence.Entry{}, nil)
 
-	_, err := h["TenantMembershipsPurged"][0].Apply(context.Background(),
-		testEvent("TenantMembershipsPurged", tenant, `{"changed_at":"2027-01-02T03:04:05Z"}`), nil)
-	require.NoError(t, err)
+	purged := testEvent("TenantMembershipsPurged", tenant, `{"tenant_id":"`+tenant.String()+`","actor_id":"`+uuid.NewString()+`"}`)
+	purged.Time = time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
+	_, err := h["TenantMembershipsPurged"][0].Apply(context.Background(), purged, nil)
+	require.NoError(t, err, "the Organization Service's purge payload carries no time, so the envelope's time stands for it")
 }
 
 func TestDepartureHandlersRefuseWhatTheyCannotRead(t *testing.T) {
@@ -64,7 +68,7 @@ func TestDepartureHandlersRefuseWhatTheyCannotRead(t *testing.T) {
 			testEvent("TenantStateChanged", uuid.Nil, `{"status":"cancelled","changed_at":"2027-01-02T03:04:05Z"}`),
 			testEvent("TenantStateChanged", tenant, `{"status":"cancelled"}`),
 		},
-		"TenantMembershipsPurged": {testEvent("TenantMembershipsPurged", tenant, `{}`)},
+		"TenantMembershipsPurged": {testEvent("TenantMembershipsPurged", tenant, `{}`), testEvent("TenantMembershipsPurged", tenant, `{`)},
 	} {
 		for _, ev := range bad {
 			_, err := h[eventType][0].Apply(context.Background(), ev, nil)

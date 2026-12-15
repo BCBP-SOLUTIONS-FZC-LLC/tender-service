@@ -2982,6 +2982,8 @@ type TenantDeparture struct {
 	UpdatedAt            time.Time            `db:"updated_at"`
 	ExportParts          json.RawMessage      `db:"export_parts"`
 	ExportManifestSha256 pgtype.Text          `db:"export_manifest_sha256"`
+	LastAttemptAt        pgtype.Timestamptz   `db:"last_attempt_at"`
+	ExportLinkProtected  pgtype.Text          `db:"export_link_protected"`
 }
 
 type TenantSetting struct {

@@ -12889,17 +12889,15 @@ paths:
         - VALIDATION_FAILED
         '404':
         - TENANT_EXPORT_NOT_FOUND
+        '415':
+        - UNSUPPORTED_MEDIA_TYPE
         '429':
         - RATE_LIMITED
         '503':
         - ENCRYPTION_UNAVAILABLE
         - OBJECT_STORE_UNAVAILABLE
+      security: []
       parameters:
-      - $ref: '#/components/parameters/TenantIdHeader'
-      - $ref: '#/components/parameters/UserIdHeader'
-      - $ref: '#/components/parameters/DepartmentsHeader'
-      - $ref: '#/components/parameters/TenantRolesHeader'
-      - $ref: '#/components/parameters/FeatureFlagsHeader'
       - $ref: '#/components/parameters/ExportIdPath'
       - $ref: '#/components/parameters/PartNamePath'
       - $ref: '#/components/parameters/RangeHeader'
@@ -12926,10 +12924,10 @@ paths:
                 format: binary
         '400':
           $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -22049,9 +22047,12 @@ paths:
       - Internal routes
       summary: Tenant export link
       description: Gives the Notification Service the download link of a ready tenant export. Each call
-        mints a new token and invalidates the previous one.
+        mints a new token and invalidates the previous one. A call with an `Idempotency-Key` that was
+        answered returns the link of that answer.
       operationId: getTenantExportLink
       x-error-codes:
+        '400':
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
@@ -22060,6 +22061,10 @@ paths:
         - TENANT_PATH_MISMATCH
         '404':
         - TENANT_EXPORT_NOT_FOUND
+        '409':
+        - IDEMPOTENCY_KEY_IN_FLIGHT
+        '422':
+        - IDEMPOTENCY_KEY_REUSED
         '503':
         - ENCRYPTION_UNAVAILABLE
       security:
@@ -22069,6 +22074,7 @@ paths:
       - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'
       - $ref: '#/components/parameters/TenantRolesHeader'
+      - $ref: '#/components/parameters/OptionalIdempotencyKeyHeader'
       - $ref: '#/components/parameters/TenantIdPath'
       - $ref: '#/components/parameters/ExportIdPath'
       responses:
@@ -22078,12 +22084,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TenantExportLink'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StateConflict'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '503':

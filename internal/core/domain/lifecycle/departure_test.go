@@ -98,26 +98,50 @@ func TestLinkTokenIs256BitsAndOnlyItsHashIsKept(t *testing.T) {
 	}
 }
 
-func TestStartsAtByteZero(t *testing.T) {
-	cases := map[string]bool{
-		"":                 true,
-		"bytes=0-":         true,
-		"bytes=0-99":       true,
-		"bytes=0-9,20-29":  true,
-		"bytes=100-":       false,
-		"bytes=5-9":        false,
-		"bytes=-10":        false,
-		"bytes=-1000":      true,
-		"items=5-9":        true,
-		"bytes=x-y":        true,
-		"bytes=-x":         true,
-		"bytes=nodash":     true,
-		"bytes=10-19,0-5":  false,
-		"bytes=0-9, 20-29": true,
+func TestServedRangeNamesTheBytesACallCarries(t *testing.T) {
+	type span struct {
+		start, end int64
+		ok         bool
+	}
+	cases := map[string]span{
+		"":                 {0, 99, true},
+		"bytes=0-":         {0, 99, true},
+		"bytes=0-9":        {0, 9, true},
+		"bytes=0-9,20-29":  {0, 29, true},
+		"bytes=100-":       {},
+		"bytes=5-9":        {5, 9, true},
+		"bytes=-10":        {90, 99, true},
+		"bytes=-1000":      {0, 99, true},
+		"bytes=50-1000":    {50, 99, true},
+		"items=5-9":        {0, 99, true},
+		"bytes=x-y":        {},
+		"bytes=-x":         {},
+		"bytes=nodash":     {},
+		"bytes=9-5":        {},
+		"bytes=10-19,0-5":  {0, 19, true},
+		"bytes=0-9, 20-29": {0, 29, true},
+		"bytes=0-99,0-99":  {0, 99, true},
+		"bytes=-0":         {},
 	}
 	for header, want := range cases {
-		assert.Equal(t, want, StartsAtByteZero(header, 100), header)
+		start, end, ok := ServedRange(header, 100)
+		assert.Equal(t, want, span{start, end, ok}, header)
 	}
+	_, _, ok := ServedRange("", 0)
+	assert.False(t, ok, "an empty body has no byte to serve")
+}
+
+func TestDepartureLinkExpiry(t *testing.T) {
+	opened := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	ready := opened.Add(time.Hour)
+	end, ok := Departure{WindowOpenedAt: &opened, ExportReadyAt: &ready}.LinkExpiresAt(48 * time.Hour)
+	assert.True(t, ok)
+	assert.Equal(t, opened.Add(48*time.Hour), end, "counted from the window's opening")
+	end, ok = Departure{ExportReadyAt: &ready}.LinkExpiresAt(48 * time.Hour)
+	assert.True(t, ok)
+	assert.Equal(t, ready.Add(48*time.Hour), end, "counted from the export when the opening is unknown")
+	_, ok = Departure{}.LinkExpiresAt(time.Hour)
+	assert.False(t, ok)
 }
 
 func TestDepartureFactsAndEvents(t *testing.T) {
@@ -133,6 +157,6 @@ func TestDepartureFactsAndEvents(t *testing.T) {
 	assert.Equal(t, map[string]any{"export_id": id, "expires_at": at.UTC(), "part_count": 3}, ready)
 	assert.NotContains(t, ready, "link")
 	assert.NotContains(t, ready, "token")
-	assert.Equal(t, map[string]any{"export_id": id, "part_name": "p", "channel": ChannelInterface}, ExportDownloadedEvent(id, "p", ChannelInterface))
+	assert.Equal(t, map[string]any{"export_id": id, "part_name": "p", "channel": ChannelInterface, "range_start": int64(5), "range_end": int64(9)}, ExportDownloadedEvent(id, "p", ChannelInterface, 5, 9))
 	assert.Equal(t, map[string]any{"key_name": "k", "reason": ReasonTenantDeparture, "recorded_at": at.UTC()}, KeyDestroyedEvent("k", ReasonTenantDeparture, at))
 }

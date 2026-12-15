@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -27,8 +28,18 @@ type depEvRig struct {
 	// moved holds the (from, to, times) of the last move and inserted the state of an insert.
 	moved    []string
 	inserted string
-	times    portlc.DepartureTimes
-	noted    *time.Time
+	// beforeMove runs between the read of the row and the move, where another transaction could act.
+	beforeMove func()
+	// moveLost makes MoveDeparture answer that the row was no longer in the state it was read in.
+	moveLost bool
+	// insertRaced makes another transaction's insert win: the row holds that state, not the inserted one.
+	insertRaced string
+	times       portlc.DepartureTimes
+	noted       *time.Time
+	// lockErr fails the n-th read under lock (counted from 1); insertErr and moveErr fail the write.
+	lockErr            func(n int) error
+	insertErr, moveErr error
+	locks              int
 }
 
 func newDepEvRig(t *testing.T, state string, last *time.Time) *depEvRig {
@@ -38,7 +49,13 @@ func newDepEvRig(t *testing.T, state string, last *time.Time) *depEvRig {
 	if state != "" {
 		r.row = &lifecycle.Departure{TenantID: r.tenant, State: state, LastStateChangedAt: last}
 	}
-	r.store.EXPECT().Departure(gomock.Any(), r.tenant).DoAndReturn(func(context.Context, uuid.UUID) (lifecycle.Departure, error) {
+	r.store.EXPECT().LockDeparture(gomock.Any(), r.tenant).DoAndReturn(func(context.Context, uuid.UUID) (lifecycle.Departure, error) {
+		r.locks++
+		if r.lockErr != nil {
+			if err := r.lockErr(r.locks); err != nil {
+				return lifecycle.Departure{}, err
+			}
+		}
 		if r.row == nil {
 			return lifecycle.Departure{}, lifecycle.ErrNotFound
 		}
@@ -46,13 +63,27 @@ func newDepEvRig(t *testing.T, state string, last *time.Time) *depEvRig {
 	}).AnyTimes()
 	r.store.EXPECT().InsertDeparture(gomock.Any(), r.tenant, gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, _ uuid.UUID, state string, tm portlc.DepartureTimes) error {
+			if r.insertErr != nil {
+				return r.insertErr
+			}
 			r.inserted, r.times = state, tm
+			won := state
+			if r.insertRaced != "" {
+				won = r.insertRaced
+			}
+			r.row = &lifecycle.Departure{TenantID: r.tenant, State: won}
 			return nil
 		}).AnyTimes()
 	r.store.EXPECT().MoveDeparture(gomock.Any(), r.tenant, gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, _ uuid.UUID, from, to string, tm portlc.DepartureTimes) (bool, error) {
+			if r.beforeMove != nil {
+				r.beforeMove()
+			}
+			if r.moveErr != nil {
+				return false, r.moveErr
+			}
 			r.moved, r.times = []string{from, to}, tm
-			return true, nil
+			return !r.moveLost, nil
 		}).AnyTimes()
 	r.store.EXPECT().NoteStateChange(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(
 		func(_ context.Context, _ uuid.UUID, at time.Time) error { r.noted = &at; return nil }).AnyTimes()
@@ -146,5 +177,70 @@ func TestDepartureEventsAcceptsARepeatedPurge(t *testing.T) {
 		require.NoError(t, r.svc.MembershipsPurged(context.Background(), r.tenant, at(5)))
 		assert.Nil(t, r.moved, state)
 		assert.Empty(t, r.entries, state)
+	}
+}
+
+func TestDepartureEventsDoNotLoseAMoveThatFoundItsRowMovedAway(t *testing.T) {
+	r := newDepEvRig(t, lifecycle.DepartureWindowOpen, nil)
+	interleaved := false
+	r.beforeMove = func() { interleaved, r.moveLost = true, true }
+	err := r.svc.StateChanged(context.Background(), r.tenant, lifecycle.TenantActive, at(5))
+	require.True(t, interleaved, "the other transaction acted between the read and the move")
+	require.ErrorIs(t, err, errDepartureMoved, "the event is retried against the row as it now is, not dropped")
+	assert.Empty(t, r.entries, "no entry for a move that did not happen")
+
+	r = newDepEvRig(t, lifecycle.DepartureClosed, nil)
+	r.beforeMove = func() { r.moveLost = true }
+	require.ErrorIs(t, r.svc.MembershipsPurged(context.Background(), r.tenant, at(5)), errDepartureMoved)
+	assert.Empty(t, r.entries)
+}
+
+func TestDepartureEventsDoNotLoseAFirstRowAnotherTransactionInsertedFirst(t *testing.T) {
+	r := newDepEvRig(t, "", nil)
+	r.insertRaced = lifecycle.DepartureDestroying
+	err := r.svc.StateChanged(context.Background(), r.tenant, lifecycle.TenantCancelled, at(5))
+	require.ErrorIs(t, err, errDepartureMoved, "the insert did nothing, so the window did not open")
+	assert.Empty(t, r.entries)
+}
+
+func TestDepartureEventsAnswerAFailedReadOrWrite(t *testing.T) {
+	down := errors.New("db down")
+	cases := map[string]struct {
+		state string
+		arm   func(r *depEvRig)
+		run   func(r *depEvRig) error
+	}{
+		"a failed read before a status": {"window_open", func(r *depEvRig) { r.lockErr = func(int) error { return down } },
+			func(r *depEvRig) error {
+				return r.svc.StateChanged(context.Background(), r.tenant, lifecycle.TenantActive, at(5))
+			}},
+		"a failed read before a purge": {"window_open", func(r *depEvRig) { r.lockErr = func(int) error { return down } },
+			func(r *depEvRig) error { return r.svc.MembershipsPurged(context.Background(), r.tenant, at(5)) }},
+		"a failed first insert": {"", func(r *depEvRig) { r.insertErr = down },
+			func(r *depEvRig) error {
+				return r.svc.StateChanged(context.Background(), r.tenant, lifecycle.TenantCancelled, at(5))
+			}},
+		"a failed read after the first insert": {"", func(r *depEvRig) {
+			r.lockErr = func(n int) error {
+				if n == 2 {
+					return down
+				}
+				return nil
+			}
+		}, func(r *depEvRig) error {
+			return r.svc.StateChanged(context.Background(), r.tenant, lifecycle.TenantCancelled, at(5))
+		}},
+		"a failed move": {"window_open", func(r *depEvRig) { r.moveErr = down },
+			func(r *depEvRig) error {
+				return r.svc.StateChanged(context.Background(), r.tenant, lifecycle.TenantActive, at(5))
+			}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := newDepEvRig(t, tc.state, nil)
+			tc.arm(r)
+			assert.ErrorIs(t, tc.run(r), down)
+			assert.Empty(t, r.entries, "a failed move leaves no evidence entry")
+		})
 	}
 }

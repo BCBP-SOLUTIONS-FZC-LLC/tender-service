@@ -14,6 +14,9 @@ import (
 // lifecycle.ErrNotFound.
 type DepartureStore interface {
 	Departure(ctx context.Context, tenantID uuid.UUID) (lifecycle.Departure, error)
+	// LockDeparture reads the row and keeps it locked until the caller's transaction ends, so a move or a run of another
+	// transaction waits for it.
+	LockDeparture(ctx context.Context, tenantID uuid.UUID) (lifecycle.Departure, error)
 	// DepartureByExport finds the record by its export id, for the public download that carries no tenant.
 	DepartureByExport(ctx context.Context, exportID uuid.UUID) (lifecycle.Departure, error)
 	// InsertDeparture adds the first row of a tenant; an existing row stays as it is.
@@ -28,12 +31,16 @@ type DepartureStore interface {
 	StartExport(ctx context.Context, tenantID, exportID uuid.UUID) (bool, error)
 	// MarkExportReady moves an open window with that export to export_ready; false when it is no longer that.
 	MarkExportReady(ctx context.Context, tenantID, exportID uuid.UUID, readyAt time.Time, parts []lifecycle.ExportPart, manifestSHA256 string) (bool, error)
-	// SetExportToken replaces the stored token hash of a ready export.
-	SetExportToken(ctx context.Context, tenantID, exportID uuid.UUID, sha256 string) (bool, error)
+	// SetExportToken replaces the stored token hash of a ready export, with the token's ciphertext when the request that minted
+	// it can be replayed (empty for none).
+	SetExportToken(ctx context.Context, tenantID, exportID uuid.UUID, sha256, protected string) (bool, error)
 	// ClearExport forgets the export of a closed window.
 	ClearExport(ctx context.Context, tenantID uuid.UUID) (bool, error)
-	// WithWork lists the departures a run has work for, the oldest first.
+	// WithWork lists the departures a run has work for: destructions first, each group by its last attempt, never attempted
+	// first.
 	WithWork(ctx context.Context, limit int) ([]lifecycle.Departure, error)
+	// NoteAttempt records the time a run began on the departure, which orders the next run's work.
+	NoteAttempt(ctx context.Context, tenantID uuid.UUID, at time.Time) error
 	// SetDestructionStep records a completed step; false when the row is not destroying at the step before it.
 	SetDestructionStep(ctx context.Context, tenantID uuid.UUID, step int) (bool, error)
 	// MarkDestroyed sets the row destroyed after step 7.
@@ -54,7 +61,10 @@ type DepartureTimes struct {
 type DestructionStore interface {
 	// KeyDestruction reads a register row; found is false when the key has none.
 	KeyDestruction(ctx context.Context, tenantID uuid.UUID, keyName string) (row lifecycle.KeyDestruction, found bool, err error)
-	InsertKeyDestruction(ctx context.Context, row lifecycle.KeyDestruction) error
+	// InsertKeyDestruction adds the row; false when the key already has one.
+	InsertKeyDestruction(ctx context.Context, row lifecycle.KeyDestruction) (bool, error)
+	// SetKeyDestructionAudit sets the envelope id of the event the row's registration enqueued.
+	SetKeyDestructionAudit(ctx context.Context, id, auditEventID uuid.UUID) error
 	MarkKeyDestroyed(ctx context.Context, id uuid.UUID, at time.Time) (bool, error)
 	// KeyDestructions lists register rows in id order after a cursor.
 	KeyDestructions(ctx context.Context, after uuid.UUID, limit int) ([]lifecycle.KeyDestruction, error)

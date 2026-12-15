@@ -5,6 +5,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"time"
 )
 
@@ -432,7 +433,7 @@ func loadStorage(r *reader, w Workload) Storage {
 }
 
 func loadRules(r *reader, w Workload) Rules {
-	return Rules{
+	rules := Rules{
 		FreshAuthMaxAge:           time.Duration(r.integer("FRESH_AUTH_MAX_AGE_SECONDS", 900)) * time.Second,
 		DocumentMaxBytes:          r.integer("DOCUMENT_MAX_BYTES", 1073741824),
 		ArchiveMaxBytes:           r.integer("ARCHIVE_MAX_BYTES", 2147483648),
@@ -467,9 +468,29 @@ func loadRules(r *reader, w Workload) Rules {
 		PackageConversionMaxBytes: r.integer("PACKAGE_CONVERSION_MAX_BYTES", 524288000),
 		PackageConversionTimeout:  r.duration("PACKAGE_CONVERSION_TIMEOUT", 120*time.Second),
 		ConverterBaseURL:          r.required("CONVERTER_BASE_URL", w == Reconciler && DeployedPhase >= 2),
-		ExportLinkBaseURL:         r.str("TENANT_EXPORT_LINK_BASE_URL", ""),
-		ExportWindow:              r.duration("TENANT_EXPORT_WINDOW", 30*24*time.Hour),
 	}
+	rules.ExportLinkBaseURL, rules.ExportWindow = exportRules(r, w, DeployedPhase)
+	return rules
+}
+
+// exportRules reads the tenant export's link page and window. From release phase 2 the workloads that read them refuse a
+// link page that is not an absolute https URL and a window of zero (§19.6 export step 8, §17.7): the API serves the link and
+// ends it by the window, and the departure job offers the export for that window.
+func exportRules(r *reader, w Workload, phase int) (baseURL string, window time.Duration) {
+	baseURL = r.str("TENANT_EXPORT_LINK_BASE_URL", "")
+	window = r.duration("TENANT_EXPORT_WINDOW", 30*24*time.Hour)
+	if phase < 2 {
+		return baseURL, window
+	}
+	if w == API {
+		if u, err := url.Parse(baseURL); err != nil || u.Scheme != "https" || u.Host == "" {
+			r.invalid = append(r.invalid, "TENANT_EXPORT_LINK_BASE_URL (an absolute https URL)")
+		}
+	}
+	if (w == API || w == Reconciler) && window == 0 {
+		r.invalid = append(r.invalid, "TENANT_EXPORT_WINDOW (a duration above zero)")
+	}
+	return baseURL, window
 }
 
 func loadLimits(r *reader) RateLimits {
