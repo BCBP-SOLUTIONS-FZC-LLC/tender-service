@@ -136,7 +136,7 @@ func (s *Store) InsertClarification(ctx context.Context, c authoring.Clarificati
 			VendorID: pg.UUID(c.VendorID), FromCounterparty: c.FromCounterparty, RaisedByDepartmentID: pg.UUID(c.RaisedByDepartmentID),
 			Round: int32(c.Round), ParentItemID: pg.UUID(c.ParentItemID), State: sqlcgen.ClarificationState(c.State), //nolint:gosec // a round
 			Reference: pg.Text(c.Reference), Confidential: c.Confidential, SourceDocumentVersionID: pg.UUID(c.SourceDocumentVersionID),
-			IssuedAt: pg.Timestamp(c.IssuedAt), Protected: c.Protected,
+			IssuedAt: pg.Timestamp(c.IssuedAt), Protected: c.Protected, AuthoredBySubjectID: pg.UUID(c.AuthoredBySubjectID),
 		})
 	})
 }
@@ -294,7 +294,7 @@ func clarification(r sqlcgen.ClarificationItem) authoring.Clarification {
 		Reference: pg.FromText(r.Reference), Confidential: r.Confidential, Late: r.Late,
 		SourceDocumentVersionID: pg.FromUUID(r.SourceDocumentVersionID), IssuedInSubmissionID: pg.FromUUID(r.IssuedInSubmissionID),
 		IssuedAt: pg.FromTimestamp(r.IssuedAt), RespondedAt: pg.FromTimestamp(r.RespondedAt), AcceptedAt: pg.FromTimestamp(r.AcceptedAt),
-		Protected: r.Protected, RecordVersion: r.RecordVersion, CreatedAt: r.CreatedAt,
+		Protected: r.Protected, AuthoredBySubjectID: pg.FromUUID(r.AuthoredBySubjectID), RecordVersion: r.RecordVersion, CreatedAt: r.CreatedAt,
 	}
 	if r.Impact.Valid {
 		v := string(r.Impact.ClarificationImpact)

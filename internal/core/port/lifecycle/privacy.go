@@ -95,8 +95,11 @@ type SubjectAccessStore interface {
 	PrivacyClaims
 	AuthoredReader
 	PrivacyRequest(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.PrivacyRequest, error)
-	// EvidenceByActor reads the actor's entries in time order after the cursor, one page.
-	EvidenceByActor(ctx context.Context, tenantID, actorID uuid.UUID, afterAt time.Time, afterID uuid.UUID, limit int) ([]EvidenceRef, error)
+	// FirstEvidenceAt is the time of the actor's oldest entry; false when the actor has none.
+	FirstEvidenceAt(ctx context.Context, tenantID, actorID uuid.UUID) (time.Time, bool, error)
+	// EvidenceByActor reads the actor's entries that occurred in [from, until), in time order after the cursor, one page.
+	// The range is one partition of the log (§19.5 step 3).
+	EvidenceByActor(ctx context.Context, tenantID, actorID uuid.UUID, from, until, afterAt time.Time, afterID uuid.UUID, limit int) ([]EvidenceRef, error)
 	UploadedVersions(ctx context.Context, tenantID, actorID uuid.UUID, afterAt time.Time, afterID uuid.UUID, limit int) ([]UploadedVersion, error)
 	Preferences(ctx context.Context, tenantID, userID uuid.UUID) ([]Preference, error)
 	// Restricted names which of the Tenders are restricted.

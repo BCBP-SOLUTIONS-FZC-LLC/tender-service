@@ -136,3 +136,14 @@ func TestPrivacyRequestsOfAnotherTenantAreNotFound(t *testing.T) {
 	require.True(t, ok, "%v", err)
 	assert.Equal(t, errcode.PrivacyRequestNotFound, code.Code, "row-level security hides the other tenant's request")
 }
+
+func TestPrivacyRequestExportExpiryIndexLeadsWithTheExpiryColumn(t *testing.T) {
+	var def string
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT indexdef FROM pg_indexes WHERE tablename = 'privacy_request' AND indexname = 'privacy_request_export_expiry_idx'`).Scan(&def))
+
+	assert.Contains(t, def, "(export_expires_at)", "the cross-tenant expiry claim reads by expiry alone (§3.9)")
+	assert.NotContains(t, def, "tenant_id")
+	assert.Contains(t, def, "completed", "partial on a completed request")
+	assert.Contains(t, def, "export_object_key IS NOT NULL")
+}

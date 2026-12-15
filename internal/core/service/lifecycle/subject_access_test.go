@@ -37,6 +37,8 @@ type sarRig struct {
 	req     lifecycle.PrivacyRequest
 	tables  map[string][]lifecycle.AuthoredRow
 	entries []portlc.EvidenceRef
+	// ranges are the partition ranges the evidence read asked for, in call order.
+	ranges  []evidenceRange
 	uploads []portlc.UploadedVersion
 	prefs   []portlc.Preference
 	// restricted names the restricted Tenders; granted the Tenders the requester may view.
@@ -169,14 +171,30 @@ func newSarRig(t *testing.T) *sarRig {
 			}
 			return out, nil
 		}).AnyTimes()
-	r.store.EXPECT().EvidenceByActor(gomock.Any(), r.tenant, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, _, _ uuid.UUID, _ time.Time, afterID uuid.UUID, limit int) ([]portlc.EvidenceRef, error) {
+	r.store.EXPECT().FirstEvidenceAt(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(
+		func(context.Context, uuid.UUID, uuid.UUID) (time.Time, bool, error) {
+			if err := r.fail["first"]; err != nil {
+				return time.Time{}, false, err
+			}
+			var first time.Time
+			for _, e := range r.entries {
+				if first.IsZero() || e.OccurredAt.Before(first) {
+					first = e.OccurredAt
+				}
+			}
+			return first, !first.IsZero(), nil
+		}).AnyTimes()
+	r.store.EXPECT().EvidenceByActor(gomock.Any(), r.tenant, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _, _ uuid.UUID, from, until, afterAt time.Time, afterID uuid.UUID, limit int) ([]portlc.EvidenceRef, error) {
 			if err := r.fail["entries"]; err != nil {
 				return nil, err
 			}
+			r.ranges = append(r.ranges, evidenceRange{from, until})
 			var out []portlc.EvidenceRef
 			for _, e := range r.entries {
-				if strings.Compare(e.ID.String(), afterID.String()) > 0 && len(out) < limit {
+				inRange := !e.OccurredAt.Before(from) && e.OccurredAt.Before(until)
+				past := e.OccurredAt.After(afterAt) || (e.OccurredAt.Equal(afterAt) && strings.Compare(e.ID.String(), afterID.String()) > 0)
+				if inRange && past && len(out) < limit {
 					out = append(out, e)
 				}
 			}
@@ -269,6 +287,11 @@ func TestSubjectAccessBuildsTheExport(t *testing.T) {
 		{ID: uuid.New(), TenderID: &open, Protected: `enc:{"rationale":"go"}`},
 	}
 	r.tables[lifecycle.TableWaiver] = []lifecycle.AuthoredRow{{ID: uuid.New(), Protected: ""}}
+	r.tables[lifecycle.TableClarification] = []lifecycle.AuthoredRow{
+		{ID: uuid.New(), TenderID: &open, Protected: `enc:{"question":"open question"}`},
+		{ID: uuid.New(), TenderID: &hidden, Protected: `enc:{"question":"secret question"}`},
+		{ID: uuid.New(), TenderID: &open, Protected: tomb},
+	}
 	r.entries = []portlc.EvidenceRef{{ID: uuid.New(), OccurredAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), ChainKey: open, Seq: 4, EntryType: "CommentPosted"}}
 	name := "bid.pdf"
 	r.uploads = []portlc.UploadedVersion{
@@ -292,9 +315,10 @@ func TestSubjectAccessBuildsTheExport(t *testing.T) {
 	for _, x := range doc["texts"].([]any) {
 		kinds = append(kinds, x.(map[string]any)["kind"].(string))
 	}
-	assert.ElementsMatch(t, []string{lifecycle.TableComment, lifecycle.TablePostBidItem, lifecycle.TableDecision}, kinds,
+	assert.ElementsMatch(t, []string{lifecycle.TableComment, lifecycle.TablePostBidItem, lifecycle.TableClarification, lifecycle.TableDecision}, kinds,
 		"a tombstone, the redaction marker and an empty value are left out, and the withheld comments are not listed")
 	assert.Equal(t, []any{
+		map[string]any{"tender_id": hidden.String(), "kind": "clarification_item", "count": float64(1), "withheld": true},
 		map[string]any{"tender_id": hidden.String(), "kind": "comment", "count": float64(2), "withheld": true},
 		map[string]any{"tender_id": hidden.String(), "kind": "document_version", "count": float64(1), "withheld": true},
 	}, doc["withheld"])
@@ -327,7 +351,7 @@ func TestSubjectAccessWithholdsNothingWhenNoTenderIsRestricted(t *testing.T) {
 func TestSubjectAccessPagesLongLists(t *testing.T) {
 	r := newSarRig(t)
 	for _, id := range ersIDs(subjectAccessEvidence + 5) {
-		r.entries = append(r.entries, portlc.EvidenceRef{ID: id, OccurredAt: time.Now(), ChainKey: uuid.New(), EntryType: "E"})
+		r.entries = append(r.entries, portlc.EvidenceRef{ID: id, OccurredAt: time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC), ChainKey: uuid.New(), EntryType: "E"})
 	}
 	for _, id := range ersIDs(subjectAccessPage * 2) {
 		r.tables[lifecycle.TableGap] = append(r.tables[lifecycle.TableGap], lifecycle.AuthoredRow{ID: id, Protected: `enc:{"d":"x"}`})
@@ -536,6 +560,7 @@ func TestTextJSONKeepsStoredJSONAndQuotesPlainText(t *testing.T) {
 		{lifecycle.TableComment, `{"a":1}`, `{"a":1}`},
 		{lifecycle.TableEntryText, `"quoted"`, `"quoted"`},
 		{lifecycle.TableEntryText, `plain words`, `"plain words"`},
+		{lifecycle.TableClarification, `{"question":"q"}`, `{"question":"q"}`},
 		{lifecycle.TablePostBidItem, `42`, `"42"`},
 	}
 	for _, c := range cases {
@@ -546,11 +571,12 @@ func TestTextJSONKeepsStoredJSONAndQuotesPlainText(t *testing.T) {
 func TestSubjectAccessFailureOfAPortLeavesTheRequestPending(t *testing.T) {
 	down := errors.New("peer down")
 	tender := uuid.New()
-	for _, call := range []string{"request", "entries", "page", "decrypt", "versions", "prefs", "restricted", "grants", "datakey", "start", "part", "complete_upload", "complete"} {
+	for _, call := range []string{"request", "first", "entries", "page", "decrypt", "versions", "prefs", "restricted", "grants", "datakey", "start", "part", "complete_upload", "complete"} {
 		t.Run(call, func(t *testing.T) {
 			r := newSarRig(t)
 			r.tables[lifecycle.TableGap] = []lifecycle.AuthoredRow{{ID: uuid.New(), TenderID: &tender, Protected: `enc:{"d":"x"}`}}
 			r.uploads = []portlc.UploadedVersion{{EntryID: uuid.New(), OccurredAt: time.Now(), VersionID: uuid.New(), TenderID: &tender}}
+			r.entries = []portlc.EvidenceRef{{ID: uuid.New(), OccurredAt: time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC), EntryType: "E"}}
 			r.restricted = []uuid.UUID{tender}
 			r.fail = map[string]error{call: down}
 
@@ -580,4 +606,74 @@ func TestSubjectAccessFailureOfAPortLeavesTheRequestPending(t *testing.T) {
 		_, err := r.job.RunOnce(context.Background())
 		require.ErrorContains(t, err, "answered 0 of 1")
 	})
+}
+
+func TestEvidenceMonthsSpanTheMonthOfTheFirstEntryToTheMonthOfNow(t *testing.T) {
+	utc := func(y int, m time.Month, d, h int) time.Time { return time.Date(y, m, d, h, 0, 0, 0, time.UTC) }
+	tests := []struct {
+		name       string
+		first, now time.Time
+		want       []evidenceRange
+	}{
+		{"one month", utc(2026, 12, 3, 4), utc(2026, 12, 15, 10), []evidenceRange{{utc(2026, 12, 1, 0), utc(2027, 1, 1, 0)}}},
+		{"across a year end", utc(2026, 11, 30, 23), utc(2027, 1, 1, 0), []evidenceRange{
+			{utc(2026, 11, 1, 0), utc(2026, 12, 1, 0)}, {utc(2026, 12, 1, 0), utc(2027, 1, 1, 0)}, {utc(2027, 1, 1, 0), utc(2027, 2, 1, 0)}}},
+		{"a first entry in another zone is read in UTC", time.Date(2026, 3, 1, 1, 0, 0, 0, time.FixedZone("p", 2*3600)), utc(2026, 3, 5, 0),
+			[]evidenceRange{{utc(2026, 2, 1, 0), utc(2026, 3, 1, 0)}, {utc(2026, 3, 1, 0), utc(2026, 4, 1, 0)}}},
+		{"a first entry after now still gets its own month", utc(2026, 12, 20, 0), utc(2026, 12, 15, 0), []evidenceRange{{utc(2026, 12, 1, 0), utc(2027, 1, 1, 0)}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, evidenceMonths(tc.first, tc.now))
+		})
+	}
+}
+
+func TestSubjectAccessReadsEvidenceOnePartitionRangeAtATime(t *testing.T) {
+	r := newSarRig(t)
+	utc := func(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 12, 0, 0, 0, time.UTC) }
+	ids := ersIDs(4)
+	r.entries = []portlc.EvidenceRef{
+		{ID: ids[0], OccurredAt: utc(2026, 11, 30), EntryType: "A"}, {ID: ids[1], OccurredAt: utc(2026, 10, 2), EntryType: "B"},
+		{ID: ids[2], OccurredAt: utc(2026, 12, 1), EntryType: "C"}, {ID: ids[3], OccurredAt: utc(2026, 10, 2), EntryType: "D"},
+	}
+
+	_, err := r.job.RunOnce(context.Background())
+
+	require.NoError(t, err)
+	month := func(m time.Month) evidenceRange {
+		return evidenceRange{time.Date(2026, m, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, m+1, 1, 0, 0, 0, 0, time.UTC)}
+	}
+	assert.Equal(t, []evidenceRange{month(10), month(11), month(12)}, r.ranges, "one bounded read per month from the oldest entry to now, no month skipped")
+	var types []string
+	for _, e := range r.export(t)["evidence_entries"].([]any) {
+		types = append(types, e.(map[string]any)["entry_type"].(string))
+	}
+	require.Len(t, types, 4)
+	assert.ElementsMatch(t, []string{"B", "D"}, types[:2], "the oldest month comes first")
+	assert.Equal(t, []string{"A", "C"}, types[2:], "months follow in order")
+}
+
+func TestSubjectAccessReadsNoEvidenceRangeForAnActorWithoutEntries(t *testing.T) {
+	r := newSarRig(t)
+
+	_, err := r.job.RunOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.Empty(t, r.ranges)
+	assert.Empty(t, r.export(t)["evidence_entries"])
+}
+
+func TestSubjectAccessPagesEvidenceInsideARange(t *testing.T) {
+	r := newSarRig(t)
+	for _, id := range ersIDs(subjectAccessEvidence + 5) {
+		r.entries = append(r.entries, portlc.EvidenceRef{ID: id, OccurredAt: time.Date(2026, 11, 3, 0, 0, 0, 0, time.UTC), EntryType: "E"})
+	}
+	r.entries = append(r.entries, portlc.EvidenceRef{ID: uuid.New(), OccurredAt: time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC), EntryType: "F"})
+
+	_, err := r.job.RunOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.Len(t, r.export(t)["evidence_entries"], subjectAccessEvidence+6)
+	assert.Len(t, r.ranges, 3, "two reads for the full month, one for December")
 }

@@ -252,6 +252,38 @@ func (q *Queries) ExpirePrivacyExport(ctx context.Context, arg ExpirePrivacyExpo
 	return i, err
 }
 
+const firstEvidenceAt = `-- name: FirstEvidenceAt :many
+SELECT occurred_at FROM evidence_log
+WHERE tenant_id = $1 AND actor_subject_id = $2
+ORDER BY occurred_at LIMIT 1
+`
+
+type FirstEvidenceAtParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ActorID  uuid.UUID `db:"actor_id"`
+}
+
+// The oldest entry of the actor, through index evidence_log_actor_idx; no row when the actor has none.
+func (q *Queries) FirstEvidenceAt(ctx context.Context, arg FirstEvidenceAtParams) ([]time.Time, error) {
+	rows, err := q.db.Query(ctx, firstEvidenceAt, arg.TenantID, arg.ActorID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []time.Time{}
+	for rows.Next() {
+		var occurred_at time.Time
+		if err := rows.Scan(&occurred_at); err != nil {
+			return nil, err
+		}
+		items = append(items, occurred_at)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getPrivacyRequest = `-- name: GetPrivacyRequest :one
 SELECT id, tenant_id, kind, state, subject_kind, subject_user_id, contact_owner_kind, contact_owner_id, contact_entry_id, tender_id, document_version_id, legal_determination_ref, basis, reference, requested_by_subject_id, row_counts, export_object_key, export_expires_at, completed_at, job_lease_until, record_version, created_at, updated_at FROM privacy_request WHERE tenant_id = $1 AND id = $2
 `
@@ -365,6 +397,51 @@ func (q *Queries) InsertPrivacyRequest(ctx context.Context, arg InsertPrivacyReq
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const listAuthoredClarifications = `-- name: ListAuthoredClarifications :many
+SELECT id, tender_id, protected FROM clarification_item
+WHERE tenant_id = $1 AND authored_by_subject_id = $2 AND id > $3
+ORDER BY id LIMIT $4
+`
+
+type ListAuthoredClarificationsParams struct {
+	TenantID  uuid.UUID   `db:"tenant_id"`
+	SubjectID pgtype.UUID `db:"subject_id"`
+	AfterID   uuid.UUID   `db:"after_id"`
+	PageLimit int32       `db:"page_limit"`
+}
+
+type ListAuthoredClarificationsRow struct {
+	ID        uuid.UUID `db:"id"`
+	TenderID  uuid.UUID `db:"tender_id"`
+	Protected string    `db:"protected"`
+}
+
+// The creator of a Register item wrote its question (LLD section 19.4 step 3). An item no user created has no author to erase.
+func (q *Queries) ListAuthoredClarifications(ctx context.Context, arg ListAuthoredClarificationsParams) ([]ListAuthoredClarificationsRow, error) {
+	rows, err := q.db.Query(ctx, listAuthoredClarifications,
+		arg.TenantID,
+		arg.SubjectID,
+		arg.AfterID,
+		arg.PageLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAuthoredClarificationsRow{}
+	for rows.Next() {
+		var i ListAuthoredClarificationsRow
+		if err := rows.Scan(&i.ID, &i.TenderID, &i.Protected); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listAuthoredComments = `-- name: ListAuthoredComments :many
@@ -720,16 +797,19 @@ func (q *Queries) ListDraftingPreferences(ctx context.Context, arg ListDraftingP
 const listEvidenceByActor = `-- name: ListEvidenceByActor :many
 SELECT id, occurred_at, chain_key, seq, entry_type, payload FROM evidence_log
 WHERE tenant_id = $1 AND actor_subject_id = $2
-  AND (occurred_at, id) > ($3::timestamptz, $4::uuid)
-ORDER BY occurred_at, id LIMIT $5
+  AND occurred_at >= $3::timestamptz AND occurred_at < $4::timestamptz
+  AND (occurred_at, id) > ($5::timestamptz, $6::uuid)
+ORDER BY occurred_at, id LIMIT $7
 `
 
 type ListEvidenceByActorParams struct {
-	TenantID  uuid.UUID `db:"tenant_id"`
-	ActorID   uuid.UUID `db:"actor_id"`
-	AfterAt   time.Time `db:"after_at"`
-	AfterID   uuid.UUID `db:"after_id"`
-	PageLimit int32     `db:"page_limit"`
+	TenantID   uuid.UUID `db:"tenant_id"`
+	ActorID    uuid.UUID `db:"actor_id"`
+	RangeFrom  time.Time `db:"range_from"`
+	RangeUntil time.Time `db:"range_until"`
+	AfterAt    time.Time `db:"after_at"`
+	AfterID    uuid.UUID `db:"after_id"`
+	PageLimit  int32     `db:"page_limit"`
 }
 
 type ListEvidenceByActorRow struct {
@@ -741,10 +821,13 @@ type ListEvidenceByActorRow struct {
 	Payload    json.RawMessage `db:"payload"`
 }
 
+// One partition range of the log: the bounds on occurred_at let the planner prune the other partitions (LLD section 19.5 step 3).
 func (q *Queries) ListEvidenceByActor(ctx context.Context, arg ListEvidenceByActorParams) ([]ListEvidenceByActorRow, error) {
 	rows, err := q.db.Query(ctx, listEvidenceByActor,
 		arg.TenantID,
 		arg.ActorID,
+		arg.RangeFrom,
+		arg.RangeUntil,
 		arg.AfterAt,
 		arg.AfterID,
 		arg.PageLimit,
@@ -935,6 +1018,30 @@ type RedactDecisionRecordsParams struct {
 // The redaction marker is the one write the freeze trigger lets the retention purge role make on a sealed decision.
 func (q *Queries) RedactDecisionRecords(ctx context.Context, arg RedactDecisionRecordsParams) (int64, error) {
 	result, err := q.db.Exec(ctx, redactDecisionRecords, arg.TenantID, arg.SubjectID, arg.PageLimit)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const replaceClarificationProtected = `-- name: ReplaceClarificationProtected :execrows
+UPDATE clarification_item SET protected = $1 WHERE tenant_id = $2 AND id = $3 AND protected = $4
+`
+
+type ReplaceClarificationProtectedParams struct {
+	Next     string    `db:"next"`
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+	Prev     string    `db:"prev"`
+}
+
+func (q *Queries) ReplaceClarificationProtected(ctx context.Context, arg ReplaceClarificationProtectedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replaceClarificationProtected,
+		arg.Next,
+		arg.TenantID,
+		arg.ID,
+		arg.Prev,
+	)
 	if err != nil {
 		return 0, err
 	}

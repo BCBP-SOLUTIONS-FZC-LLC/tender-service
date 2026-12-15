@@ -2225,6 +2225,7 @@ type ClarificationItem struct {
 	RecordVersion           int64                   `db:"record_version"`
 	CreatedAt               time.Time               `db:"created_at"`
 	UpdatedAt               time.Time               `db:"updated_at"`
+	AuthoredBySubjectID     pgtype.UUID             `db:"authored_by_subject_id"`
 }
 
 type ClientCopy struct {

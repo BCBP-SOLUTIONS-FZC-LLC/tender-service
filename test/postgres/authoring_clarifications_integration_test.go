@@ -122,6 +122,38 @@ func TestClarificationQuestionIssueResponseAndFollowUp(t *testing.T) {
 	assert.Equal(t, 6, count(entryTypes(t, e.tender), "ClarificationMoved"), "two inserts, issue, response, and two for the follow-up")
 }
 
+func TestClarificationItemKeepsItsCreatorAndAnErasedTextReadsEmpty(t *testing.T) {
+	ctx := context.Background()
+	e := newRegisterEnv(t)
+	mine := e.question(t, "author-q1", "Which damages rate applies?")
+	counter, err := e.svc.CreateClarification(e.ctx, e.id, &write.Key{Value: "author-c1", Fingerprint: "author-c1"}, e.tender,
+		svcauth.NewClarification{Counterparty: true, Question: "Bulletin 1", DepartmentID: nil})
+	require.NoError(t, err)
+
+	author := func(id uuid.UUID) *uuid.UUID {
+		var by *uuid.UUID
+		require.NoError(t, admin(t).QueryRow(ctx, `SELECT authored_by_subject_id FROM clarification_item WHERE id = $1`, id).Scan(&by))
+		return by
+	}
+	require.NotNil(t, author(mine.ID), "an item a user creates keeps its creator (§19.4 step 3)")
+	assert.Equal(t, e.preparator.UserID, *author(mine.ID))
+	require.NotNil(t, author(counter.ID))
+	assert.Equal(t, e.id.UserID, *author(counter.ID), "a counterparty item is the recording user's")
+
+	// An erasure replaces the text with a tombstone object, which the reader decodes as empty fields.
+	sealed, err := openCrypto{}.Encrypt(ctx, e.id.TenantID, "clarification_item", mine.ID, lifecycle.Tombstone(time.Now(), uuid.New()))
+	require.NoError(t, err)
+	_, err = admin(t).Exec(ctx, `UPDATE clarification_item SET protected = $2 WHERE id = $1`, mine.ID, sealed)
+	require.NoError(t, err)
+
+	got, err := e.svc.Clarification(e.ctx, e.id, e.tender, mine.ID)
+
+	require.NoError(t, err)
+	assert.Empty(t, got.Question)
+	assert.Nil(t, got.Response)
+	assert.Equal(t, mine.State, got.State, "the item stays in the Register")
+}
+
 func TestClarificationEventsNameTheirRecipients(t *testing.T) {
 	sites := []struct {
 		name  string

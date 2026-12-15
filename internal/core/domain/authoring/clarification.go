@@ -40,8 +40,10 @@ type Clarification struct {
 	RespondedAt             *time.Time
 	AcceptedAt              *time.Time
 	Protected               string
-	RecordVersion           int64
-	CreatedAt               time.Time
+	// AuthoredBySubjectID is the user who created the item; nil for an item no user created (§19.4 step 3).
+	AuthoredBySubjectID *uuid.UUID
+	RecordVersion       int64
+	CreatedAt           time.Time
 }
 
 // ClarificationText is the protected value of an item.

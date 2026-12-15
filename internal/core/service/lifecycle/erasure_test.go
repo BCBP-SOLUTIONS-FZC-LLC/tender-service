@@ -236,6 +236,10 @@ func TestErasureTombstonesTheTextsAPersonAuthored(t *testing.T) {
 	already := ersPlain(string(lifecycle.Tombstone(time.Now(), uuid.New())))
 	r.tables[lifecycle.TableGap] = []lifecycle.AuthoredRow{{ID: gaps[0], Protected: already}}
 	r.tables[lifecycle.TableWaiver] = []lifecycle.AuthoredRow{{ID: uuid.New(), Protected: ""}}
+	items := ersIDs(2)
+	for _, id := range items {
+		r.tables[lifecycle.TableClarification] = append(r.tables[lifecycle.TableClarification], lifecycle.AuthoredRow{ID: id, Protected: ersPlain(`{"question":"mine"}`)})
+	}
 	r.redactors[lifecycle.TableDecision], r.redactors[lifecycle.TableResponse] = 150, 3
 	r.prefs, r.drafts = 4, 230
 
@@ -248,11 +252,15 @@ func TestErasureTombstonesTheTextsAPersonAuthored(t *testing.T) {
 		require.True(t, lifecycle.IsTombstone([]byte(plain)), "every comment is a tombstone")
 	}
 	assert.ElementsMatch(t, idStrings(comments), r.sealedAs[lifecycle.TableComment], "each is sealed under its own table and row")
+	for _, row := range r.tables[lifecycle.TableClarification] {
+		require.True(t, lifecycle.IsTombstone([]byte(strings.TrimPrefix(row.Protected, "enc:"))), "every Register item of the person is a tombstone")
+	}
+	assert.ElementsMatch(t, idStrings(items), r.sealedAs[lifecycle.TableClarification], "each is sealed under the register table and its row")
 	assert.Equal(t, already, r.tables[lifecycle.TableGap][0].Protected, "a value that is already a tombstone is skipped")
 	assert.Empty(t, r.sealedAs[lifecycle.TableGap])
 	require.Len(t, r.completed, 1)
 	assert.Equal(t, map[string]int64{
-		lifecycle.TableComment: 250, lifecycle.TableGap: 0, lifecycle.TablePostBidItem: 0, lifecycle.TableWaiver: 0, lifecycle.TableEntryText: 0,
+		lifecycle.TableComment: 250, lifecycle.TableGap: 0, lifecycle.TablePostBidItem: 0, lifecycle.TableWaiver: 0, lifecycle.TableEntryText: 0, lifecycle.TableClarification: 2,
 		lifecycle.TableDecision: 150, lifecycle.TableResponse: 3, lifecycle.TablePreference: 4, lifecycle.TableDraft: 230,
 	}, r.completed[0])
 	require.Len(t, r.entries, 1)

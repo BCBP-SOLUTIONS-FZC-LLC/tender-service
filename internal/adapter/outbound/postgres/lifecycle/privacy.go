@@ -178,6 +178,11 @@ func (s *Store) AuthoredPage(ctx context.Context, table string, tenantID, subjec
 			out, err = authoredRows(rows, e, func(r sqlcgen.ListAuthoredWaiversRow) lifecycle.AuthoredRow {
 				return lifecycle.AuthoredRow{ID: r.ID, Protected: r.Protected}
 			})
+		case lifecycle.TableClarification:
+			rows, e := q.ListAuthoredClarifications(ctx, sqlcgen.ListAuthoredClarificationsParams{TenantID: tenantID, SubjectID: pg.UUID(&subjectID), AfterID: after, PageLimit: n})
+			out, err = authoredRows(rows, e, func(r sqlcgen.ListAuthoredClarificationsRow) lifecycle.AuthoredRow {
+				return lifecycle.AuthoredRow{ID: r.ID, TenderID: &r.TenderID, Protected: r.Protected}
+			})
 		case lifecycle.TableEntryText:
 			rows, e := q.ListAuthoredEntryTexts(ctx, sqlcgen.ListAuthoredEntryTextsParams{TenantID: tenantID, SubjectID: subjectID, AfterID: after, PageLimit: n})
 			out, err = authoredRows(rows, e, func(r sqlcgen.ListAuthoredEntryTextsRow) lifecycle.AuthoredRow {
@@ -216,6 +221,8 @@ func (s *Store) ReplaceProtected(ctx context.Context, table string, tenantID uui
 				n, err = q.ReplacePostBidItemProtected(ctx, sqlcgen.ReplacePostBidItemProtectedParams{Next: c.New, TenantID: tenantID, ID: c.ID, Prev: c.Old})
 			case lifecycle.TableWaiver:
 				n, err = q.ReplaceWaiverProtected(ctx, sqlcgen.ReplaceWaiverProtectedParams{Next: c.New, TenantID: tenantID, ID: c.ID, Prev: c.Old})
+			case lifecycle.TableClarification:
+				n, err = q.ReplaceClarificationProtected(ctx, sqlcgen.ReplaceClarificationProtectedParams{Next: c.New, TenantID: tenantID, ID: c.ID, Prev: c.Old})
 			case lifecycle.TableEntryText:
 				n, err = q.ReplaceEntryTextProtected(ctx, sqlcgen.ReplaceEntryTextProtectedParams{Next: c.New, TenantID: tenantID, ID: c.ID, Prev: c.Old})
 			default:
@@ -297,12 +304,25 @@ func completed(row sqlcgen.PrivacyRequest, err error) (lifecycle.PrivacyRequest,
 	return privacyRequest(row), true, nil
 }
 
-func (s *Store) EvidenceByActor(ctx context.Context, tenantID, actorID uuid.UUID, afterAt time.Time, afterID uuid.UUID, limit int) ([]portlc.EvidenceRef, error) {
+func (s *Store) FirstEvidenceAt(ctx context.Context, tenantID, actorID uuid.UUID) (time.Time, bool, error) {
+	var rows []time.Time
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		rows, e = q.FirstEvidenceAt(ctx, sqlcgen.FirstEvidenceAtParams{TenantID: tenantID, ActorID: actorID})
+		return e
+	})
+	if err != nil || len(rows) == 0 {
+		return time.Time{}, false, err
+	}
+	return rows[0], true, nil
+}
+
+func (s *Store) EvidenceByActor(ctx context.Context, tenantID, actorID uuid.UUID, from, until, afterAt time.Time, afterID uuid.UUID, limit int) ([]portlc.EvidenceRef, error) {
 	var rows []sqlcgen.ListEvidenceByActorRow
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {
 		var e error
 		rows, e = q.ListEvidenceByActor(ctx, sqlcgen.ListEvidenceByActorParams{
-			TenantID: tenantID, ActorID: actorID, AfterAt: afterAt, AfterID: afterID, PageLimit: int32(limit), //nolint:gosec // a fixed page size
+			TenantID: tenantID, ActorID: actorID, RangeFrom: from, RangeUntil: until, AfterAt: afterAt, AfterID: afterID, PageLimit: int32(limit), //nolint:gosec // a fixed page size
 		})
 		return e
 	})

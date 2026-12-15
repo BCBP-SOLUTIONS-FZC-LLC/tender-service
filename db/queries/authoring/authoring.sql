@@ -535,11 +535,12 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id
 
 -- name: InsertClarificationItem :one
 INSERT INTO clarification_item (id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id,
-                                round, parent_item_id, state, reference, confidential, source_document_version_id, issued_at, protected)
+                                round, parent_item_id, state, reference, confidential, source_document_version_id, issued_at, protected,
+                                authored_by_subject_id)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.narg(stage_id), sqlc.narg(package_id), sqlc.narg(vendor_id),
         sqlc.arg(from_counterparty), sqlc.narg(raised_by_department_id), sqlc.arg(round), sqlc.narg(parent_item_id),
         sqlc.arg(state), sqlc.narg(reference), sqlc.arg(confidential), sqlc.narg(source_document_version_id),
-        sqlc.narg(issued_at), sqlc.arg(protected))
+        sqlc.narg(issued_at), sqlc.arg(protected), sqlc.narg(authored_by_subject_id))
 RETURNING *;
 
 -- name: EditDraftedClarificationItem :one

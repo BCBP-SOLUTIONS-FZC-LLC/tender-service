@@ -292,22 +292,22 @@ func IsTombstone(plain []byte) bool {
 // the retention purge role write (§7.4.3 step 2).
 const Redacted = "redacted"
 
-// Protected tables an erasure of a person tombstones, by their author column (§19.4 step 3). The Clarification Register
-// has no author column, so no register item is reached.
+// Protected tables an erasure of a person tombstones, by their author column (§19.4 step 3).
 const (
-	TableComment     = "comment"
-	TableGap         = "gap"
-	TablePostBidItem = "post_bid_item"
-	TableWaiver      = "two_person_rule_waiver"
-	TableEntryText   = "evidence_entry_text"
-	TableDecision    = "decision_record"
-	TableResponse    = "counterparty_response"
-	TableDraft       = "section_draft"
-	TablePreference  = "drafting_preference"
+	TableComment       = "comment"
+	TableClarification = "clarification_item"
+	TableGap           = "gap"
+	TablePostBidItem   = "post_bid_item"
+	TableWaiver        = "two_person_rule_waiver"
+	TableEntryText     = "evidence_entry_text"
+	TableDecision      = "decision_record"
+	TableResponse      = "counterparty_response"
+	TableDraft         = "section_draft"
+	TablePreference    = "drafting_preference"
 )
 
 // ErasureTables lists the tables an erasure of a user reaches by encrypted tombstone, in the order the job takes them.
-var ErasureTables = []string{TableComment, TableGap, TablePostBidItem, TableWaiver, TableEntryText}
+var ErasureTables = []string{TableComment, TableGap, TablePostBidItem, TableWaiver, TableEntryText, TableClarification}
 
 // RedactedTables lists the tables whose text an erasure of a user replaces with the Redacted marker.
 var RedactedTables = []string{TableDecision, TableResponse}

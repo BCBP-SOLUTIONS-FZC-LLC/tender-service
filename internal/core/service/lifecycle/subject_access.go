@@ -48,6 +48,8 @@ type SubjectAccessDeps struct {
 	Requests int
 	// Days is how long an export stays (SUBJECT_ACCESS_EXPORT_DAYS).
 	Days int
+	// Now is the clock of the export; zero reads the host clock.
+	Now func() time.Time
 }
 
 // SubjectAccess is the job that builds the export of a subject access request and removes it when it expires (§19.5). It
@@ -62,7 +64,11 @@ func NewSubjectAccess(d SubjectAccessDeps) *SubjectAccess {
 	if d.Requests <= 0 {
 		d.Requests = 1
 	}
-	return &SubjectAccess{d: d, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
+	now := d.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &SubjectAccess{d: d, now: now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
 }
 
 // RunOnce builds the exports of the pending requests it claims, then removes the exports that have expired, and returns
@@ -234,30 +240,62 @@ func (j *SubjectAccess) collect(ctx context.Context, req lifecycle.PrivacyReques
 	return j.withhold(ctx, req, doc)
 }
 
-// entries lists the evidence entries whose actor is the subject, a page at a time in time order (§19.5 step 3).
+// entries lists the evidence entries whose actor is the subject, one partition range at a time from the month of the
+// subject's oldest entry to the month of now, a page at a time within a range, in time order (§19.5 step 3).
 func (j *SubjectAccess) entries(ctx context.Context, req lifecycle.PrivacyRequest, doc *exportDocument) error {
-	at, after := time.Time{}, uuid.Nil
-	for {
-		var page []portlc.EvidenceRef
-		err := j.d.Tx.RunInTenantTx(ctx, req.TenantID, func(ctx context.Context) error {
-			var err error
-			page, err = j.d.Store.EvidenceByActor(ctx, req.TenantID, *req.SubjectUserID, at, after, subjectAccessEvidence)
-			return err
-		})
-		if err != nil {
-			return err
-		}
-		for _, e := range page {
-			doc.EvidenceEntries = append(doc.EvidenceEntries, exportEntry{
-				ID: e.ID, EntryType: e.EntryType, OccurredAt: e.OccurredAt.UTC().Format(evidence.OccurredAtLayout), ChainKey: e.ChainKey, Seq: e.Seq,
-			})
-		}
-		if len(page) < subjectAccessEvidence {
-			return nil
-		}
-		last := page[len(page)-1]
-		at, after = last.OccurredAt, last.ID
+	var first time.Time
+	var found bool
+	err := j.d.Tx.RunInTenantTx(ctx, req.TenantID, func(ctx context.Context) error {
+		var err error
+		first, found, err = j.d.Store.FirstEvidenceAt(ctx, req.TenantID, *req.SubjectUserID)
+		return err
+	})
+	if err != nil || !found {
+		return err
 	}
+	for _, rng := range evidenceMonths(first, j.now()) {
+		at, after := time.Time{}, uuid.Nil
+		for {
+			var page []portlc.EvidenceRef
+			err := j.d.Tx.RunInTenantTx(ctx, req.TenantID, func(ctx context.Context) error {
+				var err error
+				page, err = j.d.Store.EvidenceByActor(ctx, req.TenantID, *req.SubjectUserID, rng.from, rng.until, at, after, subjectAccessEvidence)
+				return err
+			})
+			if err != nil {
+				return err
+			}
+			for _, e := range page {
+				doc.EvidenceEntries = append(doc.EvidenceEntries, exportEntry{
+					ID: e.ID, EntryType: e.EntryType, OccurredAt: e.OccurredAt.UTC().Format(evidence.OccurredAtLayout), ChainKey: e.ChainKey, Seq: e.Seq,
+				})
+			}
+			if len(page) < subjectAccessEvidence {
+				break
+			}
+			last := page[len(page)-1]
+			at, after = last.OccurredAt, last.ID
+		}
+	}
+	return nil
+}
+
+// evidenceRange is one partition range of the evidence log, [from, until).
+type evidenceRange struct{ from, until time.Time }
+
+// evidenceMonths lists the calendar months in UTC, the width of an evidence_log partition (§3.9), from the month of first
+// to the month of now. A first entry after now still gets its own month.
+func evidenceMonths(first, now time.Time) []evidenceRange {
+	month := func(t time.Time) time.Time {
+		t = t.UTC()
+		return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
+	}
+	last := month(now)
+	var out []evidenceRange
+	for from := month(first); !from.After(last) || len(out) == 0; from = from.AddDate(0, 1, 0) {
+		out = append(out, evidenceRange{from, from.AddDate(0, 1, 0)})
+	}
+	return out
 }
 
 // texts decrypts the texts the subject authored in one table. A tombstone or the redaction marker is an erased text and is

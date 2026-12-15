@@ -19,7 +19,7 @@ UPDATE clarification_item
 SET state = 'accepted', accepted_at = now(), protected = $1
 WHERE tenant_id = $2 AND id = $3 AND record_version = $4
   AND ((state = 'responded' AND NOT from_counterparty) OR (state = 'issued' AND from_counterparty))
-RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at, authored_by_subject_id
 `
 
 type AcceptClarificationItemParams struct {
@@ -62,6 +62,7 @@ func (q *Queries) AcceptClarificationItem(ctx context.Context, arg AcceptClarifi
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AuthoredBySubjectID,
 	)
 	return i, err
 }
@@ -123,7 +124,7 @@ UPDATE clarification_item
 SET impact = $1, reference = $2, protected = $3
 WHERE tenant_id = $4 AND id = $5 AND record_version = $6
   AND state IN ('issued', 'responded')
-RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at, authored_by_subject_id
 `
 
 type AssessClarificationItemParams struct {
@@ -170,6 +171,7 @@ func (q *Queries) AssessClarificationItem(ctx context.Context, arg AssessClarifi
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AuthoredBySubjectID,
 	)
 	return i, err
 }
@@ -1068,7 +1070,7 @@ UPDATE clarification_item
 SET package_id = $1, vendor_id = $2, stage_id = $3,
     confidential = $4, reference = $5, protected = $6
 WHERE tenant_id = $7 AND id = $8 AND record_version = $9 AND state = 'drafted'
-RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at, authored_by_subject_id
 `
 
 type EditDraftedClarificationItemParams struct {
@@ -1121,6 +1123,7 @@ func (q *Queries) EditDraftedClarificationItem(ctx context.Context, arg EditDraf
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AuthoredBySubjectID,
 	)
 	return i, err
 }
@@ -1586,7 +1589,7 @@ func (q *Queries) GetAutomationRunByGeneration(ctx context.Context, arg GetAutom
 }
 
 const getClarificationItem = `-- name: GetClarificationItem :one
-SELECT id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at FROM clarification_item
+SELECT id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at, authored_by_subject_id FROM clarification_item
 WHERE tenant_id = $1 AND tender_id = $2 AND id = $3
 `
 
@@ -1624,6 +1627,7 @@ func (q *Queries) GetClarificationItem(ctx context.Context, arg GetClarification
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AuthoredBySubjectID,
 	)
 	return i, err
 }
@@ -2444,12 +2448,13 @@ func (q *Queries) InsertAutomationRun(ctx context.Context, arg InsertAutomationR
 
 const insertClarificationItem = `-- name: InsertClarificationItem :one
 INSERT INTO clarification_item (id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id,
-                                round, parent_item_id, state, reference, confidential, source_document_version_id, issued_at, protected)
+                                round, parent_item_id, state, reference, confidential, source_document_version_id, issued_at, protected,
+                                authored_by_subject_id)
 VALUES ($1, $2, $3, $4, $5, $6,
         $7, $8, $9, $10,
         $11, $12, $13, $14,
-        $15, $16)
-RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at
+        $15, $16, $17)
+RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at, authored_by_subject_id
 `
 
 type InsertClarificationItemParams struct {
@@ -2469,6 +2474,7 @@ type InsertClarificationItemParams struct {
 	SourceDocumentVersionID pgtype.UUID        `db:"source_document_version_id"`
 	IssuedAt                pgtype.Timestamptz `db:"issued_at"`
 	Protected               string             `db:"protected"`
+	AuthoredBySubjectID     pgtype.UUID        `db:"authored_by_subject_id"`
 }
 
 func (q *Queries) InsertClarificationItem(ctx context.Context, arg InsertClarificationItemParams) (ClarificationItem, error) {
@@ -2489,6 +2495,7 @@ func (q *Queries) InsertClarificationItem(ctx context.Context, arg InsertClarifi
 		arg.SourceDocumentVersionID,
 		arg.IssuedAt,
 		arg.Protected,
+		arg.AuthoredBySubjectID,
 	)
 	var i ClarificationItem
 	err := row.Scan(
@@ -2516,6 +2523,7 @@ func (q *Queries) InsertClarificationItem(ctx context.Context, arg InsertClarifi
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AuthoredBySubjectID,
 	)
 	return i, err
 }
@@ -2956,7 +2964,7 @@ const issueClarificationItem = `-- name: IssueClarificationItem :one
 UPDATE clarification_item
 SET state = 'issued', issued_at = $1, issued_in_submission_id = $2, late = $3
 WHERE tenant_id = $4 AND id = $5 AND record_version = $6 AND state = 'drafted'
-RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at, authored_by_subject_id
 `
 
 type IssueClarificationItemParams struct {
@@ -3003,6 +3011,7 @@ func (q *Queries) IssueClarificationItem(ctx context.Context, arg IssueClarifica
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AuthoredBySubjectID,
 	)
 	return i, err
 }
@@ -3299,7 +3308,7 @@ func (q *Queries) ListChainsChangedSince(ctx context.Context, arg ListChainsChan
 
 const listClarificationItems = `-- name: ListClarificationItems :many
 
-SELECT id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at FROM clarification_item
+SELECT id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at, authored_by_subject_id FROM clarification_item
 WHERE tenant_id = $1 AND tender_id = $2
   AND id > $3::uuid
   AND ($4::clarification_state IS NULL OR state = $4::clarification_state)
@@ -3376,6 +3385,7 @@ func (q *Queries) ListClarificationItems(ctx context.Context, arg ListClarificat
 			&i.RecordVersion,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.AuthoredBySubjectID,
 		); err != nil {
 			return nil, err
 		}
@@ -5029,7 +5039,7 @@ UPDATE clarification_item
 SET state = 'followed_up'
 WHERE tenant_id = $1 AND id = $2 AND record_version = $3
   AND state = 'responded' AND NOT from_counterparty
-RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at, authored_by_subject_id
 `
 
 type MarkClarificationFollowedUpParams struct {
@@ -5066,6 +5076,7 @@ func (q *Queries) MarkClarificationFollowedUp(ctx context.Context, arg MarkClari
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AuthoredBySubjectID,
 	)
 	return i, err
 }
@@ -5292,7 +5303,7 @@ UPDATE clarification_item
 SET state = 'responded', responded_at = $1, impact = $2, protected = $3
 WHERE tenant_id = $4 AND id = $5 AND record_version = $6
   AND state = 'issued' AND NOT from_counterparty
-RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at
+RETURNING id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id, round, parent_item_id, state, reference, impact, confidential, late, source_document_version_id, issued_in_submission_id, issued_at, responded_at, accepted_at, protected, record_version, created_at, updated_at, authored_by_subject_id
 `
 
 type RecordClarificationResponseParams struct {
@@ -5339,6 +5350,7 @@ func (q *Queries) RecordClarificationResponse(ctx context.Context, arg RecordCla
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AuthoredBySubjectID,
 	)
 	return i, err
 }

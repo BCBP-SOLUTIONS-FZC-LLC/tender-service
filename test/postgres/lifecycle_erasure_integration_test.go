@@ -162,6 +162,15 @@ func (e *erEnv) insertPostBid(t *testing.T, by uuid.UUID, text string) uuid.UUID
 	return id
 }
 
+func (e *erEnv) insertClarification(t *testing.T, by *uuid.UUID, text string) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	_, err := e.db.Exec(context.Background(), `INSERT INTO clarification_item (id, tenant_id, tender_id, raised_by_department_id, round, protected, authored_by_subject_id)
+		VALUES ($1, $2, $3, $4, 1, $5, $6)`, id, e.tenant, e.tender, uuid.New(), erSeal(text), by)
+	require.NoError(t, err)
+	return id
+}
+
 func (e *erEnv) protected(t *testing.T, table, key string, id uuid.UUID) string {
 	t.Helper()
 	var p string
@@ -180,6 +189,9 @@ func TestErasureJobErasesTheTextsOfAUser(t *testing.T) {
 		items = append(items, e.insertPostBid(t, user, "my question"))
 	}
 	keptItem := e.insertPostBid(t, other, "their question")
+	register := e.insertClarification(t, &user, `{"question":"my register question"}`)
+	otherRegister := e.insertClarification(t, &other, `{"question":"their register question"}`)
+	systemRegister := e.insertClarification(t, nil, `{"question":"no author"}`)
 	waiver := uuid.New()
 	_, err := e.db.Exec(ctx, `INSERT INTO two_person_rule_waiver (id, tenant_id, switched_off_at, switched_off_by, protected) VALUES ($1, $2, now(), $3, $4)`,
 		waiver, e.tenant, user, erSeal(`{"reason":"urgent"}`))
@@ -208,7 +220,7 @@ func TestErasureJobErasesTheTextsOfAUser(t *testing.T) {
 	assert.GreaterOrEqual(t, done, 1)
 	state, counts := e.state(t, request)
 	assert.Equal(t, "completed", state)
-	assert.Equal(t, map[string]int64{"comment": 0, "gap": 1, "post_bid_item": 205, "two_person_rule_waiver": 1, "evidence_entry_text": 1, "decision_record": 1,
+	assert.Equal(t, map[string]int64{"comment": 0, "gap": 1, "post_bid_item": 205, "two_person_rule_waiver": 1, "evidence_entry_text": 1, "clarification_item": 1, "decision_record": 1,
 		"counterparty_response": 0, "drafting_preference": 1, "section_draft": 0}, counts)
 	for _, id := range append(items, gap) {
 		table := "post_bid_item"
@@ -221,6 +233,10 @@ func TestErasureJobErasesTheTextsOfAUser(t *testing.T) {
 	assert.Equal(t, 206, e.count(t, `SELECT count(*) FROM post_bid_item WHERE tenant_id = $1`, e.tenant), "the rows stay")
 	assert.Equal(t, erSeal(`{"description":"theirs"}`), e.protected(t, "gap", "id", otherGap), "another person's gap is untouched")
 	assert.Equal(t, erSeal("their question"), e.protected(t, "post_bid_item", "id", keptItem))
+	assert.True(t, lifecycle.IsTombstone([]byte(erPlain(t, e.protected(t, "clarification_item", "id", register)))), "a Register item of the person is a tombstone")
+	assert.True(t, e.crypto.sealedAs("clarification_item", register), "sealed under its own table and row")
+	assert.Equal(t, erSeal(`{"question":"their register question"}`), e.protected(t, "clarification_item", "id", otherRegister))
+	assert.Equal(t, erSeal(`{"question":"no author"}`), e.protected(t, "clarification_item", "id", systemRegister), "an item no user created is untouched")
 	assert.True(t, lifecycle.IsTombstone([]byte(erPlain(t, e.protected(t, "two_person_rule_waiver", "id", waiver)))))
 	assert.True(t, lifecycle.IsTombstone([]byte(erPlain(t, e.protected(t, "evidence_entry_text", "entry_id", entry)))))
 	assert.Equal(t, 1, e.count(t, `SELECT count(*) FROM evidence_entry_text WHERE entry_id = $1 AND erased_at IS NOT NULL`, entry), "the erasure time is recorded")

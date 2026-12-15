@@ -512,18 +512,18 @@ func (mr *MockSubjectAccessStoreMockRecorder) CompleteExport(ctx, tenantID, id, 
 }
 
 // EvidenceByActor mocks base method.
-func (m *MockSubjectAccessStore) EvidenceByActor(ctx context.Context, tenantID, actorID uuid.UUID, afterAt time.Time, afterID uuid.UUID, limit int) ([]lifecycle0.EvidenceRef, error) {
+func (m *MockSubjectAccessStore) EvidenceByActor(ctx context.Context, tenantID, actorID uuid.UUID, from, until, afterAt time.Time, afterID uuid.UUID, limit int) ([]lifecycle0.EvidenceRef, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "EvidenceByActor", ctx, tenantID, actorID, afterAt, afterID, limit)
+	ret := m.ctrl.Call(m, "EvidenceByActor", ctx, tenantID, actorID, from, until, afterAt, afterID, limit)
 	ret0, _ := ret[0].([]lifecycle0.EvidenceRef)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // EvidenceByActor indicates an expected call of EvidenceByActor.
-func (mr *MockSubjectAccessStoreMockRecorder) EvidenceByActor(ctx, tenantID, actorID, afterAt, afterID, limit any) *gomock.Call {
+func (mr *MockSubjectAccessStoreMockRecorder) EvidenceByActor(ctx, tenantID, actorID, from, until, afterAt, afterID, limit any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EvidenceByActor", reflect.TypeOf((*MockSubjectAccessStore)(nil).EvidenceByActor), ctx, tenantID, actorID, afterAt, afterID, limit)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EvidenceByActor", reflect.TypeOf((*MockSubjectAccessStore)(nil).EvidenceByActor), ctx, tenantID, actorID, from, until, afterAt, afterID, limit)
 }
 
 // ExpireExport mocks base method.
@@ -539,6 +539,22 @@ func (m *MockSubjectAccessStore) ExpireExport(ctx context.Context, tenantID, id 
 func (mr *MockSubjectAccessStoreMockRecorder) ExpireExport(ctx, tenantID, id any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ExpireExport", reflect.TypeOf((*MockSubjectAccessStore)(nil).ExpireExport), ctx, tenantID, id)
+}
+
+// FirstEvidenceAt mocks base method.
+func (m *MockSubjectAccessStore) FirstEvidenceAt(ctx context.Context, tenantID, actorID uuid.UUID) (time.Time, bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "FirstEvidenceAt", ctx, tenantID, actorID)
+	ret0, _ := ret[0].(time.Time)
+	ret1, _ := ret[1].(bool)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// FirstEvidenceAt indicates an expected call of FirstEvidenceAt.
+func (mr *MockSubjectAccessStoreMockRecorder) FirstEvidenceAt(ctx, tenantID, actorID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "FirstEvidenceAt", reflect.TypeOf((*MockSubjectAccessStore)(nil).FirstEvidenceAt), ctx, tenantID, actorID)
 }
 
 // Preferences mocks base method.

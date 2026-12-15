@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -16,6 +18,7 @@ import (
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
@@ -77,6 +80,12 @@ func TestSubjectAccessJobBuildsServesAndExpiresTheExport(t *testing.T) {
 	_, err = e.db.Exec(ctx, `INSERT INTO post_bid_item (id, tenant_id, tender_id, kind, recorded_by_subject_id, recorded_at, protected) VALUES ($1, $2, $3, 'query', $4, now(), $5)`,
 		secret, e.tenant, restricted, subject, erSeal("my secret question"))
 	require.NoError(t, err)
+	e.insertClarification(t, &subject, `{"question":"my register question"}`)
+	secretRegister := uuid.New()
+	_, err = e.db.Exec(ctx, `INSERT INTO clarification_item (id, tenant_id, tender_id, raised_by_department_id, round, protected, authored_by_subject_id)
+		VALUES ($1, $2, $3, $4, 1, $5, $6)`, secretRegister, e.tenant, restricted, uuid.New(), erSeal(`{"question":"secret register question"}`), subject)
+	require.NoError(t, err)
+	e.insertClarification(t, nil, `{"question":"no author"}`)
 	_, err = e.db.Exec(ctx, `INSERT INTO drafting_preference (id, tenant_id, user_id, capability, automation) VALUES ($1, $2, $3, 'summarise', true)`, uuid.New(), e.tenant, subject)
 	require.NoError(t, err)
 	// An entry the person acted in, so the export lists it by actor.
@@ -87,6 +96,23 @@ func TestSubjectAccessJobBuildsServesAndExpiresTheExport(t *testing.T) {
 	filed, _, err := prv.svc.RequestSubjectAccess(prv.ctx, prv.id, prv.key(), lifecycle.SubjectAccessInput{UserID: subject, Reference: "SAR-9"})
 	require.NoError(t, err)
 
+	// Entries the person acted in, in the partition of the database's current month and in the next one. The export clock is
+	// set from the database's own time, so the walk covers both months.
+	var dbMonth, dbNowT time.Time
+	require.NoError(t, e.db.QueryRow(ctx, `SELECT date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC', now()`).Scan(&dbMonth, &dbNowT))
+	dbMonth = dbMonth.UTC()
+	early, late := dbMonth.AddDate(0, 0, 1), dbMonth.AddDate(0, 1, 1)
+	for _, at := range []time.Time{late, early} {
+		require.NoError(t, postgres.NewTransactor(tenantPool(t, postgres.RoleApp)).RunInTx(asTenant(e.tenant), func(ctx context.Context) error {
+			_, err := pgevidence.NewLog().Append(ctx, evidence.Draft{
+				ID: uuid.Must(uuid.NewV7()), TenantID: e.tenant, ChainKey: e.tenant, OccurredAt: at, EntryType: "GapMoved",
+				Actor:   evidence.Actor{Kind: evidence.ActorPerson, SubjectID: subject},
+				Payload: map[string]any{"gap_id": uuid.New(), "from_state": "open", "to_state": "answered", "actor_id": subject},
+			})
+			return err
+		}))
+	}
+
 	objects := &memObjects{objects: map[string][]byte{}, uploads: map[string]map[int32][]byte{}}
 	removal := &purgeObjects{}
 	pool := tenantPool(t, postgres.RoleLoop)
@@ -94,6 +120,7 @@ func TestSubjectAccessJobBuildsServesAndExpiresTheExport(t *testing.T) {
 	job := svclc.NewSubjectAccess(svclc.SubjectAccessDeps{
 		Tx: tx, Store: store, Grants: saGrants{allowed: map[uuid.UUID]bool{}}, Crypto: crypto, Keys: saKeys{}, Objects: objects, Removal: removal,
 		Evidence: pgevidence.NewLog(), Log: nopLog{}, Requests: 10, Days: 30,
+		Now: func() time.Time { return dbNowT.AddDate(0, 2, 0) },
 	})
 
 	_, err = job.RunOnce(ctx)
@@ -117,7 +144,8 @@ func TestSubjectAccessJobBuildsServesAndExpiresTheExport(t *testing.T) {
 	var doc struct {
 		SubjectID uuid.UUID `json:"subject_id"`
 		Entries   []struct {
-			EntryType string `json:"entry_type"`
+			EntryType  string `json:"entry_type"`
+			OccurredAt string `json:"occurred_at"`
 		} `json:"evidence_entries"`
 		Texts []struct {
 			Kind string          `json:"kind"`
@@ -135,15 +163,32 @@ func TestSubjectAccessJobBuildsServesAndExpiresTheExport(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(body, &doc))
 	assert.Equal(t, subject, doc.SubjectID)
-	require.Len(t, doc.Texts, 1, "the text of the restricted Tender is withheld from a requester without a grant")
-	assert.JSONEq(t, `"my open question"`, string(doc.Texts[0].Text))
-	require.Len(t, doc.Withheld, 1)
-	assert.Equal(t, restricted, doc.Withheld[0].TenderID)
-	assert.Equal(t, 1, doc.Withheld[0].Count)
-	assert.True(t, doc.Withheld[0].Withheld)
+	texts := map[string]string{}
+	for _, x := range doc.Texts {
+		texts[x.Kind] = string(x.Text)
+	}
+	require.Len(t, doc.Texts, 2, "the texts of the restricted Tender are withheld from a requester without a grant")
+	assert.JSONEq(t, `"my open question"`, texts["post_bid_item"])
+	assert.JSONEq(t, `{"question":"my register question"}`, texts["clarification_item"], "the Register item the person created is listed")
+	require.Len(t, doc.Withheld, 2)
+	for _, w := range doc.Withheld {
+		assert.Equal(t, restricted, w.TenderID)
+		assert.Equal(t, 1, w.Count)
+		assert.True(t, w.Withheld)
+	}
+	assert.Equal(t, "clarification_item", doc.Withheld[0].Kind)
+	assert.Equal(t, "post_bid_item", doc.Withheld[1].Kind)
 	require.Len(t, doc.Preferences, 1)
-	require.Len(t, doc.Entries, 1, "the entry the person acted in")
-	assert.Equal(t, "SubjectAccessRequested", doc.Entries[0].EntryType)
+	require.Len(t, doc.Entries, 3, "the entry the person acted in and one in each of two partitions")
+	var times []time.Time
+	for _, x := range doc.Entries {
+		at, err := time.Parse(evidence.OccurredAtLayout, x.OccurredAt)
+		require.NoError(t, err)
+		times = append(times, at)
+	}
+	assert.True(t, slices.IsSortedFunc(times, func(a, b time.Time) int { return a.Compare(b) }), "partition ranges are read oldest first")
+	assert.True(t, times[0].Equal(early) || times[1].Equal(early), "the entry of the database's month is in the export")
+	assert.True(t, times[2].Equal(late), "the entry of the next month comes last")
 
 	// The expiry sweep removes the object and marks the request expired.
 	_, err = e.db.Exec(ctx, `UPDATE privacy_request SET export_expires_at = completed_at WHERE id = $1`, filed.ID)

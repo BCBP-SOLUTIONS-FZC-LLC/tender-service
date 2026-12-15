@@ -68,6 +68,12 @@ SELECT id, protected FROM two_person_rule_waiver
 WHERE tenant_id = sqlc.arg(tenant_id) AND switched_off_by = sqlc.arg(subject_id) AND id > sqlc.arg(after_id)
 ORDER BY id LIMIT sqlc.arg(page_limit);
 
+-- name: ListAuthoredClarifications :many
+-- The creator of a Register item wrote its question (LLD section 19.4 step 3). An item no user created has no author to erase.
+SELECT id, tender_id, protected FROM clarification_item
+WHERE tenant_id = sqlc.arg(tenant_id) AND authored_by_subject_id = sqlc.arg(subject_id) AND id > sqlc.arg(after_id)
+ORDER BY id LIMIT sqlc.arg(page_limit);
+
 -- name: ListAuthoredEntryTexts :many
 -- A text an erasure replaced is not listed again. The chain names the Tender when the entry is in a Tender's chain.
 SELECT x.entry_id AS id, t.id AS tender_id, x.protected FROM evidence_entry_text x
@@ -100,6 +106,9 @@ UPDATE post_bid_item SET protected = sqlc.arg(next) WHERE tenant_id = sqlc.arg(t
 -- name: ReplaceWaiverProtected :execrows
 UPDATE two_person_rule_waiver SET protected = sqlc.arg(next) WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND protected = sqlc.arg(prev);
 
+-- name: ReplaceClarificationProtected :execrows
+UPDATE clarification_item SET protected = sqlc.arg(next) WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND protected = sqlc.arg(prev);
+
 -- name: ReplaceEntryTextProtected :execrows
 UPDATE evidence_entry_text SET protected = sqlc.arg(next), erased_at = now()
 WHERE tenant_id = sqlc.arg(tenant_id) AND entry_id = sqlc.arg(id) AND protected = sqlc.arg(prev) AND erased_at IS NULL;
@@ -126,9 +135,17 @@ DELETE FROM section_draft WHERE section_id IN (
   SELECT d.section_id FROM section_draft d WHERE d.tenant_id = sqlc.arg(tenant_id) AND d.saved_by_subject_id = sqlc.arg(user_id)
   ORDER BY d.section_id LIMIT sqlc.arg(page_limit));
 
+-- name: FirstEvidenceAt :many
+-- The oldest entry of the actor, through index evidence_log_actor_idx; no row when the actor has none.
+SELECT occurred_at FROM evidence_log
+WHERE tenant_id = sqlc.arg(tenant_id) AND actor_subject_id = sqlc.arg(actor_id)
+ORDER BY occurred_at LIMIT 1;
+
 -- name: ListEvidenceByActor :many
+-- One partition range of the log: the bounds on occurred_at let the planner prune the other partitions (LLD section 19.5 step 3).
 SELECT id, occurred_at, chain_key, seq, entry_type, payload FROM evidence_log
 WHERE tenant_id = sqlc.arg(tenant_id) AND actor_subject_id = sqlc.arg(actor_id)
+  AND occurred_at >= sqlc.arg(range_from)::timestamptz AND occurred_at < sqlc.arg(range_until)::timestamptz
   AND (occurred_at, id) > (sqlc.arg(after_at)::timestamptz, sqlc.arg(after_id)::uuid)
 ORDER BY occurred_at, id LIMIT sqlc.arg(page_limit);
 
