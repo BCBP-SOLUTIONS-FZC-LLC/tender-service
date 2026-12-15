@@ -474,6 +474,19 @@ func TestErasureOfADocumentVersion(t *testing.T) {
 	}
 }
 
+func TestErasureCompletesAVersionRequestWhoseVersionTheRetentionPurgeRemoved(t *testing.T) {
+	req := lifecycle.PrivacyRequest{ID: uuid.New(), TenantID: uuid.New(), Kind: lifecycle.PrivacyKindErasure, State: lifecycle.PrivacyPending,
+		SubjectKind: lifecycle.SubjectDocumentVersion}
+	r := newErsRig(t, req)
+	r.versionErr = errors.New("the Documents module is not called for a version that is gone")
+
+	done, err := r.job.RunOnce(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, done)
+	assert.Equal(t, map[string]int64{}, r.completed[0])
+}
+
 func TestErasureRefusesAnUnknownSubjectKind(t *testing.T) {
 	req := ersUserRequest()
 	req.SubjectKind = "robot"

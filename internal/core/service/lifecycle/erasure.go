@@ -301,6 +301,10 @@ func (e *Erasure) eraseContact(ctx context.Context, req lifecycle.PrivacyRequest
 
 // eraseVersion purges the version through the Documents module's version purge with the deleted reason erasure (§19.4 step 6).
 func (e *Erasure) eraseVersion(ctx context.Context, req lifecycle.PrivacyRequest, counts map[string]int64) error {
+	// The retention purge deleted the version and its foreign key cleared the request's reference: nothing is left to erase.
+	if req.DocumentVersionID == nil {
+		return nil
+	}
 	purged, err := e.d.Versions.EraseVersion(ctx, req.TenantID, *req.DocumentVersionID)
 	if err != nil {
 		return err

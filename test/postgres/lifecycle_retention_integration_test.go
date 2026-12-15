@@ -124,6 +124,7 @@ func TestRetentionPurgeJob(t *testing.T) {
 		basis, reference, requested_by_subject_id) VALUES ($1, $2, 'erasure', 'document_version', $3, $4, 'ref', 'legal_instruction', 'r', $5)`,
 		request, tenant, old, docA, uuid.New())
 	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = admin(t).Exec(context.Background(), `DELETE FROM privacy_request WHERE id = $1`, request) })
 	insertRiskProfile(t, tenant, old, "1")
 	_, err = db.Exec(ctx, `INSERT INTO integrity_check (id, tenant_id, kind, chain_key, started_at, finished_at, result, first_bad_seq)
 		VALUES ($1, $2, 'chain_verification', $3, now(), now(), 'broken', 2)`, uuid.New(), tenant, old)
