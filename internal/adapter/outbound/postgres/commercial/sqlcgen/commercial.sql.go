@@ -2099,11 +2099,11 @@ func (q *Queries) ListSelectedVendorPrices(ctx context.Context, arg ListSelected
 }
 
 const listSubmissionPackages = `-- name: ListSubmissionPackages :many
-SELECT id, kind, envelope, state, failed_check_count, package_hash, size_bytes, assembled_at, failure_reason,
-       created_at, record_version
+SELECT id, tender_id, kind, envelope, state, rules_source, rules_hash, artifact_ids, native_file_version_ids, failed_check_count,
+       package_hash, size_bytes, assembled_at, failure_reason, created_at, record_version
 FROM submission_package
 WHERE tenant_id = $1 AND tender_id = $2
-  AND (created_at, id) < ($3, $4)
+  AND (created_at, id) < ($3::timestamptz, $4::uuid)
 ORDER BY created_at DESC, id DESC
 LIMIT $5
 `
@@ -2112,22 +2112,27 @@ type ListSubmissionPackagesParams struct {
 	TenantID        uuid.UUID `db:"tenant_id"`
 	TenderID        uuid.UUID `db:"tender_id"`
 	BeforeCreatedAt time.Time `db:"before_created_at"`
-	BeforeID        time.Time `db:"before_id"`
+	BeforeID        uuid.UUID `db:"before_id"`
 	PageSize        int32     `db:"page_size"`
 }
 
 type ListSubmissionPackagesRow struct {
-	ID               uuid.UUID              `db:"id"`
-	Kind             SubmissionKind         `db:"kind"`
-	Envelope         pgtype.Text            `db:"envelope"`
-	State            SubmissionPackageState `db:"state"`
-	FailedCheckCount pgtype.Int4            `db:"failed_check_count"`
-	PackageHash      pgtype.Text            `db:"package_hash"`
-	SizeBytes        pgtype.Int8            `db:"size_bytes"`
-	AssembledAt      pgtype.Timestamptz     `db:"assembled_at"`
-	FailureReason    pgtype.Text            `db:"failure_reason"`
-	CreatedAt        time.Time              `db:"created_at"`
-	RecordVersion    int64                  `db:"record_version"`
+	ID                   uuid.UUID              `db:"id"`
+	TenderID             uuid.UUID              `db:"tender_id"`
+	Kind                 SubmissionKind         `db:"kind"`
+	Envelope             pgtype.Text            `db:"envelope"`
+	State                SubmissionPackageState `db:"state"`
+	RulesSource          string                 `db:"rules_source"`
+	RulesHash            string                 `db:"rules_hash"`
+	ArtifactIds          []uuid.UUID            `db:"artifact_ids"`
+	NativeFileVersionIds []uuid.UUID            `db:"native_file_version_ids"`
+	FailedCheckCount     pgtype.Int4            `db:"failed_check_count"`
+	PackageHash          pgtype.Text            `db:"package_hash"`
+	SizeBytes            pgtype.Int8            `db:"size_bytes"`
+	AssembledAt          pgtype.Timestamptz     `db:"assembled_at"`
+	FailureReason        pgtype.Text            `db:"failure_reason"`
+	CreatedAt            time.Time              `db:"created_at"`
+	RecordVersion        int64                  `db:"record_version"`
 }
 
 func (q *Queries) ListSubmissionPackages(ctx context.Context, arg ListSubmissionPackagesParams) ([]ListSubmissionPackagesRow, error) {
@@ -2147,9 +2152,14 @@ func (q *Queries) ListSubmissionPackages(ctx context.Context, arg ListSubmission
 		var i ListSubmissionPackagesRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.TenderID,
 			&i.Kind,
 			&i.Envelope,
 			&i.State,
+			&i.RulesSource,
+			&i.RulesHash,
+			&i.ArtifactIds,
+			&i.NativeFileVersionIds,
 			&i.FailedCheckCount,
 			&i.PackageHash,
 			&i.SizeBytes,

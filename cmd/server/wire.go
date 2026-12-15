@@ -258,14 +258,30 @@ func routes(ctx context.Context, cfg *config.Config, pool *pgcommon.Pool, cache 
 		Outbox: postgres.NewOutbox(), Writes: writes, LockYears: int(cfg.Rules.ArtifactLockYears), Lease: cfg.Process.SealingRequestDeadline,
 		Metrics: m, Log: logger,
 	}
+	var packagingSvc *svccomm.Packaging
+	var packageDeps *svccomm.PackagingDeps
 	if config.DeployedPhase >= 2 {
 		submissionDeps.Partners = partners
+		packageStore := pgcomm.NewPackageStore(pgcomm.NewStore(pool))
+		packageObjects, err := storage.Packages(ctx, cfg)
+		if err != nil {
+			return httpadapter.Routes{}, err
+		}
+		submissionDeps.PackageReader, submissionDeps.PackageObjects = packageStore, packageObjects
+		packageDeps = &svccomm.PackagingDeps{
+			Tx: tx, Store: packageStore, Tenders: svclc.NewGate(tenders), Keys: docs.Keys, Profiles: profiles, Objects: packageObjects,
+			Crypto: crypto, Evidence: log, Writes: writes, Log: logger, MaxFiles: int(cfg.Rules.PackageMaxFiles), MaxBytes: cfg.Rules.PackageMaxBytes,
+		}
 	}
 	submissions := svcseal.NewSubmissions(submissionDeps)
+	if packageDeps != nil {
+		packageDeps.Checks = submissions
+		packagingSvc = svccomm.NewPackaging(*packageDeps)
+	}
 	return httpadapter.Join(lifecyclehttp.Routes(lifecycle), documentshttp.Routes(docs), authoringhttp.Routes(authoring),
 		sealinghttp.Routes(sealinghttp.Services{Decisions: decisions, Artifacts: artifactSvc, Responses: responses, Risk: risk,
 			Submissions: submissions, Packages: procurementhttp.IssuedPackage(packages)}),
 		commercialhttp.Routes(commercialhttp.Services{Compliance: compliance, Settings: settings, Invitations: invitations,
-			Securities: securities, Pricing: pricing, Outcomes: outcomes, Partners: partners}),
+			Securities: securities, Pricing: pricing, Outcomes: outcomes, Partners: partners, Packaging: packagingSvc}),
 		procurementhttp.Routes(procurementhttp.Services{Packages: packages, WorkLists: workLists, PostBids: postBids})), nil
 }

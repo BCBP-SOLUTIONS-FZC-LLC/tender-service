@@ -693,11 +693,11 @@ VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.arg(kind), 
 RETURNING *;
 
 -- name: ListSubmissionPackages :many
-SELECT id, kind, envelope, state, failed_check_count, package_hash, size_bytes, assembled_at, failure_reason,
-       created_at, record_version
+SELECT id, tender_id, kind, envelope, state, rules_source, rules_hash, artifact_ids, native_file_version_ids, failed_check_count,
+       package_hash, size_bytes, assembled_at, failure_reason, created_at, record_version
 FROM submission_package
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
-  AND (created_at, id) < (sqlc.arg(before_created_at), sqlc.arg(before_id))
+  AND (created_at, id) < (sqlc.arg(before_created_at)::timestamptz, sqlc.arg(before_id)::uuid)
 ORDER BY created_at DESC, id DESC
 LIMIT sqlc.arg(page_size);
 

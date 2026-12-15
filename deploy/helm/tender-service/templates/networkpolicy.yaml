@@ -191,6 +191,14 @@ spec:
         {{- include "tender.np.peer" $.Values.network.pushgateway | nindent 8 }}
       ports:
         - { port: {{ $.Values.network.pushgateway.port }}, protocol: TCP }
+    {{- if eq $name "packaging" }}
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: tender-converter
+      ports:
+        - { port: {{ $.Values.converter.port }}, protocol: TCP }
+    {{- end }}
 {{- end }}
 {{- end }}
 ---

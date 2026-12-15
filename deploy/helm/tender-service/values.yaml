@@ -286,6 +286,21 @@ cronjobs:
     intervalSeconds: 60
     batchLimit: 1
 
+# Converter pod of Client Packaging (§7.4.26 step 4): Gotenberg, which converts a file to PDF or PDF/A for the packaging
+# CronJob. Rendered when cronjobs.packaging.enabled is true. It is isolated: only the packaging job's pods reach it, and
+# it reaches nothing. apiTimeout stays above env.PACKAGE_CONVERSION_TIMEOUT so the caller's time limit ends a file first.
+converter:
+  image:
+    repository: gotenberg/gotenberg
+    tag: 8.40.0
+    digest: sha256:53073e798c8ef39ea2187e44cb67bab77894ea2509100b94c4fe3b461f7b2996
+  replicas: 1
+  port: 3000
+  apiTimeout: 150s
+  resources:
+    requests: { cpu: 500m, memory: 1Gi }
+    limits: { cpu: "2", memory: 2Gi }
+
 # Variables of §17.7. An empty value is not rendered, so the binary's default
 # applies, or its required-variable check stops it naming the variable.
 # The *_FILE variables come from secrets.* and the CALLER_* variables from
@@ -431,6 +446,7 @@ env:
   PACKAGE_MAX_BYTES: "4294967296"
   PACKAGE_CONVERSION_MAX_BYTES: "524288000"
   PACKAGE_CONVERSION_TIMEOUT: 120s
+  CONVERTER_BASE_URL: http://tender-converter:3000   # phase 2, the converter Service
   # Rate limits (§14.5)
   RATE_LIMIT_GENERATION_PER_USER: "10"
   RATE_LIMIT_GENERATION_PER_TENANT: "120"

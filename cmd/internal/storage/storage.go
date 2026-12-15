@@ -44,6 +44,17 @@ func Sealed(ctx context.Context, cfg *config.Config) (*objectstore.Sealed, error
 	return objectstore.NewSealed(client, cfg.Storage.ArtifactBucket, sealedPutTimeout), nil
 }
 
+// Packages reaches the artifact bucket as Client Packaging writes archives and converted copies (§7.4.26); each call and
+// each part of an upload runs under the part timeout.
+func Packages(ctx context.Context, cfg *config.Config) (*objectstore.Packages, error) {
+	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(cfg.Storage.AWSRegion))
+	if err != nil {
+		return nil, fmt.Errorf("aws config: %w", err)
+	}
+	client := s3.NewFromConfig(awsCfg, func(o *s3.Options) { o.UsePathStyle = cfg.Process.AppEnv == config.EnvDev })
+	return objectstore.NewPackages(client, cfg.Storage.ArtifactBucket, cfg.Rules.ObjectPartTimeout), nil
+}
+
 // sealedPutTimeout is the sealed object put ceiling of the approval's time budget (§7.4.13).
 const sealedPutTimeout = 1200 * time.Millisecond
 

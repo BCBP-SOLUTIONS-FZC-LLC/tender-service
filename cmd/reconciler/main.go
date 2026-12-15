@@ -55,7 +55,7 @@ var jobs = map[string]Job{
 	"subject_access":            {Phase: 2, Run: subjectAccess},
 	"departure":                 {Phase: 2},
 	"destruction_reconciler":    {Phase: 2},
-	"packaging":                 {Phase: 2},
+	"packaging":                 {Phase: 2, Run: packaging},
 }
 
 // restoreJob is the one job that runs while RESTORE_HOLD is set (§15.1 rule 10).

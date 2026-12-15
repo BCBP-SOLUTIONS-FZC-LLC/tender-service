@@ -172,6 +172,8 @@ type Rules struct {
 	PackageMaxBytes           int64
 	PackageConversionMaxBytes int64
 	PackageConversionTimeout  time.Duration
+	// ConverterBaseURL is the converter pod of Client Packaging (phase 2); only the packaging job reads it.
+	ConverterBaseURL string
 }
 
 type Limit struct {
@@ -459,6 +461,7 @@ func loadRules(r *reader) Rules {
 		PackageMaxBytes:           r.integer("PACKAGE_MAX_BYTES", 4294967296),
 		PackageConversionMaxBytes: r.integer("PACKAGE_CONVERSION_MAX_BYTES", 524288000),
 		PackageConversionTimeout:  r.duration("PACKAGE_CONVERSION_TIMEOUT", 120*time.Second),
+		ConverterBaseURL:          r.str("CONVERTER_BASE_URL", ""),
 	}
 }
 
