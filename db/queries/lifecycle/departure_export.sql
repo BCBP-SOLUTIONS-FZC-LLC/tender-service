@@ -15,7 +15,7 @@ ORDER BY e.seq
 LIMIT sqlc.arg(batch)::int;
 
 -- name: ExportIntegrityChecks :many
-SELECT id, kind::text AS kind, chain_key, started_at, finished_at, result::text AS result, first_bad_seq, heads_hash, chain_count, anchor_ref, anchor_token
+SELECT id, kind::text AS kind, chain_key, started_at, finished_at, result, first_bad_seq, heads_hash, chain_count, anchor_ref, anchor_token
 FROM integrity_check
 WHERE tenant_id = sqlc.arg(tenant_id) AND id > sqlc.arg(after_id)
 ORDER BY id

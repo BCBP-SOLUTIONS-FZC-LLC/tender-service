@@ -58,8 +58,12 @@ func (s *Store) ChecksPage(ctx context.Context, tenantID, after uuid.UUID, limit
 	out := make([]portlc.ExportCheck, len(rows))
 	for i, r := range rows {
 		c := portlc.ExportCheck{
-			ID: r.ID, Kind: r.Kind, ChainKey: pg.FromUUID(r.ChainKey), StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, Result: &r.Result,
+			ID: r.ID, Kind: r.Kind, ChainKey: pg.FromUUID(r.ChainKey), StartedAt: r.StartedAt, FinishedAt: r.FinishedAt,
 			HeadsHash: pg.FromText(r.HeadsHash), AnchorRef: pg.FromText(r.AnchorRef), AnchorToken: r.AnchorToken,
+		}
+		if r.Result.Valid {
+			result := string(r.Result.VerificationResult)
+			c.Result = &result
 		}
 		if r.FirstBadSeq.Valid {
 			c.FirstBadSeq = &r.FirstBadSeq.Int64

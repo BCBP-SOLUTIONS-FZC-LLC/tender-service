@@ -361,7 +361,7 @@ func (q *Queries) ExportEvidencePage(ctx context.Context, arg ExportEvidencePage
 }
 
 const exportIntegrityChecks = `-- name: ExportIntegrityChecks :many
-SELECT id, kind::text AS kind, chain_key, started_at, finished_at, result::text AS result, first_bad_seq, heads_hash, chain_count, anchor_ref, anchor_token
+SELECT id, kind::text AS kind, chain_key, started_at, finished_at, result, first_bad_seq, heads_hash, chain_count, anchor_ref, anchor_token
 FROM integrity_check
 WHERE tenant_id = $1 AND id > $2
 ORDER BY id
@@ -375,17 +375,17 @@ type ExportIntegrityChecksParams struct {
 }
 
 type ExportIntegrityChecksRow struct {
-	ID          uuid.UUID   `db:"id"`
-	Kind        string      `db:"kind"`
-	ChainKey    pgtype.UUID `db:"chain_key"`
-	StartedAt   time.Time   `db:"started_at"`
-	FinishedAt  time.Time   `db:"finished_at"`
-	Result      string      `db:"result"`
-	FirstBadSeq pgtype.Int8 `db:"first_bad_seq"`
-	HeadsHash   pgtype.Text `db:"heads_hash"`
-	ChainCount  pgtype.Int4 `db:"chain_count"`
-	AnchorRef   pgtype.Text `db:"anchor_ref"`
-	AnchorToken []byte      `db:"anchor_token"`
+	ID          uuid.UUID              `db:"id"`
+	Kind        string                 `db:"kind"`
+	ChainKey    pgtype.UUID            `db:"chain_key"`
+	StartedAt   time.Time              `db:"started_at"`
+	FinishedAt  time.Time              `db:"finished_at"`
+	Result      NullVerificationResult `db:"result"`
+	FirstBadSeq pgtype.Int8            `db:"first_bad_seq"`
+	HeadsHash   pgtype.Text            `db:"heads_hash"`
+	ChainCount  pgtype.Int4            `db:"chain_count"`
+	AnchorRef   pgtype.Text            `db:"anchor_ref"`
+	AnchorToken []byte                 `db:"anchor_token"`
 }
 
 func (q *Queries) ExportIntegrityChecks(ctx context.Context, arg ExportIntegrityChecksParams) ([]ExportIntegrityChecksRow, error) {
