@@ -424,3 +424,60 @@ tests:
       exp_annotations:
         summary: The CronJob or loop stage_retry has not succeeded within its interval
         runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#job-stale
+- interval: 1m
+  input_series:
+  - series: platform_sealing_operations_total{domain="tender_management", service="tender-service", environment="prod", operation="pdf", outcome="error", reason="augmenter_unavailable"}
+    values: 0+10x30
+  - series: platform_sealing_operations_total{domain="tender_management", service="tender-service", environment="prod", operation="pdf", outcome="success", reason=""}
+    values: 0+1x30
+  alert_rule_test:
+  - eval_time: 25m
+    alertname: TenderSealingUnavailable
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        severity: page
+      exp_annotations:
+        summary: More than half of the sealing calls (keys, timestamps, augmenter) fail with an outage reason
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#signing-failure
+- interval: 1m
+  input_series:
+  - series: platform_sealing_operations_total{domain="tender_management", service="tender-service", environment="prod", operation="pdf", outcome="error", reason="augmenter_unavailable"}
+    values: 0+1x30
+  - series: platform_sealing_operations_total{domain="tender_management", service="tender-service", environment="prod", operation="pdf", outcome="error", reason="cert_revoked"}
+    values: 0+10x30
+  - series: platform_sealing_operations_total{domain="tender_management", service="tender-service", environment="prod", operation="pdf", outcome="success", reason=""}
+    values: 0+10x30
+  alert_rule_test:
+  - eval_time: 25m
+    alertname: TenderSealingUnavailable
+    exp_alerts: []
+- interval: 1m
+  input_series:
+  - series: platform_sealing_operations_total{domain="tender_management", service="tender-service", environment="prod", operation="pdf", outcome="error", reason="cert_untrusted"}
+    values: 0 0 1 1
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: TenderSealingRefused
+    exp_alerts:
+    - exp_labels:
+        domain: tender_management
+        service: tender-service
+        environment: prod
+        reason: cert_untrusted
+        severity: ticket
+      exp_annotations:
+        summary: The sealing library refused a call with cert_untrusted; a defect or a trust problem, not an outage
+        runbook_url: https://github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/blob/main/docs/runbooks.md#signing-failure
+- interval: 1m
+  input_series:
+  - series: platform_sealing_operations_total{domain="tender_management", service="tender-service", environment="prod", operation="pdf", outcome="error", reason="key_service"}
+    values: 0 1 2 3
+  - series: platform_sealing_operations_total{domain="tender_management", service="tender-service", environment="prod", operation="pdf", outcome="success", reason=""}
+    values: 0 1 2 3
+  alert_rule_test:
+  - eval_time: 3m
+    alertname: TenderSealingRefused
+    exp_alerts: []

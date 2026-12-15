@@ -17,7 +17,7 @@ Each section below names what its procedure covers.
 | [`artifact-durability`](#artifact-durability) | `TenderArtifactDurabilityMismatch`, `TenderEvidenceIntegrityFailed` |
 | [`cross-tenant-violation`](#cross-tenant-violation) | `TenderCrossTenantViolation` |
 | [`key-store-restore-and-custody`](#key-store-restore-and-custody) | `TenderKeyStoreUnavailable`, `TenderErasureKeyMissing`, `TenderErasureKeyFoundAfterDestruction` |
-| [`signing-failure`](#signing-failure) | `TenderApprovalOrphanSealedObjects` |
+| [`signing-failure`](#signing-failure) | `TenderSealingUnavailable`, `TenderSealingRefused`, `TenderApprovalOrphanSealedObjects` |
 | [`pod-restarting`](#pod-restarting) | `TenderPodRestarting` |
 | [`job-stale`](#job-stale) | `TenderJobStale`, `TenderCronJobRunFailed`, `TenderLoopStalled`, `TenderJobNeverSucceeded`, `TenderShardStale` |
 | [`loop-lagging`](#loop-lagging) | `TenderLoopLagging` |
@@ -172,9 +172,11 @@ Anchor `signing-failure`.
 
 | Alert | Severity |
 | :--- | :--- |
+| `TenderSealingUnavailable` | page |
+| `TenderSealingRefused` | ticket |
 | `TenderApprovalOrphanSealedObjects` | ticket |
 
-Procedure covers: Sealing key, certificate and timestamp failures; orphan sealed objects.
+Procedure covers: Sealing key, certificate and timestamp failures; orphan sealed objects. `TenderSealingUnavailable` fires when more than half of the platform-sealing calls fail with an outage reason (key service, missing chain, augmenter, revocation evidence, timestamp, timeout): check OpenBao, the timestamp authority and the augmenter. `TenderSealingRefused` fires on a refusal that is a defect or a trust problem (invalid input, expired, untrusted or revoked certificate, untrusted timestamp or token, bad signature); its `reason` label names the case, and the trust bundles and the tenant's sealing certificate chain are the first things to check.
 
 ## Pod restarts
 
