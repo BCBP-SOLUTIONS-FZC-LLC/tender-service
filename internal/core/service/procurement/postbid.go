@@ -324,6 +324,11 @@ func (s *PostBids) open(ctx context.Context, tenantID uuid.UUID, items []procure
 		return fmt.Errorf("post-bid register: %d texts decrypted for %d items", len(plain), len(items))
 	}
 	for i := range items {
+		// A text an erasure replaced reads as empty (§3.10).
+		if lifecycle.IsTombstone(plain[i]) {
+			items[i].Text = ""
+			continue
+		}
 		items[i].Text = string(plain[i])
 	}
 	return nil

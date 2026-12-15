@@ -180,6 +180,18 @@ func TestPostBidList(t *testing.T) {
 		assert.Equal(t, "t1", items[0].Text)
 		assert.Equal(t, "t2", items[1].Text)
 	})
+	t.Run("a text an erasure replaced reads as empty", func(t *testing.T) {
+		r := newPbRig(t)
+		r.loads(lifecycle.StateActive)
+		r.store.EXPECT().List(gomock.Any(), r.id.TenantID, r.tender, gomock.Any()).Return(two[:2], nil)
+		erased := lifecycle.Tombstone(time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC), uuid.New())
+		r.crypto.EXPECT().Decrypt(gomock.Any(), r.id.TenantID, gomock.Len(2)).Return([][]byte{erased, []byte("t2")}, nil)
+		items, _, err := r.svc.List(context.Background(), r.id, r.tender, portproc.PostBidFilter{Limit: 2})
+		require.NoError(t, err)
+		require.Len(t, items, 2)
+		assert.Empty(t, items[0].Text)
+		assert.Equal(t, "t2", items[1].Text)
+	})
 	t.Run("an empty page decrypts nothing", func(t *testing.T) {
 		r := newPbRig(t)
 		r.loads(lifecycle.StateActive)
