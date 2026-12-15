@@ -8,7 +8,7 @@ ServiceAccount, and no listener. Takes (dict "root" $ "name" <job> "cj" <values>
 {{- $name := .name -}}
 {{- $cj := .cj -}}
 {{- $facts := include "tender.jobFacts" $name | fromYaml -}}
-{{- $credentials := concat $facts.credentials (list "valkeyPassword" "tsaTrustBundle" "sealingTrustBundle") -}}
+{{- $credentials := concat $facts.credentials (list "valkeyPassword" "tsaTrustBundle" "sealingTrustBundle" "openbaoCa") -}}
 {{- $sa := index $root.Values.serviceAccounts $facts.serviceAccount -}}
 metadata:
   labels:

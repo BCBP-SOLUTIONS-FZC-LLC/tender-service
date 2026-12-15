@@ -488,6 +488,31 @@ func TestHelmAugmenterAddressIsTheExtendRoute(t *testing.T) {
 	}
 }
 
+// The sealing library refuses a plain-http OPENBAO_ADDR outside loopback and then needs OPENBAO_CA_FILE (LLD §16.16).
+func TestHelmOpenBaoIsHttpsWithItsCA(t *testing.T) {
+	chart := filepath.Join("..", "..", "deploy", "helm", "tender-service")
+	for _, overlay := range []string{"values-dev.yaml", "values-staging.yaml", "values-prod.yaml"} {
+		raw, err := os.ReadFile(filepath.Join(chart, overlay))
+		require.NoError(t, err)
+		var values struct {
+			Env     map[string]string         `yaml:"env"`
+			Secrets map[string]any `yaml:"secrets"`
+		}
+		require.NoError(t, yaml.Unmarshal(raw, &values))
+		ca, _ := values.Secrets["openbaoCa"].(map[string]any)
+		assert.True(t, strings.HasPrefix(values.Env["OPENBAO_ADDR"], "https://"), "%s: OPENBAO_ADDR %q", overlay, values.Env["OPENBAO_ADDR"])
+		assert.NotEmpty(t, ca["storePath"], "%s: secrets.openbaoCa.storePath", overlay)
+	}
+	raw, err := os.ReadFile(filepath.Join(chart, "values.yaml"))
+	require.NoError(t, err)
+	var base struct {
+		Secrets map[string]any `yaml:"secrets"`
+	}
+	require.NoError(t, yaml.Unmarshal(raw, &base))
+	baseCA, _ := base.Secrets["openbaoCa"].(map[string]any)
+	assert.Equal(t, "OPENBAO_CA_FILE", baseCA["envVar"])
+}
+
 func TestJobRunStartsARootSpanWithARunId(t *testing.T) {
 	orig := jobs["deadline"]
 	t.Cleanup(func() { jobs["deadline"] = orig })

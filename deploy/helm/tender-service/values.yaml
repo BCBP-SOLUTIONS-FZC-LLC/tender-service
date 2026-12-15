@@ -470,7 +470,7 @@ env:
 # mountPath/<credential>/<key>; envVar names that path. Each workload mounts
 # only its own: API database; worker loopDatabase, systemDatabase,
 # relayDatabase; each CronJob its item role's credential; the migration Job
-# migrationDatabase. valkeyPassword goes to API, worker and jobs; tsaTrustBundle and sealingTrustBundle go to API and jobs.
+# migrationDatabase. valkeyPassword and openbaoCa go to API, worker and jobs; tsaTrustBundle and sealingTrustBundle go to API and jobs.
 secrets:
   mountPath: /var/run/secrets/tender
   database:
@@ -518,6 +518,12 @@ secrets:
     envVar: SEALING_TRUST_BUNDLE_ROOTS_FILE
     secretName: tender-sealing-trust-bundle
     key: bundle.pem
+    storePath: ""
+  # The root OpenBao's https certificate chains to (OPENBAO_CA_FILE, read by platform-sealing and the erasure key client)
+  openbaoCa:
+    envVar: OPENBAO_CA_FILE
+    secretName: tender-openbao-ca
+    key: ca.pem
     storePath: ""
 
 # ServiceAccounts and their AWS role ARNs (§17.8 rule 3). An empty roleArn

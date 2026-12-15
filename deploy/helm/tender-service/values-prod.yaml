@@ -56,7 +56,7 @@ env:
   ARTIFACT_BUCKET: tender-artifacts-prod
   INTAKE_STAGING_BUCKET: tender-intake-staging-prod
   OBJECT_STORE_SIGNATURE_HOST: user-profile-signatures-prod.s3.ap-south-1.amazonaws.com   # confirm
-  OPENBAO_ADDR: http://openbao.openbao.svc.cluster.local:8200
+  OPENBAO_ADDR: https://openbao.openbao.svc.cluster.local:8200   # confirm: Platform
   TRANSIT_MOUNT: transit
   TRANSIT_ERASURE_KEY_TEMPLATE: tender-erasure-{tenant_id}
   TRANSIT_SEALING_KEY_TEMPLATE: tender-sealing-{tenant_id}
@@ -77,6 +77,7 @@ secrets:
   valkeyPassword: { storePath: tender/prod/valkey }
   tsaTrustBundle: { storePath: tender/prod/tsa-trust-bundle }
   sealingTrustBundle: { storePath: tender/prod/sealing-trust-bundle }
+  openbaoCa: { storePath: tender/prod/openbao-ca }   # confirm: Platform
 
 serviceAccounts:
   api: { roleArn: "arn:aws:iam::000000000000:role/tender-service-prod" }        # confirm account

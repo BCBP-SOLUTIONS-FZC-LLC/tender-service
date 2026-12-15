@@ -2,7 +2,7 @@
 API Deployment tender-service (LLD §17.6): user and internal routes on 8080,
 metrics on 9090. Holds the application-role credential only (§12.13 rule 3).
 */ -}}
-{{- $credentials := list "database" "valkeyPassword" "tsaTrustBundle" "sealingTrustBundle" }}
+{{- $credentials := list "database" "valkeyPassword" "tsaTrustBundle" "sealingTrustBundle" "openbaoCa" }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
