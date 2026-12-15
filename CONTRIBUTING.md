@@ -5,7 +5,7 @@
 | Tool | Version | Used by |
 | :--- | :--- | :--- |
 | Go | 1.27.4 (the `go.mod` toolchain) | Every build and test |
-| Docker | Recent, with Compose | `make docker-up`, the database and integration tests |
+| Docker | Recent, with Compose; logged in to `ghcr.io` with a token that has `read:packages` | `make docker-up`, the database, integration and end-to-end tests (the PAdES augmenter image is private, linux/amd64 only and runs emulated on Apple Silicon) |
 | sqlc | 1.31.1 | `make sqlc`, `make sqlc-check` |
 | promtool | Prometheus 3.x | `make alerts-check` |
 | helm, kubeconform | Installed by `make helm-check` when missing | `make helm-check` |
@@ -17,7 +17,7 @@
 
 ```sh
 make setup       # .env from .env-example, and the git hooks
-make docker-up   # local dependencies
+make docker-up   # local dependencies, with the test PKI and the PAdES augmenter
 make dev-secrets # secret files under .secrets/
 make run         # migrate, then start the API
 ```

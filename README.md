@@ -57,7 +57,7 @@ Needs Go 1.27 or later, Docker, and `sqlc` 1.31.1 (the version that generated th
 
 ```sh
 make setup       # copy .env-example to .env and install the git hooks
-make docker-up   # PostgreSQL 19, PgBouncer, Valkey, the AWS emulator, MinIO, OpenBao, the timestamp server, the Pushgateway
+make docker-up   # PostgreSQL 19, PgBouncer, Valkey, the AWS emulator, MinIO, OpenBao, the test PKI, the timestamp server, the PAdES augmenter, the Pushgateway
 make dev-secrets # write the secret files under .secrets/ that .env points at
 make run         # apply the migrations, then start the API on port 8080
 ```
@@ -200,7 +200,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 
 - [Dockerfile](Dockerfile) builds one image holding `/server`, `/worker`, `/reconciler` and `/migrate`, on a distroless base. Every image the repository runs (the Dockerfile bases, the compose services and the testcontainers images) is pinned by exact tag and digest and listed in `.docker-digests`; `check-image-pins.sh` fails otherwise.
 - The build needs the secret `go_private_token`: `docker build --secret id=go_private_token,src=<token-file> .`
-- [docker-compose.yml](docker-compose.yml) runs the local dependencies only. The service runs on the host. Host ports are offset so the IAM stacks can run beside it: PostgreSQL 5442, PgBouncer 6442, Valkey 6382, the AWS emulator 4568, MinIO 9002, OpenBao 8202, the timestamp server 3004, the Pushgateway 9092.
+- [docker-compose.yml](docker-compose.yml) runs the local dependencies only. The service runs on the host. Host ports are offset so the IAM stacks can run beside it: PostgreSQL 5442, PgBouncer 6442, Valkey 6382, the AWS emulator 4568, MinIO 9002, OpenBao 8202, the timestamp server 3004, the PAdES augmenter 3005, the test PKI 8091, the Pushgateway 9092. `make docker-up` first builds `build/pkisrv`, the test PKI of `test/e2e/pkisrv`, which the `pki` container runs; it writes the trust files the service reads (`.env-example`) to `build/pki` at each start, and the timestamp server signs with a key it issues. The `augmenter` is the private `platform-pades-augmenter` image, so `docker login ghcr.io` with a token that has `read:packages` first. The image is `linux/amd64` only: on Apple Silicon it runs emulated, starts in a minute or more, and the stack raises its queue wait to 1500 ms (`AUGMENTER_QUEUE_WAIT`) so a seal does not answer `503 busy`.
 
 ## Deployment
 
@@ -241,8 +241,8 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 | Contract fuzzing | `make schemathesis` | Docker and [uv](https://docs.astral.sh/uv/) (`brew install uv`); runs Schemathesis 4.33.2 through `uvx` |
 
 - Unit tests sit beside the code. The database tests are in `test/postgres` with the `integration` tag.
-- The end-to-end suite in `test/e2e` (tag `e2e`) builds the server, worker, reconciler and migrate binaries, runs them as child processes against PostgreSQL, Valkey, MinIO, OpenBao, Floci and the timestamp server in containers, and answers for every peer with in-test fakes. It walks one flow per module and one Tender from creation to Won, then purge and restore.
-- `make blackbox` starts the blackbox stack: the compose dependencies under their own project and ports (`docker-compose.blackbox.yml`), WireMock answering for every peer from `test/stubs/<peer>/`, and the server and worker binaries at `BLACKBOX_URL` (default `http://localhost:28080`). It stays up until `make blackbox-down`. `make hurl` starts it when it is down, runs `test/hurl` and writes a JUnit report to `build/hurl/`. `make hurl-coverage` counts the deployed operations the suite calls.
+- The end-to-end suite in `test/e2e` (tag `e2e`) builds the server, worker, reconciler and migrate binaries, runs them as child processes against PostgreSQL, Valkey, MinIO, OpenBao, Floci, the test PKI, the timestamp server (signing with a key the PKI issues) and the real augmenter in containers, and answers for every peer with in-test fakes. Each tenant's sealing certificate comes from the test PKI, and the approval flow checks the stored PDF offline with the library's `pades.Verifier` and asserts PAdES-B-LT. The augmenter image is private: log in to `ghcr.io` before the first run, and in CI the `GHCR_TOKEN` secret does it. It walks one flow per module and one Tender from creation to Won, then purge and restore.
+- `make blackbox` starts the blackbox stack: the compose dependencies under their own project and ports (`docker-compose.blackbox.yml`), WireMock answering for every peer from `test/stubs/<peer>/`, the test PKI, timestamp server and augmenter (`make blackbox` builds `build/pkisrv` first; the PKI files are under `build/blackbox/pki`), and the server and worker binaries at `BLACKBOX_URL` (default `http://localhost:28080`). It stays up until `make blackbox-down`. `make hurl` starts it when it is down, runs `test/hurl` and writes a JUnit report to `build/hurl/`. `make hurl-coverage` counts the deployed operations the suite calls.
 - `make schemathesis` runs the examples, coverage, fuzzing and stateful phases over the deployed operations of `api/openapi.yaml` against the same stack, with the seed, one worker and the expected statuses of `schemathesis.toml`, and writes a JUnit report to `build/schemathesis/`. `test/schemathesis/baseline.json` holds the failures recorded as findings, each with its reason; any other failure fails the run.
 - Every package under `internal/` must reach 95% coverage, generated code excepted (`make cover-check-pkg`).
 
