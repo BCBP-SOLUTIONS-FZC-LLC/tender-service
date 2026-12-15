@@ -2,6 +2,7 @@ package authoring
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -93,6 +94,9 @@ type promoEnv struct {
 	promoted bool
 }
 
+// promoTenantTx marks a context inside the tenant transaction of the fake transactor.
+type promoTenantTx struct{}
+
 func newPromoEnv(t *testing.T) *promoEnv {
 	t.Helper()
 	ctrl := gomock.NewController(t)
@@ -100,7 +104,9 @@ func newPromoEnv(t *testing.T) *promoEnv {
 	run := func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }
 	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(run).AnyTimes()
 	tx.EXPECT().RunInTenantTx(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+		func(ctx context.Context, tenant uuid.UUID, fn func(context.Context) error) error {
+			return fn(context.WithValue(ctx, promoTenantTx{}, tenant))
+		}).AnyTimes()
 	e := &promoEnv{
 		tenders: lifecyclemocks.NewMockTenderAccess(ctrl), reads: authoringmocks.NewMockReadStore(ctrl),
 		promos: authoringmocks.NewMockPromotionStore(ctrl), promoter: authoringmocks.NewMockLibraryPromoter(ctrl),
@@ -114,7 +120,7 @@ func newPromoEnv(t *testing.T) *promoEnv {
 	e.version = authoring.ContentVersion{ID: versionID, TenantID: e.tenant, SectionID: e.section.ID, ObjectKey: "tenants/x/versions/y"}
 	e.caller = identity.Identity{TenantID: e.tenant, UserID: uuid.New(), Departments: map[uuid.UUID]identity.Level{e.owning: identity.LevelApprover}}
 	valid := "2027-01-31"
-	e.req = PromotionRequest{Title: "Safety statement", OwningDepartmentID: uuid.New(), ValidUntil: &valid}
+	e.req = PromotionRequest{Title: "Safety statement", OwningDepartmentID: e.owning, ValidUntil: &valid}
 	e.svc = New(Deps{
 		Tx: tx, Reads: e.reads, Tenders: e.tenders, Promotions: e.promos, Promoter: e.promoter, Objects: e.objects,
 		Crypto: e.crypto, Evidence: e.evidence, Writes: write.NewRunner(tx, e.keys), Lease: time.Minute,
@@ -201,6 +207,9 @@ func TestPromoteToLibraryRefusals(t *testing.T) {
 		}, errcode.ValidationFailed, "text"},
 		{"text for an unrestricted Tender", func(e *promoEnv) { e.req.Text = &text }, errcode.ValidationFailed, "text"},
 		{"no validity date", func(e *promoEnv) { e.req.ValidUntil = nil }, errcode.LibraryValidityRequired, ""},
+		{"an item filed under a department the approver does not approve for", func(e *promoEnv) {
+			e.req.OwningDepartmentID = uuid.New()
+		}, errcode.RoleInsufficient, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -333,7 +342,7 @@ func TestPromotionRepairsAStaleRow(t *testing.T) {
 	e.objects.EXPECT().Get(gomock.Any(), gomock.Any(), "").Return(io.NopCloser(strings.NewReader("c")), nil)
 	e.promoter.EXPECT().Promote(gomock.Any(), e.tenant, "library-promotion-"+e.version.ID.String(), gomock.Any()).Return(
 		portauth.LibraryItem{ItemID: uuid.New(), VersionID: uuid.New(), VersionNo: 2}, nil)
-	e.tenders.EXPECT().Lock(gomock.Any(), e.tenant, e.tender.ID).Return(e.tender, nil)
+	e.tenders.EXPECT().Lock(gomock.Any(), e.tenant, e.tender.ID).Return(e.tender, nil).Times(2)
 	e.stub()
 	// The request stopped after its call: the row holds the sealed request and no result.
 	sealed, err := e.svc.d.Crypto.Encrypt(context.Background(), e.tenant, "idempotency_key", e.version.ID,
@@ -453,4 +462,101 @@ func TestPromoteToLibraryRepeatOfACompletedKeyReplaysItsAnswer(t *testing.T) {
 	var ec *errcode.Error
 	require.ErrorAs(t, err, &ec)
 	assert.Equal(t, errcode.IdempotencyKeyReused, ec.Code)
+}
+
+// promoStale seals a stopped promotion request on the key "stale", as the request leaves it after its call.
+func promoStale(t *testing.T, e *promoEnv, text *string) port.StaleRow {
+	t.Helper()
+	body := map[string]any{"tender_id": e.tender.ID, "section_id": e.section.ID, "title": "T",
+		"owning_department_id": uuid.New(), "valid_until": "2027-01-31", "user_id": uuid.New()}
+	if text != nil {
+		body["text"] = *text
+	}
+	plain, err := json.Marshal(body)
+	require.NoError(t, err)
+	sealed, err := e.svc.d.Crypto.Encrypt(context.Background(), e.tenant, "idempotency_key", e.version.ID, plain)
+	require.NoError(t, err)
+	e.keys.rows["stale"] = &idempotency.Record{Fingerprint: "fp", Pending: sealed, ActsOnType: ResultLibraryPromotion, ActsOnID: e.version.ID}
+	return port.StaleRow{TenantID: e.tenant, Key: "stale", ResultType: ResultLibraryPromotion, ResultID: e.version.ID}
+}
+
+func TestPromotionRepairReadsTheContentVersionInTheTenantTransaction(t *testing.T) {
+	t.Parallel()
+	e := newPromoEnv(t)
+	var tenantOfRead any
+	e.reads.EXPECT().ContentVersion(gomock.Any(), e.tenant, e.section.ID, e.version.ID).DoAndReturn(
+		func(ctx context.Context, _, _, _ uuid.UUID) (authoring.ContentVersion, error) {
+			tenantOfRead = ctx.Value(promoTenantTx{})
+			return e.version, nil
+		})
+	e.tenders.EXPECT().Lock(gomock.Any(), e.tenant, e.tender.ID).Return(e.tender, nil).Times(2)
+	e.objects.EXPECT().Get(gomock.Any(), gomock.Any(), "").Return(io.NopCloser(strings.NewReader("c")), nil)
+	e.promoter.EXPECT().Promote(gomock.Any(), e.tenant, gomock.Any(), gomock.Any()).Return(
+		portauth.LibraryItem{ItemID: uuid.New(), VersionID: uuid.New(), VersionNo: 1}, nil)
+	e.stub()
+	row := promoStale(t, e, nil)
+
+	out, err := e.svc.RepairStale(context.Background(), row)
+
+	require.NoError(t, err)
+	assert.Equal(t, port.StaleRepaired, out)
+	assert.Equal(t, e.tenant, tenantOfRead)
+}
+
+func TestPromotionRepairOfATenderRestrictedSinceTheRequestReleasesTheRow(t *testing.T) {
+	t.Parallel()
+	e := newPromoEnv(t)
+	e.tender.Restricted = true
+	e.tenders.EXPECT().Lock(gomock.Any(), e.tenant, e.tender.ID).Return(e.tender, nil)
+	e.stub()
+	row := promoStale(t, e, nil)
+
+	out, err := e.svc.RepairStale(context.Background(), row)
+
+	require.NoError(t, err)
+	assert.Equal(t, port.StaleReleased, out)
+	assert.NotContains(t, e.keys.rows, "stale")
+	assert.Empty(t, e.entries)
+}
+
+func TestPromotionRepairOfAClosedRestrictedTenderWithCleanedTextSendsTheText(t *testing.T) {
+	t.Parallel()
+	e := newPromoEnv(t)
+	closed := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	e.tender.Restricted, e.tender.TerminalAt = true, &closed
+	text := "cleaned answer"
+	e.tenders.EXPECT().Lock(gomock.Any(), e.tenant, e.tender.ID).Return(e.tender, nil).Times(2)
+	e.promoter.EXPECT().Promote(gomock.Any(), e.tenant, gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, _ string, call portauth.LibraryPromotionCall) (portauth.LibraryItem, error) {
+			assert.Equal(t, text, call.Text)
+			return portauth.LibraryItem{ItemID: uuid.New(), VersionID: uuid.New(), VersionNo: 1}, nil
+		})
+	e.stub()
+	row := promoStale(t, e, &text)
+
+	out, err := e.svc.RepairStale(context.Background(), row)
+
+	require.NoError(t, err)
+	assert.Equal(t, port.StaleRepaired, out)
+	require.Len(t, e.entries, 1)
+}
+
+func TestPromoteToLibraryATenderAdminFilesTheItemUnderAnyDepartment(t *testing.T) {
+	t.Parallel()
+	e := newPromoEnv(t)
+	e.caller.Departments = nil
+	e.caller.Roles = []string{identity.RoleTenderAdmin}
+	e.req.OwningDepartmentID = uuid.New()
+	e.objects.EXPECT().Get(gomock.Any(), gomock.Any(), "").Return(io.NopCloser(strings.NewReader("c")), nil)
+	e.tenders.EXPECT().Lock(gomock.Any(), e.tenant, e.tender.ID).Return(e.tender, nil)
+	e.promoter.EXPECT().Promote(gomock.Any(), e.tenant, gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, _ string, call portauth.LibraryPromotionCall) (portauth.LibraryItem, error) {
+			assert.Equal(t, e.req.OwningDepartmentID, call.OwningDepartmentID)
+			return portauth.LibraryItem{ItemID: uuid.New(), VersionID: uuid.New(), VersionNo: 1}, nil
+		})
+
+	_, created, err := e.run(t)
+
+	require.NoError(t, err)
+	assert.True(t, created)
 }

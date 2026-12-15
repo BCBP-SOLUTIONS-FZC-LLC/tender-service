@@ -62,7 +62,7 @@ Dependencies point inward: an adapter depends on ports and the domain, a service
 | Phase | Delivers |
 | :--- | :--- |
 | 1, pilot core | Tenders created by hand and their lifecycle, Stages and workflows, restriction and grants, documents and Key Tender Information, authoring and review, decisions, artifacts and sealing, Submission records, the evidence log and its integrity jobs, the dashboard batch read, the notification-context read |
-| 2, general availability | Revised offers, packages and the post-bid register, securities and their deadline warnings, pricing hand-offs, the Tender outcome record and bid cost by category, joint-venture partners, Client Packaging, copies of company records, the reporting export, privacy requests and tenant departure |
+| 2, general availability | Revised offers, packages and the post-bid register, securities and their deadline warnings, pricing hand-offs, the Tender outcome record and bid cost by category, joint-venture partners, tenant-level documents, library promotion, Client Packaging, copies of company records, the reporting export, privacy requests and tenant departure |
 | 3, waiting on another team | Mail handovers with client matching |
 
 - The migrations create all 49 tables (the initial migration, and `000004` for `bid_cost_item`), so the schema is the same in every phase.

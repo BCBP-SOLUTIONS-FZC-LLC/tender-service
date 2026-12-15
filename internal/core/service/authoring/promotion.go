@@ -88,7 +88,12 @@ func (a *Authoring) PromoteToLibrary(ctx context.Context, id identity.Identity, 
 	if err != nil {
 		return Promotion{}, false, err
 	}
-	if id.LevelIn(d.OwningDepartmentID) != identity.LevelApprover && !id.HasRole(identity.RoleTenderAdmin) {
+	admin := id.HasRole(identity.RoleTenderAdmin)
+	if id.LevelIn(d.OwningDepartmentID) != identity.LevelApprover && !admin {
+		return Promotion{}, false, errcode.New(errcode.RoleInsufficient, "")
+	}
+	// An approver files the library item only under a department they approve for (§7.6.9 step 4).
+	if id.LevelIn(req.OwningDepartmentID) != identity.LevelApprover && !admin {
 		return Promotion{}, false, errcode.New(errcode.RoleInsufficient, "")
 	}
 	cv, err := a.d.Reads.ContentVersion(ctx, id.TenantID, sectionID, versionID)
@@ -255,9 +260,27 @@ func (a *Authoring) RepairStale(ctx context.Context, row port.StaleRow) (port.St
 	if err != nil {
 		return port.StaleLeft, err
 	}
-	cv, err := a.d.Reads.ContentVersion(ctx, row.TenantID, req.SectionID, row.ResultID)
+	// The sweep's context names no tenant, so the reads run in a tenant transaction (§8.3 rule 3).
+	var cv authoring.ContentVersion
+	var restricted bool
+	err = a.d.Tx.RunInTenantTx(ctx, row.TenantID, func(ctx context.Context) error {
+		t, err := a.d.Tenders.Lock(ctx, row.TenantID, req.TenderID)
+		if err != nil {
+			return err
+		}
+		restricted = t.Restricted
+		cv, err = a.d.Reads.ContentVersion(ctx, row.TenantID, req.SectionID, row.ResultID)
+		return err
+	})
 	if err != nil {
 		return port.StaleLeft, err
+	}
+	// Content of a Tender restricted since the request is not sent to the library (§7.6.9 step 5).
+	if restricted && req.Text == nil {
+		if err := a.d.Writes.Release(ctx, row.TenantID, row.Key); err != nil {
+			return port.StaleLeft, err
+		}
+		return port.StaleReleased, nil
 	}
 	item, err := a.createLibraryItem(ctx, row.TenantID, cv, req)
 	if err != nil {

@@ -15768,10 +15768,12 @@ paths:
       operationId: promoteToLibrary
       x-error-codes:
         '400':
+        - IDEMPOTENCY_KEY_REQUIRED
         - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
+        - GRANT_LEVEL_INSUFFICIENT
         - ROLE_INSUFFICIENT
         '404':
         - CONTENT_VERSION_NOT_FOUND

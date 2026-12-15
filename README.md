@@ -190,7 +190,7 @@ Configuration comes from environment variables, read and validated per workload 
 | IAM: Org & Membership, User Profile, Token Service, Catalog, Entitlements, Delegation | Departments, signatures, tokens, plans, delegations | §16.4 to §16.9, §16.18 |
 | LLM subsystem | Retrieval, generation and ingestion | §16.10, §16.11 |
 | Domain Profile Service | The tenant's domain profile | §16.12 |
-| Company Records and Tender Reporting services | Phase 2 copies and the reporting export | §16.19, §16.20 |
+| Company Records and Tender Reporting services | Phase 2 copies, library promotion, the tenant document version read and the reporting export | §16.19, §16.20 |
 
 Readiness depends on the database only. A peer outage degrades the routes that need that peer (LLD §16.1.5).
 

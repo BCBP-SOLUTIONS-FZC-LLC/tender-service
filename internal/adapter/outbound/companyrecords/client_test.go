@@ -150,6 +150,28 @@ func TestPromote(t *testing.T) {
 		assert.NotContains(t, bodies[0], "valid_until")
 	})
 
+	for _, tc := range []struct {
+		peer, want string
+		status     int
+	}{
+		{"IDEMPOTENCY_KEY_REUSED", "IDEMPOTENCY_KEY_REUSED", http.StatusUnprocessableEntity},
+		{"VALIDATION_FAILED", "VALIDATION_FAILED", http.StatusBadRequest},
+	} {
+		t.Run("a refusal "+tc.peer+" is answered as "+tc.want, func(t *testing.T) {
+			var seen []*http.Request
+			var bodies []map[string]any
+			problem := `{"code":"` + tc.peer + `"}`
+			c := promoteServer(t, []func(http.ResponseWriter){answer(http.StatusUnprocessableEntity, problem)}, &seen, &bodies)
+
+			_, err := c.Promote(context.Background(), tenant, "k", call)
+
+			var e *errcode.Error
+			require.ErrorAs(t, err, &e)
+			assert.Equal(t, tc.want, e.Code.Name())
+			assert.Equal(t, tc.status, e.Code.Status())
+		})
+	}
+
 	t.Run("one retry with the same key follows an unavailable answer", func(t *testing.T) {
 		var seen []*http.Request
 		var bodies []map[string]any
