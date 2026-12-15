@@ -169,8 +169,8 @@ Source: LLD §13.4.
 | Metric | Type | Labels | Values | Why it matters | Built |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `..._deadline_warning_lag_seconds` | histogram, bucket at 900 | `kind` | `kind`: the `deadline_kind` values of §6.2 | The deadline-warning objective (Tender HLD §3.4) | yes |
-| `..._packages_closed_total` | counter | `result` | `result`: `offers_received`, `under_evaluation` | Closing at the offer due date | not built |
-| `..._securities_expired_total` | counter | none | - | Securities that lapsed unseen | not built |
+| `..._packages_closed_total` | counter | `result` | `result`: `offers_received`, `under_evaluation` | Closing at the offer due date | yes |
+| `..._securities_expired_total` | counter | none | - | Securities that lapsed unseen | yes |
 
 ### Evidence
 

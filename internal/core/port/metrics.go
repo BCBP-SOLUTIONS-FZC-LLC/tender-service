@@ -66,6 +66,11 @@ type Metrics interface {
 	// MoveCopyDeleteFailure counts an object that a version move copied into the target Tender and could not delete
 	// after the move did not commit, so the object stays orphaned (§7.2.7 step 3).
 	MoveCopyDeleteFailure()
+	// PackageClosed counts a Package the deadline job closed at its offer due date, by the state it reached:
+	// offers_received or under_evaluation (§13.4).
+	PackageClosed(result string)
+	// SecurityExpired counts a security the deadline job moved to expired (§13.4).
+	SecurityExpired()
 }
 
 type JobRun struct {
@@ -115,6 +120,8 @@ func (NopMetrics) EvidenceIntegrityFailure(string, string) {}
 func (NopMetrics) ResponseResultStoreFailure()             {}
 func (NopMetrics) CitationStoreFailure()                   {}
 func (NopMetrics) MoveCopyDeleteFailure()                  {}
+func (NopMetrics) PackageClosed(string)                    {}
+func (NopMetrics) SecurityExpired()                        {}
 func (NopMetrics) RateLimited(string, string)              {}
 func (NopMetrics) ProfileResolution(string, time.Duration) {}
 

@@ -11,6 +11,7 @@ All notable changes are listed here, newest first. Versions follow `VERSIONING.m
 
 ### Fixed
 
+- The deadline job counts Packages closed at their offer due date and securities that expired (`tender_management_tender_service_packages_closed_total`, `tender_management_tender_service_securities_expired_total`).
 - The deadline job warns of the dates of a Tender On hold, those of the state it left, with an empty `recipients` list, where it skipped a held Tender. A Tender in a terminal state still raises no warning (LLD §7.1.33).
 - The retention purge keeps a Tender Rejected at intake 3 years from its `terminal_at`, and every other closed Tender for the tenant's `record_retention_years` (7 with no settings row), where it applied the tenant's years to all. The oldest-due age gauge and the purge's lock use the same period (LLD §19.2).
 - A `bid`, `price` or `contract_acceptance` decision whose kind has a risk-score limit answers `409 RISK_PROFILE_REQUIRED` while the Tender has no Risk Profile version, so a risk-score limit is never skipped. A compiled offer's approval checks count a price risk-score limit as applying on such a Tender, so the price decision is required. The create-decision route lists the code in `api/openapi.yaml`.

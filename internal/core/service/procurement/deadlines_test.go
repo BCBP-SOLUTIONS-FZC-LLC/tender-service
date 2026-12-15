@@ -67,6 +67,80 @@ func TestDeadlinesCloseOfAnIssuedPackagePassesOnADependencyFailure(t *testing.T)
 	}
 }
 
+// pkClosedCount records the results of the Packages the job counted as closed.
+type pkClosedCount struct {
+	port.NopMetrics
+	results []string
+}
+
+func (c *pkClosedCount) PackageClosed(result string) { c.results = append(c.results, result) }
+
+func TestDeadlinesCloseCountsTheStateThePackageReached(t *testing.T) {
+	cases := []struct {
+		name   string
+		offers int
+		fault  string
+		want   string
+	}{
+		{name: "a Package with offers moves to evaluation", offers: 2, want: "under_evaluation"},
+		{name: "a Package with no offer stays at offers received", offers: 0, want: "offers_received"},
+		{name: "a Package whose evaluation plan faults stays at offers received", offers: 2, fault: "profile_unresolvable", want: "offers_received"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newPkRig(t)
+			r.pkg.State = procurement.PackageIssued
+			r.roundOffers = tc.offers
+			r.plan.Fault = tc.fault
+			d, _, _ := pkDeadlines(r, 10)
+			count := &pkClosedCount{}
+			d.WithMetrics(count)
+
+			closed, err := d.close(context.Background(), portproc.PackageRef{TenantID: r.tenant, PackageID: r.pkg.ID})
+
+			require.NoError(t, err)
+			assert.True(t, closed)
+			assert.Equal(t, []string{tc.want}, count.results, "§13.4 one count per Package, with the state it reached")
+		})
+	}
+}
+
+func TestDeadlinesCloseCountsNothingForAPackageItDoesNotMove(t *testing.T) {
+	t.Run("a Package that is no longer issued", func(t *testing.T) {
+		r := newPkRig(t)
+		r.pkg.State = procurement.PackageUnderEvaluation
+		d, _, _ := pkDeadlines(r, 10)
+		count := &pkClosedCount{}
+		d.WithMetrics(count)
+
+		_, err := d.close(context.Background(), portproc.PackageRef{TenantID: r.tenant, PackageID: r.pkg.ID})
+
+		require.NoError(t, err)
+		assert.Empty(t, count.results)
+	})
+	t.Run("a close whose transaction fails", func(t *testing.T) {
+		var (
+			d     *Deadlines
+			count *pkClosedCount
+		)
+		pkSweep(t, func(t *testing.T) *pkRig {
+			r := newPkRig(t)
+			r.pkg.State = procurement.PackageIssued
+			r.roundOffers = 2
+			d, _, _ = pkDeadlines(r, 10)
+			count = &pkClosedCount{}
+			d.WithMetrics(count)
+			return r
+		}, func(r *pkRig) error {
+			_, err := d.close(context.Background(), portproc.PackageRef{TenantID: r.tenant, PackageID: r.pkg.ID})
+			if err != nil {
+				assert.Empty(t, count.results, "§13.4 a Package whose transaction did not commit is not counted")
+			}
+			return err
+		})
+	})
+}
+
 func TestDeadlinesCloseOfAPackageThatIsNoLongerIssuedChangesNothing(t *testing.T) {
 	r := newPkRig(t)
 	r.pkg.State = procurement.PackageUnderEvaluation

@@ -48,7 +48,7 @@ func packageDeadlines(cfg *config.Config, pool *pgcommon.Pool, m port.Metrics, l
 	if batch <= 0 {
 		batch = packageBatch
 	}
-	return svcproc.NewDeadlines(packages, postgres.NewOutbox(), log, batch, packageLease), nil
+	return svcproc.NewDeadlines(packages, postgres.NewOutbox(), log, batch, packageLease).WithMetrics(m), nil
 }
 
 // procurementPackages is the Package service with the service Stage start under the automation principal, as the

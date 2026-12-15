@@ -27,10 +27,18 @@ type Deadlines struct {
 	log   port.Logger
 	batch int
 	lease time.Duration
+
+	metrics port.Metrics
 }
 
 func NewDeadlines(p *Packages, out port.OnceOutbox, log port.Logger, batch int, lease time.Duration) *Deadlines {
-	return &Deadlines{p: p, out: out, log: log, batch: batch, lease: lease}
+	return &Deadlines{p: p, out: out, log: log, batch: batch, lease: lease, metrics: port.NopMetrics{}}
+}
+
+// WithMetrics sets where the job counts the Packages it closes (§13.4).
+func (d *Deadlines) WithMetrics(m port.Metrics) *Deadlines {
+	d.metrics = m
+	return d
 }
 
 func (d *Deadlines) WithClock(now func() time.Time) *Deadlines {
@@ -136,8 +144,10 @@ func (d *Deadlines) closeOnce(ctx context.Context, ref portproc.PackageRef) (boo
 		plan = &p
 	}
 	closed := false
+	result := string(procurement.PackageOffersReceived)
 	err = d.p.d.Tx.RunInTenantTx(ctx, ref.TenantID, func(ctx context.Context) error {
 		closed = false
+		result = string(procurement.PackageOffersReceived)
 		if _, err := d.p.d.Tenders.Lock(ctx, ref.TenantID, cur.TenderID); err != nil {
 			return err
 		}
@@ -188,8 +198,12 @@ func (d *Deadlines) closeOnce(ctx context.Context, ref portproc.PackageRef) (boo
 		if err := d.p.d.Store.MoveToEvaluation(ctx, ref.TenantID, row.ID); err != nil {
 			return err
 		}
+		result = string(procurement.PackageUnderEvaluation)
 		return d.appendMoved(ctx, actor, row, procurement.PackageOffersReceived, procurement.PackageUnderEvaluation)
 	})
+	if err == nil && closed {
+		d.metrics.PackageClosed(result)
+	}
 	return closed, err
 }
 

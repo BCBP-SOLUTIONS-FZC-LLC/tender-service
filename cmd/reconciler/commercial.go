@@ -39,7 +39,7 @@ func runSecurityDeadlines(ctx context.Context, cfg *config.Config, pool *pgcommo
 	job := svccomm.NewSecurityDeadlines(svccomm.SecurityDeadlineDeps{
 		Tx: postgres.NewTransactor(pool), Store: store, Deadlines: store, Tenders: svclc.NewLockGate(pglc.NewStore(pool)).WithGrantList(grants),
 		Evidence: pgevidence.NewLog().WithMetrics(m), Outbox: postgres.NewOutbox(), Log: log, Batch: batch, Lease: securityLease,
-	})
+	}).WithMetrics(m)
 	warned, warnErr := job.WarnValidity(ctx)
 	gaps, gapErr := job.WarnCoverageGaps(ctx)
 	expired, expireErr := job.Expire(ctx)

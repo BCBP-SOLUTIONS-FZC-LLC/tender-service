@@ -41,10 +41,18 @@ type SecurityDeadlines struct {
 	d     SecurityDeadlineDeps
 	now   func() time.Time
 	newID func() uuid.UUID
+
+	metrics port.Metrics
 }
 
 func NewSecurityDeadlines(d SecurityDeadlineDeps) *SecurityDeadlines {
-	return &SecurityDeadlines{d: d, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
+	return &SecurityDeadlines{d: d, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }, metrics: port.NopMetrics{}}
+}
+
+// WithMetrics sets where the job counts the securities it expires (§13.4).
+func (j *SecurityDeadlines) WithMetrics(m port.Metrics) *SecurityDeadlines {
+	j.metrics = m
+	return j
 }
 
 func (j *SecurityDeadlines) WithClock(now func() time.Time) *SecurityDeadlines {
@@ -276,5 +284,8 @@ func (j *SecurityDeadlines) expire(ctx context.Context, ref portcomm.SecurityRef
 		moved = err == nil
 		return err
 	})
+	if err == nil && moved {
+		j.metrics.SecurityExpired()
+	}
 	return moved, err
 }

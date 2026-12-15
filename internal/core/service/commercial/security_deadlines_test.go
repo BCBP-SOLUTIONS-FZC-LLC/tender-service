@@ -322,6 +322,31 @@ func TestExpireMovesTheSecurityUnderTheTenderLock(t *testing.T) {
 	assert.Equal(t, commercial.SecurityMovedFacts(cur, commercial.SecuritySubmitted, commercial.SecurityExpired), e.Payload)
 }
 
+func TestExpireCountsOnlyTheSecuritiesItMoves(t *testing.T) {
+	r := newSdRig(t, 10)
+	metrics := mocks.NewMockMetrics(gomock.NewController(t))
+	r.job.WithMetrics(metrics)
+	moved, left, failed := r.record(commercial.SecuritySubmitted, "2026-12-13"), r.record(commercial.SecuritySubmitted, "2026-12-13"), r.record(commercial.SecuritySubmitted, "2026-12-13")
+	movedID, leftID, failedID := uuid.New(), uuid.New(), uuid.New()
+	moved.ID, left.ID, failed.ID = movedID, leftID, failedID
+	refs := []portcomm.SecurityRef{{TenantID: r.tenant, SecurityID: movedID}, {TenantID: r.tenant, SecurityID: leftID}, {TenantID: r.tenant, SecurityID: failedID}}
+	r.deadlines.EXPECT().ClaimExpiries(gomock.Any(), 10, time.Minute).Return(refs, nil)
+	for _, s := range []commercial.Security{moved, left, failed} {
+		r.store.EXPECT().GetSecurity(gomock.Any(), r.tenant, s.ID).Return(s, nil)
+		r.store.EXPECT().LockSecurity(gomock.Any(), r.tenant, s.ID).Return(s, nil)
+	}
+	r.tenders.EXPECT().Lock(gomock.Any(), r.tenant, r.tender).Return(r.tenderRow(false), nil).Times(3)
+	r.deadlines.EXPECT().Expire(gomock.Any(), r.tenant, movedID, "2026-12-14").Return(true, nil)
+	r.deadlines.EXPECT().Expire(gomock.Any(), r.tenant, leftID, "2026-12-14").Return(false, nil)
+	r.deadlines.EXPECT().Expire(gomock.Any(), r.tenant, failedID, "2026-12-14").Return(false, errors.New("database down"))
+	metrics.EXPECT().SecurityExpired().Times(1)
+
+	n, err := r.job.Expire(context.Background())
+
+	require.Error(t, err)
+	assert.Equal(t, 1, n)
+}
+
 func TestExpireLeavesASecurityThatIsAlreadyMoved(t *testing.T) {
 	cases := map[string]commercial.SecurityStatus{
 		"released since the claim":  commercial.SecurityReleased,
