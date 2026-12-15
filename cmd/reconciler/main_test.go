@@ -429,8 +429,10 @@ func TestHelmValuesHaveOneCronJobPerJob(t *testing.T) {
 			continue
 		}
 		assert.NotEmpty(t, entry.Schedule, "job %s has no schedule", name)
-		if job.Phase > 1 {
+		if job.Phase > config.DeployedPhase {
 			assert.False(t, entry.Enabled, "phase %d job %s is disabled by default", job.Phase, name)
+		} else {
+			assert.True(t, entry.Enabled, "deployed phase %d job %s is enabled", job.Phase, name)
 		}
 	}
 	for name := range values.CronJobs {

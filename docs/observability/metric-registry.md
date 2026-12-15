@@ -2,7 +2,7 @@
 
 This registry lists every metric the Tender Service emits or will emit. The service metrics come from LLD §13.4 and §13.5. The platform metrics come from the Platform Observability Registry of `platform-gincommon` v2.8.0, the version `go.mod` pins.
 
-The metrics adapter `internal/adapter/outbound/metrics` is built and registers the service collectors that carry `yes` in the Built column of the Tier 3 tables below. A row marked `phase 2` or `phase 3` belongs to a release phase that is not deployed, and a row marked `not built` is phase 1 behaviour whose collector is still to write. `make metrics-lint` fails when a scraped service metric, or one of its labels, is missing from the tables, and when a row's Built value disagrees with the collectors in the source (`.github/scripts/metrics-inventory.py --check`).
+The metrics adapter `internal/adapter/outbound/metrics` is built and registers the service collectors that carry `yes` in the Built column of the Tier 3 tables below. A row marked phase 3 belongs to a release phase that is not deployed, and a row marked not built is a deployed behaviour whose collector is still to write. `make metrics-lint` fails when a scraped service metric, or one of its labels, is missing from the tables, and when a row's Built value disagrees with the collectors in the source (`.github/scripts/metrics-inventory.py --check`).
 
 Two rows emit a subset of their values. `..._security_events_total` emits `tenancy_violation` for a path tenant that differs from the header, `caller_not_admitted` and `fresh_auth_refused`. `..._approval_stage_duration_seconds` emits the stages `step_read`, `checks`, `data_key`, `object_put`, `completion` and `total`.
 
@@ -169,8 +169,8 @@ Source: LLD §13.4.
 | Metric | Type | Labels | Values | Why it matters | Built |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `..._deadline_warning_lag_seconds` | histogram, bucket at 900 | `kind` | `kind`: the `deadline_kind` values of §6.2 | The deadline-warning objective (Tender HLD §3.4) | yes |
-| `..._packages_closed_total` | counter | `result` | `result`: `offers_received`, `under_evaluation` | Closing at the offer due date | phase 2 |
-| `..._securities_expired_total` | counter | none | - | Securities that lapsed unseen | phase 2 |
+| `..._packages_closed_total` | counter | `result` | `result`: `offers_received`, `under_evaluation` | Closing at the offer due date | not built |
+| `..._securities_expired_total` | counter | none | - | Securities that lapsed unseen | not built |
 
 ### Evidence
 

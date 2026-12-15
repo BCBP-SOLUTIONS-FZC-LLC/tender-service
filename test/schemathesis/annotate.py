@@ -159,8 +159,8 @@ REASONS = {
         "Registering documents whose upload_id names no uploaded object answers 422 UPLOAD_OBJECT_MISSING; the "
         "schema states no such precondition.",
     (f"POST {T}/documents", POS, "400"):
-        'A documents[].package_id answers 400 "vendor offers arrive in release phase 2", a phase rule the schema '
-        f"does not state; the body also refuses {UNKNOWN}.",
+        'A documents[].package_id without vendor_id (or the reverse) answers 400 "is required with package_id" '
+        f"or \"is required with vendor_id\", a pairing the schema gives in prose and does not declare; the body also refuses {UNKNOWN}.",
     (f"POST {T}/documents/archive-upload-urls", POS, "400"):
         f"An archive upload name holding {CONTROL} answers 400; the schema sets no character rule.",
     (f"POST {T}/documents/upload-urls", POS, "400"):
@@ -200,7 +200,7 @@ REASONS = {
         'A source of draft without draft_record_version answers "is required with source draft", and generation_id '
         f"as {EMPTY}; the schema states neither.",
     (f"POST {T}/submissions", POS, "422"):
-        "A package_id answers 422 SUBMISSION_REFERENCE_INVALID (no Package exists in release phase 1), and a short "
+        "A package_id answers 422 SUBMISSION_REFERENCE_INVALID (only the Package issue route names a Package), and a short "
         "generated Idempotency-Key reused with another body answers 422 IDEMPOTENCY_KEY_REUSED.",
     (f"POST {T}/submissions", POS, "400"):
         "A sent_at later than 5 minutes from now or earlier than the Tender's received time answers 400, a window "

@@ -670,7 +670,7 @@
       "signature": "400",
       "first_seen": "2026-12-05",
       "last_seen": "2026-12-15",
-      "reason": "A documents[].package_id answers 400 \"vendor offers arrive in release phase 2\", a phase rule the schema does not state; the body also refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
+      "reason": "A documents[].package_id without vendor_id (or the reverse) answers 400 \"is required with package_id\" or \"is required with vendor_id\", a pairing the schema gives in prose and does not declare; the body also refuses an unknown body field (LLD §12.10; the schema does not set additionalProperties: false)."
     },
     {
       "id": "33cdbb",
@@ -1000,7 +1000,7 @@
       "signature": "422",
       "first_seen": "2026-12-05",
       "last_seen": "2026-12-15",
-      "reason": "A package_id answers 422 SUBMISSION_REFERENCE_INVALID (no Package exists in release phase 1), and a short generated Idempotency-Key reused with another body answers 422 IDEMPOTENCY_KEY_REUSED."
+      "reason": "A package_id answers 422 SUBMISSION_REFERENCE_INVALID (only the Package issue route names a Package), and a short generated Idempotency-Key reused with another body answers 422 IDEMPOTENCY_KEY_REUSED."
     },
     {
       "id": "6d00e0",
