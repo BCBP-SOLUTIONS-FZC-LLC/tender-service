@@ -10,7 +10,7 @@
 #   Fan-out queues   tender-audit-q, tender-notification-q, tender-llm-ingestion-q,
 #                    tender-gateway-q on tender-events, so a local run can see
 #                    what the service published
-#   Inbound queues   the seven phase-1 queues of §6.3.1 (QUEUE_URL_*), each
+#   Inbound queues   the eight queues of §6.3.1 (seven of phase 1, one of phase 2) (QUEUE_URL_*), each
 #                    with <queue>-dlq and a redrive count of five, subscribed
 #                    to a local stand-in of its source topic
 #   Glue registry    tender-events, with every schema file found under
@@ -79,6 +79,7 @@ inbound=(
   "entitlements-tender-q       entitlement-events"
   "serviceaccount-tender-q     iam-serviceaccount-events"
   "domainprofile-tender-q      domainprofile-events"
+  "companyrecords-tender-q     companyrecords-events"
 )
 for pair in "${inbound[@]}"; do
   read -r queue topic <<<"$pair"
@@ -110,7 +111,7 @@ fi
 aws sqs create-queue --queue-name floci-init-done >/dev/null
 
 echo "Floci init complete."
-echo "  SNS topics:        $(aws sns list-topics --query 'length(Topics)' --output text) (expected 8)"
-echo "  SQS queues:        $(aws sqs list-queues --query 'length(QueueUrls)' --output text) (expected 23: 11 pairs and the sentinel)"
-echo "  SNS subscriptions: $(aws sns list-subscriptions --query 'length(Subscriptions)' --output text) (expected 11)"
+echo "  SNS topics:        $(aws sns list-topics --query 'length(Topics)' --output text) (expected 9)"
+echo "  SQS queues:        $(aws sqs list-queues --query 'length(QueueUrls)' --output text) (expected 25: 12 pairs and the sentinel)"
+echo "  SNS subscriptions: $(aws sns list-subscriptions --query 'length(Subscriptions)' --output text) (expected 12)"
 echo "  Glue schemas:      ${schema_count} in ${REGISTRY}"

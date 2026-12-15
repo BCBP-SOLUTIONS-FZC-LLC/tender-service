@@ -43,6 +43,20 @@ func (m *MockObjectStore) EXPECT() *MockObjectStoreMockRecorder {
 	return m.recorder
 }
 
+// AbortUpload mocks base method.
+func (m *MockObjectStore) AbortUpload(ctx context.Context, key, uploadID string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AbortUpload", ctx, key, uploadID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// AbortUpload indicates an expected call of AbortUpload.
+func (mr *MockObjectStoreMockRecorder) AbortUpload(ctx, key, uploadID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AbortUpload", reflect.TypeOf((*MockObjectStore)(nil).AbortUpload), ctx, key, uploadID)
+}
+
 // CompleteUpload mocks base method.
 func (m *MockObjectStore) CompleteUpload(ctx context.Context, key, uploadID string) (string, error) {
 	m.ctrl.T.Helper()

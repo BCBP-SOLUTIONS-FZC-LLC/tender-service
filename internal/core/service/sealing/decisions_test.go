@@ -11,12 +11,15 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/profile"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	portmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks"
+	commercialmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/commercial"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	sealingmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
 )
@@ -165,6 +168,111 @@ func TestDecisionsInputRefs_DocumentVersionRef_MustBeALiveVersionOfTheTender(t *
 				return
 			}
 			assert.ErrorIs(t, err, tc.want)
+		})
+	}
+}
+
+func TestDecisionsRequestBondExtensions(t *testing.T) {
+	down := errors.New("database down")
+	until := time.Date(2027, 3, 15, 23, 59, 59, 0, time.UTC)
+	tests := []struct {
+		name       string
+		kind       sealing.DecisionKind
+		outcome    string
+		validUntil *time.Time
+		wired      bool
+		calls      int
+		effectErr  error
+		wantErr    error
+	}{
+		{name: "an accepted validity extension asks for the bond extensions", kind: sealing.KindValidityExtension, outcome: "accept",
+			validUntil: &until, wired: true, calls: 1},
+		{name: "a refused validity extension changes nothing", kind: sealing.KindValidityExtension, outcome: "refuse", validUntil: &until, wired: true},
+		{name: "an accepted extension with no requested date changes nothing", kind: sealing.KindValidityExtension, outcome: "accept", wired: true},
+		{name: "another decision kind changes nothing", kind: sealing.KindPrice, outcome: "approved", validUntil: &until, wired: true},
+		{name: "with no Commercial side nothing is asked", kind: sealing.KindValidityExtension, outcome: "accept", validUntil: &until},
+		{name: "a failed effect is answered", kind: sealing.KindValidityExtension, outcome: "accept", validUntil: &until, wired: true, calls: 1,
+			effectErr: down, wantErr: down},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newSealingDecisionEnv(t)
+			caller := e.caller
+			caller.RequestID = "req-1"
+			d := sealing.Decision{TenantID: caller.TenantID, TenderID: e.tender.ID, Kind: tc.kind, Outcome: tc.outcome}
+			if tc.wired {
+				effects := commercialmocks.NewMockSecurityEffects(gomock.NewController(t))
+				effects.EXPECT().RequestBidBondExtensions(gomock.Any(), evidence.Actor{Kind: evidence.ActorPerson, SubjectID: caller.UserID},
+					"req-1", caller.TenantID, e.tender.ID, until).Return(tc.effectErr).Times(tc.calls)
+				e.svc.WithSecurities(effects)
+			}
+
+			err := e.svc.requestBondExtensions(context.Background(), caller, d, tc.validUntil)
+
+			require.ErrorIs(t, err, tc.wantErr)
+		})
+	}
+}
+
+func TestDecisionsPricingInputs(t *testing.T) {
+	down := errors.New("database down")
+	str := func(s string) *string { return &s }
+	handoff := uuid.New()
+	returned := &commercial.Handoff{ID: handoff, DirectCost: str("100.00"), IndirectCost: str("20.00"), RiskCost: str("5.50"), Currency: str("AED")}
+	tests := []struct {
+		name    string
+		kind    sealing.DecisionKind
+		wired   bool
+		read    bool
+		latest  *commercial.Handoff
+		readErr error
+		want    map[string]any
+		wantErr error
+	}{
+		{name: "a price decision records the latest returned hand-off and its cost build-up", kind: sealing.KindPrice, wired: true, read: true, latest: returned,
+			want: map[string]any{"pricing_handoff_id": handoff, "cost_build_up": map[string]any{
+				"direct_cost": "100.00", "indirect_cost": "20.00", "risk_cost": "5.50", "currency": "AED"}}},
+		{name: "a price decision with no returned hand-off records none", kind: sealing.KindPrice, wired: true, read: true, want: map[string]any{}},
+		{name: "another decision kind reads nothing", kind: sealing.KindBid, wired: true, want: map[string]any{}},
+		{name: "with no Commercial side nothing is read", kind: sealing.KindPrice, want: map[string]any{}},
+		{name: "a failed read is answered", kind: sealing.KindPrice, wired: true, read: true, readErr: down, wantErr: down, want: map[string]any{}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := newSealingDecisionEnv(t)
+			if tc.wired {
+				reads := commercialmocks.NewMockPricingReads(gomock.NewController(t))
+				if tc.read {
+					reads.EXPECT().LatestReturned(gomock.Any(), e.caller.TenantID, e.tender.ID).Return(tc.latest, tc.readErr)
+				}
+				e.svc.WithPricing(reads)
+			}
+			inputs := map[string]any{}
+
+			err := e.svc.pricingInputs(context.Background(), e.caller.TenantID, e.tender.ID, tc.kind, inputs)
+
+			require.ErrorIs(t, err, tc.wantErr)
+			assert.Equal(t, tc.want, inputs)
+		})
+	}
+}
+
+func TestDecisionsInputReason_ReasonCategoryInTheInputs_IsReadForTheOutcomeRecord(t *testing.T) {
+	tests := []struct {
+		name   string
+		inputs map[string]any
+		want   *string
+	}{
+		{name: "a category is read", inputs: map[string]any{"reason_category": "no_capacity"}, want: new("no_capacity")},
+		{name: "no category gives nil", inputs: map[string]any{"estimated_value": "1.00"}},
+		{name: "a value that is no string gives nil", inputs: map[string]any{"reason_category": 3}},
+		{name: "no inputs gives nil"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, inputReason(tc.inputs))
 		})
 	}
 }

@@ -1212,6 +1212,29 @@ func (q *Queries) InsertRiskProfile(ctx context.Context, arg InsertRiskProfilePa
 	return i, err
 }
 
+const letterOfAwardRecorded = `-- name: LetterOfAwardRecorded :one
+SELECT EXISTS (
+  SELECT 1 FROM counterparty_response r
+  WHERE r.tenant_id = $1 AND r.tender_id = $2 AND r.kind = 'award' AND r.favourable
+    AND r.award_kind = 'letter_of_award' AND r.id <> $3
+) AS recorded
+`
+
+type LetterOfAwardRecordedParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+	ExceptID uuid.UUID `db:"except_id"`
+}
+
+// Any other favourable letter of award recorded on the Tender, superseded or not: the post-award records are made once
+// (LLD §7.4.18 step 10, §7.6.6).
+func (q *Queries) LetterOfAwardRecorded(ctx context.Context, arg LetterOfAwardRecordedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, letterOfAwardRecorded, arg.TenantID, arg.TenderID, arg.ExceptID)
+	var recorded bool
+	err := row.Scan(&recorded)
+	return recorded, err
+}
+
 const listActiveDeviationsForRisk = `-- name: ListActiveDeviationsForRisk :many
 SELECT id, from_contract_review, statement, field_key, position_result, handling
 FROM compliance_item

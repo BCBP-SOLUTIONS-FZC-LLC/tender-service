@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -26,9 +27,11 @@ import (
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	pgproc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/procurement"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -40,6 +43,7 @@ import (
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	svcproc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/procurement"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
@@ -96,6 +100,7 @@ func newRespEnvWith(t *testing.T, f *faults, state ...string) *respEnv {
 		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = $2::tender_state WHERE id = $1`, tender, s)
 		require.NoError(t, err)
 	}
+	bciFill(t, tender, "AED", "100.00", "0", "20.00", "30.00") // a move to Won or Lost needs the bid cost (LLD §7.6.12 rule 8)
 	pool := tenantPool(t, postgres.RoleApp)
 	ctrl := gomock.NewController(t)
 	store := pglc.NewStore(pool)
@@ -705,6 +710,7 @@ type sealingCorrection struct {
 func newSealingCorrection(t *testing.T, o sealingCorrectionOpts) *sealingCorrection {
 	t.Helper()
 	tenant, tender := acceptedTender(t)
+	bciFill(t, tender, "AED", "100.00", "0", "20.00", "30.00")
 	for _, s := range []string{"active", "submitted"} {
 		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = $2::tender_state WHERE id = $1`, tender, s)
 		require.NoError(t, err)
@@ -1801,6 +1807,7 @@ func (r *respRetryFailures) Record(ctx context.Context, f portlc.TerminalFailure
 func respRetryEnv(t *testing.T, mutate func(d *svcseal.ResponseDeps)) *respEnv {
 	t.Helper()
 	tenant, tender := acceptedTender(t)
+	bciFill(t, tender, "AED", "100.00", "0", "20.00", "30.00")
 	for _, s := range []string{"active", "submitted"} {
 		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = $2::tender_state WHERE id = $1`, tender, s)
 		require.NoError(t, err)
@@ -1965,10 +1972,9 @@ func TestRecordConditionalAwardKeepsTheTenderSubmittedAndCallsNoEngine(t *testin
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT workflow_instance_id FROM stage WHERE id = $1`, award).Scan(&instance))
 	e.engine.live[instance] = []string{"AwaitAward"}
 	stageBefore := respStageState(t, award)
+	condWire(t, e)
 
-	in := respAward(true)
-	in.AwardKind = new("conditional_award")
-	got, _, err := e.record("conditional", in)
+	got, _, err := e.record("conditional", condAward("Bank guarantee to be extended by 60 days."))
 	require.NoError(t, err)
 	assert.Equal(t, "submitted", tenderState(t, e.tender), "a conditional award leaves the Tender Submitted (§7.4.18 step 8)")
 	assert.Equal(t, stageBefore, respStageState(t, award), "the post_bid_award Stage keeps its state")
@@ -1979,6 +1985,19 @@ func TestRecordConditionalAwardKeepsTheTenderSubmittedAndCallsNoEngine(t *testin
 	var outcomes int
 	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM tender_outcome WHERE tender_id = $1`, e.tender).Scan(&outcomes))
 	assert.Zero(t, outcomes, "no outcome record is written")
+	items := condItems(t, e.tender)
+	require.Len(t, items, 1, "the award opens one post-bid item that records the condition (§2.13.6 item 10)")
+	assert.Equal(t, "condition", items[0].kind)
+	assert.Equal(t, e.id.UserID, items[0].by)
+	assert.Equal(t, "Bank guarantee to be extended by 60 days.", items[0].text, "the item's text is the award's notes")
+	types := entryTypes(t, e.tender)
+	assert.Equal(t, []string{"PostBidItemRecorded", "CounterpartyResponseRecorded"}, types[len(types)-2:],
+		"the item is recorded in the award's transaction")
+
+	_, replayed, err := e.record("conditional", condAward("Bank guarantee to be extended by 60 days."))
+	require.NoError(t, err)
+	assert.True(t, replayed)
+	assert.Len(t, condItems(t, e.tender), 1, "a replay opens no second item")
 
 	later, _, err := e.record("unconditional", respAward(true))
 	require.NoError(t, err, "a later award is a new response, not a correction")
@@ -1988,4 +2007,113 @@ func TestRecordConditionalAwardKeepsTheTenderSubmittedAndCallsNoEngine(t *testin
 	assert.Equal(t, "completed", *later.WorkflowCompletion)
 	require.Len(t, e.engine.calls, 1)
 	assert.Equal(t, "AwaitAward", e.engine.calls[0].node)
+}
+
+func condAward(notes string) svcseal.ResponseInput {
+	in := respAward(true)
+	in.AwardKind = new("conditional_award")
+	in.Text = sealing.ResponseText{Notes: &notes}
+	return in
+}
+
+// condWire gives the response service the post-bid register that records a conditional award's condition.
+func condWire(t *testing.T, e *respEnv) {
+	t.Helper()
+	e.svc.WithConditions(condRegister(t))
+}
+
+func condRegister(t *testing.T) *svcproc.PostBids {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	tx := postgres.NewTransactor(pool)
+	return svcproc.NewPostBids(svcproc.PostBidDeps{
+		Tx: tx, Store: pgproc.NewPostBidStore(pool), Crypto: openCrypto{}, Evidence: pgevidence.NewLog(),
+		Writes: write.NewRunner(tx, pgidem.NewStore()),
+	})
+}
+
+type condItem struct {
+	kind string
+	by   uuid.UUID
+	text string
+}
+
+func condItems(t *testing.T, tender uuid.UUID) []condItem {
+	t.Helper()
+	rows, err := admin(t).Query(context.Background(), `SELECT kind::text, recorded_by_subject_id, protected FROM post_bid_item
+		WHERE tender_id = $1 ORDER BY id`, tender)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []condItem
+	for rows.Next() {
+		var it condItem
+		var protected string
+		require.NoError(t, rows.Scan(&it.kind, &it.by, &protected))
+		plain, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(protected, "vault:v1:"))
+		require.NoError(t, err)
+		it.text = string(plain)
+		out = append(out, it)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+// condFailing fails the item's insert inside the award's transaction.
+type condFailing struct {
+	portseal.ConditionRecorder
+	err error
+}
+
+func (c condFailing) RecordInTx(context.Context, evidence.Actor, string, uuid.UUID, uuid.UUID, uuid.UUID, string, *uuid.UUID, *uuid.UUID,
+	*string, string, string) error {
+	return c.err
+}
+
+func TestRecordConditionalAwardWithoutNotesIsRefused(t *testing.T) {
+	e := newRespEnv(t, "active", "submitted")
+	condWire(t, e)
+	for name, in := range map[string]svcseal.ResponseInput{
+		"no notes":    func() svcseal.ResponseInput { in := condAward(""); in.Text = sealing.ResponseText{}; return in }(),
+		"blank notes": condAward("   "),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, err := e.record("cond-"+name, in)
+			var ce *errcode.Error
+			require.ErrorAs(t, err, &ce)
+			assert.Equal(t, errcode.ValidationFailed, ce.Code)
+			require.Len(t, ce.Fields, 1)
+			assert.Equal(t, "notes", ce.Fields[0].Field, "the notes carry the condition")
+		})
+	}
+	assert.Equal(t, "submitted", tenderState(t, e.tender))
+	assert.Empty(t, condItems(t, e.tender))
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM counterparty_response WHERE tender_id = $1`, e.tender).Scan(&n))
+	assert.Zero(t, n)
+}
+
+func TestRecordConditionalAwardRollsBackWhenTheItemFails(t *testing.T) {
+	e := newRespEnv(t, "active", "submitted")
+	fail := errors.New("the item's insert fails")
+	e.svc.WithConditions(condFailing{ConditionRecorder: condRegister(t), err: fail})
+
+	_, _, err := e.record("cond-fail", condAward("Signed performance bond within 14 days."))
+	require.ErrorIs(t, err, fail)
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM counterparty_response WHERE tender_id = $1`, e.tender).Scan(&n))
+	assert.Zero(t, n, "the award and its condition commit together or not at all")
+	assert.NotContains(t, entryTypes(t, e.tender), "CounterpartyResponseRecorded")
+
+	_, replayed, err := e.record("cond-fail", condAward("Signed performance bond within 14 days."))
+	require.ErrorIs(t, err, fail, "the key was released, so a retry runs again")
+	assert.False(t, replayed)
+}
+
+func TestRecordConditionalAwardWithoutARegisterFails(t *testing.T) {
+	e := newRespEnv(t, "active", "submitted")
+	_, _, err := e.record("cond-none", condAward("Site visit before signing."))
+	require.Error(t, err)
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM counterparty_response WHERE tender_id = $1`, e.tender).Scan(&n))
+	assert.Zero(t, n)
 }

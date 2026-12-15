@@ -15,6 +15,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
+	pgcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/commercial"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
@@ -24,6 +25,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
+	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
 	svcdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/documents"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
@@ -92,11 +94,13 @@ func moduleEventHandlers(cfg *config.Config, pool *pgcommon.Pool, cache port.Cac
 	ingest.WithAuthoring(authoring).WithStageTriggers(stageTriggers)
 	completions.WithStageTriggers(stageTriggers)
 	return moduleHandlers{
-		"wf_workflow":  consumer.Merge(consumer.WorkflowHandlers(workflow), consumer.AuthoringWorkflowHandlers(authoring), wfChecks),
-		"membership":   consumer.Merge(consumer.MembershipHandlers(), consumer.AuthoringMembershipHandlers(authoring), memberChecks),
+		"wf_workflow": consumer.Merge(consumer.WorkflowHandlers(workflow), consumer.AuthoringWorkflowHandlers(authoring), wfChecks),
+		"membership": consumer.Merge(consumer.MembershipHandlers(), consumer.AuthoringMembershipHandlers(authoring), memberChecks,
+			consumer.DepartureHandlers(svclc.NewDepartureEvents(lcStore, pgevidence.NewLog().WithMetrics(m)))),
 		"llm_document": consumer.IngestHandlers(ingest),
 		"llm_generation": consumer.Merge(consumer.CompletionHandlers(completions.WithDependents(authoring)),
 			consumer.AuthoringGenerationHandlers(authoring), consumer.RiskCompletionHandlers(riskProfile(cfg, pool, cache, m, gate))),
+		"companyrecords": consumer.CompanyRecordsHandlers(svccomm.NewCopies(pgcomm.NewStore(pool), pgdoc.NewStore(pool))),
 	}
 }
 

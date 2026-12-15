@@ -36,10 +36,37 @@ func TestSubmissionStates(t *testing.T) {
 		{SubmissionClientLetter, lifecycle.StateOnHold, ""},
 		{SubmissionClientLetter, lifecycle.StateContracted, ""},
 		{SubmissionClientLetter, lifecycle.StateReceived, "SUBMISSION_NOT_ALLOWED_IN_STATE"},
-		{SubmissionRevisedOffer, lifecycle.StateActive, "SUBMISSION_NOT_ALLOWED_IN_STATE"},
+		{SubmissionRevisedOffer, lifecycle.StateActive, ""},
+		{SubmissionRevisedOffer, lifecycle.StateSubmitted, "SUBMISSION_NOT_ALLOWED_IN_STATE"},
+		{SubmissionVendorPackage, lifecycle.StateActive, ""},
+		{SubmissionVendorPackage, lifecycle.StateSubmitted, ""},
+		{SubmissionVendorPackage, lifecycle.StateWon, ""},
+		{SubmissionVendorPackage, lifecycle.StateContracted, "TENDER_CLOSED"},
+		{SubmissionVendorPackage, lifecycle.StateAssessing, "SUBMISSION_NOT_ALLOWED_IN_STATE"},
+		{SubmissionVendorPackage, lifecycle.StateLost, "TENDER_CLOSED"},
 	}
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, codeOf(SubmissionState(tt.kind, tt.state)), "%s in %s", tt.kind, tt.state)
+	}
+}
+
+func TestCurrentOffer(t *testing.T) {
+	technical, commercial, first, second := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	mains := []OfferRecord{{ID: technical, Kind: SubmissionMainOffer}, {ID: commercial, Kind: SubmissionMainOffer}}
+	tests := []struct {
+		name    string
+		records []OfferRecord
+		want    []uuid.UUID
+	}{
+		{name: "no offer", records: nil, want: []uuid.UUID{}},
+		{name: "the main-offer records", records: mains, want: []uuid.UUID{technical, commercial}},
+		{name: "the latest revised offer", records: append(slices.Clone(mains), OfferRecord{ID: first, Kind: SubmissionRevisedOffer},
+			OfferRecord{ID: second, Kind: SubmissionRevisedOffer}), want: []uuid.UUID{second}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, CurrentOffer(tt.records))
+		})
 	}
 }
 

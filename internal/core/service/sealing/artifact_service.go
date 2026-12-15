@@ -19,6 +19,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
@@ -42,6 +43,8 @@ type ArtifactDeps struct {
 	Roles       portauth.RoledDeliverables
 	Artifacts   portauth.Artifacts
 	Returnables portdoc.ReturnableReader
+	// Pricing is set in release phase 2; without it no pricing check is raised.
+	Pricing     portcomm.PricingReads
 	Cited       portdoc.CitedMarker
 	Engine      portlc.WorkflowEngine
 	Steps       portlc.StepActions
@@ -63,6 +66,9 @@ type ArtifactDeps struct {
 	Metrics port.Metrics
 	// Log records a sealed copy that a download finds missing or failing its integrity check; nil logs nothing.
 	Log port.Logger
+	// PackageStages starts the package workflows when the package list is approved; nil starts none, as in phase 1
+	// (§7.4.13 step 9).
+	PackageStages portseal.PackageStageStarter
 }
 
 // ArtifactService reads, renders and approves the artifacts of a Deliverable (§7.4.10 to §7.4.13).

@@ -2,7 +2,7 @@
 
 This registry lists every metric the Tender Service emits or will emit. The service metrics come from LLD §13.4 and §13.5. The platform metrics come from the Platform Observability Registry of `platform-gincommon` v2.8.0, the version `go.mod` pins.
 
-The metrics adapter `internal/adapter/outbound/metrics` is built and registers the service collectors that carry `yes` in the Built column of the Tier 3 tables below. A row marked `phase 2` or `phase 3` belongs to a release phase that is not deployed, and a row marked `not built` is phase 1 behaviour whose collector is still to write. `make metrics-lint` fails when a scraped service metric, or one of its labels, is missing from the tables, and when a row's Built value disagrees with the collectors in the source (`.github/scripts/metrics-inventory.py --check`).
+The metrics adapter `internal/adapter/outbound/metrics` is built and registers the service collectors that carry `yes` in the Built column of the Tier 3 tables below. A row marked phase 3 belongs to a release phase that is not deployed, and a row marked not built is a deployed behaviour whose collector is still to write. `make metrics-lint` fails when a scraped service metric, or one of its labels, is missing from the tables, and when a row's Built value disagrees with the collectors in the source (`.github/scripts/metrics-inventory.py --check`).
 
 Two rows emit a subset of their values. `..._security_events_total` emits `tenancy_violation` for a path tenant that differs from the header, `caller_not_admitted` and `fresh_auth_refused`. `..._approval_stage_duration_seconds` emits the stages `step_read`, `checks`, `data_key`, `object_put`, `completion` and `total`.
 
@@ -102,6 +102,7 @@ Each outbound client records `platform_dependency_request_seconds` with `outcome
 | `tender-reporting` | Tender Reporting Service, departure delete |
 | `llm-generation` | Retrieval and Generation |
 | `ingestion` | Ingestion re-index |
+| `converter` | File converter of Client Packaging |
 | `openbao` | Transit engine |
 | `tsa` | Timestamp service |
 | `s3` | Object storage |
@@ -168,8 +169,8 @@ Source: LLD §13.4.
 | Metric | Type | Labels | Values | Why it matters | Built |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `..._deadline_warning_lag_seconds` | histogram, bucket at 900 | `kind` | `kind`: the `deadline_kind` values of §6.2 | The deadline-warning objective (Tender HLD §3.4) | yes |
-| `..._packages_closed_total` | counter | `result` | `result`: `offers_received`, `under_evaluation` | Closing at the offer due date | phase 2 |
-| `..._securities_expired_total` | counter | none | - | Securities that lapsed unseen | phase 2 |
+| `..._packages_closed_total` | counter | `result` | `result`: `offers_received`, `under_evaluation` | Closing at the offer due date | yes |
+| `..._securities_expired_total` | counter | none | - | Securities that lapsed unseen | yes |
 
 ### Evidence
 
@@ -220,10 +221,10 @@ Source: LLD §13.4.
 
 | Metric | Type | Labels | Values | Why it matters | Built |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `..._erasure_oldest_pending_age_seconds` | gauge | none | - | Drives `TenderErasureRequestStuck` | phase 2 |
-| `..._departure_step_age_seconds` | gauge | `step` | `step`: `export_build`, `destruction` | Age of the oldest departure whose export build or destruction has not finished; drives `TenderDepartureStuck` | phase 2 |
+| `..._erasure_oldest_pending_age_seconds` | gauge | none | - | Age of the oldest pending erasure request, set at the end of each erasure run; drives `TenderErasureRequestStuck` | yes |
+| `..._departure_step_age_seconds` | gauge | `step` | `step`: `export`, `destruction`, `cleanup` | Age of the oldest departing tenant with work in a step, set on every run of the `departure` job (a step with no work reads 0); drives `TenderDepartureStuck` | yes |
 | `..._purge_oldest_due_age_seconds` | gauge | none | - | Age of the oldest Tender due for purge (§19.2 rule 9) | yes |
-| `..._destroyed_keys_found_total` | counter | none | - | A destroyed key present again (§20.4 rule 6) | phase 2 |
+| `..._destroyed_keys_found_total` | counter | none | - | An erasure key the `destruction_reconciler` job found present after its destruction (§20.4 rule 6); drives `TenderErasureKeyFoundAfterDestruction` | yes |
 
 ### Recovery
 

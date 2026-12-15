@@ -1,0 +1,93 @@
+package procurement
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/procurement"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+)
+
+// PrepareOffer checks the Package and vendor a recorded offer names, and plans the evaluation Stage when the offer is the
+// first of a Package that closed without one (§7.5.7). The step it returns runs in the recording transaction.
+func (s *Packages) PrepareOffer(ctx context.Context, id identity.Identity, tenderID, packageID, vendorID uuid.UUID) (
+	func(context.Context, time.Time) error, error,
+) {
+	p, err := s.d.Store.Get(ctx, id.TenantID, tenderID, packageID)
+	if err != nil {
+		return nil, missing(err)
+	}
+	if err := s.d.Invitations.CheckVendor(ctx, id.TenantID, vendorID); err != nil {
+		return nil, err
+	}
+	plan, err := s.offerPlan(ctx, id, p)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context, receivedAt time.Time) error {
+		return s.applyOffer(ctx, id, tenderID, packageID, vendorID, plan, receivedAt)
+	}, nil
+}
+
+func (s *Packages) offerPlan(ctx context.Context, id identity.Identity, p procurement.Package) (*portlc.ServicePlan, error) {
+	if p.State != procurement.PackageOffersReceived {
+		return nil, nil
+	}
+	live, err := s.d.Store.HasLiveStage(ctx, id.TenantID, p.ID, lifecycle.StageVendorBidEvaluation)
+	if err != nil || live {
+		return nil, err
+	}
+	t, err := s.d.Tenders.Load(ctx, id, p.TenderID, access.LevelEdit, false)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := s.d.Stages.PlanService(ctx, id, t, portlc.ServiceStart{
+		StageType: lifecycle.StageVendorBidEvaluation, PackageID: &p.ID, Cause: procurement.CauseOfferArrived,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &plan, nil
+}
+
+func (s *Packages) applyOffer(ctx context.Context, id identity.Identity, tenderID, packageID, vendorID uuid.UUID, plan *portlc.ServicePlan,
+	receivedAt time.Time,
+) error {
+	row, err := s.d.Store.GetForUpdate(ctx, id.TenantID, tenderID, packageID)
+	if errors.Is(err, procurement.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	switch row.State {
+	case procurement.PackageIssued, procurement.PackageOffersReceived, procurement.PackageUnderEvaluation:
+	case procurement.PackageDrafting, procurement.PackageSelected, procurement.PackageAbandoned:
+		return nil
+	}
+	moved, err := s.d.Invitations.OfferArrived(ctx, person(id), id.RequestID, id.TenantID, tenderID, packageID, vendorID, receivedAt)
+	if err != nil || !moved || row.State != procurement.PackageOffersReceived || plan == nil {
+		return err
+	}
+	live, err := s.d.Store.HasLiveStage(ctx, id.TenantID, packageID, lifecycle.StageVendorBidEvaluation)
+	if err != nil || live {
+		return err
+	}
+	if err := s.d.Stages.InsertService(ctx, id, tenderID, s.newID(), *plan); err != nil {
+		return err
+	}
+	if plan.Fault != "" {
+		return nil
+	}
+	if err := s.d.Store.MoveToEvaluation(ctx, id.TenantID, packageID); err != nil {
+		return err
+	}
+	return s.append(ctx, id, tenderID, procurement.EntryPackageMoved,
+		procurement.MovedFacts(row, procurement.PackageOffersReceived, procurement.PackageUnderEvaluation))
+}

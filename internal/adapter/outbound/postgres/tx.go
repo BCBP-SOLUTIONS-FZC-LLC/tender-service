@@ -68,6 +68,12 @@ func (t *Transactor) RunSerializable(ctx context.Context, fn func(ctx context.Co
 	return classify(err, true)
 }
 
+func (t *Transactor) RunSnapshot(ctx context.Context, fn func(ctx context.Context) error) error {
+	opts := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+	err := pgcommon.RunInTxWithRetryOpts(ctx, t.pool, opts, retry, wrap(fn))
+	return classify(err, false)
+}
+
 func wrap(fn func(ctx context.Context) error) func(context.Context, pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
 		return fn(context.WithValue(ctx, txKey{}, tx))

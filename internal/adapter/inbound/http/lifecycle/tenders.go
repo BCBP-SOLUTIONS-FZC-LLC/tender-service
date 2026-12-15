@@ -202,10 +202,10 @@ func decodePatch(body []byte) (lifecycle.Patch, error) {
 }
 
 type bidCostRequest struct {
-	RecordVersion *int64  `json:"record_version"`
-	Hours         *string `json:"hours"`
-	Amount        *string `json:"amount"`
-	Currency      *string `json:"currency"`
+	RecordVersion *int64                                `json:"record_version"`
+	Hours         *string                               `json:"hours"`
+	Currency      *string                               `json:"currency"`
+	Categories    map[lifecycle.BidCostCategory]*string `json:"categories"`
 }
 
 func (h *tenderHandlers) bidCost(c *gin.Context) {
@@ -228,7 +228,7 @@ func (h *tenderHandlers) bidCost(c *gin.Context) {
 		return
 	}
 	d, err := h.Tenders.SetBidCost(c.Request.Context(), web.Caller(c), tid, lifecycle.BidCost{
-		RecordVersion: *req.RecordVersion, Hours: req.Hours, Amount: req.Amount, Currency: req.Currency,
+		RecordVersion: *req.RecordVersion, Hours: req.Hours, Currency: req.Currency, Categories: req.Categories,
 	})
 	if err != nil {
 		web.AbortWithError(c, err)
@@ -342,6 +342,13 @@ func detailJSON(d svclc.Detail) map[string]any {
 	for _, s := range d.LiveStages {
 		live = append(live, map[string]any{"stage_id": s.ID, "stage_type": s.Type, "state": s.State,
 			"package_count": packageCount(s), "workflow_ended": s.WorkflowEnded})
+	}
+	if d.BidCostItems != nil {
+		categories := make(map[string]string, len(d.BidCostItems))
+		for _, it := range d.BidCostItems {
+			categories[string(it.Category)] = it.Amount
+		}
+		out["categories"] = categories
 	}
 	for k, v := range map[string]any{
 		"reissues_tender_id": t.ReissuesTenderID, "expected_issue_date": t.ExpectedIssueDate,

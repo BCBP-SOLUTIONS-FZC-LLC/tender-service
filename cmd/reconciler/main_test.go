@@ -40,6 +40,7 @@ func envWith(extra map[string]string) config.Source {
 		"AWS_REGION": "x", "DOCUMENT_BUCKET": "x", "ARTIFACT_BUCKET": "x", "INTAKE_STAGING_BUCKET": "x",
 		"OBJECT_STORE_SIGNATURE_HOST": "x", "OPENBAO_ADDR": "x", "TRANSIT_MOUNT": "x",
 		"TRANSIT_ERASURE_KEY_TEMPLATE": "x", "TRANSIT_SEALING_KEY_TEMPLATE": "x", "TSA_URL": "x", "SEALING_CHAIN_PATH_TEMPLATE": "x", "TSA_TRUST_BUNDLE_FILE": "/x",
+		"CONVERTER_BASE_URL": "http://x",
 	}
 	for k, v := range extra {
 		m[k] = v
@@ -48,12 +49,16 @@ func envWith(extra map[string]string) config.Source {
 }
 
 func TestUnknownAndLaterPhaseJobsAreUsageErrors(t *testing.T) {
+	jobs["later_phase"] = Job{Phase: config.DeployedPhase + 1}
+	t.Cleanup(func() { delete(jobs, "later_phase") })
+
 	var stderr bytes.Buffer
 	assert.Equal(t, exitUsage, run([]string{"--job", "nope"}, env(), &stderr))
 	assert.Contains(t, stderr.String(), "chain_verification")
-	assert.NotContains(t, stderr.String(), "packaging", "a phase 2 job is absent from a phase 1 build")
+	assert.Contains(t, stderr.String(), "packaging", "a phase 2 job is listed in a phase 2 build")
+	assert.NotContains(t, stderr.String(), "later_phase", "a job of a later phase is absent from the build")
 
-	assert.Equal(t, exitUsage, run([]string{"--job", "packaging"}, env(), &bytes.Buffer{}))
+	assert.Equal(t, exitUsage, run([]string{"--job", "later_phase"}, env(), &bytes.Buffer{}))
 	assert.Equal(t, exitUsage, run([]string{"--bogus"}, env(), &bytes.Buffer{}))
 }
 
@@ -142,7 +147,7 @@ func TestRestoreHoldRunsOnlyTheRestoreReconciliation(t *testing.T) {
 
 func TestEveryJobOfTheInventoryIsListed(t *testing.T) {
 	assert.Len(t, jobs, 26)
-	assert.Len(t, deployedJobs(), 20)
+	assert.Len(t, deployedJobs(), 26, "every job of the inventory is phase 2 or earlier")
 }
 
 type nopLog struct{}
@@ -424,8 +429,10 @@ func TestHelmValuesHaveOneCronJobPerJob(t *testing.T) {
 			continue
 		}
 		assert.NotEmpty(t, entry.Schedule, "job %s has no schedule", name)
-		if job.Phase > 1 {
+		if job.Phase > config.DeployedPhase {
 			assert.False(t, entry.Enabled, "phase %d job %s is disabled by default", job.Phase, name)
+		} else {
+			assert.True(t, entry.Enabled, "deployed phase %d job %s is enabled", job.Phase, name)
 		}
 	}
 	for name := range values.CronJobs {

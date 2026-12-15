@@ -18,11 +18,14 @@ import (
 const (
 	UserPrefix     = "/api/v1"
 	InternalPrefix = "/api/v1/internal"
+	PublicPrefix   = "/api/v1/public"
 )
 
 type Routes struct {
 	User     []Route
 	Internal []Route
+	// Public routes carry no session; the holder of a link token calls them (§5.2.1.14.3).
+	Public []Route
 }
 
 type Config struct {
@@ -95,6 +98,13 @@ func NewRouter(cfg Config) (*gin.Engine, error) {
 		return append(chain, rt.Handlers...)
 	}
 	if err := register(r.Group(InternalPrefix), ops, cfg.DeployedPhase, cfg.Routes.Internal, internalChain); err != nil {
+		return nil, err
+	}
+	// A public route has no identity headers, so the platform's protected chain, which requires them, is left out.
+	publicChain := func(rt Route) []gin.HandlerFunc {
+		return append([]gin.HandlerFunc{securityEvents(metrics), restoreHold(cfg.RestoreHold)}, rt.Handlers...)
+	}
+	if err := register(r.Group(PublicPrefix), ops, cfg.DeployedPhase, cfg.Routes.Public, publicChain); err != nil {
 		return nil, err
 	}
 	if err := register(r.Group(UserPrefix), ops, cfg.DeployedPhase, cfg.Routes.User, userChain); err != nil {

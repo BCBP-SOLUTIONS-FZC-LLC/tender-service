@@ -12,6 +12,7 @@ package sealingmocks
 import (
 	context "context"
 	reflect "reflect"
+	time "time"
 
 	sealing "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	uuid "github.com/google/uuid"
@@ -57,6 +58,21 @@ func (mr *MockSubmissionStoreMockRecorder) CurrentEnvelopes(ctx, tenantID, tende
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CurrentEnvelopes", reflect.TypeOf((*MockSubmissionStore)(nil).CurrentEnvelopes), ctx, tenantID, tenderID)
 }
 
+// CurrentOfferRecords mocks base method.
+func (m *MockSubmissionStore) CurrentOfferRecords(ctx context.Context, tenantID, tenderID uuid.UUID) ([]sealing.OfferRecord, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CurrentOfferRecords", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].([]sealing.OfferRecord)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CurrentOfferRecords indicates an expected call of CurrentOfferRecords.
+func (mr *MockSubmissionStoreMockRecorder) CurrentOfferRecords(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CurrentOfferRecords", reflect.TypeOf((*MockSubmissionStore)(nil).CurrentOfferRecords), ctx, tenantID, tenderID)
+}
+
 // DocumentVersions mocks base method.
 func (m *MockSubmissionStore) DocumentVersions(ctx context.Context, tenantID, tenderID uuid.UUID, ids []uuid.UUID) ([]sealing.DocumentRef, error) {
 	m.ctrl.T.Helper()
@@ -84,6 +100,21 @@ func (m *MockSubmissionStore) InsertSubmission(ctx context.Context, s sealing.Su
 func (mr *MockSubmissionStoreMockRecorder) InsertSubmission(ctx, s any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertSubmission", reflect.TypeOf((*MockSubmissionStore)(nil).InsertSubmission), ctx, s)
+}
+
+// LatestRevisedOfferMake mocks base method.
+func (m *MockSubmissionStore) LatestRevisedOfferMake(ctx context.Context, tenantID, tenderID uuid.UUID) (*time.Time, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LatestRevisedOfferMake", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].(*time.Time)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LatestRevisedOfferMake indicates an expected call of LatestRevisedOfferMake.
+func (mr *MockSubmissionStoreMockRecorder) LatestRevisedOfferMake(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LatestRevisedOfferMake", reflect.TypeOf((*MockSubmissionStore)(nil).LatestRevisedOfferMake), ctx, tenantID, tenderID)
 }
 
 // ReturnablesHardStop mocks base method.

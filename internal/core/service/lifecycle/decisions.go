@@ -53,7 +53,8 @@ func (s *Tenders) ApplyDecision(ctx context.Context, id identity.Identity, cur l
 	}
 	switch {
 	case m.Kind == "reject":
-		return s.decisionClose(ctx, id, cur, lifecycle.StateRejected, causeRejection, facts, cancelOthers(none), eventRejected, decided)
+		return s.decisionClose(ctx, id, cur, lifecycle.StateRejected, causeRejection, facts, cancelOthers(none), eventRejected, decided,
+			m.ReasonCategory)
 	case m.Kind == "bid":
 		if err := s.decisionMove(ctx, id, cur, lifecycle.StateActive, facts, eventActivated, decided); err != nil {
 			return err
@@ -62,26 +63,59 @@ func (s *Tenders) ApplyDecision(ctx context.Context, id identity.Identity, cur l
 	case m.Kind == "no_bid":
 		decided["decision_kind"] = m.Kind
 		return s.decisionClose(ctx, id, cur, lifecycle.StateDeclined, causeDecision, facts, cancelOthers(of("bid_no_bid", "no_bid")),
-			eventDeclined, decided)
+			eventDeclined, decided, m.ReasonCategory)
 	case m.Kind == "eoi_response" && m.Outcome == "decline":
 		decided["decision_kind"] = m.Kind
 		return s.decisionClose(ctx, id, cur, lifecycle.StateDeclined, causeDecision, facts,
-			cancelOthers(of("expression_of_interest", "declined")), eventDeclined, decided)
+			cancelOthers(of("expression_of_interest", "declined")), eventDeclined, decided, m.ReasonCategory)
 	case m.Kind == "prequalification_pursuit" && m.Outcome == "decline":
 		decided["decision_kind"] = m.Kind
 		return s.decisionClose(ctx, id, cur, lifecycle.StateDeclined, causeDecision, facts, cancelOthers(of("prequalification", "declined")),
-			eventDeclined, decided)
+			eventDeclined, decided, m.ReasonCategory)
 	case m.Kind == "withdraw":
 		bidPrep := func(st lifecycle.LiveStage) (string, bool) { return "withdrawn", st.Type == "bid_preparation" }
 		decided["party_kind"], decided["withdrawn_from_state"] = "company", string(cur.State)
 		return s.decisionClose(ctx, id, cur, lifecycle.StateWithdrawn, causeDecision, facts, cancelOthers(bidPrep), lifecycle.EventWithdrawn,
-			decided)
+			decided, m.ReasonCategory)
 	case m.Kind == "strategy_approval":
 		return s.moveLiveStage(ctx, id, cur, "tender_strategy", "approved", facts)
+	case m.Kind == "vendor_selection" && m.PackageID != nil:
+		return s.movePackageStage(ctx, id, cur, *m.PackageID, "vendor_bid_evaluation", "selected", facts)
 	case m.Kind == "validity_extension" && m.Outcome == "accept" && m.OfferValidUntil != nil:
 		return s.extendValidity(ctx, cur, m)
+	case m.Kind == "revised_offer" && m.Outcome == "make" && m.SubmissionDeadline != nil:
+		return s.startRevision(ctx, id, cur, m, facts, decided)
 	}
 	return nil
+}
+
+// startRevision moves the submission deadline and the Tender Submitted to Active, then enqueues TenderRevisionStarted
+// and TenderDeadlineMoved with source revised_offer (§7.4.5).
+func (s *Tenders) startRevision(ctx context.Context, id identity.Identity, cur lifecycle.Tender, m portlc.DecisionMove,
+	facts, decided map[string]any,
+) error {
+	t := cur
+	prev, changed := t.SetKeyDate(lifecycle.DeadlineSubmission, *m.SubmissionDeadline)
+	if changed {
+		var err error
+		if t, err = s.store.SetKeyDates(ctx, t); err != nil {
+			return err
+		}
+	}
+	if err := s.decisionMove(ctx, id, t, lifecycle.StateActive, facts, eventRevisionStarted, decided); err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	to, err := workingRecipients(ctx, s.store, t, m.Holders)
+	if err != nil {
+		return err
+	}
+	p := lifecycle.DeadlineMovedEvent(t.ID, lifecycle.DeadlineSubmission, sourceRevisedOffer, prev, *m.SubmissionDeadline, s.now())
+	p["caused_by_id"], p["recipients"] = m.DecisionID, to
+	return s.outbox.Enqueue(ctx, port.Event{Type: lifecycle.EventDeadlineMoved, TenantID: t.TenantID, OrderingKey: t.ID,
+		Subject: t.ID.String(), Payload: p})
 }
 
 // decisionMove moves the Tender to an open state, appends TenderMoved and enqueues the lifecycle event.
@@ -99,8 +133,9 @@ func (s *Tenders) decisionMove(ctx context.Context, id identity.Identity, cur li
 // own Stage as stageMove says before the others are cancelled.
 func (s *Tenders) decisionClose(ctx context.Context, id identity.Identity, cur lifecycle.Tender, to lifecycle.State, cause string,
 	facts map[string]any, stageMove func(lifecycle.LiveStage) (string, string, bool), eventType string, extra map[string]any,
+	reasonCategory *string,
 ) error {
-	after, _, err := s.close(ctx, id, cur, to, nil, stageMove)
+	after, _, err := s.close(ctx, id, cur, to, nil, lifecycle.OutcomeFacts{ReasonCategory: reasonCategory}, stageMove)
 	if err != nil {
 		return err
 	}
@@ -126,12 +161,27 @@ func (s *Tenders) decisionMoved(ctx context.Context, id identity.Identity, befor
 
 // moveLiveStage moves the Tender's live Stage of the type from in_progress, when it has one (§7.4.5).
 func (s *Tenders) moveLiveStage(ctx context.Context, id identity.Identity, cur lifecycle.Tender, stageType, to string, facts map[string]any) error {
+	return s.moveStageWhere(ctx, id, cur, to, facts, func(st lifecycle.LiveStage) bool { return st.Type == stageType })
+}
+
+// movePackageStage moves the Package's live Stage of the type from in_progress, when it has one (§7.4.5).
+func (s *Tenders) movePackageStage(ctx context.Context, id identity.Identity, cur lifecycle.Tender, packageID uuid.UUID, stageType, to string,
+	facts map[string]any,
+) error {
+	return s.moveStageWhere(ctx, id, cur, to, facts, func(st lifecycle.LiveStage) bool {
+		return st.Type == stageType && st.PackageID != nil && *st.PackageID == packageID
+	})
+}
+
+func (s *Tenders) moveStageWhere(ctx context.Context, id identity.Identity, cur lifecycle.Tender, to string, facts map[string]any,
+	match func(lifecycle.LiveStage) bool,
+) error {
 	live, err := s.store.LockLiveStages(ctx, id.TenantID, cur.ID)
 	if err != nil {
 		return err
 	}
 	for _, st := range live {
-		if st.Type != stageType || st.State != "in_progress" {
+		if !match(st) || st.State != "in_progress" {
 			continue
 		}
 		if err := s.store.MoveStage(ctx, id.TenantID, st.ID, st.State, to); err != nil {
@@ -168,4 +218,8 @@ func (s *Tenders) extendValidity(ctx context.Context, cur lifecycle.Tender, m po
 		Subject: out.ID.String(), Payload: p})
 }
 
-const sourceValidityExtension = "validity_extension"
+const (
+	sourceValidityExtension = "validity_extension"
+	sourceRevisedOffer      = "revised_offer"
+	eventRevisionStarted    = "TenderRevisionStarted"
+)

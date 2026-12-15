@@ -942,8 +942,8 @@ components:
     TenderTenantExportDownloaded:
       name: TenderTenantExportDownloaded
       title: Tender tenant export downloaded
-      summary: When a part of a departing tenant's export is downloaded from byte 0, through the interface
-        or through the emailed link (§5.2.1.14, §19.6).
+      summary: When a download call of a part of a departing tenant's export is served, through the interface
+        or through the emailed link (§5.2.1.14, §19.6). The payload carries the bytes the call serves.
       contentType: application/json
       traits:
       - $ref: '#/components/messageTraits/glueWireFormat'
@@ -4024,7 +4024,7 @@ components:
         tender_id:
           type: string
           format: uuid
-          description: Id of the Tender.
+          description: Id of the Tender. Absent for a tenant-level version.
         document_id:
           type: string
           format: uuid
@@ -4752,7 +4752,11 @@ components:
         bid_cost_amount:
           type: string
           pattern: ^-?[0-9]{1,16}(\.[0-9]{1,2})?$
-          description: Cost of the bid. Set with its currency.
+          description: Cost of the bid, the sum of its categories. Always has `bid_cost_currency`.
+        bid_cost_currency:
+          type: string
+          pattern: ^[A-Z]{3}$
+          description: ISO 4217 currency of `bid_cost_amount`.
         competitors:
           type: array
           maxItems: 50
@@ -5818,6 +5822,16 @@ components:
           - interface
           - emailed_link
           description: 'How the part was downloaded: through the interface or through the emailed link.'
+        range_start:
+          type: integer
+          format: int64
+          minimum: 0
+          description: First byte of the part that the call serves.
+        range_end:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Last byte of the part that the call serves, inclusive.
       required:
       - export_id
       - part_name
@@ -6908,30 +6922,25 @@ components:
           description: When the record was changed.
       required:
       - tenant_id
+      - status
+      - changed_at
       additionalProperties: true
-      description: Payload of `MembershipRevoked`.
+      description: Payload of `TenantStateChanged`.
     TenantMembershipsPurgedPayload:
       type: object
       properties:
         tenant_id:
           type: string
           format: uuid
-          description: Id of the tenant.
-        user_id:
+          description: Id of the tenant whose memberships were purged.
+        actor_id:
           type: string
           format: uuid
-          description: Id of the user.
-        status:
-          type: string
-          description: The current status.
-        changed_at:
-          type: string
-          format: date-time
-          description: When the record was changed.
+          description: Principal recorded for the purge; absent when a consumed lifecycle event drove it.
       required:
       - tenant_id
       additionalProperties: true
-      description: Payload of `MembershipRevoked`.
+      description: Payload of `TenantMembershipsPurged`.
     DocumentReceivedPayload:
       type: object
       properties:

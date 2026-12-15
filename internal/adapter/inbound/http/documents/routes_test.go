@@ -20,28 +20,37 @@ import (
 	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 )
 
+// builtPhase is the latest release phase the module's routes belong to.
+const builtPhase = 2
+
 func TestRoutesAreDeployedSpecOperations(t *testing.T) {
 	routes := Routes(Services{})
-	r, err := web.NewRouter(web.Config{
-		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
-		AppEnv: "dev", DeployedPhase: config.DeployedPhase, DB: web.PingFunc(func(context.Context) error { return nil }),
-		Routes: routes,
-	})
-	require.NoError(t, err, "every route is an operation of api/openapi.yaml")
-	registered := map[string]bool{}
-	for _, rt := range r.Routes() {
-		registered[rt.Method+" "+rt.Path] = true
-	}
 	doc, err := openapi3.NewLoader().LoadFromData(apispec.OpenAPI)
 	require.NoError(t, err)
-	for _, rt := range routes.User {
-		assert.True(t, registered[rt.Method+" "+web.UserPrefix+rt.Path], rt.Path)
-		method, path, _ := strings.Cut(web.SpecOperation(web.UserPrefix, rt), " ")
-		fresh, _ := doc.Paths.Find(path).GetOperation(method).Extensions["x-fresh-auth"].(bool)
-		assert.Equal(t, fresh, rt.FreshAuth, path)
+	for _, phase := range []int{1, builtPhase} {
+		r, err := web.NewRouter(web.Config{
+			Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+			AppEnv: "dev", DeployedPhase: phase, DB: web.PingFunc(func(context.Context) error { return nil }),
+			Routes: routes,
+		})
+		require.NoError(t, err, "every route is an operation of api/openapi.yaml")
+		registered := map[string]bool{}
+		for _, rt := range r.Routes() {
+			registered[rt.Method+" "+rt.Path] = true
+		}
+		for _, rt := range routes.User {
+			assert.Equal(t, rt.Phase <= phase, registered[rt.Method+" "+web.UserPrefix+rt.Path], "phase %d: %s", phase, rt.Path)
+			method, path, _ := strings.Cut(web.SpecOperation(web.UserPrefix, rt), " ")
+			fresh, _ := doc.Paths.Find(path).GetOperation(method).Extensions["x-fresh-auth"].(bool)
+			assert.Equal(t, fresh, rt.FreshAuth, path)
+		}
+		for _, rt := range routes.Internal {
+			assert.Equal(t, rt.Phase <= phase, registered[rt.Method+" "+web.InternalPrefix+rt.Path], "phase %d: %s", phase, rt.Path)
+		}
 	}
 }
 
@@ -59,7 +68,7 @@ func serveRefusals(t *testing.T, rows []refusal) {
 	t.Helper()
 	router, err := web.NewRouter(web.Config{
 		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
-		AppEnv: "test", DeployedPhase: config.DeployedPhase, DB: web.PingFunc(func(context.Context) error { return nil }),
+		AppEnv: "test", DeployedPhase: builtPhase, DB: web.PingFunc(func(context.Context) error { return nil }),
 		Routes: Routes(Services{}),
 	})
 	require.NoError(t, err)
@@ -139,6 +148,71 @@ func TestUploadAndRecordingRefusals(t *testing.T) {
 		{name: "recording a role that is too long", method: http.MethodPost, path: tender, body: recorded(`,"document_role":"` + strings.Repeat("r", 65) + `"`),
 			status: 400, code: "VALIDATION_FAILED", field: "documents[0].document_role", headers: key},
 	})
+}
+
+func TestRecordingOfAVendorOfferFromPhase2_HalfAPair_NamesTheMissingField(t *testing.T) {
+	router, err := web.NewRouter(web.Config{
+		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+		AppEnv: "test", DeployedPhase: 2, DB: web.PingFunc(func(context.Context) error { return nil }),
+		Routes: Routes(Services{DeployedPhase: 2}),
+	})
+	require.NoError(t, err)
+	id := uuid.NewString()
+	for name, c := range map[string]struct{ extra, field, other string }{
+		"package without vendor": {extra: `,"package_id":"` + id + `"`, field: "documents[0].vendor_id", other: "documents[0].package_id"},
+		"vendor without package": {extra: `,"vendor_id":"` + id + `"`, field: "documents[0].package_id", other: "documents[0].vendor_id"},
+		"a partner":              {extra: `,"partner_id":"` + id + `","package_id":"` + id + `","vendor_id":"` + id + `"`, field: "documents[0].partner_id", other: "documents[0].package_id"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := `{"documents":[{"upload_id":"` + uuid.NewString() + `","name":"a.pdf","size_bytes":3,"media_type":"application/pdf","sha256":"` +
+				strings.Repeat("a", 64) + `"` + c.extra + `}]}`
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/tenders/"+uuid.NewString()+"/documents", strings.NewReader(body))
+			req.Header.Set("x-tenant-id", uuid.NewString())
+			req.Header.Set("x-user-id", uuid.NewString())
+			req.Header.Set("x-tenant-roles", "tender_admin")
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", "k1")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), c.field)
+			assert.NotContains(t, w.Body.String(), c.other)
+		})
+	}
+}
+
+func TestOfferFields_PartnerDocument(t *testing.T) {
+	id := uuid.New()
+	fields := func(bad []*errcode.FieldError) []string {
+		var out []string
+		for _, f := range bad {
+			out = append(out, f.Field)
+		}
+		return out
+	}
+	t.Run("phase 1 refuses a partner like every other vendor-offer field", func(t *testing.T) {
+		assert.Equal(t, []string{"d.package_id"}, fields((&handlers{phase: 1}).offerFields("d.", nil, nil, &id)))
+	})
+	t.Run("from phase 2 a partner alone is a partner's document", func(t *testing.T) {
+		assert.Empty(t, (&handlers{phase: 2}).offerFields("d.", nil, nil, &id))
+	})
+	t.Run("a partner with a Package or a vendor is refused", func(t *testing.T) {
+		assert.Equal(t, []string{"d.partner_id"}, fields((&handlers{phase: 2}).offerFields("d.", &id, &id, &id)))
+		assert.Equal(t, []string{"d.vendor_id", "d.partner_id"}, fields((&handlers{phase: 2}).offerFields("d.", &id, nil, &id)))
+	})
+	t.Run("a vendor offer with no partner is checked as before", func(t *testing.T) {
+		assert.Empty(t, (&handlers{phase: 2}).offerFields("d.", &id, &id, nil))
+	})
+}
+
+func TestVersionsJSON_PartnerVersion_ShowsPartnerID(t *testing.T) {
+	partner := uuid.New()
+	out := versionsJSON([]documents.Version{{ID: uuid.New(), PartnerID: &partner}, {ID: uuid.New()}})
+	require.Len(t, out, 2)
+	assert.Equal(t, &partner, out[0]["partner_id"])
+	v, ok := out[1]["partner_id"]
+	assert.True(t, ok, "the key is present with a null value")
+	assert.Equal(t, (*uuid.UUID)(nil), v)
 }
 
 func TestArchiveUploadURLs_BadName_RefusesOnlyTheName(t *testing.T) {

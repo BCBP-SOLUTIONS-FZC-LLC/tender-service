@@ -7,9 +7,11 @@ The Tender Service is one Go module with four binaries. Its design is the Tender
 | Binary | Runs as | Does |
 | :--- | :--- | :--- |
 | `cmd/server` | `tender-service` Deployment | The HTTP API: user routes under `/api/v1`, service-to-service routes under `/api/v1/internal`, probes, and metrics on a separate port |
-| `cmd/worker` | `tender-worker` Deployment | Event consumers, the outbox relay and the loops. It serves probes and metrics only |
-| `cmd/reconciler` | One CronJob per job | Runs one named job and exits. The job list and phases are in `cmd/reconciler/main.go` |
-| `cmd/migrate` | The pre-upgrade Job | Applies the events library's outbox and inbox migrations, then the service migration |
+| `cmd/worker` | `tender-worker` Deployment | Event consumers (including the membership events that move a departing tenant's record), the outbox relay and the loops. It serves probes and metrics only |
+| `cmd/reconciler` | One CronJob per job | Runs one named job and exits. The job list and phases are in `cmd/reconciler/main.go`; the phase 2 jobs are `company_copy_resync`, `erasure`, `subject_access`, `departure`, `destruction_reconciler` and `packaging` |
+| `cmd/migrate` | The pre-upgrade Job | Applies the events library's outbox and inbox migrations, then the service migrations |
+
+The chart adds one more workload, the converter: a Gotenberg Deployment and Service (`tender-converter`) that converts a file to PDF or PDF/A for the `packaging` job. A NetworkPolicy admits only that job's pods and allows no egress. It is not a binary of this module, and the packaging job finds it through `CONVERTER_BASE_URL`.
 
 ## Modules
 
@@ -23,9 +25,11 @@ internal/adapter/inbound/http/<module>/        handlers
 internal/adapter/outbound/postgres/<module>/   repositories, with sqlc output in sqlcgen/
 ```
 
-The modules are `lifecycle` (including the evidence log), `documents`, `authoring`, `sealing`, `procurement` and `commercial`. Lifecycle, Documents and Authoring are built for release phase 1; `sealing` holds only the internal render and void of a Deliverable's artifact so far.
+The modules are `lifecycle` (including the evidence log), `documents`, `authoring`, `sealing`, `procurement` and `commercial`. Every module's release phase 1 routes are built. Release phase 2 adds vendor procurement: Packages, their issue to vendors, proposed vendor issues and the Procurement work list, and the post-bid register in `procurement`; invitations and a vendor's invitation history in `commercial`; vendor selection decisions in `sealing`; and the Package workflow Stages started at the package list approval, which cross from `sealing` to `procurement` through the sealing port (`port/sealing/packages.go`). It also adds, in `commercial`, security records with their deadline passes, pricing hand-offs, the Tender outcome record, the joint-venture partners and Client Packaging (the packaging rules, the package requests and the `packaging` job, which converts through the converter port in `port/commercial`), with the bid cost by category, the internal reporting export, privacy requests (the `erasure` and `subject_access` jobs) and tenant export and departure in `lifecycle`; and, in `sealing`, revised offer decisions and Submissions. Tenant-level documents are in `documents`, and library promotion in `authoring`, which calls the Company Records Service through its own port (`port/authoring/promotion.go`).
 
-Where a module needs another inside its transaction it calls a port the other implements, wired in `cmd/`: Documents calls Authoring's required-document check and citation notice (`port/documents/hooks.go`), Lifecycle calls Documents' addendum flag and Authoring's Stage Deliverables (`port/lifecycle`, `port/authoring`), and Authoring calls Documents' key-field supply and term check (`port/authoring/documents.go`).
+Tenant export and departure runs in `lifecycle`. The worker moves a tenant's departure record on `TenantStateChanged` and `TenantMembershipsPurged`. The `departure` job builds the export in encrypted parts with a signed manifest and then destroys the tenant's data step by step: the deletes at the Domain Profile, Company Records and Tender Reporting services (`adapter/outbound/tenantdelete`), the Tender purges, the object and cache removal and the destruction of the tenant's keys. The `destruction_reconciler` job reports a destroyed key found again. The export routes serve the parts to the tenant, to a person with the emailed link, and the link itself to the Notification Service (LLD §5.2.1.12.4, §5.2.1.14, §19.6).
+
+Where a module needs another inside its transaction it calls a port the other implements, wired in `cmd/`: Documents calls Authoring's required-document check and citation notice (`port/documents/hooks.go`), Lifecycle calls Documents' addendum flag and Authoring's Stage Deliverables (`port/lifecycle`, `port/authoring`), and Authoring calls Documents' key-field supply and term check (`port/authoring/documents.go`). From release phase 2, Sealing calls Procurement's Package issue checks, package Stage start and vendor selection (`port/sealing/packages.go`) and the post-bid register's condition item (`port/sealing/responses.go`), Procurement calls Commercial's invitation effects (`port/procurement/packages.go`) and Lifecycle's service Stages (`port/lifecycle/tenders.go`), and Documents calls Procurement's offer arrival (`port/documents/hooks.go`). Sealing and Lifecycle call Commercial's security, pricing and outcome effects (`port/commercial`), Documents calls Commercial's active-partner check (`port/documents/hooks.go`), and Sealing reads Commercial's partner roles for a Submission record (`port/commercial/partners.go`). The reporting export in Lifecycle reads the export stores of Lifecycle, Authoring and Commercial (`port/*/export.go`) in one snapshot transaction.
 
 Their boundaries:
 
@@ -50,9 +54,9 @@ Their boundaries:
 
 ## Phases
 
-`config.DeployedPhase` is the release phase this build serves.
+`config.DeployedPhase` is the release phase this build serves: 2. A build serves the routes, jobs, inbound queues, peers and callers of its phase and earlier phases.
 
-The initial migration creates all 47 tables in every phase. Each phase decides which of the following run:
+The migrations create all 49 tables in every phase: the initial migration creates the tables of LLD §1.3, migration `000004` adds `bid_cost_item`, and migrations `000005` (privacy job claims) and `000006` (tenant export parts) add columns, functions and indexes, no table. Each phase decides which of the following run:
 
 - routes, each of which names its phase in its module's route list (`internal/adapter/inbound/http/<module>/routes.go`);
 - reconciler jobs;
@@ -67,6 +71,6 @@ The initial migration creates all 47 tables in every phase. Each phase decides w
 | Unit | `make test-unit` | Nothing |
 | Database | `make test-postgres` | Docker. Starts PostgreSQL 19 through testcontainers |
 | Integration | `make test-integration` | Docker |
-| End to end | `make test-e2e` | `docker compose up`. No suite exists yet |
+| End to end | `make test-e2e` | Docker |
 
 `make ci` runs the full gate, including 95% coverage per package.

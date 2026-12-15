@@ -159,6 +159,22 @@ func (q *Queries) CancelInstancesOfEndedStages(ctx context.Context, arg CancelIn
 	return items, nil
 }
 
+const cancelStageInstance = `-- name: CancelStageInstance :exec
+UPDATE stage SET engine_wanted = 'cancelled', engine_attempts = 0, engine_next_attempt_at = now()
+WHERE tenant_id = $1 AND id = $2 AND engine_ended_at IS NULL AND engine_wanted <> 'cancelled'
+`
+
+type CancelStageInstanceParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+// A package move that ends one Stage wants its instance, or a start still pending, cancelled (§7.5.5 step 5). Re-arms the call.
+func (q *Queries) CancelStageInstance(ctx context.Context, arg CancelStageInstanceParams) error {
+	_, err := q.db.Exec(ctx, cancelStageInstance, arg.TenantID, arg.ID)
+	return err
+}
+
 const claimKtiExtractions = `-- name: ClaimKtiExtractions :many
 SELECT tenant_id::uuid AS tenant_id, tender_id::uuid AS tender_id, claimed_due_at::timestamptz AS claimed_due_at,
        claimed_at::timestamptz AS claimed_at
@@ -428,6 +444,22 @@ func (q *Queries) CountTendersTowardLimit(ctx context.Context, tenantID uuid.UUI
 	var active_count int64
 	err := row.Scan(&active_count)
 	return active_count, err
+}
+
+const deleteBidCostItem = `-- name: DeleteBidCostItem :exec
+DELETE FROM bid_cost_item
+WHERE tenant_id = $1 AND tender_id = $2 AND category = $3
+`
+
+type DeleteBidCostItemParams struct {
+	TenantID uuid.UUID       `db:"tenant_id"`
+	TenderID uuid.UUID       `db:"tender_id"`
+	Category BidCostCategory `db:"category"`
+}
+
+func (q *Queries) DeleteBidCostItem(ctx context.Context, arg DeleteBidCostItemParams) error {
+	_, err := q.db.Exec(ctx, deleteBidCostItem, arg.TenantID, arg.TenderID, arg.Category)
+	return err
 }
 
 const deleteBinding = `-- name: DeleteBinding :execrows
@@ -1064,47 +1096,6 @@ func (q *Queries) GetStartRefusal(ctx context.Context, arg GetStartRefusalParams
 	return i, err
 }
 
-const getTenantDocumentVersion = `-- name: GetTenantDocumentVersion :one
-SELECT id, tenant_purpose, name, media_type, size_bytes, content_hash, ingest_state, (deleted_at IS NOT NULL) AS deleted, received_at
-FROM document_version
-WHERE tenant_id = $1 AND id = $2 AND tenant_level AND purged_at IS NULL
-`
-
-type GetTenantDocumentVersionParams struct {
-	TenantID uuid.UUID `db:"tenant_id"`
-	ID       uuid.UUID `db:"id"`
-}
-
-type GetTenantDocumentVersionRow struct {
-	ID            uuid.UUID   `db:"id"`
-	TenantPurpose pgtype.Text `db:"tenant_purpose"`
-	Name          pgtype.Text `db:"name"`
-	MediaType     string      `db:"media_type"`
-	SizeBytes     int64       `db:"size_bytes"`
-	ContentHash   string      `db:"content_hash"`
-	IngestState   IngestState `db:"ingest_state"`
-	Deleted       interface{} `db:"deleted"`
-	ReceivedAt    time.Time   `db:"received_at"`
-}
-
-// The mesh-only read of the Company Records Service. Only a tenant-level version that is not purged.
-func (q *Queries) GetTenantDocumentVersion(ctx context.Context, arg GetTenantDocumentVersionParams) (GetTenantDocumentVersionRow, error) {
-	row := q.db.QueryRow(ctx, getTenantDocumentVersion, arg.TenantID, arg.ID)
-	var i GetTenantDocumentVersionRow
-	err := row.Scan(
-		&i.ID,
-		&i.TenantPurpose,
-		&i.Name,
-		&i.MediaType,
-		&i.SizeBytes,
-		&i.ContentHash,
-		&i.IngestState,
-		&i.Deleted,
-		&i.ReceivedAt,
-	)
-	return i, err
-}
-
 const getTenantSettings = `-- name: GetTenantSettings :one
 SELECT tenant_id, two_person_rule, two_person_rule_waiver_id, approval_limits, contract_positions, handover_hold_days, deleted_document_retention_days, record_retention_years, won_review_days, deadline_warning_days, base_currency, single_senior_approver, returnables_hard_stop, record_version, created_at, updated_at FROM tenant_settings WHERE tenant_id = $1
 `
@@ -1565,119 +1556,6 @@ func (q *Queries) InsertStage(ctx context.Context, arg InsertStageParams) (Stage
 	return i, err
 }
 
-const insertTenantDocumentVersion = `-- name: InsertTenantDocumentVersion :one
-INSERT INTO document_version (id, tenant_id, tenant_level, tenant_purpose, document_id, version_no, object_key, object_version_id,
-                              content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, name,
-                              duplicate_of_id)
-VALUES ($1, $2, true, $3, $4, 1, $5,
-        $6, $7, $8, $9, $10,
-        $11, $12, $13, $14, $15)
-ON CONFLICT (id) DO NOTHING
-RETURNING id, tenant_id, tender_id, handover_id, tenant_level, tenant_purpose, addendum_reasons, addendum_material, addendum_decided_by_subject_id, addendum_decided_at, addendum_stage_id, addendum_acknowledged_mark, addendum_acknowledged_by, addendum_acknowledged_at, document_id, version_no, archive_version_id, package_id, partner_id, vendor_id, object_key, object_version_id, wrapped_data_key, data_key_version, encrypted_at, announced_at, encryption_attempts, encryption_next_attempt_at, encryption_upload_id, encryption_next_part, encryption_wrapped_key_pending, content_hash, malware_scan_verdict, size_bytes, media_type, received_at, ingest_state, ingest_stage, ingest_failure_count, quarantine_reason, document_role, role_source, role_confidence, role_version, role_reindexed_version, deleted_at, deleted_reason, purge_due_at, purged_at, cited, name, folder_path, archive_expansion, archive_claimed_until, archive_attempts, duplicate_of_id, record_version, created_at, updated_at
-`
-
-type InsertTenantDocumentVersionParams struct {
-	ID              uuid.UUID            `db:"id"`
-	TenantID        uuid.UUID            `db:"tenant_id"`
-	TenantPurpose   pgtype.Text          `db:"tenant_purpose"`
-	DocumentID      uuid.UUID            `db:"document_id"`
-	ObjectKey       string               `db:"object_key"`
-	ObjectVersionID pgtype.Text          `db:"object_version_id"`
-	ContentHash     string               `db:"content_hash"`
-	SizeBytes       int64                `db:"size_bytes"`
-	MediaType       string               `db:"media_type"`
-	ReceivedAt      time.Time            `db:"received_at"`
-	DocumentRole    string               `db:"document_role"`
-	RoleSource      ClassificationSource `db:"role_source"`
-	RoleConfidence  pgtype.Numeric       `db:"role_confidence"`
-	Name            pgtype.Text          `db:"name"`
-	DuplicateOfID   pgtype.UUID          `db:"duplicate_of_id"`
-}
-
-// A tenant-level version, uploaded for a library item or a vendor's prequalification. The id is the upload id.
-func (q *Queries) InsertTenantDocumentVersion(ctx context.Context, arg InsertTenantDocumentVersionParams) (DocumentVersion, error) {
-	row := q.db.QueryRow(ctx, insertTenantDocumentVersion,
-		arg.ID,
-		arg.TenantID,
-		arg.TenantPurpose,
-		arg.DocumentID,
-		arg.ObjectKey,
-		arg.ObjectVersionID,
-		arg.ContentHash,
-		arg.SizeBytes,
-		arg.MediaType,
-		arg.ReceivedAt,
-		arg.DocumentRole,
-		arg.RoleSource,
-		arg.RoleConfidence,
-		arg.Name,
-		arg.DuplicateOfID,
-	)
-	var i DocumentVersion
-	err := row.Scan(
-		&i.ID,
-		&i.TenantID,
-		&i.TenderID,
-		&i.HandoverID,
-		&i.TenantLevel,
-		&i.TenantPurpose,
-		&i.AddendumReasons,
-		&i.AddendumMaterial,
-		&i.AddendumDecidedBySubjectID,
-		&i.AddendumDecidedAt,
-		&i.AddendumStageID,
-		&i.AddendumAcknowledgedMark,
-		&i.AddendumAcknowledgedBy,
-		&i.AddendumAcknowledgedAt,
-		&i.DocumentID,
-		&i.VersionNo,
-		&i.ArchiveVersionID,
-		&i.PackageID,
-		&i.PartnerID,
-		&i.VendorID,
-		&i.ObjectKey,
-		&i.ObjectVersionID,
-		&i.WrappedDataKey,
-		&i.DataKeyVersion,
-		&i.EncryptedAt,
-		&i.AnnouncedAt,
-		&i.EncryptionAttempts,
-		&i.EncryptionNextAttemptAt,
-		&i.EncryptionUploadID,
-		&i.EncryptionNextPart,
-		&i.EncryptionWrappedKeyPending,
-		&i.ContentHash,
-		&i.MalwareScanVerdict,
-		&i.SizeBytes,
-		&i.MediaType,
-		&i.ReceivedAt,
-		&i.IngestState,
-		&i.IngestStage,
-		&i.IngestFailureCount,
-		&i.QuarantineReason,
-		&i.DocumentRole,
-		&i.RoleSource,
-		&i.RoleConfidence,
-		&i.RoleVersion,
-		&i.RoleReindexedVersion,
-		&i.DeletedAt,
-		&i.DeletedReason,
-		&i.PurgeDueAt,
-		&i.PurgedAt,
-		&i.Cited,
-		&i.Name,
-		&i.FolderPath,
-		&i.ArchiveExpansion,
-		&i.ArchiveClaimedUntil,
-		&i.ArchiveAttempts,
-		&i.DuplicateOfID,
-		&i.RecordVersion,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const insertTender = `-- name: InsertTender :one
 INSERT INTO tender (id, tenant_id, state, title, client_id, client_reference, reissues_tender_id,
                     expected_issue_date, estimated_value, estimated_value_currency, bd_owner_user_id,
@@ -1846,6 +1724,42 @@ func (q *Queries) IsLiveDocumentVersionOfTender(ctx context.Context, arg IsLiveD
 	var live bool
 	err := row.Scan(&live)
 	return live, err
+}
+
+const listBidCostItems = `-- name: ListBidCostItems :many
+SELECT category, amount FROM bid_cost_item
+WHERE tenant_id = $1 AND tender_id = $2
+ORDER BY category
+`
+
+type ListBidCostItemsParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+type ListBidCostItemsRow struct {
+	Category BidCostCategory `db:"category"`
+	Amount   pgtype.Numeric  `db:"amount"`
+}
+
+func (q *Queries) ListBidCostItems(ctx context.Context, arg ListBidCostItemsParams) ([]ListBidCostItemsRow, error) {
+	rows, err := q.db.Query(ctx, listBidCostItems, arg.TenantID, arg.TenderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListBidCostItemsRow{}
+	for rows.Next() {
+		var i ListBidCostItemsRow
+		if err := rows.Scan(&i.Category, &i.Amount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listBindings = `-- name: ListBindings :many
@@ -3789,6 +3703,18 @@ func (q *Queries) SetWantedRunning(ctx context.Context, arg SetWantedRunningPara
 	return items, nil
 }
 
+const snapshotTime = `-- name: SnapshotTime :one
+SELECT now()::timestamptz AS snapshot_at
+`
+
+// Reporting export: the transaction's start time, read by the snapshot's first statement.
+func (q *Queries) SnapshotTime(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRow(ctx, snapshotTime)
+	var snapshot_at time.Time
+	err := row.Scan(&snapshot_at)
+	return snapshot_at, err
+}
+
 const stageMoveAllowed = `-- name: StageMoveAllowed :one
 SELECT EXISTS (SELECT 1 FROM state_transition WHERE machine = $1::text
                AND from_state = $2::text AND to_state = $3::text) AS allowed
@@ -3808,25 +3734,24 @@ func (q *Queries) StageMoveAllowed(ctx context.Context, arg StageMoveAllowedPara
 }
 
 const updateTenderBidCost = `-- name: UpdateTenderBidCost :one
-UPDATE tender SET bid_cost_hours = $1, bid_cost_amount = $2,
-                  bid_cost_currency = $3
-WHERE tenant_id = $4 AND id = $5 AND record_version = $6
+UPDATE tender SET bid_cost_hours = $1, bid_cost_currency = $2,
+                  bid_cost_amount = (SELECT sum(i.amount) FROM bid_cost_item i WHERE i.tenant_id = $3 AND i.tender_id = $4)
+WHERE tender.tenant_id = $3 AND tender.id = $4 AND tender.record_version = $5
 RETURNING id, tenant_id, state, held_from_state, title, client_id, client_reference, reissues_tender_id, restricted, shared_department_ids, departments_version, submission_deadline, offer_valid_until, contract_executed_on, clarification_deadline, packaging_rules, sector, region, bid_cost_hours, bid_cost_amount, bid_cost_currency, expected_issue_date, estimated_value, estimated_value_currency, bd_owner_user_id, win_probability_pct, regime, structure, collection_id, kti_extraction_due_at, risk_lease_until, kti_extraction_requested_at, kti_extraction_called_at, kti_extraction_attempts, kti_extraction_source_version_id, received_at, state_changed_at, lapse_proposed_at, terminal_at, counts_toward_limit, protected, record_version, created_at, updated_at
 `
 
 type UpdateTenderBidCostParams struct {
 	BidCostHours    pgtype.Numeric `db:"bid_cost_hours"`
-	BidCostAmount   pgtype.Numeric `db:"bid_cost_amount"`
 	BidCostCurrency pgtype.Text    `db:"bid_cost_currency"`
 	TenantID        uuid.UUID      `db:"tenant_id"`
 	ID              uuid.UUID      `db:"id"`
 	RecordVersion   int64          `db:"record_version"`
 }
 
+// The amount is the sum of the category rows, which the caller has already written in the same transaction (LLD §7.6.12 rule 8).
 func (q *Queries) UpdateTenderBidCost(ctx context.Context, arg UpdateTenderBidCostParams) (Tender, error) {
 	row := q.db.QueryRow(ctx, updateTenderBidCost,
 		arg.BidCostHours,
-		arg.BidCostAmount,
 		arg.BidCostCurrency,
 		arg.TenantID,
 		arg.ID,
@@ -3995,6 +3920,29 @@ func (q *Queries) UpdateTenderMetadata(ctx context.Context, arg UpdateTenderMeta
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const upsertBidCostItem = `-- name: UpsertBidCostItem :exec
+INSERT INTO bid_cost_item (tenant_id, tender_id, category, amount)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (tenant_id, tender_id, category) DO UPDATE SET amount = EXCLUDED.amount
+`
+
+type UpsertBidCostItemParams struct {
+	TenantID uuid.UUID       `db:"tenant_id"`
+	TenderID uuid.UUID       `db:"tender_id"`
+	Category BidCostCategory `db:"category"`
+	Amount   pgtype.Numeric  `db:"amount"`
+}
+
+func (q *Queries) UpsertBidCostItem(ctx context.Context, arg UpsertBidCostItemParams) error {
+	_, err := q.db.Exec(ctx, upsertBidCostItem,
+		arg.TenantID,
+		arg.TenderID,
+		arg.Category,
+		arg.Amount,
+	)
+	return err
 }
 
 const upsertBinding = `-- name: UpsertBinding :one

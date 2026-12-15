@@ -30,6 +30,9 @@ type Services struct {
 	Extractions *svcdoc.Extractions
 	Addenda     *svcdoc.Addenda
 	Log         errorLogger
+	Callers     Callers
+	// DeployedPhase gates the vendor-offer fields of a recording.
+	DeployedPhase int
 }
 
 // errorLogger is the part of the service logger the handlers use.
@@ -38,16 +41,17 @@ type errorLogger interface {
 }
 
 type handlers struct {
-	docs *svcdoc.Documents
-	log  errorLogger
+	docs  *svcdoc.Documents
+	log   errorLogger
+	phase int
 }
 
 // Routes lists the module's routes. Nil services still list them, for the spec checks.
 func Routes(s Services) web.Routes {
-	h := &handlers{docs: s.Documents, log: s.Log}
+	h := &handlers{docs: s.Documents, log: s.Log, phase: s.DeployedPhase}
 	base := "/tenders/:tender_id/documents"
 	version := base + "/:document_id/versions/:version_id"
-	return web.Routes{User: append(versionRoutes(s), []web.Route{
+	return web.Join(web.Routes{User: append(versionRoutes(s), []web.Route{
 		{Method: http.MethodPost, Path: base + "/upload-urls", Phase: 1, Handlers: []gin.HandlerFunc{h.uploadURLs}},
 		{Method: http.MethodPost, Path: base + "/archive-upload-urls", Phase: 1, Handlers: []gin.HandlerFunc{h.archiveURL}},
 		{Method: http.MethodPost, Path: base, Phase: 1, Handlers: []gin.HandlerFunc{h.record}},
@@ -55,7 +59,7 @@ func Routes(s Services) web.Routes {
 		{Method: http.MethodGet, Path: base + "/:document_id/versions", Phase: 1, Handlers: []gin.HandlerFunc{h.versions}},
 		{Method: http.MethodGet, Path: version + "/content", Phase: 1, Handlers: []gin.HandlerFunc{h.content}},
 	}...)}.Plus((&roleHandlers{roles: s.Roles}).routes()).Plus((&keyHandlers{keys: s.Keys, extractions: s.Extractions}).routes()).
-		Plus((&addendumHandlers{addenda: s.Addenda}).routes())
+		Plus((&addendumHandlers{addenda: s.Addenda}).routes()), (&tenantHandlers{docs: s.Documents}).routes(s.Callers))
 }
 
 type uploadJSON struct {
@@ -102,20 +106,28 @@ func (h *handlers) uploadURLs(c *gin.Context) {
 	if !ok {
 		return
 	}
+	files, err := parseFiles(body)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	slots, err := h.docs.UploadURLs(c.Request.Context(), web.Caller(c), tid, files, false)
+	respondSlots(c, slots, err)
+}
+
+// parseFiles reads the files of an UploadUrlRequest and checks each against the OpenAPI schema.
+func parseFiles(body []byte) ([]documents.Upload, error) {
 	var req struct {
 		Files []uploadJSON `json:"files"`
 	}
 	if err := web.DecodeJSON(body, &req); err != nil {
-		web.AbortWithError(c, err)
-		return
+		return nil, err
 	}
 	if len(req.Files) == 0 {
-		web.AbortWithError(c, web.Validation("files", "is required"))
-		return
+		return nil, web.Validation("files", "is required")
 	}
 	if len(req.Files) > documents.MaxBatch {
-		web.AbortWithError(c, errcode.New(errcode.UploadBatchTooLarge, ""))
-		return
+		return nil, errcode.New(errcode.UploadBatchTooLarge, "")
 	}
 	files := make([]documents.Upload, len(req.Files))
 	var bad []*errcode.FieldError
@@ -124,11 +136,9 @@ func (h *handlers) uploadURLs(c *gin.Context) {
 		files[i], bad = u, append(bad, fe...)
 	}
 	if err := web.Fields(bad...); err != nil {
-		web.AbortWithError(c, err)
-		return
+		return nil, err
 	}
-	slots, err := h.docs.UploadURLs(c.Request.Context(), web.Caller(c), tid, files, false)
-	respondSlots(c, slots, err)
+	return files, nil
 }
 
 func (h *handlers) archiveURL(c *gin.Context) {
@@ -208,15 +218,13 @@ func (h *handlers) record(c *gin.Context) {
 		if d.Kind != nil && !slices.Contains([]string{"file", "archive"}, *d.Kind) {
 			bad = append(bad, &errcode.FieldError{Field: field + "kind", Message: "is not file or archive"})
 		}
-		if d.PackageID != nil || d.VendorID != nil || d.PartnerID != nil {
-			bad = append(bad, &errcode.FieldError{Field: field + "package_id", Message: "vendor offers arrive in release phase 2"})
-		}
+		bad = append(bad, h.offerFields(field, d.PackageID, d.VendorID, d.PartnerID)...)
 		if fe := web.Optional(field+"document_role", d.DocumentRole, 64); fe != nil {
 			bad = append(bad, fe)
 		}
 		items[i] = documents.Recording{
 			UploadID: *d.UploadID, Archive: d.Kind != nil && *d.Kind == "archive", Upload: u, Role: d.DocumentRole,
-			ReplacesDocumentID: d.ReplacesDocumentID,
+			ReplacesDocumentID: d.ReplacesDocumentID, PackageID: d.PackageID, VendorID: d.VendorID, PartnerID: d.PartnerID,
 		}
 	}
 	if err := web.Fields(bad...); err != nil {
@@ -233,6 +241,27 @@ func (h *handlers) record(c *gin.Context) {
 		out["archive_expansion"] = expansion
 	}
 	c.JSON(http.StatusCreated, out)
+}
+
+// offerFields checks the pair that files a document as a vendor's offer (§7.5.7): both or neither.
+func (h *handlers) offerFields(field string, packageID, vendorID, partnerID *uuid.UUID) []*errcode.FieldError {
+	if h.phase < 2 {
+		if packageID != nil || vendorID != nil || partnerID != nil {
+			return []*errcode.FieldError{{Field: field + "package_id", Message: "vendor offers arrive in release phase 2"}}
+		}
+		return nil
+	}
+	var bad []*errcode.FieldError
+	switch {
+	case packageID != nil && vendorID == nil:
+		bad = append(bad, &errcode.FieldError{Field: field + "vendor_id", Message: "is required with package_id"})
+	case vendorID != nil && packageID == nil:
+		bad = append(bad, &errcode.FieldError{Field: field + "package_id", Message: "is required with vendor_id"})
+	}
+	if partnerID != nil && (packageID != nil || vendorID != nil) {
+		bad = append(bad, &errcode.FieldError{Field: field + "partner_id", Message: "is not given with package_id or vendor_id"})
+	}
+	return bad
 }
 
 // archiveExpansion is pending while any recorded archive awaits its expansion and done when every recorded archive holds
@@ -429,7 +458,7 @@ func versionsJSON(vs []documents.Version) []gin.H {
 			"document_role": v.Role, "role_source": v.RoleSource, "role_confidence": v.RoleConfidence, "role_version": v.RoleVersion,
 			"role_reindex_pending":    v.RoleReindexPending(),
 			"duplicate_of_version_id": v.DuplicateOfID, "handover_id": v.HandoverID, "archive_version_id": v.ArchiveVersionID,
-			"package_id": v.PackageID, "vendor_id": v.VendorID, "addendum_pending": v.AddendumPending(),
+			"package_id": v.PackageID, "vendor_id": v.VendorID, "partner_id": v.PartnerID, "addendum_pending": v.AddendumPending(),
 			"addendum_reasons": v.AddendumReasons, "addendum_material": v.AddendumMaterial, "deleted_at": web.Time(v.DeletedAt),
 			"deleted_reason": v.DeletedReason, "purge_due_at": web.Time(v.PurgeDueAt), "purged": v.PurgedAt != nil,
 			"record_version": v.RecordVersion,

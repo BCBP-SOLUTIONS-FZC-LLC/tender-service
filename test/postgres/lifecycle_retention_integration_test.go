@@ -124,6 +124,9 @@ func TestRetentionPurgeJob(t *testing.T) {
 		basis, reference, requested_by_subject_id) VALUES ($1, $2, 'erasure', 'document_version', $3, $4, 'ref', 'legal_instruction', 'r', $5)`,
 		request, tenant, old, docA, uuid.New())
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = admin(t).Exec(context.Background(), `DELETE FROM privacy_request WHERE id = $1`, request)
+	})
 	insertRiskProfile(t, tenant, old, "1")
 	_, err = db.Exec(ctx, `INSERT INTO integrity_check (id, tenant_id, kind, chain_key, started_at, finished_at, result, first_bad_seq)
 		VALUES ($1, $2, 'chain_verification', $3, now(), now(), 'broken', 2)`, uuid.New(), tenant, old)
@@ -534,4 +537,44 @@ func TestOldestPurgeDueAgeUsesThreeYearsForARejectedTender(t *testing.T) {
 	age, err := pglc.NewStore(tenantPool(t, postgres.RoleSystem)).OldestPurgeDueAge(ctx)
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, age.Seconds(), floor, "the Rejected Tender fell due 3 years after its terminal_at")
+}
+
+// TestRetentionPurgeRemovesAPackagesArchiveAndConvertedFiles checks that the whole-Tender purge lists a package's archive
+// and every converted file its manifest names (LLD §19.2 step 2, §19.1 "Submission packages").
+func TestRetentionPurgeRemovesAPackagesArchiveAndConvertedFiles(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	tenant := uuid.New()
+	id := seedTender(t, db, tenant, "assessing", nil)
+	_, err := db.Exec(ctx, `UPDATE tender SET state = 'withdrawn' WHERE id = $1`, id)
+	require.NoError(t, err)
+	_, err = db.Exec(ctx, `UPDATE tender SET terminal_at = now() - interval '10 years' WHERE id = $1`, id)
+	require.NoError(t, err)
+	t.Cleanup(func() { notDue(t, id) })
+
+	pkg := uuid.New()
+	archive := "tenants/" + tenant.String() + "/packages/" + pkg.String() + "/package.zip"
+	first := "tenants/" + tenant.String() + "/packages/" + pkg.String() + "/converted/1"
+	second := "tenants/" + tenant.String() + "/packages/" + pkg.String() + "/converted/2"
+	manifest := `[{"path":"a.pdf","converted_key":"` + first + `"},{"path":"b.pdf"},{"path":"c.pdf","converted_key":"` + second + `"}]`
+	_, err = db.Exec(ctx, `INSERT INTO submission_package (id, tenant_id, tender_id, kind, requested_by_subject_id, artifact_ids, rules,
+		rules_source, rules_hash) VALUES ($1, $2, $3, 'main_offer', $4, '{}', '{}', 'none', 'r')`, pkg, tenant, id, uuid.New())
+	require.NoError(t, err)
+	_, err = db.Exec(ctx, `UPDATE submission_package SET state = 'assembled', manifest = $2::jsonb, checks = '[]', failed_check_count = 0,
+		object_key = $3, package_hash = 'h', size_bytes = 1, assembled_at = now() WHERE id = $1`, pkg, manifest, archive)
+	require.NoError(t, err)
+
+	objects := &purgeObjects{}
+	job := purgeJob(t, objects, 100)
+	_, err = job.RunOnce(ctx)
+	require.NoError(t, err)
+
+	// Package objects live in the artifact bucket (LLD §3.6).
+	for _, key := range []string{archive, first, second} {
+		assert.Contains(t, objects.sealed, key, "the purge deletes %s from the artifact bucket", key)
+		assert.NotContains(t, objects.docs, key, "the purge does not send %s to the document bucket", key)
+	}
+	var left int
+	require.NoError(t, db.QueryRow(ctx, `SELECT count(*) FROM submission_package WHERE tender_id = $1`, id).Scan(&left))
+	assert.Zero(t, left)
 }

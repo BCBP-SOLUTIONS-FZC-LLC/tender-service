@@ -13,6 +13,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const getLatestRevisedOfferMakeSealedAt = `-- name: GetLatestRevisedOfferMakeSealedAt :one
+SELECT sealed_at
+FROM decision_record
+WHERE tenant_id = $1 AND tender_id = $2 AND kind = 'revised_offer'
+  AND outcome = 'make' AND state = 'sealed'
+ORDER BY sealed_at DESC
+LIMIT 1
+`
+
+type GetLatestRevisedOfferMakeSealedAtParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+// When the Tender's latest sealed revised-offer decision with outcome make was sealed; no row when there is none.
+func (q *Queries) GetLatestRevisedOfferMakeSealedAt(ctx context.Context, arg GetLatestRevisedOfferMakeSealedAtParams) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, getLatestRevisedOfferMakeSealedAt, arg.TenantID, arg.TenderID)
+	var sealed_at pgtype.Timestamptz
+	err := row.Scan(&sealed_at)
+	return sealed_at, err
+}
+
 const getReturnablesHardStop = `-- name: GetReturnablesHardStop :one
 SELECT returnables_hard_stop FROM tenant_settings WHERE tenant_id = $1
 `
@@ -99,6 +121,45 @@ func (q *Queries) InsertSubmissionSealed(ctx context.Context, arg InsertSubmissi
 	return err
 }
 
+const listCurrentOfferRecords = `-- name: ListCurrentOfferRecords :many
+SELECT s.id, s.kind::text AS kind
+FROM submission_record s
+WHERE s.tenant_id = $1 AND s.tender_id = $2 AND s.kind IN ('main_offer', 'revised_offer')
+  AND NOT EXISTS (SELECT 1 FROM submission_record c WHERE c.tenant_id = s.tenant_id AND c.corrects_submission_id = s.id)
+ORDER BY s.sent_at, s.id
+`
+
+type ListCurrentOfferRecordsParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+type ListCurrentOfferRecordsRow struct {
+	ID   uuid.UUID `db:"id"`
+	Kind string    `db:"kind"`
+}
+
+// The main-offer and revised-offer records of the Tender that no record corrects, oldest sent first.
+func (q *Queries) ListCurrentOfferRecords(ctx context.Context, arg ListCurrentOfferRecordsParams) ([]ListCurrentOfferRecordsRow, error) {
+	rows, err := q.db.Query(ctx, listCurrentOfferRecords, arg.TenantID, arg.TenderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListCurrentOfferRecordsRow{}
+	for rows.Next() {
+		var i ListCurrentOfferRecordsRow
+		if err := rows.Scan(&i.ID, &i.Kind); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLiveDocumentVersionsOfTender = `-- name: ListLiveDocumentVersionsOfTender :many
 SELECT id, document_role, content_hash FROM document_version
 WHERE tenant_id = $1 AND tender_id = $2 AND deleted_at IS NULL
@@ -139,7 +200,7 @@ func (q *Queries) ListLiveDocumentVersionsOfTender(ctx context.Context, arg List
 }
 
 const listSealedArtifactsOfTender = `-- name: ListSealedArtifactsOfTender :many
-SELECT a.id, a.deliverable_id, a.sealed_hash
+SELECT a.id, a.deliverable_id, a.sealed_hash, a.sealed_at
 FROM artifact a
 JOIN deliverable d ON d.tenant_id = a.tenant_id AND d.id = a.deliverable_id
 WHERE a.tenant_id = $1 AND d.tender_id = $2 AND a.state = 'sealed'
@@ -153,9 +214,10 @@ type ListSealedArtifactsOfTenderParams struct {
 }
 
 type ListSealedArtifactsOfTenderRow struct {
-	ID            uuid.UUID   `db:"id"`
-	DeliverableID uuid.UUID   `db:"deliverable_id"`
-	SealedHash    pgtype.Text `db:"sealed_hash"`
+	ID            uuid.UUID          `db:"id"`
+	DeliverableID uuid.UUID          `db:"deliverable_id"`
+	SealedHash    pgtype.Text        `db:"sealed_hash"`
+	SealedAt      pgtype.Timestamptz `db:"sealed_at"`
 }
 
 // The named artifacts that are sealed artifacts of a Deliverable of the Tender.
@@ -168,7 +230,12 @@ func (q *Queries) ListSealedArtifactsOfTender(ctx context.Context, arg ListSeale
 	items := []ListSealedArtifactsOfTenderRow{}
 	for rows.Next() {
 		var i ListSealedArtifactsOfTenderRow
-		if err := rows.Scan(&i.ID, &i.DeliverableID, &i.SealedHash); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.DeliverableID,
+			&i.SealedHash,
+			&i.SealedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

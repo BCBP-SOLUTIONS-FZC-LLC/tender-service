@@ -51,6 +51,21 @@ func StagingKey(tenantID, versionID uuid.UUID) string {
 	return "staging/tenants/" + tenantID.String() + "/" + versionID.String()
 }
 
+// Tenant-level purposes (§2.7).
+const (
+	PurposeLibraryItem            = "library_item"
+	PurposeVendorPrequalification = "vendor_prequalification"
+)
+
+func ValidPurpose(s string) bool {
+	return s == PurposeLibraryItem || s == PurposeVendorPrequalification
+}
+
+// TenantObjectKey is the final object of a tenant-level version.
+func TenantObjectKey(tenantID, versionID uuid.UUID) string {
+	return "tenants/" + tenantID.String() + "/documents/" + versionID.String()
+}
+
 func ObjectKey(tenantID, tenderID, versionID uuid.UUID) string {
 	return "tenants/" + tenantID.String() + "/tenders/" + tenderID.String() + "/documents/" + versionID.String()
 }
@@ -60,10 +75,13 @@ type Version struct {
 	TenantID         uuid.UUID
 	TenderID         *uuid.UUID
 	HandoverID       *uuid.UUID
+	TenantLevel      bool
+	TenantPurpose    *string
 	DocumentID       uuid.UUID
 	VersionNo        int
 	ArchiveVersionID *uuid.UUID
 	PackageID        *uuid.UUID
+	PartnerID        *uuid.UUID
 	VendorID         *uuid.UUID
 	ObjectKey        string
 	ObjectVersionID  *string
@@ -125,6 +143,33 @@ func (v Version) KeyRowID() uuid.UUID {
 	return *v.DuplicateOfID
 }
 
+// IsLibraryItem is true for a tenant-level version uploaded for a library item.
+func (v Version) IsLibraryItem() bool {
+	return v.TenantLevel && v.TenantPurpose != nil && *v.TenantPurpose == PurposeLibraryItem
+}
+
+// Announceable is true for a live version that the encryption job announces to ingestion: a version of a Tender, or a
+// library_item version of the tenant, and never an archive (§7.2.19 step 6).
+func (v Version) Announceable() bool {
+	return v.ArchiveExpansion == nil && v.DeletedAt == nil && (v.TenderID != nil || v.IsLibraryItem())
+}
+
+// HandedToIngestion is true for a library_item version that was announced, so its purge is announced too (§7.2.8 step 5).
+func (v Version) HandedToIngestion() bool { return v.IsLibraryItem() && v.AnnouncedAt != nil }
+
+// TenantView is the tenant document version read of §5.2.2.3.3.
+type TenantView struct {
+	ID          uuid.UUID
+	Purpose     string
+	Name        *string
+	MediaType   string
+	SizeBytes   int64
+	ContentHash string
+	IngestState IngestState
+	Deleted     bool
+	ReceivedAt  time.Time
+}
+
 // Upload is one file of an upload-URL request, or of a recording.
 type Upload struct {
 	ClientFileID string
@@ -145,11 +190,16 @@ type Slot struct {
 
 // Recording is one item of a recording request (§7.2.2).
 type Recording struct {
-	UploadID           uuid.UUID
+	UploadID uuid.UUID
+	// Purpose is the tenant_purpose of a tenant-level recording; empty for a Tender's.
+	Purpose            string
 	Archive            bool
 	Upload             Upload
 	Role               *string
 	ReplacesDocumentID *uuid.UUID
+	PackageID          *uuid.UUID
+	VendorID           *uuid.UUID
+	PartnerID          *uuid.UUID
 }
 
 type ListView string

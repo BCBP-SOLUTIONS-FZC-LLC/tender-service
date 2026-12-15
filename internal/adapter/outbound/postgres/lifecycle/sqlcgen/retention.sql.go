@@ -138,6 +138,23 @@ func (q *Queries) PurgeAutomationRunRows(ctx context.Context, arg PurgeAutomatio
 	return result.RowsAffected(), nil
 }
 
+const purgeBidCostItemRows = `-- name: PurgeBidCostItemRows :execrows
+DELETE FROM bid_cost_item WHERE bid_cost_item.tenant_id = $1 AND bid_cost_item.tender_id = $2
+`
+
+type PurgeBidCostItemRowsParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+func (q *Queries) PurgeBidCostItemRows(ctx context.Context, arg PurgeBidCostItemRowsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, purgeBidCostItemRows, arg.TenantID, arg.TenderID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const purgeChainHeadRows = `-- name: PurgeChainHeadRows :execrows
 DELETE FROM chain_head WHERE chain_head.tenant_id = $1 AND chain_head.chain_key = $2
 `
@@ -299,8 +316,6 @@ SELECT k.key::text AS key FROM (
   UNION
   SELECT artifact.rendered_object_key FROM artifact WHERE artifact.tenant_id = $1 AND artifact.deliverable_id IN (SELECT deliverable.id FROM deliverable WHERE deliverable.tenant_id = $1 AND deliverable.tender_id = $2)
   UNION
-  SELECT submission_package.object_key FROM submission_package WHERE submission_package.tenant_id = $1 AND submission_package.tender_id = $2 AND submission_package.object_key IS NOT NULL
-  UNION
   SELECT pricing_handoff.bundle_object_key FROM pricing_handoff WHERE pricing_handoff.tenant_id = $1 AND pricing_handoff.tender_id = $2
 ) k ORDER BY k.key
 `
@@ -310,8 +325,8 @@ type PurgeDocumentObjectKeysParams struct {
 	TenderID pgtype.UUID `db:"tender_id"`
 }
 
-// Keys in the document bucket: document versions (a handover's too), content versions, rendered artifacts, package
-// archives and pricing bundles.
+// Keys in the document bucket: document versions (a handover's too), content versions, rendered artifacts and pricing
+// bundles.
 func (q *Queries) PurgeDocumentObjectKeys(ctx context.Context, arg PurgeDocumentObjectKeysParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, purgeDocumentObjectKeys, arg.TenantID, arg.TenderID)
 	if err != nil {
@@ -596,6 +611,11 @@ SELECT k.key::text AS key FROM (
   WHERE artifact.tenant_id = $1 AND artifact.deliverable_id IN (SELECT deliverable.id FROM deliverable WHERE deliverable.tenant_id = $1 AND deliverable.tender_id = $2) AND artifact.embedded_file_hash IS NOT NULL
   UNION
   SELECT submission_record.sealed_object_key FROM submission_record WHERE submission_record.tenant_id = $1 AND submission_record.tender_id = $2
+  UNION
+  SELECT submission_package.object_key FROM submission_package WHERE submission_package.tenant_id = $1 AND submission_package.tender_id = $2 AND submission_package.object_key IS NOT NULL
+  UNION
+  SELECT entry.value ->> 'converted_key' FROM submission_package, jsonb_array_elements(COALESCE(submission_package.manifest, '[]'::jsonb)) AS entry(value)
+  WHERE submission_package.tenant_id = $1 AND submission_package.tender_id = $2 AND COALESCE(entry.value ->> 'converted_key', '') <> ''
 ) k ORDER BY k.key
 `
 
@@ -604,7 +624,8 @@ type PurgeSealedObjectKeysParams struct {
 	TenderID uuid.UUID `db:"tender_id"`
 }
 
-// Keys in the artifact bucket: sealed artifacts with the native file locked beside one, and Submission records.
+// Keys in the artifact bucket: sealed artifacts with the native file locked beside one, Submission records, and
+// package archives with their converted files (named by the manifest).
 func (q *Queries) PurgeSealedObjectKeys(ctx context.Context, arg PurgeSealedObjectKeysParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, purgeSealedObjectKeys, arg.TenantID, arg.TenderID)
 	if err != nil {

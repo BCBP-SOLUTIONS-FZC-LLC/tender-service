@@ -13,6 +13,7 @@ import (
 	context "context"
 	reflect "reflect"
 
+	evidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	sealing "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
@@ -54,6 +55,21 @@ func (m *MockResponseStore) InsertResponse(ctx context.Context, r sealing.Respon
 func (mr *MockResponseStoreMockRecorder) InsertResponse(ctx, r any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertResponse", reflect.TypeOf((*MockResponseStore)(nil).InsertResponse), ctx, r)
+}
+
+// LetterOfAwardRecorded mocks base method.
+func (m *MockResponseStore) LetterOfAwardRecorded(ctx context.Context, tenantID, tenderID, exceptID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "LetterOfAwardRecorded", ctx, tenantID, tenderID, exceptID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// LetterOfAwardRecorded indicates an expected call of LetterOfAwardRecorded.
+func (mr *MockResponseStoreMockRecorder) LetterOfAwardRecorded(ctx, tenantID, tenderID, exceptID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LetterOfAwardRecorded", reflect.TypeOf((*MockResponseStore)(nil).LetterOfAwardRecorded), ctx, tenantID, tenderID, exceptID)
 }
 
 // Response mocks base method.
@@ -99,6 +115,61 @@ func (m *MockResponseStore) SetWorkflowCompletion(ctx context.Context, tenantID,
 func (mr *MockResponseStoreMockRecorder) SetWorkflowCompletion(ctx, tenantID, id, completion any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetWorkflowCompletion", reflect.TypeOf((*MockResponseStore)(nil).SetWorkflowCompletion), ctx, tenantID, id, completion)
+}
+
+// MockConditionRecorder is a mock of ConditionRecorder interface.
+type MockConditionRecorder struct {
+	ctrl     *gomock.Controller
+	recorder *MockConditionRecorderMockRecorder
+	isgomock struct{}
+}
+
+// MockConditionRecorderMockRecorder is the mock recorder for MockConditionRecorder.
+type MockConditionRecorderMockRecorder struct {
+	mock *MockConditionRecorder
+}
+
+// NewMockConditionRecorder creates a new mock instance.
+func NewMockConditionRecorder(ctrl *gomock.Controller) *MockConditionRecorder {
+	mock := &MockConditionRecorder{ctrl: ctrl}
+	mock.recorder = &MockConditionRecorderMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockConditionRecorder) EXPECT() *MockConditionRecorderMockRecorder {
+	return m.recorder
+}
+
+// RecordInTx mocks base method.
+func (m *MockConditionRecorder) RecordInTx(ctx context.Context, actor evidence.Actor, traceID string, tenantID, tenderID, itemID uuid.UUID, kind string, parentItemID, submissionID *uuid.UUID, occurredOn *string, protected, hash string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RecordInTx", ctx, actor, traceID, tenantID, tenderID, itemID, kind, parentItemID, submissionID, occurredOn, protected, hash)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RecordInTx indicates an expected call of RecordInTx.
+func (mr *MockConditionRecorderMockRecorder) RecordInTx(ctx, actor, traceID, tenantID, tenderID, itemID, kind, parentItemID, submissionID, occurredOn, protected, hash any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordInTx", reflect.TypeOf((*MockConditionRecorder)(nil).RecordInTx), ctx, actor, traceID, tenantID, tenderID, itemID, kind, parentItemID, submissionID, occurredOn, protected, hash)
+}
+
+// Seal mocks base method.
+func (m *MockConditionRecorder) Seal(ctx context.Context, tenantID uuid.UUID, text string) (uuid.UUID, string, string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "Seal", ctx, tenantID, text)
+	ret0, _ := ret[0].(uuid.UUID)
+	ret1, _ := ret[1].(string)
+	ret2, _ := ret[2].(string)
+	ret3, _ := ret[3].(error)
+	return ret0, ret1, ret2, ret3
+}
+
+// Seal indicates an expected call of Seal.
+func (mr *MockConditionRecorderMockRecorder) Seal(ctx, tenantID, text any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Seal", reflect.TypeOf((*MockConditionRecorder)(nil).Seal), ctx, tenantID, text)
 }
 
 // MockReferences is a mock of References interface.

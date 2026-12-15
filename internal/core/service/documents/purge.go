@@ -99,9 +99,8 @@ func (p *Purge) purge(ctx context.Context, v documents.Version) (bool, error) {
 		if err := p.append(ctx, purged, chain, documents.EntryPurged, documents.PurgedFacts(purged)); err != nil {
 			return err
 		}
-		// A tenant-level library_item version handed to ingestion also announces its purge; tenant-level
-		// documents arrive in release phase 2.
-		if purged.TenderID == nil {
+		// A tenant-level library_item version handed to ingestion also announces its purge (§7.2.9 step 6).
+		if purged.TenderID == nil && !purged.HandedToIngestion() {
 			return nil
 		}
 		return p.outbox.Enqueue(ctx, port.Event{

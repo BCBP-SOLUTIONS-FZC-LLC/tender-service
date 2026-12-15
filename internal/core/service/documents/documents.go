@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"time"
 
@@ -44,6 +45,8 @@ type Documents struct {
 	cfg      Config
 	tenders  portlc.TenderAccess
 	store    portdoc.Store
+	tenant   portdoc.TenantStore
+	sysDepts port.SystemDepartments
 	objects  port.ObjectStore
 	profiles port.ProfileSource
 	evidence port.EvidenceLog
@@ -53,6 +56,8 @@ type Documents struct {
 	limiter  *ratelimit.Limiter
 	limit    ratelimit.Limit
 	triggers portlc.StageTriggers
+	offers   portdoc.OfferArrivals
+	partners portdoc.PartnerCheck
 	log      port.Logger
 	now      func() time.Time
 	newID    func() uuid.UUID
@@ -82,6 +87,43 @@ func (s *Documents) WithStageTriggers(t portlc.StageTriggers) *Documents {
 	return s
 }
 
+// WithOffers names the Procurement module's part of recording a vendor offer (§7.5.7).
+func (s *Documents) WithOffers(o portdoc.OfferArrivals) *Documents {
+	s.offers = o
+	return s
+}
+
+// WithPartners names the check that a document's partner is an entry of the Tender's partner list (§7.6.11 step 8).
+func (s *Documents) WithPartners(p portdoc.PartnerCheck) *Documents {
+	s.partners = p
+	return s
+}
+
+// checkPartners refuses an item whose partner is not an entry of the Tender's list that is not removed. It makes a peer
+// call, so it runs before the recording transaction.
+func (s *Documents) checkPartners(ctx context.Context, tenantID, tenderID uuid.UUID, items []documents.Recording) error {
+	var bad []errcode.FieldError
+	for i, it := range items {
+		if it.PartnerID == nil {
+			continue
+		}
+		ok := false
+		if s.partners != nil {
+			var err error
+			if ok, err = s.partners.IsActivePartner(ctx, tenantID, tenderID, *it.PartnerID); err != nil {
+				return err
+			}
+		}
+		if !ok {
+			bad = append(bad, errcode.FieldError{Field: fmt.Sprintf("documents[%d].partner_id", i), Message: "is not a partner of the Tender"})
+		}
+	}
+	if len(bad) > 0 {
+		return errcode.New(errcode.ValidationFailed, "").WithFields(bad...)
+	}
+	return nil
+}
+
 // WithLimiter names the upload-URL limiter and its calls per user and per tenant (§7.2.1 step 4).
 func (s *Documents) WithLimiter(l *ratelimit.Limiter, lim ratelimit.Limit) *Documents {
 	s.limiter, s.limit = l, lim
@@ -93,6 +135,16 @@ func (s *Documents) UploadURLs(ctx context.Context, id identity.Identity, tender
 	if _, err := s.openTender(ctx, id, tenderID); err != nil {
 		return nil, err
 	}
+	return s.mintSlots(ctx, id, files, archive, func(hash string) (documents.Version, error) {
+		return s.store.LiveOriginal(ctx, id.TenantID, tenderID, hash)
+	})
+}
+
+// mintSlots checks the batch and mints one staging slot per file; original finds the live original of a file's bytes
+// in the scope of the upload (§7.2.1 steps 3 to 5, §7.2.21 step 2).
+func (s *Documents) mintSlots(ctx context.Context, id identity.Identity, files []documents.Upload, archive bool,
+	original func(hash string) (documents.Version, error),
+) ([]documents.Slot, error) {
 	if len(files) > documents.MaxBatch {
 		return nil, errcode.New(errcode.UploadBatchTooLarge, "")
 	}
@@ -112,7 +164,7 @@ func (s *Documents) UploadURLs(ctx context.Context, id identity.Identity, tender
 			return nil, err
 		}
 		slots[i] = documents.Slot{ClientFileID: f.ClientFileID, UploadID: vid, URL: put.URL, Headers: put.Headers, ExpiresAt: s.now().Add(presignTTL)}
-		if orig, err := s.store.LiveOriginal(ctx, id.TenantID, tenderID, f.SHA256); err == nil {
+		if orig, err := original(f.SHA256); err == nil {
 			slots[i].DuplicateOfID = &orig.ID
 		} else if !errors.Is(err, documents.ErrNotFound) {
 			return nil, err
@@ -167,6 +219,14 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 			pending := "pending"
 			drafts[i].ArchiveExpansion = &pending
 		}
+		drafts[i].PackageID, drafts[i].VendorID, drafts[i].PartnerID = it.PackageID, it.VendorID, it.PartnerID
+	}
+	if err := s.checkPartners(ctx, id.TenantID, tenderID, items); err != nil {
+		return nil, false, err
+	}
+	offers, err := s.prepareOffers(ctx, id, tenderID, items)
+	if err != nil {
+		return nil, false, err
 	}
 	required, err := prepareRequired(ctx, s.hooks, id.TenantID, tender.Regime)
 	if err != nil {
@@ -175,7 +235,7 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 	holders := s.tenders.Holders(ctx, tender, id.UserID)
 	var recorded []documents.Version
 	var dupObjects []string
-	_, replayed, err := s.local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
+	replayed, err := s.local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		recorded, dupObjects = nil, nil
 		t, err := s.tenders.Lock(ctx, id.TenantID, tenderID)
 		if err != nil {
@@ -192,6 +252,11 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 			recorded = append(recorded, out)
 			if dup {
 				dupObjects = append(dupObjects, documents.StagingKey(id.TenantID, v.ID))
+			}
+			if apply, ok := offers[i]; ok {
+				if err := apply(ctx, out.ReceivedAt); err != nil {
+					return idempotency.Result{}, err
+				}
 			}
 		}
 		if s.hooks != nil {
@@ -221,16 +286,32 @@ func (s *Documents) Record(ctx context.Context, id identity.Identity, key *write
 	return recorded, replayed, nil
 }
 
+func (s *Documents) prepareOffers(ctx context.Context, id identity.Identity, tenderID uuid.UUID, items []documents.Recording) (
+	map[int]portdoc.OfferApply, error,
+) {
+	applies := map[int]portdoc.OfferApply{}
+	for i, it := range items {
+		if it.PackageID == nil || it.VendorID == nil || s.offers == nil {
+			continue
+		}
+		apply, err := s.offers.PrepareOffer(ctx, id, tenderID, *it.PackageID, *it.VendorID)
+		if err != nil {
+			return nil, err
+		}
+		applies[i] = apply
+	}
+	return applies, nil
+}
+
 // local runs the recording transaction, again once when a concurrent recording of the same bytes took the live
 // original, so that the second version becomes a duplicate of the first (§7.2.2 step 6).
-func (s *Documents) local(ctx context.Context, tenantID uuid.UUID, key *write.Key, fn func(context.Context) (idempotency.Result, error)) (idempotency.Result, bool, error) {
-	var res idempotency.Result
+func (s *Documents) local(ctx context.Context, tenantID uuid.UUID, key *write.Key, fn func(context.Context) (idempotency.Result, error)) (bool, error) {
 	var replayed bool
 	err := rerunOnOriginal(func() (err error) {
-		res, replayed, err = s.writes.Local(ctx, tenantID, key, fn)
+		_, replayed, err = s.writes.Local(ctx, tenantID, key, fn)
 		return err
 	})
-	return res, replayed, err
+	return replayed, err
 }
 
 // rerunOnOriginal runs a recording transaction again once when it lost the live original to a concurrent recording.
@@ -296,8 +377,7 @@ func (s *Documents) insert(ctx context.Context, actor evidence.Actor, traceID st
 	dup := err == nil
 	switch {
 	case dup:
-		v.DuplicateOfID, v.ObjectKey, v.ObjectVersionID = &orig.ID, orig.ObjectKey, orig.ObjectVersionID
-		v.WrappedDataKey, v.DataKeyVersion, v.EncryptedAt = orig.WrappedDataKey, orig.DataKeyVersion, orig.EncryptedAt
+		inherit(&v, orig)
 		if v.WrappedDataKey != nil && v.ArchiveExpansion == nil {
 			at := s.now()
 			v.AnnouncedAt = &at
@@ -352,6 +432,12 @@ func (s *Documents) insert(ctx context.Context, actor evidence.Actor, traceID st
 		}
 	}
 	return out, dup, nil
+}
+
+// inherit gives a duplicate its original's object and the four encryption values (§7.2.19 step 5).
+func inherit(v *documents.Version, orig documents.Version) {
+	v.DuplicateOfID, v.ObjectKey, v.ObjectVersionID = &orig.ID, orig.ObjectKey, orig.ObjectVersionID
+	v.WrappedDataKey, v.DataKeyVersion, v.EncryptedAt = orig.WrappedDataKey, orig.DataKeyVersion, orig.EncryptedAt
 }
 
 func (s *Documents) receivedEvent(t lifecycle.Tender, v documents.Version) port.Event {
@@ -492,26 +578,46 @@ func (s *Documents) Content(ctx context.Context, id identity.Identity, tenderID,
 	case (v.DeletedAt != nil || v.IngestState == documents.IngestQuarantined) && !id.HasRole(identity.RoleTenderAdmin):
 		return v, nil, errcode.New(errcode.DocumentVersionNotFound, "")
 	}
+	body, err := s.openVersion(ctx, id.TenantID, v)
+	return v, body, err
+}
+
+// openVersion opens a version's bytes, decrypting them with the data key its row wraps.
+func (s *Documents) openVersion(ctx context.Context, tenantID uuid.UUID, v documents.Version) (io.ReadCloser, error) {
 	if !v.Encrypted() {
 		staged := v.ID
 		if v.DuplicateOfID != nil {
 			staged = *v.DuplicateOfID
 		}
-		body, err := s.objects.Get(ctx, documents.StagingKey(id.TenantID, staged), "")
-		return v, body, objectGone(s.log, v, err)
+		body, err := s.objects.Get(ctx, documents.StagingKey(tenantID, staged), "")
+		return body, objectGone(s.log, v, err)
 	}
-	key, err := s.keys.UnwrapDataKey(ctx, id.TenantID, versionTable, v.KeyRowID(), *v.WrappedDataKey)
+	key, err := s.keys.UnwrapDataKey(ctx, tenantID, versionTable, v.KeyRowID(), *v.WrappedDataKey)
 	if err != nil {
-		return v, nil, err
+		return nil, err
 	}
 	if err := envelope.CheckKey(key); err != nil {
-		return v, nil, errcode.Wrap(errcode.EncryptionUnavailable, "", err)
+		return nil, errcode.Wrap(errcode.EncryptionUnavailable, "", err)
 	}
 	object, err := s.objects.Get(ctx, v.ObjectKey, deref(v.ObjectVersionID))
 	if err != nil {
-		return v, nil, objectGone(s.log, v, err)
+		return nil, objectGone(s.log, v, err)
 	}
-	return v, decrypted{Reader: envelope.NewDecryptReader(key, object), Closer: object}, nil
+	return decrypted{Reader: envelope.NewDecryptReader(key, object), Closer: object}, nil
+}
+
+// Source reads document versions for the pricing package of another module: the version's row, and its bytes opened
+// after the caller has checked that the version is its own to read.
+type Source struct{ docs *Documents }
+
+func (s *Documents) Source() *Source { return &Source{docs: s} }
+
+func (x *Source) Get(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
+	return x.docs.store.Get(ctx, tenantID, versionID)
+}
+
+func (x *Source) Open(ctx context.Context, tenantID uuid.UUID, v documents.Version) (io.ReadCloser, error) {
+	return x.docs.openVersion(ctx, tenantID, v)
 }
 
 // objectGone answers a version whose object is no longer in the bucket as a version that is not found, and logs it.
@@ -542,11 +648,15 @@ func deref(s *string) string {
 }
 
 func receivedFacts(v documents.Version) map[string]any {
-	return map[string]any{
-		"document_version_id": v.ID, "document_id": v.DocumentID, "tender_id": v.TenderID, "version_no": v.VersionNo,
+	p := map[string]any{
+		"document_version_id": v.ID, "document_id": v.DocumentID, "version_no": v.VersionNo,
 		"content_hash": v.ContentHash, "size_bytes": v.SizeBytes, "media_type": v.MediaType, "document_role": v.Role,
 		"role_source": string(v.RoleSource), "name_sha256": evidence.HashText(nameOf(v)),
 	}
+	if v.TenderID != nil {
+		p["tender_id"] = v.TenderID
+	}
+	return p
 }
 
 func nameOf(v documents.Version) string {

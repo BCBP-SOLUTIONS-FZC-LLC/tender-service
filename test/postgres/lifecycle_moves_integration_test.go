@@ -609,7 +609,8 @@ func TestCounterpartyWithdrawal_ClosedHooks_RunInOrderInsideTheClosingTransactio
 	var seen []string
 	svc := lifecycleMoveService(t, nil, nil, lifecycleWithdrawalHook{name: "constructor", seen: &seen}).
 		WithDecisions(lifecycleWithdrawalHook{name: "decisions", seen: &seen}).
-		WithDeliverables(lifecycleWithdrawalHook{name: "deliverables", seen: &seen})
+		WithDeliverables(lifecycleWithdrawalHook{name: "deliverables", seen: &seen}).
+		WithClosedHook(lifecycleWithdrawalHook{name: "packages", seen: &seen})
 	id := lifecycleTenderAdmin()
 	tender := movedTender(t, svc, id, "assessing")
 	insertStage(t, id.TenantID, tender, "bid_preparation", true)
@@ -621,7 +622,8 @@ func TestCounterpartyWithdrawal_ClosedHooks_RunInOrderInsideTheClosingTransactio
 		"decisions in_tx=true state=withdrawn",
 		"constructor in_tx=true state=withdrawn",
 		"deliverables in_tx=true state=withdrawn",
-	}, seen, "sealing decisions first, then the constructor's hooks, then the deliverables module (§7.1.13 step 5)")
+		"packages in_tx=true state=withdrawn",
+	}, seen, "sealing decisions first, then the constructor's hooks, then the deliverables module, then any added hook (§7.1.13 step 5)")
 }
 
 func TestCounterpartyWithdrawal_ClosedHookFails_RollsBackTheWholeMove(t *testing.T) {

@@ -56,6 +56,12 @@ type ClosedHook interface {
 	OnTenderClosed(ctx context.Context, t lifecycle.Tender) error
 }
 
+// OutcomeHook writes the outcome record in the transaction of a move to Won or to a closed state (§7.6.12). It runs
+// with the Tender after the move, the state the Tender left and what the cause of the move says.
+type OutcomeHook interface {
+	OnTenderOutcome(ctx context.Context, id identity.Identity, t lifecycle.Tender, from lifecycle.State, f lifecycle.OutcomeFacts) error
+}
+
 type move struct {
 	settle bool
 	cause  string
@@ -115,7 +121,7 @@ func (s *Tenders) CounterpartyWithdrawal(ctx context.Context, id identity.Identi
 			if err := requireState(cur, append(slices.Clone(holdable), lifecycle.StateOnHold)...); err != nil {
 				return lifecycle.Tender{}, nil, err
 			}
-			return s.close(ctx, id, cur, lifecycle.StateWithdrawn, nil, func(lifecycle.LiveStage) (string, string, bool) {
+			return s.close(ctx, id, cur, lifecycle.StateWithdrawn, nil, lifecycle.OutcomeFacts{ReasonCategory: in.ReasonCategory}, func(lifecycle.LiveStage) (string, string, bool) {
 				return "cancelled", lifecycle.CauseTenderClosed, true
 			})
 		},
@@ -145,7 +151,7 @@ func (s *Tenders) ConfirmLapse(ctx context.Context, id identity.Identity, key *w
 			if basis, due, err = lapseDue(cur, s.now()); err != nil {
 				return lifecycle.Tender{}, nil, err
 			}
-			return s.close(ctx, id, cur, lifecycle.StateLapsed, nil, func(st lifecycle.LiveStage) (string, string, bool) {
+			return s.close(ctx, id, cur, lifecycle.StateLapsed, nil, lifecycle.OutcomeFacts{ReasonCategory: in.ReasonCategory}, func(st lifecycle.LiveStage) (string, string, bool) {
 				if (st.Type == "expression_of_interest" || st.Type == "prequalification") && st.State == "in_progress" {
 					return "lapsed", lifecycle.CauseLapseConfirmed, true
 				}
@@ -178,7 +184,7 @@ func (s *Tenders) RecordContractExecution(ctx context.Context, id identity.Ident
 					return lifecycle.Tender{}, nil, errcode.New(errcode.DocumentVersionNotFound, "")
 				}
 			}
-			t, _, err := s.close(ctx, id, cur, lifecycle.StateContracted, &in.ExecutedOn, func(st lifecycle.LiveStage) (string, string, bool) {
+			t, _, err := s.close(ctx, id, cur, lifecycle.StateContracted, &in.ExecutedOn, lifecycle.OutcomeFacts{}, func(st lifecycle.LiveStage) (string, string, bool) {
 				switch {
 				case st.Type != "post_bid_award":
 					return "cancelled", lifecycle.CauseTenderClosed, true
@@ -258,7 +264,7 @@ func (s *Tenders) runMove(ctx context.Context, id identity.Identity, key *write.
 
 // close moves the Tender to a closed state and runs the closed-state effects of §7.1.13.
 func (s *Tenders) close(ctx context.Context, id identity.Identity, cur lifecycle.Tender, to lifecycle.State,
-	executedOn *string, stageMove func(lifecycle.LiveStage) (state, cause string, move bool),
+	executedOn *string, facts lifecycle.OutcomeFacts, stageMove func(lifecycle.LiveStage) (state, cause string, move bool),
 ) (lifecycle.Tender, map[string]any, error) {
 	var t lifecycle.Tender
 	var err error
@@ -291,6 +297,11 @@ func (s *Tenders) close(ctx context.Context, id identity.Identity, cur lifecycle
 	}
 	for _, h := range s.closedHooks {
 		if err := h.OnTenderClosed(ctx, t); err != nil {
+			return t, nil, err
+		}
+	}
+	if s.outcome != nil {
+		if err := s.outcome.OnTenderOutcome(ctx, id, t, cur.State, facts); err != nil {
 			return t, nil, err
 		}
 	}

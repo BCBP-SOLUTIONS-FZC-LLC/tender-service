@@ -217,6 +217,29 @@ func TestMoveCopyDeleteFailuresCount(t *testing.T) {
 	assert.InDelta(t, 2, series(t, reg)[`tender_management_tender_service_move_copy_delete_failures_total{}`], 0)
 }
 
+func TestPackagesClosedCountByResult(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m, err := New(reg, LabelCronJob)
+	require.NoError(t, err)
+	m.PackageClosed("offers_received")
+	m.PackageClosed("under_evaluation")
+	m.PackageClosed("under_evaluation")
+
+	got := series(t, reg)
+	assert.InDelta(t, 1, got[`tender_management_tender_service_packages_closed_total{result="offers_received"}`], 0)
+	assert.InDelta(t, 2, got[`tender_management_tender_service_packages_closed_total{result="under_evaluation"}`], 0)
+}
+
+func TestSecuritiesExpiredCount(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	m, err := New(reg, LabelCronJob)
+	require.NoError(t, err)
+	m.SecurityExpired()
+	m.SecurityExpired()
+
+	assert.InDelta(t, 2, series(t, reg)[`tender_management_tender_service_securities_expired_total{}`], 0)
+}
+
 func TestCacheRequestsCountByFamilyAndResult(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m, err := New(reg, LabelWorkload)

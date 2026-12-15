@@ -1,0 +1,110 @@
+package lifecycle
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+)
+
+// DepartureEvents moves a tenant's departure record on the membership events TenantStateChanged and
+// TenantMembershipsPurged (§19.6 states, §6.2.1.31). Both run in the inbox transaction, so the move, its evidence entry and
+// the event's claim commit together.
+type DepartureEvents struct {
+	store    portlc.DepartureStore
+	evidence port.EvidenceLog
+}
+
+func NewDepartureEvents(store portlc.DepartureStore, ev port.EvidenceLog) *DepartureEvents {
+	return &DepartureEvents{store: store, evidence: ev}
+}
+
+// noRecord names the state a tenant with no departure record moves from in the evidence entry.
+const noRecord = "none"
+
+// StateChanged applies a TenantStateChanged. An event not newer than the last move is stale and moves nothing (§19.6 rule 2).
+func (d *DepartureEvents) StateChanged(ctx context.Context, tenantID uuid.UUID, status string, changedAt time.Time) error {
+	current, last, err := d.current(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	if last != nil && !changedAt.After(*last) {
+		return nil
+	}
+	to, cause, moves := lifecycle.NextState(current, status)
+	if !moves {
+		if current == "" {
+			return nil
+		}
+		return d.store.NoteStateChange(ctx, tenantID, changedAt)
+	}
+	times := portlc.DepartureTimes{ChangedAt: &changedAt}
+	if to == lifecycle.DepartureWindowOpen {
+		times.WindowOpenedAt = &changedAt
+	}
+	return d.move(ctx, tenantID, current, to, cause, times)
+}
+
+// MembershipsPurged starts the destruction of a tenant whose memberships the Organization Service has purged (§19.6).
+func (d *DepartureEvents) MembershipsPurged(ctx context.Context, tenantID uuid.UUID, changedAt time.Time) error {
+	current, _, err := d.current(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	to, moves := lifecycle.StateAfterPurge(current)
+	if !moves {
+		return nil
+	}
+	return d.move(ctx, tenantID, current, to, lifecycle.CauseMembershipsPurge,
+		portlc.DepartureTimes{ChangedAt: &changedAt, DestructionStartedAt: &changedAt})
+}
+
+// current reads the state and the time of the last move under a row lock, so a concurrent event waits and then reads the
+// state this one leaves; a tenant with no record has the empty state.
+func (d *DepartureEvents) current(ctx context.Context, tenantID uuid.UUID) (string, *time.Time, error) {
+	row, err := d.store.LockDeparture(ctx, tenantID)
+	if errors.Is(err, lifecycle.ErrNotFound) {
+		return "", nil, nil
+	}
+	return row.State, row.LastStateChangedAt, err
+}
+
+// errDepartureMoved is a move whose row another transaction changed after it was read. The event fails and is delivered
+// again, so it is judged against the row as it now is.
+var errDepartureMoved = errors.New("departure moved by another transaction")
+
+func (d *DepartureEvents) move(ctx context.Context, tenantID uuid.UUID, from, to, cause string, times portlc.DepartureTimes) error {
+	if from == "" {
+		if err := d.store.InsertDeparture(ctx, tenantID, to, times); err != nil {
+			return err
+		}
+		row, err := d.store.LockDeparture(ctx, tenantID)
+		if err != nil {
+			return err
+		}
+		if row.State != to {
+			return errDepartureMoved
+		}
+		from = noRecord
+	} else {
+		moved, err := d.store.MoveDeparture(ctx, tenantID, from, to, times)
+		if err != nil {
+			return err
+		}
+		if !moved {
+			return errDepartureMoved
+		}
+	}
+	_, err := d.evidence.Append(ctx, evidence.Draft{
+		ID: uuid.Must(uuid.NewV7()), TenantID: tenantID, ChainKey: tenantID, OccurredAt: *times.ChangedAt,
+		EntryType: lifecycle.EntryTenantDepartureMoved, Actor: evidence.JobActor("membership-consumer"),
+		Payload: lifecycle.DepartureMovedFacts(from, to, cause),
+	})
+	return err
+}

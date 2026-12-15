@@ -19,6 +19,7 @@ SOURCES = [
     ("docker-compose*.yml", re.compile(r"^\s*image:\s*(\S+)")),
     ("test/**/*.go", re.compile(r'(?:Image:\s*|tcpostgres\.Run\(\s*ctx,\s*|[iI]mage\s*=\s*)"([^"]+)"')),
     ("cmd/**/*_test.go", re.compile(r'(?:Image:\s*|tcpostgres\.Run\(\s*ctx,\s*|[iI]mage\s*=\s*)"([^"]+)"')),
+    ("internal/**/*_test.go", re.compile(r'(?:Image:\s*|tcpostgres\.Run\(\s*ctx,\s*|[iI]mage\s*=\s*)"([^"]+)"')),
 ]
 
 listed = set()

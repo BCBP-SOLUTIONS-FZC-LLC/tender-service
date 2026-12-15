@@ -17,8 +17,8 @@ const (
 	deadlineBatchSize = 100
 )
 
-// Deadlines is the 5-minute deadline job's date warnings (§7.1.33). Held handover expiry (§7.1.19), Package
-// closes and reminders and security expiry arrive with the modules that own them in release phase 2.
+// Deadlines is the 5-minute deadline job's date warnings (§7.1.33). The Package and security passes of the same job
+// live in their own modules; held handover expiry (§7.1.19) comes with mail handovers in release phase 3.
 type Deadlines struct {
 	tx      port.Transactor
 	store   portlc.DeadlineStore

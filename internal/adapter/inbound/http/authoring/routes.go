@@ -30,8 +30,9 @@ func Routes(s Services) web.Routes {
 	register := &registerHandlers{svc: s.Authoring}
 	automation := &automationHandlers{svc: s.Authoring}
 	participation := &participationHandlers{svc: s.Authoring}
+	promotion := &promotionHandlers{svc: s.Authoring}
 	return web.Routes{User: slices.Concat(r.routes(), sec.routes(), files.routes(), review.routes(), comments.routes(), force.routes(),
-		register.routes(), automation.routes(), participation.routes())}
+		register.routes(), automation.routes(), participation.routes(), promotion.routes())}
 }
 
 func (h *readHandlers) routes() []web.Route {

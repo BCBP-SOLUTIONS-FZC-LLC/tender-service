@@ -11,11 +11,14 @@ const (
 	DeadlineSubmission    = "submission_deadline"
 	DeadlineClarification = "clarification_deadline"
 	DeadlineOfferValidity = "offer_validity"
+	// DeadlineSecurityValidity is the validity end of a security record, which is no key date of the Tender (§6.2.2.12).
+	DeadlineSecurityValidity = "security_validity"
 )
 
 const (
 	SourcePersonCorrection     = "person_correction"
 	SourceAddendumConfirmation = "addendum_confirmation"
+	SourceSecurityAmendment    = "security_amendment"
 )
 
 func (t *Tender) keyDate(kind string) **time.Time {

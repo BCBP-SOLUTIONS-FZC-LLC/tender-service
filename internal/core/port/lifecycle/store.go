@@ -43,7 +43,12 @@ type Store interface {
 	SetClassification(ctx context.Context, tenantID, id uuid.UUID, regime, structure *string) (lifecycle.Tender, error)
 	List(ctx context.Context, f ListFilter) ([]lifecycle.Tender, error)
 	UpdateMetadata(ctx context.Context, tenantID, id uuid.UUID, p lifecycle.Patch) (lifecycle.Tender, error)
+	// UpdateBidCost sets the hours and currency and sets the amount to the sum of the Tender's category rows.
 	UpdateBidCost(ctx context.Context, tenantID, id uuid.UUID, b lifecycle.BidCost) (lifecycle.Tender, error)
+	// BidCostItems lists the Tender's set categories in the order of the category enum.
+	BidCostItems(ctx context.Context, tenantID, tenderID uuid.UUID) ([]lifecycle.BidCostItem, error)
+	// SetBidCostItems sets or replaces each category with a value and clears each category with nil.
+	SetBidCostItems(ctx context.Context, tenantID, tenderID uuid.UUID, changes map[lifecycle.BidCostCategory]*string) error
 	Move(ctx context.Context, tenantID, id uuid.UUID, from, to lifecycle.State) (lifecycle.Tender, error)
 	Client(ctx context.Context, tenantID, clientID uuid.UUID) (Client, error)
 	WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error)
@@ -54,6 +59,8 @@ type Store interface {
 	LockLiveStages(ctx context.Context, tenantID, tenderID uuid.UUID) ([]lifecycle.LiveStage, error)
 	MoveStage(ctx context.Context, tenantID, stageID uuid.UUID, from, to string) error
 	CancelInstancesOfEndedStages(ctx context.Context, tenantID, tenderID uuid.UUID) error
+	// CancelStageInstance wants the instance of one ended Stage cancelled.
+	CancelStageInstance(ctx context.Context, tenantID, stageID uuid.UUID) error
 	PendingEngineCalls(ctx context.Context, tenantID, tenderID uuid.UUID) (int, error)
 	// CountTowardLimit counts the tenant's Tenders whose counts_toward_limit is true (§4.1.4).
 	CountTowardLimit(ctx context.Context, tenantID uuid.UUID) (int, error)

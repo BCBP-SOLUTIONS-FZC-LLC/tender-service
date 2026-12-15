@@ -74,6 +74,34 @@ func TestWorkflowRead(t *testing.T) {
 	assert.Equal(t, &ver, got.PublishedVersion)
 }
 
+func TestDefinitionReadsOfASystemCallerUseTheInternalRoutes(t *testing.T) {
+	wid, ver := uuid.New(), uuid.New()
+	sys := identity.Identity{TenantID: uuid.New(), System: true, RequestID: "deadline"}
+	var paths []string
+	d := definition(t, func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		assert.Equal(t, sys.TenantID.String(), r.URL.Query().Get("tenant_id"))
+		assert.Empty(t, r.Header.Get("x-tenant-id"), "an internal route takes the tenant in tenant_id")
+		assert.Equal(t, identity.SystemUser, r.Header.Get("x-user-id"))
+		if r.URL.Path == "/api/v1/internal/workflows/"+wid.String() {
+			_, _ = w.Write([]byte(`{"id":"` + wid.String() + `","active_version_id":"` + ver.String() + `"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"nodes":[{"node_key":"Proc/Prep","role_level":"preparator","department":{"id":"Proc"}}]}`))
+	})
+
+	got, err := d.Workflow(context.Background(), sys, wid)
+	require.NoError(t, err)
+	assert.Equal(t, &ver, got.PublishedVersion)
+	nodes, err := d.Nodes(context.Background(), sys, wid, ver)
+	require.NoError(t, err)
+	require.Len(t, nodes, 1)
+	assert.Equal(t, []string{
+		"/api/v1/internal/workflows/" + wid.String(),
+		"/api/v1/internal/workflows/" + wid.String() + "/versions/" + ver.String() + "/nodes",
+	}, paths)
+}
+
 func TestWorkflowReadFailures(t *testing.T) {
 	tests := []struct {
 		status int

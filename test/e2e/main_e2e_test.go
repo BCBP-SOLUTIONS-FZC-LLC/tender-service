@@ -147,6 +147,7 @@ var e2eQueues = map[string]string{
 	"QUEUE_URL_ENTITLEMENTS":   "entitlements-tender-q",
 	"QUEUE_URL_SERVICEACCOUNT": "serviceaccount-tender-q",
 	"QUEUE_URL_DOMAINPROFILE":  "domainprofile-tender-q",
+	"QUEUE_URL_COMPANYRECORDS": "companyrecords-tender-q",
 }
 
 // e2eInfra is the containers and how to reach them from the host.
@@ -305,7 +306,7 @@ func e2eOpenBao(ctx context.Context, infra *e2eInfra) (testcontainers.Container,
 }
 
 // e2eFlociSetup provisions what the worker needs of scripts/init-floci.sh: the tender-events topic with one raw
-// subscriber queue, and the seven inbound queues, each with its dead-letter queue and a redrive count of five. It
+// subscriber queue, and the eight inbound queues, each with its dead-letter queue and a redrive count of five. It
 // leaves out the stand-in source topics and the Glue registry, whose hundred CLI calls take minutes.
 const e2eFlociSetup = `set -eu
 export AWS_DEFAULT_REGION=` + e2eRegion + ` AWS_REGION=` + e2eRegion + `

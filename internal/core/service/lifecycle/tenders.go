@@ -27,6 +27,8 @@ var reportingFields = []string{"client_id", "sector", "region", "estimated_value
 type Detail struct {
 	lifecycle.Tender
 	LiveStages []lifecycle.LiveStage
+	// BidCostItems is set by the single-Tender reads and writes, not by the list.
+	BidCostItems []lifecycle.BidCostItem
 }
 
 func (d Detail) Headline() string { return lifecycle.Headline(d.State, d.LiveStages) }
@@ -44,6 +46,7 @@ type Tenders struct {
 	writes      *write.Runner
 	crypto      port.Encrypter
 	closedHooks []ClosedHook
+	outcome     OutcomeHook
 	profiles    port.ProfileSource
 	flagger     portlc.AddendumFlagger
 	required    portauth.RequiredDocuments
@@ -87,6 +90,18 @@ func (s *Tenders) WithExtractions(x portlc.ExtractionTrigger) *Tenders {
 // approval are cancelled before the other modules' effects.
 func (s *Tenders) WithDecisions(h ClosedHook) *Tenders {
 	s.closedHooks = append([]ClosedHook{h}, s.closedHooks...)
+	return s
+}
+
+// WithClosedHook runs another module's closed-state effects after those already named.
+func (s *Tenders) WithClosedHook(h ClosedHook) *Tenders {
+	s.closedHooks = append(s.closedHooks, h)
+	return s
+}
+
+// WithOutcomeHook names the module that writes the outcome record. It runs after every closed-state hook (§7.6.12).
+func (s *Tenders) WithOutcomeHook(h OutcomeHook) *Tenders {
+	s.outcome = h
 	return s
 }
 
@@ -316,6 +331,21 @@ func (s *Tenders) SetBidCost(ctx context.Context, id identity.Identity, tenderID
 		if cur.State.Closed() {
 			return idempotency.Result{}, errcode.New(errcode.TenderClosed, "")
 		}
+		// The currency rule reads the stored categories, so a stale caller is refused before it is judged on them.
+		if cur.RecordVersion != b.RecordVersion {
+			return idempotency.Result{}, versioned(lifecycle.ErrVersionConflict, cur.RecordVersion)
+		}
+		if err := s.store.SetBidCostItems(ctx, id.TenantID, tenderID, b.Categories); err != nil {
+			return idempotency.Result{}, err
+		}
+		items, err := s.store.BidCostItems(ctx, id.TenantID, tenderID)
+		if err != nil {
+			return idempotency.Result{}, err
+		}
+		// A category the request leaves alone may still be set, so the currency is checked against the stored rows.
+		if len(items) > 0 && b.Currency == nil {
+			return idempotency.Result{}, errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "currency", Message: "is required while a category is set"})
+		}
 		t, err := s.store.UpdateBidCost(ctx, id.TenantID, tenderID, b)
 		if err != nil {
 			return idempotency.Result{}, versioned(err, cur.RecordVersion)
@@ -431,7 +461,14 @@ func (s *Tenders) detail(ctx context.Context, t lifecycle.Tender) (Detail, error
 	if err != nil {
 		return Detail{}, err
 	}
-	return Detail{Tender: t, LiveStages: live[t.ID]}, nil
+	items, err := s.store.BidCostItems(ctx, t.TenantID, t.ID)
+	if err != nil {
+		return Detail{}, err
+	}
+	if items == nil {
+		items = []lifecycle.BidCostItem{}
+	}
+	return Detail{Tender: t, LiveStages: live[t.ID], BidCostItems: items}, nil
 }
 
 func (s *Tenders) checkClient(ctx context.Context, tenantID uuid.UUID, clientID *uuid.UUID) error {
@@ -464,9 +501,16 @@ func (s *Tenders) checkReissued(ctx context.Context, id identity.Identity, tende
 func (s *Tenders) appendFact(ctx context.Context, id identity.Identity, tenderID uuid.UUID, entryType string, facts map[string]any) (int64, error) {
 	e, err := s.evidence.Append(ctx, evidence.Draft{
 		ID: s.newID(), TenantID: id.TenantID, ChainKey: tenderID, OccurredAt: s.now(), EntryType: entryType,
-		Actor: evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, Payload: facts, TraceID: id.RequestID,
+		Actor: actorOf(id), Payload: facts, TraceID: id.RequestID,
 	})
 	return e.Seq, err
+}
+
+func actorOf(id identity.Identity) evidence.Actor {
+	if id.System {
+		return evidence.JobActor(id.RequestID)
+	}
+	return evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}
 }
 
 func (s *Tenders) enqueue(ctx context.Context, t lifecycle.Tender, eventType string, payload map[string]any) error {

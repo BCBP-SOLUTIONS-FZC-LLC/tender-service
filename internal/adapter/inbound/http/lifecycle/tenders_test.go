@@ -50,6 +50,7 @@ func newTenderAPI(t *testing.T) *tenderAPI {
 	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
 	a.store.EXPECT().LiveStages(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[uuid.UUID][]lifecycle.LiveStage{}, nil).AnyTimes()
+	a.store.EXPECT().BidCostItems(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
 	tenders := svclc.NewTenders(svclc.NewAccess(depts, mocks.NewMockGrants(ctrl), a.store), a.store, a.log, a.out, write.NewRunner(tx, a.keys), a.crypto)
 	r, err := web.NewRouter(web.Config{
 		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
@@ -149,7 +150,7 @@ func TestCreateTenderRoute_NegativeEstimatedValue_IsStoredAndAnswers201(t *testi
 func TestBidCostRoute_TenantAdminWithoutTheTenderAdminRole_Answers403(t *testing.T) {
 	a := newTenderAPI(t)
 
-	w := a.do(http.MethodPut, "/api/v1/tenders/"+uuid.NewString()+"/bid-cost", `{"record_version":1,"amount":"10.00","currency":"USD"}`,
+	w := a.do(http.MethodPut, "/api/v1/tenders/"+uuid.NewString()+"/bid-cost", `{"record_version":1,"categories":{"staff_time":"10.00"},"currency":"USD"}`,
 		map[string]string{"x-tenant-roles": "tenant_admin"})
 
 	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
@@ -538,14 +539,19 @@ func TestEditTenderRoute_LiveStageOfAnOrdinaryStage_ListsItWithPackageCountZero(
 	store.EXPECT().LiveStages(gomock.Any(), tenant, []uuid.UUID{tid}).Return(map[uuid.UUID][]lifecycle.LiveStage{
 		tid: {{ID: stageID, TenderID: tid, Type: "bid_preparation", State: "in_progress", WorkflowEnded: true}},
 	}, nil)
+	store.EXPECT().BidCostItems(gomock.Any(), tenant, tid).Return([]lifecycle.BidCostItem{
+		{Category: lifecycle.BidCostStaffTime, Amount: "100.00"}, {Category: lifecycle.BidCostBonds, Amount: "0.00"},
+	}, nil)
 	a := &tenderAPI{router: router}
 
 	w := a.do(http.MethodPatch, "/api/v1/tenders/"+tid.String(), `{"record_version":1,"title":"New"}`, nil)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var body struct {
-		LiveStages []map[string]any `json:"live_stages"`
+		LiveStages []map[string]any  `json:"live_stages"`
+		Categories map[string]string `json:"categories"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	assert.Equal(t, map[string]string{"staff_time": "100.00", "bonds": "0.00"}, body.Categories, "the detail carries the set categories")
 	require.Len(t, body.LiveStages, 1)
 	assert.Equal(t, map[string]any{
 		"stage_id": stageID.String(), "stage_type": "bid_preparation", "state": "in_progress", "package_count": float64(0), "workflow_ended": true,
@@ -575,6 +581,7 @@ func TestEditTenderRoute_LiveStageOfAPackage_ListsItWithPackageCountOne(t *testi
 	store.EXPECT().LiveStages(gomock.Any(), tenant, []uuid.UUID{tid}).Return(map[uuid.UUID][]lifecycle.LiveStage{
 		tid: {{ID: stageID, TenderID: tid, Type: "subcontractor_procurement", State: "in_progress", PackageID: &packageID}},
 	}, nil)
+	store.EXPECT().BidCostItems(gomock.Any(), tenant, tid).Return(nil, nil)
 	a := &tenderAPI{router: router}
 
 	w := a.do(http.MethodPatch, "/api/v1/tenders/"+tid.String(), `{"record_version":1,"title":"New"}`, nil)
@@ -622,18 +629,22 @@ func TestDecodePatch(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestBidCostRoute_AmountOrCurrencyOutsideThePattern_Returns400NamingTheField(t *testing.T) {
+func TestBidCostRoute_FieldOutsideThePattern_Returns400NamingTheField(t *testing.T) {
 	cases := []struct {
 		name  string
 		body  string
 		field string
 	}{
-		{name: "amount with a decimal comma", body: `{"record_version":1,"amount":"12,5","currency":"AED"}`, field: "amount"},
-		{name: "amount with three decimals", body: `{"record_version":1,"amount":"1.234","currency":"AED"}`, field: "amount"},
-		{name: "amount that is not a number", body: `{"record_version":1,"amount":"abc","currency":"AED"}`, field: "amount"},
-		{name: "currency in lower case", body: `{"record_version":1,"amount":"10","currency":"usd"}`, field: "currency"},
-		{name: "currency of two letters", body: `{"record_version":1,"amount":"10","currency":"US"}`, field: "currency"},
-		{name: "currency of four letters", body: `{"record_version":1,"amount":"10","currency":"USDD"}`, field: "currency"},
+		{name: "category with a decimal comma", body: `{"record_version":1,"categories":{"staff_time":"12,5"},"currency":"AED"}`, field: "categories.staff_time"},
+		{name: "category with three decimals", body: `{"record_version":1,"categories":{"bonds":"1.234"},"currency":"AED"}`, field: "categories.bonds"},
+		{name: "category that is below zero", body: `{"record_version":1,"categories":{"consultants":"-1"},"currency":"AED"}`, field: "categories.consultants"},
+		{name: "category that is not a number", body: `{"record_version":1,"categories":{"printing_courier":"abc"},"currency":"AED"}`, field: "categories.printing_courier"},
+		{name: "category outside the four", body: `{"record_version":1,"categories":{"travel":"10"},"currency":"AED"}`, field: "categories.travel"},
+		{name: "category with no currency", body: `{"record_version":1,"categories":{"staff_time":"10"}}`, field: "currency"},
+		{name: "the removed amount field", body: `{"record_version":1,"amount":"10","currency":"AED"}`, field: "amount"},
+		{name: "currency in lower case", body: `{"record_version":1,"currency":"usd"}`, field: "currency"},
+		{name: "currency of two letters", body: `{"record_version":1,"currency":"US"}`, field: "currency"},
+		{name: "currency of four letters", body: `{"record_version":1,"currency":"USDD"}`, field: "currency"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -102,6 +102,15 @@ func (a *Authoring) item(ctx context.Context, id identity.Identity, tenderID, it
 	return c, err
 }
 
+// authorOf is the creating user of a Register item, kept so an erasure and a subject access export find the person's
+// text (§19.4 step 3, §19.5 step 4). A caller that is no user leaves it nil.
+func authorOf(id identity.Identity) *uuid.UUID {
+	if id.UserID == uuid.Nil {
+		return nil
+	}
+	return &id.UserID
+}
+
 func (a *Authoring) clarificationView(ctx context.Context, c authoring.Clarification) (ClarificationView, error) {
 	views, err := a.clarificationViews(ctx, c.TenantID, []authoring.Clarification{c})
 	if err != nil {
@@ -235,7 +244,7 @@ func (a *Authoring) CreateClarification(ctx context.Context, id identity.Identit
 	c := authoring.Clarification{
 		ID: a.newID(), TenantID: id.TenantID, TenderID: tenderID, StageID: in.StageID, PackageID: in.PackageID, VendorID: in.VendorID,
 		FromCounterparty: in.Counterparty, RaisedByDepartmentID: in.DepartmentID, Round: round, State: authoring.ClarificationDrafted,
-		Reference: in.Reference, Confidential: in.Confidential,
+		Reference: in.Reference, Confidential: in.Confidential, AuthoredBySubjectID: authorOf(id),
 	}
 	if in.Counterparty {
 		now := a.now()
@@ -794,7 +803,7 @@ func (a *Authoring) FollowUpClarification(ctx context.Context, id identity.Ident
 	next := authoring.Clarification{
 		ID: a.newID(), TenantID: id.TenantID, TenderID: tenderID, StageID: cur.StageID, PackageID: cur.PackageID, VendorID: cur.VendorID,
 		RaisedByDepartmentID: &in.DepartmentID, Round: round, ParentItemID: &cur.ID, State: authoring.ClarificationDrafted,
-		Confidential: cur.Confidential,
+		Confidential: cur.Confidential, AuthoredBySubjectID: authorOf(id),
 	}
 	if in.Confidential != nil {
 		next.Confidential = *in.Confidential

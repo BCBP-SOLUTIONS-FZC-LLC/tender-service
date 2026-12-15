@@ -202,6 +202,26 @@ func TestMultipartUploadCopyGetAndDelete(t *testing.T) {
 	assert.ErrorIs(t, err, port.ErrObjectMissing)
 }
 
+func TestAbortUploadLeavesNoIncompleteUpload(t *testing.T) {
+	s, ctx := store(), context.Background()
+	key := "tenants/" + uuid.NewString() + "/export/part-0001.zip"
+	id, err := s.StartUpload(ctx, key, nil)
+	require.NoError(t, err)
+	require.NoError(t, s.UploadPart(ctx, key, id, 1, bytes.Repeat([]byte("a"), 5<<20)))
+	uploads := func() int {
+		out, err := s3Client.ListMultipartUploads(ctx, &s3.ListMultipartUploadsInput{Bucket: aws.String(documentBucket), Prefix: aws.String(key)})
+		require.NoError(t, err)
+		return len(out.Uploads)
+	}
+	require.Equal(t, 1, uploads(), "the upload is incomplete before the abort")
+
+	require.NoError(t, s.AbortUpload(ctx, key, id))
+	assert.Zero(t, uploads(), "no incomplete upload stays")
+	require.NoError(t, s.AbortUpload(ctx, key, id), "an upload already gone counts as aborted")
+	_, err = s.CompleteUpload(ctx, key, id)
+	assert.Error(t, err, "an aborted upload cannot be completed")
+}
+
 func TestCopyFromIntake(t *testing.T) {
 	s, ctx := store(), context.Background()
 	intakeKey := "mail/" + uuid.NewString()
@@ -238,6 +258,7 @@ func TestStoreAnswersObjectStoreUnavailableForEachFailedCall(t *testing.T) {
 		{"copy from intake", failEverything, func(s *objectstore.Store) error { _, err := s.CopyFromIntake(ctx, "i", "k2"); return err }},
 		{"delete", failEverything, func(s *objectstore.Store) error { return s.Delete(ctx, "k", "v1") }},
 		{"start upload", failEverything, func(s *objectstore.Store) error { _, err := s.StartUpload(ctx, "k", nil); return err }},
+		{"abort upload", failEverything, func(s *objectstore.Store) error { return s.AbortUpload(ctx, "k", "u") }},
 		{"upload part", failEverything, func(s *objectstore.Store) error { return s.UploadPart(ctx, "k", "u", 1, []byte("x")) }},
 		{"listing the parts to complete", failEverything, func(s *objectstore.Store) error { _, err := s.CompleteUpload(ctx, "k", "u"); return err }},
 		{"completing the upload", failTheCompletion, func(s *objectstore.Store) error { _, err := s.CompleteUpload(ctx, "k", "u"); return err }},

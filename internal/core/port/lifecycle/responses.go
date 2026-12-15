@@ -17,6 +17,10 @@ type ResponseMove struct {
 	Favourable *bool
 	// AwardKind is the kind of an award response; a conditional award moves nothing (§7.4.18 step 8).
 	AwardKind *string
+	// ReasonCategory is the response's reason category, and Award the award response's facts, which the outcome record
+	// keeps (§7.6.12 rules 5 and 6). Award is nil for every kind but an award.
+	ReasonCategory *string
+	Award          *lifecycle.AwardFacts
 	// Holders are the users TenderWon and TenderLost name on a restricted Tender, read before the transaction (§6.2.3.1).
 	Holders []uuid.UUID
 }

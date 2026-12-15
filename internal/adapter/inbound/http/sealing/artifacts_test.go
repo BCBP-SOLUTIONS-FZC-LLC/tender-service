@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
+	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 )
 
@@ -94,10 +95,27 @@ func TestArtifactJSONNamesTheContentRouteOfALiveArtifact(t *testing.T) {
 
 func TestChecksJSONListsEveryCheck(t *testing.T) {
 	got := checksJSON(svcseal.Checks{IsCompiledOffer: true, OutstandingReturnables: []svcseal.Returnable{{Key: "bid_bond", Name: "bid_bond", Mark: "outstanding"}},
-		StalePricing: []struct{}{}, ExpiredCitations: []struct{}{}})
+		StalePricing: []portcomm.StalePrice{}, ExpiredCitations: []struct{}{}})
 	assert.Equal(t, true, got["is_compiled_offer"])
 	assert.Len(t, got["outstanding_returnables"], 1)
-	assert.Equal(t, []struct{}{}, got["stale_pricing"], "phase 2 checks answer empty lists")
+	assert.Equal(t, []gin.H{}, got["stale_pricing"], "no differing price answers an empty list")
+	assert.Equal(t, []struct{}{}, got["expired_citations"])
+}
+
+func TestChecksJSONRendersAStalePrice(t *testing.T) {
+	pkg := uuid.New()
+	sent, selected, aed := "500.00", "450.00", "AED"
+	got := checksJSON(svcseal.Checks{StalePricing: []portcomm.StalePrice{{PackageID: pkg, PriceSent: &sent, CurrencySent: &aed, PriceSelected: &selected, CurrencySelected: &aed}},
+		PriceRestingOnSuperseded: true})
+	assert.Equal(t, []gin.H{{"package_id": pkg, "price_sent": "500.00", "currency_sent": "AED", "price_selected": "450.00", "currency_selected": "AED"}}, got["stale_pricing"])
+	assert.Equal(t, true, got["price_decision_resting_on_superseded_prices"])
+}
+
+func TestChecksJSONLeavesOutThePriceAPackageLacks(t *testing.T) {
+	pkg := uuid.New()
+	selected := "450.00"
+	got := checksJSON(svcseal.Checks{StalePricing: []portcomm.StalePrice{{PackageID: pkg, PriceSelected: &selected}}})
+	assert.Equal(t, []gin.H{{"package_id": pkg, "price_selected": "450.00"}}, got["stale_pricing"])
 }
 
 func TestApproveRequestRefusals(t *testing.T) {

@@ -116,6 +116,10 @@ the principals the AuthorizationPolicy admits.
   value: {{ $val | toString | quote }}
 {{- end }}
 {{- end }}
+{{- if not .Values.env.CONVERTER_BASE_URL }}
+- name: CONVERTER_BASE_URL
+  value: {{ printf "http://tender-converter:%v" .Values.converter.port | quote }}
+{{- end }}
 {{- $callers := dict "CALLER_GATEWAY" .Values.mesh.callers.gateway "CALLER_DELEGATION" .Values.mesh.callers.delegation "CALLER_NOTIFICATION_ROUTER" .Values.mesh.callers.notificationRouter "CALLER_NOTIFICATION_DISPATCHER" .Values.mesh.callers.notificationDispatcher "CALLER_MAIL_INTAKE" .Values.mesh.callers.mailIntake "CALLER_OPERATOR" .Values.mesh.callers.operator "CALLER_COMPANY_RECORDS" .Values.mesh.callers.companyRecords "CALLER_TENDER_REPORTING" .Values.mesh.callers.tenderReporting }}
 {{- range $key := keys $callers | sortAlpha }}
 {{- $val := get $callers $key }}

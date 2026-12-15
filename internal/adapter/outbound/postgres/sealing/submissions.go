@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-pgcommon/v2/pkg/pgcommon"
 	"github.com/google/uuid"
@@ -96,10 +97,40 @@ func (s *Store) SealedArtifacts(ctx context.Context, tenantID, tenderID uuid.UUI
 			if h := pg.FromText(r.SealedHash); h != nil {
 				ref.SealedHash = *h
 			}
+			if r.SealedAt.Valid {
+				ref.SealedAt = r.SealedAt.Time
+			}
 			out = append(out, ref)
 		}
 		return err
 	})
+	return out, err
+}
+
+func (s *Store) CurrentOfferRecords(ctx context.Context, tenantID, tenderID uuid.UUID) ([]sealing.OfferRecord, error) {
+	var out []sealing.OfferRecord
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		rows, err := q.ListCurrentOfferRecords(ctx, sqlcgen.ListCurrentOfferRecordsParams{TenantID: tenantID, TenderID: tenderID})
+		for _, r := range rows {
+			out = append(out, sealing.OfferRecord{ID: r.ID, Kind: sealing.SubmissionKind(r.Kind)})
+		}
+		return err
+	})
+	return out, err
+}
+
+func (s *Store) LatestRevisedOfferMake(ctx context.Context, tenantID, tenderID uuid.UUID) (*time.Time, error) {
+	var out *time.Time
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		at, err := q.GetLatestRevisedOfferMakeSealedAt(ctx, sqlcgen.GetLatestRevisedOfferMakeSealedAtParams{TenantID: tenantID, TenderID: tenderID})
+		if err == nil && at.Valid {
+			out = &at.Time
+		}
+		return err
+	})
+	if errors.Is(err, sealing.ErrNotFound) {
+		return nil, nil
+	}
 	return out, err
 }
 

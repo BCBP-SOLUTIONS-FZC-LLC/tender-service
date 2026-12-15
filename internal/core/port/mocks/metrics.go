@@ -329,6 +329,18 @@ func (mr *MockMetricsMockRecorder) MoveCopyDeleteFailure() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MoveCopyDeleteFailure", reflect.TypeOf((*MockMetrics)(nil).MoveCopyDeleteFailure))
 }
 
+// PackageClosed mocks base method.
+func (m *MockMetrics) PackageClosed(result string) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "PackageClosed", result)
+}
+
+// PackageClosed indicates an expected call of PackageClosed.
+func (mr *MockMetricsMockRecorder) PackageClosed(result any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PackageClosed", reflect.TypeOf((*MockMetrics)(nil).PackageClosed), result)
+}
+
 // PeerUnmapped mocks base method.
 func (m *MockMetrics) PeerUnmapped(dependency, code string) {
 	m.ctrl.T.Helper()
@@ -387,6 +399,18 @@ func (m *MockMetrics) SecurityEvent(event string) {
 func (mr *MockMetricsMockRecorder) SecurityEvent(event any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SecurityEvent", reflect.TypeOf((*MockMetrics)(nil).SecurityEvent), event)
+}
+
+// SecurityExpired mocks base method.
+func (m *MockMetrics) SecurityExpired() {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "SecurityExpired")
+}
+
+// SecurityExpired indicates an expected call of SecurityExpired.
+func (mr *MockMetricsMockRecorder) SecurityExpired() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SecurityExpired", reflect.TypeOf((*MockMetrics)(nil).SecurityExpired))
 }
 
 // StageEngineCall mocks base method.

@@ -135,6 +135,12 @@ func (s *ArtifactService) finish(ctx context.Context, row port.StaleRow, rec *id
 	if r.authTime, err = time.Parse(time.RFC3339Nano, info.Metadata[metaAuthTime]); err != nil {
 		return port.StaleLeft, errors.New("the sealed object names no authentication time")
 	}
+	// A read that fails leaves the item for the next run (§7.1.22 step 4).
+	if attached {
+		if r.packages, err = s.planPackageList(ctx, who, tenderID, d); err != nil {
+			return port.StaleLeft, err
+		}
+	}
 	var st sealState
 	if st.seal, st.cited, err = s.sealWith(ctx, who, r, versions); err != nil {
 		return port.StaleLeft, err

@@ -24,6 +24,7 @@ import (
 
 	sealinghttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/commercial"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
@@ -114,6 +115,37 @@ type subEnv struct {
 	artifact    uuid.UUID
 	proof       uuid.UUID
 	stamps      *decisionKeys
+	packages    *subPackages
+}
+
+// subPackages stands in for the Procurement module's side of a Package issue.
+type subPackages struct {
+	vendors  []uuid.UUID
+	checkErr error
+	applied  []uuid.UUID
+	applyErr error
+	inTx     bool
+	roles    []string
+}
+
+func (p *subPackages) CheckIssue(context.Context, identity.Identity, uuid.UUID, uuid.UUID, int64, []uuid.UUID, *uuid.UUID) ([]uuid.UUID, error) {
+	return p.vendors, p.checkErr
+}
+
+func (p *subPackages) IssueRoles(context.Context, uuid.UUID) ([]string, error) {
+	if p.roles == nil {
+		return []string{documents.RoleAddendum}, nil
+	}
+	return p.roles, nil
+}
+
+func (p *subPackages) ApplyIssue(ctx context.Context, _ identity.Identity, _, _ uuid.UUID, _ int64, _ []uuid.UUID, _ *uuid.UUID, submissionID uuid.UUID) error {
+	if p.applyErr != nil {
+		return p.applyErr
+	}
+	_, p.inTx = postgres.TxFrom(ctx)
+	p.applied = append(p.applied, submissionID)
+	return nil
 }
 
 func newSubEnv(t *testing.T) *subEnv {
@@ -127,9 +159,10 @@ func newSubEnvWith(t *testing.T, f *faults) *subEnv {
 	r := newRegisterEnv(t)
 	pool := tenantPool(t, postgres.RoleApp)
 	e := &subEnv{registerEnv: r, sealed: &subSealed{objects: map[string][]byte{}, meta: map[string]map[string]string{}, retain: map[string]time.Time{}},
-		roles: subRoles{r.deliverable: sealing.RoleCompiledOffer}, stamps: &decisionKeys{}, lock: &lockHook{TenderAccess: svclc.NewGate(r.tenders)}}
+		roles: subRoles{r.deliverable: sealing.RoleCompiledOffer}, stamps: &decisionKeys{}, lock: &lockHook{TenderAccess: svclc.NewGate(r.tenders)},
+		packages: &subPackages{}}
 	deps := svcseal.SubmissionDeps{
-		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: r.tenders, Roles: e.roles,
+		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: r.tenders, Roles: e.roles, Packages: e.packages,
 		Authoring: r.svc, Keys: r.keys, Returnables: r.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool), Sealer: svcseal.NewSealer(e.stamps, decisionStamps{}), KeyService: subDataKeys{},
 		Sealed: e.sealed, Evidence: pgevidence.NewLog(), Outbox: postgres.NewOutbox(), Writes: r.writes, LockYears: 10, Lease: 10 * time.Second,
 	}
@@ -219,6 +252,86 @@ func stageStateOf(t *testing.T, tender uuid.UUID, stageType string) string {
 	return s
 }
 
+// revisedSetup records the main offer, then reopens the Tender the way a sealed revised-offer make does. On the database
+// clock the main offer's artifact is sealed now, the decision an hour later and the new compiled-offer artifact two.
+func revisedSetup(t *testing.T, e *subEnv) (mainOffer sealing.Submission, newArtifact uuid.UUID) {
+	t.Helper()
+	e.activate(t)
+	mainOffer, _, err := e.record("offer", e.offer())
+	require.NoError(t, err)
+	revisedMake(t, e, "1 hour")
+	e.activate(t)
+	return mainOffer, revisedArtifact(t, e, "2 hours")
+}
+
+// revisedMake inserts a sealed revised-offer make decision sealed the given interval after the database's now.
+func revisedMake(t *testing.T, e *subEnv, after string) {
+	t.Helper()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO decision_record (id, tenant_id, tender_id, kind, outcome, state, accountable_subject_id,
+		taken_at, auth_time, inputs, rationale_hash, canonical_hash, seal, seal_key_version, sealed_at, protected)
+		VALUES ($1, $2, $3, 'revised_offer', 'make', 'sealed', $4, now(), now(), '{}', 'h', 'c', '\x01', 1, now() + $5::interval, 'p')`,
+		uuid.New(), e.id.TenantID, e.tender, e.id.UserID, after)
+	require.NoError(t, err)
+}
+
+// revisedArtifact inserts a sealed artifact of the compiled offer sealed the given interval after the database's now.
+func revisedArtifact(t *testing.T, e *subEnv, after string) uuid.UUID {
+	t.Helper()
+	id := uuid.New()
+	_, err := admin(t).Exec(context.Background(), `INSERT INTO artifact (id, tenant_id, deliverable_id, rendering_template, source_versions,
+		rendered_object_key, rendered_hash) VALUES ($1, $2, $3, 'builtin:plain', '[]', 'r', 'rh')`, id, e.id.TenantID, e.deliverable)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(context.Background(), `UPDATE artifact SET state = 'sealed', sealed_object_key = 's', sealed_hash = 'sealed-artifact-hash',
+		approver_subject_id = $2, auth_time = now(), sealing_key_version = 1, sealed_at = now() + $3::interval WHERE id = $1`, id, uuid.New(), after)
+	require.NoError(t, err)
+	return id
+}
+
+func (e *subEnv) revised(artifact uuid.UUID, revises *uuid.UUID) sealing.SubmissionBody {
+	b := e.offer()
+	b.Kind, b.ArtifactIDs, b.RevisesID = sealing.SubmissionRevisedOffer, []uuid.UUID{artifact}, revises
+	return b
+}
+
+func TestRecordRevisedOfferRevisesTheCurrentOfferAndResubmits(t *testing.T) {
+	e := newSubEnv(t)
+	mainOffer, fresh := revisedSetup(t, e)
+
+	got, _, err := e.record("revised", e.revised(fresh, &mainOffer.ID))
+
+	require.NoError(t, err)
+	assert.Equal(t, sealing.SubmissionRevisedOffer, got.Kind)
+	require.NotNil(t, got.RevisesID)
+	assert.Equal(t, mainOffer.ID, *got.RevisesID)
+	assert.Equal(t, "submitted", tenderState(t, e.tender), "a revised offer moves the Tender Active to Submitted (§7.4.15 step 16)")
+	assert.Contains(t, outboxTypes(t, e.tender.String()), "TenderSubmitted")
+
+	revisedMake(t, e, "3 hours")
+	e.activate(t)
+	latest := revisedArtifact(t, e, "4 hours")
+	_, _, err = e.record("again-main", e.revised(latest, &mainOffer.ID))
+	assert.Equal(t, "SUBMISSION_REFERENCE_INVALID", codeName(t, err), "the latest revised offer is the current offer once recorded (step 7)")
+	second, _, err := e.record("again", e.revised(latest, &got.ID))
+	require.NoError(t, err)
+	assert.Equal(t, got.ID, *second.RevisesID)
+}
+
+func TestRecordRevisedOfferRefusals(t *testing.T) {
+	e := newSubEnv(t)
+	mainOffer, fresh := revisedSetup(t, e)
+	other := uuid.New()
+
+	_, _, err := e.record("old-artifact", e.revised(e.artifact, &mainOffer.ID))
+	assert.Equal(t, "OFFER_NOT_APPROVED", codeName(t, err), "the compiled offer must be sealed after the latest make (step 6)")
+	_, _, err = e.record("no-revises", e.revised(fresh, nil))
+	assert.Equal(t, "SUBMISSION_REFERENCE_INVALID", codeName(t, err), "a revised offer names the record it revises (step 7)")
+	_, _, err = e.record("unknown", e.revised(fresh, &other))
+	assert.Equal(t, "SUBMISSION_REFERENCE_INVALID", codeName(t, err))
+	setTenderState(t, e.tender, "submitted")
+	_, _, err = e.record("submitted", e.revised(fresh, &mainOffer.ID))
+	assert.Equal(t, "SUBMISSION_NOT_ALLOWED_IN_STATE", codeName(t, err), "a revised offer needs an Active Tender (step 3)")
+}
+
 func TestRecordMainOffer(t *testing.T) {
 	e := newSubEnv(t)
 	gap := e.insertGap(t, authoring.GapKeyInformationField, "bid_bond")
@@ -228,10 +341,6 @@ func TestRecordMainOffer(t *testing.T) {
 	assert.Equal(t, "SUBMISSION_NOT_ALLOWED_IN_STATE", codeName(t, err), "a main offer needs an Active Tender (§7.4.15 step 3)")
 	e.activate(t)
 
-	revised := e.offer()
-	revised.Kind = sealing.SubmissionRevisedOffer
-	_, _, err = e.record("revised", revised)
-	assert.Equal(t, "SUBMISSION_NOT_ALLOWED_IN_STATE", codeName(t, err), "a revised offer is phase 2")
 	vendor := e.offer()
 	vendor.Kind = sealing.SubmissionVendorPackage
 	_, _, err = e.record("vendor", vendor)
@@ -2406,4 +2515,337 @@ func TestSubmissionStoreReturnablesHardStop_ReadsOnlyTheTenantsOwnSetting(t *tes
 	otherOn, err := pgseal.NewStore(tenantPool(t, postgres.RoleApp)).ReturnablesHardStop(other.ctx, other.id.TenantID)
 	require.NoError(t, err)
 	assert.False(t, otherOn, "another tenant's setting is its own")
+}
+
+func (e *subEnv) issue(key string, pkg uuid.UUID, b sealing.SubmissionBody) (sealing.Submission, bool, error) {
+	return e.submissions.IssuePackage(e.ctx, e.id, &write.Key{Value: key, Fingerprint: key}, e.tender, pkg, 3, b)
+}
+
+func subIssueBody(invitations ...uuid.UUID) sealing.SubmissionBody {
+	return sealing.SubmissionBody{Channel: "email", SentAt: time.Now().UTC(), InvitationIDs: invitations}
+}
+
+func TestIssuePackage_RecordsAVendorPackageRecordWithTheVendorsAndWritesThePackageSideInItsTransaction(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	pkg := sealingPackage(t, e, 31)
+	a, b := uuid.New(), uuid.New()
+	va, vb := uuid.New(), uuid.New()
+	e.packages.vendors = []uuid.UUID{va, vb}
+
+	got, replayed, err := e.issue("issue", pkg, subIssueBody(a, b))
+
+	require.NoError(t, err)
+	assert.False(t, replayed)
+	assert.Equal(t, sealing.SubmissionVendorPackage, got.Kind)
+	require.NotNil(t, got.PackageID)
+	assert.Equal(t, pkg, *got.PackageID)
+	assert.Equal(t, []uuid.UUID{got.ID}, e.packages.applied, "the Package side is written once, for this record")
+	assert.True(t, e.packages.inTx, "the Package side is written in the record's transaction (§7.5.2 step 8)")
+	rec := e.open(t, got)
+	assert.Equal(t, "vendor_package", rec["kind"])
+	assert.Equal(t, pkg.String(), rec["package_id"])
+	assert.Equal(t, []any{
+		map[string]any{"invitation_id": a.String(), "vendor_id": va.String()},
+		map[string]any{"invitation_id": b.String(), "vendor_id": vb.String()},
+	}, rec["invitations"], "the sealed record names each invitation with its vendor")
+	var ids string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT (payload::jsonb -> 'data' -> 'invitation_ids')::text FROM outbox_events
+		WHERE ordering_key = $1 AND event_type = 'TenderSubmissionIssued'`, e.tender.String()).Scan(&ids))
+	assert.JSONEq(t, `["`+a.String()+`","`+b.String()+`"]`, ids)
+	assert.Equal(t, "active", tenderState(t, e.tender), "a Package issue moves no Tender")
+
+	again, replayed, err := e.issue("issue", pkg, subIssueBody(a, b))
+	require.NoError(t, err)
+	assert.True(t, replayed, "a repeated key answers the first record")
+	assert.Equal(t, got.ID, again.ID)
+	assert.Len(t, e.packages.applied, 1)
+}
+
+func TestIssuePackage_TenderStates(t *testing.T) {
+	tests := []struct {
+		state string
+		path  []string
+		code  string
+	}{
+		{"active", []string{"active"}, ""},
+		{"submitted", []string{"active", "submitted"}, ""},
+		{"won", []string{"active", "submitted", "won"}, ""},
+		{"assessing", nil, "SUBMISSION_NOT_ALLOWED_IN_STATE"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.state, func(t *testing.T) {
+			e := newSubEnv(t)
+			for _, s := range tt.path {
+				_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = $2 WHERE id = $1`, e.tender, s)
+				require.NoError(t, err)
+			}
+			e.packages.vendors = []uuid.UUID{uuid.New()}
+
+			_, _, err := e.issue("issue", sealingPackage(t, e, 31), subIssueBody(uuid.New()))
+
+			if tt.code == "" {
+				assert.NoError(t, err, "§7.4.15 step 3")
+				return
+			}
+			assert.Equal(t, tt.code, codeName(t, err), "§7.4.15 step 3")
+		})
+	}
+}
+
+func TestIssuePackage_Refusals(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, e *subEnv, b *sealing.SubmissionBody)
+		code  string
+	}{
+		{name: "a Package check refused", code: "PACKAGE_STATE_INVALID",
+			setup: func(_ *testing.T, e *subEnv, _ *sealing.SubmissionBody) {
+				e.packages.checkErr = errcode.New(errcode.PackageStateInvalid, "")
+			}},
+		{name: "a document that is not a client addendum", code: "ISSUE_NOT_PROPOSED",
+			setup: func(t *testing.T, e *subEnv, b *sealing.SubmissionBody) {
+				doc := e.document(t, "unknown")
+				b.AboutDocumentVersion = &doc
+			}},
+		{name: "a submission package", code: "SUBMISSION_REFERENCE_INVALID",
+			setup: func(_ *testing.T, _ *subEnv, b *sealing.SubmissionBody) {
+				missing := uuid.New()
+				b.SubmissionPackageID = &missing
+			}},
+		{name: "an unknown channel", code: "VALIDATION_FAILED",
+			setup: func(_ *testing.T, _ *subEnv, b *sealing.SubmissionBody) { b.Channel = "fax" }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newSubEnv(t)
+			e.activate(t)
+			e.packages.vendors = []uuid.UUID{uuid.New()}
+			body := subIssueBody(uuid.New())
+			tt.setup(t, e, &body)
+
+			_, _, err := e.issue("issue", sealingPackage(t, e, 31), body)
+
+			assert.Equal(t, tt.code, codeName(t, err))
+			assert.Empty(t, e.sealed.objects, "a refused issue stores nothing")
+			assert.Empty(t, e.packages.applied)
+		})
+	}
+}
+
+func TestIssuePackage_PassesOnAClientAddendum(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	e.packages.vendors = []uuid.UUID{uuid.New()}
+	doc := e.document(t, documents.RoleAddendum)
+	body := subIssueBody(uuid.New())
+	body.AboutDocumentVersion = &doc
+
+	got, _, err := e.issue("issue", sealingPackage(t, e, 31), body)
+
+	require.NoError(t, err)
+	assert.Equal(t, doc.String(), e.open(t, got)["about_document"].(map[string]any)["document_version_id"])
+}
+
+func TestIssuePackage_AContractedTenderAnswersTenderClosedBeforeThePackageChecks(t *testing.T) {
+	e := newSubEnv(t)
+	pkg := sealingPackage(t, e, 31)
+	for _, s := range []string{"active", "submitted", "won"} {
+		_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = $2 WHERE id = $1`, e.tender, s)
+		require.NoError(t, err)
+	}
+	_, err := admin(t).Exec(context.Background(), `UPDATE tender SET state = 'contracted', contract_executed_on = current_date,
+		terminal_at = clock_timestamp() WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	e.packages.checkErr = errcode.New(errcode.PackageStateInvalid, "")
+
+	_, _, err = e.issue("issue", pkg, subIssueBody(uuid.New()))
+
+	assert.Equal(t, "TENDER_CLOSED", codeName(t, err), "the Tender state is checked before the Package (§7.5.2 step 1)")
+}
+
+func TestIssuePackage_PassesOnADocumentOfARoleTheProfileNames(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	e.packages.vendors = []uuid.UUID{uuid.New()}
+	e.packages.roles = []string{documents.RoleAddendum, "clarification"}
+	doc := e.document(t, "clarification")
+	body := subIssueBody(uuid.New())
+	body.AboutDocumentVersion = &doc
+
+	_, _, err := e.issue("issue", sealingPackage(t, e, 31), body)
+
+	require.NoError(t, err, "the roles come from taxonomy.vendor_issue_roles (§7.5.6 step 1)")
+}
+
+func TestIssuePackage_APackageThatMovedInsideTheTransactionReleasesTheKey(t *testing.T) {
+	e := newSubEnv(t)
+	e.activate(t)
+	pkg := sealingPackage(t, e, 31)
+	e.packages.vendors = []uuid.UUID{uuid.New()}
+	e.packages.applyErr = errcode.New(errcode.OptimisticLockConflict, "")
+
+	_, _, err := e.issue("issue", pkg, subIssueBody(uuid.New()))
+	require.Equal(t, "OPTIMISTIC_LOCK_CONFLICT", codeName(t, err))
+	assert.Equal(t, 0, mvsCount(t, `SELECT count(*) FROM submission_record WHERE package_id = $1`, pkg), "the record rolls back with the Package side")
+
+	e.packages.applyErr = nil
+	got, replayed, err := e.issue("issue", pkg, subIssueBody(uuid.New()))
+	require.NoError(t, err, "the refusal released the key, so the retry runs")
+	assert.False(t, replayed)
+	assert.Equal(t, []uuid.UUID{got.ID}, e.packages.applied)
+}
+
+// offpkgLocks is the package object store of a test; it records each object the record locks and until when.
+type offpkgLocks struct {
+	port.PackageObjects
+	until map[string]time.Time
+}
+
+func (l *offpkgLocks) LockUntil(_ context.Context, key string, until time.Time) error {
+	l.until[key] = until
+	return nil
+}
+
+// offpkgEnv is a Submission service that checks and locks the package a main offer names.
+type offpkgEnv struct {
+	*subEnv
+	svc   *svcseal.Submissions
+	locks *offpkgLocks
+}
+
+func newOffpkgEnv(t *testing.T) *offpkgEnv {
+	t.Helper()
+	e := newSubEnv(t)
+	e.activate(t)
+	pool := tenantPool(t, postgres.RoleApp)
+	locks := &offpkgLocks{until: map[string]time.Time{}}
+	svc := svcseal.NewSubmissions(svcseal.SubmissionDeps{
+		Tx: postgres.NewTransactor(pool), Store: pgseal.NewStore(pool), Tenders: e.lock, Moves: e.tenders, Roles: e.roles, Packages: e.packages,
+		Authoring: e.svc, Keys: e.keys, Returnables: e.keys, Cited: pgdoc.NewStore(pool), Addenda: pgdoc.NewStore(pool),
+		Sealer: svcseal.NewSealer(e.stamps, decisionStamps{}), KeyService: subDataKeys{}, Sealed: e.sealed, Evidence: pgevidence.NewLog(),
+		Outbox: postgres.NewOutbox(), Writes: write.NewRunner(postgres.NewTransactor(pool), pgidem.NewStore()), LockYears: 10, Lease: 10 * time.Second,
+		PackageReader: pgcomm.NewPackageStore(pgcomm.NewStore(pool)), PackageObjects: locks,
+	})
+	return &offpkgEnv{subEnv: e, svc: svc, locks: locks}
+}
+
+// pkg inserts a submission package of the Tender, assembled with the given converted keys or left assembling.
+func (e *offpkgEnv) pkg(t *testing.T, tender uuid.UUID, assembled bool, artifacts []uuid.UUID, converted ...string) (id uuid.UUID, archive string) {
+	t.Helper()
+	ctx := context.Background()
+	id = uuid.New()
+	archive = "tenants/" + e.id.TenantID.String() + "/packages/" + id.String() + "/package.zip"
+	_, err := admin(t).Exec(ctx, `INSERT INTO submission_package (id, tenant_id, tender_id, kind, requested_by_subject_id, artifact_ids, rules,
+		rules_source, rules_hash) VALUES ($1, $2, $3, 'main_offer', $4, $5, '{}', 'none', 'rules-hash-1')`, id, e.id.TenantID, tender, uuid.New(), artifacts)
+	require.NoError(t, err)
+	if assembled {
+		e.assemble(t, id, archive, converted...)
+	}
+	return id, archive
+}
+
+// assemble moves an assembling package to assembled with a manifest naming the converted keys.
+func (e *offpkgEnv) assemble(t *testing.T, id uuid.UUID, archive string, converted ...string) {
+	t.Helper()
+	manifest := "["
+	for i, key := range converted {
+		if i > 0 {
+			manifest += ","
+		}
+		manifest += `{"path":"f.pdf","converted_key":"` + key + `"}`
+	}
+	manifest += "]"
+	_, err := admin(t).Exec(context.Background(), `UPDATE submission_package SET state = 'assembled', manifest = $2::jsonb, checks = '[]',
+		failed_check_count = 0, object_key = $3, package_hash = 'package-hash-1', size_bytes = 1, assembled_at = now() WHERE id = $1 AND tenant_id = $4`,
+		id, manifest, archive, e.id.TenantID)
+	require.NoError(t, err)
+}
+
+func (e *offpkgEnv) record(key string, pkg uuid.UUID) (sealing.Submission, bool, error) {
+	b := e.offer()
+	b.SubmissionPackageID = &pkg
+	return e.svc.Record(e.ctx, e.id, &write.Key{Value: key, Fingerprint: key}, e.tender, b)
+}
+
+func (e *offpkgEnv) records(t *testing.T) int {
+	t.Helper()
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM submission_record WHERE tenant_id = $1 AND tender_id = $2`,
+		e.id.TenantID, e.tender).Scan(&n))
+	return n
+}
+
+// TestRecordMainOfferNamingAReadyPackage checks the package checks of LLD §7.4.15 step 9 and that the record carries the
+// package id, the package hash and the rules hash in its row and its sealed object (steps 13 and 15), and that the
+// package archive and converted files are locked (step 20).
+func TestRecordMainOfferNamingAReadyPackage(t *testing.T) {
+	e := newOffpkgEnv(t)
+	converted := "tenants/" + e.id.TenantID.String() + "/packages/x/converted/1"
+	pkg, archive := e.pkg(t, e.tender, true, []uuid.UUID{e.artifact}, converted)
+
+	got, replay, err := e.record("offer-with-package", pkg)
+	require.NoError(t, err)
+	assert.False(t, replay)
+	require.NotNil(t, got.SubmissionPackageID)
+	assert.Equal(t, pkg, *got.SubmissionPackageID)
+	require.NotNil(t, got.SubmissionPackageHash)
+	assert.Equal(t, "package-hash-1", *got.SubmissionPackageHash)
+
+	var rowPkg uuid.UUID
+	var rowHash string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT submission_package_id, submission_package_hash FROM submission_record
+		WHERE id = $1 AND tenant_id = $2 AND tender_id = $3`, got.ID, e.id.TenantID, e.tender).Scan(&rowPkg, &rowHash))
+	assert.Equal(t, pkg, rowPkg)
+	assert.Equal(t, "package-hash-1", rowHash)
+
+	sealed := e.open(t, got)
+	assert.Equal(t, pkg.String(), sealed["submission_package_id"])
+	assert.Equal(t, "package-hash-1", sealed["submission_package_hash"])
+	assert.Equal(t, "rules-hash-1", sealed["rules_hash"])
+
+	until := got.SentAt.AddDate(10, 0, 0)
+	assert.Len(t, e.locks.until, 2, "the archive and the converted file are locked")
+	assert.True(t, e.locks.until[archive].Equal(until), "the archive is locked until ARTIFACT_LOCK_YEARS after sent_at")
+	assert.True(t, e.locks.until[converted].Equal(until), "the converted file is locked as long")
+	assert.Equal(t, "submitted", stageStateOf(t, e.tender, "bid_preparation"), "the Tender moved on")
+}
+
+// TestRecordMainOfferRefusesAPackageThatIsNotUsable checks the refusals of LLD §7.4.15 step 9: no package, a package that is
+// not assembled, one of another Tender, and one whose artifacts differ. Each leaves no record and locks nothing.
+func TestRecordMainOfferRefusesAPackageThatIsNotUsable(t *testing.T) {
+	e := newOffpkgEnv(t)
+	otherTender := seedTender(t, admin(t), e.id.TenantID, "active", nil)
+	assembling, archive := e.pkg(t, e.tender, false, []uuid.UUID{uuid.New()})
+	foreign, _ := e.pkg(t, otherTender, true, []uuid.UUID{e.artifact})
+
+	_, _, err := e.svc.Record(e.ctx, e.id, &write.Key{Value: "none", Fingerprint: "none"}, e.tender, e.offer())
+	assert.Equal(t, "SUBMISSION_PACKAGE_REQUIRED", codeName(t, err), "an offer names its package")
+	_, _, err = e.record("assembling", assembling)
+	assert.Equal(t, "SUBMISSION_PACKAGE_NOT_READY", codeName(t, err), "a package that is not assembled")
+	_, _, err = e.record("foreign", foreign)
+	assert.Equal(t, "SUBMISSION_PACKAGE_NOT_READY", codeName(t, err), "a package of another Tender")
+	_, _, err = e.record("missing", uuid.New())
+	assert.Equal(t, "SUBMISSION_PACKAGE_NOT_READY", codeName(t, err), "a package that does not exist")
+	e.assemble(t, assembling, archive)
+	_, _, err = e.record("differing", assembling)
+	assert.Equal(t, "SUBMISSION_PACKAGE_MISMATCH", codeName(t, err), "an assembled package of other artifacts")
+
+	assert.Zero(t, e.records(t), "a refused request records nothing")
+	assert.Empty(t, e.locks.until, "a refused request locks nothing")
+	assert.Equal(t, "in_progress", stageStateOf(t, e.tender, "bid_preparation"), "the Tender did not move")
+}
+
+// TestRecordMainOfferRefusesAPackageWithFailedChecks checks the last of the step 9 refusals: an assembled package that
+// holds a failed check answers SUBMISSION_PACKAGE_CHECKS_FAILED.
+func TestRecordMainOfferRefusesAPackageWithFailedChecks(t *testing.T) {
+	e := newOffpkgEnv(t)
+	pkg, _ := e.pkg(t, e.tender, true, []uuid.UUID{e.artifact})
+	_, err := admin(t).Exec(context.Background(), `UPDATE submission_package SET failed_check_count = 2 WHERE id = $1 AND tenant_id = $2`, pkg, e.id.TenantID)
+	require.NoError(t, err)
+
+	_, _, err = e.record("failed-checks", pkg)
+	assert.Equal(t, "SUBMISSION_PACKAGE_CHECKS_FAILED", codeName(t, err))
+	assert.Zero(t, e.records(t))
+	assert.Empty(t, e.locks.until)
 }

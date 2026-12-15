@@ -1,0 +1,109 @@
+{{- /*
+Converter of Client Packaging (LLD §7.4.26 step 4, §12.11 rule 11): a Gotenberg Deployment and Service that converts a
+file to PDF or PDF/A for the packaging job. Non-root, read-only root file system with an emptyDir for /tmp, no service
+account token. Its NetworkPolicy admits ingress from the packaging job's pods on the Gotenberg port only and allows no
+egress.
+*/ -}}
+{{- if .Values.cronjobs.packaging.enabled }}
+{{- $c := .Values.converter }}
+{{- $selector := dict "app.kubernetes.io/name" "tender-converter" "app.kubernetes.io/instance" .Release.Name }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tender-converter
+  labels:
+    {{- include "tender.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/name: tender-converter
+spec:
+  replicas: {{ $c.replicas }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "tender.commonLabels" . | nindent 8 }}
+        app.kubernetes.io/name: tender-converter
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: converter
+          image: {{ printf "%s:%s@%s" $c.image.repository $c.image.tag $c.image.digest | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - gotenberg
+            - --api-timeout={{ $c.apiTimeout }}
+            - --chromium-disable-routes=true
+            - --api-disable-health-check-route-telemetry=true
+          ports:
+            - name: http
+              containerPort: {{ $c.port }}
+              protocol: TCP
+          securityContext:
+            {{- include "tender.containerSecurityContext" . | nindent 12 }}
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            {{- toYaml $c.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tender-converter
+  labels:
+    {{- include "tender.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/name: tender-converter
+spec:
+  type: ClusterIP
+  selector:
+    {{- toYaml $selector | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $c.port }}
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tender-converter
+  labels:
+    {{- include "tender.commonLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- toYaml $selector | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: job
+              tender.bcbp-solutions.com/job: packaging
+      ports:
+        - { port: {{ $c.port }}, protocol: TCP }
+  egress: []
+{{- end }}

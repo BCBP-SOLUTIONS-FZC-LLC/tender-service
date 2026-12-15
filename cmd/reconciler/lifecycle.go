@@ -23,9 +23,7 @@ import (
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 )
 
-// deadline publishes the date warnings due before the next pass (§7.1.33). Handovers, Packages and securities
-// belong to release phase 2.
-func deadline(ctx context.Context, cfg *config.Config, _ port.Metrics, log port.Logger) (int, error) {
+func deadline(ctx context.Context, cfg *config.Config, m port.Metrics, log port.Logger) (int, error) {
 	pool, err := postgres.Open(ctx, loopSpec(cfg), cfg.Database, log)
 	if err != nil {
 		return 0, err
@@ -38,7 +36,12 @@ func deadline(ctx context.Context, cfg *config.Config, _ port.Metrics, log port.
 	n, err := svclc.NewDeadlines(postgres.NewTransactor(pool), pglc.NewStore(pool), postgres.NewOutbox(), log,
 		int(cfg.Database.ReconcilerBatch)).WithMetrics(lag).RunOnce(ctx)
 	log.Info("deadline finished", map[string]any{"cronjob": "deadline", "warnings": n})
-	return n, err
+	if config.DeployedPhase < 2 {
+		return n, err
+	}
+	p, perr := runPackageDeadlines(ctx, cfg, pool, m, log)
+	s, serr := runSecurityDeadlines(ctx, cfg, pool, m, log)
+	return n + p + s, errors.Join(err, perr, serr)
 }
 
 // deadlineDaily proposes the lapses and the Won reviews that fell due in the last 49 hours (§7.1.32).

@@ -44,6 +44,21 @@ func (m *MockStore) EXPECT() *MockStoreMockRecorder {
 	return m.recorder
 }
 
+// BidCostItems mocks base method.
+func (m *MockStore) BidCostItems(ctx context.Context, tenantID, tenderID uuid.UUID) ([]lifecycle.BidCostItem, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "BidCostItems", ctx, tenantID, tenderID)
+	ret0, _ := ret[0].([]lifecycle.BidCostItem)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// BidCostItems indicates an expected call of BidCostItems.
+func (mr *MockStoreMockRecorder) BidCostItems(ctx, tenantID, tenderID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BidCostItems", reflect.TypeOf((*MockStore)(nil).BidCostItems), ctx, tenantID, tenderID)
+}
+
 // CancelInstancesOfEndedStages mocks base method.
 func (m *MockStore) CancelInstancesOfEndedStages(ctx context.Context, tenantID, tenderID uuid.UUID) error {
 	m.ctrl.T.Helper()
@@ -56,6 +71,20 @@ func (m *MockStore) CancelInstancesOfEndedStages(ctx context.Context, tenantID, 
 func (mr *MockStoreMockRecorder) CancelInstancesOfEndedStages(ctx, tenantID, tenderID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CancelInstancesOfEndedStages", reflect.TypeOf((*MockStore)(nil).CancelInstancesOfEndedStages), ctx, tenantID, tenderID)
+}
+
+// CancelStageInstance mocks base method.
+func (m *MockStore) CancelStageInstance(ctx context.Context, tenantID, stageID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CancelStageInstance", ctx, tenantID, stageID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CancelStageInstance indicates an expected call of CancelStageInstance.
+func (mr *MockStoreMockRecorder) CancelStageInstance(ctx, tenantID, stageID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CancelStageInstance", reflect.TypeOf((*MockStore)(nil).CancelStageInstance), ctx, tenantID, stageID)
 }
 
 // Client mocks base method.
@@ -372,6 +401,20 @@ func (m *MockStore) RestrictedForRepublish(ctx context.Context, tenantID, afterI
 func (mr *MockStoreMockRecorder) RestrictedForRepublish(ctx, tenantID, afterID, limit any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RestrictedForRepublish", reflect.TypeOf((*MockStore)(nil).RestrictedForRepublish), ctx, tenantID, afterID, limit)
+}
+
+// SetBidCostItems mocks base method.
+func (m *MockStore) SetBidCostItems(ctx context.Context, tenantID, tenderID uuid.UUID, changes map[lifecycle.BidCostCategory]*string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetBidCostItems", ctx, tenantID, tenderID, changes)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetBidCostItems indicates an expected call of SetBidCostItems.
+func (mr *MockStoreMockRecorder) SetBidCostItems(ctx, tenantID, tenderID, changes any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetBidCostItems", reflect.TypeOf((*MockStore)(nil).SetBidCostItems), ctx, tenantID, tenderID, changes)
 }
 
 // SetClassification mocks base method.

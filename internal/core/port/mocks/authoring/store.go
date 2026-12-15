@@ -1406,6 +1406,21 @@ func (mr *MockStoreMockRecorder) StageWorkflow(ctx, tenantID, stageID any) *gomo
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StageWorkflow", reflect.TypeOf((*MockStore)(nil).StageWorkflow), ctx, tenantID, stageID)
 }
 
+// StartRound mocks base method.
+func (m *MockStore) StartRound(ctx context.Context, d authoring.Deliverable, stageID uuid.UUID, nodes authoring.NodeKeys) (authoring.Deliverable, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StartRound", ctx, d, stageID, nodes)
+	ret0, _ := ret[0].(authoring.Deliverable)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// StartRound indicates an expected call of StartRound.
+func (mr *MockStoreMockRecorder) StartRound(ctx, d, stageID, nodes any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StartRound", reflect.TypeOf((*MockStore)(nil).StartRound), ctx, d, stageID, nodes)
+}
+
 // StartingRunOfTender mocks base method.
 func (m *MockStore) StartingRunOfTender(ctx context.Context, tenantID, tenderID uuid.UUID) (bool, error) {
 	m.ctrl.T.Helper()

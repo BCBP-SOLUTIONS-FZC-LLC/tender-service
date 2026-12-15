@@ -207,3 +207,53 @@ func TestSettingsGetShowsTheWaiverReasonOnlyWhenThereIsOne(t *testing.T) {
 		})
 	}
 }
+
+// settingsRead sends a GET as a Tenant Admin through the real router over a settings service whose store holds the row.
+func settingsRead(t *testing.T, path string, row domaincomm.Settings) *httptest.ResponseRecorder {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	tx := mocks.NewMockTransactor(ctrl)
+	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+	tenant := uuid.New()
+	store := commercialmocks.NewMockSettingsStore(ctrl)
+	store.EXPECT().Ensure(gomock.Any(), tenant).Return(nil)
+	store.EXPECT().Settings(gomock.Any(), tenant).Return(row, nil)
+	svc := svccomm.NewSettings(svccomm.SettingsDeps{Tx: tx, Store: store})
+	router, err := web.NewRouter(web.Config{
+		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+		AppEnv: "test", DeployedPhase: config.DeployedPhase, DB: web.PingFunc(func(context.Context) error { return nil }),
+		Routes: Routes(Services{Settings: svc}),
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1"+path, nil)
+	req.Header.Set("x-tenant-id", tenant.String())
+	req.Header.Set("x-user-id", uuid.NewString())
+	req.Header.Set("x-tenant-roles", "tenant_admin")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	return w
+}
+
+func TestSettingsGetLimitsAndPositionsAnswerTheirListAndTheRecordVersion(t *testing.T) {
+	role := "tender_admin"
+	row := domaincomm.Settings{
+		RecordVersion:     4,
+		ApprovalLimits:    []domaincomm.ApprovalLimit{{DecisionKind: "go_no_go", ApproverRole: &role}},
+		ContractPositions: []domaincomm.ContractPosition{{FieldKey: "liability_cap", Direction: "max", AcceptedBound: 2.5}},
+	}
+
+	limits := settingsRead(t, "/approval-limits", row)
+	require.Equal(t, http.StatusOK, limits.Code, limits.Body.String())
+	got := decodeBody(t, limits)
+	assert.EqualValues(t, 4, got["record_version"])
+	require.Len(t, got["limits"], 1)
+	assert.Equal(t, "go_no_go", got["limits"].([]any)[0].(map[string]any)["decision_kind"])
+
+	positions := settingsRead(t, "/company-positions", row)
+	require.Equal(t, http.StatusOK, positions.Code, positions.Body.String())
+	got = decodeBody(t, positions)
+	assert.EqualValues(t, 4, got["record_version"])
+	require.Len(t, got["positions"], 1)
+	assert.Equal(t, "liability_cap", got["positions"].([]any)[0].(map[string]any)["field_key"])
+}

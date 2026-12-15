@@ -5,8 +5,8 @@
 # 1. A fresh tenant per run, with its transit keys in OpenBao, so the run reads
 #    and writes only its own rows.
 # 2. The operations are the routes the running server registered (its start-up
-#    log lists them, filtered to the deployed phase); the spec's later-phase
-#    operations are not served and are left out.
+#    log lists them, filtered to the deployed phase); the spec's operations of a
+#    later phase than the deployed one are not served and are left out.
 # 3. One worker and a fixed seed (schemathesis.toml); the JUnit report goes to
 #    build/schemathesis/junit.xml.
 set -euo pipefail

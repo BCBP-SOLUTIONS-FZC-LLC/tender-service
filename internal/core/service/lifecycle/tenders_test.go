@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -24,14 +25,16 @@ import (
 )
 
 type fixture struct {
-	svc    *Tenders
-	store  *lifecyclemocks.MockStore
-	grants *mocks.MockGrants
-	log    *mocks.MockEvidenceLog
-	out    *mocks.MockOutbox
-	keys   *mocks.MockIdempotencyStore
-	crypto *mocks.MockEncrypter
-	bd     uuid.UUID
+	// bidCost is what the store answers for the Tender's bid cost categories.
+	bidCost []lifecycle.BidCostItem
+	svc     *Tenders
+	store   *lifecyclemocks.MockStore
+	grants  *mocks.MockGrants
+	log     *mocks.MockEvidenceLog
+	out     *mocks.MockOutbox
+	keys    *mocks.MockIdempotencyStore
+	crypto  *mocks.MockEncrypter
+	bd      uuid.UUID
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -47,6 +50,8 @@ func newFixture(t *testing.T) *fixture {
 	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
 	f.store.EXPECT().LiveStages(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[uuid.UUID][]lifecycle.LiveStage{}, nil).AnyTimes()
+	f.store.EXPECT().BidCostItems(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+		func(context.Context, uuid.UUID, uuid.UUID) ([]lifecycle.BidCostItem, error) { return f.bidCost, nil }).AnyTimes()
 	a := NewAccess(depts, f.grants, f.store)
 	f.svc = NewTenders(a, f.store, f.log, f.out, write.NewRunner(tx, f.keys), f.crypto)
 	return f
@@ -453,6 +458,7 @@ func TestCreate_DepartmentLookupFailsOnTheReadBack_AnswersUnavailableAfterTheCom
 	tx.EXPECT().RunInTx(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
 	store.EXPECT().LiveStages(gomock.Any(), gomock.Any(), gomock.Any()).Return(map[uuid.UUID][]lifecycle.LiveStage{}, nil).AnyTimes()
+	store.EXPECT().BidCostItems(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil).AnyTimes()
 	svc := NewTenders(NewAccess(depts, mocks.NewMockGrants(ctrl), store), store, log, out, write.NewRunner(tx, keys), crypto)
 	var created lifecycle.Tender
 	keys.EXPECT().Lookup(gomock.Any(), id.TenantID, "k").Return(nil, nil)
@@ -527,15 +533,16 @@ func TestSetBidCost(t *testing.T) {
 	f := newFixture(t)
 	id := admin()
 	tid := uuid.New()
-	tender := lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateActive}
+	tender := lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateActive, RecordVersion: 1}
 	f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(tender, nil)
 	f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(tender, nil)
+	f.store.EXPECT().SetBidCostItems(gomock.Any(), id.TenantID, tid, gomock.Any()).Return(nil)
 	f.store.EXPECT().UpdateBidCost(gomock.Any(), id.TenantID, tid, gomock.Any()).Return(tender, nil)
 	f.appends(lifecycle.EntryTenderUpdated, 2)
 	_, err := f.svc.SetBidCost(context.Background(), id, tid, lifecycle.BidCost{RecordVersion: 1, Hours: ptr("10")})
 	require.NoError(t, err)
 
-	_, err = newFixture(t).svc.SetBidCost(context.Background(), id, tid, lifecycle.BidCost{Amount: ptr("1")})
+	_, err = newFixture(t).svc.SetBidCost(context.Background(), id, tid, lifecycle.BidCost{Hours: ptr("x")})
 	assert.Equal(t, errcode.ValidationFailed, codeOf(t, err))
 
 	f = newFixture(t)
@@ -543,6 +550,69 @@ func TestSetBidCost(t *testing.T) {
 	f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{ID: tid, State: lifecycle.StateLost}, nil)
 	_, err = f.svc.SetBidCost(context.Background(), id, tid, lifecycle.BidCost{RecordVersion: 1, Hours: ptr("10")})
 	assert.Equal(t, errcode.TenderClosed, codeOf(t, err), "§7.1.2 step 2")
+}
+
+func TestSetBidCost_Categories(t *testing.T) {
+	id := admin()
+	tid := uuid.New()
+	tender := lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateActive, RecordVersion: 1}
+	staff := []lifecycle.BidCostItem{{Category: lifecycle.BidCostStaffTime, Amount: "100.00"}}
+
+	t.Run("a stale version is refused before the categories are written or checked", func(t *testing.T) {
+		f := newFixture(t)
+		f.bidCost = staff
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(tender, nil)
+		f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(lifecycle.Tender{ID: tid, TenantID: id.TenantID, State: lifecycle.StateActive, RecordVersion: 2}, nil)
+
+		_, err := f.svc.SetBidCost(context.Background(), id, tid, lifecycle.BidCost{RecordVersion: 1})
+
+		require.Equal(t, errcode.OptimisticLockConflict, codeOf(t, err))
+		e, _ := errcode.As(err)
+		assert.EqualValues(t, 2, e.Extensions["current_record_version"])
+	})
+
+	t.Run("the categories reach the store and come back in the answer", func(t *testing.T) {
+		f := newFixture(t)
+		f.bidCost = staff
+		changes := map[lifecycle.BidCostCategory]*string{lifecycle.BidCostStaffTime: ptr("100.00"), lifecycle.BidCostBonds: nil}
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(tender, nil)
+		f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(tender, nil)
+		f.store.EXPECT().SetBidCostItems(gomock.Any(), id.TenantID, tid, changes).Return(nil)
+		f.store.EXPECT().UpdateBidCost(gomock.Any(), id.TenantID, tid, gomock.Any()).Return(tender, nil)
+		f.appends(lifecycle.EntryTenderUpdated, 2)
+
+		d, err := f.svc.SetBidCost(context.Background(), id, tid, lifecycle.BidCost{RecordVersion: 1, Currency: ptr("AED"), Categories: changes})
+
+		require.NoError(t, err)
+		assert.Equal(t, staff, d.BidCostItems)
+	})
+
+	t.Run("a clear of the currency while a category stays set is refused before the Tender is written", func(t *testing.T) {
+		f := newFixture(t)
+		f.bidCost = staff
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(tender, nil)
+		f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(tender, nil)
+		f.store.EXPECT().SetBidCostItems(gomock.Any(), id.TenantID, tid, gomock.Any()).Return(nil)
+
+		_, err := f.svc.SetBidCost(context.Background(), id, tid, lifecycle.BidCost{RecordVersion: 1})
+
+		require.Equal(t, errcode.ValidationFailed, codeOf(t, err))
+		e, _ := errcode.As(err)
+		require.Len(t, e.Fields, 1)
+		assert.Equal(t, "currency", e.Fields[0].Field)
+	})
+
+	t.Run("a failed category write is returned and the Tender is not written", func(t *testing.T) {
+		f := newFixture(t)
+		boom := errors.New("write failed")
+		f.store.EXPECT().Get(gomock.Any(), id.TenantID, tid).Return(tender, nil)
+		f.store.EXPECT().GetForUpdate(gomock.Any(), id.TenantID, tid).Return(tender, nil)
+		f.store.EXPECT().SetBidCostItems(gomock.Any(), id.TenantID, tid, gomock.Any()).Return(boom)
+
+		_, err := f.svc.SetBidCost(context.Background(), id, tid, lifecycle.BidCost{RecordVersion: 1})
+
+		assert.ErrorIs(t, err, boom)
+	})
 }
 
 func TestAccept(t *testing.T) {

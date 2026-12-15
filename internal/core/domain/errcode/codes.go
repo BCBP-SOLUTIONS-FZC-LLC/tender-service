@@ -20,6 +20,7 @@ var (
 	AutomationRunLive                = register("AUTOMATION_RUN_LIVE", 409, false)
 	AutomationRunNotFound            = register("AUTOMATION_RUN_NOT_FOUND", 404, false)
 	BatchTooLarge                    = register("BATCH_TOO_LARGE", 400, false)
+	BidCostRequired                  = register("BID_COST_REQUIRED", 409, false)
 	CallerNotAdmitted                = register("CALLER_NOT_ADMITTED", 403, false)
 	ClarificationDirectionInvalid    = register("CLARIFICATION_DIRECTION_INVALID", 422, false)
 	ClarificationNotDiscardable      = register("CLARIFICATION_NOT_DISCARDABLE", 409, false)

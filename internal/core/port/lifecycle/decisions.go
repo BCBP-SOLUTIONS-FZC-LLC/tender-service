@@ -17,6 +17,12 @@ type DecisionMove struct {
 	Outcome    string
 	// OfferValidUntil is the new offer validity end of an accepted validity extension.
 	OfferValidUntil *time.Time
+	// PackageID is the Package a vendor selection names; its evaluation Stage moves to selected.
+	PackageID *uuid.UUID
+	// SubmissionDeadline is the new submission deadline of a revised offer the company makes.
+	SubmissionDeadline *time.Time
+	// ReasonCategory is the decision's reason category, which the outcome record of a closing decision keeps (§7.6.12 rule 5).
+	ReasonCategory *string
 	// Holders are the users TenderDeadlineMoved names on a restricted Tender, read before the transaction (§6.2.3.1).
 	Holders []uuid.UUID
 }

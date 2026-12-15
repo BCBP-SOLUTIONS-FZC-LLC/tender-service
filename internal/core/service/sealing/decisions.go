@@ -25,6 +25,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
@@ -59,12 +60,18 @@ type DecisionDeps struct {
 	Entitlements port.EntitlementSource
 	Grants       port.Grants
 	Profiles     port.ProfileSource
-	Sealer       *Sealer
-	Crypto       port.Encrypter
-	Evidence     port.EvidenceLog
-	Outbox       port.Outbox
-	Writes       *write.Runner
-	Lease        time.Duration
+	Selector     portseal.VendorSelector
+	// Securities is the Commercial side of an accepted validity extension; nil asks for no bond extension.
+	Securities portcomm.SecurityEffects
+	// Pricing is set in release phase 2; without it a price decision records no hand-off.
+	Pricing  portcomm.PricingReads
+	Starts   portlc.ServiceStages
+	Sealer   *Sealer
+	Crypto   port.Encrypter
+	Evidence port.EvidenceLog
+	Outbox   port.Outbox
+	Writes   *write.Runner
+	Lease    time.Duration
 }
 
 // Decisions takes, reads and cancels the Tender's decisions (§7.4.2 to §7.4.7, §7.4.22, §7.4.23).
@@ -78,6 +85,52 @@ type Decisions struct {
 // WithStageTriggers names the stage trigger check, run after a decision is sealed (§7.1.34).
 func (s *Decisions) WithStageTriggers(t portlc.StageTriggers) *Decisions {
 	s.triggers = t
+	return s
+}
+
+// WithSelector names the Procurement side of a vendor selection, which is built after the decision service.
+func (s *Decisions) WithSelector(v portseal.VendorSelector) *Decisions {
+	s.d.Selector = v
+	return s
+}
+
+// WithSecurities names the Commercial side of an accepted validity extension, which is built after the decision service.
+func (s *Decisions) WithSecurities(e portcomm.SecurityEffects) *Decisions {
+	s.d.Securities = e
+	return s
+}
+
+// WithPricing names the Commercial side of a price decision's inputs, which is built after the decision service.
+func (s *Decisions) WithPricing(p portcomm.PricingReads) *Decisions {
+	s.d.Pricing = p
+	return s
+}
+
+// pricingInputs records the id and cost build-up of the latest returned pricing hand-off on a price decision (§7.4.2
+// step 15). A Tender with no returned hand-off records none.
+func (s *Decisions) pricingInputs(ctx context.Context, tenantID, tenderID uuid.UUID, kind sealing.DecisionKind, inputs map[string]any) error {
+	if kind != sealing.KindPrice || s.d.Pricing == nil {
+		return nil
+	}
+	h, err := s.d.Pricing.LatestReturned(ctx, tenantID, tenderID)
+	if err != nil || h == nil {
+		return err
+	}
+	inputs["pricing_handoff_id"] = h.ID
+	// A returned hand-off holds all four result columns together (the table's check).
+	costs := map[string]any{}
+	for k, v := range map[string]*string{"direct_cost": h.DirectCost, "indirect_cost": h.IndirectCost, "risk_cost": h.RiskCost, "currency": h.Currency} {
+		if v != nil {
+			costs[k] = *v
+		}
+	}
+	inputs["cost_build_up"] = costs
+	return nil
+}
+
+// WithStageStarts names the service Stage start a revised offer's new bid preparation round uses (§7.1.22).
+func (s *Decisions) WithStageStarts(st portlc.ServiceStages) *Decisions {
+	s.d.Starts = st
 	return s
 }
 
@@ -145,6 +198,9 @@ type draft struct {
 	value *sealing.Money
 	// holders are the users a restricted Tender's events name, read before the transaction (§6.2.3.1).
 	holders []uuid.UUID
+	// deadline and round are a revised offer's new submission deadline and the service start of its new round.
+	deadline *time.Time
+	round    *portlc.ServicePlan
 }
 
 // Take checks and takes a decision: sealed at once when no approval slot applies, otherwise awaiting approval. A
@@ -217,7 +273,7 @@ func refusedInTx(err error) bool {
 	e, ok := errcode.As(err)
 	return ok && slices.Contains([]errcode.Code{errcode.TenderClosed, errcode.TenderOnHold, errcode.DecisionNotAllowedInState,
 		errcode.DecisionAlreadyTaken, errcode.TenderLimitReached, errcode.AcceptanceNotReceived, errcode.DecisionNotAwaitingApproval,
-		errcode.ApprovalSlotFilled}, e.Code)
+		errcode.ApprovalSlotFilled, errcode.PackageStateInvalid, errcode.SelectedOfferMissing}, e.Code)
 }
 
 // check runs steps 1 to 16 of §7.4.2 before anything is sealed.
@@ -236,9 +292,6 @@ func (s *Decisions) check(ctx context.Context, id identity.Identity, tenderID uu
 	}
 	if !sealing.LegalOutcome(in.Kind, in.Outcome) {
 		return draft{}, errcode.New(errcode.DecisionOutcomeInvalid, "")
-	}
-	if in.Kind == sealing.KindRevisedOffer {
-		return draft{}, errcode.New(errcode.DecisionNotAllowedInState, "a revised offer decision is taken from release phase 2")
 	}
 	if in.Rationale == "" || len([]rune(in.Rationale)) > rationaleMax {
 		return draft{}, errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "rationale", Message: "is required, at most 10000 characters"})
@@ -292,6 +345,9 @@ func (s *Decisions) check(ctx context.Context, id identity.Identity, tenderID uu
 		return draft{}, err
 	}
 	dr.rec.Slots = slots
+	if err := s.pricingInputs(ctx, id.TenantID, tenderID, in.Kind, inputs); err != nil {
+		return draft{}, err
+	}
 	s.fillInputs(inputs, t, dr, in, provenance)
 	dr.rec.Inputs = inputs
 	sum := sha256.Sum256([]byte(in.Rationale))
@@ -346,7 +402,13 @@ func (s *Decisions) references(ctx context.Context, id identity.Identity, dr *dr
 	}
 	switch in.Kind {
 	case sealing.KindVendorSelection:
-		return "", refInvalid("no Package of the Tender is under evaluation")
+		if s.d.Selector == nil || in.PackageID == nil || in.InvitationID == nil {
+			return "", refInvalid("no Package of the Tender is under evaluation")
+		}
+		if err := s.d.Selector.CheckSelection(ctx, id.TenantID, dr.t.ID, *in.PackageID, *in.InvitationID); err != nil {
+			return "", err
+		}
+		dr.rec.PackageID, dr.rec.InvitationID = in.PackageID, in.InvitationID
 	case sealing.KindPrice:
 		if err := s.roledDeliverable(ctx, id, dr, in, "compiled_offer", "bid_preparation", false); err != nil {
 			return "", err
@@ -354,8 +416,16 @@ func (s *Decisions) references(ctx context.Context, id identity.Identity, dr *dr
 		if in.PriceTerms == nil || !positive(in.PriceTerms.FinalPrice) {
 			return "", errcode.New(errcode.PriceTermsInvalid, "")
 		}
-		round := 1
+		makes, err := s.d.Store.SealedRevisedOfferMakes(ctx, id.TenantID, dr.t.ID)
+		if err != nil {
+			return "", err
+		}
+		round := 1 + makes
 		dr.rec.OfferRound = &round
+	case sealing.KindRevisedOffer:
+		if err := s.revisedOffer(ctx, id, dr, in, inputs); err != nil {
+			return "", err
+		}
 	case sealing.KindContractAcceptance:
 		if err := s.roledDeliverable(ctx, id, dr, in, "contract_review", "post_bid_award", true); err != nil {
 			return "", err
@@ -394,8 +464,7 @@ func (s *Decisions) references(ctx context.Context, id identity.Identity, dr *dr
 		if dr.risk != nil {
 			dr.rec.RiskProfileID = &dr.risk.ID
 		}
-	case sealing.KindReject, sealing.KindWithdraw, sealing.KindEOIResponse, sealing.KindPrequalificationPursue, sealing.KindStrategyApproval,
-		sealing.KindRevisedOffer:
+	case sealing.KindReject, sealing.KindWithdraw, sealing.KindEOIResponse, sealing.KindPrequalificationPursue, sealing.KindStrategyApproval:
 	}
 	if dr.risk == nil && slices.Contains(limitKinds, in.Kind) {
 		var err error
@@ -404,6 +473,63 @@ func (s *Decisions) references(ctx context.Context, id identity.Identity, dr *dr
 		}
 	}
 	return stageType, nil
+}
+
+// revisedOffer checks a revised offer's references (§7.4.2 step 11). A make plans the new bid preparation Stage before
+// the transaction (§7.4.2 step 13); a missing binding is recorded in the transaction and the decision still seals.
+func (s *Decisions) revisedOffer(ctx context.Context, id identity.Identity, dr *draft, in TakeInput, inputs map[string]any) error {
+	req, err := s.d.Store.CurrentRevisedOfferRequest(ctx, id.TenantID, dr.t.ID)
+	if err != nil {
+		return err
+	}
+	if req == nil || in.ResponseID == nil || *req != *in.ResponseID {
+		return refInvalid("the response is not the current revised-offer request")
+	}
+	inputs["response_id"] = *req
+	if in.Outcome != "make" {
+		return nil
+	}
+	if in.SubmissionDeadline == nil || !in.SubmissionDeadline.After(s.now()) {
+		return errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "submission_deadline", Message: "is required and in the future"})
+	}
+	if len(in.ReopenedDeliverableIDs) == 0 {
+		return errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "reopened_deliverable_ids", Message: "names one or more Deliverables"})
+	}
+	deadline := micro(*in.SubmissionDeadline)
+	inputs["submission_deadline"] = deadline.UTC()
+	inputs["reopened_deliverable_ids"] = in.ReopenedDeliverableIDs
+	plan, err := s.planRevision(ctx, id, dr.t, in.ReopenedDeliverableIDs)
+	if err != nil {
+		return err
+	}
+	dr.deadline, dr.round = &deadline, &plan
+	return nil
+}
+
+// planRevision checks that each reopened Deliverable is an Approved Deliverable of a bid preparation Stage and plans
+// the new round before the transaction (§7.4.2 step 13, §7.4.6 step 8).
+func (s *Decisions) planRevision(ctx context.Context, id identity.Identity, t lifecycle.Tender, ids []uuid.UUID) (portlc.ServicePlan, error) {
+	var reopen []portlc.Reopen
+	for _, did := range ids {
+		if slices.ContainsFunc(reopen, func(r portlc.Reopen) bool { return r.DeliverableID == did }) {
+			continue
+		}
+		role, err := s.d.Roles.DeliverableRole(ctx, id.TenantID, t.ID, did)
+		if errors.Is(err, authoring.ErrNotFound) {
+			return portlc.ServicePlan{}, refInvalid("a reopened Deliverable is not a Deliverable of the Tender")
+		}
+		if err != nil {
+			return portlc.ServicePlan{}, err
+		}
+		if role.StageType != "bid_preparation" || role.State != authoring.DeliverableApproved {
+			return portlc.ServicePlan{}, refInvalid("a reopened Deliverable is not an Approved Deliverable of a bid preparation Stage")
+		}
+		reopen = append(reopen, portlc.Reopen{DeliverableID: did, Key: role.Key})
+	}
+	if s.d.Starts == nil {
+		return portlc.ServicePlan{}, errcode.New(errcode.InternalError, "no service Stage start is wired")
+	}
+	return s.d.Starts.PlanService(ctx, id, t, portlc.ServiceStart{StageType: "bid_preparation", Cause: "revised_offer", Reopen: reopen})
 }
 
 // inputRefs checks each document version an input reference names (§7.4.2 step 11).
@@ -564,6 +690,14 @@ func positive(amount string) bool {
 	return ok && v.Sign() > 0
 }
 
+// inputReason is the reason category a decision's inputs hold (§7.4.2 step 15), which the outcome record keeps.
+func inputReason(inputs map[string]any) *string {
+	if v, ok := inputs["reason_category"].(string); ok {
+		return &v
+	}
+	return nil
+}
+
 // fillInputs records what the decision rested on (§7.4.2 step 15).
 func (s *Decisions) fillInputs(inputs map[string]any, t lifecycle.Tender, dr draft, in TakeInput, provenance []map[string]any) {
 	if t.EstimatedValue != nil {
@@ -666,9 +800,21 @@ func (s *Decisions) commit(ctx context.Context, id identity.Identity, rec sealin
 		return idempotency.Result{}, err
 	}
 	if sealed {
-		if err := s.d.Moves.ApplyDecision(ctx, id, cur, portlc.DecisionMove{DecisionID: rec.ID, Kind: string(rec.Kind), Outcome: rec.Outcome,
-			OfferValidUntil: dr.validUntil, Holders: dr.holders}); err != nil {
+		if err := s.applySelection(ctx, id, rec, *rec.SealedAt); err != nil {
 			return idempotency.Result{}, err
+		}
+		if err := s.d.Moves.ApplyDecision(ctx, id, cur, portlc.DecisionMove{DecisionID: rec.ID, Kind: string(rec.Kind), Outcome: rec.Outcome,
+			OfferValidUntil: dr.validUntil, PackageID: rec.PackageID, SubmissionDeadline: dr.deadline, ReasonCategory: inputReason(rec.Inputs),
+			Holders: dr.holders}); err != nil {
+			return idempotency.Result{}, err
+		}
+		if err := s.requestBondExtensions(ctx, id, rec, dr.validUntil); err != nil {
+			return idempotency.Result{}, err
+		}
+		if dr.round != nil {
+			if err := s.d.Starts.InsertService(ctx, id, rec.TenderID, s.newID(), *dr.round); err != nil {
+				return idempotency.Result{}, err
+			}
 		}
 		if err := s.d.Cited.MarkCited(ctx, id.TenantID, rec.TenderID, citedDocuments(rec.Inputs)); err != nil {
 			return idempotency.Result{}, err
@@ -678,6 +824,28 @@ func (s *Decisions) commit(ctx context.Context, id identity.Identity, rec sealin
 		return idempotency.Result{}, err
 	}
 	return idempotency.Result{Status: 201, Type: resultDecision, ID: rec.ID}, nil
+}
+
+// applySelection selects the invitation a sealed vendor selection names and moves its Package (§7.4.5). A Package or
+// invitation that moved while the decision waited for approval refuses the seal, and the author cancels the decision.
+func (s *Decisions) applySelection(ctx context.Context, id identity.Identity, d sealing.Decision, at time.Time) error {
+	if d.Kind != sealing.KindVendorSelection {
+		return nil
+	}
+	if s.d.Selector == nil || d.PackageID == nil || d.InvitationID == nil {
+		return refInvalid("no Package of the Tender is under evaluation")
+	}
+	return s.d.Selector.ApplySelection(ctx, id, d.TenderID, *d.PackageID, *d.InvitationID, at)
+}
+
+// requestBondExtensions asks Commercial to move the bid bonds the accepted extension leaves uncovered to
+// extension_requested, in the sealing transaction after the Tender lock (§7.4.5, §7.6.5 step 2).
+func (s *Decisions) requestBondExtensions(ctx context.Context, id identity.Identity, d sealing.Decision, validUntil *time.Time) error {
+	if s.d.Securities == nil || d.Kind != sealing.KindValidityExtension || d.Outcome != "accept" || validUntil == nil {
+		return nil
+	}
+	return s.d.Securities.RequestBidBondExtensions(ctx, evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, id.RequestID,
+		d.TenantID, d.TenderID, *validUntil)
 }
 
 // citedDocuments are the document versions a decision's inputs name (§7.4.2 step 20). The inputs are typed when the

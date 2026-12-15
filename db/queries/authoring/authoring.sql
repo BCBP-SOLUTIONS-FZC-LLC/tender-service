@@ -120,7 +120,7 @@ UPDATE deliverable
 SET stage_id = sqlc.arg(stage_id), prepare_node_key = sqlc.narg(prepare_node_key), review_node_key = sqlc.narg(review_node_key),
     approve_node_key = sqlc.narg(approve_node_key), state = 'in_preparation'
 WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id = sqlc.arg(deliverable_id) AND state = 'approved'
-RETURNING id, state, record_version;
+RETURNING *;
 
 -- name: LockOpenDeliverablesOfStage :many
 -- The Deliverables an ended Stage abandons: neither Approved nor Abandoned, locked in id order.
@@ -535,11 +535,12 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND id
 
 -- name: InsertClarificationItem :one
 INSERT INTO clarification_item (id, tenant_id, tender_id, stage_id, package_id, vendor_id, from_counterparty, raised_by_department_id,
-                                round, parent_item_id, state, reference, confidential, source_document_version_id, issued_at, protected)
+                                round, parent_item_id, state, reference, confidential, source_document_version_id, issued_at, protected,
+                                authored_by_subject_id)
 VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.narg(stage_id), sqlc.narg(package_id), sqlc.narg(vendor_id),
         sqlc.arg(from_counterparty), sqlc.narg(raised_by_department_id), sqlc.arg(round), sqlc.narg(parent_item_id),
         sqlc.arg(state), sqlc.narg(reference), sqlc.arg(confidential), sqlc.narg(source_document_version_id),
-        sqlc.narg(issued_at), sqlc.arg(protected))
+        sqlc.narg(issued_at), sqlc.arg(protected), sqlc.narg(authored_by_subject_id))
 RETURNING *;
 
 -- name: EditDraftedClarificationItem :one
@@ -971,3 +972,12 @@ WHERE cv.tenant_id = sqlc.arg(tenant_id) AND cv.cited_document_version_ids @> AR
 DELETE FROM generation_citation
 WHERE generation_id IN (
   SELECT generation_id FROM generation_citation WHERE expires_at <= now() LIMIT sqlc.arg(batch_limit));
+
+-- name: GetLibraryPromotionEntry :one
+-- The entry that records a content version's promotion to the library, in the Tender's chain (LLD §7.6.9 step 8).
+SELECT occurred_at, payload
+FROM evidence_log
+WHERE tenant_id = sqlc.arg(tenant_id) AND chain_key = sqlc.arg(chain_key) AND entry_type = 'LibraryPromotionRecorded'
+  AND payload->>'content_version_id' = sqlc.arg(content_version_id)::text
+ORDER BY seq
+LIMIT 1;

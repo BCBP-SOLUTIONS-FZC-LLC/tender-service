@@ -270,6 +270,7 @@ func (a *Archives) stage(ctx context.Context, archive documents.Version, f *zip.
 	tenderID, archiveID := *archive.TenderID, archive.ID
 	return documents.Version{
 		ID: id, TenantID: archive.TenantID, TenderID: &tenderID, ArchiveVersionID: &archiveID, DocumentID: a.docs.newID(), VersionNo: 1,
+		PackageID: archive.PackageID, VendorID: archive.VendorID, PartnerID: archive.PartnerID,
 		ObjectKey: documents.ObjectKey(archive.TenantID, tenderID, id), ContentHash: hex.EncodeToString(hash.Sum(nil)),
 		SizeBytes: int64(size), MediaType: mediaTypeOf(f.Name), RoleSource: documents.RoleClaim, //nolint:gosec // bounded by the limits
 	}, "", nil

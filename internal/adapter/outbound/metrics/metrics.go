@@ -30,10 +30,11 @@ const (
 type Metrics struct {
 	engineCalls, moves, archives, ingestionRetries, extractionCalls, extractionOutcomes            *gincommon.CounterVec
 	evidence, idempotency, unmatched, unknownType, securityEvents, peerUnmapped, afterStepFailures *gincommon.CounterVec
-	decryptFailures, cacheRequests, evidenceFailures, rateLimited                                  *gincommon.CounterVec
+	decryptFailures, cacheRequests, evidenceFailures, rateLimited, packagesClosed                  *gincommon.CounterVec
 	approvalStages, profileResolution                                                              *gincommon.HistogramVec
 	quietRuns                                                                                      *gincommon.GaugeVec
 	stagingMismatches, resultStoreFailures, citationStoreFailures, moveCopyDeleteFailures          gincommon.Counter
+	securitiesExpired                                                                              gincommon.Counter
 	recorded                                                                                       *gincommon.HistogramVec
 	lastSuccess, lastOutcome, lastItems, lastDuration, lastTick, backlog                           *gincommon.GaugeVec
 	interval, staleAfter                                                                           *gincommon.GaugeVec
@@ -102,6 +103,12 @@ func New(reg gincommon.Registerer, jobLabel string) (*Metrics, error) {
 	add(err)
 	m.moveCopyDeleteFailures, err = reuse(gincommon.NewCounter(reg, "tender_management_tender_service_move_copy_delete_failures_total",
 		"Objects copied for a version move that did not commit and could not be deleted."))
+	add(err)
+	m.packagesClosed, err = reuse(gincommon.NewCounterVec(reg, "tender_management_tender_service_packages_closed_total",
+		"Packages closed at their offer due date, by the state they reached.", "result"))
+	add(err)
+	m.securitiesExpired, err = reuse(gincommon.NewCounter(reg, "tender_management_tender_service_securities_expired_total",
+		"Securities the deadline job moved to expired."))
 	add(err)
 	m.approvalStages, err = reuse(gincommon.NewHistogramVec(reg, "tender_management_tender_service_approval_stage_duration_seconds",
 		"Time of each step of a Deliverable approval, and of the whole call.", buckets, "stage"))
@@ -177,6 +184,8 @@ func (m *Metrics) EvidenceIntegrityFailure(kind, reason string) {
 func (m *Metrics) ResponseResultStoreFailure() { m.resultStoreFailures.Inc() }
 func (m *Metrics) CitationStoreFailure()       { m.citationStoreFailures.Inc() }
 func (m *Metrics) MoveCopyDeleteFailure()      { m.moveCopyDeleteFailures.Inc() }
+func (m *Metrics) PackageClosed(result string) { m.packagesClosed.WithLabelValues(result).Inc() }
+func (m *Metrics) SecurityExpired()            { m.securitiesExpired.Inc() }
 
 func (m *Metrics) RateLimited(limiter, scope string) {
 	m.rateLimited.WithLabelValues(limiter, scope).Inc()

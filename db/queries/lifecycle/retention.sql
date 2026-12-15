@@ -29,8 +29,8 @@ WHERE t.tenant_id = sqlc.arg(tenant_id) AND t.id = sqlc.arg(tender_id)
 FOR UPDATE OF t SKIP LOCKED;
 
 -- name: PurgeDocumentObjectKeys :many
--- Keys in the document bucket: document versions (a handover's too), content versions, rendered artifacts, package
--- archives and pricing bundles.
+-- Keys in the document bucket: document versions (a handover's too), content versions, rendered artifacts and pricing
+-- bundles.
 SELECT k.key::text AS key FROM (
   SELECT document_version.object_key AS key FROM document_version WHERE document_version.tenant_id = sqlc.arg(tenant_id) AND (document_version.tender_id = sqlc.arg(tender_id) OR document_version.handover_id IN (SELECT handover.id FROM handover WHERE handover.tenant_id = sqlc.arg(tenant_id) AND (handover.tender_id = sqlc.arg(tender_id) OR handover.matched_tender_id = sqlc.arg(tender_id))))
   UNION
@@ -38,13 +38,12 @@ SELECT k.key::text AS key FROM (
   UNION
   SELECT artifact.rendered_object_key FROM artifact WHERE artifact.tenant_id = sqlc.arg(tenant_id) AND artifact.deliverable_id IN (SELECT deliverable.id FROM deliverable WHERE deliverable.tenant_id = sqlc.arg(tenant_id) AND deliverable.tender_id = sqlc.arg(tender_id))
   UNION
-  SELECT submission_package.object_key FROM submission_package WHERE submission_package.tenant_id = sqlc.arg(tenant_id) AND submission_package.tender_id = sqlc.arg(tender_id) AND submission_package.object_key IS NOT NULL
-  UNION
   SELECT pricing_handoff.bundle_object_key FROM pricing_handoff WHERE pricing_handoff.tenant_id = sqlc.arg(tenant_id) AND pricing_handoff.tender_id = sqlc.arg(tender_id)
 ) k ORDER BY k.key;
 
 -- name: PurgeSealedObjectKeys :many
--- Keys in the artifact bucket: sealed artifacts with the native file locked beside one, and Submission records.
+-- Keys in the artifact bucket: sealed artifacts with the native file locked beside one, Submission records, and
+-- package archives with their converted files (named by the manifest).
 SELECT k.key::text AS key FROM (
   SELECT artifact.sealed_object_key AS key FROM artifact WHERE artifact.tenant_id = sqlc.arg(tenant_id) AND artifact.deliverable_id IN (SELECT deliverable.id FROM deliverable WHERE deliverable.tenant_id = sqlc.arg(tenant_id) AND deliverable.tender_id = sqlc.arg(tender_id)) AND artifact.sealed_object_key IS NOT NULL
   UNION
@@ -52,6 +51,11 @@ SELECT k.key::text AS key FROM (
   WHERE artifact.tenant_id = sqlc.arg(tenant_id) AND artifact.deliverable_id IN (SELECT deliverable.id FROM deliverable WHERE deliverable.tenant_id = sqlc.arg(tenant_id) AND deliverable.tender_id = sqlc.arg(tender_id)) AND artifact.embedded_file_hash IS NOT NULL
   UNION
   SELECT submission_record.sealed_object_key FROM submission_record WHERE submission_record.tenant_id = sqlc.arg(tenant_id) AND submission_record.tender_id = sqlc.arg(tender_id)
+  UNION
+  SELECT submission_package.object_key FROM submission_package WHERE submission_package.tenant_id = sqlc.arg(tenant_id) AND submission_package.tender_id = sqlc.arg(tender_id) AND submission_package.object_key IS NOT NULL
+  UNION
+  SELECT entry.value ->> 'converted_key' FROM submission_package, jsonb_array_elements(COALESCE(submission_package.manifest, '[]'::jsonb)) AS entry(value)
+  WHERE submission_package.tenant_id = sqlc.arg(tenant_id) AND submission_package.tender_id = sqlc.arg(tender_id) AND COALESCE(entry.value ->> 'converted_key', '') <> ''
 ) k ORDER BY k.key;
 
 -- name: ClearReissuedTender :exec
@@ -63,6 +67,9 @@ DELETE FROM compliance_item WHERE compliance_item.tenant_id = sqlc.arg(tenant_id
 
 -- name: PurgePostBidItemRows :execrows
 DELETE FROM post_bid_item WHERE post_bid_item.tenant_id = sqlc.arg(tenant_id) AND post_bid_item.tender_id = sqlc.arg(tender_id);
+
+-- name: PurgeBidCostItemRows :execrows
+DELETE FROM bid_cost_item WHERE bid_cost_item.tenant_id = sqlc.arg(tenant_id) AND bid_cost_item.tender_id = sqlc.arg(tender_id);
 
 -- name: PurgePricingHandoffRows :execrows
 DELETE FROM pricing_handoff WHERE pricing_handoff.tenant_id = sqlc.arg(tenant_id) AND pricing_handoff.tender_id = sqlc.arg(tender_id);

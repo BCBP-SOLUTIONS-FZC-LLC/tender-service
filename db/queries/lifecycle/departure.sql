@@ -1,0 +1,158 @@
+-- Tenant departure queries (LLD sections 3.9, 19.6). tenant_departure and key_destruction have no row-level security. The
+-- membership consumer writes the departure row under the loop login on the inbox pool, the departure job under the
+-- retention purge role, and the destruction reconciler reads both under the system role.
+
+-- name: GetTenantDeparture :one
+SELECT * FROM tenant_departure WHERE departing_tenant_id = sqlc.arg(tenant_id);
+
+-- name: GetTenantDepartureByExport :one
+SELECT * FROM tenant_departure WHERE export_id = sqlc.arg(export_id);
+
+-- name: InsertTenantDeparture :exec
+INSERT INTO tenant_departure (departing_tenant_id, state, last_state_changed_at, window_opened_at, destruction_started_at)
+VALUES (sqlc.arg(tenant_id), sqlc.arg(state), sqlc.narg(changed_at), sqlc.narg(window_opened_at), sqlc.narg(destruction_started_at))
+ON CONFLICT (departing_tenant_id) DO NOTHING;
+
+-- name: MoveTenantDeparture :execrows
+-- The move is guarded by the state it starts from, so a concurrent consumer or job moves nothing twice.
+UPDATE tenant_departure
+SET state = sqlc.arg(to_state),
+    last_state_changed_at = COALESCE(sqlc.narg(changed_at), last_state_changed_at),
+    window_opened_at = COALESCE(sqlc.narg(window_opened_at), window_opened_at),
+    destruction_started_at = COALESCE(sqlc.narg(destruction_started_at), destruction_started_at)
+WHERE departing_tenant_id = sqlc.arg(tenant_id) AND state = sqlc.arg(from_state);
+
+-- name: NoteTenantStateChange :execrows
+UPDATE tenant_departure SET last_state_changed_at = sqlc.arg(changed_at)
+WHERE departing_tenant_id = sqlc.arg(tenant_id) AND (last_state_changed_at IS NULL OR last_state_changed_at < sqlc.arg(changed_at));
+
+-- name: SetDepartureContact :execrows
+UPDATE tenant_departure SET protected = sqlc.arg(protected)
+WHERE departing_tenant_id = sqlc.arg(tenant_id) AND protected IS NULL;
+
+-- name: StartDepartureExport :execrows
+UPDATE tenant_departure SET export_id = sqlc.arg(export_id)
+WHERE departing_tenant_id = sqlc.arg(tenant_id) AND state = 'window_open' AND export_id IS NULL;
+
+-- name: MarkDepartureExportReady :execrows
+UPDATE tenant_departure
+SET state = 'export_ready', export_ready_at = sqlc.arg(ready_at), export_parts = sqlc.arg(parts), export_manifest_sha256 = sqlc.arg(manifest_sha256)
+WHERE departing_tenant_id = sqlc.arg(tenant_id) AND state = 'window_open' AND export_id = sqlc.arg(export_id);
+
+-- name: SetDepartureExportToken :execrows
+UPDATE tenant_departure SET export_token_sha256 = sqlc.arg(token_sha256), export_link_protected = sqlc.narg(link_protected)
+WHERE departing_tenant_id = sqlc.arg(tenant_id) AND state = 'export_ready' AND export_id = sqlc.arg(export_id);
+
+-- name: ClearDepartureExport :execrows
+UPDATE tenant_departure
+SET export_id = NULL, export_ready_at = NULL, export_token_sha256 = NULL, export_link_protected = NULL, export_parts = NULL, export_manifest_sha256 = NULL
+WHERE departing_tenant_id = sqlc.arg(tenant_id) AND state = 'closed';
+
+-- name: ListDeparturesWithWork :many
+-- A window with no export ready, a destruction under way, and a closed window whose export objects are still to delete.
+-- Destructions come first, then each group by its last attempt with the never attempted first, so a tenant that fails on
+-- every run falls behind the others instead of holding the batch.
+SELECT * FROM tenant_departure
+WHERE state IN ('window_open', 'destroying') OR (state = 'closed' AND export_id IS NOT NULL)
+ORDER BY (state = 'destroying') DESC, last_attempt_at NULLS FIRST, departing_tenant_id
+LIMIT sqlc.arg(batch)::int;
+
+-- name: NoteDepartureAttempt :execrows
+UPDATE tenant_departure SET last_attempt_at = sqlc.arg(attempted_at) WHERE departing_tenant_id = sqlc.arg(tenant_id);
+
+-- name: LockTenantDeparture :one
+-- The row locked for the rest of the transaction, so a concurrent move or run waits for it.
+SELECT * FROM tenant_departure WHERE departing_tenant_id = sqlc.arg(tenant_id) FOR UPDATE;
+
+-- name: SetDestructionStep :execrows
+UPDATE tenant_departure SET destruction_step = sqlc.arg(step)
+WHERE departing_tenant_id = sqlc.arg(tenant_id) AND state = 'destroying' AND destruction_step = sqlc.arg(step) - 1;
+
+-- name: MarkDepartureDestroyed :execrows
+UPDATE tenant_departure SET state = 'destroyed', destroyed_at = sqlc.arg(destroyed_at), destruction_step = 8
+WHERE departing_tenant_id = sqlc.arg(tenant_id) AND state = 'destroying' AND destruction_step = 7;
+
+-- name: OldestDepartureWork :many
+-- The age of the oldest departure per step, for the stuck alert (LLD section 13.4).
+SELECT CASE WHEN state = 'destroying' THEN 'destruction' WHEN state = 'closed' THEN 'cleanup' ELSE 'export' END::text AS step,
+       COALESCE(EXTRACT(EPOCH FROM now() - MIN(updated_at)), 0)::float8 AS age_seconds
+FROM tenant_departure
+WHERE state IN ('window_open', 'destroying') OR (state = 'closed' AND export_id IS NOT NULL)
+GROUP BY 1;
+
+-- name: InsertKeyDestruction :execrows
+INSERT INTO key_destruction (id, departed_tenant_id, key_name, reason, recorded_at, audit_event_id)
+VALUES (sqlc.arg(id), sqlc.arg(tenant_id), sqlc.arg(key_name), sqlc.arg(reason), sqlc.arg(recorded_at), sqlc.arg(audit_event_id))
+ON CONFLICT (departed_tenant_id, key_name) DO NOTHING;
+
+-- name: SetKeyDestructionAuditEvent :execrows
+UPDATE key_destruction SET audit_event_id = sqlc.arg(audit_event_id) WHERE id = sqlc.arg(id);
+
+-- name: GetKeyDestruction :one
+SELECT * FROM key_destruction WHERE departed_tenant_id = sqlc.arg(tenant_id) AND key_name = sqlc.arg(key_name);
+
+-- name: MarkKeyDestroyed :execrows
+UPDATE key_destruction SET destroyed_at = sqlc.arg(destroyed_at) WHERE id = sqlc.arg(id) AND destroyed_at IS NULL;
+
+-- name: ListKeyDestructions :many
+SELECT * FROM key_destruction
+WHERE id > sqlc.arg(after_id)
+ORDER BY id
+LIMIT sqlc.arg(batch)::int;
+
+-- name: ListDepartureTenderIDs :many
+SELECT id FROM tender WHERE tenant_id = sqlc.arg(tenant_id) AND id > sqlc.arg(after_id) ORDER BY id LIMIT sqlc.arg(batch)::int;
+
+-- name: LockTenderForDeparture :one
+SELECT id FROM tender WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(tender_id) FOR UPDATE;
+
+-- name: DeleteTenantLevelDocumentVersions :execrows
+DELETE FROM document_version WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: DeleteTenantTerminalFailures :execrows
+DELETE FROM terminal_failure WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: DeleteTenantHandovers :execrows
+DELETE FROM handover WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: DeleteTenantPrivacyRequests :execrows
+DELETE FROM privacy_request WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: DeleteTenantIdempotencyKeys :execrows
+DELETE FROM idempotency_key WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: DeleteTenantDraftingPreferences :execrows
+DELETE FROM drafting_preference WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: DeleteTenantWorkflowBindings :execrows
+DELETE FROM stage_workflow_binding WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: DeleteTenantClientCopies :execrows
+DELETE FROM client_copy WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: DeleteTenantVendorCopies :execrows
+DELETE FROM vendor_copy WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: DeleteTenantLibraryItemCopies :execrows
+DELETE FROM library_item_copy WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: DeleteTenantCopyState :execrows
+DELETE FROM company_copy_state WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: DeleteTenantSettings :execrows
+DELETE FROM tenant_settings WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: DeleteTenantWaivers :execrows
+DELETE FROM two_person_rule_waiver WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: DeleteTenantEvidenceText :execrows
+DELETE FROM evidence_entry_text WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: DeleteTenantEvidenceLog :execrows
+DELETE FROM evidence_log WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: DeleteTenantIntegrityChecks :execrows
+DELETE FROM integrity_check WHERE tenant_id = sqlc.arg(tenant_id);
+
+-- name: DeleteTenantChainHeads :execrows
+DELETE FROM chain_head WHERE tenant_id = sqlc.arg(tenant_id);

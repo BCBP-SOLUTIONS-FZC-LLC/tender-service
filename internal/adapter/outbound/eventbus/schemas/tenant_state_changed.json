@@ -3,7 +3,9 @@
   "title": "TenantStateChangedPayload",
   "type": "object",
   "required": [
-    "tenant_id"
+    "tenant_id",
+    "status",
+    "changed_at"
   ],
   "additionalProperties": true,
   "properties": {

@@ -191,6 +191,18 @@ func (s *Store) CompleteUpload(ctx context.Context, key, uploadID string) (strin
 	return aws.ToString(out.VersionId), nil
 }
 
+// AbortUpload drops an upload that will not be completed. An upload that is already gone counts as aborted.
+func (s *Store) AbortUpload(ctx context.Context, key, uploadID string) error {
+	ctx, cancel := context.WithTimeout(ctx, s.cfg.CallTimeout)
+	defer cancel()
+	_, err := s.client.AbortMultipartUpload(ctx, &s3.AbortMultipartUploadInput{Bucket: &s.cfg.DocumentBucket, Key: &key, UploadId: &uploadID})
+	var gone *types.NoSuchUpload
+	if errors.As(err, &gone) {
+		return nil
+	}
+	return classify(err)
+}
+
 func classify(err error) error {
 	if err == nil {
 		return nil

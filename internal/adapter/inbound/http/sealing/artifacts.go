@@ -205,11 +205,22 @@ func checksJSON(c svcseal.Checks) gin.H {
 	for i, r := range c.OutstandingReturnables {
 		returnables[i] = gin.H{"key": r.Key, "name": r.Name, "mark": r.Mark}
 	}
+	stale := make([]gin.H, len(c.StalePricing))
+	for i, p := range c.StalePricing {
+		stale[i] = gin.H{"package_id": p.PackageID}
+		for field, v := range map[string]*string{
+			"price_sent": p.PriceSent, "currency_sent": p.CurrencySent, "price_selected": p.PriceSelected, "currency_selected": p.CurrencySelected,
+		} {
+			if v != nil {
+				stale[i][field] = *v
+			}
+		}
+	}
 	return gin.H{
 		"is_compiled_offer": c.IsCompiledOffer, "artifact_id": c.ArtifactID, "rendered_hash": c.RenderedHash,
 		"price_decision_required": c.PriceDecisionRequired, "price_decision_id": c.PriceDecisionID,
 		"price_decision_resting_on_superseded_prices": c.PriceRestingOnSuperseded, "outstanding_returnables": returnables,
-		"stale_pricing": c.StalePricing, "expired_citations": c.ExpiredCitations,
+		"stale_pricing": stale, "expired_citations": c.ExpiredCitations,
 	}
 }
 

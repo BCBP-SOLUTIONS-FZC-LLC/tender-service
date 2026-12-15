@@ -82,6 +82,10 @@
       "type": "string",
       "pattern": "^-?[0-9]{1,16}(\\.[0-9]{1,2})?$"
     },
+    "bid_cost_currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    },
     "competitors": {
       "type": "array",
       "maxItems": 50,

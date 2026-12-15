@@ -156,6 +156,84 @@ func (mr *MockKeyDependentsMockRecorder) SectionsDependOn(ctx, tenantID, tenderI
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SectionsDependOn", reflect.TypeOf((*MockKeyDependents)(nil).SectionsDependOn), ctx, tenantID, tenderID, ktiVersionID)
 }
 
+// MockOfferArrivals is a mock of OfferArrivals interface.
+type MockOfferArrivals struct {
+	ctrl     *gomock.Controller
+	recorder *MockOfferArrivalsMockRecorder
+	isgomock struct{}
+}
+
+// MockOfferArrivalsMockRecorder is the mock recorder for MockOfferArrivals.
+type MockOfferArrivalsMockRecorder struct {
+	mock *MockOfferArrivals
+}
+
+// NewMockOfferArrivals creates a new mock instance.
+func NewMockOfferArrivals(ctrl *gomock.Controller) *MockOfferArrivals {
+	mock := &MockOfferArrivals{ctrl: ctrl}
+	mock.recorder = &MockOfferArrivalsMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockOfferArrivals) EXPECT() *MockOfferArrivalsMockRecorder {
+	return m.recorder
+}
+
+// PrepareOffer mocks base method.
+func (m *MockOfferArrivals) PrepareOffer(ctx context.Context, id identity.Identity, tenderID, packageID, vendorID uuid.UUID) (documents0.OfferApply, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PrepareOffer", ctx, id, tenderID, packageID, vendorID)
+	ret0, _ := ret[0].(documents0.OfferApply)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PrepareOffer indicates an expected call of PrepareOffer.
+func (mr *MockOfferArrivalsMockRecorder) PrepareOffer(ctx, id, tenderID, packageID, vendorID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PrepareOffer", reflect.TypeOf((*MockOfferArrivals)(nil).PrepareOffer), ctx, id, tenderID, packageID, vendorID)
+}
+
+// MockPartnerCheck is a mock of PartnerCheck interface.
+type MockPartnerCheck struct {
+	ctrl     *gomock.Controller
+	recorder *MockPartnerCheckMockRecorder
+	isgomock struct{}
+}
+
+// MockPartnerCheckMockRecorder is the mock recorder for MockPartnerCheck.
+type MockPartnerCheckMockRecorder struct {
+	mock *MockPartnerCheck
+}
+
+// NewMockPartnerCheck creates a new mock instance.
+func NewMockPartnerCheck(ctrl *gomock.Controller) *MockPartnerCheck {
+	mock := &MockPartnerCheck{ctrl: ctrl}
+	mock.recorder = &MockPartnerCheckMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockPartnerCheck) EXPECT() *MockPartnerCheckMockRecorder {
+	return m.recorder
+}
+
+// IsActivePartner mocks base method.
+func (m *MockPartnerCheck) IsActivePartner(ctx context.Context, tenantID, tenderID, partnerID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "IsActivePartner", ctx, tenantID, tenderID, partnerID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// IsActivePartner indicates an expected call of IsActivePartner.
+func (mr *MockPartnerCheckMockRecorder) IsActivePartner(ctx, tenantID, tenderID, partnerID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IsActivePartner", reflect.TypeOf((*MockPartnerCheck)(nil).IsActivePartner), ctx, tenantID, tenderID, partnerID)
+}
+
 // MockAddendumStore is a mock of AddendumStore interface.
 type MockAddendumStore struct {
 	ctrl     *gomock.Controller

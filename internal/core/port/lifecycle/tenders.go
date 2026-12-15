@@ -33,6 +33,9 @@ type TenderAccess interface {
 	SetCollection(ctx context.Context, tenantID, tenderID, collectionID uuid.UUID) error
 	// Stage reads a Stage of the Tender; another Tender's Stage answers STAGE_NOT_FOUND.
 	Stage(ctx context.Context, tenantID, tenderID, stageID uuid.UUID) (lifecycle.Stage, error)
+	// VisibleRestricted reports which of the restricted Tenders the caller holds a live grant on, in one Tender ACL batch
+	// check per 50 Tenders.
+	VisibleRestricted(ctx context.Context, id identity.Identity, tenderIDs []uuid.UUID) (map[uuid.UUID]bool, error)
 }
 
 // KeyDates copies a corrected Key Tender Information date onto a Tender the caller has locked (§7.2.16 step 8).
@@ -60,6 +63,48 @@ type GenericStages interface {
 	InsertGeneric(ctx context.Context, id identity.Identity, tenderID, stageID uuid.UUID, p GenericPlan) error
 	// Start sends the start after the commit.
 	Start(ctx context.Context, tenantID, tenderID, stageID uuid.UUID)
+}
+
+// ServiceStart names a Stage the service starts and the act that causes it (§7.1.22 step 1).
+type ServiceStart struct {
+	StageType string
+	PackageID *uuid.UUID
+	Cause     string
+	// PerPackage reads the per-package binding for a start that names no Package: the package list approval's plan,
+	// made before the Packages are read, and its configuration fault when there are none.
+	PerPackage bool
+	// Reopen names the Approved Deliverables a revised offer's Stage takes as a new round in place of its Deliverable
+	// set (§7.1.22 step 7).
+	Reopen []Reopen
+}
+
+// Reopen is a Deliverable a revised offer reopens, with its key in the profile.
+type Reopen struct {
+	DeliverableID uuid.UUID `json:"deliverable_id"`
+	Key           string    `json:"key"`
+}
+
+// ServicePlan is a service Stage start resolved before the causing transaction. Fault holds the code of a
+// configuration fault: the act still commits, with a terminal-failure record in place of the Stage (§7.1.22 step 5).
+// Plan is the lifecycle module's own.
+type ServicePlan struct {
+	Start ServiceStart
+	Fault string
+	Plan  any
+}
+
+// ServiceStages starts a Stage under the tenant's automation principal on behalf of another module's act (§7.1.22).
+type ServiceStages interface {
+	// PlanService runs the reads before the causing transaction. A principal or peer failure is returned for the
+	// causing route to answer.
+	PlanService(ctx context.Context, id identity.Identity, t lifecycle.Tender, start ServiceStart) (ServicePlan, error)
+	// InsertService writes the Stage, or the configuration fault's record, in the causing transaction after its Tender
+	// row lock. The Stage retry job sends the start.
+	InsertService(ctx context.Context, id identity.Identity, tenderID, stageID uuid.UUID, p ServicePlan) error
+	// EndPackageStages moves each live Stage of the Package whose type the map names to the state it gives, appends
+	// StageMoved with the cause, abandons the Stage's open Deliverables and wants its instance cancelled, in the caller's
+	// transaction after its Tender row lock (§7.5.4 step 8, §7.5.5 step 5).
+	EndPackageStages(ctx context.Context, id identity.Identity, tenderID, packageID uuid.UUID, to map[string]string, cause string) error
 }
 
 // AddendumFlagger flags the latest live version that arrived since the Tender left Received, and appends

@@ -5,6 +5,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"time"
 )
 
@@ -23,7 +24,7 @@ const (
 	EnvProd    = "prod"
 )
 
-const DeployedPhase = 1
+const DeployedPhase = 2
 
 type Config struct {
 	Workload Workload
@@ -139,24 +140,28 @@ type Storage struct {
 }
 
 type Rules struct {
-	FreshAuthMaxAge           time.Duration
-	DocumentMaxBytes          int64
-	ArchiveMaxBytes           int64
-	ArchiveMaxEntries         int64
-	ArchiveMaxExpandedBytes   int64
-	ArchiveMaxRatio           int64
-	ArtifactLockYears         int64
-	SubjectAccessExportDays   int64
-	EngineRetryBase           time.Duration
-	EngineRetryCap            time.Duration
-	EngineRetryJitter         float64
-	EngineRetryMaxAttempts    int64
-	DecisionStepGrace         time.Duration
-	DecisionStepWindow        time.Duration
-	AutomationStartWindow     time.Duration
-	AutomationQuietBound      time.Duration
-	VendorIssueFlagHours      int64
-	ExtractionCoalesceWindow  time.Duration
+	FreshAuthMaxAge          time.Duration
+	DocumentMaxBytes         int64
+	ArchiveMaxBytes          int64
+	ArchiveMaxEntries        int64
+	ArchiveMaxExpandedBytes  int64
+	ArchiveMaxRatio          int64
+	ArtifactLockYears        int64
+	SubjectAccessExportDays  int64
+	EngineRetryBase          time.Duration
+	EngineRetryCap           time.Duration
+	EngineRetryJitter        float64
+	EngineRetryMaxAttempts   int64
+	DecisionStepGrace        time.Duration
+	DecisionStepWindow       time.Duration
+	AutomationStartWindow    time.Duration
+	AutomationQuietBound     time.Duration
+	VendorIssueFlagHours     int64
+	ExtractionCoalesceWindow time.Duration
+	// ExportLinkBaseURL is the front-end page the emailed export link opens; the token follows in its fragment (§5.2.1.12.4).
+	ExportLinkBaseURL string
+	// ExportWindow is how long after the window opens the emailed link lasts (§19.6 export step 8).
+	ExportWindow              time.Duration
 	ExtractionRetryBase       time.Duration
 	LoopInterval              time.Duration
 	LoopPassBudget            time.Duration
@@ -172,6 +177,9 @@ type Rules struct {
 	PackageMaxBytes           int64
 	PackageConversionMaxBytes int64
 	PackageConversionTimeout  time.Duration
+	// ConverterBaseURL is the converter pod of Client Packaging (phase 2); only the packaging job reads it, so the reconciler
+	// requires it once phase 2 is deployed.
+	ConverterBaseURL string
 }
 
 type Limit struct {
@@ -212,7 +220,7 @@ func Load(workload Workload, src Source) (*Config, error) {
 	cfg.Events = loadEvents(r, workload)
 	cfg.Peers = loadPeers(r, workload)
 	cfg.Storage = loadStorage(r, workload)
-	cfg.Rules = loadRules(r)
+	cfg.Rules = loadRules(r, workload)
 	cfg.Limits = loadLimits(r)
 	cfg.Callers = loadCallers(r, workload)
 	if err := r.err(); err != nil {
@@ -424,8 +432,8 @@ func loadStorage(r *reader, w Workload) Storage {
 	return st
 }
 
-func loadRules(r *reader) Rules {
-	return Rules{
+func loadRules(r *reader, w Workload) Rules {
+	rules := Rules{
 		FreshAuthMaxAge:           time.Duration(r.integer("FRESH_AUTH_MAX_AGE_SECONDS", 900)) * time.Second,
 		DocumentMaxBytes:          r.integer("DOCUMENT_MAX_BYTES", 1073741824),
 		ArchiveMaxBytes:           r.integer("ARCHIVE_MAX_BYTES", 2147483648),
@@ -459,7 +467,30 @@ func loadRules(r *reader) Rules {
 		PackageMaxBytes:           r.integer("PACKAGE_MAX_BYTES", 4294967296),
 		PackageConversionMaxBytes: r.integer("PACKAGE_CONVERSION_MAX_BYTES", 524288000),
 		PackageConversionTimeout:  r.duration("PACKAGE_CONVERSION_TIMEOUT", 120*time.Second),
+		ConverterBaseURL:          r.required("CONVERTER_BASE_URL", w == Reconciler && DeployedPhase >= 2),
 	}
+	rules.ExportLinkBaseURL, rules.ExportWindow = exportRules(r, w, DeployedPhase)
+	return rules
+}
+
+// exportRules reads the tenant export's link page and window. From release phase 2 the workloads that read them refuse a
+// link page that is not an absolute https URL and a window of zero (§19.6 export step 8, §17.7): the API serves the link and
+// ends it by the window, and the departure job offers the export for that window.
+func exportRules(r *reader, w Workload, phase int) (baseURL string, window time.Duration) {
+	baseURL = r.str("TENANT_EXPORT_LINK_BASE_URL", "")
+	window = r.duration("TENANT_EXPORT_WINDOW", 30*24*time.Hour)
+	if phase < 2 {
+		return baseURL, window
+	}
+	if w == API {
+		if u, err := url.Parse(baseURL); err != nil || u.Scheme != "https" || u.Host == "" {
+			r.invalid = append(r.invalid, "TENANT_EXPORT_LINK_BASE_URL (an absolute https URL)")
+		}
+	}
+	if (w == API || w == Reconciler) && window == 0 {
+		r.invalid = append(r.invalid, "TENANT_EXPORT_WINDOW (a duration above zero)")
+	}
+	return baseURL, window
 }
 
 func loadLimits(r *reader) RateLimits {

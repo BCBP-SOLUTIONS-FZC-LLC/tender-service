@@ -26,7 +26,9 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
+	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
 
@@ -60,6 +62,8 @@ type ready struct {
 	image    []byte
 	imageHex string
 	reuse    *port.SealedInfo
+	// packages is the plan of the package workflows a package list approval starts; nil for any other Deliverable.
+	packages any
 }
 
 // sealState is what the peer calls produced: the seal to record and the citations the artifact freezes.
@@ -106,6 +110,19 @@ func (s *ArtifactService) Approve(ctx context.Context, id identity.Identity, key
 		return Approved{}, false, err
 	}
 	return s.answer(ctx, id, res, replayed, r.checks)
+}
+
+// WithPricing sets the Commercial module's pricing reads, which feed the stale-pricing checks (§7.4.12 step 6).
+func (s *ArtifactService) WithPricing(p portcomm.PricingReads) *ArtifactService {
+	s.d.Pricing = p
+	return s
+}
+
+// WithPackageStages sets the Procurement module's start of the package workflows. It is set after construction
+// because the Packages service is built after the artifact service.
+func (s *ArtifactService) WithPackageStages(p portseal.PackageStageStarter) *ArtifactService {
+	s.d.PackageStages = p
+	return s
 }
 
 // stage starts timing a step of §14.2. Calling the returned function records it on approval_stage_duration_seconds.
@@ -200,10 +217,30 @@ func (s *ArtifactService) prepare(ctx context.Context, id identity.Identity, ten
 	if violated {
 		return r, errcode.New(errcode.TwoPersonRuleViolation, "")
 	}
+	if r.packages, err = s.planPackageList(ctx, id, r.t.ID, r.d); err != nil {
+		return r, err
+	}
 	if r.reuse == nil {
 		r.image, r.imageHex, err = s.d.Signatures.Signature(ctx, id.TenantID, id.UserID)
 	}
 	return r, err
+}
+
+// planPackageList runs the reads of the package workflows when the Deliverable is the package list: the Deliverable
+// of a subcontractor_procurement Stage without a Package that its profile names package_list (§7.4.13 steps 9 and
+// 32). With no starter, as in phase 1, and for any other Deliverable the plan is nil.
+func (s *ArtifactService) planPackageList(ctx context.Context, id identity.Identity, tenderID uuid.UUID, d authoring.Deliverable) (any, error) {
+	if s.d.PackageStages == nil || d.PackageID != nil {
+		return nil, nil
+	}
+	role, err := s.d.Roles.DeliverableRole(ctx, id.TenantID, tenderID, d.ID)
+	if err != nil {
+		return nil, err
+	}
+	if role.Role != rolePackageList || role.StageType != lifecycle.StageSubcontractorProcurement {
+		return nil, nil
+	}
+	return s.d.PackageStages.PlanPackageStages(ctx, id, tenderID)
 }
 
 // approvalStep finds the open task at the Deliverable's approval node, held by the caller (§7.4.13 step 7).
@@ -503,6 +540,11 @@ func (s *ArtifactService) record(ctx context.Context, id identity.Identity, r re
 	sections, err := s.d.Handoff.Approved(ctx, id, r.d)
 	if err != nil {
 		return idempotency.Result{}, err
+	}
+	if r.packages != nil {
+		if err := s.d.PackageStages.StartPackageStages(ctx, id, r.t.ID, r.packages); err != nil {
+			return idempotency.Result{}, err
+		}
 	}
 	if err := s.sealRow(ctx, id, r, st); err != nil {
 		return idempotency.Result{}, err

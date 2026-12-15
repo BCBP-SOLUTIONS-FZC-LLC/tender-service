@@ -3,6 +3,7 @@ package sealing
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
@@ -36,6 +38,9 @@ type approval struct {
 	validUntil *time.Time
 	// holders are the users a restricted Tender's events name, read before the transaction (§6.2.3.1).
 	holders []uuid.UUID
+	// deadline and round are a revised offer's new submission deadline and the service start of its new round.
+	deadline *time.Time
+	round    *portlc.ServicePlan
 }
 
 // Approve fills one open slot the caller matches. The approval that fills the last open slot signs the decision with
@@ -230,8 +235,58 @@ func (s *Decisions) prepareSeal(ctx context.Context, id identity.Identity, a *ap
 			end := time.Date(req.ValidUntil.Year(), req.ValidUntil.Month(), req.ValidUntil.Day(), 23, 59, 59, 0, time.UTC)
 			a.validUntil = &end
 		}
+	case a.d.Kind == sealing.KindRevisedOffer && a.d.Outcome == "make":
+		return s.prepareRevision(ctx, id, t, a)
 	}
 	return nil
+}
+
+// prepareRevision repeats a revised offer's take-time checks for the approval that seals it, and plans the new round
+// before the transaction (§7.4.6 step 8). A request, deadline or Deliverable that changed while the decision waited
+// refuses the approval, and the author cancels the decision and takes a new one.
+func (s *Decisions) prepareRevision(ctx context.Context, id identity.Identity, t lifecycle.Tender, a *approval) error {
+	deadline, ids, err := revisionInputs(a.d.Inputs)
+	if err != nil {
+		return err
+	}
+	req, err := s.d.Store.CurrentRevisedOfferRequest(ctx, id.TenantID, t.ID)
+	if err != nil {
+		return err
+	}
+	if req == nil || fmt.Sprint(a.d.Inputs["response_id"]) != req.String() {
+		return refInvalid("the response is no longer the current revised-offer request")
+	}
+	if !deadline.After(s.now()) {
+		return refInvalid("the submission deadline has passed")
+	}
+	plan, err := s.planRevision(ctx, id, t, ids)
+	if err != nil {
+		return err
+	}
+	a.deadline, a.round = &deadline, &plan
+	return nil
+}
+
+// revisionInputs reads the submission deadline and reopened Deliverables a revised offer stored at take.
+func revisionInputs(inputs map[string]any) (time.Time, []uuid.UUID, error) {
+	bad := errcode.New(errcode.InternalError, "a revised offer's stored inputs are unreadable")
+	deadline, err := time.Parse(time.RFC3339Nano, fmt.Sprint(inputs["submission_deadline"]))
+	if err != nil {
+		return time.Time{}, nil, bad
+	}
+	raw, ok := inputs["reopened_deliverable_ids"].([]any)
+	if !ok || len(raw) == 0 {
+		return time.Time{}, nil, bad
+	}
+	ids := make([]uuid.UUID, 0, len(raw))
+	for _, r := range raw {
+		did, err := uuid.Parse(fmt.Sprint(r))
+		if err != nil {
+			return time.Time{}, nil, bad
+		}
+		ids = append(ids, did)
+	}
+	return micro(deadline), ids, nil
 }
 
 // commitApproval runs §7.4.6 steps 9 to 13 under the Tender row lock, then the decision row lock.
@@ -301,9 +356,21 @@ func (s *Decisions) commitApproval(ctx context.Context, id identity.Identity, a 
 	if err := s.d.Store.SealAwaiting(ctx, id.TenantID, d.ID, seal); err != nil {
 		return idempotency.Result{}, err
 	}
-	if err := s.d.Moves.ApplyDecision(ctx, id, cur, portlc.DecisionMove{DecisionID: d.ID, Kind: string(d.Kind), Outcome: d.Outcome,
-		OfferValidUntil: a.validUntil, Holders: a.holders}); err != nil {
+	if err := s.applySelection(ctx, id, d, seal.SealedAt); err != nil {
 		return idempotency.Result{}, err
+	}
+	if err := s.d.Moves.ApplyDecision(ctx, id, cur, portlc.DecisionMove{DecisionID: d.ID, Kind: string(d.Kind), Outcome: d.Outcome,
+		OfferValidUntil: a.validUntil, PackageID: d.PackageID, SubmissionDeadline: a.deadline, ReasonCategory: inputReason(d.Inputs),
+		Holders: a.holders}); err != nil {
+		return idempotency.Result{}, err
+	}
+	if err := s.requestBondExtensions(ctx, id, d, a.validUntil); err != nil {
+		return idempotency.Result{}, err
+	}
+	if a.round != nil {
+		if err := s.d.Starts.InsertService(ctx, id, d.TenderID, s.newID(), *a.round); err != nil {
+			return idempotency.Result{}, err
+		}
 	}
 	sealed, err := s.d.Store.Decision(ctx, id.TenantID, d.ID)
 	if err != nil {

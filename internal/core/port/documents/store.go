@@ -30,3 +30,14 @@ type Store interface {
 	List(ctx context.Context, tenantID, tenderID uuid.UUID, f ListFilter) ([]documents.Version, error)
 	Versions(ctx context.Context, tenantID, tenderID, documentID uuid.UUID, afterVersionNo *int, limit int) ([]documents.Version, error)
 }
+
+// TenantStore holds the tenant-level versions of §5.2.2.3, which belong to no Tender.
+type TenantStore interface {
+	// InsertTenant records a tenant-level version. A repeated upload id inserts nothing and reports false. A second
+	// live original of the same bytes answers ErrOriginalExists.
+	InsertTenant(ctx context.Context, v documents.Version) (documents.Version, bool, error)
+	// LiveTenantOriginal finds the live tenant-level original of the bytes, or ErrNotFound.
+	LiveTenantOriginal(ctx context.Context, tenantID uuid.UUID, hash string) (documents.Version, error)
+	// TenantView reads a tenant-level version that is not purged; any other version answers ErrNotFound.
+	TenantView(ctx context.Context, tenantID, versionID uuid.UUID) (documents.TenantView, error)
+}

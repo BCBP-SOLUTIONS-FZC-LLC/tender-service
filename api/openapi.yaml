@@ -1407,19 +1407,46 @@ components:
           pattern: ^-?\d{1,7}(\.\d{1,2})?$
           nullable: true
           description: Hours spent on the bid. Null clears it.
-        amount:
-          type: string
-          pattern: ^-?\d{1,16}(\.\d{1,2})?$
-          nullable: true
-          description: Money spent on the bid, set together with `currency`. Null clears it.
         currency:
           type: string
           pattern: ^[A-Z]{3}$
           nullable: true
-          description: ISO 4217 currency code.
+          description: ISO 4217 currency code of the categories. It replaces the stored currency, so
+            null clears it. A request that leaves a category set while the currency is null answers
+            `400 VALIDATION_FAILED` naming `currency`.
+        categories:
+          $ref: '#/components/schemas/BidCostCategories'
       required:
       - record_version
-      description: Request body of `PUT /api/v1/tenders/{tender_id}/bid-cost`.
+      description: Request body of `PUT /api/v1/tenders/{tender_id}/bid-cost`. `hours` and `currency`
+        replace the stored values. A category named in `categories` is set or replaced by its amount
+        and cleared by null, and a category not named is left as it is.
+    BidCostCategories:
+      type: object
+      additionalProperties: false
+      properties:
+        staff_time:
+          type: string
+          pattern: ^\d{1,15}(\.\d{1,2})?$
+          nullable: true
+          description: Cost of staff time, an amount of zero or more in the bid cost currency.
+        consultants:
+          type: string
+          pattern: ^\d{1,15}(\.\d{1,2})?$
+          nullable: true
+          description: Cost of consultants, an amount of zero or more in the bid cost currency.
+        printing_courier:
+          type: string
+          pattern: ^\d{1,15}(\.\d{1,2})?$
+          nullable: true
+          description: Cost of printing and courier, an amount of zero or more in the bid cost currency.
+        bonds:
+          type: string
+          pattern: ^\d{1,15}(\.\d{1,2})?$
+          nullable: true
+          description: Cost of bonds, an amount of zero or more in the bid cost currency.
+      description: The bid cost by category. In a request each key is optional, a number sets or replaces
+        the category and null clears it. In a response only the categories that are set appear.
     ClarificationAcceptRequest:
       type: object
       required:
@@ -3329,17 +3356,20 @@ components:
           type: string
           format: uuid
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
-          description: Id of the Package.
+          description: Id of a Package of the Tender. With vendor_id, files the document as the vendor's offer
+            in the Package's current round, which moves the vendor's invitation to offer_received, or late
+            after the offer due date. Given only with vendor_id. Release phase 2.
         vendor_id:
           type: string
           format: uuid
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
-          description: Id of the Vendor.
+          description: Id of the vendor whose offer the document is. Given only with package_id. Release phase 2.
         partner_id:
           type: string
           format: uuid
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
-          description: Id of the partner.
+          description: Id of an entry of the Tender's partner list that is not removed. Files the document as that
+            partner's contribution. Not given with package_id or vendor_id. Release phase 2.
       required:
       - upload_id
       - name
@@ -3493,6 +3523,12 @@ components:
           nullable: true
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: The vendor the Document came from, in the copy of Company Records vendors (vendor_copy).
+        partner_id:
+          type: string
+          format: uuid
+          nullable: true
+          example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
+          description: The joint-venture partner whose contribution the document is, from release phase 2.
         addendum_pending:
           type: boolean
           description: True while the version is flagged as a material addendum and awaits a Tender Admin's
@@ -3658,6 +3694,7 @@ components:
       description: Request body of `PUT /api/v1/drafting-preferences/{capability}`.
     ErasureRequest:
       type: object
+      additionalProperties: false
       properties:
         subject_kind:
           type: string
@@ -4548,6 +4585,7 @@ components:
         vendor_prequalified_until:
           type: string
           format: date
+          nullable: true
           description: End of the vendor's own prequalification.
         client_approval:
           type: string
@@ -4555,7 +4593,9 @@ components:
           - approved
           - not_approved
           - pending_prequalification
-          description: The vendor's status with the Tender's client. Absent when none is recorded.
+          - null
+          nullable: true
+          description: The vendor's status with the Tender's client. Null when none is recorded.
         round:
           type: integer
           description: The package round the Invitation belongs to.
@@ -4577,21 +4617,29 @@ components:
           - company_withdrew
           - vendor_withdrew
           - package_abandoned
+          - null
+          nullable: true
           description: Company_withdrew, vendor_withdrew or package_abandoned. Set when status is withdrawn.
         issued_submission_id:
           type: string
           format: uuid
+          nullable: true
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: The vendor-package submission that issued it.
         offer_amount:
-          $ref: '#/components/schemas/Money'
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          type: string
         offer_currency:
           type: string
           pattern: ^[A-Z]{3}$
+          nullable: true
           description: ISO 4217.
         selected_at:
           type: string
           format: date-time
+          nullable: true
           example: '2026-12-01T09:30:00Z'
           description: Set when the Vendor is selected for the Package round.
         record_version:
@@ -5043,6 +5091,12 @@ components:
           format: date
           nullable: true
           description: The review date set when there is no validity end.
+        text:
+          type: string
+          minLength: 1
+          maxLength: 50000
+          description: Replaces the content text in the new library answer. Required to promote from a closed restricted
+            Tender, where only a Tender Admin may promote, and refused for any other Tender.
       description: Request body of `POST /api/v1/tenders/{tender_id}/sections/{section_id}/versions/{version_id}/library-promotion`.
     LiveStage:
       type: object
@@ -5366,17 +5420,20 @@ components:
         offer_due_at:
           type: string
           format: date-time
+          nullable: true
           example: '2026-12-01T09:30:00Z'
           description: When vendor offers are due. Set before the Package is issued.
         section_id:
           type: string
           format: uuid
+          nullable: true
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: Id of the Section. The Section of the Package list that carries the Package's scope.
             The foreign key is checked at commit, because Section, Deliverable and Package form a cycle
             that the purge deletes in one transaction.
         abandon_reason:
           type: string
+          nullable: true
           enum:
           - by_user
           - tender_closed
@@ -5468,6 +5525,7 @@ components:
         about_document_version_id:
           type: string
           format: uuid
+          nullable: true
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: Id of the about document version.
       required:
@@ -5496,7 +5554,10 @@ components:
             type: string
             format: uuid
             example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
-          description: The invitations of the current round the issue goes to, at least one.
+          maxItems: 50
+          uniqueItems: true
+          description: The invitations of the current round the issue goes to, at least one and at most 50, each named
+            once.
         about_document_version_id:
           type: string
           format: uuid
@@ -5906,28 +5967,39 @@ components:
           format: uuid
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: Id of the Section.
+      anyOf:
+      - required:
+        - deliverable_id
+      - required:
+        - section_id
       description: A Deliverable, or a Section of one, that a partner contributes to.
     PartnerCreate:
       type: object
       properties:
         organisation:
           type: string
+          minLength: 1
           maxLength: 300
           description: Name of the partner organisation.
         share_pct:
           type: number
-          description: The partner's share of the joint bid, in percent. The shares of the entries that
-            are not removed total at most 100.
+          minimum: 0
+          maximum: 100
+          description: The partner's share of the joint bid, in percent, written as a plain decimal with
+            at most four decimals and no exponent. The shares of the entries that are not removed total
+            at most 100, and a Tender holds at most 100 entries, removed ones included.
         lead:
           type: boolean
           description: True for the lead partner. A Tender has at most one lead among the entries that
             are not removed.
         contact_name:
           type: string
+          minLength: 1
           maxLength: 200
           description: Name of the partner's contact person.
         contributions:
           type: array
+          maxItems: 500
           items:
             $ref: '#/components/schemas/PartnerContribution'
           description: The Deliverables and Sections the partner contributes to.
@@ -5956,25 +6028,33 @@ components:
       properties:
         entry_version:
           type: integer
+          minimum: 1
           description: Version of the entry as read, for concurrent edits.
         organisation:
           type: string
+          minLength: 1
           maxLength: 300
           description: Name of the partner organisation.
         share_pct:
           type: number
-          description: The partner's share of the joint bid, in percent. The shares of the entries that
-            are not removed total at most 100.
+          minimum: 0
+          maximum: 100
+          description: The partner's share of the joint bid, in percent, written as a plain decimal with
+            at most four decimals and no exponent. The shares of the entries that are not removed total
+            at most 100.
         lead:
           type: boolean
           description: True for the lead partner. A Tender has at most one lead among the entries that
             are not removed.
         contact_name:
           type: string
+          nullable: true
+          minLength: 1
           maxLength: 200
-          description: Name of the partner's contact person.
+          description: Name of the partner's contact person. Null clears it.
         contributions:
           type: array
+          maxItems: 500
           items:
             $ref: '#/components/schemas/PartnerContribution'
           description: The Deliverables and Sections the partner contributes to.
@@ -6002,21 +6082,26 @@ components:
           - answer
           - meeting
           - concession
-          description: The kind of record.
+          - condition
+          description: The kind of record. A `condition` item records the condition a favourable conditional
+            award leaves open and is written only by the award response.
         parent_item_id:
           type: string
           format: uuid
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: The query an answer replies to, or the item a follow-up continues.
+          nullable: true
         submission_id:
           type: string
           format: uuid
           example: 0b9f6c1e-3f2a-4c7d-9a51-6e2d8c4b7a10
           description: The submission the item is about. Required for a concession.
+          nullable: true
         occurred_on:
           type: string
           format: date
           description: The date of a meeting. Null for other kinds.
+          nullable: true
         text:
           type: string
           description: Text of the item.
@@ -6361,7 +6446,7 @@ components:
           description: User for every subject access request.
         reference:
           type: string
-          maxLength: 200
+          maxLength: 100
           description: External ticket reference, at most 100 characters, naming no person.
         created_at:
           type: string
@@ -6862,7 +6947,11 @@ components:
         bid_cost_amount:
           type: string
           nullable: true
-          description: Cost of the bid. Set with its currency.
+          description: Cost of the bid, the sum of its categories. Always has `bid_cost_currency`.
+        bid_cost_currency:
+          type: string
+          nullable: true
+          description: ISO 4217 currency of `bid_cost_amount`.
         competitors:
           type: array
           items:
@@ -8468,6 +8557,7 @@ components:
       description: Response of `GET /api/v1/tenders/{tender_id}/workflows/{stage_id}/steps`.
     SubjectAccessRequest:
       type: object
+      additionalProperties: false
       properties:
         user_id:
           type: string
@@ -8941,6 +9031,8 @@ components:
                 - pdf_a
               converted:
                 type: boolean
+              converted_key:
+                type: string
               converted_hash:
                 type: string
               size_bytes:
@@ -9756,12 +9848,14 @@ components:
           type: string
           pattern: ^-?\d{1,16}(\.\d{1,2})?$
           nullable: true
-          description: Cost of the bid. Set with its currency.
+          description: Cost of the bid, the sum of `categories`. Null when no category is set.
         bid_cost_currency:
           type: string
           pattern: ^[A-Z]{3}$
           nullable: true
           description: ISO 4217.
+        categories:
+          $ref: '#/components/schemas/BidCostCategories'
         regime:
           type: string
           nullable: true
@@ -9890,6 +9984,10 @@ components:
           description: Effort spent on the bid, entered by Tender / Business Development.
         bid_cost_amount:
           $ref: '#/components/schemas/Money'
+        bid_cost_currency:
+          type: string
+          pattern: ^[A-Z]{3}$
+          description: ISO 4217 currency of the bid cost. Always present when `bid_cost_amount` is.
         competitors:
           type: array
           items:
@@ -10386,14 +10484,19 @@ components:
           - withdrawn
           description: The current status.
         offer_amount:
-          $ref: '#/components/schemas/Money'
+          allOf:
+          - $ref: '#/components/schemas/Money'
+          nullable: true
+          type: string
         offer_currency:
           type: string
           pattern: ^[A-Z]{3}$
+          nullable: true
           description: ISO 4217.
         selected_at:
           type: string
           format: date-time
+          nullable: true
           example: '2026-12-01T09:30:00Z'
           description: When the record was selected.
       required:
@@ -10922,7 +11025,9 @@ paths:
       tags:
       - Tenders
       summary: Bid cost
-      description: Sets or clears the effort and cost spent on the bid.
+      description: Sets or clears the effort spent on the bid and the cost of the bid by category. The
+        Tender's `bid_cost_amount` is the sum of the categories and is null when none is set. The
+        response also returns `categories`.
       operationId: putBidCost
       x-error-codes:
         '400':
@@ -12488,7 +12593,9 @@ paths:
       tags:
       - Terminal failures
       summary: Terminal failure replay
-      description: Repeats the failed operation. A replay that fails again writes a new record.
+      description: Repeats the failed operation. A replay that fails again writes a new record. A service Stage start
+        that inserted no Stage runs its reads again first; a Package abandoned or selected since answers
+        PACKAGE_STATE_INVALID and the record stays open.
       operationId: replayTerminalFailure
       x-error-codes:
         '400':
@@ -12499,8 +12606,14 @@ paths:
         - TERMINAL_FAILURE_NOT_FOUND
         '409':
         - TERMINAL_FAILURE_RESOLVED
+        - PACKAGE_STATE_INVALID
+        - AUTOMATION_PRINCIPAL_REVOKED
         '422':
         - REPLAY_NOT_SUPPORTED
+        '503':
+        - AUTOMATION_PRINCIPAL_UNAVAILABLE
+        - WORKFLOW_ENGINE_UNAVAILABLE
+        - PROFILE_UNRESOLVABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'
@@ -12534,6 +12647,8 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/BusinessRuleViolation'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
         '500':
           $ref: '#/components/responses/InternalServerError'
   /api/v1/privacy/erasure-requests:
@@ -12723,7 +12838,10 @@ paths:
       tags:
       - Privacy
       summary: Subject access export download
-      description: Streams the decrypted JSON export of a completed subject access request.
+      description: Streams the decrypted JSON export of a completed subject access request. Only the Tenant
+        Admin who filed the request may download it, because the export was withheld by that admin's grants;
+        another admin answers `403 ROLE_INSUFFICIENT`. An export past `export_expires_at` answers `404
+        PRIVACY_REQUEST_NOT_FOUND`.
       operationId: downloadSubjectAccessExport
       x-error-codes:
         '401':
@@ -12771,17 +12889,15 @@ paths:
         - VALIDATION_FAILED
         '404':
         - TENANT_EXPORT_NOT_FOUND
+        '415':
+        - UNSUPPORTED_MEDIA_TYPE
         '429':
         - RATE_LIMITED
         '503':
         - ENCRYPTION_UNAVAILABLE
         - OBJECT_STORE_UNAVAILABLE
+      security: []
       parameters:
-      - $ref: '#/components/parameters/TenantIdHeader'
-      - $ref: '#/components/parameters/UserIdHeader'
-      - $ref: '#/components/parameters/DepartmentsHeader'
-      - $ref: '#/components/parameters/TenantRolesHeader'
-      - $ref: '#/components/parameters/FeatureFlagsHeader'
       - $ref: '#/components/parameters/ExportIdPath'
       - $ref: '#/components/parameters/PartNamePath'
       - $ref: '#/components/parameters/RangeHeader'
@@ -12808,10 +12924,10 @@ paths:
                 format: binary
         '400':
           $ref: '#/components/responses/BadRequest'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '500':
@@ -13355,10 +13471,14 @@ paths:
         '403':
         - GRANT_LEVEL_INSUFFICIENT
         '404':
+        - PACKAGE_NOT_FOUND
+        - UPLOAD_NOT_FOUND
         - VENDOR_NOT_FOUND
         '409':
+        - AUTOMATION_PRINCIPAL_REVOKED
         - TENDER_CLOSED
         '413':
+        - ARCHIVE_TOO_LARGE
         - UPLOAD_BATCH_TOO_LARGE
         - UPLOAD_TOO_LARGE
         '422':
@@ -13367,6 +13487,7 @@ paths:
         - UPLOAD_HASH_MISMATCH
         - UPLOAD_OBJECT_MISSING
         '503':
+        - AUTOMATION_PRINCIPAL_UNAVAILABLE
         - ENCRYPTION_UNAVAILABLE
         - OBJECT_STORE_UNAVAILABLE
         - PROFILE_UNRESOLVABLE
@@ -15647,15 +15768,22 @@ paths:
       - Sections
       summary: Library promotion
       description: Promote an approved content version to an `approved_answer` in the Company Records
-        Service's content library. Refused on a restricted Tender.
+        Service's content library. Refused on an open restricted Tender. A closed restricted Tender is promoted by a
+        Tender Admin with `text`, which the library answer carries instead of the content.
       operationId: promoteToLibrary
       x-error-codes:
+        '400':
+        - IDEMPOTENCY_KEY_REQUIRED
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
+        - GRANT_LEVEL_INSUFFICIENT
         - ROLE_INSUFFICIENT
         '404':
         - CONTENT_VERSION_NOT_FOUND
+        - SECTION_NOT_FOUND
+        - TENDER_NOT_FOUND
         '409':
         - CONTENT_NOT_APPROVED
         - IDEMPOTENCY_KEY_IN_FLIGHT
@@ -15695,6 +15823,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/LibraryPromotion'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -17435,19 +17565,24 @@ paths:
         - ESTIMATE_REQUIRED
         - IDEMPOTENCY_KEY_IN_FLIGHT
         - OPTIMISTIC_LOCK_CONFLICT
+        - PACKAGE_STATE_INVALID
         - TENDER_LIMIT_REACHED
         - TENDER_ON_HOLD
         '415':
         - UNSUPPORTED_MEDIA_TYPE
         '422':
+        - DECISION_REFERENCE_INVALID
         - IDEMPOTENCY_KEY_REUSED
+        - SELECTED_OFFER_MISSING
         '503':
         - AUTOMATION_PRINCIPAL_UNAVAILABLE
         - ENTITLEMENTS_UNAVAILABLE
+        - PROFILE_UNRESOLVABLE
         - SEALING_UNAVAILABLE
         - SERIALIZATION_RETRY_EXHAUSTED
         - TENDER_ACL_UNAVAILABLE
         - TIMESTAMP_UNAVAILABLE
+        - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'
@@ -18022,6 +18157,7 @@ paths:
         - SUBMISSION_PACKAGE_REQUIRED
         - SUBMISSION_REFERENCE_INVALID
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - OBJECT_STORE_UNAVAILABLE
         - SEALING_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
@@ -18326,6 +18462,7 @@ paths:
         '404':
         - TENDER_NOT_FOUND
         '409':
+        - BID_COST_REQUIRED
         - IDEMPOTENCY_KEY_IN_FLIGHT
         - RESPONSE_NOT_ALLOWED_IN_STATE
         - TENDER_CLOSED
@@ -18782,6 +18919,7 @@ paths:
       x-error-codes:
         '400':
         - INVALID_CURSOR
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
@@ -18988,6 +19126,14 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/StateConflict'
+        '416':
+          description: The Range lies outside the archive. The body is empty and `Content-Range` gives the archive's size
+            (RFC 9110 §15.5.17).
+          headers:
+            Content-Range:
+              description: '`bytes */<size>`.'
+              schema:
+                type: string
         '500':
           $ref: '#/components/responses/InternalServerError'
         '502':
@@ -19004,6 +19150,7 @@ paths:
       x-error-codes:
         '400':
         - INVALID_CURSOR
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
@@ -19076,7 +19223,9 @@ paths:
         - PACKAGE_REFERENCE_INVALID
         '503':
         - AUTOMATION_PRINCIPAL_UNAVAILABLE
+        - PROFILE_UNRESOLVABLE
         - TENDER_ACL_UNAVAILABLE
+        - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'
@@ -19177,14 +19326,12 @@ paths:
         - PACKAGE_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - OPTIMISTIC_LOCK_CONFLICT
         - PACKAGE_STATE_INVALID
         - TENDER_CLOSED
         '415':
         - UNSUPPORTED_MEDIA_TYPE
         '422':
-        - IDEMPOTENCY_KEY_REUSED
         - PACKAGE_REFERENCE_INVALID
         '503':
         - TENDER_ACL_UNAVAILABLE
@@ -19323,6 +19470,7 @@ paths:
         - ISSUE_NOT_PROPOSED
         - OPTIMISTIC_LOCK_CONFLICT
         - PACKAGE_STATE_INVALID
+        - SUBMISSION_NOT_ALLOWED_IN_STATE
         - TENDER_CLOSED
         '415':
         - UNSUPPORTED_MEDIA_TYPE
@@ -19333,6 +19481,7 @@ paths:
         - SUBMISSION_REFERENCE_INVALID
         '503':
         - OBJECT_STORE_UNAVAILABLE
+        - PROFILE_UNRESOLVABLE
         - SEALING_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
         - TIMESTAMP_UNAVAILABLE
@@ -19409,7 +19558,9 @@ paths:
         - OFFER_DUE_DATE_REQUIRED
         '503':
         - AUTOMATION_PRINCIPAL_UNAVAILABLE
+        - PROFILE_UNRESOLVABLE
         - TENDER_ACL_UNAVAILABLE
+        - WORKFLOW_ENGINE_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'
@@ -19461,6 +19612,7 @@ paths:
       x-error-codes:
         '400':
         - INVALID_CURSOR
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
@@ -19509,6 +19661,7 @@ paths:
       x-error-codes:
         '400':
         - INVALID_CURSOR
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
@@ -19568,6 +19721,7 @@ paths:
       x-error-codes:
         '400':
         - INVALID_CURSOR
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
@@ -19576,6 +19730,7 @@ paths:
         '404':
         - TENDER_NOT_FOUND
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -19644,6 +19799,7 @@ paths:
         - IDEMPOTENCY_KEY_REUSED
         - POST_BID_REFERENCE_INVALID
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -19701,6 +19857,7 @@ paths:
         - POST_BID_ITEM_NOT_FOUND
         - TENDER_NOT_FOUND
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -19744,15 +19901,14 @@ paths:
         - POST_BID_ITEM_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - OPTIMISTIC_LOCK_CONFLICT
         - POST_BID_NOT_ALLOWED_IN_STATE
         '415':
         - UNSUPPORTED_MEDIA_TYPE
         '422':
-        - IDEMPOTENCY_KEY_REUSED
         - POST_BID_REFERENCE_INVALID
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -19799,8 +19955,8 @@ paths:
       - Invitations
       summary: Vendor invitation history
       description: List a vendor's invitations across Tenders, newest first, with the vendor read from
-        the copy of Company Records vendors. Items of restricted Tenders show only to grant holders and
-        Tender Admins.
+        the copy of Company Records vendors. Items of restricted Tenders show only to holders of a grant
+        on them.
       operationId: listVendorInvitations
       x-error-codes:
         '400':
@@ -19856,6 +20012,7 @@ paths:
       x-error-codes:
         '400':
         - INVALID_CURSOR
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
@@ -19998,7 +20155,6 @@ paths:
         - INVITATION_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - INVITATION_SELECTED
         - INVITATION_STATE_INVALID
         - OPTIMISTIC_LOCK_CONFLICT
@@ -20006,7 +20162,6 @@ paths:
         '415':
         - UNSUPPORTED_MEDIA_TYPE
         '422':
-        - IDEMPOTENCY_KEY_REUSED
         - OFFER_AMOUNT_INVALID
         '503':
         - TENDER_ACL_UNAVAILABLE
@@ -20057,8 +20212,6 @@ paths:
       description: Remove an entry of the bidder list before the Package is issued. The row is deleted.
       operationId: removeInvitation
       x-error-codes:
-        '400':
-        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
@@ -20068,13 +20221,8 @@ paths:
         - INVITATION_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - INVITATION_NOT_REMOVABLE
         - TENDER_CLOSED
-        '415':
-        - UNSUPPORTED_MEDIA_TYPE
-        '422':
-        - IDEMPOTENCY_KEY_REUSED
         '503':
         - TENDER_ACL_UNAVAILABLE
       parameters:
@@ -20089,8 +20237,6 @@ paths:
       responses:
         '204':
           description: Success. No body.
-        '400':
-          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -20099,10 +20245,6 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/StateConflict'
-        '415':
-          $ref: '#/components/responses/UnsupportedMediaType'
-        '422':
-          $ref: '#/components/responses/BusinessRuleViolation'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '503':
@@ -20127,7 +20269,6 @@ paths:
         - INVITATION_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - INVITATION_SELECTED
         - INVITATION_STATE_INVALID
         - OPTIMISTIC_LOCK_CONFLICT
@@ -20136,7 +20277,6 @@ paths:
         - UNSUPPORTED_MEDIA_TYPE
         '422':
         - DOCUMENT_REFERENCE_INVALID
-        - IDEMPOTENCY_KEY_REUSED
         '503':
         - TENDER_ACL_UNAVAILABLE
       parameters:
@@ -20404,13 +20544,11 @@ paths:
         - SECURITY_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - OPTIMISTIC_LOCK_CONFLICT
         - SECURITY_STATE_INVALID
+        - TENDER_CLOSED
         '415':
         - UNSUPPORTED_MEDIA_TYPE
-        '422':
-        - IDEMPOTENCY_KEY_REUSED
         '503':
         - TENDER_ACL_UNAVAILABLE
       parameters:
@@ -20473,14 +20611,12 @@ paths:
         - SECURITY_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - OPTIMISTIC_LOCK_CONFLICT
         - SECURITY_STATE_INVALID
         '415':
         - UNSUPPORTED_MEDIA_TYPE
         '422':
         - DOCUMENT_REFERENCE_INVALID
-        - IDEMPOTENCY_KEY_REUSED
         - SECURITY_VALIDITY_REQUIRED
         '503':
         - TENDER_ACL_UNAVAILABLE
@@ -20587,6 +20723,7 @@ paths:
         - GRANT_LEVEL_INSUFFICIENT
         - ROLE_INSUFFICIENT
         '404':
+        - DOCUMENT_VERSION_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
         - IDEMPOTENCY_KEY_IN_FLIGHT
@@ -20598,6 +20735,7 @@ paths:
         - IDEMPOTENCY_KEY_REUSED
         - PRICING_INPUT_MISSING
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - OBJECT_STORE_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
@@ -20697,6 +20835,7 @@ paths:
         - PRICING_HANDOFF_NOT_FOUND
         - TENDER_NOT_FOUND
         '503':
+        - OBJECT_STORE_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -20742,13 +20881,11 @@ paths:
         - PRICING_HANDOFF_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - OPTIMISTIC_LOCK_CONFLICT
         - PRICING_HANDOFF_ALREADY_RETURNED
         '415':
         - UNSUPPORTED_MEDIA_TYPE
         '422':
-        - IDEMPOTENCY_KEY_REUSED
         - PRICED_DELIVERABLE_INVALID
         '503':
         - TENDER_ACL_UNAVAILABLE
@@ -21191,6 +21328,7 @@ paths:
         '404':
         - TENDER_NOT_FOUND
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -21235,6 +21373,7 @@ paths:
         - TENDER_NOT_FOUND
         '409':
         - IDEMPOTENCY_KEY_IN_FLIGHT
+        - OPTIMISTIC_LOCK_CONFLICT
         - TENDER_CLOSED
         '415':
         - UNSUPPORTED_MEDIA_TYPE
@@ -21242,6 +21381,7 @@ paths:
         - IDEMPOTENCY_KEY_REUSED
         - PARTNER_RULE_VIOLATED
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -21302,16 +21442,15 @@ paths:
         - PARTNER_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - OPTIMISTIC_LOCK_CONFLICT
         - PARTNER_REMOVED
         - TENDER_CLOSED
         '415':
         - UNSUPPORTED_MEDIA_TYPE
         '422':
-        - IDEMPOTENCY_KEY_REUSED
         - PARTNER_RULE_VIOLATED
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -21371,15 +21510,11 @@ paths:
         - PARTNER_NOT_FOUND
         - TENDER_NOT_FOUND
         '409':
-        - IDEMPOTENCY_KEY_IN_FLIGHT
         - OPTIMISTIC_LOCK_CONFLICT
         - PARTNER_REMOVED
         - TENDER_CLOSED
-        '415':
-        - UNSUPPORTED_MEDIA_TYPE
-        '422':
-        - IDEMPOTENCY_KEY_REUSED
         '503':
+        - ENCRYPTION_UNAVAILABLE
         - TENDER_ACL_UNAVAILABLE
       parameters:
       - $ref: '#/components/parameters/TenantIdHeader'
@@ -21391,10 +21526,11 @@ paths:
       - $ref: '#/components/parameters/PartnerIdPath'
       - name: entry_version
         in: query
-        required: false
+        required: true
         description: The entry version the caller read.
         schema:
           type: integer
+          minimum: 1
       responses:
         '200':
           description: OK.
@@ -21412,10 +21548,6 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/StateConflict'
-        '415':
-          $ref: '#/components/responses/UnsupportedMediaType'
-        '422':
-          $ref: '#/components/responses/BusinessRuleViolation'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '503':
@@ -21823,7 +21955,7 @@ paths:
       tags:
       - Internal routes
       summary: Reporting export
-      description: Pages through the tenant's Tenders, Deliverables or outcome records, each with the
+      description: Pages through the tenant's Tenders, Deliverables, Sections, Submission records or outcome records, each with the
         fields of its event payload and `chain_seq`, so the Tender Reporting Service rebuilds its read
         model.
       operationId: getReportingExport
@@ -21915,9 +22047,12 @@ paths:
       - Internal routes
       summary: Tenant export link
       description: Gives the Notification Service the download link of a ready tenant export. Each call
-        mints a new token and invalidates the previous one.
+        mints a new token and invalidates the previous one. A call with an `Idempotency-Key` that was
+        answered returns the link of that answer.
       operationId: getTenantExportLink
       x-error-codes:
+        '400':
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':
@@ -21926,6 +22061,10 @@ paths:
         - TENANT_PATH_MISMATCH
         '404':
         - TENANT_EXPORT_NOT_FOUND
+        '409':
+        - IDEMPOTENCY_KEY_IN_FLIGHT
+        '422':
+        - IDEMPOTENCY_KEY_REUSED
         '503':
         - ENCRYPTION_UNAVAILABLE
       security:
@@ -21935,6 +22074,7 @@ paths:
       - $ref: '#/components/parameters/TenantIdHeader'
       - $ref: '#/components/parameters/UserIdHeader'
       - $ref: '#/components/parameters/TenantRolesHeader'
+      - $ref: '#/components/parameters/OptionalIdempotencyKeyHeader'
       - $ref: '#/components/parameters/TenantIdPath'
       - $ref: '#/components/parameters/ExportIdPath'
       responses:
@@ -21944,12 +22084,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TenantExportLink'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/StateConflict'
+        '422':
+          $ref: '#/components/responses/BusinessRuleViolation'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '503':

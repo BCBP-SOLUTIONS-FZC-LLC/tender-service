@@ -27,6 +27,7 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
@@ -49,12 +50,21 @@ type SubmissionDeps struct {
 	Returnables portdoc.ReturnableReader
 	Cited       portdoc.CitedMarker
 	Addenda     portdoc.AddendumAcknowledger
-	Sealer      *Sealer
-	KeyService  port.KeyService
-	Sealed      port.SealedObjects
-	Evidence    port.EvidenceLog
-	Outbox      port.Outbox
-	Writes      *write.Runner
+	// Packages checks and writes the Package side of a vendor_package record (§7.5.2).
+	Packages portseal.PackageIssuer
+	// Partners names the Tender's partners and their roles for the sealed record (§7.4.15 step 13); nil in a build with
+	// no partners, which seals no partner list.
+	Partners portcomm.PartnerRoles
+	// PackageReader and PackageObjects check the submission package of a main or revised offer and lock its objects
+	// (§7.4.15 steps 9 and 20); nil in phase 1, where no offer names a package.
+	PackageReader  portcomm.PackageReader
+	PackageObjects port.PackageObjects
+	Sealer         *Sealer
+	KeyService     port.KeyService
+	Sealed         port.SealedObjects
+	Evidence       port.EvidenceLog
+	Outbox         port.Outbox
+	Writes         *write.Runner
 	// LockYears is the compliance retention of a sealed record after its sent time (ARTIFACT_LOCK_YEARS).
 	LockYears int
 	Lease     time.Duration
@@ -103,6 +113,22 @@ type preparedRecord struct {
 	// holders are the grant holders of a restricted Tender that the clarification issue events name, read before the
 	// transaction (§6.2.3.1).
 	holders []uuid.UUID
+	// issue is the Package side of a vendor_package record; nil for every other kind.
+	issue *packageIssue
+	// pkg is the submission package of a main or revised offer; nil in phase 1 and for the other kinds.
+	pkg *portcomm.OfferPackage
+	// lockPackage is set when the record locks the package objects: not for a correction that keeps the package.
+	lockPackage bool
+}
+
+// packageIssue is a Package issue as checked before its record is sealed (§7.5.2).
+type packageIssue struct {
+	packageID uuid.UUID
+	version   int64
+	// vendors are the vendors of the named invitations, in their order.
+	vendors []uuid.UUID
+	// roles are the document roles the issue may pass on, read when it names a document.
+	roles []string
 }
 
 // stored is what the sealed object put leaves for the transaction.
@@ -125,17 +151,52 @@ func (s *Submissions) Record(ctx context.Context, id identity.Identity, key *wri
 	if err := s.d.Tenders.RequireTenderBDOrAdmin(ctx, id); err != nil {
 		return sealing.Submission{}, false, err
 	}
-	if body.Kind == sealing.SubmissionRevisedOffer {
-		return sealing.Submission{}, false, errcode.New(errcode.SubmissionNotAllowedInState, "a revised offer is recorded from release phase 2")
-	}
 	if body.Kind == sealing.SubmissionVendorPackage {
-		return sealing.Submission{}, false, errcode.New(errcode.SubmissionReferenceInvalid, "no Package of the Tender exists in release phase 1")
+		return sealing.Submission{}, false, errcode.New(errcode.SubmissionReferenceInvalid, "a vendor_package record is recorded through the Package issue route")
 	}
 	t, err := s.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, true)
 	if err != nil {
 		return sealing.Submission{}, false, err
 	}
-	p, err := s.prepare(ctx, id, key, t, body, nil)
+	p, err := s.prepare(ctx, id, key, t, body, nil, nil)
+	if err != nil {
+		return sealing.Submission{}, false, err
+	}
+	return s.commit(ctx, id, key, t, p)
+}
+
+// IssuePackage records the vendor_package record of a Package issue and writes the Package side in the record's
+// transaction (§7.5.2). A repeated key answers the first record before any check.
+func (s *Submissions) IssuePackage(ctx context.Context, id identity.Identity, key *write.Key, tenderID, packageID uuid.UUID, version int64,
+	body sealing.SubmissionBody,
+) (sealing.Submission, bool, error) {
+	if res, done, err := s.d.Writes.Replay(ctx, id.TenantID, key); done || err != nil {
+		if err != nil {
+			return sealing.Submission{}, false, err
+		}
+		got, err := s.Get(ctx, id, tenderID, res.ID)
+		return got, true, err
+	}
+	t, err := s.d.Tenders.Load(ctx, id, tenderID, access.LevelEdit, true)
+	if err != nil {
+		return sealing.Submission{}, false, err
+	}
+	body.Kind, body.PackageID = sealing.SubmissionVendorPackage, &packageID
+	// The Tender state answers before any Package check (§7.5.2 step 1).
+	if err := sealing.SubmissionState(body.Kind, t.State); err != nil {
+		return sealing.Submission{}, false, err
+	}
+	vendors, err := s.d.Packages.CheckIssue(ctx, id, tenderID, packageID, version, body.InvitationIDs, body.AboutDocumentVersion)
+	if err != nil {
+		return sealing.Submission{}, false, err
+	}
+	issue := &packageIssue{packageID: packageID, version: version, vendors: vendors}
+	if body.AboutDocumentVersion != nil {
+		if issue.roles, err = s.d.Packages.IssueRoles(ctx, id.TenantID); err != nil {
+			return sealing.Submission{}, false, err
+		}
+	}
+	p, err := s.prepare(ctx, id, key, t, body, nil, issue)
 	if err != nil {
 		return sealing.Submission{}, false, err
 	}
@@ -170,7 +231,7 @@ func (s *Submissions) Correct(ctx context.Context, id identity.Identity, key *wr
 	}
 	body := in.SubmissionBody
 	body.Kind, body.Envelope, body.GroupID, body.PackageID, body.RevisesID = old.Kind, old.Envelope, old.GroupID, old.PackageID, old.RevisesID
-	p, err := s.prepare(ctx, id, key, t, body, &old)
+	p, err := s.prepare(ctx, id, key, t, body, &old, nil)
 	if err != nil {
 		return sealing.Submission{}, false, err
 	}
@@ -195,12 +256,12 @@ func (s *Submissions) find(ctx context.Context, tenantID, tenderID, submissionID
 }
 
 // prepare makes the checks of §7.4.15 steps 3 to 12 (§7.4.16 steps 4 and 5 for a correction) and builds the record the
-// seal covers, before anything is stored.
+// seal covers, before anything is stored. issue is the checked Package side of a Package issue, nil otherwise.
 func (s *Submissions) prepare(ctx context.Context, id identity.Identity, key *write.Key, t lifecycle.Tender, body sealing.SubmissionBody,
-	corrects *sealing.Submission,
+	corrects *sealing.Submission, issue *packageIssue,
 ) (preparedRecord, error) {
 	body.SentAt = micro(body.SentAt)
-	p := preparedRecord{body: body, corrects: corrects, recordedBy: id, documents: map[uuid.UUID]sealing.DocumentRef{}}
+	p := preparedRecord{body: body, corrects: corrects, recordedBy: id, documents: map[uuid.UUID]sealing.DocumentRef{}, issue: issue}
 	if corrects == nil {
 		if !slices.Contains(sealing.SubmissionKinds, body.Kind) {
 			return p, errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "kind", Message: "is not a Submission kind"})
@@ -231,14 +292,17 @@ func (s *Submissions) prepare(ctx context.Context, id identity.Identity, key *wr
 	if err := s.checkArtifacts(ctx, t, &p); err != nil {
 		return p, err
 	}
-	if body.PackageID != nil || body.SubmissionPackageID != nil {
-		return p, errcode.New(errcode.SubmissionReferenceInvalid, "no Package or submission package exists in release phase 1")
+	if err := s.checkPackage(ctx, t, &p); err != nil {
+		return p, err
 	}
-	if len(body.InvitationIDs) > 0 {
-		return p, errcode.New(errcode.SubmissionReferenceInvalid, "no invitation exists in release phase 1")
+	if issue == nil && (body.PackageID != nil || len(body.InvitationIDs) > 0) {
+		return p, errcode.New(errcode.SubmissionReferenceInvalid, "only the Package issue route names a Package or invitations")
 	}
-	if body.RevisesID != nil && body.Kind != sealing.SubmissionRevisedOffer {
-		return p, errcode.New(errcode.SubmissionReferenceInvalid, "only a revised offer names a revised record")
+	if about := body.AboutDocumentVersion; issue != nil && about != nil && !slices.Contains(issue.roles, p.documents[*about].Role) {
+		return p, errcode.New(errcode.IssueNotProposed, "the document is not a client addendum or clarification")
+	}
+	if err := s.checkRevises(ctx, t, body, corrects); err != nil {
+		return p, err
 	}
 	if err := s.checkEnvelope(ctx, t, &p); err != nil {
 		return p, err
@@ -345,10 +409,21 @@ func (s *Submissions) checkArtifacts(ctx context.Context, t lifecycle.Tender, p 
 			}
 		}
 	}
-	if p.body.Kind != sealing.SubmissionMainOffer {
+	if p.body.Kind != sealing.SubmissionMainOffer && p.body.Kind != sealing.SubmissionRevisedOffer {
 		return nil
 	}
+	var after *time.Time
+	if p.body.Kind == sealing.SubmissionRevisedOffer {
+		made, err := s.d.Store.LatestRevisedOfferMake(ctx, t.TenantID, t.ID)
+		if err != nil {
+			return err
+		}
+		after = made
+	}
 	for _, a := range p.artifacts {
+		if after != nil && !a.SealedAt.After(*after) {
+			continue
+		}
 		role, err := s.d.Roles.DeliverableRole(ctx, t.TenantID, t.ID, a.DeliverableID)
 		if errors.Is(err, authoring.ErrNotFound) {
 			continue
@@ -361,6 +436,98 @@ func (s *Submissions) checkArtifacts(ctx context.Context, t lifecycle.Tender, p 
 		}
 	}
 	return errcode.New(errcode.OfferNotApproved, "")
+}
+
+// checkPackage checks the submission package a main or revised offer names (§7.4.15 step 9). Phase 1 has no package: the
+// reader is nil and any package named is refused. A correction that names none takes the package of the record it corrects,
+// whatever the package's state has become since.
+func (s *Submissions) checkPackage(ctx context.Context, t lifecycle.Tender, p *preparedRecord) error {
+	b := p.body
+	offer := b.Kind == sealing.SubmissionMainOffer || b.Kind == sealing.SubmissionRevisedOffer
+	if !offer || s.d.PackageReader == nil {
+		if b.SubmissionPackageID != nil {
+			return errcode.New(errcode.SubmissionReferenceInvalid, "a submission package is named only by a main or revised offer once Client Packaging is deployed")
+		}
+		return nil
+	}
+	id, kept := b.SubmissionPackageID, false
+	if c := p.corrects; c != nil && c.SubmissionPackageID != nil && (id == nil || *id == *c.SubmissionPackageID) {
+		id, kept = c.SubmissionPackageID, true
+	}
+	if id == nil {
+		return errcode.New(errcode.SubmissionPackageRequired, "")
+	}
+	pkg, err := s.d.PackageReader.OfferPackage(ctx, t.TenantID, *id)
+	if errors.Is(err, portcomm.ErrPackageNotFound) || err == nil && pkg.TenderID != t.ID {
+		return errcode.New(errcode.SubmissionPackageNotReady, "the submission package is not a package of this Tender")
+	}
+	if err != nil {
+		return err
+	}
+	p.pkg, p.lockPackage = &pkg, !kept
+	if kept {
+		return nil
+	}
+	if !pkg.Assembled {
+		return errcode.New(errcode.SubmissionPackageNotReady, "")
+	}
+	if pkg.Kind != string(b.Kind) || !sameEnvelope(pkg.Envelope, b.Envelope) || !sameIDs(pkg.ArtifactIDs, b.ArtifactIDs) {
+		return errcode.New(errcode.SubmissionPackageMismatch, "")
+	}
+	if pkg.Failed > 0 {
+		return errcode.New(errcode.SubmissionPackageChecksFailed, "")
+	}
+	return nil
+}
+
+func sameEnvelope(a, b *string) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
+
+func sameIDs(a, b []uuid.UUID) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(a, func(id uuid.UUID) bool { return !slices.Contains(b, id) })
+}
+
+// CheckPackageRequest is what a package request names, checked as a main or revised offer would be: sealed artifacts of the
+// Tender, an approved offer among them and an envelope that fits the Tender's mode (§7.4.25 step 4).
+func (s *Submissions) CheckPackageRequest(ctx context.Context, t lifecycle.Tender, kind string, envelope *string, artifactIDs []uuid.UUID) error {
+	p := preparedRecord{body: sealing.SubmissionBody{Kind: sealing.SubmissionKind(kind), Envelope: envelope, ArtifactIDs: artifactIDs}}
+	if err := s.checkArtifacts(ctx, t, &p); err != nil {
+		return err
+	}
+	two, err := s.twoEnvelope(ctx, t)
+	if err != nil {
+		return err
+	}
+	var group *uuid.UUID
+	if envelope != nil {
+		g := uuid.Nil
+		group = &g
+	}
+	return sealing.CheckEnvelope(two, p.body.Kind, envelope, group, nil)
+}
+
+// checkRevises checks that a revised offer names the current offer record and that no other kind names one (§7.4.15
+// step 7). A correction carries the reference of the record it corrects.
+func (s *Submissions) checkRevises(ctx context.Context, t lifecycle.Tender, body sealing.SubmissionBody, corrects *sealing.Submission) error {
+	if body.Kind != sealing.SubmissionRevisedOffer {
+		if body.RevisesID != nil {
+			return errcode.New(errcode.SubmissionReferenceInvalid, "only a revised offer names a revised record")
+		}
+		return nil
+	}
+	if corrects != nil {
+		return nil
+	}
+	if body.RevisesID == nil {
+		return errcode.New(errcode.SubmissionReferenceInvalid, "a revised offer names the record it revises")
+	}
+	records, err := s.d.Store.CurrentOfferRecords(ctx, t.TenantID, t.ID)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(sealing.CurrentOffer(records), *body.RevisesID) {
+		return errcode.New(errcode.SubmissionReferenceInvalid, "the revised record is not the current offer")
+	}
+	return nil
 }
 
 // checkEnvelope reads the Tender's submission mode and applies the envelope rules (§7.4.15 step 11). A correction takes
@@ -432,7 +599,7 @@ func (s *Submissions) checkItems(ctx context.Context, t lifecycle.Tender, p *pre
 }
 
 // sealedRecord builds the record the seal covers (§7.4.15 step 13): the record, the hashes of what it includes, the open
-// gaps and the unresolved Register items, and the issuer. Partners, invitations and the package belong to phase 2.
+// gaps and the unresolved Register items, the issuer and, for a Package issue, the Package and its invitations.
 func (s *Submissions) sealedRecord(ctx context.Context, id identity.Identity, t lifecycle.Tender, p *preparedRecord) (map[string]any, error) {
 	inputs, err := s.d.Authoring.SealedInputs(ctx, t.TenantID, t.ID)
 	if err != nil {
@@ -481,8 +648,30 @@ func (s *Submissions) sealedRecord(ctx context.Context, id identity.Identity, t 
 	if b.AboutDocumentVersion != nil {
 		rec["about_document"] = doc(*b.AboutDocumentVersion)
 	}
+	if s.d.Partners != nil {
+		// The partners as they stand, by id with no name (LLD §7.4.15 step 13); a later removal leaves the sealed record alone.
+		roles, err := s.d.Partners.PartnerRoles(ctx, t.TenantID, t.ID)
+		if err != nil {
+			return nil, err
+		}
+		partners := make([]map[string]any, len(roles))
+		for i, r := range roles {
+			partners[i] = map[string]any{"partner_id": r.ID, "role": r.Role}
+		}
+		rec["partners"] = partners
+	}
 	if p.corrects != nil {
 		rec["corrects_submission_id"] = p.corrects.ID
+	}
+	if p.pkg != nil {
+		rec["submission_package_id"], rec["submission_package_hash"], rec["rules_hash"] = p.pkg.ID, p.pkg.Hash, p.pkg.RulesHash
+	}
+	if p.issue != nil {
+		invitations := make([]map[string]any, len(b.InvitationIDs))
+		for i, inv := range b.InvitationIDs {
+			invitations[i] = map[string]any{"invitation_id": inv, "vendor_id": p.issue.vendors[i]}
+		}
+		rec["invitations"], rec["package_id"] = invitations, p.issue.packageID
 	}
 	return rec, nil
 }
@@ -506,7 +695,7 @@ func nonNil[T any](v []T) []T {
 func refusedSubmission(err error) bool {
 	e, ok := errcode.As(err)
 	return ok && slices.Contains([]errcode.Code{errcode.TenderClosed, errcode.SubmissionNotAllowedInState, errcode.EnvelopeInvalid,
-		errcode.SubmissionAlreadyCorrected}, e.Code)
+		errcode.SubmissionAlreadyCorrected, errcode.OptimisticLockConflict, errcode.PackageStateInvalid, errcode.OfferDueDateRequired, errcode.SubmissionPackageNotReady}, e.Code)
 }
 
 // commit seals and stores the record outside any transaction, then writes it (§7.4.15 steps 14 to 22).
@@ -573,14 +762,31 @@ func (s *Submissions) store(ctx context.Context, id identity.Identity, p prepare
 		metaSealedAt: seal.SealedAt.UTC().Format(time.RFC3339Nano), metaSealedHash: plainHash, metaStoredHash: hex.EncodeToString(storedSum[:])}
 	retain := p.body.SentAt.AddDate(s.d.LockYears, 0, 0)
 	err = s.d.Sealed.PutSealed(ctx, p.objectKey, ciphertext, retain, meta)
+	if err != nil && !errors.Is(err, port.ErrObjectExists) {
+		return stored{}, objectStoreError(err)
+	}
+	if err := s.lockPackage(ctx, p, retain); err != nil {
+		return stored{}, err
+	}
 	if errors.Is(err, port.ErrObjectExists) {
 		out, _, rerr := s.reuse(ctx, p.objectKey)
 		return out, rerr
 	}
-	if err != nil {
-		return stored{}, objectStoreError(err)
-	}
 	return stored{hash: plainHash, keyVersion: seal.KeyVersion, sealedAt: seal.SealedAt}, nil
+}
+
+// lockPackage holds the package archive and its converted files in compliance mode as long as the record (§7.4.15 step 20).
+// The call runs before the transaction, because no object-store call is made inside one.
+func (s *Submissions) lockPackage(ctx context.Context, p preparedRecord, until time.Time) error {
+	if p.pkg == nil || !p.lockPackage {
+		return nil
+	}
+	for _, key := range p.pkg.ObjectKeys {
+		if err := s.d.PackageObjects.LockUntil(ctx, key, until); err != nil {
+			return objectStoreError(err)
+		}
+	}
+	return nil
 }
 
 func objectStoreError(err error) error {
@@ -634,6 +840,14 @@ func (s *Submissions) effect(ctx context.Context, id identity.Identity, p prepar
 		ProofDocumentVersionID: b.ProofDocumentVersion, ProofKind: b.ProofKind, IncludedArtifactIDs: nonNil(b.ArtifactIDs), SealedObjectKey: p.objectKey,
 		SealedHash: out.hash, SealKeyVersion: out.keyVersion, SealedAt: out.sealedAt, Source: sealing.SourceManual,
 	}
+	if p.pkg != nil {
+		rec.SubmissionPackageID, rec.SubmissionPackageHash = &p.pkg.ID, &p.pkg.Hash
+		if p.lockPackage {
+			if err := s.stillAssembled(ctx, cur, p); err != nil {
+				return idempotency.Result{}, err
+			}
+		}
+	}
 	if p.corrects != nil {
 		rec.CorrectsID = &p.corrects.ID
 	}
@@ -641,6 +855,12 @@ func (s *Submissions) effect(ctx context.Context, id identity.Identity, p prepar
 		return idempotency.Result{}, errcode.New(errcode.SubmissionAlreadyCorrected, "")
 	} else if err != nil {
 		return idempotency.Result{}, err
+	}
+	if p.issue != nil {
+		if err := s.d.Packages.ApplyIssue(ctx, id, rec.TenderID, p.issue.packageID, p.issue.version, b.InvitationIDs, b.AboutDocumentVersion,
+			rec.ID); err != nil {
+			return idempotency.Result{}, err
+		}
 	}
 	if err := s.d.Cited.MarkCited(ctx, rec.TenantID, rec.TenderID, citedVersions(b)); err != nil {
 		return idempotency.Result{}, err
@@ -651,7 +871,16 @@ func (s *Submissions) effect(ctx context.Context, id identity.Identity, p prepar
 	if p.corrects != nil {
 		return s.corrected(ctx, id, rec)
 	}
-	return s.recorded(ctx, id, cur, rec, current, b.RegisterItemIDs, p.holders)
+	return s.recorded(ctx, id, cur, rec, current, b.RegisterItemIDs, p.holders, b.InvitationIDs)
+}
+
+// stillAssembled refuses a package that moved to superseded since step 9, with the Tender row locked (§7.4.15 step 15).
+func (s *Submissions) stillAssembled(ctx context.Context, cur lifecycle.Tender, p preparedRecord) error {
+	pkg, err := s.d.PackageReader.OfferPackage(ctx, cur.TenantID, p.pkg.ID)
+	if errors.Is(err, portcomm.ErrPackageNotFound) || err == nil && !pkg.Assembled {
+		return errcode.New(errcode.SubmissionPackageNotReady, "")
+	}
+	return err
 }
 
 // acknowledgeAddendum marks the `addendum_acknowledged` returnable of the addendum a client letter names supplied, and
@@ -698,7 +927,7 @@ func (s *Submissions) corrected(ctx context.Context, id identity.Identity, rec s
 }
 
 func (s *Submissions) recorded(ctx context.Context, id identity.Identity, cur lifecycle.Tender, rec sealing.Submission, current []sealing.EnvelopeRecord,
-	items, holders []uuid.UUID,
+	items, holders, invitations []uuid.UUID,
 ) (idempotency.Result, error) {
 	facts := map[string]any{"submission_id": rec.ID, "kind": string(rec.Kind), "channel": rec.Channel, "sent_at": rec.SentAt.UTC().Format(time.RFC3339Nano),
 		"sealed_hash": rec.SealedHash, "seal_key_version": rec.SealKeyVersion}
@@ -716,6 +945,9 @@ func (s *Submissions) recorded(ctx context.Context, id identity.Identity, cur li
 	if rec.Kind == sealing.SubmissionMainOffer {
 		move.MoveTender = rec.Envelope == nil || sealing.PairComplete(*rec.GroupID, *rec.Envelope, current)
 	}
+	if rec.Kind == sealing.SubmissionRevisedOffer {
+		move.MoveTender = true
+	}
 	if err := s.d.Moves.ApplySubmission(ctx, id, cur, move); err != nil {
 		return idempotency.Result{}, err
 	}
@@ -725,11 +957,13 @@ func (s *Submissions) recorded(ctx context.Context, id identity.Identity, cur li
 			return idempotency.Result{}, err
 		}
 	}
-	return idempotency.Result{Status: 201, Type: resultSubmission, ID: rec.ID}, s.announce(ctx, id, cur, rec, e.Seq)
+	return idempotency.Result{Status: 201, Type: resultSubmission, ID: rec.ID}, s.announce(ctx, id, cur, rec, e.Seq, invitations)
 }
 
 // announce enqueues TenderSubmissionIssued (§6.2.4.3).
-func (s *Submissions) announce(ctx context.Context, id identity.Identity, cur lifecycle.Tender, rec sealing.Submission, chainSeq int64) error {
+func (s *Submissions) announce(ctx context.Context, id identity.Identity, cur lifecycle.Tender, rec sealing.Submission, chainSeq int64,
+	invitations []uuid.UUID,
+) error {
 	to, err := recipients(ctx, s.d.Tenders, cur, id.UserID)
 	if err != nil {
 		return err
@@ -741,7 +975,7 @@ func (s *Submissions) announce(ctx context.Context, id identity.Identity, cur li
 	p := map[string]any{
 		"tender_id": rec.TenderID, "submission_id": rec.ID, "kind": string(rec.Kind), "channel": rec.Channel, "source": source,
 		"sent_at": rec.SentAt.UTC(), "issuer_id": rec.IssuedBy, "sealed_hash": rec.SealedHash, "included_artifact_ids": nonNil(rec.IncludedArtifactIDs),
-		"invitation_ids": []uuid.UUID{}, "recipients": to, "occurred_at": s.now().UTC(), "chain_seq": chainSeq,
+		"invitation_ids": nonNil(invitations), "recipients": to, "occurred_at": s.now().UTC(), "chain_seq": chainSeq,
 	}
 	if rec.Envelope != nil {
 		p["envelope"], p["submission_group_id"] = *rec.Envelope, *rec.GroupID

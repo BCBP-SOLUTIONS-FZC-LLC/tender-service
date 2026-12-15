@@ -177,6 +177,21 @@ func (mr *MockTenderAccessMockRecorder) Stage(ctx, tenantID, tenderID, stageID a
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Stage", reflect.TypeOf((*MockTenderAccess)(nil).Stage), ctx, tenantID, tenderID, stageID)
 }
 
+// VisibleRestricted mocks base method.
+func (m *MockTenderAccess) VisibleRestricted(ctx context.Context, id identity.Identity, tenderIDs []uuid.UUID) (map[uuid.UUID]bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "VisibleRestricted", ctx, id, tenderIDs)
+	ret0, _ := ret[0].(map[uuid.UUID]bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// VisibleRestricted indicates an expected call of VisibleRestricted.
+func (mr *MockTenderAccessMockRecorder) VisibleRestricted(ctx, id, tenderIDs any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "VisibleRestricted", reflect.TypeOf((*MockTenderAccess)(nil).VisibleRestricted), ctx, id, tenderIDs)
+}
+
 // WorkingDepartments mocks base method.
 func (m *MockTenderAccess) WorkingDepartments(ctx context.Context, tenantID, tenderID uuid.UUID) ([]uuid.UUID, error) {
 	m.ctrl.T.Helper()
@@ -322,6 +337,73 @@ func (m *MockGenericStages) Start(ctx context.Context, tenantID, tenderID, stage
 func (mr *MockGenericStagesMockRecorder) Start(ctx, tenantID, tenderID, stageID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Start", reflect.TypeOf((*MockGenericStages)(nil).Start), ctx, tenantID, tenderID, stageID)
+}
+
+// MockServiceStages is a mock of ServiceStages interface.
+type MockServiceStages struct {
+	ctrl     *gomock.Controller
+	recorder *MockServiceStagesMockRecorder
+	isgomock struct{}
+}
+
+// MockServiceStagesMockRecorder is the mock recorder for MockServiceStages.
+type MockServiceStagesMockRecorder struct {
+	mock *MockServiceStages
+}
+
+// NewMockServiceStages creates a new mock instance.
+func NewMockServiceStages(ctrl *gomock.Controller) *MockServiceStages {
+	mock := &MockServiceStages{ctrl: ctrl}
+	mock.recorder = &MockServiceStagesMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockServiceStages) EXPECT() *MockServiceStagesMockRecorder {
+	return m.recorder
+}
+
+// EndPackageStages mocks base method.
+func (m *MockServiceStages) EndPackageStages(ctx context.Context, id identity.Identity, tenderID, packageID uuid.UUID, to map[string]string, cause string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "EndPackageStages", ctx, id, tenderID, packageID, to, cause)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// EndPackageStages indicates an expected call of EndPackageStages.
+func (mr *MockServiceStagesMockRecorder) EndPackageStages(ctx, id, tenderID, packageID, to, cause any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EndPackageStages", reflect.TypeOf((*MockServiceStages)(nil).EndPackageStages), ctx, id, tenderID, packageID, to, cause)
+}
+
+// InsertService mocks base method.
+func (m *MockServiceStages) InsertService(ctx context.Context, id identity.Identity, tenderID, stageID uuid.UUID, p lifecycle0.ServicePlan) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "InsertService", ctx, id, tenderID, stageID, p)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// InsertService indicates an expected call of InsertService.
+func (mr *MockServiceStagesMockRecorder) InsertService(ctx, id, tenderID, stageID, p any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InsertService", reflect.TypeOf((*MockServiceStages)(nil).InsertService), ctx, id, tenderID, stageID, p)
+}
+
+// PlanService mocks base method.
+func (m *MockServiceStages) PlanService(ctx context.Context, id identity.Identity, t lifecycle.Tender, start lifecycle0.ServiceStart) (lifecycle0.ServicePlan, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PlanService", ctx, id, t, start)
+	ret0, _ := ret[0].(lifecycle0.ServicePlan)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PlanService indicates an expected call of PlanService.
+func (mr *MockServiceStagesMockRecorder) PlanService(ctx, id, t, start any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PlanService", reflect.TypeOf((*MockServiceStages)(nil).PlanService), ctx, id, t, start)
 }
 
 // MockAddendumFlagger is a mock of AddendumFlagger interface.

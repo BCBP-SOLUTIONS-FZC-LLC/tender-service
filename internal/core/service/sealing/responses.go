@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/evidence"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/idempotency"
@@ -19,6 +21,8 @@ import (
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
+	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
+	portdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/documents"
 	portlc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/lifecycle"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
@@ -47,6 +51,13 @@ type ResponseDeps struct {
 	Log      port.Logger
 	// Metrics counts the outside answer results that are not stored; nil counts nothing.
 	Metrics port.Metrics
+	// Conditions opens the post-bid item of a favourable conditional award; nil refuses such an award.
+	Conditions portseal.ConditionRecorder
+	// Securities and PostAward make the post-award records of a letter of award (§7.6.6); either nil makes none.
+	Securities portcomm.SecurityEffects
+	PostAward  portdoc.PostAwardReader
+	// Outcomes updates the outcome record from a superseding award (§7.4.19 step 5); nil updates none.
+	Outcomes portcomm.OutcomeEffects
 }
 
 // Responses records, corrects and reads the counterparty responses of a Tender (§7.4.18, §7.4.19, §7.4.23).
@@ -61,6 +72,77 @@ func NewResponses(d ResponseDeps) *Responses {
 		d.Metrics = port.NopMetrics{}
 	}
 	return &Responses{d: d, now: time.Now, newID: func() uuid.UUID { return uuid.Must(uuid.NewV7()) }}
+}
+
+// WithConditions sets the post-bid register that records a conditional award's condition. It is set after
+// construction because the register is built after the responses.
+func (s *Responses) WithConditions(c portseal.ConditionRecorder) *Responses {
+	s.d.Conditions = c
+	return s
+}
+
+// WithSecurities names the Commercial side of a letter of award and the Key Tender Information reader that states its
+// post-award requirements. They are set after construction because Commercial is built after the responses.
+func (s *Responses) WithSecurities(e portcomm.SecurityEffects, r portdoc.PostAwardReader) *Responses {
+	s.d.Securities, s.d.PostAward = e, r
+	return s
+}
+
+// letterOfAward reports whether the response is a favourable award of kind letter_of_award (§7.4.18 step 10).
+func letterOfAward(r sealing.Response) bool {
+	return r.Kind == sealing.ResponseAward && r.Favourable != nil && *r.Favourable && r.AwardKind != nil && *r.AwardKind == "letter_of_award"
+}
+
+// postAwardRequirements reads the requirements of a letter of award before the transaction, because the Key Tender
+// Information is encrypted under the key service (§7.6.6 step 1).
+func (s *Responses) postAwardRequirements(ctx context.Context, rec sealing.Response) ([]documents.PostAwardRequirement, error) {
+	if s.d.Securities == nil || s.d.PostAward == nil || !letterOfAward(rec) {
+		return nil, nil
+	}
+	return s.d.PostAward.PostAwardRequirements(ctx, rec.TenantID, rec.TenderID)
+}
+
+// awardSecurities makes the post-award records and marks the bid bonds, once per Tender: a letter of award that
+// follows another makes none (§7.4.18 step 10, §7.4.19 step 6).
+func (s *Responses) awardSecurities(ctx context.Context, id identity.Identity, rec sealing.Response, reqs []documents.PostAwardRequirement) error {
+	if s.d.Securities == nil || !letterOfAward(rec) {
+		return nil
+	}
+	earlier, err := s.d.Store.LetterOfAwardRecorded(ctx, rec.TenantID, rec.TenderID, rec.ID)
+	if err != nil || earlier {
+		return err
+	}
+	return s.d.Securities.AwardSecurities(ctx, evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, id.RequestID,
+		rec.TenantID, rec.TenderID, *rec.AwardedOn, reqs)
+}
+
+// awardFacts is what an award response says for the outcome record (§7.6.12 rule 6); other kinds say nothing.
+func awardFacts(r sealing.Response) *lifecycle.AwardFacts {
+	if r.Kind != sealing.ResponseAward || r.AwardedOn == nil {
+		return nil
+	}
+	a := &lifecycle.AwardFacts{AwardedOn: *r.AwardedOn, Value: r.ContractValue, Currency: r.Currency}
+	for _, c := range r.Competitors {
+		a.Competitors = append(a.Competitors, lifecycle.Competitor{Name: c.Name, Price: c.Price, Currency: c.Currency, Rank: c.Rank})
+	}
+	return a
+}
+
+// correctOutcome hands a superseding award to the outcome record, when the Tender has one (§7.4.19 step 5).
+func (s *Responses) correctOutcome(ctx context.Context, id identity.Identity, rec sealing.Response) error {
+	award := awardFacts(rec)
+	if s.d.Outcomes == nil || award == nil {
+		return nil
+	}
+	return s.d.Outcomes.CorrectAward(ctx, evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, id.RequestID,
+		rec.TenantID, rec.TenderID, *award, rec.ReasonCategory)
+}
+
+// WithOutcomes names the Commercial side of a superseding award. It is set after construction because Commercial is
+// built after the responses.
+func (s *Responses) WithOutcomes(o portcomm.OutcomeEffects) *Responses {
+	s.d.Outcomes = o
+	return s
 }
 
 // ResponseInput is a recording request (§5.2.4.4.2).
@@ -115,6 +197,14 @@ func (s *Responses) Record(ctx context.Context, id identity.Identity, key *write
 	if err := s.encryptText(ctx, id.TenantID, &rec, in.Text); err != nil {
 		return Response{}, false, err
 	}
+	cond, err := s.sealCondition(ctx, id.TenantID, rec, in.Text)
+	if err != nil {
+		return Response{}, false, err
+	}
+	awardReqs, err := s.postAwardRequirements(ctx, rec)
+	if err != nil {
+		return Response{}, false, err
+	}
 	res, replayed, err := s.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		cur, err := s.d.Tenders.Lock(ctx, id.TenantID, tenderID)
 		if err != nil {
@@ -126,7 +216,14 @@ func (s *Responses) Record(ctx context.Context, id identity.Identity, key *write
 		if err := s.d.Store.InsertResponse(ctx, rec); err != nil {
 			return idempotency.Result{}, err
 		}
-		if err := s.d.Moves.ApplyResponse(ctx, id, cur, portlc.ResponseMove{ResponseID: rec.ID, Kind: string(rec.Kind), Favourable: rec.Favourable, AwardKind: rec.AwardKind, Holders: holders}); err != nil {
+		if err := s.d.Moves.ApplyResponse(ctx, id, cur, portlc.ResponseMove{ResponseID: rec.ID, Kind: string(rec.Kind), Favourable: rec.Favourable,
+			AwardKind: rec.AwardKind, ReasonCategory: rec.ReasonCategory, Award: awardFacts(rec), Holders: holders}); err != nil {
+			return idempotency.Result{}, err
+		}
+		if err := s.awardSecurities(ctx, id, rec, awardReqs); err != nil {
+			return idempotency.Result{}, err
+		}
+		if err := s.recordCondition(ctx, id, rec, cond); err != nil {
 			return idempotency.Result{}, err
 		}
 		return s.commit(ctx, id, cur, rec, in.Text)
@@ -170,6 +267,10 @@ func (s *Responses) checkRecording(ctx context.Context, t lifecycle.Tender, rec 
 	if err := sealing.CheckResponseText(in.Text); err != nil {
 		return err
 	}
+	if conditionalAward(rec) && (in.Text.Notes == nil || strings.TrimSpace(*in.Text.Notes) == "") {
+		return errcode.New(errcode.ValidationFailed, "").WithFields(errcode.FieldError{Field: "notes",
+			Message: "is required for a favourable conditional award: it is the condition"})
+	}
 	return s.checkReferences(ctx, rec)
 }
 
@@ -212,6 +313,41 @@ func (s *Responses) checkReferences(ctx context.Context, r sealing.Response) err
 }
 
 // encryptText encrypts the stated reason and the notes under the tenant's key before the transaction (§7.4.18).
+// conditionalAward reports whether the response is a favourable conditional award, which opens a post-bid item that
+// records the condition (§2.13.6 item 10).
+func conditionalAward(r sealing.Response) bool {
+	return r.Kind == sealing.ResponseAward && r.Favourable != nil && *r.Favourable &&
+		r.AwardKind != nil && *r.AwardKind == sealing.AwardConditional
+}
+
+// postBidCondition is the post-bid kind of a condition item, named here because modules meet only through ports.
+const postBidCondition = "condition"
+
+// sealedCondition is the condition item sealed before the recording transaction; a zero value records none.
+type sealedCondition struct {
+	itemID          uuid.UUID
+	protected, hash string
+}
+
+func (s *Responses) sealCondition(ctx context.Context, tenantID uuid.UUID, rec sealing.Response, text sealing.ResponseText) (sealedCondition, error) {
+	if !conditionalAward(rec) {
+		return sealedCondition{}, nil
+	}
+	if s.d.Conditions == nil {
+		return sealedCondition{}, errors.New("no post-bid register records the condition of a conditional award")
+	}
+	id, protected, hash, err := s.d.Conditions.Seal(ctx, tenantID, *text.Notes)
+	return sealedCondition{itemID: id, protected: protected, hash: hash}, err
+}
+
+func (s *Responses) recordCondition(ctx context.Context, id identity.Identity, rec sealing.Response, c sealedCondition) error {
+	if c.itemID == uuid.Nil {
+		return nil
+	}
+	return s.d.Conditions.RecordInTx(ctx, evidence.Actor{Kind: evidence.ActorPerson, SubjectID: id.UserID}, id.RequestID,
+		id.TenantID, rec.TenderID, c.itemID, postBidCondition, nil, rec.SubmissionID, nil, c.protected, c.hash)
+}
+
 func (s *Responses) encryptText(ctx context.Context, tenantID uuid.UUID, rec *sealing.Response, text sealing.ResponseText) error {
 	if text.Empty() {
 		return nil
@@ -441,6 +577,10 @@ func (s *Responses) Correct(ctx context.Context, id identity.Identity, key *writ
 	if err := s.encryptText(ctx, id.TenantID, &rec, in.Text); err != nil {
 		return Response{}, false, err
 	}
+	awardReqs, err := s.postAwardRequirements(ctx, rec)
+	if err != nil {
+		return Response{}, false, err
+	}
 	res, replayed, err := s.d.Writes.Local(ctx, id.TenantID, key, func(ctx context.Context) (idempotency.Result, error) {
 		cur, err := s.d.Tenders.Lock(ctx, id.TenantID, tenderID)
 		if err != nil {
@@ -449,6 +589,12 @@ func (s *Responses) Correct(ctx context.Context, id identity.Identity, key *writ
 		if err := s.d.Store.InsertResponse(ctx, rec); errors.Is(err, sealing.ErrAlreadySuperseded) {
 			return idempotency.Result{}, errcode.New(errcode.ResponseAlreadySuperseded, "")
 		} else if err != nil {
+			return idempotency.Result{}, err
+		}
+		if err := s.awardSecurities(ctx, id, rec, awardReqs); err != nil {
+			return idempotency.Result{}, err
+		}
+		if err := s.correctOutcome(ctx, id, rec); err != nil {
 			return idempotency.Result{}, err
 		}
 		return s.commit(ctx, id, cur, rec, in.Text)

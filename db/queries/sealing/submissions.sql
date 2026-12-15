@@ -31,11 +31,28 @@ LIMIT sqlc.arg(page_size);
 
 -- name: ListSealedArtifactsOfTender :many
 -- The named artifacts that are sealed artifacts of a Deliverable of the Tender.
-SELECT a.id, a.deliverable_id, a.sealed_hash
+SELECT a.id, a.deliverable_id, a.sealed_hash, a.sealed_at
 FROM artifact a
 JOIN deliverable d ON d.tenant_id = a.tenant_id AND d.id = a.deliverable_id
 WHERE a.tenant_id = sqlc.arg(tenant_id) AND d.tender_id = sqlc.arg(tender_id) AND a.state = 'sealed'
   AND a.id = ANY(sqlc.arg(ids)::text[]::uuid[]);
+
+-- name: ListCurrentOfferRecords :many
+-- The main-offer and revised-offer records of the Tender that no record corrects, oldest sent first.
+SELECT s.id, s.kind::text AS kind
+FROM submission_record s
+WHERE s.tenant_id = sqlc.arg(tenant_id) AND s.tender_id = sqlc.arg(tender_id) AND s.kind IN ('main_offer', 'revised_offer')
+  AND NOT EXISTS (SELECT 1 FROM submission_record c WHERE c.tenant_id = s.tenant_id AND c.corrects_submission_id = s.id)
+ORDER BY s.sent_at, s.id;
+
+-- name: GetLatestRevisedOfferMakeSealedAt :one
+-- When the Tender's latest sealed revised-offer decision with outcome make was sealed; no row when there is none.
+SELECT sealed_at
+FROM decision_record
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND kind = 'revised_offer'
+  AND outcome = 'make' AND state = 'sealed'
+ORDER BY sealed_at DESC
+LIMIT 1;
 
 -- name: ListLiveDocumentVersionsOfTender :many
 -- The named document versions of the Tender that are not deleted.

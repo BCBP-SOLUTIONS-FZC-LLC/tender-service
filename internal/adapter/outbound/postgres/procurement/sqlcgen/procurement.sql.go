@@ -14,10 +14,17 @@ import (
 )
 
 const abandonOpenPackagesOnClose = `-- name: AbandonOpenPackagesOnClose :many
-UPDATE package SET state = 'abandoned', abandon_reason = 'tender_closed'
-WHERE tenant_id = $1 AND tender_id = $2
-  AND state IN ('drafting', 'issued', 'offers_received', 'under_evaluation')
-RETURNING id, round
+WITH open AS (
+  SELECT c.id, c.state FROM package c
+  WHERE c.tenant_id = $1::uuid AND c.tender_id = $2::uuid
+    AND c.state IN ('drafting', 'issued', 'offers_received', 'under_evaluation')
+  ORDER BY c.ordinal
+  FOR UPDATE
+)
+UPDATE package p SET state = 'abandoned', abandon_reason = 'tender_closed'
+FROM open o
+WHERE p.tenant_id = $1::uuid AND p.id = o.id
+RETURNING p.id, p.ordinal, p.round, o.state AS from_state
 `
 
 type AbandonOpenPackagesOnCloseParams struct {
@@ -26,11 +33,13 @@ type AbandonOpenPackagesOnCloseParams struct {
 }
 
 type AbandonOpenPackagesOnCloseRow struct {
-	ID    uuid.UUID `db:"id"`
-	Round int32     `db:"round"`
+	ID        uuid.UUID    `db:"id"`
+	Ordinal   int32        `db:"ordinal"`
+	Round     int32        `db:"round"`
+	FromState PackageState `db:"from_state"`
 }
 
-// Closing cascade. A selected package stays as it is.
+// Closing cascade. A selected package stays as it is. The state before the move is returned for PackageAbandoned.
 func (q *Queries) AbandonOpenPackagesOnClose(ctx context.Context, arg AbandonOpenPackagesOnCloseParams) ([]AbandonOpenPackagesOnCloseRow, error) {
 	rows, err := q.db.Query(ctx, abandonOpenPackagesOnClose, arg.TenantID, arg.TenderID)
 	if err != nil {
@@ -40,7 +49,12 @@ func (q *Queries) AbandonOpenPackagesOnClose(ctx context.Context, arg AbandonOpe
 	items := []AbandonOpenPackagesOnCloseRow{}
 	for rows.Next() {
 		var i AbandonOpenPackagesOnCloseRow
-		if err := rows.Scan(&i.ID, &i.Round); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Ordinal,
+			&i.Round,
+			&i.FromState,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -74,29 +88,140 @@ func (q *Queries) AbandonPackage(ctx context.Context, arg AbandonPackageParams) 
 	return i, err
 }
 
+const approvedPackageListCandidates = `-- name: ApprovedPackageListCandidates :many
+SELECT d.deliverable_key, d.profile_version
+FROM deliverable d
+JOIN stage s ON s.tenant_id = d.tenant_id AND s.id = d.stage_id
+WHERE d.tenant_id = $1 AND d.tender_id = $2 AND d.state = 'approved'
+  AND d.package_id IS NULL AND s.package_id IS NULL AND s.stage_type = 'subcontractor_procurement'
+`
+
+type ApprovedPackageListCandidatesParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+type ApprovedPackageListCandidatesRow struct {
+	DeliverableKey string `db:"deliverable_key"`
+	ProfileVersion string `db:"profile_version"`
+}
+
+// The approved Deliverables of the Tender's Stage-level subcontractor_procurement Stages. The package list is the one
+// whose key the pinned profile version names under the role package_list (§7.4.13 step 32).
+func (q *Queries) ApprovedPackageListCandidates(ctx context.Context, arg ApprovedPackageListCandidatesParams) ([]ApprovedPackageListCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, approvedPackageListCandidates, arg.TenantID, arg.TenderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ApprovedPackageListCandidatesRow{}
+	for rows.Next() {
+		var i ApprovedPackageListCandidatesRow
+		if err := rows.Scan(&i.DeliverableKey, &i.ProfileVersion); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const claimPackageCloses = `-- name: ClaimPackageCloses :many
+SELECT tenant_id::uuid AS tenant_id, package_id::uuid AS package_id
+FROM claim_package_closes($1::int, make_interval(secs => $2::int))
+`
+
+type ClaimPackageClosesParams struct {
+	Batch        int32 `db:"batch"`
+	LeaseSeconds int32 `db:"lease_seconds"`
+}
+
+type ClaimPackageClosesRow struct {
+	TenantID  uuid.UUID `db:"tenant_id"`
+	PackageID uuid.UUID `db:"package_id"`
+}
+
+func (q *Queries) ClaimPackageCloses(ctx context.Context, arg ClaimPackageClosesParams) ([]ClaimPackageClosesRow, error) {
+	rows, err := q.db.Query(ctx, claimPackageCloses, arg.Batch, arg.LeaseSeconds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimPackageClosesRow{}
+	for rows.Next() {
+		var i ClaimPackageClosesRow
+		if err := rows.Scan(&i.TenantID, &i.PackageID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const claimPackageReminders = `-- name: ClaimPackageReminders :many
+SELECT tenant_id::uuid AS tenant_id, package_id::uuid AS package_id
+FROM claim_package_reminders($1::timestamptz, $2::timestamptz, $3::int,
+                             make_interval(secs => $4::int))
+`
+
+type ClaimPackageRemindersParams struct {
+	Since        time.Time `db:"since"`
+	Until        time.Time `db:"until"`
+	Batch        int32     `db:"batch"`
+	LeaseSeconds int32     `db:"lease_seconds"`
+}
+
+type ClaimPackageRemindersRow struct {
+	TenantID  uuid.UUID `db:"tenant_id"`
+	PackageID uuid.UUID `db:"package_id"`
+}
+
+func (q *Queries) ClaimPackageReminders(ctx context.Context, arg ClaimPackageRemindersParams) ([]ClaimPackageRemindersRow, error) {
+	rows, err := q.db.Query(ctx, claimPackageReminders,
+		arg.Since,
+		arg.Until,
+		arg.Batch,
+		arg.LeaseSeconds,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ClaimPackageRemindersRow{}
+	for rows.Next() {
+		var i ClaimPackageRemindersRow
+		if err := rows.Scan(&i.TenantID, &i.PackageID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const closePackage = `-- name: ClosePackage :one
-UPDATE package SET state = 'offers_received'
-WHERE tenant_id = $1 AND id = $2 AND state = 'issued' AND offer_due_at <= $3::timestamptz
-RETURNING id, round, tender_id
+UPDATE package SET state = 'offers_received', job_lease_until = NULL
+WHERE tenant_id = $1 AND id = $2 AND state = 'issued' AND offer_due_at <= now()
+RETURNING id
 `
 
 type ClosePackageParams struct {
 	TenantID uuid.UUID `db:"tenant_id"`
 	ID       uuid.UUID `db:"id"`
-	Now      time.Time `db:"now"`
 }
 
-type ClosePackageRow struct {
-	ID       uuid.UUID `db:"id"`
-	Round    int32     `db:"round"`
-	TenderID uuid.UUID `db:"tender_id"`
-}
-
-func (q *Queries) ClosePackage(ctx context.Context, arg ClosePackageParams) (ClosePackageRow, error) {
-	row := q.db.QueryRow(ctx, closePackage, arg.TenantID, arg.ID, arg.Now)
-	var i ClosePackageRow
-	err := row.Scan(&i.ID, &i.Round, &i.TenderID)
-	return i, err
+func (q *Queries) ClosePackage(ctx context.Context, arg ClosePackageParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, closePackage, arg.TenantID, arg.ID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
 }
 
 const getPackage = `-- name: GetPackage :one
@@ -159,6 +284,69 @@ func (q *Queries) GetPackageForUpdate(ctx context.Context, arg GetPackageForUpda
 		&i.RecordVersion,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getPackageView = `-- name: GetPackageView :one
+SELECT p.id, p.ordinal, p.name, p.owning_department_id, p.state, p.round, p.offer_due_at, p.section_id, p.abandon_reason,
+       p.record_version, p.updated_at,
+       COALESCE(c.invited, 0)::int AS invited_count,
+       COALESCE(c.responded, 0)::int AS responded_count,
+       COALESCE(c.outstanding, 0)::int AS outstanding_count
+FROM package p
+LEFT JOIN LATERAL (
+  SELECT count(*) AS invited,
+         count(*) FILTER (WHERE i.status IN ('declined', 'offer_received', 'late')) AS responded,
+         count(*) FILTER (WHERE i.status IN ('invited', 'acknowledged')) AS outstanding
+  FROM invitation i
+  WHERE i.tenant_id = p.tenant_id AND i.package_id = p.id AND i.round = p.round
+) c ON true
+WHERE p.tenant_id = $1 AND p.tender_id = $2 AND p.id = $3
+`
+
+type GetPackageViewParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+type GetPackageViewRow struct {
+	ID                 uuid.UUID          `db:"id"`
+	Ordinal            int32              `db:"ordinal"`
+	Name               string             `db:"name"`
+	OwningDepartmentID uuid.UUID          `db:"owning_department_id"`
+	State              PackageState       `db:"state"`
+	Round              int32              `db:"round"`
+	OfferDueAt         pgtype.Timestamptz `db:"offer_due_at"`
+	SectionID          pgtype.UUID        `db:"section_id"`
+	AbandonReason      pgtype.Text        `db:"abandon_reason"`
+	RecordVersion      int64              `db:"record_version"`
+	UpdatedAt          time.Time          `db:"updated_at"`
+	InvitedCount       int32              `db:"invited_count"`
+	RespondedCount     int32              `db:"responded_count"`
+	OutstandingCount   int32              `db:"outstanding_count"`
+}
+
+// One Package of a Tender with the counts of its current round, as ListPackagesByTender counts them.
+func (q *Queries) GetPackageView(ctx context.Context, arg GetPackageViewParams) (GetPackageViewRow, error) {
+	row := q.db.QueryRow(ctx, getPackageView, arg.TenantID, arg.TenderID, arg.ID)
+	var i GetPackageViewRow
+	err := row.Scan(
+		&i.ID,
+		&i.Ordinal,
+		&i.Name,
+		&i.OwningDepartmentID,
+		&i.State,
+		&i.Round,
+		&i.OfferDueAt,
+		&i.SectionID,
+		&i.AbandonReason,
+		&i.RecordVersion,
+		&i.UpdatedAt,
+		&i.InvitedCount,
+		&i.RespondedCount,
+		&i.OutstandingCount,
 	)
 	return i, err
 }
@@ -335,7 +523,7 @@ type ListPackagesByTenderRow struct {
 	OutstandingCount   int32              `db:"outstanding_count"`
 }
 
-// Queries of the procurement module (LLD section 4). 21 queries.
+// Queries of the procurement module (LLD section 4). 24 queries.
 // Row-level security supplies the tenant; every tenant-scoped query still filters by tenant_id.
 // ---------- Packages ----------
 // The package list of a Tender with the counts of its current round. Invited counts every invitation of the round.
@@ -486,7 +674,7 @@ func (q *Queries) ListPackagesDueToClose(ctx context.Context, arg ListPackagesDu
 
 const listPostBidItems = `-- name: ListPostBidItems :many
 
-SELECT id, kind, parent_item_id, submission_id, occurred_on, recorded_by_subject_id, recorded_at, record_version, updated_at
+SELECT id, kind, parent_item_id, submission_id, occurred_on, recorded_by_subject_id, recorded_at, protected, record_version, updated_at
 FROM post_bid_item
 WHERE tenant_id = $1 AND tender_id = $2
   AND ($3::post_bid_kind IS NULL OR kind = $3::post_bid_kind)
@@ -515,6 +703,7 @@ type ListPostBidItemsRow struct {
 	OccurredOn          pgtype.Date `db:"occurred_on"`
 	RecordedBySubjectID uuid.UUID   `db:"recorded_by_subject_id"`
 	RecordedAt          time.Time   `db:"recorded_at"`
+	Protected           string      `db:"protected"`
 	RecordVersion       int64       `db:"record_version"`
 	UpdatedAt           time.Time   `db:"updated_at"`
 }
@@ -545,6 +734,7 @@ func (q *Queries) ListPostBidItems(ctx context.Context, arg ListPostBidItemsPara
 			&i.OccurredOn,
 			&i.RecordedBySubjectID,
 			&i.RecordedAt,
+			&i.Protected,
 			&i.RecordVersion,
 			&i.UpdatedAt,
 		); err != nil {
@@ -639,23 +829,25 @@ FROM document_version dv
 JOIN package p ON p.tenant_id = dv.tenant_id AND p.tender_id = dv.tender_id
 JOIN tender t ON t.tenant_id = dv.tenant_id AND t.id = dv.tender_id
 WHERE dv.tenant_id = $1
+  AND ($2::uuid IS NULL OR dv.tender_id = $2::uuid)
   AND dv.deleted_at IS NULL AND dv.purged_at IS NULL
   AND dv.package_id IS NULL AND dv.vendor_id IS NULL AND dv.partner_id IS NULL
-  AND dv.document_role = ANY($2::text[])
+  AND dv.document_role = ANY($3::text[])
   AND p.state IN ('drafting', 'issued', 'offers_received', 'under_evaluation')
   AND t.state NOT IN ('rejected', 'declined', 'lost', 'lapsed', 'withdrawn', 'contracted')
   AND NOT EXISTS (
         SELECT 1 FROM submission_record s
         WHERE s.tenant_id = dv.tenant_id AND s.kind = 'vendor_package' AND s.package_id = p.id
           AND s.about_document_version_id = dv.id)
-  AND ($3::timestamptz IS NULL
-       OR (dv.received_at, dv.id, p.id) > ($3::timestamptz, $4::uuid, $5::uuid))
+  AND ($4::timestamptz IS NULL
+       OR (dv.received_at, dv.id, p.id) > ($4::timestamptz, $5::uuid, $6::uuid))
 ORDER BY dv.received_at, dv.id, p.id
-LIMIT $6
+LIMIT $7
 `
 
 type ListProposedVendorIssuesForTenantParams struct {
 	TenantID         uuid.UUID          `db:"tenant_id"`
+	TenderID         pgtype.UUID        `db:"tender_id"`
 	AddendumRoles    []string           `db:"addendum_roles"`
 	CursorReceivedAt pgtype.Timestamptz `db:"cursor_received_at"`
 	CursorDocumentID pgtype.UUID        `db:"cursor_document_id"`
@@ -677,10 +869,12 @@ type ListProposedVendorIssuesForTenantRow struct {
 	TenderRestricted  bool               `db:"tender_restricted"`
 }
 
-// Procurement's cross-Tender work list of proposed vendor issues. Restricted Tenders are filtered per item afterwards.
+// Procurement's cross-Tender work list of proposed vendor issues, or those of the one Tender named. Restricted Tenders
+// are filtered per item afterwards.
 func (q *Queries) ListProposedVendorIssuesForTenant(ctx context.Context, arg ListProposedVendorIssuesForTenantParams) ([]ListProposedVendorIssuesForTenantRow, error) {
 	rows, err := q.db.Query(ctx, listProposedVendorIssuesForTenant,
 		arg.TenantID,
+		arg.TenderID,
 		arg.AddendumRoles,
 		arg.CursorReceivedAt,
 		arg.CursorDocumentID,
@@ -789,6 +983,84 @@ func (q *Queries) MovePackageToSelected(ctx context.Context, arg MovePackageToSe
 	return i, err
 }
 
+const packageHasLiveStage = `-- name: PackageHasLiveStage :one
+SELECT EXISTS (
+  SELECT 1 FROM stage
+  WHERE tenant_id = $1 AND package_id = $2 AND stage_type = $3::stage_type
+    AND ended_at IS NULL
+)
+`
+
+type PackageHasLiveStageParams struct {
+	TenantID  uuid.UUID   `db:"tenant_id"`
+	PackageID pgtype.UUID `db:"package_id"`
+	StageType StageType   `db:"stage_type"`
+}
+
+func (q *Queries) PackageHasLiveStage(ctx context.Context, arg PackageHasLiveStageParams) (bool, error) {
+	row := q.db.QueryRow(ctx, packageHasLiveStage, arg.TenantID, arg.PackageID, arg.StageType)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const postBidHasCurrentMainOffer = `-- name: PostBidHasCurrentMainOffer :one
+SELECT EXISTS (SELECT 1 FROM submission_record s
+               WHERE s.tenant_id = $1 AND s.tender_id = $2 AND s.kind = 'main_offer'
+                 AND NOT EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id)) AS present
+`
+
+type PostBidHasCurrentMainOfferParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+}
+
+// A current record is one that no later record corrects (LLD §3.6).
+func (q *Queries) PostBidHasCurrentMainOffer(ctx context.Context, arg PostBidHasCurrentMainOfferParams) (bool, error) {
+	row := q.db.QueryRow(ctx, postBidHasCurrentMainOffer, arg.TenantID, arg.TenderID)
+	var present bool
+	err := row.Scan(&present)
+	return present, err
+}
+
+const postBidIsCurrentOffer = `-- name: PostBidIsCurrentOffer :one
+SELECT EXISTS (SELECT 1 FROM submission_record s
+               WHERE s.tenant_id = $1 AND s.tender_id = $2 AND s.id = $3
+                 AND s.kind IN ('main_offer', 'revised_offer')
+                 AND NOT EXISTS (SELECT 1 FROM submission_record c WHERE c.corrects_submission_id = s.id)) AS current
+`
+
+type PostBidIsCurrentOfferParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+func (q *Queries) PostBidIsCurrentOffer(ctx context.Context, arg PostBidIsCurrentOfferParams) (bool, error) {
+	row := q.db.QueryRow(ctx, postBidIsCurrentOffer, arg.TenantID, arg.TenderID, arg.ID)
+	var current bool
+	err := row.Scan(&current)
+	return current, err
+}
+
+const postBidIsSubmissionOfTender = `-- name: PostBidIsSubmissionOfTender :one
+SELECT EXISTS (SELECT 1 FROM submission_record
+               WHERE tenant_id = $1 AND tender_id = $2 AND id = $3) AS present
+`
+
+type PostBidIsSubmissionOfTenderParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
+	ID       uuid.UUID `db:"id"`
+}
+
+func (q *Queries) PostBidIsSubmissionOfTender(ctx context.Context, arg PostBidIsSubmissionOfTenderParams) (bool, error) {
+	row := q.db.QueryRow(ctx, postBidIsSubmissionOfTender, arg.TenantID, arg.TenderID, arg.ID)
+	var present bool
+	err := row.Scan(&present)
+	return present, err
+}
+
 const retenderPackage = `-- name: RetenderPackage :one
 UPDATE package
 SET state = 'drafting', round = round + 1, offer_due_at = COALESCE($1, offer_due_at)
@@ -816,43 +1088,23 @@ func (q *Queries) RetenderPackage(ctx context.Context, arg RetenderPackageParams
 	return i, err
 }
 
-const setOpenInvitationsNoResponse = `-- name: SetOpenInvitationsNoResponse :many
-UPDATE invitation SET status = 'no_response'
-WHERE tenant_id = $1 AND package_id = $2 AND round = $3
-  AND status IN ('invited', 'acknowledged')
-RETURNING id, vendor_id
+const sectionOfTender = `-- name: SectionOfTender :one
+SELECT EXISTS (
+  SELECT 1 FROM section WHERE tenant_id = $1 AND tender_id = $2 AND id = $3
+)::boolean AS present
 `
 
-type SetOpenInvitationsNoResponseParams struct {
-	TenantID  uuid.UUID `db:"tenant_id"`
-	PackageID uuid.UUID `db:"package_id"`
-	Round     int32     `db:"round"`
-}
-
-type SetOpenInvitationsNoResponseRow struct {
+type SectionOfTenderParams struct {
+	TenantID uuid.UUID `db:"tenant_id"`
+	TenderID uuid.UUID `db:"tender_id"`
 	ID       uuid.UUID `db:"id"`
-	VendorID uuid.UUID `db:"vendor_id"`
 }
 
-// A package that closes turns every invited or acknowledged invitation of its round into no_response.
-func (q *Queries) SetOpenInvitationsNoResponse(ctx context.Context, arg SetOpenInvitationsNoResponseParams) ([]SetOpenInvitationsNoResponseRow, error) {
-	rows, err := q.db.Query(ctx, setOpenInvitationsNoResponse, arg.TenantID, arg.PackageID, arg.Round)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []SetOpenInvitationsNoResponseRow{}
-	for rows.Next() {
-		var i SetOpenInvitationsNoResponseRow
-		if err := rows.Scan(&i.ID, &i.VendorID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+func (q *Queries) SectionOfTender(ctx context.Context, arg SectionOfTenderParams) (bool, error) {
+	row := q.db.QueryRow(ctx, sectionOfTender, arg.TenantID, arg.TenderID, arg.ID)
+	var present bool
+	err := row.Scan(&present)
+	return present, err
 }
 
 const updatePackage = `-- name: UpdatePackage :one

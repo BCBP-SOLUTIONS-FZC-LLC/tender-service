@@ -29,7 +29,7 @@ var (
 
 // e2ePeers are the peer base URL variables of internal/config, each served by its own fake.
 var e2ePeers = []string{"WORKFLOW_EXECUTION", "WORKFLOW_DEFINITION", "TENDER_ACL", "CATALOG", "ORG_MEMBERSHIP", "USER_PROFILE",
-	"TOKEN_SERVICE", "ENTITLEMENTS", "LLM_GENERATION", "INGESTION", "DOMAIN_PROFILE", "AUDIT_LOG"}
+	"TOKEN_SERVICE", "ENTITLEMENTS", "LLM_GENERATION", "INGESTION", "DOMAIN_PROFILE", "AUDIT_LOG", "COMPANY_RECORDS", "TENDER_REPORTING"}
 
 // e2eFakes are the HTTP peers of LLD §11, keyed by tenant so parallel tests never read each other's answers. A call no
 // handler serves answers 404 E2E_FAKE_UNHANDLED and is recorded, so a test that reaches an unexpected peer fails loudly.
@@ -109,6 +109,7 @@ func e2eStartFakes() (*e2eFakes, error) {
 		"CATALOG": f.catalogRoutes, "ORG_MEMBERSHIP": f.orgRoutes, "USER_PROFILE": f.profileRoutes, "TOKEN_SERVICE": f.tokenRoutes,
 		"ENTITLEMENTS": f.entitlementRoutes, "LLM_GENERATION": f.generationRoutes, "INGESTION": f.ingestionRoutes,
 		"DOMAIN_PROFILE": f.domainProfileRoutes, "AUDIT_LOG": func(*http.ServeMux) {},
+		"COMPANY_RECORDS": func(*http.ServeMux) {}, "TENDER_REPORTING": func(*http.ServeMux) {},
 	}
 	for _, name := range e2ePeers {
 		mux := http.NewServeMux()

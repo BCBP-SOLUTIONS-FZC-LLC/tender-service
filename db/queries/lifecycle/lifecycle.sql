@@ -89,10 +89,25 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND record_version =
 RETURNING *;
 
 -- name: UpdateTenderBidCost :one
-UPDATE tender SET bid_cost_hours = sqlc.narg(bid_cost_hours), bid_cost_amount = sqlc.narg(bid_cost_amount),
-                  bid_cost_currency = sqlc.narg(bid_cost_currency)
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND record_version = sqlc.arg(record_version)
+-- The amount is the sum of the category rows, which the caller has already written in the same transaction (LLD §7.6.12 rule 8).
+UPDATE tender SET bid_cost_hours = sqlc.narg(bid_cost_hours), bid_cost_currency = sqlc.narg(bid_cost_currency),
+                  bid_cost_amount = (SELECT sum(i.amount) FROM bid_cost_item i WHERE i.tenant_id = sqlc.arg(tenant_id) AND i.tender_id = sqlc.arg(id))
+WHERE tender.tenant_id = sqlc.arg(tenant_id) AND tender.id = sqlc.arg(id) AND tender.record_version = sqlc.arg(record_version)
 RETURNING *;
+
+-- name: ListBidCostItems :many
+SELECT category, amount FROM bid_cost_item
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
+ORDER BY category;
+
+-- name: UpsertBidCostItem :exec
+INSERT INTO bid_cost_item (tenant_id, tender_id, category, amount)
+VALUES (sqlc.arg(tenant_id), sqlc.arg(tender_id), sqlc.arg(category), sqlc.arg(amount))
+ON CONFLICT (tenant_id, tender_id, category) DO UPDATE SET amount = EXCLUDED.amount;
+
+-- name: DeleteBidCostItem :exec
+DELETE FROM bid_cost_item
+WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id) AND category = sqlc.arg(category);
 
 -- name: MoveTender :one
 -- The move trigger checks the move against state_transition and sets held_from_state, state_changed_at and terminal_at.
@@ -275,6 +290,11 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND tender_id = sqlc.arg(tender_id)
   AND ended_at IS NOT NULL AND engine_ended_at IS NULL
   AND engine_wanted <> 'cancelled'
 RETURNING id;
+
+-- name: CancelStageInstance :exec
+-- A package move that ends one Stage wants its instance, or a start still pending, cancelled (§7.5.5 step 5). Re-arms the call.
+UPDATE stage SET engine_wanted = 'cancelled', engine_attempts = 0, engine_next_attempt_at = now()
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND engine_ended_at IS NULL AND engine_wanted <> 'cancelled';
 
 -- name: SetWantedPaused :many
 -- Hold. Every instance that has not ended, whether or not its Stage has ended.
@@ -521,6 +541,10 @@ LIMIT sqlc.arg(page_size);
 -- Failed-operations gauge source. Cross-tenant aggregate under the system role.
 SELECT count(*) AS open_failures FROM terminal_failure WHERE resolved_at IS NULL;
 
+-- name: SnapshotTime :one
+-- Reporting export: the transaction's start time, read by the snapshot's first statement.
+SELECT now()::timestamptz AS snapshot_at;
+
 -- name: ExportTenders :many
 -- Reporting export, Tenders: the fields of the TenderMoved payload with the last sequence of the Tender's chain.
 SELECT t.id, t.state, t.held_from_state, t.client_id, t.sector, t.region, t.restricted, t.estimated_value, t.estimated_value_currency,
@@ -538,23 +562,6 @@ LIMIT sqlc.arg(page_size);
 -- for the documents of a library item version or a vendor's prequalification.
 UPDATE document_version SET cited = true
 WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::text[]::uuid[]) AND NOT cited;
-
--- name: InsertTenantDocumentVersion :one
--- A tenant-level version, uploaded for a library item or a vendor's prequalification. The id is the upload id.
-INSERT INTO document_version (id, tenant_id, tenant_level, tenant_purpose, document_id, version_no, object_key, object_version_id,
-                              content_hash, size_bytes, media_type, received_at, document_role, role_source, role_confidence, name,
-                              duplicate_of_id)
-VALUES (sqlc.arg(id), sqlc.arg(tenant_id), true, sqlc.arg(tenant_purpose), sqlc.arg(document_id), 1, sqlc.arg(object_key),
-        sqlc.arg(object_version_id), sqlc.arg(content_hash), sqlc.arg(size_bytes), sqlc.arg(media_type), sqlc.arg(received_at),
-        sqlc.arg(document_role), sqlc.arg(role_source), sqlc.arg(role_confidence), sqlc.arg(name), sqlc.narg(duplicate_of_id))
-ON CONFLICT (id) DO NOTHING
-RETURNING *;
-
--- name: GetTenantDocumentVersion :one
--- The mesh-only read of the Company Records Service. Only a tenant-level version that is not purged.
-SELECT id, tenant_purpose, name, media_type, size_bytes, content_hash, ingest_state, (deleted_at IS NOT NULL) AS deleted, received_at
-FROM document_version
-WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND tenant_level AND purged_at IS NULL;
 
 -- name: CountPendingEngineCalls :one
 SELECT count(*) AS pending FROM stage

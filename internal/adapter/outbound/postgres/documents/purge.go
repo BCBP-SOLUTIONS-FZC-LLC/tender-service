@@ -38,3 +38,13 @@ func (s *Store) Purge(ctx context.Context, tenantID, versionID uuid.UUID) (docum
 	})
 	return one(row, err)
 }
+
+func (s *Store) EraseNow(ctx context.Context, tenantID, versionID uuid.UUID) (documents.Version, error) {
+	var row sqlcgen.DocumentVersion
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		row, e = q.EraseVersionNow(ctx, sqlcgen.EraseVersionNowParams{TenantID: tenantID, ID: versionID})
+		return e
+	})
+	return one(row, err)
+}

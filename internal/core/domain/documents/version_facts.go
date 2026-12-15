@@ -21,6 +21,8 @@ const (
 	ReasonPerson       = "person"
 	ReasonMoved        = "moved"
 	ReasonForeignPurge = "foreign_purge"
+	// ReasonErasure is the reason of a version an erasure request purged (§19.4 step 6).
+	ReasonErasure = "erasure"
 
 	// ReasonDeadlineMoved flags a version as a possible addendum when an extraction moves the deadline (§7.2.14 step 8).
 	ReasonDeadlineMoved = "deadline_moved"
@@ -72,11 +74,13 @@ func PurgedFacts(v Version) map[string]any {
 	return map[string]any{"document_version_id": v.ID, "document_id": v.DocumentID, "version_no": v.VersionNo}
 }
 
-// PurgedEvent is the TenderDocumentPurged payload of a version with a Tender (§6.2.2.6).
+// PurgedEvent is the TenderDocumentPurged payload (§6.2.2.6). A tenant-level version carries no tender_id.
 func PurgedEvent(v Version) map[string]any {
-	return map[string]any{
-		"tender_id": *v.TenderID, "document_id": v.DocumentID, "document_version_id": v.ID, "version_number": v.VersionNo,
+	p := map[string]any{"document_id": v.DocumentID, "document_version_id": v.ID, "version_number": v.VersionNo}
+	if v.TenderID != nil {
+		p["tender_id"] = *v.TenderID
 	}
+	return p
 }
 
 // DeletedEvent is the TenderDocumentDeleted payload (§6.2.2.4).

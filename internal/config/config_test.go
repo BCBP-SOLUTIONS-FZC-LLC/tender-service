@@ -35,6 +35,10 @@ func apiEnv() map[string]string {
 		"CALLER_NOTIFICATION_ROUTER":     "notify/router",
 		"CALLER_NOTIFICATION_DISPATCHER": "notify/dispatcher",
 		"CALLER_OPERATOR":                "ops/operator",
+		"CALLER_COMPANY_RECORDS":         "tender-app/company-records",
+		"CALLER_TENDER_REPORTING":        "tender-app/tender-reporting",
+		"CONVERTER_BASE_URL":             "http://tender-converter:3000",
+		"TENANT_EXPORT_LINK_BASE_URL":    "https://app.example/tenant-export",
 	}
 	for name, classes := range peerTimeouts {
 		_ = classes
@@ -126,7 +130,7 @@ func TestLoadRequiresPerWorkload(t *testing.T) {
 
 	cfg, err := Load(Worker, MapSource(workerEnv()))
 	require.NoError(t, err)
-	assert.Len(t, cfg.Events.Queues, 7)
+	assert.Len(t, cfg.Events.Queues, 8)
 
 	_, err = Load(Migrate, MapSource(map[string]string{"APP_ENV": "dev"}))
 	require.Error(t, err)
@@ -138,14 +142,31 @@ func TestLoadRequiresPerWorkload(t *testing.T) {
 	assert.Equal(t, SecretFile("/m"), cfg.Database.MigrationURLFile)
 }
 
-func TestLaterPhaseSettingsAreNotRequired(t *testing.T) {
-	env := workerEnv()
-	cfg, err := Load(Worker, MapSource(env))
+func TestPhase2SettingsAreRequiredAndPhase3AreNot(t *testing.T) {
+	cfg, err := Load(Worker, MapSource(workerEnv()))
 	require.NoError(t, err)
-	assert.Empty(t, cfg.Peers["COMPANY_RECORDS"].BaseURL)
-	_, has := cfg.Events.Queues["QUEUE_URL_COMPANYRECORDS"]
-	assert.False(t, has)
-	assert.Empty(t, cfg.Callers.MailIntake)
+	assert.Equal(t, "http://COMPANY_RECORDS", cfg.Peers["COMPANY_RECORDS"].BaseURL)
+	assert.Equal(t, "http://TENDER_REPORTING", cfg.Peers["TENDER_REPORTING"].BaseURL)
+	assert.Contains(t, cfg.Events.Queues, "QUEUE_URL_COMPANYRECORDS")
+	assert.Empty(t, cfg.Callers.MailIntake, "a phase 3 caller is not required")
+
+	for _, name := range []string{"COMPANY_RECORDS_BASE_URL", "TENDER_REPORTING_BASE_URL"} {
+		env := apiEnv()
+		delete(env, name)
+		_, err := Load(API, MapSource(env))
+		require.ErrorContains(t, err, name)
+	}
+	env := workerEnv()
+	delete(env, "QUEUE_URL_COMPANYRECORDS")
+	_, err = Load(Worker, MapSource(env))
+	require.ErrorContains(t, err, "QUEUE_URL_COMPANYRECORDS")
+
+	for _, name := range []string{"CALLER_COMPANY_RECORDS", "CALLER_TENDER_REPORTING"} {
+		env := apiEnv()
+		delete(env, name)
+		_, err := Load(API, MapSource(env))
+		require.ErrorContains(t, err, name)
+	}
 }
 
 func TestAuditLogAddressIsOptional(t *testing.T) {
@@ -249,6 +270,19 @@ func TestProductionSamplingAndOverrides(t *testing.T) {
 	assert.Equal(t, int64(3), cfg.Limits.Render.PerUser)
 }
 
+func TestConverterBaseURLIsRequiredByTheReconcilerFromPhase2(t *testing.T) {
+	env := apiEnv()
+	delete(env, "CONVERTER_BASE_URL")
+	_, err := Load(Reconciler, MapSource(env))
+	require.ErrorContains(t, err, "CONVERTER_BASE_URL")
+
+	env["CONVERTER_BASE_URL"] = "http://tender-converter:3000"
+	cfg, err := Load(Reconciler, MapSource(env))
+
+	require.NoError(t, err)
+	assert.Equal(t, "http://tender-converter:3000", cfg.Rules.ConverterBaseURL)
+}
+
 func TestReconcilerWarnsWithoutPushgateway(t *testing.T) {
 	env := apiEnv()
 	env["APP_ENV"] = "staging"
@@ -293,4 +327,44 @@ func TestOSSource(t *testing.T) {
 	v, ok := OSSource()("TENDER_CONFIG_PROBE")
 	assert.True(t, ok)
 	assert.Equal(t, "x", v)
+}
+
+func TestExportRulesFromPhase2RefuseAWeakLinkPageAndAZeroWindow(t *testing.T) {
+	read := func(w Workload, phase int, env map[string]string) (string, time.Duration, error) {
+		r := &reader{src: MapSource(env)}
+		base, window := exportRules(r, w, phase)
+		return base, window, r.err()
+	}
+	good := map[string]string{"TENANT_EXPORT_LINK_BASE_URL": "https://app.example/export", "TENANT_EXPORT_WINDOW": "720h"}
+
+	base, window, err := read(API, 2, good)
+	require.NoError(t, err)
+	assert.Equal(t, "https://app.example/export", base)
+	assert.Equal(t, 720*time.Hour, window)
+
+	for name, url := range map[string]string{"absent": "", "http": "http://app.example/export", "relative": "/export", "no host": "https://", "not a URL": "https://%zz"} {
+		env := map[string]string{"TENANT_EXPORT_LINK_BASE_URL": url}
+		_, _, err := read(API, 2, env)
+		require.ErrorContains(t, err, "TENANT_EXPORT_LINK_BASE_URL", name)
+		_, _, err = read(API, 1, env)
+		require.NoError(t, err, "%s: a phase 1 deployment has no export", name)
+		_, _, err = read(Worker, 2, env)
+		require.NoError(t, err, "%s: the worker reads no link page", name)
+		_, _, err = read(Reconciler, 2, env)
+		require.NoError(t, err, "%s: the departure job reads no link page", name)
+	}
+
+	zero := map[string]string{"TENANT_EXPORT_LINK_BASE_URL": "https://app.example/export", "TENANT_EXPORT_WINDOW": "0s"}
+	for _, w := range []Workload{API, Reconciler} {
+		_, _, err = read(w, 2, zero)
+		require.ErrorContains(t, err, "TENANT_EXPORT_WINDOW", string(w))
+	}
+	_, _, err = read(Worker, 2, zero)
+	require.NoError(t, err, "the worker reads no window")
+	_, _, err = read(API, 1, zero)
+	require.NoError(t, err)
+
+	_, window, err = read(Reconciler, 2, map[string]string{})
+	require.NoError(t, err, "the departure job needs no link page")
+	assert.Equal(t, 30*24*time.Hour, window, "the default window")
 }

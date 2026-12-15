@@ -15,9 +15,10 @@ const (
 	causeSubmission = "submission"
 	eventSubmitted  = "TenderSubmitted"
 
-	submissionMainOffer = "main_offer"
-	submissionEOI       = "expression_of_interest"
-	submissionPrequal   = "prequalification"
+	submissionMainOffer    = "main_offer"
+	submissionRevisedOffer = "revised_offer"
+	submissionEOI          = "expression_of_interest"
+	submissionPrequal      = "prequalification"
 )
 
 // ApplySubmission makes the Tender and Stage moves of a Submission record (§7.4.15 steps 16 and 17). A main offer moves
@@ -27,7 +28,7 @@ const (
 func (s *Tenders) ApplySubmission(ctx context.Context, id identity.Identity, cur lifecycle.Tender, m portlc.SubmissionMove) error {
 	facts := map[string]any{"submission_id": m.SubmissionID, "submission_kind": m.Kind}
 	switch m.Kind {
-	case submissionMainOffer:
+	case submissionMainOffer, submissionRevisedOffer:
 		if !m.MoveTender {
 			return nil
 		}

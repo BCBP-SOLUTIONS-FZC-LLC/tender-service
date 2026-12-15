@@ -71,7 +71,7 @@ make run         # apply the migrations, then start the API on port 8080
 | Before a commit | `make check`: format, vet, lint, architecture lint, sqlc drift, unit tests |
 | Database tests | `make test-postgres` (Docker) |
 | Full CI gate | `make ci` |
-| Before a push | `make ci-local`: the CI gate plus module verify, workflow lint, govulncheck, the five-repeat run of changed tests (`make test-stable`), metrics lint, Helm, schemas, the image Trivy scan and smoke tests |
+| Before a push | `make ci-local`: the CI gate plus module verify, workflow lint, govulncheck, the end-to-end, Hurl and Schemathesis suites, metrics lint, Helm, schemas, the image Trivy scan and smoke tests |
 | Regenerate query code | `make sqlc` |
 | Regenerate port mocks | `make mocks` |
 | Apply migrations only | `make migrate` |
@@ -117,7 +117,7 @@ The service is one module with four binaries and six modules: Lifecycle (with th
 
 ## API overview
 
-`api/openapi.yaml` holds 199 operations on 160 paths.
+`api/openapi.yaml` holds 201 operations on 162 paths.
 
 | Class | Prefix | Caller | Identity |
 | :--- | :--- | :--- | :--- |
@@ -127,9 +127,9 @@ The service is one module with four binaries and six modules: Lifecycle (with th
 | Metrics | `/metrics` on port 9090 | Prometheus | None |
 
 - Each route names its release phase. A route of a later phase than the build's is absent.
-- Every release phase 1 job is built. A later-phase CronJob whose logic is not built yet exits with `job is not built` ([cmd/reconciler/main.go](cmd/reconciler/main.go)).
-- Four routes require a recent sign-in through `x-auth-time` in release phase 1: rejection, decision creation, decision approval and Deliverable approval. The erasure request and subject access request, the other two of the six in LLD §12.8, arrive with their later phase.
-- Each module lists its routes in `internal/adapter/inbound/http/<module>/`, and [cmd/server/wire.go](cmd/server/wire.go) joins the lists. All 140 release phase 1 routes are built: Lifecycle 38, Documents 19, Authoring and Review 46, Sealing and Decisions 25 and Commercial Records 12.
+- Every reconciler job of release phases 1 and 2 is built. A CronJob whose logic is not built exits with `job is not built` ([cmd/reconciler/main.go](cmd/reconciler/main.go)).
+- Six routes require a recent sign-in through `x-auth-time`, the six of LLD §12.8: rejection, decision creation, decision approval and Deliverable approval in release phase 1, and the erasure request and the subject access request in release phase 2.
+- Each module lists its routes in `internal/adapter/inbound/http/<module>/`, and [cmd/server/wire.go](cmd/server/wire.go) joins the lists. All 137 release phase 1 routes are built: Lifecycle 35, Documents 19, Authoring and Review 46, Sealing and Decisions 25 and Commercial Records 12. Of release phase 2, 55 routes are built: Procurement and Registers 12, Commercial Records 28 (invitations 6, securities 6, pricing hand-offs 5, the outcome read 1, joint-venture partners 4, Client Packaging 6), Lifecycle 10 (privacy requests 5, tenant export and departure 4, the internal reporting export 1), Documents 3 (tenant-level upload URLs, recording and the internal version read), library promotion in Authoring and Review, and the Package issue in Sealing and Decisions; they are served, as `config.DeployedPhase` is 2.
 
 ## Input validation
 
@@ -146,7 +146,7 @@ The checks are in [request.go](internal/adapter/inbound/http/request.go) and [id
 Every error is an RFC 9457 problem built by the platform HTTP library.
 
 - The type URI is `https://errors.company.com/tender/<code>`, with the code in lower case and `-` for `_`.
-- The catalogue holds 253 codes, one per row of LLD Appendix A, in [internal/core/domain/errcode](internal/core/domain/errcode). A test checks the catalogue against the LLD.
+- The catalogue holds 263 codes, one per row of LLD Appendix A, in [internal/core/domain/errcode](internal/core/domain/errcode). A test checks the catalogue against the LLD.
 - A validation failure lists each field in `validationErrors`.
 - A `500` carries no detail and no extension member.
 - A `429`, and a `503` that carries a retry interval, set `Retry-After`.
@@ -154,12 +154,12 @@ Every error is an RFC 9457 problem built by the platform HTTP library.
 ## Integrating with other services
 
 - **Events out.** The service publishes to the `tender-events` SNS topic through the outbox and its relay, ordered per Tender. Payloads are in `api/asyncapi.yaml` and are registered in the `tender-events` Glue schema registry.
-- **Events in.** The worker consumes the SQS queues of LLD §6.3.1 (Workflow Engine, Org & Membership, the LLM subsystem, Entitlements, service accounts, Domain Profile, Company Records). Each message is claimed once in the inbox, and one dispatcher runs every module's handlers for a message in that transaction. A handler may add an after step that runs once a new claim has committed ([internal/adapter/inbound/consumer](internal/adapter/inbound/consumer)).
+- **Events in.** The worker consumes the SQS queues of LLD §6.3.1 (Workflow Engine, Org & Membership, the LLM subsystem, Entitlements, service accounts, Domain Profile, Company Records, and the membership events `TenantStateChanged` and `TenantMembershipsPurged`, which move a departing tenant's record). Each message is claimed once in the inbox, and one dispatcher runs every module's handlers for a message in that transaction. A handler may add an after step that runs once a new claim has committed ([internal/adapter/inbound/consumer](internal/adapter/inbound/consumer)).
 - **Internal routes.** A service calls `/api/v1/internal` over the mesh as the system caller. Each route names its admitted callers in the route table and in the chart's authorization policy.
 
 ## Configuration
 
-Configuration comes from environment variables, read and validated per workload by [internal/config](internal/config). Secrets come from mounted files named by `*_FILE` variables (LLD §17.8). A missing required variable stops the process at start with an error that names it. `config.DeployedPhase` is a build constant.
+Configuration comes from environment variables, read and validated per workload by [internal/config](internal/config). Secrets come from mounted files named by `*_FILE` variables (LLD §17.8). A missing required variable stops the process at start with an error that names it. `config.DeployedPhase` is a build constant and is 2: the settings of release phases 1 and 2 are required, and the routes, jobs and queues of both are served.
 
 ## Environment variables
 
@@ -173,7 +173,8 @@ Configuration comes from environment variables, read and validated per workload 
 | Events | `TENDER_EVENTS_TOPIC_ARN`, `SCHEMA_REGISTRY_NAME`, `QUEUE_URL_*` |
 | Object storage | `DOCUMENT_BUCKET`, `ARTIFACT_BUCKET`, `INTAKE_STAGING_BUCKET`, and optionally `REPLICA_REGION`, `REPLICA_DOCUMENT_BUCKET`, `REPLICA_ARTIFACT_BUCKET` (all three or none) |
 | Keys and timestamps | `OPENBAO_ADDR`, `OPENBAO_TOKEN_FILE`, `TRANSIT_MOUNT`, `TSA_URL`, `TSA_TRUST_BUNDLE_FILE`, `SEALING_CHAIN_PATH_TEMPLATE` |
-| Peers | `<PEER>_BASE_URL`, such as `WORKFLOW_EXECUTION_BASE_URL` and `TENDER_ACL_BASE_URL` |
+| Peers | `<PEER>_BASE_URL`, such as `WORKFLOW_EXECUTION_BASE_URL` and `TENDER_ACL_BASE_URL`; from release phase 2, which this build serves, `COMPANY_RECORDS_BASE_URL`, `TENDER_REPORTING_BASE_URL` and `CONVERTER_BASE_URL` (reconciler), with `CALLER_COMPANY_RECORDS` and `CALLER_TENDER_REPORTING` for the API |
+| Tenant departure | `TENANT_EXPORT_LINK_BASE_URL` (the page of the emailed export link, an absolute https URL, required by the API) and `TENANT_EXPORT_WINDOW` (how long the link lasts, 720h by default, above zero) |
 
 ## Cross-service dependencies
 
@@ -189,8 +190,9 @@ Configuration comes from environment variables, read and validated per workload 
 | Tender ACL Service | Grants on restricted Tenders | §16.3 |
 | IAM: Org & Membership, User Profile, Token Service, Catalog, Entitlements, Delegation | Departments, signatures, tokens, plans, delegations | §16.4 to §16.9, §16.18 |
 | LLM subsystem | Retrieval, generation and ingestion | §16.10, §16.11 |
-| Domain Profile Service | The tenant's domain profile | §16.12 |
-| Company Records and Tender Reporting services | Phase 2 copies and the reporting export | §16.19, §16.20 |
+| Domain Profile Service | The tenant's domain profile, and the delete of its overrides at departure | §16.12 |
+| Converter (Gotenberg) | PDF and PDF/A conversion for Client Packaging, from release phase 2 | §7.4.26, §12.11 |
+| Company Records and Tender Reporting services | Phase 2 copies, library promotion, the tenant document version read, the reporting export and the tenant data delete at departure | §16.19, §16.20 |
 
 Readiness depends on the database only. A peer outage degrades the routes that need that peer (LLD §16.1.5).
 
@@ -203,7 +205,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 ## Deployment
 
 - The chart is [deploy/helm/tender-service](deploy/helm/tender-service), with values for `dev`, `staging` and `prod`.
-- It deploys the API and worker Deployments, one CronJob per reconciler job, the migration Job as a pre-install and pre-upgrade hook, the service monitor, the PrometheusRule, network policies and the mesh authorization policies.
+- It deploys the API and worker Deployments, one CronJob per reconciler job, the converter Deployment, Service and NetworkPolicy (a Gotenberg pod only the packaging job reaches, rendered when the `packaging` CronJob is enabled), the migration Job as a pre-install and pre-upgrade hook, the service monitor, the PrometheusRule, network policies and the mesh authorization policies.
 - The chart requires a digest-pinned image.
 - `make helm-check` lints the chart and validates the rendered manifests for every environment.
 - Workloads, configuration, migrations and pipeline gates are in LLD §17.
@@ -233,7 +235,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 | Integration | `make test-integration` | Docker |
 | End to end | `make test-e2e` | Docker |
 | All tiers with coverage, race on unit packages | `make test-ci` | Docker |
-| Changed tests, five repeats (race on unit packages) | `make test-stable` | Docker; compares with `origin/main` |
+| Changed tests, five repeats (race on unit packages) | `make test-stable` | Docker; compares with `origin/main`; run once after a large piece of work, not with every `ci-local` |
 | Changed test packages whole, five repeats with race on every tier | `make test-stable-full` | Docker; before a release |
 | Blackbox HTTP suite | `make hurl` | Docker and [Hurl](https://hurl.dev) 8: `brew install hurl`, or a release binary from the Hurl GitHub releases |
 | Contract fuzzing | `make schemathesis` | Docker and [uv](https://docs.astral.sh/uv/) (`brew install uv`); runs Schemathesis 4.33.2 through `uvx` |
@@ -251,7 +253,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 | Job | Runs |
 | :--- | :--- |
 | Validate / Test | Every test tier with merged coverage (the unit tier with the race detector), the per-package and total coverage gates, the end-to-end tier, the architecture lint. The five-repeat run of the changed tests, Hurl and Schemathesis run locally in `make ci-local` |
-| Validate / Quality | Format, tidy, vet, lint, the platform guards, the test-rule, `go.mod` and doc-heading guards, actionlint, sqlc drift, `govulncheck`, Dockerfile pins, alert rules, metrics lint, Helm, design sync, event schema validation |
+| Validate / Quality | Format, tidy, vet, lint, the platform guards, the test-rule, `go.mod` and doc-heading guards, actionlint, sqlc drift, `govulncheck`, Dockerfile pins, alert rules, metrics lint, Helm, event schema validation |
 | Build image | Hadolint, then the image build into the cache |
 | Trivy | The image scan, with SARIF upload |
 | Push | On `main` only: push, sign, SBOM and provenance |

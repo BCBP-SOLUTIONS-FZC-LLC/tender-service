@@ -22,10 +22,13 @@ import (
 
 	lchttp "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
+	pgauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/authoring"
+	pgcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/commercial"
 	pgdoc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/documents"
 	pgevidence "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/evidence"
 	pgidem "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/idempotency"
 	pglc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/lifecycle"
+	pgproc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/procurement"
 	pgseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
@@ -44,7 +47,10 @@ import (
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	sealmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
 	portseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/sealing"
+	svcauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/authoring"
+	svccomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/commercial"
 	svclc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/lifecycle"
+	svcproc "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/procurement"
 	svcseal "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/sealing"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/service/write"
 )
@@ -102,6 +108,9 @@ type decisionEnv struct {
 	hook *lockHook
 	// acl is the grant list a restricted Tender's recipients are read from.
 	acl *fakeACL
+	// tenders and lcStore are the lifecycle service and store the decision service moves the Tender through.
+	tenders *svclc.Tenders
+	lcStore *pglc.Store
 }
 
 // decisionProfile adds approval entries to the assignment profile: bid decisions wait for the engineering approver.
@@ -190,6 +199,7 @@ func newDecisionEnvWith(t *testing.T, approvals string, f *faults) *decisionEnv 
 		Writes:   writes, Lease: 10 * time.Second,
 	})
 	tenders.WithDecisions(e.svc)
+	e.tenders, e.lcStore = tenders, store
 	return e
 }
 
@@ -739,7 +749,7 @@ func TestRejectAndDeclineDecisions(t *testing.T) {
 	_, _, err = e.take("x", svcseal.TakeInput{Kind: sealing.KindReject, Outcome: "bid"})
 	assert.Equal(t, "DECISION_OUTCOME_INVALID", codeName(t, err))
 	_, _, err = e.take("ro", svcseal.TakeInput{Kind: sealing.KindRevisedOffer, Outcome: "make"})
-	assert.Equal(t, "DECISION_NOT_ALLOWED_IN_STATE", codeName(t, err), "a revised offer decision is phase 2, whatever the state")
+	assert.Equal(t, "DECISION_NOT_ALLOWED_IN_STATE", codeName(t, err), "a revised offer needs Submitted (§7.4.2 step 9)")
 	_, _, err = e.take("ro-bad", svcseal.TakeInput{Kind: sealing.KindRevisedOffer, Outcome: "approved"})
 	assert.Equal(t, "DECISION_OUTCOME_INVALID", codeName(t, err), "an outcome the kind does not have is refused first")
 	_, _, err = e.take("rc", svcseal.TakeInput{Kind: sealing.KindReject, Outcome: "reject", ReasonCategory: new("Not A Token")})
@@ -1925,6 +1935,185 @@ func TestValidityExtensionMoveNamesItsRecipients(t *testing.T) {
 	})
 }
 
+// revisedEnv is a Submitted Tender with a current revised-offer request and an Approved offer Deliverable in its
+// earlier bid preparation Stage, whose decision service starts the new round under the tenant's binding.
+type revisedEnv struct {
+	*decisionEnv
+	request, offer, oldStage uuid.UUID
+	// principalErr makes the automation principal read fail.
+	principalErr error
+}
+
+func newRevisedEnv(t *testing.T, binding bool) *revisedEnv {
+	t.Helper()
+	return newRevisedEnvWith(t, binding, "")
+}
+
+// newRevisedEnvWith builds the revised-offer environment under a profile naming approvals.
+func newRevisedEnvWith(t *testing.T, binding bool, approvals string) *revisedEnv {
+	t.Helper()
+	e := &revisedEnv{decisionEnv: newDecisionEnv(t, approvals), request: uuid.New(), offer: uuid.New()}
+	ctx, tenant := context.Background(), e.id.TenantID
+	_, err := admin(t).Exec(ctx, `UPDATE tender SET regime = 'public', structure = 'design_build' WHERE id = $1`, e.tender)
+	require.NoError(t, err)
+	setTenderState(t, e.tender, "submitted")
+	_, err = admin(t).Exec(ctx, `INSERT INTO counterparty_response (id, tenant_id, tender_id, kind, received_at, recorded_by_subject_id)
+		VALUES ($1, $2, $3, 'revised_offer_request', now(), $4)`, e.request, tenant, e.tender, uuid.New())
+	require.NoError(t, err)
+	e.oldStage = insertStage(t, tenant, e.tender, "bid_preparation", false)
+	_, err = admin(t).Exec(ctx, `INSERT INTO deliverable (id, tenant_id, tender_id, stage_id, deliverable_key, title, profile_version,
+		eligibility, owning_department_id, prepare_node_key) VALUES ($1, $2, $3, $4, 'offer', 'Offer', 'v7', 'generatable', $5, 'Old/Prep')`,
+		e.offer, tenant, e.tender, e.oldStage, engDept)
+	require.NoError(t, err)
+	_, err = admin(t).Exec(ctx, `UPDATE deliverable SET state = 'approved' WHERE id = $1`, e.offer)
+	require.NoError(t, err)
+	e.roles.role = portauth.DeliverableRole{ID: e.offer, Key: "offer", StageID: e.oldStage, StageType: "bid_preparation",
+		State: authoring.DeliverableApproved}
+	workflow, version := uuid.New(), uuid.New()
+	if binding {
+		_, err = admin(t).Exec(ctx, `INSERT INTO stage_workflow_binding (id, tenant_id, workflow_id, stage_type, per_package)
+			VALUES ($1, $2, $3, 'bid_preparation', false)`, uuid.New(), tenant, workflow)
+		require.NoError(t, err)
+	}
+	ctrl := gomock.NewController(t)
+	catalog := lifecyclemocks.NewMockWorkflowCatalog(ctrl)
+	catalog.EXPECT().Workflow(gomock.Any(), gomock.Any(), workflow).Return(portlc.Workflow{ID: workflow, PublishedVersion: &version}, nil).AnyTimes()
+	catalog.EXPECT().Nodes(gomock.Any(), gomock.Any(), workflow, version).Return([]portlc.Node{
+		{Key: "New/Prep", DepartmentID: &engDept, Tier: "prepare"}, {Key: "New/Review", DepartmentID: &engDept, Tier: "review"},
+		{Key: "Fin/Ask", DepartmentID: &finDept, Tier: authoring.NodeTierParticipation},
+	}, nil).AnyTimes()
+	profiles := mocks.NewMockProfileSource(ctrl)
+	profiles.EXPECT().Latest(gomock.Any(), tenant).Return(decisionProfile(t, ""), nil).AnyTimes()
+	principals := authoringmocks.NewMockPrincipals(ctrl)
+	principals.EXPECT().Principal(gomock.Any(), tenant).DoAndReturn(func(context.Context, uuid.UUID) (portauth.Principal, error) {
+		return portauth.Principal{ID: uuid.New(), Status: "active"}, e.principalErr
+	}).AnyTimes()
+	pool := tenantPool(t, postgres.RoleApp)
+	stages := svcauth.NewStages(pgauth.NewStore(pool), svclc.NewGate(e.tenders), pgevidence.NewLog(), postgres.NewOutbox())
+	assign := svclc.NewAssignment(e.tenders, e.lcStore, catalog, profiles, mocks.NewMockEntitlementSource(ctrl), stages, nil, 0)
+	e.svc.WithStageStarts(svclc.NewServiceStages(assign, principals, svclc.NewRecorder(e.lcStore, pgevidence.NewLog(), "sealing")))
+	return e
+}
+
+func (e *revisedEnv) make(key string, deadline time.Time, reopen ...uuid.UUID) (svcseal.Decision, error) {
+	got, _, err := e.take(key, svcseal.TakeInput{Kind: sealing.KindRevisedOffer, Outcome: "make", ResponseID: &e.request,
+		SubmissionDeadline: &deadline, ReopenedDeliverableIDs: reopen})
+	return got, err
+}
+
+func TestRevisedOfferMakeStartsANewRoundOfTheNamedDeliverables(t *testing.T) {
+	e := newRevisedEnv(t, true)
+	deadline := time.Now().Add(240 * time.Hour).UTC().Truncate(time.Second)
+
+	got, err := e.make("r1", deadline, e.offer)
+
+	require.NoError(t, err)
+	assert.Equal(t, sealing.DecisionSealed, got.State, "no approval limit applies to a revised offer (§7.4.2 step 14)")
+	assert.Equal(t, e.request.String(), got.Inputs["response_id"])
+	assert.Equal(t, "active", tenderState(t, e.tender), "a make moves the Tender Submitted to Active (§7.4.5)")
+	var submission time.Time
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT submission_deadline FROM tender WHERE id = $1`, e.tender).Scan(&submission))
+	assert.True(t, deadline.Equal(submission), "the submission deadline moves to the decision's")
+	events := outboxTypes(t, e.tender.String())
+	assert.Contains(t, events, "TenderRevisionStarted")
+	var source string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT payload->'data'->>'source' FROM outbox_events WHERE ordering_key = $1
+		AND event_type = 'TenderDeadlineMoved' AND payload->'data'->>'deadline_kind' = 'submission_deadline'`, e.tender.String()).Scan(&source))
+	assert.Equal(t, "revised_offer", source)
+	var faults []string
+	rows, err := admin(t).Query(context.Background(), `SELECT error_code FROM terminal_failure WHERE tender_id = $1`, e.tender)
+	require.NoError(t, err)
+	for rows.Next() {
+		var c string
+		require.NoError(t, rows.Scan(&c))
+		faults = append(faults, c)
+	}
+	require.Empty(t, faults, "the Stage start records no failure")
+	var stage uuid.UUID
+	var byService bool
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT id, started_by_service FROM stage WHERE tender_id = $1
+		AND stage_type = 'bid_preparation' AND id <> $2`, e.tender, e.oldStage).Scan(&stage, &byService))
+	assert.True(t, byService, "the service starts the new bid preparation Stage (§7.1.22 step 1)")
+	var stageOf uuid.UUID
+	var state string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT stage_id, state::text FROM deliverable WHERE id = $1`, e.offer).Scan(&stageOf, &state))
+	assert.Equal(t, []any{stage, "in_preparation"}, []any{stageOf, state}, "the reopened Deliverable starts its new round (§7.3.30)")
+}
+
+func TestRevisedOfferMakeWithNoBindingStillSealsAndMovesTheTender(t *testing.T) {
+	e := newRevisedEnv(t, false)
+
+	_, err := e.make("r1", time.Now().Add(240*time.Hour), e.offer)
+
+	require.NoError(t, err)
+	assert.Equal(t, "active", tenderState(t, e.tender))
+	var n int
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT count(*) FROM stage WHERE tender_id = $1 AND id <> $2`,
+		e.tender, e.oldStage).Scan(&n))
+	assert.Zero(t, n, "no Stage is inserted (§7.4.5)")
+	var state, code string
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT state::text FROM deliverable WHERE id = $1`, e.offer).Scan(&state))
+	assert.Equal(t, "approved", state, "no Deliverable is reopened")
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT error_code FROM terminal_failure WHERE tender_id = $1
+		AND operation = 'stage_start'`, e.tender).Scan(&code))
+	assert.Equal(t, "STAGE_BINDING_MISSING", code)
+}
+
+func TestRevisedOfferRefusals(t *testing.T) {
+	future := time.Now().Add(240 * time.Hour)
+	t.Run("a response that is not the current revised-offer request", func(t *testing.T) {
+		e := newRevisedEnv(t, true)
+		other := uuid.New()
+		_, _, err := e.take("r", svcseal.TakeInput{Kind: sealing.KindRevisedOffer, Outcome: "make", ResponseID: &other,
+			SubmissionDeadline: &future, ReopenedDeliverableIDs: []uuid.UUID{e.offer}})
+		assert.Equal(t, "DECISION_REFERENCE_INVALID", codeName(t, err))
+	})
+	t.Run("a past deadline", func(t *testing.T) {
+		e := newRevisedEnv(t, true)
+		_, err := e.make("r", time.Now().Add(-time.Hour), e.offer)
+		assert.Equal(t, "VALIDATION_FAILED", codeName(t, err), "§7.4.2 step 11")
+	})
+	t.Run("no reopened Deliverable", func(t *testing.T) {
+		e := newRevisedEnv(t, true)
+		_, err := e.make("r", future)
+		assert.Equal(t, "VALIDATION_FAILED", codeName(t, err))
+	})
+	t.Run("a Deliverable that is not Approved", func(t *testing.T) {
+		e := newRevisedEnv(t, true)
+		e.roles.role.State = authoring.DeliverableInPreparation
+		_, err := e.make("r", future, e.offer)
+		assert.Equal(t, "DECISION_REFERENCE_INVALID", codeName(t, err))
+	})
+	t.Run("a revoked automation principal", func(t *testing.T) {
+		e := newRevisedEnv(t, true)
+		e.principalErr = errcode.New(errcode.AutomationPrincipalRevoked, "")
+		_, err := e.make("r", future, e.offer)
+		assert.Equal(t, "AUTOMATION_PRINCIPAL_REVOKED", codeName(t, err), "the route writes nothing (§7.1.22 step 3)")
+		assert.Equal(t, "submitted", tenderState(t, e.tender))
+	})
+	t.Run("a decline changes nothing", func(t *testing.T) {
+		e := newRevisedEnv(t, true)
+		_, _, err := e.take("r", svcseal.TakeInput{Kind: sealing.KindRevisedOffer, Outcome: "decline", ResponseID: &e.request})
+		require.NoError(t, err)
+		assert.Equal(t, "submitted", tenderState(t, e.tender))
+	})
+}
+
+func TestPriceDecisionAfterARevisedOfferCoversTheNextRound(t *testing.T) {
+	e := newRevisedEnv(t, true)
+	_, err := e.make("r1", time.Now().Add(240*time.Hour), e.offer)
+	require.NoError(t, err)
+	e.roles.role = portauth.DeliverableRole{ID: e.offer, Key: "offer", StageType: "bid_preparation", Role: "compiled_offer",
+		State: authoring.DeliverableInPreparation}
+
+	got, _, err := e.take("p1", svcseal.TakeInput{Kind: sealing.KindPrice, Outcome: "approved", DeliverableID: &e.offer,
+		PriceTerms: &svcseal.PriceTerms{Margin: "0.1", Contingency: "0.05", FinalPrice: "900000", Currency: "AED"}})
+
+	require.NoError(t, err)
+	require.NotNil(t, got.OfferRound)
+	assert.Equal(t, 2, *got.OfferRound, "1 plus the sealed revised offers with outcome make (§2.12.4 item 2)")
+}
+
 // sealingForceState moves the Tender to any state the way a replica would, with the columns the state's checks tie to it.
 func sealingForceState(t *testing.T, tender uuid.UUID, state string) {
 	t.Helper()
@@ -2278,4 +2467,96 @@ func TestDecisionRecordedNamesItsRecipients(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, [][]string{{}}, decisionRecipients(t, e.tender))
 	})
+}
+
+// vselPick is a Package under evaluation of the Tender, with its live evaluation Stage and an offer to select.
+type vselPick struct {
+	pkg, inv, stage uuid.UUID
+}
+
+// vselWire gives the decision service its Procurement side and makes the Tender Active with a Package to choose.
+func vselWire(t *testing.T, e *decisionEnv) vselPick {
+	t.Helper()
+	pool := tenantPool(t, postgres.RoleApp)
+	log := pgevidence.NewLog()
+	invitations := svccomm.NewInvitations(svccomm.InvitationDeps{Store: pgcomm.NewStore(pool), Evidence: log})
+	e.svc.WithSelector(svcproc.NewPackages(svcproc.PackageDeps{Store: pgproc.NewStore(pool), Invitations: invitations, Evidence: log}))
+	setTenderState(t, e.tender, "active")
+	p := vselPick{pkg: uuid.New(), inv: uuid.New()}
+	vendor := uuid.New()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO package (id, tenant_id, tender_id, ordinal, name, owning_department_id, offer_due_at)
+			VALUES ($1, $2, $3, 1, 'Steelwork', $4, '2099-01-01')`, []any{p.pkg, e.id.TenantID, e.tender, engDept}},
+		{`UPDATE package SET state = 'issued' WHERE id = $1`, []any{p.pkg}},
+		{`UPDATE package SET state = 'offers_received' WHERE id = $1`, []any{p.pkg}},
+		{`UPDATE package SET state = 'under_evaluation' WHERE id = $1`, []any{p.pkg}},
+		{`INSERT INTO vendor_copy (id, tenant_id, name, source_version, restore_epoch) VALUES ($1, $2, 'Vendor', 1, 0)`,
+			[]any{vendor, e.id.TenantID}},
+		{`INSERT INTO invitation (id, tenant_id, package_id, vendor_id, round) VALUES ($1, $2, $3, $4, 1)`,
+			[]any{p.inv, e.id.TenantID, p.pkg, vendor}},
+		{`UPDATE invitation SET status = 'offer_received', offer_amount = 980, offer_currency = 'AED' WHERE id = $1`, []any{p.inv}},
+	} {
+		_, err := admin(t).Exec(context.Background(), q.sql, q.args...)
+		require.NoError(t, err)
+	}
+	p.stage = insertStage(t, e.id.TenantID, e.tender, "vendor_bid_evaluation", false)
+	_, err := admin(t).Exec(context.Background(), `UPDATE stage SET package_id = $2 WHERE id = $1`, p.stage, p.pkg)
+	require.NoError(t, err)
+	return p
+}
+
+func (p vselPick) input() svcseal.TakeInput {
+	return svcseal.TakeInput{Kind: sealing.KindVendorSelection, Outcome: "selected", PackageID: &p.pkg, InvitationID: &p.inv}
+}
+
+func TestVendorSelectionSealedAtCreationSelectsTheOffer(t *testing.T) {
+	e := newDecisionEnv(t, "")
+	p := vselWire(t, e)
+
+	got, _, err := e.take("vs", p.input())
+
+	require.NoError(t, err)
+	assert.Equal(t, sealing.DecisionSealed, got.State)
+	assert.Equal(t, p.pkg, *got.PackageID)
+	assert.Equal(t, p.inv, *got.InvitationID)
+	assert.Equal(t, "selected", mvsText(t, `SELECT state::text FROM package WHERE id = $1`, p.pkg), "§7.4.5")
+	assert.Equal(t, 1, mvsCount(t, `SELECT count(*) FROM invitation i JOIN decision_record d ON d.invitation_id = i.id
+		WHERE i.id = $1 AND i.selected_at = d.sealed_at`, p.inv), "the selection time is the seal time")
+	assert.Equal(t, "selected", mvsText(t, `SELECT state::text FROM stage WHERE id = $1`, p.stage), "the Package's evaluation Stage")
+	assert.Equal(t, "active", tenderState(t, e.tender), "a selection leaves the Tender where it is")
+	assert.Equal(t, []string{"DecisionRecorded", "PackageMoved", "StageMoved"}, entryTypes(t, e.tender)[len(entryTypes(t, e.tender))-3:])
+}
+
+func TestVendorSelectionReferenceRefusals(t *testing.T) {
+	cases := []struct {
+		name string
+		in   func(p vselPick) svcseal.TakeInput
+		want string
+	}{
+		{"no invitation named", func(p vselPick) svcseal.TakeInput {
+			in := p.input()
+			in.InvitationID = nil
+			return in
+		}, "DECISION_REFERENCE_INVALID"},
+		{"a Package of no Tender", func(p vselPick) svcseal.TakeInput {
+			in := p.input()
+			other := uuid.New()
+			in.PackageID = &other
+			return in
+		}, "DECISION_REFERENCE_INVALID"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionEnv(t, "")
+			p := vselWire(t, e)
+
+			_, _, err := e.take("vs", tc.in(p))
+
+			assert.Equal(t, tc.want, codeName(t, err))
+			assert.Equal(t, "under_evaluation", mvsText(t, `SELECT state::text FROM package WHERE id = $1`, p.pkg))
+		})
+	}
 }

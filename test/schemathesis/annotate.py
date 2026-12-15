@@ -159,8 +159,8 @@ REASONS = {
         "Registering documents whose upload_id names no uploaded object answers 422 UPLOAD_OBJECT_MISSING; the "
         "schema states no such precondition.",
     (f"POST {T}/documents", POS, "400"):
-        'A documents[].package_id answers 400 "vendor offers arrive in release phase 2", a phase rule the schema '
-        f"does not state; the body also refuses {UNKNOWN}.",
+        'A documents[].package_id without vendor_id (or the reverse) answers 400 "is required with package_id" '
+        f"or \"is required with vendor_id\", a pairing the schema gives in prose and does not declare; the body also refuses {UNKNOWN}.",
     (f"POST {T}/documents/archive-upload-urls", POS, "400"):
         f"An archive upload name holding {CONTROL} answers 400; the schema sets no character rule.",
     (f"POST {T}/documents/upload-urls", POS, "400"):
@@ -200,7 +200,7 @@ REASONS = {
         'A source of draft without draft_record_version answers "is required with source draft", and generation_id '
         f"as {EMPTY}; the schema states neither.",
     (f"POST {T}/submissions", POS, "422"):
-        "A package_id answers 422 SUBMISSION_REFERENCE_INVALID (no Package exists in release phase 1), and a short "
+        "A package_id answers 422 SUBMISSION_REFERENCE_INVALID (only the Package issue route names a Package), and a short "
         "generated Idempotency-Key reused with another body answers 422 IDEMPOTENCY_KEY_REUSED.",
     (f"POST {T}/submissions", POS, "400"):
         "A sent_at later than 5 minutes from now or earlier than the Tender's received time answers 400, a window "
@@ -256,6 +256,112 @@ REASONS = {
     (f"PUT {T}/sections/{{section_id}}/draft", POS, "400"):
         f"A Section draft text holding {CONTROL} answers 400 (the schema sets no character rule), and the body "
         f"refuses {UNKNOWN}.",
+    (f"DELETE {T}/partners/{{partner_id}}", POS, "400"):
+        'An entry_version query value above the int64 range answers 400 "is required and at least 1"; the spec types '
+        "the parameter as an integer with no format or bound.",
+    (f"GET {T}/securities/coverage", "allow_header_conformance", "|PATCH"):
+        "The router matches the path against PATCH /securities/{security_id} with security_id coverage, so an OPTIONS "
+        "answer advertises PATCH, which then answers 404 SECURITY_NOT_FOUND; the spec documents GET on this path only.",
+    (f"PATCH {T}/packages/{{package_id}}", POS, "400"):
+        f'A Package update answers name as {EMPTY} and record_version 0 as "is required"; the schema gives name no '
+        f"minLength and record_version no minimum. The body also refuses {UNKNOWN}.",
+    (f"PATCH {T}/packages/{{package_id}}/invitations/{{invitation_id}}", POS, "400"):
+        "A record_version above the int64 range answers 400 \"the body is not a valid request\"; the schema types it "
+        "as an integer with no format or bound.",
+    (f"PATCH {T}/partners/{{partner_id}}", POS, "400"):
+        "An entry_version above the int64 range answers 400 \"the body is not a valid request\"; the schema types it "
+        "as an integer with no format or bound.",
+    (f"PATCH {T}/post-bid-items/{{item_id}}", POS, "400"):
+        f'A post-bid item update answers text as {EMPTY} and record_version 0 as "is required"; the schema gives text '
+        "no minLength and record_version no minimum.",
+    (f"PATCH {T}/securities/{{security_id}}", POS, "400"):
+        'An amount of 0 answers 400 "is not an amount above zero with at most two decimals"; the '
+        "schema types amount as a decimal string that admits zero. record_version 0 answers \"is required\".",
+    ("POST /api/v1/privacy/erasure-requests", POS, "400"):
+        'A field of another subject kind, such as owner_id on a user subject, answers 400 "is not used by this '
+        'subject kind"; the schema lists every field as optional and states no pairing by kind.',
+    ("POST /api/v1/privacy/erasure-requests", POS, "422"):
+        "A user_id or other subject that does not exist in the tenant answers 422 ERASURE_SUBJECT_UNKNOWN "
+        "(LLD §19.4); the schema accepts any UUID.",
+    ("POST /api/v1/privacy/subject-access-requests", "status_code_conformance", "415"):
+        "A request with no body or no application/json media type answers 415 UNSUPPORTED_MEDIA_TYPE (LLD §5.1: "
+        "another content type is 415); the spec and the route card list the common errors without it.",
+    ("POST /api/v1/public/tenant-exports/{export_id}/parts/{part_name}/content", POS, "400"):
+        f"The part download body refuses {UNKNOWN} with 400.",
+    ("POST /api/v1/tenant-documents", POS, "400"):
+        f"A tenant document item answers media_type as {EMPTY} (\"is not a media type\"); the schema gives it no "
+        "minLength or pattern.",
+    ("POST /api/v1/tenant-documents/upload-urls", POS, "400"):
+        'An empty files array answers "is required"; the schema gives files no minItems.',
+    (f"POST {T}/counterparty-responses", POS, "422"):
+        "A response whose fields do not fit its kind, such as an award_kind or awarded_on on an eoi_reply, answers "
+        "422 RESPONSE_FIELDS_INVALID (LLD §7.4.18 step 2); the schema cannot tie fields to the kind.",
+    (f"POST {T}/packages", POS, "400"):
+        f"A new Package answers name as {EMPTY}; the schema gives name no minLength.",
+    (f"POST {T}/packages/{{package_id}}/abandon", POS, "400"):
+        f"Abandoning a Package refuses {UNKNOWN} with 400.",
+    (f"POST {T}/packages/{{package_id}}/invitations", POS, "400"):
+        f"A new invitation refuses {UNKNOWN} with 400.",
+    (f"POST {T}/packages/{{package_id}}/invitations/{{invitation_id}}/status", POS, "400"):
+        'An invitation status move answers withdrawn_reason on any status but withdrawn as "is set on withdrawn '
+        'only" and record_version 0 as "is required"; the schema states neither.',
+    (f"POST {T}/packages/{{package_id}}/issue", POS, "400"):
+        "A Package issue with a record_version above the int64 range answers 400 \"the body is not a valid "
+        "request\"; the schema types it as an integer with no format or bound.",
+    (f"POST {T}/packages/{{package_id}}/retender", POS, "400"):
+        "A re-tender record_version above the int64 range answers 400 \"the body is not a valid request\"; the "
+        "schema types it as an integer with no format or bound.",
+    (f"POST {T}/partners", "negative_data_rejection", "201"):
+        "A null contributions list is read as absent and the partner is created; the schema types "
+        "contributions as an array that is not nullable.",
+    (f"POST {T}/partners", POS, "400"):
+        f"A partner organisation holding {CONTROL} answers 400; the schema sets no character rule.",
+    (f"POST {T}/post-bid-items", POS, "400"):
+        f"A new post-bid item answers text as {EMPTY}; the schema gives text no minLength.",
+    (f"POST {T}/pricing-handoffs", POS, "400"):
+        f"A pricing hand-off refuses {UNKNOWN} with 400.",
+    (f"POST {T}/pricing-handoffs", POS, "422"):
+        "Document version ids that name no live version of the Tender answer 422 PRICING_INPUT_MISSING "
+        "(LLD §5.2.6.3); the schema accepts any UUID.",
+    (f"POST {T}/sections/{{section_id}}/versions/{{version_id}}/library-promotion", POS, "400"):
+        f"A library promotion text or title holding {CONTROL} answers 400; the schema sets no character rule.",
+    (f"POST {T}/sections/{{section_id}}/versions/{{version_id}}/library-promotion", "status_code_conformance", "415"):
+        "A request with no body or no application/json media type answers 415 UNSUPPORTED_MEDIA_TYPE (LLD §5.1); "
+        "the spec lists no 415 for this route.",
+    (f"POST {T}/securities", POS, "400"):
+        'A new security answers an amount of 0 with 400 "is not an amount above zero with at most two decimals"; '
+        "the schema types amount as a decimal string that admits zero.",
+    (f"POST {T}/securities/{{security_id}}/status", POS, "400"):
+        'A security status move answers document_version_id and valid_until on any status but received or extended '
+        'with 400 "is set on received and extended only", and record_version 0 as "is required"; the schema '
+        "states neither.",
+    (f"PUT {T}/packaging-rules", "negative_data_rejection", "200"):
+        "A null required_forms list is read as absent and the rule set is stored; the schema types "
+        "required_forms as an array that is not nullable.",
+    (f"PUT {T}/packaging-rules", POS, "422"):
+        "A source that is no Deliverable key or document role of the Tender's profile, and an empty form title, "
+        "answer 422 PACKAGING_RULES_INVALID (LLD §7.4.24 item 3); the schema cannot name the profile's keys.",
+    ("POST /api/v1/privacy/erasure-requests", "status_code_conformance", "415"):
+        "An erasure request with no body or no application/json media type answers 415 UNSUPPORTED_MEDIA_TYPE (LLD "
+        "§5.1); the spec lists no 415 for this route.",
+    ("POST /api/v1/tenant-documents", "status_code_conformance", "415"):
+        "A tenant document registration with no body or no application/json media type answers 415 "
+        "UNSUPPORTED_MEDIA_TYPE (LLD §5.1); the spec lists no 415 for this route.",
+    ("POST /api/v1/tenant-documents/upload-urls", "status_code_conformance", "415"):
+        "A tenant upload URL request with no body or no application/json media type answers 415 "
+        "UNSUPPORTED_MEDIA_TYPE (LLD §5.1); the spec lists no 415 for this route.",
+    ("POST /api/v1/privacy/subject-access-requests", "ensure_resource_availability", ""):
+        "The export of a pending subject access request answers 404 PRIVACY_REQUEST_NOT_FOUND until the subject "
+        "access job completes it (LLD §5.2.1.13.5); the spec links the created request to the export route.",
+    (f"POST {T}/partners", POS, "422"):
+        "Shares that total more than 100 percent answer 422 PARTNER_RULE_VIOLATED; the schema bounds each share_pct "
+        "and cannot state the sum across partners.",
+    (f"PUT {T}/packaging-rules", POS, "400"):
+        "A record_version above the int64 range answers 400 \"the body is not a valid request\" (a null rules value "
+        "clears the rule set); the schema types record_version as an integer with no format or bound.",
+    (f"PUT {T}/pricing-handoffs/{{handoff_id}}/result", POS, "400"):
+        "A priced result with a record_version above the int64 range answers 400 \"the body is not a valid request\"; the schema types it "
+        "as an integer with no format or bound.",
 }
 
 

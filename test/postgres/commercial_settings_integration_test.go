@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -651,4 +652,15 @@ func TestTenantSettingsUpdateRefusesWonReviewDaysOutsideTheRange(t *testing.T) {
 			refused(t, http.StatusUnprocessableEntity, "SETTING_OUT_OF_RANGE")
 	}
 	assert.Empty(t, e.changes(t), "a refusal appends nothing")
+}
+
+func TestSettingsStoreAnswersNotFoundForATenantWithNoSettingsOrWaiver(t *testing.T) {
+	store := stxStore(t)
+	tenant := uuid.New()
+	ctx := asTenant(tenant)
+
+	_, err := store.Settings(ctx, tenant)
+	assert.ErrorIs(t, err, commercial.ErrNotFound, "settings are read only once the tenant's row exists")
+	err = store.CloseWaiver(ctx, tenant, uuid.New(), time.Now())
+	assert.ErrorIs(t, err, commercial.ErrNotFound, "closing a waiver that is not open changes no row")
 }

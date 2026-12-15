@@ -2,7 +2,9 @@ package sealing_test
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -11,13 +13,16 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
+	domaincomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/documents"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/sealing"
 	portauth "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/authoring"
+	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 	authoringmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/authoring"
+	commercialmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/commercial"
 	documentsmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/documents"
 	lifecyclemocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/lifecycle"
 	sealingmocks "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/mocks/sealing"
@@ -152,5 +157,90 @@ func TestArtifactServiceChecks_CompiledOffer_PriceDecisionRequiredByTheLimits(t 
 			assert.Equal(t, tc.want, got.PriceDecisionRequired)
 			assert.Equal(t, !tc.want, got.Satisfied(), "an unmet requirement leaves the checks unsatisfied (§7.4.12 step 8)")
 		})
+	}
+}
+
+func TestArtifactServiceChecks_CompiledOffer_PricingFlags(t *testing.T) {
+	at := func(h int) *time.Time { v := time.Date(2026, 12, 1, h, 0, 0, 0, time.UTC); return &v }
+	str := func(s string) *string { return &s }
+	pkg := uuid.New()
+	differing := []portcomm.StalePrice{{PackageID: pkg, PriceSent: str("500.00"), CurrencySent: str("AED"), PriceSelected: str("450.00"), CurrencySelected: str("AED")}}
+	cases := []struct {
+		name         string
+		flags        domaincomm.PricingFlags
+		decisionAt   *time.Time
+		wantStale    []portcomm.StalePrice
+		wantResting  bool
+		wantDecision bool
+	}{
+		{"no hand-off", domaincomm.PricingFlags{}, nil, []portcomm.StalePrice{}, false, false},
+		{"a hand-off whose prices still stand", domaincomm.PricingFlags{HasHandoff: true}, nil, []portcomm.StalePrice{}, false, false},
+		{"differing prices and no price decision", domaincomm.PricingFlags{HasHandoff: true, Differing: differing, LatestChange: at(10)}, nil, differing, false, false},
+		{"a price decision sealed before the latest change", domaincomm.PricingFlags{HasHandoff: true, Differing: differing, LatestChange: at(10)}, at(9), differing, true, true},
+		{"a price decision sealed after the latest change clears the flag", domaincomm.PricingFlags{HasHandoff: true, Differing: differing, LatestChange: at(10)}, at(11), []portcomm.StalePrice{}, false, true},
+		{"a price decision sealed at the latest change clears the flag", domaincomm.PricingFlags{HasHandoff: true, Differing: differing, LatestChange: at(10)}, at(10), []portcomm.StalePrice{}, false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newChecksRig(t, nil)
+			pricing := commercialmocks.NewMockPricingReads(gomock.NewController(t))
+			r.svc.WithPricing(pricing)
+			r.compiledOffer(true)
+			var decision *sealing.PriceDecisionRef
+			if tc.decisionAt != nil {
+				decision = &sealing.PriceDecisionRef{ID: uuid.New(), SealedAt: *tc.decisionAt}
+			}
+			r.store.EXPECT().LatestSealedPriceDecision(gomock.Any(), r.id.TenantID, r.tender.ID, r.deliverable.ID, 1).Return(decision, nil)
+			pricing.EXPECT().Flags(gomock.Any(), r.id.TenantID, r.tender.ID).Return(tc.flags, nil)
+
+			got, err := r.svc.Checks(context.Background(), r.id, r.tender.ID, r.deliverable.ID)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantStale, got.StalePricing)
+			assert.Equal(t, tc.wantResting, got.PriceRestingOnSuperseded)
+			assert.Equal(t, tc.wantDecision, got.PriceDecisionID != nil)
+		})
+	}
+}
+
+func TestArtifactServiceChecks_CompiledOffer_PricingReadFails_ReturnsTheError(t *testing.T) {
+	down := errors.New("database down")
+	r := newChecksRig(t, nil)
+	pricing := commercialmocks.NewMockPricingReads(gomock.NewController(t))
+	r.svc.WithPricing(pricing)
+	r.compiledOffer(false)
+	r.store.EXPECT().LatestSealedPriceDecision(gomock.Any(), r.id.TenantID, r.tender.ID, r.deliverable.ID, 1).Return(nil, nil)
+	pricing.EXPECT().Flags(gomock.Any(), r.id.TenantID, r.tender.ID).Return(domaincomm.PricingFlags{}, down)
+
+	_, err := r.svc.Checks(context.Background(), r.id, r.tender.ID, r.deliverable.ID)
+
+	assert.ErrorIs(t, err, down)
+}
+
+func TestArtifactServiceChecks_WithoutPricingReads_RaisesNoPricingCheck(t *testing.T) {
+	r := newChecksRig(t, nil)
+	r.compiledOffer(true)
+	r.store.EXPECT().LatestSealedPriceDecision(gomock.Any(), r.id.TenantID, r.tender.ID, r.deliverable.ID, 1).Return(
+		&sealing.PriceDecisionRef{ID: uuid.New(), SealedAt: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}, nil)
+
+	got, err := r.svc.Checks(context.Background(), r.id, r.tender.ID, r.deliverable.ID)
+
+	require.NoError(t, err)
+	assert.Equal(t, []portcomm.StalePrice{}, got.StalePricing)
+	assert.False(t, got.PriceRestingOnSuperseded)
+}
+
+// compiledOffer expects the reads of a compiled offer in bid preparation that no limit makes a price decision necessary
+// for, up to the price rule; the returnables are read only when the rule passes.
+func (r *checksRig) compiledOffer(returnables bool) {
+	aed := "AED"
+	r.store.EXPECT().Rendered(gomock.Any(), r.id.TenantID, r.deliverable.ID).Return(sealing.Artifact{}, sealing.ErrNotFound)
+	r.roles.EXPECT().DeliverableRole(gomock.Any(), r.id.TenantID, r.tender.ID, r.deliverable.ID).
+		Return(portauth.DeliverableRole{Role: "compiled_offer", StageType: "bid_preparation"}, nil)
+	r.decisions.EXPECT().LimitSettings(gomock.Any(), r.id.TenantID).Return(sealing.LimitSettings{BaseCurrency: &aed}, nil)
+	r.decisions.EXPECT().LatestRiskProfile(gomock.Any(), r.id.TenantID, r.tender.ID).Return(nil, nil)
+	r.store.EXPECT().SealedRevisedOfferMakes(gomock.Any(), r.id.TenantID, r.tender.ID).Return(0, nil)
+	if returnables {
+		r.returnables.EXPECT().Returnables(gomock.Any(), r.id, r.tender.ID).Return(documents.KeyVersion{}, nil, errcode.New(errcode.KeyInformationNotFound, ""))
 	}
 }

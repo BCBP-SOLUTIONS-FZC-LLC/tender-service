@@ -50,12 +50,12 @@ var jobs = map[string]Job{
 	"pruning":                   {Phase: 1, Run: pruning},
 	"partition_maintenance":     {Phase: 1, Run: partitionMaintenance},
 	restoreJob:                  {Phase: 1, Run: restoreReconciliation},
-	"company_copy_resync":       {Phase: 2},
-	"erasure":                   {Phase: 2},
-	"subject_access":            {Phase: 2},
-	"departure":                 {Phase: 2},
-	"destruction_reconciler":    {Phase: 2},
-	"packaging":                 {Phase: 2},
+	"company_copy_resync":       {Phase: 2, Run: companyCopyResync},
+	"erasure":                   {Phase: 2, Run: erasure},
+	"subject_access":            {Phase: 2, Run: subjectAccess},
+	"departure":                 {Phase: 2, Run: departure},
+	"destruction_reconciler":    {Phase: 2, Run: destructionReconciler},
+	"packaging":                 {Phase: 2, Run: packaging},
 }
 
 // restoreJob is the one job that runs while RESTORE_HOLD is set (§15.1 rule 10).

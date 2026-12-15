@@ -72,7 +72,7 @@ resources:
 # startingDeadlineSeconds; staleAfterSeconds is pushed as
 # job_stale_after_seconds (§15.5); batchLimit is RECONCILER_BATCH_LIMIT
 # (0 leaves it unset: the job has no row batch). enabled false leaves the
-# CronJob out of the release (later phases).
+# CronJob out of the release.
 cronjobs:
   approval_reconciler:
     enabled: true
@@ -236,9 +236,9 @@ cronjobs:
     staleAfterSeconds: 0
     intervalSeconds: 0
     batchLimit: 0
-  # Phase 2: present, disabled.
+  # Phase 2.
   company_copy_resync:
-    enabled: false
+    enabled: true
     schedule: "* * * * *"
     suspend: false
     activeDeadlineSeconds: 3000
@@ -246,7 +246,7 @@ cronjobs:
     intervalSeconds: 60
     batchLimit: 5
   erasure:
-    enabled: false
+    enabled: true
     schedule: "* * * * *"
     suspend: false
     activeDeadlineSeconds: 3000
@@ -254,7 +254,7 @@ cronjobs:
     intervalSeconds: 60
     batchLimit: 10
   subject_access:
-    enabled: false
+    enabled: true
     schedule: "* * * * *"
     suspend: false
     activeDeadlineSeconds: 3000
@@ -262,7 +262,7 @@ cronjobs:
     intervalSeconds: 60
     batchLimit: 1
   departure:
-    enabled: false
+    enabled: true
     schedule: "*/5 * * * *"
     suspend: false
     activeDeadlineSeconds: 21600
@@ -270,7 +270,7 @@ cronjobs:
     intervalSeconds: 300
     batchLimit: 0
   destruction_reconciler:
-    enabled: false
+    enabled: true
     schedule: "0 6 * * *"
     suspend: false
     activeDeadlineSeconds: 1800
@@ -278,13 +278,28 @@ cronjobs:
     intervalSeconds: 86400
     batchLimit: 0
   packaging:
-    enabled: false
+    enabled: true
     schedule: "* * * * *"
     suspend: false
     activeDeadlineSeconds: 1800
     staleAfterSeconds: 7200
     intervalSeconds: 60
     batchLimit: 1
+
+# Converter pod of Client Packaging (§7.4.26 step 4): Gotenberg, which converts a file to PDF or PDF/A for the packaging
+# CronJob. Rendered when cronjobs.packaging.enabled is true. It is isolated: only the packaging job's pods reach it, and
+# it reaches nothing. apiTimeout stays above env.PACKAGE_CONVERSION_TIMEOUT so the caller's time limit ends a file first.
+converter:
+  image:
+    repository: gotenberg/gotenberg
+    tag: 9.14.0
+    digest: sha256:8edd96f0388e01c5f6b1ea84fe53d5f98abcd68a444030260004551f84433cf9
+  replicas: 1
+  port: 3000
+  apiTimeout: 150s
+  resources:
+    requests: { cpu: 500m, memory: 1Gi }
+    limits: { cpu: "2", memory: 2Gi }
 
 # Variables of §17.7. An empty value is not rendered, so the binary's default
 # applies, or its required-variable check stops it naming the variable.
@@ -431,6 +446,9 @@ env:
   PACKAGE_MAX_BYTES: "4294967296"
   PACKAGE_CONVERSION_MAX_BYTES: "524288000"
   PACKAGE_CONVERSION_TIMEOUT: 120s
+  CONVERTER_BASE_URL: ""   # phase 2; empty renders http://tender-converter:<converter.port>
+  TENANT_EXPORT_LINK_BASE_URL: https://app.tender.example/tenant-export   # phase 2, the page of the emailed export link
+  TENANT_EXPORT_WINDOW: 720h   # phase 2, how long the emailed link lasts after the window opens
   # Rate limits (§14.5)
   RATE_LIMIT_GENERATION_PER_USER: "10"
   RATE_LIMIT_GENERATION_PER_TENANT: "120"
@@ -525,8 +543,7 @@ mesh:
   # namespace and podLabel (its app.kubernetes.io/name) for the NetworkPolicy
   # egress, and the workloads that call it: "api", "worker", a job name, or
   # "cronjobs" for every job. The defaults are the platform's namespaces and
-  # names; an environment that differs replaces the whole list. Company Records
-  # (company-records) and Tender Reporting (tender-reporting) join in phase 2.
+  # names; an environment that differs replaces the whole list.
   peers:
     - name: workflow-execution
       host: workflow-execution.workflow-app.svc.cluster.local
@@ -569,7 +586,7 @@ mesh:
       port: 8080
       namespace: iam
       podLabel: iam-user-profile
-      workloads: [api]
+      workloads: [api, departure]
     - name: token-service
       host: iam-token-service.iam.svc.cluster.local
       port: 8080
@@ -599,13 +616,25 @@ mesh:
       port: 8080
       namespace: tender-app
       podLabel: domain-profile
-      workloads: [api, worker, risk_reconciler, archive_expansion, departure]
+      workloads: [api, worker, risk_reconciler, archive_expansion, departure, packaging]
     - name: openbao
       host: openbao.openbao.svc.cluster.local
       port: 8200
       namespace: openbao
       podLabel: openbao
       workloads: [api, worker, cronjobs]
+    - name: company-records
+      host: company-records.tender-app.svc.cluster.local
+      port: 8080
+      namespace: tender-app
+      podLabel: company-records
+      workloads: [api, approval_reconciler, company_copy_resync, departure]
+    - name: tender-reporting
+      host: tender-reporting.tender-app.svc.cluster.local
+      port: 8080
+      namespace: tender-app
+      podLabel: tender-reporting
+      workloads: [departure]
   # Outlier detection of §16.1.4 rule 2.
   outlier:
     consecutive5xxErrors: 5

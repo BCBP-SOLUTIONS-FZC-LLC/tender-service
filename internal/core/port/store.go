@@ -16,6 +16,12 @@ type Transactor interface {
 	RunInTenantTx(ctx context.Context, tenantID uuid.UUID, fn func(ctx context.Context) error) error
 }
 
+// SnapshotRunner runs reads against one snapshot of the database. The Transactor of the PostgreSQL adapter implements it.
+type SnapshotRunner interface {
+	// RunSnapshot runs fn in one read-only repeatable-read transaction, so every read of fn sees the same snapshot.
+	RunSnapshot(ctx context.Context, fn func(ctx context.Context) error) error
+}
+
 type EvidenceLog interface {
 	CreateTenderChain(ctx context.Context, tenantID, tenderID uuid.UUID) error
 	Append(ctx context.Context, d evidence.Draft) (evidence.Entry, error)

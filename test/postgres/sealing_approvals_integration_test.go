@@ -15,6 +15,7 @@ import (
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/access"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/authoring"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/identity"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/lifecycle"
@@ -99,6 +100,50 @@ func TestTheLastApprovalSealsTheDecision(t *testing.T) {
 	assert.Equal(t, sealing.DecisionSealed, again.State)
 	_, err = e.approve(board, "a3", d, nil)
 	assert.Equal(t, "DECISION_NOT_AWAITING_APPROVAL", codeName(t, err))
+}
+
+func TestTheLastApprovalOfAVendorSelection(t *testing.T) {
+	cases := []struct {
+		name  string
+		move  string
+		want  string
+		state string
+	}{
+		{"selects the offer", "", "", "selected"},
+		{"refuses a Package abandoned while it waited", `UPDATE package SET state = 'abandoned', abandon_reason = 'by_user' WHERE id = $1`,
+			"PACKAGE_STATE_INVALID", "abandoned"},
+		{"refuses an invitation withdrawn while it waited",
+			`UPDATE invitation SET status = 'withdrawn', withdrawn_reason = 'vendor_withdrew' WHERE package_id = $1`,
+			"SELECTED_OFFER_MISSING", "under_evaluation"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newDecisionEnv(t, `{"vendor_selection":[{"department_id":"`+engDept.String()+`","role_level":"reviewer"}]}`)
+			p := vselWire(t, e)
+			d, _, err := e.take("vs", p.input())
+			require.NoError(t, err)
+			require.Equal(t, sealing.DecisionAwaiting, d.State)
+			if tc.move != "" {
+				_, err = admin(t).Exec(context.Background(), tc.move, p.pkg)
+				require.NoError(t, err)
+			}
+
+			got, err := e.approve(e.approver(nil, identity.LevelApprover), "a1", d, nil)
+
+			assert.Equal(t, tc.state, mvsText(t, `SELECT state::text FROM package WHERE id = $1`, p.pkg))
+			if tc.want == "" {
+				require.NoError(t, err)
+				assert.Equal(t, sealing.DecisionSealed, got.State)
+				assert.Equal(t, "selected", mvsText(t, `SELECT state::text FROM stage WHERE id = $1`, p.stage))
+				return
+			}
+			assert.Equal(t, tc.want, codeName(t, err), "the author cancels the decision and takes a new one")
+			assert.Equal(t, "awaiting_approval", mvsText(t, `SELECT state::text FROM decision_record WHERE id = $1`, d.ID), "nothing is sealed")
+			assert.Equal(t, 0, mvsCount(t, `SELECT count(*) FROM invitation WHERE id = $1 AND selected_at IS NOT NULL`, p.inv))
+			_, err = e.approve(e.approver(nil, identity.LevelApprover), "a1", d, nil)
+			assert.Equal(t, tc.want, codeName(t, err), "the refusal released the key, so a retry runs again")
+		})
+	}
 }
 
 func TestApprovalEventsNameTheirRecipients(t *testing.T) {
@@ -994,6 +1039,71 @@ func TestApproval_LastSlotOfOtherKinds_ReadsNoEntitlementOrValidityRequest(t *te
 			assert.Equal(t, sealing.DecisionSealed, got.State, "§7.4.6 step 8")
 			assert.Equal(t, tc.entitled, sealingCalled(f, "ents.Get"), "the entitlements are read for a bid only")
 			assert.Equal(t, tc.validity, sealingCalled(f, "seal.CurrentValidityRequest"), "the validity request is read for an accepted extension only")
+		})
+	}
+}
+
+func revisedOfferApprovals() string {
+	return `{"revised_offer":[{"department_id":"` + engDept.String() + `","role_level":"approver"}]}`
+}
+
+func TestRevisedOfferMakeSealedByItsLastApprovalStartsTheRevision(t *testing.T) {
+	e := newRevisedEnvWith(t, true, revisedOfferApprovals())
+	deadline := time.Now().Add(240 * time.Hour).UTC().Truncate(time.Second)
+	d, err := e.make("r1", deadline, e.offer)
+	require.NoError(t, err)
+	require.Equal(t, sealing.DecisionAwaiting, d.State, "a profile approver gives the revised offer a slot")
+	require.Equal(t, "submitted", tenderState(t, e.tender), "nothing moves while the decision awaits approval")
+
+	got, err := e.approve(e.approver(nil, identity.LevelApprover), "a1", d, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, sealing.DecisionSealed, got.State)
+	assert.Equal(t, "active", tenderState(t, e.tender), "the seal moves the Tender Submitted to Active (§7.4.5)")
+	var submission time.Time
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT submission_deadline FROM tender WHERE id = $1`, e.tender).Scan(&submission))
+	assert.True(t, deadline.Equal(submission), "the submission deadline moves to the decision's")
+	assert.Contains(t, outboxTypes(t, e.tender.String()), "TenderRevisionStarted")
+	var stage uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT id FROM stage WHERE tender_id = $1 AND stage_type = 'bid_preparation'
+		AND started_by_service AND id <> $2`, e.tender, e.oldStage).Scan(&stage))
+	var stageOf uuid.UUID
+	require.NoError(t, admin(t).QueryRow(context.Background(), `SELECT stage_id FROM deliverable WHERE id = $1`, e.offer).Scan(&stageOf))
+	assert.Equal(t, stage, stageOf, "the reopened Deliverable moves into the new round (§7.3.30)")
+}
+
+func TestRevisedOfferMakeLastApprovalRefusedWhenItsReferencesChanged(t *testing.T) {
+	deadline := time.Now().Add(240 * time.Hour).UTC().Truncate(time.Second)
+	cases := []struct {
+		name string
+		// change alters the world while the decision waits and returns the approver who then acts.
+		change func(e *revisedEnv) identity.Identity
+	}{
+		{"the reopened Deliverable is no longer Approved", func(e *revisedEnv) identity.Identity {
+			e.roles.role.State = authoring.DeliverableInPreparation
+			return e.approver(nil, identity.LevelApprover)
+		}},
+		{"the submission deadline has passed", func(e *revisedEnv) identity.Identity {
+			later := deadline.Add(time.Hour)
+			e.svc.WithClock(func() time.Time { return later })
+			id := e.approver(nil, identity.LevelApprover)
+			id.AuthTime = later.Format(time.RFC3339)
+			return id
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRevisedEnvWith(t, true, revisedOfferApprovals())
+			d, err := e.make("r1", deadline, e.offer)
+			require.NoError(t, err)
+			approver := tc.change(e)
+
+			_, err = e.approve(approver, "a1", d, nil)
+
+			assert.Equal(t, "DECISION_REFERENCE_INVALID", codeName(t, err), "the author cancels and takes a new decision")
+			state, _ := sealingDecisionColumns(t, d.ID)
+			assert.Equal(t, string(sealing.DecisionAwaiting), state, "the refused approval seals nothing")
+			assert.Equal(t, "submitted", tenderState(t, e.tender))
 		})
 	}
 }

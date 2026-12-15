@@ -20,8 +20,12 @@ import (
 
 var hexHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
+// PackageWriter writes the Package a Package issue answers with. The Procurement module supplies it.
+type PackageWriter func(c *gin.Context, tenderID, packageID uuid.UUID) (gin.H, error)
+
 type submissionHandlers struct {
-	svc *svcseal.Submissions
+	svc      *svcseal.Submissions
+	packages PackageWriter
 }
 
 func (h *submissionHandlers) routes() []web.Route {
@@ -32,7 +36,95 @@ func (h *submissionHandlers) routes() []web.Route {
 		{Method: http.MethodGet, Path: base + "/:submission_id", Phase: 1, Handlers: []gin.HandlerFunc{h.get}},
 		{Method: http.MethodGet, Path: base + "/:submission_id/content", Phase: 1, Handlers: []gin.HandlerFunc{h.content}},
 		{Method: http.MethodPost, Path: base + "/:submission_id/correction", Phase: 1, Handlers: []gin.HandlerFunc{h.correct}},
+		{Method: http.MethodPost, Path: "/tenders/:tender_id/packages/:package_id/issue", Phase: 2, Handlers: []gin.HandlerFunc{h.issue}},
 	}
+}
+
+// packageIssueBody is the body of a Package issue (§7.5.2).
+type packageIssueBody struct {
+	Channel         *string                 `json:"channel"`
+	SentAt          *time.Time              `json:"sent_at"`
+	InvitationIDs   []uuid.UUID             `json:"invitation_ids"`
+	AboutDocumentID *uuid.UUID              `json:"about_document_version_id"`
+	AttachmentIDs   []uuid.UUID             `json:"attachment_document_version_ids"`
+	ExternalInputs  []sealing.ExternalInput `json:"external_inputs"`
+	RecordVersion   *int64                  `json:"record_version"`
+}
+
+// maxIssueInvitations bounds one issue's invitation list; a Package round holds a handful of invitations (LLD §4.6).
+const maxIssueInvitations = 50
+
+func issueIDsField(ids []uuid.UUID) *errcode.FieldError {
+	if len(ids) > maxIssueInvitations {
+		return &errcode.FieldError{Field: "invitation_ids", Message: "names more than 50 invitations"}
+	}
+	seen := make(map[uuid.UUID]bool, len(ids))
+	for _, id := range ids {
+		if seen[id] {
+			return &errcode.FieldError{Field: "invitation_ids", Message: "names an invitation twice"}
+		}
+		seen[id] = true
+	}
+	return nil
+}
+
+func (b packageIssueBody) validate() error {
+	bad := []*errcode.FieldError{web.Required("channel", b.Channel, 32)}
+	if b.SentAt == nil {
+		bad = append(bad, &errcode.FieldError{Field: "sent_at", Message: "is required"})
+	}
+	if b.RecordVersion == nil {
+		bad = append(bad, &errcode.FieldError{Field: "record_version", Message: "is required"})
+	}
+	if b.InvitationIDs == nil {
+		bad = append(bad, &errcode.FieldError{Field: "invitation_ids", Message: "is required"})
+	}
+	if f := issueIDsField(b.InvitationIDs); f != nil {
+		bad = append(bad, f)
+	}
+	for _, in := range b.ExternalInputs {
+		if !hexHash.MatchString(in.Hash) {
+			bad = append(bad, &errcode.FieldError{Field: "external_inputs.hash", Message: "is not a lower-case SHA-256"})
+		}
+	}
+	return web.Fields(bad...)
+}
+
+// issue records a Package issue and answers the record with the Package as it now stands (§7.5.2 step 10).
+func (h *submissionHandlers) issue(c *gin.Context) {
+	ids, ok := pathIDs(c, "tender_id", "package_id")
+	if !ok {
+		return
+	}
+	raw, err := web.ReadBody(c)
+	var key *write.Key
+	if err == nil {
+		key, err = web.IdempotencyKey(c, raw)
+	}
+	var req packageIssueBody
+	if err == nil {
+		err = web.DecodeJSON(raw, &req)
+	}
+	if err == nil {
+		err = req.validate()
+	}
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	body := sealing.SubmissionBody{Channel: *req.Channel, SentAt: *req.SentAt, InvitationIDs: req.InvitationIDs,
+		AboutDocumentVersion: req.AboutDocumentID, AttachmentVersions: req.AttachmentIDs, ExternalInputs: req.ExternalInputs}
+	r, _, err := h.svc.IssuePackage(c.Request.Context(), web.Caller(c), key, ids[0], ids[1], *req.RecordVersion, body)
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	pkg, err := h.packages(c, ids[0], ids[1])
+	if err != nil {
+		web.AbortWithError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{"submission": submissionJSON(r), "package": pkg})
 }
 
 func submissionKind(s string) bool {

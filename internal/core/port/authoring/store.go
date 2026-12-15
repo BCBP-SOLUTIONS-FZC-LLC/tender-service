@@ -35,6 +35,8 @@ type Store interface {
 	ClaimAlignment(ctx context.Context, batch int, lease time.Duration) ([]Ref, error)
 	LockSections(ctx context.Context, tenantID, deliverableID uuid.UUID) ([]authoring.Section, error)
 	MoveDeliverable(ctx context.Context, d authoring.Deliverable, to authoring.DeliverableState) (authoring.Deliverable, error)
+	// StartRound moves an Approved Deliverable into the Stage with the node keys and back to In preparation (§7.3.30).
+	StartRound(ctx context.Context, d authoring.Deliverable, stageID uuid.UUID, nodes authoring.NodeKeys) (authoring.Deliverable, error)
 	MoveSection(ctx context.Context, s authoring.Section, to authoring.SectionState, tierReached authoring.Tier) (authoring.Section, error)
 	DeleteDrafts(ctx context.Context, tenantID, deliverableID uuid.UUID) error
 	SetProfileVersion(ctx context.Context, d authoring.Deliverable, version string, eligibility authoring.Eligibility) (authoring.Deliverable, error)
