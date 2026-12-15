@@ -43,7 +43,7 @@ A bid passes through many hands and several services. The Tender Service is the 
 
 ## Private Module Access
 
-The platform libraries (`platform-gincommon`, `platform-pgcommon`, `platform-events`) are private modules of the `BCBP-SOLUTIONS-FZC-LLC` organisation. The Makefile exports `GOPRIVATE` and `GONOSUMDB` for them. Git needs a token with read access to the organisation's repositories:
+The platform libraries (`platform-gincommon`, `platform-pgcommon`, `platform-events`, `platform-sealing`) are private modules of the `BCBP-SOLUTIONS-FZC-LLC` organisation. The Makefile exports `GOPRIVATE` and `GONOSUMDB` for them. Git needs a token with read access to the organisation's repositories:
 
 ```sh
 git config --global url."https://x-access-token:${GO_PRIVATE_TOKEN}@github.com/".insteadOf "https://github.com/"
@@ -53,7 +53,7 @@ The Docker build reads the same token as the build secret `go_private_token`. CI
 
 ## Quick start
 
-Needs Go 1.27 or later, Docker, and `sqlc` 1.31.1 (the version that generated the committed query code).
+Needs Go 1.27 or later, Docker logged in to `ghcr.io` (`docker login ghcr.io` with a token that has `read:packages`, for the private PAdES augmenter image), and `sqlc` 1.31.1 (the version that generated the committed query code).
 
 ```sh
 make setup       # copy .env-example to .env and install the git hooks
@@ -72,6 +72,7 @@ make run         # apply the migrations, then start the API on port 8080
 | Database tests | `make test-postgres` (Docker) |
 | Full CI gate | `make ci` |
 | Before a push | `make ci-local`: the CI gate plus module verify, workflow lint, govulncheck, the end-to-end, Hurl and Schemathesis suites, metrics lint, Helm, schemas, the image Trivy scan and smoke tests |
+| Build the test PKI the local and blackbox stacks mount | `make pkisrv` (`make docker-up` runs it first) |
 | Regenerate query code | `make sqlc` |
 | Regenerate port mocks | `make mocks` |
 | Apply migrations only | `make migrate` |
@@ -91,7 +92,7 @@ cmd/worker/        loops, consumers, outbox relay, gauges (Deployment tender-wor
 cmd/reconciler/    one CronJob run per invocation, --job <name>
 cmd/migrate/       the migration Job
 cmd/internal/      start-up and shutdown shared by the binaries
-internal/config/   every variable of LLD §17.7
+internal/config/   every variable of LLD §17.7 except the sealing ones, which the platform-sealing library reads at start (cmd/internal/storage)
 internal/core/     domain, ports and services, per module
 internal/adapter/  inbound HTTP per module and worker loops; outbound PostgreSQL per module, cache and peer clients
 api/               openapi.yaml and asyncapi.yaml
@@ -163,7 +164,7 @@ Configuration comes from environment variables, read and validated per workload 
 
 ## Environment variables
 
-[.env-example](.env-example) lists every variable a local run needs, grouped and commented. LLD §17.7 is the full reference with defaults.
+[.env-example](.env-example) lists every variable a local run needs, grouped and commented. LLD §17.7 is the full reference with defaults. [internal/config](internal/config) reads every variable of it except the sealing ones (`TRANSIT_SEALING_*`, `TSA_*`, `SEALING_*`, `AUGMENTER_*`), which the platform-sealing library reads at start ([cmd/internal/storage](cmd/internal/storage)).
 
 | Group | Examples |
 | :--- | :--- |
@@ -186,6 +187,7 @@ Configuration comes from environment variables, read and validated per workload 
 | S3 with object lock | Documents and sealed artifacts | §16.15 |
 | OpenBao transit engine | Erasure and sealing keys | §16.16 |
 | RFC 3161 timestamp service | Timestamps on sealed artifacts | §16.17 |
+| PAdES augmenter (`platform-pades-augmenter`) | Revocation evidence added to a sealed PDF (PAdES-B-LT), called by the API only | §16.17 |
 | Workflow Engine | Stage workflows, tasks and approvals | §16.2 |
 | Tender ACL Service | Grants on restricted Tenders | §16.3 |
 | IAM: Org & Membership, User Profile, Token Service, Catalog, Entitlements, Delegation | Departments, signatures, tokens, plans, delegations | §16.4 to §16.9, §16.18 |
@@ -233,7 +235,7 @@ Readiness depends on the database only. A peer outage degrades the routes that n
 | Unit | `make test-unit` | Nothing |
 | Database | `make test-postgres` | Docker; PostgreSQL 19 through testcontainers |
 | Integration | `make test-integration` | Docker |
-| End to end | `make test-e2e` | Docker |
+| End to end | `make test-e2e` | Docker, logged in to `ghcr.io` with a `read:packages` token (private augmenter image) |
 | All tiers with coverage, race on unit packages | `make test-ci` | Docker |
 | Changed tests, five repeats (race on unit packages) | `make test-stable` | Docker; compares with `origin/main`; run once after a large piece of work, not with every `ci-local` |
 | Changed test packages whole, five repeats with race on every tier | `make test-stable-full` | Docker; before a release |

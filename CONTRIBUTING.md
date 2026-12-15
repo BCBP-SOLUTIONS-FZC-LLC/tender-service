@@ -4,7 +4,7 @@
 
 | Tool | Version | Used by |
 | :--- | :--- | :--- |
-| Go | 1.27.4 (the `go.mod` toolchain) | Every build and test |
+| Go | 1.27.5 (the `go` directive of `go.mod`) | Every build and test |
 | Docker | Recent, with Compose; logged in to `ghcr.io` with a token that has `read:packages` | `make docker-up`, the database, integration and end-to-end tests (the PAdES augmenter image is private, linux/amd64 only and runs emulated on Apple Silicon) |
 | sqlc | 1.31.1 | `make sqlc`, `make sqlc-check` |
 | promtool | Prometheus 3.x | `make alerts-check` |

@@ -43,7 +43,7 @@ Their boundaries:
 
 | Package | Holds |
 | :--- | :--- |
-| `internal/config` | Every variable of LLD §17.7, loaded per workload. Secrets are read from mounted files (§17.8) |
+| `internal/config` | Every variable of LLD §17.7 except the sealing ones, which the platform-sealing library reads at start (`cmd/internal/storage`), loaded per workload. Secrets are read from mounted files (§17.8) |
 | `internal/core/domain/errcode` | The error catalogue of LLD Appendix A. A test checks it against the LLD |
 | `internal/adapter/inbound/http` | The router, problem responses (RFC 9457), probes, and route registration by phase |
 | `internal/adapter/outbound/postgres` | The pools, with the start-up check of each pool's role (§17.4), and the migrations |
@@ -56,7 +56,7 @@ Their boundaries:
 
 `config.DeployedPhase` is the release phase this build serves: 2. A build serves the routes, jobs, inbound queues, peers and callers of its phase and earlier phases.
 
-The migrations create all 49 tables in every phase: the initial migration creates the tables of LLD §1.3, migration `000004` adds `bid_cost_item`, and migrations `000005` (privacy job claims) and `000006` (tenant export parts) add columns, functions and indexes, no table. Each phase decides which of the following run:
+The migrations create all 49 tables in every phase: the initial migration creates the tables of LLD §1.3, migration `000004` adds `bid_cost_item`, and migrations `000005` (privacy job claims), `000006` (tenant export parts) and `000007` (seal version and timestamp profile) add columns, functions and indexes, no table. Each phase decides which of the following run:
 
 - routes, each of which names its phase in its module's route list (`internal/adapter/inbound/http/<module>/routes.go`);
 - reconciler jobs;
@@ -71,6 +71,6 @@ The migrations create all 49 tables in every phase: the initial migration create
 | Unit | `make test-unit` | Nothing |
 | Database | `make test-postgres` | Docker. Starts PostgreSQL 19 through testcontainers |
 | Integration | `make test-integration` | Docker |
-| End to end | `make test-e2e` | Docker |
+| End to end | `make test-e2e` | Docker, logged in to `ghcr.io` with a `read:packages` token (private augmenter image) |
 
 `make ci` runs the full gate, including 95% coverage per package.

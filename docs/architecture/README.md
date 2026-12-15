@@ -66,7 +66,7 @@ Dependencies point inward: an adapter depends on ports and the domain, a service
 | 2, general availability | Revised offers, packages and the post-bid register, securities and their deadline warnings, pricing hand-offs, the Tender outcome record and bid cost by category, joint-venture partners, tenant-level documents, library promotion, Client Packaging, copies of company records, the reporting export, privacy requests and tenant departure |
 | 3, waiting on another team | Mail handovers with client matching |
 
-- The migrations create all 49 tables (the initial migration, and `000004` for `bid_cost_item`), so the schema is the same in every phase. Migration `000005` (privacy job claims: a function grant, an expired-export claim function, the author column of a Clarification Register item and an index) and `000006` (tenant export parts, the manifest hash, the closed-to-destroying move and an index) add no table.
+- The migrations create all 49 tables (the initial migration, and `000004` for `bid_cost_item`), so the schema is the same in every phase. Migration `000005` (privacy job claims: a function grant, an expired-export claim function, the author column of a Clarification Register item and an index), `000006` (tenant export parts, the manifest hash, the closed-to-destroying move and an index) and `000007` (the seal version and timestamp profile columns) add no table.
 - `config.DeployedPhase` is the phase a build serves. It decides which routes, reconciler jobs, inbound queues, peers and callers run.
 - A route of a later phase is absent from the router of an earlier phase.
 - The exact route list of each phase is LLD §1.3.
@@ -75,7 +75,7 @@ Dependencies point inward: an adapter depends on ports and the domain, a service
 
 | Package | Holds |
 | :--- | :--- |
-| `internal/config` | Every variable of LLD §17.7, loaded per workload; secrets read from mounted files |
+| `internal/config` | Every variable of LLD §17.7 except the sealing ones, which the platform-sealing library reads at start (`cmd/internal/storage`), loaded per workload; secrets read from mounted files |
 | `internal/core/domain/errcode` | The error catalogue of LLD Appendix A |
 | `internal/adapter/inbound/http` | The router, the identity checks, problem responses (RFC 9457), probes, route registration by phase, and the request helpers every module's handlers use |
 | `internal/adapter/outbound/postgres` | The pools with their role check, the transaction runner and the migrations |
