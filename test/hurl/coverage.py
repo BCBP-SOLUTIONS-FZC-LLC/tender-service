@@ -56,7 +56,7 @@ def main():
                 if 200 <= status < 300:
                     main_path.add(op)
                 break
-    print(f"phase-1 operations: {len(ops)}")
+    print(f"deployed operations: {len(ops)}")
     print(f"called by the Hurl suite: {len(called)}")
     print(f"with a 2xx expectation: {len(main_path)}")
     for op in sorted(set(ops) - called):

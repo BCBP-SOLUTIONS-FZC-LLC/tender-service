@@ -1,0 +1,22 @@
+{
+  "mappings": [
+    {
+      "name": "company-records: a library item that carries the cleaned text of a closed restricted Tender is created as version 7",
+      "priority": 1,
+      "request": {
+        "method": "POST",
+        "urlPathPattern": "/company-records/api/v1/internal/tenants/[0-9a-f-]{36}/library/items",
+        "bodyPatterns": [{ "contains": "Cleaned answer text for the library" }]
+      },
+      "response": {
+        "status": 201,
+        "headers": { "Content-Type": "application/json" },
+        "jsonBody": {
+          "item_id": "0198c0a2-0000-7000-8000-0000000000e3",
+          "version_id": "0198c0a2-0000-7000-8000-0000000000e4",
+          "version_no": 7
+        }
+      }
+    }
+  ]
+}
