@@ -35,9 +35,11 @@ func TestTenderLifeFromReceiptToWonThenPurgeAndRestore(t *testing.T) {
 	assert.Equal(t, "active", tn.state(f.tender))
 
 	proof := tn.uploaded(f.tender, "portal-receipt.pdf", []byte("%PDF-1.4 portal receipt"), "proof_of_delivery")["version_id"].(string)
+	pkg := tn.assembledPackage(f, artifact)
 	submission := tn.keyed(tn.admin, http.MethodPost, f.path("submissions"), map[string]any{
 		"kind": "main_offer", "channel": "portal", "sent_at": e2eDBNow(t), "proof_document_version_id": proof, "proof_kind": "portal_receipt",
-		"included_artifact_ids": []any{artifact}, "external_inputs": []any{map[string]any{"name": "Price book", "hash": strings.Repeat("0", 64)}},
+		"included_artifact_ids": []any{artifact}, "submission_package_id": pkg,
+		"external_inputs": []any{map[string]any{"name": "Price book", "hash": strings.Repeat("0", 64)}},
 	}).ok(t, http.StatusCreated).JSON(t)
 	assert.Len(t, submission["sealed_hash"], 64, "the Submission record is sealed")
 	assert.Equal(t, "submitted", tn.state(f.tender))
@@ -68,6 +70,28 @@ func TestTenderLifeFromReceiptToWonThenPurgeAndRestore(t *testing.T) {
 	assert.Equal(t, 1, e2eSuite.db.count(t, `SELECT count(*) FROM evidence_log WHERE tenant_id = $1 AND chain_key = $1 AND entry_type = 'RestoreApplied'`,
 		tn.id), "a second run for the same restore point appends nothing")
 	assert.Empty(t, tn.fake.unhandledCalls())
+}
+
+// assembledPackage sets the Tender's packaging rules, requests the main offer's submission package and runs the
+// reconciler's packaging job until the package is assembled. The rules ask for PDF, which the sealed artifact already
+// is, so no file goes to the converter (LLD §7.4.24 to §7.4.26).
+func (tn *e2eTenant) assembledPackage(f e2eFlow, artifact string) string {
+	t := tn.t
+	t.Helper()
+	detail := tn.call(tn.admin, http.MethodGet, "/api/v1/tenders/"+f.tender, nil).ok(t, http.StatusOK).JSON(t)
+	tn.call(tn.admin, http.MethodPut, f.path("packaging-rules"), map[string]any{
+		"record_version": detail["record_version"],
+		"rules":          map[string]any{"entries": []any{map[string]any{"source": "deliverable:offer", "folder": "offer", "format": "pdf"}}},
+	}).ok(t, http.StatusOK)
+	requested := tn.keyed(tn.admin, http.MethodPost, f.path("submission-packages"), map[string]any{
+		"kind": "main_offer", "artifact_ids": []any{artifact},
+	}).ok(t, http.StatusAccepted).JSON(t)
+	id := requested["id"].(string)
+	e2eRunJob(t, "packaging", nil)
+	got := tn.call(tn.admin, http.MethodGet, f.path("submission-packages", id), nil).ok(t, http.StatusOK).JSON(t)
+	require.Equal(t, "assembled", got["state"], "the packaging job builds the package: %v", got["failure_reason"])
+	assert.EqualValues(t, 0, got["failed_check_count"])
+	return id
 }
 
 // purgedAndRestored deletes a document version, restores it inside its retention, deletes it again, makes its purge

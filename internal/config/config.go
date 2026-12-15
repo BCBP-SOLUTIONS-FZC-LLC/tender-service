@@ -24,7 +24,7 @@ const (
 	EnvProd    = "prod"
 )
 
-const DeployedPhase = 1
+const DeployedPhase = 2
 
 type Config struct {
 	Workload Workload

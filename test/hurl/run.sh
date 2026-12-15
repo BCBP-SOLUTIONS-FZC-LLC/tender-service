@@ -85,7 +85,7 @@ done
 hurl --test --jobs "$JOBS" --variables-file "$VARS" --report-junit "$JUNIT" \
   --glob 'test/hurl/lifecycle/*.hurl' --glob 'test/hurl/documents/*.hurl' --glob 'test/hurl/authoring/*.hurl' \
   --glob 'test/hurl/sealing/*.hurl' --glob 'test/hurl/commercial/*.hurl' --glob 'test/hurl/internal/*.hurl' \
-  --glob 'test/hurl/auth/*.hurl' || status=$?
+  --glob 'test/hurl/auth/*.hurl' --glob 'test/hurl/phase2/*.hurl' || status=$?
 
 echo "JUnit report: $JUNIT"
 exit "$status"

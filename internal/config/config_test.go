@@ -35,6 +35,10 @@ func apiEnv() map[string]string {
 		"CALLER_NOTIFICATION_ROUTER":     "notify/router",
 		"CALLER_NOTIFICATION_DISPATCHER": "notify/dispatcher",
 		"CALLER_OPERATOR":                "ops/operator",
+		"CALLER_COMPANY_RECORDS":         "tender-app/company-records",
+		"CALLER_TENDER_REPORTING":        "tender-app/tender-reporting",
+		"CONVERTER_BASE_URL":             "http://tender-converter:3000",
+		"TENANT_EXPORT_LINK_BASE_URL":    "https://app.example/tenant-export",
 	}
 	for name, classes := range peerTimeouts {
 		_ = classes
@@ -126,7 +130,7 @@ func TestLoadRequiresPerWorkload(t *testing.T) {
 
 	cfg, err := Load(Worker, MapSource(workerEnv()))
 	require.NoError(t, err)
-	assert.Len(t, cfg.Events.Queues, 7)
+	assert.Len(t, cfg.Events.Queues, 8)
 
 	_, err = Load(Migrate, MapSource(map[string]string{"APP_ENV": "dev"}))
 	require.Error(t, err)
@@ -138,14 +142,31 @@ func TestLoadRequiresPerWorkload(t *testing.T) {
 	assert.Equal(t, SecretFile("/m"), cfg.Database.MigrationURLFile)
 }
 
-func TestLaterPhaseSettingsAreNotRequired(t *testing.T) {
-	env := workerEnv()
-	cfg, err := Load(Worker, MapSource(env))
+func TestPhase2SettingsAreRequiredAndPhase3AreNot(t *testing.T) {
+	cfg, err := Load(Worker, MapSource(workerEnv()))
 	require.NoError(t, err)
-	assert.Empty(t, cfg.Peers["COMPANY_RECORDS"].BaseURL)
-	_, has := cfg.Events.Queues["QUEUE_URL_COMPANYRECORDS"]
-	assert.False(t, has)
-	assert.Empty(t, cfg.Callers.MailIntake)
+	assert.Equal(t, "http://COMPANY_RECORDS", cfg.Peers["COMPANY_RECORDS"].BaseURL)
+	assert.Equal(t, "http://TENDER_REPORTING", cfg.Peers["TENDER_REPORTING"].BaseURL)
+	assert.Contains(t, cfg.Events.Queues, "QUEUE_URL_COMPANYRECORDS")
+	assert.Empty(t, cfg.Callers.MailIntake, "a phase 3 caller is not required")
+
+	for _, name := range []string{"COMPANY_RECORDS_BASE_URL", "TENDER_REPORTING_BASE_URL"} {
+		env := apiEnv()
+		delete(env, name)
+		_, err := Load(API, MapSource(env))
+		require.ErrorContains(t, err, name)
+	}
+	env := workerEnv()
+	delete(env, "QUEUE_URL_COMPANYRECORDS")
+	_, err = Load(Worker, MapSource(env))
+	require.ErrorContains(t, err, "QUEUE_URL_COMPANYRECORDS")
+
+	for _, name := range []string{"CALLER_COMPANY_RECORDS", "CALLER_TENDER_REPORTING"} {
+		env := apiEnv()
+		delete(env, name)
+		_, err := Load(API, MapSource(env))
+		require.ErrorContains(t, err, name)
+	}
 }
 
 func TestAuditLogAddressIsOptional(t *testing.T) {
@@ -251,12 +272,9 @@ func TestProductionSamplingAndOverrides(t *testing.T) {
 
 func TestConverterBaseURLIsRequiredByTheReconcilerFromPhase2(t *testing.T) {
 	env := apiEnv()
+	delete(env, "CONVERTER_BASE_URL")
 	_, err := Load(Reconciler, MapSource(env))
-	if DeployedPhase >= 2 {
-		require.ErrorContains(t, err, "CONVERTER_BASE_URL")
-	} else {
-		require.NoError(t, err, "a phase 1 deployment has no converter")
-	}
+	require.ErrorContains(t, err, "CONVERTER_BASE_URL")
 
 	env["CONVERTER_BASE_URL"] = "http://tender-converter:3000"
 	cfg, err := Load(Reconciler, MapSource(env))

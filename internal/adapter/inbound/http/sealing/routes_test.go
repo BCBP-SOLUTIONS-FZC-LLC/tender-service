@@ -19,7 +19,7 @@ import (
 
 func TestRoutesAreDeployedSpecOperations(t *testing.T) {
 	routes := Routes(Services{})
-	for _, phase := range []int{config.DeployedPhase, 2} {
+	for _, phase := range []int{1, 2} {
 		r, err := web.NewRouter(web.Config{
 			Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
 			AppEnv: "dev", DeployedPhase: phase, DB: web.PingFunc(func(context.Context) error { return nil }),

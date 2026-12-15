@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	web "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/inbound/http"
-	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/config"
 )
 
 // builtPhase is the latest release phase the module's routes belong to.
@@ -22,7 +21,7 @@ const builtPhase = 2
 
 func TestRoutesAreDeployedSpecOperations(t *testing.T) {
 	routes := Routes(Services{})
-	for _, phase := range []int{config.DeployedPhase, builtPhase} {
+	for _, phase := range []int{1, builtPhase} {
 		r, err := web.NewRouter(web.Config{
 			Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
 			AppEnv: "dev", DeployedPhase: phase, DB: web.PingFunc(func(context.Context) error { return nil }),

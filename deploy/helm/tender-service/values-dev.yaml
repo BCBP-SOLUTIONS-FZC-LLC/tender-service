@@ -34,6 +34,7 @@ env:
   QUEUE_URL_ENTITLEMENTS: https://sqs.ap-south-1.amazonaws.com/000000000000/entitlements-tender-q
   QUEUE_URL_SERVICEACCOUNT: https://sqs.ap-south-1.amazonaws.com/000000000000/serviceaccount-tender-q
   QUEUE_URL_DOMAINPROFILE: https://sqs.ap-south-1.amazonaws.com/000000000000/domainprofile-tender-q
+  QUEUE_URL_COMPANYRECORDS: https://sqs.ap-south-1.amazonaws.com/000000000000/companyrecords-tender-q
   WORKFLOW_EXECUTION_BASE_URL: http://workflow-execution.workflow-app.svc.cluster.local:8080
   WORKFLOW_DEFINITION_BASE_URL: http://workflow-definition.workflow-app.svc.cluster.local:8080
   TENDER_ACL_BASE_URL: http://iam-tender-acl.iam.svc.cluster.local:8080
@@ -45,6 +46,8 @@ env:
   LLM_GENERATION_BASE_URL: http://llm-retrieval-generation.tender-app.svc.cluster.local:8080
   INGESTION_BASE_URL: http://llm-ingestion.tender-app.svc.cluster.local:8080
   DOMAIN_PROFILE_BASE_URL: http://domain-profile.tender-app.svc.cluster.local:8080
+  COMPANY_RECORDS_BASE_URL: http://company-records.tender-app.svc.cluster.local:8080
+  TENDER_REPORTING_BASE_URL: http://tender-reporting.tender-app.svc.cluster.local:8080
   AUDIT_LOG_BASE_URL: http://iam-audit-log.iam.svc.cluster.local:8080
   DOCUMENT_BUCKET: tender-documents-dev
   ARTIFACT_BUCKET: tender-artifacts-dev
@@ -80,6 +83,8 @@ mesh:
     notificationDispatcher: notification/notification-dispatcher
     operator: tender-ops/tender-operator           # confirm
     metricsScraper: monitoring/prometheus          # confirm
+    companyRecords: tender-app/company-records     # confirm
+    tenderReporting: tender-app/tender-reporting   # confirm
 
 network:
   egressCidrs:

@@ -68,6 +68,7 @@ QUEUE_URL_LLM_GENERATION=$q/llm-generation-tender-q
 QUEUE_URL_ENTITLEMENTS=$q/entitlements-tender-q
 QUEUE_URL_SERVICEACCOUNT=$q/serviceaccount-tender-q
 QUEUE_URL_DOMAINPROFILE=$q/domainprofile-tender-q
+QUEUE_URL_COMPANYRECORDS=$q/companyrecords-tender-q
 AWS_REGION=ap-south-1
 AWS_ACCESS_KEY_ID=minioadmin
 AWS_SECRET_ACCESS_KEY=minioadmin
@@ -100,11 +101,17 @@ LLM_GENERATION_BASE_URL=$wm/llm-generation
 INGESTION_BASE_URL=$wm/ingestion
 DOMAIN_PROFILE_BASE_URL=$wm/domain-profile
 AUDIT_LOG_BASE_URL=$wm/audit-log
+COMPANY_RECORDS_BASE_URL=$wm/company-records
+TENDER_REPORTING_BASE_URL=$wm/tender-reporting
+TENANT_EXPORT_LINK_BASE_URL=https://app.example.test/tenant-export
+TENANT_EXPORT_WINDOW=720h
 CALLER_GATEWAY=gateway/envoy-gateway
 CALLER_DELEGATION=iam/iam-delegation
 CALLER_NOTIFICATION_ROUTER=notification/notification-router
 CALLER_NOTIFICATION_DISPATCHER=notification/notification-dispatcher
 CALLER_OPERATOR=tender-ops/tender-operator
+CALLER_COMPANY_RECORDS=tender-app/company-records
+CALLER_TENDER_REPORTING=tender-app/tender-reporting
 EOF
 }
 

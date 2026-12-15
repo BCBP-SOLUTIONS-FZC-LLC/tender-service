@@ -1,5 +1,5 @@
 # The joint-venture partners of a Tender: list, creation, update and removal.
-# Release phase 2: run.sh does not glob this folder until DeployedPhase is 2.
+# Release phase 2: run.sh globs this folder, as DeployedPhase is 2.
 #
 # GET    /api/v1/tenders/{tender_id}/partners
 # POST   /api/v1/tenders/{tender_id}/partners

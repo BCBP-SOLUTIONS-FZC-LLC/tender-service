@@ -31,7 +31,7 @@ func TestRoutesAreDeployedSpecOperations(t *testing.T) {
 	routes := Routes(Services{})
 	doc, err := openapi3.NewLoader().LoadFromData(apispec.OpenAPI)
 	require.NoError(t, err)
-	for _, phase := range []int{config.DeployedPhase, builtPhase} {
+	for _, phase := range []int{1, builtPhase} {
 		r, err := web.NewRouter(web.Config{
 			Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
 			AppEnv: "dev", DeployedPhase: phase, DB: web.PingFunc(func(context.Context) error { return nil }),

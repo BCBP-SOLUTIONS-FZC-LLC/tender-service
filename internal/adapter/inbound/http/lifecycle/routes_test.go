@@ -22,21 +22,23 @@ import (
 
 func TestRoutesAreDeployedSpecOperations(t *testing.T) {
 	routes := Routes(Services{})
-	r, err := web.NewRouter(web.Config{
-		Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
-		AppEnv: "dev", DeployedPhase: config.DeployedPhase, DB: web.PingFunc(func(context.Context) error { return nil }),
-		Routes: routes,
-	})
-	require.NoError(t, err, "every route is an operation of api/openapi.yaml")
-	registered := map[string]bool{}
-	for _, rt := range r.Routes() {
-		registered[rt.Method+" "+rt.Path] = true
-	}
-	for prefix, list := range map[string][]web.Route{web.UserPrefix: routes.User, web.InternalPrefix: routes.Internal} {
-		for _, rt := range list {
-			assert.Contains(t, []int{1, 2, 3}, rt.Phase, "%s %s", rt.Method, rt.Path)
-			key := rt.Method + " " + prefix + rt.Path
-			assert.Equal(t, rt.Phase <= config.DeployedPhase, registered[key], key)
+	for _, phase := range []int{1, config.DeployedPhase} {
+		r, err := web.NewRouter(web.Config{
+			Gin:    gincommon.Config{ServiceName: "tender-service", Domain: "tender_management", Environment: "dev"},
+			AppEnv: "dev", DeployedPhase: phase, DB: web.PingFunc(func(context.Context) error { return nil }),
+			Routes: routes,
+		})
+		require.NoError(t, err, "every route is an operation of api/openapi.yaml")
+		registered := map[string]bool{}
+		for _, rt := range r.Routes() {
+			registered[rt.Method+" "+rt.Path] = true
+		}
+		for prefix, list := range map[string][]web.Route{web.UserPrefix: routes.User, web.InternalPrefix: routes.Internal} {
+			for _, rt := range list {
+				assert.Contains(t, []int{1, 2, 3}, rt.Phase, "%s %s", rt.Method, rt.Path)
+				key := rt.Method + " " + prefix + rt.Path
+				assert.Equal(t, rt.Phase <= phase, registered[key], "phase %d: %s", phase, key)
+			}
 		}
 	}
 }

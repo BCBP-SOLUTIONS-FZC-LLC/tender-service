@@ -54,7 +54,7 @@ Their boundaries:
 
 ## Phases
 
-`config.DeployedPhase` is the release phase this build serves.
+`config.DeployedPhase` is the release phase this build serves: 2. A build serves the routes, jobs, inbound queues, peers and callers of its phase and earlier phases.
 
 The migrations create all 49 tables in every phase: the initial migration creates the tables of LLD §1.3, migration `000004` adds `bid_cost_item`, and migrations `000005` (privacy job claims) and `000006` (tenant export parts) add columns, functions and indexes, no table. Each phase decides which of the following run:
 

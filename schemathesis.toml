@@ -84,6 +84,15 @@ include-name = [
   "GET /api/v1/tenders/{tender_id}/submissions",
   "GET /api/v1/tenders/{tender_id}/workflows",
   "GET /api/v1/terminal-failures",
+  "GET /api/v1/invitations",
+  "GET /api/v1/work-lists/procurement",
+  "GET /api/v1/tenders/{tender_id}/packages",
+  "GET /api/v1/tenders/{tender_id}/packages/{package_id}/invitations",
+  "GET /api/v1/tenders/{tender_id}/post-bid-items",
+  "GET /api/v1/tenders/{tender_id}/pricing-handoffs",
+  "GET /api/v1/tenders/{tender_id}/proposed-vendor-issues",
+  "GET /api/v1/tenders/{tender_id}/securities",
+  "GET /api/v1/tenders/{tender_id}/submission-packages",
 ]
 checks.positive_data_acceptance.expected-statuses = ["2xx", "3xx", "400", "401", "403", "404", "409", "429", "5xx"]
 

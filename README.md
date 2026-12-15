@@ -129,7 +129,7 @@ The service is one module with four binaries and six modules: Lifecycle (with th
 - Each route names its release phase. A route of a later phase than the build's is absent.
 - Every reconciler job of release phases 1 and 2 is built. A CronJob whose logic is not built exits with `job is not built` ([cmd/reconciler/main.go](cmd/reconciler/main.go)).
 - Six routes require a recent sign-in through `x-auth-time`, the six of LLD §12.8: rejection, decision creation, decision approval and Deliverable approval in release phase 1, and the erasure request and the subject access request in release phase 2.
-- Each module lists its routes in `internal/adapter/inbound/http/<module>/`, and [cmd/server/wire.go](cmd/server/wire.go) joins the lists. All 137 release phase 1 routes are built: Lifecycle 35, Documents 19, Authoring and Review 46, Sealing and Decisions 25 and Commercial Records 12. Of release phase 2, 55 routes are built: Procurement and Registers 12, Commercial Records 28 (invitations 6, securities 6, pricing hand-offs 5, the outcome read 1, joint-venture partners 4, Client Packaging 6), Lifecycle 10 (privacy requests 5, tenant export and departure 4, the internal reporting export 1), Documents 3 (tenant-level upload URLs, recording and the internal version read), library promotion in Authoring and Review, and the Package issue in Sealing and Decisions; they are served once `config.DeployedPhase` is 2.
+- Each module lists its routes in `internal/adapter/inbound/http/<module>/`, and [cmd/server/wire.go](cmd/server/wire.go) joins the lists. All 137 release phase 1 routes are built: Lifecycle 35, Documents 19, Authoring and Review 46, Sealing and Decisions 25 and Commercial Records 12. Of release phase 2, 55 routes are built: Procurement and Registers 12, Commercial Records 28 (invitations 6, securities 6, pricing hand-offs 5, the outcome read 1, joint-venture partners 4, Client Packaging 6), Lifecycle 10 (privacy requests 5, tenant export and departure 4, the internal reporting export 1), Documents 3 (tenant-level upload URLs, recording and the internal version read), library promotion in Authoring and Review, and the Package issue in Sealing and Decisions; they are served, as `config.DeployedPhase` is 2.
 
 ## Input validation
 
@@ -159,7 +159,7 @@ Every error is an RFC 9457 problem built by the platform HTTP library.
 
 ## Configuration
 
-Configuration comes from environment variables, read and validated per workload by [internal/config](internal/config). Secrets come from mounted files named by `*_FILE` variables (LLD §17.8). A missing required variable stops the process at start with an error that names it. `config.DeployedPhase` is a build constant.
+Configuration comes from environment variables, read and validated per workload by [internal/config](internal/config). Secrets come from mounted files named by `*_FILE` variables (LLD §17.8). A missing required variable stops the process at start with an error that names it. `config.DeployedPhase` is a build constant and is 2: the settings of release phases 1 and 2 are required, and the routes, jobs and queues of both are served.
 
 ## Environment variables
 
@@ -173,8 +173,8 @@ Configuration comes from environment variables, read and validated per workload 
 | Events | `TENDER_EVENTS_TOPIC_ARN`, `SCHEMA_REGISTRY_NAME`, `QUEUE_URL_*` |
 | Object storage | `DOCUMENT_BUCKET`, `ARTIFACT_BUCKET`, `INTAKE_STAGING_BUCKET`, and optionally `REPLICA_REGION`, `REPLICA_DOCUMENT_BUCKET`, `REPLICA_ARTIFACT_BUCKET` (all three or none) |
 | Keys and timestamps | `OPENBAO_ADDR`, `OPENBAO_TOKEN_FILE`, `TRANSIT_MOUNT`, `TSA_URL`, `TSA_TRUST_BUNDLE_FILE`, `SEALING_CHAIN_PATH_TEMPLATE` |
-| Peers | `<PEER>_BASE_URL`, such as `WORKFLOW_EXECUTION_BASE_URL` and `TENDER_ACL_BASE_URL`; from release phase 2 `COMPANY_RECORDS_BASE_URL`, `TENDER_REPORTING_BASE_URL` and `CONVERTER_BASE_URL` |
-| Tenant departure | `TENANT_EXPORT_LINK_BASE_URL` (the page of the emailed export link) and `TENANT_EXPORT_WINDOW` (how long the link lasts, 720h by default) |
+| Peers | `<PEER>_BASE_URL`, such as `WORKFLOW_EXECUTION_BASE_URL` and `TENDER_ACL_BASE_URL`; from release phase 2, which this build serves, `COMPANY_RECORDS_BASE_URL`, `TENDER_REPORTING_BASE_URL` and `CONVERTER_BASE_URL` (reconciler), with `CALLER_COMPANY_RECORDS` and `CALLER_TENDER_REPORTING` for the API |
+| Tenant departure | `TENANT_EXPORT_LINK_BASE_URL` (the page of the emailed export link, an absolute https URL, required by the API) and `TENANT_EXPORT_WINDOW` (how long the link lasts, 720h by default, above zero) |
 
 ## Cross-service dependencies
 
