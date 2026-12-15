@@ -2,11 +2,14 @@ package platformsealing
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/pades"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-sealing/pkg/sealerr"
 	"github.com/google/uuid"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/errcode"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port"
 )
 
@@ -27,6 +30,10 @@ func (p *PDFs) SealPDF(ctx context.Context, tenantID uuid.UUID, in port.PDFSeal)
 			"role_level": in.RoleLevel, "auth_time": in.AuthTime.UTC().Format(time.RFC3339Nano), "signature_image_hash": in.SignatureImageHash,
 		},
 	})
+	if errors.Is(err, sealerr.ErrInvalidInput) {
+		// A PDF the sealer cannot open is a failed render, as before the library (LLD Appendix A, RENDER_UNAVAILABLE).
+		return port.PDFSealed{}, errcode.Wrap(errcode.RenderUnavailable, "", err)
+	}
 	if err != nil {
 		return port.PDFSealed{}, mapError(err)
 	}

@@ -90,5 +90,5 @@ func TestSealPDFAnswersEachFailureWithItsCode(t *testing.T) {
 	notAPDF := approval(t)
 	notAPDF.PDF = []byte("not a pdf")
 	_, err = f.set.PDFs.SealPDF(ctx, f.tenant, notAPDF)
-	assertCode(t, err, errcode.InternalError)
+	assertCode(t, err, errcode.RenderUnavailable)
 }
