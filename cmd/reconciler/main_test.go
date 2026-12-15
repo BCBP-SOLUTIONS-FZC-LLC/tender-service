@@ -475,6 +475,19 @@ func TestHelmPeerEgressCoversTheArchiveExpansionProfileRead(t *testing.T) {
 	t.Fatal("no domain-profile peer")
 }
 
+func TestHelmAugmenterAddressIsTheExtendRoute(t *testing.T) {
+	for _, overlay := range []string{"values-dev.yaml", "values-staging.yaml", "values-prod.yaml"} {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "deploy", "helm", "tender-service", overlay))
+		require.NoError(t, err)
+		var values struct {
+			Env map[string]string `yaml:"env"`
+		}
+		require.NoError(t, yaml.Unmarshal(raw, &values))
+		// The sealing library posts the PDF to AUGMENTER_URL as given, so it names the route (LLD §16.17).
+		assert.True(t, strings.HasSuffix(values.Env["AUGMENTER_URL"], "/v1/extend"), "%s: AUGMENTER_URL %q", overlay, values.Env["AUGMENTER_URL"])
+	}
+}
+
 func TestJobRunStartsARootSpanWithARunId(t *testing.T) {
 	orig := jobs["deadline"]
 	t.Cleanup(func() { jobs["deadline"] = orig })

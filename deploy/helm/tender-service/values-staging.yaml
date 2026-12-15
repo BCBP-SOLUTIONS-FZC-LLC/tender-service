@@ -60,7 +60,7 @@ env:
   TRANSIT_SEALING_CHAIN_PATH_TEMPLATE: secret/data/tender-sealing/{tenant_id}   # confirm: Platform, open item B7
   TSA_URL: https://tsa.example.invalid/tsr       # confirm: the Platform's timestamp provider
   TSA_POLICY_OID: ""                              # confirm: the Platform\'s timestamp policy, required at start-up
-  AUGMENTER_URL: http://pades-augmenter.platform.svc.cluster.local:8080   # confirm: Platform
+  AUGMENTER_URL: http://pades-augmenter.platform.svc.cluster.local:8080/v1/extend   # confirm: Platform
   AUGMENTER_MESH_MTLS: "true"
   TENANT_EXPORT_LINK_BASE_URL: https://app.staging.tender.example/tenant-export   # confirm: the page of the emailed export link
 
