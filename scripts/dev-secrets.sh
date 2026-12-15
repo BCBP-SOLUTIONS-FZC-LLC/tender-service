@@ -4,18 +4,19 @@
 # only: the values match docker-compose.yml, scripts/init-db.sql and
 # scripts/pgbouncer/userlist.txt. .secrets/ is git-ignored.
 #
-# Run after `make docker-up`, and again after the tsa container restarts (its
-# in-memory signer gets a new certificate chain on every start).
+# Run after `make docker-up`. The trust files of the timestamp authority and of
+# the sealing certificates are not secrets: the test PKI (pki in
+# docker-compose.yml) writes them to build/pki at each start, where .env-example
+# points.
 #
 # Usage: bash scripts/dev-secrets.sh [secrets-dir]
-# PGBOUNCER_ADDR, POSTGRES_ADDR and TSA_CERTCHAIN_URL override the compose
-# defaults, as the blackbox stack does.
+# PGBOUNCER_ADDR and POSTGRES_ADDR override the compose defaults, as the
+# blackbox stack does.
 set -euo pipefail
 
 DIR="${1:-.secrets}"
 PGBOUNCER="${PGBOUNCER_ADDR:-localhost:6442}"   # docker-compose pgbouncer
 POSTGRES="${POSTGRES_ADDR:-localhost:5442}"     # docker-compose postgres, direct
-TSA_CERTCHAIN_URL="${TSA_CERTCHAIN_URL:-http://localhost:3004/api/v1/timestamp/certchain}"
 
 umask 077
 mkdir -p "$DIR"
@@ -33,12 +34,3 @@ write migration_database_url "postgres://postgres:devpassword@${POSTGRES}/tender
 write valkey_password        "devpassword"
 # The OpenBao dev server root token (docker-compose.yml), read through OPENBAO_TOKEN_FILE.
 write openbao_token          "dev-root-token"
-
-# Trust bundle of the local timestamp authority (§16.17 rule 3).
-if curl -fsS --max-time 5 "$TSA_CERTCHAIN_URL" -o "$DIR/tsa-trust-bundle.pem" 2>/dev/null; then
-  echo "wrote $DIR/tsa-trust-bundle.pem (from $TSA_CERTCHAIN_URL)"
-else
-  : > "$DIR/tsa-trust-bundle.pem"
-  echo "warning: $TSA_CERTCHAIN_URL is not reachable; wrote an empty $DIR/tsa-trust-bundle.pem." >&2
-  echo "         Start the stack (make docker-up) and run this script again." >&2
-fi

@@ -21,13 +21,19 @@ FLOCI_PORT="${BLACKBOX_FLOCI_PORT:-24568}"
 MINIO_PORT="${BLACKBOX_MINIO_PORT:-29002}"
 OPENBAO_PORT="${BLACKBOX_OPENBAO_PORT:-28202}"
 TSA_PORT="${BLACKBOX_TSA_PORT:-23004}"
+AUGMENTER_PORT="${BLACKBOX_AUGMENTER_PORT:-23005}"
 PUSHGATEWAY_PORT="${BLACKBOX_PUSHGATEWAY_PORT:-29092}"
 WIREMOCK_PORT="${BLACKBOX_WIREMOCK_PORT:-28089}"
 READY_TRIES="${BLACKBOX_READY_TRIES:-60}"
 
 export BLACKBOX_POSTGRES_PORT="$POSTGRES_PORT" BLACKBOX_PGBOUNCER_PORT="$PGBOUNCER_PORT" BLACKBOX_VALKEY_PORT="$VALKEY_PORT" \
   BLACKBOX_FLOCI_PORT="$FLOCI_PORT" BLACKBOX_MINIO_PORT="$MINIO_PORT" BLACKBOX_OPENBAO_PORT="$OPENBAO_PORT" \
-  BLACKBOX_TSA_PORT="$TSA_PORT" BLACKBOX_PUSHGATEWAY_PORT="$PUSHGATEWAY_PORT" BLACKBOX_WIREMOCK_PORT="$WIREMOCK_PORT"
+  BLACKBOX_TSA_PORT="$TSA_PORT" BLACKBOX_AUGMENTER_PORT="$AUGMENTER_PORT" BLACKBOX_PUSHGATEWAY_PORT="$PUSHGATEWAY_PORT" BLACKBOX_WIREMOCK_PORT="$WIREMOCK_PORT"
+
+# The test PKI writes its trust files under the blackbox directory; the TSA and the augmenter read them there. pkisrv
+# is the static binary of `make pkisrv`, run as the host user so the files stay removable on Linux.
+PKI_DIR_ABS="$(mkdir -p "$DIR/pki" && cd "$DIR/pki" && pwd)"
+export PKI_DIR="$PKI_DIR_ABS" PKISRV_BIN="${PKISRV_BIN:-$PWD/build/pkisrv}" PKI_USER="$(id -u):$(id -g)"
 
 compose() { docker compose -p "$PROJECT" -f docker-compose.yml -f docker-compose.blackbox.yml "$@"; }
 
@@ -88,10 +94,13 @@ TRANSIT_ERASURE_KEY_TEMPLATE=tender-erasure-{tenant_id}
 TRANSIT_SEALING_KEY_TEMPLATE=tender-sealing-{tenant_id}
 TRANSIT_SEALING_CHAIN_PATH_TEMPLATE=secret/data/tender-sealing/{tenant_id}
 TSA_URL=http://localhost:$TSA_PORT/api/v1/timestamp
-TSA_POLICY_OID=1.2.3.4
-TSA_TRUST_BUNDLE_ROOTS_FILE=$secrets/tsa-trust-bundle.pem
-AUGMENTER_URL=http://127.0.0.1:1
-SEALING_ALLOW_NO_SIGNING_BUNDLE=true
+# The timestamp server's own policy OID; the test PKI's trust files stand in for Platform's.
+TSA_POLICY_OID=1.3.6.1.4.1.57264.2
+TSA_TRUST_BUNDLE_ROOTS_FILE=$PKI_DIR_ABS/root.pem
+TSA_TRUST_BUNDLE_INTERMEDIATES_FILE=$PKI_DIR_ABS/tsa-intermediate.pem
+SEALING_TRUST_BUNDLE_ROOTS_FILE=$PKI_DIR_ABS/root.pem
+SEALING_TRUST_BUNDLE_INTERMEDIATES_FILE=$PKI_DIR_ABS/sealing-intermediate.pem
+AUGMENTER_URL=http://localhost:$AUGMENTER_PORT/v1/extend
 WORKFLOW_EXECUTION_BASE_URL=$wm/workflow-execution
 WORKFLOW_DEFINITION_BASE_URL=$wm/workflow-definition
 TENDER_ACL_BASE_URL=$wm/tender-acl
@@ -142,15 +151,14 @@ up() {
   mkdir -p "$DIR"
   if ready; then echo "blackbox stack already up at $(url)"; return 0; fi
   [ -x bin/server ] && [ -x bin/worker ] && [ -x bin/migrate ] || { echo "bin/server, bin/worker or bin/migrate is missing: run make build" >&2; exit 1; }
-  local services=(postgres pgbouncer valkey floci minio openbao tsa pushgateway wiremock)
+  [ -f "$PKISRV_BIN" ] || { echo "$PKISRV_BIN is missing: run make pkisrv" >&2; exit 1; }
+  local services=(postgres pgbouncer valkey floci minio openbao pki tsa augmenter pushgateway wiremock)
   # Floci has exited during its first start on a fresh volume; one more start settles it.
   compose up -d --wait --wait-timeout 300 "${services[@]}" ||
     { echo "a dependency did not become healthy; starting once more" >&2; compose up -d --wait --wait-timeout 300 "${services[@]}"; }
   compose up --exit-code-from minio-init minio-init >/dev/null 2>&1
   compose up --exit-code-from openbao-init openbao-init >/dev/null 2>&1
-  PGBOUNCER_ADDR="localhost:$PGBOUNCER_PORT" POSTGRES_ADDR="localhost:$POSTGRES_PORT" \
-    TSA_CERTCHAIN_URL="http://localhost:$TSA_PORT/api/v1/timestamp/certchain" bash scripts/dev-secrets.sh "$DIR/secrets" >/dev/null
-  [ -s "$DIR/secrets/tsa-trust-bundle.pem" ] || { echo "the timestamp authority gave no certificate chain" >&2; exit 1; }
+  PGBOUNCER_ADDR="localhost:$PGBOUNCER_PORT" POSTGRES_ADDR="localhost:$POSTGRES_PORT" bash scripts/dev-secrets.sh "$DIR/secrets" >/dev/null
   write_env
   env -i PATH="$PATH" HOME="$HOME" bash -c "set -a; . '$DIR/env'; set +a; exec bin/migrate" >"$DIR/migrate.log" 2>&1 ||
     { echo "migration failed; see $DIR/migrate.log" >&2; exit 1; }
