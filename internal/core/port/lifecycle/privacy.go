@@ -55,8 +55,16 @@ type ErasureStore interface {
 	DeleteDrafts(ctx context.Context, tenantID, userID uuid.UUID, limit int) (int64, error)
 	// LockTender locks the Tender row, as a partner write does; lifecycle.ErrNotFound when it is gone.
 	LockTender(ctx context.Context, tenantID, tenderID uuid.UUID) error
+	// OldestPendingErasureAge is the time since the oldest pending erasure request was created, across tenants, or zero
+	// when none is pending.
+	OldestPendingErasureAge(ctx context.Context) (time.Duration, error)
 	// Complete sets a pending erasure request completed with its row counts; false when it is not pending.
 	Complete(ctx context.Context, tenantID, id uuid.UUID, counts map[string]int64) (lifecycle.PrivacyRequest, bool, error)
+}
+
+// ErasureBacklogMetrics exports the age of the oldest pending erasure request (§19.4, §13.4).
+type ErasureBacklogMetrics interface {
+	ErasureOldestPendingAge(age time.Duration)
 }
 
 // VersionEraser purges a document version for an erasure request with the deleted reason erasure, through the

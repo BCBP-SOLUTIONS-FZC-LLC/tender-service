@@ -202,6 +202,7 @@ func TestPrivacyRoutesStreamTheExport(t *testing.T) {
 	store := lifecyclemocks.NewMockPrivacyStore(ctrl)
 	store.EXPECT().PrivacyRequest(gomock.Any(), tenant, requestID).Return(lifecycle.PrivacyRequest{
 		ID: requestID, TenantID: tenant, Kind: lifecycle.PrivacyKindSubjectAccess, State: lifecycle.PrivacyCompleted, ExportObjectKey: &key,
+		RequestedBy: user,
 	}, nil)
 	keyData := bytes.Repeat([]byte{3}, 32)
 	sealed, err := envelope.SealAll(keyData, []byte(`{"request_id":"x"}`))

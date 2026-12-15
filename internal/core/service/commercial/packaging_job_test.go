@@ -549,6 +549,38 @@ func TestPackagingJob_RunOnce_DeletesTheObjectsOfAPackageSupersededWhileItWorked
 	})
 }
 
+// pjRerunTx runs a transaction function twice, as the transactor does after a deadlock, and calls between after the first
+// run that reached RecordAssembled.
+type pjRerunTx struct {
+	r *pjRig
+}
+
+func (x pjRerunTx) RunInTenantTx(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error {
+	if err := fn(ctx); err != nil {
+		return err
+	}
+	if len(x.r.assembled) > 0 {
+		x.r.recorded = false
+	}
+	return fn(ctx)
+}
+
+func (pjRerunTx) RunInTx(context.Context, func(context.Context) error) error { return nil }
+
+func (pjRerunTx) RunSerializable(context.Context, func(context.Context) error) error { return nil }
+
+func TestPackagingJob_RunOnce_ARerunThatFindsThePackageSupersededDiscardsItsObjects(t *testing.T) {
+	r := newPJRig(t)
+	r.job.d.Tx = pjRerunTx{r: r}
+
+	done, err := r.run(context.Background())
+
+	require.NoError(t, err)
+	assert.Zero(t, done, "the re-run found the package superseded, so nothing moved")
+	assert.NotContains(t, r.objects.objs, commercial.ArchiveKey(r.p.TenantID, r.p.ID), "the objects of a package that did not move are deleted")
+	assert.NotContains(t, r.objects.objs, commercial.ConvertedKey(r.p.TenantID, r.p.ID, 1))
+}
+
 func TestPackagingJob_RunOnce_FailureWrite(t *testing.T) {
 	t.Run("recording the failure fails", func(t *testing.T) {
 		r := newPJRig(t)

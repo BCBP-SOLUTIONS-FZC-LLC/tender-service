@@ -164,3 +164,9 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND user_id = sqlc.arg(user_id) ORDER BY c
 
 -- name: ListRestrictedOfTenders :many
 SELECT id FROM tender WHERE tenant_id = sqlc.arg(tenant_id) AND id = ANY(sqlc.arg(ids)::text[]::uuid[]) AND restricted;
+
+-- name: OldestPendingErasureAge :one
+-- Seconds since the oldest pending erasure request was created, 0 when none is pending. It scans every tenant, under the retention purge role.
+SELECT COALESCE(EXTRACT(EPOCH FROM now() - MIN(created_at)), 0)::float8 AS age_seconds
+FROM privacy_request
+WHERE kind = 'erasure' AND state = 'pending';

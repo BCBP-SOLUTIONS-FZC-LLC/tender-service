@@ -102,6 +102,7 @@ Each outbound client records `platform_dependency_request_seconds` with `outcome
 | `tender-reporting` | Tender Reporting Service, departure delete |
 | `llm-generation` | Retrieval and Generation |
 | `ingestion` | Ingestion re-index |
+| `converter` | File converter of Client Packaging |
 | `openbao` | Transit engine |
 | `tsa` | Timestamp service |
 | `s3` | Object storage |
@@ -220,7 +221,7 @@ Source: LLD §13.4.
 
 | Metric | Type | Labels | Values | Why it matters | Built |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `..._erasure_oldest_pending_age_seconds` | gauge | none | - | Drives `TenderErasureRequestStuck` | phase 2 |
+| `..._erasure_oldest_pending_age_seconds` | gauge | none | - | Age of the oldest pending erasure request, set at the end of each erasure run; drives `TenderErasureRequestStuck` | yes |
 | `..._departure_step_age_seconds` | gauge | `step` | `step`: `export_build`, `destruction` | Age of the oldest departure whose export build or destruction has not finished; drives `TenderDepartureStuck` | phase 2 |
 | `..._purge_oldest_due_age_seconds` | gauge | none | - | Age of the oldest Tender due for purge (§19.2 rule 9) | yes |
 | `..._destroyed_keys_found_total` | counter | none | - | A destroyed key present again (§20.4 rule 6) | phase 2 |

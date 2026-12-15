@@ -42,6 +42,8 @@ type ErasureDeps struct {
 	Log      port.Logger
 	// Requests is the requests one run takes; zero is the default.
 	Requests int
+	// Metrics receives the age of the oldest pending request after each run; nil sets no gauge.
+	Metrics portlc.ErasureBacklogMetrics
 }
 
 // Erasure is the job that applies pending erasure requests (§19.4). It runs under the retention purge role.
@@ -59,7 +61,8 @@ func NewErasure(d ErasureDeps) *Erasure {
 }
 
 // RunOnce applies the pending requests it claims and returns how many it completed. A request that fails stays pending
-// for the lease to lapse, and the run reports the failure.
+// for the lease to lapse, and the run reports the failure. The run ends by setting the age of the oldest pending request
+// (§13.4, TenderErasureRequestStuck); a failed read leaves the gauge as it was and is reported.
 func (e *Erasure) RunOnce(ctx context.Context) (int, error) {
 	claims, err := e.d.Store.ClaimPrivacyRequests(ctx, lifecycle.PrivacyKindErasure, e.d.Requests, erasureLease)
 	if err != nil {
@@ -76,6 +79,14 @@ func (e *Erasure) RunOnce(ctx context.Context) (int, error) {
 		}
 		if ok {
 			done++
+		}
+	}
+	if e.d.Metrics != nil {
+		age, err := e.d.Store.OldestPendingErasureAge(ctx)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("oldest pending erasure age: %w", err))
+		} else {
+			e.d.Metrics.ErasureOldestPendingAge(age)
 		}
 	}
 	return done, errors.Join(errs...)

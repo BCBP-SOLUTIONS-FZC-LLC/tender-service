@@ -303,7 +303,8 @@ func (h *packagingHandlers) download(c *gin.Context) {
 		}
 	}
 	d, err := h.svc.Open(ctx, caller, ids[0], ids[1], rng)
-	if errors.Is(err, svccomm.ErrRangeNotSatisfiable) {
+	if re := (*svccomm.RangeError)(nil); errors.As(err, &re) {
+		c.Header("Content-Range", "bytes */"+strconv.FormatInt(re.Size, 10))
 		c.Status(http.StatusRequestedRangeNotSatisfiable)
 		return
 	}

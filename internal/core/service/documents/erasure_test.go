@@ -27,6 +27,8 @@ type ersDocRig struct {
 	entries []evidence.Draft
 	events  []port.Event
 	deleted []string
+	// order is the calls of one erasure in sequence: the transaction edges, the store writes and the object removal.
+	order []string
 }
 
 func newErsDocRig(t *testing.T) *ersDocRig {
@@ -35,7 +37,11 @@ func newErsDocRig(t *testing.T) *ersDocRig {
 	r := &ersDocRig{store: docmocks.NewMockErasureStore(ctrl), objects: mocks.NewMockObjectStore(ctrl), tenant: uuid.New()}
 	tx := mocks.NewMockTransactor(ctrl)
 	tx.EXPECT().RunInTenantTx(gomock.Any(), r.tenant, gomock.Any()).DoAndReturn(
-		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error { return fn(ctx) }).AnyTimes()
+		func(ctx context.Context, _ uuid.UUID, fn func(context.Context) error) error {
+			r.order = append(r.order, "tx begin")
+			defer func() { r.order = append(r.order, "tx end") }()
+			return fn(ctx)
+		}).AnyTimes()
 	log := mocks.NewMockEvidenceLog(ctrl)
 	log.EXPECT().Append(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, d evidence.Draft) (evidence.Entry, error) {
 		r.entries = append(r.entries, d)
@@ -48,6 +54,7 @@ func newErsDocRig(t *testing.T) *ersDocRig {
 	}).AnyTimes()
 	r.objects.EXPECT().Delete(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, key, _ string) error {
 		r.deleted = append(r.deleted, key)
+		r.order = append(r.order, "remove object")
 		return nil
 	}).AnyTimes()
 	r.svc = NewErasure(tx, r.store, r.objects, log, out)
@@ -96,6 +103,119 @@ func TestEraseVersionPurgesAndRecordsIt(t *testing.T) {
 			}
 			require.Len(t, r.events, 1)
 			assert.Equal(t, documents.EventDocumentPurged, r.events[0].Type)
+		})
+	}
+}
+
+func TestEraseVersionDeletesBeforeItRemovesTheObjectAndPurgesAfter(t *testing.T) {
+	r := newErsDocRig(t)
+	tender := uuid.New()
+	v := documents.Version{ID: uuid.New(), TenantID: r.tenant, TenderID: &tender, DocumentID: uuid.New(), VersionNo: 1}
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	erased := v
+	reason := documents.ReasonErasure
+	erased.DeletedAt, erased.DeletedReason, erased.PurgeDueAt = &now, &reason, &now
+	r.store.EXPECT().Get(gomock.Any(), r.tenant, v.ID).Return(v, nil)
+	r.store.EXPECT().ObjectSharers(gomock.Any(), r.tenant, v.ID, gomock.Any()).Return(0, nil)
+	r.store.EXPECT().EraseNow(gomock.Any(), r.tenant, v.ID).DoAndReturn(func(context.Context, uuid.UUID, uuid.UUID) (documents.Version, error) {
+		r.order = append(r.order, "delete row")
+		return erased, nil
+	})
+	r.store.EXPECT().Purge(gomock.Any(), r.tenant, v.ID).DoAndReturn(func(context.Context, uuid.UUID, uuid.UUID) (documents.Version, error) {
+		r.order = append(r.order, "purge row")
+		return erased, nil
+	})
+
+	purged, err := r.svc.EraseVersion(context.Background(), r.tenant, v.ID)
+
+	require.NoError(t, err)
+	assert.True(t, purged)
+	assert.Equal(t, []string{"tx begin", "delete row", "tx end", "remove object", "tx begin", "purge row", "tx end"}, r.order,
+		"the cited check and the deletion commit before the bytes go, and the purge follows the removal (§19.4 step 6)")
+}
+
+func TestEraseVersionLeavesADeletedVersionWhenTheObjectCannotBeRemovedAndTheNextRunPurgesIt(t *testing.T) {
+	r := newErsDocRig(t)
+	tender := uuid.New()
+	v := documents.Version{ID: uuid.New(), TenantID: r.tenant, TenderID: &tender, DocumentID: uuid.New(), VersionNo: 1}
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	erased := v
+	reason := documents.ReasonErasure
+	erased.DeletedAt, erased.DeletedReason, erased.PurgeDueAt = &now, &reason, &now
+	gomock.InOrder(
+		r.store.EXPECT().Get(gomock.Any(), r.tenant, v.ID).Return(v, nil),
+		r.store.EXPECT().Get(gomock.Any(), r.tenant, v.ID).Return(erased, nil),
+	)
+	r.store.EXPECT().ObjectSharers(gomock.Any(), r.tenant, v.ID, gomock.Any()).Return(0, nil).Times(2)
+	r.store.EXPECT().EraseNow(gomock.Any(), r.tenant, v.ID).Return(erased, nil).Times(2)
+	r.store.EXPECT().Purge(gomock.Any(), r.tenant, v.ID).Return(erased, nil).Times(1)
+	objects := mocks.NewMockObjectStore(gomock.NewController(t))
+	gomock.InOrder(
+		objects.EXPECT().Delete(gomock.Any(), gomock.Any(), gomock.Any()).Return(errors.New("bucket down")),
+		objects.EXPECT().Delete(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil),
+	)
+	r.svc.objects = objects
+
+	purged, err := r.svc.EraseVersion(context.Background(), r.tenant, v.ID)
+	require.ErrorContains(t, err, "bucket down")
+	assert.False(t, purged)
+	require.Len(t, r.entries, 1)
+	assert.Equal(t, documents.EntryDeleted, r.entries[0].EntryType, "the deletion is recorded and the version is not purged")
+	assert.Empty(t, r.events)
+
+	purged, err = r.svc.EraseVersion(context.Background(), r.tenant, v.ID)
+	require.NoError(t, err, "a version the erasure deleted itself is not refused")
+	assert.True(t, purged)
+	require.Len(t, r.entries, 2)
+	assert.Equal(t, documents.EntryPurged, r.entries[1].EntryType, "the deleted entry is not appended twice")
+	require.Len(t, r.events, 1)
+}
+
+func TestEraseVersionPurgeThatMatchesNoRow(t *testing.T) {
+	tender := uuid.New()
+	purgedAt := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name      string
+		reread    documents.Version
+		rereadErr error
+		wantErr   errcode.Code
+		wantPlain string
+	}{
+		{name: "a version a record cited after the deletion", reread: documents.Version{TenderID: &tender, Cited: true}, wantErr: errcode.ErasureRefusedCited},
+		{name: "a version another run purged", reread: documents.Version{TenderID: &tender, PurgedAt: &purgedAt}},
+		{name: "a version that is gone", rereadErr: documents.ErrNotFound},
+		{name: "a re-read that fails", rereadErr: errors.New("read failed"), wantPlain: "read failed"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newErsDocRig(t)
+			v := documents.Version{ID: uuid.New(), TenantID: r.tenant, TenderID: &tender, DocumentID: uuid.New(), VersionNo: 1}
+			now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+			erased := v
+			reason := documents.ReasonErasure
+			erased.DeletedAt, erased.DeletedReason, erased.PurgeDueAt = &now, &reason, &now
+			gomock.InOrder(
+				r.store.EXPECT().Get(gomock.Any(), r.tenant, v.ID).Return(v, nil),
+				r.store.EXPECT().Get(gomock.Any(), r.tenant, v.ID).Return(c.reread, c.rereadErr),
+			)
+			r.store.EXPECT().ObjectSharers(gomock.Any(), r.tenant, v.ID, gomock.Any()).Return(0, nil)
+			r.store.EXPECT().EraseNow(gomock.Any(), r.tenant, v.ID).Return(erased, nil)
+			r.store.EXPECT().Purge(gomock.Any(), r.tenant, v.ID).Return(documents.Version{}, documents.ErrNotFound)
+
+			purged, err := r.svc.EraseVersion(context.Background(), r.tenant, v.ID)
+
+			assert.False(t, purged)
+			switch {
+			case c.wantErr != (errcode.Code{}):
+				e, ok := errcode.As(err)
+				require.True(t, ok, "%v", err)
+				assert.Equal(t, c.wantErr, e.Code)
+			case c.wantPlain != "":
+				require.ErrorContains(t, err, c.wantPlain)
+			default:
+				require.NoError(t, err)
+			}
+			assert.Empty(t, r.events)
 		})
 	}
 }
@@ -153,9 +273,15 @@ func TestEraseVersionKeepsTheRowWhenTheObjectCannotBeRemoved(t *testing.T) {
 	v := documents.Version{ID: uuid.New(), TenantID: r.tenant, TenderID: &tender}
 	r.store.EXPECT().Get(gomock.Any(), r.tenant, v.ID).Return(v, nil)
 	r.store.EXPECT().ObjectSharers(gomock.Any(), r.tenant, v.ID, gomock.Any()).Return(0, errors.New("sharers failed"))
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	erased := v
+	reason := documents.ReasonErasure
+	erased.DeletedAt, erased.DeletedReason, erased.PurgeDueAt = &now, &reason, &now
+	r.store.EXPECT().EraseNow(gomock.Any(), r.tenant, v.ID).Return(erased, nil)
 
 	purged, err := r.svc.EraseVersion(context.Background(), r.tenant, v.ID)
 
 	require.ErrorContains(t, err, "sharers failed")
 	assert.False(t, purged)
+	assert.Empty(t, r.events, "the version is deleted and not purged")
 }

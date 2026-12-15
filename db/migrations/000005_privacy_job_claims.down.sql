@@ -1,4 +1,4 @@
--- 000007_privacy_job_claims: reverses the up migration.
+-- 000005_privacy_job_claims: reverses the up migration.
 SET lock_timeout = '5s';
 
 DROP INDEX IF EXISTS privacy_request_export_expiry_idx;

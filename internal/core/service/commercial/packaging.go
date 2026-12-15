@@ -399,7 +399,7 @@ func (s *Packaging) Open(ctx context.Context, id identity.Identity, tenderID, pa
 			length = size - start
 		}
 		if start < 0 || start >= size && size > 0 || start+length > size {
-			return Download{}, ErrRangeNotSatisfiable
+			return Download{}, &RangeError{Size: size}
 		}
 	}
 	info, err := s.d.Objects.Head(ctx, *p.ObjectKey)
@@ -433,6 +433,13 @@ func (s *Packaging) Open(ctx context.Context, id identity.Identity, tenderID, pa
 
 // ErrRangeNotSatisfiable is a range that starts outside the archive.
 var ErrRangeNotSatisfiable = errors.New("the range is outside the archive")
+
+// RangeError is ErrRangeNotSatisfiable with the size of the archive, which the 416 answer names in Content-Range.
+type RangeError struct{ Size int64 }
+
+func (e *RangeError) Error() string { return ErrRangeNotSatisfiable.Error() }
+
+func (e *RangeError) Unwrap() error { return ErrRangeNotSatisfiable }
 
 func (s *Packaging) objectFailure(p commercial.SubmissionPackage, err error) error {
 	if errors.Is(err, port.ErrObjectMissing) {

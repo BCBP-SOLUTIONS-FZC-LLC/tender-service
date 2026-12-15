@@ -334,6 +334,33 @@ func TestSubjectAccessBuildsTheExport(t *testing.T) {
 	assert.Equal(t, 1, r.grantCalls, "one batch call for the restricted Tenders")
 }
 
+func TestSubjectAccessWithholdsTheEntriesOfARestrictedTender(t *testing.T) {
+	r := newSarRig(t)
+	hidden, shown := uuid.New(), uuid.New()
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	r.entries = []portlc.EvidenceRef{
+		{ID: uuid.New(), OccurredAt: at, ChainKey: hidden, Seq: 1, EntryType: "CommentPosted"},
+		{ID: uuid.New(), OccurredAt: at.Add(time.Second), ChainKey: hidden, Seq: 2, EntryType: "CommentPosted"},
+		{ID: uuid.New(), OccurredAt: at.Add(2 * time.Second), ChainKey: shown, Seq: 1, EntryType: "CommentPosted"},
+		{ID: uuid.New(), OccurredAt: at.Add(3 * time.Second), ChainKey: r.tenant, Seq: 1, EntryType: "UserSignedIn"},
+	}
+	r.restricted = []uuid.UUID{hidden, shown, r.tenant}
+	r.granted[shown] = true
+
+	_, err := r.job.RunOnce(context.Background())
+
+	require.NoError(t, err)
+	doc := r.export(t)
+	var chains []any
+	for _, x := range doc["evidence_entries"].([]any) {
+		chains = append(chains, x.(map[string]any)["chain_key"])
+	}
+	assert.ElementsMatch(t, []any{shown.String(), r.tenant.String()}, chains, "the tenant chain is never withheld")
+	assert.Equal(t, []any{
+		map[string]any{"tender_id": hidden.String(), "kind": "evidence_entry", "count": float64(2), "withheld": true},
+	}, doc["withheld"])
+}
+
 func TestSubjectAccessWithholdsNothingWhenNoTenderIsRestricted(t *testing.T) {
 	r := newSarRig(t)
 	tender := uuid.New()
@@ -426,7 +453,7 @@ func TestSubjectAccessRemovesExpiredExports(t *testing.T) {
 
 func TestSubjectExportDownload(t *testing.T) {
 	admin := func(r *sarRig) identity.Identity {
-		return identity.Identity{TenantID: r.tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenantAdmin}}
+		return identity.Identity{TenantID: r.tenant, UserID: r.req.RequestedBy, Roles: []string{identity.RoleTenantAdmin}}
 	}
 	cases := []struct {
 		name  string
@@ -435,6 +462,13 @@ func TestSubjectExportDownload(t *testing.T) {
 		want  errcode.Code
 	}{
 		{name: "a completed export"},
+		{name: "an admin other than the requester", id: func(r *sarRig) identity.Identity {
+			return identity.Identity{TenantID: r.tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenantAdmin}}
+		}, want: errcode.RoleInsufficient},
+		{name: "an export past its expiry", setup: func(r *sarRig) {
+			at := r.job.now().Add(-time.Minute)
+			r.req.ExportExpiresAt = &at
+		}, want: errcode.PrivacyRequestNotFound},
 		{name: "a request still pending", setup: func(r *sarRig) { r.req.State = lifecycle.PrivacyPending }, want: errcode.PrivacyRequestNotFound},
 		{name: "an expired request", setup: func(r *sarRig) { r.req.State = lifecycle.PrivacyExpired }, want: errcode.PrivacyRequestNotFound},
 		{name: "an erasure request", setup: func(r *sarRig) { r.req.Kind = lifecycle.PrivacyKindErasure }, want: errcode.PrivacyRequestNotFound},
@@ -450,12 +484,14 @@ func TestSubjectExportDownload(t *testing.T) {
 			require.NoError(t, err)
 			key := lifecycle.ExportObjectKeyOf(r.tenant, r.req.ID)
 			r.req.State, r.req.ExportObjectKey = lifecycle.PrivacyCompleted, &key
+			until := r.job.now().Add(24 * time.Hour)
+			r.req.ExportExpiresAt = &until
 			if c.setup != nil {
 				c.setup(r)
 			}
 			store := lifecyclemocks.NewMockPrivacyStore(gomock.NewController(t))
 			store.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, r.req.ID).Return(r.req, nil).AnyTimes()
-			svc := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, Keys: r.job.d.Keys, Objects: r.job.d.Objects})
+			svc := NewSubjectExports(SubjectExportDeps{Tx: r.job.d.Tx, Store: store, Keys: r.job.d.Keys, Objects: r.job.d.Objects, Now: r.job.now})
 			id := admin(r)
 			if c.id != nil {
 				id = c.id(r)
@@ -483,7 +519,7 @@ func TestSubjectExportDownloadRefusals(t *testing.T) {
 	require.NoError(t, err)
 	key := lifecycle.ExportObjectKeyOf(r.tenant, r.req.ID)
 	r.req.State, r.req.ExportObjectKey = lifecycle.PrivacyCompleted, &key
-	id := identity.Identity{TenantID: r.tenant, UserID: uuid.New(), Roles: []string{identity.RoleTenantOwner}}
+	id := identity.Identity{TenantID: r.tenant, UserID: r.req.RequestedBy, Roles: []string{identity.RoleTenantOwner}}
 	ctrl := gomock.NewController(t)
 	store := lifecyclemocks.NewMockPrivacyStore(ctrl)
 	store.EXPECT().PrivacyRequest(gomock.Any(), r.tenant, r.req.ID).Return(r.req, nil).AnyTimes()

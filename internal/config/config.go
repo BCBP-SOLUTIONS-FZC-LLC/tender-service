@@ -172,7 +172,8 @@ type Rules struct {
 	PackageMaxBytes           int64
 	PackageConversionMaxBytes int64
 	PackageConversionTimeout  time.Duration
-	// ConverterBaseURL is the converter pod of Client Packaging (phase 2); only the packaging job reads it.
+	// ConverterBaseURL is the converter pod of Client Packaging (phase 2); only the packaging job reads it, so the reconciler
+	// requires it once phase 2 is deployed.
 	ConverterBaseURL string
 }
 
@@ -214,7 +215,7 @@ func Load(workload Workload, src Source) (*Config, error) {
 	cfg.Events = loadEvents(r, workload)
 	cfg.Peers = loadPeers(r, workload)
 	cfg.Storage = loadStorage(r, workload)
-	cfg.Rules = loadRules(r)
+	cfg.Rules = loadRules(r, workload)
 	cfg.Limits = loadLimits(r)
 	cfg.Callers = loadCallers(r, workload)
 	if err := r.err(); err != nil {
@@ -426,7 +427,7 @@ func loadStorage(r *reader, w Workload) Storage {
 	return st
 }
 
-func loadRules(r *reader) Rules {
+func loadRules(r *reader, w Workload) Rules {
 	return Rules{
 		FreshAuthMaxAge:           time.Duration(r.integer("FRESH_AUTH_MAX_AGE_SECONDS", 900)) * time.Second,
 		DocumentMaxBytes:          r.integer("DOCUMENT_MAX_BYTES", 1073741824),
@@ -461,7 +462,7 @@ func loadRules(r *reader) Rules {
 		PackageMaxBytes:           r.integer("PACKAGE_MAX_BYTES", 4294967296),
 		PackageConversionMaxBytes: r.integer("PACKAGE_CONVERSION_MAX_BYTES", 524288000),
 		PackageConversionTimeout:  r.duration("PACKAGE_CONVERSION_TIMEOUT", 120*time.Second),
-		ConverterBaseURL:          r.str("CONVERTER_BASE_URL", ""),
+		ConverterBaseURL:          r.required("CONVERTER_BASE_URL", w == Reconciler && DeployedPhase >= 2),
 	}
 }
 

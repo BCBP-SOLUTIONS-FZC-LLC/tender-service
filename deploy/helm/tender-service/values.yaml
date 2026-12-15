@@ -446,7 +446,7 @@ env:
   PACKAGE_MAX_BYTES: "4294967296"
   PACKAGE_CONVERSION_MAX_BYTES: "524288000"
   PACKAGE_CONVERSION_TIMEOUT: 120s
-  CONVERTER_BASE_URL: http://tender-converter:3000   # phase 2, the converter Service
+  CONVERTER_BASE_URL: ""   # phase 2; empty renders http://tender-converter:<converter.port>
   # Rate limits (§14.5)
   RATE_LIMIT_GENERATION_PER_USER: "10"
   RATE_LIMIT_GENERATION_PER_TENANT: "120"

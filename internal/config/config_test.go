@@ -249,6 +249,22 @@ func TestProductionSamplingAndOverrides(t *testing.T) {
 	assert.Equal(t, int64(3), cfg.Limits.Render.PerUser)
 }
 
+func TestConverterBaseURLIsRequiredByTheReconcilerFromPhase2(t *testing.T) {
+	env := apiEnv()
+	_, err := Load(Reconciler, MapSource(env))
+	if DeployedPhase >= 2 {
+		require.ErrorContains(t, err, "CONVERTER_BASE_URL")
+	} else {
+		require.NoError(t, err, "a phase 1 deployment has no converter")
+	}
+
+	env["CONVERTER_BASE_URL"] = "http://tender-converter:3000"
+	cfg, err := Load(Reconciler, MapSource(env))
+
+	require.NoError(t, err)
+	assert.Equal(t, "http://tender-converter:3000", cfg.Rules.ConverterBaseURL)
+}
+
 func TestReconcilerWarnsWithoutPushgateway(t *testing.T) {
 	env := apiEnv()
 	env["APP_ENV"] = "staging"

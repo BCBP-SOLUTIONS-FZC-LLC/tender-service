@@ -389,6 +389,11 @@ func (j *SubjectAccess) withhold(ctx context.Context, req lifecycle.PrivacyReque
 	for _, v := range doc.UploadedVersions {
 		note(v.TenderID)
 	}
+	for _, e := range doc.EvidenceEntries {
+		if e.ChainKey != req.TenantID {
+			note(&e.ChainKey)
+		}
+	}
 	if len(tenders) == 0 {
 		return doc, nil
 	}
@@ -439,7 +444,15 @@ func (j *SubjectAccess) withhold(ctx context.Context, req lifecycle.PrivacyReque
 		}
 		versions = append(versions, v)
 	}
-	doc.Texts, doc.UploadedVersions = texts, versions
+	entries := doc.EvidenceEntries[:0:0]
+	for _, e := range doc.EvidenceEntries {
+		if hidden[e.ChainKey] {
+			count(e.ChainKey, "evidence_entry")
+			continue
+		}
+		entries = append(entries, e)
+	}
+	doc.Texts, doc.UploadedVersions, doc.EvidenceEntries = texts, versions, entries
 	for _, t := range tenders {
 		kinds := make([]string, 0, len(counts[t]))
 		for k := range counts[t] {
@@ -491,15 +504,23 @@ type SubjectExportDeps struct {
 	Store   portlc.PrivacyStore
 	Keys    port.KeyService
 	Objects port.ObjectStore
+	// Now is the clock of the expiry check; zero reads the host clock.
+	Now func() time.Time
 }
 
 // SubjectExports streams the decrypted export of a completed subject access request (§5.2.1.13.5).
 type SubjectExports struct{ d SubjectExportDeps }
 
-func NewSubjectExports(d SubjectExportDeps) *SubjectExports { return &SubjectExports{d: d} }
+func NewSubjectExports(d SubjectExportDeps) *SubjectExports {
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	return &SubjectExports{d: d}
+}
 
 // Download answers the JSON document. A request that is unknown, of the other kind, not yet completed or expired answers
-// PRIVACY_REQUEST_NOT_FOUND, and an object or key the peers cannot give answers their unavailable codes.
+// PRIVACY_REQUEST_NOT_FOUND, and an object or key the peers cannot give answers their unavailable codes. Only the admin who
+// filed the request may download, because the export was withheld by that admin's grants (§19.5 step 7).
 func (e *SubjectExports) Download(ctx context.Context, id identity.Identity, requestID uuid.UUID) ([]byte, error) {
 	if !id.IsTenantAdmin() {
 		return nil, errcode.New(errcode.RoleInsufficient, "")
@@ -518,6 +539,12 @@ func (e *SubjectExports) Download(ctx context.Context, id identity.Identity, req
 	}
 	if req.Kind != lifecycle.PrivacyKindSubjectAccess || req.State != lifecycle.PrivacyCompleted || req.ExportObjectKey == nil {
 		return nil, errcode.New(errcode.PrivacyRequestNotFound, "")
+	}
+	if req.ExportExpiresAt != nil && !e.d.Now().Before(*req.ExportExpiresAt) {
+		return nil, errcode.New(errcode.PrivacyRequestNotFound, "")
+	}
+	if id.UserID != req.RequestedBy {
+		return nil, errcode.New(errcode.RoleInsufficient, "")
 	}
 	r, err := e.d.Objects.Get(ctx, *req.ExportObjectKey, "")
 	if errors.Is(err, port.ErrObjectMissing) {

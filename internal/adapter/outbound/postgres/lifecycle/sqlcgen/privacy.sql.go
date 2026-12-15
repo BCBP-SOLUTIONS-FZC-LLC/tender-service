@@ -944,6 +944,20 @@ func (q *Queries) ListUploadedVersions(ctx context.Context, arg ListUploadedVers
 	return items, nil
 }
 
+const oldestPendingErasureAge = `-- name: OldestPendingErasureAge :one
+SELECT COALESCE(EXTRACT(EPOCH FROM now() - MIN(created_at)), 0)::float8 AS age_seconds
+FROM privacy_request
+WHERE kind = 'erasure' AND state = 'pending'
+`
+
+// Seconds since the oldest pending erasure request was created, 0 when none is pending. It scans every tenant, under the retention purge role.
+func (q *Queries) OldestPendingErasureAge(ctx context.Context) (float64, error) {
+	row := q.db.QueryRow(ctx, oldestPendingErasureAge)
+	var age_seconds float64
+	err := row.Scan(&age_seconds)
+	return age_seconds, err
+}
+
 const privacyUserKnown = `-- name: PrivacyUserKnown :one
 SELECT EXISTS (SELECT 1 FROM evidence_log WHERE tenant_id = $1 AND actor_subject_id = $2) AS known
 `

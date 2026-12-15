@@ -54,7 +54,7 @@ func packaging(ctx context.Context, cfg *config.Config, m port.Metrics, log port
 	job := svccomm.NewPackagingJob(svccomm.PackagingJobDeps{
 		Tx: postgres.NewTransactor(pool), Store: pgcomm.NewPackageStore(pgcomm.NewStore(pool)), Sealed: sealed, Files: objects, Objects: pkgObjects,
 		Crypto: storage.Transit(cfg, m), Profiles: extraction.Profiles(cfg, cache, m), Evidence: pgevidence.NewLog().WithMetrics(m), Log: log,
-		Converter: converter.New(cfg.Rules.ConverterBaseURL, nil, cfg.Rules.PackageConversionMaxBytes, cfg.Rules.PackageConversionTimeout),
+		Converter: converter.New(cfg.Rules.ConverterBaseURL, nil, cfg.Rules.PackageConversionMaxBytes, cfg.Rules.PackageConversionTimeout).WithMetrics(m),
 		MaxBytes:  cfg.Rules.PackageMaxBytes, Lease: packagingLease,
 		Policy: lifecycle.RetryPolicy{Base: 15 * time.Second, Cap: 15 * time.Minute, Jitter: 0.2, MaxTries: 3},
 	})

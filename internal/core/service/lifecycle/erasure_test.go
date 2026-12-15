@@ -504,6 +504,32 @@ func TestErasureReportsAFailedClaimAndAFailedRequestRead(t *testing.T) {
 	require.ErrorContains(t, err, "read failed")
 }
 
+func TestErasureSetsTheOldestPendingAgeAfterTheRun(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store, gauge := lifecyclemocks.NewMockErasureStore(ctrl), lifecyclemocks.NewMockErasureBacklogMetrics(ctrl)
+	gomock.InOrder(
+		store.EXPECT().ClaimPrivacyRequests(gomock.Any(), lifecycle.PrivacyKindErasure, erasureRequests, erasureLease).Return(nil, nil),
+		store.EXPECT().OldestPendingErasureAge(gomock.Any()).Return(26*time.Hour, nil),
+		gauge.EXPECT().ErasureOldestPendingAge(26*time.Hour),
+	)
+
+	_, err := NewErasure(ErasureDeps{Store: store, Metrics: gauge}).RunOnce(context.Background())
+
+	require.NoError(t, err)
+}
+
+func TestErasureKeepsTheGaugeWhenTheAgeReadFails(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	store, gauge := lifecyclemocks.NewMockErasureStore(ctrl), lifecyclemocks.NewMockErasureBacklogMetrics(ctrl)
+	down := errors.New("database down")
+	store.EXPECT().ClaimPrivacyRequests(gomock.Any(), lifecycle.PrivacyKindErasure, erasureRequests, erasureLease).Return(nil, nil)
+	store.EXPECT().OldestPendingErasureAge(gomock.Any()).Return(time.Duration(0), down)
+
+	_, err := NewErasure(ErasureDeps{Store: store, Metrics: gauge}).RunOnce(context.Background())
+
+	require.ErrorIs(t, err, down, "the gauge is not set, so gomock fails the test if it is")
+}
+
 func TestErasureFailureOfAPortLeavesTheRequestPending(t *testing.T) {
 	down := errors.New("database down")
 	user := []string{"page", "replace", "redact", "prefs", "drafts", "complete"}

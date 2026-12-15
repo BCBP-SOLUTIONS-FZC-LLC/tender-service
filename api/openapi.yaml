@@ -3694,6 +3694,7 @@ components:
       description: Request body of `PUT /api/v1/drafting-preferences/{capability}`.
     ErasureRequest:
       type: object
+      additionalProperties: false
       properties:
         subject_kind:
           type: string
@@ -6445,7 +6446,7 @@ components:
           description: User for every subject access request.
         reference:
           type: string
-          maxLength: 200
+          maxLength: 100
           description: External ticket reference, at most 100 characters, naming no person.
         created_at:
           type: string
@@ -8556,6 +8557,7 @@ components:
       description: Response of `GET /api/v1/tenders/{tender_id}/workflows/{stage_id}/steps`.
     SubjectAccessRequest:
       type: object
+      additionalProperties: false
       properties:
         user_id:
           type: string
@@ -9029,6 +9031,8 @@ components:
                 - pdf_a
               converted:
                 type: boolean
+              converted_key:
+                type: string
               converted_hash:
                 type: string
               size_bytes:
@@ -12834,7 +12838,10 @@ paths:
       tags:
       - Privacy
       summary: Subject access export download
-      description: Streams the decrypted JSON export of a completed subject access request.
+      description: Streams the decrypted JSON export of a completed subject access request. Only the Tenant
+        Admin who filed the request may download it, because the export was withheld by that admin's grants;
+        another admin answers `403 ROLE_INSUFFICIENT`. An export past `export_expires_at` answers `404
+        PRIVACY_REQUEST_NOT_FOUND`.
       operationId: downloadSubjectAccessExport
       x-error-codes:
         '401':
@@ -18914,6 +18921,7 @@ paths:
       x-error-codes:
         '400':
         - INVALID_CURSOR
+        - VALIDATION_FAILED
         '401':
         - IDENTITY_MISSING
         '403':

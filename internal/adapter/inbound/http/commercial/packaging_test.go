@@ -490,5 +490,6 @@ func TestPackagingDownloadRefusals(t *testing.T) {
 		w := h.do(http.MethodGet, h.item(p.ID)+"/content", "", "Range", "bytes=50-")
 
 		require.Equal(t, http.StatusRequestedRangeNotSatisfiable, w.Code)
+		assert.Equal(t, "bytes */10", w.Header().Get("Content-Range"), "the size is the one the service read, not the one the handler read first")
 	})
 }

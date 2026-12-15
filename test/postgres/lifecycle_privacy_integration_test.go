@@ -147,3 +147,49 @@ func TestPrivacyRequestExportExpiryIndexLeadsWithTheExpiryColumn(t *testing.T) {
 	assert.Contains(t, def, "completed", "partial on a completed request")
 	assert.Contains(t, def, "export_object_key IS NOT NULL")
 }
+
+func TestClarificationAuthorIndexEndsWithTheIdTheKeysetPageOrdersBy(t *testing.T) {
+	var def string
+	require.NoError(t, admin(t).QueryRow(context.Background(),
+		`SELECT indexdef FROM pg_indexes WHERE tablename = 'clarification_item' AND indexname = 'clarification_item_author_idx'`).Scan(&def))
+
+	assert.Contains(t, def, "(tenant_id, authored_by_subject_id, id)", "the erasure and export pages read the author's items in id order (§19.4 step 3)")
+}
+
+// TestOldestPendingErasureAgeCoversAtLeastTheRequestsOfTheTestsOwnTenant reads the age through the purge role. The query scans
+// every tenant, so the test asserts a floor from its own request, measured on the database's clock, and not an exact value.
+func TestOldestPendingErasureAgeCoversAtLeastTheRequestsOfTheTestsOwnTenant(t *testing.T) {
+	ctx := context.Background()
+	db := admin(t)
+	tenant, subject := uuid.New(), uuid.New()
+	insert := func(kind, state, age string) {
+		basis := "NULL"
+		if kind == "erasure" {
+			basis = "'data_subject_request'"
+		}
+		id := uuid.New()
+		_, err := db.Exec(ctx, `INSERT INTO privacy_request (id, tenant_id, kind, subject_kind, subject_user_id, basis, reference, requested_by_subject_id, created_at)
+			VALUES ($1, $2, $3::privacy_request_kind, 'user', $4, `+basis+`, 'ref', $5, now() - $6::interval)`,
+			id, tenant, kind, subject, uuid.New(), age)
+		require.NoError(t, err)
+		if state == "completed" {
+			_, err = db.Exec(ctx, `UPDATE privacy_request SET state = 'completed', completed_at = now() WHERE id = $1`, id)
+			require.NoError(t, err)
+		}
+	}
+	t.Cleanup(func() { _, _ = db.Exec(ctx, `DELETE FROM privacy_request WHERE tenant_id = $1`, tenant) })
+	insert("erasure", "pending", "30 hours")
+	insert("erasure", "pending", "2 hours")
+	insert("erasure", "completed", "90 hours")
+	insert("subject_access", "pending", "120 hours")
+
+	var floor float64
+	require.NoError(t, db.QueryRow(ctx, `SELECT max(extract(epoch FROM clock_timestamp() - created_at)) FROM privacy_request
+		WHERE tenant_id = $1 AND kind = 'erasure' AND state = 'pending'`, tenant).Scan(&floor))
+	require.Positive(t, floor)
+
+	age, err := pglc.NewStore(tenantPool(t, postgres.RolePurge)).OldestPendingErasureAge(ctx)
+
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, age.Seconds(), floor, "the oldest pending erasure request of every tenant is at least as old as this tenant's")
+}

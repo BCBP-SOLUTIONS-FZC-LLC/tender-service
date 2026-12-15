@@ -10,9 +10,11 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/domain/commercial"
 	portcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/core/port/commercial"
 )
@@ -37,7 +39,15 @@ type Client struct {
 	http     *http.Client
 	maxBytes int64
 	timeout  time.Duration
+	metrics  peer.Metrics
 }
+
+// dependency is the converter's `dependency` value (LLD §13.1).
+const dependency = "converter"
+
+type nopMetrics struct{}
+
+func (nopMetrics) PeerUnmapped(string, string) {}
 
 // New builds a client of the converter at base. maxBytes is PACKAGE_CONVERSION_MAX_BYTES and timeout
 // PACKAGE_CONVERSION_TIMEOUT, the time one file may take.
@@ -45,7 +55,13 @@ func New(base string, hc *http.Client, maxBytes int64, timeout time.Duration) *C
 	if hc == nil {
 		hc = &http.Client{}
 	}
-	return &Client{base: strings.TrimRight(base, "/"), http: hc, maxBytes: maxBytes, timeout: timeout}
+	return &Client{base: strings.TrimRight(base, "/"), http: hc, maxBytes: maxBytes, timeout: timeout, metrics: nopMetrics{}}
+}
+
+// WithMetrics sets where the client counts the answers no mapping covers, under the converter dependency (LLD §13.1).
+func (c *Client) WithMetrics(m peer.Metrics) *Client {
+	c.metrics = m
+	return c
 }
 
 var _ portcomm.Converter = (*Client)(nil)
@@ -133,6 +149,7 @@ func (c *Client) post(ctx context.Context, path, name string, body []byte, field
 	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusInternalServerError:
 		return nil, nil, fmt.Errorf("%w: status %d", portcomm.ErrConversionFailed, resp.StatusCode)
 	default:
+		c.metrics.PeerUnmapped(dependency, strconv.Itoa(resp.StatusCode))
 		return nil, nil, fmt.Errorf("%w: status %d", portcomm.ErrConverterUnavailable, resp.StatusCode)
 	}
 	out, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))

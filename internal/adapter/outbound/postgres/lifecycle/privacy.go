@@ -206,6 +206,16 @@ func (s *Store) AuthoredPage(ctx context.Context, table string, tenantID, subjec
 	return out, err
 }
 
+func (s *Store) OldestPendingErasureAge(ctx context.Context) (time.Duration, error) {
+	var seconds float64
+	err := s.q(ctx, func(q *sqlcgen.Queries) error {
+		var e error
+		seconds, e = q.OldestPendingErasureAge(ctx)
+		return e
+	})
+	return time.Duration(seconds * float64(time.Second)), err
+}
+
 func (s *Store) ReplaceProtected(ctx context.Context, table string, tenantID uuid.UUID, changes []lifecycle.RowChange) (int64, error) {
 	var total int64
 	err := s.q(ctx, func(q *sqlcgen.Queries) error {

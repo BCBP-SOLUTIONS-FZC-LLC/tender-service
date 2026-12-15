@@ -342,6 +342,21 @@ func (mr *MockErasureStoreMockRecorder) LockTender(ctx, tenantID, tenderID any) 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "LockTender", reflect.TypeOf((*MockErasureStore)(nil).LockTender), ctx, tenantID, tenderID)
 }
 
+// OldestPendingErasureAge mocks base method.
+func (m *MockErasureStore) OldestPendingErasureAge(ctx context.Context) (time.Duration, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "OldestPendingErasureAge", ctx)
+	ret0, _ := ret[0].(time.Duration)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// OldestPendingErasureAge indicates an expected call of OldestPendingErasureAge.
+func (mr *MockErasureStoreMockRecorder) OldestPendingErasureAge(ctx any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "OldestPendingErasureAge", reflect.TypeOf((*MockErasureStore)(nil).OldestPendingErasureAge), ctx)
+}
+
 // PrivacyRequest mocks base method.
 func (m *MockErasureStore) PrivacyRequest(ctx context.Context, tenantID, id uuid.UUID) (lifecycle.PrivacyRequest, error) {
 	m.ctrl.T.Helper()
@@ -385,6 +400,42 @@ func (m *MockErasureStore) ReplaceProtected(ctx context.Context, table string, t
 func (mr *MockErasureStoreMockRecorder) ReplaceProtected(ctx, table, tenantID, changes any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReplaceProtected", reflect.TypeOf((*MockErasureStore)(nil).ReplaceProtected), ctx, table, tenantID, changes)
+}
+
+// MockErasureBacklogMetrics is a mock of ErasureBacklogMetrics interface.
+type MockErasureBacklogMetrics struct {
+	ctrl     *gomock.Controller
+	recorder *MockErasureBacklogMetricsMockRecorder
+	isgomock struct{}
+}
+
+// MockErasureBacklogMetricsMockRecorder is the mock recorder for MockErasureBacklogMetrics.
+type MockErasureBacklogMetricsMockRecorder struct {
+	mock *MockErasureBacklogMetrics
+}
+
+// NewMockErasureBacklogMetrics creates a new mock instance.
+func NewMockErasureBacklogMetrics(ctrl *gomock.Controller) *MockErasureBacklogMetrics {
+	mock := &MockErasureBacklogMetrics{ctrl: ctrl}
+	mock.recorder = &MockErasureBacklogMetricsMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockErasureBacklogMetrics) EXPECT() *MockErasureBacklogMetricsMockRecorder {
+	return m.recorder
+}
+
+// ErasureOldestPendingAge mocks base method.
+func (m *MockErasureBacklogMetrics) ErasureOldestPendingAge(age time.Duration) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ErasureOldestPendingAge", age)
+}
+
+// ErasureOldestPendingAge indicates an expected call of ErasureOldestPendingAge.
+func (mr *MockErasureBacklogMetricsMockRecorder) ErasureOldestPendingAge(age any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ErasureOldestPendingAge", reflect.TypeOf((*MockErasureBacklogMetrics)(nil).ErasureOldestPendingAge), age)
 }
 
 // MockVersionEraser is a mock of VersionEraser interface.

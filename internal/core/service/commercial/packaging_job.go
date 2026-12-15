@@ -456,6 +456,7 @@ func (j *PackagingJob) store(ctx context.Context, p commercial.SubmissionPackage
 func (j *PackagingJob) record(ctx context.Context, p commercial.SubmissionPackage, b built) (bool, error) {
 	moved := false
 	err := j.d.Tx.RunInTenantTx(ctx, p.TenantID, func(ctx context.Context) error {
+		moved = false
 		ok, err := j.d.Store.RecordAssembled(ctx, p.TenantID, p.ID, b.assembled)
 		if err != nil || !ok {
 			return err

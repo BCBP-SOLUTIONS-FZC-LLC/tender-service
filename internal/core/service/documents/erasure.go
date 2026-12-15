@@ -31,8 +31,10 @@ const erasureJob = "erasure"
 
 // EraseVersion reports whether it purged the version now; a version that is gone or already purged answers false. A cited
 // version answers ERASURE_REFUSED_CITED, which a record that cited it after the request makes possible (§19.4 step 6).
-// The object is removed before the transaction, because the object store is a peer; the transaction deletes the row with
-// the reason erasure, purges it and appends the entries (§7.2.8 steps 3 to 5).
+// The first transaction deletes the row with the reason erasure and appends the deleted entry; it refuses a cited version,
+// so the bytes are never removed from a version that a record cites. The object is removed after it commits, because the
+// object store is a peer, and a second transaction purges the row and appends the purged entry and the event (§7.2.8
+// steps 3 to 5). A failure between the two leaves a deleted, unpurged version, which the next run takes up again.
 func (e *Erasure) EraseVersion(ctx context.Context, tenantID, versionID uuid.UUID) (bool, error) {
 	v, err := e.store.Get(ctx, tenantID, versionID)
 	switch {
@@ -45,10 +47,8 @@ func (e *Erasure) EraseVersion(ctx context.Context, tenantID, versionID uuid.UUI
 	case v.Cited:
 		return false, errcode.New(errcode.ErasureRefusedCited, "")
 	}
-	if err := removeObject(ctx, e.objects, e.store.ObjectSharers, v); err != nil {
-		return false, err
-	}
 	alreadyDeleted := v.DeletedAt != nil
+	var chain uuid.UUID
 	err = e.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
 		erased, err := e.store.EraseNow(ctx, tenantID, versionID)
 		if errors.Is(err, documents.ErrNotFound) {
@@ -57,16 +57,26 @@ func (e *Erasure) EraseVersion(ctx context.Context, tenantID, versionID uuid.UUI
 		if err != nil {
 			return err
 		}
-		chain := tenantID
+		chain = tenantID
 		if erased.TenderID != nil {
 			chain = *erased.TenderID
 		}
-		if !alreadyDeleted {
-			if err := e.append(ctx, erased, chain, documents.EntryDeleted, documents.DeletedFacts(erased)); err != nil {
-				return err
-			}
+		if alreadyDeleted {
+			return nil
 		}
+		return e.append(ctx, erased, chain, documents.EntryDeleted, documents.DeletedFacts(erased))
+	})
+	if err != nil {
+		return false, err
+	}
+	if err := removeObject(ctx, e.objects, e.store.ObjectSharers, v); err != nil {
+		return false, err
+	}
+	err = e.tx.RunInTenantTx(ctx, tenantID, func(ctx context.Context) error {
 		purged, err := e.store.Purge(ctx, tenantID, versionID)
+		if errors.Is(err, documents.ErrNotFound) {
+			return errPurgeRefused
+		}
 		if err != nil {
 			return err
 		}
@@ -77,7 +87,29 @@ func (e *Erasure) EraseVersion(ctx context.Context, tenantID, versionID uuid.UUI
 			Type: documents.EventDocumentPurged, TenantID: tenantID, OrderingKey: chain, Subject: chain.String(), Payload: documents.PurgedEvent(purged),
 		})
 	})
+	if errors.Is(err, errPurgeRefused) {
+		return false, e.purgeRefused(ctx, tenantID, versionID)
+	}
 	return err == nil, err
+}
+
+// errPurgeRefused marks a purge that matched no row: the version was purged by another run, or a record cited it after
+// the deletion.
+var errPurgeRefused = errors.New("document erasure: the purge matched no row")
+
+// purgeRefused answers a purge that matched no row: nothing when another run purged the version, else the refusal of a
+// version a record cited after the deletion.
+func (e *Erasure) purgeRefused(ctx context.Context, tenantID, versionID uuid.UUID) error {
+	v, err := e.store.Get(ctx, tenantID, versionID)
+	switch {
+	case errors.Is(err, documents.ErrNotFound):
+		return nil
+	case err != nil:
+		return err
+	case v.PurgedAt != nil:
+		return nil
+	}
+	return errcode.New(errcode.ErasureRefusedCited, "")
 }
 
 func (e *Erasure) append(ctx context.Context, v documents.Version, chain uuid.UUID, entry string, facts map[string]any) error {

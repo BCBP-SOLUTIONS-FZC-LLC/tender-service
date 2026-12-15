@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/platform-gincommon/v2/pkg/gincommon"
+
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/cmd/internal/storage"
+	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/metrics"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/peer"
 	"github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres"
 	pgcomm "github.com/BCBP-SOLUTIONS-FZC-LLC/tender-service/internal/adapter/outbound/postgres/commercial"
@@ -29,10 +32,15 @@ func erasure(ctx context.Context, cfg *config.Config, m port.Metrics, log port.L
 	if err != nil {
 		return 0, err
 	}
+	backlog, err := metrics.NewErasureBacklog(gincommon.MetricsRegisterer())
+	if err != nil {
+		return 0, err
+	}
 	tx, evidenceLog, outbox := postgres.NewTransactor(pool), pgevidence.NewLog().WithMetrics(m), postgres.NewOutbox()
 	n, err := svclc.NewErasure(svclc.ErasureDeps{
 		Tx: tx, Store: pglc.NewStore(pool), Partners: pgcomm.NewStore(pool), Crypto: storage.Transit(cfg, m), Evidence: evidenceLog, Outbox: outbox,
 		Versions: svcdoc.NewErasure(tx, pgdoc.NewStore(pool), objects, evidenceLog, outbox), Log: log, Requests: int(cfg.Database.ReconcilerBatch),
+		Metrics: backlog,
 	}).RunOnce(ctx)
 	log.Info("erasure finished", map[string]any{"cronjob": "erasure", "completed": n})
 	return n, err

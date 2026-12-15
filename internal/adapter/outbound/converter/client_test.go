@@ -164,6 +164,32 @@ func TestConvert(t *testing.T) {
 	}
 }
 
+// cvMetrics records the answers the client counted as unmapped.
+type cvMetrics struct {
+	mu   sync.Mutex
+	seen [][2]string
+}
+
+func (m *cvMetrics) PeerUnmapped(dependency, code string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.seen = append(m.seen, [2]string{dependency, code})
+}
+
+func TestConvertCountsAnAnswerNoMappingCoversUnderTheConverterDependency(t *testing.T) {
+	f := &fake{handlers: map[string]http.HandlerFunc{
+		convertRoute: status(http.StatusServiceUnavailable),
+	}}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	m := &cvMetrics{}
+
+	_, err := New(srv.URL, nil, 1<<20, time.Minute).WithMetrics(m).Convert(context.Background(), "a.docx", []byte("docx"), commercial.FormatPDF)
+
+	require.ErrorIs(t, err, portcomm.ErrConverterUnavailable)
+	assert.Equal(t, [][2]string{{"converter", "503"}}, m.seen)
+}
+
 func TestConvertOversizeIsNotSent(t *testing.T) {
 	f := &fake{}
 	srv := httptest.NewServer(f)
