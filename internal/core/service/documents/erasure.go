@@ -83,6 +83,10 @@ func (e *Erasure) EraseVersion(ctx context.Context, tenantID, versionID uuid.UUI
 		if err := e.append(ctx, purged, chain, documents.EntryPurged, documents.PurgedFacts(purged)); err != nil {
 			return err
 		}
+		// A tenant-level version announces its purge only when it was handed to ingestion (§7.2.8 step 5).
+		if purged.TenderID == nil && !purged.HandedToIngestion() {
+			return nil
+		}
 		return e.outbox.Enqueue(ctx, port.Event{
 			Type: documents.EventDocumentPurged, TenantID: tenantID, OrderingKey: chain, Subject: chain.String(), Payload: documents.PurgedEvent(purged),
 		})
